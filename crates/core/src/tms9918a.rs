@@ -19,6 +19,11 @@ use crate::logging::{log, LogCategory, LogLevel};
 use crate::renderer::Renderer;
 use crate::types::Frame;
 
+/// Scanlines per frame (NTSC)
+pub const LINES_PER_FRAME: u16 = 262;
+/// Active display lines
+pub const ACTIVE_LINES: u16 = 192;
+
 /// TMS9918A VDP state and rendering
 pub struct Tms9918a {
     // Video RAM (16KB)
@@ -130,8 +135,10 @@ impl Tms9918a {
         self.write_latch = false;
         self.read_mode = false;
 
-        // Write to VRAM
+        // Write to VRAM. The TMS9918A also latches the written byte into the
+        // read-ahead buffer, so a following data read returns it.
         self.vram[(self.address_register & 0x3FFF) as usize] = data;
+        self.read_ahead_buffer = data;
         self.address_register = self.address_register.wrapping_add(1) & 0x3FFF;
     }
 
@@ -173,56 +180,64 @@ impl Tms9918a {
         // Contains the number of the first sprite that caused overflow (or 31 if no overflow)
         status |= self.fifth_sprite_number & 0x1F;
 
-        // Clear interrupt flag on read (sprite flags persist until next frame)
+        // Reading the status register clears F, 5S and C
         self.frame_interrupt_pending = false;
+        self.sprite_overflow = false;
+        self.sprite_collision = false;
 
         status
     }
 
-    /// Set current scanline (for cycle-accurate timing)
+    /// Advance the VDP to `scanline` (0..262, NTSC).
+    ///
+    /// Every active-display line that is passed is rendered with the VDP state
+    /// at that moment, so register/VRAM changes mid-frame and the sprite status
+    /// flags behave as on hardware. The frame flag (status bit 7) is set when
+    /// the beam leaves the active display (start of line 192), regardless of
+    /// the interrupt-enable bit; see [`Self::interrupt_line`].
     pub fn set_scanline(&mut self, scanline: u16) {
-        let old_scanline = self.scanline;
-
-        // Only update if scanline has actually changed
-        if scanline == old_scanline {
-            return;
+        let target = scanline % LINES_PER_FRAME;
+        if self.scanline >= LINES_PER_FRAME {
+            // Power-on sentinel: start of a fresh frame
+            self.scanline = 0;
         }
-
-        self.scanline = scanline;
-
-        // Check for frame wrap (new frame started)
-        if scanline < old_scanline {
-            // Trigger frame interrupt at start of VBlank
-            if (self.registers[1] & 0x20) != 0 {
-                // Frame interrupt enable
-                self.frame_interrupt_pending = true;
+        while self.scanline != target {
+            if self.scanline < ACTIVE_LINES {
+                self.render_scanline(self.scanline as u8);
             }
-        } else {
-            // Trigger frame interrupt when crossing into VBlank (scanline 192)
-            // Note: TMS9918A triggers VBlank interrupt at end of visible area (line 192)
-            // Some sources mention line 242, but 192 is when active display ends
-            if old_scanline < 192 && scanline >= 192 && (self.registers[1] & 0x20) != 0 {
+            self.scanline = (self.scanline + 1) % LINES_PER_FRAME;
+            if self.scanline == ACTIVE_LINES {
                 self.frame_interrupt_pending = true;
             }
         }
     }
 
-    /// Render the full frame (called once per frame)
-    pub fn render_frame(&mut self) {
-        // Reset sprite overflow and collision flags at start of frame
-        self.sprite_overflow = false;
-        self.sprite_collision = false;
-        self.fifth_sprite_number = 31;
+    /// Current scanline of the VDP
+    pub fn scanline(&self) -> u16 {
+        self.scanline
+    }
 
-        // Render all visible scanlines
-        for line in 0..192 {
+    /// Render the full frame at once (all 192 active lines).
+    ///
+    /// Systems that drive the VDP with [`Self::set_scanline`] do not need this;
+    /// it is kept for tests and tools that only want a picture of VRAM.
+    pub fn render_frame(&mut self) {
+        for line in 0..ACTIVE_LINES as u8 {
             self.render_scanline(line);
         }
     }
 
-    /// Check if frame interrupt is pending
+    /// Frame flag (status bit 7) is set
     pub fn frame_interrupt_pending(&self) -> bool {
         self.frame_interrupt_pending
+    }
+
+    /// State of the /INT output pin: frame flag set and interrupts enabled (R1 bit 5).
+    ///
+    /// The pin is level-triggered. On the SG-1000 it drives the Z80 /INT line; on the
+    /// ColecoVision it drives /NMI, which is edge-triggered by the CPU.
+    pub fn interrupt_line(&self) -> bool {
+        self.frame_interrupt_pending && (self.registers[1] & 0x20) != 0
     }
 
     /// Clear frame interrupt flag (used when interrupt is acknowledged)
@@ -323,367 +338,257 @@ impl Tms9918a {
         Ok(())
     }
 
+    /// Resolve a 4-bit colour code to ARGB; colour 0 (transparent) shows the backdrop (R7 low nibble)
+    #[inline]
+    fn color(&self, code: u8) -> u32 {
+        let code = code & 0x0F;
+        if code == 0 {
+            self.palette[(self.registers[7] & 0x0F) as usize]
+        } else {
+            self.palette[code as usize]
+        }
+    }
+
     /// Render a single scanline
     fn render_scanline(&mut self, line: u8) {
         // Bit 6 of register 1 is the blank bit (0=display blanked, 1=display enabled)
-        // When blanked, only the backdrop color should be shown
         let display_enabled = (self.registers[1] & 0x40) != 0;
 
         // Clear scanline to backdrop color (register 7, lower 4 bits)
-        let backdrop_color = self.palette[(self.registers[7] & 0x0F) as usize];
+        let backdrop_color = self.color(0);
         let line_offset = (line as usize) * 256;
-        for x in 0..256 {
-            self.frame.pixels[line_offset + x] = backdrop_color;
-        }
+        self.frame.pixels[line_offset..line_offset + 256].fill(backdrop_color);
 
-        // Only render tiles and sprites if display is enabled
         if display_enabled {
-            // Get graphics mode from registers
             let mode = self.get_graphics_mode();
-
-            // Render based on graphics mode
             match mode {
                 0 => self.render_graphics_i(line, line_offset),
                 1 => self.render_text_mode(line, line_offset),
                 2 => self.render_graphics_ii(line, line_offset),
                 3 => self.render_multicolor_mode(line, line_offset),
-                _ => {} // Invalid mode
+                _ => {}
             }
 
-            // Render sprites
-            self.render_sprites(line, line_offset);
+            // Text mode has no sprites
+            if mode != 1 {
+                self.render_sprites(line, line_offset);
+            }
         }
     }
 
     /// Get current graphics mode from register bits
     fn get_graphics_mode(&self) -> u8 {
-        let m1 = (self.registers[0] & 0x02) != 0;
-        let m2 = (self.registers[1] & 0x08) != 0;
-        let m3 = (self.registers[1] & 0x10) != 0;
+        let m3 = (self.registers[0] & 0x02) != 0; // R0 bit 1: M3 (Graphics II)
+        let m1 = (self.registers[1] & 0x10) != 0; // R1 bit 4: M1 (Text)
+        let m2 = (self.registers[1] & 0x08) != 0; // R1 bit 3: M2 (Multicolor)
 
-        match (m3, m2, m1) {
+        match (m1, m2, m3) {
             (false, false, false) => 0, // Graphics I
-            (false, false, true) => 1,  // Text
-            (false, true, false) => 2,  // Graphics II
-            (false, true, true) => 0,   // Invalid (treat as Graphics I)
-            (true, false, false) => 3,  // Multicolor
-            _ => 0,                     // Invalid (treat as Graphics I)
+            (true, false, _) => 1,      // Text
+            (false, false, true) => 2,  // Graphics II
+            (false, true, _) => 3,      // Multicolor
+            _ => 1,                     // Undocumented M1+M2: text-like, show as text
+        }
+    }
+
+    /// Draw one 8-pixel pattern row in two colours
+    #[inline]
+    fn draw_pattern_row(&mut self, x0: usize, line_offset: usize, pattern: u8, fg: u32, bg: u32) {
+        for bit in 0..8 {
+            let on = (pattern & (0x80 >> bit)) != 0;
+            self.frame.pixels[line_offset + x0 + bit] = if on { fg } else { bg };
         }
     }
 
     /// Render Graphics I mode
     fn render_graphics_i(&mut self, line: u8, line_offset: usize) {
-        // Name table base address (register 2, bits 3-0)
         let name_table_base = ((self.registers[2] & 0x0F) as usize) << 10;
-
-        // Pattern table base address (register 4, bits 2-0)
         let pattern_table_base = ((self.registers[4] & 0x07) as usize) << 11;
-
-        // Color table base address (register 3)
         let color_table_base = (self.registers[3] as usize) << 6;
 
-        // Calculate tile row
         let tile_row = (line / 8) as usize;
+        let pattern_row = (line % 8) as usize;
 
-        // Render 32 tiles across
         for tile_col in 0..32 {
-            let tile_index = tile_row * 32 + tile_col;
-            let pattern_index = self.vram[name_table_base + tile_index] as usize;
-
-            // Get color byte (one color byte per 8 patterns)
-            let color_byte = self.vram[color_table_base + (pattern_index / 8)];
-            let fg_color = self.palette[(color_byte >> 4) as usize];
-            let bg_color = self.palette[(color_byte & 0x0F) as usize];
-
-            // Get pattern data
-            let pattern_row = (line % 8) as usize;
-            let pattern_byte = self.vram[pattern_table_base + (pattern_index * 8) + pattern_row];
-
-            // Render 8 pixels
-            for bit in 0..8 {
-                let pixel_on = (pattern_byte & (0x80 >> bit)) != 0;
-                let color = if pixel_on { fg_color } else { bg_color };
-                let x = tile_col * 8 + bit;
-                self.frame.pixels[line_offset + x] = color;
-            }
+            let pattern_index = self.vram[name_table_base + tile_row * 32 + tile_col] as usize;
+            // One color byte per group of 8 patterns
+            let color_byte = self.vram[color_table_base + (pattern_index >> 3)];
+            let fg = self.color(color_byte >> 4);
+            let bg = self.color(color_byte);
+            let pattern = self.vram[pattern_table_base + pattern_index * 8 + pattern_row];
+            self.draw_pattern_row(tile_col * 8, line_offset, pattern, fg, bg);
         }
     }
 
-    /// Render Text mode (40 column)
+    /// Render Text mode (40×24, 6×8 characters, 8-pixel borders left and right)
     fn render_text_mode(&mut self, line: u8, line_offset: usize) {
-        // Name table base address
         let name_table_base = ((self.registers[2] & 0x0F) as usize) << 10;
-
-        // Pattern table base address
         let pattern_table_base = ((self.registers[4] & 0x07) as usize) << 11;
 
-        // Foreground and background colors from register 7
-        let fg_color = self.palette[(self.registers[7] >> 4) as usize];
-        let bg_color = self.palette[(self.registers[7] & 0x0F) as usize];
+        let fg = self.color(self.registers[7] >> 4);
+        let bg = self.color(self.registers[7]);
 
-        // Calculate tile row (text mode uses 6x8 characters in 40 columns)
         let tile_row = (line / 8) as usize;
+        let pattern_row = (line % 8) as usize;
 
-        // Render 40 characters across
         for char_col in 0..40 {
-            let char_index = tile_row * 40 + char_col;
-            if char_index >= 960 {
-                break; // 40x24 = 960 characters max
-            }
-            let pattern_index = self.vram[name_table_base + char_index] as usize;
-
-            // Get pattern data
-            let pattern_row = (line % 8) as usize;
-            let pattern_byte = self.vram[pattern_table_base + (pattern_index * 8) + pattern_row];
-
-            // Render 6 pixels (text mode uses 6-pixel wide characters)
+            let pattern_index = self.vram[name_table_base + tile_row * 40 + char_col] as usize;
+            let pattern = self.vram[pattern_table_base + pattern_index * 8 + pattern_row];
             for bit in 0..6 {
-                let pixel_on = (pattern_byte & (0x80 >> bit)) != 0;
-                let color = if pixel_on { fg_color } else { bg_color };
-                let x = char_col * 6 + bit;
-                if x < 256 {
-                    self.frame.pixels[line_offset + x] = color;
-                }
+                let on = (pattern & (0x80 >> bit)) != 0;
+                self.frame.pixels[line_offset + 8 + char_col * 6 + bit] = if on { fg } else { bg };
             }
         }
     }
 
     /// Render Graphics II mode
+    ///
+    /// The screen is split in three 8-row bands, each selecting its own 256
+    /// patterns. R4 bit 2 / R3 bit 7 select the table halves, while the low bits
+    /// of R4 and R3 act as AND masks on the pattern/color index (a hardware
+    /// quirk that games rely on; typical values are R3=$FF, R4=$03).
     fn render_graphics_ii(&mut self, line: u8, line_offset: usize) {
-        // Name table base address
         let name_table_base = ((self.registers[2] & 0x0F) as usize) << 10;
+        let pattern_table_base = ((self.registers[4] & 0x04) as usize) << 11;
+        let pattern_mask = (((self.registers[4] & 0x03) as usize) << 8) | 0xFF;
+        let color_table_base = ((self.registers[3] & 0x80) as usize) << 6;
+        let color_mask = (((self.registers[3] & 0x7F) as usize) << 3) | 0x07;
 
-        // Pattern table base address
-        let pattern_table_base = ((self.registers[4] & 0x07) as usize) << 11;
-
-        // Color table base address
-        let color_table_base = (self.registers[3] as usize) << 6;
-
-        // Calculate tile row
         let tile_row = (line / 8) as usize;
+        let pattern_row = (line % 8) as usize;
+        let third = tile_row / 8;
 
-        // Render 32 tiles across
         for tile_col in 0..32 {
-            let tile_index = tile_row * 32 + tile_col;
-            let pattern_index = self.vram[name_table_base + tile_index] as usize;
-
-            // In Graphics II mode, pattern and color tables are divided into thirds
-            let third = tile_row / 8;
-            let pattern_base = pattern_table_base + (third * 0x800);
-            let color_base = color_table_base + (third * 0x800);
-
-            // Get pattern data
-            let pattern_row = (line % 8) as usize;
-            let pattern_byte = self.vram[pattern_base + (pattern_index * 8) + pattern_row];
-
-            // Get color byte (one per pattern row in Graphics II)
-            let color_byte = self.vram[color_base + (pattern_index * 8) + pattern_row];
-            let fg_color = self.palette[(color_byte >> 4) as usize];
-            let bg_color = self.palette[(color_byte & 0x0F) as usize];
-
-            // Render 8 pixels
-            for bit in 0..8 {
-                let pixel_on = (pattern_byte & (0x80 >> bit)) != 0;
-                let color = if pixel_on { fg_color } else { bg_color };
-                let x = tile_col * 8 + bit;
-                self.frame.pixels[line_offset + x] = color;
-            }
+            let name = self.vram[name_table_base + tile_row * 32 + tile_col] as usize;
+            let char_index = (third << 8) | name;
+            let pattern =
+                self.vram[pattern_table_base + ((char_index & pattern_mask) << 3) + pattern_row];
+            let color_byte =
+                self.vram[color_table_base + ((char_index & color_mask) << 3) + pattern_row];
+            let fg = self.color(color_byte >> 4);
+            let bg = self.color(color_byte);
+            self.draw_pattern_row(tile_col * 8, line_offset, pattern, fg, bg);
         }
     }
 
-    /// Render Multicolor mode
+    /// Render Multicolor mode (64×48 blocks of 4×4 pixels)
     fn render_multicolor_mode(&mut self, line: u8, line_offset: usize) {
-        // Name table base address
         let name_table_base = ((self.registers[2] & 0x0F) as usize) << 10;
-
-        // Pattern table base address
         let pattern_table_base = ((self.registers[4] & 0x07) as usize) << 11;
 
-        // Calculate tile row (each tile is 8x8 but uses 4x4 pixel blocks)
         let tile_row = (line / 8) as usize;
-        let block_row = ((line % 8) / 4) as usize; // 0 or 1
+        // Each name row uses 2 pattern bytes, selected by (row & 3)
+        let byte_in_pattern = (tile_row & 3) * 2 + ((line % 8) / 4) as usize;
 
-        // Render 32 tiles across
         for tile_col in 0..32 {
-            let tile_index = tile_row * 32 + tile_col;
-            let pattern_index = self.vram[name_table_base + tile_index] as usize;
-
-            // Get pattern data (2 bytes per pattern, one per 4-pixel-high block)
-            let pattern_byte =
-                self.vram[pattern_table_base + (pattern_index * 8) + (block_row * 2)];
-
-            // Each nibble represents a 4x4 block color
-            let left_color = self.palette[(pattern_byte >> 4) as usize];
-            let right_color = self.palette[(pattern_byte & 0x0F) as usize];
-
-            // Render 4 pixels (left block)
-            for bit in 0..4 {
-                let x = tile_col * 8 + bit;
-                self.frame.pixels[line_offset + x] = left_color;
-            }
-
-            // Render 4 pixels (right block)
-            for bit in 0..4 {
-                let x = tile_col * 8 + 4 + bit;
-                self.frame.pixels[line_offset + x] = right_color;
-            }
+            let pattern_index = self.vram[name_table_base + tile_row * 32 + tile_col] as usize;
+            let colors = self.vram[pattern_table_base + pattern_index * 8 + byte_in_pattern];
+            let left = self.color(colors >> 4);
+            let right = self.color(colors);
+            let x = line_offset + tile_col * 8;
+            self.frame.pixels[x..x + 4].fill(left);
+            self.frame.pixels[x + 4..x + 8].fill(right);
         }
     }
 
-    /// Render sprites
+    /// Render sprites on one line
+    ///
+    /// Sprite 0 has the highest priority. Only the first 4 sprites on a line are
+    /// shown; the 5th sets the 5S flag and its number. Collision (C flag) is set
+    /// when two shown sprites have overlapping pattern pixels, also for sprites
+    /// with transparent colour 0.
     fn render_sprites(&mut self, line: u8, line_offset: usize) {
-        // Sprite attribute table base address (register 5, bits 6-0)
         let sprite_attr_base = ((self.registers[5] & 0x7F) as usize) << 7;
-
-        // Sprite pattern table base address (register 6, bits 2-0)
         let sprite_pattern_base = ((self.registers[6] & 0x07) as usize) << 11;
-
-        // Sprite size (register 1, bit 1: 0=8x8, 1=16x16)
-        let sprite_size = if (self.registers[1] & 0x02) != 0 {
-            16
-        } else {
-            8
-        };
-
-        // Sprite magnification (register 1, bit 0)
-        let mag = if (self.registers[1] & 0x01) != 0 {
+        let size16 = (self.registers[1] & 0x02) != 0;
+        let mag: i16 = if (self.registers[1] & 0x01) != 0 {
             2
         } else {
             1
         };
-        let actual_size = sprite_size * mag;
+        let pixels_wide: i16 = if size16 { 16 } else { 8 };
+        let height = pixels_wide * mag;
 
-        let mut sprite_count = 0;
+        // occupied: any sprite pattern pixel (for collision)
+        // drawn: an opaque pixel of a higher-priority sprite (for priority)
+        let mut occupied = [false; 256];
+        let mut drawn = [false; 256];
+        let mut shown = 0;
+        let line_i16 = line as i16;
+        let mut last_sprite = 31u8;
 
-        // Track which pixels have sprites for collision detection
-        // Per SMS Power!: collision only occurs between sprites, not sprite-background
-        let mut sprite_line_buffer = [false; 256];
-
-        // Scan through sprite attribute table (32 sprites max)
-        for sprite_num in 0..32 {
-            let attr_addr = sprite_attr_base + (sprite_num * 4);
-
-            // Get sprite Y position
-            // Per TMS9918A datasheet: Y coordinate is stored as Y+1
-            // Y=0 means position -1 (off top of screen), Y=1 means position 0, etc.
-            let sprite_y = (self.vram[attr_addr] as i16).wrapping_sub(1);
-
-            // Check for end-of-sprite-list marker (0xD0 = 208, or position 207 after -1 offset)
-            if self.vram[attr_addr] == 0xD0 {
+        for sprite_num in 0..32usize {
+            let attr_addr = sprite_attr_base + sprite_num * 4;
+            let y_raw = self.vram[attr_addr];
+            if y_raw == 0xD0 {
+                last_sprite = sprite_num as u8;
                 break;
             }
+            last_sprite = sprite_num as u8;
 
-            // Check if sprite is on this scanline
-            let line_i16 = line as i16;
-            if line_i16 >= sprite_y && line_i16 < sprite_y + actual_size as i16 {
-                sprite_count += 1;
+            // Sprite is displayed one line below its Y value; values past $D0 wrap above the top
+            let y_top = if y_raw > 0xD0 {
+                y_raw as i16 - 256
+            } else {
+                y_raw as i16
+            } + 1;
+            if line_i16 < y_top || line_i16 >= y_top + height {
+                continue;
+            }
 
-                // Check for sprite overflow (more than 4 sprites on a line)
-                if sprite_count > 4 {
+            if shown == 4 {
+                if !self.sprite_overflow {
                     self.sprite_overflow = true;
-                    // Record the number of the 5th sprite (first one that couldn't be displayed)
-                    if self.fifth_sprite_number == 31 {
-                        self.fifth_sprite_number = sprite_num as u8;
-                    }
-                    break;
+                    self.fifth_sprite_number = sprite_num as u8;
                 }
+                break;
+            }
+            shown += 1;
 
-                // Get sprite attributes
-                let sprite_x = self.vram[attr_addr + 1] as i16;
-                let pattern_num = self.vram[attr_addr + 2] as usize;
-                let color_code = self.vram[attr_addr + 3] & 0x0F;
+            let x_raw = self.vram[attr_addr + 1] as i16;
+            let pattern_num = self.vram[attr_addr + 2] as usize;
+            let attr = self.vram[attr_addr + 3];
+            let x_start = if attr & 0x80 != 0 { x_raw - 32 } else { x_raw };
+            let color_code = attr & 0x0F;
+            let color = self.palette[color_code as usize];
 
-                // Skip sprites with color 0 (transparent)
-                if color_code == 0 {
+            let row = ((line_i16 - y_top) / mag) as usize;
+            let pattern_addr = if size16 {
+                sprite_pattern_base + (pattern_num & 0xFC) * 8 + row
+            } else {
+                sprite_pattern_base + pattern_num * 8 + row
+            };
+            // 16×16: left column at +0..15, right column at +16..31
+            let bits: u16 = if size16 {
+                ((self.vram[pattern_addr] as u16) << 8) | self.vram[pattern_addr + 16] as u16
+            } else {
+                (self.vram[pattern_addr] as u16) << 8
+            };
+
+            for px in 0..pixels_wide {
+                if bits & (0x8000 >> px) == 0 {
                     continue;
                 }
-
-                let sprite_color = self.palette[color_code as usize];
-
-                // Early color flag (bit 7 of attribute 3)
-                let early_clock = (self.vram[attr_addr + 3] & 0x80) != 0;
-                let x_offset = if early_clock { -32 } else { 0 };
-
-                // Calculate pattern row
-                let pattern_row = ((line_i16 - sprite_y) / mag as i16) as usize;
-
-                // Get pattern data
-                let pattern_addr = if sprite_size == 16 {
-                    // 16x16 sprites use 4 consecutive patterns
-                    let quad = (pattern_num & 0xFC) * 8;
-                    if pattern_row < 8 {
-                        quad + pattern_row
-                    } else {
-                        quad + 16 + (pattern_row - 8)
+                for m in 0..mag {
+                    let x = x_start + px * mag + m;
+                    if !(0..256).contains(&x) {
+                        continue;
                     }
-                } else {
-                    // 8x8 sprites
-                    (pattern_num * 8) + pattern_row
-                };
-
-                let pattern_byte = self.vram[sprite_pattern_base + pattern_addr];
-
-                // Render sprite pixels
-                for bit in 0..8 {
-                    let pixel_on = (pattern_byte & (0x80 >> bit)) != 0;
-                    if pixel_on {
-                        for mx in 0..mag {
-                            let x = sprite_x + x_offset + (bit * mag) as i16 + mx as i16;
-                            if (0..256).contains(&x) {
-                                let pixel_idx = line_offset + x as usize;
-                                let x_idx = x as usize;
-
-                                // Check for sprite-to-sprite collision (not sprite-to-background)
-                                // Per SMS Power!: collision flag is set when opaque sprite pixels overlap
-                                if sprite_line_buffer[x_idx] {
-                                    self.sprite_collision = true;
-                                }
-
-                                // Mark this pixel as having a sprite
-                                sprite_line_buffer[x_idx] = true;
-
-                                // Draw the sprite pixel
-                                self.frame.pixels[pixel_idx] = sprite_color;
-                            }
-                        }
+                    let xi = x as usize;
+                    if occupied[xi] {
+                        self.sprite_collision = true;
                     }
-                }
-
-                // Handle 16x16 sprites (need to render right half)
-                if sprite_size == 16 {
-                    let pattern_addr = if pattern_row < 8 {
-                        sprite_pattern_base + ((pattern_num & 0xFC) * 8) + 8 + pattern_row
-                    } else {
-                        sprite_pattern_base + ((pattern_num & 0xFC) * 8) + 24 + (pattern_row - 8)
-                    };
-
-                    let pattern_byte = self.vram[pattern_addr];
-
-                    for bit in 0..8 {
-                        let pixel_on = (pattern_byte & (0x80 >> bit)) != 0;
-                        if pixel_on {
-                            for mx in 0..mag {
-                                let x = sprite_x + x_offset + ((8 + bit) * mag) as i16 + mx as i16;
-                                if (0..256).contains(&x) {
-                                    let pixel_idx = line_offset + x as usize;
-                                    let x_idx = x as usize;
-
-                                    // Check for sprite-to-sprite collision
-                                    if sprite_line_buffer[x_idx] {
-                                        self.sprite_collision = true;
-                                    }
-
-                                    // Mark this pixel as having a sprite
-                                    sprite_line_buffer[x_idx] = true;
-
-                                    // Draw the sprite pixel
-                                    self.frame.pixels[pixel_idx] = sprite_color;
-                                }
-                            }
-                        }
+                    occupied[xi] = true;
+                    if color_code != 0 && !drawn[xi] {
+                        drawn[xi] = true;
+                        self.frame.pixels[line_offset + xi] = color;
                     }
                 }
             }
+        }
+
+        if !self.sprite_overflow {
+            self.fifth_sprite_number = last_sprite;
         }
     }
 }
@@ -713,5 +618,105 @@ impl Renderer for Tms9918a {
 
     fn name(&self) -> &str {
         "TMS9918A VDP"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set_reg(vdp: &mut Tms9918a, reg: u8, value: u8) {
+        vdp.write_control(value);
+        vdp.write_control(0x80 | reg);
+    }
+
+    fn write_vram(vdp: &mut Tms9918a, addr: u16, data: &[u8]) {
+        vdp.write_control(addr as u8);
+        vdp.write_control(0x40 | (addr >> 8) as u8);
+        for &b in data {
+            vdp.write_data(b);
+        }
+    }
+
+    /// Graphics II with the usual R3=$FF / R4=$03 and tables at $2000 / $0000
+    fn graphics_ii() -> Tms9918a {
+        let mut vdp = Tms9918a::new();
+        set_reg(&mut vdp, 0, 0x02);
+        set_reg(&mut vdp, 1, 0xC0);
+        set_reg(&mut vdp, 2, 0x0E); // names $3800
+        set_reg(&mut vdp, 3, 0xFF); // colors $2000
+        set_reg(&mut vdp, 4, 0x03); // patterns $0000
+        set_reg(&mut vdp, 5, 0x76); // sprite attributes $3B00
+        set_reg(&mut vdp, 6, 0x03); // sprite patterns $1800
+        set_reg(&mut vdp, 7, 0x01);
+        write_vram(&mut vdp, 0x3B00, &[0xD0]);
+        vdp
+    }
+
+    #[test]
+    fn graphics_ii_uses_per_third_tables() {
+        let mut vdp = graphics_ii();
+        // Name 0 in the middle third (row 8) uses pattern/colour 256 + 0
+        write_vram(&mut vdp, 0x0800, &[0xF0]); // pattern 256, row 0
+        write_vram(&mut vdp, 0x2800, &[0xF4]); // colour 256, row 0: white on dark blue
+        vdp.render_frame();
+        let px = &vdp.get_frame().pixels[64 * 256..];
+        assert_eq!(px[0], vdp.palette[15]);
+        assert_eq!(px[4], vdp.palette[4]);
+    }
+
+    #[test]
+    fn graphics_ii_masks_from_r3_r4() {
+        let mut vdp = graphics_ii();
+        // R4 = $00 masks the pattern index to 0-255 for all thirds
+        set_reg(&mut vdp, 4, 0x00);
+        write_vram(&mut vdp, 0x0000, &[0xFF]);
+        write_vram(&mut vdp, 0x2800, &[0xF1]);
+        vdp.render_frame();
+        assert_eq!(vdp.get_frame().pixels[64 * 256], vdp.palette[15]);
+    }
+
+    #[test]
+    fn sprite_zero_has_priority_and_collision_is_flagged() {
+        let mut vdp = graphics_ii();
+        // Two overlapping 8×8 sprites, Y=9 -> first line 10
+        write_vram(&mut vdp, 0x3B00, &[9, 20, 0, 0x0F, 9, 20, 0, 0x08, 0xD0]);
+        write_vram(&mut vdp, 0x1800, &[0xFF; 8]);
+        vdp.render_frame();
+        let frame = vdp.get_frame();
+        assert_eq!(frame.pixels[10 * 256 + 20], vdp.palette[15]);
+        assert_ne!(frame.pixels[9 * 256 + 20], vdp.palette[15]);
+        let status = vdp.read_status();
+        assert_ne!(status & 0x20, 0, "collision flag");
+        assert_eq!(vdp.read_status() & 0x20, 0, "status read clears flags");
+    }
+
+    #[test]
+    fn sprite_16x16_quadrant_layout() {
+        let mut vdp = graphics_ii();
+        set_reg(&mut vdp, 1, 0xC2); // 16×16 sprites
+        write_vram(&mut vdp, 0x3B00, &[0xFF, 0, 4, 0x0F, 0xD0]); // Y=$FF -> line 0
+                                                                 // Pattern 4: bytes 0-15 left column, 16-31 right column; only right-bottom set
+        let mut pat = [0u8; 32];
+        pat[24] = 0x80; // right column, row 8
+        write_vram(&mut vdp, 0x1800 + 4 * 8, &pat);
+        vdp.render_frame();
+        let frame = vdp.get_frame();
+        assert_eq!(frame.pixels[8 * 256 + 8], vdp.palette[15]);
+        assert_ne!(frame.pixels[8 * 256], vdp.palette[15]);
+    }
+
+    #[test]
+    fn frame_flag_set_at_line_192_and_int_needs_enable() {
+        let mut vdp = graphics_ii();
+        vdp.set_scanline(191);
+        assert!(!vdp.frame_interrupt_pending());
+        vdp.set_scanline(192);
+        assert!(vdp.frame_interrupt_pending());
+        assert!(!vdp.interrupt_line(), "IE off");
+        set_reg(&mut vdp, 1, 0xE0);
+        assert!(vdp.interrupt_line());
+        vdp.read_status();
+        assert!(!vdp.interrupt_line());
     }
 }

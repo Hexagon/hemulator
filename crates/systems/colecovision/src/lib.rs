@@ -127,7 +127,7 @@ mod tests {
         // Create 5 sprites on the same scanline (Y=50, adjusted for offset)
         // This should trigger sprite overflow (max 4 per line)
         for i in 0..5 {
-            vdp.write_data(51); // Y position (50 + 1 offset)
+            vdp.write_data(49); // Y position: sprites appear one line below Y, so line 50
             vdp.write_data(i * 20); // X position (spread out to avoid collision)
             vdp.write_data(0); // Pattern
             vdp.write_data(1); // Color
@@ -246,10 +246,10 @@ mod tests {
         system.load_cartridge(vec![0; 0x8000]);
 
         // Write to PSG to enable a tone
-        // ColecoVision PSG is at I/O ports 0xA0-0xA1 (but all ports 0xA0+ work)
-        system.cpu.memory.io_write(0xA0, 0x90); // Channel 0, Volume 0 (max)
-        system.cpu.memory.io_write(0xA0, 0x80 | 0x04); // Channel 0, Tone low bits
-        system.cpu.memory.io_write(0xA0, 0x01); // Tone high bits
+        // ColecoVision PSG is written through I/O ports 0xE0-0xFF (games use 0xFF)
+        system.cpu.memory.io_write(0xFF, 0x90); // Channel 0, Volume 0 (max)
+        system.cpu.memory.io_write(0xFF, 0x80 | 0x04); // Channel 0, Tone low bits
+        system.cpu.memory.io_write(0xFF, 0x01); // Tone high bits
 
         // Generate samples
         let samples = system.get_audio_samples(1000);
@@ -335,13 +335,13 @@ mod tests {
         // Write sprite attribute for sprite 0 (transparent sprite with color 0)
         vdp.write_control(0x00); // Address low
         vdp.write_control(0x7F); // Address high (0x3F00) | write mode
-        vdp.write_data(51); // Y position (50 + 1 offset)
+        vdp.write_data(49); // Y position: sprites appear one line below Y, so line 50
         vdp.write_data(50); // X position
         vdp.write_data(0); // Pattern number
         vdp.write_data(0); // Color 0 (transparent)
 
         // Write sprite attribute for sprite 1 (visible sprite with color 15/white)
-        vdp.write_data(51); // Y position
+        vdp.write_data(49); // Y position
         vdp.write_data(100); // X position (different from sprite 0)
         vdp.write_data(0); // Pattern number
         vdp.write_data(15); // Color 15 (white)
@@ -416,7 +416,7 @@ mod tests {
 
         // Create 3 transparent sprites (color 0) on line 50
         for i in 0..3 {
-            vdp.write_data(51); // Y position (50 + 1 offset)
+            vdp.write_data(49); // Y position: sprites appear one line below Y, so line 50
             vdp.write_data(i * 20); // X position (spread out)
             vdp.write_data(0); // Pattern
             vdp.write_data(0); // Color 0 (transparent)
@@ -477,24 +477,24 @@ mod tests {
         // Manually initialize VDP to Graphics II mode via memory-mapped I/O
         // Write to VDP control port (0xBF) to set up registers
 
-        // Register 0: Mode Control 1 - $00
-        system.cpu.memory.io_write(0xBF, 0x00);
+        // Register 0: Mode Control 1 - $02 (M3 = Graphics II)
+        system.cpu.memory.io_write(0xBF, 0x02);
         system.cpu.memory.io_write(0xBF, 0x80);
 
-        // Register 1: Mode Control 2 - $EA (Graphics II, display on, interrupts)
-        system.cpu.memory.io_write(0xBF, 0xEA);
+        // Register 1: Mode Control 2 - $E2 (16K, display on, interrupts)
+        system.cpu.memory.io_write(0xBF, 0xE2);
         system.cpu.memory.io_write(0xBF, 0x81);
 
         // Register 2: Nametable at $3800
         system.cpu.memory.io_write(0xBF, 0x0E);
         system.cpu.memory.io_write(0xBF, 0x82);
 
-        // Register 3: Color table at $2000
-        system.cpu.memory.io_write(0xBF, 0x80);
+        // Register 3: Color table at $2000, full mask
+        system.cpu.memory.io_write(0xBF, 0xFF);
         system.cpu.memory.io_write(0xBF, 0x83);
 
-        // Register 4: Pattern table at $0000
-        system.cpu.memory.io_write(0xBF, 0x00);
+        // Register 4: Pattern table at $0000, full mask
+        system.cpu.memory.io_write(0xBF, 0x03);
         system.cpu.memory.io_write(0xBF, 0x84);
 
         // Register 7: Backdrop color (black = 1)
@@ -623,24 +623,24 @@ mod tests {
         system.reset();
 
         // Manually initialize VDP to Graphics II mode
-        // Register 0: Mode Control 1
-        system.cpu.memory.io_write(0xBF, 0x00);
+        // Register 0: M3 = Graphics II
+        system.cpu.memory.io_write(0xBF, 0x02);
         system.cpu.memory.io_write(0xBF, 0x80);
 
-        // Register 1: Graphics II, display on
-        system.cpu.memory.io_write(0xBF, 0xEA);
+        // Register 1: 16K, display on, interrupts on
+        system.cpu.memory.io_write(0xBF, 0xE2);
         system.cpu.memory.io_write(0xBF, 0x81);
 
         // Register 2: Nametable at $3800
         system.cpu.memory.io_write(0xBF, 0x0E);
         system.cpu.memory.io_write(0xBF, 0x82);
 
-        // Register 3: Color table at $2000
-        system.cpu.memory.io_write(0xBF, 0x80);
+        // Register 3: Color table at $2000, full mask
+        system.cpu.memory.io_write(0xBF, 0xFF);
         system.cpu.memory.io_write(0xBF, 0x83);
 
-        // Register 4: Pattern table at $0000
-        system.cpu.memory.io_write(0xBF, 0x00);
+        // Register 4: Pattern table at $0000, full mask
+        system.cpu.memory.io_write(0xBF, 0x03);
         system.cpu.memory.io_write(0xBF, 0x84);
 
         // Register 7: Backdrop color
@@ -695,5 +695,118 @@ mod tests {
             "Expected significant non-black pixels, found only {}",
             non_black
         );
+    }
+
+    /// Cartridge whose code starts at $8000, plus a BIOS that jumps there
+    fn system_with_program(program: &[u8]) -> ColecoVisionSystem {
+        let mut bios = vec![0u8; 0x2000];
+        bios[0..3].copy_from_slice(&[0xC3, 0x00, 0x80]); // JP $8000
+        let mut cart = vec![0u8; 0x8000];
+        cart[..program.len()].copy_from_slice(program);
+        let mut system = ColecoVisionSystem::new();
+        system.load_bios(bios);
+        system.load_cartridge(cart);
+        system
+    }
+
+    #[test]
+    fn test_io_port_decoding() {
+        use emu_core::cpu_z80::MemoryZ80;
+        let mut system = system_with_program(&[]);
+        let mem = &mut system.cpu.memory;
+
+        // VDP lives at $A0-$BF: even = data, odd = control. Write $5A to VRAM $0000 via $A0/$A1.
+        mem.io_write(0xA1, 0x00);
+        mem.io_write(0xA1, 0x40);
+        mem.io_write(0xA0, 0x5A);
+        // Read back via the $BE/$BF mirror
+        mem.io_write(0xBF, 0x00);
+        mem.io_write(0xBF, 0x00);
+        assert_eq!(mem.io_read(0xBE), 0x5A);
+
+        // Nothing pressed: both controllers read $FF in either mode
+        mem.io_write(0x80, 0);
+        assert_eq!(mem.io_read(0xFC) & 0x4F, 0x4F);
+        mem.io_write(0xC0, 0);
+        assert_eq!(mem.io_read(0xFF) & 0x4F, 0x4F);
+    }
+
+    #[test]
+    fn test_controller_modes() {
+        use crate::bus::buttons;
+        use emu_core::cpu_z80::MemoryZ80;
+        let mut system = system_with_program(&[]);
+        system.set_controller(1, buttons::UP | buttons::FIRE_LEFT | buttons::FIRE_RIGHT);
+        system.set_keypad(1, 1 << 1); // key 1
+        system.set_controller(2, buttons::RIGHT);
+        let mem = &mut system.cpu.memory;
+
+        // Joystick mode ($C0): up = bit 0, left fire = bit 6, active low
+        mem.io_write(0xC0, 0);
+        assert_eq!(mem.io_read(0xFC) & 0x4F, 0x0E);
+        assert_eq!(mem.io_read(0xFF) & 0x4F, 0x4D); // controller 2: right = bit 1
+
+        // Keypad mode ($80): key 1 = code $D, right fire = bit 6
+        mem.io_write(0x80, 0);
+        assert_eq!(mem.io_read(0xFC) & 0x4F, 0x0D);
+        assert_eq!(mem.io_read(0xFF) & 0x4F, 0x4F);
+    }
+
+    #[test]
+    fn test_ram_mirroring() {
+        use emu_core::cpu_z80::MemoryZ80;
+        let mut system = system_with_program(&[]);
+        system.cpu.memory.write(0x7FFF, 0xA5);
+        assert_eq!(system.cpu.memory.read(0x63FF), 0xA5);
+        assert_eq!(system.cpu.memory.read(0x6BFF), 0xA5);
+    }
+
+    #[test]
+    fn test_vdp_interrupt_is_edge_triggered_nmi() {
+        use emu_core::cpu_z80::MemoryZ80;
+        // Program: enable VDP interrupts, then spin. NMI handler at $0066 counts in RAM
+        // but does NOT read VDP status, so only one NMI may happen (no new edge).
+        let program = [
+            0x3E, 0xE0, 0xD3, 0xBF, 0x3E, 0x81, 0xD3, 0xBF, // R1 = $E0 (display, IE)
+            0x18, 0xFE, // JR $
+        ];
+        let mut system = system_with_program(&program);
+        // NMI handler in BIOS: INC (HL) with HL=$6000 set via LD HL; RETN
+        let mut bios = system.cpu.memory.bios.clone();
+        bios[0..6].copy_from_slice(&[0x21, 0x00, 0x60, 0xC3, 0x00, 0x80]); // LD HL,$6000; JP $8000
+        bios[0x66..0x69].copy_from_slice(&[0x34, 0xED, 0x45]); // INC (HL); RETN
+        system.load_bios(bios);
+
+        for _ in 0..5 {
+            system.step_frame().unwrap();
+        }
+        assert_eq!(
+            system.cpu.memory.read(0x6000),
+            1,
+            "level stays high: one NMI only"
+        );
+
+        // Acknowledging (status read) re-arms the edge: next frame raises another NMI
+        system.cpu.memory.io_read(0xBF);
+        system.step_frame().unwrap();
+        assert_eq!(system.cpu.memory.read(0x6000), 2);
+    }
+
+    #[test]
+    fn test_megacart_banking() {
+        use emu_core::cpu_z80::MemoryZ80;
+        // 128KB MegaCart: 8 banks of 16KB, each tagged with its number
+        let mut rom = vec![0u8; 0x20000];
+        for bank in 0..8 {
+            rom[bank * 0x4000] = bank as u8;
+        }
+        let mut system = ColecoVisionSystem::new();
+        system.load_cartridge(rom);
+        let mem = &system.cpu.memory;
+        assert_eq!(mem.read(0x8000), 7, "last bank fixed at $8000");
+        assert_eq!(mem.read(0xC000), 0);
+        mem.read(0xFFC3);
+        assert_eq!(mem.read(0xC000), 3);
+        assert_eq!(mem.read(0x8000), 7);
     }
 }

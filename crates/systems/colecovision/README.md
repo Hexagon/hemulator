@@ -39,20 +39,31 @@ The ColecoVision (1982) is a second-generation home video game console.
 
 ```
 0x0000-0x1FFF  BIOS ROM (8 KB)
-0x2000-0x5FFF  Expansion/Unused
-0x6000-0x63FF  RAM (1 KB, mirrored to 0x73FF)
-0x7400-0x7FFF  Expansion/Unused
-0x8000-0xFFFF  Cartridge ROM (up to 32 KB)
+0x2000-0x5FFF  Expansion port (open bus)
+0x6000-0x7FFF  RAM (1 KB, mirrored 8 times)
+0x8000-0xFFFF  Cartridge ROM (32 KB; larger ROMs use the MegaCart mapper)
 ```
+
+MegaCart (ROMs > 32 KB): the last 16 KB bank is fixed at 0x8000-0xBFFF and
+0xC000-0xFFFF is switched by accessing 0xFFC0-0xFFFF (bank = address & 0x3F).
 
 ### I/O Ports
 
+Ports are decoded on A7-A5 only, so each function is mirrored across 32 ports:
+
 ```
-0xA0-0xA1  SN76489 PSG (write only)
-0xBE       VDP Data (read/write)
-0xBF       VDP Control/Status (read/write)
-0xE0-0xFF  Controller ports
+0x80-0x9F  write: select keypad mode (both controllers)
+0xA0-0xBF  TMS9918A VDP (even = data, odd = control/status)
+0xC0-0xDF  write: select joystick mode (both controllers)
+0xE0-0xFF  write: SN76489 PSG
+0xE0-0xFF  read:  controller 1 (A1=0, e.g. 0xFC) / controller 2 (A1=1, e.g. 0xFF)
 ```
+
+### Interrupts
+
+The VDP /INT output is wired to the Z80 **/NMI** pin (not /INT). NMI is
+edge-triggered: a new NMI only happens after the program reads the VDP status
+register (clearing the frame flag) and the next frame sets it again.
 
 ## Implementation Details
 
@@ -110,50 +121,23 @@ The ColecoVision has a unique controller design with:
 
 ### Controller Mapping
 
-The emulator maps ColecoVision controllers to keyboard controls for 2 players:
+- **Joystick and fire buttons**: the Player 1 / Player 2 key mappings (A = left fire, B = right fire)
+- **Keypad (Player 1)**: number row 0-9, `-` = `*`, `=` = `#`
 
-#### Player 1
-- **Joystick**: Arrow Keys (Up/Down/Left/Right)
-- **Fire Button A** (left side): Left Shift
-- **Fire Button B** (right side): Enter
-- **Numeric Keypad**:
-  - Keys 1,2,3: Number keys 1,2,3
-  - Keys 4,5,6: Q,W,E
-  - Keys 7,8,9: A,S,D
-  - Keys *,0,#: Z,X,C
+### Controller Port Format
 
-#### Player 2
-- **Joystick**: I/J/K/L (I=Up, K=Down, J=Left, L=Right)
-- **Fire Button A** (left side): Right Shift
-- **Fire Button B** (right side): P
-- **Numeric Keypad**:
-  - Keys 1,2,3: Number keys 7,8,9
-  - Keys 4,5,6: U,Y,O
-  - Keys 7,8,9: G,H,B
-  - Keys *,0,#: N,M,Comma
-
-**Note**: The keypad layout mirrors the physical ColecoVision controller's 3x4 grid arrangement arranged around the right side of the keyboard, avoiding conflicts with joystick directions.
-
-### Controller State Format
-
-The controller uses an 8-bit state format:
-- **Bit 0**: Fire Button A
-- **Bit 1**: Fire Button B
-- **Bit 2**: Select (unused, for compatibility)
-- **Bit 3**: Start (unused, for compatibility)
-- **Bit 4**: Joystick Up
-- **Bit 5**: Joystick Down
-- **Bit 6**: Joystick Left
-- **Bit 7**: Joystick Right
-
-The 12-key numeric keypad is read separately from the main controller state in the actual hardware. Full keypad support requires additional implementation in the emulation core.
+Reads are active low. In joystick mode (after a write to 0xC0-0xDF): bit 0 up,
+bit 1 right, bit 2 down, bit 3 left, bit 6 left fire. In keypad mode (after a
+write to 0x80-0x9F): bits 0-3 hold the key code (0=$A, 1=$D, 2=$7, 3=$C, 4=$2,
+5=$3, 6=$E, 7=$5, 8=$1, 9=$B, *=$9, #=$6, none=$F) and bit 6 is the right fire
+button. Several pressed keys wire-AND their codes like the real hardware.
 
 ## Known Limitations
 
 - No expansion module support (e.g., Super Game Module)
 - No tape/disk drive support
 - Controllers limited to standard joystick (no Super Action Controllers, spinners, etc.)
-- Numeric keypad (12 keys) not fully implemented - only joystick and fire buttons currently functional
+- Player 2 keypad is not mapped in the frontend
 
 ## Recent Improvements
 

@@ -2,21 +2,102 @@
 //!
 //! Memory map:
 //! - 0x0000-0x1FFF: BIOS ROM (8KB)
-//! - 0x6000-0x63FF: RAM (1KB, mirrored to 0x73FF)
-//! - 0x8000-0xFFFF: Cartridge ROM (up to 32KB)
+//! - 0x2000-0x5FFF: Expansion port (open bus)
+//! - 0x6000-0x7FFF: RAM (1KB, mirrored 8 times)
+//! - 0x8000-0xFFFF: Cartridge ROM (32KB; larger ROMs use the MegaCart mapper)
 //!
-//! I/O ports:
-//! - 0xBE: VDP data
-//! - 0xBF: VDP control/status
-//! - 0xA0-0xA1: PSG
-//! - 0xE0-0xFF: Controller ports
+//! I/O ports are decoded on A7-A5 only (A0/A1 select within a range):
+//! - 0x80-0x9F (write): select keypad mode for both controllers
+//! - 0xA0-0xBF: TMS9918A VDP (even = data, odd = control/status)
+//! - 0xC0-0xDF (write): select joystick mode for both controllers
+//! - 0xE0-0xFF (write): SN76489 PSG
+//! - 0xE0-0xFF (read): controller 1 (A1=0, e.g. 0xFC) / controller 2 (A1=1, e.g. 0xFF)
 
 use crate::psg::ColecoVisionPsg;
 use emu_core::cpu_z80::MemoryZ80;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::tms9918a::Tms9918a;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+/// Keypad key codes as seen on the controller data lines (active low, bits 0-3),
+/// indexed by key: 0-9, then `*` (10) and `#` (11).
+const KEYPAD_CODES: [u8; 12] = [
+    0x0A, // 0
+    0x0D, // 1
+    0x07, // 2
+    0x0C, // 3
+    0x02, // 4
+    0x03, // 5
+    0x0E, // 6
+    0x05, // 7
+    0x01, // 8
+    0x0B, // 9
+    0x09, // *
+    0x06, // #
+];
+
+/// Bit positions of the GUI controller byte passed to [`ColecoVisionMemory::set_controller`]
+pub mod buttons {
+    /// Left fire button
+    pub const FIRE_LEFT: u8 = 0x01;
+    /// Right fire button
+    pub const FIRE_RIGHT: u8 = 0x02;
+    /// Joystick up
+    pub const UP: u8 = 0x10;
+    /// Joystick down
+    pub const DOWN: u8 = 0x20;
+    /// Joystick left
+    pub const LEFT: u8 = 0x40;
+    /// Joystick right
+    pub const RIGHT: u8 = 0x80;
+}
+
+/// One hand controller: joystick, two fire buttons and a 12-key keypad
+#[derive(Clone, Copy, Default)]
+struct Controller {
+    /// Pressed buttons (see [`buttons`]), active high
+    buttons: u8,
+    /// Pressed keypad keys, bit n = key n (0-9, 10 = `*`, 11 = `#`), active high
+    keypad: u16,
+}
+
+impl Controller {
+    /// Value read from the controller port in the selected mode (active low)
+    fn read(&self, keypad_mode: bool) -> u8 {
+        let mut value = 0xFF;
+        if keypad_mode {
+            // Each key pulls its own combination of lines low; several keys wire-AND
+            let mut code = 0x0F;
+            for (key, &key_code) in KEYPAD_CODES.iter().enumerate() {
+                if self.keypad & (1 << key) != 0 {
+                    code &= key_code;
+                }
+            }
+            value = (value & 0xF0) | code;
+            if self.buttons & buttons::FIRE_RIGHT != 0 {
+                value &= !0x40;
+            }
+        } else {
+            if self.buttons & buttons::UP != 0 {
+                value &= !0x01;
+            }
+            if self.buttons & buttons::RIGHT != 0 {
+                value &= !0x02;
+            }
+            if self.buttons & buttons::DOWN != 0 {
+                value &= !0x04;
+            }
+            if self.buttons & buttons::LEFT != 0 {
+                value &= !0x08;
+            }
+            if self.buttons & buttons::FIRE_LEFT != 0 {
+                value &= !0x40;
+            }
+        }
+        value
+    }
+}
 
 /// ColecoVision memory bus
 pub struct ColecoVisionMemory {
@@ -29,13 +110,18 @@ pub struct ColecoVisionMemory {
     // Cartridge ROM
     pub(crate) rom: Vec<u8>,
 
+    /// MegaCart: selected 16KB bank at 0xC000-0xFFFF (only for ROMs > 32KB).
+    /// Bank switching is triggered by *reads* of 0xFFC0-0xFFFF, hence a Cell.
+    mega_bank: Cell<usize>,
+
     // Shared components
     vdp: Rc<RefCell<Tms9918a>>,
     psg: Rc<RefCell<ColecoVisionPsg>>,
 
-    // Controller state
-    controller1: u8,
-    controller2: u8,
+    // Controllers
+    controllers: [Controller; 2],
+    /// Controller mode: true = keypad/right fire, false = joystick/left fire
+    keypad_mode: bool,
 }
 
 impl ColecoVisionMemory {
@@ -50,27 +136,64 @@ impl ColecoVisionMemory {
             bios,
             ram: [0; 0x400],
             rom,
+            mega_bank: Cell::new(0),
             vdp,
             psg,
-            controller1: 0xFF,
-            controller2: 0xFF,
+            controllers: [Controller::default(); 2],
+            keypad_mode: false,
         }
     }
 
-    /// Set controller 1 state
-    pub fn set_controller1(&mut self, state: u8) {
-        self.controller1 = state;
+    /// Set joystick/fire button state for a controller (0 or 1), see [`buttons`]
+    pub fn set_controller(&mut self, index: usize, state: u8) {
+        if let Some(c) = self.controllers.get_mut(index) {
+            c.buttons = state;
+        }
     }
 
-    /// Set controller 2 state
-    pub fn set_controller2(&mut self, state: u8) {
-        self.controller2 = state;
+    /// Set pressed keypad keys for a controller (0 or 1): bit n = key n (0-9, 10 = `*`, 11 = `#`)
+    pub fn set_keypad(&mut self, index: usize, keys: u16) {
+        if let Some(c) = self.controllers.get_mut(index) {
+            c.keypad = keys;
+        }
+    }
+
+    /// True if the cartridge uses the MegaCart bank-switching scheme
+    fn is_megacart(&self) -> bool {
+        self.rom.len() > 0x8000
+    }
+
+    /// Number of 16KB banks in the cartridge
+    fn bank_count(&self) -> usize {
+        self.rom.len().div_ceil(0x4000).max(1)
+    }
+
+    fn read_cartridge(&self, addr: u16) -> u8 {
+        let offset = if self.is_megacart() {
+            let banks = self.bank_count();
+            if addr < 0xC000 {
+                // Fixed: last 16KB bank
+                (banks - 1) * 0x4000 + (addr as usize - 0x8000)
+            } else {
+                if addr >= 0xFFC0 {
+                    // Reading 0xFFC0-0xFFFF selects the bank (power-of-two sized ROMs)
+                    let mask = banks.next_power_of_two() - 1;
+                    self.mega_bank.set(((addr as usize & 0x3F) & mask) % banks);
+                }
+                self.mega_bank.get() * 0x4000 + (addr as usize - 0xC000)
+            }
+        } else {
+            addr as usize - 0x8000
+        };
+        self.rom.get(offset).copied().unwrap_or(0xFF)
     }
 
     /// Get memory state for save state
     pub fn get_state(&self) -> serde_json::Value {
         serde_json::json!({
             "ram": self.ram.to_vec(),
+            "keypad_mode": self.keypad_mode,
+            "mega_bank": self.mega_bank.get(),
         })
     }
 
@@ -86,6 +209,12 @@ impl ColecoVisionMemory {
                 }
             }
         }
+        if let Some(mode) = state.get("keypad_mode").and_then(|v| v.as_bool()) {
+            self.keypad_mode = mode;
+        }
+        if let Some(bank) = state.get("mega_bank").and_then(|v| v.as_u64()) {
+            self.mega_bank.set(bank as usize);
+        }
 
         Ok(())
     }
@@ -94,56 +223,38 @@ impl ColecoVisionMemory {
 impl MemoryZ80 for ColecoVisionMemory {
     fn read(&self, addr: u16) -> u8 {
         match addr {
-            // BIOS ROM (8KB)
-            0x0000..=0x1FFF => {
-                let index = (addr & 0x1FFF) as usize;
-                if index < self.bios.len() {
-                    self.bios[index]
-                } else {
-                    0xFF
-                }
-            }
-            // RAM (1KB, mirrored to 0x73FF)
-            0x6000..=0x73FF => self.ram[(addr & 0x3FF) as usize],
-            // Cartridge ROM (up to 32KB)
-            0x8000..=0xFFFF => {
-                let index = (addr - 0x8000) as usize;
-                if index < self.rom.len() {
-                    self.rom[index]
-                } else {
-                    0xFF
-                }
-            }
-            // Unmapped
+            0x0000..=0x1FFF => self.bios.get(addr as usize).copied().unwrap_or(0xFF),
+            0x6000..=0x7FFF => self.ram[(addr & 0x3FF) as usize],
+            0x8000..=0xFFFF => self.read_cartridge(addr),
+            // Expansion port: open bus
             _ => 0xFF,
         }
     }
 
     fn write(&mut self, addr: u16, value: u8) {
         match addr {
-            // BIOS ROM (read-only)
-            0x0000..=0x1FFF => {}
-            // RAM (1KB, mirrored to 0x73FF)
-            0x6000..=0x73FF => {
-                self.ram[(addr & 0x3FF) as usize] = value;
+            0x6000..=0x7FFF => self.ram[(addr & 0x3FF) as usize] = value,
+            // MegaCart also switches banks on writes to 0xFFC0-0xFFFF
+            0xFFC0..=0xFFFF if self.is_megacart() => {
+                let _ = self.read_cartridge(addr);
             }
-            // Cartridge ROM (read-only)
-            0x8000..=0xFFFF => {}
-            // Unmapped
             _ => {}
         }
     }
 
     fn io_read(&mut self, port: u8) -> u8 {
-        match port {
-            // VDP data port
-            0xBE => self.vdp.borrow_mut().read_data(),
-            // VDP status port
-            0xBF => self.vdp.borrow_mut().read_status(),
-            // Controller port 1
-            0xFC => self.controller1,
-            // Controller port 2
-            0xFF => self.controller2,
+        match port & 0xE0 {
+            0xA0 => {
+                if port & 1 == 0 {
+                    self.vdp.borrow_mut().read_data()
+                } else {
+                    self.vdp.borrow_mut().read_status()
+                }
+            }
+            0xE0 => {
+                let index = ((port >> 1) & 1) as usize;
+                self.controllers[index].read(self.keypad_mode)
+            }
             _ => {
                 log(LogCategory::Bus, LogLevel::Debug, || {
                     format!("ColecoVision: Read from unmapped port ${:02X}", port)
@@ -154,13 +265,17 @@ impl MemoryZ80 for ColecoVisionMemory {
     }
 
     fn io_write(&mut self, port: u8, value: u8) {
-        match port {
-            // VDP data port
-            0xBE => self.vdp.borrow_mut().write_data(value),
-            // VDP control port
-            0xBF => self.vdp.borrow_mut().write_control(value),
-            // PSG (both 0xA0 and 0xA1 map to PSG)
-            0xA0 | 0xA1 => self.psg.borrow_mut().write(value),
+        match port & 0xE0 {
+            0x80 => self.keypad_mode = true,
+            0xA0 => {
+                if port & 1 == 0 {
+                    self.vdp.borrow_mut().write_data(value)
+                } else {
+                    self.vdp.borrow_mut().write_control(value)
+                }
+            }
+            0xC0 => self.keypad_mode = false,
+            0xE0 => self.psg.borrow_mut().write(value),
             _ => {
                 log(LogCategory::Bus, LogLevel::Debug, || {
                     format!(

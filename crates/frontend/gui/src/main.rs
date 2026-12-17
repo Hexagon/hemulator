@@ -1433,6 +1433,29 @@ fn get_gw_controller_state(window: &dyn WindowBackend) -> u16 {
     state
 }
 
+/// Get ColecoVision keypad state for player 1 (bit n = key n, 10 = `*`, 11 = `#`)
+///
+/// Keys 0-9 on the number row, `-` = `*` and `=` = `#`.
+fn get_colecovision_keypad_state(window: &dyn WindowBackend) -> u16 {
+    const KEYS: [(Key, u16); 12] = [
+        (Key::Key0, 0),
+        (Key::Key1, 1),
+        (Key::Key2, 2),
+        (Key::Key3, 3),
+        (Key::Key4, 4),
+        (Key::Key5, 5),
+        (Key::Key6, 6),
+        (Key::Key7, 7),
+        (Key::Key8, 8),
+        (Key::Key9, 9),
+        (Key::Minus, 10),
+        (Key::Equals, 11),
+    ];
+    KEYS.iter()
+        .filter(|(key, _)| window.is_key_down(*key))
+        .fold(0, |state, (_, bit)| state | (1 << bit))
+}
+
 /// Get ColecoVision controller state from current keyboard state (8-bit)
 ///
 /// ColecoVision controller layout:
@@ -1442,9 +1465,7 @@ fn get_gw_controller_state(window: &dyn WindowBackend) -> u16 {
 /// - Start: bit 3
 /// - Select: bit 2
 ///
-/// Note: The ColecoVision hardware also has a 12-key numeric keypad (0-9, *, #)
-/// which is read separately from the main controller state. For now, this function
-/// only handles the joystick and fire buttons.
+/// The 12-key numeric keypad is read separately, see [`get_colecovision_keypad_state`].
 ///
 /// Player 1 mapping (Problem statement: Arrow keys for joystick, Left Shift and Enter for buttons A and B):
 /// - Arrow Keys: Joystick directions
@@ -4442,6 +4463,7 @@ fn main() {
                     get_colecovision_controller_state(&window, &settings.input.player1);
                 let coleco_p2_state =
                     get_colecovision_controller_state(&window, &settings.input.player2);
+                let coleco_keypad = get_colecovision_keypad_state(&window);
 
                 match &mut sys {
                     EmulatorSystem::SNES(s) => s.set_controller(0, snes_state),
@@ -4450,6 +4472,7 @@ fn main() {
                     EmulatorSystem::ColecoVision(s) => {
                         s.set_controller(1, coleco_p1_state);
                         s.set_controller(2, coleco_p2_state);
+                        s.set_keypad(1, coleco_keypad);
                     }
                     _ => sys.set_controller(0, controller_state),
                 }
@@ -8964,6 +8987,7 @@ fn main() {
                     get_colecovision_controller_state(&egui_backend, &settings.input.player1);
                 let coleco_p2_state =
                     get_colecovision_controller_state(&egui_backend, &settings.input.player2);
+                let coleco_keypad = get_colecovision_keypad_state(&egui_backend);
 
                 match &mut sys {
                     EmulatorSystem::SNES(s) => s.set_controller(0, snes_state),
@@ -8973,6 +8997,7 @@ fn main() {
                         // Set both players for ColecoVision
                         s.set_controller(1, coleco_p1_state);
                         s.set_controller(2, coleco_p2_state);
+                        s.set_keypad(1, coleco_keypad);
                     }
                     _ => sys.set_controller(0, controller_state),
                 }

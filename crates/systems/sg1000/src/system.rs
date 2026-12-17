@@ -184,14 +184,11 @@ impl System for Sg1000System {
                 (cycles_this_frame as u64 * total_scanlines / target_cycles) % total_scanlines;
             self.vdp.borrow_mut().set_scanline(current_scanline as u16);
 
-            // Check for VDP interrupt (don't clear it here - the game will clear it by reading status)
-            if self.vdp.borrow().frame_interrupt_pending() {
+            // VDP /INT is level-triggered on the Z80 /INT pin (cleared by reading VDP status)
+            if self.vdp.borrow().interrupt_line() {
                 self.cpu.interrupt(0xFF);
             }
         }
-
-        // Render the full frame once at the end
-        self.vdp.borrow_mut().render_frame();
 
         Ok(self.vdp.borrow().get_frame().clone())
     }
