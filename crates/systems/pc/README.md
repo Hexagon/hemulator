@@ -64,7 +64,8 @@ All fonts include complete CP437 (Code Page 437) character set with:
 ### What's Missing
 
 - ⏳ **Audio**: PC speaker tone generation not implemented (PIT channel 2 tracks frequency/state but audio output not connected)
-- ⏳ **Serial/Parallel**: No COM/LPT port support
+- ⏳ **Parallel**: No LPT port support
+- ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1
 - ⏳ **INT 21h**: DOS API functions are mostly stubs
 
 ## Architecture
@@ -114,6 +115,23 @@ split screen, Windows drivers) display correctly.
   AH=13h and AH=1Ah.
 - CPU writes are also mirrored into the flat buffer so text-reading tools
   (inspector, tests) keep working.
+
+### Serial ports
+
+`serial.rs` puts a 16550A (`emu_core::uart_8250::Uart8250`) at 3F8h (COM1,
+IRQ 4) and 2F8h (COM2, IRQ 3). As on the IBM adapter the interrupt reaches the
+8259 only while MCR OUT2 is set. Characters are clocked at the programmed
+baud rate and frame format, so drivers see real transmit/receive timing.
+
+A Microsoft serial mouse (`emu_core::serial_mouse::SerialMouse`) is plugged
+into COM1. It is powered by DTR and RTS and answers a reset (RTS raised) with
+`M`, then sends 3-byte packets at 1200 baud 7N1, which is what Windows 3.1 and
+CTMOUSE expect. Host input goes through `PcSystem::mouse_motion` and
+`PcSystem::mouse_buttons`, which also feed the built-in INT 33h driver.
+
+INT 14h is implemented on top of the UART (init with divisor and line
+format, transmit/receive with the DSR/CTS handshake and the BDA timeout at
+40:7C, status). The BIOS data area lists both ports.
 
 ### Component Structure
 
@@ -376,7 +394,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#pcdos-ibm-pcxt) f
 - INT 21h (DOS API) is partially implemented (character I/O works; file operations are stubs)
 - Frame-based timing (not cycle-accurate)
 - PC speaker audio output not implemented (PIT channel 2 tracks frequency/state but audio generation not connected to frontend)
-- No serial/parallel ports
+- No parallel ports. Serial ports have no parity/framing error injection; the GUI does not yet pass the host mouse to the serial mouse
 - Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR. Not yet: hardware task switching, limit checks on ordinary memory operands, paging, virtual-8086 mode, 32-bit default segments, I/O permission bitmap, LOADALL
 - VGA (adapter type VGA) uses the planar `emu_core::vga` chip; horizontal pel panning, preset row scan and the monochrome underline are not rendered. The CGA and EGA adapter types still use a flat video buffer
 
@@ -421,12 +439,12 @@ For detailed implementation plans, see the [8086 CPU Reference](https://hemulato
 
 **Medium Term**:
 - More complete DOS compatibility
-- Serial/parallel ports (COM/LPT)
+- Parallel ports (LPT)
 
 **Long Term**:
 - EMS/XMS memory
-- Mouse support
-- Windows 3.1: planar VGA, serial mouse, then paging/V86 for enhanced mode
+- GUI mouse capture for the serial / INT 33h mouse
+- Windows 3.1: standard mode, then paging/V86 for enhanced mode
 
 ## Contributing
 
@@ -453,6 +471,9 @@ When adding PC features:
 - **IBM VGA Technical Reference** (PS/2 Hardware Interface Technical Reference, Video Subsystem): registers, memory organization, BIOS mode parameter tables
 - **FreeVGA project** (http://www.osdever.net/FreeVGA/vga/vga.htm): sequencer, graphics controller, CRTC and attribute controller details
 - **Richard F. Ferraro, Programmer's Guide to the EGA, VGA and Super VGA Cards**: write/read modes, latches, default palettes
+- **National Semiconductor PC16550D** UART with FIFOs data sheet; **INS8250/NS16450** data sheets: registers, interrupt priorities, FIFO trigger and timeout
+- **IBM PC/AT Technical Reference**, Serial/Parallel Adapter (OUT2 interrupt gating) and BIOS listing (INT 14h)
+- **Microsoft Mouse Programmer's Reference**: serial mouse protocol (power from DTR/RTS, `M` identification, 3-byte packets)
 
 ## License
 

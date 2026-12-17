@@ -32,7 +32,9 @@ pub mod pic_8259;
 pub mod ppu;
 pub mod renderer;
 pub mod rtc_mc146818;
+pub mod serial_mouse;
 pub mod tms9918a;
+pub mod uart_8250;
 pub mod vga;
 pub mod types {
     use serde::{Deserialize, Serialize};

@@ -96,6 +96,8 @@ pub struct PcCpu {
     /// True while a BIOS service runs from its ROM stub (interrupts may be
     /// re-enabled while it waits, as a real BIOS does)
     hle_from_stub: bool,
+    /// INT 14h wait deadline (BDA timer ticks) while polling a UART
+    serial_deadline: Option<u32>,
 }
 
 impl PcCpu {
@@ -152,6 +154,7 @@ impl PcCpu {
         Self {
             cpu,
             hle_from_stub: false,
+            serial_deadline: None,
         }
     }
 
@@ -579,9 +582,9 @@ impl PcCpu {
         // Bit 0: Floppy drives installed
         // Bits 4-5: Initial video mode (10=CGA 80x25)
         // Bits 6-7: Number of floppy drives - 1
-        // Bits 9-11: Number of serial ports (1)
+        // Bits 9-11: Number of serial ports (2)
         // Bits 14-15: Number of parallel printers (1)
-        let equipment_word: u16 = 0b0100_0010_0010_0001; // LPT1, COM1, Floppy, CGA
+        let equipment_word: u16 = 0b0100_0100_0010_0001; // LPT1, COM1+2, Floppy, CGA
         self.cpu.memory.write(0x410, (equipment_word & 0xFF) as u8);
         self.cpu
             .memory
@@ -656,6 +659,11 @@ impl PcCpu {
         self.cpu.memory.write(0x46D, 0x00);
         self.cpu.memory.write(0x46E, 0x00);
         self.cpu.memory.write(0x46F, 0x00);
+
+        // Serial port timeouts at 0x0040:0x007C (seconds, COM1-COM4)
+        for i in 0..4 {
+            self.cpu.memory.write(0x47C + i, 0x01);
+        }
 
         // Midnight flag at 0x0040:0x0070
         self.cpu.memory.write(0x470, 0x00);
@@ -2584,8 +2592,8 @@ impl PcCpu {
         // Bit 8: DMA installed (0 = yes, 1 = no) - we say no
         // equipment_flags |= 0b0000_0001_0000_0000; // Not set (DMA present)
 
-        // Bits 9-11: Number of serial ports (1 port)
-        equipment_flags |= 0b0000_0010_0000_0000;
+        // Bits 9-11: Number of serial ports (COM1 and COM2)
+        equipment_flags |= 0b0000_0100_0000_0000;
 
         // Bit 12: Game adapter - not installed
         // equipment_flags |= 0b0001_0000_0000_0000; // Not set
@@ -4930,50 +4938,119 @@ impl PcCpu {
     /// Handle INT 14h - Serial Port Services
     #[allow(dead_code)] // Called dynamically based on interrupt number
     fn handle_int14h(&mut self) -> u32 {
-        // Skip the INT 14h instruction (2 bytes: 0xCD 0x14)
+        // Skip the INT 14h instruction / HLE trap (2 bytes)
         self.cpu.ip = self.cpu.ip.wrapping_add(2);
 
-        // Get function code from AH register
         let ah = ((self.cpu.ax >> 8) & 0xFF) as u8;
-
-        // Log stub call
-        self.log_stub_interrupt(0x14, Some(ah), "Serial Port Services (stub)");
+        let al = self.cpu.ax as u8;
+        let index = self.cpu.dx as u16;
+        let base = if index < 4 {
+            self.read_word_linear(0x400 + index as u32 * 2)
+        } else {
+            0
+        };
+        if base == 0 {
+            // Port not installed: report a timeout
+            self.cpu.ax = (self.cpu.ax & 0xFFFF_00FF) | 0x8000;
+            return 51;
+        }
+        let set_ax = |cpu: &mut Self, ah: u8, al: u8| {
+            cpu.cpu.ax = (cpu.cpu.ax & 0xFFFF_0000) | ((ah as u32) << 8) | al as u32;
+        };
 
         match ah {
             0x00 => {
-                // Initialize serial port
-                // AL = port parameters (baud rate, parity, stop bits, word length)
-                // DX = port number (0-3)
-                // Returns: AH = line status, AL = modem status
-                self.cpu.ax = 0x0000u32; // Success
+                // Initialize: AL bits 7-5 baud, 4-3 parity, 2 stop, 1-0 length
+                const DIVISORS: [u16; 8] = [1047, 768, 384, 192, 96, 48, 24, 12];
+                let divisor = DIVISORS[(al >> 5) as usize];
+                self.io_out(base + 3, 0x80);
+                self.io_out(base, divisor as u8);
+                self.io_out(base + 1, (divisor >> 8) as u8);
+                self.io_out(base + 3, al & 0x1F);
+                self.io_out(base + 1, 0x00);
+                let (lsr, msr) = (self.io_in(base + 5), self.io_in(base + 6));
+                set_ax(self, lsr, msr);
                 51
             }
             0x01 => {
-                // Transmit character
-                // AL = character to send, DX = port number
-                // Returns: AH = status (bit 7 = timeout if set)
-                self.cpu.ax &= 0x00FF; // AH = 0 (success)
+                // Transmit AL: raise DTR+RTS, wait for DSR+CTS, then THRE
+                self.io_out(base + 4, 0x03);
+                let msr = self.io_in(base + 6);
+                let lsr = self.io_in(base + 5);
+                let ready = msr & 0x30 == 0x30 && lsr & 0x20 != 0;
+                if let Some(cycles) = self.serial_wait(index, ready) {
+                    return cycles;
+                }
+                if ready {
+                    self.io_out(base, al);
+                    set_ax(self, lsr & 0x7F, al);
+                } else {
+                    set_ax(self, lsr | 0x80, al);
+                }
                 51
             }
             0x02 => {
-                // Receive character
-                // DX = port number
-                // Returns: AH = status, AL = received character
-                self.cpu.ax = 0x0000u32; // No data available
+                // Receive: raise DTR, wait for DSR, then data ready
+                self.io_out(base + 4, 0x01);
+                let msr = self.io_in(base + 6);
+                let lsr = self.io_in(base + 5);
+                let ready = msr & 0x20 != 0 && lsr & 0x01 != 0;
+                if let Some(cycles) = self.serial_wait(index, ready) {
+                    return cycles;
+                }
+                if ready {
+                    let byte = self.io_in(base);
+                    set_ax(self, lsr & 0x1E, byte);
+                } else {
+                    set_ax(self, lsr | 0x80, al);
+                }
                 51
             }
             0x03 => {
-                // Get port status
-                // DX = port number
-                // Returns: AH = line status, AL = modem status
-                self.cpu.ax = 0x0000u32;
+                let (lsr, msr) = (self.io_in(base + 5), self.io_in(base + 6));
+                set_ax(self, lsr, msr);
                 51
             }
             _ => {
-                // Unsupported function
+                self.log_stub_interrupt(0x14, Some(ah), "Serial Port Services (unsupported)");
                 51
             }
         }
+    }
+
+    fn io_in(&mut self, port: u16) -> u8 {
+        self.cpu.memory.io_read(port)
+    }
+
+    fn io_out(&mut self, port: u16, value: u8) {
+        self.cpu.memory.io_write(port, value);
+    }
+
+    /// Poll-with-timeout helper for INT 14h. Returns `Some(cycles)` when the
+    /// call must be re-executed (still waiting) and `None` when the caller
+    /// should finish, ready or timed out. Like the AT BIOS the wait runs
+    /// with interrupts enabled; the timeout is the BDA byte at 0x47C+port in
+    /// seconds (approximated with timer ticks). The inline fallback (no ROM
+    /// stub) cannot wait and times out at once.
+    fn serial_wait(&mut self, index: u16, ready: bool) -> Option<u32> {
+        // TODO: the inline fallback (no ROM stub) times out at once
+        if ready || !self.hle_from_stub {
+            self.serial_deadline = None;
+            return None;
+        }
+        let ticks =
+            self.read_word_linear(0x46C) as u32 | (self.read_word_linear(0x46E) as u32) << 16;
+        let deadline = *self.serial_deadline.get_or_insert_with(|| {
+            let secs = self.cpu.memory.read(0x47C + index as u32).max(1) as u32;
+            ticks.wrapping_add(secs * 18 + 1)
+        });
+        if ticks.wrapping_sub(deadline) as i32 >= 0 {
+            self.serial_deadline = None;
+            return None;
+        }
+        self.cpu.ip = self.cpu.ip.wrapping_sub(2);
+        self.cpu.flags |= 0x0200;
+        Some(51)
     }
 
     /// Handle INT 17h - Printer Services

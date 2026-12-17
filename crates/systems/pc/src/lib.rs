@@ -15,6 +15,7 @@ mod font; // Shared IBM PC ROM font data
 mod keyboard;
 mod mouse; // Microsoft Mouse Driver (INT 33h)
 mod pit; // Programmable Interval Timer (8253/8254)
+mod serial; // COM ports (16550A UARTs) and the serial mouse
 mod vga_bios; // VGA BIOS mode tables and mode set
 mod vga_int10; // INT 10h services for the VGA
 mod video;
@@ -231,6 +232,31 @@ impl PcSystem {
     }
 
     /// Handle keyboard input (called by GUI)
+    /// Host mouse movement in mickeys (dy positive = down). Feeds both the
+    /// serial mouse on COM1 and the built-in INT 33h driver.
+    // TODO: the GUI does not capture the host mouse and call this yet
+    pub fn mouse_motion(&mut self, dx: i32, dy: i32) {
+        let bus = self.cpu.bus_mut();
+        if let Some(m) = bus.serial[0].mouse_mut() {
+            m.motion(dx, dy);
+        }
+        bus.mouse
+            .update_position_delta(dx.clamp(-4096, 4096) as i16, dy.clamp(-4096, 4096) as i16);
+    }
+
+    /// Host mouse button state
+    pub fn mouse_buttons(&mut self, left: bool, right: bool, middle: bool) {
+        let bus = self.cpu.bus_mut();
+        if let Some(m) = bus.serial[0].mouse_mut() {
+            m.buttons(left, right, middle);
+        }
+        bus.mouse.update_buttons(mouse::MouseButtons {
+            left,
+            right,
+            middle,
+        });
+    }
+
     pub fn key_press(&mut self, scancode: u8) {
         if self.boot_started && self.cpu.bios_installed() {
             // Through the 8042: IRQ 1 -> INT 09h (hookable) -> BIOS buffer
@@ -3411,5 +3437,129 @@ mod vga_tests {
         let a = 0xF0000 + bp as u32 + 0x41 * 16;
         let glyph: Vec<u8> = (0..16).map(|i| bus.read(a + i)).collect();
         assert_eq!(glyph.as_slice(), crate::font::get_font_8x16(0x41));
+    }
+}
+
+#[cfg(test)]
+mod serial_tests {
+    //! COM ports: 16550A UARTs on IRQ 4/3, the serial mouse on COM1 and
+    //! INT 14h on top of the UART.
+    use super::*;
+
+    fn system_with_program(program: &[u8]) -> PcSystem {
+        let mut sys = PcSystem::with_cpu_model(CpuModel::Intel80286);
+        sys.boot_delay_frames = 0;
+        sys.boot_started = true;
+        sys.cpu.bios_post();
+        for (i, &b) in program.iter().enumerate() {
+            sys.cpu.bus_mut().write(0x7C00 + i as u32, b);
+        }
+        let mut regs = sys.cpu.get_registers();
+        regs.cs = 0;
+        regs.ip = 0x7C00;
+        regs.ds = 0;
+        regs.es = 0;
+        regs.ss = 0;
+        regs.sp = 0x7000;
+        sys.cpu.set_registers(&regs);
+        sys.cpu.unhalt();
+        sys
+    }
+
+    fn frames(sys: &mut PcSystem, n: usize) {
+        for _ in 0..n {
+            let _ = sys.step_frame();
+        }
+    }
+
+    #[test]
+    fn bda_lists_two_com_ports() {
+        let sys = system_with_program(&[0xEB, 0xFE]);
+        let bus = sys.cpu.bus();
+        let equipment = bus.read(0x410) as u16 | (bus.read(0x411) as u16) << 8;
+        assert_eq!((equipment >> 9) & 7, 2);
+        assert_eq!((bus.read(0x400), bus.read(0x401)), (0xF8, 0x03));
+        assert_eq!((bus.read(0x402), bus.read(0x403)), (0xF8, 0x02));
+    }
+
+    #[test]
+    fn serial_mouse_on_com1_through_irq4() {
+        // 1200 baud 7N1, receive interrupt, DTR+RTS+OUT2, unmask IRQ 4
+        let program = [
+            0xFA, // CLI
+            0xBA, 0xFB, 0x03, 0xB0, 0x80, 0xEE, // LCR = DLAB
+            0xBA, 0xF8, 0x03, 0xB0, 0x60, 0xEE, // DLL = 96
+            0x42, 0x30, 0xC0, 0xEE, // DLM = 0
+            0xBA, 0xFB, 0x03, 0xB0, 0x02, 0xEE, // LCR = 7N1
+            0xBA, 0xF9, 0x03, 0xB0, 0x01, 0xEE, // IER = RDA
+            0xBA, 0xFC, 0x03, 0xB0, 0x0B, 0xEE, // MCR = DTR|RTS|OUT2
+            0xE4, 0x21, 0x24, 0xEF, 0xE6, 0x21, // unmask IRQ 4
+            0xFB, // STI
+            0xEB, 0xFE, // JMP $
+        ];
+        let mut sys = system_with_program(&program);
+        // IRQ 4 (INT 0Ch) handler: append RBR to the buffer at 0502h
+        let handler = [
+            0x50, 0x52, 0x53, // PUSH AX/DX/BX
+            0xBA, 0xF8, 0x03, 0xEC, // IN AL,3F8h
+            0x8B, 0x1E, 0x00, 0x05, // MOV BX,[0500h]
+            0x88, 0x87, 0x02, 0x05, // MOV [BX+0502h],AL
+            0x43, // INC BX
+            0x89, 0x1E, 0x00, 0x05, // MOV [0500h],BX
+            0xB0, 0x20, 0xE6, 0x20, // EOI
+            0x5B, 0x5A, 0x58, // POP BX/DX/AX
+            0xCF, // IRET
+        ];
+        for (i, &b) in handler.iter().enumerate() {
+            sys.cpu.bus_mut().write(0x0600 + i as u32, b);
+        }
+        for (i, b) in [0x00, 0x06, 0x00, 0x00].into_iter().enumerate() {
+            sys.cpu.bus_mut().write(0x0C * 4 + i as u32, b);
+        }
+
+        frames(&mut sys, 5);
+        let read = |sys: &PcSystem, a: u32| sys.cpu.bus().read(a);
+        assert_eq!(read(&sys, 0x500), 1, "mouse identification byte");
+        assert_eq!(read(&sys, 0x502), b'M');
+
+        sys.mouse_motion(5, -3);
+        sys.mouse_buttons(true, false, false);
+        frames(&mut sys, 3);
+        assert_eq!(read(&sys, 0x500), 4);
+        // left button, dy = -3 (0xFD), dx = 5
+        assert_eq!(
+            [read(&sys, 0x503), read(&sys, 0x504), read(&sys, 0x505)],
+            [0x40 | 0x20 | 0x0C, 0x05, 0x3D]
+        );
+    }
+
+    #[test]
+    fn int14h_programs_uart_and_times_out() {
+        // COM2 has nothing attached: initialise 9600 8N1, read status,
+        // then a transmit times out (no DSR/CTS) after about a second.
+        let program = [
+            0xFB, // STI
+            0xB8, 0xE3, 0x00, // MOV AX,00E3h
+            0xBA, 0x01, 0x00, // MOV DX,1
+            0xCD, 0x14, // INT 14h
+            0xA3, 0x00, 0x05, // MOV [0500h],AX
+            0xB4, 0x03, 0xCD, 0x14, // MOV AH,3; INT 14h
+            0xA3, 0x02, 0x05, // MOV [0502h],AX
+            0xB8, 0x41, 0x01, 0xCD, 0x14, // MOV AX,0141h; INT 14h
+            0xA3, 0x04, 0x05, // MOV [0504h],AX
+            0xC6, 0x06, 0x06, 0x05, 0x01, // MOV byte [0506h],1
+            0xEB, 0xFE, // JMP $
+        ];
+        let mut sys = system_with_program(&program);
+        frames(&mut sys, 30);
+        let read = |sys: &PcSystem, a: u32| sys.cpu.bus().read(a);
+        assert_eq!(read(&sys, 0x501), 0x60, "THRE|TEMT after init");
+        assert_eq!(read(&sys, 0x503), 0x60);
+        assert_eq!(sys.cpu.bus().serial[1].uart.baud_rate(), 9600);
+        assert_eq!(read(&sys, 0x506), 0, "transmit still waiting");
+        frames(&mut sys, 60);
+        assert_eq!(read(&sys, 0x506), 1, "transmit timed out");
+        assert_eq!(read(&sys, 0x504), 0x41);
+        assert_ne!(read(&sys, 0x505) & 0x80, 0, "timeout bit");
     }
 }

@@ -152,5 +152,8 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **VGA pel panning / preset row scan / underline**: Attribute register 13h, CRTC 08h and CRTC 14h are stored but not used when rendering (smooth scrolling, monochrome underline). — `crates/core/src/vga.rs`
 - [ ] **INT 10h AH=08h in VGA graphics modes**: Returns 0 instead of matching the glyph under the cursor. — `crates/systems/pc/src/vga_int10.rs`
 - [ ] **EGA adapter uses flat memory**: Only the VGA adapter type uses the planar chip; EGA still renders from the flat buffer. — `crates/systems/pc/src/bus.rs`
-- [ ] **Serial ports**: No 8250/16550 UART on COM1/COM2, so no serial mouse. — `crates/systems/pc/src/bus.rs`
+- [x] **Serial ports**: ~~No 8250/16550 UART on COM1/COM2, so no serial mouse.~~ COM1/COM2 are 16550A UARTs (`emu_core::uart_8250`) on IRQ 4/3 with a Microsoft serial mouse (`emu_core::serial_mouse`) on COM1; INT 14h drives the UART. — `crates/systems/pc/src/serial.rs`
+- [ ] **Host mouse not connected in the GUI**: `PcSystem::mouse_motion`/`mouse_buttons` feed the serial mouse and the INT 33h driver, but the GUI does not capture the host mouse and call them yet. — `crates/systems/pc/src/lib.rs`, `crates/frontend/gui/src/main.rs`
+- [ ] **INT 14h without ROM stub cannot wait**: When INT 14h is intercepted inline (no BIOS POST), transmit/receive time out at once instead of polling for the BDA timeout. — `crates/systems/pc/src/cpu.rs`
+- [ ] **UART parity/framing errors**: The emulated wire never corrupts data, so LSR parity/framing error bits are never set. — `crates/core/src/uart_8250.rs`
 - [ ] **8042 translation off**: Host keys are always delivered as scan code set 1; with translation disabled the CPU should see set 2. — `crates/core/src/kbc_8042.rs`
