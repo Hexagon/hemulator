@@ -665,7 +665,6 @@ impl System for NesSystem {
             }
             let used = self.cpu.step();
             cpu_steps = cpu_steps.wrapping_add(1);
-            let cpu_cycle_odd = self.cpu.cycles() % 2 == 1;
 
             let Some(b) = self.cpu.bus_mut() else {
                 break;
@@ -682,10 +681,12 @@ impl System for NesSystem {
             // an instruction. An NMI raised during the final cycle is only taken
             // after the NEXT instruction.
 
-            // OAM DMA stall: 513 cycles, +1 alignment cycle when the DMA starts
-            // on an odd CPU cycle. The PPU and APU keep running during the stall.
+            // OAM DMA stall: 513 cycles, +1 alignment cycle when the halt lands
+            // on a put cycle. Parity comes from the APU cycle count, which unlike
+            // the CPU's own counter includes earlier DMA stalls (calibrated with
+            // cpu_interrupts_v2/4-irq_and_dma). The PPU and APU keep running during the stall.
             let mut dma_cycles = b.take_pending_dma_cycles();
-            if dma_cycles > 0 && cpu_cycle_odd {
+            if dma_cycles > 0 && !b.cycle_is_odd(used) {
                 dma_cycles += 1;
             }
             if dma_cycles > 0 {
@@ -739,11 +740,22 @@ impl System for NesSystem {
             // left alone (as in Mesen); delaying it desyncs Battletoads vs FCEUX.
             let is_branch = opcode & 0x1F == 0x10;
             let poll_cycles = if is_branch && used == 3 { 2 } else { used };
-            if b.irq_pending_for(poll_cycles) && !irq_masked {
-                irq_to_fire = true;
-            }
-            if b.take_nmi(used) {
-                nmi_to_fire = true;
+            if opcode == 0x00 {
+                // BRK: an NMI detected before the vector fetch hijacks it (the
+                // handler runs with B set on the stack). Like any interrupt
+                // sequence, BRK doesn't poll at its end, so the first handler
+                // instruction always runs before a later NMI/IRQ.
+                if b.take_nmi_hijack() {
+                    let vec = u16::from_le_bytes([b.peek(0xFFFA), b.peek(0xFFFB)]);
+                    self.cpu.set_pc(vec);
+                }
+            } else {
+                if b.irq_pending_for(poll_cycles) && !irq_masked {
+                    irq_to_fire = true;
+                }
+                if b.take_nmi(used) {
+                    nmi_to_fire = true;
+                }
             }
 
             // Interrupt dispatch takes 7 CPU cycles (21 PPU dots); the PPU keeps
@@ -769,6 +781,12 @@ impl System for NesSystem {
                         b.flush_deferred();
                         b.add_cycles(int_cycles);
                         b.run_apu_to(int_cycles);
+                        // An NMI arriving early in an IRQ sequence hijacks it.
+                        if !nmi_to_fire && b.take_nmi_hijack() {
+                            let vec = u16::from_le_bytes([b.peek(0xFFFA), b.peek(0xFFFB)]);
+                            self.cpu.set_pc(vec);
+                            nmis = nmis.wrapping_add(1);
+                        }
                     }
                 }
             }
