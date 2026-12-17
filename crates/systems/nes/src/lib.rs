@@ -285,7 +285,7 @@ impl NesSystem {
     /// Get audio samples from the APU
     pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
         if let Some(b) = self.cpu.bus_mut() {
-            b.apu.generate_samples(count)
+            b.apu.borrow_mut().generate_samples(count)
         } else {
             vec![0; count]
         }
@@ -295,7 +295,7 @@ impl NesSystem {
     pub fn set_timing(&mut self, timing: TimingMode) {
         self.timing = timing;
         if let Some(b) = self.cpu.bus_mut() {
-            b.apu.set_timing(timing);
+            b.apu.borrow_mut().set_timing(timing);
         }
     }
 
@@ -557,7 +557,7 @@ impl NesSystem {
         let ppu = Ppu::new(chr_backing, cart.mirroring, cart.timing);
         let mut nb = NesBus::new(ppu);
         // Set APU timing to match cartridge
-        nb.apu.set_timing(cart.timing);
+        nb.apu.borrow_mut().set_timing(cart.timing);
         nb.install_cart(cart);
         self.cpu.set_bus(nb);
         self.cartridge_loaded = true;
@@ -696,9 +696,10 @@ impl System for NesSystem {
             // keeps running during the stall.
             let mut dmc_stall = 0u32;
             for _ in 0..total_cycles {
-                if let Some(addr) = b.apu.clock_dmc() {
+                let fetch = b.apu.borrow_mut().clock_dmc();
+                if let Some(addr) = fetch {
                     let byte = b.read(addr);
-                    b.apu.load_dmc_sample(byte);
+                    b.apu.borrow_mut().load_dmc_sample(byte);
                     dmc_stall += 4;
                 }
             }
@@ -720,7 +721,7 @@ impl System for NesSystem {
                 break;
             };
             b.add_cycles(total_cycles);
-            b.apu.clock_irq(total_cycles);
+            b.run_apu_to(total_cycles);
 
             if b.take_irq_pending() {
                 irq_to_fire = true;
@@ -751,7 +752,7 @@ impl System for NesSystem {
                         b.run_ppu_to(int_cycles * 3);
                         b.flush_deferred();
                         b.add_cycles(int_cycles);
-                        b.apu.clock_irq(int_cycles);
+                        b.run_apu_to(int_cycles);
                     }
                 }
             }

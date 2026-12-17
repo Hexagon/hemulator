@@ -40,7 +40,7 @@ pub struct NesBus {
     pub ram: [u8; 0x800],
     pub wram: [u8; 0x2000],
     pub ppu: Ppu,
-    pub apu: APU,
+    pub apu: RefCell<APU>,
     mapper: Option<Rc<RefCell<Mapper>>>,
     // Simple controller state: each u8 is 8-button shift register (bit0 first)
     pub controller_state: [u8; 2],
@@ -64,6 +64,8 @@ pub struct NesBus {
     /// Each 6502 bus access takes one CPU cycle, so this is the cycle index of
     /// the access within the instruction (1-based after increment).
     access_index: Cell<u32>,
+    /// CPU cycles of APU time already run during the current instruction.
+    apu_cycles_done: Cell<u32>,
     /// PPU dots already run during the current instruction (catch-up).
     ppu_dots_done: Cell<u32>,
     /// NMI line level at the previous CPU-cycle sample (edge detector state).
@@ -91,7 +93,8 @@ impl NesBus {
             ram: [0; 0x800],
             wram: [0; 0x2000],
             ppu,
-            apu: APU::new(),
+            apu: RefCell::new(APU::new()),
+            apu_cycles_done: Cell::new(0),
             mapper: None,
             controller_state: [0; 2],
             controller_shift: [Cell::new(0), Cell::new(0)],
@@ -141,7 +144,7 @@ impl NesBus {
             false
         };
         // Combine mapper IRQ, APU frame counter IRQ, and DMC IRQ
-        mapper_irq || self.apu.irq_pending()
+        mapper_irq || self.apu.borrow().irq_pending()
     }
 
     /// Synthesize a PPU A12 low->high transition for mappers that use it for scanline IRQs
@@ -195,6 +198,7 @@ impl NesBus {
     pub fn begin_instruction(&self) {
         self.access_index.set(0);
         self.ppu_dots_done.set(0);
+        self.apu_cycles_done.set(0);
         self.nmi_edge_cycle.set(None);
     }
 
@@ -279,6 +283,8 @@ impl NesBus {
         self.access_index.set(idx);
         if (0x2000..=0x3FFF).contains(&addr) {
             self.run_ppu_to((idx - 1) * 3 + ACCESS_PHASE_DOTS);
+        } else if (0x4000..=0x4017).contains(&addr) {
+            self.run_apu_to(idx - 1);
         }
     }
 
@@ -289,6 +295,16 @@ impl NesBus {
         let v = self.read(addr);
         self.access_index.set(idx);
         v
+    }
+
+    /// Run the APU frame sequencer until `cycles` CPU cycles of the current
+    /// instruction have elapsed.
+    pub fn run_apu_to(&self, cycles: u32) {
+        let done = self.apu_cycles_done.get();
+        if cycles > done {
+            self.apu.borrow_mut().clock_irq(cycles - done);
+            self.apu_cycles_done.set(cycles);
+        }
     }
 
     /// Apply deferred mapper work that needs `&mut self` (MMC2/MMC4 CHR latches).
@@ -328,7 +344,7 @@ impl Bus for NesBus {
                 match addr {
                     0x4015 => {
                         // APU status register
-                        self.apu.read_register(addr)
+                        self.apu.borrow().read_register(addr)
                     }
                     0x4016 => {
                         // When strobed, return current button A state (bit 0).
@@ -462,7 +478,7 @@ impl Bus for NesBus {
                     log(LogCategory::APU, LogLevel::Debug, || {
                         format!("APU WRITE: addr=0x{:04X} val=0x{:02X}", addr, val)
                     });
-                    self.apu.write_register(addr, val);
+                    self.apu.borrow_mut().write_register(addr, val);
                 }
 
                 // Controller strobe (0x4016): when bit0 is 1, latch current state; when 0, begin shifting.
