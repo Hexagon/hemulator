@@ -681,11 +681,12 @@ impl System for NesSystem {
             // an instruction. An NMI raised during the final cycle is only taken
             // after the NEXT instruction.
 
-            // OAM DMA stall: 513 cycles, +1 alignment cycle when the DMA starts
-            // on an odd CPU cycle (APU get/put numbering, which unlike the CPU's
-            // own counter includes earlier DMA stalls). The PPU and APU keep running during the stall.
+            // OAM DMA stall: 513 cycles, +1 alignment cycle when the halt lands
+            // on a put cycle. Parity comes from the APU cycle count, which unlike
+            // the CPU's own counter includes earlier DMA stalls (calibrated with
+            // cpu_interrupts_v2/4-irq_and_dma). The PPU and APU keep running during the stall.
             let mut dma_cycles = b.take_pending_dma_cycles();
-            if dma_cycles > 0 && b.cycle_is_odd(used) {
+            if dma_cycles > 0 && !b.cycle_is_odd(used) {
                 dma_cycles += 1;
             }
             if dma_cycles > 0 {
