@@ -734,14 +734,15 @@ impl System for NesSystem {
             let Some(b) = self.cpu.bus_mut() else {
                 break;
             };
-            // A taken branch that doesn't cross a page polls interrupts before
-            // its final cycle, so it behaves like a 2-cycle instruction here.
+            // A taken branch that doesn't cross a page polls IRQ before its
+            // final cycle, so it behaves like a 2-cycle instruction here. NMI is
+            // left alone (as in Mesen); delaying it desyncs Battletoads vs FCEUX.
             let is_branch = opcode & 0x1F == 0x10;
             let poll_cycles = if is_branch && used == 3 { 2 } else { used };
             if b.irq_pending_for(poll_cycles) && !irq_masked {
                 irq_to_fire = true;
             }
-            if b.take_nmi(poll_cycles) {
+            if b.take_nmi(used) {
                 nmi_to_fire = true;
             }
 
