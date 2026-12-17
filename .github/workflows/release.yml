@@ -119,6 +119,12 @@ jobs:
         shell: bash
         run: sed -i "0,/^version = .*/s//version = \"$VERSION\"/" crates/frontend/gui/Cargo.toml
 
+      # sdl2-sys (bundled) copies SDL2 libraries into target/<triple>/release/deps,
+      # which Cargo's newer build-dir layout does not always create.
+      - name: Pre-create target deps directory
+        shell: bash
+        run: mkdir -p target/${{ matrix.target.rust_target }}/release/deps
+
       - name: Build release binary
         run: cargo build --release -p emu_gui --target ${{ matrix.target.rust_target }}
 
@@ -186,6 +192,12 @@ jobs:
 
       - name: Set crate version from tag
         run: sed -i "0,/^version = .*/s//version = \"$VERSION\"/" crates/frontend/gui/Cargo.toml
+
+      # sdl2-sys (bundled) copies SDL2 libraries into target/<triple>/release/deps,
+      # which Cargo's newer build-dir layout does not always create.
+      - name: Pre-create target deps directory
+        shell: bash
+        run: mkdir -p target/${{ matrix.target.rust_target }}/release/deps
 
       - name: Build release binary
         run: cargo build --release -p emu_gui --target ${{ matrix.target.rust_target }}

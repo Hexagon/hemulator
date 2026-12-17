@@ -24,11 +24,8 @@ jobs:
           sudo apt-get install -y libasound2-dev libwayland-dev pkg-config
 
       - name: Install Rust toolchain
-        uses: actions-rs/toolchain@v1
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
-          profile: minimal
-          override: true
           components: rustfmt, clippy
 
       - name: Cache Cargo registry
@@ -58,6 +55,12 @@ jobs:
       - name: Install dependencies
         run: cargo fetch
 
+      # sdl2-sys (bundled) copies SDL2 libraries into <target>/<profile>/deps, which
+      # Cargo's newer build-dir layout no longer creates for check-only builds.
+      - name: Pre-create target deps directories
+        shell: bash
+        run: mkdir -p target/debug/deps target/release-quick/deps
+
       - name: Run cargo fmt check
         run: cargo fmt --all -- --check
 
@@ -79,11 +82,7 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Install Rust toolchain
-        uses: actions-rs/toolchain@v1
-        with:
-          toolchain: stable
-          profile: minimal
-          override: true
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Install cargo-audit
         run: cargo install cargo-audit
