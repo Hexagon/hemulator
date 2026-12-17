@@ -183,7 +183,12 @@ jobs:
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update
-          sudo apt-get install -y gcc-multilib g++-multilib libasound2-dev:i386
+          sudo apt-get install -y gcc-multilib g++-multilib libasound2-dev:i386 libwayland-dev:i386
+          # Use LIBDIR (not PATH) so pkg-config can't fall back to the x86_64 .pc
+          # files; wayland-sys would otherwise put /usr/lib/x86_64-linux-gnu on the
+          # link path and rust-lld fails on the 64-bit libraries.
+          echo "PKG_CONFIG_ALLOW_CROSS=1" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_LIBDIR=/usr/lib/i386-linux-gnu/pkgconfig:/usr/share/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -201,9 +206,6 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release -p emu_gui --target ${{ matrix.target.rust_target }}
-        env:
-          PKG_CONFIG_ALLOW_CROSS: ${{ matrix.target.arch == 'i686' && '1' || '' }}
-          PKG_CONFIG_PATH: ${{ matrix.target.arch == 'i686' && '/usr/lib/i386-linux-gnu/pkgconfig' || '' }}
 
       - name: Package tarball
         run: |
