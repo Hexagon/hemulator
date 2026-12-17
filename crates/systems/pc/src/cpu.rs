@@ -503,7 +503,10 @@ impl PcCpu {
         // Data pointers rather than code
         self.set_interrupt_vector(0x1D, 0, 0);
         self.set_interrupt_vector(0x1E, BIOS_SEG, crate::bios::DISK_PARAMETER_TABLE_OFFSET);
-        self.set_interrupt_vector(0x1F, 0, 0);
+        // 8x8 graphics font: INT 1Fh = characters 80h-FFh, INT 43h = all
+        use crate::vga_int10::FONT_8X8_OFFSET;
+        self.set_interrupt_vector(0x1F, BIOS_SEG, FONT_8X8_OFFSET + 0x400);
+        self.set_interrupt_vector(0x43, BIOS_SEG, FONT_8X8_OFFSET);
 
         // Interrupt controllers: vectors 08h/70h; IRQ 0, 1, 2 (cascade) and
         // 6 enabled on the master, IRQ 8 on the slave
@@ -512,6 +515,9 @@ impl PcCpu {
         self.cpu.memory.init_cmos();
         self.cpu.memory.rtc.poke(0x0F, 0);
         self.init_bda();
+        if self.cpu.memory.vga_active() {
+            self.vga_set_mode(0x03);
+        }
     }
 
     /// Initialize the BIOS Data Area and the Extended BIOS Data Area
@@ -825,6 +831,12 @@ impl PcCpu {
 
         // Get function code from AH register
         let ah = ((self.cpu.ax >> 8) & 0xFF) as u8;
+
+        // The VGA chip has its own BIOS (modes, planes, DAC)
+        if self.cpu.memory.vga_active() && self.vga_int10h() {
+            self.simulate_iret();
+            return 51;
+        }
 
         let cycles = match ah {
             0x00 => self.int10h_set_video_mode(),

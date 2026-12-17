@@ -1,0 +1,1252 @@
+//! IBM VGA (Video Graphics Array) display controller
+//!
+//! A register-level model of the IBM VGA: 256KB of display memory organised
+//! as four 64KB bit planes, and the five register groups that decide how the
+//! CPU sees that memory and how it is turned into pixels.
+//!
+//! # Features
+//! - Memory: four planes, CPU window selected by the graphics controller
+//!   (A0000-BFFFF, A0000-AFFFF, B0000-B7FFF or B8000-BFFFF)
+//! - CPU addressing: planar, odd/even (text and CGA modes) and chain-4
+//!   (mode 13h)
+//! - Write modes 0-3 with data rotate, set/reset, enable set/reset, logical
+//!   function (AND/OR/XOR), bit mask and map mask; 32-bit latches
+//! - Read modes 0 (read map select) and 1 (color compare / don't care)
+//! - Sequencer, graphics controller, CRT controller (with write protect of
+//!   registers 0-7), attribute controller (index/data flip-flop, palette
+//!   address source) and DAC (read/write index, 3-step RGB, pixel mask)
+//! - Miscellaneous output (I/O address select 3Bx/3Dx), feature control,
+//!   input status 0 and 1 (display enable and vertical retrace from the CRTC
+//!   timing registers)
+//! - Rendering driven by the registers alone: alphanumeric modes (8/9 dot
+//!   characters, fonts in plane 2 with character map select, blink, cursor,
+//!   line-graphics 9th column), 16-color planar graphics, 256-color (8-bit
+//!   pixel) modes with chain-4 or unchained (mode X) memory, CGA-compatible
+//!   2-bit shift-register interleave, double scan, CGA bank interleave
+//!   (CRTC mode control bits 0/1), start address, offset, line compare,
+//!   dot clock halving, color plane enable, palette, color select and DAC
+//!
+//! # Not implemented
+//! - Horizontal pel panning and preset row scan (rendering starts at pixel 0)
+//! - Underline location (only used by monochrome attributes)
+//! - Light pen registers and the vertical retrace interrupt
+//!
+//! # References
+//! - IBM VGA Technical Reference (Personal System/2 Hardware Interface
+//!   Technical Reference, "Video Subsystem")
+//! - Richard F. Ferraro, "Programmer's Guide to the EGA, VGA and Super VGA
+//!   Cards", 3rd ed., chapters on the sequencer, graphics controller and
+//!   attribute controller
+//! - FreeVGA project, <http://www.osdever.net/FreeVGA/vga/vga.htm>
+
+use serde::{Deserialize, Serialize};
+use std::cell::Cell;
+
+/// Size of one bit plane
+pub const PLANE_SIZE: usize = 0x10000;
+
+/// Duration of one scan line at the 25.175 MHz dot clock (800 dots), in ns
+const LINE_NS: u64 = 31_778;
+
+/// IBM VGA display controller
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Vga {
+    /// Display memory: four 64KB planes
+    planes: [Vec<u8>; 4],
+    /// Latches loaded by every CPU read
+    latch: Cell<[u8; 4]>,
+    /// Miscellaneous output register (3C2 write, 3CC read)
+    misc: u8,
+    /// Feature control (3BA/3DA write, 3CA read)
+    feature: u8,
+    /// Video subsystem enable (3C3)
+    enable: u8,
+    seq_index: u8,
+    seq: [u8; 5],
+    gc_index: u8,
+    gc: [u8; 9],
+    crtc_index: u8,
+    crtc: [u8; 25],
+    /// Attribute index including the palette address source bit (0x20)
+    attr_index: u8,
+    attr: [u8; 21],
+    /// false: next 3C0 write is an index, true: it is data
+    attr_flip_flop: Cell<bool>,
+    /// DAC entries, 3 bytes (6-bit R, G, B) each
+    dac: Vec<u8>,
+    dac_mask: u8,
+    dac_write_index: u8,
+    dac_read_index: Cell<u8>,
+    /// Component (0-2) of the current DAC write / read
+    dac_write_step: u8,
+    dac_read_step: Cell<u8>,
+    /// Last DAC operation was a read (3C7 state)
+    dac_reading: bool,
+    /// Pending DAC write components
+    dac_pending: [u8; 3],
+    /// Time into the current frame (for status bits)
+    frame_ns: u64,
+    /// Character/cursor blink counter (frames)
+    blink_counter: u32,
+}
+
+impl Default for Vga {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// How CPU addresses select planes
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Addressing {
+    Planar,
+    OddEven,
+    Chain4,
+}
+
+impl Vga {
+    /// Create a VGA with cleared memory and registers
+    pub fn new() -> Self {
+        Self {
+            planes: [
+                vec![0; PLANE_SIZE],
+                vec![0; PLANE_SIZE],
+                vec![0; PLANE_SIZE],
+                vec![0; PLANE_SIZE],
+            ],
+            latch: Cell::new([0; 4]),
+            misc: 0x67,
+            feature: 0,
+            enable: 1,
+            seq_index: 0,
+            seq: [0x03, 0, 0x03, 0, 0x02],
+            gc_index: 0,
+            gc: [0, 0, 0, 0, 0, 0x10, 0x0E, 0x0F, 0xFF],
+            crtc_index: 0,
+            crtc: [0; 25],
+            attr_index: 0x20,
+            attr: [0; 21],
+            attr_flip_flop: Cell::new(false),
+            dac: vec![0; 768],
+            dac_mask: 0xFF,
+            dac_write_index: 0,
+            dac_read_index: Cell::new(0),
+            dac_write_step: 0,
+            dac_read_step: Cell::new(0),
+            dac_reading: false,
+            dac_pending: [0; 3],
+            frame_ns: 0,
+            blink_counter: 0,
+        }
+    }
+
+    /// Clear memory and registers
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    // ------------------------------------------------------------------
+    // Register access helpers (for a BIOS and for tests)
+    // ------------------------------------------------------------------
+
+    /// Sequencer register `i`
+    pub fn seq(&self, i: usize) -> u8 {
+        self.seq.get(i).copied().unwrap_or(0)
+    }
+
+    /// Graphics controller register `i`
+    pub fn gc(&self, i: usize) -> u8 {
+        self.gc.get(i).copied().unwrap_or(0)
+    }
+
+    /// CRT controller register `i`
+    pub fn crtc(&self, i: usize) -> u8 {
+        self.crtc.get(i).copied().unwrap_or(0)
+    }
+
+    /// Attribute controller register `i`
+    pub fn attr(&self, i: usize) -> u8 {
+        self.attr.get(i).copied().unwrap_or(0)
+    }
+
+    /// Miscellaneous output register
+    pub fn misc(&self) -> u8 {
+        self.misc
+    }
+
+    /// Load a complete register set (a BIOS mode table). CRTC protection is
+    /// ignored and the attribute flip-flop is reset.
+    pub fn load_registers(
+        &mut self,
+        misc: u8,
+        seq: &[u8; 5],
+        crtc: &[u8; 25],
+        attr: &[u8; 21],
+        gc: &[u8; 9],
+    ) {
+        self.misc = misc;
+        self.seq = *seq;
+        self.crtc = *crtc;
+        self.attr = *attr;
+        self.gc = *gc;
+        self.attr_index = 0x20;
+        self.attr_flip_flop.set(false);
+    }
+
+    /// Set CRTC register `i` directly (cursor, start address), bypassing
+    /// write protection
+    pub fn set_crtc(&mut self, i: usize, value: u8) {
+        if let Some(r) = self.crtc.get_mut(i) {
+            *r = value;
+        }
+    }
+
+    /// Set sequencer register `i` directly
+    pub fn set_seq(&mut self, i: usize, value: u8) {
+        if let Some(r) = self.seq.get_mut(i) {
+            *r = value;
+        }
+    }
+
+    /// Set attribute controller register `i` directly
+    pub fn set_attr(&mut self, i: usize, value: u8) {
+        if let Some(r) = self.attr.get_mut(i) {
+            *r = value;
+        }
+    }
+
+    /// DAC entry as 6-bit (r, g, b)
+    pub fn dac_entry(&self, index: u8) -> (u8, u8, u8) {
+        let i = index as usize * 3;
+        (self.dac[i], self.dac[i + 1], self.dac[i + 2])
+    }
+
+    /// Set DAC entry from 6-bit components
+    pub fn set_dac_entry(&mut self, index: u8, r: u8, g: u8, b: u8) {
+        let i = index as usize * 3;
+        self.dac[i] = r & 0x3F;
+        self.dac[i + 1] = g & 0x3F;
+        self.dac[i + 2] = b & 0x3F;
+    }
+
+    /// Direct access to a plane (font loading, debugging)
+    pub fn plane(&self, p: usize) -> &[u8] {
+        &self.planes[p & 3]
+    }
+
+    /// Mutable access to a plane
+    pub fn plane_mut(&mut self, p: usize) -> &mut [u8] {
+        &mut self.planes[p & 3]
+    }
+
+    /// Clear all four planes
+    pub fn clear_memory(&mut self) {
+        for p in &mut self.planes {
+            p.fill(0);
+        }
+    }
+
+    /// True when the attribute controller selects a graphics mode
+    pub fn is_graphics(&self) -> bool {
+        self.attr[0x10] & 0x01 != 0
+    }
+
+    /// Base port of the CRTC/status registers: 0x3D0 (color) or 0x3B0 (mono)
+    fn io_base(&self) -> u16 {
+        if self.misc & 0x01 != 0 {
+            0x3D0
+        } else {
+            0x3B0
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Timing
+    // ------------------------------------------------------------------
+
+    /// Vertical total in scan lines
+    fn vertical_total(&self) -> u32 {
+        let ovf = self.crtc[7] as u32;
+        let vt = self.crtc[6] as u32 | (ovf & 0x01) << 8 | (ovf & 0x20) << 4;
+        (vt + 2).max(2)
+    }
+
+    /// Vertical display end (number of displayed scan lines)
+    fn vertical_display(&self) -> u32 {
+        let ovf = self.crtc[7] as u32;
+        let vde = self.crtc[0x12] as u32 | (ovf & 0x02) << 7 | (ovf & 0x40) << 3;
+        vde + 1
+    }
+
+    /// Vertical retrace start line
+    fn vretrace_start(&self) -> u32 {
+        let ovf = self.crtc[7] as u32;
+        self.crtc[0x10] as u32 | (ovf & 0x04) << 6 | (ovf & 0x80) << 2
+    }
+
+    /// Line compare (split screen) scan line
+    fn line_compare(&self) -> u32 {
+        let ovf = self.crtc[7] as u32;
+        self.crtc[0x18] as u32 | (ovf & 0x10) << 4 | (self.crtc[9] as u32 & 0x40) << 3
+    }
+
+    /// Advance the display timing by `ns` nanoseconds
+    pub fn advance(&mut self, ns: u64) {
+        let frame = self.vertical_total() as u64 * LINE_NS;
+        self.frame_ns += ns;
+        while self.frame_ns >= frame {
+            self.frame_ns -= frame;
+            self.blink_counter = self.blink_counter.wrapping_add(1);
+        }
+    }
+
+    /// Input status register 1 (3BA/3DA): bit 0 display disabled
+    /// (horizontal or vertical blanking), bit 3 vertical retrace
+    fn input_status_1(&self) -> u8 {
+        let line = (self.frame_ns / LINE_NS) as u32;
+        let in_line = self.frame_ns % LINE_NS;
+        let vrs = self.vretrace_start();
+        let vre_low = self.crtc[0x11] as u32 & 0x0F;
+        // Retrace ends when the low 4 bits of the line counter match
+        let mut vre = (vrs & !0x0F) | vre_low;
+        if vre <= vrs {
+            vre += 0x10;
+        }
+        let vretrace = line >= vrs && line < vre;
+        // Active video is 640 of 800 dots per line
+        let hblank = in_line >= LINE_NS * 640 / 800;
+        let vblank = line >= self.vertical_display();
+        let mut v = 0;
+        if hblank || vblank {
+            v |= 0x01;
+        }
+        if vretrace {
+            v |= 0x08;
+        }
+        v
+    }
+
+    // ------------------------------------------------------------------
+    // I/O ports
+    // ------------------------------------------------------------------
+
+    /// Whether `port` belongs to the VGA (for bus decoding)
+    pub fn handles_port(&self, port: u16) -> bool {
+        matches!(port, 0x3C0..=0x3CF) || {
+            let base = self.io_base();
+            port == base + 4 || port == base + 5 || port == base + 0xA
+        }
+    }
+
+    /// Read an I/O port. Returns 0xFF for ports the VGA does not decode.
+    pub fn io_read(&self, port: u16) -> u8 {
+        let base = self.io_base();
+        match port {
+            0x3C0 => self.attr_index,
+            0x3C1 => self.attr[(self.attr_index & 0x1F) as usize % 21],
+            // Input status 0: bit 4 = switch sense (color monitor)
+            0x3C2 => 0x10,
+            0x3C3 => self.enable,
+            0x3C4 => self.seq_index,
+            0x3C5 => self
+                .seq
+                .get(self.seq_index as usize)
+                .copied()
+                .unwrap_or(0xFF),
+            0x3C6 => self.dac_mask,
+            0x3C7 => {
+                if self.dac_reading {
+                    0x03
+                } else {
+                    0x00
+                }
+            }
+            0x3C8 => self.dac_write_index,
+            0x3C9 => {
+                let index = self.dac_read_index.get();
+                let step = self.dac_read_step.get();
+                let v = self.dac[index as usize * 3 + step as usize];
+                if step == 2 {
+                    self.dac_read_step.set(0);
+                    self.dac_read_index.set(index.wrapping_add(1));
+                } else {
+                    self.dac_read_step.set(step + 1);
+                }
+                v
+            }
+            0x3CA => self.feature,
+            0x3CC => self.misc,
+            0x3CE => self.gc_index,
+            0x3CF => self.gc.get(self.gc_index as usize).copied().unwrap_or(0xFF),
+            p if p == base + 4 => self.crtc_index,
+            p if p == base + 5 => self
+                .crtc
+                .get(self.crtc_index as usize)
+                .copied()
+                .unwrap_or(0xFF),
+            p if p == base + 0xA => {
+                // Reading input status 1 resets the attribute flip-flop
+                self.attr_flip_flop.set(false);
+                self.input_status_1()
+            }
+            _ => 0xFF,
+        }
+    }
+
+    /// Write an I/O port
+    pub fn io_write(&mut self, port: u16, value: u8) {
+        let base = self.io_base();
+        match port {
+            0x3C0 => {
+                if !self.attr_flip_flop.get() {
+                    self.attr_index = value & 0x3F;
+                } else {
+                    let i = (self.attr_index & 0x1F) as usize;
+                    if i < self.attr.len() {
+                        self.attr[i] = value;
+                    }
+                }
+                self.attr_flip_flop.set(!self.attr_flip_flop.get());
+            }
+            0x3C2 => self.misc = value,
+            0x3C3 => self.enable = value & 1,
+            0x3C4 => self.seq_index = value & 0x07,
+            0x3C5 => {
+                if let Some(r) = self.seq.get_mut(self.seq_index as usize) {
+                    *r = value;
+                }
+            }
+            0x3C6 => self.dac_mask = value,
+            0x3C7 => {
+                self.dac_read_index.set(value);
+                self.dac_read_step.set(0);
+                self.dac_reading = true;
+            }
+            0x3C8 => {
+                self.dac_write_index = value;
+                self.dac_write_step = 0;
+                self.dac_reading = false;
+            }
+            0x3C9 => {
+                self.dac_pending[self.dac_write_step as usize] = value & 0x3F;
+                self.dac_write_step += 1;
+                if self.dac_write_step == 3 {
+                    let [r, g, b] = self.dac_pending;
+                    self.set_dac_entry(self.dac_write_index, r, g, b);
+                    self.dac_write_index = self.dac_write_index.wrapping_add(1);
+                    self.dac_write_step = 0;
+                }
+            }
+            0x3CE => self.gc_index = value & 0x0F,
+            0x3CF => {
+                if let Some(r) = self.gc.get_mut(self.gc_index as usize) {
+                    *r = value;
+                }
+            }
+            p if p == base + 4 => self.crtc_index = value & 0x1F,
+            p if p == base + 5 => {
+                let i = self.crtc_index as usize;
+                if i >= self.crtc.len() {
+                    return;
+                }
+                // CRTC register 11h bit 7 protects registers 0-7, except
+                // the line compare bit (bit 4) of the overflow register
+                if self.crtc[0x11] & 0x80 != 0 && i <= 7 {
+                    if i == 7 {
+                        self.crtc[7] = (self.crtc[7] & !0x10) | (value & 0x10);
+                    }
+                    return;
+                }
+                self.crtc[i] = value;
+            }
+            p if p == base + 0xA => self.feature = value,
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Display memory (CPU side)
+    // ------------------------------------------------------------------
+
+    /// Start and size of the CPU memory window (graphics controller misc)
+    fn window(&self) -> (u32, u32) {
+        match (self.gc[6] >> 2) & 3 {
+            0 => (0xA0000, 0x20000),
+            1 => (0xA0000, 0x10000),
+            2 => (0xB0000, 0x8000),
+            _ => (0xB8000, 0x8000),
+        }
+    }
+
+    /// Offset of physical address `addr` in the window, if it is mapped
+    fn window_offset(&self, addr: u32) -> Option<u32> {
+        let (start, size) = self.window();
+        if addr >= start && addr < start + size {
+            Some(addr - start)
+        } else {
+            None
+        }
+    }
+
+    fn addressing(&self) -> Addressing {
+        if self.seq[4] & 0x08 != 0 {
+            Addressing::Chain4
+        } else if self.seq[4] & 0x04 == 0 {
+            Addressing::OddEven
+        } else {
+            Addressing::Planar
+        }
+    }
+
+    /// CPU read of physical address `addr` (A0000-BFFFF). Returns `None`
+    /// when the address is outside the current window.
+    pub fn mem_read(&self, addr: u32) -> Option<u8> {
+        let off = self.window_offset(addr)?;
+        let (plane_off, chain_plane) = match self.addressing() {
+            Addressing::Chain4 => ((off & !3) as usize, Some((off & 3) as usize)),
+            // Odd/even reads (graphics mode register bit 4)
+            _ if self.gc[5] & 0x10 != 0 => (
+                (off & !1) as usize,
+                Some(((self.gc[4] & 2) as u32 | (off & 1)) as usize),
+            ),
+            _ => (off as usize, None),
+        };
+        let plane_off = plane_off & (PLANE_SIZE - 1);
+        let latch = [
+            self.planes[0][plane_off],
+            self.planes[1][plane_off],
+            self.planes[2][plane_off],
+            self.planes[3][plane_off],
+        ];
+        self.latch.set(latch);
+        if let Some(p) = chain_plane {
+            return Some(latch[p]);
+        }
+        if self.gc[5] & 0x08 == 0 {
+            // Read mode 0: read map select
+            Some(latch[(self.gc[4] & 3) as usize])
+        } else {
+            // Read mode 1: color compare
+            let compare = self.gc[2];
+            let care = self.gc[7];
+            let mut result = 0xFF;
+            for (p, &byte) in latch.iter().enumerate() {
+                if care & (1 << p) != 0 {
+                    let want = if compare & (1 << p) != 0 { 0xFF } else { 0x00 };
+                    result &= !(byte ^ want);
+                }
+            }
+            Some(result)
+        }
+    }
+
+    /// CPU write of physical address `addr`. Returns false when the address
+    /// is outside the current window.
+    pub fn mem_write(&mut self, addr: u32, value: u8) -> bool {
+        let Some(off) = self.window_offset(addr) else {
+            return false;
+        };
+        let map_mask = self.seq[2] & 0x0F;
+        let (plane_off, planes) = match self.addressing() {
+            Addressing::Chain4 => ((off & !3) as usize, map_mask & (1 << (off & 3))),
+            Addressing::OddEven => {
+                let sel = if off & 1 != 0 { 0b1010 } else { 0b0101 };
+                ((off & !1) as usize, map_mask & sel)
+            }
+            Addressing::Planar => (off as usize, map_mask),
+        };
+        let plane_off = plane_off & (PLANE_SIZE - 1);
+        let data = self.write_pipeline(value);
+        for (p, &byte) in data.iter().enumerate() {
+            if planes & (1 << p) != 0 {
+                self.planes[p][plane_off] = byte;
+            }
+        }
+        true
+    }
+
+    /// Graphics controller write logic: per-plane result for a CPU byte
+    fn write_pipeline(&self, value: u8) -> [u8; 4] {
+        let latch = self.latch.get();
+        let rotate = self.gc[3] & 7;
+        let func = (self.gc[3] >> 3) & 3;
+        let set_reset = self.gc[0];
+        let enable_sr = self.gc[1];
+        let mut bit_mask = self.gc[8];
+        let rotated = value.rotate_right(rotate as u32);
+        let mode = self.gc[5] & 3;
+        let mut out = [0u8; 4];
+        if mode == 1 {
+            return latch;
+        }
+        if mode == 3 {
+            bit_mask &= rotated;
+        }
+        for p in 0..4 {
+            let bit = 1 << p;
+            let mut v = match mode {
+                0 => {
+                    if enable_sr & bit != 0 {
+                        if set_reset & bit != 0 {
+                            0xFF
+                        } else {
+                            0x00
+                        }
+                    } else {
+                        rotated
+                    }
+                }
+                2 => {
+                    if value & bit != 0 {
+                        0xFF
+                    } else {
+                        0x00
+                    }
+                }
+                _ => {
+                    if set_reset & bit != 0 {
+                        0xFF
+                    } else {
+                        0x00
+                    }
+                }
+            };
+            v = match func {
+                1 => v & latch[p],
+                2 => v | latch[p],
+                3 => v ^ latch[p],
+                _ => v,
+            };
+            out[p] = (v & bit_mask) | (latch[p] & !bit_mask);
+        }
+        out
+    }
+
+    // ------------------------------------------------------------------
+    // Rendering
+    // ------------------------------------------------------------------
+
+    /// Final 32-bit ARGB color of an attribute-controller input value
+    fn palette_color(&self, value: u8) -> u32 {
+        let mode = self.attr[0x10];
+        let color_select = self.attr[0x14];
+        let mut index = if mode & 0x40 != 0 {
+            // 8-bit pixels bypass the palette registers
+            value
+        } else {
+            let pal = self.attr[(value & 0x0F) as usize] & 0x3F;
+            let mut i = pal;
+            if mode & 0x80 != 0 {
+                i = (i & 0x0F) | ((color_select & 0x03) << 4);
+            }
+            i | ((color_select & 0x0C) << 4)
+        };
+        index &= self.dac_mask;
+        let (r, g, b) = self.dac_entry(index);
+        let scale = |c: u8| ((c << 2) | (c >> 4)) as u32;
+        0xFF00_0000 | scale(r) << 16 | scale(g) << 8 | scale(b)
+    }
+
+    /// Output size of the current mode in pixels (width, height)
+    pub fn resolution(&self) -> (usize, usize) {
+        let chars = self.crtc[1] as usize + 1;
+        let lines = self.vertical_display() as usize;
+        let double_scan = self.crtc[9] & 0x80 != 0;
+        if !self.is_graphics() {
+            let dots = if self.seq[1] & 0x01 != 0 { 8 } else { 9 };
+            let w = chars * dots;
+            let h = if double_scan { lines / 2 } else { lines };
+            return (w, h.max(1));
+        }
+        // Output is in logical pixels: with the dot clock halved (seq 1
+        // bit 3) each pixel is two screen dots wide but still one pixel here
+        let mut w = chars * 8;
+        if self.attr[0x10] & 0x40 != 0 {
+            // 8-bit pixels take two dot clocks
+            w /= 2;
+        }
+        (w.max(1), self.graphics_lines().max(1))
+    }
+
+    /// Number of output lines in a graphics mode. Scan lines that repeat a
+    /// row (max scan line > 0 without CGA bank interleave) are collapsed.
+    fn graphics_lines(&self) -> usize {
+        let mut lines = self.vertical_display() as usize;
+        if self.crtc[9] & 0x80 != 0 {
+            lines /= 2;
+        }
+        if self.crtc[0x17] & 0x03 == 0x03 {
+            lines /= (self.crtc[9] as usize & 0x1F) + 1;
+        }
+        lines
+    }
+
+    /// Display memory address of character clock `column` on output line
+    /// `y`, before plane selection, plus the row scan used for fonts
+    fn line_address(&self, y: usize) -> (u32, u32) {
+        let max_scan = (self.crtc[9] as usize & 0x1F) + 1;
+        let start = (self.crtc[0x0C] as u32) << 8 | self.crtc[0x0D] as u32;
+        // Offset register: words (or dwords) per row; byte units below
+        let offset = self.crtc[0x13] as u32 * 2;
+        let (row, scan) = if self.is_graphics() && self.crtc[0x17] & 0x03 == 0x03 {
+            (y, 0)
+        } else {
+            (y / max_scan, y % max_scan)
+        };
+        // Split screen: lines from line compare on restart at address 0
+        let scan_line = if self.crtc[9] & 0x80 != 0 { y * 2 } else { y };
+        let lc = self.line_compare() as usize;
+        let addr = if scan_line > lc && lc < self.vertical_display() as usize {
+            let lines_after = y - (lc / if self.crtc[9] & 0x80 != 0 { 2 } else { 1 }) - 1;
+            let (r, _) = if self.is_graphics() && self.crtc[0x17] & 0x03 == 0x03 {
+                (lines_after, 0)
+            } else {
+                (lines_after / max_scan, 0)
+            };
+            r as u32 * offset
+        } else {
+            start.wrapping_add(row as u32 * offset)
+        };
+        (addr, scan as u32)
+    }
+
+    /// Memory address generated for character clock `c` of a row starting
+    /// at `row_addr`, on row scan line `scan`
+    fn char_address(&self, row_addr: u32, c: u32, scan: u32) -> usize {
+        let a = row_addr.wrapping_add(c);
+        let mut mapped = if self.crtc[0x14] & 0x40 != 0 {
+            // Doubleword mode
+            a << 2
+        } else if self.crtc[0x17] & 0x40 == 0 {
+            // Word mode: address rotated left, bit 13 or 15 into bit 0
+            let msb = if self.crtc[0x17] & 0x20 != 0 {
+                (a >> 15) & 1
+            } else {
+                (a >> 13) & 1
+            };
+            (a << 1) | msb
+        } else {
+            a
+        };
+        // CGA compatibility: row scan bits replace memory address bits 13/14
+        if self.crtc[0x17] & 0x01 == 0 {
+            mapped = (mapped & !0x2000) | ((scan & 1) << 13);
+        }
+        if self.crtc[0x17] & 0x02 == 0 {
+            mapped = (mapped & !0x4000) | ((scan & 2) << 13);
+        }
+        mapped as usize & (PLANE_SIZE - 1)
+    }
+
+    /// Render the current display into `pixels` (resized to the current
+    /// resolution). Returns (width, height).
+    pub fn render(&self, pixels: &mut Vec<u32>) -> (usize, usize) {
+        let (w, h) = self.resolution();
+        pixels.clear();
+        pixels.resize(w * h, 0xFF00_0000);
+        // Screen off (sequencer clocking mode bit 5) or palette not
+        // accessible to the display (attribute index bit 5 clear)
+        if self.seq[1] & 0x20 != 0 || self.attr_index & 0x20 == 0 {
+            return (w, h);
+        }
+        // TODO: horizontal pel panning (attr 13h) and preset row scan (CRTC 8)
+        // TODO: underline location (CRTC 14h) for monochrome attributes
+        if !self.is_graphics() {
+            self.render_text(pixels, w, h);
+        } else if self.attr[0x10] & 0x40 != 0 {
+            self.render_256(pixels, w, h);
+        } else if self.gc[5] & 0x20 != 0 {
+            self.render_cga(pixels, w, h);
+        } else {
+            self.render_planar(pixels, w, h);
+        }
+        (w, h)
+    }
+
+    fn render_text(&self, pixels: &mut [u32], w: usize, h: usize) {
+        let dots = if self.seq[1] & 0x01 != 0 { 8 } else { 9 };
+        let cols = self.crtc[1] as usize + 1;
+        let mode = self.attr[0x10];
+        let blink_enabled = mode & 0x08 != 0;
+        let line_graphics = mode & 0x04 != 0;
+        let blink_on = self.blink_counter & 16 == 0;
+        let cursor_on = self.blink_counter & 8 == 0;
+        let cursor_loc = (self.crtc[0x0E] as u32) << 8 | self.crtc[0x0F] as u32;
+        let cursor_start = self.crtc[0x0A] & 0x1F;
+        let cursor_end = self.crtc[0x0B] & 0x1F;
+        let cursor_disabled = self.crtc[0x0A] & 0x20 != 0;
+        // Character map select: map A (attr bit 3 = 0) and map B
+        let cms = self.seq[3];
+        let map_a = ((cms >> 3) & 4) | ((cms >> 2) & 3);
+        let map_b = ((cms >> 2) & 4) | (cms & 3);
+        let map_offset = |m: u8| -> usize {
+            let m = m as usize;
+            (m & 3) * 0x4000 + (m >> 2) * 0x2000
+        };
+        let colors: Vec<u32> = (0..16).map(|i| self.palette_color(i)).collect();
+        for y in 0..h {
+            let (row_addr, scan) = self.line_address(y);
+            for c in 0..cols {
+                let char_addr = row_addr.wrapping_add(c as u32);
+                let mem = self.char_address(row_addr, c as u32, scan);
+                let ch = self.planes[0][mem];
+                let at = self.planes[1][mem];
+                let map = if at & 0x08 != 0 { map_b } else { map_a };
+                let glyph = self.planes[2]
+                    [(map_offset(map) + ch as usize * 32 + scan as usize) & (PLANE_SIZE - 1)];
+                let mut fg = at & 0x0F;
+                let bg = if blink_enabled {
+                    (at >> 4) & 7
+                } else {
+                    at >> 4
+                };
+                if blink_enabled && at & 0x80 != 0 && !blink_on {
+                    fg = bg;
+                }
+                let mut bits = glyph as u16;
+                if cursor_on
+                    && !cursor_disabled
+                    && char_addr == cursor_loc
+                    && (cursor_start..=cursor_end).contains(&(scan as u8))
+                {
+                    bits = 0xFFFF;
+                }
+                let ninth = if dots == 9 && line_graphics && (0xC0..=0xDF).contains(&ch) {
+                    bits & 1
+                } else if bits == 0xFFFF {
+                    1
+                } else {
+                    0
+                };
+                for d in 0..dots {
+                    let on = if d < 8 {
+                        (bits >> (7 - d)) & 1 != 0
+                    } else {
+                        ninth != 0
+                    };
+                    let x = c * dots + d;
+                    if x < w {
+                        pixels[y * w + x] = colors[if on { fg } else { bg } as usize];
+                    }
+                }
+            }
+        }
+    }
+
+    fn render_planar(&self, pixels: &mut [u32], w: usize, h: usize) {
+        let plane_enable = self.attr[0x12] & 0x0F;
+        let chars = self.crtc[1] as usize + 1;
+        let colors: Vec<u32> = (0..16).map(|i| self.palette_color(i)).collect();
+        for y in 0..h {
+            let (row_addr, scan) = self.line_address(y);
+            for c in 0..chars {
+                let mem = self.char_address(row_addr, c as u32, scan);
+                let bytes = [
+                    self.planes[0][mem],
+                    self.planes[1][mem],
+                    self.planes[2][mem],
+                    self.planes[3][mem],
+                ];
+                for bit in 0..8 {
+                    let shift = 7 - bit;
+                    let mut v = 0u8;
+                    for (p, b) in bytes.iter().enumerate() {
+                        v |= ((b >> shift) & 1) << p;
+                    }
+                    v &= plane_enable;
+                    let x = c * 8 + bit;
+                    if x < w {
+                        pixels[y * w + x] = colors[v as usize];
+                    }
+                }
+            }
+        }
+    }
+
+    fn render_cga(&self, pixels: &mut [u32], w: usize, h: usize) {
+        // Shift register interleave: 2-bit pixels from planes 0/1
+        let chars = self.crtc[1] as usize + 1;
+        let colors: Vec<u32> = (0..16).map(|i| self.palette_color(i)).collect();
+        for y in 0..h {
+            let (row_addr, scan) = self.line_address(y);
+            for c in 0..chars {
+                let mem = self.char_address(row_addr, c as u32, scan);
+                // Odd/even memory: the even byte (plane 0) holds pixels 0-3,
+                // the odd byte (plane 1) pixels 4-7, two bits each, MSB first
+                let bytes = [self.planes[0][mem], self.planes[1][mem]];
+                for i in 0..8 {
+                    let byte = bytes[i / 4];
+                    let v = (byte >> (6 - 2 * (i % 4))) & 3;
+                    let x = c * 8 + i;
+                    if x < w {
+                        pixels[y * w + x] = colors[v as usize];
+                    }
+                }
+            }
+        }
+    }
+
+    fn render_256(&self, pixels: &mut [u32], w: usize, h: usize) {
+        let chars = self.crtc[1] as usize + 1;
+        let colors: Vec<u32> = (0..=255u8).map(|i| self.palette_color(i)).collect();
+        for y in 0..h {
+            let (row_addr, scan) = self.line_address(y);
+            for c in 0..chars {
+                let mem = self.char_address(row_addr, c as u32, scan);
+                for p in 0..4 {
+                    let x = c * 4 + p;
+                    if x < w {
+                        pixels[y * w + x] = colors[self.planes[p][mem] as usize];
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // IBM VGA BIOS register sets used by the tests
+    const MODE12_SEQ: [u8; 5] = [0x03, 0x01, 0x0F, 0x00, 0x06];
+    const MODE12_CRTC: [u8; 25] = [
+        0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0x0B, 0x3E, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0xEA, 0x8C, 0xDF, 0x28, 0x00, 0xE7, 0x04, 0xE3, 0xFF,
+    ];
+    const PAL16_ATTR: [u8; 21] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x14, 0x07, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E,
+        0x3F, 0x01, 0x00, 0x0F, 0x00, 0x00,
+    ];
+    const GFX_GC: [u8; 9] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x0F, 0xFF];
+
+    const MODE13_SEQ: [u8; 5] = [0x03, 0x01, 0x0F, 0x00, 0x0E];
+    const MODE13_CRTC: [u8; 25] = [
+        0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F, 0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x9C, 0x8E, 0x8F, 0x28, 0x40, 0x96, 0xB9, 0xA3, 0xFF,
+    ];
+    const MODE13_ATTR: [u8; 21] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E,
+        0x0F, 0x41, 0x00, 0x0F, 0x00, 0x00,
+    ];
+    const MODE13_GC: [u8; 9] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x05, 0x0F, 0xFF];
+
+    const MODE03_SEQ: [u8; 5] = [0x03, 0x00, 0x03, 0x00, 0x02];
+    const MODE03_CRTC: [u8; 25] = [
+        0x5F, 0x4F, 0x50, 0x82, 0x55, 0x81, 0xBF, 0x1F, 0x00, 0x4F, 0x0D, 0x0E, 0x00, 0x00, 0x00,
+        0x00, 0x9C, 0x8E, 0x8F, 0x28, 0x1F, 0x96, 0xB9, 0xA3, 0xFF,
+    ];
+    const MODE03_ATTR: [u8; 21] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x14, 0x07, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E,
+        0x3F, 0x0C, 0x00, 0x0F, 0x08, 0x00,
+    ];
+    const MODE03_GC: [u8; 9] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x0E, 0x00, 0xFF];
+
+    const MODE04_SEQ: [u8; 5] = [0x03, 0x09, 0x03, 0x00, 0x02];
+    const MODE04_CRTC: [u8; 25] = [
+        0x2D, 0x27, 0x28, 0x90, 0x2B, 0x80, 0xBF, 0x1F, 0x00, 0xC1, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x9C, 0x8E, 0x8F, 0x14, 0x00, 0x96, 0xB9, 0xA2, 0xFF,
+    ];
+    const MODE04_ATTR: [u8; 21] = [
+        0x00, 0x13, 0x15, 0x17, 0x02, 0x04, 0x06, 0x07, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16,
+        0x17, 0x01, 0x00, 0x03, 0x00, 0x00,
+    ];
+    const MODE04_GC: [u8; 9] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x0F, 0x00, 0xFF];
+
+    fn mode12() -> Vga {
+        let mut v = Vga::new();
+        v.load_registers(0xE3, &MODE12_SEQ, &MODE12_CRTC, &PAL16_ATTR, &GFX_GC);
+        for i in 0..64u8 {
+            // Distinct DAC entries: red = index
+            v.set_dac_entry(i, i, 0, 0);
+        }
+        v
+    }
+
+    fn red(argb: u32) -> u8 {
+        ((argb >> 16) & 0xFF) as u8 >> 2
+    }
+
+    #[test]
+    fn resolutions_follow_registers() {
+        assert_eq!(mode12().resolution(), (640, 480));
+        let mut v = Vga::new();
+        v.load_registers(0x63, &MODE13_SEQ, &MODE13_CRTC, &MODE13_ATTR, &MODE13_GC);
+        assert_eq!(v.resolution(), (320, 200));
+        v.load_registers(0x67, &MODE03_SEQ, &MODE03_CRTC, &MODE03_ATTR, &MODE03_GC);
+        assert_eq!(v.resolution(), (720, 400));
+        v.load_registers(0x63, &MODE04_SEQ, &MODE04_CRTC, &MODE04_ATTR, &MODE04_GC);
+        assert_eq!(v.resolution(), (320, 200));
+    }
+
+    #[test]
+    fn map_mask_selects_planes() {
+        let mut v = mode12();
+        v.io_write(0x3C4, 2);
+        v.io_write(0x3C5, 0b0101);
+        assert!(v.mem_write(0xA0000, 0xAA));
+        assert_eq!(v.plane(0)[0], 0xAA);
+        assert_eq!(v.plane(1)[0], 0x00);
+        assert_eq!(v.plane(2)[0], 0xAA);
+        assert_eq!(v.plane(3)[0], 0x00);
+        // Outside the 64KB window of mode 12h
+        assert!(!v.mem_write(0xB8000, 1));
+        assert_eq!(v.mem_read(0xB8000), None);
+    }
+
+    #[test]
+    fn read_map_select_and_latches() {
+        let mut v = mode12();
+        for p in 0..4 {
+            v.plane_mut(p)[10] = 0x10 + p as u8;
+        }
+        v.io_write(0x3CE, 4);
+        v.io_write(0x3CF, 2);
+        assert_eq!(v.mem_read(0xA000A), Some(0x12));
+        // Write mode 1 copies the latches (screen-to-screen copy)
+        v.io_write(0x3CE, 5);
+        v.io_write(0x3CF, 0x01);
+        v.mem_write(0xA0020, 0x00);
+        for p in 0..4 {
+            assert_eq!(v.plane(p)[0x20], 0x10 + p as u8);
+        }
+    }
+
+    #[test]
+    fn set_reset_and_bit_mask() {
+        let mut v = mode12();
+        // Enable set/reset on all planes with color 9 (planes 0 and 3)
+        v.io_write(0x3CE, 0);
+        v.io_write(0x3CF, 0x09);
+        v.io_write(0x3CE, 1);
+        v.io_write(0x3CF, 0x0F);
+        // Only bits 7..4 change
+        v.io_write(0x3CE, 8);
+        v.io_write(0x3CF, 0xF0);
+        for p in 0..4 {
+            v.plane_mut(p)[0] = 0x0F;
+        }
+        let _ = v.mem_read(0xA0000); // load latches
+        v.mem_write(0xA0000, 0x00);
+        assert_eq!(v.plane(0)[0], 0xFF);
+        assert_eq!(v.plane(1)[0], 0x0F);
+        assert_eq!(v.plane(2)[0], 0x0F);
+        assert_eq!(v.plane(3)[0], 0xFF);
+    }
+
+    #[test]
+    fn write_mode_2_and_xor() {
+        let mut v = mode12();
+        v.io_write(0x3CE, 5);
+        v.io_write(0x3CF, 0x02);
+        v.io_write(0x3CE, 3);
+        v.io_write(0x3CF, 0x18); // XOR
+        v.plane_mut(1)[5] = 0xFF;
+        let _ = v.mem_read(0xA0005);
+        v.mem_write(0xA0005, 0x03); // color 3 -> planes 0 and 1
+        assert_eq!(v.plane(0)[5], 0xFF);
+        assert_eq!(v.plane(1)[5], 0x00); // FF xor FF
+        assert_eq!(v.plane(2)[5], 0x00);
+    }
+
+    #[test]
+    fn write_mode_3_uses_rotated_data_as_mask() {
+        let mut v = mode12();
+        v.io_write(0x3CE, 5);
+        v.io_write(0x3CF, 0x03);
+        v.io_write(0x3CE, 0);
+        v.io_write(0x3CF, 0x04); // color 4
+        let _ = v.mem_read(0xA0000);
+        v.mem_write(0xA0000, 0x81);
+        assert_eq!(v.plane(2)[0], 0x81);
+        assert_eq!(v.plane(0)[0], 0x00);
+    }
+
+    #[test]
+    fn color_compare_read() {
+        let mut v = mode12();
+        // Pixel colors: bit 7 = color 5, bit 0 = color 5, rest 0
+        v.plane_mut(0)[0] = 0x81;
+        v.plane_mut(2)[0] = 0x81;
+        v.io_write(0x3CE, 5);
+        v.io_write(0x3CF, 0x08);
+        v.io_write(0x3CE, 2);
+        v.io_write(0x3CF, 0x05);
+        assert_eq!(v.mem_read(0xA0000), Some(0x81));
+        // Ignore plane 2: color 1 matches the same pixels
+        v.io_write(0x3CE, 7);
+        v.io_write(0x3CF, 0x0B);
+        v.io_write(0x3CE, 2);
+        v.io_write(0x3CF, 0x01);
+        assert_eq!(v.mem_read(0xA0000), Some(0x81));
+    }
+
+    #[test]
+    fn planar_render_uses_palette_and_dac() {
+        let mut v = mode12();
+        // First pixel color 6 -> attribute palette 0x14
+        v.plane_mut(1)[0] = 0x80;
+        v.plane_mut(2)[0] = 0x80;
+        let mut px = Vec::new();
+        assert_eq!(v.render(&mut px), (640, 480));
+        assert_eq!(red(px[0]), 0x14);
+        assert_eq!(red(px[1]), 0x00);
+        // Color plane enable masks plane 2
+        v.set_attr(0x12, 0x0B);
+        v.render(&mut px);
+        assert_eq!(red(px[0]), 0x02);
+    }
+
+    #[test]
+    fn chain4_and_256_color_render() {
+        let mut v = Vga::new();
+        v.load_registers(0x63, &MODE13_SEQ, &MODE13_CRTC, &MODE13_ATTR, &MODE13_GC);
+        v.set_dac_entry(7, 0x3F, 0, 0);
+        v.set_dac_entry(9, 0x20, 0, 0);
+        // Pixel (1, 1) at A0000 + 321, pixel (5, 0) at A0005
+        v.mem_write(0xA0000 + 321, 7);
+        v.mem_write(0xA0005, 9);
+        assert_eq!(v.plane(1)[320], 7);
+        assert_eq!(v.mem_read(0xA0000 + 321), Some(7));
+        let mut px = Vec::new();
+        v.render(&mut px);
+        assert_eq!(red(px[321]), 0x3F);
+        assert_eq!(red(px[5]), 0x20);
+        assert_eq!(red(px[4]), 0x00);
+    }
+
+    #[test]
+    fn mode_x_unchained_render() {
+        let mut v = Vga::new();
+        let mut seq = MODE13_SEQ;
+        seq[4] = 0x06; // chain-4 off
+        let mut crtc = MODE13_CRTC;
+        crtc[0x14] = 0x00; // doubleword off
+        crtc[0x17] = 0xE3; // byte mode
+        v.load_registers(0x63, &seq, &crtc, &MODE13_ATTR, &MODE13_GC);
+        v.set_dac_entry(3, 0x11, 0, 0);
+        // Pixel x=6 of line 0: plane 2, offset 1
+        v.io_write(0x3C4, 2);
+        v.io_write(0x3C5, 0x04);
+        v.mem_write(0xA0001, 3);
+        let mut px = Vec::new();
+        v.render(&mut px);
+        assert_eq!(red(px[6]), 0x11);
+    }
+
+    #[test]
+    fn text_mode_odd_even_and_font() {
+        let mut v = Vga::new();
+        v.load_registers(0x67, &MODE03_SEQ, &MODE03_CRTC, &MODE03_ATTR, &MODE03_GC);
+        for i in 0..64u8 {
+            v.set_dac_entry(i, i, 0, 0);
+        }
+        // 'A' (0x41) glyph row 0 = 0x80, attribute 0x1E (yellow on blue)
+        v.plane_mut(2)[0x41 * 32] = 0x80;
+        v.mem_write(0xB8000, 0x41);
+        v.mem_write(0xB8001, 0x1E);
+        assert_eq!(v.plane(0)[0], 0x41);
+        assert_eq!(v.plane(1)[0], 0x1E);
+        assert_eq!(v.mem_read(0xB8001), Some(0x1E));
+        // Hide the cursor for a deterministic render
+        v.set_crtc(0x0A, 0x20);
+        let mut px = Vec::new();
+        assert_eq!(v.render(&mut px), (720, 400));
+        assert_eq!(red(px[0]), 0x3E); // fg 0xE -> palette 0x3E
+        assert_eq!(red(px[1]), 0x01); // bg 1 -> palette 0x01
+    }
+
+    #[test]
+    fn cga_mode_bank_interleave() {
+        let mut v = Vga::new();
+        v.load_registers(0x63, &MODE04_SEQ, &MODE04_CRTC, &MODE04_ATTR, &MODE04_GC);
+        for i in 0..64u8 {
+            v.set_dac_entry(i, i, 0, 0);
+        }
+        // Line 1 lives in the odd bank at B8000+2000h; first pixel color 3
+        v.mem_write(0xB8000 + 0x2000, 0xC0);
+        // Line 0, pixel 4 is in the odd byte: color 1
+        v.mem_write(0xB8001, 0x40);
+        let mut px = Vec::new();
+        v.render(&mut px);
+        assert_eq!(red(px[320]), 0x17); // color 3 -> palette 0x17
+        assert_eq!(red(px[4]), 0x13); // color 1 -> palette 0x13
+        assert_eq!(red(px[0]), 0x00);
+    }
+
+    #[test]
+    fn attribute_flip_flop_and_status_reset() {
+        let mut v = mode12();
+        v.io_write(0x3C0, 0x01);
+        v.io_write(0x3C0, 0x2A);
+        assert_eq!(v.attr(1), 0x2A);
+        // Index write pending, then 3DA read resets the flip-flop
+        v.io_write(0x3C0, 0x02);
+        let _ = v.io_read(0x3DA);
+        v.io_write(0x3C0, 0x23); // index 3 with PAS set
+        v.io_write(0x3C0, 0x15);
+        assert_eq!(v.attr(3), 0x15);
+        assert_eq!(v.attr(2), 0x02);
+    }
+
+    #[test]
+    fn dac_read_write_sequence() {
+        let mut v = Vga::new();
+        v.io_write(0x3C8, 10);
+        for c in [1, 2, 3, 4, 5, 6] {
+            v.io_write(0x3C9, c);
+        }
+        assert_eq!(v.dac_entry(10), (1, 2, 3));
+        assert_eq!(v.dac_entry(11), (4, 5, 6));
+        v.io_write(0x3C7, 11);
+        assert_eq!(v.io_read(0x3C7), 0x03);
+        assert_eq!(
+            [v.io_read(0x3C9), v.io_read(0x3C9), v.io_read(0x3C9)],
+            [4, 5, 6]
+        );
+    }
+
+    #[test]
+    fn crtc_write_protect() {
+        let mut v = mode12(); // CRTC 11h bit 7 set
+        v.io_write(0x3D4, 0x01);
+        v.io_write(0x3D5, 0x10);
+        assert_eq!(v.crtc(1), 0x4F);
+        v.io_write(0x3D4, 0x11);
+        v.io_write(0x3D5, 0x0C);
+        v.io_write(0x3D4, 0x01);
+        v.io_write(0x3D5, 0x10);
+        assert_eq!(v.crtc(1), 0x10);
+        // Mono I/O address when misc bit 0 is clear
+        v.io_write(0x3C2, 0xE2);
+        assert!(v.handles_port(0x3B4));
+        assert!(!v.handles_port(0x3D4));
+    }
+
+    #[test]
+    fn vertical_retrace_status() {
+        let mut v = mode12();
+        let line = |l: u64| l * LINE_NS + 10;
+        v.advance(line(100));
+        assert_eq!(v.io_read(0x3DA) & 0x08, 0);
+        // Mode 12h: vertical retrace starts at line 0x1EA
+        let mut v2 = mode12();
+        v2.advance(line(0x1EA));
+        assert_eq!(v2.io_read(0x3DA) & 0x09, 0x09);
+    }
+
+    #[test]
+    fn split_screen_restarts_at_zero() {
+        let mut v = mode12();
+        v.set_crtc(0x0C, 0x10); // start address 1000h
+        v.set_crtc(0x18, 9); // line compare = 9 (bit 8/9 clear)
+        v.set_crtc(0x07, MODE12_CRTC[7] & !0x10);
+        v.set_crtc(0x09, 0x00);
+        v.plane_mut(0)[0] = 0x80; // address 0: shown on line 10
+        v.plane_mut(0)[0x1000] = 0x00;
+        let mut px = Vec::new();
+        v.render(&mut px);
+        assert_eq!(red(px[10 * 640]), 0x01);
+        assert_eq!(red(px[0]), 0x00);
+    }
+}

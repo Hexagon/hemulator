@@ -19,6 +19,7 @@ use emu_core::kbc_8042::Kbc8042;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::pic_8259::DualPic8259;
 use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
+use emu_core::vga::Vga;
 use std::cell::Cell;
 
 /// Video adapter type for equipment configuration
@@ -82,6 +83,9 @@ pub struct PcBus {
     pub rtc: Mc146818,
     /// 8042 keyboard controller (ports 0x60/0x64, IRQ 1/12, A20, reset)
     pub kbc: Kbc8042,
+    /// IBM VGA chip (used when the video adapter type is VGA): planar
+    /// display memory at A0000-BFFFF and ports 3B4-3DA
+    pub vga: Vga,
     /// System control port A (0x92): bit 1 = fast A20
     port92: u8,
     /// CPU reset requested by the keyboard controller or port 0x92
@@ -237,6 +241,7 @@ impl PcBus {
             pic: DualPic8259::new(),
             rtc: Mc146818::new(RtcDateTime::now()),
             kbc: Kbc8042::new(),
+            vga: Self::initial_vga(),
             port92: 0,
             reset_request: false,
             rtc_ns_remainder: 0,
@@ -297,6 +302,19 @@ impl PcBus {
     /// Set the video adapter type for equipment configuration
     pub fn set_video_adapter_type(&mut self, adapter_type: VideoAdapterType) {
         self.video_adapter_type = adapter_type;
+    }
+
+    /// VGA in the BIOS default text mode (80x25, mode 03h)
+    fn initial_vga() -> Vga {
+        let mut vga = Vga::new();
+        crate::vga_bios::set_mode(&mut vga, 0x03, true);
+        vga
+    }
+
+    /// Whether the VGA chip decodes display memory and video ports
+    // TODO: an EGA mode of the planar chip for the EGA adapter type
+    pub fn vga_active(&self) -> bool {
+        self.video_adapter_type == VideoAdapterType::Vga
     }
 
     /// Get the video adapter type
@@ -383,6 +401,7 @@ impl PcBus {
         if let Some(ns) = total.checked_div(cpu_hz) {
             self.rtc_ns_remainder = total - ns * cpu_hz;
             self.rtc.advance(ns);
+            self.vga.advance(ns);
         }
         self.kbc.refill();
         self.update_irq_lines();
@@ -425,6 +444,7 @@ impl PcBus {
         // Clear RAM but preserve ROM and executable
         self.ram.fill(0);
         self.vram.fill(0);
+        self.vga = Self::initial_vga();
         self.keyboard.clear();
         self.kbc.reset();
         self.pic.reset();
@@ -883,6 +903,9 @@ impl PcBus {
     /// - IBM VGA Technical Reference Manual
     /// - IBM PC/XT Technical Reference Manual
     pub fn io_read(&mut self, port: u16) -> u8 {
+        if self.vga_active() && self.vga.handles_port(port) {
+            return self.vga.io_read(port);
+        }
         let value = match port {
             // PIT counters (latched/live count, honoring the access mode)
             0x40 => self.pit.read_channel(0),
@@ -1055,6 +1078,10 @@ impl PcBus {
 
     /// Write to an I/O port
     pub fn io_write(&mut self, port: u16, val: u8) {
+        if self.vga_active() && self.vga.handles_port(port) {
+            self.vga.io_write(port, val);
+            return;
+        }
         match port {
             // PIT Channel 0 (system timer)
             0x40 => {
@@ -1260,6 +1287,9 @@ impl Memory8086 for PcBus {
                 }
             }
             // Video memory (128KB)
+            0xA0000..=0xBFFFF if self.vga_active() => {
+                self.vga.mem_read(effective_addr).unwrap_or(0xFF)
+            }
             0xA0000..=0xBFFFF => {
                 let offset = (effective_addr - 0xA0000) as usize;
                 if offset < self.vram.len() {
@@ -1319,6 +1349,11 @@ impl Memory8086 for PcBus {
             }
             // Video memory (128KB) - writable
             0xA0000..=0xBFFFF => {
+                if self.vga_active() {
+                    self.vga.mem_write(effective_addr, val);
+                }
+                // The flat buffer mirrors CPU writes for the CGA/EGA
+                // adapters and for tools that read text from B8000
                 let offset = (effective_addr - 0xA0000) as usize;
                 if offset < self.vram.len() {
                     self.vram[offset] = val;
