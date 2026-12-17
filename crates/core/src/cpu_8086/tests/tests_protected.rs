@@ -575,3 +575,32 @@ fn address_bus_width_per_model() {
     run(&mut cpu, 3);
     assert_eq!(cpu.memory.data[0x100000], 0xAB);
 }
+
+#[test]
+fn cpl_is_zero_after_setting_pe_whatever_cs_rpl() {
+    // Real-mode CS = 0x0FF7 (low bits 3). After MOV CR0 sets PE the CPU
+    // still runs at CPL 0, so a far jump to a DPL 0 code segment works.
+    let mut m = Mem::new();
+    let gdt = 0x1000u32;
+    m.load(gdt + 8, &desc(0x0FF70, 0xFFFF, 0x9A, 0));
+    // GDTR image at 0x900: limit, base
+    m.load(0x900, &[0x0F, 0x00, 0x00, 0x10, 0x00, 0x00]);
+    // At 0FF7:0000: LGDT [0900]; MOV EAX,CR0; OR AL,1; MOV CR0,EAX; JMP 0008:0020
+    m.load(
+        0x0FF70,
+        &[
+            0x0F, 0x01, 0x16, 0x00, 0x09, 0x0F, 0x20, 0xC0, 0x0C, 0x01, 0x0F, 0x22, 0xC0, 0xEA,
+            0x20, 0x00, 0x08, 0x00,
+        ],
+    );
+    let mut cpu = Cpu8086::with_model(m, CpuModel::Intel80386);
+    cpu.cs = 0x0FF7;
+    cpu.ip = 0;
+    cpu.ds = 0;
+    cpu.reset_segment_caches();
+    for _ in 0..5 {
+        cpu.step();
+    }
+    assert_eq!((cpu.cs, cpu.ip), (0x0008, 0x0020));
+    assert_eq!(cpu.cpl(), 0);
+}

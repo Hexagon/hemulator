@@ -74,6 +74,10 @@ pub struct SegmentCache {
     pub flags: u8,
     /// False for a null selector loaded in protected mode
     pub valid: bool,
+    /// Loaded in real mode (selector * 16). A CS cache still holding a
+    /// real-mode load after CR0.PE is set runs at CPL 0 until the first
+    /// far transfer, whatever the low bits of CS are.
+    pub real_mode: bool,
 }
 
 impl SegmentCache {
@@ -86,6 +90,7 @@ impl SegmentCache {
             access: if code { 0x9B } else { 0x93 },
             flags: 0,
             valid: true,
+            real_mode: true,
         }
     }
 }
@@ -172,6 +177,7 @@ impl Descriptor {
             access: self.access(),
             flags: self.flags(),
             valid: true,
+            real_mode: false,
         }
     }
 }
@@ -208,7 +214,7 @@ impl<M: Memory8086> Cpu8086<M> {
     /// Current privilege level
     #[inline]
     pub fn cpl(&self) -> u8 {
-        if self.in_protected_mode() {
+        if self.in_protected_mode() && !self.seg_cache[SEG_CS].real_mode {
             (self.cs & 3) as u8
         } else {
             0
@@ -495,6 +501,7 @@ impl<M: Memory8086> Cpu8086<M> {
             self.seg_cache[idx].selector = sel;
             self.seg_cache[idx].base = (sel as u32) << 4;
             self.seg_cache[idx].valid = true;
+            self.seg_cache[idx].real_mode = true;
             if self.cache_dirty {
                 self.refresh_dirty();
             }
@@ -564,6 +571,7 @@ impl<M: Memory8086> Cpu8086<M> {
         self.seg_cache[SEG_CS].selector = sel;
         self.seg_cache[SEG_CS].base = (sel as u32) << 4;
         self.seg_cache[SEG_CS].valid = true;
+        self.seg_cache[SEG_CS].real_mode = true;
         if self.cache_dirty {
             self.refresh_dirty();
         }
