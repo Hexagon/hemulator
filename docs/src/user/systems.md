@@ -1083,7 +1083,7 @@ There are two ways to mount disk images and BIOS:
 - **Timing**: Frame-based execution with PIT timer (INT 08h) - not cycle-accurate
 - **Chipset**: 8259 PIC pair, MC146818 CMOS/RTC and 8042 keyboard controller (A20 gate, CPU reset) are emulated. BIOS interrupt vectors can be hooked by DOS and TSRs. With the VGA adapter, all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h and 256-color 13h) work, including programs that program the VGA registers directly. COM1/COM2 are 16550A UARTs (IRQ 4/3, INT 14h) with a Microsoft serial mouse on COM1. Windows 3.1 does not run yet
 - **Hard disks**: The CHS geometry comes from the image (FAT boot sector, partition table, or 63 sectors/16 heads), so images up to about 500 MB work. MS-DOS 6.22 installs from its floppies and boots from C:
-- **386 code**: Many 32-bit operand forms (0x66/0x67 prefixes) are incomplete, so 386-specific drivers such as HIMEM.SYS from MS-DOS 6.22 crash
+- **386 code**: 32-bit operand and address-size forms work in real and 16-bit protected mode; HIMEM.SYS, DOS=HIGH and SMARTDRV from MS-DOS 6.22 load. Memory offsets above 64K (unreal mode, 32-bit segments) are not supported yet
 
 
 
