@@ -141,5 +141,13 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## PC
 
 ### Medium
-- [ ] **PIT reload value 0**: A reload of 0 should mean 65536, but in mode 3 the counter reloads to 0 and fires an interrupt on every PIT tick. — `crates/systems/pc/src/pit.rs`
-- [ ] **Timer IRQ bypasses IVT**: The hardware timer calls the emulated tick handler and far-calls INT 1Ch directly instead of vectoring through the INT 08h entry in the IVT (no FLAGS pushed, DOS/TSR hooks on INT 08h never run). — `crates/systems/pc/src/cpu.rs`
+- [x] **PIT reload value 0**: ~~A reload of 0 should mean 65536, but in mode 3 the counter reloads to 0 and fires an interrupt on every PIT tick.~~ Modes 2 and 3 now wrap through 0xFFFF; IRQ 0 runs at 18.2 Hz. — `crates/systems/pc/src/pit.rs`
+- [x] **Timer IRQ bypasses IVT**: ~~The hardware timer calls the emulated tick handler and far-calls INT 1Ch directly instead of vectoring through the INT 08h entry in the IVT (no FLAGS pushed, DOS/TSR hooks on INT 08h never run).~~ IRQs go through the 8259 PIC and the IVT/IDT; BIOS handlers are hookable ROM code. — `crates/systems/pc/src/cpu.rs`
+- [ ] **Hardware task switching**: JMP/CALL to a TSS or task gate, task gates in the IDT and IRET with NT set raise #GP instead of switching tasks. — `crates/core/src/cpu_8086/pmode.rs`
+- [ ] **Segment limit checks**: Protected-mode memory operands are not checked against segment limits/rights (descriptor loads, gates and control transfers are). — `crates/core/src/cpu_8086/pmode.rs`
+- [ ] **Paging, V86 and 32-bit segments**: CR0.PG/CR3 are stored but not used; no virtual-8086 mode (IRETD to VM=1); the D/B bit does not select 32-bit default operand/stack size. Needed for Windows 3.1 enhanced mode. — `crates/core/src/cpu_8086.rs`, `crates/core/src/cpu_8086/pmode.rs`
+- [ ] **386 I/O permission bitmap**: I/O in protected mode with CPL > IOPL always faults instead of consulting the TSS bitmap. — `crates/core/src/cpu_8086/pmode.rs`
+- [ ] **80286 LOADALL**: Not implemented (used by some HIMEM.SYS versions on 286). — `crates/core/src/cpu_8086.rs`
+- [ ] **Planar VGA**: VRAM is flat; map mask, write modes, latches, bit mask and read modes are not applied to CPU accesses (mode 12h/Windows). — `crates/systems/pc/src/bus.rs`
+- [ ] **Serial ports**: No 8250/16550 UART on COM1/COM2, so no serial mouse. — `crates/systems/pc/src/bus.rs`
+- [ ] **8042 translation off**: Host keys are always delivered as scan code set 1; with translation disabled the CPU should see set 2. — `crates/core/src/kbc_8042.rs`

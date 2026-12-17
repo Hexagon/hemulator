@@ -92,7 +92,10 @@ fn get_interrupt_priority(int_num: u8) -> InterruptPriority {
 
 /// PC CPU wrapper
 pub struct PcCpu {
-    cpu: Cpu8086<PcBus>,
+    pub(crate) cpu: Cpu8086<PcBus>,
+    /// True while a BIOS service runs from its ROM stub (interrupts may be
+    /// re-enabled while it waits, as a real BIOS does)
+    hle_from_stub: bool,
 }
 
 impl PcCpu {
@@ -146,7 +149,10 @@ impl PcCpu {
         cpu.ds = 0x0000;
         cpu.es = 0x0000;
 
-        Self { cpu }
+        Self {
+            cpu,
+            hle_from_stub: false,
+        }
     }
 
     /// Get the CPU model
@@ -205,44 +211,70 @@ impl PcCpu {
     /// # Returns
     /// * `true` if the interrupt was triggered (IF flag is set)
     /// * `false` if interrupts are disabled (IF flag is clear)
+    #[allow(dead_code)]
     pub fn trigger_hardware_interrupt(&mut self, int_num: u8) -> bool {
-        // Check if interrupts are enabled (IF flag)
-        const FLAG_IF: u32 = 0x0200;
-        if (self.cpu.flags & FLAG_IF) == 0 {
+        // Delivered through the IVT (real mode) or IDT (protected mode), so
+        // programs that hook IRQ vectors see the interrupt. The BIOS default
+        // handlers live in ROM (see bios::write_hle_code).
+        self.cpu.trigger_hardware_interrupt(int_num)
+    }
+
+    /// Accept a pending PIC interrupt if the CPU allows it.
+    /// Returns true if an interrupt was delivered.
+    pub fn service_interrupts(&mut self) -> bool {
+        if !self.cpu.memory.pic.interrupt_pending() || !self.cpu.interrupts_enabled() {
             return false;
         }
+        let vector = self.cpu.memory.pic.acknowledge();
+        self.cpu.memory.update_irq_lines();
+        self.cpu.trigger_hardware_interrupt(vector)
+    }
 
-        // For emulated hardware interrupts, call our handler directly
-        // This ensures the emulated behavior (e.g., timer tick counter increment) occurs
-        match int_num {
-            0x08 => {
-                // Timer interrupt - call hardware timer handler (doesn't skip instruction bytes)
-                self.handle_hardware_timer_interrupt();
-                true
-            }
-            0x09 => {
-                // Keyboard interrupt - call our emulated handler
-                // Already using handle_int09h which is the hardware keyboard interrupt handler
-                self.handle_int09h();
-                true
-            }
-            _ => {
-                // For other interrupts, use the normal hardware interrupt mechanism
-                self.cpu.trigger_hardware_interrupt(int_num)
-            }
-        }
+    /// Whether the CPU needs a reset (8042 / port 92h reset line, or a
+    /// triple fault in protected mode)
+    pub fn reset_pending(&mut self) -> bool {
+        let requested = self.cpu.memory.take_reset_request();
+        requested || self.cpu.is_shutdown()
+    }
+
+    /// Reset the processor only (memory and devices keep their state), as
+    /// the 8042 reset line does. Execution restarts at the reset vector,
+    /// where the BIOS checks the CMOS shutdown code.
+    pub fn cpu_reset(&mut self) {
+        let model = self.cpu.model();
+        self.cpu.reset();
+        self.cpu.set_model(model);
+        self.cpu.cs = 0xFFFF;
+        self.cpu.ip = 0;
+        self.cpu.reset_segment_caches();
+        log(LogCategory::CPU, LogLevel::Info, || {
+            format!(
+                "CPU reset (shutdown code 0x{:02X})",
+                self.cpu.memory.rtc.peek(0x0F)
+            )
+        });
     }
 
     /// Execute one instruction
     pub fn step(&mut self) -> u32 {
         // Check if the next instruction is a BIOS/DOS interrupt we need to handle
         // Opcode 0xCD (INT) followed by interrupt number
+        // In protected mode the BIOS traps and INT interception do not apply
+        if self.cpu.in_protected_mode() {
+            return self.cpu.step();
+        }
         let cs = self.cpu.cs;
         let ip = self.cpu.ip;
-        let physical_addr = ((cs as u32) << 4) + ip;
+        let physical_addr = self.cpu.code_linear_address();
 
         // Peek at the instruction without advancing IP
         let opcode = self.cpu.memory.read(physical_addr);
+
+        // BIOS HLE trap (F1 nn) inside the ROM
+        if cs == 0xF000 && opcode == crate::bios::HLE_TRAP_OPCODE && !self.cpu.is_halted() {
+            let trap = self.cpu.memory.read(physical_addr + 1);
+            return self.hle_trap(trap, ip as u16);
+        }
 
         // Enable PC tracing - only compute logging conditions if trace logging is enabled
         if LogConfig::global().should_log(LogCategory::CPU, LogLevel::Trace) {
@@ -267,81 +299,6 @@ impl PcCpu {
                     });
                 }
             }
-        }
-
-        // Handle I/O instructions by intercepting them before execution
-        match opcode {
-            // IN AL, imm8 (0xE4)
-            0xE4 => {
-                let port = self.cpu.memory.read(physical_addr + 1) as u16;
-                let val = self.cpu.memory.io_read(port);
-                self.cpu.ax = (self.cpu.ax & 0xFF00) | (val as u32);
-                self.cpu.ip = self.cpu.ip.wrapping_add(2);
-                return 10;
-            }
-            // IN AX, imm8 (0xE5)
-            0xE5 => {
-                let port = self.cpu.memory.read(physical_addr + 1) as u16;
-                let val = self.cpu.memory.io_read(port);
-                let val_high = self.cpu.memory.io_read(port.wrapping_add(1));
-                self.cpu.ax = (val as u32) | ((val_high as u32) << 8);
-                self.cpu.ip = self.cpu.ip.wrapping_add(2);
-                return 10;
-            }
-            // OUT imm8, AL (0xE6)
-            0xE6 => {
-                let port = self.cpu.memory.read(physical_addr + 1) as u16;
-                let val = (self.cpu.ax & 0xFF) as u8;
-                self.cpu.memory.io_write(port, val);
-                self.cpu.ip = self.cpu.ip.wrapping_add(2);
-                return 10;
-            }
-            // OUT imm8, AX (0xE7)
-            0xE7 => {
-                let port = self.cpu.memory.read(physical_addr + 1) as u16;
-                let val_low = (self.cpu.ax & 0xFF) as u8;
-                let val_high = ((self.cpu.ax >> 8) & 0xFF) as u8;
-                self.cpu.memory.io_write(port, val_low);
-                self.cpu.memory.io_write(port.wrapping_add(1), val_high);
-                self.cpu.ip = self.cpu.ip.wrapping_add(2);
-                return 10;
-            }
-            // IN AL, DX (0xEC)
-            0xEC => {
-                let port = self.cpu.dx as u16;
-                let val = self.cpu.memory.io_read(port);
-                self.cpu.ax = (self.cpu.ax & 0xFF00) | (val as u32);
-                self.cpu.ip = self.cpu.ip.wrapping_add(1);
-                return 8;
-            }
-            // IN AX, DX (0xED)
-            0xED => {
-                let port = self.cpu.dx as u16;
-                let val = self.cpu.memory.io_read(port);
-                let val_high = self.cpu.memory.io_read(port.wrapping_add(1));
-                self.cpu.ax = (val as u32) | ((val_high as u32) << 8);
-                self.cpu.ip = self.cpu.ip.wrapping_add(1);
-                return 8;
-            }
-            // OUT DX, AL (0xEE)
-            0xEE => {
-                let port = self.cpu.dx as u16;
-                let val = (self.cpu.ax & 0xFF) as u8;
-                self.cpu.memory.io_write(port, val);
-                self.cpu.ip = self.cpu.ip.wrapping_add(1);
-                return 8;
-            }
-            // OUT DX, AX (0xEF)
-            0xEF => {
-                let port = self.cpu.dx as u16;
-                let val_low = (self.cpu.ax & 0xFF) as u8;
-                let val_high = ((self.cpu.ax >> 8) & 0xFF) as u8;
-                self.cpu.memory.io_write(port, val_low);
-                self.cpu.memory.io_write(port.wrapping_add(1), val_high);
-                self.cpu.ip = self.cpu.ip.wrapping_add(1);
-                return 8;
-            }
-            _ => {}
         }
 
         // Handle INT instructions
@@ -382,50 +339,451 @@ impl PcCpu {
             // Determine interrupt handling priority based on interrupt range
             let priority = get_interrupt_priority(int_num);
 
-            // Check if we should use the OS handler or the emulated BIOS handler
+            // BIOS and hardware vectors point at ROM stubs after POST, so the
+            // INT instruction simply goes through the IVT and programs can
+            // hook them. The inline path is only a fallback for a vector that
+            // was never set up (standalone programs without POST) and for the
+            // DOS-level services the emulator provides when no OS is loaded.
             let use_emulated_handler = match priority {
-                // Hardware interrupts always use emulated handler
-                InterruptPriority::Hardware => true,
-
-                // BIOS services always use emulated handler (cannot be overridden)
-                InterruptPriority::Bios => true,
-
-                // OS services prefer OS handler, fall back to emulated handler if not present
+                InterruptPriority::Hardware | InterruptPriority::Bios => {
+                    self.interrupt_vector(int_num) == (0, 0)
+                }
                 InterruptPriority::Os => !self.is_interrupt_overridden(int_num),
             };
 
             if use_emulated_handler {
-                // Use BIOS/emulator handler
-                match int_num {
-                    0x05 => return self.handle_int05h(), // Print Screen / BOUND
-                    0x08 => return self.handle_int08h(), // Timer tick
-                    0x09 => return self.handle_int09h(), // Keyboard hardware interrupt
-                    0x10 => return self.handle_int10h(), // Video BIOS
-                    0x11 => return self.handle_int11h(), // Equipment list
-                    0x12 => return self.handle_int12h(), // Get memory size
-                    0x13 => return self.handle_int13h(), // Disk services
-                    0x14 => return self.handle_int14h(), // Serial port services
-                    0x15 => return self.handle_int15h(), // Extended services
-                    0x16 => return self.handle_int16h(), // Keyboard services
-                    0x17 => return self.handle_int17h(), // Printer services
-                    0x18 => return self.handle_int18h(), // Cassette BASIC / Boot failure
-                    0x19 => return self.handle_int19h(), // Bootstrap loader
-                    0x1A => return self.handle_int1ah(), // Time/Date services
-                    0x21 => return self.handle_int21h(), // DOS API (fallback for standalone programs)
-                    0x28 => return self.handle_int28h(), // DOS idle
-                    0x29 => return self.handle_int29h(), // Fast console output
-                    0x2A => return self.handle_int2ah(), // Network Installation API
-                    0x2F => return self.handle_int2fh(), // Multiplex
-                    0x31 => return self.handle_int31h(), // DPMI
-                    0x33 => return self.handle_int33h(), // Mouse driver
-                    0x4A => return self.handle_int4ah(), // RTC Alarm
-                    _ => {} // No BIOS handler, let CPU handle it normally
+                if let Some(cycles) = self.dispatch_hle(int_num) {
+                    return cycles;
                 }
             }
         }
 
         // Execute normally
         self.cpu.step()
+    }
+
+    /// Run the Rust implementation of interrupt service `int_num`.
+    /// Handlers expect CS:IP at a two-byte `INT nn` (or `F1 nn` trap) and
+    /// advance IP past it.
+    fn dispatch_hle(&mut self, int_num: u8) -> Option<u32> {
+        Some(match int_num {
+            0x05 => self.handle_int05h(), // Print Screen / BOUND
+            0x08 => self.handle_int08h(), // Timer tick
+            0x09 => self.handle_int09h(), // Keyboard hardware interrupt
+            0x10 => self.handle_int10h(), // Video BIOS
+            0x11 => self.handle_int11h(), // Equipment list
+            0x12 => self.handle_int12h(), // Get memory size
+            0x13 => self.handle_int13h(), // Disk services
+            0x14 => self.handle_int14h(), // Serial port services
+            0x15 => self.handle_int15h(), // Extended services
+            0x16 => self.handle_int16h(), // Keyboard services
+            0x17 => self.handle_int17h(), // Printer services
+            0x18 => self.handle_int18h(), // Cassette BASIC / Boot failure
+            0x19 => self.handle_int19h(), // Bootstrap loader
+            0x1A => self.handle_int1ah(), // Time/Date services
+            0x21 => self.handle_int21h(), // DOS API (fallback for standalone programs)
+            0x28 => self.handle_int28h(), // DOS idle
+            0x29 => self.handle_int29h(), // Fast console output
+            0x2A => self.handle_int2ah(), // Network Installation API
+            0x2F => self.handle_int2fh(), // Multiplex
+            0x31 => self.handle_int31h(), // DPMI
+            0x33 => self.handle_int33h(), // Mouse driver
+            0x4A => self.handle_int4ah(), // RTC Alarm
+            _ => return None,
+        })
+    }
+
+    /// Read IVT entry `n` as (segment, offset)
+    fn interrupt_vector(&self, n: u8) -> (u16, u16) {
+        let addr = (n as u32) * 4;
+        let off = self.cpu.memory.read(addr) as u16 | (self.cpu.memory.read(addr + 1) as u16) << 8;
+        let seg =
+            self.cpu.memory.read(addr + 2) as u16 | (self.cpu.memory.read(addr + 3) as u16) << 8;
+        (seg, off)
+    }
+
+    fn set_interrupt_vector(&mut self, n: u8, seg: u16, off: u16) {
+        let addr = (n as u32) * 4;
+        self.cpu.memory.write(addr, off as u8);
+        self.cpu.memory.write(addr + 1, (off >> 8) as u8);
+        self.cpu.memory.write(addr + 2, seg as u8);
+        self.cpu.memory.write(addr + 3, (seg >> 8) as u8);
+    }
+
+    fn read_word_linear(&self, addr: u32) -> u16 {
+        self.cpu.memory.read(addr) as u16 | (self.cpu.memory.read(addr + 1) as u16) << 8
+    }
+
+    /// Execute a BIOS ROM trap (`F1 nn` at F000:ip)
+    fn hle_trap(&mut self, trap: u8, ip: u16) -> u32 {
+        use crate::bios::*;
+        match trap {
+            TRAP_POST => {
+                self.cpu.ip = ip.wrapping_add(2) as u32;
+                self.bios_post();
+                100
+            }
+            TRAP_SHUTDOWN_CHECK => {
+                self.cpu.ip = ip.wrapping_add(2) as u32;
+                self.bios_shutdown_check();
+                20
+            }
+            TRAP_TIMER_TICK if ip == IRQ0_HANDLER => {
+                self.cpu.ip = ip.wrapping_add(2) as u32;
+                self.do_timer_tick();
+                self.floppy_motor_tick();
+                40
+            }
+            TRAP_KEYBOARD_IRQ if (IRQ1_HANDLER..IRQ1_HANDLER + 0x20).contains(&ip) => {
+                self.cpu.ip = ip.wrapping_add(2) as u32;
+                let scancode = self.cpu.ax as u8;
+                self.bios_keyboard_irq(scancode);
+                60
+            }
+            TRAP_RTC_IRQ if (IRQ8_HANDLER..IRQ8_HANDLER + 0x10).contains(&ip) => {
+                self.cpu.ip = ip.wrapping_add(2) as u32;
+                // Reading register C acknowledges the RTC interrupt
+                self.cpu.memory.rtc.write_index(0x0C);
+                let _ = self.cpu.memory.rtc.read_data();
+                self.cpu.memory.update_irq_lines();
+                20
+            }
+            n if ip == service_stub(n) => {
+                self.hle_from_stub = true;
+                let cycles = self.dispatch_hle(n).unwrap_or_else(|| {
+                    self.cpu.ip = ip.wrapping_add(2) as u32;
+                    2
+                });
+                self.hle_from_stub = false;
+                if self.cpu.cs == 0xF000 && self.cpu.ip == ip.wrapping_add(2) as u32 {
+                    // Return the service's status flags through the caller's
+                    // FLAGS image; the stub's IRET restores IF/TF/DF.
+                    const STATUS: u16 = 0x08D5; // OF SF ZF AF PF CF
+                    let frame = self
+                        .cpu
+                        .linear_address(self.cpu.ss, (self.cpu.sp as u16).wrapping_add(4));
+                    let stacked = self.read_word_linear(frame);
+                    let merged = (stacked & !STATUS) | (self.cpu.flags as u16 & STATUS);
+                    self.cpu.memory.write(frame, merged as u8);
+                    self.cpu.memory.write(frame + 1, (merged >> 8) as u8);
+                }
+                cycles
+            }
+            _ => {
+                log(LogCategory::Stubs, LogLevel::Warn, || {
+                    format!("Unknown BIOS trap {:02X} at F000:{:04X}", trap, ip)
+                });
+                self.cpu.ip = ip.wrapping_add(2) as u32;
+                2
+            }
+        }
+    }
+
+    /// POST work done in Rust: interrupt vectors, interrupt controllers,
+    /// BIOS data area and CMOS configuration
+    pub(crate) fn bios_post(&mut self) {
+        use crate::bios::*;
+        const BIOS_SEG: u16 = 0xF000;
+        const IRET_STUB: u16 = IRET_INSTRUCTION;
+        for v in 0..0x20u8 {
+            self.set_interrupt_vector(v, BIOS_SEG, IRET_STUB);
+        }
+        for &n in HLE_SERVICES {
+            self.set_interrupt_vector(n, BIOS_SEG, service_stub(n));
+        }
+        self.set_interrupt_vector(0x08, BIOS_SEG, IRQ0_HANDLER);
+        self.set_interrupt_vector(0x09, BIOS_SEG, IRQ1_HANDLER);
+        for v in 0x0A..=0x0F {
+            self.set_interrupt_vector(v, BIOS_SEG, MASTER_EOI_HANDLER);
+        }
+        self.set_interrupt_vector(0x70, BIOS_SEG, IRQ8_HANDLER);
+        for v in 0x71..=0x77 {
+            self.set_interrupt_vector(v, BIOS_SEG, SLAVE_EOI_HANDLER);
+        }
+        // Data pointers rather than code
+        self.set_interrupt_vector(0x1D, 0, 0);
+        self.set_interrupt_vector(0x1E, BIOS_SEG, crate::bios::DISK_PARAMETER_TABLE_OFFSET);
+        self.set_interrupt_vector(0x1F, 0, 0);
+
+        // Interrupt controllers: vectors 08h/70h; IRQ 0, 1, 2 (cascade) and
+        // 6 enabled on the master, IRQ 8 on the slave
+        self.cpu.memory.pic.init_pc_at(0xB8, 0xFE);
+
+        self.cpu.memory.init_cmos();
+        self.cpu.memory.rtc.poke(0x0F, 0);
+        self.init_bda();
+    }
+
+    /// Initialize the BIOS Data Area and the Extended BIOS Data Area
+    /// Reference: https://wiki.osdev.org/BIOS_Data_Area
+    pub fn init_bda(&mut self) {
+        // Initialize BIOS Data Area (BDA) at 0x0040:0x0000
+        // DOS expects this to be properly initialized
+        // Reference: https://wiki.osdev.org/BIOS_Data_Area
+        //
+        // Standard BDA Layout (partial):
+        // 0x0400 (4 words)  - IO ports for COM1-COM4 serial
+        // 0x0408 (3 words)  - IO ports for LPT1-LPT3 parallel
+        // 0x040E (word)     - EBDA base address >> 4
+        // 0x0410 (word)     - Equipment list flags
+        // 0x0413 (word)     - Conventional memory size in KB
+        // 0x0417 (word)     - Keyboard state flags
+        // 0x041E (32 bytes) - Keyboard buffer
+        // 0x0449 (byte)     - Display mode
+        // 0x044A (word)     - Number of columns in text mode
+        // 0x0463 (word)     - Base IO port for video
+        // 0x046C (dword)    - Timer ticks since boot (IRQ0 count)
+        // 0x0475 (byte)     - Number of hard disk drives
+        // 0x0480 (word)     - Keyboard buffer start offset
+        // 0x0482 (word)     - Keyboard buffer end offset
+        // 0x0497 (byte)     - Last keyboard LED/Shift key state
+
+        // COM port base addresses at 0x0040:0x0000 (4 words)
+        // COM1 = 0x03F8, COM2 = 0x02F8, COM3/4 not installed (0)
+        self.cpu.memory.write(0x400, 0xF8);
+        self.cpu.memory.write(0x401, 0x03); // COM1
+        self.cpu.memory.write(0x402, 0xF8);
+        self.cpu.memory.write(0x403, 0x02); // COM2
+        self.cpu.memory.write(0x404, 0x00);
+        self.cpu.memory.write(0x405, 0x00); // COM3 (not installed)
+        self.cpu.memory.write(0x406, 0x00);
+        self.cpu.memory.write(0x407, 0x00); // COM4 (not installed)
+
+        // LPT port base addresses at 0x0040:0x0008 (4 words)
+        // LPT1 = 0x0378, LPT2/3/4 not installed
+        self.cpu.memory.write(0x408, 0x78);
+        self.cpu.memory.write(0x409, 0x03); // LPT1
+        self.cpu.memory.write(0x40A, 0x00);
+        self.cpu.memory.write(0x40B, 0x00); // LPT2 (not installed)
+        self.cpu.memory.write(0x40C, 0x00);
+        self.cpu.memory.write(0x40D, 0x00); // LPT3 (not installed)
+                                            // Note: 0x40E-0x40F is overwritten below with EBDA pointer
+
+        // Extended BIOS Data Area (EBDA) segment pointer at 0x0040:0x000E
+        // Points to segment where EBDA starts (typically 0x9FC0 for 1KB EBDA)
+        // Critical for Windows, Linux, and some DOS programs
+        // We'll place it at top of conventional memory minus 1KB
+        let ebda_segment = 0x9FC0u16; // Standard location: 639KB mark
+        self.cpu.memory.write(0x40E, (ebda_segment & 0xFF) as u8);
+        self.cpu
+            .memory
+            .write(0x40F, ((ebda_segment >> 8) & 0xFF) as u8);
+
+        // Equipment list word at 0x0040:0x0010
+        // Bit 0: Floppy drives installed
+        // Bits 4-5: Initial video mode (10=CGA 80x25)
+        // Bits 6-7: Number of floppy drives - 1
+        // Bits 9-11: Number of serial ports (1)
+        // Bits 14-15: Number of parallel printers (1)
+        let equipment_word: u16 = 0b0100_0010_0010_0001; // LPT1, COM1, Floppy, CGA
+        self.cpu.memory.write(0x410, (equipment_word & 0xFF) as u8);
+        self.cpu
+            .memory
+            .write(0x411, ((equipment_word >> 8) & 0xFF) as u8);
+
+        // Memory size in KB at 0x0040:0x0013 (conventional memory, max 640KB)
+        let memory_kb = self.cpu.memory.memory_kb().min(640);
+        self.cpu.memory.write(0x413, (memory_kb & 0xFF) as u8);
+        self.cpu
+            .memory
+            .write(0x414, ((memory_kb >> 8) & 0xFF) as u8);
+
+        // Keyboard flags at 0x0040:0x0017 (shift states, etc.)
+        self.cpu.memory.write(0x417, 0x00); // No keys pressed
+        self.cpu.memory.write(0x418, 0x00); // Extended keyboard flags
+
+        // Keyboard buffer area at 0x0040:0x001E (32 bytes) is already zeroed
+        // by RAM initialization (vec![0; ram_size] in bus.rs)
+        // The buffer is dynamically filled by sync_bda_keyboard_buffer() in cpu.rs
+
+        // Keyboard buffer head/tail pointers at 0x0040:0x001A and 0x001C
+        self.cpu.memory.write(0x41A, 0x1E); // Buffer head offset
+        self.cpu.memory.write(0x41B, 0x00);
+        self.cpu.memory.write(0x41C, 0x1E); // Buffer tail offset (empty)
+        self.cpu.memory.write(0x41D, 0x00);
+
+        // Keyboard buffer start/end at 0x0040:0x0080 and 0x0082
+        self.cpu.memory.write(0x480, 0x1E); // Buffer start = 0x001E
+        self.cpu.memory.write(0x481, 0x00);
+        self.cpu.memory.write(0x482, 0x3E); // Buffer end = 0x003E (32 bytes)
+        self.cpu.memory.write(0x483, 0x00);
+
+        // Video mode at 0x0040:0x0049 (03h = CGA 80x25 color text)
+        self.cpu.memory.write(0x449, 0x03);
+
+        // Screen columns at 0x0040:0x004A (80 columns)
+        self.cpu.memory.write(0x44A, 80);
+        self.cpu.memory.write(0x44B, 0);
+
+        // Video buffer size at 0x0040:0x004C (4000 bytes for 80x25)
+        self.cpu.memory.write(0x44C, 0xA0); // 4000 low byte
+        self.cpu.memory.write(0x44D, 0x0F); // 4000 high byte
+
+        // Video buffer offset at 0x0040:0x004E (current page offset)
+        self.cpu.memory.write(0x44E, 0x00);
+        self.cpu.memory.write(0x44F, 0x00);
+
+        // Cursor positions for 8 pages at 0x0040:0x0050 (16 bytes)
+        for i in 0..16 {
+            self.cpu.memory.write(0x450 + i, 0); // All cursors at (0,0)
+        }
+
+        // Cursor shape at 0x0040:0x0060 (start/end scan lines)
+        self.cpu.memory.write(0x460, 0x0D); // Start line 13
+        self.cpu.memory.write(0x461, 0x0E); // End line 14
+
+        // Active video page at 0x0040:0x0062
+        self.cpu.memory.write(0x462, 0x00); // Page 0
+
+        // Video adapter base port at 0x0040:0x0063 (0x3D4 for CGA)
+        self.cpu.memory.write(0x463, 0xD4);
+        self.cpu.memory.write(0x464, 0x03); // 0x03D4
+
+        // CGA mode register value at 0x0040:0x0065
+        self.cpu.memory.write(0x465, 0x29); // Text mode, enable video
+
+        // CGA color palette at 0x0040:0x0066
+        self.cpu.memory.write(0x466, 0x30); // Default palette
+
+        // Timer tick count at 0x0040:0x006C (4 bytes, updated by INT 08h)
+        self.cpu.memory.write(0x46C, 0x00);
+        self.cpu.memory.write(0x46D, 0x00);
+        self.cpu.memory.write(0x46E, 0x00);
+        self.cpu.memory.write(0x46F, 0x00);
+
+        // Midnight flag at 0x0040:0x0070
+        self.cpu.memory.write(0x470, 0x00);
+
+        // Break flag at 0x0040:0x0071 (Ctrl+Break pressed)
+        self.cpu.memory.write(0x471, 0x00);
+
+        // Reset flag at 0x0040:0x0072 (warm boot indicator)
+        self.cpu.memory.write(0x472, 0x00);
+        self.cpu.memory.write(0x473, 0x00);
+
+        // Number of hard drives at 0x0040:0x0075
+        let hard_drive_count = if self.cpu.memory.hard_drive().is_some() {
+            1u8
+        } else {
+            0u8
+        };
+        self.cpu.memory.write(0x475, hard_drive_count);
+
+        // Disk-related BDA fields for INT 13h
+        // Last disk operation status at 0x0040:0x0074
+        self.cpu.memory.write(0x474, 0x00); // Success (no error)
+
+        // Floppy disk controller state at 0x0040:0x008B-0x008F
+        self.cpu.memory.write(0x48B, 0x00); // Diskette data state
+        self.cpu.memory.write(0x48C, 0x00); // Diskette motor status (off)
+        self.cpu.memory.write(0x48D, 0x00); // Diskette motor timeout
+        self.cpu.memory.write(0x48E, 0x00); // Disk status return code
+        self.cpu.memory.write(0x48F, 0x00); // Diskette controller status
+
+        // Last keyboard LED/Shift key state at 0x0040:0x0097
+        self.cpu.memory.write(0x497, 0x00); // No LEDs/shift keys active
+
+        // Initialize Extended BIOS Data Area (EBDA) at 0x9FC0:0x0000
+        // This is critical for Windows and Linux boot
+        let ebda_base = 0x9FC00u32; // Physical address (segment 0x9FC0)
+
+        // First word of EBDA should contain its size in KB (1KB = 0x0001)
+        self.cpu.memory.write(ebda_base, 0x01);
+        self.cpu.memory.write(ebda_base + 1, 0x00);
+
+        // Clear rest of EBDA (1KB total)
+        for offset in 2..1024 {
+            self.cpu.memory.write(ebda_base + offset, 0x00);
+        }
+    }
+
+    /// Resume after a CPU reset according to the CMOS shutdown code
+    /// (IBM AT BIOS convention used by 286 protected-mode software)
+    fn bios_shutdown_check(&mut self) {
+        let code = self.cpu.memory.rtc.peek(0x0F);
+        if !matches!(code, 0x05 | 0x0A | 0x0B | 0x0C) {
+            return; // Normal POST
+        }
+        self.cpu.memory.rtc.poke(0x0F, 0);
+        let resume_ip = self.read_word_linear(0x467);
+        let resume_seg = self.read_word_linear(0x469);
+        match code {
+            0x05 => {
+                // EOI both PICs, then jump via 40:67
+                self.cpu.memory.pic.io_write(0xA0, 0x20);
+                self.cpu.memory.pic.io_write(0x20, 0x20);
+                self.cpu.cs = resume_seg;
+                self.cpu.ip = resume_ip as u32;
+            }
+            0x0A => {
+                self.cpu.cs = resume_seg;
+                self.cpu.ip = resume_ip as u32;
+            }
+            _ => {
+                // 0Bh: IRET, 0Ch: RETF with SS:SP taken from 40:67
+                self.cpu.ss = resume_seg;
+                self.cpu.sp = resume_ip as u32;
+                self.cpu.cs = 0xF000;
+                self.cpu.ip = if code == 0x0B {
+                    crate::bios::IRET_INSTRUCTION
+                } else {
+                    crate::bios::RETF_INSTRUCTION
+                } as u32;
+            }
+        }
+        self.cpu.reset_segment_caches();
+    }
+
+    /// Diskette motor timeout handling done by the BIOS timer interrupt
+    fn floppy_motor_tick(&mut self) {
+        let count = self.cpu.memory.read(0x440);
+        if count > 0 {
+            let count = count - 1;
+            self.cpu.memory.write(0x440, count);
+            if count == 0 {
+                let status = self.cpu.memory.read(0x43F);
+                self.cpu.memory.write(0x43F, status & 0xF0);
+            }
+        }
+    }
+
+    /// INT 09h body: translate the scan code read from port 60h into BIOS
+    /// keyboard state and the BDA keyboard buffer
+    fn bios_keyboard_irq(&mut self, scancode: u8) {
+        use crate::keyboard::{SCANCODE_RIGHT_ALT, SCANCODE_RIGHT_CTRL};
+        const BDA_KB_STATUS3: u32 = 0x496; // bit 1: last code was E0
+        let status3 = self.cpu.memory.read(BDA_KB_STATUS3);
+        match scancode {
+            0xE0 => {
+                self.cpu.memory.write(BDA_KB_STATUS3, status3 | 0x02);
+                return;
+            }
+            0xE1 | 0x00 | 0xFA | 0xFE | 0xAA | 0xEE | 0xFF => {
+                // Pause prefix, overrun, controller/keyboard responses
+                return;
+            }
+            _ => {}
+        }
+        let extended = status3 & 0x02 != 0;
+        self.cpu.memory.write(BDA_KB_STATUS3, status3 & !0x02);
+        let make = scancode & 0x80 == 0;
+        let code = scancode & 0x7F;
+        let key = if extended {
+            match code {
+                0x1D => SCANCODE_RIGHT_CTRL,
+                0x38 => SCANCODE_RIGHT_ALT,
+                0x2A | 0x36 => return, // fake shifts around extended keys
+                c => c,
+            }
+        } else {
+            code
+        };
+        if make {
+            self.cpu.memory.keyboard.key_press(key);
+        } else {
+            self.cpu.memory.keyboard.key_release(key);
+        }
+        self.sync_bda_keyboard_buffer();
     }
 
     /// Handle INT 10h - BIOS Video Services
@@ -1108,10 +1466,11 @@ impl PcCpu {
         // Get function code from AH register
         let ah = ((self.cpu.ax >> 8) & 0xFF) as u8;
 
+        // Enhanced keyboard functions 10h-12h behave like 00h-02h here
         match ah {
-            0x00 => self.int16h_read_keystroke(),
-            0x01 => self.int16h_check_keystroke(),
-            0x02 => self.int16h_get_shift_flags(),
+            0x00 | 0x10 => self.int16h_read_keystroke(),
+            0x01 | 0x11 => self.int16h_check_keystroke(),
+            0x02 | 0x12 => self.int16h_get_shift_flags(),
             _ => {
                 // Unsupported function
                 51
@@ -1294,11 +1653,16 @@ impl PcCpu {
 
         // Check if buffer is empty
         if head_offset == tail_offset {
-            // No keys in buffer - halt CPU to wait for input
-            // This emulates the blocking behavior of INT 16h AH=00h
-            // The CPU will remain halted until keyboard input arrives and unhalts it
-            self.cpu.set_halted(true);
-            self.cpu.ax = 0x0000u32;
+            // No key yet: re-execute the call after waking up. From the
+            // ROM stub the BIOS waits like a real one (STI; HLT) so IRQ 1
+            // can fill the buffer; the inline fallback waits for the host.
+            self.cpu.ip = self.cpu.ip.wrapping_sub(2);
+            if self.hle_from_stub {
+                self.cpu.flags |= 0x0200;
+                self.cpu.halt_until_interrupt();
+            } else {
+                self.cpu.set_halted(true);
+            }
             return 51;
         }
 
@@ -2120,76 +2484,11 @@ impl PcCpu {
         // Skip the INT 08h instruction (2 bytes: 0xCD 0x08)
         self.cpu.ip = self.cpu.ip.wrapping_add(2);
 
-        // Perform timer tick logic
+        // Timer tick logic. INT 1Ch is chained by the ROM IRQ 0 handler
+        // (bios::write_hle_code), which runs a real INT 1Ch instruction.
         self.do_timer_tick();
-
-        // Call INT 1Ch (user timer tick handler)
-        // This is the standard PC/AT BIOS behavior - INT 08h chains to INT 1Ch
-        // Programs can hook INT 1Ch to execute code on every timer tick
-        self.chain_to_int1ch();
 
         51
-    }
-
-    /// Chain to INT 1Ch (user timer tick handler)
-    /// This is called by INT 08h to allow programs to hook timer ticks
-    fn chain_to_int1ch(&mut self) {
-        // Read INT 1Ch vector from IVT at 0x0070 (0x1C * 4)
-        let vector_addr = 0x1C * 4;
-        let offset = self.cpu.memory.read(vector_addr) as u16
-            | ((self.cpu.memory.read(vector_addr + 1) as u16) << 8);
-        let segment = self.cpu.memory.read(vector_addr + 2) as u16
-            | ((self.cpu.memory.read(vector_addr + 3) as u16) << 8);
-
-        // Only call if vector is not pointing to default BIOS stub (F000:0040)
-        // This avoids calling the default IRET handler which does nothing
-        if segment != 0xF000 || offset != 0x0040 {
-            // Simulate FAR CALL to INT 1Ch handler
-            // Push return address (CS:IP) onto stack
-            let ss = self.cpu.ss;
-
-            // Push CS
-            let sp = self.cpu.sp.wrapping_sub(2);
-            let cs_addr = ((ss as u32) << 4) + sp;
-            self.cpu.memory.write(cs_addr, (self.cpu.cs & 0xFF) as u8);
-            self.cpu
-                .memory
-                .write(cs_addr + 1, ((self.cpu.cs >> 8) & 0xFF) as u8);
-            self.cpu.sp = sp;
-
-            // Push IP
-            let sp = self.cpu.sp.wrapping_sub(2);
-            let ip_addr = ((ss as u32) << 4) + sp;
-            self.cpu.memory.write(ip_addr, (self.cpu.ip & 0xFF) as u8);
-            self.cpu
-                .memory
-                .write(ip_addr + 1, ((self.cpu.ip >> 8) & 0xFF) as u8);
-            self.cpu.sp = sp;
-
-            // Jump to INT 1Ch handler
-            self.cpu.cs = segment;
-            self.cpu.ip = offset as u32;
-
-            // Note: The handler will execute and IRET back to the return address we pushed
-            // which is the instruction after INT 08h
-        }
-        // If it's the default stub, we skip calling it (no-op)
-    }
-
-    /// Handle hardware timer interrupt from PIT
-    /// Called when PIT generates IRQ 0, does NOT skip instruction bytes
-    fn handle_hardware_timer_interrupt(&mut self) {
-        // For hardware interrupts, we DON'T skip instruction bytes
-        // (there's no INT instruction to skip)
-
-        // Perform timer tick logic
-        self.do_timer_tick();
-
-        // Chain to INT 1Ch (user timer tick handler)
-        // This is standard BIOS behavior for both software and hardware timer interrupts
-        self.chain_to_int1ch();
-
-        // Hardware interrupts don't return cycle counts
     }
 
     /// Handle INT 09h - Keyboard Hardware Interrupt
@@ -4555,13 +4854,10 @@ impl PcCpu {
     /// Called by INT 09h to allow programs to intercept keystrokes
     #[allow(dead_code)] // Called from handle_int15h
     fn int15h_keyboard_intercept(&mut self) -> u32 {
-        // AL = scan code
-        // Programs can hook this to intercept keystrokes before they reach the keyboard buffer
-        // If CF is set on return, the keystroke is discarded
-        // If CF is clear, AL contains the (possibly modified) scan code to process
-
-        // Default behavior: pass the scan code through unchanged
-        self.set_carry_flag(false); // CF=0 means process the keystroke
+        // AL = scan code, called by the INT 09h handler with CF set.
+        // Return CF set to process AL (possibly modified), CF clear to
+        // discard the keystroke. Default: process unchanged.
+        self.set_carry_flag(true);
         51
     }
 
@@ -5172,6 +5468,12 @@ impl PcCpu {
     /// Get a mutable reference to the bus
     pub fn bus_mut(&mut self) -> &mut PcBus {
         &mut self.cpu.memory
+    }
+
+    /// Whether the ROM BIOS has been installed (POST ran), so hardware
+    /// events go through the emulated chips and the interrupt vectors
+    pub fn bios_installed(&self) -> bool {
+        self.interrupt_vector(0x09) != (0, 0)
     }
 
     /// Unhalt the CPU (used when keyboard input arrives)
@@ -7148,8 +7450,8 @@ mod tests {
         // Execute INT 15h
         cpu.step();
 
-        // Should succeed (CF clear, AL unchanged)
-        assert!(!cpu.get_carry_flag());
+        // CF set = process the scan code (IBM convention), AL unchanged
+        assert!(cpu.get_carry_flag());
         assert_eq!(cpu.cpu.ax & 0xFF, 0x1C); // AL should be unchanged
     }
 
@@ -8050,63 +8352,38 @@ mod tests {
 
     #[test]
     fn test_int08h_chains_to_int1ch() {
-        // Test that INT 08h chains to INT 1Ch when a user hook is installed
-        let bus = PcBus::new();
+        // The ROM IRQ 0 handler updates the tick count and chains to a
+        // user INT 1Ch hook with a real INT instruction
+        let mut bus = PcBus::new();
+        bus.load_bios(&crate::bios::generate_minimal_bios(CpuModel::Intel8086));
         let mut cpu = PcCpu::new(bus);
 
-        // Install custom handler for INT 1Ch (timer tick user hook)
-        let handler_segment = 0x2000u16;
-        let handler_offset = 0x0100u16;
-        let handler_addr = ((handler_segment as u32) << 4) + (handler_offset as u32);
+        // Install custom handler for INT 1Ch: INC BX, IRET
+        let handler_addr = 0x2000u32 << 4 | 0x0100;
+        cpu.cpu.memory.write(handler_addr, 0x43);
+        cpu.cpu.memory.write(handler_addr + 1, 0xCF);
+        cpu.set_interrupt_vector(0x1C, 0x2000, 0x0100);
+        cpu.set_interrupt_vector(0x08, 0xF000, crate::bios::IRQ0_HANDLER);
 
-        // Write custom handler: INC BX, IRET
-        cpu.cpu.memory.write(handler_addr, 0x43); // INC BX
-        cpu.cpu.memory.write(handler_addr + 1, 0xCF); // IRET
-
-        // Install handler for INT 1Ch
-        let vector_addr = 0x1C * 4;
-        cpu.cpu
-            .memory
-            .write(vector_addr, (handler_offset & 0xFF) as u8);
-        cpu.cpu
-            .memory
-            .write(vector_addr + 1, ((handler_offset >> 8) & 0xFF) as u8);
-        cpu.cpu
-            .memory
-            .write(vector_addr + 2, (handler_segment & 0xFF) as u8);
-        cpu.cpu
-            .memory
-            .write(vector_addr + 3, ((handler_segment >> 8) & 0xFF) as u8);
-
-        // Set up code to call INT 08h
+        // INT 08h from RAM
         cpu.cpu.cs = 0x0000;
         cpu.cpu.ip = 0x1000;
         cpu.cpu.ss = 0x0000;
         cpu.cpu.sp = 0xFFFE;
-        let call_addr = ((cpu.cpu.cs as u32) << 4) + cpu.cpu.ip;
-        cpu.cpu.memory.write(call_addr, 0xCD); // INT
-        cpu.cpu.memory.write(call_addr + 1, 0x08); // 08h
+        cpu.cpu.memory.write(0x1000, 0xCD);
+        cpu.cpu.memory.write(0x1001, 0x08);
+        cpu.cpu.bx = 0;
 
-        // Initialize BX to 0 to test if handler runs
-        cpu.cpu.bx = 0x0000;
-
-        // Execute INT 08h - should update tick counter AND call INT 1Ch handler
-        cpu.step(); // Execute INT 08h (which chains to INT 1Ch)
-        cpu.step(); // Execute INC BX in INT 1Ch handler
-        cpu.step(); // Execute IRET to return from INT 1Ch
-
-        // BX should be incremented by the INT 1Ch handler
-        assert_eq!(
-            cpu.cpu.bx, 0x0001,
-            "INT 08h should chain to INT 1Ch handler, which should increment BX"
-        );
-
-        // CPU should have returned to instruction after INT 08h
-        assert_eq!(cpu.cpu.cs, 0x0000, "Should return to original CS");
-        assert_eq!(
-            cpu.cpu.ip, 0x1002,
-            "Should return to instruction after INT 08h"
-        );
+        for _ in 0..20 {
+            cpu.step();
+            if cpu.cpu.cs == 0 && cpu.cpu.ip == 0x1002 {
+                break;
+            }
+        }
+        assert_eq!(cpu.cpu.bx, 1, "INT 1Ch hook should run once");
+        assert_eq!(cpu.cpu.memory.read(0x46C), 1, "tick count incremented");
+        assert_eq!((cpu.cpu.cs, cpu.cpu.ip), (0, 0x1002));
+        assert_eq!(cpu.cpu.sp, 0xFFFE, "stack balanced");
     }
 
     #[test]

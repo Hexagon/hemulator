@@ -227,39 +227,33 @@ impl PitChannel {
                 }
             }
             PitMode::RateGenerator => {
-                // Mode 2: Divide by N counter
-                if self.counter > 1 {
-                    self.counter -= 1;
-                    self.output = true;
-                    false
-                } else {
-                    // Reload and generate pulse
+                // Mode 2: Divide by N counter. A count of 0 means 65536, so
+                // the counter wraps through 0xFFFF instead of firing.
+                if self.counter == 1 {
                     self.counter = self.reload;
                     self.output = false;
                     true
+                } else {
+                    self.counter = self.counter.wrapping_sub(1);
+                    self.output = true;
+                    false
                 }
             }
             PitMode::SquareWave => {
-                // Mode 3: Square wave generator
-                if self.counter > 0 {
-                    self.counter -= 1;
-                    if self.counter == 0 {
-                        self.counter = self.reload;
-                        self.output = !self.output;
-                        true
-                    } else {
-                        // Also toggle at half period for even divisors
-                        let half_period = (effective_reload / 2) as u16;
-                        if half_period > 0 && self.counter == half_period {
-                            self.output = !self.output;
-                        }
-                        false
-                    }
-                } else {
-                    // Counter is 0, reload and toggle
+                // Mode 3: Square wave generator (one interrupt per period;
+                // a count of 0 means 65536)
+                self.counter = self.counter.wrapping_sub(1);
+                if self.counter == 0 {
                     self.counter = self.reload;
                     self.output = !self.output;
                     true
+                } else {
+                    // Also toggle at half period for even divisors
+                    let half_period = (effective_reload / 2) as u16;
+                    if half_period > 0 && self.counter == half_period {
+                        self.output = !self.output;
+                    }
+                    false
                 }
             }
             _ => {
@@ -385,9 +379,20 @@ impl Pit {
     /// Clock the PIT with CPU cycles
     /// Returns true if a timer interrupt should be generated
     pub fn clock(&mut self, cpu_cycles: u32) -> bool {
-        // Convert CPU cycles to PIT ticks
-        // CPU runs at ~4.77 MHz, PIT at ~1.19 MHz (1/4 speed)
-        let pit_ticks = cpu_cycles as f64 / 4.0;
+        // CPU at ~4.77 MHz, PIT at ~1.19 MHz (1/4 speed)
+        self.advance_ticks(cpu_cycles as f64 / 4.0)
+    }
+
+    /// Clock the PIT for `cpu_cycles` of a CPU running at `cpu_hz`. The PIT
+    /// input clock is fixed at 1.193182 MHz whatever the CPU speed.
+    pub fn clock_at(&mut self, cpu_cycles: u32, cpu_hz: u64) -> bool {
+        if cpu_hz == 0 {
+            return self.clock(cpu_cycles);
+        }
+        self.advance_ticks(cpu_cycles as f64 * PIT_FREQUENCY / cpu_hz as f64)
+    }
+
+    fn advance_ticks(&mut self, pit_ticks: f64) -> bool {
         self.accumulated_ticks += pit_ticks;
 
         let mut interrupt = false;

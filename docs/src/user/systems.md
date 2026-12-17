@@ -835,7 +835,7 @@ For more technical information, see [crates/systems/ps1/](../../../crates/system
 - **8086/80186/80286/80386 CPU core** with comprehensive instruction set
   - **8086/8088**: All base instructions (MOV, arithmetic, logical, control flow, stack, flags)
   - **80186/80188**: PUSHA/POPA, BOUND, PUSH immediate, IMUL immediate, INS/OUTS, ENTER/LEAVE
-  - **80286**: Protected mode instruction stubs (LMSW, LAR, LSL, CLTS)
+  - **80286/80386**: Protected mode (descriptor tables, protection checks, interrupt/call gates, privilege levels, exceptions); no task switching, paging or virtual-8086 mode yet
   - **80386**: Full 32-bit register support with operand size override (0x66 prefix)
     - **32-bit Registers**: EAX, EBX, ECX, EDX, ESI, EDI, EBP, ESP, EIP, EFLAGS
     - **32-bit Addressing**: SIB (Scale-Index-Base) byte support for complex addressing modes
@@ -913,7 +913,7 @@ Example configuration file:
   - Controls which CPU instruction set is available
   - Intel8086/8088: Original IBM PC/XT instruction set
   - Intel80186/80188: Adds PUSHA/POPA, BOUND, IMUL immediate, etc.
-  - Intel80286: Adds protected mode instruction stubs
+  - Intel80286: Adds protected mode
   - Intel80386: Adds 32-bit operations (MOVSX, MOVZX, BSF, BSR, etc.)
 
 - **`memory_kb`** (optional, default: 640)
@@ -1081,6 +1081,7 @@ There are two ways to mount disk images and BIOS:
   - No serial/parallel port emulation
 - **No audio**: PC speaker tone generation not connected (PIT channel 2 tracks frequency but audio output not implemented)
 - **Timing**: Frame-based execution with PIT timer (INT 08h) - not cycle-accurate
+- **Chipset**: 8259 PIC pair, MC146818 CMOS/RTC and 8042 keyboard controller (A20 gate, CPU reset) are emulated. BIOS interrupt vectors can be hooked by DOS and TSRs. No serial ports or planar VGA yet, so Windows 3.1 does not run
 
 
 

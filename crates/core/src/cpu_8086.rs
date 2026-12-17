@@ -147,7 +147,19 @@ pub trait Memory8086 {
 
     /// Write a byte to memory at the given address
     fn write(&mut self, addr: u32, val: u8);
+
+    /// Read a byte from an I/O port (IN). Unconnected ports read 0xFF.
+    fn io_read(&mut self, _port: u16) -> u8 {
+        0xFF
+    }
+
+    /// Write a byte to an I/O port (OUT). Unconnected ports ignore writes.
+    fn io_write(&mut self, _port: u16, _val: u8) {}
 }
+
+mod pmode;
+pub use pmode::SegmentCache;
+use pmode::{Fault, IntSource, SEG_DS, SEG_ES, SEG_FS, SEG_GS, SEG_SS};
 
 /// Segment override specification for next instruction
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -266,6 +278,42 @@ pub struct Cpu8086<M: Memory8086> {
     /// Instruction start IP - saved at the beginning of each instruction
     /// Used for CPU exceptions to point to the faulting instruction
     instruction_start_ip: u32,
+
+    /// Stack pointer at the start of the instruction (restored on faults)
+    instruction_start_sp: u32,
+
+    /// Hidden descriptor caches for ES, CS, SS, DS, FS, GS
+    seg_cache: [SegmentCache; 6],
+
+    /// True when some cache base differs from `selector << 4`
+    /// (protected mode, or real mode right after leaving it)
+    cache_dirty: bool,
+
+    /// LDTR descriptor cache
+    ldt_cache: SegmentCache,
+
+    /// Task register descriptor cache
+    tr_cache: SegmentCache,
+
+    /// Fault raised by the current instruction, delivered after it
+    pending_fault: Option<Fault>,
+
+    /// Set by a triple fault; the system must reset the CPU
+    shutdown: bool,
+
+    /// CR0 bits 16-31 (80386+: WP, AM, NW, CD, PG)
+    cr0_high: u32,
+
+    /// CR2 (page fault linear address) and CR3 (page directory base)
+    cr2: u32,
+    cr3: u32,
+
+    /// Debug registers DR0-DR7
+    debug_regs: [u32; 8],
+
+    /// Interrupt shadow: external interrupts are held off for one
+    /// instruction after STI or a load of SS
+    irq_inhibit: bool,
 }
 
 // Flag bit positions in FLAGS/EFLAGS register
@@ -322,6 +370,25 @@ impl<M: Memory8086> Cpu8086<M> {
             msrs: std::collections::HashMap::new(),
             mmx_regs: [0; 8],
             instruction_start_ip: 0,
+            instruction_start_sp: 0,
+            seg_cache: [
+                SegmentCache::real_mode(0, false),
+                SegmentCache::real_mode(0xFFFF, true),
+                SegmentCache::real_mode(0, false),
+                SegmentCache::real_mode(0, false),
+                SegmentCache::real_mode(0, false),
+                SegmentCache::real_mode(0, false),
+            ],
+            cache_dirty: false,
+            ldt_cache: SegmentCache::default(),
+            tr_cache: SegmentCache::default(),
+            pending_fault: None,
+            shutdown: false,
+            cr0_high: 0,
+            cr2: 0,
+            cr3: 0,
+            debug_regs: [0; 8],
+            irq_inhibit: false,
         }
     }
 
@@ -360,6 +427,13 @@ impl<M: Memory8086> Cpu8086<M> {
         // Note: model is preserved across reset
         // Reset protected mode state
         self.protected_mode.reset();
+        self.pending_fault = None;
+        self.shutdown = false;
+        self.cr0_high = 0;
+        self.cr2 = 0;
+        self.cr3 = 0;
+        self.debug_regs = [0; 8];
+        self.reset_segment_caches();
         // Reset TSC and MSRs
         self.tsc = 0;
         self.msrs.clear();
@@ -403,7 +477,7 @@ impl<M: Memory8086> Cpu8086<M> {
     /// instruction's memory access to the wrong segment.
     fn step_with_segment_override(&mut self, seg: SegmentOverride) -> u32 {
         self.segment_override = Some(seg);
-        let cycles = self.step();
+        let cycles = self.step_inner();
         self.segment_override = None;
         cycles
     }
@@ -425,21 +499,29 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// Calculate physical address from segment:offset
     #[inline]
+    #[allow(dead_code)]
     fn physical_address(segment: u16, offset: u16) -> u32 {
         ((segment as u32) << 4) + (offset as u32)
+    }
+
+    /// Linear address of segment:offset using the segment descriptor caches
+    #[inline]
+    fn seg_linear(&self, segment: u16, offset: u16) -> u32 {
+        // TODO: protected-mode limit/rights checks on memory operands (#GP/#SS)
+        self.seg_base(segment).wrapping_add(offset as u32) & self.address_mask()
     }
 
     /// Read a byte from memory using segment:offset
     #[inline]
     fn read(&self, segment: u16, offset: u16) -> u8 {
-        let addr = Self::physical_address(segment, offset);
+        let addr = self.seg_linear(segment, offset);
         self.memory.read(addr)
     }
 
     /// Write a byte to memory using segment:offset
     #[inline]
     fn write(&mut self, segment: u16, offset: u16, val: u8) {
-        let addr = Self::physical_address(segment, offset);
+        let addr = self.seg_linear(segment, offset);
         self.memory.write(addr, val);
     }
 
@@ -526,32 +608,13 @@ impl<M: Memory8086> Cpu8086<M> {
     /// For CPU exceptions (is_exception=true): Uses instruction_start_ip (faulting instruction)
     #[inline]
     fn trigger_interrupt(&mut self, int_num: u8, is_exception: bool) {
-        // Push FLAGS, CS, IP onto stack (in that order)
-        self.push(self.flags as u16); // Only push low 16 bits of flags for now
-        self.push(self.cs);
-
-        // For exceptions, save IP of faulting instruction (to allow restart after fixing issue)
-        // For software interrupts, save current IP (already advanced past INT instruction)
-        let saved_ip = if is_exception {
-            self.instruction_start_ip as u16
+        if is_exception {
+            // Delivered by step() after the instruction, with CS:IP and SP
+            // rolled back to the faulting instruction
+            self.raise(int_num, None);
         } else {
-            self.ip as u16
-        };
-        self.push(saved_ip);
-
-        // Clear IF and TF flags
-        self.set_flag(FLAG_IF, false);
-        self.set_flag(FLAG_TF, false);
-
-        // Read interrupt vector from IVT (Interrupt Vector Table) at 0x0000:int_num*4
-        // Each IVT entry is 4 bytes: offset (2 bytes) + segment (2 bytes)
-        let ivt_offset = (int_num as u16) * 4;
-        let new_ip = self.read_u16(0, ivt_offset);
-        let new_cs = self.read_u16(0, ivt_offset + 2);
-
-        // Jump to interrupt handler
-        self.ip = new_ip as u32;
-        self.cs = new_cs;
+            self.deliver_interrupt(int_num, None, IntSource::Software);
+        }
     }
 
     /// Trigger a hardware interrupt (e.g., from PIT, keyboard controller, etc.)
@@ -566,8 +629,9 @@ impl<M: Memory8086> Cpu8086<M> {
     /// * `true` if the interrupt was triggered (IF flag is set)
     /// * `false` if interrupts are disabled (IF flag is clear)
     pub fn trigger_hardware_interrupt(&mut self, int_num: u8) -> bool {
-        // Check if interrupts are enabled (IF flag)
-        if !self.get_flag(FLAG_IF) {
+        // Check if interrupts are enabled (IF flag) and not in an
+        // interrupt shadow (STI / MOV SS)
+        if !self.interrupts_enabled() {
             return false;
         }
 
@@ -577,38 +641,90 @@ impl<M: Memory8086> Cpu8086<M> {
         }
 
         // Trigger the interrupt (hardware interrupts are not exceptions)
-        self.trigger_interrupt(int_num, false);
+        self.deliver_interrupt(int_num, None, IntSource::Hardware);
+        if let Some(fault) = self.pending_fault.take() {
+            // Fault while delivering an external interrupt
+            self.deliver_interrupt(fault.vector, fault.error, IntSource::Exception);
+            if self.pending_fault.take().is_some() {
+                self.shutdown = true;
+            }
+        }
         true
     }
 
-    /// Read a byte from I/O port (stub implementation - returns 0xFF)
-    #[inline]
-    fn io_read(&self, _port: u16) -> u8 {
-        // For basic emulation, I/O reads return 0xFF
-        // Systems can override this by wrapping the CPU
-        0xFF
+    /// Whether an external (maskable) interrupt would be accepted now
+    pub fn interrupts_enabled(&self) -> bool {
+        self.get_flag(FLAG_IF) && !self.irq_inhibit && !self.shutdown
     }
 
-    /// Write a byte to I/O port (stub implementation - does nothing)
+    /// Read a byte from an I/O port
     #[inline]
-    fn io_write(&mut self, _port: u16, _val: u8) {
-        // For basic emulation, I/O writes are no-ops
-        // Systems can override this by wrapping the CPU
+    fn io_read(&mut self, port: u16) -> u8 {
+        self.memory.io_read(port)
     }
 
-    /// Read a word from I/O port (stub implementation - returns 0xFFFF)
+    /// Write a byte to an I/O port
     #[inline]
-    fn io_read_word(&self, _port: u16) -> u16 {
-        // For basic emulation, I/O reads return 0xFFFF
-        // Systems can override this by wrapping the CPU
-        0xFFFF
+    fn io_write(&mut self, port: u16, val: u8) {
+        self.memory.io_write(port, val)
     }
 
-    /// Write a word to I/O port (stub implementation - does nothing)
+    /// Read a word from an I/O port (two byte cycles, low port first)
     #[inline]
-    fn io_write_word(&mut self, _port: u16, _val: u16) {
-        // For basic emulation, I/O writes are no-ops
-        // Systems can override this by wrapping the CPU
+    fn io_read_word(&mut self, port: u16) -> u16 {
+        let lo = self.memory.io_read(port) as u16;
+        let hi = self.memory.io_read(port.wrapping_add(1)) as u16;
+        lo | (hi << 8)
+    }
+
+    /// Write a word to an I/O port (two byte cycles, low port first)
+    #[inline]
+    fn io_write_word(&mut self, port: u16, val: u16) {
+        self.memory.io_write(port, val as u8);
+        self.memory.io_write(port.wrapping_add(1), (val >> 8) as u8);
+    }
+
+    /// Read a dword from an I/O port
+    fn io_read_dword(&mut self, port: u16) -> u32 {
+        let lo = self.io_read_word(port) as u32;
+        let hi = self.io_read_word(port.wrapping_add(2)) as u32;
+        lo | (hi << 16)
+    }
+
+    /// Write a dword to an I/O port
+    fn io_write_dword(&mut self, port: u16, val: u32) {
+        self.io_write_word(port, val as u16);
+        self.io_write_word(port.wrapping_add(2), (val >> 16) as u16);
+    }
+
+    /// IN accumulator from `port` (size from opcode and operand-size prefix)
+    fn exec_in(&mut self, port: u16, word: bool) {
+        if !self.check_io_privilege() {
+            return;
+        }
+        if !word {
+            let v = self.io_read(port);
+            self.ax = (self.ax & 0xFFFF_FF00) | v as u32;
+        } else if self.operand_size_override && self.model.supports_80386_instructions() {
+            self.ax = self.io_read_dword(port);
+        } else {
+            let v = self.io_read_word(port);
+            self.ax = (self.ax & 0xFFFF_0000) | v as u32;
+        }
+    }
+
+    /// OUT accumulator to `port`
+    fn exec_out(&mut self, port: u16, word: bool) {
+        if !self.check_io_privilege() {
+            return;
+        }
+        if !word {
+            self.io_write(port, self.ax as u8);
+        } else if self.operand_size_override && self.model.supports_80386_instructions() {
+            self.io_write_dword(port, self.ax);
+        } else {
+            self.io_write_word(port, self.ax as u16);
+        }
     }
 
     /// Get 8-bit high register
@@ -787,7 +903,28 @@ impl<M: Memory8086> Cpu8086<M> {
             1 => self.cs = val,
             2 => self.ss = val,
             3 => self.ds = val,
+            4 => self.fs = val,
+            5 => self.gs = val,
             _ => panic!("Invalid segment register index: {} (must be 0-3)", seg),
+        }
+    }
+
+    /// Base as stored by SGDT/SIDT (the 80286 stores 0xFF in the top byte)
+    fn sdt_base(&self, base: u32) -> u32 {
+        if self.model == CpuModel::Intel80286 {
+            (base & 0x00FF_FFFF) | 0xFF00_0000
+        } else {
+            base
+        }
+    }
+
+    /// POP Sreg: the stack pointer only moves if the load succeeds
+    fn pop_segment(&mut self, idx: usize) {
+        let op32 = self.operand_size_override && self.model.supports_80386_instructions();
+        let val = self.read_u16(self.ss, self.sp as u16);
+        if self.load_segment(idx, val) {
+            let size = if op32 { 4 } else { 2 };
+            self.sp = self.sp.wrapping_add(size) & 0xFFFF;
         }
     }
 
@@ -1786,10 +1923,26 @@ impl<M: Memory8086> Cpu8086<M> {
             }
             return 1;
         }
+        if self.shutdown {
+            // Triple fault: the processor stops until reset
+            return 1;
+        }
 
-        // Save instruction start IP for CPU exceptions
+        // Save instruction start for CPU exceptions (restartable faults)
         self.instruction_start_ip = self.ip;
+        self.instruction_start_sp = self.sp;
+        self.irq_inhibit = false;
 
+        let cycles = self.step_inner();
+        self.segment_override = None;
+        if self.pending_fault.is_some() {
+            self.deliver_pending_fault();
+        }
+        cycles
+    }
+
+    /// Execute one instruction (prefixes recurse into this function)
+    fn step_inner(&mut self) -> u32 {
         let opcode = self.fetch_u8();
 
         let cycles_executed = match opcode {
@@ -2063,6 +2216,55 @@ impl<M: Memory8086> Cpu8086<M> {
                         self.cycles += total_cycles as u64;
                         total_cycles
                     }
+                    // REP INS/OUTS (80186+)
+                    0x6C..=0x6F if self.model.supports_80186_instructions() => {
+                        if !self.check_io_privilege() {
+                            return total_cycles;
+                        }
+                        let word = next_opcode & 1 != 0;
+                        let step: u16 = if word { 2 } else { 1 };
+                        let port = self.dx as u16;
+                        let src_seg = self.get_segment_with_override(self.ds);
+                        while (self.cx & 0xFFFF) != 0 {
+                            let down = self.get_flag(FLAG_DF);
+                            if next_opcode < 0x6E {
+                                let di = self.di as u16;
+                                if word {
+                                    let v = self.io_read_word(port);
+                                    self.write_u16(self.es, di, v);
+                                } else {
+                                    let v = self.io_read(port);
+                                    self.write(self.es, di, v);
+                                }
+                                let di = if down {
+                                    di.wrapping_sub(step)
+                                } else {
+                                    di.wrapping_add(step)
+                                };
+                                self.di = (self.di & 0xFFFF_0000) | di as u32;
+                            } else {
+                                let si = self.si as u16;
+                                if word {
+                                    let v = self.read_u16(src_seg, si);
+                                    self.io_write_word(port, v);
+                                } else {
+                                    let v = self.read(src_seg, si);
+                                    self.io_write(port, v);
+                                }
+                                let si = if down {
+                                    si.wrapping_sub(step)
+                                } else {
+                                    si.wrapping_add(step)
+                                };
+                                self.si = (self.si & 0xFFFF_0000) | si as u32;
+                            }
+                            let cx = (self.cx as u16).wrapping_sub(1) as u32;
+                            self.cx = (self.cx & 0xFFFF_0000) | cx;
+                            total_cycles += 8;
+                        }
+                        self.cycles += total_cycles as u64;
+                        total_cycles
+                    }
                     _ => {
                         // REP prefix with non-string instruction
                         // According to x86 behavior, REP before non-string instructions is ignored
@@ -2070,7 +2272,7 @@ impl<M: Memory8086> Cpu8086<M> {
                         // Since we already fetched it, we decrement IP to put it back
                         self.ip = self.ip.wrapping_sub(1);
                         // Now execute the instruction normally by recursing
-                        let cycles = self.step();
+                        let cycles = self.step_inner();
                         self.cycles = self.cycles.wrapping_sub(cycles as u64); // Remove the cycles we're about to re-add
                         cycles
                     }
@@ -2209,7 +2411,7 @@ impl<M: Memory8086> Cpu8086<M> {
                         // We need to "un-fetch" the opcode and execute it normally
                         self.ip = self.ip.wrapping_sub(1);
                         // Now execute the instruction normally by recursing
-                        let cycles = self.step();
+                        let cycles = self.step_inner();
                         self.cycles = self.cycles.wrapping_sub(cycles as u64); // Remove the cycles we're about to re-add
                         cycles
                     }
@@ -2224,6 +2426,9 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // HLT
             0xF4 => {
+                if !self.check_cpl0() {
+                    return 2;
+                }
                 self.halted = true;
                 self.halted_by_hlt = true;
                 self.cycles += 2;
@@ -2354,7 +2559,26 @@ impl<M: Memory8086> Cpu8086<M> {
                 let modrm = self.fetch_u8();
                 let (modbits, seg, rm) = Self::decode_modrm(modrm);
                 let val = self.read_rm16(modbits, rm);
-                self.set_seg(seg & 0x03, val); // Only ES, CS, SS, DS (0-3)
+                let idx = if self.model.supports_80386_instructions() {
+                    seg & 0x07
+                } else {
+                    seg & 0x03
+                };
+                match idx {
+                    1 => {
+                        // MOV CS is only valid on the 8086/8088
+                        if self.model.supports_80286_instructions() {
+                            self.raise_ud();
+                        } else {
+                            self.set_seg(1, val);
+                            self.reset_segment_caches();
+                        }
+                    }
+                    0 | 2..=5 => {
+                        self.load_segment(idx as usize, val);
+                    }
+                    _ => self.raise_ud(),
+                }
                 self.cycles += if modbits == 0b11 { 2 } else { 8 };
                 if modbits == 0b11 {
                     2
@@ -2910,14 +3134,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // POP ES (0x07)
             0x07 => {
-                if self.operand_size_override && self.model.supports_80386_instructions() {
-                    // 32-bit pop: pop 32-bit value but only use lower 16 bits for segment
-                    let val = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
-                    self.es = val as u16;
-                } else {
-                    self.es = self.pop();
-                }
+                self.pop_segment(SEG_ES);
                 self.cycles += 8;
                 8
             }
@@ -3395,6 +3612,7 @@ impl<M: Memory8086> Cpu8086<M> {
             // Two-byte opcode prefix (0x0F) - 80286+ instructions
             0x0F => {
                 let next_opcode = self.fetch_u8();
+                // TODO: 0F 05 = 80286 LOADALL (undocumented) is not implemented
                 match next_opcode {
                     // Group 7 instructions (0x0F 0x01) - 80286+
                     0x01 => {
@@ -3413,7 +3631,7 @@ impl<M: Memory8086> Cpu8086<M> {
                                 // Stores GDTR to memory (6 bytes: 2-byte limit, 4-byte base)
                                 let (segment, offset, _) = self.calc_effective_address(modbits, rm);
                                 let limit = self.protected_mode.gdtr.limit;
-                                let base = self.protected_mode.gdtr.base;
+                                let base = self.sdt_base(self.protected_mode.gdtr.base);
 
                                 self.write(segment, offset, (limit & 0xFF) as u8);
                                 self.write(segment, offset.wrapping_add(1), (limit >> 8) as u8);
@@ -3440,7 +3658,7 @@ impl<M: Memory8086> Cpu8086<M> {
                                 // SIDT - Store Interrupt Descriptor Table Register
                                 let (segment, offset, _) = self.calc_effective_address(modbits, rm);
                                 let limit = self.protected_mode.idtr.limit;
-                                let base = self.protected_mode.idtr.base;
+                                let base = self.sdt_base(self.protected_mode.idtr.base);
 
                                 self.write(segment, offset, (limit & 0xFF) as u8);
                                 self.write(segment, offset.wrapping_add(1), (limit >> 8) as u8);
@@ -3465,6 +3683,9 @@ impl<M: Memory8086> Cpu8086<M> {
                             }
                             2 => {
                                 // LGDT - Load Global Descriptor Table Register
+                                if !self.check_cpl0() {
+                                    return 11;
+                                }
                                 let (segment, offset, _) = self.calc_effective_address(modbits, rm);
                                 let limit_low = self.read(segment, offset) as u16;
                                 let limit_high = self.read(segment, offset.wrapping_add(1)) as u16;
@@ -3476,12 +3697,23 @@ impl<M: Memory8086> Cpu8086<M> {
                                 let base_3 = self.read(segment, offset.wrapping_add(5)) as u32;
                                 let base = base_0 | (base_1 << 8) | (base_2 << 16) | (base_3 << 24);
 
-                                self.protected_mode.load_gdtr(base, limit);
+                                let base = if self.operand_size_override
+                                    && self.model.supports_80386_instructions()
+                                {
+                                    base
+                                } else {
+                                    base & 0x00FF_FFFF
+                                };
+                                self.protected_mode.gdtr.base = base;
+                                self.protected_mode.gdtr.limit = limit;
                                 self.cycles += 11;
                                 11
                             }
                             3 => {
                                 // LIDT - Load Interrupt Descriptor Table Register
+                                if !self.check_cpl0() {
+                                    return 11;
+                                }
                                 let (segment, offset, _) = self.calc_effective_address(modbits, rm);
                                 let limit_low = self.read(segment, offset) as u16;
                                 let limit_high = self.read(segment, offset.wrapping_add(1)) as u16;
@@ -3493,7 +3725,15 @@ impl<M: Memory8086> Cpu8086<M> {
                                 let base_3 = self.read(segment, offset.wrapping_add(5)) as u32;
                                 let base = base_0 | (base_1 << 8) | (base_2 << 16) | (base_3 << 24);
 
-                                self.protected_mode.load_idtr(base, limit);
+                                let base = if self.operand_size_override
+                                    && self.model.supports_80386_instructions()
+                                {
+                                    base
+                                } else {
+                                    base & 0x00FF_FFFF
+                                };
+                                self.protected_mode.idtr.base = base;
+                                self.protected_mode.idtr.limit = limit;
                                 self.cycles += 11;
                                 11
                             }
@@ -3506,8 +3746,15 @@ impl<M: Memory8086> Cpu8086<M> {
                             }
                             6 => {
                                 // LMSW - Load Machine Status Word
+                                // (PE can be set but not cleared)
+                                if !self.check_cpl0() {
+                                    return 10;
+                                }
                                 let val = self.read_rm16(modbits, rm);
-                                self.protected_mode.set_msw(val);
+                                let old = self.protected_mode.get_msw();
+                                let old_pe = old & 1 != 0;
+                                self.protected_mode.set_msw((val & 0x000F) | (old & 1));
+                                self.on_cr0_written(old_pe);
                                 self.cycles += 10;
                                 10
                             }
@@ -3533,15 +3780,20 @@ impl<M: Memory8086> Cpu8086<M> {
 
                         let modrm = self.fetch_u8();
                         let (modbits, reg, rm) = Self::decode_modrm(modrm);
-                        let _selector = self.read_rm16(modbits, rm);
-
-                        // Stub implementation: Set ZF=0 (invalid selector)
-                        // In a full implementation, this would:
-                        // 1. Check if selector is valid
-                        // 2. Load access rights from descriptor
-                        // 3. Set ZF=1 if valid, store access rights in destination
-                        self.set_flag(FLAG_ZF, false);
-                        self.set_reg16(reg, 0);
+                        let selector = self.read_rm16(modbits, rm);
+                        match self.lar(selector) {
+                            Some(rights) => {
+                                if self.operand_size_override
+                                    && self.model.supports_80386_instructions()
+                                {
+                                    self.set_reg32(reg, rights);
+                                } else {
+                                    self.set_reg16(reg, rights as u16);
+                                }
+                                self.set_flag(FLAG_ZF, true);
+                            }
+                            None => self.set_flag(FLAG_ZF, false),
+                        }
 
                         self.cycles += 15;
                         15
@@ -3555,11 +3807,20 @@ impl<M: Memory8086> Cpu8086<M> {
 
                         let modrm = self.fetch_u8();
                         let (modbits, reg, rm) = Self::decode_modrm(modrm);
-                        let _selector = self.read_rm16(modbits, rm);
-
-                        // Stub implementation: Set ZF=0 (invalid selector)
-                        self.set_flag(FLAG_ZF, false);
-                        self.set_reg16(reg, 0);
+                        let selector = self.read_rm16(modbits, rm);
+                        match self.lsl(selector) {
+                            Some(limit) => {
+                                if self.operand_size_override
+                                    && self.model.supports_80386_instructions()
+                                {
+                                    self.set_reg32(reg, limit);
+                                } else {
+                                    self.set_reg16(reg, limit as u16);
+                                }
+                                self.set_flag(FLAG_ZF, true);
+                            }
+                            None => self.set_flag(FLAG_ZF, false),
+                        }
 
                         self.cycles += 15;
                         15
@@ -3572,6 +3833,9 @@ impl<M: Memory8086> Cpu8086<M> {
                         }
 
                         // Clear TS bit (bit 3) in MSW/CR0
+                        if !self.check_cpl0() {
+                            return 2;
+                        }
                         let msw = self.protected_mode.get_msw();
                         self.protected_mode.set_msw(msw & !0x0008);
                         self.cycles += 2;
@@ -3590,6 +3854,10 @@ impl<M: Memory8086> Cpu8086<M> {
                         match reg {
                             0 => {
                                 // SLDT - Store Local Descriptor Table Register
+                                if !self.in_protected_mode() {
+                                    self.raise_ud();
+                                    return 3;
+                                }
                                 let ldtr = self.protected_mode.ldtr;
                                 self.write_rm16(modbits, rm, ldtr);
                                 self.cycles += 3;
@@ -3597,6 +3865,10 @@ impl<M: Memory8086> Cpu8086<M> {
                             }
                             1 => {
                                 // STR - Store Task Register
+                                if !self.in_protected_mode() {
+                                    self.raise_ud();
+                                    return 3;
+                                }
                                 let tr = self.protected_mode.tr;
                                 self.write_rm16(modbits, rm, tr);
                                 self.cycles += 3;
@@ -3605,32 +3877,30 @@ impl<M: Memory8086> Cpu8086<M> {
                             2 => {
                                 // LLDT - Load Local Descriptor Table Register
                                 let selector = self.read_rm16(modbits, rm);
-                                self.protected_mode.load_ldtr(selector);
+                                self.load_ldtr(selector);
                                 self.cycles += 17;
                                 17
                             }
                             3 => {
                                 // LTR - Load Task Register
                                 let selector = self.read_rm16(modbits, rm);
-                                self.protected_mode.load_tr(selector);
+                                self.load_tr(selector);
                                 self.cycles += 17;
                                 17
                             }
                             4 => {
                                 // VERR - Verify Segment for Reading
-                                let _selector = self.read_rm16(modbits, rm);
-                                // Stub: Set ZF=0 (segment not readable)
-                                // In full implementation: check descriptor access rights
-                                self.set_flag(FLAG_ZF, false);
+                                let selector = self.read_rm16(modbits, rm);
+                                let ok = self.verify_segment(selector, false);
+                                self.set_flag(FLAG_ZF, ok);
                                 self.cycles += 10;
                                 10
                             }
                             5 => {
                                 // VERW - Verify Segment for Writing
-                                let _selector = self.read_rm16(modbits, rm);
-                                // Stub: Set ZF=0 (segment not writable)
-                                // In full implementation: check descriptor access rights
-                                self.set_flag(FLAG_ZF, false);
+                                let selector = self.read_rm16(modbits, rm);
+                                let ok = self.verify_segment(selector, true);
+                                self.set_flag(FLAG_ZF, ok);
                                 self.cycles += 10;
                                 10
                             }
@@ -3854,8 +4124,9 @@ impl<M: Memory8086> Cpu8086<M> {
                             let (seg, offset_ea, _) = self.calc_effective_address(modbits, rm);
                             let offset = self.read_u16(seg, offset_ea);
                             let segment = self.read_u16(seg, offset_ea.wrapping_add(2));
-                            self.set_reg16(reg, offset);
-                            self.ss = segment;
+                            if self.load_segment(SEG_SS, segment) {
+                                self.set_reg16(reg, offset);
+                            }
                         }
                         self.cycles += 7;
                         7
@@ -3874,8 +4145,9 @@ impl<M: Memory8086> Cpu8086<M> {
                             let (seg, offset_ea, _) = self.calc_effective_address(modbits, rm);
                             let offset = self.read_u16(seg, offset_ea);
                             let segment = self.read_u16(seg, offset_ea.wrapping_add(2));
-                            self.set_reg16(reg, offset);
-                            self.fs = segment;
+                            if self.load_segment(SEG_FS, segment) {
+                                self.set_reg16(reg, offset);
+                            }
                         }
                         self.cycles += 7;
                         7
@@ -3894,8 +4166,9 @@ impl<M: Memory8086> Cpu8086<M> {
                             let (seg, offset_ea, _) = self.calc_effective_address(modbits, rm);
                             let offset = self.read_u16(seg, offset_ea);
                             let segment = self.read_u16(seg, offset_ea.wrapping_add(2));
-                            self.set_reg16(reg, offset);
-                            self.gs = segment;
+                            if self.load_segment(SEG_GS, segment) {
+                                self.set_reg16(reg, offset);
+                            }
                         }
                         self.cycles += 7;
                         7
@@ -3989,7 +4262,7 @@ impl<M: Memory8086> Cpu8086<M> {
                             self.cycles += 10;
                             return 10;
                         }
-                        self.fs = self.pop();
+                        self.pop_segment(SEG_FS);
                         self.cycles += 7;
                         7
                     }
@@ -4011,7 +4284,7 @@ impl<M: Memory8086> Cpu8086<M> {
                             self.cycles += 10;
                             return 10;
                         }
-                        self.gs = self.pop();
+                        self.pop_segment(SEG_GS);
                         self.cycles += 7;
                         7
                     }
@@ -4025,16 +4298,20 @@ impl<M: Memory8086> Cpu8086<M> {
                         let modrm = self.fetch_u8();
                         let (_, reg, rm) = Self::decode_modrm(modrm);
 
-                        // Read from control register (only CR0 is commonly used)
+                        if !self.check_cpl0() {
+                            return 6;
+                        }
                         let cr_value = match reg {
-                            0 => self.protected_mode.get_cr0(), // CR0
-                            2 => 0, // CR2 (page fault linear address) - stub
-                            3 => 0, // CR3 (page directory base) - stub
-                            _ => 0, // Reserved
+                            0 => self.protected_mode.get_cr0() as u32 | self.cr0_high,
+                            2 => self.cr2,
+                            3 => self.cr3,
+                            _ => {
+                                self.raise_ud();
+                                return 6;
+                            }
                         };
-
-                        // Store to destination register
-                        self.set_reg16(rm, cr_value);
+                        // Always a 32-bit register operand
+                        self.set_reg32(rm, cr_value);
                         self.cycles += 6;
                         6
                     }
@@ -4048,15 +4325,24 @@ impl<M: Memory8086> Cpu8086<M> {
                         let modrm = self.fetch_u8();
                         let (_, reg, rm) = Self::decode_modrm(modrm);
 
-                        // Read from source register
-                        let value = self.get_reg16(rm);
-
-                        // Write to control register (only CR0 is commonly used)
+                        if !self.check_cpl0() {
+                            return 10;
+                        }
+                        // Always a 32-bit register operand
+                        let value = self.get_reg32(rm);
                         match reg {
-                            0 => self.protected_mode.set_cr0(value), // CR0
-                            2 => {} // CR2 (page fault linear address) - stub
-                            3 => {} // CR3 (page directory base) - stub
-                            _ => {} // Reserved
+                            0 => {
+                                let old_pe = self.in_protected_mode();
+                                let msw = self.protected_mode.get_msw();
+                                // ET (bit 4) is hardwired to 1 on a 386 with a 387
+                                self.protected_mode.msw = (msw & 0xFFE0) | (value as u16 & 0x001F);
+                                // TODO: paging (CR0.PG) is stored but not implemented
+                                self.cr0_high = value & 0xFFFF_0000;
+                                self.on_cr0_written(old_pe);
+                            }
+                            2 => self.cr2 = value,
+                            3 => self.cr3 = value,
+                            _ => self.raise_ud(),
                         }
 
                         self.cycles += 10;
@@ -5240,15 +5526,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // POP SS (0x17)
             0x17 => {
-                if self.operand_size_override && self.model.supports_80386_instructions() {
-                    // Pop 32-bit (discard upper 16 bits)
-                    self.sp = self.sp.wrapping_add(4);
-                    let value = self.read_u32(self.ss, self.sp.wrapping_sub(4));
-                    self.ss = (value & 0xFFFF) as u16;
-                } else {
-                    // Pop 16-bit
-                    self.ss = self.pop();
-                }
+                self.pop_segment(SEG_SS);
                 self.cycles += 8;
                 8
             }
@@ -5498,16 +5776,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // POP DS (0x1F)
             0x1F => {
-                if self.operand_size_override && self.model.supports_80386_instructions() {
-                    // Pop 32-bit (discard upper 16 bits)
-                    self.sp = self.sp.wrapping_add(4);
-                    let value = self.read_u32(self.ss, self.sp.wrapping_sub(4));
-                    self.ds = (value & 0xFFFF) as u16;
-                } else {
-                    // Pop 16-bit
-                    let val = self.pop();
-                    self.ds = val;
-                }
+                self.pop_segment(SEG_DS);
                 self.cycles += 8;
                 8
             }
@@ -6236,7 +6505,7 @@ impl<M: Memory8086> Cpu8086<M> {
             // 0x82 - Same as 0x80 (alias for 8086)
             0x82 => {
                 self.ip = self.ip.wrapping_sub(1); // Back up and execute as 0x80
-                self.step()
+                self.step_inner()
             }
 
             // 0x83 - r/m16/32, imm8 (sign-extended)
@@ -6619,11 +6888,21 @@ impl<M: Memory8086> Cpu8086<M> {
             0x9D => {
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // 32-bit: POPFD - pop 32-bit EFLAGS
-                    self.flags = self.read_u32(self.ss, self.sp);
+                    let v = self.read_u32(self.ss, self.sp);
                     self.sp = self.sp.wrapping_add(4);
+                    if self.in_protected_mode() {
+                        self.write_flags_popf(v, true);
+                    } else {
+                        self.flags = v;
+                    }
                 } else {
                     // 16-bit: POPF - pop 16-bit FLAGS
-                    self.flags = self.pop() as u32;
+                    let v = self.pop() as u32;
+                    if self.in_protected_mode() {
+                        self.write_flags_popf(v, false);
+                    } else {
+                        self.flags = (self.flags & 0xFFFF_0000) | v;
+                    }
                 }
                 self.cycles += 8;
                 8
@@ -7040,8 +7319,9 @@ impl<M: Memory8086> Cpu8086<M> {
                     let (seg, offset_ea, _) = self.calc_effective_address(modbits, rm);
                     let offset = self.read_u16(seg, offset_ea);
                     let segment = self.read_u16(seg, offset_ea.wrapping_add(2));
-                    self.set_reg16(reg, offset);
-                    self.es = segment;
+                    if self.load_segment(SEG_ES, segment) {
+                        self.set_reg16(reg, offset);
+                    }
                 }
                 self.cycles += 16;
                 16
@@ -7056,8 +7336,9 @@ impl<M: Memory8086> Cpu8086<M> {
                     let (seg, offset_ea, _) = self.calc_effective_address(modbits, rm);
                     let offset = self.read_u16(seg, offset_ea);
                     let segment = self.read_u16(seg, offset_ea.wrapping_add(2));
-                    self.set_reg16(reg, offset);
-                    self.ds = segment;
+                    if self.load_segment(SEG_DS, segment) {
+                        self.set_reg16(reg, offset);
+                    }
                 }
                 self.cycles += 16;
                 16
@@ -7570,35 +7851,32 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // IN AL, imm8 (0xE4)
             0xE4 => {
-                let _port = self.fetch_u8();
-                // For basic emulation, return 0xFF
-                self.ax = (self.ax & 0xFFFF_FF00) | 0xFF; // Preserve upper bits
+                let port = self.fetch_u8() as u16;
+                self.exec_in(port, false);
                 self.cycles += 10;
                 10
             }
 
             // IN AX, imm8 (0xE5)
             0xE5 => {
-                let _port = self.fetch_u8();
-                // For basic emulation, return 0xFFFF
-                self.ax = (self.ax & 0xFFFF_0000) | 0xFFFF; // Preserve upper 16 bits
+                let port = self.fetch_u8() as u16;
+                self.exec_in(port, true);
                 self.cycles += 10;
                 10
             }
 
             // OUT imm8, AL (0xE6)
             0xE6 => {
-                let _port = self.fetch_u8();
-                let _al = (self.ax & 0xFF) as u8;
-                // For basic emulation, do nothing
+                let port = self.fetch_u8() as u16;
+                self.exec_out(port, false);
                 self.cycles += 10;
                 10
             }
 
             // OUT imm8, AX (0xE7)
             0xE7 => {
-                let _port = self.fetch_u8();
-                // For basic emulation, do nothing
+                let port = self.fetch_u8() as u16;
+                self.exec_out(port, true);
                 self.cycles += 10;
                 10
             }
@@ -7624,14 +7902,12 @@ impl<M: Memory8086> Cpu8086<M> {
                     // 32-bit far jump
                     let offset = self.fetch_u32();
                     let segment = self.fetch_u16();
-                    self.ip = offset;
-                    self.cs = segment;
+                    self.far_jump(segment, offset);
                 } else {
                     // 16-bit far jump
                     let offset = self.fetch_u16();
                     let segment = self.fetch_u16();
-                    self.ip = offset as u32;
-                    self.cs = segment;
+                    self.far_jump(segment, offset as u32);
                 }
                 self.cycles += 15;
                 15
@@ -7639,31 +7915,28 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // IN AL, DX (0xEC)
             0xEC => {
-                // For basic emulation, return 0xFF
-                self.ax = (self.ax & 0xFFFF_FF00) | 0xFF; // Preserve upper bits
+                self.exec_in(self.dx as u16, false);
                 self.cycles += 8;
                 8
             }
 
             // IN AX, DX (0xED)
             0xED => {
-                // For basic emulation, return 0xFFFF
-                self.ax = (self.ax & 0xFFFF_0000) | 0xFFFF; // Preserve upper 16 bits
+                self.exec_in(self.dx as u16, true);
                 self.cycles += 8;
                 8
             }
 
             // OUT DX, AL (0xEE)
             0xEE => {
-                let _al = (self.ax & 0xFF) as u8;
-                // For basic emulation, do nothing
+                self.exec_out(self.dx as u16, false);
                 self.cycles += 8;
                 8
             }
 
             // OUT DX, AX (0xEF)
             0xEF => {
-                // For basic emulation, do nothing
+                self.exec_out(self.dx as u16, true);
                 self.cycles += 8;
                 8
             }
@@ -7673,7 +7946,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 // LOCK prefix - for basic emulation, just execute next instruction
                 let _next_opcode = self.fetch_u8();
                 self.ip = self.ip.wrapping_sub(1);
-                self.step()
+                self.step_inner()
             }
 
             // Undefined/INT1 (0xF1)
@@ -7798,12 +8071,20 @@ impl<M: Memory8086> Cpu8086<M> {
                     3 => {
                         // CALL m16:16 (far)
                         let (seg, offset_ea, _) = self.calc_effective_address(modbits, rm);
-                        let offset = self.read_u16(seg, offset_ea);
-                        let segment = self.read_u16(seg, offset_ea.wrapping_add(2));
-                        self.push(self.cs);
-                        self.push(self.ip as u16);
-                        self.ip = offset as u32;
-                        self.cs = segment;
+                        let op32 =
+                            self.operand_size_override && self.model.supports_80386_instructions();
+                        let (offset, segment) = if op32 {
+                            (
+                                self.read_u32(seg, offset_ea as u32),
+                                self.read_u16(seg, offset_ea.wrapping_add(4)),
+                            )
+                        } else {
+                            (
+                                self.read_u16(seg, offset_ea) as u32,
+                                self.read_u16(seg, offset_ea.wrapping_add(2)),
+                            )
+                        };
+                        self.far_call(segment, offset, op32);
                         self.cycles += 37;
                         37
                     }
@@ -7821,10 +8102,20 @@ impl<M: Memory8086> Cpu8086<M> {
                     5 => {
                         // JMP m16:16 (far)
                         let (seg, offset_ea, _) = self.calc_effective_address(modbits, rm);
-                        let offset = self.read_u16(seg, offset_ea);
-                        let segment = self.read_u16(seg, offset_ea.wrapping_add(2));
-                        self.ip = offset as u32;
-                        self.cs = segment;
+                        let op32 =
+                            self.operand_size_override && self.model.supports_80386_instructions();
+                        let (offset, segment) = if op32 {
+                            (
+                                self.read_u32(seg, offset_ea as u32),
+                                self.read_u16(seg, offset_ea.wrapping_add(4)),
+                            )
+                        } else {
+                            (
+                                self.read_u16(seg, offset_ea) as u32,
+                                self.read_u16(seg, offset_ea.wrapping_add(2)),
+                            )
+                        };
+                        self.far_jump(segment, offset);
                         self.cycles += 24;
                         24
                     }
@@ -8078,10 +8369,33 @@ impl<M: Memory8086> Cpu8086<M> {
             // For real mode emulation, we stub this as a NOP that clears ZF
             0x63 => {
                 let modrm = self.fetch_u8();
-                let (modbits, _reg, _rm) = Self::decode_modrm(modrm);
-                // In real mode, ARPL is effectively a NOP (or may behave as MOVSXD on x86-64)
-                // We'll just clear ZF to indicate no adjustment was needed
-                self.set_flag(FLAG_ZF, false);
+                let (modbits, reg, rm) = Self::decode_modrm(modrm);
+                if self.model.supports_80286_instructions() && !self.in_protected_mode() {
+                    // ARPL is not recognized in real mode
+                    self.raise_ud();
+                    return 7;
+                }
+                if self.in_protected_mode() {
+                    let (dst, seg, off) = if modbits == 0b11 {
+                        (self.get_reg16(rm), 0, 0)
+                    } else {
+                        self.read_rmw16(modbits, rm)
+                    };
+                    let src_rpl = self.get_reg16(reg) & 3;
+                    if dst & 3 < src_rpl {
+                        let v = (dst & !3) | src_rpl;
+                        if modbits == 0b11 {
+                            self.set_reg16(rm, v);
+                        } else {
+                            self.write_rmw16(modbits, rm, v, seg, off);
+                        }
+                        self.set_flag(FLAG_ZF, true);
+                    } else {
+                        self.set_flag(FLAG_ZF, false);
+                    }
+                } else {
+                    self.set_flag(FLAG_ZF, false);
+                }
                 self.cycles += if modbits == 0b11 { 7 } else { 17 };
                 if modbits == 0b11 {
                     7
@@ -8123,7 +8437,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 // On 80386+, this toggles between 16-bit and 32-bit operand size
                 // For now, we set a flag and handle it in individual instructions
                 self.operand_size_override = true;
-                self.step() // Execute next instruction with operand size override
+                self.step_inner() // Execute next instruction with operand size override
             }
 
             // Address-size override prefix (0x67) - 80386+
@@ -8144,7 +8458,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 // FUTURE ENHANCEMENT: Implement full 32-bit addressing for complete 386+ compatibility.
                 //                     See CPU_REVIEW_RESULTS.md - marked as "Long Term" enhancement.
                 self.address_size_override = true;
-                self.step() // Execute next instruction with address size override
+                self.step_inner() // Execute next instruction with address size override
             }
 
             // PUSH immediate word (0x68) - 80186+
@@ -8249,6 +8563,9 @@ impl<M: Memory8086> Cpu8086<M> {
                     self.cycles += 10;
                     return 10;
                 }
+                if !self.check_io_privilege() {
+                    return 14;
+                }
                 // Read from I/O port DX, write to ES:DI
                 let port = (self.dx & 0xFFFF) as u16;
                 let val = self.io_read(port);
@@ -8270,6 +8587,9 @@ impl<M: Memory8086> Cpu8086<M> {
                     // Invalid opcode on 8086/8088
                     self.cycles += 10;
                     return 10;
+                }
+                if !self.check_io_privilege() {
+                    return 14;
                 }
                 // Read from I/O port DX, write to ES:DI
                 let port = (self.dx & 0xFFFF) as u16;
@@ -8293,6 +8613,9 @@ impl<M: Memory8086> Cpu8086<M> {
                     self.cycles += 10;
                     return 10;
                 }
+                if !self.check_io_privilege() {
+                    return 14;
+                }
                 // Read from DS:SI, write to I/O port DX
                 let val = self.read(self.ds, self.si as u16);
                 let port = (self.dx & 0xFFFF) as u16;
@@ -8314,6 +8637,9 @@ impl<M: Memory8086> Cpu8086<M> {
                     // Invalid opcode on 8086/8088
                     self.cycles += 10;
                     return 10;
+                }
+                if !self.check_io_privilege() {
+                    return 14;
                 }
                 // Read from DS:SI, write to I/O port DX
                 let val = self.read_u16(self.ds, self.si as u16);
@@ -8603,24 +8929,12 @@ impl<M: Memory8086> Cpu8086<M> {
                     // 32-bit far call: fetch 32-bit offset + 16-bit segment
                     let new_ip = self.fetch_u32();
                     let new_cs = self.fetch_u16();
-                    // Push current CS and EIP (32-bit)
-                    self.sp = self.sp.wrapping_sub(4);
-                    self.write_u32(self.ss, self.sp, self.cs as u32);
-                    self.sp = self.sp.wrapping_sub(4);
-                    self.write_u32(self.ss, self.sp, self.ip);
-                    // Jump to far address
-                    self.cs = new_cs;
-                    self.ip = new_ip;
+                    self.far_call(new_cs, new_ip, true);
                 } else {
                     // 16-bit far call
                     let new_ip = self.fetch_u16();
                     let new_cs = self.fetch_u16();
-                    // Push current CS and IP
-                    self.push(self.cs);
-                    self.push(self.ip as u16);
-                    // Jump to far address
-                    self.cs = new_cs;
-                    self.ip = new_ip as u32;
+                    self.far_call(new_cs, new_ip as u32, false);
                 }
                 self.cycles += 28;
                 28
@@ -8628,18 +8942,8 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // RET far (0xCB)
             0xCB => {
-                if self.operand_size_override && self.model.supports_80386_instructions() {
-                    // 32-bit far return: pop 32-bit EIP and 16-bit CS (actually 32-bit but use lower 16)
-                    self.ip = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
-                    let cs_val = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
-                    self.cs = cs_val as u16;
-                } else {
-                    // 16-bit far return
-                    self.ip = self.pop() as u32;
-                    self.cs = self.pop();
-                }
+                let op32 = self.operand_size_override && self.model.supports_80386_instructions();
+                self.far_return(0, op32);
                 self.cycles += 18;
                 18
             }
@@ -8647,35 +8951,8 @@ impl<M: Memory8086> Cpu8086<M> {
             // RET far with immediate (0xCA) - pops return address and adds imm16 to SP
             0xCA => {
                 let pop_bytes = self.fetch_u16();
-                let ret_ip: u32;
-                let ret_cs: u16;
-
-                if self.operand_size_override && self.model.supports_80386_instructions() {
-                    // 32-bit far return with immediate
-                    ret_ip = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
-                    let cs_val = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
-                    ret_cs = cs_val as u16;
-                } else {
-                    // 16-bit far return with immediate
-                    ret_ip = self.pop() as u32;
-                    ret_cs = self.pop();
-                }
-
-                log(LogCategory::CPU, LogLevel::Trace, || {
-                    format!(
-                        "[RETF] SP before={:04X}, pop_bytes={:04X}, ret_ip={:04X}, ret_cs={:04X}",
-                        self.sp.wrapping_add(4u32),
-                        pop_bytes,
-                        ret_ip,
-                        ret_cs
-                    )
-                });
-
-                self.ip = ret_ip as u32;
-                self.cs = ret_cs;
-                self.sp = self.sp.wrapping_add(pop_bytes as u32);
+                let op32 = self.operand_size_override && self.model.supports_80386_instructions();
+                self.far_return(pop_bytes, op32);
                 self.cycles += 17;
                 17
             }
@@ -8696,6 +8973,9 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // CLI - Clear Interrupt Flag
             0xFA => {
+                if !self.check_io_privilege() {
+                    return 2;
+                }
                 self.set_flag(FLAG_IF, false);
                 self.cycles += 2;
                 2
@@ -8703,6 +8983,13 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // STI - Set Interrupt Flag
             0xFB => {
+                if !self.check_io_privilege() {
+                    return 2;
+                }
+                if !self.get_flag(FLAG_IF) {
+                    // Interrupts are recognized after the next instruction
+                    self.irq_inhibit = true;
+                }
                 self.set_flag(FLAG_IF, true);
                 self.cycles += 2;
                 2
@@ -8732,20 +9019,8 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // IRET - Return from Interrupt
             0xCF => {
-                if self.operand_size_override && self.model.supports_80386_instructions() {
-                    // 32-bit: IRETD - pop 32-bit EIP, CS, EFLAGS
-                    self.ip = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
-                    self.cs = self.read_u32(self.ss, self.sp) as u16;
-                    self.sp = self.sp.wrapping_add(4);
-                    self.flags = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
-                } else {
-                    // 16-bit: IRET - pop 16-bit IP, CS, FLAGS
-                    self.ip = self.pop() as u32;
-                    self.cs = self.pop();
-                    self.flags = self.pop() as u32;
-                }
+                let op32 = self.operand_size_override && self.model.supports_80386_instructions();
+                self.interrupt_return(op32);
                 self.cycles += 32; // Approximate timing for IRET instruction
                 32
             }
@@ -8853,7 +9128,8 @@ mod tests {
     mod tests_flags;
     mod tests_jumps;
     mod tests_misc;
-    mod tests_pr192_fixes; // Tests for PR #192 bug fixes
+    mod tests_pr192_fixes;
+    mod tests_protected; // 286/386 protected mode // Tests for PR #192 bug fixes
     mod tests_segment_override; // Segment override scoping, HLT wake-up (issue #169)
     mod tests_shifts;
 
