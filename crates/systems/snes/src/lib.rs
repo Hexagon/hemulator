@@ -1646,4 +1646,40 @@ mod cartridge_info_tests {
         // Verify TM register (main screen designation)
         assert!(tile_data.tm <= 0x1F); // Only bits 0-4 are valid
     }
+
+    /// The APU must run at 1.024 MHz in step with the main CPU, which gives
+    /// 32 kHz / 60.0988 Hz = ~532.5 DSP samples per frame.
+    #[test]
+    fn test_apu_sample_rate_per_frame() {
+        let test_rom = include_bytes!("../../../../test_roms/snes/test.sfc");
+        let mut sys = SnesSystem::default();
+        assert!(sys.mount("Cartridge", test_rom).is_ok());
+
+        // Settle, then drop anything produced during boot
+        for _ in 0..10 {
+            sys.step_frame().unwrap();
+        }
+        if let Some(mut spc) = sys.cpu.bus_mut().spc700_mut() {
+            spc.take_raw_samples();
+        }
+
+        let frames = 120;
+        for _ in 0..frames {
+            sys.step_frame().unwrap();
+        }
+        let produced = sys
+            .cpu
+            .bus_mut()
+            .spc700_mut()
+            .map(|mut spc| spc.take_raw_samples().len() / 2)
+            .unwrap_or(0);
+        let per_frame = produced as f64 / frames as f64;
+        assert!(
+            (per_frame - 532.5).abs() < 2.0,
+            "expected ~532.5 DSP samples per frame, got {per_frame:.1}"
+        );
+
+        // Output is stereo: count frames -> count * 2 interleaved samples
+        assert_eq!(sys.get_audio_samples(735).len(), 735 * 2);
+    }
 }
