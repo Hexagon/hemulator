@@ -104,7 +104,7 @@ impl PropertyPane {
             input_config_source: InputConfigSource::Global,
             player1_enabled: true,
             player2_enabled: false,
-            mouse_enabled: false,
+            mouse_enabled: true,
             mouse_sensitivity: 1.0,
             num_gamepads_detected: 0,
             num_joysticks_detected: 0,

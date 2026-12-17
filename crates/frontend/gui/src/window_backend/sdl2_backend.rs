@@ -27,6 +27,7 @@ pub enum RenderMode {
     },
 }
 
+// TODO: capture the mouse for the emulated PC mouse (the egui backend does)
 pub struct Sdl2Backend {
     _sdl_context: Sdl,
     _video_subsystem: VideoSubsystem,

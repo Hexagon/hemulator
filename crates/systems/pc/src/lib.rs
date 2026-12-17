@@ -234,7 +234,6 @@ impl PcSystem {
     /// Handle keyboard input (called by GUI)
     /// Host mouse movement in mickeys (dy positive = down). Feeds both the
     /// serial mouse on COM1 and the built-in INT 33h driver.
-    // TODO: the GUI does not capture the host mouse and call this yet
     pub fn mouse_motion(&mut self, dx: i32, dy: i32) {
         let bus = self.cpu.bus_mut();
         if let Some(m) = bus.serial[0].mouse_mut() {

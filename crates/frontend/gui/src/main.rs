@@ -9019,6 +9019,50 @@ fn main() {
             was_emulation_active = false;
         }
 
+        // Mouse capture for the emulated PC mouse: click the display to
+        // capture, Ctrl+F10 to release
+        let pc_mouse_allowed = egui_app.property_pane.mouse_enabled
+            && matches!(&sys, EmulatorSystem::PC(_))
+            && rom_loaded
+            && sys.has_required_mounts()
+            && settings.emulation_speed > 0.0;
+        if std::mem::take(&mut egui_app.tab_manager.emulator_clicked)
+            && matches!(&sys, EmulatorSystem::PC(_))
+            && !egui_backend.is_mouse_captured()
+        {
+            if pc_mouse_allowed {
+                egui_backend.set_mouse_captured(true);
+                egui_app
+                    .status_bar
+                    .set_message("Mouse captured - press Ctrl+F10 to release".to_string());
+            } else if !egui_app.property_pane.mouse_enabled {
+                egui_app.status_bar.set_message(
+                    "Enable \"Mouse Input Enabled\" in the Input pane to use the mouse".to_string(),
+                );
+            }
+        }
+        if egui_backend.take_mouse_release_request() {
+            egui_app
+                .status_bar
+                .set_message("Mouse released".to_string());
+        }
+        if egui_backend.is_mouse_captured() {
+            if !pc_mouse_allowed {
+                egui_backend.set_mouse_captured(false);
+            } else if let EmulatorSystem::PC(pc_sys) = &mut sys {
+                let (dx, dy) = egui_backend.take_mouse_motion();
+                let scale = egui_app.property_pane.mouse_sensitivity;
+                if dx != 0 || dy != 0 {
+                    pc_sys.mouse_motion(
+                        (dx as f32 * scale).round() as i32,
+                        (dy as f32 * scale).round() as i32,
+                    );
+                }
+                let [left, right, middle] = egui_backend.mouse_buttons();
+                pc_sys.mouse_buttons(left, right, middle);
+            }
+        }
+
         // End egui frame and render
         egui_backend.end_frame();
 

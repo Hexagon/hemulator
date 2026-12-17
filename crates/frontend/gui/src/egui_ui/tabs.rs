@@ -477,6 +477,8 @@ pub enum DebugAction {
 
 pub struct TabManager {
     pub active_tab: Tab,
+    /// The emulator display was clicked this frame (used to capture the mouse)
+    pub emulator_clicked: bool,
     pub log_messages: Vec<String>,
     pub about_visible: bool,
     pub debug_info: Option<SystemDebugInfo>,
@@ -519,6 +521,7 @@ impl TabManager {
     pub fn new() -> Self {
         Self {
             active_tab: Tab::Emulator,
+            emulator_clicked: false,
             log_messages: Vec::new(),
             about_visible: false,
             debug_info: None,
@@ -735,8 +738,11 @@ impl TabManager {
                 };
 
                 let image = egui::Image::from_texture(texture)
-                    .fit_to_exact_size(egui::vec2(display_width, display_height));
-                ui.add(image);
+                    .fit_to_exact_size(egui::vec2(display_width, display_height))
+                    .sense(egui::Sense::click());
+                if ui.add(image).clicked() {
+                    self.emulator_clicked = true;
+                }
             } else if needs_cartridge {
                 // System is loaded but needs a cartridge - show system-specific header
                 ui.vertical_centered(|ui| {

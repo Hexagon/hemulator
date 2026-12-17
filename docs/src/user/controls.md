@@ -66,7 +66,7 @@ To use a gamepad:
 - **Start** → Start
 - **Left Stick/D-Pad** → Directional controls
 
-**Mouse Support**: Mouse input is available for systems that support it. Enable mouse input in `config.json` with `"mouse_enabled": true` and adjust sensitivity with `"mouse_sensitivity": 1.0` (default).
+**Mouse Support**: Mouse input is available for systems that support it (currently PC). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement.
 
 ### PC/DOS Keyboard Input
 
