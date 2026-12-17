@@ -222,6 +222,11 @@ pub struct Cpu8086<M: Memory8086> {
     /// Halt flag
     halted: bool,
 
+    /// True when `halted` was set by a HLT instruction (as opposed to a
+    /// system-level wait such as a blocking BIOS keyboard read). A CPU halted
+    /// by HLT resumes on the next hardware interrupt.
+    halted_by_hlt: bool,
+
     /// Segment override for next instruction
     /// Set by segment override prefixes (0x26 ES:, 0x2E CS:, 0x36 SS:, 0x3E DS:, 0x64 FS:, 0x65 GS:)
     /// Consumed and cleared after the next memory-accessing instruction
@@ -307,6 +312,7 @@ impl<M: Memory8086> Cpu8086<M> {
             cycles: 0,
             memory,
             halted: false,
+            halted_by_hlt: false,
             segment_override: None,
             operand_size_override: false,
             address_size_override: false,
@@ -349,6 +355,8 @@ impl<M: Memory8086> Cpu8086<M> {
         self.flags = 0x0002;
         self.cycles = 0;
         self.halted = false;
+        self.halted_by_hlt = false;
+        self.segment_override = None;
         // Note: model is preserved across reset
         // Reset protected mode state
         self.protected_mode.reset();
@@ -378,6 +386,26 @@ impl<M: Memory8086> Cpu8086<M> {
     /// When halted, the CPU will not execute instructions until an interrupt occurs or it is unhalted
     pub fn set_halted(&mut self, halted: bool) {
         self.halted = halted;
+        self.halted_by_hlt = false;
+    }
+
+    /// Check if the CPU is halted by a HLT instruction and waiting for an interrupt
+    pub fn is_halted_by_hlt(&self) -> bool {
+        self.halted && self.halted_by_hlt
+    }
+
+    /// Execute the instruction following a segment override prefix.
+    ///
+    /// The override only applies to that one instruction. It is normally consumed
+    /// by the first memory operand, but an instruction without a memory operand
+    /// (e.g. `ES: TEST AX,AX`, which Watcom C emits) never consumes it. It must be
+    /// cleared here, or it leaks into a later instruction and redirects that
+    /// instruction's memory access to the wrong segment.
+    fn step_with_segment_override(&mut self, seg: SegmentOverride) -> u32 {
+        self.segment_override = Some(seg);
+        let cycles = self.step();
+        self.segment_override = None;
+        cycles
     }
 
     /// Get the segment value for a segment override, or default segment if no override
@@ -541,6 +569,11 @@ impl<M: Memory8086> Cpu8086<M> {
         // Check if interrupts are enabled (IF flag)
         if !self.get_flag(FLAG_IF) {
             return false;
+        }
+
+        // A hardware interrupt ends a HLT
+        if self.is_halted_by_hlt() {
+            self.set_halted(false);
         }
 
         // Trigger the interrupt (hardware interrupts are not exceptions)
@@ -2192,6 +2225,7 @@ impl<M: Memory8086> Cpu8086<M> {
             // HLT
             0xF4 => {
                 self.halted = true;
+                self.halted_by_hlt = true;
                 self.cycles += 2;
                 2
             }
@@ -3026,8 +3060,7 @@ impl<M: Memory8086> Cpu8086<M> {
             // ES segment override prefix (0x26)
             0x26 => {
                 // ES segment override prefix
-                self.segment_override = Some(SegmentOverride::ES);
-                self.step() // Execute next instruction with ES override
+                self.step_with_segment_override(SegmentOverride::ES)
             }
 
             // DAA - Decimal Adjust After Addition (0x27)
@@ -3059,8 +3092,7 @@ impl<M: Memory8086> Cpu8086<M> {
             // CS segment override prefix (0x2E)
             0x2E => {
                 // CS segment override prefix
-                self.segment_override = Some(SegmentOverride::CS);
-                self.step() // Execute next instruction with CS override
+                self.step_with_segment_override(SegmentOverride::CS)
             }
 
             // DAS - Decimal Adjust After Subtraction (0x2F)
@@ -5643,8 +5675,7 @@ impl<M: Memory8086> Cpu8086<M> {
             // SS segment override prefix (0x36)
             0x36 => {
                 // SS segment override prefix
-                self.segment_override = Some(SegmentOverride::SS);
-                self.step() // Execute next instruction with SS override
+                self.step_with_segment_override(SegmentOverride::SS)
             }
 
             // AAA - ASCII Adjust After Addition (0x37)
@@ -5666,8 +5697,7 @@ impl<M: Memory8086> Cpu8086<M> {
             // DS segment override prefix (0x3E)
             0x3E => {
                 // DS segment override prefix
-                self.segment_override = Some(SegmentOverride::DS);
-                self.step() // Execute next instruction with DS override
+                self.step_with_segment_override(SegmentOverride::DS)
             }
 
             // AAS - ASCII Adjust After Subtraction (0x3F)
@@ -8068,8 +8098,7 @@ impl<M: Memory8086> Cpu8086<M> {
                     return 10;
                 }
                 // FS segment override prefix
-                self.segment_override = Some(SegmentOverride::FS);
-                self.step() // Execute next instruction with FS override
+                self.step_with_segment_override(SegmentOverride::FS)
             }
 
             // GS segment override prefix (0x65) - 80386+
@@ -8080,8 +8109,7 @@ impl<M: Memory8086> Cpu8086<M> {
                     return 10;
                 }
                 // GS segment override prefix
-                self.segment_override = Some(SegmentOverride::GS);
-                self.step() // Execute next instruction with GS override
+                self.step_with_segment_override(SegmentOverride::GS)
             }
 
             // Operand-size override prefix (0x66) - 80386+
@@ -8826,6 +8854,7 @@ mod tests {
     mod tests_jumps;
     mod tests_misc;
     mod tests_pr192_fixes; // Tests for PR #192 bug fixes
+    mod tests_segment_override; // Segment override scoping, HLT wake-up (issue #169)
     mod tests_shifts;
 
     // Helper function for tests to calculate physical address

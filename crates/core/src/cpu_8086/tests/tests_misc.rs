@@ -1256,7 +1256,7 @@ fn test_xlat_without_segment_override() {
 }
 
 #[test]
-fn test_lea_does_not_consume_segment_override() {
+fn test_segment_override_on_lea_does_not_leak() {
     let mem = ArrayMemory::new();
     let mut cpu = Cpu8086::new(mem);
 
@@ -1267,11 +1267,11 @@ fn test_lea_does_not_consume_segment_override() {
 
     // ES: prefix (0x26) + LEA AX, [BX+SI] (0x8D 0x00)
     // ModR/M: mod=00, reg=000 (AX), r/m=000 ([BX+SI])
-    // LEA should calculate offset only and NOT consume the ES: override
-    // The next instruction should still see the ES: override
+    // LEA computes an offset only, so the ES: prefix has no effect.
+    // A prefix only applies to its own instruction (issue #169), so the
+    // following MOV AL, [0x0000] must use the default DS segment.
     cpu.memory
         .load_program(0xFFFF0, &[0x26, 0x8D, 0x00, 0xA0, 0x00, 0x00]);
-    // After LEA: MOV AL, [0x0000] which should use ES: override from before
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
 
@@ -1290,16 +1290,12 @@ fn test_lea_does_not_consume_segment_override() {
     assert_eq!(cpu.ax, 0x0150, "AX should contain offset 0x0150");
 
     // Now execute the MOV instruction
-    // If LEA consumed the override, this will read from DS:0000 (0x88)
-    // If LEA did NOT consume the override, this will read from ES:0000 (0x99)
     cpu.step();
 
-    // This test verifies the fix: LEA should NOT consume the segment override
-    // So the MOV should use ES: and read 0x99
     assert_eq!(
         cpu.ax & 0xFF,
-        0x99,
-        "AL should be 0x99 from ES:0000, proving LEA didn't consume ES: override"
+        0x88,
+        "AL should be 0x88 from DS:0000; the ES: prefix on LEA must not leak"
     );
 }
 

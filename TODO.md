@@ -133,3 +133,9 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 - [ ] **Light pen**: Light pen registers return fixed values; actual pen input not supported. — `crates/systems/c64/src/vic.rs`
 - [ ] **Paddle inputs**: SID paddle registers ($D419/$D41A) return 0. — `crates/systems/c64/src/sid.rs`
 - [ ] **SID filter accuracy**: Basic state-variable filter implemented but not fully hardware-accurate (no MOS 6581 non-linearity / distortion model). — `crates/systems/c64/src/sid.rs`
+
+## PC
+
+### Medium
+- [ ] **PIT reload value 0**: A reload of 0 should mean 65536, but in mode 3 the counter reloads to 0 and fires an interrupt on every PIT tick. — `crates/systems/pc/src/pit.rs`
+- [ ] **Timer IRQ bypasses IVT**: The hardware timer calls the emulated tick handler and far-calls INT 1Ch directly instead of vectoring through the INT 08h entry in the IVT (no FLAGS pushed, DOS/TSR hooks on INT 08h never run). — `crates/systems/pc/src/cpu.rs`

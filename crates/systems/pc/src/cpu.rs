@@ -189,6 +189,11 @@ impl PcCpu {
         self.cpu.is_halted()
     }
 
+    /// Check if the CPU is halted by a HLT instruction (wakes on hardware interrupt)
+    pub fn is_halted_by_hlt(&self) -> bool {
+        self.cpu.is_halted_by_hlt()
+    }
+
     /// Trigger a hardware interrupt (e.g., from PIT, keyboard controller, etc.)
     ///
     /// For emulated hardware interrupts (INT 0x08 timer, INT 0x09 keyboard),
