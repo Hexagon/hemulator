@@ -1019,8 +1019,8 @@ impl Chip8System {
 
         // Map 16-bit state to CHIP-8 keys
         // Bits 0-15 represent keys 0x0-0xF
-        for i in 0..16 {
-            self.keys[i] = (state & (1 << i)) != 0;
+        for (i, key) in self.keys.iter_mut().enumerate().take(16) {
+            *key = (state & (1 << i)) != 0;
         }
     }
 

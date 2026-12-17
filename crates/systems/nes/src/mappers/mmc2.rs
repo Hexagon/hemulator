@@ -216,11 +216,9 @@ impl Mmc2 {
                     self.chr_dirty = true;
                 }
             }
-            0x1FE8..=0x1FEF => {
-                if self.latch_1 != 0xFE {
-                    self.latch_1 = 0xFE;
-                    self.chr_dirty = true;
-                }
+            0x1FE8..=0x1FEF if self.latch_1 != 0xFE => {
+                self.latch_1 = 0xFE;
+                self.chr_dirty = true;
             }
             _ => {}
         }
@@ -258,11 +256,9 @@ impl Mmc2 {
                     self.update_chr_mapping(ppu);
                 }
             }
-            0x1FE8..=0x1FEF => {
-                if self.latch_1 != 0xFE {
-                    self.latch_1 = 0xFE;
-                    self.update_chr_mapping(ppu);
-                }
+            0x1FE8..=0x1FEF if self.latch_1 != 0xFE => {
+                self.latch_1 = 0xFE;
+                self.update_chr_mapping(ppu);
             }
             _ => {}
         }

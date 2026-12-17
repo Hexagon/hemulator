@@ -229,18 +229,11 @@ impl Timers {
             let reload = timer.reload as u32;
             let ticks_per_cycle = 0x10000u32 - reload;
 
-            if ticks_per_cycle == 0 {
-                // Reload == 0xFFFF+1, overflows every tick after first
-                // This is a degenerate case
-                let overflows = 1 + ticks_after_first_overflow;
-                timer.counter = timer.reload;
-                overflows
-            } else {
-                let additional_overflows = ticks_after_first_overflow / ticks_per_cycle;
-                let remaining_ticks = ticks_after_first_overflow % ticks_per_cycle;
-                timer.counter = (reload + remaining_ticks) as u16;
-                1 + additional_overflows
-            }
+            // reload is a u16, so ticks_per_cycle is always in 1..=0x10000.
+            let additional_overflows = ticks_after_first_overflow / ticks_per_cycle;
+            let remaining_ticks = ticks_after_first_overflow % ticks_per_cycle;
+            timer.counter = (reload + remaining_ticks) as u16;
+            1 + additional_overflows
         }
     }
 
@@ -262,16 +255,11 @@ impl Timers {
             let reload = timer.reload as u32;
             let ticks_per_cycle = 0x10000u32 - reload;
 
-            if ticks_per_cycle == 0 {
-                let total_overflows = 1 + ticks_after_first;
-                timer.counter = timer.reload;
-                total_overflows
-            } else {
-                let additional_overflows = ticks_after_first / ticks_per_cycle;
-                let remaining = ticks_after_first % ticks_per_cycle;
-                timer.counter = (reload + remaining) as u16;
-                1 + additional_overflows
-            }
+            // reload is a u16, so ticks_per_cycle is always in 1..=0x10000.
+            let additional_overflows = ticks_after_first / ticks_per_cycle;
+            let remaining = ticks_after_first % ticks_per_cycle;
+            timer.counter = (reload + remaining) as u16;
+            1 + additional_overflows
         }
     }
 

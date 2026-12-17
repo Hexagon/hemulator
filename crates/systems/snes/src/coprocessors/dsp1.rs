@@ -484,20 +484,16 @@ impl Dsp1 {
     /// Read a byte from the data register
     fn read_data(&mut self) -> u8 {
         match self.state {
-            Dsp1State::WritingOutput => {
-                if self.output_pos < self.output_buffer.len() {
-                    let value = self.output_buffer[self.output_pos];
-                    self.output_pos += 1;
+            Dsp1State::WritingOutput if self.output_pos < self.output_buffer.len() => {
+                let value = self.output_buffer[self.output_pos];
+                self.output_pos += 1;
 
-                    if self.output_pos >= self.output_size {
-                        // All output read, ready for next command
-                        self.state = Dsp1State::WaitingForCommand;
-                    }
-
-                    value
-                } else {
-                    0
+                if self.output_pos >= self.output_size {
+                    // All output read, ready for next command
+                    self.state = Dsp1State::WaitingForCommand;
                 }
+
+                value
             }
             _ => {
                 // Return 0 if reading while not in output state

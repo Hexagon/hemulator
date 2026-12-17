@@ -16,3 +16,6 @@ bytemuck = "1.14"
 
 [features]
 default = []
+
+[lints]
+workspace = true

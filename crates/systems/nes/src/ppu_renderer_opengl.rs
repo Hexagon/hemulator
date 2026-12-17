@@ -806,9 +806,7 @@ impl Renderer for OpenGLNesPpuRenderer {
         }
 
         // Also clear CPU framebuffer
-        for pixel in &mut self.framebuffer.pixels {
-            *pixel = color;
-        }
+        self.framebuffer.pixels.fill(color);
     }
 
     fn reset(&mut self) {

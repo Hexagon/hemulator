@@ -2262,7 +2262,7 @@ impl TabManager {
                 painter.rect_stroke(
                     tile_rect,
                     0.0,
-                    egui::Stroke::new(0.5, egui::Color32::from_rgb(60, 60, 60)),
+                    egui::Stroke::new(0.5_f32, egui::Color32::from_rgb(60, 60, 60)),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -2365,7 +2365,7 @@ impl TabManager {
                             painter.rect_stroke(
                                 rect,
                                 2.0,
-                                egui::Stroke::new(1.0, egui::Color32::WHITE),
+                                egui::Stroke::new(1.0_f32, egui::Color32::WHITE),
                                 egui::StrokeKind::Inside,
                             );
 
@@ -2573,7 +2573,7 @@ impl TabManager {
             painter.rect_stroke(
                 cell_rect,
                 0.0,
-                egui::Stroke::new(1.0, border_color),
+                egui::Stroke::new(1.0_f32, border_color),
                 egui::StrokeKind::Outside,
             );
         }
@@ -2920,7 +2920,7 @@ impl TabManager {
             painter.rect_stroke(
                 nt_rect,
                 0.0,
-                egui::Stroke::new(1.0, egui::Color32::from_rgb(100, 100, 120)),
+                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(100, 100, 120)),
                 egui::StrokeKind::Outside,
             );
         }
@@ -2971,7 +2971,10 @@ impl TabManager {
             painter.rect_stroke(
                 rect,
                 0.0,
-                egui::Stroke::new(2.0, egui::Color32::from_rgba_unmultiplied(255, 255, 0, 200)),
+                egui::Stroke::new(
+                    2.0_f32,
+                    egui::Color32::from_rgba_unmultiplied(255, 255, 0, 200),
+                ),
                 egui::StrokeKind::Outside,
             );
             painter.rect_filled(
@@ -3372,7 +3375,7 @@ impl TabManager {
                         painter.rect_stroke(
                             cell_rect,
                             0.0,
-                            egui::Stroke::new(1.0, egui::Color32::DARK_GRAY),
+                            egui::Stroke::new(1.0_f32, egui::Color32::DARK_GRAY),
                             egui::StrokeKind::Inside,
                         );
                     }
@@ -3404,7 +3407,7 @@ impl TabManager {
                         painter.rect_stroke(
                             cell_rect,
                             0.0,
-                            egui::Stroke::new(1.0, egui::Color32::DARK_GRAY),
+                            egui::Stroke::new(1.0_f32, egui::Color32::DARK_GRAY),
                             egui::StrokeKind::Inside,
                         );
                     }
@@ -3523,7 +3526,7 @@ impl TabManager {
                             painter.rect_stroke(
                                 pixel_rect,
                                 0.0,
-                                egui::Stroke::new(1.0, egui::Color32::DARK_GRAY),
+                                egui::Stroke::new(1.0_f32, egui::Color32::DARK_GRAY),
                                 egui::StrokeKind::Inside,
                             );
                         }
@@ -3609,7 +3612,7 @@ impl TabManager {
                             painter.rect_stroke(
                                 pixel_rect,
                                 0.0,
-                                egui::Stroke::new(1.0, egui::Color32::DARK_GRAY),
+                                egui::Stroke::new(1.0_f32, egui::Color32::DARK_GRAY),
                                 egui::StrokeKind::Inside,
                             );
                         }
@@ -3770,7 +3773,7 @@ impl TabManager {
                             painter.rect_stroke(
                                 cell_rect,
                                 0.0,
-                                egui::Stroke::new(0.5, egui::Color32::DARK_GRAY),
+                                egui::Stroke::new(0.5_f32, egui::Color32::DARK_GRAY),
                                 egui::StrokeKind::Inside,
                             );
                         }
@@ -4345,7 +4348,7 @@ impl TabManager {
         painter.rect_stroke(
             scroll_rect,
             0.0,
-            egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 255, 0)),
+            egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(255, 255, 0)),
             egui::StrokeKind::Inside,
         );
 
@@ -4463,7 +4466,7 @@ impl TabManager {
                 painter.rect_stroke(
                     tile_rect,
                     0.0,
-                    egui::Stroke::new(0.5, egui::Color32::from_gray(64)),
+                    egui::Stroke::new(0.5_f32, egui::Color32::from_gray(64)),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -4534,7 +4537,7 @@ impl TabManager {
             painter.rect_stroke(
                 tile_rect,
                 0.0,
-                egui::Stroke::new(0.3, egui::Color32::from_rgb(60, 60, 60)),
+                egui::Stroke::new(0.3_f32, egui::Color32::from_rgb(60, 60, 60)),
                 egui::StrokeKind::Inside,
             );
         }
@@ -4609,7 +4612,7 @@ impl TabManager {
                         painter.rect_stroke(
                             color_rect,
                             2.0,
-                            egui::Stroke::new(1.0, egui::Color32::WHITE),
+                            egui::Stroke::new(1.0_f32, egui::Color32::WHITE),
                             egui::StrokeKind::Inside,
                         );
 
@@ -5044,7 +5047,10 @@ impl TabManager {
                 painter.rect_stroke(
                     rect,
                     0.0,
-                    egui::Stroke::new(2.0, egui::Color32::from_rgba_unmultiplied(255, 255, 0, 200)),
+                    egui::Stroke::new(
+                        2.0_f32,
+                        egui::Color32::from_rgba_unmultiplied(255, 255, 0, 200),
+                    ),
                     egui::StrokeKind::Outside,
                 );
                 painter.rect_filled(
@@ -5151,7 +5157,7 @@ impl TabManager {
         painter.rect_stroke(
             tilemap_rect,
             0.0,
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(100, 100, 120)),
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(100, 100, 120)),
             egui::StrokeKind::Outside,
         );
     }

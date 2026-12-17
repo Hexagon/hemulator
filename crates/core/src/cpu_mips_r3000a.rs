@@ -1326,13 +1326,9 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
                 FUNCT_DIVU => {
                     let n = self.reg(rs);
                     let d = self.reg(rt);
-                    if d == 0 {
-                        self.lo = 0xFFFF_FFFF;
-                        self.hi = n;
-                    } else {
-                        self.lo = n / d;
-                        self.hi = n % d;
-                    }
+                    // Division by zero: LO = 0xFFFFFFFF, HI = dividend
+                    self.lo = n.checked_div(d).unwrap_or(0xFFFF_FFFF);
+                    self.hi = n.checked_rem(d).unwrap_or(n);
                 }
                 FUNCT_ADD => {
                     let a = self.reg(rs) as i32;
@@ -2118,9 +2114,7 @@ mod tests {
         // Set up a rotation that produces MAC overflow: set rotation matrix to
         // large values so the product exceeds the 44-bit MAC range.
         // RT11..RT33 = 0x7FFF (max positive i16), TR = 0.
-        for i in 0..5 {
-            gte.control[i] = 0x7FFF_7FFF;
-        }
+        gte.control[..5].fill(0x7FFF_7FFF);
         // Vertex V0 = (0x7FFF, 0x7FFF, 0x7FFF)
         gte.data[0] = 0x7FFF_7FFF;
         gte.data[1] = 0x7FFF;

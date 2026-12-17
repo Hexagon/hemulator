@@ -176,9 +176,7 @@ impl Pokey {
                 // POTGO - start pot scan
                 self.pot_scanning = true;
                 self.allpot = 0xFF;
-                for counter in &mut self.pot_counter {
-                    *counter = 0;
-                }
+                self.pot_counter.fill(0);
             }
             0x0D => { /* SEROUT - serial output (not used) */ }
             0x0E => {

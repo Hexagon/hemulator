@@ -7415,19 +7415,17 @@ impl<M: Memory8086> Cpu8086<M> {
             0xD4 => {
                 let base = self.fetch_u8();
                 let al = (self.ax & 0xFF) as u8;
-                if base == 0 {
-                    // Division by zero - trigger INT 0 as exception
-                    self.trigger_interrupt(0, true);
-                    self.cycles += 51; // Same as INT instruction
-                    51
-                } else {
-                    let ah = al / base;
-                    let al_new = al % base;
+                if let (Some(ah), Some(al_new)) = (al.checked_div(base), al.checked_rem(base)) {
                     self.ax =
                         (self.ax & 0xFFFF_0000) | (((ah as u16) << 8) | (al_new as u16)) as u32; // Preserve upper bits
                     self.update_flags_8(al_new);
                     self.cycles += 83;
                     83
+                } else {
+                    // Division by zero - trigger INT 0 as exception
+                    self.trigger_interrupt(0, true);
+                    self.cycles += 51; // Same as INT instruction
+                    51
                 }
             }
 

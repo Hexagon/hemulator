@@ -150,18 +150,14 @@ impl Namco118 {
                     self.apply_banks(ppu);
                 }
             }
-            0xA000..=0xBFFF => {
-                if addr & 1 == 0 {
-                    // Mirroring control: 0=vertical, 1=horizontal
-                    let mir = if val & 1 == 0 {
-                        Mirroring::Vertical
-                    } else {
-                        Mirroring::Horizontal
-                    };
-                    ppu.set_mirroring(mir);
+            0xA000..=0xBFFF if addr & 1 == 0 => {
+                // Mirroring control: 0=vertical, 1=horizontal
+                let mir = if val & 1 == 0 {
+                    Mirroring::Vertical
                 } else {
-                    // PRG RAM protect (ignored - mapper 206 has no PRG RAM)
-                }
+                    Mirroring::Horizontal
+                };
+                ppu.set_mirroring(mir);
             }
             // Note: No IRQ-related registers ($C000-$FFFF) unlike MMC3
             _ => {}

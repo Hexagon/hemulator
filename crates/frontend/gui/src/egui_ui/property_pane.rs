@@ -233,7 +233,7 @@ impl PropertyPane {
                 if points.len() >= 2 {
                     painter.add(epaint::PathShape::line(
                         points,
-                        Stroke::new(2.0, Color32::from_rgb(0, 220, 0)),
+                        Stroke::new(2.0_f32, Color32::from_rgb(0, 220, 0)),
                     ));
                 }
 
@@ -242,7 +242,7 @@ impl PropertyPane {
                     let y_target = rect.bottom() - normalized_target * rect.height();
                     painter.line_segment(
                         [pos2(rect.left(), y_target), pos2(rect.right(), y_target)],
-                        Stroke::new(1.0, Color32::from_rgb(120, 120, 120)),
+                        Stroke::new(1.0_f32, Color32::from_rgb(120, 120, 120)),
                     );
                 }
             }

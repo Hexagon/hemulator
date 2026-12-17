@@ -96,7 +96,7 @@ impl Cartridge {
 
     fn convert_little_endian(data: &[u8]) -> Vec<u8> {
         let mut result = data.to_vec();
-        for chunk in result.chunks_exact_mut(4) {
+        for chunk in result.as_chunks_mut::<4>().0 {
             chunk.swap(0, 3);
             chunk.swap(1, 2);
         }
@@ -105,7 +105,7 @@ impl Cartridge {
 
     fn convert_middle_endian(data: &[u8]) -> Vec<u8> {
         let mut result = data.to_vec();
-        for chunk in result.chunks_exact_mut(4) {
+        for chunk in result.as_chunks_mut::<4>().0 {
             chunk.swap(0, 1);
             chunk.swap(2, 3);
         }
@@ -475,7 +475,7 @@ mod tests {
         data[0x3A] = b'M';
         data[0x3B] = b'E';
         let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.game_id(), Some([b'N', b'S', b'M', b'E']));
+        assert_eq!(cart.game_id(), Some(*b"NSME"));
         assert_eq!(cart.save_type(), SaveType::Eeprom4K);
     }
 

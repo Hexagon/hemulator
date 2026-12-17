@@ -286,8 +286,8 @@ impl Mmc5 {
                     }
                     // Nametable mapping
                     0x5105 => {
-                        for i in 0..4 {
-                            self.nametable_mapping[i] = (val >> (i * 2)) & 0x03;
+                        for (i, mapping) in self.nametable_mapping.iter_mut().enumerate().take(4) {
+                            *mapping = (val >> (i * 2)) & 0x03;
                         }
                     }
                     // Fill-mode tile
@@ -348,11 +348,9 @@ impl Mmc5 {
                         self.mul_b = val;
                     }
                     // ExRAM ($5C00-$5FFF)
-                    0x5C00..=0x5FFF => {
-                        if self.exram_mode <= 2 {
-                            let offset = (addr - 0x5C00) as usize;
-                            self.exram[offset] = val;
-                        }
+                    0x5C00..=0x5FFF if self.exram_mode <= 2 => {
+                        let offset = (addr - 0x5C00) as usize;
+                        self.exram[offset] = val;
                     }
                     _ => {}
                 }

@@ -2650,7 +2650,7 @@ fn render_c64_vic_tab(ui: &mut Ui, tab_manager: &TabManager) {
                                     ui.painter().rect_stroke(
                                         rect,
                                         2.0,
-                                        egui::Stroke::new(1.0, egui::Color32::DARK_GRAY),
+                                        egui::Stroke::new(1.0_f32, egui::Color32::DARK_GRAY),
                                         egui::StrokeKind::Inside,
                                     );
                                     ui.label(format!("{} ({})", color_names[idx], idx));
@@ -2676,7 +2676,7 @@ fn render_c64_vic_tab(ui: &mut Ui, tab_manager: &TabManager) {
                                 ui.painter().rect_stroke(
                                     rect,
                                     2.0,
-                                    egui::Stroke::new(1.0, egui::Color32::DARK_GRAY),
+                                    egui::Stroke::new(1.0_f32, egui::Color32::DARK_GRAY),
                                     egui::StrokeKind::Inside,
                                 );
                                 resp.on_hover_text(format!("{}: {}", i, color_names[i]));

@@ -1914,8 +1914,8 @@ fn test_emms() {
     cpu.step();
 
     // All MMX registers should be cleared
-    for i in 0..8 {
-        assert_eq!(cpu.mmx_regs[i], 0, "MMX register {} should be cleared", i);
+    for (i, reg) in cpu.mmx_regs.iter().enumerate().take(8) {
+        assert_eq!(*reg, 0, "MMX register {} should be cleared", i);
     }
 }
 

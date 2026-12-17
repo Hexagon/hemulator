@@ -1,0 +1,26 @@
+# Categories for GitHub's auto-generated release notes (used by .github/workflows/release.yml).
+# PRs are grouped by label; unlabeled PRs end up under "Other changes".
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+      - duplicate
+      - invalid
+      - wontfix
+  categories:
+    - title: New features
+      labels:
+        - enhancement
+        - feature
+    - title: Bug fixes
+      labels:
+        - bug
+    - title: Documentation
+      labels:
+        - documentation
+    - title: Dependency updates
+      labels:
+        - dependencies
+    - title: Other changes
+      labels:
+        - "*"
