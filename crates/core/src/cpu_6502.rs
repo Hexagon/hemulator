@@ -2545,6 +2545,14 @@ impl<M: Memory6502> Cpu6502<M> {
                 self.set_zero_and_negative(self.a);
                 2
             }
+            0xAB => {
+                // LXA/ATX #imm (unstable; magic constant $FF): A = X = imm
+                let m = self.fetch_u8();
+                self.a = m;
+                self.x = m;
+                self.set_zero_and_negative(m);
+                2
+            }
             0xCB => {
                 // AXS/SBX #imm: X = (A & X) - imm, C = no borrow
                 let m = self.fetch_u8();

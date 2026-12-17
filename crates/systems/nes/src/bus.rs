@@ -79,9 +79,9 @@ pub struct NesBus {
     chr_update_pending: Cell<bool>,
     /// MMC3 A12 edges synthesized this frame (stats).
     pub(crate) a12_edges: Cell<u32>,
-    /// PPU dot (within the current instruction) at which a scanline-counter
-    /// mapper raised its IRQ, for CPU poll timing.
-    mapper_irq_dot: Cell<Option<u32>>,
+    /// CPU cycle (1-based, within the current instruction) during which a
+    /// mapper or APU IRQ was raised, for CPU interrupt-poll timing.
+    irq_assert_cycle: Cell<Option<u32>>,
     /// Framebuffer the PPU renders scanlines into.
     pub(crate) frame: RefCell<Frame>,
 }
@@ -113,7 +113,7 @@ impl NesBus {
             nmi_edge_cycle: Cell::new(None),
             chr_update_pending: Cell::new(false),
             a12_edges: Cell::new(0),
-            mapper_irq_dot: Cell::new(None),
+            irq_assert_cycle: Cell::new(None),
             frame: RefCell::new(Frame::new(256, 240)),
         }
     }
@@ -141,12 +141,15 @@ impl NesBus {
         self.mapper = Some(rc);
     }
 
-    /// IRQ line as sampled by an instruction of `cycles` CPU cycles: a mapper
-    /// IRQ asserted by the PPU during the final cycle is seen one instruction
-    /// later (the CPU polls at the end of the penultimate cycle).
+    /// IRQ line as sampled by an instruction of `cycles` CPU cycles: an IRQ
+    /// raised during the final cycle is seen one instruction later (the CPU
+    /// polls at the end of the penultimate cycle).
+    ///
+    /// `cycles` is the instruction length as far as interrupt polling goes
+    /// (a taken branch that doesn't cross a page polls one cycle early).
     pub fn irq_pending_for(&mut self, cycles: u32) -> bool {
-        if let Some(dot) = self.mapper_irq_dot.get() {
-            if dot > cycles.saturating_sub(1) * 3 && !self.apu.borrow().irq_pending() {
+        if let Some(c) = self.irq_assert_cycle.get() {
+            if c >= cycles {
                 return false;
             }
         }
@@ -216,7 +219,7 @@ impl NesBus {
         self.ppu_dots_done.set(0);
         self.apu_cycles_done.set(0);
         self.nmi_edge_cycle.set(None);
-        self.mapper_irq_dot.set(None);
+        self.irq_assert_cycle.set(None);
     }
 
     /// Advance the PPU by exactly one dot, rendering the scanline at its start
@@ -267,8 +270,8 @@ impl NesBus {
                     let mut m = m.borrow_mut();
                     m.notify_a12(false);
                     m.notify_a12(true);
-                    if m.take_irq_pending() && self.mapper_irq_dot.get().is_none() {
-                        self.mapper_irq_dot.set(Some(done));
+                    if m.take_irq_pending() && self.irq_assert_cycle.get().is_none() {
+                        self.irq_assert_cycle.set(Some(done.div_ceil(3)));
                     }
                 }
                 self.a12_edges.set(self.a12_edges.get() + 1);
@@ -338,7 +341,17 @@ impl NesBus {
     pub fn run_apu_to(&self, cycles: u32) {
         let done = self.apu_cycles_done.get();
         if cycles > done {
-            self.apu.borrow_mut().clock_irq(cycles - done);
+            let mut apu = self.apu.borrow_mut();
+            for c in done + 1..=cycles {
+                let was = apu.irq_pending();
+                apu.clock_irq(1);
+                if !was && apu.irq_pending() && self.irq_assert_cycle.get().is_none() {
+                    // The frame IRQ raised by sequencer step c reaches the CPU's
+                    // poll one cycle later (calibrated against
+                    // cpu_interrupts_v2/5-branch_delays_irq and apu_test).
+                    self.irq_assert_cycle.set(Some(c + 1));
+                }
+            }
             self.apu_cycles_done.set(cycles);
         }
     }

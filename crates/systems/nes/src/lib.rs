@@ -735,10 +735,14 @@ impl System for NesSystem {
             let Some(b) = self.cpu.bus_mut() else {
                 break;
             };
-            if b.irq_pending_for(used) && !irq_masked {
+            // A taken branch that doesn't cross a page polls interrupts before
+            // its final cycle, so it behaves like a 2-cycle instruction here.
+            let is_branch = opcode & 0x1F == 0x10;
+            let poll_cycles = if is_branch && used == 3 { 2 } else { used };
+            if b.irq_pending_for(poll_cycles) && !irq_masked {
                 irq_to_fire = true;
             }
-            if b.take_nmi(used) {
+            if b.take_nmi(poll_cycles) {
                 nmi_to_fire = true;
             }
 
