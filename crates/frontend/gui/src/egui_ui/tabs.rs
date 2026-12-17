@@ -1,5 +1,6 @@
 //! Tab manager for left panel
 
+use super::pixel_canvas::PixelCanvas;
 use crate::settings::ScalingMode;
 use crate::system_adapter::{EnhancedDebugState, SystemDebugInfo};
 use egui::{ScrollArea, TextureHandle, Ui};
@@ -2797,7 +2798,8 @@ impl TabManager {
             let nt_base = nt_idx * 0x400; // 0x000, 0x400, 0x800, or 0xC00 in VRAM (but wraps with 2KB)
             let attr_base = nt_base + 0x3C0; // Attribute table at end of each nametable
 
-            // Render 32x30 tiles
+            // Render 32x30 tiles into one 256x240 texture (one shape instead of 61,440)
+            let mut canvas = PixelCanvas::new(256, 240, egui::Color32::BLACK);
             for tile_row in 0..30 {
                 for tile_col in 0..32 {
                     let nt_offset = tile_row * 32 + tile_col;
@@ -2851,8 +2853,6 @@ impl TabManager {
 
                     // Get tile data from CHR
                     let chr_addr = bg_pattern_table + tile_idx * 16;
-                    let tile_x = nt_start_x + tile_col as f32 * tile_size;
-                    let tile_y = nt_y + tile_row as f32 * tile_size;
 
                     // Render 8x8 tile pixels
                     for py in 0..8 {
@@ -2867,16 +2867,7 @@ impl TabManager {
                             let bit1 = (plane1 >> (7 - px)) & 1;
                             let color_idx = ((bit1 << 1) | bit0) as usize;
 
-                            let color = colors[color_idx];
-
-                            let pixel_rect = egui::Rect::from_min_size(
-                                egui::Pos2::new(
-                                    tile_x + px as f32 * scale,
-                                    tile_y + py as f32 * scale,
-                                ),
-                                egui::Vec2::new(scale, scale),
-                            );
-                            painter.rect_filled(pixel_rect, 0.0, color);
+                            canvas.set(tile_col * 8 + px, tile_row * 8 + py, colors[color_idx]);
                         }
                     }
 
@@ -2898,19 +2889,21 @@ impl TabManager {
                         || tile_logical_y >= scroll_bottom;
 
                     if is_outside {
-                        // Apply gray overlay to tiles outside the visible area
-                        let tile_rect = egui::Rect::from_min_size(
-                            egui::Pos2::new(tile_x, tile_y),
-                            egui::Vec2::new(tile_size, tile_size),
-                        );
-                        painter.rect_filled(
-                            tile_rect,
-                            0.0,
-                            egui::Color32::from_rgba_unmultiplied(0, 0, 0, 160),
-                        );
+                        // Gray out tiles outside the visible area
+                        canvas.darken_rect(tile_col * 8, tile_row * 8, 8, 8, 160);
                     }
                 }
             }
+
+            canvas.paint(
+                painter.ctx(),
+                &painter,
+                response.id.with(("nes_nametable", nt_idx)),
+                egui::Rect::from_min_size(
+                    egui::Pos2::new(nt_start_x, nt_y),
+                    egui::Vec2::new(nt_width, nt_height),
+                ),
+            );
 
             // Draw nametable border
             let nt_rect = egui::Rect::from_min_size(
@@ -3998,32 +3991,27 @@ impl TabManager {
                                 egui::Sense::hover(),
                             );
 
-                            let rect = response.rect;
-                            let pixel_size = scale;
-
-                            // Draw background
-                            painter.rect_filled(rect, 0.0, egui::Color32::BLACK);
-
-                            // Draw pixels
-                            for y in 0..data.display_height {
-                                for x in 0..data.display_width {
-                                    let idx = y * data.display_width + x;
-                                    if idx < data.display_plane0.len() && data.display_plane0[idx] {
-                                        let pixel_rect = egui::Rect::from_min_size(
-                                            egui::pos2(
-                                                rect.min.x + x as f32 * pixel_size,
-                                                rect.min.y + y as f32 * pixel_size,
-                                            ),
-                                            egui::vec2(pixel_size, pixel_size),
-                                        );
-                                        painter.rect_filled(
-                                            pixel_rect,
-                                            0.0,
-                                            egui::Color32::from_rgb(0, 255, 0), // Green
-                                        );
-                                    }
+                            // Draw pixels into one texture (one shape instead of one per lit pixel)
+                            let mut canvas = PixelCanvas::new(
+                                data.display_width,
+                                data.display_height,
+                                egui::Color32::BLACK,
+                            );
+                            for (idx, &lit) in data.display_plane0.iter().enumerate() {
+                                if lit {
+                                    canvas.set(
+                                        idx % data.display_width.max(1),
+                                        idx / data.display_width.max(1),
+                                        egui::Color32::from_rgb(0, 255, 0),
+                                    );
                                 }
                             }
+                            canvas.paint(
+                                painter.ctx(),
+                                &painter,
+                                response.id.with("chip8_plane0"),
+                                response.rect,
+                            );
                         });
 
                         // Plane 1 (for XO-CHIP)
@@ -4038,34 +4026,27 @@ impl TabManager {
                                     egui::Sense::hover(),
                                 );
 
-                                let rect = response.rect;
-                                let pixel_size = scale;
-
-                                // Draw background
-                                painter.rect_filled(rect, 0.0, egui::Color32::BLACK);
-
-                                // Draw pixels
-                                for y in 0..data.display_height {
-                                    for x in 0..data.display_width {
-                                        let idx = y * data.display_width + x;
-                                        if idx < data.display_plane1.len()
-                                            && data.display_plane1[idx]
-                                        {
-                                            let pixel_rect = egui::Rect::from_min_size(
-                                                egui::pos2(
-                                                    rect.min.x + x as f32 * pixel_size,
-                                                    rect.min.y + y as f32 * pixel_size,
-                                                ),
-                                                egui::vec2(pixel_size, pixel_size),
-                                            );
-                                            painter.rect_filled(
-                                                pixel_rect,
-                                                0.0,
-                                                egui::Color32::from_rgb(255, 0, 0), // Red
-                                            );
-                                        }
+                                // Draw pixels into one texture (one shape instead of one per lit pixel)
+                                let mut canvas = PixelCanvas::new(
+                                    data.display_width,
+                                    data.display_height,
+                                    egui::Color32::BLACK,
+                                );
+                                for (idx, &lit) in data.display_plane1.iter().enumerate() {
+                                    if lit {
+                                        canvas.set(
+                                            idx % data.display_width.max(1),
+                                            idx / data.display_width.max(1),
+                                            egui::Color32::from_rgb(255, 0, 0),
+                                        );
                                     }
                                 }
+                                canvas.paint(
+                                    painter.ctx(),
+                                    &painter,
+                                    response.id.with("chip8_plane1"),
+                                    response.rect,
+                                );
                             });
                         }
                     });
@@ -4315,6 +4296,7 @@ impl TabManager {
             tile_size,
             bg_tilemap_base,
             tile_data_select,
+            response.id.with(("gb_tilemap", "background")),
         );
 
         // Render Window tilemap
@@ -4335,6 +4317,7 @@ impl TabManager {
             tile_size,
             win_tilemap_base,
             tile_data_select,
+            response.id.with(("gb_tilemap", "window")),
         );
 
         // Draw scroll overlay on background tilemap
@@ -4362,6 +4345,7 @@ impl TabManager {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_gb_tilemap(
         &self,
         painter: &egui::Painter,
@@ -4370,8 +4354,10 @@ impl TabManager {
         tile_size: f32,
         tilemap_base: usize,
         tile_data_select: bool,
+        texture_id: egui::Id,
     ) {
-        // Render a 32x32 tilemap
+        // Render a 32x32 tilemap into one 256x256 texture
+        let mut canvas = PixelCanvas::new(256, 256, egui::Color32::BLACK);
         for tile_y in 0..32 {
             for tile_x in 0..32 {
                 let tilemap_addr = tilemap_base + (tile_y * 32) + tile_x;
@@ -4398,10 +4384,6 @@ impl TabManager {
                 let tile_vram_bank = (tile_attr >> 3) & 0x01;
                 let flip_x = (tile_attr & 0x20) != 0;
                 let flip_y = (tile_attr & 0x40) != 0;
-
-                // Render the tile
-                let tile_pos_x = start_pos.x + (tile_x as f32) * tile_size;
-                let tile_pos_y = start_pos.y + (tile_y as f32) * tile_size;
 
                 // Draw tile pixels
                 for py in 0..8 {
@@ -4438,38 +4420,46 @@ impl TabManager {
                             }
                         };
 
-                        let pixel_x = tile_pos_x + (px as f32) * (tile_size / 8.0);
-                        let pixel_y = tile_pos_y + (py as f32) * (tile_size / 8.0);
-                        let pixel_size = tile_size / 8.0;
-
-                        painter.rect_filled(
-                            egui::Rect::from_min_size(
-                                egui::Pos2::new(pixel_x, pixel_y),
-                                egui::Vec2::new(pixel_size, pixel_size),
-                            ),
-                            0.0,
-                            egui::Color32::from_rgba_unmultiplied(
+                        canvas.set(
+                            tile_x * 8 + px,
+                            tile_y * 8 + py,
+                            egui::Color32::from_rgb(
                                 ((color >> 16) & 0xFF) as u8,
                                 ((color >> 8) & 0xFF) as u8,
                                 (color & 0xFF) as u8,
-                                255,
                             ),
                         );
                     }
                 }
-
-                // Draw tile grid
-                let tile_rect = egui::Rect::from_min_size(
-                    egui::Pos2::new(tile_pos_x, tile_pos_y),
-                    egui::Vec2::new(tile_size, tile_size),
-                );
-                painter.rect_stroke(
-                    tile_rect,
-                    0.0,
-                    egui::Stroke::new(0.5_f32, egui::Color32::from_gray(64)),
-                    egui::StrokeKind::Inside,
-                );
             }
+        }
+
+        let map_size = 32.0 * tile_size;
+        canvas.paint(
+            painter.ctx(),
+            painter,
+            texture_id,
+            egui::Rect::from_min_size(start_pos, egui::Vec2::splat(map_size)),
+        );
+
+        // Tile grid: 33 + 33 lines instead of 1024 rectangle outlines
+        let grid = egui::Stroke::new(0.5_f32, egui::Color32::from_gray(64));
+        for i in 0..=32 {
+            let o = i as f32 * tile_size;
+            painter.line_segment(
+                [
+                    egui::Pos2::new(start_pos.x + o, start_pos.y),
+                    egui::Pos2::new(start_pos.x + o, start_pos.y + map_size),
+                ],
+                grid,
+            );
+            painter.line_segment(
+                [
+                    egui::Pos2::new(start_pos.x, start_pos.y + o),
+                    egui::Pos2::new(start_pos.x + map_size, start_pos.y + o),
+                ],
+                grid,
+            );
         }
     }
 
@@ -5361,5 +5351,85 @@ impl TabManager {
 impl Default for TabManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod render_perf_tests {
+    use super::*;
+
+    fn nes_data() -> NesTileData {
+        NesTileData {
+            chr_data: Rc::new((0..8192).map(|i| (i * 7) as u8).collect()),
+            palette: (0..32).collect(),
+            master_palette: (0..64).map(|i| 0xFF00_0000 | (i * 0x030405)).collect(),
+            oam: (0..256).map(|i| i as u8).collect(),
+            vram: (0..2048).map(|i| (i * 3) as u8).collect(),
+            chr_is_ram: false,
+            ppuctrl: 0,
+            ppumask: 0x1E,
+            scroll_x: 37,
+            scroll_y: 11,
+            mirroring: "Vertical".to_string(),
+            sprite0_status: Default::default(),
+            sprite0_config: Default::default(),
+        }
+    }
+
+    fn gb_data() -> GbTileData {
+        GbTileData {
+            vram_bank0: (0..0x2000).map(|i| (i * 5) as u8).collect(),
+            vram_bank1: vec![0; 0x2000],
+            oam: vec![0; 160],
+            bg_palettes: vec![0xFFFF_FFFF; 32],
+            obj_palettes: vec![0xFFFF_FFFF; 32],
+            lcdc: 0x91,
+            scx: 0,
+            scy: 0,
+            wx: 0,
+            wy: 0,
+            is_cgb_mode: false,
+        }
+    }
+
+    /// Run one egui frame with `f` and return (tessellated vertex count, time).
+    fn measure(f: impl Fn(&mut Ui)) -> (usize, std::time::Duration) {
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 1200.0),
+            )),
+            ..Default::default()
+        };
+        // Warm-up frame (fonts etc.)
+        let _ = ctx.run_ui(input(), |ui| f(ui));
+        let start = std::time::Instant::now();
+        let out = ctx.run_ui(input(), |ui| f(ui));
+        let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+        let elapsed = start.elapsed();
+        let verts = prims
+            .iter()
+            .map(|p| match &p.primitive {
+                egui::epaint::Primitive::Mesh(m) => m.vertices.len(),
+                _ => 0,
+            })
+            .sum();
+        (verts, elapsed)
+    }
+
+    /// Pixel viewers must be drawn as textures, not one shape per emulated pixel.
+    /// Painting per pixel produced ~2M vertices (≈90 ms/frame) for the NES nametable view.
+    #[test]
+    fn pixel_viewers_are_drawn_as_textures() {
+        let tm = TabManager::new();
+        let nes = nes_data();
+        let gb = gb_data();
+        let (verts, time) = measure(|ui| tm.render_nametables(ui, &nes));
+        println!("NES nametables: {verts} vertices, {time:?}");
+        assert!(verts < 5_000, "NES nametables: {verts} vertices");
+        let (verts, time) = measure(|ui| tm.render_gb_tilemaps(ui, &gb));
+        println!("GB tilemaps: {verts} vertices, {time:?}");
+        assert!(verts < 5_000, "GB tilemaps: {verts} vertices");
     }
 }

@@ -41,23 +41,26 @@ impl EguiApp {
         width: usize,
         height: usize,
     ) {
-        // Convert ARGB to RGBA for egui
+        // Convert ARGB to egui colors in a single pass/allocation.
         // The egui_glow shader handles sRGB round-trip correctly:
         // texture sRGB → linear_from_srgba → linear → GL_FRAMEBUFFER_SRGB → sRGB
         // So we just upload the raw sRGB values directly
-        let rgba_pixels: Vec<u8> = pixels
+        let rgba_pixels: Vec<egui::Color32> = pixels
             .iter()
-            .flat_map(|&pixel| {
-                let a = ((pixel >> 24) & 0xFF) as u8;
-                let r = ((pixel >> 16) & 0xFF) as u8;
-                let g = ((pixel >> 8) & 0xFF) as u8;
-                let b = (pixel & 0xFF) as u8;
-
-                [r, g, b, a]
+            .map(|&pixel| {
+                let a = (pixel >> 24) as u8;
+                let r = (pixel >> 16) as u8;
+                let g = (pixel >> 8) as u8;
+                let b = pixel as u8;
+                if a == 0xFF {
+                    egui::Color32::from_rgb(r, g, b)
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+                }
             })
             .collect();
 
-        let color_image = egui::ColorImage::from_rgba_unmultiplied([width, height], &rgba_pixels);
+        let color_image = egui::ColorImage::new([width, height], rgba_pixels);
 
         if let Some(texture) = &mut self.emulator_texture {
             texture.set(color_image, egui::TextureOptions::NEAREST);

@@ -420,8 +420,11 @@ impl Sdl2EguiBackend {
         let gl_context = window.gl_create_context()?;
         window.gl_make_current(&gl_context)?;
 
-        // Enable vsync
-        video_subsystem.gl_set_swap_interval(sdl2::video::SwapInterval::VSync)?;
+        // Enable vsync. Some drivers (VMs, remote desktops, software GL) refuse to
+        // change the swap interval; that is not fatal, the main loop paces itself.
+        if let Err(e) = video_subsystem.gl_set_swap_interval(sdl2::video::SwapInterval::VSync) {
+            eprintln!("Warning: could not enable vsync ({e}); continuing without it");
+        }
 
         // Build glow context and egui_glow painter
         let gl = Arc::new(unsafe {

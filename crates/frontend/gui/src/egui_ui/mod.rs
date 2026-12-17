@@ -11,6 +11,7 @@ mod dock_layout;
 mod inspector_tabs;
 mod layout;
 pub mod menu_bar;
+mod pixel_canvas;
 pub mod property_pane;
 mod status_bar;
 mod tabs;
