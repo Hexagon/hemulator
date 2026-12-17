@@ -157,7 +157,9 @@ pub trait Memory8086 {
     fn io_write(&mut self, _port: u16, _val: u8) {}
 }
 
+mod op386;
 mod pmode;
+mod string_ops;
 pub use pmode::SegmentCache;
 use pmode::{Fault, IntSource, SEG_DS, SEG_ES, SEG_FS, SEG_GS, SEG_SS};
 
@@ -1411,6 +1413,12 @@ impl<M: Memory8086> Cpu8086<M> {
     /// Calculate effective address from ModR/M byte
     /// Returns (segment, offset) and number of additional bytes consumed
     fn calc_effective_address(&mut self, modbits: u8, rm: u8) -> (u16, u16, u8) {
+        if self.address_size_override && self.model.supports_80386_instructions() {
+            // 32-bit addressing (0x67): offsets still wrap at 64K
+            // TODO: offsets above 64K need 32-bit segment limits (unreal mode, 32-bit segments)
+            let (seg, off, n) = self.calc_effective_address_32(modbits, rm);
+            return (seg, off as u16, n);
+        }
         let (default_seg, offset, bytes_read) = match modbits {
             // mod = 00: Memory mode with no displacement (except for special case rm=110)
             0b00 => {
@@ -1945,478 +1953,18 @@ impl<M: Memory8086> Cpu8086<M> {
     fn step_inner(&mut self) -> u32 {
         let opcode = self.fetch_u8();
 
+        // 80386 operand/address-size forms and 0F instructions (op386.rs)
+        let ext = if self.model.supports_80386_instructions() {
+            self.exec_386(opcode)
+        } else {
+            None
+        };
+
         let cycles_executed = match opcode {
-            // REP/REPE/REPZ prefix (0xF3)
-            0xF3 => {
-                let next_opcode = self.fetch_u8();
-                let mut total_cycles: u32 = 9; // Base prefix overhead
-
-                match next_opcode {
-                    // MOVSB
-                    0xA4 => {
-                        // Apply segment override to source (DS:SI), destination is always ES:DI
-                        // Consume override once before the loop
-                        let src_seg = self.get_segment_with_override(self.ds);
-                        while (self.cx & 0xFFFF) != 0 {
-                            let val = self.read(src_seg, self.si as u16);
-                            self.write(self.es, self.di as u16, val);
-                            if self.get_flag(FLAG_DF) {
-                                self.si = self.si.wrapping_sub(1);
-                                self.di = self.di.wrapping_sub(1);
-                            } else {
-                                self.si = self.si.wrapping_add(1);
-                                self.di = self.di.wrapping_add(1);
-                            }
-                            let cx = ((self.cx as u16).wrapping_sub(1)) as u32;
-                            self.cx = (self.cx & 0xFFFF_0000) | cx;
-                            total_cycles += 17;
-                        }
-                        self.cycles += total_cycles as u64;
-                        total_cycles
-                    }
-                    // MOVSW
-                    0xA5 => {
-                        // Apply segment override to source (DS:SI), destination is always ES:DI
-                        // Consume override once before the loop
-                        let src_seg = self.get_segment_with_override(self.ds);
-                        while (self.cx & 0xFFFF) != 0 {
-                            let val = self.read_u16(src_seg, self.si as u16);
-                            self.write_u16(self.es, self.di as u16, val);
-                            if self.get_flag(FLAG_DF) {
-                                self.si = self.si.wrapping_sub(2u32);
-                                self.di = self.di.wrapping_sub(2u32);
-                            } else {
-                                self.si = self.si.wrapping_add(2u32);
-                                self.di = self.di.wrapping_add(2u32);
-                            }
-                            let cx = ((self.cx as u16).wrapping_sub(1)) as u32;
-                            self.cx = (self.cx & 0xFFFF_0000) | cx;
-                            total_cycles += 17;
-                        }
-                        self.cycles += total_cycles as u64;
-                        total_cycles
-                    }
-                    // STOSB
-                    0xAA => {
-                        let al = (self.ax & 0xFF) as u8;
-                        while (self.cx & 0xFFFF) != 0 {
-                            self.write(self.es, self.di as u16, al);
-                            if self.get_flag(FLAG_DF) {
-                                self.di = self.di.wrapping_sub(1);
-                            } else {
-                                self.di = self.di.wrapping_add(1);
-                            }
-                            let cx = ((self.cx as u16).wrapping_sub(1)) as u32;
-                            self.cx = (self.cx & 0xFFFF_0000) | cx;
-                            total_cycles += 10;
-                        }
-                        self.cycles += total_cycles as u64;
-                        total_cycles
-                    }
-                    // STOSW
-                    0xAB => {
-                        while (self.cx & 0xFFFF) != 0 {
-                            self.write_u16(self.es, self.di as u16, self.ax as u16);
-                            if self.get_flag(FLAG_DF) {
-                                self.di = self.di.wrapping_sub(2u32);
-                            } else {
-                                self.di = self.di.wrapping_add(2u32);
-                            }
-                            let cx = ((self.cx as u16).wrapping_sub(1)) as u32;
-                            self.cx = (self.cx & 0xFFFF_0000) | cx;
-                            total_cycles += 10;
-                        }
-                        self.cycles += total_cycles as u64;
-                        total_cycles
-                    }
-                    // LODSB
-                    0xAC => {
-                        // Apply segment override to source (DS:SI)
-                        let src_seg = self.get_segment_with_override(self.ds);
-                        while (self.cx & 0xFFFF) != 0 {
-                            let val = self.read(src_seg, self.si as u16);
-                            self.ax = (self.ax & 0xFFFF_FF00) | (val as u32);
-                            if self.get_flag(FLAG_DF) {
-                                self.si = self.si.wrapping_sub(1);
-                            } else {
-                                self.si = self.si.wrapping_add(1);
-                            }
-                            let cx = ((self.cx as u16).wrapping_sub(1)) as u32;
-                            self.cx = (self.cx & 0xFFFF_0000) | cx;
-                            total_cycles += 13;
-                        }
-                        self.cycles += total_cycles as u64;
-                        total_cycles
-                    }
-                    // LODSW
-                    0xAD => {
-                        // Apply segment override to source (DS:SI)
-                        let src_seg = self.get_segment_with_override(self.ds);
-                        while (self.cx & 0xFFFF) != 0 {
-                            self.ax = (self.ax & 0xFFFF_0000)
-                                | (self.read_u16(src_seg, self.si as u16) as u32);
-                            if self.get_flag(FLAG_DF) {
-                                self.si = self.si.wrapping_sub(2u32);
-                            } else {
-                                self.si = self.si.wrapping_add(2u32);
-                            }
-                            let cx = ((self.cx as u16).wrapping_sub(1)) as u32;
-                            self.cx = (self.cx & 0xFFFF_0000) | cx;
-                            total_cycles += 13;
-                        }
-                        self.cycles += total_cycles as u64;
-                        total_cycles
-                    }
-                    // CMPSB
-                    0xA6 => {
-                        // Apply segment override to source (DS:SI), destination is always ES:DI
-                        let src_seg = self.get_segment_with_override(self.ds);
-                        log(LogCategory::CPU, LogLevel::Trace, || {
-                            format!(
-                                "[REPE CMPSB] Starting: CX={:04X} DS:SI={:04X}:{:04X} ES:DI={:04X}:{:04X}",
-                                self.cx, src_seg, self.si, self.es, self.di
-                            )
-                        });
-
-                        while (self.cx & 0xFFFF) != 0 {
-                            let src = self.read(src_seg, self.si as u16);
-                            let dst = self.read(self.es, self.di as u16);
-
-                            log(LogCategory::CPU, LogLevel::Trace, || {
-                                format!(
-                                    "[REPE CMPSB] Comparing: SRC:{:04X}:{:04X}=0x{:02X} vs ES:{:04X}:{:04X}=0x{:02X} (CX={:04X})",
-                                    src_seg, self.si, src, self.es, self.di, dst, self.cx
-                                )
-                            });
-
-                            let result = src.wrapping_sub(dst);
-                            let borrow = (src as u16) < (dst as u16);
-                            let overflow = ((src ^ dst) & (src ^ result) & 0x80) != 0;
-                            self.update_flags_8(result);
-                            self.set_flag(FLAG_CF, borrow);
-                            self.set_flag(FLAG_OF, overflow);
-                            if self.get_flag(FLAG_DF) {
-                                self.si = self.si.wrapping_sub(1);
-                                self.di = self.di.wrapping_sub(1);
-                            } else {
-                                self.si = self.si.wrapping_add(1);
-                                self.di = self.di.wrapping_add(1);
-                            }
-                            let cx = ((self.cx as u16).wrapping_sub(1)) as u32;
-                            self.cx = (self.cx & 0xFFFF_0000) | cx;
-                            total_cycles += 22;
-                            // REPE: Exit if ZF=0
-                            if !self.get_flag(FLAG_ZF) {
-                                log(LogCategory::CPU, LogLevel::Trace, || {
-                                    "[REPE CMPSB] Mismatch! Exiting early. ZF=0".to_string()
-                                });
-                                break;
-                            }
-                        }
-
-                        log(LogCategory::CPU, LogLevel::Trace, || {
-                            format!(
-                                "[REPE CMPSB] Finished: CX={:04X} ZF={}",
-                                self.cx,
-                                if self.get_flag(FLAG_ZF) { 1 } else { 0 }
-                            )
-                        });
-
-                        self.cycles += total_cycles as u64;
-                        total_cycles
-                    }
-                    // CMPSW
-                    0xA7 => {
-                        // Apply segment override to source (DS:SI), destination is always ES:DI
-                        let src_seg = self.get_segment_with_override(self.ds);
-                        while (self.cx & 0xFFFF) != 0 {
-                            let src = self.read_u16(src_seg, self.si as u16);
-                            let dst = self.read_u16(self.es, self.di as u16);
-                            let result = src.wrapping_sub(dst);
-                            let borrow = (src as u32) < (dst as u32);
-                            let overflow = ((src ^ dst) & (src ^ result) & 0x8000) != 0;
-                            let af = Self::calc_af_sub_16(src, dst);
-                            self.update_flags_16(result as u16);
-                            self.set_flag(FLAG_CF, borrow);
-                            self.set_flag(FLAG_OF, overflow);
-                            self.set_flag(FLAG_AF, af);
-                            if self.get_flag(FLAG_DF) {
-                                self.si = self.si.wrapping_sub(2u32);
-                                self.di = self.di.wrapping_sub(2u32);
-                            } else {
-                                self.si = self.si.wrapping_add(2u32);
-                                self.di = self.di.wrapping_add(2u32);
-                            }
-                            let cx = ((self.cx as u16).wrapping_sub(1)) as u32;
-                            self.cx = (self.cx & 0xFFFF_0000) | cx;
-                            total_cycles += 22;
-                            // REPE: Exit if ZF=0
-                            if !self.get_flag(FLAG_ZF) {
-                                break;
-                            }
-                        }
-                        self.cycles += total_cycles as u64;
-                        total_cycles
-                    }
-                    // SCASB
-                    0xAE => {
-                        let al = (self.ax & 0xFF) as u8;
-                        while (self.cx & 0xFFFF) != 0 {
-                            let val = self.read(self.es, self.di as u16);
-                            let result = al.wrapping_sub(val);
-                            let borrow = (al as u16) < (val as u16);
-                            let overflow = ((al ^ val) & (al ^ result) & 0x80) != 0;
-                            self.update_flags_8(result);
-                            self.set_flag(FLAG_CF, borrow);
-                            self.set_flag(FLAG_OF, overflow);
-                            if self.get_flag(FLAG_DF) {
-                                self.di = self.di.wrapping_sub(1);
-                            } else {
-                                self.di = self.di.wrapping_add(1);
-                            }
-                            let cx = ((self.cx as u16).wrapping_sub(1)) as u32;
-                            self.cx = (self.cx & 0xFFFF_0000) | cx;
-                            total_cycles += 15;
-                            // REPE: Exit if ZF=0
-                            if !self.get_flag(FLAG_ZF) {
-                                break;
-                            }
-                        }
-                        self.cycles += total_cycles as u64;
-                        total_cycles
-                    }
-                    // SCASW
-                    0xAF => {
-                        while (self.cx & 0xFFFF) != 0 {
-                            let val = self.read_u16(self.es, self.di as u16);
-                            let result = (self.ax as u16).wrapping_sub(val);
-                            let borrow = (self.ax as u16) < val;
-                            let overflow = (((self.ax as u16) ^ val)
-                                & ((self.ax as u16) ^ (result as u16))
-                                & 0x8000)
-                                != 0;
-                            let af = Self::calc_af_sub_16(self.ax as u16, val);
-                            self.update_flags_16(result);
-                            self.set_flag(FLAG_CF, borrow);
-                            self.set_flag(FLAG_OF, overflow);
-                            self.set_flag(FLAG_AF, af);
-                            if self.get_flag(FLAG_DF) {
-                                self.di = self.di.wrapping_sub(2u32);
-                            } else {
-                                self.di = self.di.wrapping_add(2u32);
-                            }
-                            let cx = ((self.cx as u16).wrapping_sub(1)) as u32;
-                            self.cx = (self.cx & 0xFFFF_0000) | cx;
-                            total_cycles += 15;
-                            // REPE: Exit if ZF=0
-                            if !self.get_flag(FLAG_ZF) {
-                                break;
-                            }
-                        }
-                        self.cycles += total_cycles as u64;
-                        total_cycles
-                    }
-                    // REP INS/OUTS (80186+)
-                    0x6C..=0x6F if self.model.supports_80186_instructions() => {
-                        if !self.check_io_privilege() {
-                            return total_cycles;
-                        }
-                        let word = next_opcode & 1 != 0;
-                        let step: u16 = if word { 2 } else { 1 };
-                        let port = self.dx as u16;
-                        let src_seg = self.get_segment_with_override(self.ds);
-                        while (self.cx & 0xFFFF) != 0 {
-                            let down = self.get_flag(FLAG_DF);
-                            if next_opcode < 0x6E {
-                                let di = self.di as u16;
-                                if word {
-                                    let v = self.io_read_word(port);
-                                    self.write_u16(self.es, di, v);
-                                } else {
-                                    let v = self.io_read(port);
-                                    self.write(self.es, di, v);
-                                }
-                                let di = if down {
-                                    di.wrapping_sub(step)
-                                } else {
-                                    di.wrapping_add(step)
-                                };
-                                self.di = (self.di & 0xFFFF_0000) | di as u32;
-                            } else {
-                                let si = self.si as u16;
-                                if word {
-                                    let v = self.read_u16(src_seg, si);
-                                    self.io_write_word(port, v);
-                                } else {
-                                    let v = self.read(src_seg, si);
-                                    self.io_write(port, v);
-                                }
-                                let si = if down {
-                                    si.wrapping_sub(step)
-                                } else {
-                                    si.wrapping_add(step)
-                                };
-                                self.si = (self.si & 0xFFFF_0000) | si as u32;
-                            }
-                            let cx = (self.cx as u16).wrapping_sub(1) as u32;
-                            self.cx = (self.cx & 0xFFFF_0000) | cx;
-                            total_cycles += 8;
-                        }
-                        self.cycles += total_cycles as u64;
-                        total_cycles
-                    }
-                    _ => {
-                        // REP prefix with non-string instruction
-                        // According to x86 behavior, REP before non-string instructions is ignored
-                        // We need to "un-fetch" the opcode and execute it normally
-                        // Since we already fetched it, we decrement IP to put it back
-                        self.ip = self.ip.wrapping_sub(1);
-                        // Now execute the instruction normally by recursing
-                        let cycles = self.step_inner();
-                        self.cycles = self.cycles.wrapping_sub(cycles as u64); // Remove the cycles we're about to re-add
-                        cycles
-                    }
-                }
-            }
-
-            // REPNZ/REPNE prefix (0xF2)
-            0xF2 => {
-                let next_opcode = self.fetch_u8();
-                let mut total_cycles: u32 = 9; // Base prefix overhead
-
-                match next_opcode {
-                    // CMPSB
-                    0xA6 => {
-                        let src_seg = self.get_segment_with_override(self.ds);
-                        while (self.cx & 0xFFFF) != 0 {
-                            let src = self.read(src_seg, self.si as u16);
-                            let dst = self.read(self.es, self.di as u16);
-                            let result = src.wrapping_sub(dst);
-                            let borrow = (src as u16) < (dst as u16);
-                            let overflow = ((src ^ dst) & (src ^ result) & 0x80) != 0;
-                            self.update_flags_8(result);
-                            self.set_flag(FLAG_CF, borrow);
-                            self.set_flag(FLAG_OF, overflow);
-                            if self.get_flag(FLAG_DF) {
-                                self.si = self.si.wrapping_sub(1);
-                                self.di = self.di.wrapping_sub(1);
-                            } else {
-                                self.si = self.si.wrapping_add(1);
-                                self.di = self.di.wrapping_add(1);
-                            }
-                            let cx = ((self.cx as u16).wrapping_sub(1)) as u32;
-                            self.cx = (self.cx & 0xFFFF_0000) | cx;
-                            total_cycles += 22;
-                            // REPNE: Exit if ZF=1
-                            if self.get_flag(FLAG_ZF) {
-                                break;
-                            }
-                        }
-                        self.cycles += total_cycles as u64;
-                        total_cycles
-                    }
-                    // CMPSW
-                    0xA7 => {
-                        let src_seg = self.get_segment_with_override(self.ds);
-                        while (self.cx & 0xFFFF) != 0 {
-                            let src = self.read_u16(src_seg, self.si as u16);
-                            let dst = self.read_u16(self.es, self.di as u16);
-                            let result = src.wrapping_sub(dst);
-                            let borrow = (src as u32) < (dst as u32);
-                            let overflow = ((src ^ dst) & (src ^ result) & 0x8000) != 0;
-                            let af = Self::calc_af_sub_16(src, dst);
-                            self.update_flags_16(result as u16);
-                            self.set_flag(FLAG_CF, borrow);
-                            self.set_flag(FLAG_OF, overflow);
-                            self.set_flag(FLAG_AF, af);
-                            if self.get_flag(FLAG_DF) {
-                                self.si = self.si.wrapping_sub(2u32);
-                                self.di = self.di.wrapping_sub(2u32);
-                            } else {
-                                self.si = self.si.wrapping_add(2u32);
-                                self.di = self.di.wrapping_add(2u32);
-                            }
-                            let cx = ((self.cx as u16).wrapping_sub(1)) as u32;
-                            self.cx = (self.cx & 0xFFFF_0000) | cx;
-                            total_cycles += 22;
-                            // REPNE: Exit if ZF=1
-                            if self.get_flag(FLAG_ZF) {
-                                break;
-                            }
-                        }
-                        self.cycles += total_cycles as u64;
-                        total_cycles
-                    }
-                    // SCASB
-                    0xAE => {
-                        let al = (self.ax & 0xFF) as u8;
-                        while (self.cx & 0xFFFF) != 0 {
-                            let val = self.read(self.es, self.di as u16);
-                            let result = al.wrapping_sub(val);
-                            let borrow = (al as u16) < (val as u16);
-                            let overflow = ((al ^ val) & (al ^ result) & 0x80) != 0;
-                            self.update_flags_8(result);
-                            self.set_flag(FLAG_CF, borrow);
-                            self.set_flag(FLAG_OF, overflow);
-                            if self.get_flag(FLAG_DF) {
-                                self.di = self.di.wrapping_sub(1);
-                            } else {
-                                self.di = self.di.wrapping_add(1);
-                            }
-                            let cx = ((self.cx as u16).wrapping_sub(1)) as u32;
-                            self.cx = (self.cx & 0xFFFF_0000) | cx;
-                            total_cycles += 15;
-                            // REPNE: Exit if ZF=1
-                            if self.get_flag(FLAG_ZF) {
-                                break;
-                            }
-                        }
-                        self.cycles += total_cycles as u64;
-                        total_cycles
-                    }
-                    // SCASW
-                    0xAF => {
-                        while (self.cx & 0xFFFF) != 0 {
-                            let val = self.read_u16(self.es, self.di as u16);
-                            let result = (self.ax as u16).wrapping_sub(val);
-                            let borrow = (self.ax as u16) < val;
-                            let overflow = (((self.ax as u16) ^ val)
-                                & ((self.ax as u16) ^ (result as u16))
-                                & 0x8000)
-                                != 0;
-                            let af = Self::calc_af_sub_16(self.ax as u16, val);
-                            self.update_flags_16(result);
-                            self.set_flag(FLAG_CF, borrow);
-                            self.set_flag(FLAG_OF, overflow);
-                            self.set_flag(FLAG_AF, af);
-                            if self.get_flag(FLAG_DF) {
-                                self.di = self.di.wrapping_sub(2u32);
-                            } else {
-                                self.di = self.di.wrapping_add(2u32);
-                            }
-                            let cx = ((self.cx as u16).wrapping_sub(1)) as u32;
-                            self.cx = (self.cx & 0xFFFF_0000) | cx;
-                            total_cycles += 15;
-                            // REPNE: Exit if ZF=1
-                            if self.get_flag(FLAG_ZF) {
-                                break;
-                            }
-                        }
-                        self.cycles += total_cycles as u64;
-                        total_cycles
-                    }
-                    _ => {
-                        // REPNZ prefix with non-string instruction
-                        // According to x86 behavior, REPNZ before non-string instructions is ignored
-                        // We need to "un-fetch" the opcode and execute it normally
-                        self.ip = self.ip.wrapping_sub(1);
-                        // Now execute the instruction normally by recursing
-                        let cycles = self.step_inner();
-                        self.cycles = self.cycles.wrapping_sub(cycles as u64); // Remove the cycles we're about to re-add
-                        cycles
-                    }
-                }
-            }
+            _ if ext.is_some() => ext.unwrap_or(0),
+            // REP/REPE/REPZ (0xF3) and REPNE/REPNZ (0xF2) prefixes
+            0xF3 => self.exec_rep_prefix(string_ops::Rep::Equal),
+            0xF2 => self.exec_rep_prefix(string_ops::Rep::NotEqual),
 
             // NOP
             0x90 => {
@@ -3123,7 +2671,7 @@ impl<M: Memory8086> Cpu8086<M> {
             0x06 => {
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // 32-bit push: push 32-bit zero-extended segment value
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, self.es as u32);
                 } else {
                     self.push(self.es);
@@ -3599,7 +3147,7 @@ impl<M: Memory8086> Cpu8086<M> {
             0x0E => {
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // Push 32-bit (zero-extend segment)
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, self.cs as u32);
                 } else {
                     // Push 16-bit
@@ -4656,12 +4204,12 @@ impl<M: Memory8086> Cpu8086<M> {
                         let mem_val = (mem_low as u32) | ((mem_high as u32) << 16);
 
                         // Compare with DX:AX
-                        let cmp_val = self.ax | (self.dx << 16);
+                        let cmp_val = (self.ax & 0xFFFF) | ((self.dx & 0xFFFF) << 16);
 
                         if cmp_val == mem_val {
                             // Equal: ZF=1, write CX:BX to memory
                             self.set_flag(FLAG_ZF, true);
-                            let new_val = self.bx | (self.cx << 16);
+                            let new_val = (self.bx & 0xFFFF) | ((self.cx & 0xFFFF) << 16);
                             self.write_u16(segment, offset, (new_val & 0xFFFF) as u16);
                             self.write_u16(
                                 segment,
@@ -5263,6 +4811,11 @@ impl<M: Memory8086> Cpu8086<M> {
                         }
                     }
                     _ => {
+                        // Undefined two-byte opcode: #UD on CPUs that have the
+                        // 0F prefix (286+)
+                        if self.model.supports_80286_instructions() {
+                            self.raise_ud();
+                        }
                         log(LogCategory::Stubs, LogLevel::Warn, || {
                             format!(
                                 "Two-byte opcode 0x0F 0x{:02X} not implemented at CS:IP={:04X}:{:04X}",
@@ -5514,7 +5067,7 @@ impl<M: Memory8086> Cpu8086<M> {
             0x16 => {
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // Push 32-bit (zero-extend segment)
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, self.ss as u32);
                 } else {
                     // Push 16-bit
@@ -5764,7 +5317,7 @@ impl<M: Memory8086> Cpu8086<M> {
             0x1E => {
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // Push 32-bit (zero-extend segment)
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, self.ds as u32);
                 } else {
                     // Push 16-bit
@@ -6874,7 +6427,7 @@ impl<M: Memory8086> Cpu8086<M> {
             0x9C => {
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // 32-bit: PUSHFD - push 32-bit EFLAGS
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, self.flags);
                 } else {
                     // 16-bit: PUSHF - push 16-bit FLAGS
@@ -6889,7 +6442,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // 32-bit: POPFD - pop 32-bit EFLAGS
                     let v = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
+                    self.sp = self.sp.wrapping_add(4) & 0xFFFF;
                     if self.in_protected_mode() {
                         self.write_flags_popf(v, true);
                     } else {
@@ -6910,16 +6463,19 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // SAHF - Store AH into Flags (0x9E)
             0x9E => {
-                let ah = ((self.ax >> 8) & 0xFF) as u8;
-                self.flags = (self.flags & 0xFFFF_FF00) | (ah as u32);
+                // Only SF, ZF, AF, PF and CF are loaded; bit 1 stays set and
+                // bits 3 and 5 stay clear
+                let ah = (self.ax >> 8) & 0xD5;
+                self.flags = (self.flags & 0xFFFF_FF00) | ah | 0x02;
                 self.cycles += 4;
                 4
             }
 
             // LAHF - Load AH from Flags (0x9F)
             0x9F => {
-                let flags_low = (self.flags & 0xFF) as u8;
-                self.ax = (self.ax & 0xFFFF_FF00) | ((flags_low as u32) << 8);
+                // AH = SF:ZF:0:AF:0:PF:1:CF; AL and the upper half of EAX are kept
+                let flags_low = (self.flags & 0xD5) | 0x02;
+                self.ax = (self.ax & 0xFFFF_00FF) | (flags_low << 8);
                 self.cycles += 4;
                 4
             }
@@ -7248,7 +6804,7 @@ impl<M: Memory8086> Cpu8086<M> {
                             // Division by zero - trigger INT 0 as exception
                             self.trigger_interrupt(0, true);
                         } else {
-                            let dividend = (self.dx << 16) | self.ax;
+                            let dividend = ((self.dx & 0xFFFF) << 16) | (self.ax & 0xFFFF);
                             let quotient = dividend / (divisor as u32);
                             let remainder = dividend % (divisor as u32);
                             // Check for overflow (quotient > 65535)
@@ -7275,7 +6831,7 @@ impl<M: Memory8086> Cpu8086<M> {
                             // Division by zero - trigger INT 0 as exception
                             self.trigger_interrupt(0, true);
                         } else {
-                            let dividend = ((self.dx << 16) | self.ax) as i32;
+                            let dividend = (((self.dx & 0xFFFF) << 16) | (self.ax & 0xFFFF)) as i32;
                             let quotient = dividend / (divisor as i32);
                             let remainder = dividend % (divisor as i32);
                             // Check for overflow (quotient out of -32768..32767 range)
@@ -8230,7 +7786,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // 32-bit push: push 32-bit register value
                     let val = self.get_reg32(reg);
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, val);
                 } else {
                     // 16-bit push
@@ -8247,7 +7803,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // 32-bit pop
                     let val = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
+                    self.sp = self.sp.wrapping_add(4) & 0xFFFF;
                     self.set_reg32(reg, val);
                 } else {
                     // 16-bit pop
@@ -8268,21 +7824,21 @@ impl<M: Memory8086> Cpu8086<M> {
                 let temp_sp = self.sp;
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // 32-bit: PUSHAD - push all 32-bit registers
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, self.ax);
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, self.cx);
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, self.dx);
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, self.bx);
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, temp_sp);
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, self.bp);
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, self.si);
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, self.di);
                 } else {
                     // 16-bit: PUSHA - push all 16-bit registers
@@ -8309,21 +7865,21 @@ impl<M: Memory8086> Cpu8086<M> {
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // 32-bit: POPAD - pop all 32-bit registers
                     self.di = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
+                    self.sp = self.sp.wrapping_add(4) & 0xFFFF;
                     self.si = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
+                    self.sp = self.sp.wrapping_add(4) & 0xFFFF;
                     self.bp = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
+                    self.sp = self.sp.wrapping_add(4) & 0xFFFF;
                     let _temp_sp = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
+                    self.sp = self.sp.wrapping_add(4) & 0xFFFF;
                     self.bx = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
+                    self.sp = self.sp.wrapping_add(4) & 0xFFFF;
                     self.dx = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
+                    self.sp = self.sp.wrapping_add(4) & 0xFFFF;
                     self.cx = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
+                    self.sp = self.sp.wrapping_add(4) & 0xFFFF;
                     self.ax = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
+                    self.sp = self.sp.wrapping_add(4) & 0xFFFF;
                 } else {
                     // 16-bit: POPA - pop all 16-bit registers
                     self.di = (self.di & 0xFFFF_0000) | (self.pop() as u32);
@@ -8515,7 +8071,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // 32-bit operand size: push 32-bit sign-extended value
                     let val = self.fetch_u8() as i8 as i32 as u32;
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, val);
                 } else {
                     // 16-bit operand size: push 16-bit sign-extended value
@@ -8556,104 +8112,14 @@ impl<M: Memory8086> Cpu8086<M> {
                 }
             }
 
-            // INSB - Input String Byte (0x6C) - 80186+
-            0x6C => {
-                if !self.model.supports_80186_instructions() {
-                    // Invalid opcode on 8086/8088
-                    self.cycles += 10;
-                    return 10;
-                }
-                if !self.check_io_privilege() {
-                    return 14;
-                }
-                // Read from I/O port DX, write to ES:DI
-                let port = (self.dx & 0xFFFF) as u16;
-                let val = self.io_read(port);
-                self.write(self.es, self.di as u16, val);
-
-                // Update DI based on DF flag
-                if self.get_flag(FLAG_DF) {
-                    self.di = self.di.wrapping_sub(1);
-                } else {
-                    self.di = self.di.wrapping_add(1);
-                }
-                self.cycles += 14;
-                14
+            // INS/OUTS (0x6C-0x6F) are 80186+
+            0x6C..=0x6F if !self.model.supports_80186_instructions() => {
+                self.cycles += 10;
+                10
             }
-
-            // INSW - Input String Word (0x6D) - 80186+
-            0x6D => {
-                if !self.model.supports_80186_instructions() {
-                    // Invalid opcode on 8086/8088
-                    self.cycles += 10;
-                    return 10;
-                }
-                if !self.check_io_privilege() {
-                    return 14;
-                }
-                // Read from I/O port DX, write to ES:DI
-                let port = (self.dx & 0xFFFF) as u16;
-                let val = self.io_read_word(port);
-                self.write_u16(self.es, self.di as u16, val);
-
-                // Update DI based on DF flag
-                if self.get_flag(FLAG_DF) {
-                    self.di = self.di.wrapping_sub(2u32);
-                } else {
-                    self.di = self.di.wrapping_add(2u32);
-                }
-                self.cycles += 14;
-                14
-            }
-
-            // OUTSB - Output String Byte (0x6E) - 80186+
-            0x6E => {
-                if !self.model.supports_80186_instructions() {
-                    // Invalid opcode on 8086/8088
-                    self.cycles += 10;
-                    return 10;
-                }
-                if !self.check_io_privilege() {
-                    return 14;
-                }
-                // Read from DS:SI, write to I/O port DX
-                let val = self.read(self.ds, self.si as u16);
-                let port = (self.dx & 0xFFFF) as u16;
-                self.io_write(port, val);
-
-                // Update SI based on DF flag
-                if self.get_flag(FLAG_DF) {
-                    self.si = self.si.wrapping_sub(1);
-                } else {
-                    self.si = self.si.wrapping_add(1);
-                }
-                self.cycles += 14;
-                14
-            }
-
-            // OUTSW - Output String Word (0x6F) - 80186+
-            0x6F => {
-                if !self.model.supports_80186_instructions() {
-                    // Invalid opcode on 8086/8088
-                    self.cycles += 10;
-                    return 10;
-                }
-                if !self.check_io_privilege() {
-                    return 14;
-                }
-                // Read from DS:SI, write to I/O port DX
-                let val = self.read_u16(self.ds, self.si as u16);
-                let port = (self.dx & 0xFFFF) as u16;
-                self.io_write_word(port, val);
-
-                // Update SI based on DF flag
-                if self.get_flag(FLAG_DF) {
-                    self.si = self.si.wrapping_sub(2u32);
-                } else {
-                    self.si = self.si.wrapping_add(2u32);
-                }
-                self.cycles += 14;
-                14
+            // String instructions: MOVS, CMPS, STOS, LODS, SCAS, INS, OUTS
+            0x6C..=0x6F | 0xA4..=0xA7 | 0xAA..=0xAF => {
+                self.exec_string_op(opcode, string_ops::Rep::None)
             }
 
             // JMP short (EB)
@@ -8665,220 +8131,12 @@ impl<M: Memory8086> Cpu8086<M> {
                 15
             }
 
-            // MOVSB - Move String Byte (0xA4)
-            0xA4 => {
-                // Move byte from DS:SI to ES:DI (with segment override support)
-                let src_seg = self.get_segment_with_override(self.ds);
-                let val = self.read(src_seg, self.si as u16);
-                self.write(self.es, self.di as u16, val);
-
-                // Update SI and DI based on DF flag
-                if self.get_flag(FLAG_DF) {
-                    self.si = self.si.wrapping_sub(1);
-                    self.di = self.di.wrapping_sub(1);
-                } else {
-                    self.si = self.si.wrapping_add(1);
-                    self.di = self.di.wrapping_add(1);
-                }
-                self.cycles += 18;
-                18
-            }
-
-            // MOVSW - Move String Word (0xA5)
-            0xA5 => {
-                // Move word from DS:SI to ES:DI (with segment override support)
-                let src_seg = self.get_segment_with_override(self.ds);
-                let val = self.read_u16(src_seg, self.si as u16);
-                self.write_u16(self.es, self.di as u16, val);
-
-                // Update SI and DI based on DF flag
-                if self.get_flag(FLAG_DF) {
-                    self.si = self.si.wrapping_sub(2u32);
-                    self.di = self.di.wrapping_sub(2u32);
-                } else {
-                    self.si = self.si.wrapping_add(2u32);
-                    self.di = self.di.wrapping_add(2u32);
-                }
-                self.cycles += 18;
-                18
-            }
-
-            // CMPSB - Compare String Byte (0xA6)
-            0xA6 => {
-                // Compare byte at DS:SI with byte at ES:DI (with segment override support)
-                let src_seg = self.get_segment_with_override(self.ds);
-                let src = self.read(src_seg, self.si as u16);
-                let dst = self.read(self.es, self.di as u16);
-                let result = src.wrapping_sub(dst);
-                let borrow = (src as u16) < (dst as u16);
-                let overflow = ((src ^ dst) & (src ^ result) & 0x80) != 0;
-                let af = Self::calc_af_sub_8(src, dst);
-
-                self.update_flags_8(result);
-                self.set_flag(FLAG_CF, borrow);
-                self.set_flag(FLAG_OF, overflow);
-                self.set_flag(FLAG_AF, af);
-
-                // Update SI and DI
-                if self.get_flag(FLAG_DF) {
-                    self.si = self.si.wrapping_sub(1);
-                    self.di = self.di.wrapping_sub(1);
-                } else {
-                    self.si = self.si.wrapping_add(1);
-                    self.di = self.di.wrapping_add(1);
-                }
-                self.cycles += 22;
-                22
-            }
-
-            // CMPSW - Compare String Word (0xA7)
-            0xA7 => {
-                // Compare word at DS:SI with word at ES:DI (with segment override support)
-                let src_seg = self.get_segment_with_override(self.ds);
-                let src = self.read_u16(src_seg, self.si as u16);
-                let dst = self.read_u16(self.es, self.di as u16);
-                let result = src.wrapping_sub(dst);
-                let borrow = (src as u32) < (dst as u32);
-                let overflow = ((src ^ dst) & (src ^ result) & 0x8000) != 0;
-                let af = Self::calc_af_sub_16(src, dst);
-
-                self.update_flags_16(result as u16);
-                self.set_flag(FLAG_CF, borrow);
-                self.set_flag(FLAG_OF, overflow);
-                self.set_flag(FLAG_AF, af);
-
-                // Update SI and DI
-                if self.get_flag(FLAG_DF) {
-                    self.si = self.si.wrapping_sub(2u32);
-                    self.di = self.di.wrapping_sub(2u32);
-                } else {
-                    self.si = self.si.wrapping_add(2u32);
-                    self.di = self.di.wrapping_add(2u32);
-                }
-                self.cycles += 22;
-                22
-            }
-
-            // STOSB - Store String Byte (0xAA)
-            0xAA => {
-                // Store AL to ES:DI
-                let al = (self.ax & 0xFF) as u8;
-                self.write(self.es, self.di as u16, al);
-
-                // Update DI
-                if self.get_flag(FLAG_DF) {
-                    self.di = self.di.wrapping_sub(1);
-                } else {
-                    self.di = self.di.wrapping_add(1);
-                }
-                self.cycles += 11;
-                11
-            }
-
-            // STOSW - Store String Word (0xAB)
-            0xAB => {
-                // Store AX to ES:DI
-                self.write_u16(self.es, self.di as u16, self.ax as u16);
-
-                // Update DI
-                if self.get_flag(FLAG_DF) {
-                    self.di = self.di.wrapping_sub(2u32);
-                } else {
-                    self.di = self.di.wrapping_add(2u32);
-                }
-                self.cycles += 11;
-                11
-            }
-
-            // LODSB - Load String Byte (0xAC)
-            0xAC => {
-                // Load byte from DS:SI into AL (with segment override support)
-                let src_seg = self.get_segment_with_override(self.ds);
-                let val = self.read(src_seg, self.si as u16);
-                self.ax = (self.ax & 0xFFFF_FF00) | (val as u32);
-
-                // Update SI
-                if self.get_flag(FLAG_DF) {
-                    self.si = self.si.wrapping_sub(1);
-                } else {
-                    self.si = self.si.wrapping_add(1);
-                }
-                self.cycles += 12;
-                12
-            }
-
-            // LODSW - Load String Word (0xAD)
-            0xAD => {
-                // Load word from DS:SI into AX (with segment override support)
-                let src_seg = self.get_segment_with_override(self.ds);
-                self.ax = (self.ax & 0xFFFF_0000) | (self.read_u16(src_seg, self.si as u16) as u32);
-
-                // Update SI
-                if self.get_flag(FLAG_DF) {
-                    self.si = self.si.wrapping_sub(2u32);
-                } else {
-                    self.si = self.si.wrapping_add(2u32);
-                }
-                self.cycles += 12;
-                12
-            }
-
-            // SCASB - Scan String Byte (0xAE)
-            0xAE => {
-                // Compare AL with byte at ES:DI
-                let al = (self.ax & 0xFF) as u8;
-                let val = self.read(self.es, self.di as u16);
-                let result = al.wrapping_sub(val);
-                let borrow = (al as u16) < (val as u16);
-                let overflow = ((al ^ val) & (al ^ result) & 0x80) != 0;
-                let af = Self::calc_af_sub_8(al, val);
-
-                self.update_flags_8(result);
-                self.set_flag(FLAG_CF, borrow);
-                self.set_flag(FLAG_OF, overflow);
-                self.set_flag(FLAG_AF, af);
-
-                // Update DI
-                if self.get_flag(FLAG_DF) {
-                    self.di = self.di.wrapping_sub(1);
-                } else {
-                    self.di = self.di.wrapping_add(1);
-                }
-                self.cycles += 15;
-                15
-            }
-
-            // SCASW - Scan String Word (0xAF)
-            0xAF => {
-                // Compare AX with word at ES:DI
-                let val = self.read_u16(self.es, self.di as u16);
-                let result = (self.ax as u16).wrapping_sub(val);
-                let borrow = (self.ax as u16) < val;
-                let overflow =
-                    (((self.ax as u16) ^ val) & ((self.ax as u16) ^ (result as u16)) & 0x8000) != 0;
-                let af = Self::calc_af_sub_16(self.ax as u16, val);
-
-                self.update_flags_16(result);
-                self.set_flag(FLAG_CF, borrow);
-                self.set_flag(FLAG_OF, overflow);
-                self.set_flag(FLAG_AF, af);
-
-                // Update DI
-                if self.get_flag(FLAG_DF) {
-                    self.di = self.di.wrapping_sub(2u32);
-                } else {
-                    self.di = self.di.wrapping_add(2u32);
-                }
-                self.cycles += 15;
-                15
-            }
-
             // CALL near relative (0xE8)
             0xE8 => {
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // 32-bit call: fetch 32-bit offset, push 32-bit return address
                     let offset = self.fetch_u32() as i32;
-                    self.sp = self.sp.wrapping_sub(4);
+                    self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
                     self.write_u32(self.ss, self.sp, self.ip);
                     self.ip = self.ip.wrapping_add(offset as u32);
                 } else {
@@ -8896,7 +8154,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // 32-bit return: pop 32-bit address
                     let ret_addr = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
+                    self.sp = self.sp.wrapping_add(4) & 0xFFFF;
                     self.ip = ret_addr;
                 } else {
                     // 16-bit return: pop 16-bit address
@@ -8912,7 +8170,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // 32-bit return
                     let ret_addr = self.read_u32(self.ss, self.sp);
-                    self.sp = self.sp.wrapping_add(4);
+                    self.sp = self.sp.wrapping_add(4) & 0xFFFF;
                     self.ip = ret_addr;
                 } else {
                     // 16-bit return
@@ -9120,6 +8378,7 @@ mod tests {
     // Include organized test modules
     mod tests_16bit;
     mod tests_32bit;
+    mod tests_386_forms; // op386.rs: 0x66/0x67 forms and 386 0F instructions
     mod tests_8bit;
     mod tests_addressing;
     mod tests_bcd;

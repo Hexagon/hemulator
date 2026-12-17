@@ -67,6 +67,8 @@ pub struct PcBus {
     boot_priority: BootPriority,
     /// Flag to track if boot sector has been loaded
     boot_sector_loaded: bool,
+    /// BIOS drive number the boot sector was read from
+    boot_drive: u8,
     /// Programmable Interval Timer (8253/8254)
     pub pit: Pit,
     /// PC speaker gate (bit 0 of port 0x61)
@@ -96,6 +98,9 @@ pub struct PcBus {
     reset_request: bool,
     /// Sub-nanosecond remainder when converting CPU cycles to RTC time
     rtc_ns_remainder: u64,
+    /// Emulated time since power-on in nanoseconds (drives the port 61h
+    /// refresh toggle)
+    elapsed_ns: u64,
     /// VGA status register state (Cell for interior mutability during io_read)
     /// Bit 0: Display enable (0 = display, 1 = retrace/blanking)
     /// Bit 3: Vertical retrace (0 = no retrace, 1 = vertical retrace)
@@ -236,6 +241,7 @@ impl PcBus {
             disk_controller: DiskController::new(),
             boot_priority: BootPriority::default(),
             boot_sector_loaded: false,
+            boot_drive: 0,
             pit,
             speaker_gate: false,
             mouse: Mouse::new(),
@@ -250,6 +256,7 @@ impl PcBus {
             port92: 0,
             reset_request: false,
             rtc_ns_remainder: 0,
+            elapsed_ns: 0,
             vga_status: Cell::new(0x00), // Start with display active (not in retrace)
             vga_status_cycles: Cell::new(0),
             crtc_index: Cell::new(0),
@@ -411,6 +418,7 @@ impl PcBus {
         let total = cycles as u64 * 1_000_000_000 + self.rtc_ns_remainder;
         if let Some(ns) = total.checked_div(cpu_hz) {
             self.rtc_ns_remainder = total - ns * cpu_hz;
+            self.elapsed_ns += ns;
             self.rtc.advance(ns);
             self.vga.advance(ns);
             for port in &mut self.serial {
@@ -435,6 +443,19 @@ impl PcBus {
         };
         self.rtc.poke(0x12, hd);
         self.rtc.poke(0x19, if hd != 0 { 47 } else { 0 });
+        if let Some(img) = self.hard_drive.as_deref() {
+            // User-defined drive type 47 parameters
+            let (cyl, spt, heads) = crate::disk::disk_geometry(0x80, img);
+            self.rtc.poke(0x1B, cyl as u8);
+            self.rtc.poke(0x1C, (cyl >> 8) as u8);
+            self.rtc.poke(0x1D, heads);
+            self.rtc.poke(0x1E, 0xFF); // no write precompensation
+            self.rtc.poke(0x1F, 0xFF);
+            self.rtc.poke(0x20, if heads > 8 { 0x08 } else { 0x00 });
+            self.rtc.poke(0x21, cyl as u8); // landing zone
+            self.rtc.poke(0x22, (cyl >> 8) as u8);
+            self.rtc.poke(0x23, spt);
+        }
         // 0x14: equipment byte: 2 floppies present? bit0 = floppy installed,
         // bits 4-5 = primary display (00 = EGA/VGA), bits 6-7 = floppies - 1
         self.rtc.poke(0x14, 0x41);
@@ -520,6 +541,16 @@ impl PcBus {
         self.boot_priority
     }
 
+    /// Read the boot sector of the first bootable drive (boot priority) to
+    /// 0000:7C00, as INT 19h does on every boot. Returns the BIOS drive.
+    pub fn bootstrap(&mut self) -> Option<u8> {
+        self.boot_sector_loaded = false;
+        if !self.load_boot_sector() {
+            return None;
+        }
+        Some(self.boot_drive)
+    }
+
     /// Load boot sector from the appropriate disk based on boot priority
     ///
     /// This method attempts to load the boot sector (sector 0, 512 bytes) from
@@ -576,6 +607,7 @@ impl PcBus {
                 );
 
                 self.boot_sector_loaded = true;
+                self.boot_drive = drive;
                 println!("Loaded boot sector from drive 0x{:02X}", drive);
                 return true;
             }
@@ -686,6 +718,16 @@ impl PcBus {
     }
 
     /// Get reference to hard drive
+    /// Image behind a BIOS drive number (00h/01h floppies, 80h hard disk)
+    pub fn disk_image(&self, drive: u8) -> Option<&[u8]> {
+        match drive {
+            0x00 => self.floppy_a(),
+            0x01 => self.floppy_b(),
+            0x80 => self.hard_drive(),
+            _ => None,
+        }
+    }
+
     pub fn hard_drive(&self) -> Option<&[u8]> {
         self.hard_drive.as_deref()
     }
@@ -943,6 +985,13 @@ impl PcBus {
                 let mut value = 0x00;
                 if self.speaker_gate {
                     value |= 0x01; // Speaker gate enabled
+                }
+                // Bit 4: DRAM refresh request toggle. On the AT, PIT
+                // channel 1 (mode 2, count 18) requests a refresh every
+                // 15.085 us and the bit flips on each one; BIOS and DOS
+                // delay loops (e.g. IO.SYS) count these flips.
+                if (self.elapsed_ns / 15_085) & 1 != 0 {
+                    value |= 0x10;
                 }
                 // Bit 5: PIT channel 2 output
                 if self.pit.speaker_output() {
@@ -1408,6 +1457,16 @@ impl Memory8086 for PcBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_port61_refresh_bit_toggles() {
+        // BIOS/IO.SYS delay loops wait for port 61h bit 4 to change
+        let mut bus = PcBus::new();
+        let first = bus.io_read(0x61) & 0x10;
+        bus.tick(16, 1_000_000); // 16 us > one 15.085 us refresh period
+        let second = bus.io_read(0x61) & 0x10;
+        assert_ne!(first, second);
+    }
 
     #[test]
     fn test_bus_creation() {

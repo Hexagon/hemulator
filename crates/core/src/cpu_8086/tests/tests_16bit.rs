@@ -434,6 +434,24 @@ fn test_div_16bit() {
 }
 
 #[test]
+fn test_div_16bit_ignores_upper_register_halves() {
+    // DIV CX / IDIV CX use DX:AX only; stale EAX/EDX high words must not leak in
+    for (op, expect_ax, expect_dx) in [(0b11_110_001u8, 655u32, 36u32), (0b11_111_001, 655, 36)] {
+        let mem = ArrayMemory::new();
+        let mut cpu = Cpu8086::new(mem);
+        cpu.memory.load_program(0xFFFF0, &[0xF7, op]);
+        cpu.ip = 0x0000;
+        cpu.cs = 0xFFFF;
+        cpu.dx = 0xABCD_0001;
+        cpu.ax = 0x1234_0000;
+        cpu.cx = 100;
+        cpu.step();
+        assert_eq!(cpu.ax, 0x1234_0000 | expect_ax);
+        assert_eq!(cpu.dx, 0xABCD_0000 | expect_dx);
+    }
+}
+
+#[test]
 fn test_shl_by_cl() {
     let mem = ArrayMemory::new();
     let mut cpu = Cpu8086::new(mem);
@@ -1570,4 +1588,135 @@ fn test_repne_scasw_af_no_borrow() {
         !cpu.get_flag(FLAG_AF),
         "AF should not be set when (AX & 0xF) >= (val & 0xF)"
     );
+}
+
+#[test]
+fn test_repne_movsw_repeats_like_rep() {
+    // The MS-DOS MBR relocates itself with F2 A5 (REPNE MOVSW)
+    let mem = ArrayMemory::new();
+    let mut cpu = Cpu8086::new(mem);
+    cpu.memory.load_program(0xFFFF0, &[0xF2, 0xA5]);
+    cpu.ip = 0x0000;
+    cpu.cs = 0xFFFF;
+    cpu.ds = 0;
+    cpu.es = 0;
+    cpu.si = 0x1000;
+    cpu.di = 0x2000;
+    cpu.cx = 4;
+    for i in 0..8u32 {
+        cpu.memory.write(0x1000 + i, i as u8 + 1);
+    }
+    cpu.step();
+    assert_eq!(cpu.cx & 0xFFFF, 0);
+    assert_eq!((cpu.si, cpu.di), (0x1008, 0x2008));
+    for i in 0..8u32 {
+        assert_eq!(cpu.memory.read(0x2000 + i), i as u8 + 1);
+    }
+}
+
+#[test]
+fn test_string_ops_wrap_si_di_within_16_bits() {
+    // With 16-bit addressing MOVSB/STD wraps SI/DI at 64K and leaves the
+    // upper halves of ESI/EDI alone
+    let mem = ArrayMemory::new();
+    let mut cpu = Cpu8086::new(mem);
+    cpu.memory.load_program(0xFFFF0, &[0xFD, 0xA4]); // STD; MOVSB
+    cpu.ip = 0x0000;
+    cpu.cs = 0xFFFF;
+    cpu.ds = 0;
+    cpu.es = 0x1000;
+    cpu.si = 0x1234_0000;
+    cpu.di = 0xABCD_0000;
+    cpu.step();
+    cpu.step();
+    assert_eq!(cpu.si, 0x1234_FFFF);
+    assert_eq!(cpu.di, 0xABCD_FFFF);
+}
+
+#[test]
+fn test_rep_with_segment_override_after_prefix() {
+    // F3 26 A4: REP ES: MOVSB (prefix order REP first) copies CX bytes
+    let mem = ArrayMemory::new();
+    let mut cpu = Cpu8086::new(mem);
+    cpu.memory.load_program(0xFFFF0, &[0xF3, 0x26, 0xA4]);
+    cpu.ip = 0x0000;
+    cpu.cs = 0xFFFF;
+    cpu.ds = 0x0100; // would be wrong source without the override
+    cpu.es = 0x0000;
+    cpu.si = 0x1000;
+    cpu.di = 0x2000;
+    cpu.cx = 3;
+    for i in 0..3u32 {
+        cpu.memory.write(0x1000 + i, 0xA0 + i as u8);
+    }
+    cpu.step();
+    assert_eq!(cpu.cx & 0xFFFF, 0);
+    assert_eq!(cpu.ip, 3);
+    for i in 0..3u32 {
+        assert_eq!(cpu.memory.read(0x2000 + i), 0xA0 + i as u8);
+    }
+}
+
+#[test]
+fn test_rep_movsd_with_operand_size_prefix() {
+    // F3 66 A5 and 66 F3 A5 both copy CX dwords on a 386
+    for code in [[0xF3u8, 0x66, 0xA5], [0x66, 0xF3, 0xA5]] {
+        let mem = ArrayMemory::new();
+        let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel80386);
+        cpu.memory.load_program(0xFFFF0, &code);
+        cpu.ip = 0x0000;
+        cpu.cs = 0xFFFF;
+        cpu.ds = 0;
+        cpu.es = 0;
+        cpu.si = 0x1000;
+        cpu.di = 0x2000;
+        cpu.cx = 2;
+        for i in 0..8u32 {
+            cpu.memory.write(0x1000 + i, i as u8 + 1);
+        }
+        cpu.step();
+        assert_eq!(cpu.cx & 0xFFFF, 0);
+        assert_eq!((cpu.si, cpu.di), (0x1008, 0x2008));
+        for i in 0..8u32 {
+            assert_eq!(cpu.memory.read(0x2000 + i), i as u8 + 1);
+        }
+    }
+}
+
+#[test]
+fn test_repe_cmpsb_stops_on_mismatch() {
+    let mem = ArrayMemory::new();
+    let mut cpu = Cpu8086::new(mem);
+    cpu.memory.load_program(0xFFFF0, &[0xF3, 0xA6]);
+    cpu.ip = 0x0000;
+    cpu.cs = 0xFFFF;
+    cpu.ds = 0;
+    cpu.es = 0;
+    cpu.si = 0x1000;
+    cpu.di = 0x2000;
+    cpu.cx = 5;
+    for (i, (a, b)) in [(1u8, 1u8), (2, 2), (3, 9), (4, 4)].iter().enumerate() {
+        cpu.memory.write(0x1000 + i as u32, *a);
+        cpu.memory.write(0x2000 + i as u32, *b);
+    }
+    cpu.step();
+    assert_eq!(cpu.cx & 0xFFFF, 2);
+    assert_eq!(cpu.si, 0x1003);
+    assert!(!cpu.get_flag(FLAG_ZF));
+}
+
+#[test]
+fn test_rep_prefix_on_non_string_instruction_is_ignored() {
+    // F3 40: REP INC AX executes INC AX once
+    let mem = ArrayMemory::new();
+    let mut cpu = Cpu8086::new(mem);
+    cpu.memory.load_program(0xFFFF0, &[0xF3, 0x40]);
+    cpu.ip = 0x0000;
+    cpu.cs = 0xFFFF;
+    cpu.ax = 1;
+    cpu.cx = 5;
+    cpu.step();
+    assert_eq!(cpu.ax, 2);
+    assert_eq!(cpu.cx, 5);
+    assert_eq!(cpu.ip, 2);
 }
