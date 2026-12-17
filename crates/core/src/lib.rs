@@ -26,9 +26,12 @@ pub mod disasm_mips_r4300i;
 pub mod disasm_z80;
 pub mod graphics;
 pub mod instruction_tracer;
+pub mod kbc_8042;
 pub mod logging;
+pub mod pic_8259;
 pub mod ppu;
 pub mod renderer;
+pub mod rtc_mc146818;
 pub mod tms9918a;
 pub mod types {
     use serde::{Deserialize, Serialize};
