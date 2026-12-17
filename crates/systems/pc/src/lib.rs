@@ -2728,12 +2728,18 @@ mod boot_output_tests {
         let video_port = (bus.read(0x463) as u16) | ((bus.read(0x464) as u16) << 8);
         assert_eq!(video_port, 0x03D4, "Video base port should be 0x03D4");
 
-        // 0x046C: Timer tick count (4 bytes, should be initialized to 0)
+        // 0x046C: Timer tick count (4 bytes), seeded from the RTC time of day
         let ticks = (bus.read(0x46C) as u32)
             | ((bus.read(0x46D) as u32) << 8)
             | ((bus.read(0x46E) as u32) << 16)
             | ((bus.read(0x46F) as u32) << 24);
-        assert_eq!(ticks, 0, "Timer tick count should be 0 initially");
+        let t = bus.rtc.time();
+        let secs = t.hour as u64 * 3600 + t.minute as u64 * 60 + t.second as u64;
+        let expected = (secs * 1_193_180 / 65_536) as u32;
+        assert!(
+            ticks.abs_diff(expected) <= 19,
+            "Timer tick count {ticks} should match RTC time ({expected})"
+        );
 
         // 0x0475: Hard drive count
         let hd_count = bus.read(0x475);
@@ -3194,10 +3200,34 @@ mod chipset_tests {
     }
 
     #[test]
+    fn int1ah_reads_bda_ticks_and_rtc() {
+        // CLI; MOV AH,00; INT 1Ah; MOV BX,CX; MOV SI,DX; MOV AH,02; INT 1Ah; JMP $
+        let program = [
+            0xFA, 0xB4, 0x00, 0xCD, 0x1A, 0x89, 0xCB, 0x89, 0xD6, 0xB4, 0x02, 0xCD, 0x1A, 0xEB,
+            0xFE,
+        ];
+        let mut sys = system_with_program(CpuModel::Intel8086, &program);
+        for i in 0..4 {
+            sys.cpu
+                .bus_mut()
+                .write(0x46C + i, [0x34, 0x12, 0x05, 0x00][i as usize]);
+        }
+        sys.cpu.bus_mut().rtc.poke(4, 0x13);
+        sys.cpu.bus_mut().rtc.poke(2, 0x45);
+        sys.cpu.bus_mut().rtc.poke(0, 0x07);
+        let _ = sys.step_frame();
+        let r = sys.cpu.get_registers();
+        assert_eq!((r.bx & 0xFFFF, r.si & 0xFFFF), (0x0005, 0x1234));
+        assert_eq!(r.cx & 0xFFFF, 0x1345);
+        assert_eq!((r.dx >> 8) & 0xFF, 0x07);
+    }
+
+    #[test]
     fn hooked_timer_vector_receives_irq0() {
         // INT 08h hook at 0000:0600: INC word [0500h]; EOI; IRET
         let program = [0xFB, 0xEB, 0xFE]; // STI; JMP $
         let mut sys = system_with_program(CpuModel::Intel8086, &program);
+        let ticks_before = sys.cpu.bus().read(0x46C);
         let hook = [
             0xFF, 0x06, 0x00, 0x05, // INC word [0500h]
             0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, // PUSH AX; EOI; POP AX
@@ -3216,7 +3246,7 @@ mod chipset_tests {
         let count = sys.cpu.bus().read(0x500) as u32 | (sys.cpu.bus().read(0x501) as u32) << 8;
         assert!((16..=20).contains(&count), "IRQ 0 count {count}");
         // The BIOS tick counter is not advanced: the hook replaced it
-        assert_eq!(sys.cpu.bus().read(0x46C), 0);
+        assert_eq!(sys.cpu.bus().read(0x46C), ticks_before);
     }
 
     #[test]

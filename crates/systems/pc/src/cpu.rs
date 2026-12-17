@@ -654,11 +654,15 @@ impl PcCpu {
         // CGA color palette at 0x0040:0x0066
         self.cpu.memory.write(0x466, 0x30); // Default palette
 
-        // Timer tick count at 0x0040:0x006C (4 bytes, updated by INT 08h)
-        self.cpu.memory.write(0x46C, 0x00);
-        self.cpu.memory.write(0x46D, 0x00);
-        self.cpu.memory.write(0x46E, 0x00);
-        self.cpu.memory.write(0x46F, 0x00);
+        // Timer tick count at 0x0040:0x006C (4 bytes, updated by INT 08h),
+        // seeded from the RTC time of day like an AT BIOS POST
+        let t = self.cpu.memory.rtc.time();
+        let secs = t.hour as u64 * 3600 + t.minute as u64 * 60 + t.second as u64;
+        let ticks = (secs * 1_193_180 / 65_536) as u32;
+        for i in 0..4 {
+            self.cpu.memory.write(0x46C + i, (ticks >> (8 * i)) as u8);
+        }
+        self.cpu.memory.write(0x470, 0);
 
         // Serial port timeouts at 0x0040:0x007C (seconds, COM1-COM4)
         for i in 0..4 {
@@ -2514,6 +2518,8 @@ impl PcCpu {
     /// Handle INT 09h - Keyboard Hardware Interrupt
     /// Called by keyboard hardware when a key is pressed or released
     #[allow(dead_code)] // Called dynamically based on interrupt number
+                        // TODO: after exiting Windows 3.1 the shift flags at 0040:0017 stay set
+                        // until Shift is pressed again (see TODO.md)
     fn handle_int09h(&mut self) -> u32 {
         // Skip the INT 09h instruction (2 bytes: 0xCD 0x09)
         self.cpu.ip = self.cpu.ip.wrapping_add(2);
@@ -3985,158 +3991,82 @@ impl PcCpu {
         }
     }
 
-    /// INT 1Ah, AH=00h - Read system clock counter
+    /// INT 1Ah, AH=00h - Read system clock counter: CX:DX = BDA tick count
+    /// (0040:006C, advanced by the INT 08h handler), AL = midnight flag
+    /// (0040:0070, cleared by the read)
     #[allow(dead_code)] // Called from handle_int1ah
     fn int1ah_read_system_clock(&mut self) -> u32 {
-        // Return tick count since midnight
-        // PC timer ticks at 18.2065 Hz (65536 PIT ticks)
-        // We'll use system time to calculate ticks since midnight
-
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-
-        // Get seconds since midnight
-        let total_seconds = now.as_secs();
-        let seconds_since_midnight = total_seconds % 86400;
-
-        // Convert to ticks (18.2065 ticks per second)
-        let ticks = (seconds_since_midnight as f64 * 18.2065) as u32;
-
-        // CX:DX contains tick count
-        self.cpu.cx = (ticks >> 16) & 0xFFFF;
-        self.cpu.dx = ticks & 0xFFFF;
-
-        // AL = midnight flag (0 = no midnight crossover since last read)
-        self.cpu.ax &= 0xFF00;
-
+        let bus = &mut self.cpu.memory;
+        let ticks = (0..4).fold(0u32, |acc, i| acc | (bus.read(0x46C + i) as u32) << (8 * i));
+        let midnight = bus.read(0x470);
+        bus.write(0x470, 0);
+        self.cpu.cx = (self.cpu.cx & 0xFFFF_0000) | (ticks >> 16);
+        self.cpu.dx = (self.cpu.dx & 0xFFFF_0000) | (ticks & 0xFFFF);
+        self.cpu.ax = (self.cpu.ax & 0xFFFF_FF00) | midnight as u32;
         51
     }
 
-    /// INT 1Ah, AH=01h - Set system clock counter (stub - read-only)
+    /// INT 1Ah, AH=01h - Set system clock counter from CX:DX
     #[allow(dead_code)] // Called from handle_int1ah
     fn int1ah_set_system_clock(&mut self) -> u32 {
-        // Read-only implementation - ignore the set request
+        let ticks = ((self.cpu.cx & 0xFFFF) << 16) | (self.cpu.dx & 0xFFFF);
+        let bus = &mut self.cpu.memory;
+        for i in 0..4 {
+            bus.write(0x46C + i, (ticks >> (8 * i)) as u8);
+        }
+        bus.write(0x470, 0);
         51
     }
 
-    /// INT 1Ah, AH=02h - Read real-time clock time (AT, PS/2)
+    /// INT 1Ah, AH=02h - Read RTC time from the MC146818: CH=hours,
+    /// CL=minutes, DH=seconds (BCD as stored by the BIOS), DL=DST flag
     #[allow(dead_code)] // Called from handle_int1ah
     fn int1ah_read_real_time_clock(&mut self) -> u32 {
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-
-        // Get local time broken down (using simple UTC for now)
-        let total_seconds = now.as_secs();
-        let seconds_in_day = total_seconds % 86400;
-
-        let hours = (seconds_in_day / 3600) as u8;
-        let minutes = ((seconds_in_day % 3600) / 60) as u8;
-        let seconds = (seconds_in_day % 60) as u8;
-
-        // CH = hours (BCD)
-        // CL = minutes (BCD)
-        // DH = seconds (BCD)
-        // DL = daylight savings flag (0)
-
-        let hours_bcd = ((hours / 10) << 4) | (hours % 10);
-        let minutes_bcd = ((minutes / 10) << 4) | (minutes % 10);
-        let seconds_bcd = ((seconds / 10) << 4) | (seconds % 10);
-
-        self.cpu.cx = ((hours_bcd as u32) << 8) | (minutes_bcd as u32);
-        self.cpu.dx = (seconds_bcd as u32) << 8;
-
-        // Clear carry flag (success)
+        let rtc = &self.cpu.memory.rtc;
+        let (h, m, sec, b) = (rtc.peek(4), rtc.peek(2), rtc.peek(0), rtc.peek(0x0B));
+        self.cpu.cx = (self.cpu.cx & 0xFFFF_0000) | ((h as u32) << 8) | m as u32;
+        self.cpu.dx = (self.cpu.dx & 0xFFFF_0000) | ((sec as u32) << 8) | (b & 1) as u32;
         self.set_carry_flag(false);
-
         51
     }
 
-    /// INT 1Ah, AH=03h - Set real-time clock time (stub - read-only)
+    /// INT 1Ah, AH=03h - Set RTC time (CH/CL/DH BCD, DL bit 0 = DST)
     #[allow(dead_code)] // Called from handle_int1ah
     fn int1ah_set_real_time_clock(&mut self) -> u32 {
-        // Read-only implementation - ignore the set request
+        let (cx, dx) = (self.cpu.cx, self.cpu.dx);
+        let rtc = &mut self.cpu.memory.rtc;
+        rtc.poke(4, (cx >> 8) as u8);
+        rtc.poke(2, cx as u8);
+        rtc.poke(0, (dx >> 8) as u8);
+        let b = rtc.peek(0x0B);
+        rtc.poke(0x0B, (b & !1) | (dx as u8 & 1));
+        self.set_carry_flag(false);
         51
     }
 
-    /// INT 1Ah, AH=04h - Read real-time clock date (AT, PS/2)
+    /// INT 1Ah, AH=04h - Read RTC date: CH=century, CL=year, DH=month,
+    /// DL=day (BCD)
     #[allow(dead_code)] // Called from handle_int1ah
     fn int1ah_read_date(&mut self) -> u32 {
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-
-        // Convert to days since epoch
-        let days_since_epoch = now.as_secs() / 86400;
-
-        // Calculate year, month, day (simple algorithm for demonstration)
-        // This is a simplified calculation - a proper implementation would use chrono
-        let mut year = 1970;
-        let mut remaining_days = days_since_epoch as u32;
-
-        loop {
-            let days_in_year = if (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0) {
-                366
-            } else {
-                365
-            };
-
-            if remaining_days >= days_in_year {
-                remaining_days -= days_in_year;
-                year += 1;
-            } else {
-                break;
-            }
-        }
-
-        // Simple month calculation (assuming non-leap year for simplicity)
-        let days_per_month = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-        let mut month = 1;
-        let mut day = remaining_days + 1;
-
-        for (m, &days) in days_per_month.iter().enumerate() {
-            if day > days {
-                day -= days;
-                month = m + 2;
-            } else {
-                month = m + 1;
-                break;
-            }
-        }
-
-        // CH = century (BCD) - 19 or 20
-        // CL = year (BCD) - 00-99
-        // DH = month (BCD) - 01-12
-        // DL = day (BCD) - 01-31
-
-        let century = year / 100;
-        let year_part = year % 100;
-
-        let century_bcd = ((century / 10) << 4) | (century % 10);
-        let year_bcd = ((year_part / 10) << 4) | (year_part % 10);
-        let month_bcd = ((month / 10) << 4) | (month % 10);
-        let day_bcd = ((day / 10) << 4) | (day % 10);
-
-        self.cpu.cx = ((century_bcd as u32) << 8) | (year_bcd as u32);
-        self.cpu.dx = ((month_bcd as u32) << 8) | day_bcd;
-
-        // Clear carry flag (success)
+        let rtc = &self.cpu.memory.rtc;
+        let (c, y, mo, d) = (rtc.peek(0x32), rtc.peek(9), rtc.peek(8), rtc.peek(7));
+        self.cpu.cx = (self.cpu.cx & 0xFFFF_0000) | ((c as u32) << 8) | y as u32;
+        self.cpu.dx = (self.cpu.dx & 0xFFFF_0000) | ((mo as u32) << 8) | d as u32;
         self.set_carry_flag(false);
-
         51
     }
 
-    /// INT 1Ah, AH=05h - Set real-time clock date (stub - read-only)
+    /// INT 1Ah, AH=05h - Set RTC date (CH century, CL year, DH month, DL day)
     #[allow(dead_code)] // Called from handle_int1ah
     fn int1ah_set_date(&mut self) -> u32 {
-        // Read-only implementation - ignore the set request
+        let (cx, dx) = (self.cpu.cx, self.cpu.dx);
+        let rtc = &mut self.cpu.memory.rtc;
+        rtc.poke(0x32, (cx >> 8) as u8);
+        rtc.poke(9, cx as u8);
+        rtc.poke(8, (dx >> 8) as u8);
+        rtc.poke(7, dx as u8);
+        rtc.update_pc_checksum();
+        self.set_carry_flag(false);
         51
     }
 
