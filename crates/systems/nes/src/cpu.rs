@@ -52,6 +52,7 @@ impl Memory6502 for NesMemory {
     }
 
     const DUMMY_READS: bool = true;
+    const DUMMY_WRITES: bool = true;
 
     fn peek(&self, addr: u16) -> u8 {
         match self {

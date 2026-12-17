@@ -560,6 +560,8 @@ impl Bus for NesBus {
             }
             0x8000..=0xFFFF => {
                 if let Some(m) = &mut self.mapper {
+                    // Instruction-level cycle stamp: both writes of a read-modify-write
+                    // share it, which lets MMC1 drop the second (consecutive) one.
                     let cycles = self.cpu_cycles.get();
                     m.borrow_mut().write_prg(addr, val, &mut self.ppu, cycles);
                 }

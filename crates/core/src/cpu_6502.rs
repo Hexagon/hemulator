@@ -23,6 +23,10 @@ pub trait Memory6502 {
     /// bus access count equal to the cycle count. Defaults to off.
     const DUMMY_READS: bool = false;
 
+    /// Whether read-modify-write instructions perform the hardware dummy
+    /// write of the unmodified value. Defaults to off.
+    const DUMMY_WRITES: bool = false;
+
     /// Side-effect-free read used for instruction pre-decoding (cycle
     /// penalty computation). Defaults to `read`.
     fn peek(&self, addr: u16) -> u8 {
@@ -54,6 +58,10 @@ pub struct Cpu6502<M: Memory6502> {
     pub memory: M,
     /// NMI in progress flag
     in_nmi: bool,
+    /// Last value read from the bus (for read-modify-write dummy writes)
+    last_read: std::cell::Cell<u8>,
+    /// Set while a read-modify-write instruction has yet to do its dummy write
+    rmw_dummy_write: bool,
 }
 
 impl<M: Memory6502> Cpu6502<M> {
@@ -69,6 +77,8 @@ impl<M: Memory6502> Cpu6502<M> {
             cycles: 0,
             memory,
             in_nmi: false,
+            last_read: std::cell::Cell::new(0),
+            rmw_dummy_write: false,
         }
     }
 
@@ -98,6 +108,8 @@ impl<M: Memory6502> Cpu6502<M> {
             cycles: self.cycles,
             memory: new_memory,
             in_nmi: self.in_nmi,
+            last_read: self.last_read,
+            rmw_dummy_write: false,
         }
     }
 
@@ -110,12 +122,22 @@ impl<M: Memory6502> Cpu6502<M> {
     /// Read a byte from memory
     #[inline(always)]
     fn read(&self, addr: u16) -> u8 {
-        self.memory.read(addr)
+        let v = self.memory.read(addr);
+        if M::DUMMY_WRITES {
+            self.last_read.set(v);
+        }
+        v
     }
 
     /// Write a byte to memory
     #[inline(always)]
     fn write(&mut self, addr: u16, val: u8) {
+        if M::DUMMY_WRITES && self.rmw_dummy_write {
+            // Read-modify-write instructions write the unmodified value back
+            // one cycle before the result.
+            self.rmw_dummy_write = false;
+            self.memory.write(addr, self.last_read.get());
+        }
         self.memory.write(addr, val);
     }
 
@@ -446,7 +468,11 @@ impl<M: Memory6502> Cpu6502<M> {
         let op = self.memory.peek(self.pc);
         let cycles = CYCLE_TABLE[op as usize] as u32 + self.penalty_cycles(op);
         let start = self.cycles;
+        if M::DUMMY_WRITES {
+            self.rmw_dummy_write = is_rmw_opcode(op);
+        }
         self.execute_instruction();
+        self.rmw_dummy_write = false;
         self.cycles = start.wrapping_add(cycles as u64);
         cycles
     }
@@ -2646,6 +2672,17 @@ impl<M: Memory6502> Cpu6502<M> {
 /// Base cycle counts for all 256 NMOS 6502 opcodes (official and unofficial),
 /// excluding page-crossing and branch-taken penalties.
 #[rustfmt::skip]
+/// Read-modify-write opcodes with a memory operand (official ASL/LSR/ROL/ROR/
+/// INC/DEC and unofficial SLO/RLA/SRE/RRA/DCP/ISC).
+const fn is_rmw_opcode(op: u8) -> bool {
+    let hi = op >> 4;
+    if hi >= 0x8 && hi <= 0xB {
+        return false;
+    }
+    let lo = op & 0x0F;
+    matches!(lo, 0x6 | 0xE | 0x3 | 0x7 | 0xF) || (lo == 0xB && hi & 1 == 1)
+}
+
 const CYCLE_TABLE: [u8; 256] = [
     7,6,2,8,3,3,5,5,3,2,2,2,4,4,6,6,
     2,5,2,8,4,4,6,6,2,4,2,7,4,4,7,7,
