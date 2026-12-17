@@ -580,6 +580,11 @@ impl APU {
     /// Clocks envelopes / triangle linear counter (quarter frames), length
     /// counters / sweeps (half frames) and sets the frame IRQ flag at the
     /// hardware cycle positions (NESdev "APU Frame Counter", Mesen2).
+    /// CPU cycles clocked into the APU so far (get/put parity reference).
+    pub fn cycle_count(&self) -> u64 {
+        self.apu_cycles
+    }
+
     pub fn clock_irq(&mut self, cycles: u32) {
         for _ in 0..cycles {
             self.apu_cycles = self.apu_cycles.wrapping_add(1);

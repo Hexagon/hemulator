@@ -302,6 +302,14 @@ impl NesBus {
         }
     }
 
+    /// Whether CPU cycle `cycle` of the current instruction (1-based) is odd in
+    /// the APU's get/put cycle numbering, which counts every CPU cycle
+    /// including DMA stalls.
+    pub fn cycle_is_odd(&self, cycle: u32) -> bool {
+        let base = self.apu.borrow().cycle_count() - self.apu_cycles_done.get() as u64;
+        (base + cycle as u64) % 2 == 1
+    }
+
     /// Take a latched NMI whose edge was detected early enough in a 7-cycle
     /// BRK/IRQ sequence (by the end of cycle 4, before the vector fetch) to
     /// redirect it to the NMI vector.

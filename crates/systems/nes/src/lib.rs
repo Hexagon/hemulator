@@ -665,7 +665,6 @@ impl System for NesSystem {
             }
             let used = self.cpu.step();
             cpu_steps = cpu_steps.wrapping_add(1);
-            let cpu_cycle_odd = self.cpu.cycles() % 2 == 1;
 
             let Some(b) = self.cpu.bus_mut() else {
                 break;
@@ -683,9 +682,10 @@ impl System for NesSystem {
             // after the NEXT instruction.
 
             // OAM DMA stall: 513 cycles, +1 alignment cycle when the DMA starts
-            // on an odd CPU cycle. The PPU and APU keep running during the stall.
+            // on an odd CPU cycle (APU get/put numbering, which unlike the CPU's
+            // own counter includes earlier DMA stalls). The PPU and APU keep running during the stall.
             let mut dma_cycles = b.take_pending_dma_cycles();
-            if dma_cycles > 0 && cpu_cycle_odd {
+            if dma_cycles > 0 && b.cycle_is_odd(used) {
                 dma_cycles += 1;
             }
             if dma_cycles > 0 {
