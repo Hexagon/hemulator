@@ -739,11 +739,22 @@ impl System for NesSystem {
             // left alone (as in Mesen); delaying it desyncs Battletoads vs FCEUX.
             let is_branch = opcode & 0x1F == 0x10;
             let poll_cycles = if is_branch && used == 3 { 2 } else { used };
-            if b.irq_pending_for(poll_cycles) && !irq_masked {
-                irq_to_fire = true;
-            }
-            if b.take_nmi(used) {
-                nmi_to_fire = true;
+            if opcode == 0x00 {
+                // BRK: an NMI detected before the vector fetch hijacks it (the
+                // handler runs with B set on the stack). Like any interrupt
+                // sequence, BRK doesn't poll at its end, so the first handler
+                // instruction always runs before a later NMI/IRQ.
+                if b.take_nmi_hijack() {
+                    let vec = u16::from_le_bytes([b.peek(0xFFFA), b.peek(0xFFFB)]);
+                    self.cpu.set_pc(vec);
+                }
+            } else {
+                if b.irq_pending_for(poll_cycles) && !irq_masked {
+                    irq_to_fire = true;
+                }
+                if b.take_nmi(used) {
+                    nmi_to_fire = true;
+                }
             }
 
             // Interrupt dispatch takes 7 CPU cycles (21 PPU dots); the PPU keeps
@@ -769,6 +780,12 @@ impl System for NesSystem {
                         b.flush_deferred();
                         b.add_cycles(int_cycles);
                         b.run_apu_to(int_cycles);
+                        // An NMI arriving early in an IRQ sequence hijacks it.
+                        if !nmi_to_fire && b.take_nmi_hijack() {
+                            let vec = u16::from_le_bytes([b.peek(0xFFFA), b.peek(0xFFFB)]);
+                            self.cpu.set_pc(vec);
+                            nmis = nmis.wrapping_add(1);
+                        }
                     }
                 }
             }
