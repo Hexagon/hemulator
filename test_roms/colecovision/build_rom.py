@@ -57,10 +57,10 @@ def assemble_z80(rom):
     pc += 1
     
     # --- Initialize VDP Registers ---
-    # Register 0: Mode Control 1 - $00 (Graphics II mode)
+    # Register 0: Mode Control 1 - $02 (M3 = Graphics II mode)
     rom[pc] = 0x3E  # LD A, n
     pc += 1
-    rom[pc] = 0x00  # Mode 0 (will be set to mode 2 by register 1)
+    rom[pc] = 0x02  # M3 bit set = Graphics II
     pc += 1
     rom[pc] = 0xD3  # OUT (n), A
     pc += 1
@@ -77,10 +77,10 @@ def assemble_z80(rom):
     
     # Register 1: Mode Control 2 - $EA (16K, display on, frame interrupt, Graphics II mode)
     # Bit 7 = 16K VRAM, Bit 6 = Display enable, Bit 5 = Frame interrupt
-    # Bit 4 = M3 (0 for Graphics II), Bit 3 = M2 (1 for Graphics II), Bit 1 = sprite size
+    # Bit 4 = M1 (text), Bit 3 = M2 (multicolor), Bit 1 = sprite size; Graphics II is selected by R0 bit 1 (M3)
     rom[pc] = 0x3E  # LD A, n
     pc += 1
-    rom[pc] = 0xEA  # $EA = 11101010 (16K, display on, interrupt on, M2=1 for Graphics II, 8x8 sprites)
+    rom[pc] = 0xE0  # $E0 = 11100000 (16K, display on, interrupt on, 8x8 sprites)
     pc += 1
     rom[pc] = 0xD3  # OUT (n), A
     pc += 1
@@ -115,11 +115,10 @@ def assemble_z80(rom):
     rom[pc] = 0xBF  # VDP control port
     pc += 1
     
-    # Register 3: Color Table Base - $80 (color table at $2000)
-    # In Graphics II mode: value << 6 = address, so $80 << 6 = $2000
+    # Register 3: Color Table Base - $FF (Graphics II: bit 7 = table at $2000, bits 6-0 = index mask)
     rom[pc] = 0x3E  # LD A, n
     pc += 1
-    rom[pc] = 0x80  # Color table at $2000 (Graphics II mode)
+    rom[pc] = 0xFF  # Color table at $2000, full mask (Graphics II mode)
     pc += 1
     rom[pc] = 0xD3  # OUT (n), A
     pc += 1
@@ -134,11 +133,10 @@ def assemble_z80(rom):
     rom[pc] = 0xBF  # VDP control port
     pc += 1
     
-    # Register 4: Pattern Table Base - $00 (pattern table at $0000)
-    # In Graphics II: value & 0x07, then << 11 = address, so $00 << 11 = $0000
+    # Register 4: Pattern Table Base - $03 (Graphics II: bit 2 = table at $0000, bits 1-0 = index mask)
     rom[pc] = 0x3E  # LD A, n
     pc += 1
-    rom[pc] = 0x00  # Pattern table at $0000 (Graphics II mode)
+    rom[pc] = 0x03  # Pattern table at $0000, full mask (Graphics II mode)
     pc += 1
     rom[pc] = 0xD3  # OUT (n), A
     pc += 1

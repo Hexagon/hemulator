@@ -239,16 +239,20 @@ mod tests {
         // (0xC0+ is reserved for controllers and takes priority)
         let mut bus = create_test_bus();
 
-        // Write to different even VDP data ports in the VDP range
-        bus.io_write(0x80, 0x12);
-        bus.io_write(0x82, 0x34);
-        bus.io_write(0xA0, 0x56);
-        bus.io_write(0xBE, 0x78);
+        // Write the same byte through different even VDP data ports in the VDP range
+        bus.io_write(0x80, 0x55);
+        bus.io_write(0x82, 0x55);
+        bus.io_write(0xA0, 0x55);
+        bus.io_write(0xBE, 0x55);
 
         // All writes should have been accepted and VDP VRAM should have changed
         let vdp_state = bus.vdp.borrow().get_state();
         let vram = vdp_state.get("vram").unwrap().as_array().unwrap();
         assert!(!vram.is_empty(), "VDP VRAM should exist after data writes");
+
+        // Set VRAM read address 0x0000 through a mirrored control port
+        bus.io_write(0x81, 0x00);
+        bus.io_write(0xBF, 0x00);
 
         // Reading from even ports in VDP range should return mirrored VDP data
         let data1 = bus.io_read(0x80);

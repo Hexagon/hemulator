@@ -22,7 +22,8 @@ A comprehensive test ROM that demonstrates production-like VDP usage.
   - Band 1 (rows 0-7): White text/pattern on black background
   - Band 2 (rows 8-15): Red text/pattern on black background
   - Band 3 (rows 16-23): Light green text/pattern on black background
-  - Band 4 (rows 24+): Cyan text/pattern on black background (repeating)
+  - Band 4 (rows 24-31): Cyan text/pattern on black background
+  - Rows 64+ (middle and bottom thirds) use their own Graphics II pattern tables, which the ROM leaves empty, so they show black
 - 2 sprites displayed:
   - Yellow sprite at position (100, 96)
   - Magenta sprite at position (156, 96)
@@ -67,7 +68,7 @@ A minimal test BIOS (`test_bios.rom`) is provided for testing ROM execution. Thi
 - Jumps to cartridge ROM at $8000
 - Provides proper interrupt handlers:
   - **$0038 (IM 1)**: Reads VDP status port to clear interrupt flag, re-enables interrupts with EI before RETI
-  - **$0066 (NMI)**: Returns from NMI with RETN
+  - **$0066 (NMI)**: Reads VDP status (acknowledges the frame interrupt) and returns with RETN. On the ColecoVision the VDP interrupt drives NMI.
 
 Build the test BIOS with:
 ```bash
@@ -102,11 +103,11 @@ The test ROM initializes these VDP registers:
 
 | Register | Value | Purpose |
 |----------|-------|---------|
-| 0 | $00 | Mode control (Graphics II mode bit set by register 1) |
-| 1 | $E2 | 16K VRAM, display on, frame interrupt, Graphics II mode |
+| 0 | $02 | Mode control: M3 = Graphics II |
+| 1 | $E0 | 16K VRAM, display on, frame interrupt, 8x8 sprites |
 | 2 | $0E | Nametable at $3800 |
-| 3 | $7F | Color table at $2000 (Graphics II mode) |
-| 4 | $03 | Pattern table at $0000 (Graphics II mode) |
+| 3 | $FF | Color table at $2000, full index mask (Graphics II) |
+| 4 | $03 | Pattern table at $0000, full index mask (Graphics II) |
 | 5 | $76 | Sprite attribute table at $3B00 |
 | 6 | $03 | Sprite pattern table at $1800 |
 | 7 | $01 | Backdrop color: black |

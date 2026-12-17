@@ -25,6 +25,11 @@ pub enum ColecoVisionError {
     CartridgeNotLoaded,
 }
 
+/// CPU cycles per scanline (342 VDP pixel clocks / 1.5)
+const CYCLES_PER_LINE: u64 = 228;
+/// CPU cycles per frame (262 NTSC scanlines)
+const CYCLES_PER_FRAME: u64 = CYCLES_PER_LINE * 262;
+
 /// Data for the tile viewer tab (ColecoVision)
 #[derive(Clone)]
 pub struct TileViewerData {
@@ -47,8 +52,8 @@ pub struct ColecoVisionSystem {
 
     // Timing
     cycles: u64,
-    cpu_cycles_per_frame: u32,
-    scanline_cycles: u32,
+    /// Previous level of the VDP /INT output (for NMI edge detection)
+    vdp_int_prev: bool,
 
     // Loaded media
     bios_loaded: bool,
@@ -76,22 +81,12 @@ impl ColecoVisionSystem {
         // Create CPU
         let cpu = CpuZ80::new(memory);
 
-        // ColecoVision timing: 3.579545 MHz CPU, 60 Hz (NTSC)
-        let cpu_frequency = 3_579_545;
-        let frame_rate = 60;
-        let cpu_cycles_per_frame = cpu_frequency / frame_rate;
-
-        // 262 scanlines per frame (NTSC)
-        let scanlines_per_frame = 262;
-        let scanline_cycles = cpu_cycles_per_frame / scanlines_per_frame;
-
         Self {
             cpu,
             vdp,
             psg,
             cycles: 0,
-            cpu_cycles_per_frame,
-            scanline_cycles,
+            vdp_int_prev: false,
             bios_loaded: false,
             cartridge_loaded: false,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
@@ -161,12 +156,23 @@ impl ColecoVisionSystem {
         }
     }
 
-    /// Set controller state
+    /// Set joystick/fire button state for controller 1 or 2
+    ///
+    /// Bits: 0 = left fire, 1 = right fire, 4 = up, 5 = down, 6 = left, 7 = right.
     pub fn set_controller(&mut self, controller: u8, state: u8) {
-        match controller {
-            1 => self.cpu.memory.set_controller1(state),
-            2 => self.cpu.memory.set_controller2(state),
-            _ => {}
+        if (1..=2).contains(&controller) {
+            self.cpu
+                .memory
+                .set_controller(controller as usize - 1, state);
+        }
+    }
+
+    /// Set pressed keypad keys for controller 1 or 2
+    ///
+    /// Bit n = key n for 0-9, bit 10 = `*`, bit 11 = `#`.
+    pub fn set_keypad(&mut self, controller: u8, keys: u16) {
+        if (1..=2).contains(&controller) {
+            self.cpu.memory.set_keypad(controller as usize - 1, keys);
         }
     }
 
@@ -217,21 +223,21 @@ impl System for ColecoVisionSystem {
         self.vdp.borrow_mut().reset();
         self.psg.borrow_mut().reset(); // Reset PSG without replacing the shared reference
         self.cycles = 0;
+        self.vdp_int_prev = false;
         log(LogCategory::Bus, LogLevel::Info, || {
             "ColecoVision: System reset".to_string()
         });
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
-        let target_cycles = self.cycles + self.cpu_cycles_per_frame as u64;
+        // Run up to the next frame boundary so frames stay aligned with the VDP
+        let target_cycles = (self.cycles / CYCLES_PER_FRAME + 1) * CYCLES_PER_FRAME;
 
         while self.cycles < target_cycles {
-            // Step CPU
             let pc_before = self.cpu.pc as u32;
             let cpu_cycles = self.cpu.step();
             self.cycles += cpu_cycles as u64;
 
-            // Record instruction if tracing is enabled
             if self.instruction_tracer.is_enabled() {
                 if let Some(instr) = self.disassemble_instruction(pc_before) {
                     let cpu_state = self.get_cpu_state();
@@ -239,19 +245,21 @@ impl System for ColecoVisionSystem {
                 }
             }
 
-            // Update VDP scanline based on cycles
-            let scanline = ((self.cycles % self.cpu_cycles_per_frame as u64)
-                / self.scanline_cycles as u64) as u16;
-            self.vdp.borrow_mut().set_scanline(scanline);
+            // Advance the VDP beam (renders lines as they complete)
+            let scanline = ((self.cycles % CYCLES_PER_FRAME) / CYCLES_PER_LINE) as u16;
+            let int_line = {
+                let mut vdp = self.vdp.borrow_mut();
+                vdp.set_scanline(scanline);
+                vdp.interrupt_line()
+            };
 
-            // Check for VDP interrupt (game clears it by reading VDP status)
-            if self.vdp.borrow().frame_interrupt_pending() {
-                self.cpu.interrupt(0xFF);
+            // The VDP /INT output is wired to the Z80 /NMI pin, which is edge-triggered
+            if int_line && !self.vdp_int_prev {
+                self.cpu.nmi();
+                self.cycles += 11;
             }
+            self.vdp_int_prev = int_line;
         }
-
-        // Render the full frame once at the end
-        self.vdp.borrow_mut().render_frame();
 
         Ok(self.vdp.borrow().get_frame().clone())
     }
@@ -261,6 +269,7 @@ impl System for ColecoVisionSystem {
             "system": "colecovision",
             "version": 1,
             "cycles": self.cycles,
+            "vdp_int_prev": self.vdp_int_prev,
             "cpu": {
                 // Main registers
                 "a": self.cpu.a,
@@ -384,6 +393,9 @@ impl System for ColecoVisionSystem {
         // Load cycles
         if let Some(cycles) = state.get("cycles").and_then(|v| v.as_u64()) {
             self.cycles = cycles;
+        }
+        if let Some(prev) = state.get("vdp_int_prev").and_then(|v| v.as_bool()) {
+            self.vdp_int_prev = prev;
         }
 
         Ok(())

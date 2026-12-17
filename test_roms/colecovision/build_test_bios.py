@@ -75,6 +75,19 @@ def create_test_bios():
     # --- NMI vector at 0x0066 ---
     pc = 0x0066
     
+    # On the ColecoVision the VDP interrupt drives /NMI. Acknowledge it by
+    # reading the VDP status register so the next frame can raise a new edge.
+    # PUSH AF
+    bios[pc] = 0xF5
+    pc += 1
+    # IN A, ($BF) - read VDP status (clears the frame flag)
+    bios[pc] = 0xDB
+    pc += 1
+    bios[pc] = 0xBF
+    pc += 1
+    # POP AF
+    bios[pc] = 0xF1
+    pc += 1
     # RETN - Return from NMI
     bios[pc] = 0xED
     pc += 1
@@ -98,7 +111,7 @@ def main():
     print("  - Jumps to cartridge ROM at $8000")
     print("  - Provides interrupt handlers:")
     print("    - $0038 (IM 1): Clears VDP interrupt and re-enables interrupts")
-    print("    - $0066 (NMI): Returns from NMI")
+    print("    - $0066 (NMI): Reads VDP status (acknowledge) and returns")
 
 if __name__ == '__main__':
     main()
