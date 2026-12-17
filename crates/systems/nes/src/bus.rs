@@ -3,6 +3,7 @@ use crate::cartridge::Cartridge;
 use crate::mappers::Mapper;
 use crate::ppu::Ppu;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::types::Frame;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -39,7 +40,7 @@ pub struct NesBus {
     pub ram: [u8; 0x800],
     pub wram: [u8; 0x2000],
     pub ppu: Ppu,
-    pub apu: APU,
+    pub apu: RefCell<APU>,
     mapper: Option<Rc<RefCell<Mapper>>>,
     // Simple controller state: each u8 is 8-button shift register (bit0 first)
     pub controller_state: [u8; 2],
@@ -59,7 +60,35 @@ pub struct NesBus {
     /// running during this stall. Without accounting for these cycles, the PPU
     /// falls ~4.5 scanlines behind the CPU every frame.
     pending_dma_cycles: Cell<u32>,
+    /// Number of CPU bus accesses performed so far in the current instruction.
+    /// Each 6502 bus access takes one CPU cycle, so this is the cycle index of
+    /// the access within the instruction (1-based after increment).
+    access_index: Cell<u32>,
+    /// CPU cycles of APU time already run during the current instruction.
+    apu_cycles_done: Cell<u32>,
+    /// PPU dots already run during the current instruction (catch-up).
+    ppu_dots_done: Cell<u32>,
+    /// NMI line level at the previous CPU-cycle sample (edge detector state).
+    nmi_prev_line: Cell<bool>,
+    /// NMI edge detected and not yet serviced by the CPU.
+    nmi_latched: Cell<bool>,
+    /// CPU cycle (1-based, within the current instruction) at whose end the
+    /// latched NMI edge was detected; `None` if detected before this instruction.
+    nmi_edge_cycle: Cell<Option<u32>>,
+    /// MMC2/MMC4 CHR latch update deferred from a read-path catch-up.
+    chr_update_pending: Cell<bool>,
+    /// MMC3 A12 edges synthesized this frame (stats).
+    pub(crate) a12_edges: Cell<u32>,
+    /// CPU cycle (1-based, within the current instruction) during which a
+    /// mapper or APU IRQ was raised, for CPU interrupt-poll timing.
+    irq_assert_cycle: Cell<Option<u32>>,
+    /// Framebuffer the PPU renders scanlines into.
+    pub(crate) frame: RefCell<Frame>,
 }
+
+/// PPU dots that elapse inside a CPU cycle before a register access is
+/// sampled. Tuned against blargg's ppu_vbl_nmi tests.
+const ACCESS_PHASE_DOTS: u32 = 2;
 
 impl NesBus {
     pub fn new(ppu: Ppu) -> Self {
@@ -67,7 +96,8 @@ impl NesBus {
             ram: [0; 0x800],
             wram: [0; 0x2000],
             ppu,
-            apu: APU::new(),
+            apu: RefCell::new(APU::new()),
+            apu_cycles_done: Cell::new(0),
             mapper: None,
             controller_state: [0; 2],
             controller_shift: [Cell::new(0), Cell::new(0)],
@@ -76,6 +106,15 @@ impl NesBus {
             cpu_cycles: Cell::new(0),
             open_bus: Cell::new(0),
             pending_dma_cycles: Cell::new(0),
+            access_index: Cell::new(0),
+            ppu_dots_done: Cell::new(0),
+            nmi_prev_line: Cell::new(false),
+            nmi_latched: Cell::new(false),
+            nmi_edge_cycle: Cell::new(None),
+            chr_update_pending: Cell::new(false),
+            a12_edges: Cell::new(0),
+            irq_assert_cycle: Cell::new(None),
+            frame: RefCell::new(Frame::new(256, 240)),
         }
     }
 
@@ -102,6 +141,21 @@ impl NesBus {
         self.mapper = Some(rc);
     }
 
+    /// IRQ line as sampled by an instruction of `cycles` CPU cycles: an IRQ
+    /// raised during the final cycle is seen one instruction later (the CPU
+    /// polls at the end of the penultimate cycle).
+    ///
+    /// `cycles` is the instruction length as far as interrupt polling goes
+    /// (a taken branch that doesn't cross a page polls one cycle early).
+    pub fn irq_pending_for(&mut self, cycles: u32) -> bool {
+        if let Some(c) = self.irq_assert_cycle.get() {
+            if c >= cycles {
+                return false;
+            }
+        }
+        self.take_irq_pending()
+    }
+
     pub fn take_irq_pending(&mut self) -> bool {
         let mapper_irq = if let Some(m) = &mut self.mapper {
             m.borrow_mut().take_irq_pending()
@@ -109,17 +163,7 @@ impl NesBus {
             false
         };
         // Combine mapper IRQ, APU frame counter IRQ, and DMC IRQ
-        mapper_irq || self.apu.irq_pending()
-    }
-
-    /// Synthesize a PPU A12 low->high transition for mappers that use it for scanline IRQs
-    /// (notably MMC3). This is a pragmatic approximation used by the frame-based renderer.
-    pub fn clock_mapper_a12_rising_edge(&mut self) {
-        if let Some(m) = &mut self.mapper {
-            // Ensure we generate a rising edge even if the last sampled value was high.
-            m.borrow_mut().notify_a12(false);
-            m.borrow_mut().notify_a12(true);
-        }
+        mapper_irq || self.apu.borrow().irq_pending()
     }
 
     /// Apply pending CHR updates for MMC2/MMC4 after frame rendering.
@@ -158,6 +202,155 @@ impl NesBus {
         self.cpu_cycles.set(current.wrapping_add(cycles as u64));
     }
 
+    /// Start a new CPU instruction: reset the per-instruction access counter.
+    #[inline]
+    pub fn begin_instruction(&self) {
+        self.access_index.set(0);
+        self.ppu_dots_done.set(0);
+        self.apu_cycles_done.set(0);
+        self.nmi_edge_cycle.set(None);
+        self.irq_assert_cycle.set(None);
+    }
+
+    /// Advance the PPU by exactly one dot, rendering the scanline at its start
+    /// and synthesizing the MMC3 A12 clock.
+    #[inline]
+    fn ppu_dot(&self) {
+        let scanline = self.ppu.get_scanline();
+        let dot = self.ppu.get_dot();
+        let _ = self.ppu.tick();
+        let done = self.ppu_dots_done.get() + 1;
+        self.ppu_dots_done.set(done);
+        // The CPU's NMI edge detector samples the PPU's /NMI output once per
+        // CPU cycle (every 3 dots, aligned to the instruction start).
+        if done.is_multiple_of(3) {
+            let line = self.ppu.nmi_line();
+            if line && !self.nmi_prev_line.get() && !self.nmi_latched.get() {
+                self.nmi_latched.set(true);
+                self.nmi_edge_cycle.set(Some(done / 3));
+            }
+            self.nmi_prev_line.set(line);
+        }
+        if scanline < 240 && (1..=256).contains(&dot) {
+            self.ppu.output_pixel(
+                scanline as u32,
+                (dot - 1) as u32,
+                &mut self.frame.borrow_mut(),
+            );
+        }
+        if scanline < 240 && dot == 0 {
+            self.ppu
+                .render_scanline(scanline as u32, &mut self.frame.borrow_mut());
+            self.chr_update_pending.set(true);
+        }
+        // MMC3-style A12 clock (M2-filtered rising edges of PPU A12). With
+        // sprites at $1000 and BG at $0000 the edge is the first sprite pattern
+        // fetch (dot 261). With BG at $1000 and sprites at $0000 it is the
+        // next-line BG prefetch (dot 325), plus the first BG fetch of the
+        // pre-render line (dot 5), where A12 has been low since VBlank.
+        let pre_render = self.ppu.pre_render_scanline();
+        if (scanline < 240 || scanline == pre_render) && matches!(dot, 5 | 261 | 325) {
+            let ctrl = self.ppu.ctrl();
+            let spr_hi = (ctrl & 0x20) != 0 || (ctrl & 0x08) != 0;
+            let bg_hi = (ctrl & 0x10) != 0;
+            let edge = match dot {
+                261 => spr_hi && !bg_hi,
+                325 => bg_hi && !spr_hi,
+                _ => bg_hi && !spr_hi && scanline == pre_render,
+            };
+            if edge && (self.ppu.mask() & 0x18) != 0 {
+                if let Some(m) = &self.mapper {
+                    let mut m = m.borrow_mut();
+                    m.notify_a12(false);
+                    m.notify_a12(true);
+                    if m.take_irq_pending() && self.irq_assert_cycle.get().is_none() {
+                        self.irq_assert_cycle.set(Some(done.div_ceil(3)));
+                    }
+                }
+                self.a12_edges.set(self.a12_edges.get() + 1);
+            }
+        }
+    }
+
+    /// Run the PPU until `dots` dots have elapsed in the current instruction.
+    #[inline]
+    pub fn run_ppu_to(&self, dots: u32) {
+        while self.ppu_dots_done.get() < dots {
+            self.ppu_dot();
+        }
+    }
+
+    /// Run `dots` additional PPU dots (DMA stalls, interrupt sequences).
+    pub fn run_ppu_dots(&self, dots: u32) {
+        let target = self.ppu_dots_done.get() + dots;
+        self.run_ppu_to(target);
+    }
+
+    /// Take a latched NMI if the CPU would service it after an instruction of
+    /// `cycles` cycles: the edge must have been detected by the end of the
+    /// penultimate cycle; a later edge is serviced after the next instruction.
+    pub fn take_nmi(&self, cycles: u32) -> bool {
+        if !self.nmi_latched.get() {
+            return false;
+        }
+        match self.nmi_edge_cycle.get() {
+            Some(c) if c + 1 > cycles => false,
+            _ => {
+                self.nmi_latched.set(false);
+                true
+            }
+        }
+    }
+
+    /// Count a CPU bus access; for PPU-visible accesses, bring the PPU up to
+    /// the exact cycle of the access first.
+    #[inline]
+    fn on_access(&self, addr: u16) {
+        let idx = self.access_index.get() + 1;
+        self.access_index.set(idx);
+        if (0x2000..=0x3FFF).contains(&addr) {
+            self.run_ppu_to((idx - 1) * 3 + ACCESS_PHASE_DOTS);
+        } else if (0x4000..=0x4017).contains(&addr) {
+            self.run_apu_to(idx - 1);
+        }
+    }
+
+    /// Read without counting a CPU bus access (instruction pre-decode).
+    /// Only used for program/zero-page bytes, which have no read side effects.
+    pub fn peek(&self, addr: u16) -> u8 {
+        let idx = self.access_index.get();
+        let v = self.read(addr);
+        self.access_index.set(idx);
+        v
+    }
+
+    /// Run the APU frame sequencer until `cycles` CPU cycles of the current
+    /// instruction have elapsed.
+    pub fn run_apu_to(&self, cycles: u32) {
+        let done = self.apu_cycles_done.get();
+        if cycles > done {
+            let mut apu = self.apu.borrow_mut();
+            for c in done + 1..=cycles {
+                let was = apu.irq_pending();
+                apu.clock_irq(1);
+                if !was && apu.irq_pending() && self.irq_assert_cycle.get().is_none() {
+                    // The frame IRQ raised by sequencer step c reaches the CPU's
+                    // poll one cycle later (calibrated against
+                    // cpu_interrupts_v2/5-branch_delays_irq and apu_test).
+                    self.irq_assert_cycle.set(Some(c + 1));
+                }
+            }
+            self.apu_cycles_done.set(cycles);
+        }
+    }
+
+    /// Apply deferred mapper work that needs `&mut self` (MMC2/MMC4 CHR latches).
+    pub fn flush_deferred(&mut self) {
+        if self.chr_update_pending.replace(false) {
+            self.apply_mapper_chr_update();
+        }
+    }
+
     /// Consume and return any pending OAM DMA stall cycles.
     /// Returns 513 if a DMA was triggered this CPU step, 0 otherwise.
     pub fn take_pending_dma_cycles(&self) -> u32 {
@@ -170,6 +363,7 @@ impl NesBus {
 impl Bus for NesBus {
     #[inline]
     fn read(&self, addr: u16) -> u8 {
+        self.on_access(addr);
         let value = match addr {
             0x0000..=0x1FFF => {
                 // internal RAM mirrored
@@ -187,7 +381,7 @@ impl Bus for NesBus {
                 match addr {
                     0x4015 => {
                         // APU status register
-                        self.apu.read_register(addr)
+                        self.apu.borrow().read_register(addr)
                     }
                     0x4016 => {
                         // When strobed, return current button A state (bit 0).
@@ -274,6 +468,7 @@ impl Bus for NesBus {
 
     #[inline]
     fn write(&mut self, addr: u16, val: u8) {
+        self.on_access(addr);
         match addr {
             0x0000..=0x1FFF => {
                 let a = (addr as usize) & 0x07FF;
@@ -300,9 +495,11 @@ impl Bus for NesBus {
                 // while also mutably borrowing `ppu`.
                 let base = (val as u16) << 8;
                 let mut buf = [0u8; 256];
+                let saved_index = self.access_index.get();
                 for i in 0..256u16 {
                     buf[i as usize] = self.read(base.wrapping_add(i));
                 }
+                self.access_index.set(saved_index);
                 self.ppu.dma_oam_from_slice(&buf);
                 // Signal 513 CPU stall cycles for the main loop to tick PPU/APU.
                 // Real hardware: 1 wait cycle + 256 alternating read/write = 513 cycles.
@@ -315,7 +512,7 @@ impl Bus for NesBus {
                     log(LogCategory::APU, LogLevel::Debug, || {
                         format!("APU WRITE: addr=0x{:04X} val=0x{:02X}", addr, val)
                     });
-                    self.apu.write_register(addr, val);
+                    self.apu.borrow_mut().write_register(addr, val);
                 }
 
                 // Controller strobe (0x4016): when bit0 is 1, latch current state; when 0, begin shifting.
@@ -342,11 +539,17 @@ impl Bus for NesBus {
                 {
                     let off = (addr - 0x6000) as usize;
                     self.wram[off] = val;
+                } else if cfg!(test) {
+                    // Test-ROM harness: capture blargg-style $6000 status output
+                    // even on boards without WRAM (reads still return open bus).
+                    self.wram[(addr - 0x6000) as usize] = val;
                 }
                 // Otherwise ignore the write (no WRAM present)
             }
             0x8000..=0xFFFF => {
                 if let Some(m) = &mut self.mapper {
+                    // Instruction-level cycle stamp: both writes of a read-modify-write
+                    // share it, which lets MMC1 drop the second (consecutive) one.
                     let cycles = self.cpu_cycles.get();
                     m.borrow_mut().write_prg(addr, val, &mut self.ppu, cycles);
                 }

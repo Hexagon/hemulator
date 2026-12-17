@@ -35,16 +35,12 @@ pub struct Camerica {
 
 impl Camerica {
     pub fn new(cart: Cartridge, ppu: &mut Ppu) -> Self {
-        // ALL Camerica/Codemasters boards have Vertical mirroring hard-wired on the PCB.
-        // The iNES header is often incorrect (e.g., Bee 52 header says Horizontal).
-        // BF9093, BF9097: always Vertical; BF9096 (Fire Hawk): Vertical default, can switch
-        // to single-screen via $9000-$9FFF writes.
-        //
-        // CRITICAL: Always force Vertical mirroring regardless of header or ROM DB.
-        // No Camerica game uses Horizontal mirroring natively.
-        // Games that need single-screen (Fire Hawk) will override via $9000 writes.
+        // Mirroring on Camerica/Codemasters boards (BF9093/BF9097) is set by a
+        // solder pad, i.e. fixed per cartridge, so the header value is used.
+        // Bee 52's header says Horizontal, which matches real hardware (and FCEUX/Mesen).
+        // Fire Hawk (BF9097) can additionally switch to single-screen via $9000 writes.
         // Reference: https://www.nesdev.org/wiki/INES_Mapper_071
-        ppu.set_mirroring(Mirroring::Vertical);
+        ppu.set_mirroring(cart.get_initial_mirroring());
 
         // Camerica uses 8KB CHR-RAM (no CHR-ROM in cartridge).
         // The game writes tile data to PPU $0000-$1FFF at runtime.
@@ -227,38 +223,18 @@ mod tests {
     }
 
     #[test]
-    fn camerica_fixed_mirroring() {
-        // Test that Camerica mapper ALWAYS initializes with Vertical mirroring,
-        // regardless of the ROM header value.
-        //
-        // ALL Camerica/Codemasters boards have Vertical mirroring hard-wired on the PCB.
-        // The iNES header is often incorrect (e.g., Bee 52 says Horizontal).
-        // Games can optionally override to single-screen via $9000 writes.
-        let prg = vec![0; 0x8000]; // 2 banks
-
-        let cart = Cartridge::new_test(prg, vec![], 71, Mirroring::Horizontal, TimingMode::Ntsc);
-
-        let mut ppu = Ppu::new(vec![], Mirroring::Horizontal, TimingMode::Ntsc);
-        let mut camerica = Camerica::new(cart, &mut ppu);
-
-        // Should initialize with Vertical mirroring regardless of header (hard-wired on PCB)
-        assert_eq!(ppu.get_mirroring(), Mirroring::Vertical);
-
-        // Write multiple times to $8000 (typical Micro Machines behavior)
-        camerica.write_prg(0x8000, 0x00, &mut ppu, 0); // bit 4 = 0
-        assert_eq!(ppu.get_mirroring(), Mirroring::Vertical); // Stays vertical
-
-        camerica.write_prg(0x8000, 0x01, &mut ppu, 0); // bit 4 = 0
-        assert_eq!(ppu.get_mirroring(), Mirroring::Vertical); // Still vertical
-
-        camerica.write_prg(0x8000, 0x10, &mut ppu, 0); // bit 4 = 1
-        assert_eq!(ppu.get_mirroring(), Mirroring::Vertical); // Still vertical (not $9000)
-
-        camerica.write_prg(0xC000, 0x02, &mut ppu, 0); // bit 4 = 0
-        assert_eq!(ppu.get_mirroring(), Mirroring::Vertical); // Still vertical
-
-        // Since all writes were to $8000-$8FFF and $C000-$FFFF (not $9000-$9FFF),
-        // mirroring should remain as Vertical (hard-wired on PCB)
+    fn camerica_header_mirroring() {
+        // Mirroring follows the iNES header (solder pads on the board); most
+        // Camerica boards are vertical, but e.g. Bee 52 is horizontal.
+        for m in [Mirroring::Horizontal, Mirroring::Vertical] {
+            let cart = Cartridge::new_test(vec![0; 0x8000], vec![], 71, m, TimingMode::Ntsc);
+            let mut ppu = Ppu::new(vec![], m, TimingMode::Ntsc);
+            let mut camerica = Camerica::new(cart, &mut ppu);
+            assert_eq!(ppu.get_mirroring(), m);
+            // Bank writes don't touch mirroring.
+            camerica.write_prg(0xC000, 0x00, &mut ppu, 0);
+            assert_eq!(ppu.get_mirroring(), m);
+        }
     }
 
     #[test]

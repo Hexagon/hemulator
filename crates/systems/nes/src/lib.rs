@@ -91,6 +91,8 @@ pub mod ppu_renderer;
 #[cfg(feature = "opengl")]
 pub mod ppu_renderer_opengl;
 pub mod rom_db;
+#[cfg(test)]
+mod testrom_harness;
 
 // Re-export only the inspector-facing PPU types so the GUI doesn't accidentally
 // depend on PPU internals as stable API.
@@ -283,7 +285,7 @@ impl NesSystem {
     /// Get audio samples from the APU
     pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
         if let Some(b) = self.cpu.bus_mut() {
-            b.apu.generate_samples(count)
+            b.apu.borrow_mut().generate_samples(count)
         } else {
             vec![0; count]
         }
@@ -293,7 +295,7 @@ impl NesSystem {
     pub fn set_timing(&mut self, timing: TimingMode) {
         self.timing = timing;
         if let Some(b) = self.cpu.bus_mut() {
-            b.apu.set_timing(timing);
+            b.apu.borrow_mut().set_timing(timing);
         }
     }
 
@@ -555,7 +557,7 @@ impl NesSystem {
         let ppu = Ppu::new(chr_backing, cart.mirroring, cart.timing);
         let mut nb = NesBus::new(ppu);
         // Set APU timing to match cartridge
-        nb.apu.set_timing(cart.timing);
+        nb.apu.borrow_mut().set_timing(cart.timing);
         nb.install_cart(cart);
         self.cpu.set_bus(nb);
         self.cartridge_loaded = true;
@@ -623,7 +625,9 @@ impl System for NesSystem {
         let mut cpu_cycles_used: u32 = 0;
         let mut irqs: u32 = 0;
         let mut nmis: u32 = 0;
-        let mut mmc3_a12_edges: u32 = 0;
+        if let Some(b) = self.cpu.bus() {
+            b.a12_edges.set(0);
+        }
 
         // Track PC histogram for trace logging (only allocate when tracing is enabled)
         let mut pc_hist: Option<HashMap<u16, u16>> = if self.instruction_tracer.is_enabled() {
@@ -631,9 +635,6 @@ impl System for NesSystem {
         } else {
             None
         };
-
-        // Prepare an output frame and render scanlines incrementally during visible time.
-        let mut rendered_scanlines: u32 = 0;
 
         // NOTE: VBlank clearing is now handled by PPU.tick() at scanline 261, dot 1
         // No need to manually call set_vblank(false) here
@@ -655,105 +656,61 @@ impl System for NesSystem {
             }
 
             let pc_before = self.cpu.pc();
+            // The 6502 polls IRQ during an instruction's last cycle using the I
+            // flag as it was *before* CLI/SEI/PLP change it.
+            let i_flag_before = self.cpu.status() & 0x04 != 0;
+            let opcode = self.cpu.bus().map(|b| b.peek(pc_before)).unwrap_or(0);
+            if let Some(b) = self.cpu.bus() {
+                b.begin_instruction();
+            }
             let used = self.cpu.step();
             cpu_steps = cpu_steps.wrapping_add(1);
+            let cpu_cycle_odd = self.cpu.cycles() % 2 == 1;
 
-            // Check for OAM DMA stall cycles.
-            // On real NES hardware, writing $4014 stalls the CPU for 513 cycles
-            // while the DMA controller copies 256 bytes to PPU OAM. The PPU and
-            // APU continue running during this stall. Without these cycles, the
-            // PPU falls ~4.5 scanlines behind the CPU every frame, which causes
-            // sprite 0 hit detection and mid-frame scroll splits to be misaligned.
-            let dma_cycles = if let Some(b) = self.cpu.bus_mut() {
-                b.take_pending_dma_cycles()
-            } else {
-                0
+            let Some(b) = self.cpu.bus_mut() else {
+                break;
             };
-            let total_cycles = used + dma_cycles;
-            cpu_cycles_used = cpu_cycles_used.wrapping_add(total_cycles);
 
             // CYCLE-ACCURATE PPU EXECUTION
-            // Tick the PPU 3 times for each CPU cycle (PPU runs at 3x CPU clock)
-            // This provides cycle-accurate VBlank/NMI timing.
             //
-            // IMPORTANT: Render scanlines early (dot 1) when the v register still contains
-            // the correct scroll position for that scanline. The v register is incremented
-            // at dot 256, so rendering after that point would use the wrong scroll values.
-            // This is critical for sprite 0 hit detection which depends on correct background
-            // rendering at the sprite's screen position.
-            if let Some(b) = self.cpu.bus_mut() {
-                for _ in 0..total_cycles {
-                    for _ in 0..3 {
-                        let dot_before = b.ppu.get_dot();
-                        let scanline_before = b.ppu.get_scanline();
-                        let nmi_triggered = b.ppu.tick();
-                        if nmi_triggered {
-                            nmi_to_fire = true;
-                        }
+            // PPU register accesses already ran the PPU up to the exact cycle of the
+            // access (see NesBus::on_access). Finish the remaining dots of this
+            // instruction here (3 PPU dots per CPU cycle).
+            b.run_ppu_to(used * 3);
 
-                        // Render at the START of visible scanlines (dot 0->1 transition)
-                        // At this point, the v register contains the correct scroll for this scanline.
-                        // The horizontal bits were just restored from t at dot 257 of the previous scanline,
-                        // and vertical bits are correct for the current scanline.
-                        //
-                        // On odd frames, dot 0 of scanline 0 is skipped. Also, due to CPU instruction
-                        // boundaries, the frame may start at various dots within scanline 0.
-                        // We trigger rendering when:
-                        // 1. dot_before == 0 (standard trigger for all scanlines)
-                        // 2. For scanline 0: any dot if we haven't rendered it yet (catches odd frames
-                        //    and frames starting mid-scanline)
-                        // We use rendered_scanlines to prevent double-rendering.
-                        let should_render = if scanline_before < 240
-                            && scanline_before as u32 >= rendered_scanlines
-                        {
-                            // Standard trigger: at dot 0
-                            // Special case for scanline 0: trigger on any dot since we might have
-                            // missed dot 0 due to odd frame skip or CPU instruction boundaries
-                            dot_before == 0 || (scanline_before == 0 && rendered_scanlines == 0)
-                        } else {
-                            false
-                        };
-                        if should_render {
-                            if debug_scanline_drift
-                                && (scanline_before < 3
-                                    || scanline_before >= 237
-                                    || (scanline_before >= 14 && scanline_before <= 20))
-                            {
-                                let ppu_dot = b.ppu.get_dot();
-                                let ppu_mask = b.ppu.mask();
-                                let v = b.ppu.vram_addr.get();
-                                log(LogCategory::PPU, LogLevel::Info, || {
-                                    format!(
-                                        "NES: frame={} render_scanline={} ppu=({}, {}) mask=0x{:02X} v=${:04X}",
-                                        self.frame_index, scanline_before, b.ppu.get_scanline(), ppu_dot, ppu_mask, v
-                                    )
-                                });
-                            }
+            // The 6502 samples the NMI line at the end of the penultimate cycle of
+            // an instruction. An NMI raised during the final cycle is only taken
+            // after the NEXT instruction.
 
-                            self.renderer
-                                .render_scanline(&mut b.ppu, scanline_before as u32);
-                            rendered_scanlines = scanline_before as u32 + 1;
+            // OAM DMA stall: 513 cycles, +1 alignment cycle when the DMA starts
+            // on an odd CPU cycle. The PPU and APU keep running during the stall.
+            let mut dma_cycles = b.take_pending_dma_cycles();
+            if dma_cycles > 0 && cpu_cycle_odd {
+                dma_cycles += 1;
+            }
+            if dma_cycles > 0 {
+                b.run_ppu_dots(dma_cycles * 3);
+            }
+            b.flush_deferred();
 
-                            // Apply any pending CHR updates from MMC2/MMC4 latch switching.
-                            // This allows CHR bank switches to take effect on the next scanline
-                            // instead of waiting until the end of the frame, reducing glitches
-                            // in games like Punch Out!! that use CHR latching for animations.
-                            b.apply_mapper_chr_update();
+            let mut total_cycles = used + dma_cycles;
 
-                            // Approximate MMC3 scanline IRQ clocking once per visible scanline.
-                            // Gate it by rendering enabled (BG or sprites), matching common emulator behavior.
-                            let rendering_enabled = (b.ppu.mask() & 0x18) != 0;
-                            if rendering_enabled {
-                                b.clock_mapper_a12_rising_edge();
-                                mmc3_a12_edges = mmc3_a12_edges.wrapping_add(1);
-                                if b.take_irq_pending() {
-                                    irq_to_fire = true;
-                                }
-                            }
-                        }
-                    }
+            // Clock DMC: each sample fetch steals CPU cycles (DMC DMA). The PPU
+            // keeps running during the stall.
+            let mut dmc_stall = 0u32;
+            for _ in 0..total_cycles {
+                let fetch = b.apu.borrow_mut().clock_dmc();
+                if let Some(addr) = fetch {
+                    let byte = b.read(addr);
+                    b.apu.borrow_mut().load_dmc_sample(byte);
+                    dmc_stall += 4;
                 }
             }
+            if dmc_stall > 0 {
+                b.run_ppu_dots(dmc_stall * 3);
+                total_cycles += dmc_stall;
+            }
+            cpu_cycles_used = cpu_cycles_used.wrapping_add(total_cycles);
 
             // Record instruction if tracing is enabled
             if self.instruction_tracer.is_enabled() {
@@ -763,88 +720,55 @@ impl System for NesSystem {
                 }
             }
 
-            // Update bus cycle counter for mapper timing
-            if let Some(b) = self.cpu.bus_mut() {
-                b.add_cycles(total_cycles);
+            let Some(b) = self.cpu.bus_mut() else {
+                break;
+            };
+            b.add_cycles(total_cycles);
+            b.run_apu_to(total_cycles);
+
+            let irq_masked = if matches!(opcode, 0x58 | 0x78 | 0x28) {
+                i_flag_before
+            } else {
+                self.cpu.status() & 0x04 != 0
+            };
+            let Some(b) = self.cpu.bus_mut() else {
+                break;
+            };
+            // A taken branch that doesn't cross a page polls IRQ before its
+            // final cycle, so it behaves like a 2-cycle instruction here. NMI is
+            // left alone (as in Mesen); delaying it desyncs Battletoads vs FCEUX.
+            let is_branch = opcode & 0x1F == 0x10;
+            let poll_cycles = if is_branch && used == 3 { 2 } else { used };
+            if b.irq_pending_for(poll_cycles) && !irq_masked {
+                irq_to_fire = true;
+            }
+            if b.take_nmi(used) {
+                nmi_to_fire = true;
             }
 
-            // Clock APU IRQ counter
-            if let Some(b) = self.cpu.bus_mut() {
-                b.apu.clock_irq(total_cycles);
-            }
-
-            // Clock DMC channel and handle memory reads
-            if let Some(b) = self.cpu.bus_mut() {
-                // Clock DMC for the number of CPU cycles just executed
-                for _ in 0..total_cycles {
-                    if let Some(addr) = b.apu.clock_dmc() {
-                        // DMC needs to read a byte from memory
-                        // Use the Bus::read trait method to properly access memory
-                        let byte = b.read(addr);
-                        b.apu.load_dmc_sample(byte);
-                    }
-                }
-            }
-
-            // Also check for any mapper IRQs and pending NMI.
-            if let Some(b) = self.cpu.bus_mut() {
-                if b.take_irq_pending() {
-                    irq_to_fire = true;
-                }
-                if b.ppu.take_nmi_pending() {
-                    nmi_to_fire = true;
-                }
-            }
-
-            // CYCLE-ACCURATE INTERRUPT DISPATCH
-            //
-            // On real hardware, NMI/IRQ dispatch takes 7 CPU cycles (21 PPU dots).
-            // During those cycles the PPU continues running. We measure the actual
-            // cycles consumed and tick PPU/APU for them to keep timing synchronized.
-            if irq_to_fire {
+            // Interrupt dispatch takes 7 CPU cycles (21 PPU dots); the PPU keeps
+            // running during the sequence.
+            if nmi_to_fire || irq_to_fire {
                 let cycles_before = self.cpu.cycles();
-                self.cpu.trigger_irq();
-                let irq_cycles = (self.cpu.cycles().wrapping_sub(cycles_before)) as u32;
-                if irq_cycles > 0 {
-                    log(LogCategory::Interrupts, LogLevel::Info, || {
-                        format!("System: IRQ dispatched ({} cycles)", irq_cycles)
-                    });
-                    irqs = irqs.wrapping_add(1);
-                    cpu_cycles_used = cpu_cycles_used.wrapping_add(irq_cycles);
-                    // Tick PPU for the interrupt overhead (3 PPU dots per CPU cycle)
-                    if let Some(b) = self.cpu.bus_mut() {
-                        for _ in 0..irq_cycles {
-                            for _ in 0..3 {
-                                let nmi_triggered = b.ppu.tick();
-                                if nmi_triggered {
-                                    nmi_to_fire = true;
-                                }
-                            }
-                        }
-                        b.add_cycles(irq_cycles);
-                        b.apu.clock_irq(irq_cycles);
-                    }
+                if nmi_to_fire {
+                    self.cpu.trigger_nmi();
+                } else {
+                    self.cpu.trigger_irq_unmasked();
                 }
-            }
-            if nmi_to_fire {
-                let cycles_before = self.cpu.cycles();
-                self.cpu.trigger_nmi();
-                let nmi_cycles = (self.cpu.cycles().wrapping_sub(cycles_before)) as u32;
-                if nmi_cycles > 0 {
-                    log(LogCategory::Interrupts, LogLevel::Debug, || {
-                        format!("System: NMI dispatched ({} cycles)", nmi_cycles)
-                    });
-                    nmis = nmis.wrapping_add(1);
-                    cpu_cycles_used = cpu_cycles_used.wrapping_add(nmi_cycles);
-                    // Tick PPU for the interrupt overhead (3 PPU dots per CPU cycle)
+                let int_cycles = (self.cpu.cycles().wrapping_sub(cycles_before)) as u32;
+                if int_cycles > 0 {
+                    if nmi_to_fire {
+                        nmis = nmis.wrapping_add(1);
+                    } else {
+                        irqs = irqs.wrapping_add(1);
+                    }
+                    cpu_cycles_used = cpu_cycles_used.wrapping_add(int_cycles);
                     if let Some(b) = self.cpu.bus_mut() {
-                        for _ in 0..nmi_cycles {
-                            for _ in 0..3 {
-                                let _ = b.ppu.tick();
-                            }
-                        }
-                        b.add_cycles(nmi_cycles);
-                        b.apu.clock_irq(nmi_cycles);
+                        b.begin_instruction();
+                        b.run_ppu_to(int_cycles * 3);
+                        b.flush_deferred();
+                        b.add_cycles(int_cycles);
+                        b.run_apu_to(int_cycles);
                     }
                 }
             }
@@ -861,8 +785,8 @@ impl System for NesSystem {
                 let ppu_mask = b.ppu.mask();
                 log(LogCategory::PPU, LogLevel::Info, || {
                     format!(
-                        "NES: frame={} end_frame rendered_scanlines={} ppu=({}, {}) mask=0x{:02X}",
-                        self.frame_index, rendered_scanlines, ppu_sl, ppu_dot, ppu_mask
+                        "NES: frame={} end_frame ppu=({}, {}) mask=0x{:02X}",
+                        self.frame_index, ppu_sl, ppu_dot, ppu_mask
                     )
                 });
             }
@@ -916,7 +840,7 @@ impl System for NesSystem {
             cpu_cycles: cpu_cycles_used,
             irqs,
             nmis,
-            mmc3_a12_edges,
+            mmc3_a12_edges: self.cpu.bus().map(|b| b.a12_edges.get()).unwrap_or(0),
             ppu_ctrl,
             ppu_mask,
             ppu_vblank,
@@ -971,6 +895,13 @@ impl System for NesSystem {
 
         // Return the rendered frame from the renderer by taking ownership
         // This avoids cloning 61,440 pixels (245KB) every frame (60 times/second)
+        if let Some(b) = self.cpu.bus() {
+            let src = b.frame.borrow();
+            let dst = NesPpuRenderer::get_frame_mut(self.renderer.as_mut());
+            if dst.pixels.len() == src.pixels.len() {
+                dst.pixels.copy_from_slice(&src.pixels);
+            }
+        }
         Ok(self.renderer.take_frame())
     }
 

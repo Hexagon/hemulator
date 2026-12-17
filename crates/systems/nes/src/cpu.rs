@@ -50,6 +50,16 @@ impl Memory6502 for NesMemory {
             Self::Bus(bus) => bus.write(addr, val),
         }
     }
+
+    const DUMMY_READS: bool = true;
+    const DUMMY_WRITES: bool = true;
+
+    fn peek(&self, addr: u16) -> u8 {
+        match self {
+            Self::Array(mem) => mem[addr as usize],
+            Self::Bus(bus) => bus.peek(addr),
+        }
+    }
 }
 
 /// NES CPU - wrapper around the reusable 6502 core
@@ -99,9 +109,9 @@ impl NesCpu {
         self.cpu.trigger_nmi();
     }
 
-    /// Trigger IRQ
-    pub fn trigger_irq(&mut self) {
-        self.cpu.trigger_irq();
+    /// Trigger IRQ without checking the I flag (caller already polled it).
+    pub fn trigger_irq_unmasked(&mut self) {
+        self.cpu.trigger_irq_unmasked();
     }
 
     // Public accessors for CPU state (used by NES system)

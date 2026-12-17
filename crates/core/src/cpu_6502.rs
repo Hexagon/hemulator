@@ -16,6 +16,22 @@ pub trait Memory6502 {
 
     /// Write a byte to memory at the given address
     fn write(&mut self, addr: u16, val: u8);
+
+    /// Whether the CPU should perform the 6502's dummy (discarded) bus reads
+    /// for indexed addressing modes. These are visible on systems with
+    /// read-sensitive I/O (e.g. NES PPU registers) and keep the per-instruction
+    /// bus access count equal to the cycle count. Defaults to off.
+    const DUMMY_READS: bool = false;
+
+    /// Whether read-modify-write instructions perform the hardware dummy
+    /// write of the unmodified value. Defaults to off.
+    const DUMMY_WRITES: bool = false;
+
+    /// Side-effect-free read used for instruction pre-decoding (cycle
+    /// penalty computation). Defaults to `read`.
+    fn peek(&self, addr: u16) -> u8 {
+        self.read(addr)
+    }
 }
 
 /// MOS 6502 CPU state and execution engine
@@ -42,6 +58,10 @@ pub struct Cpu6502<M: Memory6502> {
     pub memory: M,
     /// NMI in progress flag
     in_nmi: bool,
+    /// Last value read from the bus (for read-modify-write dummy writes)
+    last_read: std::cell::Cell<u8>,
+    /// Set while a read-modify-write instruction has yet to do its dummy write
+    rmw_dummy_write: bool,
 }
 
 impl<M: Memory6502> Cpu6502<M> {
@@ -57,6 +77,8 @@ impl<M: Memory6502> Cpu6502<M> {
             cycles: 0,
             memory,
             in_nmi: false,
+            last_read: std::cell::Cell::new(0),
+            rmw_dummy_write: false,
         }
     }
 
@@ -86,6 +108,8 @@ impl<M: Memory6502> Cpu6502<M> {
             cycles: self.cycles,
             memory: new_memory,
             in_nmi: self.in_nmi,
+            last_read: self.last_read,
+            rmw_dummy_write: false,
         }
     }
 
@@ -98,12 +122,22 @@ impl<M: Memory6502> Cpu6502<M> {
     /// Read a byte from memory
     #[inline(always)]
     fn read(&self, addr: u16) -> u8 {
-        self.memory.read(addr)
+        let v = self.memory.read(addr);
+        if M::DUMMY_WRITES {
+            self.last_read.set(v);
+        }
+        v
     }
 
     /// Write a byte to memory
     #[inline(always)]
     fn write(&mut self, addr: u16, val: u8) {
+        if M::DUMMY_WRITES && self.rmw_dummy_write {
+            // Read-modify-write instructions write the unmodified value back
+            // one cycle before the result.
+            self.rmw_dummy_write = false;
+            self.memory.write(addr, self.last_read.get());
+        }
         self.memory.write(addr, val);
     }
 
@@ -136,7 +170,18 @@ impl<M: Memory6502> Cpu6502<M> {
     #[inline]
     fn addr_absolute_x(&mut self) -> u16 {
         let base = self.fetch_u16();
-        base.wrapping_add(self.x as u16)
+        let addr = base.wrapping_add(self.x as u16);
+        self.dummy_read_indexed(base, addr, true);
+        addr
+    }
+
+    /// Dummy read performed by indexed addressing at the un-carried address
+    /// (always for stores/RMW, only on page crossing for reads).
+    #[inline(always)]
+    fn dummy_read_indexed(&self, base: u16, addr: u16, always: bool) {
+        if M::DUMMY_READS && (always || (base & 0xFF00) != (addr & 0xFF00)) {
+            let _ = self.read((base & 0xFF00) | (addr & 0x00FF));
+        }
     }
 
     /// Absolute,X addressing with page crossing detection
@@ -146,6 +191,7 @@ impl<M: Memory6502> Cpu6502<M> {
         let base = self.fetch_u16();
         let addr = base.wrapping_add(self.x as u16);
         let page_crossed = (base & 0xFF00) != (addr & 0xFF00);
+        self.dummy_read_indexed(base, addr, false);
         (addr, page_crossed)
     }
 
@@ -158,7 +204,9 @@ impl<M: Memory6502> Cpu6502<M> {
     #[inline]
     fn addr_absolute_y(&mut self) -> u16 {
         let base = self.fetch_u16();
-        base.wrapping_add(self.y as u16)
+        let addr = base.wrapping_add(self.y as u16);
+        self.dummy_read_indexed(base, addr, true);
+        addr
     }
 
     /// Absolute,Y addressing with page crossing detection
@@ -168,13 +216,18 @@ impl<M: Memory6502> Cpu6502<M> {
         let base = self.fetch_u16();
         let addr = base.wrapping_add(self.y as u16);
         let page_crossed = (base & 0xFF00) != (addr & 0xFF00);
+        self.dummy_read_indexed(base, addr, false);
         (addr, page_crossed)
     }
 
     /// (Indirect,X) addressing: take zero-page operand, add X, then read 16-bit address from that page.
     #[inline]
     fn addr_indirect_x(&mut self) -> u16 {
-        let zp = self.fetch_u8().wrapping_add(self.x);
+        let zp0 = self.fetch_u8();
+        if M::DUMMY_READS {
+            let _ = self.read(zp0 as u16);
+        }
+        let zp = zp0.wrapping_add(self.x);
         let lo = self.read(zp as u16) as u16;
         let hi = self.read(zp.wrapping_add(1) as u16) as u16;
         (hi << 8) | lo
@@ -187,7 +240,9 @@ impl<M: Memory6502> Cpu6502<M> {
         let lo = self.read(zp as u16) as u16;
         let hi = self.read(zp.wrapping_add(1) as u16) as u16;
         let base = (hi << 8) | lo;
-        base.wrapping_add(self.y as u16)
+        let addr = base.wrapping_add(self.y as u16);
+        self.dummy_read_indexed(base, addr, true);
+        addr
     }
 
     /// (Indirect),Y addressing with page crossing detection
@@ -200,6 +255,7 @@ impl<M: Memory6502> Cpu6502<M> {
         let base = (hi << 8) | lo;
         let addr = base.wrapping_add(self.y as u16);
         let page_crossed = (base & 0xFF00) != (addr & 0xFF00);
+        self.dummy_read_indexed(base, addr, false);
         (addr, page_crossed)
     }
 
@@ -267,6 +323,13 @@ impl<M: Memory6502> Cpu6502<M> {
         if (self.status & 0x04) != 0 {
             return;
         }
+        self.trigger_irq_unmasked();
+    }
+
+    /// Enter the IRQ sequence regardless of the current I flag. Used by systems
+    /// that poll the interrupt line themselves (the 6502 samples the I flag
+    /// before CLI/SEI/PLP take effect, so the caller decides).
+    pub fn trigger_irq_unmasked(&mut self) {
         // Push PC and status, then jump to IRQ/BRK vector at $FFFE.
         self.push_u16(self.pc);
         let mut s = self.status;
@@ -277,6 +340,31 @@ impl<M: Memory6502> Cpu6502<M> {
         let vector = self.read_u16(0xFFFE);
         self.pc = vector;
         self.cycles = self.cycles.wrapping_add(7);
+    }
+
+    #[inline(always)]
+    fn set_carry(&mut self, c: bool) {
+        if c {
+            self.status |= 0x01;
+        } else {
+            self.status &= !0x01;
+        }
+    }
+
+    /// Store used by the unofficial SHA/SHX/SHY/TAS opcodes: the value is
+    /// ANDed with (high byte of the base address + 1); on a page crossing the
+    /// high byte of the effective address is replaced by that value.
+    fn sh_store(&mut self, base: u16, index: u8, v: u8) {
+        let addr = base.wrapping_add(index as u16);
+        let hi = (base >> 8) as u8;
+        let val = v & hi.wrapping_add(1);
+        self.dummy_read_indexed(base, addr, true);
+        let target = if (base & 0xFF00) != (addr & 0xFF00) {
+            ((val as u16) << 8) | (addr & 0x00FF)
+        } else {
+            addr
+        };
+        self.write(target, val);
     }
 
     #[inline(always)]
@@ -322,9 +410,75 @@ impl<M: Memory6502> Cpu6502<M> {
         self.set_zero_and_negative(self.a);
     }
 
+    /// Compute the extra cycles (page-crossing / taken-branch penalties) for the
+    /// instruction at `pc` *before* it executes, using side-effect-free reads of
+    /// the instruction stream and zero-page pointers.
+    #[inline(always)]
+    fn penalty_cycles(&self, op: u8) -> u32 {
+        let pc = self.pc;
+        match op {
+            // Branches: +1 if taken, +1 more if the target is on another page.
+            0x10 | 0x30 | 0x50 | 0x70 | 0x90 | 0xB0 | 0xD0 | 0xF0 => {
+                let flag = match op >> 6 {
+                    0 => self.status & 0x80, // N
+                    1 => self.status & 0x40, // V
+                    2 => self.status & 0x01, // C
+                    _ => self.status & 0x02, // Z
+                } != 0;
+                let want = (op & 0x20) != 0;
+                if flag != want {
+                    return 0;
+                }
+                let off = self.memory.peek(pc.wrapping_add(1)) as i8;
+                let next = pc.wrapping_add(2);
+                let target = next.wrapping_add(off as i16 as u16);
+                if (next & 0xFF00) != (target & 0xFF00) {
+                    2
+                } else {
+                    1
+                }
+            }
+            // abs,X reads
+            0x1D | 0x3D | 0x5D | 0x7D | 0xBD | 0xDD | 0xFD | 0xBC | 0x1C | 0x3C | 0x5C | 0x7C
+            | 0xDC | 0xFC => {
+                let lo = self.memory.peek(pc.wrapping_add(1)) as u16;
+                u32::from(lo + self.x as u16 > 0xFF)
+            }
+            // abs,Y reads
+            0x19 | 0x39 | 0x59 | 0x79 | 0xB9 | 0xD9 | 0xF9 | 0xBE | 0xBF | 0xBB => {
+                let lo = self.memory.peek(pc.wrapping_add(1)) as u16;
+                u32::from(lo + self.y as u16 > 0xFF)
+            }
+            // (ind),Y reads
+            0x11 | 0x31 | 0x51 | 0x71 | 0xB1 | 0xD1 | 0xF1 | 0xB3 => {
+                let zp = self.memory.peek(pc.wrapping_add(1));
+                let lo = self.memory.peek(zp as u16) as u16;
+                u32::from(lo + self.y as u16 > 0xFF)
+            }
+            _ => 0,
+        }
+    }
+
     /// Execute one instruction and return cycles used.
+    ///
+    /// Cycle counts come from the canonical NMOS 6502 table plus page-crossing
+    /// and branch penalties, independent of the per-opcode handlers below.
     #[inline(always)]
     pub fn step(&mut self) -> u32 {
+        let op = self.memory.peek(self.pc);
+        let cycles = CYCLE_TABLE[op as usize] as u32 + self.penalty_cycles(op);
+        let start = self.cycles;
+        if M::DUMMY_WRITES {
+            self.rmw_dummy_write = is_rmw_opcode(op);
+        }
+        self.execute_instruction();
+        self.rmw_dummy_write = false;
+        self.cycles = start.wrapping_add(cycles as u64);
+        cycles
+    }
+
+    #[inline(always)]
+    fn execute_instruction(&mut self) -> u32 {
         log(LogCategory::CPU, LogLevel::Trace, || {
             let op = self.read(self.pc);
             format!(
@@ -2369,6 +2523,135 @@ impl<M: Memory6502> Cpu6502<M> {
                 8
             }
 
+            // ---- Unofficial immediate-mode opcodes ----
+            0xEB => {
+                // SBC #imm (alias of $E9)
+                let m = self.fetch_u8();
+                self.adc(!m);
+                2
+            }
+            0x0B | 0x2B => {
+                // ANC #imm: AND, then C = N
+                let m = self.fetch_u8();
+                self.a &= m;
+                self.set_zero_and_negative(self.a);
+                self.set_carry(self.a & 0x80 != 0);
+                2
+            }
+            0x4B => {
+                // ALR #imm: AND then LSR A
+                let m = self.fetch_u8();
+                let v = self.a & m;
+                self.set_carry(v & 1 != 0);
+                self.a = v >> 1;
+                self.set_zero_and_negative(self.a);
+                2
+            }
+            0x6B => {
+                // ARR #imm: AND then ROR A, with C = bit 6, V = bit 6 ^ bit 5
+                let m = self.fetch_u8();
+                let v = self.a & m;
+                let c_in = (self.status & 0x01) << 7;
+                self.a = (v >> 1) | c_in;
+                self.set_zero_and_negative(self.a);
+                let b6 = (self.a >> 6) & 1;
+                let b5 = (self.a >> 5) & 1;
+                self.set_carry(b6 != 0);
+                if (b6 ^ b5) != 0 {
+                    self.status |= 0x40;
+                } else {
+                    self.status &= !0x40;
+                }
+                2
+            }
+            0x8B => {
+                // XAA/ANE #imm (unstable; common magic constant $EE)
+                let m = self.fetch_u8();
+                self.a = (self.a | 0xEE) & self.x & m;
+                self.set_zero_and_negative(self.a);
+                2
+            }
+            0xAB => {
+                // LXA/ATX #imm (unstable; magic constant $FF): A = X = imm
+                let m = self.fetch_u8();
+                self.a = m;
+                self.x = m;
+                self.set_zero_and_negative(m);
+                2
+            }
+            0xCB => {
+                // AXS/SBX #imm: X = (A & X) - imm, C = no borrow
+                let m = self.fetch_u8();
+                let ax = self.a & self.x;
+                self.set_carry(ax >= m);
+                self.x = ax.wrapping_sub(m);
+                self.set_zero_and_negative(self.x);
+                2
+            }
+            0xBB => {
+                // LAS abs,Y: A = X = SP = M & SP
+                let (addr, _) = self.addr_absolute_y_page();
+                let v = self.read(addr) & self.sp;
+                self.a = v;
+                self.x = v;
+                self.sp = v;
+                self.set_zero_and_negative(v);
+                4
+            }
+            // ---- Unofficial "SH*" stores: value & (high byte of base + 1) ----
+            0x93 => {
+                // SHA (zp),Y
+                let zp = self.fetch_u8();
+                let lo = self.read(zp as u16) as u16;
+                let hi = self.read(zp.wrapping_add(1) as u16) as u16;
+                let base = (hi << 8) | lo;
+                let v = self.a & self.x;
+                self.sh_store(base, self.y, v);
+                6
+            }
+            0x9F => {
+                // SHA abs,Y
+                let base = self.fetch_u16();
+                let v = self.a & self.x;
+                self.sh_store(base, self.y, v);
+                5
+            }
+            0x9B => {
+                // TAS/SHS abs,Y: SP = A & X, store SP & (H+1)
+                let base = self.fetch_u16();
+                self.sp = self.a & self.x;
+                let v = self.sp;
+                self.sh_store(base, self.y, v);
+                5
+            }
+            0x9C => {
+                // SHY abs,X
+                let base = self.fetch_u16();
+                let v = self.y;
+                self.sh_store(base, self.x, v);
+                5
+            }
+            0x9E => {
+                // SHX abs,Y
+                let base = self.fetch_u16();
+                let v = self.x;
+                self.sh_store(base, self.y, v);
+                5
+            }
+            // Unofficial multi-byte NOPs (DOP/TOP): skip their operand bytes.
+            0x04 | 0x44 | 0x64 | 0x14 | 0x34 | 0x54 | 0x74 | 0xD4 | 0xF4 | 0x80 | 0x82 | 0x89
+            | 0xC2 | 0xE2 => {
+                let a = self.fetch_u8();
+                // zero-page forms perform a (harmless) read
+                if op & 0x0F == 0x04 {
+                    let _ = self.read(a as u16);
+                }
+                2
+            }
+            0x0C | 0x1C | 0x3C | 0x5C | 0x7C | 0xDC | 0xFC => {
+                let _ = self.fetch_u16();
+                4
+            }
             _ => {
                 // Unknown opcode: treat as NOP to keep forward progress
                 log(LogCategory::Stubs, LogLevel::Info, || {
@@ -2384,6 +2667,31 @@ impl<M: Memory6502> Cpu6502<M> {
         }
     }
 }
+
+/// Base cycle counts for all 256 NMOS 6502 opcodes (official and unofficial),
+/// excluding page-crossing and branch-taken penalties.
+#[rustfmt::skip]
+/// Read-modify-write opcodes with a memory operand (official ASL/LSR/ROL/ROR/
+/// INC/DEC and unofficial SLO/RLA/SRE/RRA/DCP/ISC).
+const fn is_rmw_opcode(op: u8) -> bool {
+    let hi = op >> 4;
+    if hi >= 0x8 && hi <= 0xB {
+        return false;
+    }
+    let lo = op & 0x0F;
+    matches!(lo, 0x6 | 0xE | 0x3 | 0x7 | 0xF) || (lo == 0xB && hi & 1 == 1)
+}
+
+const CYCLE_TABLE: [u8; 256] = [
+    7, 6, 2, 8, 3, 3, 5, 5, 3, 2, 2, 2, 4, 4, 6, 6, 2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7,
+    6, 6, 2, 8, 3, 3, 5, 5, 4, 2, 2, 2, 4, 4, 6, 6, 2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7,
+    6, 6, 2, 8, 3, 3, 5, 5, 3, 2, 2, 2, 3, 4, 6, 6, 2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7,
+    6, 6, 2, 8, 3, 3, 5, 5, 4, 2, 2, 2, 5, 4, 6, 6, 2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7,
+    2, 6, 2, 6, 3, 3, 3, 3, 2, 2, 2, 2, 4, 4, 4, 4, 2, 6, 2, 6, 4, 4, 4, 4, 2, 5, 2, 5, 5, 5, 5, 5,
+    2, 6, 2, 6, 3, 3, 3, 3, 2, 2, 2, 2, 4, 4, 4, 4, 2, 5, 2, 5, 4, 4, 4, 4, 2, 4, 2, 4, 4, 4, 4, 4,
+    2, 6, 2, 8, 3, 3, 5, 5, 2, 2, 2, 2, 4, 4, 6, 6, 2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7,
+    2, 6, 2, 8, 3, 3, 5, 5, 2, 2, 2, 2, 4, 4, 6, 6, 2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7,
+];
 
 /// Simple array-based memory implementation for testing
 #[derive(Debug)]

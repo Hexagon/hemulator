@@ -135,15 +135,6 @@ static ROM_DATABASE: &[RomDbEntry] = &[
         Some(TimingMode::Pal),       // European release - PAL timing
         Some("TLROM"),               // Board type
     ),
-    // Bee 52 (USA) (Unl) - Header incorrectly specifies horizontal mirroring,
-    // but the game requires vertical mirroring for correct scrolling
-    RomDbEntry::new(
-        0xE19C2722,                // CRC32 of full ROM file
-        None,                      // Use header mapper (71 - Camerica)
-        Some(Mirroring::Vertical), // Override to vertical mirroring
-        None,                      // No timing override
-        None,                      // No specific board name
-    ),
     // Aladdin (Europe) - AxROM/AOROM with CHR-RAM
     // iNES 1.0 header byte 9 does not set PAL flag, causing NTSC misdetection.
     // Running with NTSC timing (20 VBlank scanlines) doesn't give enough time

@@ -200,14 +200,12 @@ pub struct APU {
     frame_counter_cycles: u32,
     frame_counter_mode: bool, // false = 4-step, true = 5-step
 
-    // IRQ specific state (duplicated to avoid rewriting audio generation for now)
-    irq_frame_counter_cycles: u32,
+    /// CPU cycles until a $4017 write resets the frame sequencer (3 or 4).
+    fc_reset_delay: Option<u8>,
+    /// Total CPU cycles seen by the APU (for even/odd $4017 write delay).
+    apu_cycles: u64,
     irq_inhibit: bool,
     irq_pending: Cell<bool>,
-
-    /// Cycle-accurate $4017 write handling
-    /// When true, clock envelopes/length counters immediately (5-step mode write)
-    pending_immediate_clock: bool,
 
     /// High-pass filter for DC offset removal.
     /// Simple 1-pole high-pass filter to remove DC bias from mixer output.
@@ -236,10 +234,10 @@ impl APU {
             timing,
             frame_counter_cycles: 0,
             frame_counter_mode: false,
-            irq_frame_counter_cycles: 0,
+            fc_reset_delay: None,
+            apu_cycles: 0,
             irq_inhibit: true, // Default is inhibited
             irq_pending: Cell::new(false),
-            pending_immediate_clock: false,
             hp_filter: DcBlockFilter::new(0.999_f64),
         }
     }
@@ -451,17 +449,29 @@ impl APU {
                 self.pulse2.enabled = (val & 0x02) != 0;
                 self.triangle.enabled = (val & 0x04) != 0;
                 self.noise.enabled = (val & 0x08) != 0;
+                // Disabling a channel immediately clears its length counter.
+                if !self.pulse1.enabled {
+                    self.pulse1.length_counter = 0;
+                }
+                if !self.pulse2.enabled {
+                    self.pulse2.length_counter = 0;
+                }
+                if !self.triangle.enabled {
+                    self.triangle.length_counter = 0;
+                }
+                if !self.noise.enabled {
+                    self.noise.length_counter = 0;
+                }
 
                 // Writing to $4015 always clears the DMC interrupt flag
                 self.dmc.irq_pending = false;
 
                 // DMC enable at bit 4
                 let dmc_enable = (val & 0x10) != 0;
-                if dmc_enable && !self.dmc.enabled {
-                    self.dmc.enabled = true;
+                if dmc_enable {
+                    // Restarts the sample only if the previous one finished.
                     self.dmc.start_sample();
-                } else if !dmc_enable {
-                    self.dmc.enabled = false;
+                } else {
                     self.dmc.stop();
                 }
 
@@ -501,15 +511,16 @@ impl APU {
                     self.irq_pending.set(false);
                 }
 
-                // Reset frame counter on write
-                self.frame_counter_cycles = 0;
-                self.irq_frame_counter_cycles = 0;
-
-                // CYCLE-ACCURATE: If 5-step mode, clock envelopes and length counters immediately
-                // This happens on the 3rd or 4th CPU cycle after the write (we approximate as immediate)
-                if new_mode {
-                    self.pending_immediate_clock = true;
-                }
+                // The sequencer resets 3 CPU cycles after the write (4 if the
+                // write lands on an odd cycle); 5-step mode then clocks the
+                // quarter and half frame units immediately.
+                // `apu_cycles` excludes the write cycle itself, so an even count here
+                // means the write lands on an odd CPU cycle (Mesen2: odd -> 4).
+                self.fc_reset_delay = Some(if self.apu_cycles.is_multiple_of(2) {
+                    4
+                } else {
+                    3
+                });
             }
 
             _ => {}
@@ -564,28 +575,92 @@ impl APU {
         self.irq_pending.get() || self.dmc.irq_pending
     }
 
+    /// Advance the frame sequencer by `cycles` CPU cycles (CPU time domain).
+    ///
+    /// Clocks envelopes / triangle linear counter (quarter frames), length
+    /// counters / sweeps (half frames) and sets the frame IRQ flag at the
+    /// hardware cycle positions (NESdev "APU Frame Counter", Mesen2).
     pub fn clock_irq(&mut self, cycles: u32) {
-        if self.frame_counter_mode {
-            return; // 5-step mode: no IRQ
+        for _ in 0..cycles {
+            self.apu_cycles = self.apu_cycles.wrapping_add(1);
+            if let Some(d) = self.fc_reset_delay {
+                if d <= 1 {
+                    self.fc_reset_delay = None;
+                    self.frame_counter_cycles = 0;
+                    if self.frame_counter_mode {
+                        self.clock_quarter_frame();
+                        self.clock_half_frame();
+                    }
+                    continue;
+                } else {
+                    self.fc_reset_delay = Some(d - 1);
+                }
+            }
+            self.frame_counter_cycles += 1;
+            let c = self.frame_counter_cycles;
+            let pal = matches!(self.timing, TimingMode::Pal);
+            let (q1, q2, q3, irq_a, q4, end) = if pal {
+                (8313, 16627, 24939, 33252, 33253, 33254)
+            } else {
+                (7457, 14913, 22371, 29828, 29829, 29830)
+            };
+            let (q4_5, end_5) = if pal { (41565, 41566) } else { (37281, 37282) };
+            if c == q1 || c == q3 {
+                self.clock_quarter_frame();
+            } else if c == q2 {
+                self.clock_quarter_frame();
+                self.clock_half_frame();
+            }
+            if !self.frame_counter_mode {
+                if (c == irq_a || c == q4 || c == end) && !self.irq_inhibit {
+                    self.irq_pending.set(true);
+                }
+                if c == q4 {
+                    self.clock_quarter_frame();
+                    self.clock_half_frame();
+                }
+                if c == end {
+                    self.frame_counter_cycles = 0;
+                }
+            } else {
+                if c == q4_5 {
+                    self.clock_quarter_frame();
+                    self.clock_half_frame();
+                }
+                if c == end_5 {
+                    self.frame_counter_cycles = 0;
+                }
+            }
         }
+    }
 
-        let cpu_hz = self.timing.cpu_clock_hz();
-        let frame_counter_hz = self.timing.frame_counter_hz();
-        let quarter_frame_cycles = (cpu_hz / frame_counter_hz) as u32;
-        // 4-step mode: IRQ at end of step 4 (approx 29828 cycles)
-        let irq_time = quarter_frame_cycles * 4;
+    /// Quarter frame: envelopes and triangle linear counter.
+    fn clock_quarter_frame(&mut self) {
+        self.envelope1.clock();
+        self.envelope2.clock();
+        self.envelope_noise.clock();
+        self.triangle.clock_linear_counter();
+    }
 
-        self.irq_frame_counter_cycles += cycles;
-
-        if !self.irq_inhibit && self.irq_frame_counter_cycles >= irq_time {
-            self.irq_pending.set(true);
+    /// Half frame: length counters and sweep units.
+    fn clock_half_frame(&mut self) {
+        if self.pulse1.length_counter > 0 && !self.pulse1.length_counter_halt {
+            self.pulse1.length_counter -= 1;
         }
-
-        // Wrap around (simplified)
-        // In reality, it wraps slightly differently, but this ensures periodic IRQs
-        if self.irq_frame_counter_cycles >= irq_time + 20 {
-            // small buffer
-            self.irq_frame_counter_cycles %= irq_time;
+        if self.pulse2.length_counter > 0 && !self.pulse2.length_counter_halt {
+            self.pulse2.length_counter -= 1;
+        }
+        if self.triangle.length_counter > 0 && !self.triangle.control_flag {
+            self.triangle.length_counter -= 1;
+        }
+        if self.noise.length_counter > 0 && !self.noise.length_counter_halt {
+            self.noise.length_counter -= 1;
+        }
+        if let Some(new_freq) = self.sweep1.clock(self.pulse1.timer_reload) {
+            self.pulse1.set_timer(new_freq);
+        }
+        if let Some(new_freq) = self.sweep2.clock(self.pulse2.timer_reload) {
+            self.pulse2.set_timer(new_freq);
         }
     }
 
@@ -622,55 +697,8 @@ impl APU {
         let cpu_hz = self.timing.cpu_clock_hz();
         let cycles_per_sample = cpu_hz / SAMPLE_HZ;
 
-        // Frame counter clocking intervals
-        // Quarter frame: clocks envelope at ~240 Hz (NTSC) or ~200 Hz (PAL)
-        // Half frame: clocks length counter at quarters 2 and 4
-        let frame_counter_hz = self.timing.frame_counter_hz();
-        let quarter_frame_cycles = (cpu_hz / frame_counter_hz) as u32;
-
-        // Full frame cycle count for resetting counter (prevents overflow)
-        // 4-step mode: 4 quarter frames (~29829 cycles NTSC)
-        // 5-step mode: 5 quarter frames (~37281 cycles NTSC)
-        let full_frame_cycles = if self.frame_counter_mode {
-            quarter_frame_cycles * 5 // 5-step mode
-        } else {
-            quarter_frame_cycles * 4 // 4-step mode
-        };
-
         let mut out = Vec::with_capacity(sample_count);
         for _ in 0..sample_count {
-            // CYCLE-ACCURATE: Handle pending immediate clock from $4017 write in 5-step mode
-            if self.pending_immediate_clock {
-                self.pending_immediate_clock = false;
-
-                // Clock envelopes
-                self.envelope1.clock();
-                self.envelope2.clock();
-                self.envelope_noise.clock();
-
-                // Clock length counters (half frame)
-                if self.pulse1.length_counter > 0 && !self.pulse1.length_counter_halt {
-                    self.pulse1.length_counter -= 1;
-                }
-                if self.pulse2.length_counter > 0 && !self.pulse2.length_counter_halt {
-                    self.pulse2.length_counter -= 1;
-                }
-                if self.triangle.length_counter > 0 && !self.triangle.control_flag {
-                    self.triangle.length_counter -= 1;
-                }
-                if self.noise.length_counter > 0 && !self.noise.length_counter_halt {
-                    self.noise.length_counter -= 1;
-                }
-
-                // Clock sweep units
-                if let Some(new_freq) = self.sweep1.clock(self.pulse1.timer_reload) {
-                    self.pulse1.set_timer(new_freq);
-                }
-                if let Some(new_freq) = self.sweep2.clock(self.pulse2.timer_reload) {
-                    self.pulse2.set_timer(new_freq);
-                }
-            }
-
             self.cycle_accum += cycles_per_sample;
             let mut cycles = self.cycle_accum as u32;
             if cycles == 0 {
@@ -686,57 +714,6 @@ impl APU {
             let mut dmc_acc = 0u32;
 
             for _ in 0..cycles {
-                // Clock frame counter
-                let prev_quarter = self.frame_counter_cycles / quarter_frame_cycles;
-
-                self.frame_counter_cycles = self.frame_counter_cycles.wrapping_add(1);
-
-                // Reset frame counter at end of full frame to prevent overflow issues
-                if self.frame_counter_cycles >= full_frame_cycles {
-                    self.frame_counter_cycles = 0;
-                }
-
-                // Check for quarter frame boundaries
-                let curr_quarter = self.frame_counter_cycles / quarter_frame_cycles;
-                if curr_quarter != prev_quarter {
-                    // Clock envelopes at every quarter frame (~240 Hz NTSC, ~200 Hz PAL)
-                    self.envelope1.clock();
-                    self.envelope2.clock();
-                    self.envelope_noise.clock();
-
-                    // Length counters clock at quarters 2 and 4 (half frames)
-                    // In 4-step mode: quarters 0, 1, 2, 3 -> clock at 1 and 3 (0-indexed)
-                    // In 5-step mode: quarters 0, 1, 2, 3, 4 -> clock at 1 and 3 only (NOT at 4)
-                    let quarter_index = curr_quarter % 5; // Will be 0-4 in 5-step, 0-3 in 4-step
-                    if quarter_index == 1 || quarter_index == 3 {
-                        // Clock length counters at half-frame rate (~120 Hz NTSC, ~100 Hz PAL)
-                        if self.pulse1.length_counter > 0 && !self.pulse1.length_counter_halt {
-                            self.pulse1.length_counter -= 1;
-                        }
-                        if self.pulse2.length_counter > 0 && !self.pulse2.length_counter_halt {
-                            self.pulse2.length_counter -= 1;
-                        }
-                        if self.triangle.length_counter > 0 && !self.triangle.control_flag {
-                            self.triangle.length_counter -= 1;
-                        }
-                        if self.noise.length_counter > 0 && !self.noise.length_counter_halt {
-                            self.noise.length_counter -= 1;
-                        }
-
-                        // Clock sweep units at half-frame rate
-                        // Pass current frequency so sweep can calculate new frequency
-                        if let Some(new_freq) = self.sweep1.clock(self.pulse1.timer_reload) {
-                            self.pulse1.set_timer(new_freq);
-                        }
-                        if let Some(new_freq) = self.sweep2.clock(self.pulse2.timer_reload) {
-                            self.pulse2.set_timer(new_freq);
-                        }
-                    }
-
-                    // Clock linear counter (triangle) at every quarter frame
-                    self.triangle.clock_linear_counter();
-                }
-
                 // Clock all channels
                 // Update envelope volumes before clocking
                 // When constant_volume is false, use envelope decay level; otherwise use the constant value
@@ -1178,8 +1155,8 @@ mod tests {
         // Binary 0b00001000 = bits 7-3 = 00001 = index 1, which gives LENGTH_TABLE[1] = 254
         apu.write_register(0x4003, 0b00001000);
         assert_eq!(
-            apu.pulse1.length_counter, 30,
-            "Length counter should not change when disabled"
+            apu.pulse1.length_counter, 0,
+            "Disabling clears the length counter and writes while disabled don't load it"
         );
     }
 
@@ -1234,14 +1211,14 @@ mod tests {
 
         // Generate enough samples to hit the first quarter frame boundary (~184 samples)
         // This will clock the envelope and process the start flag
-        let _samples = apu.generate_samples(200);
+        apu.clock_irq(8200); // past the first quarter frame (CPU cycles)
 
         // Verify envelope starts at 15 after being clocked
         assert_eq!(apu.envelope1.level(), 15, "Envelope should start at 15");
 
         // Generate samples for several more quarter frames
         // With period=0, envelope decays by 1 every quarter frame
-        let _samples = apu.generate_samples(1000);
+        apu.clock_irq(40600); // several more quarter frames
 
         // After multiple quarter frames, envelope should have decayed from 15
         let final_level = apu.envelope1.level();
@@ -1292,13 +1269,13 @@ mod tests {
         apu.write_register(0x4003, 0b00001000);
 
         // Generate enough samples to hit first quarter frame and start envelope
-        let _samples = apu.generate_samples(200);
+        apu.clock_irq(8200); // CPU cycles
 
         // Should start at 15
         assert_eq!(apu.envelope1.level(), 15, "Envelope should start at 15");
 
         // Generate samples to let envelope decay (several quarter frames)
-        let _samples = apu.generate_samples(1000);
+        apu.clock_irq(40600);
 
         // Envelope should have decayed
         let decayed_level = apu.envelope1.level();
@@ -1308,7 +1285,7 @@ mod tests {
         apu.write_register(0x4003, 0b00001000);
 
         // Generate enough samples to process the restart (hit next quarter frame)
-        let _samples = apu.generate_samples(200);
+        apu.clock_irq(7457); // one quarter frame
 
         // After restart, envelope should be back at 15
         let restarted_level = apu.envelope1.level();

@@ -277,26 +277,25 @@ impl Mmc3 {
         if !self.last_a12 && a12_high {
             // Rising edge clocks the counter per MMC3 spec.
             // When clocked: if counter==0 OR reload flag set, reload from latch; else decrement.
+            let reload_flag = self.irq_reload;
             let did_decrement = if self.irq_reload || self.irq_counter == 0 {
                 self.irq_counter = self.irq_latch;
                 self.irq_reload = false;
-                false // Reloaded, did not decrement
+                false
             } else {
-                self.irq_counter = self.irq_counter.saturating_sub(1);
-                true // Decremented
+                self.irq_counter -= 1;
+                true
             };
 
-            // IRQ behavior differs between MMC3A and MMC3B/C:
-            // - MMC3A (old/NEC): IRQ triggers when counter==0, even after reload
-            // - MMC3B/C (new/Sharp): IRQ triggers only when counter DECREMENTS to 0
-            if self.irq_counter == 0 && self.irq_enabled {
-                if self.is_mmc3a {
-                    // MMC3A: IRQ on counter==0 regardless of reload
-                    self.irq_pending = true;
-                } else if did_decrement {
-                    // MMC3B/C: IRQ only when counter decrements to 0
-                    self.irq_pending = true;
-                }
+            // Sharp MMC3B/C ("new"): IRQ whenever the counter is 0 after a clock,
+            // including every clock when the latch is 0.
+            // NEC MMC3A ("old"/alt): only when the counter decremented to 0 or was
+            // reloaded because of a $C001 clear.
+            if self.irq_counter == 0
+                && self.irq_enabled
+                && (!self.is_mmc3a || did_decrement || reload_flag)
+            {
+                self.irq_pending = true;
             }
         }
         self.last_a12 = a12_high;
@@ -433,19 +432,11 @@ mod tests {
         mmc3.notify_a12(false);
         mmc3.notify_a12(true);
 
-        // According to MMC3 spec, reloading to 0 should NOT fire IRQ
-        // IRQ should only fire when counter DECREMENTS to 0
+        // Sharp MMC3 (default): the counter is 0 after the clock, so IRQ fires
+        // on every clock while the latch is 0 (blargg mmc3_test_2/5-MMC3).
         assert!(
-            !mmc3.take_irq_pending(),
-            "IRQ should not fire when reloading to 0"
-        );
-
-        // Second A12 edge: counter is already 0, should reload again to 0
-        mmc3.notify_a12(false);
-        mmc3.notify_a12(true);
-        assert!(
-            !mmc3.take_irq_pending(),
-            "IRQ should not fire when reloading to 0 again"
+            mmc3.take_irq_pending(),
+            "IRQ fires when reloading to 0 (Sharp MMC3)"
         );
     }
 
