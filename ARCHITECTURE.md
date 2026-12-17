@@ -98,7 +98,7 @@ Hemulator implements several CPU architectures as generic components:
   - Shadow registers and index registers
   - Multiple interrupt modes
   
-- **`cpu_mips_r4300i`**: MIPS R4300i (Nintendo 64)
+- **`cpu_vr4300`**: NEC VR4300 / MIPS R4300i (Nintendo 64), with TLB, caches and FPU
   - 64-bit MIPS III RISC processor
   - Complete instruction set including FPU operations
   

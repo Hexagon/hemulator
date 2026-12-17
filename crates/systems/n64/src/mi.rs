@@ -67,6 +67,23 @@ impl MipsInterface {
         *self = Self::new();
     }
 
+    /// If repeat mode is armed, consume it (it applies to exactly one CPU
+    /// write) and return the repeat length in bytes.
+    pub fn take_repeat(&mut self) -> Option<u32> {
+        if self.mode & (1 << 7) != 0 {
+            self.mode &= !(1 << 7);
+            Some((self.mode & 0x7F) + 1)
+        } else {
+            None
+        }
+    }
+
+    /// True when RDRAM register "upper" select mode is on (odd register
+    /// words are readable).
+    pub fn rdram_reg_select(&self) -> bool {
+        self.mode & (1 << 9) != 0
+    }
+
     /// Read from MI register
     pub fn read_register(&self, offset: u32) -> u32 {
         match offset {
@@ -82,43 +99,41 @@ impl MipsInterface {
     pub fn write_register(&mut self, offset: u32, value: u32) {
         match offset {
             MI_MODE => {
-                // MI_MODE has special write behavior:
-                // Bit 7: clear init mode (bit 0)
-                // Bit 8: set init mode (bit 0)
-                // Bit 9: clear ebus test mode (bit 1)
-                // Bit 10: set ebus test mode (bit 1)
-                // Bit 11: clear DP interrupt (bit 2)
-                // Bit 12: clear RDRAM reg mode (bit 3)
-                // Bit 13: set RDRAM reg mode (bit 3)
-
+                // MI_MODE write format:
+                // Bits 0-6: repeat (init) length - 1
+                // Bit 7/8: clear/set repeat mode
+                // Bit 9/10: clear/set ebus test mode
+                // Bit 11: clear DP interrupt
+                // Bit 12/13: clear/set RDRAM register select ("upper") mode
+                // Read format: bits 0-6 length, 7 repeat, 8 ebus, 9 RDRAM reg mode.
+                self.mode = (self.mode & !0x7F) | (value & 0x7F);
                 if value & (1 << 7) != 0 {
-                    self.mode &= !(1 << 0); // Clear init mode
+                    self.mode &= !(1 << 7);
                 }
                 if value & (1 << 8) != 0 {
-                    self.mode |= 1 << 0; // Set init mode
+                    self.mode |= 1 << 7;
                 }
                 if value & (1 << 9) != 0 {
-                    self.mode &= !(1 << 1); // Clear ebus test mode
+                    self.mode &= !(1 << 8);
                 }
                 if value & (1 << 10) != 0 {
-                    self.mode |= 1 << 1; // Set ebus test mode
+                    self.mode |= 1 << 8;
                 }
                 if value & (1 << 11) != 0 {
-                    self.intr &= !(1 << 5); // Clear DP interrupt
+                    self.intr &= !MI_INTR_DP;
                 }
                 if value & (1 << 12) != 0 {
-                    self.mode &= !(1 << 3); // Clear RDRAM reg mode
+                    self.mode &= !(1 << 9);
                 }
                 if value & (1 << 13) != 0 {
-                    self.mode |= 1 << 3; // Set RDRAM reg mode
+                    self.mode |= 1 << 9;
                 }
             }
             MI_VERSION => {
                 // MI_VERSION is read-only, ignore writes
             }
             MI_INTR => {
-                // MI_INTR is read-only (status register), but writes clear bits
-                self.intr &= !value;
+                // MI_INTR is read-only; interrupts are acknowledged at their source.
             }
             MI_INTR_MASK => {
                 // MI_INTR_MASK uses alternating clear/set bit pairs:
@@ -230,15 +245,15 @@ mod tests {
     }
 
     #[test]
-    fn test_mi_intr_write_clears() {
+    fn test_mi_intr_is_read_only() {
         let mut mi = MipsInterface::new();
 
         mi.set_interrupt(MI_INTR_VI | MI_INTR_SP);
         assert_eq!(mi.read_register(MI_INTR), MI_INTR_VI | MI_INTR_SP);
 
-        // Writing to MI_INTR clears the specified bits
+        // MI_INTR is read-only: interrupts are acknowledged at the source device
         mi.write_register(MI_INTR, MI_INTR_VI);
-        assert_eq!(mi.read_register(MI_INTR), MI_INTR_SP);
+        assert_eq!(mi.read_register(MI_INTR), MI_INTR_VI | MI_INTR_SP);
     }
 
     #[test]
@@ -273,8 +288,8 @@ mod tests {
         mi.write_register(MI_INTR_MASK, 0x0080);
         assert!(mi.has_pending_interrupt());
 
-        // Clear interrupt
-        mi.write_register(MI_INTR, MI_INTR_VI);
+        // Clear interrupt (acknowledged at the source device)
+        mi.clear_interrupt(MI_INTR_VI);
         assert!(!mi.has_pending_interrupt());
     }
 
@@ -297,13 +312,19 @@ mod tests {
     fn test_mi_mode_register() {
         let mut mi = MipsInterface::new();
 
-        // Set init mode (bit 8 in write)
-        mi.write_register(MI_MODE, 1 << 8);
-        assert_eq!(mi.read_register(MI_MODE) & 0x01, 0x01);
+        // Set repeat mode (bit 8 in write) with length 16 (value 15)
+        mi.write_register(MI_MODE, (1 << 8) | 15);
+        assert_eq!(mi.read_register(MI_MODE) & 0xFF, 0x80 | 15);
 
-        // Clear init mode (bit 7 in write)
-        mi.write_register(MI_MODE, 1 << 7);
-        assert_eq!(mi.read_register(MI_MODE) & 0x01, 0x00);
+        // Repeat mode applies to a single write
+        assert_eq!(mi.take_repeat(), Some(16));
+        assert_eq!(mi.take_repeat(), None);
+
+        // RDRAM register select mode
+        mi.write_register(MI_MODE, 1 << 13);
+        assert!(mi.rdram_reg_select());
+        mi.write_register(MI_MODE, 1 << 12);
+        assert!(!mi.rdram_reg_select());
     }
 
     #[test]

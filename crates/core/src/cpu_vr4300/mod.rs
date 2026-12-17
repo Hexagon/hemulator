@@ -1,0 +1,973 @@
+//! NEC VR4300 (MIPS R4300i) CPU core, as used in the Nintendo 64.
+//!
+//! This is a complete interpreter for the VR4300 as seen by software:
+//!
+//! - 64-bit integer unit (MIPS III) with all arithmetic, branch, trap and
+//!   load/store instructions, including LL/SC, LWL/LWR/LDL/LDR etc.
+//! - Precise exception model: address errors, TLB refill / invalid /
+//!   modification, overflow, traps, syscalls, breakpoints, reserved
+//!   instructions, coprocessor unusable and floating point exceptions, with
+//!   correct vectors (BEV, EXL, 32/64-bit TLB refill), EPC/BD handling and
+//!   BadVAddr/Context/XContext/EntryHi updates.
+//! - System control coprocessor (COP0) with the full register file, the
+//!   unused-register latch, Count/Compare timer and the 32-entry joint TLB.
+//! - Kernel/supervisor/user modes and 32/64-bit addressing.
+//! - FPU (COP1) with FR=0/1 register layouts, all four rounding modes, IEEE
+//!   exception flags and the VR4300's "unimplemented operation" behaviour for
+//!   denormals, NaN inputs and out-of-range conversions.
+//!
+//! The core talks to the outside world through [`Vr4300Bus`] using physical
+//! addresses only; address translation is done here, as on the real chip.
+//!
+//! - 16 KiB instruction cache and 8 KiB write-back data cache with the CACHE
+//!   instruction (index/hit invalidate, write back, load/store tag, fill,
+//!   create dirty exclusive).
+//!
+//! Not modelled (see TODO.md): exact pipeline stalls beyond the documented
+//! multi-cycle latencies and cache miss penalties, and uncached bus latency.
+//!
+//! References:
+//! - NEC VR4300 User's Manual (U10504EJ7V0UM00)
+//! - MIPS R4000 Microprocessor User's Manual, 2nd ed.
+//! - n64brew wiki: "VR4300", "COP0", "COP1"
+//! - ares N64 core (ISC licence, Copyright (c) 2004-2025 ares team, Near et al):
+//!   used as a behavioural reference for hardware quirks verified by
+//!   n64-systemtest.
+
+mod cache;
+mod cop0;
+mod exec;
+mod fpu;
+mod tlb;
+
+#[cfg(test)]
+mod tests;
+
+pub use cache::{DCache, ICache};
+pub use cop0::Cop0;
+pub use fpu::Fpu;
+pub use tlb::{Tlb, TlbEntry};
+
+/// Physical memory interface of the VR4300 (the SysAD bus).
+///
+/// Addresses are 32-bit physical addresses. Accesses are naturally aligned
+/// for their size.
+pub trait Vr4300Bus {
+    fn read_u8(&mut self, paddr: u32) -> u8;
+    fn read_u16(&mut self, paddr: u32) -> u16;
+    fn read_u32(&mut self, paddr: u32) -> u32;
+    fn read_u64(&mut self, paddr: u32) -> u64;
+    fn write_u8(&mut self, paddr: u32, val: u8);
+    fn write_u16(&mut self, paddr: u32, val: u16);
+    fn write_u32(&mut self, paddr: u32, val: u32);
+    fn write_u64(&mut self, paddr: u32, val: u64);
+
+    /// Uncached SB: the RCP sees the whole 32-bit SysAD word, which carries
+    /// the register's other bytes too (`reg << shift`). Defaults to a plain
+    /// byte write.
+    fn write_u8_reg(&mut self, paddr: u32, reg: u64) {
+        self.write_u8(paddr, reg as u8);
+    }
+
+    /// Uncached SH, see [`Vr4300Bus::write_u8_reg`].
+    fn write_u16_reg(&mut self, paddr: u32, reg: u64) {
+        self.write_u16(paddr, reg as u16);
+    }
+}
+
+/// Exception codes (Cause.ExcCode).
+pub mod exc {
+    pub const INT: u32 = 0;
+    pub const MOD: u32 = 1;
+    pub const TLBL: u32 = 2;
+    pub const TLBS: u32 = 3;
+    pub const ADEL: u32 = 4;
+    pub const ADES: u32 = 5;
+    pub const IBE: u32 = 6;
+    pub const DBE: u32 = 7;
+    pub const SYS: u32 = 8;
+    pub const BP: u32 = 9;
+    pub const RI: u32 = 10;
+    pub const CPU: u32 = 11;
+    pub const OV: u32 = 12;
+    pub const TR: u32 = 13;
+    pub const FPE: u32 = 15;
+    pub const WATCH: u32 = 23;
+}
+
+/// Operating mode derived from Status (KSU/EXL/ERL).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Kernel,
+    Supervisor,
+    User,
+}
+
+/// Kind of memory access, for translation and exception selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Access {
+    Fetch,
+    Load,
+    Store,
+}
+
+/// The VR4300 CPU.
+pub struct Vr4300<B: Vr4300Bus> {
+    /// General purpose registers (r0 is forced to zero after each instruction).
+    pub gpr: [u64; 32],
+    pub hi: u64,
+    pub lo: u64,
+    /// Address of the next instruction to execute.
+    pub pc: u64,
+    /// Address of the instruction after that (branch target once a branch
+    /// has been executed).
+    next_pc: u64,
+    /// The instruction at `pc` is in a branch delay slot.
+    next_in_delay: bool,
+    /// Address of the instruction currently executing.
+    cur_pc: u64,
+    /// The instruction currently executing is in a delay slot.
+    cur_in_delay: bool,
+    /// Set when an exception was raised by the current instruction.
+    exception_raised: bool,
+    pub cop0: Cop0,
+    pub tlb: Tlb,
+    pub fpu: Fpu,
+    pub icache: ICache,
+    pub dcache: DCache,
+    /// Cacheability of the address returned by the last `translate`.
+    cached: bool,
+    /// User mode with Status.RE: data and instruction accesses see memory
+    /// in little-endian order (address XOR within each doubleword).
+    reverse_endian: bool,
+    /// COP2 has no unit on the N64, but its transfer instructions latch data.
+    cop2_latch: u64,
+    /// Load-linked flag.
+    ll_bit: bool,
+    /// Current operating mode and addressing width, recomputed when Status changes.
+    mode: Mode,
+    addr64: bool,
+    /// Pipeline clocks (PClock, 93.75 MHz) executed.
+    pub cycles: u64,
+    /// Odd PClock pending for the Count register (Count runs at PClock / 2).
+    count_half: bool,
+    /// Memory bus.
+    pub bus: B,
+}
+
+impl<B: Vr4300Bus> Vr4300<B> {
+    /// Create a CPU in its cold-reset state.
+    pub fn new(bus: B) -> Self {
+        let mut cpu = Self {
+            gpr: [0; 32],
+            hi: 0,
+            lo: 0,
+            pc: 0,
+            next_pc: 0,
+            next_in_delay: false,
+            cur_pc: 0,
+            cur_in_delay: false,
+            exception_raised: false,
+            cop0: Cop0::new(),
+            tlb: Tlb::new(),
+            fpu: Fpu::new(),
+            icache: ICache::new(),
+            dcache: DCache::new(),
+            cached: false,
+            reverse_endian: false,
+            cop2_latch: 0,
+            ll_bit: false,
+            mode: Mode::Kernel,
+            addr64: false,
+            cycles: 0,
+            count_half: false,
+            bus,
+        };
+        cpu.reset();
+        cpu
+    }
+
+    /// Cold reset: start executing at the reset vector 0xBFC00000.
+    pub fn reset(&mut self) {
+        self.gpr = [0; 32];
+        self.hi = 0;
+        self.lo = 0;
+        self.cop0 = Cop0::new();
+        self.tlb = Tlb::new();
+        self.fpu = Fpu::new();
+        self.icache = ICache::new();
+        self.dcache = DCache::new();
+        self.cop2_latch = 0;
+        self.ll_bit = false;
+        self.cycles = 0;
+        self.count_half = false;
+        self.set_pc(0xFFFF_FFFF_BFC0_0000);
+        self.update_mode();
+    }
+
+    /// Jump to `addr` with an empty pipeline (no delay slot pending).
+    pub fn set_pc(&mut self, addr: u64) {
+        self.pc = addr;
+        self.next_pc = addr.wrapping_add(4);
+        self.next_in_delay = false;
+    }
+
+    /// Current operating mode.
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// Set or clear one of the external interrupt lines IP2..IP6 (bit 2..6)
+    /// in Cause. IP7 is the internal timer and IP0/IP1 are software bits.
+    pub fn set_interrupt_line(&mut self, bit: u32, level: bool) {
+        let mask = 1u64 << (8 + bit);
+        if level {
+            self.cop0.cause |= mask;
+        } else {
+            self.cop0.cause &= !mask;
+        }
+    }
+
+    /// Recompute the operating mode after Status was changed directly.
+    pub fn update_mode_public(&mut self) {
+        self.update_mode();
+    }
+
+    /// Recompute mode and addressing width from Status.
+    pub(crate) fn update_mode(&mut self) {
+        let status = self.cop0.status;
+        let exl_erl = status & 0b110 != 0;
+        self.mode = if exl_erl {
+            Mode::Kernel
+        } else {
+            match (status >> 3) & 3 {
+                0 => Mode::Kernel,
+                1 => Mode::Supervisor,
+                _ => Mode::User,
+            }
+        };
+        self.reverse_endian = self.mode == Mode::User && status & (1 << 25) != 0;
+        self.addr64 = match self.mode {
+            Mode::Kernel => status & (1 << 7) != 0,
+            Mode::Supervisor => status & (1 << 6) != 0,
+            Mode::User => status & (1 << 5) != 0,
+        };
+    }
+
+    /// 64-bit operations are allowed in kernel mode or with 64-bit addressing.
+    #[inline]
+    pub(crate) fn allow64(&self) -> bool {
+        self.mode == Mode::Kernel || self.addr64
+    }
+
+    /// Execute one instruction (or take one interrupt). Returns PClocks used.
+    pub fn step(&mut self) -> u32 {
+        let start = self.cycles;
+        self.exception_raised = false;
+        self.cur_pc = self.pc;
+        self.cur_in_delay = self.next_in_delay;
+
+        if self.cop0.interrupt_ready() {
+            self.cycles += 1;
+            self.raise(exc::INT);
+        } else {
+            // Advance the pipeline before executing: branches overwrite next_pc.
+            self.pc = self.next_pc;
+            self.next_pc = self.next_pc.wrapping_add(4);
+            self.next_in_delay = false;
+            self.cycles += 1;
+
+            if self.cur_pc & 3 != 0 {
+                self.set_bad_vaddr(self.cur_pc);
+                self.raise(exc::ADEL);
+            } else if let Some(paddr) = self.translate(self.cur_pc, Access::Fetch) {
+                let paddr = if self.reverse_endian {
+                    paddr ^ 4
+                } else {
+                    paddr
+                };
+                let instr = if self.cached {
+                    self.icache_fetch(self.cur_pc, paddr)
+                } else {
+                    self.bus.read_u32(paddr)
+                };
+                self.execute(instr);
+                self.gpr[0] = 0;
+            }
+        }
+
+        self.cop0.tick_random();
+        let elapsed = self.cycles - start;
+        self.advance_count(elapsed);
+        elapsed as u32
+    }
+
+    /// Advance Count by `pclocks / 2` and raise the timer interrupt when it
+    /// reaches Compare.
+    fn advance_count(&mut self, pclocks: u64) {
+        let total = pclocks + self.count_half as u64;
+        self.count_half = total & 1 != 0;
+        let ticks = total >> 1;
+        if ticks == 0 {
+            return;
+        }
+        let count = self.cop0.count;
+        let remaining = self.cop0.compare.wrapping_sub(count).wrapping_sub(1) as u64 + 1;
+        if ticks >= remaining {
+            self.cop0.cause |= 1 << 15;
+        }
+        self.cop0.count = count.wrapping_add(ticks as u32);
+    }
+
+    /// Add extra pipeline clocks for multi-cycle operations.
+    #[inline]
+    pub(crate) fn stall(&mut self, pclocks: u64) {
+        self.cycles += pclocks;
+    }
+
+    // ------------------------------------------------------------------
+    // Branch helpers (called while executing the branch instruction)
+    // ------------------------------------------------------------------
+
+    /// Address of the delay slot of the executing instruction.
+    #[inline]
+    pub(crate) fn delay_slot_pc(&self) -> u64 {
+        self.cur_pc.wrapping_add(4)
+    }
+
+    /// Return address written by JAL/JALR/BxxAL: the address after the
+    /// instruction that will execute next. Normally `cur_pc + 8`, but inside
+    /// a delay slot it is the outer branch target + 4.
+    #[inline]
+    pub(crate) fn link_address(&self) -> u64 {
+        self.pc.wrapping_add(4)
+    }
+
+    #[inline]
+    pub(crate) fn branch(&mut self, target: u64) {
+        self.next_pc = target;
+        self.next_in_delay = true;
+    }
+
+    #[inline]
+    pub(crate) fn no_branch(&mut self) {
+        self.next_in_delay = true;
+    }
+
+    /// Branch-likely not taken: the delay slot is nullified.
+    #[inline]
+    pub(crate) fn skip_delay_slot(&mut self) {
+        self.pc = self.next_pc;
+        self.next_pc = self.next_pc.wrapping_add(4);
+        self.next_in_delay = false;
+    }
+
+    // ------------------------------------------------------------------
+    // Exceptions
+    // ------------------------------------------------------------------
+
+    pub(crate) fn raise(&mut self, code: u32) {
+        self.raise_full(code, 0, false);
+    }
+
+    pub(crate) fn raise_cop_unusable(&mut self, cop: u32) {
+        self.raise_full(exc::CPU, cop, false);
+    }
+
+    /// Take an exception for the current instruction.
+    pub(crate) fn raise_full(&mut self, code: u32, coprocessor: u32, tlb_refill: bool) {
+        let status = self.cop0.status;
+        let exl = status & 2 != 0;
+        let bev = status & (1 << 22) != 0;
+        let base: u64 = if bev {
+            0xFFFF_FFFF_BFC0_0200
+        } else {
+            0xFFFF_FFFF_8000_0000
+        };
+        let offset = if tlb_refill && !exl {
+            if self.addr64 {
+                0x080
+            } else {
+                0x000
+            }
+        } else {
+            0x180
+        };
+
+        if !exl {
+            let bd = self.cur_in_delay;
+            self.cop0.epc = if bd {
+                self.cur_pc.wrapping_sub(4)
+            } else {
+                self.cur_pc
+            };
+            if bd {
+                self.cop0.cause |= 1 << 31;
+            } else {
+                self.cop0.cause &= !(1 << 31);
+            }
+            self.cop0.status |= 2;
+        }
+        self.cop0.cause = (self.cop0.cause & !0x3000_007C)
+            | ((code as u64 & 0x1F) << 2)
+            | ((coprocessor as u64 & 3) << 28);
+
+        self.set_pc(base + offset);
+        self.exception_raised = true;
+        self.update_mode();
+    }
+
+    /// Record the faulting address of an address/TLB exception.
+    pub(crate) fn set_bad_vaddr(&mut self, vaddr: u64) {
+        self.cop0.badvaddr = vaddr;
+        self.cop0.set_entryhi_vpn(vaddr);
+        self.cop0.set_context_badvpn(vaddr);
+    }
+
+    // ------------------------------------------------------------------
+    // Address translation
+    // ------------------------------------------------------------------
+
+    /// Translate `vaddr` for `access`, raising the appropriate exception on
+    /// failure. Alignment is checked by the callers.
+    pub(crate) fn translate(&mut self, vaddr: u64, access: Access) -> Option<u32> {
+        // Fast path: kernel mode KSEG0/KSEG1 (the overwhelming majority).
+        if (0xFFFF_FFFF_8000_0000..=0xFFFF_FFFF_BFFF_FFFF).contains(&vaddr)
+            && self.mode == Mode::Kernel
+        {
+            self.cached = vaddr & 0x2000_0000 == 0 && self.kseg0_cached();
+            return Some(vaddr as u32 & 0x1FFF_FFFF);
+        }
+        match self.segment(vaddr) {
+            Segment::Direct(paddr, cached) => {
+                self.cached = cached;
+                Some(paddr)
+            }
+            Segment::Mapped => {
+                let asid = self.cop0.entryhi as u8;
+                match self.tlb.lookup_mut(vaddr, asid) {
+                    tlb::Lookup::Hit {
+                        paddr,
+                        dirty,
+                        cached,
+                    } => {
+                        if access == Access::Store && !dirty {
+                            self.set_bad_vaddr(vaddr);
+                            self.raise(exc::MOD);
+                            None
+                        } else {
+                            self.cached = cached;
+                            Some(paddr)
+                        }
+                    }
+                    tlb::Lookup::Invalid => {
+                        self.set_bad_vaddr(vaddr);
+                        let code = if access == Access::Store {
+                            exc::TLBS
+                        } else {
+                            exc::TLBL
+                        };
+                        self.raise(code);
+                        None
+                    }
+                    tlb::Lookup::Miss => {
+                        self.set_bad_vaddr(vaddr);
+                        let code = if access == Access::Store {
+                            exc::TLBS
+                        } else {
+                            exc::TLBL
+                        };
+                        self.raise_full(code, 0, true);
+                        None
+                    }
+                }
+            }
+            Segment::Invalid => {
+                self.set_bad_vaddr(vaddr);
+                self.raise(if access == Access::Store {
+                    exc::ADES
+                } else {
+                    exc::ADEL
+                });
+                None
+            }
+        }
+    }
+
+    /// Translate without side effects (for debuggers). Returns `None` if the
+    /// address is not mapped.
+    pub fn translate_debug(&self, vaddr: u64) -> Option<u32> {
+        match self.segment(vaddr) {
+            Segment::Direct(p, _) => Some(p),
+            Segment::Mapped => match self.tlb.lookup(vaddr, self.cop0.entryhi as u8) {
+                tlb::Lookup::Hit { paddr, .. } => Some(paddr),
+                _ => None,
+            },
+            Segment::Invalid => None,
+        }
+    }
+
+    fn segment(&self, vaddr: u64) -> Segment {
+        if !self.addr64 {
+            // 32-bit addressing: the address must be a sign-extended 32-bit value.
+            if vaddr as i32 as i64 as u64 != vaddr {
+                return Segment::Invalid;
+            }
+            let v = vaddr as u32;
+            return match self.mode {
+                Mode::Kernel => match v {
+                    0x0000_0000..=0x7FFF_FFFF => Segment::Mapped,
+                    0x8000_0000..=0x9FFF_FFFF => {
+                        Segment::Direct(v & 0x1FFF_FFFF, self.kseg0_cached())
+                    }
+                    0xA000_0000..=0xBFFF_FFFF => Segment::Direct(v & 0x1FFF_FFFF, false),
+                    _ => Segment::Mapped,
+                },
+                Mode::Supervisor => match v {
+                    0x0000_0000..=0x7FFF_FFFF => Segment::Mapped,
+                    0xC000_0000..=0xDFFF_FFFF => Segment::Mapped,
+                    _ => Segment::Invalid,
+                },
+                Mode::User => match v {
+                    0x0000_0000..=0x7FFF_FFFF => Segment::Mapped,
+                    _ => Segment::Invalid,
+                },
+            };
+        }
+        match self.mode {
+            Mode::Kernel => match vaddr {
+                0x0000_0000_0000_0000..=0x0000_00FF_FFFF_FFFF => Segment::Mapped,
+                0x4000_0000_0000_0000..=0x4000_00FF_FFFF_FFFF => Segment::Mapped,
+                0x8000_0000_0000_0000..=0xBFFF_FFFF_FFFF_FFFF => {
+                    // xkphys: bits 58..32 must be zero (cache attribute in 61..59)
+                    if vaddr & 0x07FF_FFFF_0000_0000 == 0 {
+                        Segment::Direct(vaddr as u32, (vaddr >> 59) & 7 != 2)
+                    } else {
+                        Segment::Invalid
+                    }
+                }
+                0xC000_0000_0000_0000..=0xC000_00FF_7FFF_FFFF => Segment::Mapped,
+                0xFFFF_FFFF_8000_0000..=0xFFFF_FFFF_9FFF_FFFF => {
+                    Segment::Direct(vaddr as u32 & 0x1FFF_FFFF, self.kseg0_cached())
+                }
+                0xFFFF_FFFF_A000_0000..=0xFFFF_FFFF_BFFF_FFFF => {
+                    Segment::Direct(vaddr as u32 & 0x1FFF_FFFF, false)
+                }
+                0xFFFF_FFFF_C000_0000..=0xFFFF_FFFF_FFFF_FFFF => Segment::Mapped,
+                _ => Segment::Invalid,
+            },
+            Mode::Supervisor => match vaddr {
+                0x0000_0000_0000_0000..=0x0000_00FF_FFFF_FFFF => Segment::Mapped,
+                0x4000_0000_0000_0000..=0x4000_00FF_FFFF_FFFF => Segment::Mapped,
+                0xFFFF_FFFF_C000_0000..=0xFFFF_FFFF_DFFF_FFFF => Segment::Mapped,
+                _ => Segment::Invalid,
+            },
+            Mode::User => match vaddr {
+                0x0000_0000_0000_0000..=0x0000_00FF_FFFF_FFFF => Segment::Mapped,
+                _ => Segment::Invalid,
+            },
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Data memory access
+    // ------------------------------------------------------------------
+
+    /// Check alignment and translate a data address.
+    fn data_paddr(&mut self, vaddr: u64, size: u64, access: Access) -> Option<u32> {
+        if vaddr & (size - 1) != 0 || (!self.addr64 && vaddr as i32 as i64 as u64 != vaddr) {
+            self.set_bad_vaddr(vaddr);
+            self.raise(if access == Access::Store {
+                exc::ADES
+            } else {
+                exc::ADEL
+            });
+            return None;
+        }
+        self.translate(vaddr, access)
+    }
+
+    pub(crate) fn load_u8(&mut self, vaddr: u64) -> Option<u8> {
+        let x = self.re_xor(1);
+        self.load_u8_x(vaddr, x)
+    }
+
+    /// Load with an explicit physical address XOR (reverse-endian lanes).
+    pub(crate) fn load_u8_x(&mut self, vaddr: u64, xor: u32) -> Option<u8> {
+        let p = self.data_paddr(vaddr, 1, Access::Load)? ^ xor;
+        Some(if self.cached {
+            let l = self.dcache_line(vaddr, p);
+            let o = (p & 15) as usize;
+            u8::from_be_bytes(self.dcache.lines[l].bytes[o..o + 1].try_into().unwrap())
+        } else {
+            self.bus.read_u8(p)
+        })
+    }
+
+    pub(crate) fn load_u16(&mut self, vaddr: u64) -> Option<u16> {
+        let x = self.re_xor(2);
+        self.load_u16_x(vaddr, x)
+    }
+
+    /// Load with an explicit physical address XOR (reverse-endian lanes).
+    pub(crate) fn load_u16_x(&mut self, vaddr: u64, xor: u32) -> Option<u16> {
+        let p = self.data_paddr(vaddr, 2, Access::Load)? ^ xor;
+        Some(if self.cached {
+            let l = self.dcache_line(vaddr, p);
+            let o = (p & 15) as usize;
+            u16::from_be_bytes(self.dcache.lines[l].bytes[o..o + 2].try_into().unwrap())
+        } else {
+            self.bus.read_u16(p)
+        })
+    }
+
+    pub(crate) fn load_u32(&mut self, vaddr: u64) -> Option<u32> {
+        let x = self.re_xor(4);
+        self.load_u32_x(vaddr, x)
+    }
+
+    /// Load with an explicit physical address XOR (reverse-endian lanes).
+    pub(crate) fn load_u32_x(&mut self, vaddr: u64, xor: u32) -> Option<u32> {
+        let p = self.data_paddr(vaddr, 4, Access::Load)? ^ xor;
+        Some(if self.cached {
+            let l = self.dcache_line(vaddr, p);
+            let o = (p & 15) as usize;
+            u32::from_be_bytes(self.dcache.lines[l].bytes[o..o + 4].try_into().unwrap())
+        } else {
+            self.bus.read_u32(p)
+        })
+    }
+
+    pub(crate) fn load_u64(&mut self, vaddr: u64) -> Option<u64> {
+        let x = self.re_xor(8);
+        self.load_u64_x(vaddr, x)
+    }
+
+    /// Load with an explicit physical address XOR (reverse-endian lanes).
+    pub(crate) fn load_u64_x(&mut self, vaddr: u64, xor: u32) -> Option<u64> {
+        let p = self.data_paddr(vaddr, 8, Access::Load)? ^ xor;
+        Some(if self.cached {
+            let l = self.dcache_line(vaddr, p);
+            let o = (p & 15) as usize;
+            u64::from_be_bytes(self.dcache.lines[l].bytes[o..o + 8].try_into().unwrap())
+        } else {
+            self.bus.read_u64(p)
+        })
+    }
+
+    /// Store the low bits of register value `reg`.
+    pub(crate) fn store_u8(&mut self, vaddr: u64, reg: u64) -> bool {
+        match self.data_paddr(vaddr, 1, Access::Store) {
+            Some(p) => {
+                let p = p ^ self.re_xor(1);
+                if self.cached {
+                    self.write_data_u8(vaddr, p, reg as u8);
+                } else {
+                    self.bus.write_u8_reg(p, reg);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Store the low bits of register value `reg`.
+    pub(crate) fn store_u16(&mut self, vaddr: u64, reg: u64) -> bool {
+        match self.data_paddr(vaddr, 2, Access::Store) {
+            Some(p) => {
+                let p = p ^ self.re_xor(2);
+                if self.cached {
+                    self.write_data_u16(vaddr, p, reg as u16);
+                } else {
+                    self.bus.write_u16_reg(p, reg);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn store_u32(&mut self, vaddr: u64, v: u32) -> bool {
+        match self.data_paddr(vaddr, 4, Access::Store) {
+            Some(p) => {
+                let p = p ^ self.re_xor(4);
+                self.write_data_u32(vaddr, p, v);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn store_u64(&mut self, vaddr: u64, v: u64) -> bool {
+        match self.data_paddr(vaddr, 8, Access::Store) {
+            Some(p) => {
+                let p = p ^ self.re_xor(8);
+                self.write_data_u64(vaddr, p, v);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Store through the data cache when the last translation was cacheable.
+    pub(crate) fn write_data_u8(&mut self, vaddr: u64, p: u32, v: u8) {
+        if self.cached {
+            self.dcache_store(vaddr, p, &[v]);
+        } else {
+            self.bus.write_u8(p, v);
+        }
+    }
+
+    fn write_data_u16(&mut self, vaddr: u64, p: u32, v: u16) {
+        if self.cached {
+            self.dcache_store(vaddr, p, &v.to_be_bytes());
+        } else {
+            self.bus.write_u16(p, v);
+        }
+    }
+
+    fn write_data_u32(&mut self, vaddr: u64, p: u32, v: u32) {
+        if self.cached {
+            self.dcache_store(vaddr, p, &v.to_be_bytes());
+        } else {
+            self.bus.write_u32(p, v);
+        }
+    }
+
+    fn write_data_u64(&mut self, vaddr: u64, p: u32, v: u64) {
+        if self.cached {
+            self.dcache_store(vaddr, p, &v.to_be_bytes());
+        } else {
+            self.bus.write_u64(p, v);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Caches
+    // ------------------------------------------------------------------
+
+    /// Address XOR applied to an access of `size` bytes in reverse-endian
+    /// mode (the VR4300 bus is 64 bits wide).
+    #[inline]
+    pub(crate) fn re_xor(&self, size: u32) -> u32 {
+        if self.reverse_endian {
+            (8 - size) & 7
+        } else {
+            0
+        }
+    }
+
+    /// KSEG0 cacheability from Config.K0.
+    #[inline]
+    fn kseg0_cached(&self) -> bool {
+        self.cop0.config & 7 != 2
+    }
+
+    /// Fetch an instruction word through the instruction cache.
+    fn icache_fetch(&mut self, vaddr: u64, paddr: u32) -> u32 {
+        let idx = ICache::index(vaddr);
+        if !self.icache.lines[idx].hit(paddr) {
+            self.icache_fill(idx, paddr);
+        }
+        self.icache.lines[idx].words[(paddr >> 2) as usize & 7]
+    }
+
+    fn icache_fill(&mut self, idx: usize, paddr: u32) {
+        // TODO: Model the exact miss penalty (ares uses ~48 PClocks).
+        let tag = cache::tag_of(paddr);
+        let base = ICache::line_addr(idx, tag);
+        let mut words = [0u32; 8];
+        for (n, w) in words.iter_mut().enumerate() {
+            *w = self.bus.read_u32(base + 4 * n as u32);
+        }
+        let line = &mut self.icache.lines[idx];
+        line.tag = tag;
+        line.valid = true;
+        line.words = words;
+    }
+
+    fn icache_writeback(&mut self, idx: usize) {
+        let line = self.icache.lines[idx];
+        let base = ICache::line_addr(idx, line.tag);
+        for (n, w) in line.words.iter().enumerate() {
+            self.bus.write_u32(base + 4 * n as u32, *w);
+        }
+    }
+
+    /// Make the data cache line for `vaddr`/`paddr` resident (writing back a
+    /// dirty victim) and return its index.
+    fn dcache_line(&mut self, vaddr: u64, paddr: u32) -> usize {
+        let idx = DCache::index(vaddr);
+        if !self.dcache.lines[idx].hit(paddr) {
+            if self.dcache.lines[idx].valid && self.dcache.lines[idx].dirty {
+                self.dcache_writeback(idx);
+            }
+            self.dcache_fill(idx, paddr);
+        }
+        idx
+    }
+
+    fn dcache_fill(&mut self, idx: usize, paddr: u32) {
+        let tag = cache::tag_of(paddr);
+        let base = DCache::line_addr(idx, tag);
+        let mut bytes = [0u8; 16];
+        for n in 0..4 {
+            let w = self.bus.read_u32(base + 4 * n as u32);
+            bytes[4 * n..4 * n + 4].copy_from_slice(&w.to_be_bytes());
+        }
+        let line = &mut self.dcache.lines[idx];
+        line.tag = tag;
+        line.valid = true;
+        line.dirty = false;
+        line.bytes = bytes;
+    }
+
+    fn dcache_writeback(&mut self, idx: usize) {
+        let line = self.dcache.lines[idx];
+        let base = DCache::line_addr(idx, line.tag);
+        for n in 0..4 {
+            let w = u32::from_be_bytes(line.bytes[4 * n..4 * n + 4].try_into().unwrap());
+            self.bus.write_u32(base + 4 * n as u32, w);
+        }
+    }
+
+    fn dcache_store(&mut self, vaddr: u64, paddr: u32, data: &[u8]) {
+        let idx = self.dcache_line(vaddr, paddr);
+        let o = (paddr & 15) as usize;
+        let line = &mut self.dcache.lines[idx];
+        line.bytes[o..o + data.len()].copy_from_slice(data);
+        line.dirty = true;
+    }
+
+    /// Write back every dirty data cache line (e.g. before saving state or
+    /// when a debugger wants RAM to reflect the CPU's view).
+    pub fn flush_dcache(&mut self) {
+        for idx in 0..512 {
+            if self.dcache.lines[idx].valid && self.dcache.lines[idx].dirty {
+                self.dcache_writeback(idx);
+                self.dcache.lines[idx].dirty = false;
+            }
+        }
+    }
+
+    /// Execute a CACHE operation (`op` = instruction bits 20..16).
+    pub(crate) fn cache_op(&mut self, op: u32, vaddr: u64, paddr: u32) {
+        let tag = cache::tag_of(paddr);
+        match op {
+            0x00 => {
+                // I: index invalidate
+                let l = &mut self.icache.lines[ICache::index(vaddr)];
+                l.tag = tag;
+                l.valid = false;
+            }
+            0x04 => {
+                // I: index load tag
+                let l = self.icache.lines[ICache::index(vaddr)];
+                self.cop0.taglo = cache::tag_lo(l.tag, if l.valid { 2 } else { 0 });
+            }
+            0x08 => {
+                // I: index store tag
+                let taglo = self.cop0.taglo;
+                let l = &mut self.icache.lines[ICache::index(vaddr)];
+                l.tag = cache::tag_from_tag_lo(taglo);
+                l.valid = taglo & 0x80 != 0;
+            }
+            0x10 => {
+                // I: hit invalidate
+                let l = &mut self.icache.lines[ICache::index(vaddr)];
+                if l.hit(paddr) {
+                    l.valid = false;
+                }
+            }
+            0x14 => {
+                // I: fill
+                self.icache_fill(ICache::index(vaddr), paddr);
+            }
+            0x18 => {
+                // I: hit write back
+                let idx = ICache::index(vaddr);
+                if self.icache.lines[idx].hit(paddr) {
+                    self.icache_writeback(idx);
+                }
+            }
+            0x01 => {
+                // D: index write back invalidate
+                let idx = DCache::index(vaddr);
+                let l = self.dcache.lines[idx];
+                if l.valid && l.dirty {
+                    self.dcache_writeback(idx);
+                }
+                let l = &mut self.dcache.lines[idx];
+                if l.valid {
+                    l.tag = tag;
+                }
+                l.valid = false;
+                l.dirty = false;
+            }
+            0x05 => {
+                // D: index load tag
+                let l = self.dcache.lines[DCache::index(vaddr)];
+                self.cop0.taglo = cache::tag_lo(l.tag, if l.valid { 3 } else { 0 });
+            }
+            0x09 => {
+                // D: index store tag
+                let taglo = self.cop0.taglo;
+                let l = &mut self.dcache.lines[DCache::index(vaddr)];
+                l.tag = cache::tag_from_tag_lo(taglo);
+                l.valid = taglo & 0x80 != 0;
+                l.dirty = false;
+            }
+            0x0D => {
+                // D: create dirty exclusive (no fill)
+                let idx = DCache::index(vaddr);
+                let l = self.dcache.lines[idx];
+                if !l.hit(paddr) && l.valid && l.dirty {
+                    self.dcache_writeback(idx);
+                }
+                let l = &mut self.dcache.lines[idx];
+                l.tag = tag;
+                l.valid = true;
+                l.dirty = true;
+            }
+            0x11 => {
+                // D: hit invalidate
+                let l = &mut self.dcache.lines[DCache::index(vaddr)];
+                if l.hit(paddr) {
+                    l.valid = false;
+                    l.dirty = false;
+                }
+            }
+            0x15 | 0x19 => {
+                // D: hit write back (invalidate)
+                let idx = DCache::index(vaddr);
+                if self.dcache.lines[idx].hit(paddr) {
+                    if self.dcache.lines[idx].dirty {
+                        self.dcache_writeback(idx);
+                    }
+                    let l = &mut self.dcache.lines[idx];
+                    l.dirty = false;
+                    if op == 0x15 {
+                        l.valid = false;
+                    }
+                }
+            }
+            _ => {
+                // Secondary cache operations (S/SD) do nothing on the VR4300.
+            }
+        }
+    }
+
+    /// Read a word through the current address translation without side
+    /// effects on CPU state (for debuggers and tracers).
+    pub fn read_u32_debug(&mut self, vaddr: u64) -> Option<u32> {
+        let p = self.translate_debug(vaddr)?;
+        Some(self.bus.read_u32(p))
+    }
+}
+
+enum Segment {
+    /// Unmapped: physical address and cacheability.
+    Direct(u32, bool),
+    Mapped,
+    Invalid,
+}

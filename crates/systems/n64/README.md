@@ -8,15 +8,12 @@ The N64 emulator is a **basic implementation** with functional RDP graphics proc
 
 ### What Works
 
-- ✅ **MIPS R4300i CPU** - Instruction set implementation (with some edge cases not fully implemented - see Known Limitations)
-  - All base instructions (load/store, arithmetic, branch, etc.) - see "Common Pitfalls" section for edge cases
-  - CP0 coprocessor with TLB support
-  - **TLB/MMU** - Full TLB implementation with CP0 integration
-    - TLBWI (Write Indexed), TLBWR (Write Random)
-    - TLBR (Read), TLBP (Probe)
-    - 32-entry TLB with ASID support
-    - Page sizes from 4KB to 16MB
-- ✅ **Memory Bus** - 4MB RDRAM, PIF boot, SP memory, cartridge ROM
+- ✅ **VR4300 CPU** (`emu_core::cpu_vr4300`) - full MIPS III integer unit, precise exceptions, 32-entry TLB, 16 KB I-cache / 8 KB write-back D-cache, FPU with VR4300 semantics. Passes all CPU/TLB/cache/FPU tests in n64-systemtest.
+- ✅ **Memory Bus** - 8MB RDRAM (Expansion Pak), RDRAM/RI register model, MI repeat mode, RCP 32-bit bus write rules, PIF boot, SP memory
+- ✅ **PI** (`pi.rs`) - 16-bit PBUS with bus latch, posted writes, DMA block algorithm and timing; CIC detected from IPL3 CRC
+- ✅ **FlashRAM** (`flashram.rs`) - MX29L1100/1101 command model
+- ✅ **VI** (`vi.rs`) - software scanout to a 640x480 raster (scaling, interlace, half-line interrupts)
+- ✅ **ISViewer** (`isviewer.rs`) - debug text output
 - ✅ **Audio Output** - AI (Audio Interface) with frontend integration
   - DMA transfer from RDRAM to audio buffer
   - 16-bit stereo PCM output at configurable sample rate
@@ -72,14 +69,8 @@ The N64 emulator is a **basic implementation** with functional RDP graphics proc
   - Semaphore register always returns 0 (stub)
   - Signal bits (SIG0-SIG7) not implemented
   - No instruction-level execution (scalar/vector units not emulated)
-- ⏳ **Save System** - No EEPROM, Flash, or Memory Card support:
-  - Cartridge saves not implemented
-  - Controller Pak (memory card) not supported
-  - No persistent storage for game progress
-- ⏳ **CPU Accuracy** - Some edge cases not fully implemented:
-  - Overflow traps not implemented (uses wrapping arithmetic instead)
-  - Memory alignment not validated (assumes properly aligned access)
-  - Cache is direct-mapped only (no full coherency)
+- ⏳ **Save System** - EEPROM, SRAM and FlashRAM; Controller Pak not supported
+- ⏳ **CPU timing** - cache miss penalties and uncached latency not cycle-counted
 
 ### Recent Improvements (January-February 2026)
 
@@ -249,7 +240,11 @@ for pixel in &frame.pixels {
 src/
   ├── lib.rs                    - Public API and System trait impl
   ├── bus.rs                    - Memory bus (RDRAM, PIF, cartridge)
-  ├── cpu.rs                    - MIPS R4300i wrapper
+  ├── cpu.rs                    - VR4300 wrapper (IPL2 HLE)
+  ├── pi.rs                     - Peripheral Interface (PBUS, DMA)
+  ├── flashram.rs               - FlashRAM save chip
+  ├── isviewer.rs               - ISViewer debug output
+  ├── rdram.rs                  - RDRAM chips + RDRAM Interface
   ├── rdp.rs                    - RDP state and display list processor
   ├── rdp_renderer.rs           - Renderer trait definition
   ├── rdp_renderer_opengl.rs    - OpenGL hardware renderer (required)
@@ -262,9 +257,9 @@ src/
 
 ```
 N64System
-  └── N64Cpu (MIPS R4300i)
+  └── N64Cpu (VR4300)
       └── N64Bus
-          ├── RDRAM (4MB)
+          ├── RDRAM (8MB)
           ├── Cartridge ROM
           ├── RDP ──> OpenGLRdpRenderer (required)
           ├── RSP (stub)
@@ -318,17 +313,17 @@ n64.set_frame_cycles(100000); // Increase for better accuracy
 See [User Manual](https://hemulator.56k.guru/user/systems.html#n64-nintendo-64) for the complete list of user-facing limitations.
 
 **Main limitations preventing full game compatibility**:
-1. **Cycle Accuracy** - Uses 50,000 cycles/frame (vs hardware's 1,562,500) for performance; may cause issues with precise timing-dependent games (configurable via `set_frame_cycles()`)
+1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); RCP components are not cycle-accurate
 2. **RDP Incomplete** - Some texture formats missing; blend/combine modes not fully applied to rendering pipeline; performance counters return zeros
 3. **RSP HLE Only** - No instruction-level execution; only F3DEX graphics commands implemented; audio microcode not supported; some less common commands stubbed
-4. **No Save System** - EEPROM, Flash, and Memory Card (Controller Pak) not implemented; games cannot save progress
-5. **CPU Edge Cases** - Overflow traps not implemented (uses wrapping arithmetic); memory alignment not validated; cache is direct-mapped only
+4. **No Controller Pak**
+5. **No RSP LLE** - games that depend on RSP microcode side effects hang (e.g. Donkey Kong 64 during boot)
 
 ## Future Development
 
 ### Critical for Commercial Games
 1. **RSP Microcode Expansion** - Implement audio microcode support and remaining F3DEX commands (matrix modification, fog, clipping)
-2. **Save System** - Implement EEPROM/Flash cartridge saves and Controller Pak (memory card) support
+2. **RSP/RDP LLE** - real RSP interpreter and pixel-accurate software RDP (planned M2/M3)
 3. **RDP Blend/Combine Pipeline** - Apply stored othermode settings to rendering pipeline for advanced graphics effects
 4. **Cycle-Accurate Timing** - Improve timing precision for games that depend on it (optional enhancement - configurable system already in place)
 
@@ -438,6 +433,9 @@ fn test_sign_extension_lw() {
 
 - **Project Documentation**: See [README.md](../../../README.md), [User Manual](https://hemulator.56k.guru/user/systems.html), and [AGENTS.md](../../../AGENTS.md)
 - **RDP Commands**: Documented in `rdp.rs`
+- **Hardware references**: NEC VR4300 User's Manual; [n64brew wiki](https://n64brew.dev/); ares N64 core (ISC licence) as behavioural reference for RDRAM/RI, PI, FlashRAM, VI and VR4300 quirks
+- **Test suites**: [n64-systemtest](https://github.com/lemmy-64/n64-systemtest), [PeterLemon/N64](https://github.com/PeterLemon/N64) (krom)
+- **Headless runner**: `cargo run --release -p emu_n64 --example n64_headless -- <rom> <frames> <out.ppm>` (ISViewer output goes to stdout)
 - **Test ROMs**: See `../../../test_roms/README.md`
 
 ## License

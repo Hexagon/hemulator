@@ -4,7 +4,6 @@
 //! memory inspection, and CPU state tracking.
 
 use crate::N64System;
-use emu_core::cpu_mips_r4300i::MemoryMips;
 use emu_core::debug::{CpuRegister, CpuState, Debugger, DisassembledInstruction, MemoryRegion};
 use emu_core::disasm_mips_r4300i;
 
@@ -20,7 +19,13 @@ impl Debugger for N64System {
 
         for i in 0..length {
             let addr = address.wrapping_add(i as u32);
-            result.push(self.cpu.cpu.memory.read_byte(addr));
+            // Debugger addresses are virtual (sign-extended 32-bit)
+            let vaddr = addr as i32 as i64 as u64;
+            let byte = match self.cpu.cpu.translate_debug(vaddr) {
+                Some(paddr) => self.cpu.cpu.bus.read_byte(paddr),
+                None => 0,
+            };
+            result.push(byte);
         }
 
         Some(result)
@@ -32,8 +37,8 @@ impl Debugger for N64System {
             MemoryRegion::new(
                 "RDRAM",
                 0x00000000,
-                0x003FFFFF,
-                "4MB RDRAM (main system memory)",
+                0x007FFFFF,
+                "8MB RDRAM (4MB + Expansion Pak)",
                 true,
                 true,
             ),
@@ -205,7 +210,8 @@ impl Debugger for N64System {
         state.add_register(CpuRegister::new_64bit("LO", self.cpu.cpu.lo));
 
         // Add CP0 registers (full set of relevant registers)
-        let cp0 = &self.cpu.cpu.cp0;
+        let cop0 = &self.cpu.cpu.cop0;
+        let cp0: Vec<u64> = (0..32).map(|r| cop0.read(r)).collect();
         state.add_register(CpuRegister::new_32bit("Index", cp0[0] as u32));
         state.add_register(CpuRegister::new_32bit("Random", cp0[1] as u32));
         state.add_register(CpuRegister::new_32bit("EntryLo0", cp0[2] as u32));
@@ -252,7 +258,7 @@ mod tests {
         assert!(rdram.is_some());
         let rdram = rdram.unwrap();
         assert_eq!(rdram.start, 0x00000000);
-        assert_eq!(rdram.end, 0x003FFFFF);
+        assert_eq!(rdram.end, 0x007FFFFF);
         assert!(rdram.readable);
         assert!(rdram.writable);
 

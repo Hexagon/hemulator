@@ -2,40 +2,36 @@
 
 use crate::ai::AudioInterface;
 use crate::cartridge::Cartridge;
+use crate::flashram::{FlashRam, MX29L1101};
+use crate::isviewer::IsViewer;
 use crate::mi::MipsInterface;
+use crate::pi::{PeripheralInterface, PiHost};
 use crate::pif::Pif;
 use crate::rdp::Rdp;
+use crate::rdram::RdramInterface;
 use crate::rsp::Rsp;
-use crate::tlb::Tlb;
 use crate::vi::VideoInterface;
 use crate::N64Error;
-use emu_core::cpu_mips_r4300i::MemoryMips;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::types::Frame;
 
-/// Macronix MX29L1100 FlashRAM operating mode.
-///
-/// The FlashRAM uses a command-register protocol: the game writes a command
-/// byte (in the most-significant byte of a 32-bit word) to address 0x08000000,
-/// which transitions the chip between these modes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FlashRamMode {
-    /// Normal read-array mode (default after reset/power-on)
-    Read,
-    /// Status-register mode: reads return the 32-bit status word
-    Status,
-    /// Erase mode: waiting for the 0x78 confirm write to erase the sector
-    Erase,
-    /// Page-write mode: subsequent byte/word writes go into flash data
-    Write,
-}
-
-/// FlashRAM sector size in bytes (Macronix MX29L1100 uses 128-byte pages)
-const FLASH_SECTOR_SIZE: usize = 128;
+/// RDRAM size: 4 MiB on the main board plus the 4 MiB Expansion Pak, which
+/// is always inserted (several games require it and none break with it).
+pub const RDRAM_SIZE: usize = 8 * 1024 * 1024;
 
 /// CPU cycles to delay the SI DMA completion interrupt.
 /// On real hardware SI DMA takes ~8 µs; at 93.75 MHz that is ~750 cycles.
 const SI_DMA_DELAY_CYCLES: u32 = 750;
+
+/// Device on the PI bus selected by the last address cycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PiTarget {
+    None,
+    Rom(u32),
+    Sram(u32),
+    Flash,
+    IsViewer,
+}
 
 /// N64 memory bus
 pub struct N64Bus {
@@ -45,19 +41,12 @@ pub struct N64Bus {
     pif: Pif,
     /// Cartridge (optional)
     cartridge: Option<Cartridge>,
-    /// Cartridge save storage (32 KB for SRAM, 128 KB for FlashRAM).
-    /// Named `cart_save` because it holds both SRAM and the FlashRAM data;
-    /// the two are physically different chips — access is dispatched through
-    /// `save_is_flashram` so the correct protocol is applied.
-    cart_save: Option<Vec<u8>>,
-    /// True when `cart_save` holds FlashRAM data; false for plain SRAM.
-    save_is_flashram: bool,
-    /// Current FlashRAM operating mode (only valid when `save_is_flashram`).
-    flashram_mode: FlashRamMode,
-    /// Sector start offset for a pending erase operation (set by the 0x4B command).
-    flashram_erase_offset: usize,
-    /// Current write position within the flash data buffer (advances per write in Write mode).
-    flashram_write_offset: usize,
+    /// Cartridge SRAM (PI domain 2), when the cartridge has one.
+    sram: Option<Vec<u8>>,
+    /// Cartridge FlashRAM (PI domain 2), when the cartridge has one.
+    flash: Option<FlashRam>,
+    /// Device selected by the last PI bus address cycle.
+    pi_target: PiTarget,
     /// RDP (Reality Display Processor)
     rdp: Rdp,
     /// RSP (Reality Signal Processor)
@@ -68,13 +57,10 @@ pub struct N64Bus {
     mi: MipsInterface,
     /// AI (Audio Interface)
     ai: AudioInterface,
-    /// TLB (Translation Lookaside Buffer)
-    tlb: Tlb,
     /// Entry point from ROM header (set during cartridge load)
     entry_point: Option<u64>,
-    /// PI DMA addresses
-    pi_dram_addr: u32,
-    pi_cart_addr: u32,
+    /// PI (cartridge bus interface)
+    pi: PeripheralInterface,
     /// SI DMA address
     si_dram_addr: u32,
     /// Remaining CPU cycles before the pending SI DMA interrupt fires.
@@ -83,6 +69,10 @@ pub struct N64Bus {
     si_pending_cycles: u32,
     /// CIC seed (detected from ROM header, used for IPL3 register init)
     cic_seed: u8,
+    /// IS-Viewer 64 debug console (cartridge domain 1, 0x13FF0000)
+    isviewer: IsViewer,
+    /// RDRAM Interface and RDRAM chip registers
+    ri: RdramInterface,
 }
 
 impl N64Bus {
@@ -92,26 +82,24 @@ impl N64Bus {
         let rdp = Rdp::new(gl)?;
 
         let mut bus = Self {
-            rdram: vec![0; 4 * 1024 * 1024], // 4MB
+            rdram: vec![0; RDRAM_SIZE],
             pif: Pif::new(),
             cartridge: None,
-            cart_save: None,
-            save_is_flashram: false,
-            flashram_mode: FlashRamMode::Read,
-            flashram_erase_offset: 0,
-            flashram_write_offset: 0,
+            sram: None,
+            flash: None,
+            pi_target: PiTarget::None,
             rdp,
             rsp: Rsp::new(),
             vi: VideoInterface::new(),
             mi: MipsInterface::new(),
             ai: AudioInterface::new(),
-            tlb: Tlb::new(),
             entry_point: None,
-            pi_dram_addr: 0,
-            pi_cart_addr: 0,
+            pi: PeripheralInterface::new(),
             si_dram_addr: 0,
             si_pending_cycles: 0,
             cic_seed: 0,
+            isviewer: IsViewer::new(),
+            ri: RdramInterface::new(RDRAM_SIZE),
         };
 
         // Initialize PIF ROM
@@ -129,26 +117,24 @@ impl N64Bus {
         let rdp = Rdp::with_renderer(Box::new(SoftwareRdpRenderer::new(320, 240)));
 
         let mut bus = Self {
-            rdram: vec![0; 4 * 1024 * 1024],
+            rdram: vec![0; RDRAM_SIZE],
             pif: Pif::new(),
             cartridge: None,
-            cart_save: None,
-            save_is_flashram: false,
-            flashram_mode: FlashRamMode::Read,
-            flashram_erase_offset: 0,
-            flashram_write_offset: 0,
+            sram: None,
+            flash: None,
+            pi_target: PiTarget::None,
             rdp,
             rsp: Rsp::new(),
             vi: VideoInterface::new(),
             mi: MipsInterface::new(),
             ai: AudioInterface::new(),
-            tlb: Tlb::new(),
             entry_point: None,
-            pi_dram_addr: 0,
-            pi_cart_addr: 0,
+            pi: PeripheralInterface::new(),
             si_dram_addr: 0,
             si_pending_cycles: 0,
             cic_seed: 0,
+            isviewer: IsViewer::new(),
+            ri: RdramInterface::new(RDRAM_SIZE),
         };
         bus.pif.init_rom();
         bus
@@ -178,6 +164,12 @@ impl N64Bus {
     /// `MI_INTR_SI` exactly once when it reaches zero.  Should be called once
     /// per CPU instruction from the main execution loop.
     pub fn tick_si(&mut self, cycles: u32) {
+        if self.pi.tick(cycles) {
+            self.mi.set_interrupt(crate::mi::MI_INTR_PI);
+        }
+        if let Some(f) = &mut self.flash {
+            f.tick(cycles);
+        }
         if self.si_pending_cycles > 0 {
             if cycles >= self.si_pending_cycles {
                 self.si_pending_cycles = 0;
@@ -217,8 +209,26 @@ impl N64Bus {
         }
 
         // Detect CIC type and set up PIF RAM with the seed
-        let cic_seed = crate::pif::Pif::detect_cic_seed(&rom_data);
+        let (cic, cic_seed) = crate::pif::Pif::detect_cic(&rom_data);
         self.cic_seed = cic_seed;
+        if cic == 6105 {
+            // IPL2 runs from SP IMEM and leaves its code there; the CIC-6105
+            // IPL3 includes these words in its checksum. Values as left by
+            // real hardware (also used by ares/mupen64plus PIF HLE).
+            const IPL2_IMEM: [u32; 8] = [
+                0x3C0D_BFC0,
+                0x8DA8_07FC,
+                0x25AD_07C0,
+                0x3108_0080,
+                0x5500_FFFC,
+                0x3C0D_BFC0,
+                0x8DA8_0024,
+                0x3C0B_B000,
+            ];
+            for (i, w) in IPL2_IMEM.iter().enumerate() {
+                self.rsp.write_imem_word(4 * i as u32, *w);
+            }
+        }
         self.pif.setup_boot(cic_seed);
 
         log(LogCategory::Bus, LogLevel::Info, || {
@@ -234,6 +244,9 @@ impl N64Bus {
                 entry_point
             )
         });
+
+        self.isviewer.reset();
+        self.pi = PeripheralInterface::new();
 
         // Store the entry point for CPU reset
         self.cartridge = Some(cart);
@@ -252,12 +265,9 @@ impl N64Bus {
         use crate::cartridge::SaveType;
         use crate::pif::EepromType;
 
-        // Reset any existing save storage and FlashRAM state machine
-        self.cart_save = None;
-        self.save_is_flashram = false;
-        self.flashram_mode = FlashRamMode::Read;
-        self.flashram_erase_offset = 0;
-        self.flashram_write_offset = 0;
+        // Reset any existing save storage
+        self.sram = None;
+        self.flash = None;
         self.pif.set_eeprom_type(EepromType::None);
 
         match save_type {
@@ -270,16 +280,11 @@ impl N64Bus {
             }
             SaveType::Sram => {
                 // 32 KB SRAM, initialised to all-0xFF (blank)
-                self.cart_save = Some(vec![0xFF; 32768]);
-                self.save_is_flashram = false;
+                self.sram = Some(vec![0xFF; 32768]);
             }
             SaveType::FlashRam => {
-                // 128 KB FlashRAM (Macronix MX29L1100), initialised to all-0xFF (blank).
-                // Uses the Macronix command protocol: erase/write commands are
-                // dispatched through the write handlers.
-                self.cart_save = Some(vec![0xFF; 131072]);
-                self.save_is_flashram = true;
-                self.flashram_mode = FlashRamMode::Read;
+                // 128 KB FlashRAM, blank (all 0xFF).
+                self.flash = Some(FlashRam::new(MX29L1101));
             }
         }
     }
@@ -288,8 +293,11 @@ impl N64Bus {
     ///
     /// Returns `None` when no save storage is configured for the current cartridge.
     pub fn get_save_data(&self) -> Option<Vec<u8>> {
-        if let Some(ref buf) = self.cart_save {
+        if let Some(ref buf) = self.sram {
             return Some(buf.clone());
+        }
+        if let Some(ref f) = self.flash {
+            return Some(f.data.clone());
         }
         self.pif.save_eeprom()
     }
@@ -301,7 +309,12 @@ impl N64Bus {
     /// underlying error occurs (e.g. EEPROM type not set).
     pub fn set_save_data(&mut self, data: Vec<u8>) -> Result<(), String> {
         // SRAM / FlashRAM
-        if let Some(ref mut buf) = self.cart_save {
+        let buf = match (&mut self.sram, &mut self.flash) {
+            (Some(b), _) => Some(b),
+            (None, Some(f)) => Some(&mut f.data),
+            _ => None,
+        };
+        if let Some(buf) = buf {
             if data.len() != buf.len() {
                 return Err(format!(
                     "Save data size mismatch: expected {} bytes, got {}",
@@ -345,204 +358,10 @@ impl N64Bus {
         self.cic_seed
     }
 
-    // -----------------------------------------------------------------------
-    // FlashRAM (Macronix MX29L1100) command protocol
-    // -----------------------------------------------------------------------
-
-    /// Process a 32-bit word write that targets the FlashRAM address space.
-    ///
-    /// The Macronix MX29L1100 uses a command-register protocol:
-    /// - Writes to offset 0x00000 with a known command byte (MSB) transition the state machine.
-    /// - In Write mode, every word write is stored at the advancing write pointer.
-    /// - In Erase mode, a 0x78 confirmation write erases the sector selected by the prior 0x4B command.
-    ///
-    /// Reference: Macronix MX29L1100 data sheet; ares N64 FlashRAM implementation.
-    fn flashram_write_word(&mut self, offset: usize, val: u32) {
-        let command = (val >> 24) as u8;
-
-        match self.flashram_mode {
-            FlashRamMode::Erase => {
-                // In Erase mode the next write with command 0x78 triggers the sector erase
-                if command == 0x78 {
-                    if let Some(ref mut flash) = self.cart_save {
-                        let start = self.flashram_erase_offset;
-                        let end = (start + FLASH_SECTOR_SIZE).min(flash.len());
-                        flash[start..end].fill(0xFF);
-                        log(LogCategory::Bus, LogLevel::Info, || {
-                            format!(
-                                "N64 FlashRAM: Erased sector at offset 0x{:05X} ({}B)",
-                                start, FLASH_SECTOR_SIZE
-                            )
-                        });
-                    }
-                    self.flashram_mode = FlashRamMode::Read;
-                } else {
-                    // Any other command at offset 0 in Erase mode is treated as a new command
-                    self.flashram_mode = FlashRamMode::Read;
-                    self.flashram_handle_command(offset, command, val);
-                }
-            }
-            FlashRamMode::Write => {
-                // In Write mode, writes at offset 0 are commands (state machine transitions);
-                // writes at any other offset store data at the advancing write pointer.
-                if offset == 0 {
-                    self.flashram_handle_command(offset, command, val);
-                } else if let Some(ref mut flash) = self.cart_save {
-                    let dst = self.flashram_write_offset;
-                    if dst + 3 < flash.len() {
-                        let bytes = val.to_be_bytes();
-                        flash[dst] = bytes[0];
-                        flash[dst + 1] = bytes[1];
-                        flash[dst + 2] = bytes[2];
-                        flash[dst + 3] = bytes[3];
-                    }
-                    self.flashram_write_offset = self.flashram_write_offset.wrapping_add(4);
-                }
-            }
-            FlashRamMode::Read | FlashRamMode::Status => {
-                // In Read/Status mode, writes at offset 0 are commands
-                if offset == 0 {
-                    self.flashram_handle_command(offset, command, val);
-                }
-                // Writes to other offsets in Read/Status mode are ignored
-            }
-        }
-    }
-
-    /// Process a FlashRAM command byte.
-    fn flashram_handle_command(&mut self, _offset: usize, command: u8, val: u32) {
-        match command {
-            0x4B => {
-                // Set erase offset + enter Erase mode.
-                // Low 16 bits of the word hold the sector index; multiplied by sector
-                // size (128 bytes) to get the byte offset within flash storage.
-                let sector_index = (val & 0xFFFF) as usize;
-                self.flashram_erase_offset = sector_index * FLASH_SECTOR_SIZE;
-                self.flashram_mode = FlashRamMode::Erase;
-                log(LogCategory::Bus, LogLevel::Debug, || {
-                    format!(
-                        "N64 FlashRAM: CMD 0x4B — erase mode, sector={} (offset 0x{:05X})",
-                        sector_index, self.flashram_erase_offset
-                    )
-                });
-            }
-            0x78 => {
-                // Erase entire chip
-                if let Some(ref mut flash) = self.cart_save {
-                    flash.fill(0xFF);
-                    log(LogCategory::Bus, LogLevel::Info, || {
-                        "N64 FlashRAM: CMD 0x78 — chip erase".to_string()
-                    });
-                }
-                self.flashram_mode = FlashRamMode::Read;
-            }
-            0xA0 | 0xE1 => {
-                // Enter Write mode.
-                // Low 16 bits encode the write start position as a word (4-byte) index;
-                // multiply by 4 to get the byte offset within flash storage.
-                let byte_offset = ((val & 0x0000_FFFF) as usize) * 4;
-                self.flashram_write_offset = byte_offset;
-                self.flashram_mode = FlashRamMode::Write;
-                log(LogCategory::Bus, LogLevel::Debug, || {
-                    format!(
-                        "N64 FlashRAM: CMD 0x{:02X} — write mode, offset 0x{:05X}",
-                        command, byte_offset
-                    )
-                });
-            }
-            0xB4 | 0xFF => {
-                // Enter Read (array) mode
-                self.flashram_mode = FlashRamMode::Read;
-                log(LogCategory::Bus, LogLevel::Debug, || {
-                    format!("N64 FlashRAM: CMD 0x{:02X} — read mode", command)
-                });
-            }
-            0xD2 => {
-                // Enter Status mode
-                self.flashram_mode = FlashRamMode::Status;
-                log(LogCategory::Bus, LogLevel::Debug, || {
-                    "N64 FlashRAM: CMD 0xD2 — status mode".to_string()
-                });
-            }
-            0xC2 => {
-                // Page write: set write address and stay in Write mode
-                let byte_offset = ((val & 0x0000_FFFF) as usize) * FLASH_SECTOR_SIZE;
-                self.flashram_write_offset = byte_offset;
-                self.flashram_mode = FlashRamMode::Write;
-                log(LogCategory::Bus, LogLevel::Debug, || {
-                    format!(
-                        "N64 FlashRAM: CMD 0xC2 — page write offset 0x{:05X}",
-                        byte_offset
-                    )
-                });
-            }
-            _ => {
-                log(LogCategory::Stubs, LogLevel::Debug, || {
-                    format!(
-                        "N64 FlashRAM: Unknown command 0x{:02X} (word=0x{:08X})",
-                        command, val
-                    )
-                });
-            }
-        }
-    }
-
-    /// Process a 32-bit word read from the FlashRAM address space.
-    fn flashram_read_word(&self, offset: usize) -> u32 {
-        match self.flashram_mode {
-            FlashRamMode::Status => {
-                // Status word: 0x11118001 = ready, no error, page written
-                // Bit meanings: [31:28]=0x1 silicon ID, [27:16]=0x111 device type,
-                //               [15:0]=0x8001 ready | no error
-                if offset == 0 {
-                    0x1111_8001
-                } else {
-                    0x0000_0000
-                }
-            }
-            FlashRamMode::Read | FlashRamMode::Erase | FlashRamMode::Write => {
-                if let Some(ref flash) = self.cart_save {
-                    if offset + 3 < flash.len() {
-                        u32::from_be_bytes([
-                            flash[offset],
-                            flash[offset + 1],
-                            flash[offset + 2],
-                            flash[offset + 3],
-                        ])
-                    } else {
-                        0xFFFF_FFFF
-                    }
-                } else {
-                    0xFFFF_FFFF
-                }
-            }
-        }
-    }
-
-    /// Process a byte read from the FlashRAM address space.
-    fn flashram_read_byte(&self, offset: usize) -> u8 {
-        match self.flashram_mode {
-            FlashRamMode::Status => {
-                // Return individual bytes of status word 0x11118001
-                let status: u32 = 0x1111_8001;
-                let byte_offset = offset & 3;
-                status.to_be_bytes()[byte_offset]
-            }
-            _ => {
-                if let Some(ref flash) = self.cart_save {
-                    *flash.get(offset).unwrap_or(&0xFF)
-                } else {
-                    0xFF
-                }
-            }
-        }
-    }
-
     pub fn unload_cartridge(&mut self) {
         self.cartridge = None;
-        self.cart_save = None;
-        self.save_is_flashram = false;
-        self.flashram_mode = FlashRamMode::Read;
+        self.sram = None;
+        self.flash = None;
     }
 
     pub fn has_cartridge(&self) -> bool {
@@ -654,87 +473,224 @@ impl N64Bus {
         self.rdp.write_framebuffer_to_rdram(&mut self.rdram);
     }
 
-    /// Read the framebuffer from RDRAM using VI registers
-    ///
-    /// This is the primary display method for N64 emulation. The game renders
-    /// to a framebuffer in RDRAM (via CPU, RSP, or RDP), and the VI reads from
-    /// RDRAM at VI_ORIGIN to produce video output.
-    ///
-    /// Returns `Some(Frame)` if VI is enabled and has a valid framebuffer,
-    /// `None` if VI is disabled or origin is 0.
-    #[allow(dead_code)]
-    pub fn read_vi_framebuffer(&self) -> Option<Frame> {
-        // Check if VI is enabled (color depth bits != 0)
-        if !self.vi.is_enabled() {
-            return None;
+    /// Scan out the current VI picture (640x480) from RDRAM.
+    pub fn render_vi(&mut self) -> Frame {
+        self.vi.render(&self.rdram)
+    }
+
+    /// RDRAM word read through the RI chip mapping (used until boot code has
+    /// configured every chip; afterwards RDRAM is identity mapped).
+    fn read_ram_mapped(&self, phys_addr: u32) -> u32 {
+        let phys_addr = phys_addr & !3;
+        match self.ri.translate(phys_addr) {
+            Some(off) if off + 4 <= self.rdram.len() => {
+                let v = u32::from_be_bytes([
+                    self.rdram[off],
+                    self.rdram[off + 1],
+                    self.rdram[off + 2],
+                    self.rdram[off + 3],
+                ]);
+                self.ri.degrade(off, v)
+            }
+            _ => 0,
         }
+    }
 
-        let origin = self.vi.get_framebuffer_origin() as usize;
-        let width = self.vi.get_width() as usize;
-        let height = self.vi.get_display_height() as usize;
-        let color_depth = self.vi.get_color_depth();
-
-        // Validate parameters
-        if origin == 0 || width == 0 || height == 0 || width > 640 || height > 480 {
-            return None;
-        }
-
-        // Calculate bytes per pixel based on color depth
-        let bytes_per_pixel = match color_depth {
-            2 => 2, // 16-bit RGBA5551
-            3 => 4, // 32-bit RGBA8888
-            _ => return None,
+    /// Write one RDRAM byte through the RI chip mapping.
+    fn ram_write_byte(&mut self, addr: u32, byte: u8) {
+        let off = if self.ri.is_identity() {
+            Some(addr as usize)
+        } else {
+            self.ri.translate(addr)
         };
-
-        let framebuffer_size = width * height * bytes_per_pixel;
-
-        // Bounds check against RDRAM
-        if origin + framebuffer_size > self.rdram.len() {
-            return None;
+        if let Some(b) = off.and_then(|o| self.rdram.get_mut(o)) {
+            *b = byte;
         }
+    }
 
-        // Create frame with the framebuffer dimensions
-        let mut frame = Frame::new(width as u32, height as u32);
+    /// RDRAM write of `size` bytes (value left-aligned in a 32-bit word at
+    /// the byte lane of `phys_addr`) through the RI mapping.
+    fn write_ram_mapped(&mut self, phys_addr: u32, size: u32, val: u32) {
+        for i in 0..size {
+            let a = phys_addr + i;
+            let byte = (val >> (24 - 8 * (a & 3))) as u8;
+            self.ram_write_byte(a, byte);
+        }
+    }
 
-        match color_depth {
+    /// MI repeat mode write (used by IPL3 to clear RDRAM quickly): the
+    /// 64-bit SysAD value is replicated for `length` bytes from `address`,
+    /// wrapping inside the 2 KiB RDRAM page. `value` is the CPU register for
+    /// SB/SH/SW and the doubleword for SD. Port of ares MI::writeRdramRepeat.
+    fn write_ram_repeat(&mut self, mut address: u32, size: u32, value: u64, length: u32) {
+        let mut value = value;
+        match size {
+            1 => {
+                value &= 0xFFFF_FFFFu64 >> (24 - (address & 3) * 8);
+                value = (((value << 24) | (value >> 8)) as u32) as u64;
+            }
             2 => {
-                // 16-bit RGBA5551 → ARGB8888
-                for y in 0..height {
-                    for x in 0..width {
-                        let offset = origin + (y * width + x) * 2;
-                        let pixel =
-                            u16::from_be_bytes([self.rdram[offset], self.rdram[offset + 1]]);
-                        // N64 16-bit format: RRRRR GGGGG BBBBB A
-                        let r = ((pixel >> 11) & 0x1F) as u32;
-                        let g = ((pixel >> 6) & 0x1F) as u32;
-                        let b = ((pixel >> 1) & 0x1F) as u32;
-                        // Convert 5-bit to 8-bit
-                        let r8 = (r << 3) | (r >> 2);
-                        let g8 = (g << 3) | (g >> 2);
-                        let b8 = (b << 3) | (b >> 2);
-                        let argb = 0xFF000000 | (r8 << 16) | (g8 << 8) | b8;
-                        frame.pixels[y * width + x] = argb;
-                    }
-                }
+                value &= 0xFFFF_FFFFu64 >> (16 - (address & 2) * 8);
+                value = (((value << 16) | (value >> 16)) as u32) as u64;
             }
-            3 => {
-                // 32-bit RGBA8888 → ARGB8888
-                for y in 0..height {
-                    for x in 0..width {
-                        let offset = origin + (y * width + x) * 4;
-                        let r = self.rdram[offset] as u32;
-                        let g = self.rdram[offset + 1] as u32;
-                        let b = self.rdram[offset + 2] as u32;
-                        let _a = self.rdram[offset + 3] as u32;
-                        let argb = 0xFF000000 | (r << 16) | (g << 8) | b;
-                        frame.pixels[y * width + x] = argb;
-                    }
-                }
-            }
-            _ => return None,
+            4 => value = value as u32 as u64,
+            _ => {}
         }
+        if size != 8 {
+            value = (value << 32) | (value as u32 as u64);
+        }
+        let ram_size = self.rdram.len() as u32;
+        let end = ((address & !7) + length).min(ram_size);
+        if end <= address {
+            return;
+        }
+        let mut length = end - address;
+        let next = |a: u32, n: u32| (a & !0x7FF) | ((a + n) & 0x7FF);
+        let put = |bus: &mut Self, a: u32, n: u32, v: u64| {
+            for i in 0..n {
+                bus.ram_write_byte(a + i, (v >> (56 - 8 * i)) as u8);
+            }
+        };
+        if address & 1 != 0 {
+            put(self, address, 1, value);
+            value = value.rotate_left(8);
+            address = next(address, 1);
+            length -= 1;
+        }
+        if address & 2 != 0 && length >= 2 {
+            put(self, address, 2, value);
+            value = value.rotate_left(16);
+            address = next(address, 2);
+            length -= 2;
+        }
+        if address & 4 != 0 && length >= 4 {
+            put(self, address, 4, value);
+            value = value.rotate_left(32);
+            address = next(address, 4);
+            length -= 4;
+        }
+        while length >= 8 {
+            put(self, address, 8, value);
+            address = next(address, 8);
+            length -= 8;
+        }
+        if length >= 4 {
+            put(self, address, 4, value);
+            value <<= 32;
+            address += 4;
+            length -= 4;
+        }
+        if length >= 2 {
+            put(self, address, 2, value);
+            value <<= 16;
+            address += 2;
+            length -= 2;
+        }
+        if length == 1 {
+            put(self, address, 1, value);
+        }
+    }
 
-        Some(frame)
+    /// Uncached SB/SH from the CPU with the full source register. RDRAM
+    /// takes only the addressed bytes (or repeats them), the RCP and PIF see
+    /// the whole 32-bit bus word `reg << lane_shift`.
+    pub fn write_sub_word_reg(&mut self, addr: u32, size: u32, reg: u64) {
+        let phys_addr = self.translate_address(addr);
+        let shift = if size == 1 {
+            24 - 8 * (phys_addr & 3)
+        } else {
+            16 - 8 * (phys_addr & 2)
+        };
+        let bus_word = (reg << shift) as u32;
+        if phys_addr < 0x03F0_0000 {
+            if let Some(len) = self.mi.take_repeat() {
+                return self.write_ram_repeat(phys_addr, size, reg, len);
+            }
+            if size == 1 {
+                return self.write_byte(addr, reg as u8);
+            }
+            return self.write_halfword(addr, reg as u16);
+        }
+        match phys_addr {
+            0x03F0_0000..=0x04FF_FFFF | 0x1FC0_0000..=0x1FCF_FFFF => {
+                self.write_word(phys_addr & !3, bus_word)
+            }
+            a if Self::is_pbus(a) => self.pbus_write_word(a, bus_word),
+            _ if size == 1 => self.write_byte(addr, reg as u8),
+            _ => self.write_halfword(addr, reg as u16),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // PI bus (cartridge domains)
+    // -----------------------------------------------------------------------
+
+    /// Physical addresses served by the PI bus.
+    #[inline]
+    fn is_pbus(phys: u32) -> bool {
+        (0x0500_0000..=0x1FBF_FFFF).contains(&phys) || (0x1FD0_0000..=0x7FFF_FFFF).contains(&phys)
+    }
+
+    /// Side-effect free read of a PBUS word (debugger, frame readback).
+    fn peek_pbus_word(&self, phys: u32) -> u32 {
+        let phys = phys & !1;
+        let half = |a: u32| -> u16 {
+            if IsViewer::contains(a) {
+                return (self.isviewer.peek_word(a) >> (16 - 8 * (a & 2))) as u16;
+            }
+            if (0x1000_0000..=0x1FBF_FFFF).contains(&a) {
+                if let Some(cart) = &self.cartridge {
+                    let o = a - 0x1000_0000;
+                    if (o as usize) < cart.size() {
+                        return u16::from_be_bytes([cart.read(o), cart.read(o + 1)]);
+                    }
+                }
+            }
+            if (0x0800_0000..=0x0FFF_FFFF).contains(&a) {
+                let o = (a - 0x0800_0000) as usize;
+                if let Some(sram) = &self.sram {
+                    let o = o & (sram.len() - 1) & !1;
+                    return u16::from_be_bytes([sram[o], sram[o + 1]]);
+                }
+                if let Some(f) = &self.flash {
+                    let o = o & 0x1_FFFE;
+                    return u16::from_be_bytes([f.data[o], f.data[o + 1]]);
+                }
+            }
+            a as u16
+        };
+        (half(phys) as u32) << 16 | half(phys + 2) as u32
+    }
+
+    /// CPU read from the PBUS (through the PI, with its latch).
+    pub fn pbus_read_word(&mut self, phys: u32) -> u32 {
+        let mut pi = std::mem::take(&mut self.pi);
+        let v = pi.read_word(phys, self);
+        self.pi = pi;
+        v
+    }
+
+    /// CPU write to the PBUS (posted through the PI).
+    pub fn pbus_write_word(&mut self, phys: u32, val: u32) {
+        let mut pi = std::mem::take(&mut self.pi);
+        pi.write_word(phys, val, self);
+        self.pi = pi;
+    }
+
+    fn pi_write_reg(&mut self, phys: u32, val: u32) {
+        let mut pi = std::mem::take(&mut self.pi);
+        let irq = pi.write_reg(phys, val, self);
+        self.pi = pi;
+        match irq {
+            Some(false) => self.mi.clear_interrupt(crate::mi::MI_INTR_PI),
+            Some(true) => self.mi.set_interrupt(crate::mi::MI_INTR_PI),
+            None => {}
+        }
+    }
+
+    /// Take text printed to the IS-Viewer 64 console since the last call.
+    pub fn take_isviewer_output(&mut self) -> String {
+        self.isviewer.take_output()
     }
 
     /// Get immutable reference to RDRAM (for direct framebuffer access)
@@ -743,40 +699,28 @@ impl N64Bus {
         &self.rdram
     }
 
+    /// Addresses reaching the bus are already physical (the VR4300 core
+    /// performs virtual-to-physical translation).
     #[inline(always)]
     fn translate_address(&self, addr: u32) -> u32 {
-        // Fast path for KSEG0 (0x80000000-0x9FFFFFFF) and KSEG1 (0xA0000000-0xBFFFFFFF)
-        // These are direct-mapped segments that bypass TLB entirely.
-        // Most N64 code runs in KSEG0/KSEG1, so this is the hot path.
-        if (0x8000_0000..0xC000_0000).contains(&addr) {
-            return addr & 0x1FFF_FFFF;
-        }
-
-        // KUSEG (0x00000000-0x7FFFFFFF) and KSSEG/KSEG3 use TLB
-        let virt_addr = addr as u64;
-        match self.tlb.translate(virt_addr) {
-            Some((phys_addr, _is_cached)) => phys_addr,
-            None => {
-                // TLB miss fallback
-                addr & 0x1FFFFFFF
-            }
-        }
-    }
-
-    /// Get mutable reference to TLB for CP0 TLB instructions
-    #[allow(dead_code)] // Reserved for future CP0 TLB instruction implementation
-    pub fn tlb_mut(&mut self) -> &mut Tlb {
-        &mut self.tlb
+        addr
     }
 }
 
-impl MemoryMips for N64Bus {
-    fn read_byte(&self, addr: u32) -> u8 {
+/// Physical bus accessors used by the CPU.
+impl N64Bus {
+    pub fn read_byte(&self, addr: u32) -> u8 {
         let phys_addr = self.translate_address(addr);
+        if Self::is_pbus(phys_addr) {
+            return (self.peek_pbus_word(phys_addr) >> (24 - 8 * (phys_addr & 3))) as u8;
+        }
+        if phys_addr < 0x03F0_0000 && !self.ri.is_identity() {
+            return (self.read_ram_mapped(phys_addr & !3) >> (24 - 8 * (phys_addr & 3))) as u8;
+        }
 
         match phys_addr {
             // RDRAM (0x00000000 - 0x003FFFFF)
-            0x0000_0000..=0x003F_FFFF => self.rdram[(phys_addr & 0x003FFFFF) as usize],
+            0x0000_0000..=0x007F_FFFF => self.rdram[(phys_addr & 0x007F_FFFF) as usize],
             // SP DMEM (0x04000000 - 0x04000FFF)
             0x0400_0000..=0x0400_0FFF => {
                 let offset = phys_addr & 0xFFF;
@@ -787,39 +731,26 @@ impl MemoryMips for N64Bus {
                 let offset = phys_addr & 0xFFF;
                 self.rsp.read_imem(offset)
             }
-            // Cartridge SRAM / FlashRAM (0x08000000 - 0x0FFFFFFF, cartridge domain 2)
-            0x0800_0000..=0x0FFF_FFFF => {
-                let offset = (phys_addr - 0x0800_0000) as usize;
-                if self.save_is_flashram {
-                    self.flashram_read_byte(offset)
-                } else if let Some(ref sram) = self.cart_save {
-                    *sram.get(offset).unwrap_or(&0xFF)
-                } else {
-                    0xFF
-                }
-            }
             // PIF RAM (0x1FC00000 - 0x1FC007FF)
             0x1FC0_0000..=0x1FC0_07FF => {
                 let offset = phys_addr & 0x7FF;
                 self.pif.read_ram(offset)
             }
-            // Cartridge ROM (0x10000000 - 0x1FBFFFFF)
-            0x1000_0000..=0x1FBF_FFFF => {
-                if let Some(ref cart) = self.cartridge {
-                    cart.read(phys_addr - 0x1000_0000)
-                } else {
-                    0
-                }
-            }
             _ => 0,
         }
     }
 
-    fn read_halfword(&self, addr: u32) -> u16 {
+    pub fn read_halfword(&self, addr: u32) -> u16 {
         let phys_addr = self.translate_address(addr);
+        if Self::is_pbus(phys_addr) {
+            return (self.peek_pbus_word(phys_addr) >> (16 - 8 * (phys_addr & 2))) as u16;
+        }
+        if phys_addr < 0x03F0_0000 && !self.ri.is_identity() {
+            return (self.read_ram_mapped(phys_addr & !3) >> (16 - 8 * (phys_addr & 2))) as u16;
+        }
         // Fast path for RDRAM (vast majority of halfword reads)
-        if phys_addr <= 0x003F_FFFE {
-            let offset = (phys_addr & 0x003FFFFF) as usize;
+        if phys_addr <= 0x007F_FFFE {
+            let offset = (phys_addr & 0x007F_FFFF) as usize;
             return u16::from_be_bytes([self.rdram[offset], self.rdram[offset + 1]]);
         }
         let b0 = self.read_byte(addr);
@@ -827,13 +758,19 @@ impl MemoryMips for N64Bus {
         u16::from_be_bytes([b0, b1])
     }
 
-    fn read_word(&self, addr: u32) -> u32 {
+    pub fn read_word(&self, addr: u32) -> u32 {
         let phys_addr = self.translate_address(addr);
+        if Self::is_pbus(phys_addr) {
+            return self.peek_pbus_word(phys_addr);
+        }
+        if phys_addr < 0x03F0_0000 && !self.ri.is_identity() {
+            return self.read_ram_mapped(phys_addr);
+        }
 
         match phys_addr {
             // RDRAM
-            0x0000_0000..=0x003F_FFFF => {
-                let offset = (phys_addr & 0x003FFFFF) as usize;
+            0x0000_0000..=0x007F_FFFF => {
+                let offset = (phys_addr & 0x007F_FFFF) as usize;
                 if let Some(bytes) = self.rdram.get(offset..offset + 4) {
                     u32::from_be_bytes(bytes.try_into().unwrap_or([0; 4]))
                 } else {
@@ -866,42 +803,9 @@ impl MemoryMips for N64Bus {
                 self.ai.read_register(offset)
             }
             // PI registers (0x04600000 - 0x046FFFFF)
-            // Peripheral Interface - handles DMA between ROM and RDRAM
-            0x0460_0000..=0x046F_FFFF => {
-                let offset = phys_addr & 0xFF;
-                match offset {
-                    0x00 => self.pi_dram_addr, // PI_DRAM_ADDR - DRAM address for DMA
-                    0x04 => self.pi_cart_addr, // PI_CART_ADDR - Cart address for DMA
-                    0x08 => 0,                 // PI_RD_LEN - Read DMA length (returns 0 when idle)
-                    0x0C => 0,                 // PI_WR_LEN - Write DMA length (returns 0 when idle)
-                    0x10 => 0x00,              // PI_STATUS - 0 means ready (no DMA in progress)
-                    0x14 => 0xFF,              // PI_BSD_DOM1_LAT - Domain 1 latency
-                    0x18 => 0xFF,              // PI_BSD_DOM1_PWD - Domain 1 pulse width
-                    0x1C => 0x0F,              // PI_BSD_DOM1_PGS - Domain 1 page size
-                    0x20 => 0x03,              // PI_BSD_DOM1_RLS - Domain 1 release
-                    0x24 => 0xFF,              // PI_BSD_DOM2_LAT - Domain 2 latency
-                    0x28 => 0xFF,              // PI_BSD_DOM2_PWD - Domain 2 pulse width
-                    0x2C => 0x0F,              // PI_BSD_DOM2_PGS - Domain 2 page size
-                    0x30 => 0x03,              // PI_BSD_DOM2_RLS - Domain 2 release
-                    _ => 0,
-                }
-            }
+            0x0460_0000..=0x046F_FFFF => self.pi.read_reg(phys_addr),
             // RI registers (0x04700000 - 0x047FFFFF)
-            // RDRAM Interface - configures RDRAM timing and parameters
-            0x0470_0000..=0x047F_FFFF => {
-                let offset = phys_addr & 0xFF;
-                match offset {
-                    0x00 => 0x0E,    // RI_MODE - Operating mode
-                    0x04 => 0x40,    // RI_CONFIG - Current config
-                    0x08 => 0x14,    // RI_CURRENT_LOAD
-                    0x0C => 0x00,    // RI_SELECT - Bank select
-                    0x10 => 0x63634, // RI_REFRESH - Refresh rate
-                    0x14 => 0x00,    // RI_LATENCY
-                    0x18 => 0x00,    // RI_RERROR - Read error
-                    0x1C => 0x00,    // RI_WERROR - Write error
-                    _ => 0,
-                }
-            }
+            0x0470_0000..=0x047F_FFFF => self.ri.read_ri(phys_addr),
             // SI registers (0x04800000 - 0x048FFFFF)
             // Serial Interface - PIF/controller communication
             0x0480_0000..=0x048F_FFFF => {
@@ -927,23 +831,8 @@ impl MemoryMips for N64Bus {
                     _ => 0,
                 }
             }
-            // RDRAM config registers (0x03F00000 - 0x03FFFFFF)
-            0x03F0_0000..=0x03FF_FFFF => {
-                let offset = phys_addr & 0x3F;
-                match offset {
-                    0x00 => 0x0101_0101, // RDRAM_CONFIG - RDRAM present
-                    0x04 => 0x0080_0000, // RDRAM_DEVICE_ID
-                    0x08 => 0x0000_0000, // RDRAM_DELAY
-                    0x0C => 0x0000_0000, // RDRAM_MODE
-                    0x10 => 0x0000_0000, // RDRAM_REF_INTERVAL
-                    0x14 => 0x0000_0000, // RDRAM_REF_ROW
-                    0x18 => 0x0000_0000, // RDRAM_RAS_INTERVAL
-                    0x1C => 0x0000_0000, // RDRAM_MIN_INTERVAL
-                    0x20 => 0x0000_0000, // RDRAM_ADDR_SELECT
-                    0x24 => 0x0000_0000, // RDRAM_DEVICE_MANUF
-                    _ => 0,
-                }
-            }
+            // RDRAM chip registers (0x03F00000 - 0x03FFFFFF)
+            0x03F0_0000..=0x03FF_FFFF => self.ri.read_reg(phys_addr, self.mi.rdram_reg_select()),
             // SP DMEM (0x04000000 - 0x04000FFF)
             0x0400_0000..=0x0400_0FFF => {
                 let offset = phys_addr & 0xFFF;
@@ -956,42 +845,6 @@ impl MemoryMips for N64Bus {
             }
             // SP PC register (0x04080000)
             0x0408_0000..=0x0408_0003 => self.rsp.pc,
-            // Cartridge SRAM / FlashRAM (0x08000000 - 0x0FFFFFFF, cartridge domain 2)
-            0x0800_0000..=0x0FFF_FFFF => {
-                let offset = (phys_addr - 0x0800_0000) as usize;
-                if self.save_is_flashram {
-                    self.flashram_read_word(offset)
-                } else if let Some(ref sram) = self.cart_save {
-                    u32::from_be_bytes([
-                        *sram.get(offset).unwrap_or(&0xFF),
-                        *sram.get(offset + 1).unwrap_or(&0xFF),
-                        *sram.get(offset + 2).unwrap_or(&0xFF),
-                        *sram.get(offset + 3).unwrap_or(&0xFF),
-                    ])
-                } else {
-                    0xFFFF_FFFF
-                }
-            }
-            // Cartridge ROM
-            0x1000_0000..=0x1FBF_FFFF => {
-                if let Some(ref cart) = self.cartridge {
-                    let offset = phys_addr - 0x1000_0000;
-                    let src = cart.read_slice(offset, 4);
-                    match src.len() {
-                        4 => u32::from_be_bytes([src[0], src[1], src[2], src[3]]),
-                        // Partial read at ROM end: available bytes contribute,
-                        // remaining bytes read as 0 (matches Cartridge::read semantics).
-                        1..=3 => {
-                            let mut buf = [0u8; 4];
-                            buf[..src.len()].copy_from_slice(src);
-                            u32::from_be_bytes(buf)
-                        }
-                        _ => 0,
-                    }
-                } else {
-                    0
-                }
-            }
             _ => {
                 let b0 = self.read_byte(addr);
                 let b1 = self.read_byte(addr + 1);
@@ -1002,13 +855,17 @@ impl MemoryMips for N64Bus {
         }
     }
 
-    fn read_doubleword(&self, addr: u32) -> u64 {
+    pub fn read_doubleword(&self, addr: u32) -> u64 {
         let phys_addr = self.translate_address(addr);
+        if phys_addr < 0x03F0_0000 && !self.ri.is_identity() {
+            return ((self.read_ram_mapped(phys_addr) as u64) << 32)
+                | self.read_ram_mapped(phys_addr + 4) as u64;
+        }
         // Fast path for RDRAM – avoids two translate_address calls and two
         // match dispatches for the most common case.
-        // The guard `phys_addr <= 0x003F_FFF8` ensures offset+8 ≤ 0x400000 =
+        // The guard `phys_addr <= 0x007F_FFF8` ensures offset+8 ≤ 0x400000 =
         // rdram.len(), so the slice accesses below are always in-bounds.
-        if phys_addr <= 0x003F_FFF8 && (phys_addr as usize + 8) <= self.rdram.len() {
+        if phys_addr <= 0x007F_FFF8 && (phys_addr as usize + 8) <= self.rdram.len() {
             let offset = phys_addr as usize;
             let hi = u32::from_be_bytes([
                 self.rdram[offset],
@@ -1029,13 +886,31 @@ impl MemoryMips for N64Bus {
         (hi << 32) | lo
     }
 
-    fn write_byte(&mut self, addr: u32, val: u8) {
+    pub fn write_byte(&mut self, addr: u32, val: u8) {
         let phys_addr = self.translate_address(addr);
+        if Self::is_pbus(phys_addr) {
+            return self.pbus_write_word(phys_addr, (val as u32) << (24 - 8 * (phys_addr & 3)));
+        }
+        let repeat = self.mi.take_repeat();
+        if phys_addr < 0x03F0_0000 && (repeat.is_some() || !self.ri.is_identity()) {
+            if let Some(len) = repeat {
+                return self.write_ram_repeat(phys_addr, 1, val as u64, len);
+            }
+            let shift = 24 - 8 * (phys_addr & 3);
+            return self.write_ram_mapped(phys_addr, 1, (val as u32) << shift);
+        }
+        if (0x03F0_0000..=0x03FF_FFFF).contains(&phys_addr) {
+            return self.ri.write_reg(
+                phys_addr & !3,
+                (val as u32) << (24 - 8 * (phys_addr & 3)),
+                repeat,
+            );
+        }
 
         match phys_addr {
             // RDRAM
-            0x0000_0000..=0x003F_FFFF => {
-                self.rdram[(phys_addr & 0x003FFFFF) as usize] = val;
+            0x0000_0000..=0x007F_FFFF => {
+                self.rdram[(phys_addr & 0x007F_FFFF) as usize] = val;
             }
             // SP DMEM (0x04000000 - 0x04000FFF)
             0x0400_0000..=0x0400_0FFF => {
@@ -1047,35 +922,6 @@ impl MemoryMips for N64Bus {
                 let offset = phys_addr & 0xFFF;
                 self.rsp.write_imem(offset, val);
             }
-            // Cartridge SRAM / FlashRAM (0x08000000 - 0x0FFFFFFF)
-            0x0800_0000..=0x0FFF_FFFF => {
-                let offset = (phys_addr - 0x0800_0000) as usize;
-                if self.save_is_flashram {
-                    // Single-byte writes to FlashRAM:
-                    // - At offset 0, the byte is a command byte; forward it as a word
-                    //   with the byte in the MSB position (hardware command encoding).
-                    // - At other offsets in Write mode, store the single byte at the
-                    //   advancing write pointer (do NOT zero-pad to a word, which would
-                    //   corrupt adjacent bytes).
-                    // - In all other modes, single-byte writes outside offset 0 are ignored.
-                    if offset == 0 {
-                        let word = (val as u32) << 24;
-                        self.flashram_write_word(0, word);
-                    } else if self.flashram_mode == FlashRamMode::Write {
-                        if let Some(ref mut flash) = self.cart_save {
-                            let dst = self.flashram_write_offset;
-                            if dst < flash.len() {
-                                flash[dst] = val;
-                            }
-                            self.flashram_write_offset = self.flashram_write_offset.wrapping_add(1);
-                        }
-                    }
-                } else if let Some(ref mut sram) = self.cart_save {
-                    if offset < sram.len() {
-                        sram[offset] = val;
-                    }
-                }
-            }
             // PIF RAM
             0x1FC0_0000..=0x1FC0_07FF => {
                 let offset = phys_addr & 0x7FF;
@@ -1085,11 +931,29 @@ impl MemoryMips for N64Bus {
         }
     }
 
-    fn write_halfword(&mut self, addr: u32, val: u16) {
+    pub fn write_halfword(&mut self, addr: u32, val: u16) {
         let phys_addr = self.translate_address(addr);
+        if Self::is_pbus(phys_addr) {
+            return self.pbus_write_word(phys_addr, (val as u32) << (16 - 8 * (phys_addr & 2)));
+        }
+        let repeat = self.mi.take_repeat();
+        if phys_addr < 0x03F0_0000 && (repeat.is_some() || !self.ri.is_identity()) {
+            if let Some(len) = repeat {
+                return self.write_ram_repeat(phys_addr, 2, val as u64, len);
+            }
+            let shift = 16 - 8 * (phys_addr & 2);
+            return self.write_ram_mapped(phys_addr, 2, (val as u32) << shift);
+        }
+        if (0x03F0_0000..=0x03FF_FFFF).contains(&phys_addr) {
+            return self.ri.write_reg(
+                phys_addr & !3,
+                (val as u32) << (16 - 8 * (phys_addr & 2)),
+                repeat,
+            );
+        }
         // Fast path for RDRAM
-        if phys_addr <= 0x003F_FFFE {
-            let offset = (phys_addr & 0x003FFFFF) as usize;
+        if phys_addr <= 0x007F_FFFE {
+            let offset = (phys_addr & 0x007F_FFFF) as usize;
             let bytes = val.to_be_bytes();
             self.rdram[offset] = bytes[0];
             self.rdram[offset + 1] = bytes[1];
@@ -1100,13 +964,23 @@ impl MemoryMips for N64Bus {
         self.write_byte(addr + 1, bytes[1]);
     }
 
-    fn write_word(&mut self, addr: u32, val: u32) {
+    pub fn write_word(&mut self, addr: u32, val: u32) {
         let phys_addr = self.translate_address(addr);
+        if Self::is_pbus(phys_addr) {
+            return self.pbus_write_word(phys_addr, val);
+        }
+        let repeat = self.mi.take_repeat();
+        if phys_addr < 0x03F0_0000 && (repeat.is_some() || !self.ri.is_identity()) {
+            if let Some(len) = repeat {
+                return self.write_ram_repeat(phys_addr, 4, val as u64, len);
+            }
+            return self.write_ram_mapped(phys_addr, 4, val);
+        }
 
         match phys_addr {
             // RDRAM
-            0x0000_0000..=0x003F_FFFF => {
-                let offset = (phys_addr & 0x003FFFFF) as usize;
+            0x0000_0000..=0x007F_FFFF => {
+                let offset = (phys_addr & 0x007F_FFFF) as usize;
                 if let Some(dest) = self.rdram.get_mut(offset..offset + 4) {
                     dest.copy_from_slice(&val.to_be_bytes());
                 }
@@ -1190,93 +1064,9 @@ impl MemoryMips for N64Bus {
                 }
             }
             // PI registers (0x04600000 - 0x046FFFFF)
-            // Peripheral Interface - handles DMA between ROM and RDRAM
-            0x0460_0000..=0x046F_FFFF => {
-                let offset = phys_addr & 0xFF;
-                match offset {
-                    0x00 => {
-                        // PI_DRAM_ADDR
-                        self.pi_dram_addr = val & 0x00FF_FFFF;
-                    }
-                    0x04 => {
-                        // PI_CART_ADDR
-                        self.pi_cart_addr = val;
-                    }
-                    0x08 => {
-                        // PI_RD_LEN - DMA from RDRAM to cart (read)
-                        // Length is value + 1
-                        let len = (val & 0x00FF_FFFF) + 1;
-                        log(LogCategory::Bus, LogLevel::Info, || {
-                            format!(
-                                "N64 PI: DMA read RDRAM 0x{:08X} -> Cart 0x{:08X}, len=0x{:X}",
-                                self.pi_dram_addr, self.pi_cart_addr, len
-                            )
-                        });
-                        // Read DMA: RDRAM -> Cart (not commonly used by games)
-                    }
-                    0x0C => {
-                        // PI_WR_LEN - DMA from cart to RDRAM (write)
-                        // Length is value + 1, hardware rounds up to 2-byte alignment.
-                        let raw_len = ((val & 0x00FF_FFFF) + 1) as usize;
-                        // PI DMA transfers are 2-byte aligned (length rounded up to
-                        // next even number). RDRAM destination must also be 2-byte
-                        // aligned (hardware masks bit 0). Source (cart) alignment
-                        // varies but cart reads are byte-addressable for the ROM bus.
-                        let len = (raw_len + 1) & !1; // round up to even
-                        let dram_addr = (self.pi_dram_addr & !1) as usize;
-                        let cart_addr = self.pi_cart_addr;
-
-                        log(LogCategory::Bus, LogLevel::Info, || {
-                            format!(
-                                "N64 PI: DMA write Cart 0x{:08X} -> RDRAM 0x{:08X}, len=0x{:X}",
-                                cart_addr, dram_addr, len
-                            )
-                        });
-
-                        // Perform the DMA: copy from cartridge ROM to RDRAM
-                        if let Some(ref cart) = self.cartridge {
-                            let cart_offset = if cart_addr >= 0x1000_0000 {
-                                cart_addr - 0x1000_0000
-                            } else {
-                                cart_addr
-                            };
-                            let src = cart.read_slice(cart_offset, len);
-                            let rdram_end = self.rdram.len();
-                            // Bulk-copy available ROM bytes
-                            let copy_len = src.len().min(rdram_end.saturating_sub(dram_addr));
-                            if copy_len > 0 {
-                                self.rdram[dram_addr..dram_addr + copy_len]
-                                    .copy_from_slice(&src[..copy_len]);
-                            }
-                            // Zero-fill trailing bytes when DMA length exceeds ROM
-                            // (matches original per-byte loop where cart.read() returns 0
-                            // for out-of-range offsets).
-                            let fill_end = (dram_addr + len).min(rdram_end);
-                            let fill_start = dram_addr + copy_len;
-                            if fill_start < fill_end {
-                                self.rdram[fill_start..fill_end].fill(0);
-                            }
-                        }
-
-                        // Trigger PI interrupt when DMA completes
-                        self.mi.set_interrupt(crate::mi::MI_INTR_PI);
-                    }
-                    0x10 => {
-                        // PI_STATUS - writing bit 1 clears PI interrupt
-                        if val & 0x02 != 0 {
-                            self.mi.clear_interrupt(crate::mi::MI_INTR_PI);
-                        }
-                    }
-                    _ => {
-                        // BSD domain timing registers - accept but ignore
-                    }
-                }
-            }
+            0x0460_0000..=0x046F_FFFF => self.pi_write_reg(phys_addr, val),
             // RI registers (0x04700000 - 0x047FFFFF)
-            // RDRAM Interface - accept writes silently
-            0x0470_0000..=0x047F_FFFF => {
-                // RI register writes are accepted but ignored for now
-            }
+            0x0470_0000..=0x047F_FFFF => self.ri.write_ri(phys_addr, val),
             // SI registers (0x04800000 - 0x048FFFFF)
             // Serial Interface - PIF/controller communication
             0x0480_0000..=0x048F_FFFF => {
@@ -1330,25 +1120,8 @@ impl MemoryMips for N64Bus {
                     _ => {}
                 }
             }
-            // RDRAM config registers (0x03F00000 - 0x03FFFFFF)
-            0x03F0_0000..=0x03FF_FFFF => {
-                // RDRAM config writes accepted but ignored
-            }
-            // Cartridge SRAM / FlashRAM (0x08000000 - 0x0FFFFFFF)
-            0x0800_0000..=0x0FFF_FFFF => {
-                let offset = (phys_addr - 0x0800_0000) as usize;
-                if self.save_is_flashram {
-                    self.flashram_write_word(offset, val);
-                } else if let Some(ref mut sram) = self.cart_save {
-                    if offset + 3 < sram.len() {
-                        let bytes = val.to_be_bytes();
-                        sram[offset] = bytes[0];
-                        sram[offset + 1] = bytes[1];
-                        sram[offset + 2] = bytes[2];
-                        sram[offset + 3] = bytes[3];
-                    }
-                }
-            }
+            // RDRAM chip registers (0x03F00000 - 0x03FFFFFF)
+            0x03F0_0000..=0x03FF_FFFF => self.ri.write_reg(phys_addr, val, repeat),
             _ => {
                 let bytes = val.to_be_bytes();
                 self.write_byte(addr, bytes[0]);
@@ -1359,121 +1132,175 @@ impl MemoryMips for N64Bus {
         }
     }
 
-    fn write_doubleword(&mut self, addr: u32, val: u64) {
+    pub fn write_doubleword(&mut self, addr: u32, val: u64) {
+        let phys_addr = self.translate_address(addr);
         let hi = (val >> 32) as u32;
         let lo = val as u32;
-        self.write_word(addr, hi);
-        self.write_word(addr + 4, lo);
+        if phys_addr < 0x03F0_0000 {
+            if let Some(len) = self.mi.take_repeat() {
+                return self.write_ram_repeat(phys_addr, 8, val, len);
+            }
+            self.write_word(addr, hi);
+            self.write_word(addr + 4, lo);
+        } else {
+            // The RCP bus is 32 bits wide: only the upper word arrives.
+            self.write_word(addr, hi);
+        }
     }
+}
 
-    // TLB operations for CP0 instructions
-
-    fn tlb_write_indexed(&mut self, index: usize, entry: emu_core::cpu_mips_r4300i::TlbEntryData) {
-        // Convert TlbEntryData to TlbEntry
-        let tlb_entry = crate::tlb::TlbEntry {
-            vpn2: entry.vpn2,
-            asid: entry.asid,
-            global: entry.global,
-            page_mask: entry.page_mask,
-            pfn0: entry.pfn0,
-            c0: entry.c0,
-            d0: entry.d0,
-            v0: entry.v0,
-            pfn1: entry.pfn1,
-            c1: entry.c1,
-            d1: entry.d1,
-            v1: entry.v1,
-        };
-
-        self.tlb.write_entry(index, tlb_entry);
-
-        log(LogCategory::Bus, LogLevel::Debug, || {
-            format!(
-                "N64 TLB: Write entry at index {} - VPN2=0x{:07X}, ASID=0x{:02X}",
-                index, entry.vpn2, entry.asid
-            )
-        });
+impl emu_core::cpu_vr4300::Vr4300Bus for N64Bus {
+    #[inline]
+    fn read_u8(&mut self, paddr: u32) -> u8 {
+        if Self::is_pbus(paddr) {
+            return (self.pbus_read_word(paddr) >> (24 - 8 * (paddr & 3))) as u8;
+        }
+        self.read_byte(paddr)
     }
-
-    fn tlb_write_random(&mut self, index: usize, entry: emu_core::cpu_mips_r4300i::TlbEntryData) {
-        // Use the index from CP0 Random register (passed from CPU)
-        // This ensures deterministic behavior for save states and debugging
-        self.tlb_write_indexed(index, entry);
-
-        log(LogCategory::Bus, LogLevel::Debug, || {
-            format!(
-                "N64 TLB: Write entry at random index {} - VPN2=0x{:07X}, ASID=0x{:02X}",
-                index, entry.vpn2, entry.asid
-            )
-        });
+    #[inline]
+    fn read_u16(&mut self, paddr: u32) -> u16 {
+        if Self::is_pbus(paddr) {
+            return (self.pbus_read_word(paddr) >> (16 - 8 * (paddr & 2))) as u16;
+        }
+        self.read_halfword(paddr)
     }
-
-    fn tlb_read_indexed(&self, index: usize) -> Option<emu_core::cpu_mips_r4300i::TlbEntryData> {
-        self.tlb
-            .read_entry(index)
-            .map(|entry| emu_core::cpu_mips_r4300i::TlbEntryData {
-                vpn2: entry.vpn2,
-                asid: entry.asid,
-                global: entry.global,
-                page_mask: entry.page_mask,
-                pfn0: entry.pfn0,
-                c0: entry.c0,
-                d0: entry.d0,
-                v0: entry.v0,
-                pfn1: entry.pfn1,
-                c1: entry.c1,
-                d1: entry.d1,
-                v1: entry.v1,
-            })
+    #[inline]
+    fn read_u32(&mut self, paddr: u32) -> u32 {
+        if Self::is_pbus(paddr) {
+            return self.pbus_read_word(paddr);
+        }
+        self.read_word(paddr)
     }
+    #[inline]
+    fn read_u64(&mut self, paddr: u32) -> u64 {
+        if Self::is_pbus(paddr) {
+            let hi = self.pbus_read_word(paddr) as u64;
+            let lo = self.pbus_read_word(paddr + 4) as u64;
+            return hi << 32 | lo;
+        }
+        self.read_doubleword(paddr)
+    }
+    #[inline]
+    fn write_u8(&mut self, paddr: u32, val: u8) {
+        self.write_byte(paddr, val)
+    }
+    #[inline]
+    fn write_u16(&mut self, paddr: u32, val: u16) {
+        self.write_halfword(paddr, val)
+    }
+    #[inline]
+    fn write_u32(&mut self, paddr: u32, val: u32) {
+        self.write_word(paddr, val)
+    }
+    #[inline]
+    fn write_u64(&mut self, paddr: u32, val: u64) {
+        self.write_doubleword(paddr, val)
+    }
+    #[inline]
+    fn write_u8_reg(&mut self, paddr: u32, reg: u64) {
+        self.write_sub_word_reg(paddr, 1, reg)
+    }
+    #[inline]
+    fn write_u16_reg(&mut self, paddr: u32, reg: u64) {
+        self.write_sub_word_reg(paddr, 2, reg)
+    }
+}
 
-    fn tlb_probe(&self, vpn2: u64, asid: u8) -> Option<usize> {
-        // Probe TLB for matching entry
-        // VPN2 is bits 39-13 of the virtual address
-        // We need to check each entry manually since we can't modify self
-        for (i, entry) in self.tlb.entries.iter().enumerate() {
-            let mask = (entry.page_mask as u64) << 12;
-            let vpn_mask = !mask;
-            if (entry.vpn2 & vpn_mask) == (vpn2 & vpn_mask) && (entry.global || entry.asid == asid)
-            {
-                log(LogCategory::Bus, LogLevel::Debug, || {
-                    format!(
-                        "N64 TLB: Probe found match at index {} for VPN2=0x{:07X}, ASID=0x{:02X}",
-                        i, vpn2, asid
-                    )
-                });
-                return Some(i);
+impl PiHost for N64Bus {
+    fn pi_address(&mut self, address: u32) -> bool {
+        self.pi_target = PiTarget::None;
+        if self.isviewer.pi_address(address) {
+            self.pi_target = PiTarget::IsViewer;
+        } else if (0x1000_0000..=0x1FBF_FFFF).contains(&address) {
+            if let Some(cart) = &self.cartridge {
+                let o = address - 0x1000_0000;
+                if (o as usize) < cart.size() {
+                    self.pi_target = PiTarget::Rom(o);
+                }
+            }
+        } else if (0x0800_0000..=0x0FFF_FFFF).contains(&address) {
+            let o = address - 0x0800_0000;
+            if let Some(sram) = &self.sram {
+                // TODO: 96 KiB banked SRAM (bank in address bits 19..18).
+                self.pi_target = PiTarget::Sram(o & (sram.len() as u32 - 1));
+            } else if let Some(f) = &mut self.flash {
+                if f.pi_address(address) {
+                    self.pi_target = PiTarget::Flash;
+                }
             }
         }
+        self.pi_target != PiTarget::None
+    }
 
-        log(LogCategory::Bus, LogLevel::Debug, || {
-            format!(
-                "N64 TLB: Probe found no match for VPN2=0x{:07X}, ASID=0x{:02X}",
-                vpn2, asid
-            )
-        });
+    fn pi_read_half(&mut self) -> Option<u16> {
+        match self.pi_target {
+            PiTarget::None => None,
+            PiTarget::Rom(o) => {
+                let cart = self.cartridge.as_ref()?;
+                if o as usize >= cart.size() {
+                    return None;
+                }
+                self.pi_target = PiTarget::Rom(o + 2);
+                Some(u16::from_be_bytes([cart.read(o), cart.read(o + 1)]))
+            }
+            PiTarget::Sram(o) => {
+                let sram = self.sram.as_ref()?;
+                let i = o as usize & (sram.len() - 1) & !1;
+                self.pi_target = PiTarget::Sram(o + 2);
+                Some(u16::from_be_bytes([sram[i], sram[i + 1]]))
+            }
+            PiTarget::Flash => self.flash.as_mut()?.pi_read_half(),
+            PiTarget::IsViewer => Some(self.isviewer.pi_read_half()),
+        }
+    }
 
-        None
+    fn pi_write_half(&mut self, data: u16) -> bool {
+        match self.pi_target {
+            PiTarget::None | PiTarget::Rom(_) => {
+                if let PiTarget::Rom(o) = self.pi_target {
+                    self.pi_target = PiTarget::Rom(o + 2);
+                }
+                false
+            }
+            PiTarget::Sram(o) => {
+                if let Some(sram) = self.sram.as_mut() {
+                    let i = o as usize & (sram.len() - 1) & !1;
+                    sram[i..i + 2].copy_from_slice(&data.to_be_bytes());
+                }
+                self.pi_target = PiTarget::Sram(o + 2);
+                false
+            }
+            PiTarget::Flash => {
+                if let Some(f) = self.flash.as_mut() {
+                    f.pi_write_half(data);
+                }
+                false
+            }
+            PiTarget::IsViewer => {
+                self.isviewer.pi_write_half(data);
+                true
+            }
+        }
+    }
+
+    fn rdram_read_byte(&self, address: u32) -> u8 {
+        *self.rdram.get(address as usize).unwrap_or(&0)
+    }
+
+    fn rdram_write_byte(&mut self, address: u32, data: u8) {
+        if let Some(b) = self.rdram.get_mut(address as usize) {
+            *b = data;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use emu_core::cpu_mips_r4300i::MemoryMips;
     /// PI register readback is validated through N64Bus::read_word / write_word.
     /// However, constructing N64Bus requires a real OpenGL context (for the RDP
     /// renderer), so bus-level integration tests must run in a windowed environment.
     /// The current RDRAM / PI state is exercised by the RSP HLE and RDP unit tests
     /// in their respective modules (which mock the bus with plain byte arrays).
-    #[test]
-    fn test_pi_register_fields_exist() {
-        // Compile-time check: ensure pi_dram_addr and pi_cart_addr fields exist
-        // on N64Bus (used in read_word / write_word).  This prevents regressions
-        // in the field definitions without needing a full OpenGL context.
-        let _: fn(&super::N64Bus) -> u32 = |bus| bus.pi_dram_addr;
-        let _: fn(&super::N64Bus) -> u32 = |bus| bus.pi_cart_addr;
-    }
-
     #[test]
     fn test_si_dma_deferred_interrupt() {
         let mut bus = super::N64Bus::new_for_test();
