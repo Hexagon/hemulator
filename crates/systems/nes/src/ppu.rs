@@ -282,6 +282,10 @@ pub struct Ppu {
     /// Set when PPUSTATUS is read one dot before VBlank would be set: the
     /// flag is then not set for this frame (and no NMI occurs).
     suppress_vbl: Cell<bool>,
+    /// Palette RAM index (0-31) of each pixel of the scanline being output.
+    /// Resolved to a colour per dot in [`Ppu::output_pixel`], so mid-scanline
+    /// palette writes and rendering toggles show up where they happen.
+    line_index: RefCell<[u8; 256]>,
 }
 
 impl fmt::Debug for Ppu {
@@ -346,6 +350,7 @@ impl Ppu {
             sprite0_config: Sprite0Config::default(),
             sprite_0_hit_fired_at: Cell::new(None),
             suppress_vbl: Cell::new(false),
+            line_index: RefCell::new([0; 256]),
         }
     }
 
@@ -1208,6 +1213,8 @@ impl Ppu {
 
         // Track background priority for this scanline (for sprite priority).
         let mut bg_priority = [false; 256];
+        // Palette RAM index per pixel (0 = backdrop), resolved per dot on output.
+        let mut line_index = [0u8; 256];
 
         // Background pixels for this scanline.
         // Optimization: Process background in 8-pixel tile chunks instead of per-pixel
@@ -1283,16 +1290,20 @@ impl Ppu {
 
                     let idx = (y * width + screen_x) as usize;
                     let out = if !should_render_bg {
-                        // Leftmost 8 pixels are clipped - use black
+                        // Leftmost 8 pixels are clipped: the BG pixel is transparent,
+                        // so the backdrop colour shows (not black).
                         bg_priority[screen_x as usize] = false;
-                        0x00000000 // Black
+                        line_index[screen_x as usize] = 0;
+                        universal_bg
                     } else if color_in_tile == 0 {
                         // Tile color is 0 (backdrop)
                         bg_priority[screen_x as usize] = false;
+                        line_index[screen_x as usize] = 0;
                         universal_bg
                     } else {
                         bg_priority[screen_x as usize] = true;
                         let pal_base = (palette_idx as usize) * 4;
+                        line_index[screen_x as usize] = (pal_base as u8) + color_in_tile;
                         let mut pal_entry =
                             self.palette[palette_mirror_index(pal_base + (color_in_tile as usize))];
                         if (self.mask & 0x01) != 0 {
@@ -1399,7 +1410,7 @@ impl Ppu {
 
             // Sprite buffer for this scanline: stores (color, priority, sprite_index) for each pixel.
             // None = no sprite pixel, Some((rgb, behind_bg, sprite_idx)) = sprite pixel with priority and index.
-            let mut sprite_buffer: [Option<(u32, bool, usize)>; 256] = [None; 256];
+            let mut sprite_buffer: [Option<(u32, bool, usize, u8)>; 256] = [None; 256];
 
             // NES PPU hardware limitation: maximum 8 sprites per scanline.
             // Track how many sprites are on this scanline to enforce the limit.
@@ -1494,7 +1505,8 @@ impl Ppu {
                             pal_entry &= 0x30;
                         }
                         let rgb = nes_palette_rgb(pal_entry);
-                        sprite_buffer[x_idx] = Some((rgb, behind_bg, i));
+                        let pal_addr = (0x10 + pal * 4) as u8 + color;
+                        sprite_buffer[x_idx] = Some((rgb, behind_bg, i, pal_addr));
                     }
                 }
             }
@@ -1504,7 +1516,7 @@ impl Ppu {
             // overlaps an opaque background and store it for the tick() function to use.
             let mut sprite_0_hit_x: Option<u16> = None;
             for x in 0..width as usize {
-                if let Some((sprite_color, behind_bg, sprite_idx)) = sprite_buffer[x] {
+                if let Some((sprite_color, behind_bg, sprite_idx, sprite_pal_addr)) = sprite_buffer[x] {
                     // Clip leftmost 8 pixels if PPUMASK bit 2 is clear
                     let should_render_sprite = show_sprites_left || x >= 8;
 
@@ -1551,6 +1563,7 @@ impl Ppu {
                     // Draw it if: clipping allows it AND (front priority OR background is transparent).
                     if should_render_sprite && (!behind_bg || !bg_priority[x]) {
                         frame.pixels[idx] = sprite_color;
+                        line_index[x] = sprite_pal_addr;
                     }
                 }
             }
@@ -1586,7 +1599,42 @@ impl Ppu {
             }
         }
 
+        *self.line_index.borrow_mut() = line_index;
         self.suppress_a12.set(prev_suppress);
+    }
+
+    /// Output pixel `x` of visible scanline `y` at its dot (x + 1), resolving
+    /// the palette index computed by [`render_scanline`](Self::render_scanline)
+    /// with the palette and PPUMASK as they are *now*. This makes mid-scanline
+    /// palette writes and rendering disable/enable (used for HUD splits by
+    /// Bee 52, Battletoads, etc.) appear at the correct horizontal position.
+    #[inline]
+    pub fn output_pixel(&self, y: u32, x: u32, frame: &mut Frame) {
+        if y >= 240 || x >= 256 || frame.width != 256 {
+            return;
+        }
+        let rendering = (self.mask & 0x18) != 0;
+        let mut entry = if rendering {
+            let i = self.line_index.borrow()[x as usize];
+            self.palette[palette_mirror_index(i as usize)]
+        } else {
+            // Rendering disabled: backdrop, or the palette entry v points at
+            // (the "background palette hack").
+            let v = self.vram_addr.get() & 0x3FFF;
+            if v >= 0x3F00 {
+                self.palette[palette_mirror_index((v & 0x1F) as usize)]
+            } else {
+                self.palette[palette_mirror_index(0)]
+            }
+        };
+        if (self.mask & 0x01) != 0 {
+            entry &= 0x30;
+        }
+        let mut rgb = nes_palette_rgb(entry);
+        if (self.mask & 0xE0) != 0 {
+            rgb = apply_color_emphasis(rgb, self.mask);
+        }
+        frame.pixels[(y * 256 + x) as usize] = rgb;
     }
 
     /// Execute a single PPU cycle (dot).

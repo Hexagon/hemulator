@@ -19,56 +19,53 @@
 
 /// NES DMC (Delta Modulation Channel).
 ///
-/// Plays 1-bit delta-encoded samples from CPU memory.
+/// Hardware model (NESdev wiki "APU DMC"): a timer clocks an output unit
+/// (8-bit shift register + bits-remaining counter + silence flag) once every
+/// `period` CPU cycles. When the output unit starts a new 8-bit cycle it takes
+/// the byte in the sample buffer, emptying it. Whenever the sample buffer is
+/// empty and bytes remain, the memory reader fetches the next byte via DMA
+/// (stalling the CPU); fetching the last byte of a non-looping sample raises
+/// the DMC IRQ (if enabled).
 #[derive(Debug, Clone)]
 pub struct DmcChannel {
-    /// IRQ enable flag
+    /// IRQ enable flag ($4010 bit 7)
     pub irq_enabled: bool,
-    /// Loop flag - restart sample when complete
+    /// Loop flag ($4010 bit 6)
     pub loop_enabled: bool,
-    /// Sample rate index (0-15)
+    /// Rate index ($4010 bits 0-3)
     pub rate_index: u8,
-    /// Current output level (7-bit, 0-127)
+    /// 7-bit output level
     pub output_level: u8,
-    /// Sample address ($C000 + address * 64)
+    /// Sample start address ($C000 + A * 64)
     pub sample_address: u16,
-    /// Sample length in bytes (length * 16 + 1)
+    /// Sample length in bytes (L * 16 + 1)
     pub sample_length: u16,
 
-    // Internal state
-    /// Current address being read
     current_address: u16,
-    /// Bytes remaining in current sample
     bytes_remaining: u16,
-    /// Sample buffer (8 bits)
-    sample_buffer: u8,
-    /// Bits remaining in sample buffer
+    /// Sample buffer (filled by the memory reader)
+    sample_buffer: Option<u8>,
+    /// Output unit shift register
+    shift_register: u8,
     bits_remaining: u8,
-    /// Timer for sample rate
     timer: u16,
-    /// Timer period (based on rate_index)
     timer_period: u16,
-    /// Silence flag (no sample loaded)
     silence: bool,
-    /// IRQ pending flag
+    /// DMC interrupt flag
     pub irq_pending: bool,
-    /// Channel enabled flag
+    /// Mirrors $4015 bit 4 as last written (kept for status/logging).
     pub enabled: bool,
 }
 
-/// NTSC DMC rate table (CPU cycles between output changes)
-/// Reference: NESdev wiki - APU DMC
 const DMC_RATE_TABLE_NTSC: [u16; 16] = [
     428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54,
 ];
 
-/// PAL DMC rate table (CPU cycles between output changes)
 const DMC_RATE_TABLE_PAL: [u16; 16] = [
     398, 354, 316, 298, 276, 236, 210, 198, 176, 148, 132, 118, 98, 78, 66, 50,
 ];
 
 impl DmcChannel {
-    /// Create a new DMC channel.
     pub fn new() -> Self {
         Self {
             irq_enabled: false,
@@ -79,9 +76,10 @@ impl DmcChannel {
             sample_length: 1,
             current_address: 0xC000,
             bytes_remaining: 0,
-            sample_buffer: 0,
-            bits_remaining: 0,
-            timer: 0,
+            sample_buffer: None,
+            shift_register: 0,
+            bits_remaining: 8,
+            timer: DMC_RATE_TABLE_NTSC[0],
             timer_period: DMC_RATE_TABLE_NTSC[0],
             silence: true,
             irq_pending: false,
@@ -89,7 +87,6 @@ impl DmcChannel {
         }
     }
 
-    /// Set the rate index and update timer period.
     pub fn set_rate(&mut self, rate_index: u8, use_pal: bool) {
         self.rate_index = rate_index & 0x0F;
         let table = if use_pal {
@@ -100,135 +97,119 @@ impl DmcChannel {
         self.timer_period = table[self.rate_index as usize];
     }
 
-    /// Write to $4010 - flags and rate
     pub fn write_flags_rate(&mut self, val: u8, use_pal: bool) {
         self.irq_enabled = (val & 0x80) != 0;
         self.loop_enabled = (val & 0x40) != 0;
         self.set_rate(val & 0x0F, use_pal);
 
-        // Clear IRQ flag if IRQ is disabled
         if !self.irq_enabled {
             self.irq_pending = false;
         }
     }
 
-    /// Write to $4011 - direct load
     pub fn write_direct_load(&mut self, val: u8) {
         self.output_level = val & 0x7F;
     }
 
-    /// Write to $4012 - sample address
     pub fn write_sample_address(&mut self, val: u8) {
         self.sample_address = 0xC000 + (val as u16) * 64;
     }
 
-    /// Write to $4013 - sample length
     pub fn write_sample_length(&mut self, val: u8) {
         self.sample_length = (val as u16) * 16 + 1;
     }
 
-    /// Start playing the sample (called when enabled via $4015).
+    /// $4015 bit 4 set: restart the sample only if no bytes remain.
     pub fn start_sample(&mut self) {
+        self.enabled = true;
         if self.bytes_remaining == 0 {
             self.current_address = self.sample_address;
             self.bytes_remaining = self.sample_length;
-            self.silence = false;
         }
     }
 
-    /// Stop playing (called when disabled via $4015).
+    /// $4015 bit 4 clear: stop fetching (the buffer and output unit keep running).
     pub fn stop(&mut self) {
+        self.enabled = false;
         self.bytes_remaining = 0;
-        self.silence = true;
     }
 
-    /// Check if sample has bytes remaining.
     pub fn has_bytes_remaining(&self) -> bool {
         self.bytes_remaining > 0
     }
 
-    /// Get a byte from memory (to be provided by caller via DMA).
-    /// This should be called by the system when the DMC needs a new byte.
+    /// Complete a memory-reader DMA fetch with the byte read from the address
+    /// returned by [`clock`](Self::clock) / [`pending_fetch`](Self::pending_fetch).
     pub fn load_sample_byte(&mut self, byte: u8) {
-        self.sample_buffer = byte;
-        self.bits_remaining = 8;
-        self.silence = false;
-
-        // Advance to next byte
-        self.current_address = self.current_address.wrapping_add(1);
-        if self.current_address == 0 {
-            self.current_address = 0x8000; // Wrap to start of ROM
-        }
-
+        self.sample_buffer = Some(byte);
+        self.current_address = if self.current_address == 0xFFFF {
+            0x8000
+        } else {
+            self.current_address + 1
+        };
         if self.bytes_remaining > 0 {
             self.bytes_remaining -= 1;
         }
-
-        // Check if sample is complete
         if self.bytes_remaining == 0 {
             if self.loop_enabled {
-                // Restart sample
                 self.current_address = self.sample_address;
                 self.bytes_remaining = self.sample_length;
-            } else {
-                // Sample complete
-                if self.irq_enabled {
-                    self.irq_pending = true;
-                }
+            } else if self.irq_enabled {
+                self.irq_pending = true;
             }
         }
     }
 
-    /// Clock the DMC channel.
-    /// Returns the current address to read from if a byte is needed.
+    /// Address the memory reader wants to fetch now, if any.
+    pub fn pending_fetch(&self) -> Option<u16> {
+        if self.sample_buffer.is_none() && self.bytes_remaining > 0 {
+            Some(self.current_address)
+        } else {
+            None
+        }
+    }
+
+    /// Clock the DMC for one CPU cycle. Returns the address of a sample byte
+    /// that must be fetched (DMA) now; the caller reads it and calls
+    /// [`load_sample_byte`](Self::load_sample_byte).
     pub fn clock(&mut self) -> Option<u16> {
-        if !self.enabled {
-            return None;
-        }
-
-        // Decrement timer
-        if self.timer > 0 {
+        if self.timer > 1 {
             self.timer -= 1;
-            return None;
+        } else {
+            self.timer = self.timer_period;
+            self.clock_output();
         }
-
-        // Timer expired, reload it
-        self.timer = self.timer_period;
-
-        // Process one bit
-        if !self.silence {
-            if self.bits_remaining > 0 {
-                // Get the next bit from the sample buffer
-                let bit = (self.sample_buffer & 1) != 0;
-                self.sample_buffer >>= 1;
-                self.bits_remaining -= 1;
-
-                // Update output level based on bit
-                if bit {
-                    if self.output_level <= 125 {
-                        self.output_level += 2;
-                    }
-                } else if self.output_level >= 2 {
-                    self.output_level -= 2;
-                }
-            } else {
-                // Need a new byte
-                self.silence = true;
-                if self.bytes_remaining > 0 {
-                    return Some(self.current_address);
-                }
-            }
-        }
-
-        None
+        self.pending_fetch()
     }
 
-    /// Get the current output level (0-127).
+    fn clock_output(&mut self) {
+        if !self.silence {
+            if self.shift_register & 1 != 0 {
+                if self.output_level <= 125 {
+                    self.output_level += 2;
+                }
+            } else if self.output_level >= 2 {
+                self.output_level -= 2;
+            }
+        }
+        self.shift_register >>= 1;
+        self.bits_remaining -= 1;
+        if self.bits_remaining == 0 {
+            self.bits_remaining = 8;
+            match self.sample_buffer.take() {
+                Some(b) => {
+                    self.shift_register = b;
+                    self.silence = false;
+                }
+                None => self.silence = true,
+            }
+        }
+    }
+
     pub fn output(&self) -> u8 {
         self.output_level
     }
 
-    /// Clear and return IRQ pending flag.
     pub fn take_irq_pending(&mut self) -> bool {
         let was = self.irq_pending;
         self.irq_pending = false;

@@ -217,6 +217,10 @@ impl NesBus {
             }
             self.nmi_prev_line.set(line);
         }
+        if scanline < 240 && (1..=256).contains(&dot) {
+            self.ppu
+                .output_pixel(scanline as u32, (dot - 1) as u32, &mut self.frame.borrow_mut());
+        }
         if scanline < 240 && dot == 0 {
             self.ppu
                 .render_scanline(scanline as u32, &mut self.frame.borrow_mut());

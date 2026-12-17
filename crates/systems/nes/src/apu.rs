@@ -457,11 +457,10 @@ impl APU {
 
                 // DMC enable at bit 4
                 let dmc_enable = (val & 0x10) != 0;
-                if dmc_enable && !self.dmc.enabled {
-                    self.dmc.enabled = true;
+                if dmc_enable {
+                    // Restarts the sample only if the previous one finished.
                     self.dmc.start_sample();
-                } else if !dmc_enable {
-                    self.dmc.enabled = false;
+                } else {
                     self.dmc.stop();
                 }
 

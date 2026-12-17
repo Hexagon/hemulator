@@ -35,16 +35,12 @@ pub struct Camerica {
 
 impl Camerica {
     pub fn new(cart: Cartridge, ppu: &mut Ppu) -> Self {
-        // ALL Camerica/Codemasters boards have Vertical mirroring hard-wired on the PCB.
-        // The iNES header is often incorrect (e.g., Bee 52 header says Horizontal).
-        // BF9093, BF9097: always Vertical; BF9096 (Fire Hawk): Vertical default, can switch
-        // to single-screen via $9000-$9FFF writes.
-        //
-        // CRITICAL: Always force Vertical mirroring regardless of header or ROM DB.
-        // No Camerica game uses Horizontal mirroring natively.
-        // Games that need single-screen (Fire Hawk) will override via $9000 writes.
+        // Mirroring on Camerica/Codemasters boards (BF9093/BF9097) is set by a
+        // solder pad, i.e. fixed per cartridge, so the header value is used.
+        // Bee 52's header says Horizontal, which matches real hardware (and FCEUX/Mesen).
+        // Fire Hawk (BF9097) can additionally switch to single-screen via $9000 writes.
         // Reference: https://www.nesdev.org/wiki/INES_Mapper_071
-        ppu.set_mirroring(Mirroring::Vertical);
+        ppu.set_mirroring(cart.get_initial_mirroring());
 
         // Camerica uses 8KB CHR-RAM (no CHR-ROM in cartridge).
         // The game writes tile data to PPU $0000-$1FFF at runtime.
