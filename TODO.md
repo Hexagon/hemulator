@@ -94,13 +94,12 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 
 ## NES
 
-Test-ROM status (christopherpow/nes-test-roms, 81/92 text-reporting ROMs pass; harness: `cargo test -p emu_nes --release testrom_harness -- --ignored` with `NES_TESTROMS=<rom>`).
+Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; harness: `cargo test -p emu_nes --release testrom_harness -- --ignored` with `NES_TESTROMS=<rom>`).
 
 ### Medium
 - [ ] **OAMDATA ($2004) reads during sprite evaluation**: $FF on dots 1–64 is implemented; dots 65–256 should return the OAM byte being evaluated and dots 257–340 $FF. — `crates/systems/nes/src/ppu.rs`
-- [ ] **DMA/DMC bus conflicts**: DMC DMA during $2007/$4016 reads (dmc_dma_during_read4) and OAM DMA + DMC DMA interplay (sprdma_and_dmc_dma) are not cycle-exact. — `crates/systems/nes/src/lib.rs`
-- [ ] **Interrupt hijacking**: NMI hijacking BRK/IRQ sequences and IRQ during DMA (cpu_interrupts_v2 2–4). — `crates/systems/nes/src/lib.rs`
-- [ ] **Odd-frame dot skip timing** relative to enabling BG (ppu_vbl_nmi 10-even_odd_timing). — `crates/systems/nes/src/ppu.rs`
+- [ ] **DMA/DMC bus conflicts**: DMC DMA is clocked after each instruction, so the halted CPU's repeated $2007/$4016 reads (dmc_dma_during_read4) and DMC DMA during OAM DMA (sprdma_and_dmc_dma) are not emulated. Needs DMC clocking in the bus access path. — `crates/systems/nes/src/lib.rs`, `crates/systems/nes/src/bus.rs`
+- [ ] **Odd-frame dot skip timing** relative to enabling BG (ppu_vbl_nmi 10-even_odd_timing, test 3: a PPUMASK write a few dots after the skip point should still cause the skip). — `crates/systems/nes/src/ppu.rs`
 - [ ] **Scanline rendering granularity**: background/sprite content is rendered per scanline at dot 0 (palette and mask are per dot), so mid-scanline scroll/bank changes take effect on the next line. — `crates/systems/nes/src/ppu.rs`
 
 ## SNES
