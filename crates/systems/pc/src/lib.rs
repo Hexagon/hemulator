@@ -15,6 +15,8 @@ mod font; // Shared IBM PC ROM font data
 mod keyboard;
 mod mouse; // Microsoft Mouse Driver (INT 33h)
 mod pit; // Programmable Interval Timer (8253/8254)
+mod vga_bios; // VGA BIOS mode tables and mode set
+mod vga_int10; // INT 10h services for the VGA
 mod video;
 mod video_adapter;
 mod video_adapter_cga_graphics; // CGA graphics modes with mode switching
@@ -306,6 +308,8 @@ impl PcSystem {
     /// sys.set_video_adapter(Box::new(SoftwareVgaAdapter::new()));
     /// ```
     pub fn set_video_adapter(&mut self, adapter: Box<dyn VideoAdapter>) {
+        let adapter_type = Self::detect_video_adapter_type(adapter.name());
+        self.cpu.bus_mut().set_video_adapter_type(adapter_type);
         self.video = adapter;
     }
 
@@ -326,6 +330,9 @@ impl PcSystem {
     ///
     /// Returns (width, height) in pixels
     pub fn framebuffer_dimensions(&self) -> (usize, usize) {
+        if self.boot_started && self.cpu.bus().vga_active() {
+            return self.cpu.bus().vga.resolution();
+        }
         (self.video.fb_width(), self.video.fb_height())
     }
 
@@ -796,6 +803,14 @@ impl System for PcSystem {
 
             // Update VGA status register for vertical retrace simulation
             self.cpu.bus().update_vga_status(cycles as u64);
+        }
+
+        // VGA: the chip renders the current mode from its registers
+        if self.cpu.bus().vga_active() {
+            let (w, h) = self.cpu.bus().vga.render(&mut frame.pixels);
+            frame.width = w as u32;
+            frame.height = h as u32;
+            return Ok(frame);
         }
 
         // Render video memory to frame buffer
@@ -3011,11 +3026,19 @@ mod freedos_regression {
     ];
 
     fn screen_text(sys: &PcSystem) -> String {
-        let vram = sys.cpu.bus().vram();
+        let bus = sys.cpu.bus();
+        // VGA text: characters in plane 0 (odd/even), else the flat buffer
+        let cell = |i: usize| {
+            if bus.vga_active() {
+                bus.vga.plane(0)[i * 2]
+            } else {
+                bus.vram()[0x18000 + i * 2]
+            }
+        };
         let mut s = String::new();
         for row in 0..25 {
             for col in 0..80 {
-                let ch = vram[0x18000 + (row * 80 + col) * 2];
+                let ch = cell(row * 80 + col);
                 s.push(if (0x20..0x7F).contains(&ch) {
                     ch as char
                 } else {
@@ -3028,9 +3051,12 @@ mod freedos_regression {
     }
 
     pub(crate) fn boot_to_prompt(model: CpuModel) -> Option<(PcSystem, String)> {
+        boot_to_prompt_with(PcSystem::with_cpu_model(model))
+    }
+
+    pub(crate) fn boot_to_prompt_with(mut sys: PcSystem) -> Option<(PcSystem, String)> {
         let path = IMAGE_PATHS.iter().find(|p| Path::new(p).exists())?;
         let disk = std::fs::read(path).ok()?;
-        let mut sys = PcSystem::with_cpu_model(model);
         sys.mount("FloppyA", &disk).unwrap();
         sys.boot_delay_frames = 0;
         sys.boot_started = false;
@@ -3094,6 +3120,23 @@ mod freedos_regression {
         if boot_to_prompt(CpuModel::Intel80386).is_none() {
             eprintln!("x86boot.img not found, skipping");
         }
+    }
+
+    #[test]
+    fn freedos_boots_to_prompt_vga() {
+        let sys = PcSystem::with_config(
+            CpuModel::Intel80286,
+            640,
+            Box::new(SoftwareVgaAdapter::new()),
+        );
+        let Some((mut sys, _)) = boot_to_prompt_with(sys) else {
+            eprintln!("x86boot.img not found, skipping");
+            return;
+        };
+        // The frame comes from the VGA chip in mode 03h
+        let frame = sys.step_frame().unwrap();
+        assert_eq!((frame.width, frame.height), (720, 400));
+        assert_eq!(sys.cpu.bus().read(0x449), 0x03);
     }
 }
 
@@ -3239,5 +3282,134 @@ mod chipset_tests {
         assert_eq!(regs.cs, 0);
         assert_eq!(sys.cpu.bus_mut().rtc.peek(0x0F), 0, "shutdown code cleared");
         assert!(!sys.cpu.cpu.in_protected_mode(), "back in real mode");
+    }
+}
+#[cfg(test)]
+mod vga_tests {
+    //! VGA BIOS and chip integration through real-mode programs
+    use super::*;
+
+    fn vga_system(program: &[u8]) -> PcSystem {
+        let mut sys = PcSystem::with_config(
+            CpuModel::Intel80286,
+            640,
+            Box::new(SoftwareVgaAdapter::new()),
+        );
+        sys.boot_delay_frames = 0;
+        sys.boot_started = true;
+        sys.cpu.bios_post();
+        for (i, &b) in program.iter().enumerate() {
+            sys.cpu.bus_mut().write(0x7C00 + i as u32, b);
+        }
+        let mut regs = sys.cpu.get_registers();
+        regs.cs = 0;
+        regs.ip = 0x7C00;
+        regs.ds = 0;
+        regs.es = 0;
+        regs.ss = 0;
+        regs.sp = 0x7000;
+        sys.cpu.set_registers(&regs);
+        sys
+    }
+
+    #[test]
+    fn mode_12h_bios_pixel_and_write_mode_2() {
+        let program = [
+            0xB8, 0x12, 0x00, // MOV AX,0012h
+            0xCD, 0x10, // INT 10h (640x480x16)
+            0xB8, 0x0E, 0x0C, // MOV AX,0C0Eh (write pixel, color 14)
+            0xB9, 0x05, 0x00, // MOV CX,5
+            0xBA, 0x03, 0x00, // MOV DX,3
+            0xCD, 0x10, // INT 10h
+            // Write mode 2, bit mask 01h, color 4 at (15, 0)
+            0xBA, 0xCE, 0x03, // MOV DX,3CEh
+            0xB8, 0x05, 0x02, // MOV AX,0205h
+            0xEF, // OUT DX,AX
+            0xB8, 0x08, 0x01, // MOV AX,0108h
+            0xEF, // OUT DX,AX
+            0xB8, 0x00, 0xA0, // MOV AX,A000h
+            0x8E, 0xC0, // MOV ES,AX
+            0x26, 0xA0, 0x01, 0x00, // MOV AL,ES:[0001] (load latches)
+            0xB0, 0x04, // MOV AL,4
+            0x26, 0xA2, 0x01, 0x00, // MOV ES:[0001],AL
+            0xEB, 0xFE, // JMP $
+        ];
+        let mut sys = vga_system(&program);
+        let frame = sys.step_frame().unwrap();
+        assert_eq!((frame.width, frame.height), (640, 480));
+        let yellow = 0xFFFF_FF55u32; // color 14 -> DAC 3Eh
+        let red = 0xFFAA_0000u32; // color 4
+        assert_eq!(frame.pixels[3 * 640 + 5], yellow);
+        assert_eq!(frame.pixels[15], red);
+        assert_eq!(frame.pixels[14], 0xFF00_0000);
+        assert_eq!(sys.cpu.bus().read(0x449), 0x12);
+    }
+
+    #[test]
+    fn mode_13h_linear_writes() {
+        let program = [
+            0xB8, 0x13, 0x00, // MOV AX,0013h
+            0xCD, 0x10, // INT 10h
+            0xB8, 0x00, 0xA0, // MOV AX,A000h
+            0x8E, 0xC0, // MOV ES,AX
+            0x26, 0xC6, 0x06, 0x41, 0x01, 0x28, // MOV byte ES:[0141h],28h (x=1,y=1)
+            0xEB, 0xFE,
+        ];
+        let mut sys = vga_system(&program);
+        let frame = sys.step_frame().unwrap();
+        assert_eq!((frame.width, frame.height), (320, 200));
+        // Default palette entry 28h is pure red (ring start + 8)
+        assert_eq!(frame.pixels[321], 0xFFFF_0000);
+    }
+
+    #[test]
+    fn teletype_in_graphics_mode_draws_glyph() {
+        let program = [
+            0xB8, 0x12, 0x00, // MOV AX,0012h
+            0xCD, 0x10, 0xB8, 0xDB, 0x0E, // MOV AX,0EDBh (full block)
+            0xBB, 0x0F, 0x00, // MOV BX,000Fh (white)
+            0xCD, 0x10, 0xEB, 0xFE,
+        ];
+        let mut sys = vga_system(&program);
+        let frame = sys.step_frame().unwrap();
+        // The 8x16 block glyph at the top-left matches the font, cursor advanced
+        let glyph = crate::font::get_font_8x16(0xDB);
+        for (y, bits) in glyph.iter().enumerate() {
+            for x in 0..8 {
+                let on = bits & (0x80 >> x) != 0;
+                let want = if on { 0xFFFF_FFFF } else { 0xFF00_0000 };
+                assert_eq!(frame.pixels[y * 640 + x], want, "({x},{y})");
+            }
+        }
+        assert_eq!(frame.pixels[5 * 640 + 8], 0xFF00_0000);
+        assert_eq!(sys.cpu.bus().read(0x450), 1);
+    }
+
+    #[test]
+    fn dac_and_font_info_services() {
+        let program = [
+            // DAC entry 1 = (63, 0, 0) via INT 10h AX=1010h
+            0xB8, 0x10, 0x10, // MOV AX,1010h
+            0xBB, 0x01, 0x00, // MOV BX,1
+            0xB6, 0x3F, // MOV DH,3Fh
+            0xB9, 0x00, 0x00, // MOV CX,0
+            0xCD, 0x10, // Font info for 8x16: AX=1130h BH=6
+            0xB8, 0x30, 0x11, // MOV AX,1130h
+            0xB7, 0x06, // MOV BH,6
+            0xCD, 0x10, 0x89, 0x2E, 0x00, 0x05, // MOV [0500h],BP
+            0x89, 0x0E, 0x02, 0x05, // MOV [0502h],CX
+            0xEB, 0xFE,
+        ];
+        let mut sys = vga_system(&program);
+        let _ = sys.step_frame();
+        assert_eq!(sys.cpu.bus().vga.dac_entry(1), (63, 0, 0));
+        let bus = sys.cpu.bus();
+        let bp = bus.read(0x500) as u16 | (bus.read(0x501) as u16) << 8;
+        assert_eq!(bp, crate::vga_int10::FONT_8X16_OFFSET);
+        assert_eq!(bus.read(0x502), 16);
+        // The ROM font matches the font tables
+        let a = 0xF0000 + bp as u32 + 0x41 * 16;
+        let glyph: Vec<u8> = (0..16).map(|i| bus.read(a + i)).collect();
+        assert_eq!(glyph.as_slice(), crate::font::get_font_8x16(0x41));
     }
 }

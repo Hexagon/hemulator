@@ -396,8 +396,24 @@ pub fn generate_minimal_bios(cpu_model: CpuModel) -> Vec<u8> {
     bios[entry_point_offset..entry_point_offset + entry_code.len()].copy_from_slice(&entry_code);
 
     write_hle_code(&mut bios);
+    write_rom_fonts(&mut bios);
 
     bios
+}
+
+/// Character generator tables in ROM (INT 10h AH=11h AL=30h returns
+/// pointers to them; INT 43h / INT 1Fh point at the 8x8 font)
+fn write_rom_fonts(bios: &mut [u8]) {
+    use crate::vga_int10::{FONT_8X14_OFFSET, FONT_8X16_OFFSET, FONT_8X8_OFFSET};
+    for c in 0..=255u8 {
+        let i = c as usize;
+        let o16 = FONT_8X16_OFFSET as usize + i * 16;
+        bios[o16..o16 + 16].copy_from_slice(crate::font::get_font_8x16(c));
+        let o14 = FONT_8X14_OFFSET as usize + i * 14;
+        bios[o14..o14 + 14].copy_from_slice(crate::font::get_font_8x14(c));
+        let o8 = FONT_8X8_OFFSET as usize + i * 8;
+        bios[o8..o8 + 8].copy_from_slice(crate::font::get_font_8x8(c));
+    }
 }
 
 /// Write "hemu" ASCII art logo directly to video RAM

@@ -96,6 +96,25 @@ real PC reaches them, so DOS, TSRs and Windows can hook and chain them:
   an `INT nn` instruction is handled inline as before. DOS-level services
   (INT 21h, 2Fh, 33h, ...) are emulated only when no OS handler is installed.
 
+### VGA
+
+With the VGA adapter selected, display memory and ports 3B4h-3DAh belong to
+the `emu_core::vga::Vga` chip (four 64KB planes, sequencer, graphics
+controller, CRTC, attribute controller, DAC). The frame is rendered from the
+chip registers alone, so programs that program the VGA directly (mode X,
+split screen, Windows drivers) display correctly.
+
+- `vga_bios.rs`: register tables for BIOS modes 00h-07h and 0Dh-13h, DAC
+  palettes (EGA 64-color and the default 256-color palette) and font loading
+  into plane 2.
+- `vga_int10.rs`: INT 10h for the VGA: mode set with the BIOS data area,
+  cursor shape emulation and hardware cursor, pages, scrolling, characters in
+  text and graphics modes, pixels, palette/DAC (AH=10h), fonts (AH=11h,
+  including AL=30h pointers to ROM fonts at F000:A000/B000/C000), AH=12h,
+  AH=13h and AH=1Ah.
+- CPU writes are also mirrored into the flat buffer so text-reading tools
+  (inspector, tests) keep working.
+
 ### Component Structure
 
 ```
@@ -359,7 +378,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#pcdos-ibm-pcxt) f
 - PC speaker audio output not implemented (PIT channel 2 tracks frequency/state but audio generation not connected to frontend)
 - No serial/parallel ports
 - Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR. Not yet: hardware task switching, limit checks on ordinary memory operands, paging, virtual-8086 mode, 32-bit default segments, I/O permission bitmap, LOADALL
-- VGA memory is flat (no planar write modes/latches), so mode 12h and Windows display drivers do not work yet
+- VGA (adapter type VGA) uses the planar `emu_core::vga` chip; horizontal pel panning, preset row scan and the monochrome underline are not rendered. The CGA and EGA adapter types still use a flat video buffer
 
 ## Performance
 
@@ -431,6 +450,9 @@ When adding PC features:
 - **IBM PS/2 Hardware Interface Technical Reference**: Keyboard/Auxiliary Device Controller (8042)
 - **Intel 80286 Programmer's Reference Manual** (1987) and **80386 Programmer's Reference Manual** (1986): protected mode, descriptors, gates, exceptions
 - **Ralf Brown's Interrupt List**: INT 15h AH=4Fh, BIOS data area, CMOS shutdown byte
+- **IBM VGA Technical Reference** (PS/2 Hardware Interface Technical Reference, Video Subsystem): registers, memory organization, BIOS mode parameter tables
+- **FreeVGA project** (http://www.osdever.net/FreeVGA/vga/vga.htm): sequencer, graphics controller, CRTC and attribute controller details
+- **Richard F. Ferraro, Programmer's Guide to the EGA, VGA and Super VGA Cards**: write/read modes, latches, default palettes
 
 ## License
 

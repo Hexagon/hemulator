@@ -148,6 +148,9 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Paging, V86 and 32-bit segments**: CR0.PG/CR3 are stored but not used; no virtual-8086 mode (IRETD to VM=1); the D/B bit does not select 32-bit default operand/stack size. Needed for Windows 3.1 enhanced mode. — `crates/core/src/cpu_8086.rs`, `crates/core/src/cpu_8086/pmode.rs`
 - [ ] **386 I/O permission bitmap**: I/O in protected mode with CPL > IOPL always faults instead of consulting the TSS bitmap. — `crates/core/src/cpu_8086/pmode.rs`
 - [ ] **80286 LOADALL**: Not implemented (used by some HIMEM.SYS versions on 286). — `crates/core/src/cpu_8086.rs`
-- [ ] **Planar VGA**: VRAM is flat; map mask, write modes, latches, bit mask and read modes are not applied to CPU accesses (mode 12h/Windows). — `crates/systems/pc/src/bus.rs`
+- [x] **Planar VGA**: ~~VRAM is flat; map mask, write modes, latches, bit mask and read modes are not applied to CPU accesses (mode 12h/Windows).~~ `emu_core::vga` models the planes and registers; the PC VGA adapter uses it with BIOS modes 00h-13h. — `crates/core/src/vga.rs`
+- [ ] **VGA pel panning / preset row scan / underline**: Attribute register 13h, CRTC 08h and CRTC 14h are stored but not used when rendering (smooth scrolling, monochrome underline). — `crates/core/src/vga.rs`
+- [ ] **INT 10h AH=08h in VGA graphics modes**: Returns 0 instead of matching the glyph under the cursor. — `crates/systems/pc/src/vga_int10.rs`
+- [ ] **EGA adapter uses flat memory**: Only the VGA adapter type uses the planar chip; EGA still renders from the flat buffer. — `crates/systems/pc/src/bus.rs`
 - [ ] **Serial ports**: No 8250/16550 UART on COM1/COM2, so no serial mouse. — `crates/systems/pc/src/bus.rs`
 - [ ] **8042 translation off**: Host keys are always delivered as scan code set 1; with translation disabled the CPU should see set 2. — `crates/core/src/kbc_8042.rs`
