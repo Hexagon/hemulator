@@ -1077,11 +1077,11 @@ There are two ways to mount disk images and BIOS:
   - Keyboard controller implemented with scancode buffer
   - INT 16h keyboard services now read from keyboard controller
   - AH=00h (read keystroke) and AH=01h (check keystroke) functional
-  - No mouse support
-  - No serial/parallel port emulation
+  - Serial mouse on COM1 is emulated, but the GUI does not pass the host mouse to it yet
+  - No parallel port emulation
 - **No audio**: PC speaker tone generation not connected (PIT channel 2 tracks frequency but audio output not implemented)
 - **Timing**: Frame-based execution with PIT timer (INT 08h) - not cycle-accurate
-- **Chipset**: 8259 PIC pair, MC146818 CMOS/RTC and 8042 keyboard controller (A20 gate, CPU reset) are emulated. BIOS interrupt vectors can be hooked by DOS and TSRs. With the VGA adapter, all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h and 256-color 13h) work, including programs that program the VGA registers directly. No serial ports yet, so Windows 3.1 does not run
+- **Chipset**: 8259 PIC pair, MC146818 CMOS/RTC and 8042 keyboard controller (A20 gate, CPU reset) are emulated. BIOS interrupt vectors can be hooked by DOS and TSRs. With the VGA adapter, all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h and 256-color 13h) work, including programs that program the VGA registers directly. COM1/COM2 are 16550A UARTs (IRQ 4/3, INT 14h) with a Microsoft serial mouse on COM1. Windows 3.1 does not run yet
 
 
 

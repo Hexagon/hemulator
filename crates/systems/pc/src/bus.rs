@@ -13,12 +13,14 @@ use crate::dpmi::DpmiDriver;
 use crate::keyboard::Keyboard;
 use crate::mouse::Mouse;
 use crate::pit::Pit;
+use crate::serial::SerialPort;
 use crate::xms::XmsDriver;
 use emu_core::cpu_8086::Memory8086;
 use emu_core::kbc_8042::Kbc8042;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::pic_8259::DualPic8259;
 use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
+use emu_core::serial_mouse::SerialMouseModel;
 use emu_core::vga::Vga;
 use std::cell::Cell;
 
@@ -86,6 +88,8 @@ pub struct PcBus {
     /// IBM VGA chip (used when the video adapter type is VGA): planar
     /// display memory at A0000-BFFFF and ports 3B4-3DA
     pub vga: Vga,
+    /// Serial ports: COM1 (3F8, IRQ 4) and COM2 (2F8, IRQ 3), 16550A UARTs
+    pub serial: [SerialPort; 2],
     /// System control port A (0x92): bit 1 = fast A20
     port92: u8,
     /// CPU reset requested by the keyboard controller or port 0x92
@@ -242,6 +246,7 @@ impl PcBus {
             rtc: Mc146818::new(RtcDateTime::now()),
             kbc: Kbc8042::new(),
             vga: Self::initial_vga(),
+            serial: [SerialPort::new(0x3F8, 4), SerialPort::new(0x2F8, 3)],
             port92: 0,
             reset_request: false,
             rtc_ns_remainder: 0,
@@ -277,6 +282,9 @@ impl PcBus {
         bus.ram[0x0001] = 0x00; // offset high byte
         bus.ram[0x0002] = 0x00; // segment low byte
         bus.ram[0x0003] = 0xF0; // segment high byte (F000)
+
+        // A Microsoft serial mouse on COM1, as Windows 3.1 setup expects
+        bus.serial[0].attach_mouse(SerialMouseModel::Microsoft);
 
         bus
     }
@@ -366,6 +374,9 @@ impl PcBus {
         self.pic.set_irq(1, self.kbc.irq1());
         self.pic.set_irq(8, self.rtc.irq());
         self.pic.set_irq(12, self.kbc.irq12());
+        for port in &self.serial {
+            self.pic.set_irq(port.irq, port.irq_line());
+        }
     }
 
     fn sync_a20_from_kbc(&mut self) {
@@ -402,6 +413,9 @@ impl PcBus {
             self.rtc_ns_remainder = total - ns * cpu_hz;
             self.rtc.advance(ns);
             self.vga.advance(ns);
+            for port in &mut self.serial {
+                port.advance(ns);
+            }
         }
         self.kbc.refill();
         self.update_irq_lines();
@@ -448,6 +462,9 @@ impl PcBus {
         self.keyboard.clear();
         self.kbc.reset();
         self.pic.reset();
+        for port in &mut self.serial {
+            port.reset();
+        }
         self.port92 = 0;
         self.reset_request = false;
         self.disk_controller.reset();
@@ -906,6 +923,11 @@ impl PcBus {
         if self.vga_active() && self.vga.handles_port(port) {
             return self.vga.io_read(port);
         }
+        if let Some(i) = self.serial.iter().position(|s| s.handles_port(port)) {
+            let v = self.serial[i].io_read(port);
+            self.update_irq_lines();
+            return v;
+        }
         let value = match port {
             // PIT counters (latched/live count, honoring the access mode)
             0x40 => self.pit.read_channel(0),
@@ -1080,6 +1102,11 @@ impl PcBus {
     pub fn io_write(&mut self, port: u16, val: u8) {
         if self.vga_active() && self.vga.handles_port(port) {
             self.vga.io_write(port, val);
+            return;
+        }
+        if let Some(i) = self.serial.iter().position(|s| s.handles_port(port)) {
+            self.serial[i].io_write(port, val);
+            self.update_irq_lines();
             return;
         }
         match port {
