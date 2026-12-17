@@ -2,6 +2,162 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.39-12](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-12) - 2026-12-17
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-12 -->
+
+### What's Changed
+#### Other changes
+* Consolidate TODO tracking: remove completed items, add ignored tests and code stubs by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/528
+* Optimize SNES emulator hot paths: caching, logging, DMA, and inlining by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/505
+* Fix SMS VDP Mode 4 rendering and add sprite priority/16×16 support by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/530
+* Add unified --bios command-line argument for systems with BIOS support by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/529
+* Review and document Atari 2600 NTSC/PAL implementation by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/534
+* Add ColecoVision test ROM and smoke tests by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/533
+* Complete debugger architecture review and standardization by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/532
+* Implement SMS VDP 224/240-line modes and TMS9918A compatibility modes 0-3 by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/531
+* N64: Align documentation with implementation reality by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/536
+* SNES hardware accuracy review and H/V Timer IRQ implementation by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/535
+* Enable audio output for SG-1000 and ColecoVision systems by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/537
+* Implement PC Speaker audio and SNES H/V counter reading by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/538
+* Fix CI failures: clippy warnings and security vulnerability by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/539
+* Complete TODO items: About tab hyperlinks, enhanced debug state, SG-1000 I/O tests by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/540
+* Clean up TODO.md and update dependencies by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/541
+* Implement DSP-1 missing commands and SETINI register tracking by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/542
+* Fix ColecoVision ROM execution through BIOS by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/543
+* Replace N64 test ROMs with n64-systemtest suite by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/547
+* Implement hardware-accurate DMA CPU halt and Gaussian audio interpolation for SNES by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/546
+* Resolve critical SNES DSP audio TODOs: ADSR envelope and GAIN modes by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/548
+* Implement N64 RSP/RDP rendering configuration commands by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/549
+* Fix MIPS R4300i delay slot execution causing incorrect PC behavior by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/550
+* N64: Implement YUV textures, RSP semaphore/signals, RDP perf counters by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/552
+* Fix SMS VDP display enable logging and document initialization issue by @Oliodh with @Copilot in https://github.com/Hexagon/hemulator/pull/551
+* SNES audio: Enable hardware-accurate SPC700 and fix output interpolation by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/553
+* [WIP] Fix all listed SMS bullets in todo.md by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/554
+* Fix SNES sprite overflow test ROM VRAM upload and cleanup TODO.md by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/555
+* Review PC implementation and document findings in TODO.md by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/559
+* Document NES implementation review findings in TODO.md by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/558
+* Complete SG-1000 implementation: test ROM infrastructure and controller API by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/557
+* Complete N64 low-priority TODO items: alignment validation, audio microcode stub, EEPROM support by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/556
+* Document Game Boy hardware accuracy limitations and optimization opportunities by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/561
+* NES: Hardware-accurate APU mixing and tile viewer optimization by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/560
+* Audit and sync TODO.md with codebase stubs by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/563
+* Address Medium priority TODO items: code quality and performance optimizations by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/562
+* Implement MMC3A mapper variant and validate first-frame PPU protection by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/564
+* Fix debugger/tracing memory usage and standardize system implementations by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/565
+* Add CLI and GUI breakpoint management for memory access debugging by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/566
+* Wire up SNES audio and remove dead PPU code by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/567
+* Update TODO.md: Mark NES APU features as completed by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/568
+* Fix SNES APU upload protocol - add missing zero write before data indices by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/569
+* Fix GBA affine background rendering and document CPU/PPU completeness by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/571
+* Implement CHIP-8 audio beep based on issue analysis findings by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/572
+* Implement ARM7TDMI exception handlers, Huffman decompression, and GBA save states by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/573
+* Implement GBA inspector tabs and debugger execution history by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/574
+* Repository cleanup: remove temp files, consolidate review docs, document test failures by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/575
+* Documentation and performance improvements for PC system and NES PPU by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/576
+* Fix MMC2/MMC4 CHR latch timing: per-scanline updates instead of per-frame by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/583
+* Fix Atari 2600 SWCHA joystick bit mapping and sprite screen wrapping by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/587
+* Fix silent instruction tracer and broken breakpoints across all emulation systems by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/590
+* Olio changes by @Oliodh in https://github.com/Hexagon/hemulator/pull/592
+* Add PS1 to README, AGENTS system listings, and add PS1 system README by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/595
+* docs: remove duplicate system status, fix broken links, complete system lists by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/596
+* Integrate gilyon/snes-tests CPU test ROMs + fix stale SNES status docs by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/594
+* Fix SMS: display enable polarity, mapper banking, frame interrupt ISR delivery by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/593
+* Add --no-gui mode for lightweight single-window emulation by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/597
+* Fix 65C816 JMP/JSR (abs,X) bank-wrap and (dp,X) emulation-mode page-wrap by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/598
+* De-duplicate SN76489 PSG wrappers via shared `Sn76489Adapter` in core by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/599
+* Implement PS1 GTE (COP2) — all 22 commands by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/601
+* SMS VDP: fix retroactive frame interrupt and hardware-accurate V-counter mapping by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/600
+* N64: implement cartridge save system (EEPROM/SRAM/FlashRAM) by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/602
+* Fix all failing tests; clean up clippy and formatting by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/603
+* Configure Renovate by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/605
+* Update Rust crate chrono to v0.4.44 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/606
+* Update Rust crate png to v0.18.1 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/607
+* Update dependency deno to v2.7.3 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/609
+* Update Rust crate criterion to 0.8 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/610
+* Update Rust crate rfd to 0.17 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/614
+* Update Rust crate open to v5 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/622
+* Update actions/upload-pages-artifact action to v4 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/621
+* Update actions/upload-artifact action to v7 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/620
+* Update actions/configure-pages action to v5 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/619
+* Update actions/checkout action to v6 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/618
+* Update actions/cache action to v5 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/617
+* Fix broken build: remove Cargo.lock merge conflict artifact by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/624
+* Update Rust crate env_logger to 0.11 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/611
+* Update Rust crate glow to 0.16 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/612
+* Update Rust crate rand to 0.10 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/613
+* Update Rust crate rodio to 0.22 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/615
+* Update Rust crate sdl2 to 0.38 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/616
+* Fix N64 OpenGL renderer build errors from glow v0.16.0 API changes by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/625
+* Fix formatting violations blocking CI by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/626
+* Spc analysis by @Hexagon in https://github.com/Hexagon/hemulator/pull/630
+* Fix high-pitch-only audio on GBA and SMS by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/627
+* 65C816: Fix BCD arithmetic, emulation-mode stack/addressing, and interrupt handling by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/631
+* chore(deps): update rust crate rodio to v0.22.2 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/634
+* chore(deps): update dependency deno to v2.7.4 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/635
+* chore: repo cleanup — remove stale files, fix broken doc links, sync outdated status by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/638
+* PS1: Implement SPU ADPCM/ADSR audio, GPU VRAM→CPU transfer, semi-transparency, polylines, 24-bit display by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/640
+* N64: FlashRAM protocol, Controller Pak, and RSP audio (ABI1) by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/641
+* fix(deps): update rust crate lz4_flex to 0.12 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/642
+* fix: resolve CI formatting failures in N64 system files by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/645
+* PS1: wire instruction tracing and add structured logging by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/644
+* fix(deps): update rust crate bzip2 to 0.6 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/647
+* Fix GTE FLAG register corruption and disassembler COP2 register field by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/646
+* PS1 GPU: systematic spec-accurate improvements by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/649
+* Review and fix SMS Z80 CPU, memory bus, and disassembler by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/648
+* Fix SMS custom BIOS: extend BIOS overlay to full ROM size by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/650
+* Copilot/investigate custom bios issue by @Hexagon in https://github.com/Hexagon/hemulator/pull/667
+* TODO.md: add NES PPU items from PR #632, remove completed N64 items by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/655
+* chore(deps): update rust crate image to v0.25.10 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/656
+* fix(deps): update rust crate lz4_flex to 0.13 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/659
+* Fix PC custom BIOS loading, disk/floppy mounting, remove INT 13h call limit, and extend PC disk image support by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/637
+* fix(sms): real Sega BIOS always boots Snail Maze instead of mounted cartridge by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/653
+* chore(deps): update actions/configure-pages action to v6 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/666
+* docs: update SMS status to fully working by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/670
+* Update GBA status to Functional — most games working by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/671
+* Fix CI failure: format import in megadrive/system.rs by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/672
+* docs: list all 15 systems in README, ARCHITECTURE, AGENTS, and docs by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/673
+* Update TODO.md with critical limitations for all systems by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/674
+* Fix CI: apply cargo fmt to 7 files by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/676
+* fix(deps): update rust crate egui to 0.34 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/663
+* chore(deps): update dependency deno to v2.7.11 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/657
+* chore(deps): update actions/deploy-pages action to v5 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/662
+* Remove stale cputest TODO items (MIN_PASSING already at max) by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/677
+* chore(deps): update rust crate env_logger to v0.11.10 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/660
+* NES: fix odd-frame NTSC guard, sprite-0 hit timing, and ROM DB test by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/675
+* fix(deps): update rust crate sha2 to 0.11 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/661
+* N64 commercial game support: lighting, audio decode, texture mapping, culling, PI DMA by @Hexagon in https://github.com/Hexagon/hemulator/pull/679
+* Update Rust crate miniz_oxide to 0.9 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/680
+* N64: CPU overflow traps, alignment exceptions, save DB expansion, RSP HLE improvements by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/681
+* Add Commodore 64 emulator system by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/682
+* N64: fix Z-buffer depth ordering, add MODULATE colour-combiner, add alpha blending by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/683
+* Update dependency deno to v2.7.12 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/684
+* NES: Configurable sprite 0 hit detection + inspector debugger tab by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/685
+* N64: enable full 172-test suite via software renderer; fix 9 test bugs by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/687
+* Update Rust crate rand to v0.10.1 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/688
+* feat(c64): Debugger trait, smooth scrolling, sprite collision/priority, SID filter by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/686
+* feat(n64): complete MIPS disassembler, 64-bit debugger registers, VI/RDP inspector tabs by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/689
+* Olio new by @Hexagon in https://github.com/Hexagon/hemulator/pull/694
+* Complete PS1 debugger, instruction tracing, and breakpoints by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/692
+* perf(n64): fix major performance bottlenecks and accuracy issues against reference implementations by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/695
+* Update actions/upload-pages-artifact action to v5 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/696
+* feat(c64): wire C64 debugger, disassembler, and inspector tabs into the GUI by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/690
+* feat(n64): TMEM dirty tracking, GL state cache, bilinear texture filter, bus fast paths by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/697
+* Complete inspector tab, debugger, and tracing for Sega emulators (SG-1000, Mega Drive) by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/691
+* fix(n64): correct colour-combiner bit extraction; add PRIMITIVE/ENV modes; defer SI DMA interrupt by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/698
+* ci: automate build, release and CHANGELOG by @Hexagon in https://github.com/Hexagon/hemulator/pull/716
+* chore(deps): cargo update (supersedes Renovate bumps) and drop unused deps by @Hexagon in https://github.com/Hexagon/hemulator/pull/717
+* Consolidate duplicate audio filter code into shared DcBlockFilter/LowPassFilter by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/636
+* fix(pc): stop segment override prefixes leaking (FreeDOS TYPE loop, #169) by @Hexagon in https://github.com/Hexagon/hemulator/pull/722
+* NES: cycle-accurate CPU/PPU/APU timing, fixes Bee 52 and Battletoads by @Hexagon in https://github.com/Hexagon/hemulator/pull/723
+* ci(release): fix i686 Linux link failure by @Hexagon in https://github.com/Hexagon/hemulator/pull/727
+
+### New Contributors
+* @Oliodh made their first contribution in https://github.com/Hexagon/hemulator/pull/592
+* @renovate[bot] made their first contribution in https://github.com/Hexagon/hemulator/pull/605
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-10...v0.0.39-12
+
 ## [v0.0.39-10](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-10) - 2026-01-20
 
 **Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-9...v0.0.39-10
