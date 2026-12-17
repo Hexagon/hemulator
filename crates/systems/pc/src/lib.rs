@@ -936,7 +936,23 @@ impl System for PcSystem {
             // If CPU is halted (e.g., INT 16h AH=00h waiting for keyboard input),
             // break out of the loop to allow GUI to process keyboard events
             if self.cpu.is_halted() {
-                break;
+                if !self.cpu.is_halted_by_hlt() {
+                    break;
+                }
+                // HLT: time keeps running until the next hardware interrupt.
+                // Without this the PIT never ticks and a HLT in an idle loop
+                // (e.g. DOS waiting for input) hangs the machine.
+                const HLT_IDLE_CYCLES: u32 = 16;
+                cycles_this_frame += HLT_IDLE_CYCLES;
+                self.cycles += HLT_IDLE_CYCLES as u64;
+                self.frame_cycles += HLT_IDLE_CYCLES as u64;
+                if self.cpu.bus_mut().pit.clock(HLT_IDLE_CYCLES) {
+                    self.cpu.bus_mut().pit.clear_timer_interrupt();
+                    if self.cpu.trigger_hardware_interrupt(0x08) {
+                        self.cpu.unhalt();
+                    }
+                }
+                continue;
             }
 
             // Capture linear PC before stepping (CS:IP -> physical address)
@@ -1227,6 +1243,53 @@ mod tests {
 
         let mut sys2 = PcSystem::new();
         assert!(sys2.load_state(&state).is_ok()); // Should be a no-op
+    }
+
+    #[test]
+    fn test_hlt_wakes_on_timer_interrupt() {
+        // Issue #169: an idle loop doing STI; HLT (as FreeDOS does while waiting
+        // for input) must be woken by the timer, not hang the machine.
+        let mut sys = PcSystem::new();
+        sys.boot_delay_frames = 0;
+        sys.boot_started = true;
+
+        let program = [
+            0xB0, 0x36, // MOV AL,36h  (PIT ch0, mode 3)
+            0xE6, 0x43, // OUT 43h,AL
+            0xB0, 0xFF, // MOV AL,FFh  (reload FFFFh)
+            0xE6, 0x40, // OUT 40h,AL
+            0xE6, 0x40, // OUT 40h,AL
+            0xFB, // STI
+            0xF4, // HLT
+            0xC6, 0x06, 0x00, 0x05, 0x42, // MOV byte [0500h],42h
+            0xEB, 0xFE, // JMP $
+        ];
+        for (i, &b) in program.iter().enumerate() {
+            sys.cpu.bus_mut().write(0x7C00 + i as u32, b);
+        }
+        // INT 1Ch (chained from the timer as a far call) -> RETF at 0000:0600
+        sys.cpu.bus_mut().write(0x0600, 0xCB);
+        for (i, b) in [0x00, 0x06, 0x00, 0x00].into_iter().enumerate() {
+            sys.cpu.bus_mut().write(0x1C * 4 + i as u32, b);
+        }
+        let mut regs = sys.cpu.get_registers();
+        regs.cs = 0x0000;
+        regs.ip = 0x7C00;
+        regs.ds = 0x0000;
+        regs.ss = 0x0000;
+        regs.sp = 0x7000;
+        sys.cpu.set_registers(&regs);
+        sys.cpu.unhalt();
+
+        for _ in 0..30 {
+            let _ = sys.step_frame();
+        }
+
+        assert_eq!(
+            sys.cpu.bus().read(0x0500),
+            0x42,
+            "CPU should resume after HLT when the timer interrupt fires"
+        );
     }
 
     #[test]
