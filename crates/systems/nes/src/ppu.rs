@@ -212,7 +212,6 @@ pub struct Sprite0Status {
 ///
 /// - `a12_callback`: Notifies mappers of A12 line changes (for IRQ timing)
 /// - `chr_read_callback`: Notifies mappers of CHR reads (for latch switching)
-thread_local! { pub static DBG_ON: Cell<bool> = const { Cell::new(false) }; }
 
 pub struct Ppu {
     pub chr: Vec<u8>,
@@ -376,7 +375,7 @@ impl Ppu {
     /// Get the pre-render scanline for the current timing mode
     /// NTSC: 261, PAL: 311
     #[inline(always)]
-    fn pre_render_scanline(&self) -> u16 {
+    pub(crate) fn pre_render_scanline(&self) -> u16 {
         match self.timing_mode {
             TimingMode::Ntsc | TimingMode::Gba => 261,
             TimingMode::Pal => 311,
@@ -609,6 +608,19 @@ impl Ppu {
         *self.chr_read_callback.borrow_mut() = cb;
     }
 
+    /// Put an address on the PPU address bus outside rendering, notifying
+    /// A12 watchers. Ignored while rendering (fetches own the bus then).
+    fn drive_bus_addr(&self, addr: u16) {
+        let sl = self.scanline.get();
+        let rendering = (self.mask & 0x18) != 0 && (sl < 240 || sl == 261);
+        if rendering || self.suppress_a12.get() {
+            return;
+        }
+        if let Some(cb) = &mut *self.a12_callback.borrow_mut() {
+            cb(addr & 0x1000 != 0);
+        }
+    }
+
     fn chr_fetch(&self, addr: usize) -> u8 {
         // Notify mapper about PPU A12 line (bit 12 of CHR address) transitions.
         if !self.suppress_a12.get() {
@@ -710,9 +722,6 @@ impl Ppu {
 
                 let scanline = self.scanline.get();
                 let dot = self.dot.get();
-                if std::env::var_os("NES_DBG2002").is_some() && scanline < 241 && DBG_ON.with(|d| d.get()) {
-                    eprintln!("2002 read {status:02X} sl={scanline} dot={dot} mask={:02X}", self.mask);
-                }
 
                 // Log PPUSTATUS reads that see sprite 0 hit at Info level (not performance-critical)
                 if self.sprite_0_hit.get() {
@@ -793,6 +802,7 @@ impl Ppu {
 
                     let inc = if (self.ctrl & 0x04) != 0 { 32 } else { 1 };
                     self.vram_addr.set(self.vram_addr.get().wrapping_add(inc));
+                self.drive_bus_addr(self.vram_addr.get());
                     return val;
                 }
 
@@ -804,6 +814,7 @@ impl Ppu {
                 // Increment VRAM address.
                 let inc = if (self.ctrl & 0x04) != 0 { 32 } else { 1 };
                 self.vram_addr.set(self.vram_addr.get().wrapping_add(inc));
+                self.drive_bus_addr(self.vram_addr.get());
 
                 buffered
             }
@@ -865,9 +876,6 @@ impl Ppu {
                 }
 
                 self.mask = val;
-                if DBG_ON.with(|d| d.get()) {
-                    eprintln!("2001 write {val:02X} sl={} dot={}", self.scanline.get(), self.dot.get());
-                }
                 log(LogCategory::PPU, LogLevel::Trace, || {
                     format!("PPUMASK write: 0x{:02X}", val)
                 });
@@ -984,9 +992,9 @@ impl Ppu {
 
                     // Copy complete t register to v (this is when scroll takes effect)
                     self.vram_addr.set(new_t);
-                    if DBG_ON.with(|d| d.get()) {
-                        eprintln!("2006 v={new_t:04X} sl={scanline} dot={dot}");
-                    }
+                    // Outside rendering the PPU drives v onto its address bus, so
+                    // A12 transitions here clock A12-based mappers (MMC3 IRQ).
+                    self.drive_bus_addr(new_t);
 
                     log(LogCategory::PPU, LogLevel::Info, || {
                         format!(
@@ -1022,6 +1030,7 @@ impl Ppu {
                 // 0 = increment by 1, 1 = increment by 32.
                 let inc = if (self.ctrl & 0x04) != 0 { 32 } else { 1 };
                 self.vram_addr.set(self.vram_addr.get().wrapping_add(inc));
+                self.drive_bus_addr(self.vram_addr.get());
             }
             _ => {
                 // Other regs ignored for now

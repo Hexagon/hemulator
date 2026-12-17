@@ -79,6 +79,9 @@ pub struct NesBus {
     chr_update_pending: Cell<bool>,
     /// MMC3 A12 edges synthesized this frame (stats).
     pub(crate) a12_edges: Cell<u32>,
+    /// PPU dot (within the current instruction) at which a scanline-counter
+    /// mapper raised its IRQ, for CPU poll timing.
+    mapper_irq_dot: Cell<Option<u32>>,
     /// Framebuffer the PPU renders scanlines into.
     pub(crate) frame: RefCell<Frame>,
 }
@@ -110,6 +113,7 @@ impl NesBus {
             nmi_edge_cycle: Cell::new(None),
             chr_update_pending: Cell::new(false),
             a12_edges: Cell::new(0),
+            mapper_irq_dot: Cell::new(None),
             frame: RefCell::new(Frame::new(256, 240)),
         }
     }
@@ -135,6 +139,18 @@ impl NesBus {
         })));
 
         self.mapper = Some(rc);
+    }
+
+    /// IRQ line as sampled by an instruction of `cycles` CPU cycles: a mapper
+    /// IRQ asserted by the PPU during the final cycle is seen one instruction
+    /// later (the CPU polls at the end of the penultimate cycle).
+    pub fn irq_pending_for(&mut self, cycles: u32) -> bool {
+        if let Some(dot) = self.mapper_irq_dot.get() {
+            if dot > cycles.saturating_sub(1) * 3 && !self.apu.borrow().irq_pending() {
+                return false;
+            }
+        }
+        self.take_irq_pending()
     }
 
     pub fn take_irq_pending(&mut self) -> bool {
@@ -200,6 +216,7 @@ impl NesBus {
         self.ppu_dots_done.set(0);
         self.apu_cycles_done.set(0);
         self.nmi_edge_cycle.set(None);
+        self.mapper_irq_dot.set(None);
     }
 
     /// Advance the PPU by exactly one dot, rendering the scanline at its start
@@ -229,11 +246,30 @@ impl NesBus {
             self.ppu
                 .render_scanline(scanline as u32, &mut self.frame.borrow_mut());
             self.chr_update_pending.set(true);
-            if (self.ppu.mask() & 0x18) != 0 {
+        }
+        // MMC3-style A12 clock (M2-filtered rising edges of PPU A12). With
+        // sprites at $1000 and BG at $0000 the edge is the first sprite pattern
+        // fetch (dot 261). With BG at $1000 and sprites at $0000 it is the
+        // next-line BG prefetch (dot 325), plus the first BG fetch of the
+        // pre-render line (dot 5), where A12 has been low since VBlank.
+        let pre_render = self.ppu.pre_render_scanline();
+        if (scanline < 240 || scanline == pre_render) && matches!(dot, 5 | 261 | 325) {
+            let ctrl = self.ppu.ctrl();
+            let spr_hi = (ctrl & 0x20) != 0 || (ctrl & 0x08) != 0;
+            let bg_hi = (ctrl & 0x10) != 0;
+            let edge = match dot {
+                261 => spr_hi && !bg_hi,
+                325 => bg_hi && !spr_hi,
+                _ => bg_hi && !spr_hi && scanline == pre_render,
+            };
+            if edge && (self.ppu.mask() & 0x18) != 0 {
                 if let Some(m) = &self.mapper {
                     let mut m = m.borrow_mut();
                     m.notify_a12(false);
                     m.notify_a12(true);
+                    if m.take_irq_pending() && self.mapper_irq_dot.get().is_none() {
+                        self.mapper_irq_dot.set(Some(done));
+                    }
                 }
                 self.a12_edges.set(self.a12_edges.get() + 1);
             }
@@ -450,9 +486,6 @@ impl Bus for NesBus {
                 self.ppu.write_register(reg, val);
             }
             0x4014 => {
-                if crate::ppu::DBG_ON.with(|d| d.get()) {
-                    eprintln!("DMA page {val:02X} sl={} dot={}", self.ppu.get_scanline(), self.ppu.get_dot());
-                }
                 // OAM DMA: copy page (val * 0x100) into PPU OAM
                 log(LogCategory::PPU, LogLevel::Debug, || {
                     format!("OAM DMA: copying page 0x{:02X}00", val)

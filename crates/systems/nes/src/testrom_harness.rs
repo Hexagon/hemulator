@@ -98,8 +98,6 @@ fn game_capture() {
         let mask = inputs.iter().filter(|(a, b, _)| f >= *a && f < *b).fold(0u8, |m, (_, _, k)| m | k);
         sys.set_controller(0, mask);
         let dbg = std::env::var("NES_DBGF").ok().and_then(|s| s.parse::<u32>().ok()) == Some(f);
-        crate::ppu::DBG_ON.with(|d| d.set(dbg));
-        if dbg { eprintln!("---- frame {f}"); }
         let frame = sys.step_frame().unwrap();
         if dbg {
             let b = sys.cpu.bus().unwrap();

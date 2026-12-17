@@ -735,7 +735,7 @@ impl System for NesSystem {
             let Some(b) = self.cpu.bus_mut() else {
                 break;
             };
-            if b.take_irq_pending() && !irq_masked {
+            if b.irq_pending_for(used) && !irq_masked {
                 irq_to_fire = true;
             }
             if b.take_nmi(used) {
