@@ -109,11 +109,6 @@ impl NesCpu {
         self.cpu.trigger_nmi();
     }
 
-    /// Trigger IRQ
-    pub fn trigger_irq(&mut self) {
-        self.cpu.trigger_irq();
-    }
-
     /// Trigger IRQ without checking the I flag (caller already polled it).
     pub fn trigger_irq_unmasked(&mut self) {
         self.cpu.trigger_irq_unmasked();

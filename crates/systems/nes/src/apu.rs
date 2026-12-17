@@ -207,7 +207,6 @@ pub struct APU {
     irq_inhibit: bool,
     irq_pending: Cell<bool>,
 
-
     /// High-pass filter for DC offset removal.
     /// Simple 1-pole high-pass filter to remove DC bias from mixer output.
     /// Uses f64 precision to match the surrounding f64 signal path.
@@ -517,7 +516,11 @@ impl APU {
                 // quarter and half frame units immediately.
                 // `apu_cycles` excludes the write cycle itself, so an even count here
                 // means the write lands on an odd CPU cycle (Mesen2: odd -> 4).
-                self.fc_reset_delay = Some(if self.apu_cycles % 2 == 0 { 4 } else { 3 });
+                self.fc_reset_delay = Some(if self.apu_cycles.is_multiple_of(2) {
+                    4
+                } else {
+                    3
+                });
             }
 
             _ => {}
@@ -1152,8 +1155,8 @@ mod tests {
         // Binary 0b00001000 = bits 7-3 = 00001 = index 1, which gives LENGTH_TABLE[1] = 254
         apu.write_register(0x4003, 0b00001000);
         assert_eq!(
-            apu.pulse1.length_counter, 30,
-            "Length counter should not change when disabled"
+            apu.pulse1.length_counter, 0,
+            "Disabling clears the length counter and writes while disabled don't load it"
         );
     }
 
@@ -1208,14 +1211,14 @@ mod tests {
 
         // Generate enough samples to hit the first quarter frame boundary (~184 samples)
         // This will clock the envelope and process the start flag
-        let _samples = apu.generate_samples(200);
+        apu.clock_irq(8200); // past the first quarter frame (CPU cycles)
 
         // Verify envelope starts at 15 after being clocked
         assert_eq!(apu.envelope1.level(), 15, "Envelope should start at 15");
 
         // Generate samples for several more quarter frames
         // With period=0, envelope decays by 1 every quarter frame
-        let _samples = apu.generate_samples(1000);
+        apu.clock_irq(40600); // several more quarter frames
 
         // After multiple quarter frames, envelope should have decayed from 15
         let final_level = apu.envelope1.level();
@@ -1266,13 +1269,13 @@ mod tests {
         apu.write_register(0x4003, 0b00001000);
 
         // Generate enough samples to hit first quarter frame and start envelope
-        let _samples = apu.generate_samples(200);
+        apu.clock_irq(8200); // CPU cycles
 
         // Should start at 15
         assert_eq!(apu.envelope1.level(), 15, "Envelope should start at 15");
 
         // Generate samples to let envelope decay (several quarter frames)
-        let _samples = apu.generate_samples(1000);
+        apu.clock_irq(40600);
 
         // Envelope should have decayed
         let decayed_level = apu.envelope1.level();
@@ -1282,7 +1285,7 @@ mod tests {
         apu.write_register(0x4003, 0b00001000);
 
         // Generate enough samples to process the restart (hit next quarter frame)
-        let _samples = apu.generate_samples(200);
+        apu.clock_irq(7457); // one quarter frame
 
         // After restart, envelope should be back at 15
         let restarted_level = apu.envelope1.level();

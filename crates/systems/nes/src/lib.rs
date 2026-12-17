@@ -87,12 +87,12 @@ mod cpu;
 mod debugger;
 mod mappers;
 mod ppu;
-#[cfg(test)]
-mod testrom_harness;
 pub mod ppu_renderer;
 #[cfg(feature = "opengl")]
 pub mod ppu_renderer_opengl;
 pub mod rom_db;
+#[cfg(test)]
+mod testrom_harness;
 
 // Re-export only the inspector-facing PPU types so the GUI doesn't accidentally
 // depend on PPU internals as stable API.
@@ -635,7 +635,6 @@ impl System for NesSystem {
         } else {
             None
         };
-
 
         // NOTE: VBlank clearing is now handled by PPU.tick() at scanline 261, dot 1
         // No need to manually call set_vblank(false) here

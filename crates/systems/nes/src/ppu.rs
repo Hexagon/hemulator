@@ -212,7 +212,6 @@ pub struct Sprite0Status {
 ///
 /// - `a12_callback`: Notifies mappers of A12 line changes (for IRQ timing)
 /// - `chr_read_callback`: Notifies mappers of CHR reads (for latch switching)
-
 pub struct Ppu {
     pub chr: Vec<u8>,
     chr_is_ram: bool,
@@ -802,7 +801,7 @@ impl Ppu {
 
                     let inc = if (self.ctrl & 0x04) != 0 { 32 } else { 1 };
                     self.vram_addr.set(self.vram_addr.get().wrapping_add(inc));
-                self.drive_bus_addr(self.vram_addr.get());
+                    self.drive_bus_addr(self.vram_addr.get());
                     return val;
                 }
 
@@ -1085,6 +1084,7 @@ impl Ppu {
     ///
     /// - NESdev wiki: https://www.nesdev.org/wiki/PPU_sprite_evaluation
     /// - PPUSTATUS register: https://www.nesdev.org/wiki/PPU_registers#PPUSTATUS
+    #[cfg(test)]
     fn evaluate_sprites_for_scanline(&self, scanline: u32) {
         if let Some(dot) = self.sprite_overflow_dot(scanline) {
             let _ = dot;
@@ -1601,7 +1601,9 @@ impl Ppu {
             // overlaps an opaque background and store it for the tick() function to use.
             let mut sprite_0_hit_x: Option<u16> = None;
             for x in 0..width as usize {
-                if let Some((sprite_color, behind_bg, sprite_idx, sprite_pal_addr)) = sprite_buffer[x] {
+                if let Some((sprite_color, behind_bg, sprite_idx, sprite_pal_addr)) =
+                    sprite_buffer[x]
+                {
                     // Clip leftmost 8 pixels if PPUMASK bit 2 is clear
                     let should_render_sprite = show_sprites_left || x >= 8;
 
@@ -2668,10 +2670,17 @@ mod tests {
         ppu.write_register(0, 0xAB); // PPUCTRL
         ppu.write_register(1, 0xCD); // PPUMASK
 
-        // Reading from write-only registers should return 0
-        // (Actually returns 0 from open bus, but our implementation returns 0)
-        assert_eq!(ppu.read_register(0), 0, "PPUCTRL is write-only");
-        assert_eq!(ppu.read_register(1), 0, "PPUMASK is write-only");
+        // Write-only registers read back the PPU I/O latch (last value written).
+        assert_eq!(
+            ppu.read_register(0),
+            0xCD,
+            "PPUCTRL is write-only (open bus)"
+        );
+        assert_eq!(
+            ppu.read_register(1),
+            0xCD,
+            "PPUMASK is write-only (open bus)"
+        );
     }
 
     #[test]
@@ -4802,47 +4811,24 @@ mod tests {
     }
 
     #[test]
-    fn test_sprite_0_hit_cleared_at_vblank_for_compatibility() {
-        // Test compatibility behavior: sprite 0 hit flag is cleared at VBlank start
-        // This deviates from strict hardware behavior (which clears only at pre-render)
-        // but fixes games like Battletoads that poll sprite 0 during VBlank
+    fn test_sprite_0_hit_persists_through_vblank() {
+        // Hardware: sprite 0 hit is cleared only at dot 1 of the pre-render line.
         let ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock();
-
-        // Manually set sprite 0 hit as if it was detected during rendering
         ppu.sprite_0_hit.set(true);
 
-        // Advance to scanline 240 (post-render)
-        ppu.scanline.set(240);
-        ppu.dot.set(0);
-        assert!(
-            ppu.sprite_0_hit.get(),
-            "Sprite 0 hit should persist at scanline 240"
-        );
-
-        // Advance to scanline 241, dot 0 (just before VBlank starts)
         ppu.scanline.set(241);
         ppu.dot.set(0);
-        assert!(
-            ppu.sprite_0_hit.get(),
-            "Sprite 0 hit should persist before VBlank starts"
-        );
-
-        // Tick twice to process VBlank start event at scanline 241, dot 1
-        ppu.tick(); // Advance to 241,1
-        ppu.tick(); // At 241,1, VBlank event fires, advance to 241,2
-        assert_eq!(ppu.scanline.get(), 241);
-        assert_eq!(ppu.dot.get(), 2);
+        ppu.tick();
+        ppu.tick();
         assert!(ppu.vblank_flag(), "VBlank should be set");
-        // Compatibility fix: sprite 0 hit IS cleared when VBlank starts (unlike hardware)
-        // This prevents games like Battletoads from seeing stale hit flags during VBlank
-        assert!(
-            !ppu.sprite_0_hit.get(),
-            "Sprite 0 hit should be cleared at VBlank start (compatibility fix for Battletoads)"
-        );
+        assert!(ppu.sprite_0_hit.get(), "Hit persists when VBlank starts");
 
-        // Sprite 0 hit should remain cleared through VBlank
-        // (It's also cleared again at pre-render scanline for hardware timing correctness)
+        ppu.scanline.set(261);
+        ppu.dot.set(0);
+        ppu.tick();
+        ppu.tick();
+        assert!(!ppu.sprite_0_hit.get(), "Hit cleared at pre-render dot 1");
     }
 
     #[test]

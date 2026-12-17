@@ -291,10 +291,11 @@ impl Mmc3 {
             // including every clock when the latch is 0.
             // NEC MMC3A ("old"/alt): only when the counter decremented to 0 or was
             // reloaded because of a $C001 clear.
-            if self.irq_counter == 0 && self.irq_enabled {
-                if !self.is_mmc3a || did_decrement || reload_flag {
-                    self.irq_pending = true;
-                }
+            if self.irq_counter == 0
+                && self.irq_enabled
+                && (!self.is_mmc3a || did_decrement || reload_flag)
+            {
+                self.irq_pending = true;
             }
         }
         self.last_a12 = a12_high;
@@ -431,19 +432,11 @@ mod tests {
         mmc3.notify_a12(false);
         mmc3.notify_a12(true);
 
-        // According to MMC3 spec, reloading to 0 should NOT fire IRQ
-        // IRQ should only fire when counter DECREMENTS to 0
+        // Sharp MMC3 (default): the counter is 0 after the clock, so IRQ fires
+        // on every clock while the latch is 0 (blargg mmc3_test_2/5-MMC3).
         assert!(
-            !mmc3.take_irq_pending(),
-            "IRQ should not fire when reloading to 0"
-        );
-
-        // Second A12 edge: counter is already 0, should reload again to 0
-        mmc3.notify_a12(false);
-        mmc3.notify_a12(true);
-        assert!(
-            !mmc3.take_irq_pending(),
-            "IRQ should not fire when reloading to 0 again"
+            mmc3.take_irq_pending(),
+            "IRQ fires when reloading to 0 (Sharp MMC3)"
         );
     }
 

@@ -166,16 +166,6 @@ impl NesBus {
         mapper_irq || self.apu.borrow().irq_pending()
     }
 
-    /// Synthesize a PPU A12 low->high transition for mappers that use it for scanline IRQs
-    /// (notably MMC3). This is a pragmatic approximation used by the frame-based renderer.
-    pub fn clock_mapper_a12_rising_edge(&mut self) {
-        if let Some(m) = &mut self.mapper {
-            // Ensure we generate a rising edge even if the last sampled value was high.
-            m.borrow_mut().notify_a12(false);
-            m.borrow_mut().notify_a12(true);
-        }
-    }
-
     /// Apply pending CHR updates for MMC2/MMC4 after frame rendering.
     /// This updates CHR banks based on latch switches that occurred during rendering.
     pub fn apply_mapper_chr_update(&mut self) {
@@ -233,7 +223,7 @@ impl NesBus {
         self.ppu_dots_done.set(done);
         // The CPU's NMI edge detector samples the PPU's /NMI output once per
         // CPU cycle (every 3 dots, aligned to the instruction start).
-        if done % 3 == 0 {
+        if done.is_multiple_of(3) {
             let line = self.ppu.nmi_line();
             if line && !self.nmi_prev_line.get() && !self.nmi_latched.get() {
                 self.nmi_latched.set(true);
@@ -242,8 +232,11 @@ impl NesBus {
             self.nmi_prev_line.set(line);
         }
         if scanline < 240 && (1..=256).contains(&dot) {
-            self.ppu
-                .output_pixel(scanline as u32, (dot - 1) as u32, &mut self.frame.borrow_mut());
+            self.ppu.output_pixel(
+                scanline as u32,
+                (dot - 1) as u32,
+                &mut self.frame.borrow_mut(),
+            );
         }
         if scanline < 240 && dot == 0 {
             self.ppu
@@ -291,11 +284,6 @@ impl NesBus {
     pub fn run_ppu_dots(&self, dots: u32) {
         let target = self.ppu_dots_done.get() + dots;
         self.run_ppu_to(target);
-    }
-
-    /// PPU dots run so far in the current instruction.
-    pub fn ppu_dots_done(&self) -> u32 {
-        self.ppu_dots_done.get()
     }
 
     /// Take a latched NMI if the CPU would service it after an instruction of

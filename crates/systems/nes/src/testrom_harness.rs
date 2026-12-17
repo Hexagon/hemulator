@@ -10,7 +10,11 @@ fn screen_text(sys: &NesSystem) -> String {
         let mut line = String::new();
         for col in 0..32 {
             let t = b.ppu.vram[(row * 32 + col) as usize];
-            line.push(if (0x20..0x7f).contains(&t) { t as char } else { ' ' });
+            line.push(if (0x20..0x7f).contains(&t) {
+                t as char
+            } else {
+                ' '
+            });
         }
         let l = line.trim_end();
         if !l.is_empty() {
@@ -42,7 +46,10 @@ fn wram_status(sys: &NesSystem) -> Option<(u8, String)> {
 #[ignore]
 fn testrom_harness() {
     let list = std::env::var("NES_TESTROMS").unwrap_or_default();
-    let frames: u32 = std::env::var("NES_FRAMES").ok().and_then(|s| s.parse().ok()).unwrap_or(1200);
+    let frames: u32 = std::env::var("NES_FRAMES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1200);
     for path in list.split_whitespace() {
         let mut sys = NesSystem::default();
         let data = std::fs::read(path).unwrap();
@@ -81,27 +88,58 @@ fn testrom_harness() {
 #[test]
 #[ignore]
 fn game_capture() {
-    let Ok(path) = std::env::var("NES_GAME") else { return };
-    let frames: u32 = std::env::var("NES_FRAMES").ok().and_then(|s| s.parse().ok()).unwrap_or(600);
-    let shots: Vec<u32> = std::env::var("NES_SHOTS").unwrap_or_default().split(',').filter_map(|s| s.trim().parse().ok()).collect();
-    let every: u32 = std::env::var("NES_EVERY").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let inputs: Vec<(u32, u32, u8)> = std::env::var("NES_INPUT").unwrap_or_default().split(';').filter_map(|e| {
-        let (range, mask) = e.split_once(':')?;
-        let (a, b) = range.split_once('-')?;
-        Some((a.parse().ok()?, b.parse().ok()?, u8::from_str_radix(mask.trim_start_matches("0x"), 16).ok()?))
-    }).collect();
+    let Ok(path) = std::env::var("NES_GAME") else {
+        return;
+    };
+    let frames: u32 = std::env::var("NES_FRAMES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(600);
+    let shots: Vec<u32> = std::env::var("NES_SHOTS")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|s| s.trim().parse().ok())
+        .collect();
+    let every: u32 = std::env::var("NES_EVERY")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let inputs: Vec<(u32, u32, u8)> = std::env::var("NES_INPUT")
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|e| {
+            let (range, mask) = e.split_once(':')?;
+            let (a, b) = range.split_once('-')?;
+            Some((
+                a.parse().ok()?,
+                b.parse().ok()?,
+                u8::from_str_radix(mask.trim_start_matches("0x"), 16).ok()?,
+            ))
+        })
+        .collect();
     let out = std::env::var("NES_OUT").unwrap_or("/tmp/shots".into());
     std::fs::create_dir_all(&out).unwrap();
     let mut sys = NesSystem::default();
     sys.load_rom(&std::fs::read(&path).unwrap()).unwrap();
     for f in 0..frames {
-        let mask = inputs.iter().filter(|(a, b, _)| f >= *a && f < *b).fold(0u8, |m, (_, _, k)| m | k);
+        let mask = inputs
+            .iter()
+            .filter(|(a, b, _)| f >= *a && f < *b)
+            .fold(0u8, |m, (_, _, k)| m | k);
         sys.set_controller(0, mask);
-        let dbg = std::env::var("NES_DBGF").ok().and_then(|s| s.parse::<u32>().ok()) == Some(f);
+        let dbg = std::env::var("NES_DBGF")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            == Some(f);
         let frame = sys.step_frame().unwrap();
         if dbg {
             let b = sys.cpu.bus().unwrap();
-            for i in 0..64 { let o=&b.ppu.oam[i*4..i*4+4]; if o[0] < 0xEF { eprint!("[{i}:y{} t{:02X} a{:02X} x{}] ", o[0], o[1], o[2], o[3]); } }
+            for i in 0..64 {
+                let o = &b.ppu.oam[i * 4..i * 4 + 4];
+                if o[0] < 0xEF {
+                    eprint!("[{i}:y{} t{:02X} a{:02X} x{}] ", o[0], o[1], o[2], o[3]);
+                }
+            }
             eprintln!();
         }
         if shots.contains(&f) || (every > 0 && f % every == 0) {
