@@ -1,48 +1,30 @@
 //! SPC700 Audio Processing Unit chip
 //!
-//! This module implements the SPC700 CPU, RAM, timers, and I/O ports that form
-//! the SNES Audio Processing Unit. The S-DSP (Digital Signal Processor) audio
-//! generation is now **functional** with BRR sample playback and hardware-accurate
-//! Gaussian interpolation!
+//! This module implements the SNES Audio Processing Unit: the SPC700 CPU,
+//! 64 KB RAM, IPL boot ROM, timers, I/O ports and the S-DSP (see `dsp.rs`).
 //!
 //! **Architecture:**
-//! - SPC700 CPU (8-bit, 256 opcodes) - ✅ **Fully implemented**
-//! - 64KB RAM - ✅ **Fully implemented**
-//! - 64-byte IPL boot ROM ($FFC0-$FFFF, can be disabled) - ✅ **Fully implemented**
-//! - 4 communication ports ($F4-$F7) for CPU<->APU communication - ✅ **Fully implemented**
-//! - 3 timers (8-bit counters with programmable periods) - ✅ **Fully implemented**
-//! - DSP register interface ($F2/$F3, 128 registers) - ✅ **Fully implemented**
-//! - S-DSP audio processing (8-channel ADPCM, ADSR, echo, etc.) - ✅ **Core features working**
+//! - SPC700 CPU (all 256 opcodes) at 1.024 MHz
+//! - 64 KB RAM, 64-byte IPL boot ROM at $FFC0-$FFFF (can be disabled)
+//! - 4 communication ports ($F4-$F7) shared with the main CPU
+//! - 3 timers: free-running 8 kHz (T0/T1) and 64 kHz (T2) prescalers,
+//!   8-bit target compare (0 = 256) and 4-bit output counters
+//! - S-DSP clocked once per SPC700 cycle, producing a 32 kHz stereo sample
+//!   every 32 cycles. Its output matches blargg's cycle-accurate SPC_DSP bit
+//!   for bit on the test set in `test_roms/snes/apu/`.
 //!
-//! **Implementation Status:**
+//! **Timing:**
+//! - `run_cycles` never runs faster than requested: when an instruction
+//!   overshoots, the extra cycles are taken off the next call. (The SNES bus
+//!   calls it with very small cycle counts, so this is essential.)
+//! - The CPU core executes instructions atomically. Since hardware performs an
+//!   instruction's I/O access on its last cycle, timers and DSP are advanced
+//!   to that point before the instruction runs, so DSP register writes and
+//!   timer reads land on the right clock.
 //!
-//! ✅ **Implemented:**
-//! - SPC700 CPU with all 256 opcodes
-//! - IPL ROM boot sequence and data upload protocol
-//! - Bidirectional communication ports with main CPU
-//! - Three timers with correct frequencies (8 kHz for T0/T1, 64 kHz for T2)
-//! - Control register for IPL ROM, timers, and port clearing
-//! - DSP register read/write interface
-//! - DSP voice control (key on/off, volume, pitch)
-//! - BRR (ADPCM) sample decoder with all 4 filter types
-//! - Sample directory and loop point support
-//! - Pitch control and sample position advancement
-//! - **Hardware-accurate Gaussian interpolation** for BRR sample playback (4-point filter)
-//! - **Hardware-accurate ADSR envelopes** with exponential curves
-//! - **All 5 GAIN modes** (direct, linear/exponential decrease/increase, bent line)
-//! - **Linear interpolation** between DSP output samples (32kHz -> audio output rate)
-//! - Voice mixing to stereo output
-//! - ENDX register (voice ended flags)
-//! - **Actual audio output working with high quality!**
-//!
-//! ❌ **NOT Yet Implemented:**
-//! - Echo/reverb FIR filter
-//! - Noise generator
-//! - Pitch modulation
-//!
-//! **Result:** Games can now play audio with high quality! BRR samples are decoded from RAM,
-//! interpolated with hardware-accurate Gaussian filtering, processed through ADSR envelopes,
-//! and mixed to produce stereo output. Audio quality closely matches hardware.
+//! **Audio output:**
+//! `generate_samples(count)` returns `count` stereo frames (interleaved L/R),
+//! resampled from the 32 kHz samples produced since the last call.
 //!
 //! **Communication Protocol:**
 //! The IPL ROM implements a boot protocol where it waits for the main CPU
@@ -58,6 +40,7 @@
 //! - [DSP Envelopes - SNESdev Wiki](https://snes.nesdev.org/wiki/DSP_envelopes)
 
 use std::cell::Cell;
+use std::sync::OnceLock;
 
 use crate::apu::{AudioChip, Dsp, TimingMode};
 use crate::cpu_spc700::{CpuSpc700, MemorySpc700};
@@ -163,74 +146,57 @@ struct Spc700Memory {
 
 impl Spc700Memory {
     fn new() -> Self {
-        let mut mem = Self {
+        Self {
             ram: Box::new([0; 0x10000]),
             control: 0x80, // IPL ROM enabled by default
             cpuio: [0; 4],
             apu_out: [0; 4], // IPL ROM will write $AA/$BB signature
             timer_divisor: [0; 3],
             timer_counter: [Cell::new(0), Cell::new(0), Cell::new(0)],
-            timer_prescaler: [0; 3],
+            // First prescaler tick one cycle after reset
+            timer_prescaler: [127, 127, 15],
             timer_internal: [0; 3],
             dsp: Dsp::new(),
             dsp_addr: 0,
-        };
-        // Give DSP access to RAM for BRR sample fetching
-        mem.dsp.set_ram(&*mem.ram as *const [u8; 0x10000]);
-        mem
+        }
     }
 
-    /// Update timers based on cycles elapsed
-    /// Called from run_cycles for each CPU step
+    /// Read memory without side effects (for instruction lookahead).
+    fn peek(&self, addr: u16) -> u8 {
+        if addr >= 0xFFC0 && self.control & 0x80 != 0 {
+            IPL_ROM[(addr - 0xFFC0) as usize]
+        } else {
+            self.ram[addr as usize]
+        }
+    }
+
+    /// Run the DSP for one clock (it reads samples from and writes the echo
+    /// buffer to APU RAM). Returns a stereo sample every 32 clocks.
+    fn step_dsp(&mut self) -> Option<(i16, i16)> {
+        self.dsp.step(&mut self.ram)
+    }
+
+    /// Update timers based on cycles elapsed.
+    ///
+    /// Each timer has a free-running stage-1 prescaler (128 cycles for timers
+    /// 0/1 = 8 kHz, 16 cycles for timer 2 = 64 kHz). Enabled timers count
+    /// prescaler ticks in an 8-bit stage-2 counter; when it equals the target
+    /// ($FA-$FC, 0 = 256) it resets and the 4-bit output counter increments.
+    /// Reference: fullsnes "SNES APU Timers"
     fn tick_timers(&mut self, cycles: u32) {
-        // Timer 0 & 1: prescaler period is 128 cycles (8 kHz)
-        // Timer 2: prescaler period is 16 cycles (64 kHz)
-        const PRESCALER_0_1: u16 = 128;
-        const PRESCALER_2: u16 = 16;
-
         for timer in 0..3 {
-            // Check if timer is enabled (bits 0-2 of control register)
-            if self.control & (1 << timer) == 0 {
-                continue;
-            }
-
-            let prescaler_period = if timer == 2 {
-                PRESCALER_2
-            } else {
-                PRESCALER_0_1
-            };
-
-            // Add cycles to prescaler
+            let period: u16 = if timer == 2 { 16 } else { 128 };
             self.timer_prescaler[timer] += cycles as u16;
-
-            // Process prescaler overflows (timer ticks)
-            while self.timer_prescaler[timer] >= prescaler_period {
-                self.timer_prescaler[timer] -= prescaler_period;
-
-                // Increment internal 8-bit counter (modulo divisor)
-                // When divisor register is 0, it acts as 256
-                let divisor = if self.timer_divisor[timer] == 0 {
-                    256u16
-                } else {
-                    self.timer_divisor[timer] as u16
-                };
-
+            while self.timer_prescaler[timer] >= period {
+                self.timer_prescaler[timer] -= period;
+                if self.control & (1 << timer) == 0 {
+                    continue;
+                }
                 self.timer_internal[timer] = self.timer_internal[timer].wrapping_add(1);
-
-                // When internal counter reaches divisor, reset it and increment output counter
-                // Reference: https://wiki.superfamicom.org/spc700-reference (Timers section)
-                if self.timer_internal[timer] as u16 >= divisor {
+                if self.timer_internal[timer] == self.timer_divisor[timer] {
                     self.timer_internal[timer] = 0;
-                    // Increment 4-bit output counter (wraps from 15 to 0)
-                    let old = self.timer_counter[timer].get();
-                    let new_val = (old + 1) & 0x0F;
-                    self.timer_counter[timer].set(new_val);
-                    log(LogCategory::APU, LogLevel::Debug, || {
-                        format!(
-                            "SPC700: Timer {} counter incremented: {} -> {}",
-                            timer, old, new_val
-                        )
-                    });
+                    let counter = &self.timer_counter[timer];
+                    counter.set((counter.get() + 1) & 0x0F);
                 }
             }
         }
@@ -356,11 +322,10 @@ impl MemorySpc700 for Spc700Memory {
                 }
 
                 // When a timer is enabled (bit transitions from 0 to 1),
-                // reset its internal counter and output counter
+                // reset its stage-2 and output counters (the prescaler keeps running)
                 for timer in 0..3 {
                     let mask = 1 << timer;
                     if (old_control & mask) == 0 && (val & mask) != 0 {
-                        self.timer_prescaler[timer] = 0;
                         self.timer_internal[timer] = 0;
                         self.timer_counter[timer].set(0);
                         log(LogCategory::APU, LogLevel::Debug, || {
@@ -451,26 +416,64 @@ impl MemorySpc700 for Spc700Memory {
     }
 }
 
+/// Plain 64 KB memory used to measure instruction timings.
+struct ScratchMemory(Box<[u8; 0x10000]>);
+
+impl MemorySpc700 for ScratchMemory {
+    fn read(&self, addr: u16) -> u8 {
+        self.0[addr as usize]
+    }
+    fn write(&mut self, addr: u16, val: u8) {
+        self.0[addr as usize] = val;
+    }
+}
+
+/// Cycles each opcode takes when no branch is taken, measured once from the
+/// CPU core itself so it can never disagree with it.
+fn base_cycles() -> &'static [u8; 256] {
+    static TABLE: OnceLock<[u8; 256]> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = [0u8; 256];
+        for (opcode, entry) in table.iter_mut().enumerate() {
+            let mut best = u8::MAX;
+            for psw in [0x00, 0xFF] {
+                for fill in [0x00u8, 0x01, 0xFF] {
+                    let mut ram = Box::new([fill; 0x10000]);
+                    ram[0x1000] = opcode as u8;
+                    let mut cpu = CpuSpc700::new(ScratchMemory(ram));
+                    cpu.pc = 0x1000;
+                    cpu.psw = psw;
+                    cpu.a = fill;
+                    cpu.x = fill;
+                    cpu.y = fill;
+                    cpu.sp = 0x80;
+                    best = best.min(cpu.step());
+                }
+            }
+            *entry = best;
+        }
+        table
+    })
+}
+
 /// Complete SPC700 Audio Processing Unit
 pub struct Spc700 {
     /// SPC700 CPU
     cpu: CpuSpc700<Spc700Memory>,
     /// Timing mode (always NTSC for SNES)
     timing: TimingMode,
-    /// Cycle accumulator for audio sample generation (used for resampling)
-    cycle_acc: f64,
-    /// DSP cycle accumulator (DSP runs at 32kHz, CPU at 1.024MHz)
-    /// DSP clocks every 32 CPU cycles (1024000/32000 = 32)
-    dsp_cycle_acc: u32,
-    /// Last DSP sample output (for interpolation between DSP clock cycles)
-    last_sample: i16,
-    /// Previous DSP sample (for linear interpolation)
-    prev_sample: i16,
-    /// Buffer of mono DSP samples produced by run_cycles() at 32kHz
-    /// Consumed by generate_samples() with resampling to output rate
+    /// Cycles already executed beyond what was requested by earlier
+    /// `run_cycles` calls (instructions can't be split). Subtracted from the
+    /// next request so the APU keeps exactly the requested speed.
+    cycle_debt: u32,
+    /// Interleaved stereo (L, R) 32 kHz samples produced since the last
+    /// `generate_samples` call
     sample_buffer: Vec<i16>,
-    /// Fractional position for resampling from 32kHz to output rate
-    resample_pos: f64,
+    /// Last stereo frame handed out, used to keep resampling continuous
+    /// across frame boundaries
+    last_frame: (i16, i16),
+    /// Most recent DSP output, for the per-cycle `AudioChip::clock` interface
+    last_sample: (i16, i16),
 }
 
 impl Spc700 {
@@ -479,18 +482,13 @@ impl Spc700 {
         let memory = Spc700Memory::new();
         let cpu = CpuSpc700::new(memory);
 
-        // SNES APU runs at ~1.024 MHz
-        // Audio output is typically 32000 Hz
-
         Self {
             cpu,
             timing: TimingMode::Ntsc,
-            cycle_acc: 0.0,
-            dsp_cycle_acc: 0,
-            last_sample: 0,
-            prev_sample: 0,
+            cycle_debt: 0,
             sample_buffer: Vec::with_capacity(2048),
-            resample_pos: 0.0,
+            last_frame: (0, 0),
+            last_sample: (0, 0),
         }
     }
 
@@ -519,34 +517,111 @@ impl Spc700 {
         self.cpu.pc
     }
 
-    /// Execute CPU for a number of cycles
+    /// Execute the APU for `cycles` SPC700 clock cycles (1.024 MHz).
+    ///
+    /// Whole instructions are executed; any overshoot is remembered and
+    /// taken off the next call so the APU never runs faster than requested.
     pub fn run_cycles(&mut self, cycles: u32) {
-        log(LogCategory::APU, LogLevel::Debug, || {
-            format!(
-                "SPC700: run_cycles({}) called, PC=${:04X}, total_cycles={}",
-                cycles, self.cpu.pc, self.cpu.cycles
-            )
-        });
-
-        let mut remaining = cycles;
-        while remaining > 0 {
-            let executed = self.cpu.step() as u32;
-
-            // Update timers based on executed cycles
-            self.cpu.memory.tick_timers(executed);
-
-            // Clock DSP every 32 CPU cycles and buffer mono samples
-            // DSP runs at 32kHz (1024000 / 32 = 32000)
-            self.dsp_cycle_acc += executed;
-            while self.dsp_cycle_acc >= 32 {
-                self.dsp_cycle_acc -= 32;
-                let (left, right) = self.cpu.memory.dsp.clock();
-                let mono = ((left as i32 + right as i32) / 2) as i16;
-                self.sample_buffer.push(mono);
-            }
-
-            remaining = remaining.saturating_sub(executed);
+        if cycles <= self.cycle_debt {
+            self.cycle_debt -= cycles;
+            return;
         }
+        let mut remaining = cycles - self.cycle_debt;
+        self.cycle_debt = 0;
+
+        while remaining > 0 {
+            let executed = self.step_instruction();
+            if executed >= remaining {
+                self.cycle_debt = executed - remaining;
+                break;
+            }
+            remaining -= executed;
+        }
+    }
+
+    /// Execute one instruction together with timers and DSP, returning the
+    /// cycles it took.
+    ///
+    /// The CPU core executes an instruction atomically, but on hardware its
+    /// I/O access (e.g. a DSP register write via $F3 or a timer read) happens
+    /// on the instruction's last cycle. Timers and DSP are therefore advanced
+    /// to that cycle before the instruction runs, and the rest afterwards.
+    fn step_instruction(&mut self) -> u32 {
+        let opcode = self.cpu.memory.peek(self.cpu.pc);
+        let before = base_cycles()[opcode as usize] as u32;
+        self.advance_hardware(before);
+        let executed = self.cpu.step() as u32;
+        self.advance_hardware(executed.saturating_sub(before));
+        executed
+    }
+
+    /// Clock timers and DSP.
+    fn advance_hardware(&mut self, cycles: u32) {
+        if cycles == 0 {
+            return;
+        }
+        self.cpu.memory.tick_timers(cycles);
+        for _ in 0..cycles {
+            if let Some((l, r)) = self.cpu.memory.step_dsp() {
+                self.last_sample = (l, r);
+                self.sample_buffer.push(l);
+                self.sample_buffer.push(r);
+            }
+        }
+    }
+
+    /// Read a DSP register (as the SPC700 would via $F2/$F3), for debugging.
+    pub fn dsp_register(&self, addr: u8) -> u8 {
+        self.cpu.memory.dsp.read_register(addr)
+    }
+
+    /// Take the raw 32 kHz interleaved stereo samples produced so far.
+    pub fn take_raw_samples(&mut self) -> Vec<i16> {
+        std::mem::take(&mut self.sample_buffer)
+    }
+
+    /// Load an SPC700 state snapshot in the standard `.spc` file format
+    /// (CPU registers, 64 KB RAM, DSP registers and IPL ROM shadow RAM).
+    /// I/O registers are restored from their RAM shadow at $F0-$FF.
+    pub fn load_spc(&mut self, data: &[u8]) -> Result<(), String> {
+        const RAM_OFFSET: usize = 0x100;
+        const DSP_OFFSET: usize = 0x10100;
+        const EXTRA_OFFSET: usize = 0x101C0;
+        if data.len() < DSP_OFFSET + 128 || !data.starts_with(b"SNES-SPC700 Sound File Data") {
+            return Err("not an SPC file".to_string());
+        }
+
+        self.reset();
+        let mem = &mut self.cpu.memory;
+        mem.ram
+            .copy_from_slice(&data[RAM_OFFSET..RAM_OFFSET + 0x10000]);
+        if data.len() >= EXTRA_OFFSET + 64 {
+            // RAM hidden under the IPL ROM
+            mem.ram[0xFFC0..].copy_from_slice(&data[EXTRA_OFFSET..EXTRA_OFFSET + 64]);
+        }
+        let mut regs = [0u8; 128];
+        regs.copy_from_slice(&data[DSP_OFFSET..DSP_OFFSET + 128]);
+        mem.dsp.load_registers(&regs);
+
+        // I/O registers from their RAM shadow
+        mem.control = mem.ram[0xF1];
+        mem.dsp_addr = mem.ram[0xF2];
+        for i in 0..4 {
+            mem.cpuio[i] = mem.ram[0xF4 + i];
+            mem.apu_out[i] = mem.ram[0xF4 + i];
+        }
+        for t in 0..3 {
+            mem.timer_divisor[t] = mem.ram[0xFA + t];
+            mem.timer_counter[t].set(mem.ram[0xFD + t] & 0x0F);
+        }
+
+        self.cpu.pc = u16::from_le_bytes([data[0x25], data[0x26]]);
+        self.cpu.a = data[0x27];
+        self.cpu.x = data[0x28];
+        self.cpu.y = data[0x29];
+        self.cpu.psw = data[0x2A];
+        self.cpu.sp = data[0x2B];
+        Ok(())
     }
 }
 
@@ -580,31 +655,10 @@ impl AudioChip for Spc700 {
     }
 
     fn clock(&mut self) -> i16 {
-        // Execute one CPU cycle
-        self.cpu.step();
-
-        // DSP runs at 32kHz (every 32 CPU cycles at 1.024 MHz)
-        self.dsp_cycle_acc += 1;
-        if self.dsp_cycle_acc >= 32 {
-            self.dsp_cycle_acc = 0;
-            // Clock the DSP and return stereo sample (mix to mono for now)
-            let (left, right) = self.cpu.memory.dsp.clock();
-            // Simple mono mix
-            let new_sample = ((left as i32 + right as i32) / 2) as i16;
-
-            // Update sample history for interpolation
-            self.prev_sample = self.last_sample;
-            self.last_sample = new_sample;
-
-            return new_sample;
-        }
-
-        // Linear interpolation between DSP samples for smooth output
-        // Interpolate between prev_sample and last_sample based on position within the 32-cycle period
-        let fraction = self.dsp_cycle_acc as i32;
-        let interpolated = self.prev_sample as i32
-            + ((self.last_sample as i32 - self.prev_sample as i32) * fraction) / 32;
-        interpolated as i16
+        // Advance one SPC700 cycle and return the latest DSP output (mono)
+        self.run_cycles(1);
+        let (l, r) = self.last_sample;
+        ((l as i32 + r as i32) / 2) as i16
     }
 
     fn timing(&self) -> TimingMode {
@@ -614,57 +668,56 @@ impl AudioChip for Spc700 {
     fn reset(&mut self) {
         self.cpu.reset();
         self.cpu.memory = Spc700Memory::new();
-        self.cycle_acc = 0.0;
-        self.dsp_cycle_acc = 0;
-        self.last_sample = 0;
-        self.prev_sample = 0;
+        self.cycle_debt = 0;
         self.sample_buffer.clear();
-        self.resample_pos = 0.0;
+        self.last_frame = (0, 0);
+        self.last_sample = (0, 0);
     }
 
+    /// Resample the 32 kHz stereo output produced since the last call to
+    /// `count` stereo frames. Returns `count * 2` interleaved samples (L, R).
+    ///
+    /// The produced block is stretched to exactly `count` frames, which keeps
+    /// audio locked to emulation speed. Interpolation starts from the last
+    /// frame of the previous block so there is no discontinuity at block
+    /// boundaries.
     fn generate_samples(&mut self, count: usize) -> Vec<i16> {
-        // Resample from 32kHz sample_buffer to the requested output count
-        // The sample_buffer is filled by run_cycles() during frame execution
-        let mut samples = Vec::with_capacity(count);
-        let buf_len = self.sample_buffer.len();
-
-        if buf_len == 0 {
-            // No samples generated yet — return silence
-            return vec![0; count];
-        }
-
-        // Calculate step through the buffer for the requested output count
-        let step = buf_len as f64 / count as f64;
-
-        for i in 0..count {
-            let pos = self.resample_pos + i as f64 * step;
-            let idx = pos as usize;
-
-            if idx + 1 < buf_len {
-                // Linear interpolation between adjacent samples
-                let frac = pos - idx as f64;
-                let s0 = self.sample_buffer[idx] as f64;
-                let s1 = self.sample_buffer[idx + 1] as f64;
-                samples.push((s0 + (s1 - s0) * frac) as i16);
-            } else if idx < buf_len {
-                samples.push(self.sample_buffer[idx]);
-            } else {
-                // Past end of buffer — use last sample
-                samples.push(*self.sample_buffer.last().unwrap_or(&0));
+        let mut out = Vec::with_capacity(count * 2);
+        let frames = self.sample_buffer.len() / 2;
+        if frames == 0 {
+            for _ in 0..count {
+                out.push(self.last_frame.0);
+                out.push(self.last_frame.1);
             }
+            return out;
         }
 
-        // Store last sample for interpolation continuity
-        if let Some(&last) = self.sample_buffer.last() {
-            self.prev_sample = self.last_sample;
-            self.last_sample = last;
+        let buf = &self.sample_buffer;
+        // Frame -1 is the last frame of the previous block.
+        let frame = |i: isize| -> (f64, f64) {
+            if i < 0 {
+                (self.last_frame.0 as f64, self.last_frame.1 as f64)
+            } else {
+                let i = i as usize;
+                (buf[i * 2] as f64, buf[i * 2 + 1] as f64)
+            }
+        };
+        let step = frames as f64 / count.max(1) as f64;
+        for k in 0..count {
+            let pos = (k + 1) as f64 * step - 1.0;
+            let i0 = pos.floor();
+            let frac = pos - i0;
+            let i0 = i0 as isize;
+            let i1 = (i0 + 1).min(frames as isize - 1);
+            let (l0, r0) = frame(i0);
+            let (l1, r1) = frame(i1);
+            out.push((l0 + (l1 - l0) * frac).round() as i16);
+            out.push((r0 + (r1 - r0) * frac).round() as i16);
         }
 
-        // Clear consumed buffer
+        self.last_frame = (buf[(frames - 1) * 2], buf[(frames - 1) * 2 + 1]);
         self.sample_buffer.clear();
-        self.resample_pos = 0.0;
-
-        samples
+        out
     }
 
     fn sample_rate(&self) -> f64 {
@@ -1373,5 +1426,112 @@ mod tests {
         // Second read should return 0 (counter was cleared)
         let second_read = apu.cpu.memory.read(COUNTER0);
         assert_eq!(second_read, 0, "Counter should be cleared after read");
+    }
+
+    /// FNV-1a hash of the raw little-endian sample bytes.
+    fn fnv1a(samples: &[i16]) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in samples.iter().flat_map(|s| s.to_le_bytes()) {
+            h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    }
+
+    /// Render `.spc` test files and compare against hashes of the output of
+    /// blargg's cycle-accurate SPC_DSP (driven by the snes_spc SPC700 core).
+    /// The files and their generator live in `test_roms/snes/apu/`; they
+    /// cover BRR filters/invalid shifts, ADSR and all GAIN modes, echo with
+    /// FIR/feedback, noise, pitch modulation, KON/KOFF/ENDX timing and random
+    /// register writes. Every sample must match bit for bit.
+    #[test]
+    fn test_spc_output_matches_reference() {
+        const SAMPLES: usize = 128_000; // 4 seconds
+        let cases: [(&str, &[u8], u64); 6] = [
+            (
+                "a_basic",
+                include_bytes!("../../../../test_roms/snes/apu/a_basic.spc"),
+                0x9fde_49a1_abc3_9f41,
+            ),
+            (
+                "b_envelopes",
+                include_bytes!("../../../../test_roms/snes/apu/b_envelopes.spc"),
+                0xf20b_944f_8a61_87cf,
+            ),
+            (
+                "c_echo",
+                include_bytes!("../../../../test_roms/snes/apu/c_echo.spc"),
+                0x5ce9_0506_f8fc_b12c,
+            ),
+            (
+                "d_noise_pmod",
+                include_bytes!("../../../../test_roms/snes/apu/d_noise_pmod.spc"),
+                0x5eb4_496e_f07f_4834,
+            ),
+            (
+                "e_edges",
+                include_bytes!("../../../../test_roms/snes/apu/e_edges.spc"),
+                0x229f_be03_e929_695f,
+            ),
+            (
+                "f_random",
+                include_bytes!("../../../../test_roms/snes/apu/f_random.spc"),
+                0x403f_93de_6533_ada7,
+            ),
+        ];
+        for (name, data, expected) in cases {
+            let mut apu = Spc700::new();
+            apu.load_spc(data).unwrap();
+            let mut out = Vec::with_capacity(SAMPLES * 2);
+            while out.len() < SAMPLES * 2 {
+                apu.run_cycles(32 * 256);
+                out.extend(apu.take_raw_samples());
+            }
+            out.truncate(SAMPLES * 2);
+            assert!(out.iter().any(|&s| s != 0), "{name}: silent output");
+            assert_eq!(
+                fnv1a(&out),
+                expected,
+                "{name}: output differs from reference"
+            );
+        }
+    }
+
+    #[test]
+    fn test_run_cycles_keeps_exact_speed() {
+        // Many tiny requests (as the SNES bus makes them) must add up to the
+        // same number of DSP samples as one large request.
+        let mut apu = Spc700::new();
+        for _ in 0..32_000 {
+            apu.run_cycles(1);
+        }
+        let produced = apu.take_raw_samples().len() / 2;
+        assert!((999..=1001).contains(&produced), "produced {produced}");
+    }
+
+    #[test]
+    fn test_timer_target_zero_is_256() {
+        let mut apu = Spc700::new();
+        let mem = &mut apu.cpu.memory;
+        mem.write(TIMER0, 0x00);
+        mem.write(CONTROL_REG, 0x01);
+        // 256 ticks of 128 cycles each
+        mem.tick_timers(128 * 255);
+        assert_eq!(mem.read(COUNTER0), 0);
+        mem.tick_timers(128);
+        assert_eq!(mem.read(COUNTER0), 1);
+    }
+
+    #[test]
+    fn test_generate_samples_is_stereo_and_continuous() {
+        let mut apu = Spc700::new();
+        apu.sample_buffer = vec![100, -100, 200, -200];
+        let out = apu.generate_samples(4);
+        assert_eq!(out.len(), 8);
+        // Ends exactly on the last produced frame
+        assert_eq!(&out[6..], &[200, -200]);
+        // Next block starts from there
+        apu.sample_buffer = vec![200, -200, 200, -200];
+        let out = apu.generate_samples(2);
+        assert_eq!(out, vec![200, -200, 200, -200]);
     }
 }

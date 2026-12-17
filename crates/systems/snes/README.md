@@ -17,7 +17,7 @@ This implementation follows specifications from the **SNESdev Wiki** and **Super
 
 ## Current Status
 
-The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HDMA, LoROM, HiROM, and ExHiROM cartridge support, SPC700 APU processor, and complete PPU rendering for all modes 0-7. All background modes now support their advanced features including Mode 7 matrix transformation (rotation/scaling), offset-per-tile rendering (Modes 2, 4, 6), and true hi-res 512px rendering (Modes 5-6). Audio processor (SPC700) is fully implemented and DSP (sound generation) now supports BRR sample playback, enabling actual audio output from games!
+The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HDMA, LoROM, HiROM, and ExHiROM cartridge support, SPC700 APU processor, and complete PPU rendering for all modes 0-7. All background modes now support their advanced features including Mode 7 matrix transformation (rotation/scaling), offset-per-tile rendering (Modes 2, 4, 6), and true hi-res 512px rendering (Modes 5-6). The audio processor (SPC700 + S-DSP) is fully implemented: the DSP is clock-accurate and bit-exact against blargg's SPC_DSP, with echo, noise and pitch modulation, and stereo output.
 
 ### What Works
 
@@ -189,22 +189,14 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
   - Games can upload audio drivers and communicate with APU
   - Reference: [APU](https://snes.nesdev.org/wiki/APU), [SPC700](https://snes.nesdev.org/wiki/SPC700)
 
-- ✅ **DSP (Digital Signal Processor)** - Core functionality implemented
-  - ✅ 8-voice synthesis engine with BRR sample playback
-  - ✅ BRR (ADPCM) decoder with all 4 filter types
-  - ✅ Sample directory and loop point support
-  - ✅ Pitch control (14-bit precision)
-  - ✅ **Gaussian interpolation filter** - Hardware-accurate 4-point interpolation
-  - ✅ **ADSR envelope generator** - Hardware-accurate with exponential curves
-  - ✅ **GAIN modes** - All 5 GAIN modes implemented (direct, linear/exponential decrease/increase, bent line)
-  - ✅ Voice control (key on/off, volume, pitch registers)
-  - ✅ Voice mixing to stereo output
-  - ✅ Master volume control
-  - ✅ ENDX register (voice ended flags)
-  - ❌ Echo/reverb FIR filter
-  - ❌ Noise generator
-  - ❌ Pitch modulation
-  - **Status**: Actual audio output working with high-quality interpolation! Games can play samples from RAM
+- ✅ **S-DSP (Digital Signal Processor)** - Complete, clock-accurate
+  - Clocked once per SPC700 cycle with the hardware's 32-step pipeline, so register writes take effect on the right clock
+  - 8 voices: BRR decoding (all filters, invalid shifts), Gaussian interpolation, 14-bit pitch, pitch modulation
+  - ADSR and all GAIN modes on the shared rate counter; KON/KOFF polled at 16 kHz with the 5-sample key-on delay
+  - Noise generator, echo with 8-tap FIR filter, feedback and buffer in APU RAM
+  - FLG soft reset / mute / echo write disable, ENDX/ENVX/OUTX
+  - 32 kHz stereo output
+  - Verified bit-exact against blargg's SPC_DSP with the `.spc` test set in `test_roms/snes/apu/`
   - Reference: [DSP](https://snes.nesdev.org/wiki/DSP)
 
 #### Timing
@@ -340,20 +332,7 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
   - Reference: [Transparency](https://wiki.superfamicom.org/transparency)
 
 #### Audio
-- ✅ **DSP (Digital Signal Processor)** - Core functionality implemented
-  - SPC700 CPU is fully implemented and functional
-  - ✅ DSP register interface and voice control
-  - ✅ 8-voice synthesis with BRR sample playback
-  - ✅ BRR (ADPCM) decoder with all filter types
-  - ✅ Sample directory and loop point support
-  - ✅ Pitch control and sample advancement
-  - ✅ **Gaussian interpolation filter** - Hardware-accurate 4-point interpolation
-  - ✅ **ADSR envelope generation** - Hardware-accurate with exponential curves
-  - ✅ **GAIN modes** - All 5 modes implemented
-  - ✅ Audio output working - games can play sound!
-  - ❌ Echo/reverb FIR filter
-  - **Status**: Actual audio output working with hardware-accurate sample interpolation! Advanced features pending
-  - Reference: [DSP](https://snes.nesdev.org/wiki/DSP)
+- ✅ **SPC700 + S-DSP** - Complete (see APU above): clock-accurate DSP with echo, noise and pitch modulation, stereo 32 kHz output resampled to the host rate
 
 #### Enhancement Chips
 

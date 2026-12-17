@@ -1,72 +1,118 @@
 //! S-DSP (Digital Signal Processor) for SNES audio
 //!
-//! The S-DSP is the SNES's audio generation chip, working alongside the SPC700 CPU.
-//! It provides:
-//! - 8 independent voices with ADPCM (BRR) sample playback
-//! - ADSR envelope generation per voice
-//! - Pitch control with 14-bit precision
-//! - Gaussian interpolation for sample rate conversion
-//! - Voice mixing to stereo output
-//! - Echo/reverb FIR filter with 8 taps
-//! - Noise generator
-//! - Pitch modulation
+//! The S-DSP generates all SNES audio. It runs at 32 kHz (one output sample per
+//! 32 SPC700 clocks) and provides:
+//! - 8 voices playing BRR-compressed (ADPCM) samples from APU RAM
+//! - 4-point Gaussian interpolation (hardware coefficient table)
+//! - ADSR and GAIN envelopes driven by the global rate counter
+//! - Pitch modulation (voice N modulated by the output of voice N-1)
+//! - A 15-bit LFSR noise generator
+//! - Echo: ring buffer in APU RAM, 8-tap FIR filter and feedback
+//! - Stereo main/echo volumes, mute and soft reset (FLG)
 //!
-//! **DSP Register Map** (128 registers, accessed via $F2/$F3):
+//! The emulation is clock-accurate: [`Dsp::step`] runs one of the 32 clocks
+//! of a sample, doing the same part of the work as the hardware pipeline at
+//! that clock (staggered voice steps, echo steps, KON/KOFF polling, rate
+//! counter). All arithmetic (BRR filters, interpolation, envelope steps,
+//! FIR, clamping and the low-bit masking) follows the hardware bit for bit.
 //!
-//! Per-voice registers (0x00-0x7F, 16 bytes per voice):
-//! - V0L-V7L ($x0): Left volume
-//! - V0R-V7R ($x1): Right volume  
-//! - V0PL-V7PL ($x2): Pitch low
-//! - V0PH-V7PH ($x3): Pitch high
-//! - V0SRCN-V7SRCN ($x4): Source/sample number
-//! - V0ADSR1-V7ADSR1 ($x5): ADSR envelope 1 (attack, decay)
-//! - V0ADSR2-V7ADSR2 ($x6): ADSR envelope 2 (sustain, release)
-//! - V0GAIN-V7GAIN ($x7): Gain (if ADSR disabled)
-//! - V0ENVX-V7ENVX ($x8): Current envelope value (read-only)
-//! - V0OUTX-V7OUTX ($x9): Current sample output (read-only)
+//! **DSP Register Map** (128 registers, accessed via SPC700 $F2/$F3):
 //!
-//! Global registers:
-//! - MVOLL ($0C): Master volume left
-//! - MVOLR ($1C): Master volume right
-//! - EVOLL ($2C): Echo volume left
-//! - EVOLR ($3C): Echo volume right
-//! - KON ($4C): Key on flags (bit per voice)
-//! - KOF ($5C): Key off flags (bit per voice)
-//! - FLG ($6C): DSP flags (reset, mute, echo disable, noise frequency)
-//! - ENDX ($7C): Voice ended flags (read-only)
-//! - EFB ($0D): Echo feedback
-//! - PMON ($2D): Pitch modulation enable
-//! - NON ($3D): Noise enable
-//! - EON ($4D): Echo enable
-//! - DIR ($5D): Sample table directory page
-//! - ESA ($6D): Echo buffer start address
-//! - EDL ($7D): Echo delay/length
-//! - FIR0-FIR7 ($xF): Echo FIR filter coefficients
+//! Per voice (x = voice 0-7): $x0 VOLL, $x1 VOLR, $x2 PITCHL, $x3 PITCHH,
+//! $x4 SRCN, $x5 ADSR1, $x6 ADSR2, $x7 GAIN, $x8 ENVX, $x9 OUTX.
 //!
-//! **BRR (Bit Rate Reduction) Sample Format**:
-//! - 4-bit ADPCM compression (9:1 ratio vs 16-bit PCM)
-//! - Samples stored in 9-byte blocks (1 header + 16 nibbles)
-//! - Header byte: RRRF LLLL (R=range/shift, F=filter, L=loop flags)
-//! - Filters: 0=direct, 1=linear, 2=quadratic1, 3=quadratic2
-//! - Loop flags: bit 0=end, bit 1=loop
+//! Global: $0C MVOLL, $1C MVOLR, $2C EVOLL, $3C EVOLR, $4C KON, $5C KOFF,
+//! $6C FLG, $7C ENDX, $0D EFB, $2D PMON, $3D NON, $4D EON, $5D DIR,
+//! $6D ESA, $7D EDL, $xF FIR0-FIR7.
 //!
 //! **References**:
+//! - [Fullsnes: SNES APU DSP](https://problemkaputt.de/fullsnes.htm#snesapudspdigitalsignalprocessor)
 //! - [S-DSP Registers](https://snes.nesdev.org/wiki/S-DSP_registers)
 //! - [DSP Envelopes](https://snes.nesdev.org/wiki/DSP_envelopes)
 //! - [BRR Samples](https://snes.nesdev.org/wiki/BRR_samples)
-//! - [Fullsnes](https://problemkaputt.de/fullsnes.htm#snesapudspdigitalsignalprocessor)
+//! - Anomie's S-DSP documentation (timing of KON/KOFF polling and the rate counter)
 
-use crate::logging::{log, LogCategory, LogLevel};
+// Global register addresses
+const R_MVOLL: usize = 0x0C;
+const R_EVOLL: usize = 0x2C;
+const R_KON: usize = 0x4C;
+const R_KOFF: usize = 0x5C;
+const R_FLG: usize = 0x6C;
+const R_ENDX: usize = 0x7C;
+const R_EFB: usize = 0x0D;
+const R_PMON: usize = 0x2D;
+const R_NON: usize = 0x3D;
+const R_EON: usize = 0x4D;
+const R_DIR: usize = 0x5D;
+const R_ESA: usize = 0x6D;
+const R_EDL: usize = 0x7D;
+const R_FIR: usize = 0x0F;
 
-/// Gaussian interpolation filter table (512 entries)
-///
-/// This table encodes the full Gaussian curve used for 4-point sample interpolation.
-/// Hardware uses bits 4–11 of the pitch counter as a 9-bit index into these 512 entries.
-/// Indices 0–255 cover one side of the curve; 256–511 contain the mirrored other side.
-/// All values are 12-bit unsigned magnitudes of the filter coefficients; the sign comes
-/// from the sample data and interpolation formula rather than from this table itself.
-///
-/// Reference: https://sneslab.net/wiki/S-DSP/Gaussian_Filter
+// Per-voice register offsets
+const V_VOLL: usize = 0x0;
+const V_PITCHL: usize = 0x2;
+const V_PITCHH: usize = 0x3;
+const V_SRCN: usize = 0x4;
+const V_ADSR0: usize = 0x5;
+const V_ADSR1: usize = 0x6;
+const V_GAIN: usize = 0x7;
+const V_ENVX: usize = 0x8;
+const V_OUTX: usize = 0x9;
+
+/// Size of one BRR block in bytes (1 header + 8 data bytes = 16 samples)
+const BRR_BLOCK_SIZE: u16 = 9;
+/// Decoded-sample ring buffer per voice (12 samples = three groups of four)
+const BRR_BUF_SIZE: usize = 12;
+
+/// The rate counter cycles through this many values (LCM of all rate periods).
+const COUNTER_RANGE: u32 = 2048 * 5 * 3;
+
+/// Period (in samples) of each of the 32 envelope/noise rates.
+/// Rate 0 never fires.
+const COUNTER_RATES: [u32; 32] = [
+    COUNTER_RANGE + 1, // never
+    2048,
+    1536,
+    1280,
+    1024,
+    768,
+    640,
+    512,
+    384,
+    320,
+    256,
+    192,
+    160,
+    128,
+    96,
+    80,
+    64,
+    48,
+    40,
+    32,
+    24,
+    20,
+    16,
+    12,
+    10,
+    8,
+    6,
+    5,
+    4,
+    3,
+    2,
+    1,
+];
+
+/// Phase offset of each rate relative to the shared counter. Rates with the
+/// same period base (multiples of 1, 3, 5) fire at fixed relative phases.
+const COUNTER_OFFSETS: [u32; 32] = [
+    1, 0, 1040, 536, 0, 1040, 536, 0, 1040, 536, 0, 1040, 536, 0, 1040, 536, 0, 1040, 536, 0, 1040,
+    536, 0, 1040, 536, 0, 1040, 536, 0, 1040, 0, 0,
+];
+
+/// Gaussian interpolation table (hardware ROM contents, 512 entries).
+/// Index 0..255 is the outer tail of the curve, 256..511 the centre part.
 const GAUSSIAN_TABLE: [i16; 512] = [
     0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000,
     0x000, 0x000, 0x000, 0x001, 0x001, 0x001, 0x001, 0x001, 0x001, 0x001, 0x001, 0x001, 0x001,
@@ -110,888 +156,767 @@ const GAUSSIAN_TABLE: [i16; 512] = [
     0x518, 0x518, 0x518, 0x519, 0x519,
 ];
 
-/// BRR (Bit Rate Reduction) ADPCM decoder
-///
-/// Decodes 4-bit ADPCM samples to 16-bit PCM with filtering
-#[derive(Clone, Debug)]
-struct BrrDecoder {
-    /// Previous decoded sample (for filter)
-    prev1: i16,
-    /// Second previous decoded sample (for filter)
-    prev2: i16,
-}
-
-impl BrrDecoder {
-    fn new() -> Self {
-        Self { prev1: 0, prev2: 0 }
-    }
-
-    /// Reset decoder state
-    fn reset(&mut self) {
-        self.prev1 = 0;
-        self.prev2 = 0;
-    }
-
-    /// Decode a 4-bit nibble to 16-bit PCM sample
-    ///
-    /// - `nibble`: 4-bit signed value (-8 to 7)
-    /// - `shift`: Range/shift factor (0-12)
-    /// - `filter`: Filter type (0-3)
-    fn decode_nibble(&mut self, nibble: i8, shift: u8, filter: u8) -> i16 {
-        // Convert 4-bit signed to extended value
-        // Hardware-accurate: shift >= 13 produces clamped output
-        // Reference: blargg's SPC_DSP.cpp (public domain)
-        let mut sample = ((nibble as i32) << shift) >> 1;
-        if shift >= 13 {
-            sample = (sample >> 25) << 11; // Positive nibbles → 0, negative → -2048
-        }
-
-        // Apply filter based on previous samples
-        // Uses (-p) >> n form for correct negative rounding per hardware
-        // Reference: blargg's SPC_DSP.cpp (public domain)
-        let p1 = self.prev1 as i32;
-        let p2 = (self.prev2 as i32) >> 1; // Pre-shift prev2 by 1 per hardware
-        sample += match filter {
-            0 => 0, // Direct (no filter)
-            1 => {
-                // s += p1 + ((-p1) >> 4)
-                p1 + ((-p1) >> 4)
-            }
-            2 => {
-                // s += 2*p1 + ((-3*p1) >> 5) - p2 + (p2 >> 4)
-                2 * p1 + ((-3 * p1) >> 5) - p2 + (p2 >> 4)
-            }
-            3 => {
-                // s += 2*p1 + ((-13*p1) >> 6) + 3*p2 + ((-3*p2) >> 4)
-                2 * p1 + ((-13 * p1) >> 6) + 3 * p2 + ((-3 * p2) >> 4)
-            }
-            _ => 0, // Invalid filter (shouldn't happen)
-        };
-
-        // Clamp to 16-bit signed range and update history
-        let result = sample.clamp(-32768, 32767) as i16;
-        self.prev2 = self.prev1;
-        self.prev1 = result;
-        result
-    }
-}
-
-/// ADSR/GAIN rate counter table
-/// Maps rate value (0-31) to number of 32kHz clocks between envelope updates
-/// Derived from hardware behavior and verified against bsnes
-const RATE_TABLE: [u16; 32] = [
-    // Rate 0-11: Exponential spacing (very slow)
-    0xFFFF, 0x2AAA, 0x1555, 0x0EEE, 0x0AAA, 0x0888, 0x06DB, 0x05B0, 0x04EC, 0x0444, 0x03AD, 0x0333,
-    // Rate 12-31: Linear spacing
-    0x02CD, 0x0266, 0x0200, 0x01B0, 0x0166, 0x0133, 0x0100, 0x00CD, 0x00A0, 0x007F, 0x0066, 0x0050,
-    0x0040, 0x0033, 0x0028, 0x0020, 0x0019, 0x0014, 0x0010, 0x000C,
-];
-
-/// ADSR envelope generator
-///
-/// Generates volume envelope with Attack, Decay, Sustain, Release phases
-#[derive(Clone, Debug)]
-struct Envelope {
-    /// Current envelope level (0-0x7FF, 11-bit)
-    level: u16,
-    /// Current envelope mode
-    mode: EnvelopeMode,
-    /// ADSR1 register value
-    adsr1: u8,
-    /// ADSR2 register value
-    adsr2: u8,
-    /// GAIN register value
-    gain: u8,
-    /// Use GAIN mode instead of ADSR
-    use_gain: bool,
-    /// Rate counter for timing envelope updates
-    rate_counter: u16,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum EnvelopeMode {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EnvMode {
+    Release,
     Attack,
     Decay,
     Sustain,
-    Release,
 }
 
-impl Envelope {
-    fn new() -> Self {
-        Self {
-            level: 0,
-            mode: EnvelopeMode::Release,
-            adsr1: 0,
-            adsr2: 0,
-            gain: 0,
-            use_gain: true, // Default to GAIN mode
-            rate_counter: 0,
-        }
-    }
-
-    /// Trigger key on (start attack phase)
-    fn key_on(&mut self) {
-        if !self.use_gain {
-            self.mode = EnvelopeMode::Attack;
-            self.level = 0;
-        }
-    }
-
-    /// Trigger key off (start release phase)
-    fn key_off(&mut self) {
-        if !self.use_gain {
-            self.mode = EnvelopeMode::Release;
-        }
-    }
-
-    /// Clock the envelope (called at 32kHz)
-    fn clock(&mut self) {
-        if self.use_gain {
-            // GAIN mode: manual envelope control
-            if (self.gain & 0x80) == 0 {
-                // Direct mode: bits 6-0 directly set level
-                self.level = ((self.gain & 0x7F) as u16) << 4;
-            } else {
-                // Automated modes: bits 6-5 select mode, bits 4-0 select rate
-                let mode = (self.gain >> 5) & 0x03;
-                let rate = (self.gain & 0x1F) as usize;
-
-                // Update rate counter
-                self.rate_counter = self.rate_counter.wrapping_add(1);
-                if self.rate_counter >= RATE_TABLE[rate] {
-                    self.rate_counter = 0;
-
-                    match mode {
-                        0 => {
-                            // Linear decrease
-                            if self.level >= 32 {
-                                self.level -= 32;
-                            } else {
-                                self.level = 0;
-                            }
-                        }
-                        1 => {
-                            // Exponential decrease
-                            self.level = self.level.saturating_sub((self.level >> 8) + 1);
-                        }
-                        2 => {
-                            // Linear increase
-                            if self.level <= 0x7FF - 32 {
-                                self.level += 32;
-                            } else {
-                                self.level = 0x7FF;
-                            }
-                        }
-                        3 => {
-                            // Bent line increase (two-slope)
-                            if self.level < 0x600 {
-                                self.level += 32;
-                            } else if self.level < 0x7E0 {
-                                self.level += 8;
-                            } else {
-                                self.level = 0x7FF;
-                            }
-                        }
-                        _ => unreachable!(),
-                    }
-                }
-            }
-        } else {
-            // ADSR mode
-            let attack_rate = ((self.adsr1 >> 4) & 0x0F) as usize;
-            let decay_rate = (self.adsr1 & 0x07) as usize;
-            let sustain_level = ((self.adsr2 >> 5) & 0x07) as u16;
-            let sustain_rate = (self.adsr2 & 0x1F) as usize;
-
-            match self.mode {
-                EnvelopeMode::Attack => {
-                    // Attack: linear increase
-                    // Rate 15 (rate value 31): add 1024 per tick (fast but not instant)
-                    // All other rates: add 32 per tick
-                    // Reference: bsnes DSP envelope
-                    let rate_value = attack_rate * 2 + 1;
-                    self.rate_counter = self.rate_counter.wrapping_add(1);
-                    let rate = RATE_TABLE[rate_value];
-
-                    if self.rate_counter >= rate {
-                        self.rate_counter = 0;
-
-                        let step = if rate_value == 31 { 1024 } else { 32 };
-                        self.level = self.level.saturating_add(step).min(0x7FF);
-
-                        if self.level >= 0x7FF {
-                            self.level = 0x7FF;
-                            self.mode = EnvelopeMode::Decay;
-                            self.rate_counter = 0;
-                        }
-                    }
-                }
-                EnvelopeMode::Decay => {
-                    // Decay: exponential decrease to sustain level
-                    let target = (sustain_level + 1) << 8;
-
-                    if self.level > target {
-                        self.rate_counter = self.rate_counter.wrapping_add(1);
-                        let rate = RATE_TABLE[decay_rate * 2 + 16];
-
-                        if self.rate_counter >= rate {
-                            self.rate_counter = 0;
-
-                            // Exponential decay
-                            let step = ((self.level - 1) >> 8) + 1;
-                            self.level = self.level.saturating_sub(step);
-
-                            if self.level <= target {
-                                self.level = target;
-                                self.mode = EnvelopeMode::Sustain;
-                                self.rate_counter = 0;
-                            }
-                        }
-                    } else {
-                        self.mode = EnvelopeMode::Sustain;
-                        self.rate_counter = 0;
-                    }
-                }
-                EnvelopeMode::Sustain => {
-                    // Sustain: exponential decrease towards zero
-                    if sustain_rate != 0 && self.level > 0 {
-                        self.rate_counter = self.rate_counter.wrapping_add(1);
-                        let rate = RATE_TABLE[sustain_rate];
-
-                        if self.rate_counter >= rate {
-                            self.rate_counter = 0;
-
-                            // Exponential decay
-                            let step = ((self.level - 1) >> 8) + 1;
-                            self.level = self.level.saturating_sub(step);
-                        }
-                    }
-                }
-                EnvelopeMode::Release => {
-                    // Release: LINEAR decrease by 8 every clock (not exponential)
-                    // This runs unconditionally every clock, no rate counter
-                    // Reference: bsnes DSP - v.envelope -= 8
-                    if self.level >= 8 {
-                        self.level -= 8;
-                    } else {
-                        self.level = 0;
-                    }
-                }
-            }
-        }
-    }
-
-    /// Get current envelope output value (0-0x7FF)
-    fn output(&self) -> u16 {
-        self.level
-    }
-}
-
-/// Voice state for one of the 8 DSP voices
+/// One of the eight DSP voices.
 #[derive(Clone, Debug)]
 struct Voice {
-    /// Left volume (signed 8-bit)
-    volume_left: i8,
-    /// Right volume (signed 8-bit)
-    volume_right: i8,
-    /// Pitch (14-bit, 0-0x3FFF)
-    pitch: u16,
-    /// Sample source number (0-255)
-    source: u8,
-    /// ADSR envelope generator
-    envelope: Envelope,
-    /// BRR decoder
-    brr_decoder: BrrDecoder,
-    /// Current sample buffer position (16.16 fixed point)
-    /// High 16 bits = sample index, low 16 bits = fractional position
-    position: u32,
-    /// Current BRR block buffer (16 decoded samples)
-    sample_buffer: [i16; 16],
-    /// Current sample buffer index
-    buffer_index: usize,
-    /// Voice is playing
-    playing: bool,
-    /// Voice ended (BRR end flag reached)
-    ended: bool,
-    /// Current sample address in RAM
-    sample_addr: u16,
-    /// Loop start address (from BRR header)
-    loop_addr: u16,
-    /// Sample history for Gaussian interpolation across block boundaries (last 3 samples)
-    sample_history: [i16; 3],
+    /// Decoded samples, doubled in size so 4-point reads never need to wrap.
+    /// Values are stored the way the hardware keeps them: 15-bit samples
+    /// shifted left by one (16-bit range, low bit clear).
+    buf: [i32; BRR_BUF_SIZE * 2],
+    /// Where the next group of four decoded samples is written (0, 4 or 8).
+    buf_pos: usize,
+    /// Fractional sample position (0x1000 = one sample).
+    interp_pos: i32,
+    /// Address of the current BRR block.
+    brr_addr: u16,
+    /// Offset of the next data byte pair within the block (1, 3, 5 or 7).
+    brr_offset: u16,
+    /// Key-on setup countdown (5..1 while starting, 0 when running).
+    kon_delay: u8,
+    env_mode: EnvMode,
+    /// Current envelope level (0..0x7FF).
+    env: i32,
+    /// Envelope value before clamping; used by GAIN bent-line mode.
+    hidden_env: i32,
+    /// ENVX value computed in step 3, written to the register in step 9.
+    envx_out: u8,
 }
 
 impl Voice {
     fn new() -> Self {
         Self {
-            volume_left: 0,
-            volume_right: 0,
-            pitch: 0,
-            source: 0,
-            envelope: Envelope::new(),
-            brr_decoder: BrrDecoder::new(),
-            position: 0,
-            sample_buffer: [0; 16],
-            buffer_index: 0,
-            playing: false,
-            ended: false,
-            sample_addr: 0,
-            loop_addr: 0,
-            sample_history: [0; 3],
+            buf: [0; BRR_BUF_SIZE * 2],
+            buf_pos: 0,
+            interp_pos: 0,
+            brr_addr: 0,
+            brr_offset: 1,
+            kon_delay: 0,
+            env_mode: EnvMode::Release,
+            env: 0,
+            hidden_env: 0,
+            envx_out: 0,
         }
-    }
-
-    /// Start playback (key on)
-    fn key_on(&mut self, sample_addr: u16) {
-        self.playing = true;
-        self.ended = false;
-        self.position = 0;
-        self.buffer_index = 0;
-        self.sample_addr = sample_addr;
-        self.brr_decoder.reset();
-        self.envelope.key_on();
-        self.sample_buffer = [0; 16]; // Clear sample buffer
-        self.sample_history = [0; 3]; // Clear history
-    }
-
-    /// Stop playback (key off)
-    fn key_off(&mut self) {
-        self.envelope.key_off();
-    }
-
-    /// Decode a BRR block from RAM into the sample buffer
-    /// Returns true if this is the last block (end flag set)
-    fn decode_brr_block(&mut self, ram: &[u8; 0x10000]) -> bool {
-        let addr = self.sample_addr as usize;
-        if addr + 9 > 0x10000 {
-            // Invalid address, stop playback (need 9 bytes: 1 header + 8 data)
-            self.ended = true;
-            return true;
-        }
-
-        // Save last 3 samples from current buffer to history before decoding new block
-        if self.sample_buffer.len() >= 3 {
-            self.sample_history[0] = self.sample_buffer[13];
-            self.sample_history[1] = self.sample_buffer[14];
-            self.sample_history[2] = self.sample_buffer[15];
-        }
-
-        // Read BRR block header
-        let header = ram[addr];
-        let shift = (header >> 4) & 0x0F;
-        let filter = (header >> 2) & 0x03;
-        let end_flag = (header & 0x01) != 0;
-        let loop_flag = (header & 0x02) != 0;
-
-        // Decode 16 samples (8 bytes of nibbles)
-        for i in 0..8 {
-            let byte = ram[addr + 1 + i];
-
-            // High nibble (bits 7-4)
-            let high_nibble = ((byte >> 4) as i8) << 4 >> 4; // Sign-extend 4-bit to 8-bit
-            self.sample_buffer[i * 2] = self.brr_decoder.decode_nibble(high_nibble, shift, filter);
-
-            // Low nibble (bits 3-0)
-            let low_nibble = ((byte & 0x0F) as i8) << 4 >> 4; // Sign-extend 4-bit to 8-bit
-            self.sample_buffer[i * 2 + 1] =
-                self.brr_decoder.decode_nibble(low_nibble, shift, filter);
-        }
-
-        // Advance to next block
-        self.sample_addr = self.sample_addr.wrapping_add(9);
-
-        // Handle end/loop flags
-        if end_flag {
-            if loop_flag {
-                // Loop back to loop address
-                self.sample_addr = self.loop_addr;
-            } else {
-                // End playback
-                self.ended = true;
-            }
-            return true;
-        }
-
-        false
-    }
-
-    /// Advance sample position based on pitch
-    /// Returns true if a new BRR block needs to be decoded
-    fn advance_position(&mut self) -> bool {
-        // Pitch is 14-bit, represents rate multiplier (4096 = 32kHz, same as DSP clock)
-        // Position is 16.16 fixed point
-        self.position = self.position.wrapping_add(self.pitch as u32);
-
-        // Check if we've moved to the next sample
-        let sample_index = (self.position >> 16) as usize;
-
-        if sample_index >= 16 {
-            // Wrapped past the buffer, need new BRR block
-            self.position &= 0xFFFF; // Keep fractional part
-            self.buffer_index = 0;
-            return true;
-        } else if sample_index != self.buffer_index {
-            // Moved to next sample within buffer
-            self.buffer_index = sample_index;
-        }
-
-        false
-    }
-
-    /// Get current sample output with Gaussian interpolation
-    /// Returns the interpolated sample value using hardware-accurate 4-point Gaussian filter
-    fn get_sample(&self) -> i16 {
-        if !self.playing || self.ended {
-            return 0;
-        }
-
-        // Hardware-accurate Gaussian interpolation (4-point)
-        // Uses bits 4-11 of position (fractional part) to index the Gaussian table
-        let frac = ((self.position >> 4) & 0xFF) as usize; // 8-bit index (0-255)
-
-        // Get 4 consecutive samples for interpolation, properly handling block boundaries
-        // by using sample history for samples before the current block
-        let idx = self.buffer_index;
-
-        // t-1 (previous sample) - may be from history if we're at the start of the block
-        let s0 = if idx == 0 {
-            self.sample_history[2] // Last sample of previous block
-        } else {
-            self.sample_buffer[idx - 1]
-        } as i32;
-
-        // t (current sample)
-        let s1 = self.sample_buffer[idx] as i32;
-
-        // t+1 (next sample) - handle wraparound at end of block
-        let s2 = if idx + 1 < 16 {
-            self.sample_buffer[idx + 1]
-        } else {
-            // At block boundary, this would be the first sample of next block
-            // For now, use the last available sample to avoid discontinuity
-            self.sample_buffer[15]
-        } as i32;
-
-        // t+2 (next next sample) - handle wraparound at end of block
-        let s3 = if idx + 2 < 16 {
-            self.sample_buffer[idx + 2]
-        } else if idx + 1 < 16 {
-            // Would be from next block, use last available
-            self.sample_buffer[15]
-        } else {
-            // Both would be from next block
-            self.sample_buffer[15]
-        } as i32;
-
-        // Get Gaussian filter coefficients from the table
-        // The table is organized so that frac=0 gives weight to current sample,
-        // frac=255 gives weight to next sample
-        let g0 = GAUSSIAN_TABLE[255 - frac] as i32; // Weight for t-1
-        let g1 = GAUSSIAN_TABLE[511 - frac] as i32; // Weight for t
-        let g2 = GAUSSIAN_TABLE[256 + frac] as i32; // Weight for t+1
-        let g3 = GAUSSIAN_TABLE[frac] as i32; // Weight for t+2
-
-        // Hardware-accurate Gaussian filter: each product is shifted individually,
-        // then clipped to i16 after 3 terms, then 4th term added and clipped again
-        // Reference: bsnes DSP gaussianInterpolate()
-        let mut output = (s0 * g0) >> 11;
-        output += (s1 * g1) >> 11;
-        output += (s2 * g2) >> 11;
-        output = (output as i16) as i32; // Clip to 16-bit after first 3 terms
-        output += (s3 * g3) >> 11;
-
-        output.clamp(-32768, 32767) as i16
-    }
-
-    /// Get voice output after applying envelope and volume
-    fn output(&self) -> (i16, i16) {
-        let sample = self.get_sample();
-        let env = self.envelope.output() as i32;
-
-        // Apply envelope (11-bit * 16-bit >> 11 = 16-bit)
-        let with_envelope = (sample as i32 * env) >> 11;
-
-        // Apply left/right volume (8-bit signed * 16-bit >> 7 = 16-bit)
-        let left = ((with_envelope * self.volume_left as i32) >> 7) as i16;
-        let right = ((with_envelope * self.volume_right as i32) >> 7) as i16;
-
-        (left, right)
     }
 }
 
-/// S-DSP Digital Signal Processor
+#[inline]
+fn clamp16(v: i32) -> i32 {
+    v.clamp(-0x8000, 0x7FFF)
+}
+
+#[inline]
+fn read_le16(ram: &[u8; 0x10000], addr: u16) -> u16 {
+    ram[addr as usize] as u16 | (ram[addr.wrapping_add(1) as usize] as u16) << 8
+}
+
+/// S-DSP state.
 ///
-/// 8-voice stereo audio synthesis with BRR sample playback
+/// The DSP is clocked once per SPC700 cycle ([`Dsp::step`]). Each 32 kHz
+/// sample is 32 clocks, and every clock performs the same small piece of work
+/// the hardware does at that point (voice steps 1-9 staggered across the
+/// eight voices, echo steps 22-30 and global steps 27-30). This makes the
+/// exact moment a register write takes effect match the hardware.
 pub struct Dsp {
-    /// 8 voices
+    /// The 128 DSP registers as seen by the SPC700.
+    regs: [u8; 128],
     voices: [Voice; 8],
-    /// Master volume left (signed 8-bit)
-    master_volume_left: i8,
-    /// Master volume right (signed 8-bit)
-    master_volume_right: i8,
-    /// Echo volume left (signed 8-bit)
-    echo_volume_left: i8,
-    /// Echo volume right (signed 8-bit)
-    echo_volume_right: i8,
-    /// Key on flags (bit per voice, write triggers)
-    key_on: u8,
-    /// Key off flags (bit per voice, write triggers)
-    key_off: u8,
-    /// Sample table directory page ($xx00 address)
-    sample_dir: u8,
-    /// Flags register (reset, mute, echo disable, noise freq)
-    flags: u8,
-    /// Voice ended flags (read-only, bit per voice)
-    endx: u8,
-    /// Pitch modulation enable (bit per voice, voice 0 ignored)
-    pitch_mod: u8,
-    /// Noise enable (bit per voice)
-    noise_enable: u8,
-    /// Echo enable (bit per voice)
-    echo_enable: u8,
-    /// Echo feedback
-    echo_feedback: i8,
-    /// Echo buffer start address
-    echo_addr: u8,
-    /// Echo delay/length
-    echo_delay: u8,
-    /// FIR filter coefficients (8 taps)
-    fir_coeff: [i8; 8],
-    /// Reference to APU RAM (for BRR sample access)
-    ///
-    /// # Safety
-    /// This pointer is set once during Spc700Memory::new() and points to the RAM
-    /// Box owned by the same Spc700Memory struct that contains this DSP.
-    /// Since Spc700Memory is never moved after creation (it's stored in CpuSpc700),
-    /// the pointer remains valid for the lifetime of the DSP.
-    /// All dereferencing is done through checked unsafe blocks.
-    ram: Option<*const [u8; 0x10000]>,
+    /// Clock within the current sample (0-31).
+    phase: u8,
+
+    /// Shared envelope/noise rate counter (counts down, wraps at COUNTER_RANGE).
+    counter: u32,
+    /// Noise LFSR (15 bits).
+    noise: i32,
+    /// KON/KOFF are only polled every other sample (16 kHz).
+    every_other_sample: bool,
+    /// KON bits latched at the last poll.
+    kon: u8,
+    /// KON bits written by the CPU and not yet acted on.
+    new_kon: u8,
+    /// KOFF register value latched at the last poll.
+    t_koff: u8,
+
+    // Values latched from registers/RAM by earlier pipeline steps
+    t_pmon: u8,
+    t_non: u8,
+    t_eon: u8,
+    t_dir: u8,
+    t_esa: u8,
+    t_echo_enabled: u8,
+    t_dir_addr: u16,
+    t_brr_next_addr: u16,
+    t_adsr0: u8,
+    t_brr_header: u8,
+    t_brr_byte: u8,
+    t_srcn: u8,
+    t_pitch: i32,
+    /// Output of the voice processed most recently (feeds pitch modulation).
+    t_output: i32,
+    t_looped: u8,
+    endx_buf: u8,
+    envx_buf: u8,
+    outx_buf: u8,
+
+    // Mixing
+    t_main_out: [i32; 2],
+    t_echo_out: [i32; 2],
+    t_echo_in: [i32; 2],
+
+    // Echo
+    /// FIR history, doubled so the 8 taps can be read without wrapping.
+    echo_hist: [[i32; 2]; 16],
+    echo_hist_pos: usize,
+    /// Byte offset of the current echo sample from ESA.
+    echo_offset: u32,
+    /// Echo buffer size in bytes (latched when echo_offset wraps to 0).
+    echo_length: u32,
+    t_echo_ptr: u16,
+
+    /// Sample finished by the last call to `step`, if any.
+    output: Option<(i16, i16)>,
 }
 
 impl Dsp {
-    /// Create a new DSP
+    /// Create a DSP in its power-on state.
     pub fn new() -> Self {
-        Self {
-            voices: [
-                Voice::new(),
-                Voice::new(),
-                Voice::new(),
-                Voice::new(),
-                Voice::new(),
-                Voice::new(),
-                Voice::new(),
-                Voice::new(),
-            ],
-            master_volume_left: 0,
-            master_volume_right: 0,
-            echo_volume_left: 0,
-            echo_volume_right: 0,
-            key_on: 0,
-            key_off: 0,
-            sample_dir: 0,
-            flags: 0xE0, // Reset, mute, echo disable on startup
-            endx: 0,
-            pitch_mod: 0,
-            noise_enable: 0,
-            echo_enable: 0,
-            echo_feedback: 0,
-            echo_addr: 0,
-            echo_delay: 0,
-            fir_coeff: [0; 8],
-            ram: None,
-        }
+        let mut dsp = Self {
+            regs: [0; 128],
+            voices: std::array::from_fn(|_| Voice::new()),
+            phase: 0,
+            counter: 0,
+            noise: 0x4000,
+            every_other_sample: true,
+            kon: 0,
+            new_kon: 0,
+            t_koff: 0,
+            t_pmon: 0,
+            t_non: 0,
+            t_eon: 0,
+            t_dir: 0,
+            t_esa: 0,
+            t_echo_enabled: 0,
+            t_dir_addr: 0,
+            t_brr_next_addr: 0,
+            t_adsr0: 0,
+            t_brr_header: 0,
+            t_brr_byte: 0,
+            t_srcn: 0,
+            t_pitch: 0,
+            t_output: 0,
+            t_looped: 0,
+            endx_buf: 0,
+            envx_buf: 0,
+            outx_buf: 0,
+            t_main_out: [0; 2],
+            t_echo_out: [0; 2],
+            t_echo_in: [0; 2],
+            echo_hist: [[0; 2]; 16],
+            echo_hist_pos: 0,
+            echo_offset: 0,
+            echo_length: 0,
+            t_echo_ptr: 0,
+            output: None,
+        };
+        // Power-on: soft reset, mute and echo writes disabled.
+        dsp.regs[R_FLG] = 0xE0;
+        dsp
     }
 
-    /// Set reference to APU RAM for BRR sample access
-    ///
-    /// # Safety
-    /// The caller must ensure that the pointer remains valid for the lifetime of the DSP.
-    /// In practice, this is called once during Spc700Memory::new() with a pointer to
-    /// the RAM Box owned by the same Spc700Memory struct.
-    pub fn set_ram(&mut self, ram: *const [u8; 0x10000]) {
-        self.ram = Some(ram);
+    /// Reset to power-on state.
+    pub fn reset(&mut self) {
+        *self = Self::new();
     }
 
-    /// Read sample directory entry for a given source number
-    /// Returns (start_address, loop_address) tuple
-    fn get_sample_addresses(&self, source: u8) -> Option<(u16, u16)> {
-        // SAFETY: Pointer is valid because it points to RAM owned by the parent Spc700Memory
-        let ram = unsafe { self.ram?.as_ref()? };
-
-        // Sample directory is at (sample_dir << 8), each entry is 4 bytes
-        let dir_addr = (self.sample_dir as usize) << 8;
-        let entry_addr = dir_addr + (source as usize) * 4;
-
-        if entry_addr + 3 >= 0x10000 {
-            return None;
-        }
-
-        // Read start address (16-bit little-endian)
-        let start_addr = ram[entry_addr] as u16 | ((ram[entry_addr + 1] as u16) << 8);
-
-        // Read loop address (16-bit little-endian)
-        let loop_addr = ram[entry_addr + 2] as u16 | ((ram[entry_addr + 3] as u16) << 8);
-
-        Some((start_addr, loop_addr))
+    /// Load a full register snapshot (e.g. from an SPC file) and reset the
+    /// internal pipeline state around it.
+    pub fn load_registers(&mut self, regs: &[u8; 128]) {
+        *self = Self::new();
+        self.regs = *regs;
+        // Pending KON from the snapshot is acted on at the next poll.
+        self.new_kon = regs[R_KON];
+        self.t_dir = regs[R_DIR];
+        self.t_esa = regs[R_ESA];
     }
 
-    /// Write to a DSP register
+    /// Write to a DSP register ($F3 with $F2 < $80).
     pub fn write_register(&mut self, addr: u8, value: u8) {
-        // DSP registers are organized in groups
-        let voice = (addr >> 4) & 0x0F; // Voice number (0-7 for voice regs)
-        let reg = addr & 0x0F; // Register within voice
-
-        // Handle global registers first (they have specific low nibble values)
-        match addr {
-            // Master volumes
-            0x0C => self.master_volume_left = value as i8,
-            0x1C => self.master_volume_right = value as i8,
-            0x2C => self.echo_volume_left = value as i8,
-            0x3C => self.echo_volume_right = value as i8,
-            0x4C => {
-                // KON - Key On
-                self.key_on = value;
-
-                // Get RAM reference for initial BRR block decode
-                // SAFETY: Pointer is valid because it points to RAM owned by the parent Spc700Memory
-                let ram = if let Some(ram_ptr) = self.ram {
-                    unsafe { ram_ptr.as_ref() }
-                } else {
-                    None
-                };
-
-                // Collect sample addresses for all voices that will be keyed on
-                let mut sample_addrs: [Option<(u16, u16)>; 8] = [None; 8];
-                for (i, voice) in self.voices.iter().enumerate() {
-                    if value & (1 << i) != 0 {
-                        sample_addrs[i] = self.get_sample_addresses(voice.source);
-                    }
-                }
-
-                // Now key on the voices with the collected addresses
-                for (i, voice) in self.voices.iter_mut().enumerate() {
-                    if value & (1 << i) != 0 {
-                        // Clear ENDX bit for this voice on key-on
-                        self.endx &= !(1 << i);
-
-                        if let Some((start_addr, loop_addr)) = sample_addrs[i] {
-                            voice.loop_addr = loop_addr;
-                            voice.key_on(start_addr);
-
-                            // Decode initial BRR block
-                            if let Some(ram_ref) = ram {
-                                voice.decode_brr_block(ram_ref);
-                            }
-
-                            log(LogCategory::APU, LogLevel::Debug, || {
-                                format!(
-                                    "DSP: Voice {} key on, source={}, start=${:04X}, loop=${:04X}",
-                                    i, voice.source, start_addr, loop_addr
-                                )
-                            });
-                        } else {
-                            log(LogCategory::APU, LogLevel::Warn, || {
-                                format!(
-                                    "DSP: Voice {} key on failed - invalid sample source {}",
-                                    i, voice.source
-                                )
-                            });
-                        }
-                    }
-                }
-            }
-            0x5C => {
-                // KOF - Key Off
-                self.key_off = value;
-                for (i, voice) in self.voices.iter_mut().enumerate() {
-                    if value & (1 << i) != 0 {
-                        voice.key_off();
-                        log(LogCategory::APU, LogLevel::Debug, || {
-                            format!("DSP: Voice {} key off", i)
-                        });
-                    }
-                }
-            }
-            0x6C => self.flags = value,
-            0x7C => {} // ENDX read-only
-            // Other globals with D suffix
-            0x0D => self.echo_feedback = value as i8,
-            0x2D => self.pitch_mod = value,
-            0x3D => self.noise_enable = value,
-            0x4D => self.echo_enable = value,
-            0x5D => self.sample_dir = value,
-            0x6D => self.echo_addr = value,
-            0x7D => self.echo_delay = value & 0x0F,
-            // FIR filter coefficients (F suffix)
-            0x0F | 0x1F | 0x2F | 0x3F | 0x4F | 0x5F | 0x6F | 0x7F => {
-                let fir_idx = (addr >> 4) as usize;
-                self.fir_coeff[fir_idx] = value as i8;
-            }
-            // Per-voice registers (everything else in 0x00-0x7F range)
-            _ if addr < 0x80 => {
-                if voice >= 8 {
-                    return; // Invalid voice
-                }
-                let v = &mut self.voices[voice as usize];
-                match reg {
-                    0x0 => v.volume_left = value as i8,
-                    0x1 => v.volume_right = value as i8,
-                    0x2 => v.pitch = (v.pitch & 0x3F00) | (value as u16),
-                    0x3 => v.pitch = (v.pitch & 0x00FF) | (((value & 0x3F) as u16) << 8),
-                    0x4 => v.source = value,
-                    0x5 => {
-                        v.envelope.adsr1 = value;
-                        v.envelope.use_gain = (value & 0x80) == 0;
-                    }
-                    0x6 => v.envelope.adsr2 = value,
-                    0x7 => v.envelope.gain = value,
-                    0x8 => {} // ENVX read-only
-                    0x9 => {} // OUTX read-only
-                    _ => {}
-                }
+        let addr = (addr & 0x7F) as usize;
+        self.regs[addr] = value;
+        match addr & 0x0F {
+            V_ENVX => self.envx_buf = value,
+            V_OUTX => self.outx_buf = value,
+            0x0C if addr == R_KON => self.new_kon = value,
+            0x0C if addr == R_ENDX => {
+                // Any write to ENDX clears all bits.
+                self.endx_buf = 0;
+                self.regs[R_ENDX] = 0;
             }
             _ => {}
         }
     }
 
-    /// Read from a DSP register
+    /// Read a DSP register ($F3).
     pub fn read_register(&self, addr: u8) -> u8 {
-        let voice = (addr >> 4) & 0x0F;
-        let reg = addr & 0x0F;
-
-        // Handle global registers first
-        match addr {
-            // Master volumes
-            0x0C => self.master_volume_left as u8,
-            0x1C => self.master_volume_right as u8,
-            0x2C => self.echo_volume_left as u8,
-            0x3C => self.echo_volume_right as u8,
-            0x4C => 0, // KON write-only
-            0x5C => 0, // KOF write-only
-            0x6C => self.flags,
-            0x7C => self.endx,
-            // Other globals with D suffix
-            0x0D => self.echo_feedback as u8,
-            0x2D => self.pitch_mod,
-            0x3D => self.noise_enable,
-            0x4D => self.echo_enable,
-            0x5D => self.sample_dir,
-            0x6D => self.echo_addr,
-            0x7D => self.echo_delay,
-            // FIR filter coefficients (F suffix)
-            0x0F | 0x1F | 0x2F | 0x3F | 0x4F | 0x5F | 0x6F | 0x7F => {
-                let fir_idx = (addr >> 4) as usize;
-                self.fir_coeff[fir_idx] as u8
-            }
-            // Per-voice registers
-            _ if addr < 0x80 => {
-                if voice >= 8 {
-                    return 0;
-                }
-                let v = &self.voices[voice as usize];
-                match reg {
-                    0x0 => v.volume_left as u8,
-                    0x1 => v.volume_right as u8,
-                    0x2 => (v.pitch & 0xFF) as u8,
-                    0x3 => ((v.pitch >> 8) & 0x3F) as u8,
-                    0x4 => v.source,
-                    0x5 => v.envelope.adsr1,
-                    0x6 => v.envelope.adsr2,
-                    0x7 => v.envelope.gain,
-                    0x8 => (v.envelope.output() >> 4) as u8, // ENVX (11-bit >> 4 = 7-bit)
-                    0x9 => (v.get_sample() >> 8) as u8,      // OUTX (high 8 bits of sample)
-                    _ => 0,
-                }
-            }
-            _ => 0,
-        }
+        self.regs[(addr & 0x7F) as usize]
     }
 
-    /// Clock the DSP and generate one stereo sample
-    /// Should be called at 32kHz (every 32 CPU cycles at 1.024 MHz)
-    pub fn clock(&mut self) -> (i16, i16) {
-        // Check if muted
-        if self.flags & 0x40 != 0 {
-            return (0, 0);
-        }
-
-        // Get RAM reference for BRR decoding
-        // SAFETY: Pointer is valid because it points to RAM owned by the parent Spc700Memory
-        let ram = if let Some(ram_ptr) = self.ram {
-            unsafe { ram_ptr.as_ref() }
-        } else {
-            None
-        };
-
-        // Update each voice (ENDX is sticky - don't clear it)
-        for (i, voice) in self.voices.iter_mut().enumerate() {
-            // Update envelope
-            voice.envelope.clock();
-
-            // Advance sample position if voice is playing
-            if voice.playing && !voice.ended && voice.advance_position() {
-                // Need to decode next BRR block
-                if let Some(ram_ref) = ram {
-                    let is_end = voice.decode_brr_block(ram_ref);
-                    if is_end && voice.ended {
-                        // Voice reached end without loop - set ENDX bit (sticky)
-                        self.endx |= 1 << i;
+    /// Run the DSP for one clock (one SPC700 cycle). Returns the stereo
+    /// output sample when one is completed (every 32 clocks).
+    pub fn step(&mut self, ram: &mut [u8; 0x10000]) -> Option<(i16, i16)> {
+        self.output = None;
+        match self.phase {
+            0 => {
+                self.v5(0);
+                self.v2(1, ram);
+            }
+            1 => {
+                self.v6();
+                self.v3(1, ram);
+            }
+            // Phases 2-16: voices 0-4 run steps 7/8/9 while the following
+            // voices run steps 4/5/6 and 1/2/3.
+            2..=16 => {
+                let v = ((self.phase - 2) / 3) as usize;
+                match (self.phase - 2) % 3 {
+                    0 => {
+                        self.v7(v);
+                        self.v1(v + 3);
+                        self.v4(v + 1, ram);
                     }
-                } else {
-                    // No RAM available, stop voice
-                    voice.ended = true;
-                    self.endx |= 1 << i;
+                    1 => {
+                        self.v8(v);
+                        self.v5(v + 1);
+                        self.v2(v + 2, ram);
+                    }
+                    _ => {
+                        self.v9(v);
+                        self.v6();
+                        self.v3(v + 2, ram);
+                    }
                 }
             }
+            17 => {
+                self.v1(0);
+                self.v7(5);
+                self.v4(6, ram);
+            }
+            18 => {
+                self.v8(5);
+                self.v5(6);
+                self.v2(7, ram);
+            }
+            19 => {
+                self.v9(5);
+                self.v6();
+                self.v3(7, ram);
+            }
+            20 => {
+                self.v1(1);
+                self.v7(6);
+                self.v4(7, ram);
+            }
+            21 => {
+                self.v8(6);
+                self.v5(7);
+                self.v2(0, ram);
+            }
+            22 => {
+                self.v3a(0);
+                self.v9(6);
+                self.v6();
+                self.echo_22(ram);
+            }
+            23 => {
+                self.v7(7);
+                self.echo_23(ram);
+            }
+            24 => {
+                self.v8(7);
+                self.echo_24();
+            }
+            25 => {
+                self.v3b(0, ram);
+                self.v9(7);
+                self.echo_25();
+            }
+            26 => self.echo_26(),
+            27 => {
+                self.t_pmon = self.regs[R_PMON] & 0xFE;
+                self.echo_27();
+            }
+            28 => {
+                self.t_non = self.regs[R_NON];
+                self.t_eon = self.regs[R_EON];
+                self.t_dir = self.regs[R_DIR];
+                self.t_echo_enabled = self.regs[R_FLG];
+            }
+            29 => {
+                self.every_other_sample = !self.every_other_sample;
+                if self.every_other_sample {
+                    // KON bits acted on at the previous poll are cleared.
+                    self.new_kon &= !self.kon;
+                }
+                self.echo_29(ram);
+            }
+            30 => {
+                self.misc_30();
+                self.v3c(0);
+                self.echo_write(1, ram);
+            }
+            _ => {
+                self.v4(0, ram);
+                self.v1(2);
+            }
+        }
+        self.phase = (self.phase + 1) & 31;
+        self.output
+    }
 
-            // Update ENDX flag if voice ended (sticky)
-            if voice.ended {
-                self.endx |= 1 << i;
+    /// Run whole samples (32 clocks each) and return the last one.
+    /// Convenience for tests and tools that don't need clock precision.
+    pub fn clock(&mut self, ram: &mut [u8; 0x10000]) -> (i16, i16) {
+        let mut last = (0, 0);
+        for _ in 0..32 {
+            if let Some(s) = self.step(ram) {
+                last = s;
+            }
+        }
+        last
+    }
+
+    // ----------------------------------------------------------------- misc
+
+    fn misc_30(&mut self) {
+        if self.every_other_sample {
+            self.kon = self.new_kon;
+            self.t_koff = self.regs[R_KOFF];
+        }
+        self.counter = if self.counter == 0 {
+            COUNTER_RANGE - 1
+        } else {
+            self.counter - 1
+        };
+        if rate_fires(self.counter, (self.regs[R_FLG] & 0x1F) as usize) {
+            let feedback = (self.noise << 13) ^ (self.noise << 14);
+            self.noise = (feedback & 0x4000) ^ (self.noise >> 1);
+        }
+    }
+
+    // --------------------------------------------------------------- voices
+
+    #[inline]
+    fn vreg(&self, v: usize, reg: usize) -> u8 {
+        self.regs[v * 0x10 + reg]
+    }
+
+    /// Step 1: sample directory address.
+    fn v1(&mut self, v: usize) {
+        self.t_dir_addr = (self.t_dir as u16) * 0x100 + (self.t_srcn as u16) * 4;
+        self.t_srcn = self.vreg(v, V_SRCN);
+    }
+
+    /// Step 2: read start/loop address, ADSR1 and pitch low.
+    fn v2(&mut self, v: usize, ram: &[u8; 0x10000]) {
+        // Start address while keying on, else loop address.
+        let entry = if self.voices[v].kon_delay != 0 {
+            self.t_dir_addr
+        } else {
+            self.t_dir_addr.wrapping_add(2)
+        };
+        self.t_brr_next_addr = read_le16(ram, entry);
+        self.t_adsr0 = self.vreg(v, V_ADSR0);
+        self.t_pitch = self.vreg(v, V_PITCHL) as i32;
+    }
+
+    /// Step 3a: pitch high.
+    fn v3a(&mut self, v: usize) {
+        self.t_pitch += (self.vreg(v, V_PITCHH) as i32 & 0x3F) << 8;
+    }
+
+    /// Step 3b: read the BRR header and the next data byte.
+    fn v3b(&mut self, v: usize, ram: &[u8; 0x10000]) {
+        let voice = &self.voices[v];
+        self.t_brr_byte = ram[voice.brr_addr.wrapping_add(voice.brr_offset) as usize];
+        self.t_brr_header = ram[voice.brr_addr as usize];
+    }
+
+    /// Step 3c: pitch modulation, key-on setup, interpolation, envelope.
+    fn v3c(&mut self, v: usize) {
+        let vbit = 1u8 << v;
+        if self.t_pmon & vbit != 0 {
+            self.t_pitch += ((self.t_output >> 5) * self.t_pitch) >> 10;
+        }
+
+        let voice = &mut self.voices[v];
+        if voice.kon_delay != 0 {
+            // Key-on: 5 samples of silence while the first BRR data is decoded.
+            if voice.kon_delay == 5 {
+                voice.brr_addr = self.t_brr_next_addr;
+                voice.brr_offset = 1;
+                voice.buf_pos = 0;
+                self.t_brr_header = 0; // header is ignored on this sample
+            }
+            voice.env = 0;
+            voice.hidden_env = 0;
+            voice.kon_delay -= 1;
+            // Decode during the last three setup samples.
+            voice.interp_pos = if voice.kon_delay & 3 != 0 { 0x4000 } else { 0 };
+            self.t_pitch = 0;
+        }
+
+        let sample = if self.t_non & vbit != 0 {
+            (self.noise * 2) as i16 as i32
+        } else {
+            interpolate(voice)
+        };
+        self.t_output = ((sample * voice.env) >> 11) & !1;
+        voice.envx_out = (voice.env >> 4) as u8;
+
+        // Soft reset or end of a non-looping sample silences the voice at once.
+        if self.regs[R_FLG] & 0x80 != 0 || self.t_brr_header & 3 == 1 {
+            voice.env_mode = EnvMode::Release;
+            voice.env = 0;
+        }
+
+        if self.every_other_sample {
+            if self.t_koff & vbit != 0 {
+                voice.env_mode = EnvMode::Release;
+            }
+            if self.kon & vbit != 0 {
+                voice.kon_delay = 5;
+                voice.env_mode = EnvMode::Attack;
             }
         }
 
-        // Mix all voices
-        let mut left = 0i32;
-        let mut right = 0i32;
-
-        for voice in &self.voices {
-            let (l, r) = voice.output();
-            left += l as i32;
-            right += r as i32;
+        if voice.kon_delay == 0 {
+            let rb = v * 0x10;
+            run_envelope(
+                voice,
+                self.t_adsr0,
+                self.regs[rb + V_ADSR1],
+                self.regs[rb + V_GAIN],
+                self.counter,
+            );
         }
-
-        // Apply master volume (8-bit signed * 16-bit >> 7 = 16-bit)
-        left = (left * self.master_volume_left as i32) >> 7;
-        right = (right * self.master_volume_right as i32) >> 7;
-
-        // Clamp to 16-bit range
-        let left = left.clamp(-32768, 32767) as i16;
-        let right = right.clamp(-32768, 32767) as i16;
-
-        (left, right)
     }
 
-    /// Reset the DSP
-    pub fn reset(&mut self) {
-        for voice in &mut self.voices {
-            *voice = Voice::new();
+    fn v3(&mut self, v: usize, ram: &[u8; 0x10000]) {
+        self.v3a(v);
+        self.v3b(v, ram);
+        self.v3c(v);
+    }
+
+    /// Step 4: BRR decoding, pitch advance, left output.
+    fn v4(&mut self, v: usize, ram: &[u8; 0x10000]) {
+        self.t_looped = 0;
+        let voice = &mut self.voices[v];
+        if voice.interp_pos >= 0x4000 {
+            let byte2 = ram[voice.brr_addr.wrapping_add(voice.brr_offset + 1) as usize];
+            let nibbles = ((self.t_brr_byte as i32) << 8) | byte2 as i32;
+            decode_brr(voice, self.t_brr_header, nibbles);
+            voice.brr_offset += 2;
+            if voice.brr_offset >= BRR_BLOCK_SIZE {
+                voice.brr_addr = voice.brr_addr.wrapping_add(BRR_BLOCK_SIZE);
+                if self.t_brr_header & 1 != 0 {
+                    voice.brr_addr = self.t_brr_next_addr;
+                    self.t_looped = 1 << v;
+                }
+                voice.brr_offset = 1;
+            }
         }
-        self.master_volume_left = 0;
-        self.master_volume_right = 0;
-        self.echo_volume_left = 0;
-        self.echo_volume_right = 0;
-        self.key_on = 0;
-        self.key_off = 0;
-        self.sample_dir = 0;
-        self.flags = 0xE0;
-        self.endx = 0;
-        self.pitch_mod = 0;
-        self.noise_enable = 0;
-        self.echo_enable = 0;
-        self.echo_feedback = 0;
-        self.echo_addr = 0;
-        self.echo_delay = 0;
-        self.fir_coeff = [0; 8];
+        voice.interp_pos = ((voice.interp_pos & 0x3FFF) + self.t_pitch).min(0x7FFF);
+        self.voice_output(v, 0);
+    }
+
+    /// Step 5: right output, ENDX update.
+    fn v5(&mut self, v: usize) {
+        self.voice_output(v, 1);
+        let mut endx = self.regs[R_ENDX] | self.t_looped;
+        if self.voices[v].kon_delay == 5 {
+            endx &= !(1 << v);
+        }
+        self.endx_buf = endx;
+    }
+
+    /// Step 6: latch OUTX.
+    fn v6(&mut self) {
+        self.outx_buf = (self.t_output >> 8) as u8;
+    }
+
+    /// Step 7: write ENDX, latch ENVX.
+    fn v7(&mut self, v: usize) {
+        self.regs[R_ENDX] = self.endx_buf;
+        self.envx_buf = self.voices[v].envx_out;
+    }
+
+    /// Step 8: write OUTX.
+    fn v8(&mut self, v: usize) {
+        self.regs[v * 0x10 + V_OUTX] = self.outx_buf;
+    }
+
+    /// Step 9: write ENVX.
+    fn v9(&mut self, v: usize) {
+        self.regs[v * 0x10 + V_ENVX] = self.envx_buf;
+    }
+
+    fn voice_output(&mut self, v: usize, ch: usize) {
+        let vol = self.vreg(v, V_VOLL + ch) as i8 as i32;
+        let amp = (self.t_output * vol) >> 7;
+        self.t_main_out[ch] = clamp16(self.t_main_out[ch] + amp);
+        if self.t_eon & (1 << v) != 0 {
+            self.t_echo_out[ch] = clamp16(self.t_echo_out[ch] + amp);
+        }
+    }
+
+    // ----------------------------------------------------------------- echo
+
+    /// FIR tap `i` (0 = oldest history sample, 7 = newest).
+    #[inline]
+    fn fir_tap(&self, i: usize, ch: usize) -> i32 {
+        let coef = self.regs[R_FIR + i * 0x10] as i8 as i32;
+        (self.echo_hist[self.echo_hist_pos + i + 1][ch] * coef) >> 6
+    }
+
+    fn echo_read(&mut self, ch: usize, ram: &[u8; 0x10000]) {
+        let s = read_le16(ram, self.t_echo_ptr.wrapping_add(ch as u16 * 2)) as i16 as i32;
+        self.echo_hist[self.echo_hist_pos][ch] = s >> 1;
+        self.echo_hist[self.echo_hist_pos + 8][ch] = s >> 1;
+    }
+
+    fn echo_22(&mut self, ram: &[u8; 0x10000]) {
+        self.echo_hist_pos = (self.echo_hist_pos + 1) & 7;
+        self.t_echo_ptr = ((self.t_esa as u32) * 0x100 + self.echo_offset) as u16;
+        self.echo_read(0, ram);
+        self.t_echo_in = [self.fir_tap(0, 0), self.fir_tap(0, 1)];
+    }
+
+    fn echo_23(&mut self, ram: &[u8; 0x10000]) {
+        for ch in 0..2 {
+            self.t_echo_in[ch] += self.fir_tap(1, ch) + self.fir_tap(2, ch);
+        }
+        self.echo_read(1, ram);
+    }
+
+    fn echo_24(&mut self) {
+        for ch in 0..2 {
+            self.t_echo_in[ch] += self.fir_tap(3, ch) + self.fir_tap(4, ch) + self.fir_tap(5, ch);
+        }
+    }
+
+    fn echo_25(&mut self) {
+        for ch in 0..2 {
+            // The first seven taps wrap at 16 bits; only the last add clamps.
+            let mut sum = (self.t_echo_in[ch] + self.fir_tap(6, ch)) as i16 as i32;
+            sum += self.fir_tap(7, ch) as i16 as i32;
+            self.t_echo_in[ch] = clamp16(sum) & !1;
+        }
+    }
+
+    /// Main volume + echo volume for one channel.
+    fn echo_output(&self, ch: usize) -> i32 {
+        let mvol = self.regs[R_MVOLL + ch * 0x10] as i8 as i32;
+        let evol = self.regs[R_EVOLL + ch * 0x10] as i8 as i32;
+        clamp16(
+            ((self.t_main_out[ch] * mvol) >> 7) as i16 as i32
+                + ((self.t_echo_in[ch] * evol) >> 7) as i16 as i32,
+        )
+    }
+
+    fn echo_26(&mut self) {
+        // Left output is computed here, right one clock later.
+        self.t_main_out[0] = self.echo_output(0);
+        let efb = self.regs[R_EFB] as i8 as i32;
+        for ch in 0..2 {
+            let fb = self.t_echo_out[ch] + ((self.t_echo_in[ch] * efb) >> 7) as i16 as i32;
+            self.t_echo_out[ch] = clamp16(fb) & !1;
+        }
+    }
+
+    fn echo_27(&mut self) {
+        let mut l = self.t_main_out[0];
+        let mut r = self.echo_output(1);
+        self.t_main_out = [0; 2];
+        if self.regs[R_FLG] & 0x40 != 0 {
+            l = 0;
+            r = 0;
+        }
+        self.output = Some((l as i16, r as i16));
+    }
+
+    fn echo_29(&mut self, ram: &mut [u8; 0x10000]) {
+        self.t_esa = self.regs[R_ESA];
+        if self.echo_offset == 0 {
+            self.echo_length = (self.regs[R_EDL] as u32 & 0x0F) * 0x800;
+        }
+        self.echo_offset += 4;
+        if self.echo_offset >= self.echo_length {
+            self.echo_offset = 0;
+        }
+        self.echo_write(0, ram);
+        self.t_echo_enabled = self.regs[R_FLG];
+    }
+
+    fn echo_write(&mut self, ch: usize, ram: &mut [u8; 0x10000]) {
+        if self.t_echo_enabled & 0x20 == 0 {
+            let addr = self.t_echo_ptr.wrapping_add(ch as u16 * 2);
+            let val = self.t_echo_out[ch];
+            ram[addr as usize] = val as u8;
+            ram[addr.wrapping_add(1) as usize] = (val >> 8) as u8;
+        }
+        self.t_echo_out[ch] = 0;
+    }
+}
+
+/// True when `rate` fires at this value of the shared rate counter.
+#[inline]
+fn rate_fires(counter: u32, rate: usize) -> bool {
+    (counter + COUNTER_OFFSETS[rate]).is_multiple_of(COUNTER_RATES[rate])
+}
+
+/// 4-point Gaussian interpolation of the voice's decoded samples.
+fn interpolate(v: &Voice) -> i32 {
+    let offset = ((v.interp_pos >> 4) & 0xFF) as usize;
+    let base = (v.interp_pos >> 12) as usize + v.buf_pos;
+    let s = &v.buf[base..base + 4];
+    let g = |i: usize| GAUSSIAN_TABLE[i] as i32;
+    let mut out = (g(255 - offset) * s[0]) >> 11;
+    out += (g(511 - offset) * s[1]) >> 11;
+    out += (g(256 + offset) * s[2]) >> 11;
+    out = out as i16 as i32;
+    out += (g(offset) * s[3]) >> 11;
+    clamp16(out) & !1
+}
+
+/// Decode four BRR nibbles (`nibbles` holds two data bytes, high nibble first).
+fn decode_brr(v: &mut Voice, header: u8, mut nibbles: i32) {
+    let shift = (header >> 4) as i32;
+    let filter = header & 0x0C;
+    let pos = v.buf_pos;
+    v.buf_pos = if pos + 4 >= BRR_BUF_SIZE { 0 } else { pos + 4 };
+
+    for i in pos..pos + 4 {
+        // Sign-extended top nibble.
+        let mut s = ((nibbles as i16) >> 12) as i32;
+        nibbles <<= 4;
+        s = (s << shift) >> 1;
+        if shift >= 0xD {
+            // Invalid shift: result is 0 or -2048 depending on sign.
+            s = (s >> 25) << 11;
+        }
+
+        // Previous two samples (the mirrored half avoids wrapping).
+        let p1 = v.buf[i + BRR_BUF_SIZE - 1];
+        let p2 = v.buf[i + BRR_BUF_SIZE - 2] >> 1;
+        match filter {
+            0x04 => {
+                s += p1 >> 1;
+                s += (-p1) >> 5;
+            }
+            0x08 => {
+                s += p1;
+                s -= p2;
+                s += p2 >> 4;
+                s += (p1 * -3) >> 6;
+            }
+            0x0C => {
+                s += p1;
+                s -= p2;
+                s += (p1 * -13) >> 7;
+                s += (p2 * 3) >> 4;
+            }
+            _ => {}
+        }
+        s = clamp16(s);
+        s = (s * 2) as i16 as i32; // keep 15 bits, stored doubled
+        v.buf[i] = s;
+        v.buf[i + BRR_BUF_SIZE] = s;
+    }
+}
+
+/// Run one envelope step (once per sample while not keying on).
+fn run_envelope(v: &mut Voice, adsr0: u8, adsr1: u8, gain: u8, counter: u32) {
+    let mut env = v.env;
+    if v.env_mode == EnvMode::Release {
+        env -= 8;
+        v.env = env.max(0);
+        return;
+    }
+
+    let rate: usize;
+    let mut env_data = adsr1 as i32;
+    if adsr0 & 0x80 != 0 {
+        // ADSR
+        match v.env_mode {
+            EnvMode::Attack => {
+                rate = ((adsr0 & 0x0F) as usize) * 2 + 1;
+                env += if rate < 31 { 0x20 } else { 0x400 };
+            }
+            EnvMode::Decay => {
+                env -= 1;
+                env -= env >> 8;
+                rate = (((adsr0 >> 3) & 0x0E) + 0x10) as usize;
+            }
+            _ => {
+                env -= 1;
+                env -= env >> 8;
+                rate = (adsr1 & 0x1F) as usize;
+            }
+        }
+    } else {
+        // GAIN
+        env_data = gain as i32;
+        let mode = gain >> 5;
+        if mode < 4 {
+            // Direct
+            env = (gain as i32) * 0x10;
+            rate = 31;
+        } else {
+            rate = (gain & 0x1F) as usize;
+            match mode {
+                // Linear decrease
+                4 => env -= 0x20,
+                // Exponential decrease
+                5 => {
+                    env -= 1;
+                    env -= env >> 8;
+                }
+                // Linear increase
+                6 => env += 0x20,
+                // Bent line increase
+                _ => {
+                    env += if (v.hidden_env as u32) < 0x600 {
+                        0x20
+                    } else {
+                        0x08
+                    }
+                }
+            }
+        }
+    }
+
+    // Sustain level reached (top 3 bits of ADSR2, or of GAIN in GAIN mode).
+    if (env >> 8) == (env_data >> 5) && v.env_mode == EnvMode::Decay {
+        v.env_mode = EnvMode::Sustain;
+    }
+    v.hidden_env = env;
+
+    if !(0..=0x7FF).contains(&env) {
+        env = if env < 0 { 0 } else { 0x7FF };
+        if v.env_mode == EnvMode::Attack {
+            v.env_mode = EnvMode::Decay;
+        }
+    }
+
+    if rate_fires(counter, rate) {
+        v.env = env;
     }
 }
 
@@ -1005,237 +930,141 @@ impl Default for Dsp {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_brr_decoder_direct_filter() {
-        let mut decoder = BrrDecoder::new();
-        // Test direct filter (no filtering)
-        let sample = decoder.decode_nibble(7, 0, 0); // Max positive nibble, no shift
-        assert_eq!(sample, 3); // 7 >> 1 = 3
-    }
-
-    #[test]
-    fn test_envelope_key_on_off() {
-        let mut env = Envelope::new();
-        env.use_gain = false;
-        env.adsr1 = 0xFF; // Fast attack
-        env.adsr2 = 0xFF; // Max sustain
-
-        env.key_on();
-        assert_eq!(env.mode, EnvelopeMode::Attack);
-
-        env.key_off();
-        assert_eq!(env.mode, EnvelopeMode::Release);
-    }
-
-    #[test]
-    fn test_dsp_register_write_read() {
-        let mut dsp = Dsp::new();
-
-        // Test voice 0 left volume
-        dsp.write_register(0x00, 0x7F);
-        assert_eq!(dsp.read_register(0x00), 0x7F);
-
-        // Test master volume left
-        dsp.write_register(0x0C, 0x40);
-        assert_eq!(dsp.read_register(0x0C), 0x40);
-    }
-
-    #[test]
-    fn test_dsp_key_on() {
-        let mut dsp = Dsp::new();
-
-        // Setup a minimal RAM with sample directory
+    /// RAM with a sample directory at $0100 and one looping BRR sample
+    /// (constant value) at $0200.
+    fn ram_with_sample() -> Box<[u8; 0x10000]> {
         let mut ram = Box::new([0u8; 0x10000]);
-
-        // Setup sample directory at $0000
-        // Entry 0: start=$0100, loop=$0100
-        ram[0] = 0x00; // Start address low
-        ram[1] = 0x01; // Start address high
-        ram[2] = 0x00; // Loop address low
-        ram[3] = 0x01; // Loop address high
-
-        // Add a minimal BRR block at $0100
-        // Header: no end flag, no loop, no filter, shift=0
-        ram[0x100] = 0x00; // No flags
-                           // 8 bytes of sample data (all zeros)
-        for i in 0x101..=0x108 {
-            ram[i] = 0;
+        ram[0x0100..0x0104].copy_from_slice(&[0x00, 0x02, 0x00, 0x02]);
+        // shift 12, filter 0, loop + end; all nibbles 1 -> 0x1000 >> 1 = 0x800
+        ram[0x0200] = 0xC3;
+        for b in &mut ram[0x0201..0x0209] {
+            *b = 0x11;
         }
+        ram
+    }
 
-        dsp.set_ram(&*ram as *const [u8; 0x10000]);
+    fn setup_voice0(dsp: &mut Dsp) {
+        dsp.write_register(0x6C, 0x20); // FLG: no reset/mute, echo writes off
+        dsp.write_register(0x5D, 0x01); // DIR = $0100
+        dsp.write_register(0x0C, 0x7F); // MVOLL
+        dsp.write_register(0x1C, 0x7F); // MVOLR
+        dsp.write_register(0x00, 0x7F); // V0 VOLL
+        dsp.write_register(0x01, 0x7F); // V0 VOLR
+        dsp.write_register(0x03, 0x10); // pitch $1000 (1:1)
+        dsp.write_register(0x05, 0x8F); // ADSR, attack rate 15 (instant)
+        dsp.write_register(0x06, 0xE0); // sustain level 7, no sustain decay
+    }
 
-        // Set source to 0
-        dsp.write_register(0x04, 0x00);
+    #[test]
+    fn test_brr_filter0_and_invalid_shift() {
+        let mut v = Voice::new();
+        // shift 12, nibbles 7 and -8: (7 << 12) >> 1 = 0x3800, doubled
+        decode_brr(&mut v, 0xC0, 0x78_00);
+        assert_eq!(v.buf[0], 0x3800 * 2);
+        assert_eq!(v.buf[1], (-0x4000i32 * 2) as i16 as i32);
+        // shift 13+ gives 0 or -2048 (doubled: -4096)
+        let mut v = Voice::new();
+        decode_brr(&mut v, 0xD0, 0x7F_00);
+        assert_eq!(v.buf[0], 0);
+        assert_eq!(v.buf[1], -4096);
+        // the mirror half is kept in sync
+        assert_eq!(v.buf[1 + BRR_BUF_SIZE], -4096);
+    }
 
-        // Key on voice 0
+    #[test]
+    fn test_key_on_plays_sample_and_clears_endx() {
+        let mut ram = ram_with_sample();
+        let mut dsp = Dsp::new();
+        setup_voice0(&mut dsp);
+        dsp.regs[R_ENDX] = 0xFF;
         dsp.write_register(0x4C, 0x01);
-        assert!(dsp.voices[0].playing);
-        assert!(!dsp.voices[0].ended);
+        let mut peak = 0;
+        for _ in 0..64 {
+            let (l, r) = dsp.clock(&mut ram);
+            assert_eq!(l, r);
+            peak = peak.max(l);
+        }
+        assert!(peak > 0x0500, "voice should be audible, peak {peak:#x}");
+        // The one-block sample loops, so ENDX gets set again after KON cleared it
+        assert_eq!(dsp.read_register(0x7C) & 0x01, 0x01);
+        assert_eq!(dsp.read_register(0x08), 0x7F, "ENVX at full level");
+        // Writing ENDX clears it
+        dsp.write_register(0x7C, 0x55);
+        assert_eq!(dsp.read_register(0x7C), 0);
     }
 
     #[test]
-    fn test_dsp_silence_when_muted() {
+    fn test_key_off_releases() {
+        let mut ram = ram_with_sample();
         let mut dsp = Dsp::new();
-
-        // Set mute flag
-        dsp.write_register(0x6C, 0x40);
-
-        // Clock should return silence
-        let (left, right) = dsp.clock();
-        assert_eq!(left, 0);
-        assert_eq!(right, 0);
-    }
-
-    #[test]
-    fn test_gaussian_interpolation_coefficient_lookup() {
-        // Test that coefficient table can be indexed correctly
-        // The table should have 512 entries
-        assert_eq!(GAUSSIAN_TABLE.len(), 512);
-
-        // Test index 0 and 511 (endpoints)
-        assert!(GAUSSIAN_TABLE[0] >= 0);
-        assert!(GAUSSIAN_TABLE[511] >= 0);
-
-        // Values should be 12-bit (0-4095 range), though stored as i16
-        for &coeff in &GAUSSIAN_TABLE {
-            assert!(
-                (0..=0x7FF).contains(&coeff),
-                "Coefficient out of 12-bit range"
-            );
+        setup_voice0(&mut dsp);
+        dsp.write_register(0x4C, 0x01);
+        for _ in 0..16 {
+            dsp.clock(&mut ram);
         }
+        dsp.write_register(0x5C, 0x01);
+        // Release: -8 per sample from 0x7FF reaches 0 within 256 samples
+        for _ in 0..260 {
+            dsp.clock(&mut ram);
+        }
+        assert_eq!(dsp.read_register(0x08), 0);
+        assert_eq!(dsp.clock(&mut ram), (0, 0));
     }
 
     #[test]
-    fn test_gaussian_interpolation_at_zero_fraction() {
-        let mut voice = Voice::new();
-        voice.playing = true;
-        voice.sample_buffer = [
-            100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600,
-        ];
-        voice.buffer_index = 5;
-        voice.position = 5 << 16; // Exactly at sample 5, no fractional part
-
-        // At zero fraction (frac=0), should give most weight to current sample
-        let result = voice.get_sample();
-
-        // Result should be close to the current sample (600) since frac=0
-        // Allow some margin due to Gaussian filter characteristics
-        assert!(
-            result > 400 && result < 800,
-            "Result {} should be close to 600",
-            result
-        );
+    fn test_soft_reset_and_mute() {
+        let mut ram = ram_with_sample();
+        let mut dsp = Dsp::new();
+        setup_voice0(&mut dsp);
+        dsp.write_register(0x4C, 0x01);
+        for _ in 0..16 {
+            dsp.clock(&mut ram);
+        }
+        dsp.write_register(0x6C, 0x60); // mute
+        assert_eq!(dsp.clock(&mut ram), (0, 0));
+        dsp.write_register(0x6C, 0xA0); // soft reset: envelopes to 0
+                                        // ENVX shows it after the pipeline latency (a little over 2 samples)
+        for _ in 0..3 {
+            dsp.clock(&mut ram);
+        }
+        assert_eq!(dsp.read_register(0x08), 0);
     }
 
     #[test]
-    fn test_gaussian_interpolation_block_boundary_start() {
-        let mut voice = Voice::new();
-        voice.playing = true;
-        // Setup history from previous block
-        voice.sample_history = [50, 75, 90];
-        voice.sample_buffer = [
-            100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600,
-        ];
-        voice.buffer_index = 0; // At start of block
-        voice.position = 0; // No fractional part
-
-        // Should use sample_history[2] (90) for t-1
-        let result = voice.get_sample();
-
-        // Result should incorporate history from previous block
-        // The fact that it doesn't panic or return wildly incorrect values is the main test
-        assert!(result > -32768 && result < 32767);
+    fn test_echo_writes_buffer() {
+        let mut ram = ram_with_sample();
+        let mut dsp = Dsp::new();
+        setup_voice0(&mut dsp);
+        dsp.write_register(0x6D, 0x80); // ESA $8000
+        dsp.write_register(0x7D, 0x01); // EDL 1 = 2 KB
+        dsp.write_register(0x4D, 0x01); // EON voice 0
+        dsp.write_register(0x6C, 0x00); // echo writes on
+        dsp.write_register(0x4C, 0x01);
+        for _ in 0..64 {
+            dsp.clock(&mut ram);
+        }
+        assert!(ram[0x8000..0x8800].iter().any(|&b| b != 0));
+        assert!(ram[0x8800..0x9000].iter().all(|&b| b == 0));
     }
 
     #[test]
-    fn test_gaussian_interpolation_mid_block() {
-        let mut voice = Voice::new();
-        voice.playing = true;
-        voice.sample_buffer = [
-            100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600,
-        ];
-        voice.buffer_index = 8; // Middle of block
-        voice.position = 8 << 16; // Exactly at sample 8
-
-        // In the middle of the block, all 4 samples should come from sample_buffer
-        let result = voice.get_sample();
-
-        // Should be reasonable value around sample 8 (900)
-        assert!(
-            result > 600 && result < 1200,
-            "Result {} should be around 900",
-            result
-        );
-    }
-
-    #[test]
-    fn test_gaussian_interpolation_with_fractional_position() {
-        let mut voice = Voice::new();
-        voice.playing = true;
-        voice.sample_buffer = [0, 0, 0, 0, 1000, 1000, 1000, 1000, 0, 0, 0, 0, 0, 0, 0, 0];
-        voice.buffer_index = 4;
-        voice.position = (4 << 16) | 0x8000; // Sample 4 + 0.5 fractional
-
-        // With fractional position 0.5, should interpolate between samples
-        let result = voice.get_sample();
-
-        // Should produce a reasonable interpolated value
-        assert!(
-            result > 0 && result < 1500,
-            "Result {} should be interpolated",
-            result
-        );
-    }
-
-    #[test]
-    fn test_gaussian_interpolation_returns_zero_when_not_playing() {
-        let mut voice = Voice::new();
-        voice.playing = false;
-        voice.sample_buffer = [1000; 16]; // Non-zero samples
-        voice.buffer_index = 5;
-
-        let result = voice.get_sample();
-        assert_eq!(result, 0, "Should return 0 when not playing");
-    }
-
-    #[test]
-    fn test_gaussian_interpolation_returns_zero_when_ended() {
-        let mut voice = Voice::new();
-        voice.playing = true;
-        voice.ended = true;
-        voice.sample_buffer = [1000; 16]; // Non-zero samples
-        voice.buffer_index = 5;
-
-        let result = voice.get_sample();
-        assert_eq!(result, 0, "Should return 0 when ended");
-    }
-
-    #[test]
-    fn test_sample_history_updated_on_block_decode() {
-        let mut voice = Voice::new();
-        voice.playing = true;
-        voice.sample_buffer = [
-            100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600,
-        ];
-
+    fn test_noise_lfsr_changes() {
+        let mut dsp = Dsp::new();
         let mut ram = Box::new([0u8; 0x10000]);
-        // Setup a simple BRR block at address 0x100
-        ram[0x100] = 0x00; // Header: no flags, shift=0, filter=0
-        for i in 0x101..=0x108 {
-            ram[i] = 0; // Sample data (zeros)
-        }
+        dsp.write_register(0x6C, 0x3F); // fastest noise rate
+        let start = dsp.noise;
+        dsp.clock(&mut ram);
+        assert_ne!(dsp.noise, start);
+        assert!(dsp.noise < 0x8000);
+    }
 
-        voice.sample_addr = 0x100;
-
-        // Before decoding, set history to known values
-        voice.sample_history = [0, 0, 0];
-
-        // Decode block
-        voice.decode_brr_block(&ram);
-
-        // After decoding, history should contain last 3 samples of previous buffer
-        assert_eq!(voice.sample_history[0], 1400);
-        assert_eq!(voice.sample_history[1], 1500);
-        assert_eq!(voice.sample_history[2], 1600);
+    #[test]
+    fn test_output_every_32_clocks() {
+        let mut dsp = Dsp::new();
+        let mut ram = Box::new([0u8; 0x10000]);
+        let produced = (0..32 * 10)
+            .filter(|_| dsp.step(&mut ram).is_some())
+            .count();
+        assert_eq!(produced, 10);
     }
 }
