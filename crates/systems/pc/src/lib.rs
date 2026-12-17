@@ -230,14 +230,41 @@ impl PcSystem {
 
     /// Handle keyboard input (called by GUI)
     pub fn key_press(&mut self, scancode: u8) {
-        self.cpu.bus_mut().keyboard.key_press(scancode);
-        // Unhalt the CPU if it was waiting for keyboard input (INT 16h AH=00h)
-        self.cpu.unhalt();
+        if self.boot_started && self.cpu.bios_installed() {
+            // Through the 8042: IRQ 1 -> INT 09h (hookable) -> BIOS buffer
+            self.send_scancode(scancode, false);
+        } else {
+            self.cpu.bus_mut().keyboard.key_press(scancode);
+            // Unhalt the CPU if it was waiting for keyboard input (INT 16h AH=00h)
+            self.cpu.unhalt();
+        }
     }
 
     /// Handle keyboard release (called by GUI)
     pub fn key_release(&mut self, scancode: u8) {
-        self.cpu.bus_mut().keyboard.key_release(scancode);
+        if self.boot_started && self.cpu.bios_installed() {
+            self.send_scancode(scancode, true);
+        } else {
+            self.cpu.bus_mut().keyboard.key_release(scancode);
+        }
+    }
+
+    /// Queue a set-1 make/break code in the keyboard controller. The
+    /// emulator's right Ctrl/Alt codes become their E0-prefixed forms.
+    fn send_scancode(&mut self, scancode: u8, release: bool) {
+        let brk = if release { 0x80 } else { 0x00 };
+        let kbc = &mut self.cpu.bus_mut().kbc;
+        match scancode {
+            keyboard::SCANCODE_RIGHT_CTRL => {
+                kbc.host_key(0xE0);
+                kbc.host_key(0x1D | brk);
+            }
+            keyboard::SCANCODE_RIGHT_ALT => {
+                kbc.host_key(0xE0);
+                kbc.host_key(0x38 | brk);
+            }
+            code => kbc.host_key((code & 0x7F) | brk),
+        }
     }
 
     /// Handle keyboard input from SDL2 scancode (called by GUI with SDL2 backend)
@@ -616,6 +643,7 @@ impl System for PcSystem {
         // At 60 Hz: cycles_per_frame = (cpu_speed_mhz * 1_000_000) / 60
         let cpu_speed_mhz = self.cpu_speed_mhz();
         let cycles_per_frame = ((cpu_speed_mhz * 1_000_000.0) / 60.0) as u32;
+        let cpu_hz = (cpu_speed_mhz * 1_000_000.0) as u64;
 
         // Boot delay: Wait at POST screen for 5 seconds before loading boot sector
         if !self.boot_started && self.boot_delay_frames > 0 {
@@ -682,223 +710,8 @@ impl System for PcSystem {
                     }
                     let _ = vram_mut;
 
-                    // Initialize BIOS Data Area (BDA) at 0x0040:0x0000
-                    // DOS expects this to be properly initialized
-                    // Reference: https://wiki.osdev.org/BIOS_Data_Area
-                    //
-                    // Standard BDA Layout (partial):
-                    // 0x0400 (4 words)  - IO ports for COM1-COM4 serial
-                    // 0x0408 (3 words)  - IO ports for LPT1-LPT3 parallel
-                    // 0x040E (word)     - EBDA base address >> 4
-                    // 0x0410 (word)     - Equipment list flags
-                    // 0x0413 (word)     - Conventional memory size in KB
-                    // 0x0417 (word)     - Keyboard state flags
-                    // 0x041E (32 bytes) - Keyboard buffer
-                    // 0x0449 (byte)     - Display mode
-                    // 0x044A (word)     - Number of columns in text mode
-                    // 0x0463 (word)     - Base IO port for video
-                    // 0x046C (dword)    - Timer ticks since boot (IRQ0 count)
-                    // 0x0475 (byte)     - Number of hard disk drives
-                    // 0x0480 (word)     - Keyboard buffer start offset
-                    // 0x0482 (word)     - Keyboard buffer end offset
-                    // 0x0497 (byte)     - Last keyboard LED/Shift key state
-                    use emu_core::cpu_8086::Memory8086;
-
-                    // COM port base addresses at 0x0040:0x0000 (4 words)
-                    // COM1 = 0x03F8, COM2 = 0x02F8, COM3/4 not installed (0)
-                    self.cpu.bus_mut().write(0x400, 0xF8);
-                    self.cpu.bus_mut().write(0x401, 0x03); // COM1
-                    self.cpu.bus_mut().write(0x402, 0xF8);
-                    self.cpu.bus_mut().write(0x403, 0x02); // COM2
-                    self.cpu.bus_mut().write(0x404, 0x00);
-                    self.cpu.bus_mut().write(0x405, 0x00); // COM3 (not installed)
-                    self.cpu.bus_mut().write(0x406, 0x00);
-                    self.cpu.bus_mut().write(0x407, 0x00); // COM4 (not installed)
-
-                    // LPT port base addresses at 0x0040:0x0008 (4 words)
-                    // LPT1 = 0x0378, LPT2/3/4 not installed
-                    self.cpu.bus_mut().write(0x408, 0x78);
-                    self.cpu.bus_mut().write(0x409, 0x03); // LPT1
-                    self.cpu.bus_mut().write(0x40A, 0x00);
-                    self.cpu.bus_mut().write(0x40B, 0x00); // LPT2 (not installed)
-                    self.cpu.bus_mut().write(0x40C, 0x00);
-                    self.cpu.bus_mut().write(0x40D, 0x00); // LPT3 (not installed)
-                                                           // Note: 0x40E-0x40F is overwritten below with EBDA pointer
-
-                    // Extended BIOS Data Area (EBDA) segment pointer at 0x0040:0x000E
-                    // Points to segment where EBDA starts (typically 0x9FC0 for 1KB EBDA)
-                    // Critical for Windows, Linux, and some DOS programs
-                    // We'll place it at top of conventional memory minus 1KB
-                    let ebda_segment = 0x9FC0u16; // Standard location: 639KB mark
-                    self.cpu.bus_mut().write(0x40E, (ebda_segment & 0xFF) as u8);
-                    self.cpu
-                        .bus_mut()
-                        .write(0x40F, ((ebda_segment >> 8) & 0xFF) as u8);
-
-                    // Equipment list word at 0x0040:0x0010
-                    // Bit 0: Floppy drives installed
-                    // Bits 4-5: Initial video mode (10=CGA 80x25)
-                    // Bits 6-7: Number of floppy drives - 1
-                    // Bits 9-11: Number of serial ports (1)
-                    // Bits 14-15: Number of parallel printers (1)
-                    let equipment_word: u16 = 0b0100_0010_0010_0001; // LPT1, COM1, Floppy, CGA
-                    self.cpu
-                        .bus_mut()
-                        .write(0x410, (equipment_word & 0xFF) as u8);
-                    self.cpu
-                        .bus_mut()
-                        .write(0x411, ((equipment_word >> 8) & 0xFF) as u8);
-
-                    // Memory size in KB at 0x0040:0x0013 (conventional memory, max 640KB)
-                    let memory_kb = self.cpu.bus().memory_kb().min(640);
-                    self.cpu.bus_mut().write(0x413, (memory_kb & 0xFF) as u8);
-                    self.cpu
-                        .bus_mut()
-                        .write(0x414, ((memory_kb >> 8) & 0xFF) as u8);
-
-                    // Keyboard flags at 0x0040:0x0017 (shift states, etc.)
-                    self.cpu.bus_mut().write(0x417, 0x00); // No keys pressed
-                    self.cpu.bus_mut().write(0x418, 0x00); // Extended keyboard flags
-
-                    // Keyboard buffer area at 0x0040:0x001E (32 bytes) is already zeroed
-                    // by RAM initialization (vec![0; ram_size] in bus.rs)
-                    // The buffer is dynamically filled by sync_bda_keyboard_buffer() in cpu.rs
-
-                    // Keyboard buffer head/tail pointers at 0x0040:0x001A and 0x001C
-                    self.cpu.bus_mut().write(0x41A, 0x1E); // Buffer head offset
-                    self.cpu.bus_mut().write(0x41B, 0x00);
-                    self.cpu.bus_mut().write(0x41C, 0x1E); // Buffer tail offset (empty)
-                    self.cpu.bus_mut().write(0x41D, 0x00);
-
-                    // Keyboard buffer start/end at 0x0040:0x0080 and 0x0082
-                    self.cpu.bus_mut().write(0x480, 0x1E); // Buffer start = 0x001E
-                    self.cpu.bus_mut().write(0x481, 0x00);
-                    self.cpu.bus_mut().write(0x482, 0x3E); // Buffer end = 0x003E (32 bytes)
-                    self.cpu.bus_mut().write(0x483, 0x00);
-
-                    // Video mode at 0x0040:0x0049 (03h = CGA 80x25 color text)
-                    self.cpu.bus_mut().write(0x449, 0x03);
-
-                    // Screen columns at 0x0040:0x004A (80 columns)
-                    self.cpu.bus_mut().write(0x44A, 80);
-                    self.cpu.bus_mut().write(0x44B, 0);
-
-                    // Video buffer size at 0x0040:0x004C (4000 bytes for 80x25)
-                    self.cpu.bus_mut().write(0x44C, 0xA0); // 4000 low byte
-                    self.cpu.bus_mut().write(0x44D, 0x0F); // 4000 high byte
-
-                    // Video buffer offset at 0x0040:0x004E (current page offset)
-                    self.cpu.bus_mut().write(0x44E, 0x00);
-                    self.cpu.bus_mut().write(0x44F, 0x00);
-
-                    // Cursor positions for 8 pages at 0x0040:0x0050 (16 bytes)
-                    for i in 0..16 {
-                        self.cpu.bus_mut().write(0x450 + i, 0); // All cursors at (0,0)
-                    }
-
-                    // Cursor shape at 0x0040:0x0060 (start/end scan lines)
-                    self.cpu.bus_mut().write(0x460, 0x0D); // Start line 13
-                    self.cpu.bus_mut().write(0x461, 0x0E); // End line 14
-
-                    // Active video page at 0x0040:0x0062
-                    self.cpu.bus_mut().write(0x462, 0x00); // Page 0
-
-                    // Video adapter base port at 0x0040:0x0063 (0x3D4 for CGA)
-                    self.cpu.bus_mut().write(0x463, 0xD4);
-                    self.cpu.bus_mut().write(0x464, 0x03); // 0x03D4
-
-                    // CGA mode register value at 0x0040:0x0065
-                    self.cpu.bus_mut().write(0x465, 0x29); // Text mode, enable video
-
-                    // CGA color palette at 0x0040:0x0066
-                    self.cpu.bus_mut().write(0x466, 0x30); // Default palette
-
-                    // Timer tick count at 0x0040:0x006C (4 bytes, updated by INT 08h)
-                    self.cpu.bus_mut().write(0x46C, 0x00);
-                    self.cpu.bus_mut().write(0x46D, 0x00);
-                    self.cpu.bus_mut().write(0x46E, 0x00);
-                    self.cpu.bus_mut().write(0x46F, 0x00);
-
-                    // Midnight flag at 0x0040:0x0070
-                    self.cpu.bus_mut().write(0x470, 0x00);
-
-                    // Break flag at 0x0040:0x0071 (Ctrl+Break pressed)
-                    self.cpu.bus_mut().write(0x471, 0x00);
-
-                    // Reset flag at 0x0040:0x0072 (warm boot indicator)
-                    self.cpu.bus_mut().write(0x472, 0x00);
-                    self.cpu.bus_mut().write(0x473, 0x00);
-
-                    // Number of hard drives at 0x0040:0x0075
-                    let hard_drive_count = if self.cpu.bus().hard_drive().is_some() {
-                        1u8
-                    } else {
-                        0u8
-                    };
-                    self.cpu.bus_mut().write(0x475, hard_drive_count);
-
-                    // Disk-related BDA fields for INT 13h
-                    // Last disk operation status at 0x0040:0x0074
-                    self.cpu.bus_mut().write(0x474, 0x00); // Success (no error)
-
-                    // Floppy disk controller state at 0x0040:0x008B-0x008F
-                    self.cpu.bus_mut().write(0x48B, 0x00); // Diskette data state
-                    self.cpu.bus_mut().write(0x48C, 0x00); // Diskette motor status (off)
-                    self.cpu.bus_mut().write(0x48D, 0x00); // Diskette motor timeout
-                    self.cpu.bus_mut().write(0x48E, 0x00); // Disk status return code
-                    self.cpu.bus_mut().write(0x48F, 0x00); // Diskette controller status
-
-                    // Last keyboard LED/Shift key state at 0x0040:0x0097
-                    self.cpu.bus_mut().write(0x497, 0x00); // No LEDs/shift keys active
-
-                    // Set up BIOS interrupt vectors (normally done by BIOS init code)
-                    // INT 0x10 (Video Services) at 0x0040
-                    self.cpu.bus_mut().write(0x40, 0x00); // Offset low byte
-                    self.cpu.bus_mut().write(0x41, 0x01); // Offset high byte (0x0100)
-                    self.cpu.bus_mut().write(0x42, 0x00); // Segment low byte
-                    self.cpu.bus_mut().write(0x43, 0xF0); // Segment high byte (0xF000)
-
-                    // INT 0x13 (Disk Services) at 0x004C
-                    self.cpu.bus_mut().write(0x4C, 0x00); // Offset low
-                    self.cpu.bus_mut().write(0x4D, 0x02); // Offset high (0x0200)
-                    self.cpu.bus_mut().write(0x4E, 0x00); // Segment low
-                    self.cpu.bus_mut().write(0x4F, 0xF0); // Segment high (0xF000)
-
-                    // INT 0x16 (Keyboard Services) at 0x0058
-                    self.cpu.bus_mut().write(0x58, 0x00); // Offset low
-                    self.cpu.bus_mut().write(0x59, 0x03); // Offset high (0x0300)
-                    self.cpu.bus_mut().write(0x5A, 0x00); // Segment low
-                    self.cpu.bus_mut().write(0x5B, 0xF0); // Segment high (0xF000)
-
-                    // INT 0x1E (Diskette Parameter Table) at 0x0078
-                    // CRITICAL for DOS: Points to floppy disk parameter table
-                    // This vector is used by INT 13h and must point to valid DPT
-                    self.cpu.bus_mut().write(0x78, 0x50); // Offset low (0x0250)
-                    self.cpu.bus_mut().write(0x79, 0x02); // Offset high
-                    self.cpu.bus_mut().write(0x7A, 0x00); // Segment low
-                    self.cpu.bus_mut().write(0x7B, 0xF0); // Segment high (F000:0250)
-
-                    // NOTE: INT 0x21 (DOS Services) is NOT set up by BIOS
-                    // DOS will install its own INT 21h handler when it loads (IO.SYS/MSDOS.SYS)
-                    // Leave the INT 21h vector completely uninitialized (0x0000:0x0000)
-                    // so DOS can detect it's not installed and set it up properly
-                    self.cpu.bus_mut().write(0x84, 0x00); // Offset low
-                    self.cpu.bus_mut().write(0x85, 0x00); // Offset high
-                    self.cpu.bus_mut().write(0x86, 0x00); // Segment low
-                    self.cpu.bus_mut().write(0x87, 0x00); // Segment high
-
-                    // Initialize Extended BIOS Data Area (EBDA) at 0x9FC0:0x0000
-                    // This is critical for Windows and Linux boot
-                    let ebda_base = 0x9FC00u32; // Physical address (segment 0x9FC0)
-
-                    // First word of EBDA should contain its size in KB (1KB = 0x0001)
-                    self.cpu.bus_mut().write(ebda_base, 0x01);
-                    self.cpu.bus_mut().write(ebda_base + 1, 0x00);
-
-                    // Clear rest of EBDA (1KB total)
-                    for offset in 2..1024 {
-                        self.cpu.bus_mut().write(ebda_base + offset, 0x00);
-                    }
+                    // BIOS data area (the BIOS POST trap initializes it again)
+                    self.cpu.init_bda();
 
                     // Load boot sector so BIOS can detect it
                     self.ensure_boot_sector_loaded();
@@ -946,12 +759,8 @@ impl System for PcSystem {
                 cycles_this_frame += HLT_IDLE_CYCLES;
                 self.cycles += HLT_IDLE_CYCLES as u64;
                 self.frame_cycles += HLT_IDLE_CYCLES as u64;
-                if self.cpu.bus_mut().pit.clock(HLT_IDLE_CYCLES) {
-                    self.cpu.bus_mut().pit.clear_timer_interrupt();
-                    if self.cpu.trigger_hardware_interrupt(0x08) {
-                        self.cpu.unhalt();
-                    }
-                }
+                self.cpu.bus_mut().tick(HLT_IDLE_CYCLES, cpu_hz);
+                self.cpu.service_interrupts();
                 continue;
             }
 
@@ -977,13 +786,13 @@ impl System for PcSystem {
                 }
             }
 
-            // Clock the PIT with the cycles executed
-            let timer_interrupt = self.cpu.bus_mut().pit.clock(cycles);
-            if timer_interrupt {
-                // Timer interrupt - trigger INT 08h (IRQ 0)
-                self.cpu.trigger_hardware_interrupt(0x08);
-                self.cpu.bus_mut().pit.clear_timer_interrupt();
+            // Advance PIT/RTC/keyboard controller, then accept a pending
+            // interrupt from the PICs (delivered through the IVT/IDT)
+            self.cpu.bus_mut().tick(cycles, cpu_hz);
+            if self.cpu.reset_pending() {
+                self.cpu.cpu_reset();
             }
+            self.cpu.service_interrupts();
 
             // Update VGA status register for vertical retrace simulation
             self.cpu.bus().update_vga_status(cycles as u64);
@@ -1267,8 +1076,10 @@ mod tests {
         for (i, &b) in program.iter().enumerate() {
             sys.cpu.bus_mut().write(0x7C00 + i as u32, b);
         }
-        // INT 1Ch (chained from the timer as a far call) -> RETF at 0000:0600
-        sys.cpu.bus_mut().write(0x0600, 0xCB);
+        // BIOS POST: interrupt vectors, PIC, BDA
+        sys.cpu.bios_post();
+        // User INT 1Ch hook (chained by the ROM timer handler) -> IRET
+        sys.cpu.bus_mut().write(0x0600, 0xCF);
         for (i, b) in [0x00, 0x06, 0x00, 0x00].into_iter().enumerate() {
             sys.cpu.bus_mut().write(0x1C * 4 + i as u32, b);
         }
@@ -3184,5 +2995,249 @@ mod boot_output_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod freedos_regression {
+    //! End-to-end regression: boot FreeDOS from the workbench floppy image and
+    //! reach the `A:\>` prompt. Skipped when the image is not present.
+    use super::*;
+    use std::path::Path;
+
+    const IMAGE_PATHS: [&str; 2] = [
+        "../../../workbench/images/x86boot.img",
+        "workbench/images/x86boot.img",
+    ];
+
+    fn screen_text(sys: &PcSystem) -> String {
+        let vram = sys.cpu.bus().vram();
+        let mut s = String::new();
+        for row in 0..25 {
+            for col in 0..80 {
+                let ch = vram[0x18000 + (row * 80 + col) * 2];
+                s.push(if (0x20..0x7F).contains(&ch) {
+                    ch as char
+                } else {
+                    ' '
+                });
+            }
+            s.push('\n');
+        }
+        s
+    }
+
+    pub(crate) fn boot_to_prompt(model: CpuModel) -> Option<(PcSystem, String)> {
+        let path = IMAGE_PATHS.iter().find(|p| Path::new(p).exists())?;
+        let disk = std::fs::read(path).ok()?;
+        let mut sys = PcSystem::with_cpu_model(model);
+        sys.mount("FloppyA", &disk).unwrap();
+        sys.boot_delay_frames = 0;
+        sys.boot_started = false;
+        sys.ensure_boot_sector_loaded();
+        // Frame at which a prompt was first seen; keys are sent a little
+        // later because DOS programs often flush type-ahead before asking
+        let mut menu_seen: Option<u32> = None;
+        let mut prompt_seen: Option<u32> = None;
+        let mut last = String::new();
+        for frame in 0..8000u32 {
+            let _ = sys.step_frame();
+            let text = screen_text(&sys);
+            if std::env::var("FD_DUMP").is_ok() && text != last {
+                eprintln!("---- frame {} ----\n{}", frame, text.trim_end());
+                last = text.clone();
+            }
+            if menu_seen.is_none() && text.contains("Select from Menu") {
+                menu_seen = Some(frame);
+            }
+            if menu_seen == Some(frame.wrapping_sub(30)) {
+                sys.key_press(0x1C); // Enter: default language
+                sys.key_release(0x1C);
+            }
+            if prompt_seen.is_none() && (text.contains("[Y/N]") || text.contains("[Y,N]")) {
+                prompt_seen = Some(frame);
+            }
+            if prompt_seen == Some(frame.wrapping_sub(30)) {
+                sys.key_press(0x31); // N: do not install
+                sys.key_release(0x31);
+            }
+            if prompt_seen == Some(frame.wrapping_sub(60)) {
+                sys.key_press(0x1C); // Enter confirms the choice
+                sys.key_release(0x1C);
+            }
+            if text.contains("A:\\>") {
+                return Some((sys, text));
+            }
+        }
+        let text = screen_text(&sys);
+        let info = sys.debug_info();
+        panic!(
+            "FreeDOS did not reach A:\\> prompt (mode {:02X}, ticks {:02X}{:02X}, CS:IP {:04X}:{:04X}). Screen:\n{}",
+            sys.cpu.bus().read(0x449),
+            sys.cpu.bus().read(0x46D),
+            sys.cpu.bus().read(0x46C),
+            info.cs,
+            info.ip,
+            text
+        );
+    }
+
+    #[test]
+    fn freedos_boots_to_prompt_8086() {
+        if boot_to_prompt(CpuModel::Intel8086).is_none() {
+            eprintln!("x86boot.img not found, skipping");
+        }
+    }
+
+    #[test]
+    fn freedos_boots_to_prompt_386() {
+        if boot_to_prompt(CpuModel::Intel80386).is_none() {
+            eprintln!("x86boot.img not found, skipping");
+        }
+    }
+}
+
+#[cfg(test)]
+mod chipset_tests {
+    //! Interrupt controller, keyboard controller and CMOS integration:
+    //! hooked BIOS vectors, IRQ delivery through the IVT, A20 and the
+    //! 286 reset / shutdown-code return path.
+    use super::*;
+
+    /// Boot-less system with POST done and `program` at 0000:7C00
+    fn system_with_program(model: CpuModel, program: &[u8]) -> PcSystem {
+        let mut sys = PcSystem::with_cpu_model(model);
+        sys.boot_delay_frames = 0;
+        sys.boot_started = true;
+        sys.cpu.bios_post();
+        for (i, &b) in program.iter().enumerate() {
+            sys.cpu.bus_mut().write(0x7C00 + i as u32, b);
+        }
+        let mut regs = sys.cpu.get_registers();
+        regs.cs = 0;
+        regs.ip = 0x7C00;
+        regs.ds = 0;
+        regs.es = 0;
+        regs.ss = 0;
+        regs.sp = 0x7000;
+        sys.cpu.set_registers(&regs);
+        sys.cpu.unhalt();
+        sys
+    }
+
+    #[test]
+    fn hooked_timer_vector_receives_irq0() {
+        // INT 08h hook at 0000:0600: INC word [0500h]; EOI; IRET
+        let program = [0xFB, 0xEB, 0xFE]; // STI; JMP $
+        let mut sys = system_with_program(CpuModel::Intel8086, &program);
+        let hook = [
+            0xFF, 0x06, 0x00, 0x05, // INC word [0500h]
+            0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, // PUSH AX; EOI; POP AX
+            0xCF, // IRET
+        ];
+        for (i, &b) in hook.iter().enumerate() {
+            sys.cpu.bus_mut().write(0x0600 + i as u32, b);
+        }
+        for (i, b) in [0x00, 0x06, 0x00, 0x00].into_iter().enumerate() {
+            sys.cpu.bus_mut().write(0x08 * 4 + i as u32, b);
+        }
+        for _ in 0..60 {
+            let _ = sys.step_frame();
+        }
+        // ~18.2 Hz for one emulated second
+        let count = sys.cpu.bus().read(0x500) as u32 | (sys.cpu.bus().read(0x501) as u32) << 8;
+        assert!((16..=20).contains(&count), "IRQ 0 count {count}");
+        // The BIOS tick counter is not advanced: the hook replaced it
+        assert_eq!(sys.cpu.bus().read(0x46C), 0);
+    }
+
+    #[test]
+    fn keyboard_irq_reaches_int16h_through_8042() {
+        // Wait for a key with INT 16h AH=00h, store it at 0500h
+        let program = [
+            0xFB, // STI
+            0xB4, 0x00, // MOV AH,0
+            0xCD, 0x16, // INT 16h
+            0xA3, 0x00, 0x05, // MOV [0500h],AX
+            0xEB, 0xFE, // JMP $
+        ];
+        let mut sys = system_with_program(CpuModel::Intel80286, &program);
+        for _ in 0..3 {
+            let _ = sys.step_frame();
+        }
+        assert_eq!(sys.cpu.bus().read(0x501), 0, "no key yet");
+        sys.key_press(0x1E); // A
+        sys.key_release(0x1E);
+        for _ in 0..3 {
+            let _ = sys.step_frame();
+        }
+        assert_eq!(sys.cpu.bus().read(0x500), b'a');
+        assert_eq!(sys.cpu.bus().read(0x501), 0x1E);
+    }
+
+    #[test]
+    fn int16h_can_be_hooked() {
+        // INT 16h hook returns AX=1234h without calling the BIOS
+        let program = [
+            0xCD, 0x16, // INT 16h
+            0xA3, 0x00, 0x05, // MOV [0500h],AX
+            0xEB, 0xFE, // JMP $
+        ];
+        let mut sys = system_with_program(CpuModel::Intel8086, &program);
+        let hook = [0xB8, 0x34, 0x12, 0xCF]; // MOV AX,1234h; IRET
+        for (i, &b) in hook.iter().enumerate() {
+            sys.cpu.bus_mut().write(0x0600 + i as u32, b);
+        }
+        for (i, b) in [0x00, 0x06, 0x00, 0x00].into_iter().enumerate() {
+            sys.cpu.bus_mut().write(0x16 * 4 + i as u32, b);
+        }
+        let _ = sys.step_frame();
+        assert_eq!(sys.cpu.bus().read(0x500), 0x34);
+        assert_eq!(sys.cpu.bus().read(0x501), 0x12);
+    }
+
+    #[test]
+    fn a20_gate_through_8042_output_port() {
+        let program = [
+            0xB0, 0xD1, 0xE6, 0x64, // MOV AL,D1h; OUT 64h,AL (write output port)
+            0xB0, 0xDF, 0xE6, 0x60, // MOV AL,DFh; OUT 60h,AL (A20 on)
+            0xEB, 0xFE,
+        ];
+        let mut sys = system_with_program(CpuModel::Intel80286, &program);
+        assert!(!sys.cpu.bus().xms.is_a20_enabled());
+        let _ = sys.step_frame();
+        assert!(sys.cpu.bus().xms.is_a20_enabled());
+    }
+
+    #[test]
+    fn protected_mode_return_through_shutdown_code_0a() {
+        // 286 style: CMOS shutdown code 0Ah + resume vector at 40:67,
+        // enter protected mode, then reset the CPU through the 8042.
+        let program = [
+            0xFA, // CLI
+            0xB0, 0x0F, 0xE6, 0x70, // MOV AL,0Fh; OUT 70h,AL
+            0xB0, 0x0A, 0xE6, 0x71, // MOV AL,0Ah; OUT 71h,AL (shutdown code)
+            0xC7, 0x06, 0x67, 0x04, 0x00, 0x7E, // MOV word [0467h],7E00h
+            0xC7, 0x06, 0x69, 0x04, 0x00, 0x00, // MOV word [0469h],0000h
+            0xB8, 0x01, 0x00, // MOV AX,1
+            0x0F, 0x01, 0xF0, // LMSW AX (PE=1)
+            0xEB, 0x00, // JMP $+2 (flush)
+            0xB0, 0xFE, 0xE6, 0x64, // MOV AL,FEh; OUT 64h,AL (pulse reset)
+            0xEB, 0xFE, // JMP $ (not reached)
+        ];
+        let mut sys = system_with_program(CpuModel::Intel80286, &program);
+        // Resume point: MOV byte [0500h],42h; JMP $
+        for (i, &b) in [0xC6, 0x06, 0x00, 0x05, 0x42, 0xEB, 0xFE]
+            .iter()
+            .enumerate()
+        {
+            sys.cpu.bus_mut().write(0x7E00 + i as u32, b);
+        }
+        let _ = sys.step_frame();
+        assert_eq!(sys.cpu.bus().read(0x500), 0x42, "resumed at 0000:7E00");
+        let regs = sys.cpu.get_registers();
+        assert_eq!(regs.cs, 0);
+        assert_eq!(sys.cpu.bus_mut().rtc.peek(0x0F), 0, "shutdown code cleared");
+        assert!(!sys.cpu.cpu.in_protected_mode(), "back in real mode");
     }
 }

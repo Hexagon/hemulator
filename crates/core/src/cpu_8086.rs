@@ -507,6 +507,7 @@ impl<M: Memory8086> Cpu8086<M> {
     /// Linear address of segment:offset using the segment descriptor caches
     #[inline]
     fn seg_linear(&self, segment: u16, offset: u16) -> u32 {
+        // TODO: protected-mode limit/rights checks on memory operands (#GP/#SS)
         self.seg_base(segment).wrapping_add(offset as u32) & self.address_mask()
     }
 
@@ -3611,6 +3612,7 @@ impl<M: Memory8086> Cpu8086<M> {
             // Two-byte opcode prefix (0x0F) - 80286+ instructions
             0x0F => {
                 let next_opcode = self.fetch_u8();
+                // TODO: 0F 05 = 80286 LOADALL (undocumented) is not implemented
                 match next_opcode {
                     // Group 7 instructions (0x0F 0x01) - 80286+
                     0x01 => {
@@ -3695,7 +3697,9 @@ impl<M: Memory8086> Cpu8086<M> {
                                 let base_3 = self.read(segment, offset.wrapping_add(5)) as u32;
                                 let base = base_0 | (base_1 << 8) | (base_2 << 16) | (base_3 << 24);
 
-                                let base = if self.operand_size_override && self.model.supports_80386_instructions() {
+                                let base = if self.operand_size_override
+                                    && self.model.supports_80386_instructions()
+                                {
                                     base
                                 } else {
                                     base & 0x00FF_FFFF
@@ -3721,7 +3725,9 @@ impl<M: Memory8086> Cpu8086<M> {
                                 let base_3 = self.read(segment, offset.wrapping_add(5)) as u32;
                                 let base = base_0 | (base_1 << 8) | (base_2 << 16) | (base_3 << 24);
 
-                                let base = if self.operand_size_override && self.model.supports_80386_instructions() {
+                                let base = if self.operand_size_override
+                                    && self.model.supports_80386_instructions()
+                                {
                                     base
                                 } else {
                                     base & 0x00FF_FFFF
@@ -3777,7 +3783,9 @@ impl<M: Memory8086> Cpu8086<M> {
                         let selector = self.read_rm16(modbits, rm);
                         match self.lar(selector) {
                             Some(rights) => {
-                                if self.operand_size_override && self.model.supports_80386_instructions() {
+                                if self.operand_size_override
+                                    && self.model.supports_80386_instructions()
+                                {
                                     self.set_reg32(reg, rights);
                                 } else {
                                     self.set_reg16(reg, rights as u16);
@@ -3802,7 +3810,9 @@ impl<M: Memory8086> Cpu8086<M> {
                         let selector = self.read_rm16(modbits, rm);
                         match self.lsl(selector) {
                             Some(limit) => {
-                                if self.operand_size_override && self.model.supports_80386_instructions() {
+                                if self.operand_size_override
+                                    && self.model.supports_80386_instructions()
+                                {
                                     self.set_reg32(reg, limit);
                                 } else {
                                     self.set_reg16(reg, limit as u16);
@@ -8061,7 +8071,8 @@ impl<M: Memory8086> Cpu8086<M> {
                     3 => {
                         // CALL m16:16 (far)
                         let (seg, offset_ea, _) = self.calc_effective_address(modbits, rm);
-                        let op32 = self.operand_size_override && self.model.supports_80386_instructions();
+                        let op32 =
+                            self.operand_size_override && self.model.supports_80386_instructions();
                         let (offset, segment) = if op32 {
                             (
                                 self.read_u32(seg, offset_ea as u32),
@@ -8091,7 +8102,8 @@ impl<M: Memory8086> Cpu8086<M> {
                     5 => {
                         // JMP m16:16 (far)
                         let (seg, offset_ea, _) = self.calc_effective_address(modbits, rm);
-                        let op32 = self.operand_size_override && self.model.supports_80386_instructions();
+                        let op32 =
+                            self.operand_size_override && self.model.supports_80386_instructions();
                         let (offset, segment) = if op32 {
                             (
                                 self.read_u32(seg, offset_ea as u32),

@@ -15,7 +15,10 @@ use crate::mouse::Mouse;
 use crate::pit::Pit;
 use crate::xms::XmsDriver;
 use emu_core::cpu_8086::Memory8086;
+use emu_core::kbc_8042::Kbc8042;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::pic_8259::DualPic8259;
+use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
 use std::cell::Cell;
 
 /// Video adapter type for equipment configuration
@@ -73,14 +76,18 @@ pub struct PcBus {
     pub dpmi: DpmiDriver,
     /// Video adapter type for equipment configuration
     video_adapter_type: VideoAdapterType,
-    /// Keyboard controller command register (for A20 gate control)
-    kb_controller_command: u8,
-    /// Keyboard controller output port (bit 1 = A20 gate)
-    kb_controller_output_port: u8,
-    /// Keyboard controller input buffer full flag (Cell for interior mutability)
-    kb_input_buffer_full: Cell<bool>,
-    /// Keyboard controller last write was command (true) or data (false)
-    kb_last_was_command: Cell<bool>,
+    /// Interrupt controllers (8259A master at 0x20, slave at 0xA0)
+    pub pic: DualPic8259,
+    /// Real-time clock and CMOS RAM (ports 0x70/0x71, IRQ 8)
+    pub rtc: Mc146818,
+    /// 8042 keyboard controller (ports 0x60/0x64, IRQ 1/12, A20, reset)
+    pub kbc: Kbc8042,
+    /// System control port A (0x92): bit 1 = fast A20
+    port92: u8,
+    /// CPU reset requested by the keyboard controller or port 0x92
+    reset_request: bool,
+    /// Sub-nanosecond remainder when converting CPU cycles to RTC time
+    rtc_ns_remainder: u64,
     /// VGA status register state (Cell for interior mutability during io_read)
     /// Bit 0: Display enable (0 = display, 1 = retrace/blanking)
     /// Bit 3: Vertical retrace (0 = no retrace, 1 = vertical retrace)
@@ -227,11 +234,13 @@ impl PcBus {
             xms,
             dpmi,
             video_adapter_type: VideoAdapterType::Cga, // Default to CGA
-            kb_controller_command: 0,
-            kb_controller_output_port: 0x02, // A20 enabled by default (bit 1 set)
-            kb_input_buffer_full: Cell::new(false), // Input buffer starts empty
-            kb_last_was_command: Cell::new(false), // No command yet
-            vga_status: Cell::new(0x00),     // Start with display active (not in retrace)
+            pic: DualPic8259::new(),
+            rtc: Mc146818::new(RtcDateTime::now()),
+            kbc: Kbc8042::new(),
+            port92: 0,
+            reset_request: false,
+            rtc_ns_remainder: 0,
+            vga_status: Cell::new(0x00), // Start with display active (not in retrace)
             vga_status_cycles: Cell::new(0),
             crtc_index: Cell::new(0),
             crtc_data: std::array::from_fn(|_| Cell::new(0)),
@@ -334,6 +343,77 @@ impl PcBus {
         count
     }
 
+    /// Propagate device interrupt outputs to the PIC inputs
+    pub fn update_irq_lines(&mut self) {
+        self.pic.set_irq(1, self.kbc.irq1());
+        self.pic.set_irq(8, self.rtc.irq());
+        self.pic.set_irq(12, self.kbc.irq12());
+    }
+
+    fn sync_a20_from_kbc(&mut self) {
+        let enabled = self.kbc.a20();
+        self.xms.set_a20_enabled(enabled);
+        log(LogCategory::Interrupts, LogLevel::Debug, || {
+            format!(
+                "A20 gate set to: {}",
+                if enabled { "enabled" } else { "disabled" }
+            )
+        });
+    }
+
+    fn take_kbc_reset(&mut self) {
+        if self.kbc.take_reset_request() {
+            self.reset_request = true;
+        }
+    }
+
+    /// Take a pending CPU reset request (8042 pulse or port 0x92)
+    pub fn take_reset_request(&mut self) -> bool {
+        std::mem::take(&mut self.reset_request)
+    }
+
+    /// Advance the timer devices by `cycles` CPU cycles at `cpu_hz`.
+    /// Raises IRQ 0 when PIT channel 0 fires.
+    pub fn tick(&mut self, cycles: u32, cpu_hz: u64) {
+        if self.pit.clock_at(cycles, cpu_hz) {
+            self.pit.clear_timer_interrupt();
+            self.pic.pulse_irq(0);
+        }
+        let total = cycles as u64 * 1_000_000_000 + self.rtc_ns_remainder;
+        if let Some(ns) = total.checked_div(cpu_hz) {
+            self.rtc_ns_remainder = total - ns * cpu_hz;
+            self.rtc.advance(ns);
+        }
+        self.kbc.refill();
+        self.update_irq_lines();
+    }
+
+    /// Fill the CMOS configuration bytes the way an AT BIOS setup would
+    pub fn init_cmos(&mut self) {
+        let base_kb = (self.ram.len() / 1024).min(640) as u16;
+        let ext_kb = (self.extended_ram.len() / 1024).min(0xFFFF) as u16;
+        // 0x10: floppy types (high nibble A:, low nibble B:): 4 = 1.44MB
+        self.rtc.poke(0x10, 0x44);
+        // 0x12: hard disk types (F = see 0x19/0x1A)
+        let hd = if self.hard_drive.is_some() {
+            0xF0
+        } else {
+            0x00
+        };
+        self.rtc.poke(0x12, hd);
+        self.rtc.poke(0x19, if hd != 0 { 47 } else { 0 });
+        // 0x14: equipment byte: 2 floppies present? bit0 = floppy installed,
+        // bits 4-5 = primary display (00 = EGA/VGA), bits 6-7 = floppies - 1
+        self.rtc.poke(0x14, 0x41);
+        self.rtc.poke(0x15, base_kb as u8);
+        self.rtc.poke(0x16, (base_kb >> 8) as u8);
+        self.rtc.poke(0x17, ext_kb as u8);
+        self.rtc.poke(0x18, (ext_kb >> 8) as u8);
+        self.rtc.poke(0x30, ext_kb as u8);
+        self.rtc.poke(0x31, (ext_kb >> 8) as u8);
+        self.rtc.update_pc_checksum();
+    }
+
     /// Check if a hard drive is installed
     #[allow(dead_code)] // Part of public API, may be used in the future
     pub fn has_hard_drive(&self) -> bool {
@@ -346,6 +426,10 @@ impl PcBus {
         self.ram.fill(0);
         self.vram.fill(0);
         self.keyboard.clear();
+        self.kbc.reset();
+        self.pic.reset();
+        self.port92 = 0;
+        self.reset_request = false;
         self.disk_controller.reset();
         self.pit.reset();
         self.speaker_gate = false;
@@ -798,18 +882,12 @@ impl PcBus {
     /// - Intel 8042 Keyboard Controller Datasheet
     /// - IBM VGA Technical Reference Manual
     /// - IBM PC/XT Technical Reference Manual
-    pub fn io_read(&self, port: u16) -> u8 {
+    pub fn io_read(&mut self, port: u16) -> u8 {
         let value = match port {
-            // PIT Channel 0 (system timer)
-            0x40 => {
-                // Reading would need mutable access to update read state
-                // This is a limitation of the trait design
-                0x00
-            }
-            // PIT Channel 1 (DRAM refresh - legacy)
-            0x41 => 0x00,
-            // PIT Channel 2 (PC speaker)
-            0x42 => 0x00,
+            // PIT counters (latched/live count, honoring the access mode)
+            0x40 => self.pit.read_channel(0),
+            0x41 => self.pit.read_channel(1),
+            0x42 => self.pit.read_channel(2),
             // PIT Mode/Command register
             0x43 => {
                 // Write-only register
@@ -827,58 +905,22 @@ impl PcBus {
                 }
                 value
             }
-            // Port 0x60 - Keyboard controller data port
+            // Port 0x60 - Keyboard controller output buffer
             0x60 => {
-                // When command is 0xD0 (Read Output Port), return output port value
-                if self.kb_controller_command == 0xD0 {
-                    log(LogCategory::Interrupts, LogLevel::Debug, || {
-                        format!(
-                            "KB controller read output port: 0x{:02X}",
-                            self.kb_controller_output_port
-                        )
-                    });
-                    self.kb_controller_output_port
-                } else {
-                    // Normal keyboard data - return last scancode or 0
-                    self.keyboard.peek_scancode()
-                }
+                let v = self.kbc.read_data();
+                self.update_irq_lines();
+                v
             }
-            // Port 0x64 - Keyboard controller status port
-            0x64 => {
-                // Bit 0: Output buffer full (0 = empty, 1 = full)
-                // Bit 1: Input buffer full (0 = empty, 1 = full)
-                // Bit 2: System flag (0 = POST, 1 = warm boot)
-                // Bit 3: Command/Data (0 = data last written to 60h, 1 = command to 64h)
-                // Bit 4: Keyboard unlocked (1 = keyboard enabled)
-                // Bit 5: Transmit timeout
-                // Bit 6: Receive timeout
-                // Bit 7: Parity error
-                // Return system flag set (warm boot) + keyboard enabled + input buffer status
-                let mut status = 0x14; // Bits 2 (warm boot) and 4 (enabled) set
-                if self.kb_input_buffer_full.get() {
-                    status |= 0x02; // Set bit 1 if input buffer full
-                }
-                if self.kb_last_was_command.get() {
-                    status |= 0x08; // Set bit 3 if last write was command
-                }
-
-                // Debug: Log status reads during HIMEM execution
-                log(LogCategory::Interrupts, LogLevel::Trace, || {
-                    format!(
-                        "KB status read: 0x{:02X} (input_buffer_full={}, last_was_cmd={})",
-                        status,
-                        self.kb_input_buffer_full.get(),
-                        self.kb_last_was_command.get()
-                    )
-                });
-
-                // Simulate controller processing: clear buffer after one status read
-                // This allows software to see buffer full briefly after write
-                if self.kb_input_buffer_full.get() {
-                    self.kb_input_buffer_full.set(false);
-                }
-
-                status
+            // Port 0x64 - Keyboard controller status register
+            0x64 => self.kbc.read_status(),
+            // 8259A interrupt controllers
+            0x20 | 0x21 | 0xA0 | 0xA1 => self.pic.io_read(port),
+            // RTC / CMOS RAM
+            0x70 => self.rtc.index(),
+            0x71 => {
+                let v = self.rtc.read_data();
+                self.update_irq_lines();
+                v
             }
             // Port 0x92 - System Control Port A (PS/2)
             // Bit 0: Alternate hot reset (0 = normal, 1 = reset)
@@ -886,12 +928,8 @@ impl PcBus {
             // Bits 2-3: Reserved
             // Bits 4-7: Manufacturer specific
             0x92 => {
-                // Return current A20 state from XMS driver
-                if self.xms.is_a20_enabled() {
-                    0x02
-                } else {
-                    0x00
-                }
+                // Bit 1 reflects the effective A20 state
+                (self.port92 & !0x03) | if self.xms.is_a20_enabled() { 0x02 } else { 0 }
             }
             // Port 0x03BA - MDA/EGA Input Status Register 1 (monochrome)
             // Port 0x03DA - CGA/VGA Input Status Register 1 (color)
@@ -1040,91 +1078,50 @@ impl PcBus {
                 // Bit 1: speaker data (directly drives speaker)
                 // We'll use this in combination with PIT channel 2
             }
-            // Port 0x60 - Keyboard controller data port
+            // Port 0x60 - Keyboard controller data (keyboard command or
+            // parameter of a controller command)
             0x60 => {
-                // Log data writes for debugging
-                log(LogCategory::Interrupts, LogLevel::Debug, || {
-                    format!(
-                        "KB controller data write: 0x{:02X} (command was 0x{:02X})",
-                        val, self.kb_controller_command
-                    )
-                });
-
-                self.kb_last_was_command.set(false); // Data write to port 60h
-                self.kb_input_buffer_full.set(true); // Buffer becomes full when data written
-
-                // When command is 0xD1 (Write Output Port), update output port
-                if self.kb_controller_command == 0xD1 {
-                    self.kb_controller_output_port = val;
-                    // Bit 1 controls A20 gate
-                    let a20_enabled = (val & 0x02) != 0;
-                    self.xms.set_a20_enabled(a20_enabled);
-                    log(LogCategory::Interrupts, LogLevel::Debug, || {
-                        format!(
-                            "A20 gate set to: {}",
-                            if a20_enabled { "enabled" } else { "disabled" }
-                        )
-                    });
-                    self.kb_controller_command = 0; // Clear command
+                self.kbc.set_a20(self.xms.is_a20_enabled());
+                let a20_before = self.kbc.a20();
+                self.kbc.write_data(val);
+                if self.kbc.a20() != a20_before {
+                    self.sync_a20_from_kbc();
                 }
+                self.take_kbc_reset();
+                self.update_irq_lines();
             }
-            // Port 0x64 - Keyboard controller command port
+            // Port 0x64 - Keyboard controller command
             0x64 => {
-                // Store command for next data port access
-                self.kb_controller_command = val;
-                self.kb_input_buffer_full.set(true); // Input buffer now full
-                self.kb_last_was_command.set(true); // Command write to port 64h
-
-                // Log keyboard controller commands for debugging HIMEM.SYS
                 log(LogCategory::Interrupts, LogLevel::Debug, || {
                     format!("KB controller command: 0x{:02X}", val)
                 });
-
-                // Handle immediate commands that don't need data port access
-                match val {
-                    0xFF => {
-                        // Reset keyboard controller
-                        // Preserve A20 state during reset (don't force it to a specific value)
-                        // Only reset the command register
-                        self.kb_controller_command = 0;
-                        self.kb_input_buffer_full.set(false); // Reset clears buffer
-                        log(LogCategory::Interrupts, LogLevel::Debug, || {
-                            let a20_state = if self.xms.is_a20_enabled() {
-                                "enabled"
-                            } else {
-                                "disabled"
-                            };
-                            format!("KB controller reset - A20 state preserved ({})", a20_state)
-                        });
-                    }
-                    0xD0 => {
-                        // Read Output Port - next read from 0x60 returns output port
-                        // Command stored, will be handled on port 0x60 read
-                        // Input buffer clears immediately after accepting command
-                        self.kb_input_buffer_full.set(false);
-                    }
-                    0xD1 => {
-                        // Write Output Port - next write to 0x60 sets output port
-                        // Command stored, will be handled on port 0x60 write
-                        // Input buffer clears immediately (real hardware clears in microseconds)
-                        self.kb_input_buffer_full.set(false);
-                    }
-                    _ => {
-                        // Other commands stored but mostly ignored
-                        self.kb_input_buffer_full.set(false);
-                    }
+                // Output port reads (D0h) must show the current A20 state
+                self.kbc.set_a20(self.xms.is_a20_enabled());
+                let a20_before = self.kbc.a20();
+                self.kbc.write_command(val);
+                if self.kbc.a20() != a20_before {
+                    self.sync_a20_from_kbc();
                 }
+                self.take_kbc_reset();
+                self.update_irq_lines();
+            }
+            // 8259A interrupt controllers
+            0x20 | 0x21 | 0xA0 | 0xA1 => self.pic.io_write(port, val),
+            // RTC / CMOS RAM (bit 7 of 0x70 is the NMI mask)
+            0x70 => self.rtc.write_index(val),
+            0x71 => {
+                self.rtc.write_data(val);
+                self.update_irq_lines();
             }
             // Port 0x92 - System Control Port A (PS/2)
-            // HIMEM.SYS writes to this port to enable/disable A20
             0x92 => {
-                // Bit 0: Alternate hot reset
-                if val & 0x01 != 0 {
-                    // Reset request - ignore in emulator
+                // Bit 0: fast reset (on a 0 -> 1 transition)
+                if val & 0x01 != 0 && self.port92 & 0x01 == 0 {
+                    self.reset_request = true;
                 }
-                // Bit 1: A20 gate control
-                let a20_enabled = (val & 0x02) != 0;
-                self.xms.set_a20_enabled(a20_enabled);
+                self.port92 = val;
+                // Bit 1: fast A20 gate
+                self.xms.set_a20_enabled(val & 0x02 != 0);
             }
             // Port 0x3C0 - Attribute Controller Index/Data (flip-flop controlled)
             0x3C0 => {
@@ -1234,6 +1231,14 @@ impl Default for PcBus {
 }
 
 impl Memory8086 for PcBus {
+    fn io_read(&mut self, port: u16) -> u8 {
+        PcBus::io_read(self, port)
+    }
+
+    fn io_write(&mut self, port: u16, val: u8) {
+        PcBus::io_write(self, port, val)
+    }
+
     fn read(&self, addr: u32) -> u8 {
         // Apply A20 gate masking if A20 is disabled
         // When A20 is disabled, bit 20 of address is forced to 0
@@ -1514,7 +1519,7 @@ mod tests {
 
     #[test]
     fn test_vga_status_register() {
-        let bus = PcBus::new();
+        let mut bus = PcBus::new();
 
         // Initial state should be 0x00 (not in retrace)
         assert_eq!(bus.io_read(0x03DA), 0x00);
@@ -1533,14 +1538,14 @@ mod tests {
         assert_eq!(bus.io_read(0x03DA), 0x00); // Still in display
 
         // Test MDA port (0x03BA) - should behave identically
-        let bus2 = PcBus::new();
+        let mut bus2 = PcBus::new();
         bus2.update_vga_status(2000);
         assert_eq!(bus2.io_read(0x03BA), 0x09); // In retrace
     }
 
     #[test]
     fn test_vga_status_wraps_around() {
-        let bus = PcBus::new();
+        let mut bus = PcBus::new();
 
         // Simulate a full frame and then some
         bus.update_vga_status(80000); // One full frame
@@ -1581,7 +1586,7 @@ mod tests {
 
     #[test]
     fn test_input_status_register_0() {
-        let bus = PcBus::new();
+        let mut bus = PcBus::new();
 
         // Port 0x3C2 should return 0x10 (bit 4 set for CGA/EGA mode)
         assert_eq!(bus.io_read(0x3C2), 0x10);
@@ -1691,7 +1696,7 @@ mod tests {
 
     #[test]
     fn test_vga_status_resets_attribute_flipflop() {
-        let bus = PcBus::new();
+        let mut bus = PcBus::new();
 
         // Set flip-flop to data mode
         bus.attribute_flipflop.set(true);

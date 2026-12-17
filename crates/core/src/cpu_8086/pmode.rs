@@ -255,6 +255,22 @@ impl<M: Memory8086> Cpu8086<M> {
         }
     }
 
+    /// Linear address of segment:offset as the CPU would compute it now
+    pub fn linear_address(&self, segment: u16, offset: u16) -> u32 {
+        self.seg_base(segment).wrapping_add(offset as u32) & self.address_mask()
+    }
+
+    /// Linear address of CS:IP
+    pub fn code_linear_address(&self) -> u32 {
+        self.seg_base(self.cs).wrapping_add(self.ip) & self.address_mask()
+    }
+
+    /// Halt as if by HLT: execution resumes with the next external interrupt
+    pub fn halt_until_interrupt(&mut self) {
+        self.halted = true;
+        self.halted_by_hlt = true;
+    }
+
     /// Descriptor cache of segment register `idx` (ES, CS, SS, DS, FS, GS)
     pub fn segment_cache(&self, idx: usize) -> SegmentCache {
         self.seg_cache[idx]
@@ -306,7 +322,7 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     /// Rebuild all caches from the visible selectors as real-mode segments
-    pub(crate) fn reset_segment_caches(&mut self) {
+    pub fn reset_segment_caches(&mut self) {
         for i in 0..6 {
             let v = self.seg_value(i);
             self.seg_cache[i] = SegmentCache::real_mode(v, i == SEG_CS);
@@ -614,9 +630,17 @@ impl<M: Memory8086> Cpu8086<M> {
         let base = self.tr_cache.base;
         let is32 = self.tr_cache.access & 0x08 != 0;
         let (sp_off, ss_off, need) = if is32 {
-            (4 + dpl as u32 * 8, 8 + dpl as u32 * 8, 8 + dpl as u32 * 8 + 1)
+            (
+                4 + dpl as u32 * 8,
+                8 + dpl as u32 * 8,
+                8 + dpl as u32 * 8 + 1,
+            )
         } else {
-            (2 + dpl as u32 * 4, 4 + dpl as u32 * 4, 4 + dpl as u32 * 4 + 1)
+            (
+                2 + dpl as u32 * 4,
+                4 + dpl as u32 * 4,
+                4 + dpl as u32 * 4 + 1,
+            )
         };
         if need > self.tr_cache.limit {
             self.raise(EXC_TS, Some(self.protected_mode.tr & !3));
@@ -1027,7 +1051,9 @@ impl<M: Memory8086> Cpu8086<M> {
             self.raise_gp(new_cs & !3);
             return;
         };
-        if rpl < cpl || !d.is_code() || (d.conforming() && d.dpl() > rpl)
+        if rpl < cpl
+            || !d.is_code()
+            || (d.conforming() && d.dpl() > rpl)
             || (!d.conforming() && d.dpl() != rpl)
         {
             self.raise_gp(new_cs & !3);
@@ -1098,7 +1124,9 @@ impl<M: Memory8086> Cpu8086<M> {
             self.raise_gp(new_cs & !3);
             return;
         };
-        if rpl < cpl || !d.is_code() || (d.conforming() && d.dpl() > rpl)
+        if rpl < cpl
+            || !d.is_code()
+            || (d.conforming() && d.dpl() > rpl)
             || (!d.conforming() && d.dpl() != rpl)
         {
             self.raise_gp(new_cs & !3);
@@ -1285,7 +1313,10 @@ impl<M: Memory8086> Cpu8086<M> {
         let d = self.read_descriptor(sel)?;
         if !d.is_segment() {
             // Valid system types for LAR
-            let ok = matches!(d.system_type(), 0x1 | 0x2 | 0x3 | 0x4 | 0x5 | 0x9 | 0xB | 0xC);
+            let ok = matches!(
+                d.system_type(),
+                0x1 | 0x2 | 0x3 | 0x4 | 0x5 | 0x9 | 0xB | 0xC
+            );
             if !ok {
                 return None;
             }

@@ -69,30 +69,32 @@ All fonts include complete CP437 (Code Page 437) character set with:
 
 ## Architecture
 
-### Interrupt Handler Priority System
+### Interrupts and the BIOS
 
-The PC emulator uses a **range-based interrupt priority system** to determine whether interrupts are handled by the emulator's BIOS or by the guest OS (DOS/Windows).
+The BIOS services are implemented in Rust, but they are reached the way a
+real PC reaches them, so DOS, TSRs and Windows can hook and chain them:
 
-**Three Priority Levels**:
-
-1. **HardwareFirst** (INT 00h-07h, 08h-0Fh, 70h-77h) - Cannot be overridden
-   - CPU exceptions and hardware IRQs (timer, keyboard, etc.)
-   - Must be handled by emulator to maintain hardware state
-
-2. **BiosFirst** (INT 10h-1Fh, 40h-5Fh, 78h-FFh) - Cannot be overridden
-   - BIOS services (video, disk, equipment, etc.)
-   - Always handled by emulator for consistent behavior
-
-3. **OsFirst** (INT 20h-2Fh, 30h-3Fh, 60h-6Fh) - Prefers OS handler
-   - DOS/OS services (DOS API, DPMI, mouse driver, etc.)
-   - Uses OS handler if present, fallback to emulator if not
-
-**Examples**:
-- `INT 08h` (Timer): Always emulated - updates tick counter at 0040:006Ch
-- `INT 10h` (Video): Always emulated - ensures consistent video operation
-- `INT 21h` (DOS API): Uses DOS if loaded, minimal console I/O fallback if standalone
-
-**Benefits**: Clear separation of hardware/BIOS vs OS responsibilities, self-documenting ranges, backwards compatible with previous behavior.
+- **Hookable vectors**: POST (`F1 FF` trap in the ROM init code) points the
+  BIOS vectors (INT 05h, 10h-1Ah, 4Ah) at small ROM stubs at F000:1000+n*4.
+  Each stub is `F1 nn` (an HLE trap into the Rust service) followed by IRET.
+  The service's status flags (CF, ZF, ...) are merged into the caller's FLAGS
+  image on the stack before the IRET.
+- **Hardware IRQs**: devices raise lines on the 8259 PIC pair
+  (`emu_core::pic_8259`, vectors 08h/70h). The CPU acknowledges the PIC and
+  vectors through the IVT (real mode) or IDT (protected mode). The default
+  handlers are x86 code in ROM: IRQ 0 updates the tick count and runs
+  `INT 1Ch`; IRQ 1 reads port 60h, calls `INT 15h AH=4Fh` and stores the key
+  in the BIOS buffer; IRQ 8 acknowledges the RTC. All send EOI.
+- **Keyboard**: host keys go through the 8042 controller
+  (`emu_core::kbc_8042`) as set-1 scan codes.
+- **CMOS/RTC**: MC146818 (`emu_core::rtc_mc146818`) on ports 70h/71h with
+  the AT configuration bytes (floppy/disk types, memory sizes, checksum).
+- **CPU reset**: 8042 command FEh, port 92h bit 0, or a triple fault reset
+  the CPU only. The reset entry checks CMOS shutdown codes 05h, 0Ah, 0Bh and
+  0Ch and resumes via 40:67, which is how 286 software leaves protected mode.
+- **Fallback**: if a vector is still 0000:0000 (a program run without POST),
+  an `INT nn` instruction is handled inline as before. DOS-level services
+  (INT 21h, 2Fh, 33h, ...) are emulated only when no OS handler is installed.
 
 ### Component Structure
 
@@ -356,6 +358,8 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#pcdos-ibm-pcxt) f
 - Frame-based timing (not cycle-accurate)
 - PC speaker audio output not implemented (PIT channel 2 tracks frequency/state but audio generation not connected to frontend)
 - No serial/parallel ports
+- Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR. Not yet: hardware task switching, limit checks on ordinary memory operands, paging, virtual-8086 mode, 32-bit default segments, I/O permission bitmap, LOADALL
+- VGA memory is flat (no planar write modes/latches), so mode 12h and Windows display drivers do not work yet
 
 ## Performance
 
@@ -403,7 +407,7 @@ For detailed implementation plans, see the [8086 CPU Reference](https://hemulato
 **Long Term**:
 - EMS/XMS memory
 - Mouse support
-- Protected mode (80286)
+- Windows 3.1: planar VGA, serial mouse, then paging/V86 for enhanced mode
 
 ## Contributing
 
@@ -422,6 +426,11 @@ When adding PC features:
 - **CPU Reference**: [8086 CPU Reference](https://hemulator.56k.guru/references/8086.html)
 - **Interrupt Reference**: [PC Interrupts Reference](https://hemulator.56k.guru/references/pc-interrupts.html)
 - **OSDev Wiki**: https://wiki.osdev.org/
+- **Intel 8259A** Programmable Interrupt Controller data sheet (ICW/OCW, AEOI, special mask, poll mode)
+- **Motorola MC146818A** Real-Time Clock data sheet; IBM PC/AT Technical Reference (CMOS layout, shutdown codes)
+- **IBM PS/2 Hardware Interface Technical Reference**: Keyboard/Auxiliary Device Controller (8042)
+- **Intel 80286 Programmer's Reference Manual** (1987) and **80386 Programmer's Reference Manual** (1986): protected mode, descriptors, gates, exceptions
+- **Ralf Brown's Interrupt List**: INT 15h AH=4Fh, BIOS data area, CMOS shutdown byte
 
 ## License
 

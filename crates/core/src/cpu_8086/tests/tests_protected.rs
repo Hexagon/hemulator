@@ -118,11 +118,20 @@ fn boot_pm(model: CpuModel) -> Cpu8086<Mem> {
     let gdt_limit = (entries.len() * 8 - 1) as u16;
     cpu.memory.load(
         0x600,
-        &[gdt_limit as u8, (gdt_limit >> 8) as u8, 0x00, 0x10, 0x00, 0x00],
+        &[
+            gdt_limit as u8,
+            (gdt_limit >> 8) as u8,
+            0x00,
+            0x10,
+            0x00,
+            0x00,
+        ],
     );
-    cpu.memory.load(0x608, &[0xFF, 0x07, 0x00, 0x20, 0x00, 0x00]);
+    cpu.memory
+        .load(0x608, &[0xFF, 0x07, 0x00, 0x20, 0x00, 0x00]);
     // 286 TSS: SP0 = 0x0F00, SS0 = SEL_STACK0
-    cpu.memory.load(TSS + 2, &[0x00, 0x0F, SEL_STACK0 as u8, 0x00]);
+    cpu.memory
+        .load(TSS + 2, &[0x00, 0x0F, SEL_STACK0 as u8, 0x00]);
     // Default handlers: every vector -> HANDLERS:0xFF00 (HLT)
     for v in 0..=255u8 {
         set_idt(&mut cpu, v, 0xFF00, 0x86);
@@ -258,7 +267,7 @@ fn not_present_code_is_restartable() {
     ];
     cpu.memory.load(HANDLERS + 0x300, &handler);
     cpu.memory.load(0x90000, &[0xF4]); // target: HLT
-    // re-read GDTR with the new limit
+                                       // re-read GDTR with the new limit
     cpu.protected_mode_mut().gdtr.limit = 0x67;
     run(&mut cpu, 6); // setup + faulting call
     assert_eq!(cpu.cs, SEL_HANDLERS);
@@ -292,13 +301,24 @@ fn interrupt_gate_clears_if_and_iret_restores() {
 fn enter_ring3(cpu: &mut Cpu8086<Mem>, ring3_code: &[u8]) {
     let mut code = SETUP0.to_vec();
     code.extend_from_slice(&[
-        0xB8, 0x30, 0x00, // MOV AX,30
-        0x0F, 0x00, 0xD8, // LTR AX
-        0x6A, SEL_DATA3 as u8, // PUSH 2B (SS)
-        0x68, 0x00, 0x20, // PUSH 2000 (SP)
-        0x68, 0x02, 0x02, // PUSH 0202 (FLAGS, IF=1)
-        0x6A, SEL_CODE3 as u8, // PUSH 23 (CS)
-        0x6A, 0x00, // PUSH 0 (IP)
+        0xB8,
+        0x30,
+        0x00, // MOV AX,30
+        0x0F,
+        0x00,
+        0xD8, // LTR AX
+        0x6A,
+        SEL_DATA3 as u8, // PUSH 2B (SS)
+        0x68,
+        0x00,
+        0x20, // PUSH 2000 (SP)
+        0x68,
+        0x02,
+        0x02, // PUSH 0202 (FLAGS, IF=1)
+        0x6A,
+        SEL_CODE3 as u8, // PUSH 23 (CS)
+        0x6A,
+        0x00, // PUSH 0 (IP)
         0xCF, // IRET
     ]);
     cpu.memory.load(CODE0, &code);
@@ -363,11 +383,23 @@ fn call_gate_to_ring0_copies_parameters() {
     // Ring 3: PUSH 1234 ; CALL 3B:0000 ; HLT (HLT at CPL3 faults, so use NOP)
     enter_ring3(
         &mut cpu,
-        &[0x68, 0x34, 0x12, 0x9A, 0x00, 0x00, SEL_GATE3 as u8, 0x00, 0x90],
+        &[
+            0x68,
+            0x34,
+            0x12,
+            0x9A,
+            0x00,
+            0x00,
+            SEL_GATE3 as u8,
+            0x00,
+            0x90,
+        ],
     );
     // Ring 0 gate target at CODE0:0100: MOV BP,SP ; MOV AX,[BP+4] ; RETF 2
-    cpu.memory
-        .load(CODE0 + 0x100, &[0x89, 0xE5, 0x8B, 0x46, 0x04, 0xCA, 0x02, 0x00]);
+    cpu.memory.load(
+        CODE0 + 0x100,
+        &[0x89, 0xE5, 0x8B, 0x46, 0x04, 0xCA, 0x02, 0x00],
+    );
     run(&mut cpu, 2);
     assert_eq!(cpu.cs, SEL_CODE0);
     assert_eq!(cpu.cpl(), 0);
@@ -401,7 +433,8 @@ fn lar_lsl_verr_verw() {
     run(&mut cpu, 1);
     assert_ne!(cpu.flags & 0x40, 0);
     // VERW on a code segment fails
-    cpu.memory.load(CODE0 + cpu.ip, &[0xBB, 0x08, 0x00, 0x0F, 0x00, 0xEB]);
+    cpu.memory
+        .load(CODE0 + cpu.ip, &[0xBB, 0x08, 0x00, 0x0F, 0x00, 0xEB]);
     run(&mut cpu, 2);
     assert_eq!(cpu.flags & 0x40, 0);
     // LAR on the null selector fails
@@ -491,7 +524,10 @@ fn real_mode_interrupt_uses_ivt() {
 #[test]
 fn io_goes_through_memory_trait() {
     let mut cpu = Cpu8086::with_model(Mem::new(), CpuModel::Intel80286);
-    cpu.memory.load(0x7C00, &[0xB0, 0x11, 0xE6, 0x20, 0xE4, 0x60, 0xBA, 0x21, 0x00, 0xEC]);
+    cpu.memory.load(
+        0x7C00,
+        &[0xB0, 0x11, 0xE6, 0x20, 0xE4, 0x60, 0xBA, 0x21, 0x00, 0xEC],
+    );
     cpu.cs = 0;
     cpu.ip = 0x7C00;
     cpu.reset_segment_caches();
@@ -520,14 +556,20 @@ fn mov_ss_inhibits_interrupts_for_one_instruction() {
 fn address_bus_width_per_model() {
     // 8086: 20-bit wrap; 286: 24-bit
     let mut cpu = Cpu8086::with_model(Mem::new(), CpuModel::Intel8086);
-    cpu.memory.load(0x7C00, &[0xB8, 0xFF, 0xFF, 0x8E, 0xD8, 0xC6, 0x06, 0x10, 0x00, 0xAB]);
+    cpu.memory.load(
+        0x7C00,
+        &[0xB8, 0xFF, 0xFF, 0x8E, 0xD8, 0xC6, 0x06, 0x10, 0x00, 0xAB],
+    );
     cpu.cs = 0;
     cpu.ip = 0x7C00;
     run(&mut cpu, 3);
     assert_eq!(cpu.memory.data[0], 0xAB);
 
     let mut cpu = Cpu8086::with_model(Mem::new(), CpuModel::Intel80286);
-    cpu.memory.load(0x7C00, &[0xB8, 0xFF, 0xFF, 0x8E, 0xD8, 0xC6, 0x06, 0x10, 0x00, 0xAB]);
+    cpu.memory.load(
+        0x7C00,
+        &[0xB8, 0xFF, 0xFF, 0x8E, 0xD8, 0xC6, 0x06, 0x10, 0x00, 0xAB],
+    );
     cpu.cs = 0;
     cpu.ip = 0x7C00;
     run(&mut cpu, 3);

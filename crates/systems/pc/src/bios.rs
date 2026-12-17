@@ -12,6 +12,132 @@ pub use boot_priority::BootPriority;
 #[allow(dead_code)]
 pub const DISK_PARAMETER_TABLE_OFFSET: u16 = 0x0250;
 
+/// Opcode used inside the BIOS ROM to call into the emulator (HLE trap).
+///
+/// `F1 nn` at segment F000 in real mode is intercepted by `PcCpu::step` and
+/// dispatched to the Rust BIOS service `nn`. Interrupt vectors point at small
+/// ROM stubs containing these traps, so programs can hook and chain BIOS
+/// interrupts exactly like on a real PC.
+pub const HLE_TRAP_OPCODE: u8 = 0xF1;
+
+/// Service stubs `F1 nn CF 90` live at F000:SERVICE_STUB_BASE + nn * 4
+pub const SERVICE_STUB_BASE: u16 = 0x1000;
+/// End (exclusive) of the service stub area
+pub const SERVICE_STUB_END: u16 = 0x1400;
+
+/// IRQ handler entry points (offsets in segment F000)
+pub const IRQ0_HANDLER: u16 = 0x1800;
+pub const IRQ1_HANDLER: u16 = 0x1810;
+pub const IRQ8_HANDLER: u16 = 0x1830;
+pub const MASTER_EOI_HANDLER: u16 = 0x1840;
+pub const SLAVE_EOI_HANDLER: u16 = 0x1850;
+/// A lone IRET and RETF used by the shutdown-code resume paths
+pub const IRET_INSTRUCTION: u16 = 0x1860;
+pub const RETF_INSTRUCTION: u16 = 0x1861;
+/// Reset entry: checks the CMOS shutdown code before POST
+pub const SHUTDOWN_CHECK_ENTRY: u16 = 0x0FF0;
+
+/// Trap numbers that are not BIOS interrupt services
+pub const TRAP_TIMER_TICK: u8 = 0x08;
+pub const TRAP_KEYBOARD_IRQ: u8 = 0x09;
+pub const TRAP_RTC_IRQ: u8 = 0x70;
+pub const TRAP_SHUTDOWN_CHECK: u8 = 0xFE;
+pub const TRAP_POST: u8 = 0xFF;
+
+/// BIOS interrupt services implemented in Rust and reached through stubs
+pub const HLE_SERVICES: &[u8] = &[
+    0x05, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x4A,
+];
+
+/// Offset of the service stub for interrupt `n`
+pub const fn service_stub(n: u8) -> u16 {
+    SERVICE_STUB_BASE + (n as u16) * 4
+}
+
+// Every stub must fit below the IRQ handlers
+const _: () = assert!(service_stub(0xFF) + 4 <= SERVICE_STUB_END);
+
+/// Write the HLE stubs and IRQ handlers into a 64KB BIOS image
+fn write_hle_code(bios: &mut [u8]) {
+    for &n in HLE_SERVICES {
+        let off = service_stub(n) as usize;
+        // F1 nn = trap to Rust service, CF = IRET (status flags are merged
+        // into the caller's FLAGS image by the emulator)
+        bios[off..off + 4].copy_from_slice(&[HLE_TRAP_OPCODE, n, 0xCF, 0x90]);
+    }
+    let irq0: &[u8] = &[
+        HLE_TRAP_OPCODE,
+        TRAP_TIMER_TICK, // tick count, midnight, motor timeout
+        0xCD,
+        0x1C, // INT 1Ch (user timer hook)
+        0x50, // PUSH AX
+        0xB0,
+        0x20, // MOV AL,20h
+        0xE6,
+        0x20, // OUT 20h,AL (EOI)
+        0x58, // POP AX
+        0xCF, // IRET
+    ];
+    let irq1: &[u8] = &[
+        0x50, // PUSH AX
+        0xE4,
+        0x60, // IN AL,60h
+        0xB4,
+        0x4F, // MOV AH,4Fh
+        0xF9, // STC
+        0xCD,
+        0x15, // INT 15h (keyboard intercept)
+        0x73,
+        0x02, // JNC skip (key consumed)
+        HLE_TRAP_OPCODE,
+        TRAP_KEYBOARD_IRQ, // process scan code in AL
+        0xB0,
+        0x20, // skip: MOV AL,20h
+        0xE6,
+        0x20, // OUT 20h,AL (EOI)
+        0x58, // POP AX
+        0xCF, // IRET
+    ];
+    let irq8: &[u8] = &[
+        0x50, // PUSH AX
+        HLE_TRAP_OPCODE,
+        TRAP_RTC_IRQ, // acknowledge RTC (read register C)
+        0xB0,
+        0x20, // MOV AL,20h
+        0xE6,
+        0xA0, // OUT A0h,AL (slave EOI)
+        0xE6,
+        0x20, // OUT 20h,AL (master EOI)
+        0x58, // POP AX
+        0xCF, // IRET
+    ];
+    let master_eoi: &[u8] = &[0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF];
+    let slave_eoi: &[u8] = &[0x50, 0xB0, 0x20, 0xE6, 0xA0, 0xE6, 0x20, 0x58, 0xCF];
+    for (off, code) in [
+        (IRQ0_HANDLER, irq0),
+        (IRQ1_HANDLER, irq1),
+        (IRQ8_HANDLER, irq8),
+        (MASTER_EOI_HANDLER, master_eoi),
+        (SLAVE_EOI_HANDLER, slave_eoi),
+    ] {
+        let off = off as usize;
+        bios[off..off + code.len()].copy_from_slice(code);
+    }
+    bios[IRET_INSTRUCTION as usize] = 0xCF;
+    bios[RETF_INSTRUCTION as usize] = 0xCB;
+    // Reset entry: shutdown-code check, then continue with POST at F000:0000
+    let entry = SHUTDOWN_CHECK_ENTRY as usize;
+    bios[entry..entry + 7].copy_from_slice(&[
+        HLE_TRAP_OPCODE,
+        TRAP_SHUTDOWN_CHECK,
+        0xEA,
+        0x00,
+        0x00,
+        0x00,
+        0xF0, // JMP F000:0000
+    ]);
+}
+
 mod boot_priority {
     /// Boot priority options
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -74,22 +200,9 @@ pub fn generate_minimal_bios(cpu_model: CpuModel) -> Vec<u8> {
         }
     };
 
-    // Generic stub handler for interrupts (just IRET)
-    let stub_offset = 0x40;
-    let stub_handler: Vec<u8> = vec![
-        0xCF, // IRET
-    ];
-    bios[stub_offset..stub_offset + stub_handler.len()].copy_from_slice(&stub_handler);
-
-    // INT 0h handler at offset 0x50 - Divide Error Exception
-    // This is called when division by zero or overflow occurs
-    let int00h_offset = 0x50;
-    let int00h_handler: Vec<u8> = vec![
-        // For now, just return (ignore the error)
-        // In a real system, this would display an error message
-        0xCF, // IRET
-    ];
-    bios[int00h_offset..int00h_offset + int00h_handler.len()].copy_from_slice(&int00h_handler);
+    // Default handler for unused interrupt vectors: a lone IRET at
+    // IRET_INSTRUCTION (written by write_hle_code). It must stay outside
+    // the init code at F000:0000.
 
     // INT 10h handler at offset 0x100 - Video Services
     let int10h_offset = 0x100;
@@ -193,111 +306,70 @@ pub fn generate_minimal_bios(cpu_model: CpuModel) -> Vec<u8> {
     // This code checks if boot sector is loaded and either boots or halts
     let init_code: Vec<u8> = vec![
         0xFA, // CLI - disable interrupts
-        0xB8, 0x00, 0x00, // MOV AX, 0x0000
-        0x8E, 0xD8, // MOV DS, AX
-        0x8E, 0xC0, // MOV ES, AX
-        0x8E, 0xD0, // MOV SS, AX
-        0xBC, 0xFE, 0xFF, // MOV SP, 0xFFFE
-        // Set up interrupt vectors (all point to F000:offset)
-        // INT 0x00 (Divide Error) at 0x0000
-        0xB8, 0x50, 0x00, // MOV AX, 0x0050 (offset of INT 0h handler)
-        0xA3, 0x00, 0x00, // MOV [0x0000], AX
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000 (segment)
-        0xA3, 0x02, 0x00, // MOV [0x0002], AX
-        // INT 0x05 (Print Screen/BOUND) - stub
-        0xB8, 0x40, 0x00, // MOV AX, 0x0040 (stub handler)
-        0xA3, 0x14, 0x00, // MOV [0x0014], AX (INT 05h vector = 0x0014)
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000
-        0xA3, 0x16, 0x00, // MOV [0x0016], AX
-        // INT 0x08 (Timer Tick) - stub
-        0xB8, 0x40, 0x00, // MOV AX, 0x0040
-        0xA3, 0x20, 0x00, // MOV [0x0020], AX (INT 08h vector = 0x0020)
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000
-        0xA3, 0x22, 0x00, // MOV [0x0022], AX
-        // INT 0x09 (Keyboard Hardware) - stub
-        0xB8, 0x40, 0x00, // MOV AX, 0x0040
-        0xA3, 0x24, 0x00, // MOV [0x0024], AX (INT 09h vector = 0x0024)
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000
-        0xA3, 0x26, 0x00, // MOV [0x0026], AX
-        // INT 0x10 (Video Services) at 0x0040
-        0xB8, 0x00, 0x01, // MOV AX, 0x0100 (offset of INT 10h handler)
-        0xA3, 0x40, 0x00, // MOV [0x0040], AX
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000 (segment)
-        0xA3, 0x42, 0x00, // MOV [0x0042], AX
-        // INT 0x11 (Equipment List) - stub
-        0xB8, 0x40, 0x00, // MOV AX, 0x0040
-        0xA3, 0x44, 0x00, // MOV [0x0044], AX (INT 11h vector = 0x0044)
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000
-        0xA3, 0x46, 0x00, // MOV [0x0046], AX
-        // INT 0x12 (Get Memory Size) at 0x0048
-        0xB8, 0x80, 0x01, // MOV AX, 0x0180 (offset of INT 12h handler)
-        0xA3, 0x48, 0x00, // MOV [0x0048], AX
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000 (segment)
-        0xA3, 0x4A, 0x00, // MOV [0x004A], AX
-        // INT 0x13 (Disk Services) at 0x004C
-        0xB8, 0x00, 0x02, // MOV AX, 0x0200
-        0xA3, 0x4C, 0x00, // MOV [0x004C], AX
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000
-        0xA3, 0x4E, 0x00, // MOV [0x004E], AX
-        // INT 0x14 (Serial Port) - stub
-        0xB8, 0x40, 0x00, // MOV AX, 0x0040
-        0xA3, 0x50, 0x00, // MOV [0x0050], AX (INT 14h vector = 0x0050)
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000
-        0xA3, 0x52, 0x00, // MOV [0x0052], AX
-        // INT 0x16 (Keyboard Services) at 0x0058
-        0xB8, 0x00, 0x03, // MOV AX, 0x0300
-        0xA3, 0x58, 0x00, // MOV [0x0058], AX
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000
-        0xA3, 0x5A, 0x00, // MOV [0x005A], AX
-        // INT 0x17 (Printer) - stub
-        0xB8, 0x40, 0x00, // MOV AX, 0x0040
-        0xA3, 0x5C, 0x00, // MOV [0x005C], AX (INT 17h vector = 0x005C)
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000
-        0xA3, 0x5E, 0x00, // MOV [0x005E], AX
-        // INT 0x1A (Time/Date) - stub
-        0xB8, 0x40, 0x00, // MOV AX, 0x0040
-        0xA3, 0x68, 0x00, // MOV [0x0068], AX (INT 1Ah vector = 0x0068)
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000
-        0xA3, 0x6A, 0x00, // MOV [0x006A], AX
-        // INT 0x1B (Ctrl-Break) - stub
-        0xB8, 0x40, 0x00, // MOV AX, 0x0040
-        0xA3, 0x6C, 0x00, // MOV [0x006C], AX (INT 1Bh vector = 0x006C)
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000
-        0xA3, 0x6E, 0x00, // MOV [0x006E], AX
-        // INT 0x1C (Timer Tick User Handler) - stub
-        0xB8, 0x40, 0x00, // MOV AX, 0x0040
-        0xA3, 0x70, 0x00, // MOV [0x0070], AX (INT 1Ch vector = 0x0070)
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000
-        0xA3, 0x72, 0x00, // MOV [0x0072], AX
+        0xB8,
+        0x00,
+        0x00, // MOV AX, 0x0000
+        0x8E,
+        0xD8, // MOV DS, AX
+        0x8E,
+        0xC0, // MOV ES, AX
+        0x8E,
+        0xD0, // MOV SS, AX
+        0xBC,
+        0xFE,
+        0xFF, // MOV SP, 0xFFFE
+        // Interrupt vectors are installed by the POST trap below
         // INT 0x1E (Disk Parameter Table Pointer) - CRITICAL for floppy boot
         // This must point to the DPT in BIOS ROM at F000:0250
-        0xB8, 0x50, 0x02, // MOV AX, 0x0250 (offset of DPT in BIOS ROM)
-        0xA3, 0x78, 0x00, // MOV [0x0078], AX (INT 1Eh vector = 0x0078)
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000 (segment)
-        0xA3, 0x7A, 0x00, // MOV [0x007A], AX
+        0xB8,
+        0x50,
+        0x02, // MOV AX, 0x0250 (offset of DPT in BIOS ROM)
+        0xA3,
+        0x78,
+        0x00, // MOV [0x0078], AX (INT 1Eh vector = 0x0078)
+        0xB8,
+        0x00,
+        0xF0, // MOV AX, 0xF000 (segment)
+        0xA3,
+        0x7A,
+        0x00, // MOV [0x007A], AX
         // NOTE: INT 0x21 vector is NOT set up by BIOS - DOS will install it
-        // INT 0x2A (Network Installation API) - stub
-        0xB8, 0x40, 0x00, // MOV AX, 0x0040
-        0xA3, 0xA8, 0x00, // MOV [0x00A8], AX (INT 2Ah vector = 0x00A8)
-        0xB8, 0x00, 0xF0, // MOV AX, 0xF000
-        0xA3, 0xAA, 0x00, // MOV [0x00AA], AX
+        // POST in the emulator: interrupt vectors -> HLE stubs, PIC, BDA, CMOS
+        HLE_TRAP_OPCODE,
+        TRAP_POST,
         0xFB, // STI - enable interrupts
         // Check if boot sector is loaded by checking signature at 0x7C00 + 510
         // We'll check if byte at 0x7DFE is 0x55 and 0x7DFF is 0xAA
-        0xBE, 0xFE, 0x7D, // MOV SI, 0x7DFE (offset of boot signature)
-        0x8A, 0x04, // MOV AL, [SI]
-        0x3C, 0x55, // CMP AL, 0x55
-        0x75, 0x0C, // JNZ skip_boot (jump 12 bytes: 3+1+2+2+5)
-        0x8A, 0x44, 0x01, // MOV AL, [SI+1]
-        0x3C, 0xAA, // CMP AL, 0xAA
-        0x75, 0x09, // JNZ skip_boot (jump 9 bytes: 2+2+5)
+        0xBE,
+        0xFE,
+        0x7D, // MOV SI, 0x7DFE (offset of boot signature)
+        0x8A,
+        0x04, // MOV AL, [SI]
+        0x3C,
+        0x55, // CMP AL, 0x55
+        0x75,
+        0x10, // JNZ skip_boot (jump 16 bytes: 3+2+2+2+2+5)
+        0x8A,
+        0x44,
+        0x01, // MOV AL, [SI+1]
+        0x3C,
+        0xAA, // CMP AL, 0xAA
+        0x75,
+        0x09, // JNZ skip_boot (jump 9 bytes: 2+2+5)
         // Boot signature valid - set DL to boot drive and jump to boot sector
-        0xB2, 0x00, // MOV DL, 0x00 (boot drive = floppy A:)
-        0xB6, 0x00, // MOV DH, 0x00 (clear DH as well for safety)
-        0xEA, 0x00, 0x7C, 0x00, 0x00, // JMP FAR 0x0000:0x7C00
+        0xB2,
+        0x00, // MOV DL, 0x00 (boot drive = floppy A:)
+        0xB6,
+        0x00, // MOV DH, 0x00 (clear DH as well for safety)
+        0xEA,
+        0x00,
+        0x7C,
+        0x00,
+        0x00, // JMP FAR 0x0000:0x7C00
         // skip_boot: No valid boot sector - infinite loop (HLT)
         // 0xF4,       // HLT
-        0xEB, 0xFE, // JMP -2 (infinite loop - simpler than HLT)
+        0xEB,
+        0xFE, // JMP -2 (infinite loop - simpler than HLT)
     ];
     bios[0..init_code.len()].copy_from_slice(&init_code);
 
@@ -314,11 +386,16 @@ pub fn generate_minimal_bios(cpu_model: CpuModel) -> Vec<u8> {
     // We have space from 0xFFF0 to 0xFFF4 (5 bytes) before the date
     let entry_point_offset = 0xFFF0;
     let entry_code: Vec<u8> = vec![
-        // Jump to main init code at offset 0 (physical 0xF0000)
-        // CS=0xF000, IP=0x0000 -> segment 0xF000 * 16 + 0x0000 = 0xF0000
-        0xEA, 0x00, 0x00, 0x00, 0xF0, // JMP FAR 0xF000:0x0000 (5 bytes - fits!)
+        // Jump to the shutdown-code check, which continues at F000:0000
+        0xEA,
+        (SHUTDOWN_CHECK_ENTRY & 0xFF) as u8,
+        (SHUTDOWN_CHECK_ENTRY >> 8) as u8,
+        0x00,
+        0xF0, // JMP FAR F000:0FF0
     ];
     bios[entry_point_offset..entry_point_offset + entry_code.len()].copy_from_slice(&entry_code);
+
+    write_hle_code(&mut bios);
 
     bios
 }

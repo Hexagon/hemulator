@@ -489,12 +489,9 @@ impl Kbc8042 {
             0xDD => self.output_port &= !OUT_A20, // HP Vectra style A20 off
             0xDF => self.output_port |= OUT_A20,  // HP Vectra style A20 on
             0xE0 => self.respond(0x00),           // test inputs: clock/data low
-            0xF0..=0xFF => {
-                // Pulse output port bits whose command bit is 0 (bit 0 = reset)
-                if cmd & 0x01 == 0 {
-                    self.reset_request = true;
-                }
-            }
+            // F0-FF pulse the output port bits whose command bit is 0;
+            // bit 0 is the CPU reset line
+            0xF0..=0xFF if cmd & 0x01 == 0 => self.reset_request = true,
             _ => {}
         }
     }
@@ -540,6 +537,7 @@ impl Kbc8042 {
     }
 
     /// Host key event (scan code set 1 byte)
+    // TODO: deliver scan code set 2 when translation (command byte bit 6) is off
     pub fn host_key(&mut self, byte: u8) {
         self.keyboard.host_scancode(byte);
         self.refill();

@@ -311,8 +311,9 @@ impl Pic8259 {
                 let svc_rank = self.rank(in_service);
                 // In special fully nested mode a cascade input may interrupt
                 // itself (a higher priority slave request)
-                let sfnm_same =
-                    self.special_fully_nested && candidate == in_service && self.is_cascade(candidate);
+                let sfnm_same = self.special_fully_nested
+                    && candidate == in_service
+                    && self.is_cascade(candidate);
                 if cand_rank < svc_rank || sfnm_same {
                     Some(candidate)
                 } else {
