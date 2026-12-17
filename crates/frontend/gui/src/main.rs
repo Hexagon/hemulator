@@ -4527,22 +4527,27 @@ fn main() {
     }
 
     // Initialize audio output
+    // Without an audio device the emulator keeps running silently: samples sent to
+    // `audio_tx` are simply dropped once the receiver is gone.
+    let (audio_tx, audio_rx) = sync_channel::<i16>(44100 * 2);
     let _stream = match DeviceSinkBuilder::open_default_sink() {
-        Ok(s) => s,
+        Ok(s) => {
+            s.mixer().add(StreamSource {
+                rx: audio_rx,
+                sample_rate: 44100,
+                channels: 2,
+            });
+            Some(s)
+        }
         Err(e) => {
             eprintln!(
                 "Warning: Failed to initialize audio: {}. Audio will be disabled.",
                 e
             );
-            return;
+            drop(audio_rx);
+            None
         }
     };
-    let (audio_tx, audio_rx) = sync_channel::<i16>(44100 * 2);
-    _stream.mixer().add(StreamSource {
-        rx: audio_rx,
-        sample_rate: 44100,
-        channels: 2,
-    });
 
     // Timing trackers - reset when ROM is loaded
     let mut emulation_start_time = Instant::now(); // Time when emulation started
@@ -4552,6 +4557,7 @@ fn main() {
     // FPS tracking - display FPS only
     let mut display_frame_times: Vec<Duration> = Vec::with_capacity(60);
     let mut current_fps = 60.0; // Display FPS
+    let mut last_presented = Instant::now();
 
     // GUI update throttling
     let mut frame_counter: u64 = 0;
@@ -4616,7 +4622,15 @@ fn main() {
     }
 
     // Track ROM loaded state to run certain updates only on transitions
-    let mut prev_rom_loaded = rom_loaded;
+    // Starts as false so a ROM loaded from the command line / auto-load is treated as
+    // a fresh load on the first frame.
+    let mut prev_rom_loaded = false;
+
+    // Inspector data (debug state, disassembly, VRAM snapshots) is copied out of the
+    // emulator core. Refreshing it every display frame (up to 120 Hz) is wasted work,
+    // so cap it to ~30 Hz.
+    const INSPECTOR_REFRESH_INTERVAL: Duration = Duration::from_millis(33);
+    let mut last_inspector_refresh: Option<Instant> = None;
 
     // Main event loop with egui
     loop {
@@ -4665,10 +4679,14 @@ fn main() {
         // Detect transition: ROM has just been loaded or unloaded this frame
         let rom_state_changed = rom_loaded != prev_rom_loaded;
 
-        // Update inspector tabs based on current system (only when ROM state changes)
+        // Keep inspector tabs in sync with the running system. `update_system` is a
+        // no-op unless the system type changed, so this also covers switching from
+        // one system to another without unloading in between.
+        if rom_loaded {
+            egui_app.dock_layout.update_system(sys.system_type());
+        }
         if rom_state_changed {
             if rom_loaded {
-                egui_app.dock_layout.update_system(sys.system_type());
                 // Enable GUI message capture for the log tab
                 emu_core::logging::LogConfig::global().enable_gui_capture();
             } else {
@@ -4811,8 +4829,14 @@ fn main() {
             egui_app.menu_bar.current_speed = egui_app.property_pane.emulation_speed_percent;
         }
 
+        let refresh_inspector = egui_app.dock_layout.inspector_visible
+            && last_inspector_refresh.is_none_or(|t| t.elapsed() >= INSPECTOR_REFRESH_INTERVAL);
+        if refresh_inspector {
+            last_inspector_refresh = Some(Instant::now());
+        }
+
         // Update debug info if inspector is visible (contains Debug tab)
-        if egui_app.dock_layout.inspector_visible {
+        if refresh_inspector {
             use system_adapter::SystemDebugInfo;
             let debug_info = match &sys {
                 EmulatorSystem::NES(s) => SystemDebugInfo::from_nes(&s.get_debug_info()),
@@ -4995,7 +5019,7 @@ fn main() {
         }
 
         // Update tile viewer data if inspector is visible (contains Tiles tab)
-        if egui_app.dock_layout.inspector_visible {
+        if refresh_inspector {
             match &sys {
                 EmulatorSystem::NES(s) => {
                     let nes_data = s.get_tile_viewer_data();
@@ -8909,13 +8933,6 @@ fn main() {
                     );
                 }
 
-                // Store frame buffer for screenshots (after filter is applied)
-                latest_frame_buffer = Some((
-                    frame.pixels.clone(),
-                    frame.width as usize,
-                    frame.height as usize,
-                ));
-
                 // Update emulator texture with filtered frame
                 egui_app.update_emulator_texture(
                     egui_backend.egui_ctx(),
@@ -8923,6 +8940,11 @@ fn main() {
                     frame.width as usize,
                     frame.height as usize,
                 );
+
+                // Keep the frame buffer for screenshots / frame-history filters
+                // (moved, not cloned: the texture upload above only borrows it)
+                latest_frame_buffer =
+                    Some((frame.pixels, frame.width as usize, frame.height as usize));
             }
 
             // Handle keyboard input for emulator
@@ -8975,9 +8997,12 @@ fn main() {
         // End egui frame and render
         egui_backend.end_frame();
 
-        // Display FPS tracking (separate from emulation FPS - requirement 3.3)
+        // Display FPS tracking (separate from emulation FPS - requirement 3.3).
+        // Measured over the full loop iteration (including the pacing sleep), so it
+        // reports frames actually presented rather than 1 / work time.
         let frame_dt = last_frame.elapsed();
-        display_frame_times.push(frame_dt);
+        display_frame_times.push(last_presented.elapsed());
+        last_presented = Instant::now();
         if display_frame_times.len() > 60 {
             display_frame_times.remove(0);
         }
