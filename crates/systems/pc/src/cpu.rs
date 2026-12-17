@@ -3079,7 +3079,8 @@ impl PcCpu {
         }
 
         // Get drive parameters
-        if let Some((cylinders, sectors_per_track, heads)) = DiskController::get_drive_params(drive)
+        if let Some((cylinders, sectors_per_track, heads)) =
+            DiskController::get_drive_params(drive, self.cpu.memory.disk_image(drive))
         {
             eprintln!(
                 "INT 13h AH=08h: Returning C={}, H={}, S={}",
@@ -3128,10 +3129,13 @@ impl PcCpu {
             };
             self.cpu.dx = (((heads - 1) as u32) << 8) | (num_drives as u32);
 
-            // ES:DI = pointer to disk parameter table (DPT) in BIOS ROM
-            // The DPT is located at F000:0250 (see bios.rs DISK_PARAMETER_TABLE_OFFSET)
-            self.cpu.es = 0xF000;
-            self.cpu.di = 0x0250u32;
+            // ES:DI = pointer to the diskette parameter table in BIOS ROM
+            // (F000:0250). Floppies only: for fixed disks the BIOS leaves
+            // ES:DI alone and DOS (IO.SYS) relies on that.
+            if drive < 0x80 {
+                self.cpu.es = 0xF000;
+                self.cpu.di = 0x0250u32;
+            }
 
             // AH = 0 (success)
             self.cpu.ax &= 0x00FF;
@@ -3255,7 +3259,7 @@ impl PcCpu {
             }
 
             if let Some((cylinders, sectors_per_track, heads)) =
-                DiskController::get_drive_params(drive)
+                DiskController::get_drive_params(drive, self.cpu.memory.disk_image(drive))
             {
                 // AH = 03h (fixed disk)
                 self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x03 << 8);
@@ -3675,7 +3679,8 @@ impl PcCpu {
         let si = self.cpu.si;
 
         // Get drive parameters
-        if let Some((cylinders, sectors_per_track, heads)) = DiskController::get_drive_params(drive)
+        if let Some((cylinders, sectors_per_track, heads)) =
+            DiskController::get_drive_params(drive, self.cpu.memory.disk_image(drive))
         {
             let buffer_addr = ((ds as u32) << 4) + si;
 
@@ -5124,26 +5129,19 @@ impl PcCpu {
         // Skip the INT 19h instruction (2 bytes: 0xCD 0x19)
         self.cpu.ip = self.cpu.ip.wrapping_add(2);
 
-        // Log stub call (should trigger reboot)
-        self.log_stub_interrupt(
-            0x19,
-            None,
-            "Bootstrap Loader / System Reboot (stub - should trigger reboot)",
-        );
-
-        // INT 19h is the bootstrap loader interrupt
-        // Called by:
-        // 1. BIOS after POST to load the OS
-        // 2. Programs to reboot the computer (warm boot)
-
-        // In a real system, this would:
-        // 1. Reset hardware (except memory)
-        // 2. Load boot sector from boot device to 0000:7C00
-        // 3. Jump to boot sector (JMP 0000:7C00)
-
-        // For emulator, we should trigger a system reboot
-        // For now, just acknowledge (actual reboot would need system-level support)
-        51
+        // Bootstrap loader (called by POST and by programs for a warm
+        // boot): read the boot sector of the first bootable drive to
+        // 0000:7C00 and jump to it with DL = drive. Returns to the caller
+        // when nothing is bootable.
+        if let Some(drive) = self.cpu.memory.bootstrap() {
+            self.cpu.dx = drive as u32;
+            self.cpu.cs = 0x0000;
+            self.cpu.ip = 0x7C00;
+            self.cpu.reset_segment_caches();
+        } else {
+            self.log_stub_interrupt(0x19, None, "Bootstrap: no bootable disk");
+        }
+        200
     }
 
     /// Handle INT 1Bh - Ctrl-Break Handler
@@ -6216,6 +6214,8 @@ mod tests {
         // Setup registers for AH=08h (get drive params)
         cpu.cpu.ax = 0x0800; // AH=08h (get drive params)
         cpu.cpu.dx = 0x0080; // DL=80h (hard drive C)
+        cpu.cpu.es = 0x1234;
+        cpu.cpu.di = 0x5678;
 
         // Execute INT 13h
         cpu.step();
@@ -6226,22 +6226,25 @@ mod tests {
         // Carry flag should be clear
         assert_eq!(cpu.cpu.flags & 0x0001, 0);
 
-        // Check returned parameters (10MB drive: 306 cylinders, 17 sectors, 4 heads)
+        // Blank 10MB image: translated geometry, 16 heads, 63 sectors, 20 cylinders
         let ch = (cpu.cpu.cx >> 8) & 0xFF;
         let cl = cpu.cpu.cx & 0xFF;
         let sectors = cl & 0x3F;
         let cylinder_high = (cl & 0xC0) >> 6;
         let cylinder = (cylinder_high << 8) | ch;
 
-        assert_eq!(cylinder, 305); // Max cylinder (0-based)
-        assert_eq!(sectors, 17); // Sectors per track
+        assert_eq!(cylinder, 19); // Max cylinder (0-based)
+        assert_eq!(sectors, 63); // Sectors per track
 
         let dh = (cpu.cpu.dx >> 8) & 0xFF;
-        assert_eq!(dh, 3); // Max head (0-based, so 4 heads = 0-3)
+        assert_eq!(dh, 15); // Max head (0-based)
 
         // Check DL = number of hard drives (should be 1)
         let dl = cpu.cpu.dx & 0xFF;
         assert_eq!(dl, 1); // 1 hard drive installed
+
+        // ES:DI is left alone for fixed disks (IO.SYS keeps a pointer there)
+        assert_eq!((cpu.cpu.es, cpu.cpu.di), (0x1234, 0x5678));
     }
 
     #[test]

@@ -396,6 +396,8 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#pcdos-ibm-pcxt) f
 - PC speaker audio output not implemented (PIT channel 2 tracks frequency/state but audio generation not connected to frontend)
 - No parallel ports. Serial ports have no parity/framing error injection
 - Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR. Not yet: hardware task switching, limit checks on ordinary memory operands, paging, virtual-8086 mode, 32-bit default segments, I/O permission bitmap, LOADALL
+- Hard disk CHS geometry is derived from the image (FAT BPB, partition table, else 63 sectors/16 heads, up to 1024 cylinders); CMOS reports it as drive type 47. INT 19h loads the boot sector from A: then C:
+- 80386 operand/address-size prefixes are incomplete (e.g. `MOV r32, imm32`, `0F 80-8F` Jcc near, most 0F instructions are 16-bit only); 386 drivers such as HIMEM.SYS crash
 - VGA (adapter type VGA) uses the planar `emu_core::vga` chip; horizontal pel panning, preset row scan and the monochrome underline are not rendered. The CGA and EGA adapter types still use a flat video buffer
 
 ## Performance
@@ -467,6 +469,7 @@ When adding PC features:
 - **IBM PS/2 Hardware Interface Technical Reference**: Keyboard/Auxiliary Device Controller (8042)
 - **Intel 80286 Programmer's Reference Manual** (1987) and **80386 Programmer's Reference Manual** (1986): protected mode, descriptors, gates, exceptions
 - **Ralf Brown's Interrupt List**: INT 15h AH=4Fh, BIOS data area, CMOS shutdown byte
+- **IBM PC/AT Technical Reference**: port 61h refresh-request toggle (bit 4), fixed-disk parameter table / CMOS type 47; Ralf Brown INT 13h AH=08h (ES:DI only for floppies), INT 19h bootstrap
 - **IBM VGA Technical Reference** (PS/2 Hardware Interface Technical Reference, Video Subsystem): registers, memory organization, BIOS mode parameter tables
 - **FreeVGA project** (http://www.osdever.net/FreeVGA/vga/vga.htm): sequencer, graphics controller, CRTC and attribute controller details
 - **Richard F. Ferraro, Programmer's Guide to the EGA, VGA and Super VGA Cards**: write/read modes, latches, default palettes

@@ -338,38 +338,13 @@ pub fn generate_minimal_bios(cpu_model: CpuModel) -> Vec<u8> {
         HLE_TRAP_OPCODE,
         TRAP_POST,
         0xFB, // STI - enable interrupts
-        // Check if boot sector is loaded by checking signature at 0x7C00 + 510
-        // We'll check if byte at 0x7DFE is 0x55 and 0x7DFF is 0xAA
-        0xBE,
-        0xFE,
-        0x7D, // MOV SI, 0x7DFE (offset of boot signature)
-        0x8A,
-        0x04, // MOV AL, [SI]
-        0x3C,
-        0x55, // CMP AL, 0x55
-        0x75,
-        0x10, // JNZ skip_boot (jump 16 bytes: 3+2+2+2+2+5)
-        0x8A,
-        0x44,
-        0x01, // MOV AL, [SI+1]
-        0x3C,
-        0xAA, // CMP AL, 0xAA
-        0x75,
-        0x09, // JNZ skip_boot (jump 9 bytes: 2+2+5)
-        // Boot signature valid - set DL to boot drive and jump to boot sector
-        0xB2,
-        0x00, // MOV DL, 0x00 (boot drive = floppy A:)
-        0xB6,
-        0x00, // MOV DH, 0x00 (clear DH as well for safety)
-        0xEA,
-        0x00,
-        0x7C,
-        0x00,
-        0x00, // JMP FAR 0x0000:0x7C00
-        // skip_boot: No valid boot sector - infinite loop (HLT)
-        // 0xF4,       // HLT
+        // Bootstrap: INT 19h reads the boot sector of the first bootable
+        // drive (boot priority) to 0000:7C00 and jumps there with DL = drive.
+        // It only returns when no drive is bootable.
+        0xCD,
+        0x19, // INT 19h
         0xEB,
-        0xFE, // JMP -2 (infinite loop - simpler than HLT)
+        0xFE, // JMP $ (no bootable disk)
     ];
     bios[0..init_code.len()].copy_from_slice(&init_code);
 
