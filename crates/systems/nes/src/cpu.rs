@@ -50,6 +50,15 @@ impl Memory6502 for NesMemory {
             Self::Bus(bus) => bus.write(addr, val),
         }
     }
+
+    const DUMMY_READS: bool = true;
+
+    fn peek(&self, addr: u16) -> u8 {
+        match self {
+            Self::Array(mem) => mem[addr as usize],
+            Self::Bus(bus) => bus.peek(addr),
+        }
+    }
 }
 
 /// NES CPU - wrapper around the reusable 6502 core

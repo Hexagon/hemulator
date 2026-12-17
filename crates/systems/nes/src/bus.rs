@@ -3,6 +3,7 @@ use crate::cartridge::Cartridge;
 use crate::mappers::Mapper;
 use crate::ppu::Ppu;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::types::Frame;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -59,7 +60,30 @@ pub struct NesBus {
     /// running during this stall. Without accounting for these cycles, the PPU
     /// falls ~4.5 scanlines behind the CPU every frame.
     pending_dma_cycles: Cell<u32>,
+    /// Number of CPU bus accesses performed so far in the current instruction.
+    /// Each 6502 bus access takes one CPU cycle, so this is the cycle index of
+    /// the access within the instruction (1-based after increment).
+    access_index: Cell<u32>,
+    /// PPU dots already run during the current instruction (catch-up).
+    ppu_dots_done: Cell<u32>,
+    /// NMI line level at the previous CPU-cycle sample (edge detector state).
+    nmi_prev_line: Cell<bool>,
+    /// NMI edge detected and not yet serviced by the CPU.
+    nmi_latched: Cell<bool>,
+    /// CPU cycle (1-based, within the current instruction) at whose end the
+    /// latched NMI edge was detected; `None` if detected before this instruction.
+    nmi_edge_cycle: Cell<Option<u32>>,
+    /// MMC2/MMC4 CHR latch update deferred from a read-path catch-up.
+    chr_update_pending: Cell<bool>,
+    /// MMC3 A12 edges synthesized this frame (stats).
+    pub(crate) a12_edges: Cell<u32>,
+    /// Framebuffer the PPU renders scanlines into.
+    pub(crate) frame: RefCell<Frame>,
 }
+
+/// PPU dots that elapse inside a CPU cycle before a register access is
+/// sampled. Tuned against blargg's ppu_vbl_nmi tests.
+const ACCESS_PHASE_DOTS: u32 = 2;
 
 impl NesBus {
     pub fn new(ppu: Ppu) -> Self {
@@ -76,6 +100,14 @@ impl NesBus {
             cpu_cycles: Cell::new(0),
             open_bus: Cell::new(0),
             pending_dma_cycles: Cell::new(0),
+            access_index: Cell::new(0),
+            ppu_dots_done: Cell::new(0),
+            nmi_prev_line: Cell::new(false),
+            nmi_latched: Cell::new(false),
+            nmi_edge_cycle: Cell::new(None),
+            chr_update_pending: Cell::new(false),
+            a12_edges: Cell::new(0),
+            frame: RefCell::new(Frame::new(256, 240)),
         }
     }
 
@@ -158,6 +190,110 @@ impl NesBus {
         self.cpu_cycles.set(current.wrapping_add(cycles as u64));
     }
 
+    /// Start a new CPU instruction: reset the per-instruction access counter.
+    #[inline]
+    pub fn begin_instruction(&self) {
+        self.access_index.set(0);
+        self.ppu_dots_done.set(0);
+        self.nmi_edge_cycle.set(None);
+    }
+
+    /// Advance the PPU by exactly one dot, rendering the scanline at its start
+    /// and synthesizing the MMC3 A12 clock.
+    #[inline]
+    fn ppu_dot(&self) {
+        let scanline = self.ppu.get_scanline();
+        let dot = self.ppu.get_dot();
+        let _ = self.ppu.tick();
+        let done = self.ppu_dots_done.get() + 1;
+        self.ppu_dots_done.set(done);
+        // The CPU's NMI edge detector samples the PPU's /NMI output once per
+        // CPU cycle (every 3 dots, aligned to the instruction start).
+        if done % 3 == 0 {
+            let line = self.ppu.nmi_line();
+            if line && !self.nmi_prev_line.get() && !self.nmi_latched.get() {
+                self.nmi_latched.set(true);
+                self.nmi_edge_cycle.set(Some(done / 3));
+            }
+            self.nmi_prev_line.set(line);
+        }
+        if scanline < 240 && dot == 0 {
+            self.ppu
+                .render_scanline(scanline as u32, &mut self.frame.borrow_mut());
+            self.chr_update_pending.set(true);
+            if (self.ppu.mask() & 0x18) != 0 {
+                if let Some(m) = &self.mapper {
+                    let mut m = m.borrow_mut();
+                    m.notify_a12(false);
+                    m.notify_a12(true);
+                }
+                self.a12_edges.set(self.a12_edges.get() + 1);
+            }
+        }
+    }
+
+    /// Run the PPU until `dots` dots have elapsed in the current instruction.
+    #[inline]
+    pub fn run_ppu_to(&self, dots: u32) {
+        while self.ppu_dots_done.get() < dots {
+            self.ppu_dot();
+        }
+    }
+
+    /// Run `dots` additional PPU dots (DMA stalls, interrupt sequences).
+    pub fn run_ppu_dots(&self, dots: u32) {
+        let target = self.ppu_dots_done.get() + dots;
+        self.run_ppu_to(target);
+    }
+
+    /// PPU dots run so far in the current instruction.
+    pub fn ppu_dots_done(&self) -> u32 {
+        self.ppu_dots_done.get()
+    }
+
+    /// Take a latched NMI if the CPU would service it after an instruction of
+    /// `cycles` cycles: the edge must have been detected by the end of the
+    /// penultimate cycle; a later edge is serviced after the next instruction.
+    pub fn take_nmi(&self, cycles: u32) -> bool {
+        if !self.nmi_latched.get() {
+            return false;
+        }
+        match self.nmi_edge_cycle.get() {
+            Some(c) if c + 1 > cycles => false,
+            _ => {
+                self.nmi_latched.set(false);
+                true
+            }
+        }
+    }
+
+    /// Count a CPU bus access; for PPU-visible accesses, bring the PPU up to
+    /// the exact cycle of the access first.
+    #[inline]
+    fn on_access(&self, addr: u16) {
+        let idx = self.access_index.get() + 1;
+        self.access_index.set(idx);
+        if (0x2000..=0x3FFF).contains(&addr) {
+            self.run_ppu_to((idx - 1) * 3 + ACCESS_PHASE_DOTS);
+        }
+    }
+
+    /// Read without counting a CPU bus access (instruction pre-decode).
+    /// Only used for program/zero-page bytes, which have no read side effects.
+    pub fn peek(&self, addr: u16) -> u8 {
+        let idx = self.access_index.get();
+        let v = self.read(addr);
+        self.access_index.set(idx);
+        v
+    }
+
+    /// Apply deferred mapper work that needs `&mut self` (MMC2/MMC4 CHR latches).
+    pub fn flush_deferred(&mut self) {
+        if self.chr_update_pending.replace(false) {
+            self.apply_mapper_chr_update();
+        }
+    }
+
     /// Consume and return any pending OAM DMA stall cycles.
     /// Returns 513 if a DMA was triggered this CPU step, 0 otherwise.
     pub fn take_pending_dma_cycles(&self) -> u32 {
@@ -170,6 +306,7 @@ impl NesBus {
 impl Bus for NesBus {
     #[inline]
     fn read(&self, addr: u16) -> u8 {
+        self.on_access(addr);
         let value = match addr {
             0x0000..=0x1FFF => {
                 // internal RAM mirrored
@@ -274,6 +411,7 @@ impl Bus for NesBus {
 
     #[inline]
     fn write(&mut self, addr: u16, val: u8) {
+        self.on_access(addr);
         match addr {
             0x0000..=0x1FFF => {
                 let a = (addr as usize) & 0x07FF;
@@ -292,6 +430,9 @@ impl Bus for NesBus {
                 self.ppu.write_register(reg, val);
             }
             0x4014 => {
+                if crate::ppu::DBG_ON.with(|d| d.get()) {
+                    eprintln!("DMA page {val:02X} sl={} dot={}", self.ppu.get_scanline(), self.ppu.get_dot());
+                }
                 // OAM DMA: copy page (val * 0x100) into PPU OAM
                 log(LogCategory::PPU, LogLevel::Debug, || {
                     format!("OAM DMA: copying page 0x{:02X}00", val)
@@ -300,9 +441,11 @@ impl Bus for NesBus {
                 // while also mutably borrowing `ppu`.
                 let base = (val as u16) << 8;
                 let mut buf = [0u8; 256];
+                let saved_index = self.access_index.get();
                 for i in 0..256u16 {
                     buf[i as usize] = self.read(base.wrapping_add(i));
                 }
+                self.access_index.set(saved_index);
                 self.ppu.dma_oam_from_slice(&buf);
                 // Signal 513 CPU stall cycles for the main loop to tick PPU/APU.
                 // Real hardware: 1 wait cycle + 256 alternating read/write = 513 cycles.
@@ -342,6 +485,10 @@ impl Bus for NesBus {
                 {
                     let off = (addr - 0x6000) as usize;
                     self.wram[off] = val;
+                } else if cfg!(test) {
+                    // Test-ROM harness: capture blargg-style $6000 status output
+                    // even on boards without WRAM (reads still return open bus).
+                    self.wram[(addr - 0x6000) as usize] = val;
                 }
                 // Otherwise ignore the write (no WRAM present)
             }
