@@ -301,6 +301,13 @@ impl<M: Memory6502> Cpu6502<M> {
         if (self.status & 0x04) != 0 {
             return;
         }
+        self.trigger_irq_unmasked();
+    }
+
+    /// Enter the IRQ sequence regardless of the current I flag. Used by systems
+    /// that poll the interrupt line themselves (the 6502 samples the I flag
+    /// before CLI/SEI/PLP take effect, so the caller decides).
+    pub fn trigger_irq_unmasked(&mut self) {
         // Push PC and status, then jump to IRQ/BRK vector at $FFFE.
         self.push_u16(self.pc);
         let mut s = self.status;
@@ -311,6 +318,31 @@ impl<M: Memory6502> Cpu6502<M> {
         let vector = self.read_u16(0xFFFE);
         self.pc = vector;
         self.cycles = self.cycles.wrapping_add(7);
+    }
+
+    #[inline(always)]
+    fn set_carry(&mut self, c: bool) {
+        if c {
+            self.status |= 0x01;
+        } else {
+            self.status &= !0x01;
+        }
+    }
+
+    /// Store used by the unofficial SHA/SHX/SHY/TAS opcodes: the value is
+    /// ANDed with (high byte of the base address + 1); on a page crossing the
+    /// high byte of the effective address is replaced by that value.
+    fn sh_store(&mut self, base: u16, index: u8, v: u8) {
+        let addr = base.wrapping_add(index as u16);
+        let hi = (base >> 8) as u8;
+        let val = v & hi.wrapping_add(1);
+        self.dummy_read_indexed(base, addr, true);
+        let target = if (base & 0xFF00) != (addr & 0xFF00) {
+            ((val as u16) << 8) | (addr & 0x00FF)
+        } else {
+            addr
+        };
+        self.write(target, val);
     }
 
     #[inline(always)]
@@ -2465,6 +2497,113 @@ impl<M: Memory6502> Cpu6502<M> {
                 8
             }
 
+            // ---- Unofficial immediate-mode opcodes ----
+            0xEB => {
+                // SBC #imm (alias of $E9)
+                let m = self.fetch_u8();
+                self.adc(!m);
+                2
+            }
+            0x0B | 0x2B => {
+                // ANC #imm: AND, then C = N
+                let m = self.fetch_u8();
+                self.a &= m;
+                self.set_zero_and_negative(self.a);
+                self.set_carry(self.a & 0x80 != 0);
+                2
+            }
+            0x4B => {
+                // ALR #imm: AND then LSR A
+                let m = self.fetch_u8();
+                let v = self.a & m;
+                self.set_carry(v & 1 != 0);
+                self.a = v >> 1;
+                self.set_zero_and_negative(self.a);
+                2
+            }
+            0x6B => {
+                // ARR #imm: AND then ROR A, with C = bit 6, V = bit 6 ^ bit 5
+                let m = self.fetch_u8();
+                let v = self.a & m;
+                let c_in = (self.status & 0x01) << 7;
+                self.a = (v >> 1) | c_in;
+                self.set_zero_and_negative(self.a);
+                let b6 = (self.a >> 6) & 1;
+                let b5 = (self.a >> 5) & 1;
+                self.set_carry(b6 != 0);
+                if (b6 ^ b5) != 0 {
+                    self.status |= 0x40;
+                } else {
+                    self.status &= !0x40;
+                }
+                2
+            }
+            0x8B => {
+                // XAA/ANE #imm (unstable; common magic constant $EE)
+                let m = self.fetch_u8();
+                self.a = (self.a | 0xEE) & self.x & m;
+                self.set_zero_and_negative(self.a);
+                2
+            }
+            0xCB => {
+                // AXS/SBX #imm: X = (A & X) - imm, C = no borrow
+                let m = self.fetch_u8();
+                let ax = self.a & self.x;
+                self.set_carry(ax >= m);
+                self.x = ax.wrapping_sub(m);
+                self.set_zero_and_negative(self.x);
+                2
+            }
+            0xBB => {
+                // LAS abs,Y: A = X = SP = M & SP
+                let (addr, _) = self.addr_absolute_y_page();
+                let v = self.read(addr) & self.sp;
+                self.a = v;
+                self.x = v;
+                self.sp = v;
+                self.set_zero_and_negative(v);
+                4
+            }
+            // ---- Unofficial "SH*" stores: value & (high byte of base + 1) ----
+            0x93 => {
+                // SHA (zp),Y
+                let zp = self.fetch_u8();
+                let lo = self.read(zp as u16) as u16;
+                let hi = self.read(zp.wrapping_add(1) as u16) as u16;
+                let base = (hi << 8) | lo;
+                let v = self.a & self.x;
+                self.sh_store(base, self.y, v);
+                6
+            }
+            0x9F => {
+                // SHA abs,Y
+                let base = self.fetch_u16();
+                let v = self.a & self.x;
+                self.sh_store(base, self.y, v);
+                5
+            }
+            0x9B => {
+                // TAS/SHS abs,Y: SP = A & X, store SP & (H+1)
+                let base = self.fetch_u16();
+                self.sp = self.a & self.x;
+                let v = self.sp;
+                self.sh_store(base, self.y, v);
+                5
+            }
+            0x9C => {
+                // SHY abs,X
+                let base = self.fetch_u16();
+                let v = self.y;
+                self.sh_store(base, self.x, v);
+                5
+            }
+            0x9E => {
+                // SHX abs,Y
+                let base = self.fetch_u16();
+                let v = self.x;
+                self.sh_store(base, self.y, v);
+                5
+            }
             // Unofficial multi-byte NOPs (DOP/TOP): skip their operand bytes.
             0x04 | 0x44 | 0x64 | 0x14 | 0x34 | 0x54 | 0x74 | 0xD4 | 0xF4 | 0x80 | 0x82
             | 0x89 | 0xC2 | 0xE2 => {

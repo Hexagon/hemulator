@@ -286,6 +286,8 @@ pub struct Ppu {
     /// Resolved to a colour per dot in [`Ppu::output_pixel`], so mid-scanline
     /// palette writes and rendering toggles show up where they happen.
     line_index: RefCell<[u8; 256]>,
+    /// Dot on the current scanline at which sprite overflow will be set.
+    sprite_overflow_pending: Cell<Option<u16>>,
 }
 
 impl fmt::Debug for Ppu {
@@ -351,6 +353,7 @@ impl Ppu {
             sprite_0_hit_fired_at: Cell::new(None),
             suppress_vbl: Cell::new(false),
             line_index: RefCell::new([0; 256]),
+            sprite_overflow_pending: Cell::new(None),
         }
     }
 
@@ -993,58 +996,50 @@ impl Ppu {
     /// - NESdev wiki: https://www.nesdev.org/wiki/PPU_sprite_evaluation
     /// - PPUSTATUS register: https://www.nesdev.org/wiki/PPU_registers#PPUSTATUS
     fn evaluate_sprites_for_scanline(&self, scanline: u32) {
-        let sprite_size_16 = (self.ctrl & 0x20) != 0;
-        let sprite_height = if sprite_size_16 { 16 } else { 8 };
+        if let Some(dot) = self.sprite_overflow_dot(scanline) {
+            let _ = dot;
+            self.sprite_overflow.set(true);
+        }
+    }
 
-        let mut n = 0u8; // Sprite index in primary OAM (0-63)
-        let mut m = 0u8; // Byte within sprite (0-3: Y, tile, attr, X)
-        let mut sprites_found = 0;
+    /// Run sprite evaluation for `scanline` (which selects sprites for the
+    /// *next* line) and return the dot at which the overflow flag gets set, if
+    /// it does. Evaluation runs on dots 65-256: an out-of-range sprite costs 2
+    /// dots, an in-range one 8 (Y check + 3 byte copies). After 8 sprites are
+    /// found, the hardware's buggy search (n and m both increment) continues.
+    fn sprite_overflow_dot(&self, scanline: u32) -> Option<u16> {
+        let sprite_height: i16 = if (self.ctrl & 0x20) != 0 { 16 } else { 8 };
+        let in_range = |y: u8| {
+            let row = scanline as i16 - y as i16;
+            (0..sprite_height).contains(&row)
+        };
 
-        // Phase 1: Find first 8 sprites on this scanline
-        while n < 64 && sprites_found < 8 {
-            let oam_index = (n as usize) * 4;
-            let y_pos = self.oam[oam_index] as i16 + 1;
-            let row = (scanline as i16) - y_pos;
-
-            if row >= 0 && row < sprite_height {
-                sprites_found += 1;
+        let mut t: u16 = 65;
+        let mut n = 0usize;
+        let mut found = 0;
+        while n < 64 && found < 8 {
+            if in_range(self.oam[n * 4]) {
+                found += 1;
+                t += 8;
+            } else {
+                t += 2;
             }
             n += 1;
         }
-
-        // Phase 2: Check for sprite overflow (sprites 9-64)
-        // This is where the hardware bug occurs
-        if sprites_found >= 8 {
-            while n < 64 {
-                // HARDWARE BUG: We check the m-th byte instead of always checking Y (byte 0)
-                let oam_index = (n as usize) * 4 + (m as usize);
-
-                // Bounds check - OAM is only 256 bytes
-                if oam_index >= 256 {
-                    break;
-                }
-
-                let y_pos = self.oam[oam_index] as i16 + 1;
-                let row = (scanline as i16) - y_pos;
-
-                // If this matches (even though we might be checking the wrong byte)
-                if row >= 0 && row < sprite_height {
-                    // Set overflow flag
-                    self.sprite_overflow.set(true);
-
-                    // HARDWARE BUG: Increment BOTH n and m instead of just n
-                    // This causes m to increment when it shouldn't, leading to checking wrong bytes
-                    // NOTE: We continue checking remaining sprites, not break immediately
-                    n += 1;
-                    m = (m + 1) & 3; // Wrap m from 3 to 0
-                } else {
-                    // No match - increment n and m
-                    // HARDWARE BUG: m should be reset to 0, but hardware increments it instead
-                    n += 1;
-                    m = (m + 1) & 3; // Wrap m from 3 to 0
-                }
-            }
+        if found < 8 {
+            return None;
         }
+        let mut m = 0usize;
+        while n < 64 && t <= 256 {
+            if in_range(self.oam[n * 4 + m]) {
+                return Some(t);
+            }
+            // Hardware bug: m increments along with n on a miss.
+            n += 1;
+            m = (m + 1) & 3;
+            t += 2;
+        }
+        None
     }
 
     fn read_vram(&self, addr: u16) -> u8 {
@@ -1830,11 +1825,21 @@ impl Ppu {
         // Sprite evaluation happens during dots 65-256 of visible scanlines (0-239)
         // The overflow flag is set when the 9th sprite is found, around dot 192-256
         // We check at dot 192 which approximates when the 9th sprite would be detected
-        if scanline < 240 && dot == 192 {
-            // Only evaluate if sprites are enabled
-            let sprites_enabled = (self.mask & 0x10) != 0;
-            if sprites_enabled {
-                self.evaluate_sprites_for_scanline(scanline as u32);
+        if scanline < 240 && dot == 65 {
+            // Evaluation runs whenever rendering (BG or sprites) is enabled.
+            if (self.mask & 0x18) != 0 {
+                self.sprite_overflow_pending
+                    .set(self.sprite_overflow_dot(scanline as u32));
+            } else {
+                self.sprite_overflow_pending.set(None);
+            }
+        }
+        if let Some(d) = self.sprite_overflow_pending.get() {
+            if scanline < 240 && dot >= d {
+                self.sprite_overflow_pending.set(None);
+                if (self.mask & 0x18) != 0 {
+                    self.sprite_overflow.set(true);
+                }
             }
         }
 

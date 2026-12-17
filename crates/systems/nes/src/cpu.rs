@@ -113,6 +113,11 @@ impl NesCpu {
         self.cpu.trigger_irq();
     }
 
+    /// Trigger IRQ without checking the I flag (caller already polled it).
+    pub fn trigger_irq_unmasked(&mut self) {
+        self.cpu.trigger_irq_unmasked();
+    }
+
     // Public accessors for CPU state (used by NES system)
     pub fn a(&self) -> u8 {
         self.cpu.a

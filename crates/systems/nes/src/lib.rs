@@ -657,6 +657,10 @@ impl System for NesSystem {
             }
 
             let pc_before = self.cpu.pc();
+            // The 6502 polls IRQ during an instruction's last cycle using the I
+            // flag as it was *before* CLI/SEI/PLP change it.
+            let i_flag_before = self.cpu.status() & 0x04 != 0;
+            let opcode = self.cpu.bus().map(|b| b.peek(pc_before)).unwrap_or(0);
             if let Some(b) = self.cpu.bus() {
                 b.begin_instruction();
             }
@@ -723,7 +727,15 @@ impl System for NesSystem {
             b.add_cycles(total_cycles);
             b.run_apu_to(total_cycles);
 
-            if b.take_irq_pending() {
+            let irq_masked = if matches!(opcode, 0x58 | 0x78 | 0x28) {
+                i_flag_before
+            } else {
+                self.cpu.status() & 0x04 != 0
+            };
+            let Some(b) = self.cpu.bus_mut() else {
+                break;
+            };
+            if b.take_irq_pending() && !irq_masked {
                 irq_to_fire = true;
             }
             if b.take_nmi(used) {
@@ -737,7 +749,7 @@ impl System for NesSystem {
                 if nmi_to_fire {
                     self.cpu.trigger_nmi();
                 } else {
-                    self.cpu.trigger_irq();
+                    self.cpu.trigger_irq_unmasked();
                 }
                 let int_cycles = (self.cpu.cycles().wrapping_sub(cycles_before)) as u32;
                 if int_cycles > 0 {
