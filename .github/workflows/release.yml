@@ -1,82 +1,176 @@
 name: Release
 
+# Start a release in one of two ways:
+#   1. Actions -> Release -> "Run workflow", enter a version (e.g. 0.0.40 or 0.0.40-1).
+#      The workflow creates the tag v<version> on the selected branch.
+#   2. Push a tag: git tag v0.0.40 && git push origin v0.0.40
+#
+# The workflow then:
+#   - creates a draft GitHub release with auto-generated release notes
+#     (grouped according to .github/release.yml),
+#   - builds Windows, Linux (x86_64, i686, aarch64) and .deb packages and attaches them,
+#   - publishes the release once every build has succeeded,
+#   - prepends the release notes to CHANGELOG.md on main.
+#
+# Versions containing "-" (e.g. 0.0.40-1) are published as pre-releases.
+
 on:
-  release:
-    types: [created]
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version without "v" prefix, e.g. 0.0.40 or 0.0.40-1'
+        required: true
+        type: string
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
+  prepare:
+    name: Prepare release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Resolve version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            VERSION="${INPUT_VERSION#v}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "::error::Invalid version '$VERSION'. Expected semver like 0.0.40 or 0.0.40-1."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Create tag (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::Tag $TAG already exists."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+
+      - name: Create draft release with generated notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists, reusing it."
+            exit 0
+          fi
+          FLAGS=""
+          case "$TAG" in *-*) FLAGS="--prerelease" ;; esac
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --draft --verify-tag --generate-notes --title "$TAG" $FLAGS
+
   build-windows:
-    name: Build Windows
+    name: Build Windows (${{ matrix.target.arch }})
+    needs: prepare
     runs-on: windows-latest
     permissions:
       contents: write
     strategy:
+      fail-fast: true
       matrix:
         target:
           - arch: x86_64
             rust_target: x86_64-pc-windows-msvc
           - arch: i686
             rust_target: i686-pc-windows-msvc
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
 
       - name: Install Rust toolchain
-        uses: actions-rs/toolchain@v1
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
-          profile: minimal
-          override: true
-          target: ${{ matrix.target.rust_target }}
+          targets: ${{ matrix.target.rust_target }}
+
+      - name: Set crate version from tag
+        shell: bash
+        run: sed -i "0,/^version = .*/s//version = \"$VERSION\"/" crates/frontend/gui/Cargo.toml
 
       - name: Build release binary
         run: cargo build --release -p emu_gui --target ${{ matrix.target.rust_target }}
 
-      - name: Create release package
-        shell: bash
-        run: |
-          mkdir -p release-package
-          cp target/${{ matrix.target.rust_target }}/release/hemu.exe release-package/
-          cp target/${{ matrix.target.rust_target }}/release/SDL2.dll release-package/
-          cp LICENSE release-package/
-          cp README.md release-package/
-
-      - name: Create zip archive
+      - name: Package
         shell: pwsh
         run: |
-          $version = "${{ github.event.release.tag_name }}"
-          Compress-Archive -Path release-package/* -DestinationPath "hemu-$version-windows-${{ matrix.target.arch }}.zip"
+          New-Item -ItemType Directory -Force release-package | Out-Null
+          Copy-Item target/${{ matrix.target.rust_target }}/release/hemu.exe release-package/
+          Copy-Item target/${{ matrix.target.rust_target }}/release/SDL2.dll release-package/
+          Copy-Item LICENSE, README.md release-package/
+          Compress-Archive -Path release-package/* -DestinationPath "hemu-$env:TAG-windows-${{ matrix.target.arch }}.zip"
 
       - name: Upload release asset
-        uses: actions/upload-release-asset@v1
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ github.event.release.upload_url }}
-          asset_path: ./hemu-${{ github.event.release.tag_name }}-windows-${{ matrix.target.arch }}.zip
-          asset_name: hemu-${{ github.event.release.tag_name }}-windows-${{ matrix.target.arch }}.zip
-          asset_content_type: application/zip
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "hemu-$TAG-windows-${{ matrix.target.arch }}.zip" --clobber --repo "$GITHUB_REPOSITORY"
 
   build-linux:
-    name: Build Linux
-    runs-on: ubuntu-latest
+    name: Build Linux (${{ matrix.target.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.target.runner }}
     permissions:
       contents: write
     strategy:
+      fail-fast: true
       matrix:
         target:
           - arch: x86_64
             rust_target: x86_64-unknown-linux-gnu
             deb_arch: amd64
+            runner: ubuntu-latest
           - arch: i686
             rust_target: i686-unknown-linux-gnu
             deb_arch: i386
+            runner: ubuntu-latest
+          - arch: aarch64
+            rust_target: aarch64-unknown-linux-gnu
+            deb_arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
 
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev pkg-config
+          sudo apt-get install -y libasound2-dev libwayland-dev pkg-config cmake
 
       - name: Install 32-bit dependencies
         if: matrix.target.arch == 'i686'
@@ -86,12 +180,12 @@ jobs:
           sudo apt-get install -y gcc-multilib g++-multilib libasound2-dev:i386
 
       - name: Install Rust toolchain
-        uses: actions-rs/toolchain@v1
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
-          profile: minimal
-          override: true
-          target: ${{ matrix.target.rust_target }}
+          targets: ${{ matrix.target.rust_target }}
+
+      - name: Set crate version from tag
+        run: sed -i "0,/^version = .*/s//version = \"$VERSION\"/" crates/frontend/gui/Cargo.toml
 
       - name: Build release binary
         run: cargo build --release -p emu_gui --target ${{ matrix.target.rust_target }}
@@ -99,87 +193,82 @@ jobs:
           PKG_CONFIG_ALLOW_CROSS: ${{ matrix.target.arch == 'i686' && '1' || '' }}
           PKG_CONFIG_PATH: ${{ matrix.target.arch == 'i686' && '/usr/lib/i386-linux-gnu/pkgconfig' || '' }}
 
-      - name: Create release package (tarball)
+      - name: Package tarball
         run: |
+          BIN=target/${{ matrix.target.rust_target }}/release/hemu
+          strip "$BIN"
           mkdir -p release-package
-          cp target/${{ matrix.target.rust_target }}/release/hemu release-package/
-          cp LICENSE release-package/
-          cp README.md release-package/
-          tar -czf hemu-${{ github.event.release.tag_name }}-linux-${{ matrix.target.arch }}.tar.gz -C release-package .
+          cp "$BIN" LICENSE README.md release-package/
+          tar -czf "hemu-$TAG-linux-${{ matrix.target.arch }}.tar.gz" -C release-package .
 
-      - name: Upload tarball release asset
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ github.event.release.upload_url }}
-          asset_path: ./hemu-${{ github.event.release.tag_name }}-linux-${{ matrix.target.arch }}.tar.gz
-          asset_name: hemu-${{ github.event.release.tag_name }}-linux-${{ matrix.target.arch }}.tar.gz
-          asset_content_type: application/gzip
-
-      - name: Strip binary for deb package
-        run: strip target/${{ matrix.target.rust_target }}/release/hemu
-
-      - name: Create Debian package structure
+      - name: Package .deb
         run: |
-          VERSION="${{ github.event.release.tag_name }}"
-          VERSION_NUM="${VERSION#v}"  # Remove 'v' prefix if present
-          
-          mkdir -p deb-package/DEBIAN
-          mkdir -p deb-package/usr/bin
-          mkdir -p deb-package/usr/share/doc/hemu
-          mkdir -p deb-package/usr/share/licenses/hemu
-          
-          # Copy binary
-          cp target/${{ matrix.target.rust_target }}/release/hemu deb-package/usr/bin/
-          
-          # Copy documentation
+          DEB_ARCH=${{ matrix.target.deb_arch }}
+          mkdir -p deb-package/DEBIAN deb-package/usr/bin deb-package/usr/share/doc/hemu deb-package/usr/share/licenses/hemu
+          install -m 755 target/${{ matrix.target.rust_target }}/release/hemu deb-package/usr/bin/hemu
           cp README.md deb-package/usr/share/doc/hemu/
           cp LICENSE deb-package/usr/share/licenses/hemu/
-          
-          # Create control file
           cat > deb-package/DEBIAN/control << EOF
           Package: hemu
-          Version: ${VERSION_NUM}
+          Version: ${VERSION}
           Section: games
           Priority: optional
-          Architecture: ${{ matrix.target.deb_arch }}
-          Depends: libasound2 (>= 1.0.16)
+          Architecture: ${DEB_ARCH}
+          Depends: libasound2 (>= 1.0.16) | libasound2t64
           Maintainer: Hexagon <419737+Hexagon@users.noreply.github.com>
           Description: Multi-system console emulator
            A cross-platform, multi-system console emulator written in Rust,
-           focusing on NES and Game Boy emulation with comprehensive save
-           state management and customizable controls.
-           .
-           Supports 86% of NES games through 9 mapper implementations.
+           supporting NES, Game Boy/Color, SNES, N64, Sega, Atari, PC and more.
           Homepage: https://github.com/Hexagon/hemulator
           EOF
-          
-          # Create postinst script for desktop integration (optional)
-          cat > deb-package/DEBIAN/postinst << 'EOF'
-          #!/bin/sh
-          set -e
-          
-          # Set executable permissions
-          chmod +x /usr/bin/hemu
-          
-          exit 0
-          EOF
-          
-          chmod 755 deb-package/DEBIAN/postinst
-          
-          # Build the package
-          dpkg-deb --build deb-package "hemu_${VERSION_NUM}_${{ matrix.target.deb_arch }}.deb"
-          
-          # Save version for next step
-          echo "DEB_VERSION=${VERSION_NUM}" >> $GITHUB_ENV
+          dpkg-deb --root-owner-group --build deb-package "hemu_${VERSION}_${DEB_ARCH}.deb"
 
-      - name: Upload deb release asset
-        uses: actions/upload-release-asset@v1
+      - name: Upload release assets
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" \
+            "hemu-$TAG-linux-${{ matrix.target.arch }}.tar.gz" \
+            "hemu_${VERSION}_${{ matrix.target.deb_arch }}.deb"
+
+  publish:
+    name: Publish release and update changelog
+    needs: [prepare, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$TAG" --draft=false --repo "$GITHUB_REPOSITORY"
+
+      - uses: actions/checkout@v6
         with:
-          upload_url: ${{ github.event.release.upload_url }}
-          asset_path: ./hemu_${{ env.DEB_VERSION }}_${{ matrix.target.deb_arch }}.deb
-          asset_name: hemu_${{ env.DEB_VERSION }}_${{ matrix.target.deb_arch }}.deb
-          asset_content_type: application/vnd.debian.binary-package
+          ref: main
+
+      - name: Update CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DATE=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json publishedAt -q '.publishedAt[0:10]')
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body > notes.md
+          python3 .github/scripts/update_changelog.py CHANGELOG.md "$TAG" "$DATE" notes.md
+          rm notes.md
+
+          if git diff --quiet; then
+            echo "CHANGELOG.md already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          git commit -m "docs(changelog): add $TAG [skip ci]"
+          for i in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            git pull --rebase origin main
+          done
+          echo "::error::Failed to push CHANGELOG.md update"
+          exit 1
