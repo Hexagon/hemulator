@@ -35,6 +35,67 @@ fn parse_bpb(disk_image: &[u8]) -> Option<(u8, u8)> {
     Some((spt as u8, heads as u8))
 }
 
+/// Geometry (cylinders, sectors per track, heads) of a disk image.
+///
+/// Floppies: the boot sector BPB, else the standard format of that size.
+/// Hard disks: a FAT boot sector at LBA 0 ("superfloppy" image), else the
+/// end CHS of the partition table entries (how FDISK left the disk), else a
+/// translated geometry of 16 heads and 63 sectors per track (the usual BIOS
+/// choice for blank disks). Cylinders follow from the image size.
+pub fn disk_geometry(drive: u8, image: &[u8]) -> (u16, u8, u8) {
+    let len = image.len() as u64;
+    let (spt, heads) = if drive < 0x80 {
+        parse_bpb(image).unwrap_or(match len {
+            368_640 => (9, 2),
+            737_280 => (9, 2),
+            1_228_800 => (15, 2),
+            2_949_120 => (36, 2),
+            _ => (18, 2),
+        })
+    } else {
+        fat_boot_sector_geometry(image)
+            .or_else(|| partition_table_geometry(image))
+            .unwrap_or((63, 16))
+    };
+    let per_cylinder = spt as u64 * heads as u64 * 512;
+    let cylinders = (len / per_cylinder).clamp(1, 1024) as u16;
+    (cylinders, spt, heads)
+}
+
+/// Geometry from a FAT boot sector at LBA 0 (no partition table)
+fn fat_boot_sector_geometry(image: &[u8]) -> Option<(u8, u8)> {
+    if image.len() < 512 || image[510] != 0x55 || image[511] != 0xAA {
+        return None;
+    }
+    let bytes_per_sector = u16::from_le_bytes([image[0x0B], image[0x0C]]);
+    let jump = image[0] == 0xEB || image[0] == 0xE9;
+    if !jump || bytes_per_sector != 512 || image[0x15] < 0xF0 {
+        return None;
+    }
+    parse_bpb(image)
+}
+
+/// Geometry from the ending CHS of the MBR partition entries
+fn partition_table_geometry(image: &[u8]) -> Option<(u8, u8)> {
+    if image.len() < 512 || image[510] != 0x55 || image[511] != 0xAA {
+        return None;
+    }
+    let mut best: Option<(u8, u8)> = None;
+    for entry in image[0x1BE..0x1FE].chunks(16) {
+        if entry[4] == 0 {
+            continue;
+        }
+        let end_head = entry[5];
+        let end_sector = entry[6] & 0x3F;
+        if end_sector == 0 {
+            continue;
+        }
+        let geom = (end_sector, end_head.saturating_add(1));
+        best = Some(best.map_or(geom, |b: (u8, u8)| (b.0.max(geom.0), b.1.max(geom.1))));
+    }
+    best
+}
+
 /// Disk request parameters
 #[allow(dead_code)]
 pub struct DiskRequest {
@@ -93,13 +154,7 @@ impl DiskController {
         };
 
         // Determine disk geometry: try to parse BPB, fall back to defaults
-        let (sectors_per_track, heads) = if request.drive < 0x80 {
-            // Floppy: try to parse BPB from boot sector
-            parse_bpb(disk_image).unwrap_or((18, 2)) // Default to 1.44MB if BPB invalid
-        } else {
-            // Hard drive: try to parse BPB, fall back to 10MB format
-            parse_bpb(disk_image).unwrap_or((17, 4))
-        };
+        let (_, sectors_per_track, heads) = disk_geometry(request.drive, disk_image);
 
         // Validate CHS parameters before calculating LBA
         // Sector numbering is 1-based (1 to sectors_per_track)
@@ -224,13 +279,7 @@ impl DiskController {
         };
 
         // Determine disk geometry: try to parse BPB, fall back to defaults
-        let (sectors_per_track, heads) = if request.drive < 0x80 {
-            // Floppy: try to parse BPB from boot sector
-            parse_bpb(disk_image).unwrap_or((18, 2)) // Default to 1.44MB if BPB invalid
-        } else {
-            // Hard drive: try to parse BPB, fall back to 10MB format
-            parse_bpb(disk_image).unwrap_or((17, 4))
-        };
+        let (_, sectors_per_track, heads) = disk_geometry(request.drive, disk_image);
 
         // Validate CHS parameters (same as read_sectors)
         let using_linear_addressing = request.cylinder == 0
@@ -380,16 +429,15 @@ impl DiskController {
     ///
     /// Returns: (cylinders, sectors_per_track, heads) or None if invalid drive
     #[allow(dead_code)]
-    pub fn get_drive_params(drive: u8) -> Option<(u16, u8, u8)> {
-        if drive < 0x80 {
-            // Floppy drive - 1.44MB format
-            Some((80, 18, 2))
-        } else if drive == 0x80 {
-            // Hard drive C: - 10MB
-            Some((306, 17, 4))
-        } else {
-            None
+    pub fn get_drive_params(drive: u8, image: Option<&[u8]>) -> Option<(u16, u8, u8)> {
+        if drive > 0x80 {
+            return None;
         }
+        Some(match image {
+            Some(img) => disk_geometry(drive, img),
+            None if drive < 0x80 => (80, 18, 2),
+            None => (306, 17, 4),
+        })
     }
 }
 
@@ -601,7 +649,7 @@ mod tests {
 
     #[test]
     fn test_get_floppy_params() {
-        let params = DiskController::get_drive_params(0x00);
+        let params = DiskController::get_drive_params(0x00, None);
         assert!(params.is_some());
 
         let (cylinders, sectors, heads) = params.unwrap();
@@ -612,7 +660,7 @@ mod tests {
 
     #[test]
     fn test_get_hard_drive_params() {
-        let params = DiskController::get_drive_params(0x80);
+        let params = DiskController::get_drive_params(0x80, None);
         assert!(params.is_some());
 
         let (cylinders, sectors, heads) = params.unwrap();
@@ -853,5 +901,34 @@ mod tests {
         // Verify written to LBA 19 (offset 19 * 512 = 9728)
         assert_eq!(disk_image[9728], 0);
         assert_eq!(disk_image[9728 + 255], 255);
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+
+    #[test]
+    fn blank_hard_disk_uses_16_heads_63_sectors() {
+        let img = vec![0u8; 16 * 63 * 512 * 100];
+        assert_eq!(disk_geometry(0x80, &img), (100, 63, 16));
+    }
+
+    #[test]
+    fn partitioned_hard_disk_uses_partition_chs() {
+        let mut img = vec![0u8; 4 * 17 * 512 * 306];
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        // Partition 1: type 06, end head 3, end sector 17
+        img[0x1BE + 4] = 0x06;
+        img[0x1BE + 5] = 3;
+        img[0x1BE + 6] = 17 | 0xC0;
+        assert_eq!(disk_geometry(0x80, &img), (306, 17, 4));
+    }
+
+    #[test]
+    fn floppy_geometry_from_size_without_bpb() {
+        assert_eq!(disk_geometry(0x00, &vec![0u8; 737_280]), (80, 9, 2));
+        assert_eq!(disk_geometry(0x00, &vec![0u8; 1_474_560]), (80, 18, 2));
     }
 }

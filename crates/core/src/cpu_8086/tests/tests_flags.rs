@@ -318,3 +318,29 @@ fn test_update_flags_32_positive() {
     assert!(!cpu.get_flag(FLAG_ZF), "ZF should not be set");
     assert!(!cpu.get_flag(FLAG_SF), "SF should not be set for positive");
 }
+
+#[test]
+fn test_lahf_replaces_ah_and_keeps_al() {
+    let mem = ArrayMemory::new();
+    let mut cpu = Cpu8086::new(mem);
+    cpu.memory.load_program(0xFFFF0, &[0x9F]); // LAHF
+    cpu.ip = 0x0000;
+    cpu.cs = 0xFFFF;
+    cpu.ax = 0x1234_FF5A;
+    cpu.flags = 0x0002 | FLAG_ZF as u32 | FLAG_CF as u32;
+    cpu.step();
+    assert_eq!(cpu.ax, 0x1234_435A);
+}
+
+#[test]
+fn test_sahf_loads_only_arithmetic_flags() {
+    let mem = ArrayMemory::new();
+    let mut cpu = Cpu8086::new(mem);
+    cpu.memory.load_program(0xFFFF0, &[0x9E]); // SAHF
+    cpu.ip = 0x0000;
+    cpu.cs = 0xFFFF;
+    cpu.ax = 0xFF00;
+    cpu.flags = 0x0202; // IF set
+    cpu.step();
+    assert_eq!(cpu.flags, 0x02D7);
+}
