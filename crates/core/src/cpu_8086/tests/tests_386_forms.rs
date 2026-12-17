@@ -206,3 +206,24 @@ fn undefined_0f_opcode_raises_ud() {
     // Return address points at the faulting instruction
     assert_eq!(cpu.memory.read(0x7FFA), 0x00);
 }
+
+#[test]
+fn group5_with_32bit_operands() {
+    // PUSH dword [0x300]; INC dword [0x300]; CALL EAX
+    let mut cpu = cpu_with(&[
+        0x66, 0xFF, 0x36, 0x00, 0x03, 0x66, 0xFF, 0x06, 0x00, 0x03, 0x66, 0xFF, 0xD0,
+    ]);
+    for (i, b) in [0xFFu8, 0xFF, 0x00, 0x10].iter().enumerate() {
+        cpu.memory.write(0x300 + i as u32, *b);
+    }
+    cpu.ax = 0x40;
+    cpu.step();
+    assert_eq!(cpu.sp, 0x7FFC);
+    assert_eq!(cpu.read_u32(0, 0x7FFC), 0x1000_FFFF);
+    cpu.step();
+    assert_eq!(cpu.read_u32(0, 0x300), 0x1001_0000);
+    cpu.step();
+    assert_eq!(cpu.ip, 0x40);
+    assert_eq!(cpu.sp, 0x7FF8);
+    assert_eq!(cpu.read_u32(0, 0x7FF8), 13);
+}

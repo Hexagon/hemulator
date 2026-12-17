@@ -375,6 +375,52 @@ impl<M: Memory8086> Cpu8086<M> {
                     4
                 }
             }
+            // Group 5 with 32-bit operands: INC/DEC/CALL/JMP/PUSH r/m32
+            // (far CALL/JMP m16:32 are handled by the main decoder)
+            0xFF if op32 => {
+                let modrm = self.fetch_u8();
+                let (modbits, reg, rm) = Self::decode_modrm(modrm);
+                match reg {
+                    3 | 5 => {
+                        // Far forms: let the main decoder re-read ModR/M
+                        self.ip = self.ip.wrapping_sub(1) & 0xFFFF;
+                        return None;
+                    }
+                    0 | 1 => {
+                        let (v, seg, off) = self.read_rmw32(modbits, rm);
+                        let cf = self.get_flag(FLAG_CF);
+                        let r = if reg == 0 {
+                            self.alu32(ALU_ADD, v, 1)
+                        } else {
+                            self.alu32(ALU_SUB, v, 1)
+                        };
+                        // INC/DEC leave CF alone
+                        self.set_flag(FLAG_CF, cf);
+                        self.write_rmw32(modbits, rm, r, seg, off);
+                        2
+                    }
+                    2 => {
+                        let target = self.read_rm32(modbits, rm);
+                        self.push_u32(self.ip);
+                        self.ip = target & 0xFFFF;
+                        7
+                    }
+                    4 => {
+                        let target = self.read_rm32(modbits, rm);
+                        self.ip = target & 0xFFFF;
+                        7
+                    }
+                    6 => {
+                        let v = self.read_rm32(modbits, rm);
+                        self.push_u32(v);
+                        5
+                    }
+                    _ => {
+                        self.raise_ud();
+                        2
+                    }
+                }
+            }
             // Group 3: TEST/NOT/NEG/MUL/IMUL/DIV/IDIV r/m32
             0xF7 if op32 => {
                 let modrm = self.fetch_u8();
