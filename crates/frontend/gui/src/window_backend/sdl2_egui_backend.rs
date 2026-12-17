@@ -379,6 +379,15 @@ pub struct Sdl2EguiBackend {
     sdl2_scancodes_pressed: Vec<sdl2::keyboard::Scancode>,
     sdl2_scancodes_released: Vec<sdl2::keyboard::Scancode>,
 
+    // Captured mouse (relative mode) for emulated mice
+    mouse_captured: bool,
+    /// Relative motion collected since the last `take_mouse_motion`
+    mouse_motion: (i32, i32),
+    /// Left, right, middle button state while captured
+    mouse_buttons: [bool; 3],
+    /// Set when the user released the capture (Ctrl+F10 or focus loss)
+    mouse_release_requested: bool,
+
     // Gamepad/joystick state
     /// Connected game controllers (indexed by SDL instance ID)
     game_controllers: HashMap<u32, GameController>,
@@ -530,6 +539,10 @@ impl Sdl2EguiBackend {
             keys_pressed: std::collections::HashSet::new(),
             sdl2_scancodes_pressed: Vec::new(),
             sdl2_scancodes_released: Vec::new(),
+            mouse_captured: false,
+            mouse_motion: (0, 0),
+            mouse_buttons: [false; 3],
+            mouse_release_requested: false,
             game_controllers,
             joysticks,
             gamepad_buttons,
@@ -633,6 +646,10 @@ impl Sdl2EguiBackend {
         let events: Vec<_> = self.event_pump.poll_iter().collect();
 
         for event in events {
+            if self.mouse_captured && self.handle_captured_mouse_event(&event) {
+                continue;
+            }
+
             // Forward to egui input state
             self.egui_input.process_event(&self.window, &event);
 
@@ -797,6 +814,90 @@ impl Sdl2EguiBackend {
         }
 
         true
+    }
+
+    /// Events while the mouse is captured. Returns true when the event was
+    /// consumed (mouse events go to the emulated mouse, not to egui).
+    fn handle_captured_mouse_event(&mut self, event: &sdl2::event::Event) -> bool {
+        use sdl2::event::{Event, WindowEvent};
+        use sdl2::keyboard::{Mod, Scancode};
+        use sdl2::mouse::MouseButton;
+        let button_index = |b: &MouseButton| match b {
+            MouseButton::Left => Some(0),
+            MouseButton::Right => Some(1),
+            MouseButton::Middle => Some(2),
+            _ => None,
+        };
+        match event {
+            Event::MouseMotion { xrel, yrel, .. } => {
+                self.mouse_motion.0 += xrel;
+                self.mouse_motion.1 += yrel;
+                true
+            }
+            Event::MouseButtonDown { mouse_btn, .. } => {
+                if let Some(i) = button_index(mouse_btn) {
+                    self.mouse_buttons[i] = true;
+                }
+                true
+            }
+            Event::MouseButtonUp { mouse_btn, .. } => {
+                if let Some(i) = button_index(mouse_btn) {
+                    self.mouse_buttons[i] = false;
+                }
+                true
+            }
+            Event::MouseWheel { .. } => true,
+            // Ctrl+F10 releases the mouse (and is not passed to the guest)
+            Event::KeyDown {
+                scancode: Some(Scancode::F10),
+                keymod,
+                ..
+            } if keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) => {
+                self.set_mouse_captured(false);
+                self.mouse_release_requested = true;
+                true
+            }
+            Event::Window {
+                win_event: WindowEvent::FocusLost,
+                ..
+            } => {
+                self.set_mouse_captured(false);
+                self.mouse_release_requested = true;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Capture the mouse for an emulated mouse (SDL relative mode: hidden
+    /// cursor, unbounded motion) or release it
+    pub fn set_mouse_captured(&mut self, captured: bool) {
+        if captured == self.mouse_captured {
+            return;
+        }
+        self.sdl_context.mouse().set_relative_mouse_mode(captured);
+        self.mouse_captured = captured;
+        self.mouse_motion = (0, 0);
+        self.mouse_buttons = [false; 3];
+    }
+
+    pub fn is_mouse_captured(&self) -> bool {
+        self.mouse_captured
+    }
+
+    /// Relative mouse motion (dx, dy in window pixels) since the last call
+    pub fn take_mouse_motion(&mut self) -> (i32, i32) {
+        std::mem::take(&mut self.mouse_motion)
+    }
+
+    /// Left, right and middle button state of the captured mouse
+    pub fn mouse_buttons(&self) -> [bool; 3] {
+        self.mouse_buttons
+    }
+
+    /// True once after the user released the capture (Ctrl+F10, focus loss)
+    pub fn take_mouse_release_request(&mut self) -> bool {
+        std::mem::take(&mut self.mouse_release_requested)
     }
 
     /// Get SDL2 scancodes that were pressed this frame

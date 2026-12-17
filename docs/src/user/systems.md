@@ -1077,7 +1077,7 @@ There are two ways to mount disk images and BIOS:
   - Keyboard controller implemented with scancode buffer
   - INT 16h keyboard services now read from keyboard controller
   - AH=00h (read keystroke) and AH=01h (check keystroke) functional
-  - Serial mouse on COM1 is emulated, but the GUI does not pass the host mouse to it yet
+  - Mouse: a Microsoft serial mouse on COM1 (and the built-in INT 33h driver). Click the screen to capture the mouse, Ctrl+F10 releases it
   - No parallel port emulation
 - **No audio**: PC speaker tone generation not connected (PIT channel 2 tracks frequency but audio output not implemented)
 - **Timing**: Frame-based execution with PIT timer (INT 08h) - not cycle-accurate

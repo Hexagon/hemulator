@@ -127,7 +127,7 @@ A Microsoft serial mouse (`emu_core::serial_mouse::SerialMouse`) is plugged
 into COM1. It is powered by DTR and RTS and answers a reset (RTS raised) with
 `M`, then sends 3-byte packets at 1200 baud 7N1, which is what Windows 3.1 and
 CTMOUSE expect. Host input goes through `PcSystem::mouse_motion` and
-`PcSystem::mouse_buttons`, which also feed the built-in INT 33h driver.
+`PcSystem::mouse_buttons`, which also feed the built-in INT 33h driver. In the GUI, clicking the screen captures the host mouse (Ctrl+F10 releases it).
 
 INT 14h is implemented on top of the UART (init with divisor and line
 format, transmit/receive with the DSR/CTS handshake and the BDA timeout at
@@ -394,7 +394,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#pcdos-ibm-pcxt) f
 - INT 21h (DOS API) is partially implemented (character I/O works; file operations are stubs)
 - Frame-based timing (not cycle-accurate)
 - PC speaker audio output not implemented (PIT channel 2 tracks frequency/state but audio generation not connected to frontend)
-- No parallel ports. Serial ports have no parity/framing error injection; the GUI does not yet pass the host mouse to the serial mouse
+- No parallel ports. Serial ports have no parity/framing error injection
 - Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR. Not yet: hardware task switching, limit checks on ordinary memory operands, paging, virtual-8086 mode, 32-bit default segments, I/O permission bitmap, LOADALL
 - VGA (adapter type VGA) uses the planar `emu_core::vga` chip; horizontal pel panning, preset row scan and the monochrome underline are not rendered. The CGA and EGA adapter types still use a flat video buffer
 
@@ -443,7 +443,6 @@ For detailed implementation plans, see the [8086 CPU Reference](https://hemulato
 
 **Long Term**:
 - EMS/XMS memory
-- GUI mouse capture for the serial / INT 33h mouse
 - Windows 3.1: standard mode, then paging/V86 for enhanced mode
 
 ## Contributing

@@ -159,13 +159,17 @@ pub struct InputConfig {
     #[serde(default = "default_mouse_sensitivity")]
     pub mouse_sensitivity: f32,
 
-    /// Enable mouse input for systems that support it
-    #[serde(default)]
+    /// Enable mouse input for systems that support it (default: true)
+    #[serde(default = "default_mouse_enabled")]
     pub mouse_enabled: bool,
 }
 
 fn default_host_modifier() -> String {
     "RightCtrl".to_string()
+}
+
+fn default_mouse_enabled() -> bool {
+    true
 }
 
 fn default_mouse_sensitivity() -> f32 {
@@ -182,7 +186,7 @@ impl Default for InputConfig {
             host_modifier: default_host_modifier(),
             profiles: None,
             mouse_sensitivity: default_mouse_sensitivity(),
-            mouse_enabled: false,
+            mouse_enabled: default_mouse_enabled(),
         }
     }
 }
