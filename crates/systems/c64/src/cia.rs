@@ -120,10 +120,10 @@ impl Cia {
                 // Port B: For CIA1, keyboard row read with matrix scan
                 let col_select = self.port_a | !self.ddr_a;
                 let mut result = 0xFF_u8;
-                for col in 0..8 {
+                for (col, rows) in self.keyboard_matrix.iter().enumerate().take(8) {
                     if col_select & (1 << col) == 0 {
                         // This column is driven low - read corresponding rows
-                        result &= self.keyboard_matrix[col];
+                        result &= rows;
                     }
                 }
                 // AND with port_b for output bits

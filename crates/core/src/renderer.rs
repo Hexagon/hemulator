@@ -143,9 +143,7 @@ mod tests {
         }
 
         fn clear(&mut self, color: u32) {
-            for pixel in &mut self.frame.pixels {
-                *pixel = color;
-            }
+            self.frame.pixels.fill(color);
         }
 
         fn reset(&mut self) {

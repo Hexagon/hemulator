@@ -75,9 +75,7 @@ impl Renderer for SoftwareSnesPpuRenderer {
     }
 
     fn clear(&mut self, color: u32) {
-        for pixel in &mut self.framebuffer.pixels {
-            *pixel = color;
-        }
+        self.framebuffer.pixels.fill(color);
     }
 
     fn reset(&mut self) {

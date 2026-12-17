@@ -883,12 +883,10 @@ impl GbaApu {
             }
 
             // ---- FIFO B (0x0A4-0x0A7) ----
-            0x040000A4..=0x040000A7 => {
-                if self.fifo_b.count < FIFO_CAPACITY {
-                    self.fifo_b.buffer[self.fifo_b.write_pos] = val as i8;
-                    self.fifo_b.write_pos = (self.fifo_b.write_pos + 1) % FIFO_CAPACITY;
-                    self.fifo_b.count += 1;
-                }
+            0x040000A4..=0x040000A7 if self.fifo_b.count < FIFO_CAPACITY => {
+                self.fifo_b.buffer[self.fifo_b.write_pos] = val as i8;
+                self.fifo_b.write_pos = (self.fifo_b.write_pos + 1) % FIFO_CAPACITY;
+                self.fifo_b.count += 1;
             }
 
             _ => {}

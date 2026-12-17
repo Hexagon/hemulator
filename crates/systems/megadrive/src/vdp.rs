@@ -398,7 +398,8 @@ impl Vdp {
         // On real hardware, DMA fill byte writes use address ^ 1
         for _ in 1..count {
             let a = self.control_address as usize;
-            if (a ^ 1) < VRAM_SIZE {
+            // VRAM_SIZE is even, so a ^ 1 is in range exactly when a is.
+            if a < VRAM_SIZE {
                 self.vram[a ^ 1] = fill_byte;
             }
             self.control_address = self.control_address.wrapping_add(self.auto_inc);

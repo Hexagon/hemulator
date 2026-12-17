@@ -585,12 +585,10 @@ impl Sdl2EguiBackend {
                         eprintln!("Failed to open URL {}: {}", open_url.url, e);
                     }
                 }
-                egui::OutputCommand::CopyText(text) => {
-                    if !text.is_empty() {
-                        if let Ok(video) = self.sdl_context.video() {
-                            if video.clipboard().set_clipboard_text(text).is_err() {
-                                eprintln!("Warning: failed to set clipboard text");
-                            }
+                egui::OutputCommand::CopyText(text) if !text.is_empty() => {
+                    if let Ok(video) = self.sdl_context.video() {
+                        if video.clipboard().set_clipboard_text(text).is_err() {
+                            eprintln!("Warning: failed to set clipboard text");
                         }
                     }
                 }

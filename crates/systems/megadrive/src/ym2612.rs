@@ -779,15 +779,14 @@ impl Ym2612 {
         let op2: i16;
         let op3: i16;
         let op4: i16;
-        let output: i16;
 
-        match algorithm {
+        let output: i16 = match algorithm {
             0 => {
                 // 1→2→3→4
                 op2 = self.calc_operator(ch, 1, op1);
                 op3 = self.calc_operator(ch, 2, op2);
                 op4 = self.calc_operator(ch, 3, op3);
-                output = op4;
+                op4
             }
             1 => {
                 // (1+2)→3→4
@@ -795,7 +794,7 @@ impl Ym2612 {
                 let sum = ((op1 as i32 + op2 as i32) / 2) as i16;
                 op3 = self.calc_operator(ch, 2, sum);
                 op4 = self.calc_operator(ch, 3, op3);
-                output = op4;
+                op4
             }
             2 => {
                 // (1+(2→3))→4
@@ -803,7 +802,7 @@ impl Ym2612 {
                 op3 = self.calc_operator(ch, 2, op2);
                 let sum = ((op1 as i32 + op3 as i32) / 2) as i16;
                 op4 = self.calc_operator(ch, 3, sum);
-                output = op4;
+                op4
             }
             3 => {
                 // ((1→2)+3)→4
@@ -811,40 +810,38 @@ impl Ym2612 {
                 op3 = self.calc_operator(ch, 2, 0);
                 let sum = ((op2 as i32 + op3 as i32) / 2) as i16;
                 op4 = self.calc_operator(ch, 3, sum);
-                output = op4;
+                op4
             }
             4 => {
                 // (1→2)+(3→4)
                 op2 = self.calc_operator(ch, 1, op1);
                 op3 = self.calc_operator(ch, 2, 0);
                 op4 = self.calc_operator(ch, 3, op3);
-                output = ((op2 as i32 + op4 as i32) / 2) as i16;
+                ((op2 as i32 + op4 as i32) / 2) as i16
             }
             5 => {
                 // 1→(2+3+4)
                 op2 = self.calc_operator(ch, 1, op1);
                 op3 = self.calc_operator(ch, 2, op1);
                 op4 = self.calc_operator(ch, 3, op1);
-                output = ((op2 as i32 + op3 as i32 + op4 as i32) / 3) as i16;
+                ((op2 as i32 + op3 as i32 + op4 as i32) / 3) as i16
             }
             6 => {
                 // (1→2)+3+4
                 op2 = self.calc_operator(ch, 1, op1);
                 op3 = self.calc_operator(ch, 2, 0);
                 op4 = self.calc_operator(ch, 3, 0);
-                output = ((op2 as i32 + op3 as i32 + op4 as i32) / 3) as i16;
+                ((op2 as i32 + op3 as i32 + op4 as i32) / 3) as i16
             }
             7 => {
                 // 1+2+3+4
                 op2 = self.calc_operator(ch, 1, 0);
                 op3 = self.calc_operator(ch, 2, 0);
                 op4 = self.calc_operator(ch, 3, 0);
-                output = ((op1 as i32 + op2 as i32 + op3 as i32 + op4 as i32) / 4) as i16;
+                ((op1 as i32 + op2 as i32 + op3 as i32 + op4 as i32) / 4) as i16
             }
-            _ => {
-                output = 0;
-            }
-        }
+            _ => 0,
+        };
 
         // Update feedback history
         self.channels[ch].fb_out[1] = self.channels[ch].fb_out[0];

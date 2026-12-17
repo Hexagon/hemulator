@@ -56,3 +56,8 @@ codegen-units = 16
 strip = true
 # Keep abort for consistency with release
 panic = "abort"
+
+[workspace.lints.clippy]
+# Indexed loops mirror hardware register/RAM layouts and are often clearer in
+# emulator code than iterator chains.
+needless_range_loop = "allow"

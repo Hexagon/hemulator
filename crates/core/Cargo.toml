@@ -15,3 +15,6 @@ criterion = { version = "0.8", features = ["html_reports"] }
 [[bench]]
 name = "cpu_6502"
 harness = false
+
+[lints]
+workspace = true

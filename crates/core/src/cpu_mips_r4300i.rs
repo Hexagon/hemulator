@@ -630,10 +630,12 @@ impl<M: MemoryMips> CpuMips<M> {
                 let dividend = self.gpr[rs] as u32;
                 let divisor = self.gpr[rt] as u32;
                 // Edge case: Division by zero handled same as DIV
-                if divisor != 0 {
+                if let (Some(q), Some(r)) =
+                    (dividend.checked_div(divisor), dividend.checked_rem(divisor))
+                {
                     // Results are sign-extended to match MIPS behavior
-                    self.lo = (dividend / divisor) as i32 as u64;
-                    self.hi = (dividend % divisor) as i32 as u64;
+                    self.lo = q as i32 as u64;
+                    self.hi = r as i32 as u64;
                 }
                 self.cycles += 1;
             }
@@ -669,9 +671,11 @@ impl<M: MemoryMips> CpuMips<M> {
                 // DDIVU - Doubleword Divide Unsigned
                 let dividend = self.gpr[rs];
                 let divisor = self.gpr[rt];
-                if divisor != 0 {
-                    self.lo = dividend / divisor;
-                    self.hi = dividend % divisor;
+                if let (Some(q), Some(r)) =
+                    (dividend.checked_div(divisor), dividend.checked_rem(divisor))
+                {
+                    self.lo = q;
+                    self.hi = r;
                 }
                 self.cycles += 1;
             }

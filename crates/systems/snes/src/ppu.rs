@@ -6197,9 +6197,7 @@ mod tests {
         // Set up a simple test frame
         let mut frame = Frame::new(256, 224);
         // Fill with red color
-        for pixel in &mut frame.pixels {
-            *pixel = 0xFFFF0000; // Red
-        }
+        frame.pixels.fill(0xFFFF0000);
 
         // Set up color window: left=50, right=100
         ppu.write_register(0x2126, 50); // WH0 - Window 1 left
@@ -6218,9 +6216,7 @@ mod tests {
         assert_eq!(frame.pixels[75], 0xFFFF0000); // Inside window
 
         // Reset frame to red
-        for pixel in &mut frame.pixels {
-            *pixel = 0xFFFF0000;
-        }
+        frame.pixels.fill(0xFFFF0000);
 
         // Test mode 1: Clip outside window
         ppu.write_register(0x2130, 0x40); // CGWSEL bits 6-7 = 01
@@ -6232,9 +6228,7 @@ mod tests {
         assert_eq!(frame.pixels[101], 0xFF000000); // Just after window - should be black
 
         // Reset frame to red
-        for pixel in &mut frame.pixels {
-            *pixel = 0xFFFF0000;
-        }
+        frame.pixels.fill(0xFFFF0000);
 
         // Test mode 2: Clip inside window
         ppu.write_register(0x2130, 0x80); // CGWSEL bits 6-7 = 10
@@ -6246,9 +6240,7 @@ mod tests {
         assert_eq!(frame.pixels[101], 0xFFFF0000); // Just after window - should still be red
 
         // Reset frame to red
-        for pixel in &mut frame.pixels {
-            *pixel = 0xFFFF0000;
-        }
+        frame.pixels.fill(0xFFFF0000);
 
         // Test mode 3: Always clip
         ppu.write_register(0x2130, 0xC0); // CGWSEL bits 6-7 = 11

@@ -58,3 +58,6 @@ winres = "0.1"
 [features]
 default = ["opengl"]
 opengl = []
+
+[lints]
+workspace = true
