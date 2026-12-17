@@ -288,6 +288,10 @@ pub struct Ppu {
     line_index: RefCell<[u8; 256]>,
     /// Dot on the current scanline at which sprite overflow will be set.
     sprite_overflow_pending: Cell<Option<u16>>,
+    /// PPU I/O data latch ("decay register") returned for open-bus reads.
+    io_latch: Cell<u8>,
+    /// Frame number at which each latch bit was last refreshed with a 1.
+    io_latch_refresh: Cell<[u64; 8]>,
 }
 
 impl fmt::Debug for Ppu {
@@ -354,6 +358,8 @@ impl Ppu {
             suppress_vbl: Cell::new(false),
             line_index: RefCell::new([0; 256]),
             sprite_overflow_pending: Cell::new(None),
+            io_latch: Cell::new(0),
+            io_latch_refresh: Cell::new([0; 8]),
         }
     }
 
@@ -630,6 +636,64 @@ impl Ppu {
     /// Read a PPU register (very partial implementation).
     #[inline]
     pub fn read_register(&self, reg: u16) -> u8 {
+        self.decay_io_latch();
+        let latch = self.io_latch.get();
+        match reg & 0x7 {
+            2 => {
+                let v = self.read_register_inner(2);
+                self.refresh_io_latch(0xE0, v);
+                (v & 0xE0) | (latch & 0x1F)
+            }
+            4 => {
+                let v = self.read_register_inner(4);
+                self.refresh_io_latch(0xFF, v);
+                v
+            }
+            7 => {
+                let is_palette = (self.vram_addr.get() & 0x3FFF) >= 0x3F00;
+                let v = self.read_register_inner(7);
+                if is_palette {
+                    self.refresh_io_latch(0x3F, v);
+                    (v & 0x3F) | (latch & 0xC0)
+                } else {
+                    self.refresh_io_latch(0xFF, v);
+                    v
+                }
+            }
+            // Write-only registers read back the PPU's I/O latch (open bus).
+            _ => latch,
+        }
+    }
+
+    /// Update the PPU I/O latch bits in `mask` from `v`; bits driven high are
+    /// refreshed (they decay to 0 if not refreshed for ~600 ms).
+    fn refresh_io_latch(&self, mask: u8, v: u8) {
+        self.io_latch
+            .set((self.io_latch.get() & !mask) | (v & mask));
+        let now = self.frame_counter.get();
+        let mut t = self.io_latch_refresh.get();
+        for (bit, slot) in t.iter_mut().enumerate() {
+            if mask & v & (1 << bit) != 0 {
+                *slot = now;
+            }
+        }
+        self.io_latch_refresh.set(t);
+    }
+
+    /// Let latch bits that haven't been refreshed for ~600 ms (36 frames) decay.
+    fn decay_io_latch(&self) {
+        let now = self.frame_counter.get();
+        let t = self.io_latch_refresh.get();
+        let mut l = self.io_latch.get();
+        for (bit, last) in t.iter().enumerate() {
+            if now.saturating_sub(*last) > 36 {
+                l &= !(1 << bit);
+            }
+        }
+        self.io_latch.set(l);
+    }
+
+    fn read_register_inner(&self, reg: u16) -> u8 {
         match reg & 0x7 {
             2 => {
                 // PPUSTATUS: bit 7 = vblank, bit 6 = sprite 0 hit, bit 5 = sprite overflow
@@ -685,9 +749,21 @@ impl Ppu {
                 status
             }
             4 => {
-                // OAMDATA read: return current OAM byte at oam_addr
+                // OAMDATA read. During visible-line rendering, dots 1-64 clear
+                // secondary OAM and the bus reads $FF.
+                let sl = self.scanline.get();
+                let dot = self.dot.get();
+                if sl < 240 && (self.mask & 0x18) != 0 && (1..=64).contains(&dot) {
+                    return 0xFF;
+                }
                 let addr = self.oam_addr.get() as usize;
-                self.oam[addr]
+                let v = self.oam[addr];
+                // Bits 2-4 of the attribute byte don't exist in OAM.
+                if addr & 3 == 2 {
+                    v & 0xE3
+                } else {
+                    v
+                }
             }
             7 => {
                 // PPUDATA read with buffered behavior.
@@ -737,6 +813,8 @@ impl Ppu {
 
     #[inline]
     pub fn write_register(&mut self, reg: u16, val: u8) {
+        // Any write sets the I/O latch (open bus value).
+        self.refresh_io_latch(0xFF, val);
         match reg & 0x7 {
             0 => {
                 // PPUCTRL
@@ -962,8 +1040,11 @@ impl Ppu {
     /// DMA helper accepting a prepared 256-byte buffer to avoid borrowing the bus during copy.
     #[allow(dead_code)]
     pub fn dma_oam_from_slice(&mut self, data: &[u8]) {
+        // OAM DMA writes through $2004: it starts at OAMADDR, wraps, and
+        // leaves OAMADDR unchanged after 256 writes.
+        let start = self.oam_addr.get() as usize;
         for (i, b) in data.iter().take(256).enumerate() {
-            self.oam[i] = *b;
+            self.oam[(start + i) & 0xFF] = *b;
         }
     }
 
