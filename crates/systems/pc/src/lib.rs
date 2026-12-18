@@ -6,11 +6,13 @@
 #![allow(clippy::upper_case_acronyms)]
 
 mod bios;
+mod bios_io; // BIOS port I/O replayed as CPU IN/OUT for V86 monitors
 mod bios_keyboard; // BIOS INT 09h scan code translation
 mod bus;
 mod cpu;
 mod debugger; // PC debugger implementation
 mod disk;
+mod disk_image; // Partitioned/formatted hard disk and floppy images
 mod dpmi; // DPMI (DOS Protected Mode Interface) driver
 mod font; // Shared IBM PC ROM font data
 mod keyboard;
@@ -46,6 +48,10 @@ pub use video_adapter_software::SoftwareCgaAdapter;
 pub use bios::BootPriority; // Export boot priority
 pub use bus::VideoAdapterType; // Export video adapter type
 pub use disk::{create_blank_floppy, create_blank_hard_drive, FloppyFormat, HardDriveFormat}; // Export disk utilities for GUI
+pub use disk_image::{
+    create_floppy, create_hard_disk, translated_geometry, DiskFilesystem, DiskImageError,
+    MAX_HARD_DISK_MB, MIN_HARD_DISK_MB,
+};
 pub use emu_core::cpu_8086::CpuModel as PcCpuModel; // Re-export for external use
 pub use keyboard::*; // Export keyboard scancodes for GUI integration
 pub use video_adapter_cga_graphics::{CgaGraphicsAdapter, CgaMode}; // Export CGA graphics adapter and modes
@@ -200,6 +206,32 @@ impl PcSystem {
     /// Get the memory size in KB
     pub fn memory_kb(&self) -> u32 {
         self.cpu.bus().memory_kb()
+    }
+
+    /// Memory sizes (KB) offered for the machine: up to 640 KB
+    /// conventional, the rest extended memory
+    pub const MEMORY_SIZES_KB: [u32; 12] = [
+        256, 512, 640, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
+    ];
+
+    /// Rebuild the machine with another CPU and memory size, as when the
+    /// owner of a real PC swaps the CPU or adds RAM and switches it on
+    /// again. Inserted media (with their unsaved changes), boot priority
+    /// and video adapter are kept; the machine restarts with the built-in
+    /// BIOS for the new CPU (mount a custom BIOS again afterwards).
+    pub fn reconfigure(&mut self, cpu_model: CpuModel, memory_kb: u32) {
+        let video: Box<dyn VideoAdapter> = match self.cpu.bus().video_adapter_type() {
+            VideoAdapterType::Vga => Box::new(SoftwareVgaAdapter::new()),
+            VideoAdapterType::Ega => Box::new(SoftwareEgaAdapter::new()),
+            _ => Box::new(SoftwareCgaAdapter::new()),
+        };
+        let mut next = PcSystem::with_config(cpu_model, memory_kb, video);
+        self.cpu.bus_mut().move_media_to(next.cpu.bus_mut());
+        if next.cpu.bus().hard_drive().is_some() {
+            next.cpu.bus_mut().write(0x475, 1);
+        }
+        next.update_post_screen();
+        *self = next;
     }
 
     /// Set the CPU model (requires reset to take full effect)
@@ -3240,6 +3272,7 @@ mod freedos_regression {
                 b' ' => (0x39, false),
                 b'.' => (0x34, false),
                 b'>' => (0x34, true),
+                b':' => (0x27, true),
                 b'\r' => (0x1C, false),
                 _ if ROW1.contains(&c) => (
                     0x10 + ROW1.iter().position(|&x| x == c).unwrap() as u8,
@@ -3295,6 +3328,79 @@ mod freedos_regression {
 
         sys.mark_media_saved("FloppyA");
         assert!(sys.modified_media("FloppyA").is_none());
+    }
+
+    /// Changing CPU and memory keeps the inserted disks and unsaved writes
+    #[test]
+    fn reconfigure_keeps_media() {
+        let Some((mut sys, _)) = boot_to_prompt(CpuModel::Intel8086) else {
+            eprintln!("x86boot.img not found, skipping");
+            return;
+        };
+        let hd = create_hard_disk(20, DiskFilesystem::Fat, 7).unwrap();
+        sys.mount("HardDrive", &hd).unwrap();
+        sys.set_boot_priority(BootPriority::HardDriveFirst);
+        type_text(&mut sys, "echo x>t.txt\r");
+        for _ in 0..200 {
+            let _ = sys.step_frame();
+        }
+        let floppy = sys.modified_media("FloppyA").map(<[u8]>::to_vec);
+        assert!(floppy.is_some());
+
+        sys.reconfigure(CpuModel::Intel80386, 8192);
+        assert_eq!(sys.cpu_model(), CpuModel::Intel80386);
+        assert_eq!(sys.memory_kb(), 8192);
+        assert_eq!(sys.boot_priority(), BootPriority::HardDriveFirst);
+        assert_eq!(sys.cpu.bus().hard_drive(), Some(&hd[..]));
+        assert_eq!(sys.modified_media("FloppyA").map(<[u8]>::to_vec), floppy);
+        assert!(sys.modified_media("HardDrive").is_none());
+    }
+
+    /// A hard disk from `create_hard_disk` is usable as C: at once
+    #[test]
+    fn freedos_uses_new_formatted_hard_disk() {
+        let mut sys = PcSystem::with_cpu_model(CpuModel::Intel80386);
+        let hd = create_hard_disk(20, DiskFilesystem::Fat, 0x2026_1218).unwrap();
+        sys.mount("HardDrive", &hd).unwrap();
+        let Some((mut sys, _)) = boot_to_prompt_with(sys) else {
+            eprintln!("x86boot.img not found, skipping");
+            return;
+        };
+        // Letters only after the ':' (Shift can stay latched in DOS, see
+        // "Shift stays down" in TODO.md; it does not matter for letters)
+        type_text(&mut sys, "c:\r");
+        type_text(&mut sys, "md hemu\r");
+        type_text(&mut sys, "dir\r");
+        for _ in 0..300 {
+            let _ = sys.step_frame();
+        }
+        let text = screen_text(&sys);
+        assert!(
+            text.contains("2026-1218"),
+            "volume serial in DIR:\n{}",
+            text
+        );
+        assert!(text.contains("HEMU"), "new directory in DIR:\n{}", text);
+        let image = sys
+            .modified_media("HardDrive")
+            .expect("write to C: should modify the hard disk image");
+        assert!(image.windows(11).any(|w| w == b"HEMU       "));
+    }
+
+    /// Booting a new hard disk with no OS shows the non-system message
+    #[test]
+    fn new_hard_disk_boots_to_non_system_message() {
+        let mut sys = PcSystem::with_cpu_model(CpuModel::Intel80386);
+        let hd = create_hard_disk(20, DiskFilesystem::Fat, 1).unwrap();
+        sys.mount("HardDrive", &hd).unwrap();
+        sys.boot_delay_frames = 0;
+        sys.boot_started = false;
+        sys.ensure_boot_sector_loaded();
+        for _ in 0..120 {
+            let _ = sys.step_frame();
+        }
+        let text = screen_text(&sys);
+        assert!(text.contains("Non-system disk"), "screen:\n{}", text);
     }
 
     #[test]
@@ -3770,5 +3876,155 @@ mod serial_tests {
         frames(&mut sys, 90);
         assert_eq!(sys.cpu.bus().read(0x470), 1, "midnight passed");
         assert_eq!(sys.cpu.bus().read(0x506), 1, "transmit timed out");
+    }
+}
+
+#[cfg(test)]
+mod bios_io_tests {
+    //! BIOS accesses replayed by the CPU through the ROM runner
+    use super::*;
+    use crate::bios_io::IoOp;
+    use crate::vga_bios;
+
+    fn vga_system() -> PcSystem {
+        let mut sys = PcSystem::with_config(
+            CpuModel::Intel80286,
+            640,
+            Box::new(SoftwareVgaAdapter::new()),
+        );
+        sys.boot_delay_frames = 0;
+        sys.boot_started = true;
+        sys.cpu.bios_post();
+        sys.cpu.bus_mut().write(0x7C00, 0xF4); // HLT (return address)
+        sys
+    }
+
+    /// Enter the runner as a BIOS service stub would: IRET frame back to
+    /// 0000:7C00 at 0000:7000, then run until the runner has returned
+    fn run_program(sys: &mut PcSystem, ops: &[IoOp]) {
+        for (i, b) in [0x00u8, 0x7C, 0x00, 0x00, 0x02, 0x00].iter().enumerate() {
+            sys.cpu.bus_mut().write(0x7000 + i as u32, *b);
+        }
+        let mut regs = sys.cpu.get_registers();
+        regs.ss = 0;
+        regs.sp = 0x7000;
+        regs.ax = 0x1234;
+        regs.bx = 0x2345;
+        regs.cx = 0x3456;
+        regs.dx = 0x4567;
+        regs.si = 0x5678;
+        regs.di = 0x6789;
+        regs.ds = 0x0100;
+        regs.es = 0x0200;
+        sys.cpu.set_registers(&regs);
+        sys.cpu.set_cs(0xF000);
+        sys.cpu.start_port_program(ops);
+        for _ in 0..2_000_000 {
+            let r = sys.cpu.get_registers();
+            if r.cs == 0 && r.ip == 0x7C00 {
+                break;
+            }
+            sys.cpu.step();
+        }
+        let r = sys.cpu.get_registers();
+        assert_eq!((r.cs, r.ip, r.sp), (0, 0x7C00, 0x7006), "returned via IRET");
+        assert_eq!(
+            (r.ax, r.bx, r.cx, r.dx, r.si, r.di, r.ds, r.es),
+            (0x1234, 0x2345, 0x3456, 0x4567, 0x5678, 0x6789, 0x0100, 0x0200),
+            "caller registers restored"
+        );
+    }
+
+    #[test]
+    fn runner_replays_a_mode_set_like_the_direct_bios() {
+        let mut sys = vga_system();
+        vga_bios::set_mode(&mut sys.cpu.bus_mut().vga, 0x12, true);
+        let mut expected = sys.cpu.bus().vga.clone();
+        vga_bios::set_mode(&mut expected, 0x03, true);
+
+        let mut ops = vga_bios::mode_port_ops(0x03).unwrap();
+        ops.extend(vga_bios::mode_memory_ops(0x03, true));
+        run_program(&mut sys, &ops);
+
+        let vga = &sys.cpu.bus().vga;
+        assert_eq!(vga.misc(), expected.misc());
+        for i in 0..5 {
+            assert_eq!(vga.seq(i), expected.seq(i), "seq {i}");
+        }
+        for i in 0..9 {
+            assert_eq!(vga.gc(i), expected.gc(i), "gc {i}");
+        }
+        for i in 0..25 {
+            assert_eq!(vga.crtc(i), expected.crtc(i), "crtc {i:02X}");
+        }
+        for i in 0..21 {
+            assert_eq!(vga.attr(i), expected.attr(i), "attr {i:02X}");
+        }
+        for i in 0..=255u8 {
+            assert_eq!(vga.dac_entry(i), expected.dac_entry(i), "dac {i}");
+        }
+        for p in 0..4 {
+            assert!(vga.plane(p) == expected.plane(p), "plane {p} contents");
+        }
+    }
+
+    #[test]
+    fn runner_executes_every_operation_kind() {
+        let mut sys = vga_system();
+        vga_bios::set_mode(&mut sys.cpu.bus_mut().vga, 0x03, true);
+        for (i, b) in [0x11u8, 0x22, 0x33, 0x44, 0x07, 0x05, 0x03, 0x00]
+            .iter()
+            .enumerate()
+        {
+            sys.cpu.bus_mut().write(0x5000 + i as u32, *b);
+        }
+        run_program(
+            &mut sys,
+            &[
+                IoOp::Out8(0x3C4, 0x03),
+                IoOp::Out8(0x3C5, 0x05),    // character map select
+                IoOp::Out16(0x3D4, 0x340E), // cursor high
+                IoOp::In8(0x3DA),           // attribute flip-flop to index
+                IoOp::OutBytes {
+                    port: 0x3C0,
+                    seg: 0x0500,
+                    off: 4,
+                    count: 4, // attr 07h = 05h, 03h = 00h
+                },
+                IoOp::OutWords {
+                    port: 0x3CE,
+                    seg: 0x0500,
+                    off: 4,
+                    count: 2, // gc 07h = 05h, 03h = 00h
+                },
+                IoOp::Fill {
+                    seg: 0xB800,
+                    off: 0x10,
+                    count: 3,
+                    value: 0x1E41,
+                },
+                IoOp::Copy {
+                    src_seg: 0x0500,
+                    src_off: 0,
+                    dst_seg: 0xB800,
+                    dst_off: 0x100,
+                    row_len: 2,
+                    dst_stride: 0xA0,
+                    rows: 2,
+                },
+            ],
+        );
+        let bus = sys.cpu.bus();
+        assert_eq!(bus.vga.seq(3), 0x05);
+        assert_eq!(bus.vga.crtc(0x0E), 0x34);
+        assert_eq!((bus.vga.attr(7), bus.vga.attr(3)), (0x05, 0x00));
+        assert_eq!((bus.vga.gc(7), bus.vga.gc(3)), (0x05, 0x00));
+        let text: Vec<u8> = (0..6).map(|i| bus.read(0xB8010 + i)).collect();
+        assert_eq!(text, [0x41, 0x1E, 0x41, 0x1E, 0x41, 0x1E]);
+        let rows: Vec<u8> = [0xB8100, 0xB8101, 0xB81A0, 0xB81A1]
+            .iter()
+            .map(|&a| bus.read(a))
+            .collect();
+        assert_eq!(rows, [0x11, 0x22, 0x33, 0x44]);
     }
 }

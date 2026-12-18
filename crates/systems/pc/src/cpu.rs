@@ -99,6 +99,12 @@ pub struct PcCpu {
     /// INT 14h wait while polling a UART: last BDA tick count seen and
     /// tick changes left before the timeout
     serial_deadline: Option<(u32, u32)>,
+    /// VGA port accesses of the running INT 10h call while it is recorded
+    /// for a CPU replay (called from virtual-8086 mode)
+    pub(crate) vga_port_log: Option<Vec<crate::bios_io::IoOp>>,
+    /// Accesses the service stub must perform as CPU IN/OUT
+    /// instructions before returning (see [`crate::bios_io`])
+    pending_port_program: Option<Vec<crate::bios_io::IoOp>>,
 }
 
 impl PcCpu {
@@ -155,6 +161,8 @@ impl PcCpu {
         Self {
             cpu,
             hle_from_stub: false,
+            vga_port_log: None,
+            pending_port_program: None,
             serial_deadline: None,
         }
     }
@@ -507,7 +515,11 @@ impl PcCpu {
                     let merged = (stacked & !STATUS) | (self.cpu.flags as u16 & STATUS);
                     self.mem_write(frame, merged as u8);
                     self.mem_write(frame + 1, (merged >> 8) as u8);
+                    if let Some(ops) = self.pending_port_program.take() {
+                        self.start_port_program(&ops);
+                    }
                 }
+                self.pending_port_program = None;
                 cycles
             }
             _ => {
@@ -516,6 +528,121 @@ impl PcCpu {
                 });
                 self.cpu.ip = ip.wrapping_add(2) as u32;
                 2
+            }
+        }
+    }
+
+    /// Leave a service stub through the ROM port program runner: the
+    /// encoded `ops` and the registers the runner uses are placed below the
+    /// stub's IRET frame at SS:SP (layout in [`crate::bios_io`]) and
+    /// execution continues at the runner, which performs the accesses as
+    /// IN/OUT instructions (trappable by a V86 monitor) and then IRETs.
+    pub(crate) fn start_port_program(&mut self, ops: &[crate::bios_io::IoOp]) {
+        use crate::bios_io::{encode, RUNNER_OFFSET, SAVED_REGS_SIZE};
+        let program = encode(ops);
+        let ss = self.cpu.ss;
+        let frame = self.cpu.sp as u16;
+        let saved = frame.wrapping_sub(SAVED_REGS_SIZE);
+        let start = saved.wrapping_sub(program.len() as u16);
+        let regs = [
+            self.cpu.es,
+            self.cpu.di as u16,
+            self.cpu.ds,
+            self.cpu.si as u16,
+            self.cpu.dx as u16,
+            self.cpu.cx as u16,
+            self.cpu.bx as u16,
+            self.cpu.ax as u16,
+        ];
+        for (i, r) in regs.iter().enumerate() {
+            let a = self
+                .cpu
+                .linear_address(ss, saved.wrapping_add(i as u16 * 2));
+            self.mem_write(a, *r as u8);
+            self.mem_write(a + 1, (*r >> 8) as u8);
+        }
+        for (i, b) in program.iter().enumerate() {
+            let a = self.cpu.linear_address(ss, start.wrapping_add(i as u16));
+            self.mem_write(a, *b);
+        }
+        self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | start as u32;
+        self.cpu.si = (self.cpu.si & 0xFFFF_0000) | start as u32;
+        self.cpu.ds = ss;
+        self.cpu.ip = RUNNER_OFFSET as u32;
+    }
+
+    /// Perform recorded accesses directly (the caller may access every
+    /// port involved): ports through the bus, memory through the caller's
+    /// address space (page tables in V86 mode)
+    fn execute_io_ops(&mut self, ops: &[crate::bios_io::IoOp]) {
+        use crate::bios_io::IoOp;
+        let lin = |seg: u16, off: u16| ((seg as u32) << 4) + off as u32;
+        for op in ops {
+            match *op {
+                IoOp::Out8(p, v) => self.cpu.memory.io_write(p, v),
+                IoOp::Out16(p, v) => {
+                    self.cpu.memory.io_write(p, v as u8);
+                    self.cpu.memory.io_write(p.wrapping_add(1), (v >> 8) as u8);
+                }
+                IoOp::In8(p) => {
+                    self.cpu.memory.io_read(p);
+                }
+                IoOp::OutBytes {
+                    port,
+                    seg,
+                    off,
+                    count,
+                } => {
+                    for i in 0..count {
+                        let v = self.mem_read(lin(seg, off.wrapping_add(i)));
+                        self.cpu.memory.io_write(port, v);
+                    }
+                }
+                IoOp::OutWords {
+                    port,
+                    seg,
+                    off,
+                    count,
+                } => {
+                    for i in 0..count {
+                        let o = off.wrapping_add(i * 2);
+                        let lo = self.mem_read(lin(seg, o));
+                        let hi = self.mem_read(lin(seg, o.wrapping_add(1)));
+                        self.cpu.memory.io_write(port, lo);
+                        self.cpu.memory.io_write(port.wrapping_add(1), hi);
+                    }
+                }
+                IoOp::Fill {
+                    seg,
+                    off,
+                    count,
+                    value,
+                } => {
+                    for i in 0..count {
+                        let o = off.wrapping_add(i * 2);
+                        self.mem_write(lin(seg, o), value as u8);
+                        self.mem_write(lin(seg, o.wrapping_add(1)), (value >> 8) as u8);
+                    }
+                }
+                IoOp::Copy {
+                    src_seg,
+                    src_off,
+                    dst_seg,
+                    dst_off,
+                    row_len,
+                    dst_stride,
+                    rows,
+                } => {
+                    let mut src = src_off;
+                    for r in 0..rows {
+                        let dst = dst_off.wrapping_add(r.wrapping_mul(dst_stride));
+                        for i in 0..row_len {
+                            let v = self.mem_read(lin(src_seg, src));
+                            self.mem_write(lin(dst_seg, dst.wrapping_add(i)), v);
+                            src = src.wrapping_add(1);
+                        }
+                    }
+                }
             }
         }
     }
@@ -972,9 +1099,36 @@ impl PcCpu {
         let ah = ((self.cpu.ax >> 8) & 0xFF) as u8;
 
         // The VGA chip has its own BIOS (modes, planes, DAC)
-        if self.cpu.memory.vga_active() && self.vga_int10h() {
-            self.simulate_iret();
-            return 51;
+        if self.cpu.memory.vga_active() {
+            // Called from V86 mode through the ROM stub: record the port
+            // accesses so a monitor that traps VGA ports sees them
+            let record = self.hle_from_stub && self.cpu.in_v86_mode();
+            let snapshot = record.then(|| self.cpu.memory.vga.registers());
+            if record {
+                self.vga_port_log = Some(Vec::new());
+            }
+            let handled = self.vga_int10h();
+            let log = self.vga_port_log.take().unwrap_or_default();
+            if let Some(snapshot) = snapshot {
+                // The service changed registers directly (later steps may
+                // read them); undo that and perform the recorded accesses
+                // in order, as CPU instructions when the monitor traps any
+                // of the ports
+                self.cpu.memory.vga.set_registers(&snapshot);
+                let trapped = log.iter().any(|op| {
+                    op.port_access()
+                        .is_some_and(|(port, size)| !self.cpu.io_access_allowed(port, size))
+                });
+                if trapped {
+                    self.pending_port_program = Some(log);
+                } else {
+                    self.execute_io_ops(&log);
+                }
+            }
+            if handled {
+                self.simulate_iret();
+                return 51;
+            }
         }
 
         let cycles = match ah {

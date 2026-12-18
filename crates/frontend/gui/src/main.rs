@@ -2167,7 +2167,9 @@ impl CliArgs {
         eprintln!("  --slot4 <file>           Load file into slot 4 (Hard Drive for PC)");
         eprintln!("  --slot5 <file>           Load file into slot 5 (reserved)");
         eprintln!("  --create-blank-disk <path> <format>");
-        eprintln!("                           Create a blank disk image");
+        eprintln!("                           Create a ready-to-use disk image: 360k, 720k,");
+        eprintln!("                           1.2m, 1.44m (FAT12) or 8m-2g (FAT16 hard disk,");
+        eprintln!("                           e.g. 504m); add -raw for an unformatted image");
         eprintln!();
         eprintln!("Logging Options:");
         eprintln!("  --log-level <LEVEL>      Set global log level (off, error, warn, info, debug, trace)");
@@ -2211,8 +2213,9 @@ impl CliArgs {
         eprintln!("                           Breaks when memory at address is written. Useful for tracking variable changes.");
         eprintln!();
         eprintln!("Disk formats:");
-        eprintln!("  360k, 720k, 1.2m, 1.44m  Floppy disk formats");
-        eprintln!("  20m, 250m, 1g, 20g       Hard drive formats");
+        eprintln!("  360k, 720k, 1.2m, 1.44m  Floppy disks, FAT12-formatted");
+        eprintln!("  8m ... 2g (e.g. 504m)    Hard disks: partitioned, FAT16, ready as C:");
+        eprintln!("  <format>-raw             Unformatted (all zeros), for FDISK/FORMAT");
         eprintln!();
         eprintln!("Examples:");
         eprintln!("  hemu game.nes                                  # Load NES ROM (auto-detect)");
@@ -2262,7 +2265,7 @@ impl CliArgs {
         eprintln!("  hemu --bios custom.bin --slot2 boot.img       # Load PC with custom BIOS");
         eprintln!("  hemu --create-blank-disk floppy.img 1.44m      # Create 1.44MB floppy image");
         eprintln!(
-            "  hemu --create-blank-disk hdd.img 20m           # Create 20MB hard drive image"
+            "  hemu --create-blank-disk hdd.img 504m          # Create 504MB ready-to-use hard disk"
         );
     }
 
@@ -2414,6 +2417,116 @@ fn load_bios(
 /// `System::modified_media`; `only` limits the flush to one mount point. Files
 /// are replaced via a temporary file and rename so a crash can't truncate them.
 /// Returns one log line per image written or failed.
+/// Make the disk image the "New disk" dialog asked for, save it where the
+/// user picks and mount it
+fn create_disk_image(
+    egui_app: &mut egui_ui::EguiApp,
+    sys: &mut EmulatorSystem,
+    runtime_state: &mut RuntimeState,
+    request: &egui_ui::property_pane::NewDiskRequest,
+) {
+    use egui_ui::property_pane::NewDiskKind;
+    let filesystem = if request.formatted {
+        emu_pc::DiskFilesystem::Fat
+    } else {
+        emu_pc::DiskFilesystem::None
+    };
+    // Volume serial numbers come from the time of creation, as with FORMAT
+    let serial = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as u32 ^ d.subsec_nanos());
+    let (default_name, image) = match request.kind {
+        NewDiskKind::HardDisk { size_mb } => (
+            format!("harddisk-{}mb.img", size_mb),
+            emu_pc::create_hard_disk(size_mb, filesystem, serial),
+        ),
+        NewDiskKind::Floppy(format) => (
+            "floppy.img".to_string(),
+            Ok(emu_pc::create_floppy(format, filesystem, serial)),
+        ),
+    };
+    let image = match image {
+        Ok(image) => image,
+        Err(e) => {
+            egui_app
+                .status_bar
+                .set_message(format!("Cannot create disk: {}", e));
+            return;
+        }
+    };
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("Save new disk image")
+        .set_file_name(&default_name)
+        .add_filter("Disk image", &["img"])
+        .save_file()
+    else {
+        return;
+    };
+    if let Err(e) = fs::write(&path, &image) {
+        egui_app
+            .status_bar
+            .set_message(format!("Error writing disk image: {}", e));
+        return;
+    }
+    for line in flush_disk_images(sys, runtime_state, Some(&request.mount_id)) {
+        egui_app.tab_manager.add_log(line);
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("disk image")
+        .to_string();
+    if let Err(e) = sys.mount(&request.mount_id, &image) {
+        egui_app
+            .status_bar
+            .set_message(format!("Created {} but could not mount it: {}", name, e));
+        return;
+    }
+    runtime_state.set_mount(request.mount_id.clone(), path.to_string_lossy().to_string());
+    let message = format!("Created and mounted {}", name);
+    egui_app.tab_manager.add_log(message.clone());
+    egui_app.status_bar.set_message(message);
+    update_tab_mount_info(egui_app, sys, runtime_state);
+}
+
+/// Disk image for `--create-blank-disk <path> <format>`. Formats: floppy
+/// sizes 360k, 720k, 1.2m, 1.44m (FAT12) and hard disk sizes such as 100m,
+/// 504m or 2g (partitioned, FAT16). Add "-raw" for an all-zero image.
+fn create_disk_from_cli(format: &str) -> Result<(Vec<u8>, String), String> {
+    let format = format.to_lowercase();
+    let (size, raw) = match format.strip_suffix("-raw") {
+        Some(size) => (size, true),
+        None => (format.as_str(), false),
+    };
+    let filesystem = if raw {
+        emu_pc::DiskFilesystem::None
+    } else {
+        emu_pc::DiskFilesystem::Fat
+    };
+    let kind = if raw { "blank" } else { "formatted" };
+    let floppy = match size {
+        "360k" => Some(emu_pc::FloppyFormat::Floppy360K),
+        "720k" => Some(emu_pc::FloppyFormat::Floppy720K),
+        "1.2m" => Some(emu_pc::FloppyFormat::Floppy1_2M),
+        "1.44m" => Some(emu_pc::FloppyFormat::Floppy1_44M),
+        _ => None,
+    };
+    if let Some(f) = floppy {
+        let disk = emu_pc::create_floppy(f, filesystem, 0x4845_4D55);
+        return Ok((disk, format!("{} {} floppy", kind, size.to_uppercase())));
+    }
+    let mb = if let Some(n) = size.strip_suffix('g') {
+        n.parse::<u32>().ok().map(|g| g * 1024)
+    } else {
+        size.strip_suffix('m').and_then(|n| n.parse::<u32>().ok())
+    };
+    let mb = mb.ok_or_else(|| format!("Unknown disk format '{}'", format))?;
+    // Sizes are rounded down to whole cylinders; "2g" means the FAT16 maximum
+    let mb = mb.min(emu_pc::MAX_HARD_DISK_MB);
+    let disk = emu_pc::create_hard_disk(mb, filesystem, 0x4845_4D55).map_err(|e| e.to_string())?;
+    Ok((disk, format!("{} {} MB hard disk", kind, mb)))
+}
+
 fn flush_disk_images(
     sys: &mut EmulatorSystem,
     runtime_state: &RuntimeState,
@@ -2904,81 +3017,17 @@ fn main() {
 
     // Handle --create-blank-disk command
     if let Some((path, format_str)) = &cli_args.create_blank_disk {
-        match format_str.to_lowercase().as_str() {
-            "360k" => {
-                let disk = emu_pc::create_blank_floppy(emu_pc::FloppyFormat::Floppy360K);
+        match create_disk_from_cli(format_str) {
+            Ok((disk, description)) => {
                 if let Err(e) = fs::write(path, disk) {
                     eprintln!("Error creating disk image: {}", e);
                     std::process::exit(1);
                 }
-                println!("Created 360KB floppy disk: {}", path);
+                println!("Created {}: {}", description, path);
                 std::process::exit(0);
             }
-            "720k" => {
-                let disk = emu_pc::create_blank_floppy(emu_pc::FloppyFormat::Floppy720K);
-                if let Err(e) = fs::write(path, disk) {
-                    eprintln!("Error creating disk image: {}", e);
-                    std::process::exit(1);
-                }
-                println!("Created 720KB floppy disk: {}", path);
-                std::process::exit(0);
-            }
-            "1.2m" => {
-                let disk = emu_pc::create_blank_floppy(emu_pc::FloppyFormat::Floppy1_2M);
-                if let Err(e) = fs::write(path, disk) {
-                    eprintln!("Error creating disk image: {}", e);
-                    std::process::exit(1);
-                }
-                println!("Created 1.2MB floppy disk: {}", path);
-                std::process::exit(0);
-            }
-            "1.44m" => {
-                let disk = emu_pc::create_blank_floppy(emu_pc::FloppyFormat::Floppy1_44M);
-                if let Err(e) = fs::write(path, disk) {
-                    eprintln!("Error creating disk image: {}", e);
-                    std::process::exit(1);
-                }
-                println!("Created 1.44MB floppy disk: {}", path);
-                std::process::exit(0);
-            }
-            "20m" => {
-                let disk = emu_pc::create_blank_hard_drive(emu_pc::HardDriveFormat::HardDrive20M);
-                if let Err(e) = fs::write(path, disk) {
-                    eprintln!("Error creating disk image: {}", e);
-                    std::process::exit(1);
-                }
-                println!("Created 20MB hard drive image: {}", path);
-                std::process::exit(0);
-            }
-            "250m" => {
-                let disk = emu_pc::create_blank_hard_drive(emu_pc::HardDriveFormat::HardDrive250M);
-                if let Err(e) = fs::write(path, disk) {
-                    eprintln!("Error creating disk image: {}", e);
-                    std::process::exit(1);
-                }
-                println!("Created 250MB hard drive image: {}", path);
-                std::process::exit(0);
-            }
-            "1g" => {
-                let disk = emu_pc::create_blank_hard_drive(emu_pc::HardDriveFormat::HardDrive1G);
-                if let Err(e) = fs::write(path, disk) {
-                    eprintln!("Error creating disk image: {}", e);
-                    std::process::exit(1);
-                }
-                println!("Created 1GB hard drive image: {}", path);
-                std::process::exit(0);
-            }
-            "20g" => {
-                let disk = emu_pc::create_blank_hard_drive(emu_pc::HardDriveFormat::HardDrive20G);
-                if let Err(e) = fs::write(path, disk) {
-                    eprintln!("Error creating disk image: {}", e);
-                    std::process::exit(1);
-                }
-                println!("Created 20GB hard drive image: {}", path);
-                std::process::exit(0);
-            }
-            _ => {
-                eprintln!("Error: Unknown disk format '{}'", format_str);
+            Err(e) => {
+                eprintln!("Error: {}", e);
                 eprintln!();
                 CliArgs::print_usage();
                 std::process::exit(1);
@@ -4871,22 +4920,7 @@ fn main() {
                     });
 
                     // Set PC CPU model for dropdown
-                    let cpu_model_str = match pc_sys.cpu_model() {
-                        emu_core::cpu_8086::CpuModel::Intel8086 => "Intel 8086",
-                        emu_core::cpu_8086::CpuModel::Intel8088 => "Intel 8088",
-                        emu_core::cpu_8086::CpuModel::Intel80186 => "Intel 80186",
-                        emu_core::cpu_8086::CpuModel::Intel80188 => "Intel 80188",
-                        emu_core::cpu_8086::CpuModel::Intel80286 => "Intel 80286",
-                        emu_core::cpu_8086::CpuModel::Intel80386 => "Intel 80386",
-                        emu_core::cpu_8086::CpuModel::Intel80486 => "Intel 80486",
-                        emu_core::cpu_8086::CpuModel::Intel80486SX => "Intel 80486SX",
-                        emu_core::cpu_8086::CpuModel::Intel80486DX2 => "Intel 80486DX2",
-                        emu_core::cpu_8086::CpuModel::Intel80486SX2 => "Intel 80486SX2",
-                        emu_core::cpu_8086::CpuModel::Intel80486DX4 => "Intel 80486DX4",
-                        emu_core::cpu_8086::CpuModel::IntelPentium => "Intel Pentium",
-                        emu_core::cpu_8086::CpuModel::IntelPentiumMMX => "Intel Pentium MMX",
-                    };
-                    egui_app.property_pane.pc_cpu_model = Some(cpu_model_str.to_string());
+                    egui_app.property_pane.pc_cpu_model = Some(pc_sys.cpu_model());
 
                     // Set PC memory for dropdown
                     egui_app.property_pane.pc_memory_kb = Some(pc_sys.memory_kb());
@@ -7686,6 +7720,11 @@ fn main() {
                         !egui_app.property_pane.metrics_visible;
                     egui_app.menu_bar.metrics_visible = egui_app.property_pane.metrics_visible;
                 }
+                MenuAction::ToggleMachine => {
+                    egui_app.property_pane.machine_visible =
+                        !egui_app.property_pane.machine_visible;
+                    egui_app.menu_bar.machine_visible = egui_app.property_pane.machine_visible;
+                }
                 MenuAction::ToggleControllerSettings => {
                     egui_app.property_pane.controller_visible =
                         !egui_app.property_pane.controller_visible;
@@ -8078,6 +8117,32 @@ fn main() {
                             .tab_manager
                             .add_log(format!("Ejected {}", mount_id));
                         // Update mount_info so welcome screen shows ready state
+                        update_tab_mount_info(&mut egui_app, &sys, &runtime_state);
+                    }
+                }
+                PropertyAction::CreateDisk(request) => {
+                    create_disk_image(&mut egui_app, &mut sys, &mut runtime_state, &request);
+                }
+                PropertyAction::SetPcConfig {
+                    cpu_model,
+                    memory_kb,
+                } => {
+                    if let EmulatorSystem::PC(pc_sys) = &mut sys {
+                        pc_sys.reconfigure(cpu_model, memory_kb);
+                        // The new machine starts with the built-in BIOS for
+                        // its CPU; put a user BIOS back in
+                        if let Some(path) = runtime_state.get_mount("BIOS").cloned() {
+                            if let Ok(data) = fs::read(&path) {
+                                let _ = pc_sys.mount("BIOS", &data);
+                            }
+                        }
+                        let message = format!(
+                            "PC restarted with {} and {} KB memory",
+                            cpu_model.name(),
+                            memory_kb
+                        );
+                        egui_app.tab_manager.add_log(message.clone());
+                        egui_app.status_bar.set_message(message);
                         update_tab_mount_info(&mut egui_app, &sys, &runtime_state);
                     }
                 }
