@@ -1092,6 +1092,24 @@ impl WindowBackend for Sdl2EguiBackend {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn gamepads(&self) -> Vec<(u32, String)> {
+        let mut v: Vec<(u32, String)> = self
+            .game_controllers
+            .iter()
+            .map(|(id, c)| (*id, c.name()))
+            .collect();
+        // SDL instance ids grow with each connection
+        v.sort_by_key(|(id, _)| *id);
+        v
+    }
+
+    fn gamepad_button_down(&self, pad: u32, button: u8) -> bool {
+        self.is_gamepad_button_down(pad, button)
+    }
+
+    fn gamepad_axis_value(&self, pad: u32, axis: u8) -> i16 {
+        self.get_gamepad_axis(pad, axis)
+    }
 }
 
 // Helper function to convert SDL2 keycode to our Key enum

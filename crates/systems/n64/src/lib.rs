@@ -137,6 +137,13 @@ impl N64System {
         self.cpu.bus_mut().set_controller4(state);
     }
 
+    /// Plug a controller into (or remove it from) port `port` (0-3).
+    /// Only port 1 has a controller by default; empty ports do not answer
+    /// joybus commands, so games see how many players are connected.
+    pub fn set_controller_connected(&mut self, port: usize, connected: bool) {
+        self.cpu.bus_mut().set_controller_connected(port, connected);
+    }
+
     /// Get audio samples from the AI (Audio Interface)
     /// Returns stereo 16-bit PCM samples at the configured sample rate
     ///
@@ -761,6 +768,8 @@ mod tests {
         let pif = bus.pif_mut();
         pif.write_ram(0x7FF, pif.read_ram(0x7FF) | 1);
         pif.process_commands();
+        // The PIF runs the latched commands on the next SI read
+        pif.dma_read();
     }
 
     #[test]
@@ -822,6 +831,7 @@ mod tests {
         let mut state2 = crate::pif::ControllerState::default();
         state2.buttons.b = true;
         sys.set_controller2(state2);
+        sys.set_controller_connected(1, true);
 
         let bus = sys.cpu.bus_mut();
 

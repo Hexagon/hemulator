@@ -254,6 +254,19 @@ pub struct Pif {
     /// Whether a controller pak is inserted in each controller slot.
     /// When `true` the controller-info response reports pak present (status 0x01).
     mempak_enabled: [bool; 4],
+
+    /// Whether a controller is plugged into each of the 4 ports. An empty
+    /// port does not answer joybus commands (the PIF flags "no device").
+    controller_connected: [bool; 4],
+
+    /// Joybus channel latches set when the command list is parsed (SI write
+    /// with command bit 0): PIF RAM offset (0..64) of each channel's command,
+    /// or `None` when the channel is skipped. Channels 0-3 are the
+    /// controller ports, 4 is the cartridge (EEPROM).
+    joy_address: [Option<usize>; 5],
+
+    /// Channel reset requested (`0xFD`) in the parsed command list.
+    joy_reset: [bool; 5],
 }
 
 impl Pif {
@@ -278,7 +291,23 @@ impl Pif {
                 vec![0x00; MEMPAK_SIZE],
             ],
             mempak_enabled: [true, false, false, false],
+            controller_connected: [true, false, false, false],
+            joy_address: [None; 5],
+            joy_reset: [false; 5],
         }
+    }
+
+    /// Plug a controller into (or remove it from) port `channel` (0-3).
+    pub fn set_controller_connected(&mut self, channel: usize, connected: bool) {
+        if channel < 4 {
+            self.controller_connected[channel] = connected;
+        }
+    }
+
+    /// Whether a controller is plugged into port `channel` (0-3).
+    #[cfg(test)]
+    pub fn controller_connected(&self, channel: usize) -> bool {
+        channel < 4 && self.controller_connected[channel]
     }
 
     /// Set EEPROM type and initialize storage
@@ -437,20 +466,25 @@ impl Pif {
         self.ram[addr] = value;
     }
 
-    /// Run the joybus command list in PIF RAM (0x7C0-0x7FF).
+    /// Parse the joybus command list in PIF RAM (0x7C0-0x7FF) and latch
+    /// where each channel's command starts.
     ///
     /// Format (per channel, channels 0-3 = controller ports, 4 = cartridge):
     /// - `0x00`: skip this channel
-    /// - `0xFD`: channel reset (skip)
+    /// - `0xFD`: channel reset
     /// - `0xFE`: end of command list
     /// - `0xFF`: alignment padding (does not advance the channel)
-    /// - otherwise `T R tx[T] rx[R]`: T/R low 6 bits are the byte counts;
-    ///   T bit 7 = skip, bit 6 = reset. The PIF writes R back with bit 7
-    ///   set when no device answered and bit 6 on receive overrun.
+    /// - otherwise `T R tx[T] rx[R]`: T/R low 6 bits are the byte counts.
     ///
-    /// Behaviour follows ares' PIF HLE (`joyParse`/`joyRun`).
-    fn process_controller_commands(&mut self) {
+    /// The real PIF parses the list when the CPU writes PIF RAM with command
+    /// bit 0 set, and then *runs* the latched commands on every following
+    /// 64-byte SI read (see [`Pif::joy_run`]). libultra relies on this: after
+    /// one `osContStartReadData` setup it only issues SI reads to poll the
+    /// controllers. Behaviour follows ares' PIF HLE (`joyParse`/`joyRun`).
+    fn joy_parse(&mut self) {
         const BASE: usize = 0x7C0;
+        self.joy_address = [None; 5];
+        self.joy_reset = [false; 5];
         let mut off: usize = 0;
         let mut channel: usize = 0;
 
@@ -460,33 +494,62 @@ impl Pif {
             match send {
                 0xFE => break,
                 0xFF => continue,
-                0x00 | 0xFD => {
+                0x00 => {
+                    channel += 1;
+                    continue;
+                }
+                0xFD => {
+                    self.joy_reset[channel] = true;
                     channel += 1;
                     continue;
                 }
                 _ => {}
             }
+            let cmd_off = off - 1;
             if off >= 64 {
                 break;
             }
-            let recv_pos = BASE + off;
-            let recv = self.ram[recv_pos];
+            let recv = self.ram[BASE + off];
             off += 1;
-            let t = (send & 0x3F) as usize;
-            let r = (recv & 0x3F) as usize;
-            if off + t + r > 64 {
+            off += (send & 0x3F) as usize + (recv & 0x3F) as usize;
+            if off > 64 {
                 break;
             }
-            let data_start = BASE + off;
-            off += t + r;
-            let ch = channel;
+            self.joy_address[channel] = Some(cmd_off);
             channel += 1;
+        }
+    }
+
+    /// Run the latched joybus commands and write the responses into PIF RAM.
+    /// The PIF writes R back with bit 7 set when no device answered and bit 6
+    /// on receive overrun.
+    fn joy_run(&mut self) {
+        const BASE: usize = 0x7C0;
+        for ch in 0..5 {
+            if self.joy_reset[ch] {
+                continue;
+            }
+            let Some(cmd_off) = self.joy_address[ch] else {
+                continue;
+            };
+            let send = self.ram[BASE + cmd_off];
             if send & 0xC0 != 0 {
-                continue; // skip / reset
+                continue; // skip / reset flags on the length byte
+            }
+            let recv_pos = BASE + cmd_off + 1;
+            let t = (send & 0x3F) as usize;
+            let r = (self.ram[recv_pos] & 0x3F) as usize;
+            if cmd_off + 2 + t + r > 64 {
+                continue;
             }
             self.ram[recv_pos] = r as u8;
+            let data_start = recv_pos + 1;
             let (valid, over) = if ch < 4 {
-                self.controller_command(ch, t, r, data_start)
+                if self.controller_connected[ch] {
+                    self.controller_command(ch, t, r, data_start)
+                } else {
+                    (false, false)
+                }
             } else {
                 self.cartridge_command(t, r, data_start)
             };
@@ -528,6 +591,8 @@ impl Pif {
                 self.write_controller_state(resp, &state);
                 (true, r > 4)
             }
+            // TODO: Only the Controller Pak is modelled in the accessory slot;
+            // Rumble Pak / Transfer Pak are not (see TODO.md)
             0x02 if t >= 3 && r >= 33 => {
                 let addr = decode_pak_address(self.ram[data_start + 1], self.ram[data_start + 2]);
                 self.read_mempak_block(channel, addr, resp);
@@ -819,11 +884,19 @@ impl Pif {
     /// Process PIF command block (called after SI DMA write completes)
     /// This is the main entry point for PIF command processing via SI DMA.
     pub fn process_commands(&mut self) {
-        // Command byte bit 0: run the joybus command list (then cleared).
+        // Command byte bit 0: parse (latch) the joybus command list, then
+        // clear the bit. The commands themselves run on the next SI read.
         if self.ram[0x7FF] & 0x01 != 0 {
             self.ram[0x7FF] &= !0x01;
-            self.process_controller_commands();
+            self.joy_parse();
         }
+    }
+
+    /// Called before a 64-byte SI read of PIF RAM (SI_PIF_ADDR_RD64B):
+    /// runs the latched joybus commands so the read returns fresh
+    /// controller/EEPROM responses.
+    pub fn dma_read(&mut self) {
+        self.joy_run();
     }
 
     /// Update controller 2 state
@@ -878,6 +951,7 @@ mod tests {
     fn exec(pif: &mut Pif) {
         pif.ram[0x7FF] |= 1;
         pif.process_commands();
+        pif.dma_read();
     }
 
     #[test]
@@ -964,6 +1038,52 @@ mod tests {
     }
 
     #[test]
+    fn test_latched_commands_rerun_on_every_read() {
+        // libultra sets up the read-controller list once (SI write with the
+        // command bit) and then only issues SI reads; each read must return
+        // the current controller state.
+        let mut pif = Pif::new();
+        pif.write_ram(0x7C0, 0x01);
+        pif.write_ram(0x7C1, 0x04);
+        pif.write_ram(0x7C2, 0x01);
+        pif.write_ram(0x7C7, 0xFE);
+        exec(&mut pif);
+        assert_eq!(pif.read_ram(0x7C3), 0x00);
+
+        let mut st = ControllerState::default();
+        st.buttons.start = true;
+        st.stick_x = -40;
+        pif.set_controller1(st);
+        pif.dma_read();
+        assert_eq!(pif.read_ram(0x7C3), 0x10); // Start = bit 12
+        assert_eq!(pif.read_ram(0x7C5) as i8, -40);
+
+        pif.set_controller1(ControllerState::default());
+        pif.dma_read();
+        assert_eq!(pif.read_ram(0x7C3), 0x00);
+        assert_eq!(pif.read_ram(0x7C5), 0x00);
+    }
+
+    #[test]
+    fn test_empty_port_reports_no_device() {
+        let mut pif = Pif::new();
+        // ch0 skipped, ch1 info command
+        pif.write_ram(0x7C0, 0x00);
+        pif.write_ram(0x7C1, 0x01);
+        pif.write_ram(0x7C2, 0x03);
+        pif.write_ram(0x7C3, 0x00);
+        pif.write_ram(0x7C7, 0xFE);
+        exec(&mut pif);
+        assert_eq!(pif.read_ram(0x7C2), 0x83); // no device on port 2
+
+        pif.set_controller_connected(1, true);
+        assert!(pif.controller_connected(1));
+        exec(&mut pif);
+        assert_eq!(pif.read_ram(0x7C2), 0x03);
+        assert_eq!(pif.read_ram(0x7C4), 0x05); // standard controller
+    }
+
+    #[test]
     fn test_multiple_controllers() {
         let mut pif = Pif::new();
 
@@ -976,6 +1096,7 @@ mod tests {
         let mut state2 = ControllerState::default();
         state2.buttons.b = true;
         pif.set_controller2(state2);
+        pif.set_controller_connected(1, true);
 
         // Write a proper two-channel PIF command block:
         //   Channel 0: [T=1, R=4, cmd=0x01, resp[4]] — controller 1 read (7 bytes)

@@ -4,7 +4,7 @@ This crate implements Nintendo 64 emulation for the Hemulator project.
 
 ## Current Status
 
-The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completely (3721/3721) and commercial games run their own microcode and draw through the software RDP (Donkey Kong 64 plays its intro). Speed and game compatibility are still being worked on.
+The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completely (3721/3721) and commercial games run their own microcode and draw through the software RDP (Donkey Kong 64 plays its intro, and Start, the title screen, main menu and file select respond to the controller). Speed and game compatibility are still being worked on.
 
 ### What Works
 
@@ -17,11 +17,10 @@ The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completel
 - ✅ **AI** (`ai.rs`) - Audio Interface per ares: 2-entry DMA FIFO, DAC clocked from AI_DACRATE, AI_LENGTH countdown, status/interrupt semantics, address carry quirk; resampled (sample-and-hold) to 44.1 kHz stereo for the frontend
 - ✅ **Cartridge Loading** - Z64/N64/V64 formats with byte-order conversion
 - ✅ **Save States** - Full state serialization
-- ✅ **Controller Input** - Full 4-controller support via PIF
-  - All 14 buttons (A, B, Z, Start, D-pad, L, R, C-buttons)
-  - Analog stick with full range (-128 to 127 on X/Y axes)
-  - Controller command protocol (read state, info)
-  - Fully integrated with GUI keyboard mapping
+- ✅ **Controller Input** (`pif.rs`) - 4 controller ports via the PIF joybus
+  - Command list latched on SI write (command bit 0) and run on every 64-byte SI read, like the real PIF / ares `joyParse`/`joyRun`; libultra polls with SI reads only after one setup write
+  - Empty ports answer "no device" (`set_controller_connected`); port 1 is connected by default
+  - All 14 buttons and the analog stick; the GUI feeds keyboard and gamepads through the generic input mapping (`crates/frontend/gui/src/input.rs`) with a proportional, octagon-gated stick
 - ✅ **RSP Low-Level Emulation** (`rsp/`) - game microcode (graphics, audio) runs on an interpreted RSP
   - Scalar unit with delay slots; vector unit with all computational ops, divide unit and every LWC2/SWC2 form
   - Pipeline timing: load-use and vector stalls, branch penalty, SU/VU dual issue
@@ -343,6 +342,7 @@ fn test_sign_extension_lw() {
 ## References
 
 - **Project Documentation**: See [README.md](../../../README.md), [User Manual](https://hemulator.56k.guru/user/systems.html), and [AGENTS.md](../../../AGENTS.md)
+- **PIF / joybus**: ares `ares/n64/pif/hle.cpp` (`intA`, `joyParse`, `joyRun`) and [n64brew: PIF-NUS](https://n64brew.dev/wiki/PIF-NUS) / [Joybus Protocol](https://n64brew.dev/wiki/Joybus_Protocol); stick range from [n64brew: Controller](https://n64brew.dev/wiki/Nintendo_64_Controller)
 - **RDP**: [parallel-rdp](https://github.com/Themaister/parallel-rdp) (MIT, Hans-Kristian Arntzen) - the software RDP is a sequential Rust port of its shader logic, and `rdp/blender_lut.dat` comes from its `luts.hpp`. angrylion/MAME RDP code was deliberately not used (non-MIT licences).
 - **Hardware references**: NEC VR4300 User's Manual; [n64brew wiki](https://n64brew.dev/); ares N64 core (ISC licence) as behavioural reference for RDRAM/RI, PI, PIF joybus, AI, FlashRAM, VI, DPC and VR4300 quirks
 - **Test suites**: [n64-systemtest](https://github.com/lemmy-64/n64-systemtest), [PeterLemon/N64](https://github.com/PeterLemon/N64) (krom)

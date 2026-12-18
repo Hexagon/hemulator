@@ -102,6 +102,95 @@ pub enum Key {
 }
 
 /// Window backend trait
+impl Key {
+    /// Every key, for capturing a key press when rebinding
+    pub const ALL: [Key; 74] = [
+        Key::F1,
+        Key::F2,
+        Key::F3,
+        Key::F4,
+        Key::F5,
+        Key::F6,
+        Key::F7,
+        Key::F8,
+        Key::F9,
+        Key::F10,
+        Key::F11,
+        Key::F12,
+        Key::Key0,
+        Key::Key1,
+        Key::Key2,
+        Key::Key3,
+        Key::Key4,
+        Key::Key5,
+        Key::Key6,
+        Key::Key7,
+        Key::Key8,
+        Key::Key9,
+        Key::A,
+        Key::B,
+        Key::C,
+        Key::D,
+        Key::E,
+        Key::F,
+        Key::G,
+        Key::H,
+        Key::I,
+        Key::J,
+        Key::K,
+        Key::L,
+        Key::M,
+        Key::N,
+        Key::O,
+        Key::P,
+        Key::Q,
+        Key::R,
+        Key::S,
+        Key::T,
+        Key::U,
+        Key::V,
+        Key::W,
+        Key::X,
+        Key::Y,
+        Key::Z,
+        Key::Up,
+        Key::Down,
+        Key::Left,
+        Key::Right,
+        Key::Escape,
+        Key::Enter,
+        Key::Space,
+        Key::Tab,
+        Key::Backspace,
+        Key::LeftShift,
+        Key::RightShift,
+        Key::LeftCtrl,
+        Key::RightCtrl,
+        Key::LeftAlt,
+        Key::RightAlt,
+        Key::Comma,
+        Key::Period,
+        Key::Slash,
+        Key::Semicolon,
+        Key::Apostrophe,
+        Key::LeftBracket,
+        Key::RightBracket,
+        Key::Backslash,
+        Key::Minus,
+        Key::Equals,
+        Key::Backtick,
+    ];
+}
+
+/// Config-file name of a key (inverse of [`string_to_key`])
+pub fn key_to_string(key: Key) -> String {
+    let s = format!("{:?}", key);
+    match s.strip_prefix("Key") {
+        Some(d) if d.len() == 1 => d.to_string(),
+        _ => s,
+    }
+}
+
 pub trait WindowBackend {
     /// Check if window is still open
     fn is_open(&self) -> bool;
@@ -135,6 +224,23 @@ pub trait WindowBackend {
 
     /// Downcast to Any (immutable) for accessing backend-specific methods
     fn as_any(&self) -> &dyn std::any::Any;
+
+    /// Connected gamepads (SDL GameController instance id, name), in
+    /// connection order
+    fn gamepads(&self) -> Vec<(u32, String)> {
+        Vec::new()
+    }
+
+    /// Whether gamepad `pad` has SDL GameController button `button` down
+    fn gamepad_button_down(&self, _pad: u32, _button: u8) -> bool {
+        false
+    }
+
+    /// Value of SDL GameController axis `axis` on gamepad `pad`
+    /// (-32768..=32767, triggers 0..=32767)
+    fn gamepad_axis_value(&self, _pad: u32, _axis: u8) -> i16 {
+        0
+    }
 }
 
 /// Convert a string key name to our unified Key enum

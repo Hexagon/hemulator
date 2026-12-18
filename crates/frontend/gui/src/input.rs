@@ -1,71 +1,66 @@
-//! Input device abstraction layer
+//! Generic input mapping: physical inputs (keyboard keys, gamepad buttons and
+//! axes) → a virtual controller (`PadState`) → system-specific controller
+//! state.
 //!
-//! This module provides an abstraction for different input devices (keyboard, mouse, gamepad, joystick)
-//! and maps physical inputs to virtual controller buttons across different emulated systems.
+//! The model is shared by every emulated system:
+//!
+//! - [`VirtualButton`] is a superset of the buttons found on the supported
+//!   consoles (d-pad, face buttons, shoulders, N64 Z/C buttons, an analog
+//!   stick, ColecoVision keypad).
+//! - [`PlayerBindings`] binds each virtual button to keyboard keys and
+//!   gamepad inputs ([`PadInput`], named after SDL's GameController layout so
+//!   any controller in SDL's database — Xbox, PlayStation, Switch, … — works
+//!   the same).
+//! - Bindings are layered: built-in defaults → user "all systems" overrides →
+//!   built-in per-system defaults → user per-system overrides. Only
+//!   differences from the defaults have to be stored in `config.json`.
+//! - [`PadState`] holds an analog value (0.0..=1.0) per virtual button, so a
+//!   system can read either digital buttons or proportional stick values
+//!   (e.g. the N64 analog stick) from the same bindings.
+//!
+//! This module is backend independent; `input_mapper` reads the actual
+//! device state through `WindowBackend`.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
-/// Types of input devices supported by the emulator
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum InputDeviceType {
-    Keyboard,
-    Mouse,
-    Gamepad,
-    Joystick,
-}
-
-/// Source of an input (which device and which button/axis)
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum InputSource {
-    /// Keyboard key by name (e.g., "Z", "Enter", "LeftShift")
-    KeyboardKey(String),
-    /// Mouse button (0 = left, 1 = middle, 2 = right)
-    MouseButton(u8),
-    /// Gamepad button by SDL2 button ID
-    GamepadButton(u8),
-    /// Gamepad axis by ID and direction (-1 for negative, 1 for positive)
-    GamepadAxis { axis: u8, direction: i8 },
-    /// Joystick button by ID
-    JoystickButton(u8),
-    /// Joystick axis by ID and direction
-    JoystickAxis { axis: u8, direction: i8 },
-    /// Joystick hat by ID and direction (bitmask: 1=up, 2=right, 4=down, 8=left)
-    JoystickHat { hat: u8, direction: u8 },
-}
-
-/// Virtual controller button that can be mapped to physical inputs
-/// This represents the logical buttons that games understand
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Virtual controller button that physical inputs are mapped to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum VirtualButton {
-    // Standard controller buttons (NES, Game Boy, etc.)
-    A,
-    B,
-    Select,
-    Start,
+    // D-pad
     Up,
     Down,
     Left,
     Right,
 
-    // Extended buttons (SNES, N64, etc.)
+    // Face buttons (SNES naming: A right, B bottom, X top, Y left)
+    A,
+    B,
     X,
     Y,
+
+    Select,
+    Start,
+
+    // Shoulder buttons / triggers
     L,
     R,
-
-    // N64 specific
+    /// N64 Z trigger
     Z,
+
+    // N64 C buttons
     CUp,
     CDown,
     CLeft,
     CRight,
 
-    // System-specific buttons
-    TurboA,
-    TurboB,
+    // Analog stick (keys give full deflection, gamepad axes are proportional)
+    StickUp,
+    StickDown,
+    StickLeft,
+    StickRight,
 
-    // ColecoVision numeric keypad (12 keys)
+    // ColecoVision numeric keypad
     Num0,
     Num1,
     Num2,
@@ -76,350 +71,452 @@ pub enum VirtualButton {
     Num7,
     Num8,
     Num9,
-    NumStar,  // * key
-    NumPound, // # key
+    NumStar,
+    NumPound,
 }
 
-/// Controller profile that maps physical inputs to virtual buttons
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ControllerProfile {
-    /// Profile name (e.g., "Keyboard WASD", "Xbox Controller", "PS4 DualShock")
-    pub name: String,
-    /// Mappings from virtual buttons to input sources
-    pub mappings: HashMap<VirtualButton, InputSource>,
-    /// Optional device filter (if specified, only applies to that device type)
-    pub device_type: Option<InputDeviceType>,
+impl VirtualButton {
+    /// Every virtual button, in display order.
+    pub const ALL: [VirtualButton; 33] = [
+        VirtualButton::Up,
+        VirtualButton::Down,
+        VirtualButton::Left,
+        VirtualButton::Right,
+        VirtualButton::A,
+        VirtualButton::B,
+        VirtualButton::X,
+        VirtualButton::Y,
+        VirtualButton::Select,
+        VirtualButton::Start,
+        VirtualButton::L,
+        VirtualButton::R,
+        VirtualButton::Z,
+        VirtualButton::CUp,
+        VirtualButton::CDown,
+        VirtualButton::CLeft,
+        VirtualButton::CRight,
+        VirtualButton::StickUp,
+        VirtualButton::StickDown,
+        VirtualButton::StickLeft,
+        VirtualButton::StickRight,
+        VirtualButton::Num0,
+        VirtualButton::Num1,
+        VirtualButton::Num2,
+        VirtualButton::Num3,
+        VirtualButton::Num4,
+        VirtualButton::Num5,
+        VirtualButton::Num6,
+        VirtualButton::Num7,
+        VirtualButton::Num8,
+        VirtualButton::Num9,
+        VirtualButton::NumStar,
+        VirtualButton::NumPound,
+    ];
+
+    /// Index into [`PadState`] (position in [`VirtualButton::ALL`]).
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&b| b == self).unwrap_or(0)
+    }
+
+    /// Human readable name
+    pub fn label(self) -> &'static str {
+        match self {
+            VirtualButton::Up => "D-pad Up",
+            VirtualButton::Down => "D-pad Down",
+            VirtualButton::Left => "D-pad Left",
+            VirtualButton::Right => "D-pad Right",
+            VirtualButton::A => "A",
+            VirtualButton::B => "B",
+            VirtualButton::X => "X",
+            VirtualButton::Y => "Y",
+            VirtualButton::Select => "Select",
+            VirtualButton::Start => "Start",
+            VirtualButton::L => "L",
+            VirtualButton::R => "R",
+            VirtualButton::Z => "Z",
+            VirtualButton::CUp => "C Up",
+            VirtualButton::CDown => "C Down",
+            VirtualButton::CLeft => "C Left",
+            VirtualButton::CRight => "C Right",
+            VirtualButton::StickUp => "Stick Up",
+            VirtualButton::StickDown => "Stick Down",
+            VirtualButton::StickLeft => "Stick Left",
+            VirtualButton::StickRight => "Stick Right",
+            VirtualButton::Num0 => "Keypad 0",
+            VirtualButton::Num1 => "Keypad 1",
+            VirtualButton::Num2 => "Keypad 2",
+            VirtualButton::Num3 => "Keypad 3",
+            VirtualButton::Num4 => "Keypad 4",
+            VirtualButton::Num5 => "Keypad 5",
+            VirtualButton::Num6 => "Keypad 6",
+            VirtualButton::Num7 => "Keypad 7",
+            VirtualButton::Num8 => "Keypad 8",
+            VirtualButton::Num9 => "Keypad 9",
+            VirtualButton::NumStar => "Keypad *",
+            VirtualButton::NumPound => "Keypad #",
+        }
+    }
 }
 
-impl ControllerProfile {
-    /// Create a new controller profile
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            mappings: HashMap::new(),
-            device_type: None,
+/// Virtual buttons a system's controller has, in display order. Used by the
+/// input configuration dialog; `system` is the settings id used by
+/// `EmulatorSystem::system_name` ("nes", "n64", …).
+pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
+    use VirtualButton::*;
+    let dpad = [Up, Down, Left, Right];
+    let mut v: Vec<VirtualButton> = dpad.to_vec();
+    match system {
+        "nes" | "gameboy" => v.extend([A, B, Select, Start]),
+        "gba" => v.extend([A, B, L, R, Select, Start]),
+        "snes" => v.extend([A, B, X, Y, L, R, Select, Start]),
+        "n64" => v.extend([
+            StickUp, StickDown, StickLeft, StickRight, A, B, Z, L, R, Start, CUp, CDown, CLeft,
+            CRight,
+        ]),
+        "megadrive" => v.extend([A, B, Select, Start]),
+        "sms" | "gamegear" => v.extend([A, B, Start]),
+        "atari2600" | "atari5200" | "c64" | "sg1000" => v.extend([A, B]),
+        "colecovision" => v.extend([
+            A, B, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, NumStar, Num0, NumPound,
+        ]),
+        _ => v.extend([
+            A, B, X, Y, Select, Start, L, R, Z, CUp, CDown, CLeft, CRight, StickUp, StickDown,
+            StickLeft, StickRight,
+        ]),
+    }
+    v
+}
+
+/// A gamepad input, named after SDL's GameController layout
+/// (`SDL_GameControllerGetStringForButton`/`…ForAxis`), e.g. `"a"`,
+/// `"leftshoulder"`, `"dpup"`, axis `"leftx"`, `"righttrigger"`.
+/// Positions are Xbox-style: `a` bottom, `b` right, `x` left, `y` top.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PadInput {
+    /// A digital button
+    Button(String),
+    /// One direction of an axis (`positive` = right/down/pressed trigger)
+    Axis { axis: String, positive: bool },
+}
+
+impl PadInput {
+    pub fn button(name: &str) -> Self {
+        PadInput::Button(name.to_string())
+    }
+
+    pub fn axis(name: &str, positive: bool) -> Self {
+        PadInput::Axis {
+            axis: name.to_string(),
+            positive,
         }
     }
 
-    /// Add a button mapping
-    pub fn map(mut self, button: VirtualButton, source: InputSource) -> Self {
-        self.mappings.insert(button, source);
+    /// Short display name
+    pub fn label(&self) -> String {
+        match self {
+            PadInput::Button(b) => pad_button_label(b).to_string(),
+            PadInput::Axis { axis, positive } => {
+                let dir = match (axis.as_str(), positive) {
+                    ("leftx" | "rightx", false) => "left",
+                    ("leftx" | "rightx", true) => "right",
+                    ("lefty" | "righty", false) => "up",
+                    ("lefty" | "righty", true) => "down",
+                    (_, true) => "+",
+                    (_, false) => "-",
+                };
+                match axis.as_str() {
+                    "leftx" | "lefty" => format!("Left stick {}", dir),
+                    "rightx" | "righty" => format!("Right stick {}", dir),
+                    "lefttrigger" => "LT".to_string(),
+                    "righttrigger" => "RT".to_string(),
+                    other => format!("{} {}", other, dir),
+                }
+            }
+        }
+    }
+}
+
+fn pad_button_label(name: &str) -> &str {
+    match name {
+        "a" => "A (bottom)",
+        "b" => "B (right)",
+        "x" => "X (left)",
+        "y" => "Y (top)",
+        "back" => "Back/View",
+        "start" => "Start/Menu",
+        "guide" => "Guide",
+        "leftshoulder" => "LB",
+        "rightshoulder" => "RB",
+        "leftstick" => "L3",
+        "rightstick" => "R3",
+        "dpup" => "D-pad up",
+        "dpdown" => "D-pad down",
+        "dpleft" => "D-pad left",
+        "dpright" => "D-pad right",
+        other => other,
+    }
+}
+
+/// Bindings for one player. Each virtual button can have several keys and
+/// several gamepad inputs; an empty list means "unbound".
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlayerBindings {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keys: BTreeMap<VirtualButton, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pad: BTreeMap<VirtualButton, Vec<PadInput>>,
+}
+
+impl PlayerBindings {
+    /// Apply `other` on top of `self`: every virtual button present in
+    /// `other` replaces the binding in `self` (per device kind).
+    pub fn overlay(&mut self, other: &PlayerBindings) {
+        for (b, k) in &other.keys {
+            self.keys.insert(*b, k.clone());
+        }
+        for (b, p) in &other.pad {
+            self.pad.insert(*b, p.clone());
+        }
+    }
+
+    pub fn key(mut self, b: VirtualButton, key: &str) -> Self {
+        self.keys.insert(b, vec![key.to_string()]);
         self
     }
 
-    /// Set the device type filter
-    pub fn for_device(mut self, device_type: InputDeviceType) -> Self {
-        self.device_type = Some(device_type);
+    pub fn pad(mut self, b: VirtualButton, inputs: Vec<PadInput>) -> Self {
+        self.pad.insert(b, inputs);
         self
     }
-
-    /// Default keyboard profile (Player 1 - arrow keys)
-    pub fn keyboard_default() -> Self {
-        Self::new("Keyboard (Default)")
-            .for_device(InputDeviceType::Keyboard)
-            .map(VirtualButton::A, InputSource::KeyboardKey("Z".to_string()))
-            .map(VirtualButton::B, InputSource::KeyboardKey("X".to_string()))
-            .map(VirtualButton::X, InputSource::KeyboardKey("A".to_string()))
-            .map(VirtualButton::Y, InputSource::KeyboardKey("S".to_string()))
-            .map(VirtualButton::L, InputSource::KeyboardKey("Q".to_string()))
-            .map(VirtualButton::R, InputSource::KeyboardKey("W".to_string()))
-            .map(
-                VirtualButton::Select,
-                InputSource::KeyboardKey("LeftShift".to_string()),
-            )
-            .map(
-                VirtualButton::Start,
-                InputSource::KeyboardKey("Enter".to_string()),
-            )
-            .map(
-                VirtualButton::Up,
-                InputSource::KeyboardKey("Up".to_string()),
-            )
-            .map(
-                VirtualButton::Down,
-                InputSource::KeyboardKey("Down".to_string()),
-            )
-            .map(
-                VirtualButton::Left,
-                InputSource::KeyboardKey("Left".to_string()),
-            )
-            .map(
-                VirtualButton::Right,
-                InputSource::KeyboardKey("Right".to_string()),
-            )
-    }
-
-    /// Keyboard profile for Player 2 (IJKL)
-    pub fn keyboard_player2() -> Self {
-        Self::new("Keyboard (Player 2)")
-            .for_device(InputDeviceType::Keyboard)
-            .map(VirtualButton::A, InputSource::KeyboardKey("U".to_string()))
-            .map(VirtualButton::B, InputSource::KeyboardKey("O".to_string()))
-            .map(VirtualButton::X, InputSource::KeyboardKey("Y".to_string()))
-            .map(VirtualButton::Y, InputSource::KeyboardKey("H".to_string()))
-            .map(VirtualButton::L, InputSource::KeyboardKey("T".to_string()))
-            .map(VirtualButton::R, InputSource::KeyboardKey("R".to_string()))
-            .map(
-                VirtualButton::Select,
-                InputSource::KeyboardKey("RightShift".to_string()),
-            )
-            .map(
-                VirtualButton::Start,
-                InputSource::KeyboardKey("P".to_string()),
-            )
-            .map(VirtualButton::Up, InputSource::KeyboardKey("I".to_string()))
-            .map(
-                VirtualButton::Down,
-                InputSource::KeyboardKey("K".to_string()),
-            )
-            .map(
-                VirtualButton::Left,
-                InputSource::KeyboardKey("J".to_string()),
-            )
-            .map(
-                VirtualButton::Right,
-                InputSource::KeyboardKey("L".to_string()),
-            )
-    }
-
-    /// Default gamepad profile (SDL2 button mapping)
-    pub fn gamepad_default() -> Self {
-        Self::new("Gamepad (Default)")
-            .for_device(InputDeviceType::Gamepad)
-            // SDL2 GameController API button IDs
-            .map(VirtualButton::A, InputSource::GamepadButton(0)) // A/Cross
-            .map(VirtualButton::B, InputSource::GamepadButton(1)) // B/Circle
-            .map(VirtualButton::X, InputSource::GamepadButton(2)) // X/Square
-            .map(VirtualButton::Y, InputSource::GamepadButton(3)) // Y/Triangle
-            .map(VirtualButton::L, InputSource::GamepadButton(4)) // L1/LB
-            .map(VirtualButton::R, InputSource::GamepadButton(5)) // R1/RB
-            .map(VirtualButton::Select, InputSource::GamepadButton(6)) // Back/Select
-            .map(VirtualButton::Start, InputSource::GamepadButton(7)) // Start
-            // D-pad via axis 0 (left/right) and axis 1 (up/down)
-            .map(
-                VirtualButton::Left,
-                InputSource::GamepadAxis {
-                    axis: 0,
-                    direction: -1,
-                },
-            )
-            .map(
-                VirtualButton::Right,
-                InputSource::GamepadAxis {
-                    axis: 0,
-                    direction: 1,
-                },
-            )
-            .map(
-                VirtualButton::Up,
-                InputSource::GamepadAxis {
-                    axis: 1,
-                    direction: -1,
-                },
-            )
-            .map(
-                VirtualButton::Down,
-                InputSource::GamepadAxis {
-                    axis: 1,
-                    direction: 1,
-                },
-            )
-    }
-
-    /// ColecoVision keyboard profile for Player 1
-    /// Includes joystick, 2 fire buttons, and 12-key numeric keypad
-    pub fn colecovision_player1() -> Self {
-        Self::new("ColecoVision (Player 1)")
-            .for_device(InputDeviceType::Keyboard)
-            // Fire buttons
-            .map(
-                VirtualButton::A,
-                InputSource::KeyboardKey("LeftShift".to_string()),
-            )
-            .map(
-                VirtualButton::B,
-                InputSource::KeyboardKey("Enter".to_string()),
-            )
-            // Joystick (arrow keys)
-            .map(
-                VirtualButton::Up,
-                InputSource::KeyboardKey("Up".to_string()),
-            )
-            .map(
-                VirtualButton::Down,
-                InputSource::KeyboardKey("Down".to_string()),
-            )
-            .map(
-                VirtualButton::Left,
-                InputSource::KeyboardKey("Left".to_string()),
-            )
-            .map(
-                VirtualButton::Right,
-                InputSource::KeyboardKey("Right".to_string()),
-            )
-            // Numeric keypad (1-9, *, 0, #)
-            .map(
-                VirtualButton::Num1,
-                InputSource::KeyboardKey("1".to_string()),
-            )
-            .map(
-                VirtualButton::Num2,
-                InputSource::KeyboardKey("2".to_string()),
-            )
-            .map(
-                VirtualButton::Num3,
-                InputSource::KeyboardKey("3".to_string()),
-            )
-            .map(
-                VirtualButton::Num4,
-                InputSource::KeyboardKey("Q".to_string()),
-            )
-            .map(
-                VirtualButton::Num5,
-                InputSource::KeyboardKey("W".to_string()),
-            )
-            .map(
-                VirtualButton::Num6,
-                InputSource::KeyboardKey("E".to_string()),
-            )
-            .map(
-                VirtualButton::Num7,
-                InputSource::KeyboardKey("A".to_string()),
-            )
-            .map(
-                VirtualButton::Num8,
-                InputSource::KeyboardKey("S".to_string()),
-            )
-            .map(
-                VirtualButton::Num9,
-                InputSource::KeyboardKey("D".to_string()),
-            )
-            .map(
-                VirtualButton::NumStar,
-                InputSource::KeyboardKey("Z".to_string()),
-            )
-            .map(
-                VirtualButton::Num0,
-                InputSource::KeyboardKey("X".to_string()),
-            )
-            .map(
-                VirtualButton::NumPound,
-                InputSource::KeyboardKey("C".to_string()),
-            )
-    }
-
-    /// ColecoVision keyboard profile for Player 2
-    /// Includes joystick, 2 fire buttons, and 12-key numeric keypad
-    pub fn colecovision_player2() -> Self {
-        Self::new("ColecoVision (Player 2)")
-            .for_device(InputDeviceType::Keyboard)
-            // Fire buttons
-            .map(
-                VirtualButton::A,
-                InputSource::KeyboardKey("RightShift".to_string()),
-            )
-            .map(VirtualButton::B, InputSource::KeyboardKey("P".to_string()))
-            // Joystick (IJKL keys)
-            .map(VirtualButton::Up, InputSource::KeyboardKey("I".to_string()))
-            .map(
-                VirtualButton::Down,
-                InputSource::KeyboardKey("K".to_string()),
-            )
-            .map(
-                VirtualButton::Left,
-                InputSource::KeyboardKey("J".to_string()),
-            )
-            .map(
-                VirtualButton::Right,
-                InputSource::KeyboardKey("L".to_string()),
-            )
-            // Numeric keypad (1-9, *, 0, #) - right side of keyboard
-            .map(
-                VirtualButton::Num1,
-                InputSource::KeyboardKey("7".to_string()),
-            )
-            .map(
-                VirtualButton::Num2,
-                InputSource::KeyboardKey("8".to_string()),
-            )
-            .map(
-                VirtualButton::Num3,
-                InputSource::KeyboardKey("9".to_string()),
-            )
-            .map(
-                VirtualButton::Num4,
-                InputSource::KeyboardKey("U".to_string()),
-            )
-            .map(
-                VirtualButton::Num5,
-                InputSource::KeyboardKey("Y".to_string()),
-            )
-            .map(
-                VirtualButton::Num6,
-                InputSource::KeyboardKey("O".to_string()),
-            )
-            .map(
-                VirtualButton::Num7,
-                InputSource::KeyboardKey("G".to_string()),
-            )
-            .map(
-                VirtualButton::Num8,
-                InputSource::KeyboardKey("H".to_string()),
-            )
-            .map(
-                VirtualButton::Num9,
-                InputSource::KeyboardKey("B".to_string()),
-            )
-            .map(
-                VirtualButton::NumStar,
-                InputSource::KeyboardKey("N".to_string()),
-            )
-            .map(
-                VirtualButton::Num0,
-                InputSource::KeyboardKey("M".to_string()),
-            )
-            .map(
-                VirtualButton::NumPound,
-                InputSource::KeyboardKey("Comma".to_string()),
-            )
-    }
 }
 
-/// Input mapper that resolves virtual button states from physical inputs
-pub struct InputMapper {
-    /// Active controller profiles (indexed by player number, 0-3)
-    pub profiles: [ControllerProfile; 4],
+/// Default gamepad bindings for every system: positional SNES layout on an
+/// Xbox-style pad (SNES B = bottom, A = right, Y = left, X = top), d-pad and
+/// left stick both drive the d-pad, left stick also drives the analog stick.
+pub fn default_pad_bindings() -> BTreeMap<VirtualButton, Vec<PadInput>> {
+    use VirtualButton::*;
+    let mut m = BTreeMap::new();
+    m.insert(
+        Up,
+        vec![PadInput::button("dpup"), PadInput::axis("lefty", false)],
+    );
+    m.insert(
+        Down,
+        vec![PadInput::button("dpdown"), PadInput::axis("lefty", true)],
+    );
+    m.insert(
+        Left,
+        vec![PadInput::button("dpleft"), PadInput::axis("leftx", false)],
+    );
+    m.insert(
+        Right,
+        vec![PadInput::button("dpright"), PadInput::axis("leftx", true)],
+    );
+    m.insert(A, vec![PadInput::button("b")]);
+    m.insert(B, vec![PadInput::button("a")]);
+    m.insert(X, vec![PadInput::button("y")]);
+    m.insert(Y, vec![PadInput::button("x")]);
+    m.insert(Select, vec![PadInput::button("back")]);
+    m.insert(Start, vec![PadInput::button("start")]);
+    m.insert(
+        L,
+        vec![
+            PadInput::button("leftshoulder"),
+            PadInput::axis("lefttrigger", true),
+        ],
+    );
+    m.insert(
+        R,
+        vec![
+            PadInput::button("rightshoulder"),
+            PadInput::axis("righttrigger", true),
+        ],
+    );
+    m.insert(Z, vec![PadInput::axis("lefttrigger", true)]);
+    m.insert(CUp, vec![PadInput::axis("righty", false)]);
+    m.insert(CDown, vec![PadInput::axis("righty", true)]);
+    m.insert(CLeft, vec![PadInput::axis("rightx", false)]);
+    m.insert(CRight, vec![PadInput::axis("rightx", true)]);
+    m.insert(StickUp, vec![PadInput::axis("lefty", false)]);
+    m.insert(StickDown, vec![PadInput::axis("lefty", true)]);
+    m.insert(StickLeft, vec![PadInput::axis("leftx", false)]);
+    m.insert(StickRight, vec![PadInput::axis("leftx", true)]);
+    m
 }
 
-impl InputMapper {
-    /// Create a new input mapper with default profiles
-    pub fn new() -> Self {
-        Self {
-            profiles: [
-                ControllerProfile::keyboard_default(),
-                ControllerProfile::keyboard_player2(),
-                ControllerProfile::new("Player 3 (Unmapped)"),
-                ControllerProfile::new("Player 4 (Unmapped)"),
-            ],
+/// Built-in per-system defaults, applied on top of the generic defaults.
+/// Covers controllers whose layout differs from the SNES-style default.
+pub fn builtin_system_bindings(system: &str, player: usize) -> PlayerBindings {
+    use VirtualButton::*;
+    match system {
+        // N64 (layout like ares/mupen64plus): A bottom, B left, Z on the left
+        // trigger, L/R on the bumpers, C buttons on the right stick, analog
+        // stick on the left stick. The d-pad stays on the d-pad only.
+        "n64" => {
+            let mut b = PlayerBindings::default()
+                .pad(Up, vec![PadInput::button("dpup")])
+                .pad(Down, vec![PadInput::button("dpdown")])
+                .pad(Left, vec![PadInput::button("dpleft")])
+                .pad(Right, vec![PadInput::button("dpright")])
+                .pad(A, vec![PadInput::button("a")])
+                .pad(B, vec![PadInput::button("x")])
+                .pad(
+                    Z,
+                    vec![PadInput::axis("lefttrigger", true), PadInput::button("b")],
+                )
+                .pad(L, vec![PadInput::button("leftshoulder")])
+                .pad(
+                    R,
+                    vec![
+                        PadInput::button("rightshoulder"),
+                        PadInput::axis("righttrigger", true),
+                    ],
+                )
+                .pad(
+                    CUp,
+                    vec![PadInput::axis("righty", false), PadInput::button("y")],
+                );
+            if player == 0 {
+                // Keyboard: arrows = analog stick, T/F/G/H = d-pad,
+                // I/J/K/L = C buttons, Z = A, X = B, A = Z trigger
+                b = b
+                    .key(StickUp, "Up")
+                    .key(StickDown, "Down")
+                    .key(StickLeft, "Left")
+                    .key(StickRight, "Right")
+                    .key(Up, "T")
+                    .key(Down, "G")
+                    .key(Left, "F")
+                    .key(Right, "H")
+                    .key(Z, "A")
+                    .key(CUp, "I")
+                    .key(CDown, "K")
+                    .key(CLeft, "J")
+                    .key(CRight, "L");
+            }
+            b
         }
-    }
-
-    /// Get the profile for a specific player
-    pub fn get_profile(&self, player: usize) -> Option<&ControllerProfile> {
-        self.profiles.get(player)
-    }
-
-    /// Set the profile for a specific player
-    pub fn set_profile(&mut self, player: usize, profile: ControllerProfile) {
-        if player < 4 {
-            self.profiles[player] = profile;
-        }
+        // Mega Drive 3-button pad: A left, B bottom, C right (C is the
+        // frontend's Select bit).
+        "megadrive" => PlayerBindings::default()
+            .pad(A, vec![PadInput::button("x")])
+            .pad(B, vec![PadInput::button("a")])
+            .pad(Select, vec![PadInput::button("b")]),
+        // ColecoVision keypad on the number row, `-` = `*`, `=` = `#`
+        "colecovision" if player == 0 => PlayerBindings::default()
+            .key(Num0, "0")
+            .key(Num1, "1")
+            .key(Num2, "2")
+            .key(Num3, "3")
+            .key(Num4, "4")
+            .key(Num5, "5")
+            .key(Num6, "6")
+            .key(Num7, "7")
+            .key(Num8, "8")
+            .key(Num9, "9")
+            .key(NumStar, "Minus")
+            .key(NumPound, "Equals"),
+        _ => PlayerBindings::default(),
     }
 }
 
-impl Default for InputMapper {
+/// Analog/digital state of one virtual controller.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PadState {
+    /// Value per virtual button (index = [`VirtualButton::index`]),
+    /// 0.0 = released, 1.0 = fully pressed / deflected.
+    pub values: [f32; VirtualButton::ALL.len()],
+}
+
+impl Default for PadState {
     fn default() -> Self {
-        Self::new()
+        Self {
+            values: [0.0; VirtualButton::ALL.len()],
+        }
+    }
+}
+
+impl PadState {
+    pub fn value(&self, b: VirtualButton) -> f32 {
+        self.values[b.index()]
+    }
+
+    /// Digital state: pressed when more than half way.
+    pub fn pressed(&self, b: VirtualButton) -> bool {
+        self.value(b) >= 0.5
+    }
+
+    /// Combine an input value (max of all bound inputs)
+    pub fn feed(&mut self, b: VirtualButton, v: f32) {
+        let slot = &mut self.values[b.index()];
+        if v > *slot {
+            *slot = v.min(1.0);
+        }
+    }
+
+    /// Analog stick position in -1.0..=1.0 (x right, y up)
+    pub fn stick(&self) -> (f32, f32) {
+        (
+            self.value(VirtualButton::StickRight) - self.value(VirtualButton::StickLeft),
+            self.value(VirtualButton::StickUp) - self.value(VirtualButton::StickDown),
+        )
+    }
+
+    /// Standard 8-bit layout used by most systems:
+    /// bit 0 A, 1 B, 2 Select, 3 Start, 4 Up, 5 Down, 6 Left, 7 Right.
+    pub fn standard_u8(&self) -> u8 {
+        use VirtualButton::*;
+        let mut s = 0u8;
+        for (bit, b) in [A, B, Select, Start, Up, Down, Left, Right]
+            .into_iter()
+            .enumerate()
+        {
+            if self.pressed(b) {
+                s |= 1 << bit;
+            }
+        }
+        s
+    }
+
+    /// SNES controller (16-bit): B Y Select Start Up Down Left Right A X L R
+    /// from bit 15 down to bit 4.
+    pub fn snes_u16(&self) -> u16 {
+        use VirtualButton::*;
+        let order = [B, Y, Select, Start, Up, Down, Left, Right, A, X, L, R];
+        let mut s = 0u16;
+        for (i, b) in order.into_iter().enumerate() {
+            if self.pressed(b) {
+                s |= 1 << (15 - i);
+            }
+        }
+        s
+    }
+
+    /// GBA KEYINPUT bits (active high): A B Select Start Right Left Up Down R L
+    pub fn gba_u16(&self) -> u16 {
+        use VirtualButton::*;
+        let order = [A, B, Select, Start, Right, Left, Up, Down, R, L];
+        let mut s = 0u16;
+        for (i, b) in order.into_iter().enumerate() {
+            if self.pressed(b) {
+                s |= 1 << i;
+            }
+        }
+        s
+    }
+
+    /// N64 analog stick in controller units. A real stick reaches about
+    /// ±85 on the axes and ±69 on the diagonals (octagonal gate).
+    pub fn n64_stick(&self) -> (i8, i8) {
+        let (x, y) = self.stick();
+        let (mut x, mut y) = (x * 85.0, y * 85.0);
+        const K: f32 = 16.0 / 69.0;
+        let edge = (x.abs() + K * y.abs()).max(y.abs() + K * x.abs());
+        if edge > 85.0 {
+            x *= 85.0 / edge;
+            y *= 85.0 / edge;
+        }
+        (x.round() as i8, y.round() as i8)
     }
 }
 
@@ -428,60 +525,62 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_controller_profile_creation() {
-        let profile = ControllerProfile::keyboard_default();
-        assert_eq!(profile.name, "Keyboard (Default)");
-        assert_eq!(profile.device_type, Some(InputDeviceType::Keyboard));
-        assert!(profile.mappings.contains_key(&VirtualButton::A));
-        assert!(profile.mappings.contains_key(&VirtualButton::Up));
-        // Verify x, y, l, r buttons are mapped
-        assert!(profile.mappings.contains_key(&VirtualButton::X));
-        assert!(profile.mappings.contains_key(&VirtualButton::Y));
-        assert!(profile.mappings.contains_key(&VirtualButton::L));
-        assert!(profile.mappings.contains_key(&VirtualButton::R));
+    fn index_matches_all() {
+        for (i, b) in VirtualButton::ALL.iter().enumerate() {
+            assert_eq!(b.index(), i);
+        }
     }
 
     #[test]
-    fn test_keyboard_player2() {
-        let profile = ControllerProfile::keyboard_player2();
-        assert_eq!(profile.name, "Keyboard (Player 2)");
-        assert_eq!(profile.device_type, Some(InputDeviceType::Keyboard));
-        assert!(profile.mappings.contains_key(&VirtualButton::A));
-        assert!(profile.mappings.contains_key(&VirtualButton::Up));
-        // Verify x, y, l, r buttons are mapped for Player 2
-        assert!(profile.mappings.contains_key(&VirtualButton::X));
-        assert!(profile.mappings.contains_key(&VirtualButton::Y));
-        assert!(profile.mappings.contains_key(&VirtualButton::L));
-        assert!(profile.mappings.contains_key(&VirtualButton::R));
+    fn standard_and_snes_layouts() {
+        let mut p = PadState::default();
+        p.feed(VirtualButton::A, 1.0);
+        p.feed(VirtualButton::Right, 1.0);
+        assert_eq!(p.standard_u8(), 0x81);
+        assert_eq!(p.snes_u16(), (1 << 7) | (1 << 8));
+        p.feed(VirtualButton::L, 1.0);
+        assert_eq!(p.gba_u16(), 1 | (1 << 4) | (1 << 9));
     }
 
     #[test]
-    fn test_input_mapper_creation() {
-        let mapper = InputMapper::new();
-        assert_eq!(mapper.profiles.len(), 4);
-        assert_eq!(mapper.profiles[0].name, "Keyboard (Default)");
-        assert_eq!(mapper.profiles[1].name, "Keyboard (Player 2)");
+    fn analog_threshold() {
+        let mut p = PadState::default();
+        p.feed(VirtualButton::Up, 0.4);
+        assert!(!p.pressed(VirtualButton::Up));
+        p.feed(VirtualButton::Up, 0.6);
+        assert!(p.pressed(VirtualButton::Up));
     }
 
     #[test]
-    fn test_custom_profile() {
-        let profile = ControllerProfile::new("Custom")
-            .map(VirtualButton::A, InputSource::GamepadButton(0))
-            .map(VirtualButton::B, InputSource::GamepadButton(1));
-
-        assert_eq!(profile.mappings.len(), 2);
-        assert!(matches!(
-            profile.mappings.get(&VirtualButton::A),
-            Some(InputSource::GamepadButton(0))
-        ));
+    fn n64_stick_octagon() {
+        let mut p = PadState::default();
+        p.feed(VirtualButton::StickRight, 1.0);
+        assert_eq!(p.n64_stick(), (85, 0));
+        p.feed(VirtualButton::StickUp, 1.0);
+        assert_eq!(p.n64_stick(), (69, 69));
+        let mut p = PadState::default();
+        p.feed(VirtualButton::StickLeft, 0.5);
+        p.feed(VirtualButton::StickDown, 1.0);
+        let (x, y) = p.n64_stick();
+        // (-42.5, -85) is outside the octagonal gate and is pulled onto its edge
+        assert_eq!((x, y), (-38, -76));
     }
 
     #[test]
-    fn test_gamepad_profile() {
-        let profile = ControllerProfile::gamepad_default();
-        assert_eq!(profile.device_type, Some(InputDeviceType::Gamepad));
-        assert!(profile.mappings.contains_key(&VirtualButton::A));
-        assert!(profile.mappings.contains_key(&VirtualButton::X));
-        assert!(profile.mappings.contains_key(&VirtualButton::L));
+    fn overlay_replaces_per_button() {
+        let mut base = PlayerBindings::default()
+            .key(VirtualButton::A, "Z")
+            .key(VirtualButton::B, "X");
+        base.overlay(&PlayerBindings::default().key(VirtualButton::A, "Space"));
+        assert_eq!(base.keys[&VirtualButton::A], vec!["Space".to_string()]);
+        assert_eq!(base.keys[&VirtualButton::B], vec!["X".to_string()]);
+    }
+
+    #[test]
+    fn bindings_round_trip_json() {
+        let b = builtin_system_bindings("n64", 0);
+        let s = serde_json::to_string(&b).unwrap();
+        let back: PlayerBindings = serde_json::from_str(&s).unwrap();
+        assert_eq!(b, back);
     }
 }

@@ -54,6 +54,7 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 - [ ] **RDP unsupported TMEM loads**: LOAD_* with mismatched texture-image/tile sizes, 4bpp images or non-RGBA 32-bit tiles are ignored (hardware produces garbage). — `crates/systems/n64/src/rdp/texture.rs`
 - [ ] **RDP chroma key**: SET_KEY_R/GB are stored but the key test is not applied in the blender. — `crates/systems/n64/src/rdp/raster.rs`
 - [ ] **VI filters**: VI scanout implements geometry/scaling/interlace but not anti-aliasing, divot, dither filter or gamma. — `crates/systems/n64/src/vi.rs`
+- [ ] **Rumble Pak / Transfer Pak**: Controller accessory slot only models the Controller Pak (mempak on port 1); Rumble Pak writes to 0x8000/0xC000 are not answered as a rumble device and no host rumble is sent. — `crates/systems/n64/src/pif.rs`
 
 ### Low
 - [x] **Memory alignment validation**: Load/store instructions now raise `AddressError` exceptions (AdEL=4 on load, AdES=5 on store) on misaligned access. `CP0_BADVADDR` is set to the faulting address. (LH/SH = 2 B, LW/SW = 4 B, LD/SD = 8 B). — `crates/core/src/cpu_vr4300/`
@@ -186,3 +187,13 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **INT 14h without ROM stub cannot wait**: When INT 14h is intercepted inline (no BIOS POST), transmit/receive time out at once instead of polling for the BDA timeout. — `crates/systems/pc/src/cpu.rs`
 - [ ] **UART parity/framing errors**: The emulated wire never corrupts data, so LSR parity/framing error bits are never set. — `crates/core/src/uart_8250.rs`
 - [ ] **8042 translation off**: Host keys are always delivered as scan code set 1; with translation disabled the CPU should see set 2. — `crates/core/src/kbc_8042.rs`
+
+## Frontend input
+
+### Medium
+- [ ] **Manual gamepad-to-player assignment**: Gamepads go to players in connection order; there is no setting to pin a specific controller to a player. — `crates/frontend/gui/src/main.rs` (`apply_controller_input`)
+- [ ] **Raw joysticks without a GameController mapping**: Devices SDL does not recognise as gamepads are opened but cannot be bound (only GameController buttons/axes are bindable). — `crates/frontend/gui/src/input_mapper.rs`
+
+### Low
+- [ ] **PS1 digital/analog pad**: The PS1 core has no pad input yet, so the generic bindings are not fed to it (`controller_ports()` returns 0). — `crates/frontend/gui/src/main.rs`
+- [ ] **CHIP-8 / Game & Watch bindings**: These still read fixed keyboard layouts instead of the generic bindings. — `crates/frontend/gui/src/main.rs`

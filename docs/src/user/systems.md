@@ -26,7 +26,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **SG-1000** | ⚠️ Experimental | Z80 CPU, TMS9918A VDP, SN76489 PSG | Audio output, test ROM | Development/testing |
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio | Some enhancement chips, mosaic | Playing most games with audio |
-| **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio; n64-systemtest 3721/3721; Donkey Kong 64 intro | Full speed, game compatibility, analog/C-button mapping | Development/testing |
+| **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad); n64-systemtest 3721/3721; Donkey Kong 64 intro and menus | Full speed, game compatibility, Controller/Rumble Pak | Development/testing |
 | **PS1** | 🚧 In Development | MIPS R3000A CPU, GPU (2D/3D), DMA, timers | Audio, CD-ROM, save states | Development/testing |
 | **PC/DOS** | 🚧 In Development | 8086–80386 CPU (protected mode, paging), CGA/EGA/VGA, serial mouse, floppy controller; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux | Windows 95, x87 FPU, sound, ATA controller | Running DOS, Windows 3.1, early Linux |
 
@@ -600,18 +600,16 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 ### N64 (Nintendo 64)
 
 **Status**: 🚧 In Development (CPU, RSP and RDP low-level emulated; games start but are not yet playable)  
-**Coverage**: Passes n64-systemtest completely (3721/3721); Donkey Kong 64 plays its intro with picture and sound at roughly 80 fps (headless release build, 4-core host)
+**Coverage**: Passes n64-systemtest completely (3721/3721); Donkey Kong 64 plays its intro with picture and sound at roughly 80 fps (headless release build, 4-core host) and responds to the controller: Start skips the intro, the title screen leads to the main menu and file select (stick and buttons verified)
 
 **ROM Format**: Z64/N64/V64 (.z64, .n64, .v64 files) - automatically detected with byte-order conversion
 
 **Features**:
 - VR4300 CPU with TLB, caches and FPU
 - Memory bus (8MB RDRAM with Expansion Pak + PIF + SP memory + RDP/VI registers)
-- **PIF (Peripheral Interface)** - Controller support
-  - 4 controller ports with full button mapping
-  - All 14 buttons supported: A, B, Z, Start, D-pad (4), L, R, C-buttons (4)
-  - Analog stick with full range (-128 to 127 on X/Y axes)
-  - Controller command protocol for game communication
+- **PIF (Peripheral Interface)** - joybus like hardware: the command list is latched on SI write and run on every SI read (libultra only reads after the first setup), empty ports answer "no device"
+  - 4 controller ports; port 1 always connected, ports 2-4 when a gamepad is assigned
+  - All 14 buttons plus the analog stick (proportional from a gamepad, octagonal ±85 range)
 - **RSP (Reality Signal Processor)** - Low-level emulation
   - Scalar + vector unit interpreter running the game's own microcode (graphics and audio)
   - SP DMA, semaphore, signal bits, pipeline timing model
@@ -624,17 +622,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - Save states (F5/F6)
 - Resolution: 320x240 pixels (configurable)
 
-**Controller Mapping**:
-For N64 games, the standard controller mappings apply with these button equivalents:
-- **A** = Z key (Player 1) / U key (Player 2)
-- **B** = X key (Player 1) / O key (Player 2)
-- **Start** = Enter (Player 1) / P (Player 2)
-- **D-pad** = Arrow keys (Player 1) / I/J/K/L (Player 2)
-- **L/R** = (Not yet mapped - will be added in future update)
-- **C-buttons** = (Not yet mapped - will be added in future update)
-- **Analog stick** = (Not yet mapped - will be added in future update)
-
-*Note: Controller mappings can be customized in `config.json`. Full analog stick and shoulder button support coming soon.*
+**Controller Mapping**: Keyboard: arrows = analog stick, T/F/G/H = D-pad, Z = A, X = B, A = Z trigger, Q/W = L/R, I/J/K/L = C buttons, Enter = Start. Gamepad: left stick = analog stick, A = A, X = B, LT/B = Z, LB/RB = L/R, right stick/Y = C buttons. Change it in View → Input Configuration (see [Controls](controls.md)).
 
 **Known Limitations**:
 - **Graphics**: The RDP is low-level and pixel-accurate; remaining gaps are minor (1-cycle LOD fraction, chroma key, unsupported TMEM load combinations). VI output filters (anti-alias, divot, dither, gamma) are not applied.
@@ -644,11 +632,7 @@ For N64 games, the standard controller mappings apply with these button equivale
   - Single-step mode not implemented
 - **Audio**: Audio Interface modelled after hardware (DMA FIFO, DAC timing); audio microcode runs on the RSP (verified with Donkey Kong 64)
 - **Save System**: EEPROM and Flash RAM supported; no Controller Pak
-- **Input**: Controller infrastructure complete, needs frontend integration
-  - All 14 buttons defined and working (A, B, Z, Start, D-pad, L, R, C-buttons)
-  - Analog stick support implemented (-128 to 127 range)
-  - PIF command protocol functional
-  - Frontend keyboard/gamepad mapping not yet connected
+- **Input**: Standard controller with all buttons and analog stick; Rumble Pak and Transfer Pak not emulated
 - **Memory**: TLB and RDRAM/RI modelled; caches not cycle-accurate
 - **Timing**: Frame-based implementation (50,000 cycles/frame vs hardware's 1,562,500) - not cycle-accurate
 - **CPU Edge Cases**: 

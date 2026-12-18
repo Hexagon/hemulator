@@ -38,33 +38,56 @@ Hemulator supports up to 4 players for systems that support multiple controllers
 | P | Start | Pause menu |
 | Right Shift | Select | Menu navigation |
 
-*All controller mappings for all players can be customized by editing `config.json`*
+All mappings can be changed in **View → Input Configuration...** (see below) or in `config.json`.
 
-**Note**: All Player 1 keys are on the left side of the keyboard, and all Player 2 keys are on the right side for comfortable simultaneous play. Players 3 and 4 are not mapped by default but can be configured in `config.json` for systems that support 4 players (future SNES support, etc.).
+**Note**: All Player 1 keys are on the left side of the keyboard, and all Player 2 keys are on the right side for comfortable simultaneous play. Players 3 and 4 have no keyboard keys by default; use gamepads or bind keys in the Input Configuration dialog.
 
-### Gamepad and Joystick Support
+### Gamepads (Xbox, PlayStation, Switch, ...)
 
-**✅ Now Available!** Physical USB gamepads and joysticks are automatically detected and can be used to control games. The emulator supports:
-- **Game Controllers**: Xbox, PlayStation, and other controllers using the SDL2 GameController API
-- **Generic Joysticks**: Any USB joystick with buttons, axes, and hat switches
-- **Automatic Detection**: Controllers are detected when plugged in
-- **Customizable Mappings**: Button mappings can be customized in `config.json` using controller profiles
+Gamepads work through SDL's GameController database, so Xbox, PlayStation, Switch Pro and most other USB/Bluetooth controllers use the same standard layout. Controllers are detected when plugged in (also while the emulator runs). Gamepads are assigned to players in connection order: the first gamepad is Player 1, the second Player 2, and so on. Keyboard and gamepad work at the same time.
 
-To use a gamepad:
-1. Plug in your USB controller before starting the emulator
-2. The emulator will automatically detect it and print a message like "Opened game controller: Xbox Controller"
-3. Use the default button mappings or customize them in `config.json` (see Configuration section below)
+**Default gamepad layout** (positions on an Xbox pad; same positions on other pads):
 
-**Default Gamepad Mapping**:
-- **A/Cross** → A button
-- **B/Circle** → B button  
-- **X/Square** → X button (SNES)
-- **Y/Triangle** → Y button (SNES)
-- **L1/LB** → L shoulder (SNES)
-- **R1/RB** → R shoulder (SNES)
-- **Back/Select** → Select
-- **Start** → Start
-- **Left Stick/D-Pad** → Directional controls
+| Gamepad | NES / GB / SNES / most systems | N64 |
+|---------|--------------------------------|-----|
+| D-pad | D-pad | D-pad |
+| Left stick | D-pad | Analog stick (proportional) |
+| A (bottom) | B | A |
+| B (right) | A | Z |
+| X (left) | Y | B |
+| Y (top) | X | C Up |
+| LB / RB | L / R | L / R |
+| LT / RT | L / R | Z / R |
+| Right stick | - | C buttons |
+| Back/View | Select | - |
+| Start/Menu | Start | Start |
+
+The Mega Drive uses A = X (left), B = A (bottom), C = B (right).
+
+### Input Configuration Dialog
+
+Open **View → Input Configuration...** (or "Configure Buttons..." in the Controller Settings panel):
+
+- Pick the **player** (1-4) and whether the change applies to **all systems** or **only the current system** (systems with their own layout, like N64, start on "only").
+- Click a **Keyboard** or **Gamepad** cell and press the key, button, stick direction or trigger to bind. Esc cancels. While a binding is captured the press does not reach the game.
+- **Clear** unbinds a button; **Reset to defaults** removes your changes for that player and scope.
+- **Use gamepads** turns gamepad input off, and **Dead zone** sets how far a stick must move before it counts (default 0.25).
+
+Changes are saved to `config.json` right away (or to the project when the input source is "Project").
+
+### N64 Controller
+
+| Keyboard | N64 |
+|----------|-----|
+| Arrow keys | Analog stick (full deflection) |
+| T / F / G / H | D-pad up / left / down / right |
+| Z / X | A / B |
+| A | Z trigger |
+| Q / W | L / R |
+| I / J / K / L | C up / left / down / right |
+| Enter | Start |
+
+With a gamepad the left stick is a real analog stick (scaled to the N64 range of about ±85, with the octagonal gate of the original controller). Controller port 1 is always connected; ports 2-4 are connected when a gamepad is assigned to that player, so games see the right number of players.
 
 **Mouse Support**: Mouse input is available for systems that support it (currently PC). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement.
 
