@@ -224,14 +224,21 @@ impl Cartridge {
         };
 
         // Calculate CRC32 and check ROM database for overrides
-        let crc32 = crate::rom_db::calculate_crc32(data);
+        // Entries are looked up by the full-file CRC first, then by the CRC of
+        // the PRG+CHR data alone (matches regardless of the header).
+        let file_crc32 = crate::rom_db::calculate_crc32(data);
+        let data_crc32 = crate::rom_db::calculate_data_crc32(&prg_rom, &chr_rom);
+        let (crc32, db_hit) = match crate::rom_db::lookup_rom(file_crc32) {
+            Some(e) => (file_crc32, Some(e)),
+            None => (data_crc32, crate::rom_db::lookup_rom_data(data_crc32)),
+        };
         let (mut final_mapper, mut final_mirroring) = (mapper, mirroring);
         let mut final_timing = timing;
         let mut db_mapper_override = false;
         let mut db_mirroring_override = false;
         let mut board_name: Option<String> = None;
 
-        if let Some(db_entry) = crate::rom_db::lookup_rom(crc32) {
+        if let Some(db_entry) = db_hit {
             // Helper to format board name for logging
             let board_info = db_entry
                 .board

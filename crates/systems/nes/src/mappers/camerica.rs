@@ -37,7 +37,8 @@ impl Camerica {
     pub fn new(cart: Cartridge, ppu: &mut Ppu) -> Self {
         // Mirroring on Camerica/Codemasters boards (BF9093/BF9097) is set by a
         // solder pad, i.e. fixed per cartridge, so the header value is used.
-        // Bee 52's header says Horizontal, which matches real hardware (and FCEUX/Mesen).
+        // Bee 52 is hardwired vertical; dumps with a horizontal header are
+        // corrected by the ROM database (rom_db.rs) before this point.
         // Fire Hawk (BF9097) can additionally switch to single-screen via $9000 writes.
         // Reference: https://www.nesdev.org/wiki/INES_Mapper_071
         ppu.set_mirroring(cart.get_initial_mirroring());
@@ -225,7 +226,7 @@ mod tests {
     #[test]
     fn camerica_header_mirroring() {
         // Mirroring follows the iNES header (solder pads on the board); most
-        // Camerica boards are vertical, but e.g. Bee 52 is horizontal.
+        // Mirroring comes from the header (hardwired per board via solder pad).
         for m in [Mirroring::Horizontal, Mirroring::Vertical] {
             let cart = Cartridge::new_test(vec![0; 0x8000], vec![], 71, m, TimingMode::Ntsc);
             let mut ppu = Ppu::new(vec![], m, TimingMode::Ntsc);
