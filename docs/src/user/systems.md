@@ -8,7 +8,7 @@ nav_order: 5
 
 This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy and CHIP-8 emulation are fully working**; GBA, SNES and ColecoVision are functional. Other systems are in various stages of development.
 
-*Status last reviewed: December 18, 2026.*
+*Status last reviewed: December 19, 2026.*
 
 | System | Status | What Works | What's Missing | Recommended For |
 |--------|--------|------------|----------------|-----------------|
@@ -645,7 +645,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 ### PS1 (Sony PlayStation)
 
 **Status**: 🚧 In Development  
-**Coverage**: Early development - BIOS boot and PS-X EXE side-loading. krom's (PeterLemon) CPUTest suite passes 31/31 (CPU and GTE) and the in-repo smoke test (`test_roms/ps1`) passes. No commercial disc has been verified yet.
+**Coverage**: Early development - the SCPH-1001 BIOS boots to the Sony Computer Entertainment logo (it then waits for the CD-ROM drive, which is not complete) and PS-X EXEs can be side-loaded. krom's (PeterLemon) CPUTest suite passes 31/31 (CPU and GTE) and the in-repo smoke test (`test_roms/ps1`) passes. JaCzekanski's ps1-tests timer test output is within a few cycles of real hardware. No commercial disc has been verified yet.
 
 **File Formats**:
 - PS-X Executables: .exe, .psexe files (auto-detected by "PS-X EXE" header)
@@ -672,7 +672,9 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
   - Block transfer and linked-list modes (GPU channel 2)
   - MDEC, GPU, CD-ROM, SPU, PIO, OTC channels
   - Interrupt handling (DICR register)
-- **3 Hardware Timers** with target match and overflow IRQs
+- **3 Root counters** with all clock sources (system clock, dot clock, HBlank, system clock/8), sync modes, target/overflow IRQs, one-shot/repeat and pulse/toggle modes
+- **Video timing**: 3413 (NTSC) / 3406 (PAL) video clocks per line, 263/314 lines, HBlank and VBlank from the programmed display ranges, GPUSTAT even/odd line bit
+- **CPU timing**: 4 KB instruction cache, RAM/BIOS/I/O access delays, MULT/DIV latency
 - **Interrupt Controller** (I_STAT/I_MASK) with VBlank, timer, DMA, CD-ROM IRQs
 - **SPU** register interface (24 voices, ADPCM addressing, key on/off)
 - **CD-ROM** controller stub (GetStat, GetID, Test, SetMode commands)
@@ -699,7 +701,8 @@ hemu test_roms/ps1/test.exe
 **Known Limitations**:
 - **Audio**: SPU has register interface only - no ADPCM decoding or audio output
 - **CD-ROM**: Stub implementation - only basic status commands, no disc reading
-- **Timing**: CPU runs one instruction per cycle and peripherals are stepped once per scanline
+- **Timing**: DMA transfers complete at once; memory delays are fixed defaults, not taken from the memory control registers
+- **BIOS boot**: stops at the Sony Computer Entertainment logo because the CD-ROM controller is incomplete
 - **Save States**: Not yet implemented
 - **Controllers**: Joypad registers present but controller input not connected
 - **Textures**: Textured polygon rendering not yet implemented

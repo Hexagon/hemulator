@@ -39,6 +39,28 @@ enum Gp0Mode {
     Polyline,
 }
 
+/// Video clocks per scanline (NTSC).
+pub const VIDEO_CLOCKS_PER_LINE_NTSC: u32 = 3413;
+/// Video clocks per scanline (PAL).
+pub const VIDEO_CLOCKS_PER_LINE_PAL: u32 = 3406;
+/// Scanlines per frame (NTSC).
+pub const SCANLINES_NTSC: u32 = 263;
+/// Scanlines per frame (PAL).
+pub const SCANLINES_PAL: u32 = 314;
+
+/// Video timing events produced by [`Gpu::advance`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct VideoEvents {
+    /// Dot clocks elapsed (timer 0 clock source).
+    pub dots: u32,
+    /// HBlank periods started (timer 1 clock source).
+    pub hblanks: u32,
+    pub hblank_started: bool,
+    pub hblank_ended: bool,
+    pub vblank_started: bool,
+    pub vblank_ended: bool,
+}
+
 /// Display area horizontal resolution
 #[derive(Debug, Clone, Copy)]
 #[allow(dead_code)]
@@ -233,9 +255,14 @@ pub struct Gpu {
 
     /// Current scanline
     scanline: u32,
-    /// Dot clock within scanline (for timing)
-    #[allow(dead_code)]
-    dot_clock: u32,
+    /// Position within the scanline in video clocks
+    line_pos: u32,
+    /// Fractional video clocks (CPU cycles * 11 / 7)
+    video_frac: u32,
+    /// Fractional dot clocks
+    dot_frac: u32,
+    /// In horizontal blanking
+    pub in_hblank: bool,
     /// In VBlank region
     pub in_vblank: bool,
     /// Current interlace field (0 = even, 1 = odd)
@@ -308,7 +335,10 @@ impl Gpu {
             gpu_read_latch: Cell::new(0),
             irq: false,
             scanline: 0,
-            dot_clock: 0,
+            line_pos: 0,
+            video_frac: 0,
+            dot_frac: 0,
+            in_hblank: false,
             in_vblank: false,
             odd_field: false,
         }
@@ -359,8 +389,8 @@ impl Gpu {
         if self.check_mask_bit {
             stat |= 1 << 12;
         }
-        // Bit 13: Interlace field
-        if self.odd_field {
+        // Bit 13: Interlace field (always 1 when vertical interlace is off)
+        if self.odd_field || !self.interlace {
             stat |= 1 << 13;
         }
         // Bit 14: Reverse flag (not standard, always 0)
@@ -424,8 +454,15 @@ impl Gpu {
             DmaDirection::GpuReadToCpu => 3,
         } << 29;
 
-        // Bit 31: Drawing even/odd line in interlace mode
-        if self.interlace && self.odd_field {
+        // Bit 31: even/odd line. In 480-line interlaced mode this is the
+        // field being displayed; otherwise it toggles every scanline. It
+        // reads 0 during VBlank.
+        let odd = if self.interlace && matches!(self.vres, VRes::V480) {
+            self.odd_field
+        } else {
+            self.scanline & 1 != 0
+        };
+        if odd && !self.in_vblank {
             stat |= 1 << 31;
         }
 
@@ -1991,24 +2028,122 @@ impl Gpu {
         &self.frame
     }
 
-    /// Advance GPU timing by one scanline.
-    pub fn step_scanline(&mut self) {
-        self.scanline += 1;
-        let total_lines = if self.is_pal { 314 } else { 263 };
-        let vblank_start = if self.is_pal { 288 } else { 240 };
+    /// Video clocks per scanline.
+    fn line_length(&self) -> u32 {
+        if self.is_pal {
+            VIDEO_CLOCKS_PER_LINE_PAL
+        } else {
+            VIDEO_CLOCKS_PER_LINE_NTSC
+        }
+    }
 
-        if self.scanline >= total_lines {
-            self.scanline = 0;
-            self.in_vblank = false;
-            // Toggle interlace field each frame
-            if self.interlace {
-                self.odd_field = !self.odd_field;
+    /// Scanlines per frame (field).
+    fn lines_per_frame(&self) -> u32 {
+        if self.is_pal {
+            SCANLINES_PAL
+        } else {
+            SCANLINES_NTSC
+        }
+    }
+
+    /// Video clocks per pixel for the current horizontal resolution.
+    pub fn dot_clock_divider(&self) -> u32 {
+        match self.hres {
+            HRes::H256 => 10,
+            HRes::H320 => 8,
+            HRes::H368 => 7,
+            HRes::H512 => 5,
+            HRes::H640 => 4,
+        }
+    }
+
+    /// Video clock position where horizontal blanking starts.
+    fn hblank_start(&self) -> u32 {
+        self.display_horiz_end.clamp(1, self.line_length() - 1)
+    }
+
+    /// Scanline where vertical blanking starts (end of the display range).
+    fn vblank_start_line(&self) -> u32 {
+        self.display_vert_end.clamp(1, self.lines_per_frame() - 1)
+    }
+
+    /// Scanline where vertical blanking ends (start of the display range).
+    fn vblank_end_line(&self) -> u32 {
+        self.display_vert_start.min(self.vblank_start_line() - 1)
+    }
+
+    /// Advance the video timing generator by `cpu_cycles` system clocks.
+    ///
+    /// The GPU video clock runs at 11/7 of the CPU clock (53.69 MHz NTSC).
+    /// A scanline is 3413 (NTSC) or 3406 (PAL) video clocks; a frame is
+    /// 263 or 314 lines. HBlank starts at the end of the horizontal display
+    /// range (GP1(06h)), VBlank covers the lines outside the vertical display
+    /// range (GP1(07h)).
+    pub fn advance(&mut self, cpu_cycles: u32) -> VideoEvents {
+        let mut ev = VideoEvents::default();
+        self.video_frac += cpu_cycles * 11;
+        let mut video = self.video_frac / 7;
+        self.video_frac %= 7;
+
+        // Dot clock for timer 0
+        self.dot_frac += video;
+        let div = self.dot_clock_divider();
+        ev.dots = self.dot_frac / div;
+        self.dot_frac %= div;
+
+        while video > 0 {
+            let line_len = self.line_length();
+            let hb = self.hblank_start();
+            let next_boundary = if self.line_pos < hb { hb } else { line_len };
+            let step = video.min(next_boundary - self.line_pos);
+            self.line_pos += step;
+            video -= step;
+            if self.line_pos == hb && step > 0 {
+                ev.hblanks += 1;
+                ev.hblank_started = true;
+                self.in_hblank = true;
+            }
+            if self.line_pos >= line_len {
+                self.line_pos = 0;
+                self.in_hblank = false;
+                ev.hblank_ended = true;
+                self.next_scanline(&mut ev);
             }
         }
+        ev
+    }
 
-        if self.scanline == vblank_start {
-            self.in_vblank = true;
+    fn next_scanline(&mut self, ev: &mut VideoEvents) {
+        self.scanline += 1;
+        if self.scanline >= self.lines_per_frame() {
+            self.scanline = 0;
+            // Interlaced modes alternate fields every frame
+            if self.interlace {
+                self.odd_field = !self.odd_field;
+            } else {
+                self.odd_field = false;
+            }
         }
+        if self.scanline == self.vblank_start_line() {
+            self.in_vblank = true;
+            ev.vblank_started = true;
+        } else if self.scanline == self.vblank_end_line() && self.in_vblank {
+            self.in_vblank = false;
+            ev.vblank_ended = true;
+        }
+    }
+
+    /// Current scanline (0 = first line of the frame).
+    pub fn scanline(&self) -> u32 {
+        self.scanline
+    }
+
+    /// Advance GPU timing by one scanline.
+    pub fn step_scanline(&mut self) -> VideoEvents {
+        // Enough CPU cycles to cover one line, rounding up.
+        let line = self.line_length();
+        let cycles = (line * 7 - self.video_frac).div_ceil(11);
+        self.advance(cycles)
     }
 }
 
@@ -2690,6 +2825,7 @@ mod tests {
     fn test_gpustat_interlace_field_bit() {
         let mut gpu = Gpu::new();
         gpu.interlace = true;
+        gpu.vres = VRes::V480;
         gpu.odd_field = true;
 
         let stat = gpu.gpustat();
@@ -2745,5 +2881,18 @@ mod tests {
         assert!(r > 0, "red channel should be non-zero");
         assert_eq!(g, 0, "green should be 0 for red texel");
         assert_eq!(b, 0, "blue should be 0 for red texel");
+    }
+
+    #[test]
+    fn test_gpustat_bit31_480i_alternates_per_field() {
+        let mut gpu = Gpu::new();
+        gpu.interlace = true;
+        gpu.vres = VRes::V480;
+        let mut seen = [false; 2];
+        for _ in 0..(263 * 3) {
+            gpu.step_scanline();
+            seen[(gpu.gpustat() >> 31) as usize] = true;
+        }
+        assert!(seen[0] && seen[1], "bit 31 must change between fields");
     }
 }

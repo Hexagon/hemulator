@@ -8,7 +8,9 @@ This document describes the PS1 (Sony PlayStation) implementation in Hemulator.
 side-loading work; full disc (CD-ROM) game compatibility is not yet implemented.
 
 **Verified**: krom (PeterLemon) `CPUTest` suite 31/31 (all CPU and GTE tests), the in-repo
-smoke test `test_roms/ps1/test.exe`. No commercial disc has been verified yet.
+smoke test `test_roms/ps1/test.exe`. The SCPH-1001 BIOS boots to the Sony Computer Entertainment
+logo and then waits for the CD-ROM drive. JaCzekanski's `timers` test reports delays within a
+few cycles of the real-hardware log. No commercial disc has been verified yet.
 
 ### What Works
 
@@ -29,7 +31,17 @@ smoke test `test_roms/ps1/test.exe`. No commercial disc has been verified yet.
 - ✅ **DMA Controller** — 7 channels (MDEC-in/out, GPU, CD-ROM, SPU, PIO, OTC)
   - Block-transfer and linked-list modes
   - DMA interrupt controller with channel-level enable/mask
-- ✅ **Timers** — 3 hardware timers with target/overflow interrupts
+- ✅ **Root counters** (`timers.rs`) — All clock sources (system clock, dot clock, HBlank,
+  system clock/8), sync modes 0-3 for HBlank/VBlank, reset at target or 0xFFFF, one-shot/repeat,
+  pulse/toggle IRQ line, reached flags cleared on read
+- ✅ **Video timing** (`Gpu::advance`) — 11/7 video clock, 3413/3406 clocks per line, 263/314
+  lines, HBlank at the end of the horizontal display range, VBlank outside the vertical range,
+  GPUSTAT bit 31 (even/odd line or interlace field), bit 13
+- ✅ **CPU timing** — 4 KB instruction cache (tags/valid bits, line fill from the missed word,
+  isolated-cache stores invalidate), RAM/BIOS/I/O load and fetch delays, MULT (6/9/13) and
+  DIV (36) latency stalling MFHI/MFLO
+- ✅ **Scheduling** — Peripherals are synchronised every 32 CPU cycles and before every I/O
+  access; a frame ends when VBlank starts
 - ✅ **Interrupt Controller** — I_STAT / I_MASK registers, IRQ routing to CPU COP0
 - ✅ **Memory Bus** — 2 MB main RAM, 1 KB scratchpad, 512 KB BIOS ROM, I/O ports
 - ✅ **BIOS Loading** — Required 512 KB BIOS ROM (`bin`/`rom`)
@@ -219,6 +231,9 @@ See the [User Manual](https://hemulator.56k.guru/user/systems.html#ps1-sony-play
       --test testexe_harness -- --ignored --nocapture
   ```
 
+  JaCzekanski's ps1-tests need building (PSn00bSDK) and a BIOS; when a `psx.log` sits next to
+  an EXE the harness compares the TTY output with it line by line.
+
   `PS1_BIOS=<bios.bin>` boots through a real BIOS first, `PS1_FRAMES=<n>` sets the run
   length and `PS1_SHOT_DIR=<dir>` saves the last frame of each program as PPM. Programs
   that print to the TTY are judged by `PASS`/`FAIL` in the output, krom's screens by the
@@ -228,6 +243,10 @@ See the [User Manual](https://hemulator.56k.guru/user/systems.html#ps1-sony-play
 
 - **nocash PSX-SPX Specifications**: <https://psx-spx.consoledev.net/graphicsprocessingunitgpu/> — comprehensive PS1 hardware reference (GPU chapter used for all rendering fixes)
 - **nocash PSX-SPX (mirror)**: <https://problemkaputt.de/psx-spx.htm>
+- **PSX-SPX Timers**: <https://psx-spx.consoledev.net/timers/>
+- **PSX-SPX GPU video timing**: <https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#gpu-timings>
+- **PSX-SPX Memory Control / cache control**: <https://psx-spx.consoledev.net/memorycontrol/>
+- **JaCzekanski ps1-tests** (MIT, hardware logs `psx.log` and VRAM dumps): <https://github.com/JaCzekanski/ps1-tests>
 - **PSX-SPX CPU specifications** (load delay, COP0, exceptions): <https://psx-spx.consoledev.net/cpuspecifications/>
 - **PSX-SPX PS-X EXE format**: <https://psx-spx.consoledev.net/cdromdrive/#filenameexe-general-purpose-executable>
 - **krom (PeterLemon) PSX tests**: <https://github.com/PeterLemon/PSX> — CPU/GTE/GPU test programs

@@ -349,6 +349,24 @@ impl Spu {
     }
 
     /// Read SPU register (16-bit). Offset is relative to 0x1F801C00.
+    /// SPUSTAT: bits 0-5 mirror SPUCNT bits 0-5, bit 6 is the IRQ9 flag,
+    /// bit 7 mirrors the transfer-mode DMA bit (SPUCNT bit 5), bits 8/9 are
+    /// the DMA write/read requests. Transfers complete immediately, so the
+    /// busy flag (bit 10) is never set.
+    pub fn spustat(&self) -> u16 {
+        let ctrl = self.control;
+        let mut stat = (ctrl & 0x3F) | (self.status & 0x40);
+        if ctrl & 0x20 != 0 {
+            stat |= 0x80;
+        }
+        match (ctrl >> 4) & 3 {
+            2 => stat |= 0x100, // DMA write
+            3 => stat |= 0x200, // DMA read
+            _ => {}
+        }
+        stat
+    }
+
     pub fn read_register(&self, offset: u32) -> u16 {
         match offset {
             // Voice registers: 0x00–0x17F (16 bytes per voice × 24)
@@ -396,8 +414,8 @@ impl Spu {
             }
             0x1A6 => (self.transfer_addr >> 3) as u16,
             0x1AA => self.control,
-            0x1AC => 0,                    // Transfer type
-            0x1AE => self.status | 0x0080, // SPUSTAT: always report data transfer ready
+            0x1AC => 0, // Transfer type
+            0x1AE => self.spustat(),
             0x1B0 => self.cd_vol_left as u16,
             0x1B2 => self.cd_vol_right as u16,
             _ => 0,
