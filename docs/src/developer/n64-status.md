@@ -7,7 +7,7 @@ nav_order: 3
 
 **Last Updated**: December 18, 2026  
 **Status**: CPU, RSP and RDP low-level emulated; n64-systemtest passes 3721/3721  
-**ROM Tested**: n64-systemtest (all pass), krom RDP test ROMs (match reference captures in shape), Donkey Kong 64 (intro logos render, then stalls)
+**ROM Tested**: n64-systemtest (all pass), krom RDP test ROMs (match reference captures in shape), Donkey Kong 64 (intro incl. DK Rap renders)
 
 ## Overview
 
@@ -52,7 +52,7 @@ For detailed implementation information, see:
 - ✅ Audio microcode runs on the RSP LLE
 
 **Save System**:
-- ✅ **EEPROM** - 4Kbit/16Kbit via PIF joybus
+- ✅ **EEPROM** - 4Kbit/16Kbit on joybus channel 4 (PIF command list parsed like hardware: padding, skips, error flags)
 - ✅ **Flash RAM** - MX29L1100/MX29L1101 command model
 - ❌ **Controller Pak** - Not implemented
 
@@ -61,7 +61,7 @@ For detailed implementation information, see:
 - ⚠️ **Timing** - CPU stepped per VI line; RCP components are not cycle-accurate; n64-systemtest timing/cycle/CP0-hazard builds fail a few tests
 - ⚠️ **VI filters** - anti-alias/divot/dither filters and gamma are not applied at scanout
 - ⚠️ **Speed** - CPU, RSP and RDP are interpreters (~25 fps headless in Donkey Kong 64's intro)
-- ⚠️ **Donkey Kong 64** stops presenting frames after the Dolby logo (~frame 830); cause not found yet
+- ⚠️ **AI** - simplified Audio Interface (no DMA FIFO/timing); Donkey Kong 64 stops queuing audio after ~500 frames
 
 ## Testing
 
@@ -83,7 +83,7 @@ cargo run --release -p emu_n64 --example n64_headless -- rom.z64 600 out.ppm
 
 ## Development Priorities
 
-1. Game compatibility (Donkey Kong 64 stall after intro)
+1. Audio Interface (DMA FIFO, timing)
 2. Performance (CPU/RSP/RDP)
 3. VI filters, Controller Pak
 4. Cycle-accurate timing

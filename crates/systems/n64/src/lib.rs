@@ -723,6 +723,14 @@ mod tests {
         );
     }
 
+    /// Run the joybus command block in PIF RAM, as an SI write DMA with
+    /// the command bit set does.
+    fn run_joybus(bus: &mut crate::bus::N64Bus) {
+        let pif = bus.pif_mut();
+        pif.write_ram(0x7FF, pif.read_ram(0x7FF) | 1);
+        pif.process_commands();
+    }
+
     #[test]
     fn test_controller_input_integration() {
         // Test that controller input flows from system to PIF correctly
@@ -747,6 +755,8 @@ mod tests {
         bus.write_byte(0x1FC007C0, 0x01); // T=1 byte
         bus.write_byte(0x1FC007C1, 0x04); // R=4 bytes
         bus.write_byte(0x1FC007C2, 0x01); // Command 0x01 (read controller)
+
+        run_joybus(bus);
 
         // Read response
         let buttons_hi = bus.read_byte(0x1FC007C3);
@@ -787,6 +797,7 @@ mod tests {
         bus.write_byte(0x1FC007C0, 0x01);
         bus.write_byte(0x1FC007C1, 0x04);
         bus.write_byte(0x1FC007C2, 0x01);
+        run_joybus(bus);
         let buttons1 = u16::from_be_bytes([bus.read_byte(0x1FC007C3), bus.read_byte(0x1FC007C4)]);
 
         // Read controller 2: channel 1 command starts at 0x7C7
@@ -794,6 +805,7 @@ mod tests {
         bus.write_byte(0x1FC007C7, 0x01);
         bus.write_byte(0x1FC007C8, 0x04);
         bus.write_byte(0x1FC007C9, 0x01);
+        run_joybus(bus);
         let buttons2 = u16::from_be_bytes([bus.read_byte(0x1FC007CA), bus.read_byte(0x1FC007CB)]);
 
         // Verify controller 1 has A pressed

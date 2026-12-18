@@ -826,6 +826,11 @@ impl N64Bus {
         (hi << 32) | lo
     }
 
+    #[cfg(test)]
+    pub(crate) fn pif_mut(&mut self) -> &mut Pif {
+        &mut self.pif
+    }
+
     pub fn write_byte(&mut self, addr: u32, val: u8) {
         let phys_addr = self.translate_address(addr);
         if Self::is_pbus(phys_addr) {

@@ -4,7 +4,7 @@ This crate implements Nintendo 64 emulation for the Hemulator project.
 
 ## Current Status
 
-The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completely (3721/3721) and commercial games run their own microcode and draw through the software RDP (Donkey Kong 64 shows its intro logos). Speed and game compatibility are still being worked on.
+The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completely (3721/3721) and commercial games run their own microcode and draw through the software RDP (Donkey Kong 64 plays its intro). Speed and game compatibility are still being worked on.
 
 ### What Works
 
@@ -240,14 +240,14 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#n64-nintendo-64) 
 
 **Main limitations preventing full game compatibility**:
 1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); RCP components are not cycle-accurate
-2. **Game compatibility** - Donkey Kong 64 shows the N64/Rareware/Dolby logos, then stops presenting frames (under investigation)
+2. **Audio Interface** - the AI model has no FIFO/timing; Donkey Kong 64 stops queuing audio after ~500 frames (the game itself keeps running through the DK Rap intro)
 3. **No Controller Pak**
 4. **Speed** - CPU, RSP and RDP are interpreters; commercial games run below full speed
 
 ## Future Development
 
 ### Critical for Commercial Games
-1. **Game compatibility** - debug games that stall (Donkey Kong 64 after the intro)
+1. **AI (Audio Interface)** - hardware-accurate DMA FIFO and timing (ares model)
 2. **Performance** - faster CPU/RSP execution (block caching or recompilation)
 
 ### Nice to Have

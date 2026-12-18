@@ -597,7 +597,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 ### N64 (Nintendo 64)
 
 **Status**: 🚧 In Development (CPU, RSP and RDP low-level emulated; games start but are not yet playable)  
-**Coverage**: Passes n64-systemtest completely; Donkey Kong 64 shows its intro logos
+**Coverage**: Passes n64-systemtest completely; Donkey Kong 64 plays its intro
 
 **ROM Format**: Z64/N64/V64 (.z64, .n64, .v64 files) - automatically detected with byte-order conversion
 
@@ -651,7 +651,7 @@ For N64 games, the standard controller mappings apply with these button equivale
   - Overflow traps not implemented (uses wrapping arithmetic)
   - Memory alignment not validated (assumes proper alignment)
   - Cache is direct-mapped only (no full coherency)
-- **Status**: CPU (VR4300), RSP and RDP are low-level emulated and pass all of n64-systemtest (except the separate CPU timing builds). Donkey Kong 64 renders its N64/Rareware/Dolby intro and then stops presenting frames; game compatibility is the next focus.
+- **Status**: CPU (VR4300), RSP and RDP are low-level emulated and pass all of n64-systemtest (except the separate CPU timing builds). Donkey Kong 64 plays its intro (logos and the DK Rap); audio stops after a few seconds because the Audio Interface is still a simplified model.
 
 ### PS1 (Sony PlayStation)
 
