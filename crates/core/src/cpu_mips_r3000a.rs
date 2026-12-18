@@ -1000,8 +1000,12 @@ pub struct CpuR3000A<M: MemoryR3000A> {
     pub cycles: u64,
     /// Memory bus
     pub memory: M,
-    /// Pending load — for load delay slot emulation: (register, value)
+    /// Load issued by the current instruction, visible after the next one: (register, value)
     load_delay: (usize, u32),
+    /// Load issued by the previous instruction, completing during this one
+    pending_load: (usize, u32),
+    /// Register written by the current instruction (0 = none)
+    written_reg: usize,
 }
 
 impl<M: MemoryR3000A> CpuR3000A<M> {
@@ -1019,6 +1023,8 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             cycles: 0,
             memory,
             load_delay: (0, 0), // No pending load (reg 0 = zero, discarded)
+            pending_load: (0, 0),
+            written_reg: 0,
         };
 
         // PRId: R3000A processor identification
@@ -1043,6 +1049,17 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
         self.cop0[COP0_SR] = SR_BEV;
         self.cycles = 0;
         self.load_delay = (0, 0);
+        self.pending_load = (0, 0);
+        self.written_reg = 0;
+    }
+
+    /// Continue execution at `addr` (used to start side-loaded programs).
+    pub fn jump_to(&mut self, addr: u32) {
+        self.pc = addr;
+        self.next_pc = addr.wrapping_add(4);
+        self.in_delay_slot = false;
+        self.load_delay = (0, 0);
+        self.pending_load = (0, 0);
     }
 
     /// Get current PC.
@@ -1061,17 +1078,43 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
     fn set_reg(&mut self, idx: u32, val: u32) {
         self.gpr[idx as usize] = val;
         self.gpr[0] = 0; // R0 is always zero
+        self.written_reg = idx as usize;
+    }
+
+    /// Value of `idx` as seen by LWL/LWR, which merge with a load still in
+    /// flight to the same register (this is what makes LWL+LWR pairs work).
+    fn reg_for_merge(&self, idx: u32) -> u32 {
+        if idx != 0 && self.pending_load.0 == idx as usize {
+            self.pending_load.1
+        } else {
+            self.reg(idx)
+        }
     }
 
     // ========================================================================
     // Load delay slot
     // ========================================================================
 
-    /// Apply the pending load delay and set a new one.
-    fn apply_load_delay(&mut self) {
-        let (reg, val) = self.load_delay;
-        self.set_reg(reg as u32, val);
+    /// Complete all loads in flight immediately (used on exception entry).
+    fn flush_loads(&mut self) {
+        for (reg, val) in [self.pending_load, self.load_delay] {
+            if reg != 0 {
+                self.gpr[reg] = val;
+            }
+        }
+        self.pending_load = (0, 0);
         self.load_delay = (0, 0);
+    }
+
+    /// Finish the load issued by the previous instruction. The instruction in
+    /// the load delay slot saw the old value. If it wrote the same register
+    /// itself, or issued a new load to it, the delayed load is discarded.
+    fn retire_pending_load(&mut self) {
+        let (reg, val) = self.pending_load;
+        self.pending_load = (0, 0);
+        if reg != 0 && reg != self.written_reg && reg != self.load_delay.0 {
+            self.gpr[reg] = val;
+        }
     }
 
     /// Schedule a load for the delay slot.
@@ -1205,9 +1248,18 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             let pending = self.cop0[COP0_CAUSE] & CAUSE_IP_MASK;
             let enabled = sr & SR_IM_MASK;
             if pending & enabled != 0 {
+                self.flush_loads();
                 self.exception(EXCODE_INT);
                 return 1;
             }
+        }
+
+        // Instruction fetch from a misaligned address raises AdEL.
+        if self.pc & 3 != 0 {
+            self.flush_loads();
+            self.cop0[COP0_BADVADDR] = self.pc;
+            self.exception(EXCODE_ADEL);
+            return 1;
         }
 
         // Fetch instruction
@@ -1221,8 +1273,10 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
         let was_in_delay = self.in_delay_slot;
         self.in_delay_slot = false;
 
-        // Apply pending load delay from previous instruction
-        self.apply_load_delay();
+        // The load issued by the previous instruction lands after this one
+        // has read its operands.
+        self.pending_load = std::mem::take(&mut self.load_delay);
+        self.written_reg = 0;
 
         // Decode
         let opcode = instruction >> 26;
@@ -1397,7 +1451,9 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             OP_BCOND => {
                 // BLTZ, BGEZ, BLTZAL, BGEZAL
                 let test = (self.reg(rs) as i32) < 0;
-                let link = rt & 0x10 != 0; // Bit 4: link (save return address)
+                // Link only for rt = 0x10/0x11 (BLTZAL/BGEZAL); other rt values
+                // with bit 4 set behave as plain BLTZ/BGEZ on the R3000A.
+                let link = rt & 0x1E == 0x10;
                 let branch_if = rt & 0x01 != 0; // Bit 0: 0=LTZ, 1=GEZ
 
                 let cond = if branch_if { !test } else { test };
@@ -1498,7 +1554,17 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
                     }
                     0x04 => {
                         // MTC0 rt, rd — Move to COP0
-                        self.cop0[rd as usize] = self.reg(rt);
+                        let val = self.reg(rt);
+                        match rd as usize {
+                            // Cause: only the software interrupt bits are writable
+                            COP0_CAUSE => {
+                                self.cop0[COP0_CAUSE] =
+                                    (self.cop0[COP0_CAUSE] & !0x300) | (val & 0x300);
+                            }
+                            // Read-only: BadVaddr, PRId, EPC
+                            COP0_BADVADDR | COP0_PRID | COP0_EPC => {}
+                            r => self.cop0[r] = val,
+                        }
                     }
                     0x10 => {
                         // RFE — Return from exception
@@ -1610,7 +1676,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
                 let addr = self.reg(rs).wrapping_add(imm_se);
                 let aligned = addr & !3;
                 let mem = self.load32(aligned);
-                let cur = self.reg(rt); // Current value in target register
+                let cur = self.reg_for_merge(rt);
                 let val = match addr & 3 {
                     0 => (cur & 0x00FF_FFFF) | (mem << 24),
                     1 => (cur & 0x0000_FFFF) | (mem << 16),
@@ -1625,7 +1691,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
                 let addr = self.reg(rs).wrapping_add(imm_se);
                 let aligned = addr & !3;
                 let mem = self.load32(aligned);
-                let cur = self.reg(rt);
+                let cur = self.reg_for_merge(rt);
                 let val = match addr & 3 {
                     0 => mem,
                     1 => (cur & 0xFF00_0000) | (mem >> 8),
@@ -1733,6 +1799,9 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             }
         }
 
+        self.retire_pending_load();
+
+        // TODO: Model instruction cache, memory wait states and MULT/DIV latency.
         self.cycles += 1;
         1
     }
@@ -2295,5 +2364,111 @@ mod tests {
             0,
             "IR0 saturation should set FLAG bit 13 (copy)"
         );
+    }
+
+    /// Run a short program placed at 0x1000 and return the CPU.
+    fn run_program(prog: &[u32], data: &[(u32, u32)], steps: usize) -> CpuR3000A<TestMemory> {
+        let mut cpu = make_cpu();
+        for (i, &ins) in prog.iter().enumerate() {
+            write_instr(&mut cpu.memory, 0x1000 + i as u32 * 4, ins);
+        }
+        for &(addr, val) in data {
+            write_instr(&mut cpu.memory, addr, val);
+        }
+        cpu.jump_to(0x1000);
+        for _ in 0..steps {
+            cpu.step();
+        }
+        cpu
+    }
+
+    const LW: u32 = 0x23;
+    const ADDIU: u32 = 0x09;
+
+    #[test]
+    fn load_delay_slot_sees_old_value() {
+        // r1 = 7; LW r1,0x100(r0); ADDU r2,r1,r0 (delay slot); ADDU r3,r1,r0
+        let cpu = run_program(
+            &[
+                encode_i(ADDIU, 0, 1, 7),
+                encode_i(LW, 0, 1, 0x100),
+                0x0020_1021, // addu r2, r1, r0
+                0x0020_1821, // addu r3, r1, r0
+            ],
+            &[(0x100, 0xDEAD_BEEF)],
+            4,
+        );
+        assert_eq!(cpu.gpr[2], 7, "delay slot must see the old value");
+        assert_eq!(cpu.gpr[3], 0xDEAD_BEEF);
+        assert_eq!(cpu.gpr[1], 0xDEAD_BEEF);
+    }
+
+    #[test]
+    fn write_in_delay_slot_wins_over_load() {
+        let cpu = run_program(
+            &[
+                encode_i(LW, 0, 1, 0x100),
+                encode_i(ADDIU, 0, 1, 5), // writes r1 in the load delay slot
+                0,
+            ],
+            &[(0x100, 0x1234)],
+            3,
+        );
+        assert_eq!(cpu.gpr[1], 5);
+    }
+
+    #[test]
+    fn back_to_back_loads_to_same_register() {
+        let cpu = run_program(
+            &[
+                encode_i(LW, 0, 1, 0x100),
+                encode_i(LW, 0, 1, 0x104),
+                0x0020_1021, // addu r2, r1, r0 (sees neither load's value... first is cancelled)
+                0,
+            ],
+            &[(0x100, 0x1111), (0x104, 0x2222)],
+            4,
+        );
+        assert_eq!(cpu.gpr[2], 0, "first load is discarded by the second");
+        assert_eq!(cpu.gpr[1], 0x2222);
+    }
+
+    #[test]
+    fn lwl_lwr_pair_merges_in_flight_load() {
+        // Unaligned load of the word at 0x101 using LWR 0x101 / LWL 0x104.
+        let cpu = run_program(
+            &[
+                encode_i(0x26, 0, 1, 0x101), // lwr r1, 0x101(r0)
+                encode_i(0x22, 0, 1, 0x104), // lwl r1, 0x104(r0)
+                0,
+                0,
+            ],
+            &[(0x100, 0x4433_2211), (0x104, 0x8877_6655)],
+            4,
+        );
+        assert_eq!(cpu.gpr[1], 0x5544_3322);
+    }
+
+    #[test]
+    fn mtc0_cause_only_writes_software_interrupt_bits() {
+        let mut cpu = make_cpu();
+        cpu.cop0[COP0_CAUSE] = 0x0000_007C; // excode field must survive
+        write_instr(&mut cpu.memory, 0x1000, encode_i(ADDIU, 0, 1, 0x7FFF));
+        write_instr(&mut cpu.memory, 0x1004, 0x4081_6800); // mtc0 r1, cause
+        cpu.jump_to(0x1000);
+        cpu.step();
+        cpu.step();
+        assert_eq!(cpu.cop0[COP0_CAUSE], 0x0000_037C);
+    }
+
+    #[test]
+    fn misaligned_fetch_raises_address_error() {
+        let mut cpu = make_cpu();
+        cpu.cop0[COP0_SR] = 0;
+        cpu.jump_to(0x1002);
+        cpu.step();
+        assert_eq!((cpu.cop0[COP0_CAUSE] & CAUSE_EXCODE_MASK) >> 2, EXCODE_ADEL);
+        assert_eq!(cpu.cop0[COP0_BADVADDR], 0x1002);
+        assert_eq!(cpu.pc, 0x8000_0080);
     }
 }

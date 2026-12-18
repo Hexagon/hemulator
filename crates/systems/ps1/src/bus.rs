@@ -43,6 +43,8 @@ pub struct Ps1Bus {
     pub(crate) ram_size_reg: u32,
     /// Cache control register
     pub(crate) cache_ctrl: u32,
+    /// Captured debug TTY output
+    pub(crate) tty: String,
 }
 
 impl Default for Ps1Bus {
@@ -70,6 +72,7 @@ impl Ps1Bus {
             mem_ctrl: [0; 9],
             ram_size_reg: 0,
             cache_ctrl: 0,
+            tty: String::new(),
         }
     }
 
@@ -94,31 +97,21 @@ impl Ps1Bus {
         Ok(())
     }
 
-    pub fn load_exe(&mut self, data: &[u8]) -> Result<(), Ps1Error> {
-        // PS-X EXE format: 0x800 byte header + code
-        if data.len() < 0x800 || &data[0..8] != b"PS-X EXE" {
-            return Err(Ps1Error::InvalidImage);
+    /// Copy an executable image into RAM and clear its BSS area.
+    pub(crate) fn load_exe_image(&mut self, exe: &crate::exe::PsxExe) {
+        let dest = (exe.dest & 0x1F_FFFF) as usize;
+        let end = (dest + exe.image.len()).min(self.ram.len());
+        self.ram[dest..end].copy_from_slice(&exe.image[..end - dest]);
+        if exe.bss_size != 0 {
+            let start = (exe.bss_addr & 0x1F_FFFF) as usize;
+            let end = (start + exe.bss_size as usize).min(self.ram.len());
+            self.ram[start..end].fill(0);
         }
+    }
 
-        let pc = u32::from_le_bytes([data[0x10], data[0x11], data[0x12], data[0x13]]);
-        let _gp = u32::from_le_bytes([data[0x14], data[0x15], data[0x16], data[0x17]]);
-        let dest = u32::from_le_bytes([data[0x18], data[0x19], data[0x1A], data[0x1B]]);
-        let size = u32::from_le_bytes([data[0x1C], data[0x1D], data[0x1E], data[0x1F]]);
-        let _sp = u32::from_le_bytes([data[0x30], data[0x31], data[0x32], data[0x33]]);
-
-        // Copy code to RAM
-        let code = &data[0x800..];
-        let dest_phys = dest & 0x1FFF_FFFF;
-        let end = (dest_phys as usize) + (size as usize).min(code.len());
-        if end <= self.ram.len() {
-            self.ram[dest_phys as usize..end].copy_from_slice(&code[..(end - dest_phys as usize)]);
-        }
-
-        // Store initial PC for the CPU to use after BIOS boot
-        // (In practice, this is called after BIOS has initialized, or we patch the BIOS)
-        let _ = pc; // The system will set PC after BIOS boot
-
-        Ok(())
+    /// Text written to the debug TTY (BIOS putchar and the expansion-2 DUART).
+    pub fn take_tty_output(&mut self) -> String {
+        std::mem::take(&mut self.tty)
     }
 
     // ========================================================================
@@ -256,6 +249,8 @@ impl Ps1Bus {
 
     pub(crate) fn io_write_byte(&mut self, addr: u32, val: u8) {
         match addr {
+            // Expansion 2 DUART channel A TX (debug TTY used by dev kits and test suites)
+            0x1F80_2023 | 0x1F80_2080 => self.tty.push(val as char),
             // CD-ROM registers
             0x1F80_1800 => {
                 // Index register (bits 0-1)

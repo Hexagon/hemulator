@@ -22,6 +22,7 @@ These test ROMs are designed to:
 - **SG-1000** - Sega SG-1000 with TMS9918A Graphics I mode smoke test
 - **N64** - Basic RDP display list implementation with smoke test
 - **ColecoVision** - Graphics II mode with multi-color bands and sprites
+- **PS1** - PS-X EXE with CPU load-delay checks, GPU fill (green box on blue = pass) and `PASS` on the debug TTY (`ps1/build.sh`, needs `binutils-mipsel-linux-gnu`)
 
 ## Future Systems
 

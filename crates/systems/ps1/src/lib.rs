@@ -29,6 +29,7 @@ pub mod bus;
 pub mod cdrom;
 pub mod debugger;
 mod dma;
+pub mod exe;
 pub mod gpu;
 mod irq;
 pub mod spu;
@@ -108,6 +109,12 @@ pub struct Ps1System {
     instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
     /// Breakpoint manager for execution, read, and write breakpoints
     breakpoint_manager: emu_core::breakpoints::BreakpointManager,
+    /// Executable waiting to be injected when the BIOS reaches its shell.
+    pending_exe: Option<exe::PsxExe>,
+    /// Side-loaded executable (restarted on reset).
+    loaded_exe: Option<exe::PsxExe>,
+    /// Running an executable without a BIOS (test programs only).
+    direct_boot: bool,
 }
 
 impl Default for Ps1System {
@@ -125,6 +132,9 @@ impl Ps1System {
             frame_index: 0,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
+            pending_exe: None,
+            loaded_exe: None,
+            direct_boot: false,
         }
     }
 
@@ -158,6 +168,47 @@ impl Ps1System {
         self.bus_mut().spu.get_audio_samples(count)
     }
 
+    /// Side-load a PS-X EXE.
+    ///
+    /// With a BIOS mounted, the system is reset and the executable is copied
+    /// into RAM when the BIOS jumps to its shell at `0x80030000` (after the
+    /// kernel is initialised), like PS1 dev tools do. Without a BIOS the
+    /// executable starts immediately with no kernel present, which is only
+    /// useful for bare-metal test programs.
+    pub fn sideload_exe(&mut self, data: &[u8]) -> Result<(), Ps1Error> {
+        let exe = exe::PsxExe::parse(data).ok_or(Ps1Error::InvalidImage)?;
+        self.loaded_exe = Some(exe);
+        System::reset(self);
+        Ok(())
+    }
+
+    /// Copy an executable into RAM and jump to its entry point.
+    fn start_exe(&mut self, exe: &exe::PsxExe) {
+        self.bus_mut().load_exe_image(exe);
+        self.cpu.gpr[28] = exe.gp;
+        if let Some(sp) = exe.initial_sp() {
+            self.cpu.gpr[29] = sp;
+            self.cpu.gpr[30] = sp;
+        }
+        self.cpu.jump_to(exe.pc);
+    }
+
+    /// Hook BIOS calls that are useful outside the emulated machine:
+    /// putchar (A(3Ch) / B(3Dh)) is copied to the debug TTY.
+    fn bios_hooks(&mut self, pc: u32) {
+        let pc = pc & 0x1FFF_FFFF;
+        let func = self.cpu.gpr[9];
+        if (pc == 0xA0 && func == 0x3C) || (pc == 0xB0 && func == 0x3D) {
+            let c = self.cpu.gpr[4] as u8 as char;
+            self.bus_mut().tty.push(c);
+        }
+    }
+
+    /// Take the text written to the debug TTY since the last call.
+    pub fn take_tty_output(&mut self) -> String {
+        self.bus_mut().take_tty_output()
+    }
+
     fn bus(&self) -> &Ps1Bus {
         &self.cpu.memory
     }
@@ -174,13 +225,26 @@ impl System for Ps1System {
         self.cpu.reset();
         self.cpu.memory.reset();
         self.total_cycles = 0;
+        self.pending_exe = None;
+        self.direct_boot = false;
+        // A side-loaded executable is started again after every reset.
+        if let Some(exe) = self.loaded_exe.clone() {
+            if self.bus().bios_loaded {
+                self.pending_exe = Some(exe);
+            } else {
+                self.start_exe(&exe);
+                self.direct_boot = true;
+            }
+        }
     }
 
     fn step_frame(&mut self) -> Result<Frame, Ps1Error> {
-        if !self.cpu.memory.bios_loaded {
+        if !self.cpu.memory.bios_loaded && !self.direct_boot {
             return Err(Ps1Error::NoBios);
         }
 
+        // TODO: Replace the per-scanline stepping with an event scheduler (timer clock
+        // sources, per-cycle GPU H/VBlank, CD-ROM and DMA timing).
         let total_scanlines = SCANLINES_NTSC;
         let mut cpu_steps: u32 = 0;
         let mut timer_irqs: u32 = 0;
@@ -199,6 +263,16 @@ impl System for Ps1System {
                         format!("PS1: Breakpoint hit at PC=0x{:08X}", pc_before)
                     });
                     break 'frame;
+                }
+
+                if self.pending_exe.is_some() && pc_before == exe::SHELL_ENTRY {
+                    if let Some(exe) = self.pending_exe.take() {
+                        self.start_exe(&exe);
+                    }
+                    continue;
+                }
+                if matches!(pc_before & 0x1FFF_FFFF, 0xA0 | 0xB0) {
+                    self.bios_hooks(pc_before);
                 }
 
                 let c = self.cpu.step();
@@ -324,8 +398,8 @@ impl System for Ps1System {
         match mount_point_id {
             "bios" => self.bus_mut().load_bios(data),
             "disc" => {
-                if data.len() >= 0x800 && &data[0..8] == b"PS-X EXE" {
-                    self.bus_mut().load_exe(data)
+                if exe::PsxExe::is_exe(data) {
+                    self.sideload_exe(data)
                 } else {
                     // Assume raw disc image — auto-detect sector size
                     let sector_size = if data.len().is_multiple_of(2352) {
@@ -353,6 +427,7 @@ impl System for Ps1System {
                 Ok(())
             }
             "disc" => {
+                self.loaded_exe = None;
                 self.bus_mut().cdrom.disc_data.clear();
                 Ok(())
             }
@@ -366,7 +441,7 @@ impl System for Ps1System {
     fn is_mounted(&self, mount_point_id: &str) -> bool {
         match mount_point_id {
             "bios" => self.bus().bios_loaded,
-            "disc" => !self.bus().cdrom.disc_data.is_empty(),
+            "disc" => !self.bus().cdrom.disc_data.is_empty() || self.loaded_exe.is_some(),
             _ => false,
         }
     }
@@ -635,5 +710,24 @@ mod tests {
             1470,
             "get_audio_samples(735) should return 1470 values (stereo)"
         );
+    }
+
+    #[test]
+    fn test_ps1_smoke_test_exe() {
+        // test_roms/ps1/test.exe: CPU checks, then a blue screen with a green
+        // centre box (red on failure) and "PASS" on the debug TTY.
+        let exe = include_bytes!("../../../../test_roms/ps1/test.exe");
+        let mut sys = Ps1System::new();
+        sys.mount("disc", exe).unwrap();
+        let mut frame = None;
+        for _ in 0..3 {
+            frame = Some(sys.step_frame().unwrap());
+        }
+        let frame = frame.unwrap();
+        assert_eq!(sys.take_tty_output(), "PASS\n");
+        assert_eq!((frame.width, frame.height), (320, 240));
+        let px = |x: u32, y: u32| frame.pixels[(y * frame.width + x) as usize] & 0xFF_FFFF;
+        assert_eq!(px(160, 112), 0x00FF00, "centre box should be green");
+        assert_eq!(px(10, 10), 0x0000FF, "background should be blue");
     }
 }
