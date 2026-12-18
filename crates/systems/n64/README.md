@@ -238,7 +238,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#n64-nintendo-64) 
 **Main limitations preventing full game compatibility**:
 1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); RCP components are not cycle-accurate
 2. **No Controller Pak**
-3. **Speed** - CPU and RSP are interpreters; Donkey Kong 64's intro runs at ~80 fps headless on a 4-core host, heavier scenes and slower hosts may drop below full speed
+3. **Speed** - CPU and RSP are interpreters; Donkey Kong 64's intro runs at ~80 fps headless on a 4-core host, heavier scenes and slower hosts may drop below full speed (the GUI then runs slower than real time but presents every frame)
 
 ## Future Development
 

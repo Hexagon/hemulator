@@ -25,7 +25,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **C64** | 🚧 In Development | 6510 CPU, VIC-II, SID 3-voice audio, CIA timers | SID filter, sprite collision, disk drive | Development/testing |
 | **SG-1000** | ⚠️ Experimental | Z80 CPU, TMS9918A VDP, SN76489 PSG | Audio output, test ROM | Development/testing |
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
-| **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio | Some enhancement chips, mosaic | Playing most games with audio |
+| **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
 | **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad); n64-systemtest 3721/3721; Donkey Kong 64 intro and menus | Full speed, game compatibility, Controller/Rumble Pak | Development/testing |
 | **PS1** | 🚧 In Development | MIPS R3000A CPU, GPU (2D/3D), DMA, timers | Audio, CD-ROM, save states | Development/testing |
 | **PC/DOS** | 🚧 In Development | 8086–80386 CPU (protected mode, paging), CGA/EGA/VGA, serial mouse, floppy controller; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound, ATA controller | Running DOS, Windows 3.1, early Linux |
@@ -544,7 +544,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 ### SNES (Super Nintendo Entertainment System)
 
 **Status**: ✅ Functional  
-**Coverage**: Complete CPU, comprehensive PPU with all modes 0-7, full DMA/HDMA, SPC700+DSP audio
+**Coverage**: Complete CPU, comprehensive PPU with all modes 0-7, full DMA/HDMA, SPC700+DSP audio, complete Super FX (GSU) coprocessor (krom GSU test suite: 31/31 instruction tests and 27/27 plot demos pixel-exact)
 
 **ROM Format**: SMC/SFC (.smc, .sfc files) - automatically detected
 
@@ -574,7 +574,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - ✅ **Cartridge Support**:
   - LoROM, HiROM, and ExHiROM auto-detection
   - SRAM save support
-  - Enhancement chips: DSP-1 (partial), SuperFX/SuperFX2 (core features)
+  - Enhancement chips: DSP-1 (partial), Super FX (Mario Chip 1, GSU-1, GSU-2: complete, cycle-driven, with instruction cache, pixel caches and IRQ)
 - ✅ **Controller** - Full 12-button support with auto-joypad read
 - ✅ **Save States** - F5-F9 for save, Shift+F5-F9 for load
 
@@ -582,8 +582,9 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - **Audio**: S-DSP reworked to be clock-accurate (December 2026); verified with test ROMs, not yet broadly with commercial games
 - **Enhancement Chips**: 
   - DSP-1 partially implemented (missing some math operations)
-  - SuperFX/SuperFX2 core functionality implemented
+  - Super FX complete and verified with krom's GSU tests, but not yet run with commercial games (Star Fox, Yoshi's Island, Doom); the GSU does not stall when the CPU holds the bus, and game pak RAM is not saved as a battery save
   - SA-1, S-DD1, CX4, and others not yet implemented
+- **Forced blank via HDMA**: scanlines are not output black and VRAM DMA under such a table loses writes
 - **Graphics Edge Cases**:
   - Frame-based rendering: mid-frame register changes take effect on next frame
   - Most games work correctly, advanced techniques may not render exactly as hardware
@@ -593,13 +594,13 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 **Recommended For**:
 - Playing most SNES games — Super Mario World runs well
 - Games using Modes 0-1 (vast majority of commercial titles)
-- Testing enhancement chip games (DSP-1, SuperFX)
+- Testing enhancement chip games (DSP-1, Super FX)
 
 **See Also**: [SNES Implementation README](../../../crates/systems/snes/README.md) for technical details
 
 ### N64 (Nintendo 64)
 
-**Status**: 🚧 In Development (CPU, RSP and RDP low-level emulated; games start but are not yet playable)  
+**Status**: 🚧 In Development (CPU, RSP and RDP low-level emulated; Donkey Kong 64 runs its intro and menus with working controls, gameplay not yet verified)  
 **Coverage**: Passes n64-systemtest completely (3721/3721); Donkey Kong 64 plays its intro with picture and sound at roughly 80 fps (headless release build, 4-core host) and responds to the controller: Start skips the intro, the title screen leads to the main menu and file select (stick and buttons verified)
 
 **ROM Format**: Z64/N64/V64 (.z64, .n64, .v64 files) - automatically detected with byte-order conversion
@@ -706,7 +707,7 @@ For more technical information, see [crates/systems/ps1/](../../../crates/system
 ### PC/DOS (IBM PC/XT)
 
 **Status**: 🚧 In Development  
-**Coverage**: MS-DOS 6.22 (installs and boots from hard disk), FreeDOS, EMM386 (EMS and upper memory), Windows 3.1 in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, Program Manager and full-screen MS-DOS Prompt) Small Linux 0.8.1 (boots to a shell) and Windows 95 OSR2 (Setup from a hard-disk copy of the WIN95 folder, first-run configuration and the desktop). Not yet: x87 FPU, sound, ATA/IDE controller
+**Coverage**: MS-DOS 6.22 (installs and boots from hard disk), FreeDOS, EMM386 (EMS and upper memory), Windows 3.1 in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, Program Manager and full-screen MS-DOS Prompt), Small Linux 0.8.1 (boots to a shell) and Windows 95 OSR2 (Setup from a hard-disk copy of the WIN95 folder, first-run configuration and the desktop). Not yet: x87 FPU, sound, ATA/IDE controller
 
 **File Formats**: 
 - Executable: COM/EXE (.com, .exe files)
@@ -754,14 +755,18 @@ For more technical information, see [crates/systems/ps1/](../../../crates/system
   2. **Floppy A** - Floppy disk drive A: (`.img`, `.ima`)
   3. **Floppy B** - Floppy disk drive B: (`.img`, `.ima`)
   4. **Hard Drive C** - Hard disk drive C: (`.img`, `.vhd`)
+  5. **CD-ROM** - CD image (`.iso`)
 - **Disk controller** with INT 13h support (fully implemented)
-  - Floppy geometry: 1.44MB format (80 cylinders, 18 sectors, 2 heads)
-  - Hard drive geometry: 10MB format (306 cylinders, 17 sectors, 4 heads)
+  - Floppy geometry from the boot sector: 360 KB, 720 KB, 1.2 MB, 1.44 MB and 2.88 MB
+  - Hard drive geometry from the image (boot sector or partition table); new disks up to 2 GB
+  - Guest writes are saved back to the image file on eject, remount, system/project switch and exit
+  - Diskette change line (INT 13h AH=15h/16h), so DOS notices swapped floppies
   - LBA (Logical Block Address) calculation
   - Read/write operations to disk images (fully functional)
   - Boot sector loading with boot priority (floppy first, hard drive first, etc.)
-- **CGA video** (640x400 text mode)
-- **Keyboard input** with full passthrough
+- **CGA, EGA and VGA video** (planar VGA with all standard BIOS modes)
+- **Keyboard input** by physical key position; national layouts (å/ä/ö) through the guest's KEYB
+- **8254 PIT**, 8259 PIC pair, CMOS/RTC, 8042 keyboard controller, 16550A serial ports, 82077AA floppy controller with 8237 DMA
 - **Virtual Machine State Saving**: PC systems use File → Save Project to save VM configuration
   - Instead of save states, PC mode saves the current VM configuration to a `.hemu` project file
   - Includes all mounted disk images, BIOS, boot priority settings, CPU model, memory size, and video mode
@@ -856,10 +861,10 @@ Example configuration file:
 
 There are two ways to mount disk images and BIOS:
 
-1. **GUI Method** (File → Mount Points):
-   - Use File → Mount Points to open mount point selector
-   - Select the desired slot (BIOS, FloppyA, FloppyB, or HardDrive)
-   - Choose the file to mount
+1. **GUI Method** (View → Mount Points):
+   - Open View → Mount Points
+   - Press Mount next to the slot (BIOS, Floppy A:, Floppy B:, Hard Drive C: or CD-ROM) and choose the file, or **New...** to create a disk
+   - Eject saves any changes the guest made back to the image file
 
 2. **Command-Line Method** (Recommended for quick loading):
    - Use `--slot1` through `--slot4` to load files directly
@@ -884,7 +889,7 @@ There are two ways to mount disk images and BIOS:
 **Known Limitations**:
 - **Video BIOS in virtual-8086 mode**: pixel writes and text output in graphics modes (INT 10h AH=0Ch, teletype in modes 04h-13h) still go straight to display memory instead of through the CPU, so a V86 monitor that virtualizes video memory does not see them
 - **BIOS Interrupts**: 
-  - INT 10h (Video): Extensive implementation with teletype, cursor control, scrolling, character I/O (video mode switching acknowledged but not functional)
+  - INT 10h (Video): Extensive implementation with teletype, cursor control, scrolling, character I/O and all standard mode sets
   - INT 13h (Disk): **FULLY IMPLEMENTED** ✅ - All standard and extended functions work
     - AH=00h (Reset), AH=01h (Get Status), AH=02h (Read), AH=03h (Write)
     - AH=04h (Verify), AH=05h (Format), AH=08h (Get Params)
@@ -962,16 +967,13 @@ There are two ways to mount disk images and BIOS:
     - Software rendering (CPU-based)
     - Hardware rendering stub (OpenGL, for future use)
   - Future: Additional palettes, more VGA modes
-- **Input**: Keyboard passthrough works with INT 16h integration
-  - Keyboard controller implemented with scancode buffer
-  - INT 16h keyboard services now read from keyboard controller
-  - AH=00h (read keystroke) and AH=01h (check keystroke) functional
+- **Input**: Keyboard through the 8042 and the AT BIOS handler (see INT 09h/16h above)
   - Mouse: a Microsoft serial mouse on COM1 (and the built-in INT 33h driver). Click the screen to capture the mouse, Ctrl+F10 releases it
   - No parallel port emulation
 - **No audio**: PC speaker tone generation not connected (PIT channel 2 tracks frequency but audio output not implemented)
-- **Timing**: Frame-based execution with PIT timer (INT 08h) - not cycle-accurate
+- **Timing**: Frame-based execution; the 8254 PIT (all modes, read-back, GATE inputs) drives INT 08h - not cycle-accurate
 - **Chipset**: 8259 PIC pair, MC146818 CMOS/RTC and 8042 keyboard controller (A20 gate, CPU reset) are emulated. BIOS interrupt vectors can be hooked by DOS and TSRs. With the VGA adapter, all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h and 256-color 13h) work, including programs that program the VGA registers directly. COM1/COM2 are 16550A UARTs (IRQ 4/3, INT 14h) with a Microsoft serial mouse on COM1. An 82077AA floppy controller with 8237 DMA serves protected-mode floppy drivers. MS-DOS 6.22 installs and boots from the hard disk, and Windows 3.1 installs and runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, including the full-screen MS-DOS Prompt); EMM386 runs DOS in virtual-8086 mode with EMS and upper memory. Video BIOS calls made from virtual-8086 mode perform their VGA register and font/clear accesses as real IN/OUT and memory instructions, so V86 monitors such as Windows' VDDVGA can trap them
-- **Hard disks**: The CHS geometry comes from the image (FAT boot sector, partition table, or 63 sectors/16 heads), so images up to about 500 MB work. MS-DOS 6.22 installs from its floppies and boots from C:
+- **Hard disks**: The CHS geometry comes from the image (FAT boot sector, partition table, or 63 sectors/16 heads), so existing images up to about 500 MB work, and disks created by hemulator (LBA-assisted geometry) up to 2 GB. MS-DOS 6.22 installs from its floppies and boots from C:
 - **386 code**: 32-bit operand and address-size forms work in real and 16-bit protected mode; HIMEM.SYS, DOS=HIGH and SMARTDRV from MS-DOS 6.22 load. 32-bit protected-mode code with paging runs: Small Linux 0.8.1 (Linux 2.0) boots from its two floppies to a shell. There is no x87 FPU; operating systems that emulate it (Linux) work
 
 

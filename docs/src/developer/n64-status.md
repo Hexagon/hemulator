@@ -61,7 +61,7 @@ For detailed implementation information, see:
 
 - ⚠️ **Timing** - CPU stepped per VI line; RCP components are not cycle-accurate; n64-systemtest timing/cycle/CP0-hazard builds fail a few tests
 - ⚠️ **VI filters** - anti-alias/divot/dither filters and gamma are not applied at scanout
-- ⚠️ **Speed** - CPU and RSP are interpreters; the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at ~83 fps headless on a 4-core host (66 fps with the RDP on the emulation thread)
+- ⚠️ **Speed** - CPU and RSP are interpreters; the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at ~83 fps headless on a 4-core host (66 fps with the RDP on the emulation thread). On hosts that emulate below real time, the GUI now drops the backlog and presents every frame (before, it showed ~1 fps)
 
 ## Testing
 

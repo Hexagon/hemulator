@@ -17,7 +17,7 @@ This implementation follows specifications from the **SNESdev Wiki** and **Super
 
 ## Current Status
 
-The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HDMA, LoROM, HiROM, and ExHiROM cartridge support, SPC700 APU processor, and complete PPU rendering for all modes 0-7. All background modes now support their advanced features including Mode 7 matrix transformation (rotation/scaling), offset-per-tile rendering (Modes 2, 4, 6), and true hi-res 512px rendering (Modes 5-6). The audio processor (SPC700 + S-DSP) is fully implemented: the DSP is clock-accurate and bit-exact against blargg's SPC_DSP, with echo, noise and pitch modulation, and stereo output.
+The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HDMA, LoROM, HiROM, and ExHiROM cartridge support, SPC700 APU processor, and complete PPU rendering for all modes 0-7. All background modes now support their advanced features including Mode 7 matrix transformation (rotation/scaling), offset-per-tile rendering (Modes 2, 4, 6), and true hi-res 512px rendering (Modes 5-6). The audio processor (SPC700 + S-DSP) is fully implemented: the DSP is clock-accurate and bit-exact against blargg's SPC_DSP, with echo, noise and pitch modulation, and stereo output. The Super FX (GSU) coprocessor is complete and passes krom's GSU test suite (31/31 instruction tests, 27/27 plot demos); it has not yet been run with commercial Super FX games.
 
 ### What Works
 

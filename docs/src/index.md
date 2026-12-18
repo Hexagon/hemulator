@@ -43,8 +43,9 @@ Hemulator is a modern, modular emulator supporting multiple classic gaming syste
 
 ## Features
 
-- 🎮 **Multiple Systems**: NES, Game Boy, Atari 2600, SNES, N64, SMS, ColecoVision, SG-1000, CHIP-8, PC/DOS - [See all systems](user/systems.md)
+- 🎮 **Multiple Systems**: 17 platforms, among them NES, Game Boy, GBA, SNES, N64, SMS, Mega Drive, ColecoVision, CHIP-8 and PC (DOS, Windows 3.1, Windows 95) - [See all systems](user/systems.md)
 - 💾 **Save States**: 5 slots per game with instant save/load
+- 🕹️ **Gamepads**: Xbox, PlayStation, Switch and other pads for up to 4 players, remappable per system in View → Input Configuration ([Controls](user/controls.md))
 - ⚙️ **Persistent Settings**: Customizable controls and window scaling
 - 🖥️ **Cross-Platform**: Windows, Linux, and macOS support
 - 🎨 **CRT Filters**: Hardware-accelerated shader-based effects

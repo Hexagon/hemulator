@@ -12,17 +12,20 @@ The PC emulator is **in development**. MS-DOS 6.22 installs and boots from hard 
 
 - ✅ **CPU (8086)** - Complete instruction set from `emu_core::cpu_8086`
 - ✅ **CPU Model Selection** - Support for 8086, 8088, 80186, 80188, 80286, 80386 (protected mode, paging, task switching)
-- ✅ **Memory** - 640KB RAM, 128KB VRAM, 256KB ROM
+- ✅ **Memory** - 640KB conventional plus configurable extended memory (up to 256 MB), 128KB VRAM, 256KB ROM
 - ✅ **BIOS** - Minimal custom BIOS built from assembly
-- ✅ **PIT (8253/8254)** - Full Programmable Interval Timer with timer interrupts (INT 08h)
+- ✅ **PIT (8254)** - Complete 8254 from `emu_core::pit_8254`: modes 0-5, BCD, counter latch, read-back of count and status, GATE inputs (counter 2 gate = port 61h bit 0), IRQ 0 on OUT0
 - ✅ **Video Adapters** - CGA, EGA, VGA with multiple modes and runtime switching
-- ✅ **INT 10h Video BIOS** - Extensive implementation with teletype, cursor control, scrolling, read/write char/attr (video mode switching returns success but doesn't change modes)
+- ✅ **INT 10h Video BIOS** - Extensive implementation with teletype, cursor control, scrolling, read/write char/attr; all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h, 13h)
 - ✅ **Disk Controller** - Full INT 13h disk I/O (read, write, get params, reset)
 - ✅ **Boot Sector Loading** - Loads from floppy/hard drive with boot priority
 - ✅ **Keyboard** - Host keys by physical position as MF-II set-1 scan codes (all 102/105 keys incl. ISO `<>`, keypad, cursor block, F11/F12, Pause/Break, Japanese keys) through the 8042
 - ✅ **INT 09h / INT 16h** - AT BIOS keyboard handler (shift/lock state in the BDA, Alt+keypad codes, Ctrl+Break, Print Screen, Ctrl+Alt+Del) and INT 16h 00h-03h, 05h, 09h, 0Ah, 10h-12h. National layouts work through the guest's KEYB (verified: FreeDOS KEYB SV gives the same result as QEMU/SeaBIOS)
 - ✅ **Mount System** - Multi-slot disk image mounting with validation and GUI integration
-- ✅ **Persistent Disk State** - Disk images are modified in-place (writes persist to files)
+- ✅ **Persistent Disk State** - Guest writes are tracked per drive and written back to the image file on eject, when another image is mounted, when switching system/project and on exit
+- ✅ **Disk Creation** - Ready-to-use images from the GUI (View → Mount Points → **New...**) or `--create-blank-disk`: hard disks 8 MB-2 GB with MBR and an active FAT16 partition, FAT12 floppies
+- ✅ **Machine Configuration** - View → Machine changes CPU model and memory size (**Apply and restart**, inserted media stays)
+- ✅ **Diskette change line** - INT 13h AH=15h/16h report disk swaps so DOS rereads the FAT
 - ✅ **Project Files** - Save/load complete PC configurations with .hemu files
 - ✅ **GUI Mount Point Management** - Mount/eject disks through Property Panel interface
 
@@ -269,12 +272,12 @@ pc.mount("FloppyA", &disk_data)?;
 // Set boot priority
 pc.set_boot_priority(BootPriority::FloppyFirst);
 
-// Run the system - disk writes happen in-memory
+// Run the system - disk writes happen in memory
 let frame = pc.step_frame()?;
 
-// Note: PC systems don't use save states like ROM-based consoles
-// Disk state changes are in-memory on the mounted disk image
-// To persist changes, you would need to write the disk image back to disk
+// PC systems don't use save states like ROM-based consoles.
+// Drives the guest wrote to are reported by `modified_media()`; the GUI
+// writes them back to their image files and calls `mark_media_saved()`.
 ```
 
 ## GUI Workflow
@@ -399,17 +402,16 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#pcdos-ibm-pcxt) f
 **Technical Limitations**:
 - **No save states**: PC systems don't use save states like ROM-based consoles
   - System state is preserved in the disk images themselves
-  - Disk writes are performed in-memory on the mounted disk image
-  - To persist changes, the disk image would need to be written back to the file system
+  - Disk writes happen in memory; the GUI writes modified images back to their files on eject, remount, system/project switch and exit
   - This is fundamentally different from NES/GB where ROM is read-only and state is separate
-- INT 10h (Video BIOS) extensively implemented (teletype, cursor control, scrolling, character I/O all work; video mode switching acknowledged but not functional)
+- INT 10h (Video BIOS) extensively implemented (teletype, cursor control, scrolling, character I/O and all standard mode sets)
 - INT 21h (DOS API) is partially implemented (character I/O works; file operations are stubs)
 - Frame-based timing (not cycle-accurate)
 - PC speaker audio output not implemented (PIT channel 2 tracks frequency/state but audio generation not connected to frontend)
 - No parallel ports. Serial ports have no parity/framing error injection
 - Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR, hardware task switching (286/386 TSS, task gates), 32-bit code/stack segments (D/B bit) and 386 paging (TLB, #PF, CR0.WP, INVLPG). Small Linux 0.8.1 (Linux 2.0) boots to a shell. Virtual-8086 mode (IRETD/task switch entry, IOPL-sensitive instructions, interrupts to ring 0 with the V86 segment frame) and the TSS I/O permission bitmap; BIOS services also work when a V86 monitor reflects them (EMM386 4.49 runs DOS 6.22 with EMS and UMBs). INT 10h called from V86 records its VGA port accesses and the display memory accesses that depend on them (clearing memory after a mode set, font loads into plane 2); when the TSS I/O bitmap traps any of those ports, the register changes are undone and a small 8086 runner in the BIOS ROM (`bios_io.rs`, F000:1880) performs them as IN/OUT and memory instructions, reading mode tables and palettes from ROM (F000:D000-DDFF). Windows 3.1's VDDVGA learns the text mode registers this way; without it `WIN /3` stopped with "Video initialization failed". Not yet: limit checks on ordinary memory operands, Pentium VME, LOADALL, an x87 FPU (ESC raises #NM when CR0.EM is set so OSes can emulate it)
-- Hard disk CHS geometry is derived from the image (FAT BPB, partition table, else 63 sectors/16 heads, up to 1024 cylinders); CMOS reports it as drive type 47. INT 19h loads the boot sector from A: then C:
-- 80386 operand/address-size forms (0x66/0x67) and the 386 0F integer instructions are implemented (`emu_core` `cpu_8086/op386.rs`); memory offsets still wrap at 64K (no unreal mode or 32-bit segments), debug registers do not raise #DB
+- Hard disk CHS geometry is derived from the image (FAT BPB, partition table, else 63 sectors/16 heads, up to 1024 cylinders). Disks created by hemulator use LBA-assisted translation (63 sectors, 16-255 heads), so they work up to 2 GB; CMOS reports it as drive type 47. INT 19h loads the boot sector from A: then C:
+- 80386 operand/address-size forms (0x66/0x67) and the 386 0F integer instructions are implemented (`emu_core` `cpu_8086/op386.rs`); real-mode offsets wrap at 64K (no unreal mode), debug registers do not raise #DB
 - VGA (adapter type VGA) uses the planar `emu_core::vga` chip; horizontal pel panning, preset row scan and the monochrome underline are not rendered. The CGA and EGA adapter types still use a flat video buffer
 
 ## Performance
@@ -418,31 +420,9 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#pcdos-ibm-pcxt) f
 - **Typical**: Runs at full speed on modern CPUs
 - **Single-threaded**: Uses one CPU core
 
-## 32-bit (80386+) Support Status
+## 32-bit (80386) Support Status
 
-The CPU core currently supports 16-bit operations (8086/80186/80286). Full 32-bit support for 80386+ processors is planned but not yet implemented.
-
-**Current State:**
-- ✅ CPU instruction set: 8086 through Pentium MMX (16-bit operations)
-- ✅ 16-bit registers: AX, BX, CX, DX, SI, DI, BP, SP
-- ✅ Segment registers: CS, DS, ES, SS, FS, GS
-- ✅ Prefix support: segment override, operand-size (0x66), address-size (0x67)
-- ❌ Prefixes recognized but 32-bit modes not fully implemented
-
-**Target State:**
-- 32-bit register extensions (EAX, EBX, ECX, EDX, ESI, EDI, EBP, ESP)
-- Full 80386+ 32-bit addressing with SIB byte support
-- 32-bit operand support for all instructions
-- Backward compatible with all existing 16-bit code
-
-**Implementation Phases:**
-1. **Register Extension**: Extend registers from `u16` to `u32`, add 32-bit access methods
-2. **32-bit Addressing**: Implement SIB byte decoding, 32-bit effective address calculation
-3. **32-bit Operands**: Enable 32-bit operands for arithmetic/data movement
-4. **Extended Instructions**: 80386+ specific instructions (MOVZX, MOVSX, SHLD/SHRD, etc.)
-5. **Integration**: Testing and validation with real 386+ software
-
-For detailed implementation plans, see the [8086 CPU Reference](https://hemulator.56k.guru/references/8086.html) for CPU architecture details.
+The 80386 model runs 32-bit software: 32-bit registers, operand/address-size prefixes, SIB addressing, the 386 0F instructions, 32-bit code and stack segments, paging and virtual-8086 mode. Small Linux 0.8.1, Windows 3.1 in 386 enhanced mode and Windows 95 run on it. The real-mode instruction set is checked against the SingleStepTests 80386 suite (`crates/core/src/cpu_8086/tests/tests_sst386.rs`, ignored by default). Missing: x87 FPU, real-mode segment-limit #GP/#SS, LOCK #UD, debug-register #DB.
 
 ## Future Improvements
 
@@ -456,8 +436,9 @@ For detailed implementation plans, see the [8086 CPU Reference](https://hemulato
 - Parallel ports (LPT)
 
 **Long Term**:
-- EMS/XMS memory
-- Windows 95
+- x87 FPU (Windows 95 apps and DOS games that require one)
+- ATA/IDE controller (protected-mode disk drivers)
+- Sound Blaster
 
 ## Contributing
 
