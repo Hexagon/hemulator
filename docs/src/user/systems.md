@@ -600,7 +600,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 ### N64 (Nintendo 64)
 
 **Status**: 🚧 In Development (CPU, RSP and RDP low-level emulated; games start but are not yet playable)  
-**Coverage**: Passes n64-systemtest completely (3721/3721); Donkey Kong 64 plays its intro with picture and sound at roughly 47 fps (headless release build)
+**Coverage**: Passes n64-systemtest completely (3721/3721); Donkey Kong 64 plays its intro with picture and sound at roughly 80 fps (headless release build, 4-core host)
 
 **ROM Format**: Z64/N64/V64 (.z64, .n64, .v64 files) - automatically detected with byte-order conversion
 
@@ -618,6 +618,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - **RDP (Reality Display Processor)** - pixel-accurate software rasterizer (no GPU needed)
   - Triangles, rectangles, textures (all formats, TLUT, filtering, LOD), combiner, blender, anti-aliasing, Z buffer
   - Draws straight into emulated RDRAM, like the real hardware
+  - Rasterizes on worker threads (identical output); `HEMU_N64_RDP_THREADS=0` keeps it on the emulation thread
 - VI (Video Interface) with display configuration registers
 - ROM loading with automatic byte-order detection and conversion
 - Save states (F5/F6)
@@ -637,7 +638,7 @@ For N64 games, the standard controller mappings apply with these button equivale
 
 **Known Limitations**:
 - **Graphics**: The RDP is low-level and pixel-accurate; remaining gaps are minor (1-cycle LOD fraction, chroma key, unsupported TMEM load combinations). VI output filters (anti-alias, divot, dither, gamma) are not applied.
-- **Speed**: CPU, RSP and RDP are interpreters, so commercial games run well below full speed
+- **Speed**: CPU and RSP are interpreters (the RDP rasterizes on worker threads); Donkey Kong 64's intro runs at ~80 fps headless on a 4-core host, slower hosts and heavier scenes can drop below full speed
 - **RSP**: Low-level emulation (scalar + vector unit, SP DMA, DPC command interface)
   - Runs game microcode directly; passes the RSP/SP part of n64-systemtest
   - Single-step mode not implemented

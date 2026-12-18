@@ -21,6 +21,7 @@ mod dpc;
 mod flashram;
 mod isviewer;
 /// TEMP debug trace
+mod memory;
 mod mi;
 mod pi;
 mod pif;
@@ -271,6 +272,18 @@ impl N64System {
     /// Take text printed by the ROM to the IS-Viewer 64 debug console.
     pub fn take_debug_output(&mut self) -> String {
         self.cpu.bus_mut().take_isviewer_output()
+    }
+
+    /// Number of RDP rasterizer threads (0: the RDP runs on the emulation
+    /// thread). The default comes from `HEMU_N64_RDP_THREADS` or the host's
+    /// core count. Rendering is bit-identical for every setting.
+    pub fn rdp_threads(&self) -> usize {
+        self.cpu.bus().rdp().threads()
+    }
+
+    /// Set the number of RDP rasterizer threads (see [`Self::rdp_threads`]).
+    pub fn set_rdp_threads(&mut self, threads: usize) {
+        self.cpu.bus_mut().rdp_mut().set_threads(threads);
     }
 
     /// Get the current frame_cycles setting

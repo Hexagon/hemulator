@@ -45,8 +45,9 @@ pub struct TileInfo {
 }
 
 /// Texture memory (4 KiB).
+#[derive(Clone)]
 pub struct Tmem {
-    words: Box<[u16; 2048]>,
+    pub(crate) words: Box<[u16; 2048]>,
 }
 
 impl Default for Tmem {
@@ -808,11 +809,20 @@ struct UploadInfo {
 struct Vram<'a> {
     rdram: &'a [u8],
     mask: usize,
+    /// [`load_source_range`] of the load, checked in debug builds: the
+    /// threaded RDP relies on it to order loads against RDP writes.
+    #[cfg(debug_assertions)]
+    bound: Option<(u32, u32)>,
 }
 
 impl Vram<'_> {
     #[inline]
     fn byte(&self, addr: i32) -> u32 {
+        #[cfg(debug_assertions)]
+        if let Some((start, len)) = self.bound {
+            let off = (addr as u32).wrapping_sub(start) & self.mask as u32;
+            debug_assert!(off < len, "TMEM load reads outside load_source_range");
+        }
         self.rdram[(addr as u32 as usize) & self.mask] as u32
     }
     fn half(&self, addr: i32) -> u32 {
@@ -821,6 +831,44 @@ impl Vram<'_> {
     fn word(&self, addr: i32) -> u32 {
         (self.half(addr) << 16) | self.half(addr.wrapping_add(2))
     }
+}
+
+/// RDRAM bytes a LOAD_TILE / LOAD_BLOCK / LOAD_TLUT may read, as
+/// `(start, length)` with `start` not yet wrapped to the RDRAM size.
+/// Conservative: it covers every line of the loaded rectangle plus slack
+/// for the word-aligned fetches of the TMEM gather. `None` when the load
+/// reads nothing (4bpp source images are not loadable).
+pub fn load_source_range(info: &LoadTileInfo) -> Option<(u32, u32)> {
+    const SLACK: u32 = 64;
+    let isz = info.image.size as u32;
+    if isz == 0 {
+        return None;
+    }
+    let bpp_shift = isz - 1;
+    let width = info.image.width;
+    let (x, y, texels, lines) = if info.mode == UploadMode::Block {
+        let count = (info.shi.wrapping_sub(info.slo) + 1) & 0xFFF;
+        (info.slo, info.tlo, count, 1)
+    } else {
+        if (info.thi >> 2) < (info.tlo >> 2) {
+            return None;
+        }
+        let count = ((info.shi >> 2).wrapping_sub(info.slo >> 2) + 1) & 0xFFF;
+        (
+            info.slo >> 2,
+            info.tlo >> 2,
+            count,
+            (info.thi >> 2) - (info.tlo >> 2) + 1,
+        )
+    };
+    let start = info
+        .image
+        .addr
+        .wrapping_add(width.wrapping_mul(y).wrapping_add(x) << bpp_shift);
+    // Lines are `width` texels apart; each line reads up to `texels`
+    // texels, rounded up to whole 64-bit words.
+    let len = ((lines - 1) * width + texels + 8) << bpp_shift;
+    Some((start.wrapping_sub(SLACK), len + 2 * SLACK))
 }
 
 /// Execute a LOAD_TILE / LOAD_BLOCK / LOAD_TLUT. Updates the tile's size
@@ -1058,6 +1106,8 @@ fn load_tile_iteration(
     let vram = Vram {
         rdram,
         mask: rdram.len() - 1,
+        #[cfg(debug_assertions)]
+        bound: load_source_range(info),
     };
     apply_upload(tmem, &up, &vram);
 }
@@ -1065,6 +1115,8 @@ fn load_tile_iteration(
 /// Apply one upload to TMEM. This is parallel-rdp's gather formulation
 /// (each TMEM word finds the RDRAM word that writes it last), executed for
 /// all 2048 TMEM words.
+// TODO: direct-copy fast path for simple uploads; in the threaded RDP this
+// runs on the emulation thread.
 fn apply_upload(tmem: &mut Tmem, info: &UploadInfo, vram: &Vram) {
     let yuv = info.tmem_fmt == FMT_YUV as i32;
     for gid in 0..2048u32 {

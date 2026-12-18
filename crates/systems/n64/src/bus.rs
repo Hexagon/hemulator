@@ -4,6 +4,7 @@ use crate::ai::AudioInterface;
 use crate::cartridge::Cartridge;
 use crate::flashram::{FlashRam, MX29L1101};
 use crate::isviewer::IsViewer;
+use crate::memory::Rdram;
 use crate::mi::MipsInterface;
 use crate::pi::{PeripheralInterface, PiHost};
 use crate::pif::Pif;
@@ -40,8 +41,8 @@ pub const SYNC_BATCH: u32 = 32;
 pub struct N64Bus {
     /// CPU cycles not yet applied to the RCP/peripherals (see [`N64Bus::sync`]).
     pending_cycles: u32,
-    /// 4MB RDRAM
-    rdram: Vec<u8>,
+    /// RDRAM (8 MiB), fenced against the threaded RDP.
+    rdram: Rdram,
     /// PIF (Peripheral Interface - controllers and boot ROM)
     pif: Pif,
     /// Cartridge (optional)
@@ -83,10 +84,11 @@ pub struct N64Bus {
 impl N64Bus {
     /// Create a new N64 bus.
     pub fn new() -> Self {
-        let rdp = Rdp::new();
+        let mut rdp = Rdp::new();
+        rdp.set_threads(default_rdp_threads());
 
         let mut bus = Self {
-            rdram: vec![0; RDRAM_SIZE],
+            rdram: Rdram::new(RDRAM_SIZE, rdp.progress()),
             pif: Pif::new(),
             cartridge: None,
             sram: None,
@@ -464,12 +466,7 @@ impl N64Bus {
         let phys_addr = phys_addr & !3;
         match self.ri.translate(phys_addr) {
             Some(off) if off + 4 <= self.rdram.len() => {
-                let v = u32::from_be_bytes([
-                    self.rdram[off],
-                    self.rdram[off + 1],
-                    self.rdram[off + 2],
-                    self.rdram[off + 3],
-                ]);
+                let v = self.rdram.read_u32(off);
                 self.ri.degrade(off, v)
             }
             _ => 0,
@@ -483,8 +480,8 @@ impl N64Bus {
         } else {
             self.ri.translate(addr)
         };
-        if let Some(b) = off.and_then(|o| self.rdram.get_mut(o)) {
-            *b = byte;
+        if let Some(o) = off {
+            self.rdram.write_u8(o, byte);
         }
     }
 
@@ -676,7 +673,7 @@ impl N64Bus {
     /// Get immutable reference to RDRAM (for direct framebuffer access)
     #[allow(dead_code)] // Reserved for future use
     pub fn rdram(&self) -> &[u8] {
-        &self.rdram
+        self.rdram.all()
     }
 
     /// Addresses reaching the bus are already physical (the VR4300 core
@@ -684,6 +681,25 @@ impl N64Bus {
     #[inline(always)]
     fn translate_address(&self, addr: u32) -> u32 {
         addr
+    }
+}
+
+/// Default number of RDP rasterizer threads: `HEMU_N64_RDP_THREADS` if
+/// set, otherwise based on the host's core count (one core stays free for
+/// the emulation thread and one for the frontend/audio).
+// TODO: expose the RDP thread count as a config.json/GUI setting.
+pub fn default_rdp_threads() -> usize {
+    if let Some(n) = std::env::var("HEMU_N64_RDP_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+    {
+        return n;
+    }
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    match cores {
+        1 => 0,
+        2 | 3 => 1,
+        _ => (cores - 2).min(4),
     }
 }
 
@@ -700,7 +716,7 @@ impl N64Bus {
 
         match phys_addr {
             // RDRAM (0x00000000 - 0x003FFFFF)
-            0x0000_0000..=0x007F_FFFF => self.rdram[(phys_addr & 0x007F_FFFF) as usize],
+            0x0000_0000..=0x007F_FFFF => self.rdram.read_u8((phys_addr & 0x007F_FFFF) as usize),
             // SP DMEM/IMEM (0x04000000 - 0x0403FFFF, mirrored)
             0x0400_0000..=0x0403_FFFF => {
                 if phys_addr & 0x1000 == 0 {
@@ -729,7 +745,7 @@ impl N64Bus {
         // Fast path for RDRAM (vast majority of halfword reads)
         if phys_addr <= 0x007F_FFFE {
             let offset = (phys_addr & 0x007F_FFFF) as usize;
-            return u16::from_be_bytes([self.rdram[offset], self.rdram[offset + 1]]);
+            return self.rdram.read_u16(offset);
         }
         let b0 = self.read_byte(addr);
         let b1 = self.read_byte(addr + 1);
@@ -749,11 +765,7 @@ impl N64Bus {
             // RDRAM
             0x0000_0000..=0x007F_FFFF => {
                 let offset = (phys_addr & 0x007F_FFFF) as usize;
-                if let Some(bytes) = self.rdram.get(offset..offset + 4) {
-                    u32::from_be_bytes(bytes.try_into().unwrap_or([0; 4]))
-                } else {
-                    0
-                }
+                self.rdram.read_u32(offset)
             }
             // SP registers (0x04040000 - 0x0407FFFF, mirrored)
             0x0404_0000..=0x0407_FFFF => self.rsp.read_register(phys_addr),
@@ -842,20 +854,7 @@ impl N64Bus {
         // The guard `phys_addr <= 0x007F_FFF8` ensures offset+8 ≤ 0x400000 =
         // rdram.len(), so the slice accesses below are always in-bounds.
         if phys_addr <= 0x007F_FFF8 && (phys_addr as usize + 8) <= self.rdram.len() {
-            let offset = phys_addr as usize;
-            let hi = u32::from_be_bytes([
-                self.rdram[offset],
-                self.rdram[offset + 1],
-                self.rdram[offset + 2],
-                self.rdram[offset + 3],
-            ]) as u64;
-            let lo = u32::from_be_bytes([
-                self.rdram[offset + 4],
-                self.rdram[offset + 5],
-                self.rdram[offset + 6],
-                self.rdram[offset + 7],
-            ]) as u64;
-            return (hi << 32) | lo;
+            return self.rdram.read_u64(phys_addr as usize);
         }
         let hi = self.read_word(addr) as u64;
         let lo = self.read_word(addr + 4) as u64;
@@ -891,7 +890,7 @@ impl N64Bus {
         match phys_addr {
             // RDRAM
             0x0000_0000..=0x007F_FFFF => {
-                self.rdram[(phys_addr & 0x007F_FFFF) as usize] = val;
+                self.rdram.write_u8((phys_addr & 0x007F_FFFF) as usize, val);
             }
             // SP DMEM/IMEM (0x04000000 - 0x0403FFFF, mirrored)
             0x0400_0000..=0x0403_FFFF => {
@@ -933,9 +932,7 @@ impl N64Bus {
         // Fast path for RDRAM
         if phys_addr <= 0x007F_FFFE {
             let offset = (phys_addr & 0x007F_FFFF) as usize;
-            let bytes = val.to_be_bytes();
-            self.rdram[offset] = bytes[0];
-            self.rdram[offset + 1] = bytes[1];
+            self.rdram.write_u16(offset, val);
             return;
         }
         let bytes = val.to_be_bytes();
@@ -960,9 +957,7 @@ impl N64Bus {
             // RDRAM
             0x0000_0000..=0x007F_FFFF => {
                 let offset = (phys_addr & 0x007F_FFFF) as usize;
-                if let Some(dest) = self.rdram.get_mut(offset..offset + 4) {
-                    dest.copy_from_slice(&val.to_be_bytes());
-                }
+                self.rdram.write_u32(offset, val);
             }
             // SP DMEM/IMEM (0x04000000 - 0x0403FFFF, mirrored)
             0x0400_0000..=0x0403_FFFF => {
@@ -1039,10 +1034,8 @@ impl N64Bus {
                         // PIF RAM is 64 bytes at offset 0x7C0 in PIF address space
                         const PIF_RAM_OFFSET: u32 = 0x7C0;
                         for i in 0..64 {
-                            if dram_addr + i < self.rdram.len() {
-                                self.rdram[dram_addr + i] =
-                                    self.pif.read_ram(PIF_RAM_OFFSET + i as u32);
-                            }
+                            let b = self.pif.read_ram(PIF_RAM_OFFSET + i as u32);
+                            self.rdram.write_u8(dram_addr + i, b);
                         }
                         // Defer SI interrupt: on real hardware DMA takes ~8 µs (~750 cycles)
                         self.si_pending_cycles = SI_DMA_DELAY_CYCLES;
@@ -1058,10 +1051,8 @@ impl N64Bus {
                         const PIF_RAM_OFFSET: u32 = 0x7C0;
                         for i in 0..64 {
                             if dram_addr + i < self.rdram.len() {
-                                self.pif.write_ram(
-                                    PIF_RAM_OFFSET + i as u32,
-                                    self.rdram[dram_addr + i],
-                                );
+                                let b = self.rdram.read_u8(dram_addr + i);
+                                self.pif.write_ram(PIF_RAM_OFFSET + i as u32, b);
                             }
                         }
                         // Process PIF commands (controller/EEPROM)
@@ -1250,37 +1241,28 @@ impl PiHost for N64Bus {
     }
 
     fn rdram_read_byte(&self, address: u32) -> u8 {
-        *self.rdram.get(address as usize).unwrap_or(&0)
+        self.rdram.read_u8(address as usize)
     }
 
     fn rdram_write_byte(&mut self, address: u32, data: u8) {
-        if let Some(b) = self.rdram.get_mut(address as usize) {
-            *b = data;
-        }
+        self.rdram.write_u8(address as usize, data);
     }
 }
 
 /// RSP view of the rest of the RCP (disjoint borrows of the bus).
 struct RspBusHost<'a> {
-    rdram: &'a mut Vec<u8>,
+    rdram: &'a mut Rdram,
     mi: &'a mut MipsInterface,
     rdp: &'a mut Rdp,
 }
 
 impl RspHost for RspBusHost<'_> {
     fn rdram_read_u32(&mut self, addr: u32) -> u32 {
-        let a = addr as usize;
-        match self.rdram.get(a..a + 4) {
-            Some(b) => u32::from_be_bytes([b[0], b[1], b[2], b[3]]),
-            None => 0,
-        }
+        self.rdram.read_u32(addr as usize)
     }
 
     fn rdram_write_u32(&mut self, addr: u32, val: u32) {
-        let a = addr as usize;
-        if let Some(b) = self.rdram.get_mut(a..a + 4) {
-            b.copy_from_slice(&val.to_be_bytes());
-        }
+        self.rdram.write_u32(addr as usize, val);
     }
 
     fn set_sp_interrupt(&mut self, level: bool) {

@@ -27,10 +27,14 @@
 
 mod raster;
 mod texture;
+pub(crate) mod worker;
+
+use std::sync::Arc;
 
 use emu_core::logging::{log, LogCategory, LogLevel};
 
 use super::dpc::CommandInterface;
+use crate::memory::{Progress, Rdram};
 use texture::{LoadTileInfo, TileInfo, Tmem, UploadMode};
 
 /// Sign-extend the low `bits` bits of `v`.
@@ -191,12 +195,132 @@ pub struct RdpInspectorData {
 }
 
 /// Maximum command size in 32-bit words (shade+texture+Z triangle).
-const MAX_CMD_WORDS: usize = 44;
+pub(crate) const MAX_CMD_WORDS: usize = 44;
 
-/// The Reality Display Processor.
-pub struct Rdp {
-    /// DP command interface (DPC registers).
-    pub cmd: CommandInterface,
+/// What a [`Renderer`] executes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Role {
+    /// Everything (single-threaded RDP).
+    Full,
+    /// RDP front end of the threaded RDP: state and TMEM loads, no drawing.
+    Front,
+    /// Worker of the threaded RDP: state and drawing. TMEM contents come
+    /// from the front end ([`worker::TmemState`]) instead of TMEM loads.
+    Back,
+}
+
+/// The framebuffer lines a renderer draws.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Rows {
+    /// Draw at all (false for the front end and for workers sitting out a
+    /// draw that another worker does alone).
+    pub draw: bool,
+    /// Lines `y` with `y % stride == phase`.
+    pub stride: i32,
+    pub phase: i32,
+}
+
+impl Rows {
+    pub const ALL: Rows = Rows {
+        draw: true,
+        stride: 1,
+        phase: 0,
+    };
+    pub const NONE: Rows = Rows {
+        draw: false,
+        stride: 1,
+        phase: 0,
+    };
+}
+
+/// One image (colour or depth buffer) a draw accesses, as a byte range
+/// of RDRAM laid out in lines of `pitch` bytes from `base`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Surface {
+    /// Byte address of line 0 (not wrapped to the RDRAM size).
+    pub base: u32,
+    pub pitch: u32,
+    /// First byte touched (not wrapped) and length in bytes.
+    pub start: u32,
+    pub len: u32,
+    /// The draw may write it (otherwise it is only read).
+    pub write: bool,
+}
+
+/// The 9th RDRAM bits (2 bits per 16-bit word), which only the RDP sees.
+/// Shared by the front end and the workers of the threaded RDP, which
+/// write disjoint bytes (see [`worker`]).
+pub(crate) struct HiddenRam {
+    ptr: *mut u8,
+    len: usize,
+    _owner: std::sync::Arc<HiddenAlloc>,
+}
+
+struct HiddenAlloc {
+    ptr: *mut u8,
+    len: usize,
+}
+
+impl Drop for HiddenAlloc {
+    fn drop(&mut self) {
+        // SAFETY: allocated in `HiddenRam::new` as a boxed slice.
+        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.ptr, self.len)) });
+    }
+}
+
+// SAFETY: concurrent users touch disjoint bytes (line-interleaved bands,
+// barriers in between otherwise); see `worker`.
+unsafe impl Send for HiddenAlloc {}
+unsafe impl Sync for HiddenAlloc {}
+unsafe impl Send for HiddenRam {}
+
+impl HiddenRam {
+    fn new(len: usize) -> Self {
+        let b: Box<[u8]> = vec![0; len].into_boxed_slice();
+        let ptr = Box::into_raw(b) as *mut u8;
+        Self {
+            ptr,
+            len,
+            _owner: std::sync::Arc::new(HiddenAlloc { ptr, len }),
+        }
+    }
+}
+
+impl Clone for HiddenRam {
+    /// Shares the same storage.
+    fn clone(&self) -> Self {
+        Self {
+            ptr: self.ptr,
+            len: self.len,
+            _owner: self._owner.clone(),
+        }
+    }
+}
+
+impl std::ops::Index<usize> for HiddenRam {
+    type Output = u8;
+    #[inline]
+    fn index(&self, i: usize) -> &u8 {
+        assert!(i < self.len);
+        // SAFETY: in bounds; see the type documentation for sharing.
+        unsafe { &*self.ptr.add(i) }
+    }
+}
+
+impl std::ops::IndexMut<usize> for HiddenRam {
+    #[inline]
+    fn index_mut(&mut self, i: usize) -> &mut u8 {
+        assert!(i < self.len);
+        // SAFETY: as above.
+        unsafe { &mut *self.ptr.add(i) }
+    }
+}
+
+/// RDP pipeline state and rasterizer (one per thread in the threaded RDP).
+#[derive(Clone)]
+pub(crate) struct Renderer {
+    role: Role,
+    pub(crate) rows: Rows,
 
     // Framebuffer configuration.
     fb_addr: u32,
@@ -222,22 +346,23 @@ pub struct Rdp {
 
     /// The 9th RDRAM bit pairs (2 bits per 16-bit word) used for coverage
     /// and depth precision. Only the RDP sees them.
-    hidden_rdram: Vec<u8>,
+    hidden_rdram: HiddenRam,
 
     /// Primitive counter (noise seeding).
     primitive_count: u32,
 }
 
-impl Default for Rdp {
+impl Default for Renderer {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Rdp {
+impl Renderer {
     pub fn new() -> Self {
         Self {
-            cmd: CommandInterface::new(),
+            role: Role::Full,
+            rows: Rows::ALL,
             fb_addr: 0,
             fb_width: 0,
             fb_fmt: FbFormat::Rgba5551,
@@ -256,17 +381,18 @@ impl Rdp {
             blend_modes: [[0; 4]; 2],
             constants: Constants::default(),
             // Sized for the largest RDRAM (8 MiB with Expansion Pak).
-            hidden_rdram: vec![0; 4 * 1024 * 1024],
+            hidden_rdram: HiddenRam::new(4 * 1024 * 1024),
             primitive_count: 0,
         }
     }
 
-    pub fn reset(&mut self) {
-        *self = Self::new();
-    }
-
-    pub fn renderer_name(&self) -> &'static str {
-        "Software (LLE)"
+    pub(crate) fn set_role(&mut self, role: Role) {
+        self.role = role;
+        self.rows = if role == Role::Front {
+            Rows::NONE
+        } else {
+            Rows::ALL
+        };
     }
 
     pub fn color_image_address(&self) -> u32 {
@@ -285,68 +411,104 @@ impl Rdp {
         self.depth_blend_flags & DB_DEPTH_TEST != 0
     }
 
-    /// Read a DPC register (byte offset 0x00..0x1C).
-    pub fn read_register(&self, offset: u32) -> u32 {
-        self.cmd.read((offset & 0x1F) >> 2)
+    /// Inspector helper: TMEM byte in N64 order.
+    #[allow(dead_code)]
+    pub fn tmem_byte(&self, addr: u32) -> u8 {
+        self.tmem.n64_byte(addr)
     }
 
-    /// Write a DPC register. Returns true when queued commands should run.
-    pub fn write_register(&mut self, offset: u32, value: u32) -> bool {
-        self.cmd.write((offset & 0x1F) >> 2, value)
+    /// 1/2-cycle mode (the only modes that use the depth buffer).
+    fn blend_mode(&self) -> bool {
+        self.static_flags & (RAST_FILL | RAST_COPY) == 0
     }
 
-    /// Run queued commands from RDRAM or, in XBUS mode, from RSP DMEM.
-    /// A command that is not completely inside [current, end) waits for
-    /// more data. Returns true when a SYNC_FULL was executed (DP interrupt).
-    pub fn process_commands(&mut self, rdram: &mut [u8], dmem: &[u8; 4096]) -> bool {
-        if !self.cmd.pending() {
-            return false;
+    fn reads_depth(&self) -> bool {
+        self.blend_mode() && self.depth_blend_flags & DB_DEPTH_TEST != 0
+    }
+
+    fn writes_depth(&self) -> bool {
+        self.blend_mode() && self.depth_blend_flags & DB_DEPTH_UPDATE != 0
+    }
+
+    pub(crate) fn tmem_state(&self) -> worker::TmemState {
+        worker::TmemState {
+            words: *self.tmem.words,
+            tiles: self.tiles,
         }
-        self.cmd.begin();
-        let xbus = self.cmd.xbus;
-        let mut sync_full = false;
-        let mut words = [0u32; MAX_CMD_WORDS];
-        while self.cmd.current < self.cmd.end && !self.cmd.freeze {
-            let addr = self.cmd.current;
-            let read_word = |rdram: &[u8], a: u32| -> u32 {
-                if xbus {
-                    let o = (a & 0xFFF) as usize;
-                    let b = |i: usize| dmem[(o + i) & 0xFFF];
-                    u32::from_be_bytes([b(0), b(1), b(2), b(3)])
-                } else {
-                    let o = (a & 0xFF_FFFF) as usize;
-                    if o + 4 <= rdram.len() {
-                        u32::from_be_bytes([rdram[o], rdram[o + 1], rdram[o + 2], rdram[o + 3]])
-                    } else {
-                        0
-                    }
-                }
-            };
-            let w0 = read_word(rdram, addr);
-            let cmd_id = (w0 >> 24) & 0x3F;
-            let size = CommandInterface::command_size(cmd_id);
-            if addr + size > self.cmd.end {
-                break;
-            }
-            let n = (size / 4) as usize;
-            for (i, w) in words.iter_mut().enumerate().take(n) {
-                *w = read_word(rdram, addr + 4 * i as u32);
-            }
-            log(LogCategory::PPU, LogLevel::Trace, || {
-                format!(
-                    "N64 RDP: Command 0x{:02X} at 0x{:06X}: {:08X} {:08X}",
-                    cmd_id, addr, words[0], words[1]
-                )
-            });
-            self.execute(cmd_id, &words[..n], rdram);
-            self.cmd.current = addr + size;
-            if cmd_id == 0x29 {
-                self.cmd.sync_full();
-                sync_full = true;
-            }
+    }
+
+    pub(crate) fn set_tmem_state(&mut self, t: &worker::TmemState) {
+        *self.tmem.words = t.words;
+        self.tiles = t.tiles;
+    }
+
+    /// RDRAM the next draw command may access with the current state:
+    /// the colour image and, when depth is tested or updated, the depth
+    /// image, over the scissor's lines (the rasterizer never leaves the
+    /// scissor box or the image width). Empty when nothing can be drawn.
+    pub(crate) fn draw_surfaces(&self) -> [Option<Surface>; 2] {
+        let sc = &self.scissor;
+        let y0 = sc.ylo >> 2;
+        let y1 = (sc.yhi - 1) >> 2;
+        if self.fb_width == 0 || y1 < y0 {
+            return [None, None];
         }
-        self.cmd.finish();
-        sync_full
+        let lines = (y1 - y0 + 1) as u32;
+        let width = self.fb_width;
+        let (base, bpp) = match self.fb_fmt {
+            FbFormat::I4 | FbFormat::I8 => (self.fb_addr, 1),
+            FbFormat::Rgba5551 | FbFormat::Ia88 => (self.fb_addr & !1, 2),
+            FbFormat::Rgba8888 => (self.fb_addr & !3, 4),
+        };
+        let surface = |base: u32, bpp: u32, write: bool| {
+            let pitch = width * bpp;
+            Surface {
+                base,
+                pitch,
+                start: base.wrapping_add(y0 as u32 * pitch),
+                len: lines * pitch,
+                write,
+            }
+        };
+        let color = surface(base, bpp, true);
+        let depth = (self.reads_depth() || self.writes_depth())
+            .then(|| surface(self.depth_addr & !1, 2, self.writes_depth()));
+        [Some(color), depth]
+    }
+
+    /// The command is a draw (triangle or rectangle).
+    pub(crate) fn is_draw(cmd_id: u32) -> bool {
+        matches!(cmd_id, 0x08..=0x0F | 0x24 | 0x25 | 0x36)
+    }
+
+    /// The command is a TMEM load.
+    pub(crate) fn is_load(cmd_id: u32) -> bool {
+        matches!(cmd_id, 0x30 | 0x33 | 0x34)
+    }
+
+    fn load_info(&self, w: &[u32], mode: UploadMode) -> LoadTileInfo {
+        LoadTileInfo {
+            image: self.texture_image,
+            slo: (w[0] >> 12) & 0xFFF,
+            shi: (w[1] >> 12) & 0xFFF,
+            tlo: w[0] & 0xFFF,
+            thi: w[1] & 0xFFF,
+            mode,
+        }
+    }
+
+    fn upload_mode(cmd_id: u32) -> UploadMode {
+        match cmd_id {
+            0x30 => UploadMode::Tlut,
+            0x33 => UploadMode::Block,
+            _ => UploadMode::Tile,
+        }
+    }
+
+    /// RDRAM a load command reads, as `(start, len)`
+    /// ([`texture::load_source_range`]).
+    pub(crate) fn load_source(&self, cmd_id: u32, w: &[u32]) -> Option<(u32, u32)> {
+        texture::load_source_range(&self.load_info(w, Self::upload_mode(cmd_id)))
     }
 
     /// Execute one command. `w` holds all words of the command.
@@ -394,7 +556,12 @@ impl Rdp {
                 self.constants.prim_dz = (w[1] & 0xFFFF) as i32;
             }
             0x2F => self.op_set_other_modes(w),
-            0x30 => self.op_load(w, UploadMode::Tlut, rdram),
+            0x30 | 0x33 | 0x34 => {
+                // Workers get TMEM from the front end.
+                if self.role != Role::Back {
+                    self.op_load(w, Self::upload_mode(cmd_id), rdram);
+                }
+            }
             0x32 => {
                 let t = &mut self.tiles[((w[1] >> 24) & 7) as usize];
                 t.slo = (w[0] >> 12) & 0xFFF;
@@ -402,8 +569,6 @@ impl Rdp {
                 t.tlo = w[0] & 0xFFF;
                 t.thi = w[1] & 0xFFF;
             }
-            0x33 => self.op_load(w, UploadMode::Block, rdram),
-            0x34 => self.op_load(w, UploadMode::Tile, rdram),
             0x35 => self.op_set_tile(w),
             0x36 => self.op_fill_rectangle(w, rdram),
             0x37 => self.constants.fill_color = w[1],
@@ -604,14 +769,7 @@ impl Rdp {
 
     fn op_load(&mut self, w: &[u32], mode: UploadMode, rdram: &[u8]) {
         let tile = ((w[1] >> 24) & 7) as usize;
-        let info = LoadTileInfo {
-            image: self.texture_image,
-            slo: (w[0] >> 12) & 0xFFF,
-            shi: (w[1] >> 12) & 0xFFF,
-            tlo: w[0] & 0xFFF,
-            thi: w[1] & 0xFFF,
-            mode,
-        };
+        let info = self.load_info(w, mode);
         texture::load_tile(&mut self.tmem, &mut self.tiles, tile, &info, rdram);
     }
 
@@ -708,11 +866,269 @@ impl Rdp {
         }
         self.draw_primitive(&mut setup, &attr, rdram);
     }
+}
+
+/// The Reality Display Processor: the DPC command interface, the RDP
+/// front end and, when threaded, the rasterizer workers.
+///
+/// Commands execute "instantly" when `DPC_END` is written, as before: the
+/// front end parses them at once (registers, `SYNC_FULL` and the DP
+/// interrupt behave as if every command had completed), executes state
+/// changes and TMEM loads on the calling thread and hands the draws to
+/// [`worker`] threads. Main memory is fenced per page ([`Rdram`]) so that
+/// the emulation can never observe that drawing is still in progress.
+pub struct Rdp {
+    /// DP command interface (DPC registers).
+    pub cmd: CommandInterface,
+    /// Front-end state (also the whole RDP when not threaded).
+    front: Renderer,
+    pool: Option<worker::Pool>,
+    threads: usize,
+    progress: Arc<Progress>,
+}
+
+impl Default for Rdp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Rdp {
+    /// A single-threaded RDP (see [`Rdp::set_threads`]).
+    pub fn new() -> Self {
+        Self {
+            cmd: CommandInterface::new(),
+            front: Renderer::new(),
+            pool: None,
+            threads: 0,
+            progress: Progress::new(),
+        }
+    }
+
+    /// Batch counters, shared with [`Rdram`]'s fence.
+    pub(crate) fn progress(&self) -> Arc<Progress> {
+        self.progress.clone()
+    }
+
+    /// Number of rasterizer threads (0: the RDP runs on the emulation
+    /// thread; 1: one worker thread; n > 1: n workers drawing interleaved
+    /// lines). The output is identical in every configuration.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.drain();
+        self.threads = threads;
+        if threads == 0 {
+            self.front.set_role(Role::Full);
+        } else {
+            self.front.set_role(Role::Front);
+            self.pool = Some(worker::Pool::new(
+                threads,
+                &self.front,
+                self.progress.clone(),
+            ));
+        }
+    }
+
+    pub fn threads(&self) -> usize {
+        self.threads
+    }
+
+    /// Finish all queued work and stop the workers.
+    fn drain(&mut self) {
+        if let Some(pool) = self.pool.take() {
+            drop(pool);
+        }
+        self.progress.wait_idle();
+    }
+
+    pub fn reset(&mut self) {
+        let threads = self.threads;
+        self.drain();
+        self.cmd = CommandInterface::new();
+        self.front = Renderer::new();
+        self.set_threads(threads);
+    }
+
+    pub fn renderer_name(&self) -> &'static str {
+        match self.threads {
+            0 => "Software (LLE)",
+            1 => "Software (LLE, RDP thread)",
+            _ => "Software (LLE, multithreaded)",
+        }
+    }
+
+    pub fn color_image_address(&self) -> u32 {
+        self.front.color_image_address()
+    }
+
+    pub fn color_image_width_val(&self) -> u32 {
+        self.front.color_image_width_val()
+    }
+
+    pub fn get_color_image_size(&self) -> u8 {
+        self.front.get_color_image_size()
+    }
+
+    pub fn is_zbuffer_enabled(&self) -> bool {
+        self.front.is_zbuffer_enabled()
+    }
 
     /// Inspector helper: TMEM byte in N64 order.
     #[allow(dead_code)]
     pub fn tmem_byte(&self, addr: u32) -> u8 {
-        self.tmem.n64_byte(addr)
+        self.front.tmem_byte(addr)
+    }
+
+    /// Read a DPC register (byte offset 0x00..0x1C).
+    pub fn read_register(&self, offset: u32) -> u32 {
+        self.cmd.read((offset & 0x1F) >> 2)
+    }
+
+    /// Write a DPC register. Returns true when queued commands should run.
+    pub fn write_register(&mut self, offset: u32, value: u32) -> bool {
+        self.cmd.write((offset & 0x1F) >> 2, value)
+    }
+
+    /// Run queued commands from RDRAM or, in XBUS mode, from RSP DMEM.
+    /// A command that is not completely inside [current, end) waits for
+    /// more data. Returns true when a SYNC_FULL was executed (DP interrupt).
+    pub fn process_commands(&mut self, rdram: &mut Rdram, dmem: &[u8; 4096]) -> bool {
+        if !self.cmd.pending() {
+            return false;
+        }
+        self.cmd.begin();
+        let xbus = self.cmd.xbus;
+        let mut sync_full = false;
+        let mut batch = Batch::new(&self.progress);
+        let mut words = [0u32; MAX_CMD_WORDS];
+        while self.cmd.current < self.cmd.end && !self.cmd.freeze {
+            let addr = self.cmd.current;
+            let fetch = |rdram: &Rdram, a: u32| -> u32 {
+                if xbus {
+                    let o = (a & 0xFFF) as usize;
+                    let b = |i: usize| dmem[(o + i) & 0xFFF];
+                    u32::from_be_bytes([b(0), b(1), b(2), b(3)])
+                } else {
+                    rdram.read_u32((a & 0xFF_FFFF) as usize)
+                }
+            };
+            // The list itself may lie where this batch draws.
+            let threaded_list = !xbus && self.pool.is_some();
+            if threaded_list {
+                self.ensure_readable(&mut batch, rdram, addr & 0xFF_FFFF, 4);
+            }
+            let cmd_id = (fetch(rdram, addr) >> 24) & 0x3F;
+            let size = CommandInterface::command_size(cmd_id);
+            if addr + size > self.cmd.end {
+                break;
+            }
+            if threaded_list {
+                self.ensure_readable(&mut batch, rdram, addr & 0xFF_FFFF, size);
+            }
+            let n = (size / 4) as usize;
+            for (i, w) in words.iter_mut().enumerate().take(n) {
+                *w = fetch(rdram, addr + 4 * i as u32);
+            }
+            log(LogCategory::PPU, LogLevel::Trace, || {
+                format!(
+                    "N64 RDP: Command 0x{:02X} at 0x{:06X}: {:08X} {:08X}",
+                    cmd_id, addr, words[0], words[1]
+                )
+            });
+            if self.pool.is_some() {
+                self.queue(&mut batch, cmd_id, &words[..n], rdram);
+            } else {
+                self.front.execute(cmd_id, &words[..n], rdram.all_mut());
+            }
+            self.cmd.current = addr + size;
+            if cmd_id == 0x29 {
+                self.cmd.sync_full();
+                sync_full = true;
+            }
+        }
+        self.submit(batch, rdram);
+        self.cmd.finish();
+        sync_full
+    }
+
+    /// Threaded mode: run one command's front-end part and queue the rest.
+    fn queue(&mut self, batch: &mut Batch, cmd_id: u32, w: &[u32], rdram: &mut Rdram) {
+        if Renderer::is_load(cmd_id) {
+            if let Some((start, len)) = self.front.load_source(cmd_id, w) {
+                self.ensure_readable(batch, rdram, start, len);
+            }
+            self.front
+                .op_load(w, Renderer::upload_mode(cmd_id), rdram.unfenced());
+            batch
+                .items
+                .push(worker::Item::Tmem(Box::new(self.front.tmem_state())));
+            return;
+        }
+        if Renderer::is_draw(cmd_id) {
+            for s in self.front.draw_surfaces().into_iter().flatten() {
+                if s.write {
+                    rdram.mark_write(s.start as usize, s.len as usize, batch.id);
+                } else {
+                    rdram.mark_read(s.start as usize, s.len as usize, batch.id);
+                }
+            }
+        }
+        // The front end tracks all state (draws only count primitives).
+        self.front.execute(cmd_id, w, &mut []);
+        if !matches!(cmd_id, 0x26..=0x29) {
+            batch.items.push(worker::Item::cmd(cmd_id, w));
+        }
+    }
+
+    /// Wait until `[start, start + len)` holds what the commands queued so
+    /// far leave there. Queued draws into it are submitted first.
+    fn ensure_readable(&mut self, batch: &mut Batch, rdram: &mut Rdram, start: u32, len: u32) {
+        let (start, len) = (start as usize, len as usize);
+        if !batch.items.is_empty() && rdram.writes_in(start, len, batch.id) {
+            let full = std::mem::replace(batch, Batch::empty());
+            let id = full.id;
+            self.submit(full, rdram);
+            self.progress.wait_for(id);
+            *batch = Batch::new(&self.progress);
+        }
+        rdram.wait_read(start, len);
+    }
+
+    fn submit(&mut self, batch: Batch, rdram: &mut Rdram) {
+        if batch.items.is_empty() {
+            return;
+        }
+        if let Some(pool) = &self.pool {
+            self.progress.set_submitted(batch.id);
+            pool.submit(batch.id, batch.items, rdram.raw());
+        }
+    }
+}
+
+impl Drop for Rdp {
+    fn drop(&mut self) {
+        self.drain();
+    }
+}
+
+/// Commands queued for the workers by one `process_commands` call.
+struct Batch {
+    id: u64,
+    items: Vec<worker::Item>,
+}
+
+impl Batch {
+    fn new(progress: &Progress) -> Self {
+        Self {
+            id: progress.next_batch(),
+            items: Vec::new(),
+        }
+    }
+
+    fn empty() -> Self {
+        Self {
+            id: 0,
+            items: Vec::new(),
+        }
     }
 }
 

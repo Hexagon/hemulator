@@ -37,7 +37,7 @@ For detailed implementation information, see:
 - ✅ Game microcode (graphics and audio) runs as-is
 - ❌ Single-step mode (SP_STATUS bit 5) not implemented
 
-**RDP (Reality Display Processor)** — pixel-accurate software rasterizer (`crates/systems/n64/src/rdp/`):
+**RDP (Reality Display Processor)** — pixel-accurate software rasterizer (`crates/systems/n64/src/rdp/`), optionally on worker threads with bit-identical output:
 - ✅ Sequential Rust port of parallel-rdp (MIT), which is bit-exact against angrylion/hardware tests
 - ✅ All commands: edge-coefficient triangles (shade/texture/Z), texture/fill rectangles, loads, tiles, modes, colors, images
 - ✅ 1-cycle, 2-cycle, COPY and FILL; combiner, blender (with divider LUT), coverage/AA, alpha compare and dither, Z buffer with compression and all Z modes
@@ -60,7 +60,7 @@ For detailed implementation information, see:
 
 - ⚠️ **Timing** - CPU stepped per VI line; RCP components are not cycle-accurate; n64-systemtest timing/cycle/CP0-hazard builds fail a few tests
 - ⚠️ **VI filters** - anti-alias/divot/dither filters and gamma are not applied at scanout
-- ⚠️ **Speed** - CPU, RSP and RDP are interpreters (~25 fps headless in Donkey Kong 64's intro)
+- ⚠️ **Speed** - CPU and RSP are interpreters; the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at ~83 fps headless on a 4-core host (66 fps with the RDP on the emulation thread)
 
 ## Testing
 
@@ -95,6 +95,7 @@ cargo run --release -p emu_n64 --example n64_headless -- rom.z64 600 out.ppm
 - ares N64 core (ISC) - behavioural reference for RSP, DPC, PI, RDRAM/RI, VI
 
 **Major Milestones**:
+- **December 2026**: Threaded RDP (worker threads, line-interleaved bands, RDRAM page fence); bit-identical output, Donkey Kong 64 intro 66 → 83 fps headless
 - **December 2026**: M3 - pixel-accurate software RDP replaces the OpenGL/HLE renderer; n64-systemtest 3721/3721
 - **December 2026**: M2 - RSP LLE replaces RSP HLE
 - **December 2026**: M1 - new VR4300 core, RDRAM/RI/PI models, IPL3 boot

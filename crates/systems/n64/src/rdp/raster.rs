@@ -168,6 +168,10 @@ struct Fb {
     depth_index: u32,
     width: u32,
     alias: bool,
+    /// The depth buffer is read (depth test in 1/2-cycle mode). Otherwise
+    /// the memory depth is never used, and the RDP must not touch it (the
+    /// threaded RDP only fences the pages that a draw really accesses).
+    read_depth: bool,
     /// Copy-mode configuration (parallel-rdp `GlobalFBInfo`).
     fb_size: u32,
     dx_shift: i32,
@@ -793,7 +797,7 @@ fn depth_test(
     }
 }
 
-impl Rdp {
+impl Renderer {
     fn build_constants(&self, cycle: usize) -> ConstantInputs {
         let c = &self.constants;
         let comb = &self.combiner[cycle];
@@ -978,6 +982,7 @@ impl Rdp {
             depth_index: self.depth_addr >> 1,
             width: self.fb_width,
             alias: self.fb_addr == self.depth_addr,
+            read_depth: self.reads_depth(),
             fb_size,
             dx_shift,
             dx_mask,
@@ -1104,6 +1109,9 @@ impl Rdp {
         rdram: &mut [u8],
     ) {
         self.primitive_count = self.primitive_count.wrapping_add(1);
+        if !self.rows.draw {
+            return;
+        }
 
         // fixup_triangle_setup
         let start_y = setup.yh & !3;
@@ -1133,33 +1141,36 @@ impl Rdp {
             return;
         }
         let max_line = max_line.min(min_line + 1023);
-        // One extra line for the pipelined texel1 peek.
-        let spans: Vec<SpanSetup> = (min_line..=max_line + 1)
-            .map(|y| self.span_setup(setup, &attr, y))
-            .collect();
 
         let fb = self.fb_info();
         let mut noise = Noise::default();
         let width = fb.width as i32;
-        for y in min_line..=max_line {
-            if y < 0 {
-                continue;
-            }
-            let si = (y - min_line) as usize;
-            let span = spans[si];
-            if !span.valid_line {
-                continue;
-            }
-            let next = &spans[si + 1];
-            let x0 = span.start_x.max(0);
-            let x1 = span.end_x.min(width - 1);
-            for x in x0..=x1 {
-                if let Some(kind) =
-                    self.shade_pixel(x, y, setup, &attr, &prim, &span, next, &fb, &mut noise)
-                {
-                    self.write_pixel(x, y, kind, &prim, &fb, rdram);
+        // Only the lines owned by this renderer (all of them unless the
+        // RDP is split into line-interleaved bands, see `worker`). Each line
+        // also needs the next line's span for the pipelined texel1 peek.
+        let stride = self.rows.stride;
+        let first = min_line + (self.rows.phase - min_line).rem_euclid(stride);
+        let mut ahead: Option<(i32, SpanSetup)> = None;
+        let mut y = first;
+        while y <= max_line {
+            let span = match ahead.take() {
+                Some((ay, s)) if ay == y => s,
+                _ => self.span_setup(setup, &attr, y),
+            };
+            let next = self.span_setup(setup, &attr, y + 1);
+            if y >= 0 && span.valid_line {
+                let x0 = span.start_x.max(0);
+                let x1 = span.end_x.min(width - 1);
+                for x in x0..=x1 {
+                    if let Some(kind) =
+                        self.shade_pixel(x, y, setup, &attr, &prim, &span, &next, &fb, &mut noise)
+                    {
+                        self.write_pixel(x, y, kind, &prim, &fb, rdram);
+                    }
                 }
             }
+            ahead = Some((y + 1, next));
+            y += stride;
         }
     }
 
@@ -1493,10 +1504,12 @@ impl Rdp {
                 ];
             }
         }
-        let di = fb.depth_index.wrapping_add(line) & (mask8 >> 1);
-        let w = rd16(rdram, di);
-        px.depth = w >> 2;
-        px.dz = hidden(di) | ((w & 3) << 2);
+        if fb.read_depth {
+            let di = fb.depth_index.wrapping_add(line) & (mask8 >> 1);
+            let w = rd16(rdram, di);
+            px.depth = w >> 2;
+            px.dz = hidden(di) | ((w & 3) << 2);
+        }
         px
     }
 

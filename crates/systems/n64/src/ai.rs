@@ -22,6 +22,8 @@
 //! The emulated DAC is resampled to the frontend rate ([`OUTPUT_RATE`])
 //! with a sample-and-hold.
 
+use crate::memory::Rdram;
+
 /// NTSC video clock (Hz) that AI_DACRATE divides.
 const VIDEO_CLOCK: u64 = 48_681_812;
 /// CPU clock (Hz): `tick` is called with CPU cycles.
@@ -133,7 +135,7 @@ impl AudioInterface {
 
     /// Advance by `cycles` CPU cycles. Returns true when the AI interrupt
     /// should be raised.
-    pub fn tick(&mut self, cycles: u32, rdram: &[u8]) -> bool {
+    pub fn tick(&mut self, cycles: u32, rdram: &Rdram) -> bool {
         let mut raise = self.take_irq();
         // `tick` is called with a few cycles at a time, so running the DAC
         // clock before the output clock keeps the hold error negligible.
@@ -154,7 +156,7 @@ impl AudioInterface {
     }
 
     /// One DAC sample (ares `AI::sample`). Returns true on buffer switch.
-    fn sample(&mut self, rdram: &[u8]) -> bool {
+    fn sample(&mut self, rdram: &Rdram) -> bool {
         let mut raise = false;
         if self.dma_count > 0 && self.dma_length[0] > 0 && self.dma_enable {
             if self.dma_address_carry {
@@ -162,8 +164,9 @@ impl AudioInterface {
                 self.dma_address[0] = (self.dma_address[0] & 0x1FFF) | (hi << 13);
             }
             let a = (self.dma_address[0] as usize) & (rdram.len() - 1) & !3;
-            self.left = i16::from_be_bytes([rdram[a], rdram[a + 1]]);
-            self.right = i16::from_be_bytes([rdram[a + 2], rdram[a + 3]]);
+            let lr = rdram.read_u32(a);
+            self.left = (lr >> 16) as i16;
+            self.right = lr as i16;
             let lo = ((self.dma_address[0] & 0x1FFF) + 4) & 0x1FFF;
             self.dma_address[0] = (self.dma_address[0] & !0x1FFF) | lo;
             self.dma_address_carry = lo == 0;
@@ -211,11 +214,11 @@ impl Default for AudioInterface {
 mod tests {
     use super::*;
 
-    fn ram_with_frames(frames: &[(i16, i16)], at: usize) -> Vec<u8> {
-        let mut ram = vec![0u8; 1 << 20];
+    fn ram_with_frames(frames: &[(i16, i16)], at: usize) -> Rdram {
+        let mut ram = Rdram::new(1 << 20, crate::memory::Progress::new());
         for (i, &(l, r)) in frames.iter().enumerate() {
-            ram[at + i * 4..at + i * 4 + 2].copy_from_slice(&l.to_be_bytes());
-            ram[at + i * 4 + 2..at + i * 4 + 4].copy_from_slice(&r.to_be_bytes());
+            ram.write_u16(at + i * 4, l as u16);
+            ram.write_u16(at + i * 4 + 2, r as u16);
         }
         ram
     }

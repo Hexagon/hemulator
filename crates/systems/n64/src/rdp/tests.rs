@@ -4,18 +4,18 @@ use super::*;
 
 const RDRAM: usize = 1 << 20;
 
-fn rdp() -> (Rdp, Vec<u8>) {
-    (Rdp::new(), vec![0u8; RDRAM])
+fn rdp() -> (Renderer, Vec<u8>) {
+    (Renderer::new(), vec![0u8; RDRAM])
 }
 
-fn run(rdp: &mut Rdp, rdram: &mut [u8], cmds: &[u64]) {
+fn run(rdp: &mut Renderer, rdram: &mut [u8], cmds: &[u64]) {
     for &c in cmds {
         let w = [(c >> 32) as u32, c as u32];
         rdp.execute((w[0] >> 24) & 0x3F, &w, rdram);
     }
 }
 
-fn run_words(rdp: &mut Rdp, rdram: &mut [u8], w: &[u32]) {
+fn run_words(rdp: &mut Renderer, rdram: &mut [u8], w: &[u32]) {
     rdp.execute((w[0] >> 24) & 0x3F, w, rdram);
 }
 
@@ -215,4 +215,167 @@ fn dpc_registers_masked() {
     let mut r = Rdp::new();
     r.write_register(0x00, 0x0012_3456);
     assert_eq!(r.read_register(0x00), 0x0012_3450);
+}
+
+/// Commands that exercise the threaded RDP: two framebuffers, fill, copy
+/// and 1-cycle draws, a texture loaded from a framebuffer the same batch
+/// draws (render to texture), an 8bpp image with an odd width (drawn by
+/// one worker alone) and a depth buffer.
+fn threaded_workload() -> Vec<u64> {
+    let fb2 = 0x4_0000u64;
+    let combine: u64 = (0x3C << 56)
+        | (15 << 52)
+        | (31 << 47)
+        | (7 << 44)
+        | (7 << 41)
+        | (15 << 37)
+        | (31 << 32)
+        | (15 << 28)
+        | (15 << 24)
+        | (7 << 21)
+        | (7 << 18)
+        | (7 << 15)
+        | (7 << 12)
+        | (7 << 9)
+        | (3 << 6)
+        | (7 << 3)
+        | 3;
+    let rect = |xl: u64, yl: u64, xh: u64, yh: u64| {
+        (0x36 << 56) | ((xl << 2) << 44) | ((yl << 2) << 32) | ((xh << 2) << 12) | (yh << 2)
+    };
+    vec![
+        (0x3F << 56) | (2 << 51) | (63 << 32) | FB,
+        scissor(64, 64),
+        other_modes(3 << 20, 0),
+        (0x37 << 56) | 0x1234_5678,
+        rect(63, 63, 0, 0),
+        (0x37 << 56) | 0xF801_07C1,
+        rect(40, 50, 3, 7),
+        // Render to texture: load 16x16 texels from the framebuffer just
+        // drawn, then copy them into a second framebuffer.
+        (0x3D << 56) | (2 << 51) | (63 << 32) | FB,
+        (0x35 << 56) | (2 << 51) | (4 << 41),
+        (0x34 << 56) | ((15 << 2) << 12) | (15 << 2),
+        (0x3F << 56) | (2 << 51) | (63 << 32) | fb2,
+        other_modes(2 << 20, 0),
+        (0x24 << 56) | ((15 << 2) << 44) | ((15 << 2) << 32),
+        (4 << 10 << 16) | (1 << 10),
+        // Clear a depth buffer, then 1-cycle primitive-colour draws with
+        // depth test and update.
+        (0x3F << 56) | (2 << 51) | (63 << 32) | 0x6_0000,
+        (0x37 << 56) | 0xFFFC_FFFC,
+        rect(63, 63, 0, 0),
+        (0x3F << 56) | (2 << 51) | (63 << 32) | fb2,
+        (0x3E << 56) | 0x6_0000,
+        (0x2E << 56) | (0x1000 << 16),
+        other_modes(0, (1 << 4) | (1 << 5) | (1 << 2)),
+        combine,
+        (0x3A << 56) | 0x00FF_00FF,
+        rect(60, 60, 2, 2),
+        // 8bpp image with an odd width: lines share hidden bits.
+        (0x3F << 56) | (1 << 51) | (36 << 32) | 0x5_0000,
+        other_modes(3 << 20, 0),
+        (0x37 << 56) | 0x5A5A_5A5A,
+        rect(30, 30, 1, 1),
+        (0x29 << 56),
+    ]
+}
+
+fn run_threaded(threads: usize, chunk: usize) -> (Vec<u8>, Vec<u8>) {
+    use crate::memory::Rdram;
+    let mut rdp = Rdp::new();
+    rdp.set_threads(threads);
+    let mut ram = Rdram::new(RDRAM, rdp.progress());
+    let cmds = threaded_workload();
+    let list = 0x8_0000usize;
+    let mut words = Vec::new();
+    for c in &cmds {
+        words.push((c >> 32) as u32);
+        words.push(*c as u32);
+    }
+    for (i, w) in words.iter().enumerate() {
+        ram.write_u32(list + 4 * i, *w);
+    }
+    let dmem = [0u8; 4096];
+    rdp.write_register(0x00, list as u32);
+    let mut end = list;
+    let total = list + 4 * words.len();
+    let mut dp_interrupt = false;
+    while end < total {
+        end = (end + chunk * 8).min(total);
+        if rdp.write_register(0x04, end as u32) {
+            dp_interrupt |= rdp.process_commands(&mut ram, &dmem);
+        }
+        // The emulation reads back RDP output between batches.
+        let _ = ram.read_u32(FB as usize + 64 * 2 * 10);
+    }
+    assert!(dp_interrupt, "SYNC_FULL raises the DP interrupt");
+    let out = ram.all().to_vec();
+    let hidden = (0..RDRAM / 2).map(|i| rdp.front.hidden_rdram[i]).collect();
+    (out, hidden)
+}
+
+/// The threaded RDP produces exactly the single-threaded result.
+#[test]
+fn threaded_rdp_matches_single_thread() {
+    let reference = run_threaded(0, usize::MAX / 16);
+    let ram = &reference.0;
+    assert_eq!(rd16(ram, FB as usize + (10 * 64 + 5) * 2), 0x07C1);
+    let fb2_px = rd16(ram, 0x4_0000 + (64 + 1) * 2);
+    assert_eq!(
+        fb2_px,
+        rd16(ram, FB as usize + (64 + 1) * 2),
+        "copied texels"
+    );
+    assert_ne!(fb2_px, 0);
+    assert_ne!(
+        rd16(ram, 0x6_0000 + (10 * 64 + 5) * 2),
+        0xFFFC,
+        "depth written"
+    );
+    assert_eq!(ram[0x5_0000 + 37 * 2 + 2], 0x5A, "8bpp fill");
+    for threads in [1, 2, 3, 4] {
+        for chunk in [1, 3, 1000] {
+            let got = run_threaded(threads, chunk);
+            assert!(
+                got.0 == reference.0,
+                "RDRAM differs with {threads} threads, chunk {chunk}"
+            );
+            assert!(
+                got.1 == reference.1,
+                "hidden bits differ with {threads} threads, chunk {chunk}"
+            );
+        }
+    }
+}
+
+/// Switching the thread count keeps the RDP state.
+#[test]
+fn thread_count_can_change_between_batches() {
+    use crate::memory::Rdram;
+    let mut rdp = Rdp::new();
+    let mut ram = Rdram::new(RDRAM, rdp.progress());
+    let dmem = [0u8; 4096];
+    let list = 0x8_0000usize;
+    let cmds = [
+        set_color_image(2, 32),
+        scissor(32, 32),
+        other_modes(3 << 20, 0),
+        (0x37 << 56) | 0xF801_F801,
+    ];
+    for (i, c) in cmds.iter().enumerate() {
+        ram.write_u32(list + 8 * i, (c >> 32) as u32);
+        ram.write_u32(list + 8 * i + 4, *c as u32);
+    }
+    rdp.write_register(0x00, list as u32);
+    rdp.write_register(0x04, (list + 8 * cmds.len()) as u32);
+    rdp.process_commands(&mut ram, &dmem);
+    rdp.set_threads(3);
+    let fill = (0x36u64 << 56) | ((31 << 2) << 44) | ((31 << 2) << 32);
+    let at = list + 8 * cmds.len();
+    ram.write_u32(at, (fill >> 32) as u32);
+    ram.write_u32(at + 4, fill as u32);
+    rdp.write_register(0x04, (at + 8) as u32);
+    rdp.process_commands(&mut ram, &dmem);
+    assert_eq!(ram.read_u16(FB as usize + (31 * 32 + 31) * 2), 0xF801);
 }

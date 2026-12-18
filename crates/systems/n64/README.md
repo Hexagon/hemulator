@@ -85,13 +85,36 @@ The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completel
 
 The RDP is a CPU software rasterizer (`src/rdp/`), no GPU is needed:
 
-- `mod.rs` - command decoding, RDP state, DPC integration (`process_commands`)
+- `mod.rs` - command decoding, RDP state, DPC integration (`process_commands`), the threaded front end
+- `worker.rs` - rasterizer worker threads (line-interleaved bands)
 - `raster.rs` - span setup, per-pixel shading (combiner, texture sampling), depth/blend, framebuffer load/store
 - `texture.rs` - TMEM, texture loads and sampling
 - `blender_lut.dat` - blender divider table (from parallel-rdp)
 
-Primitives are executed as soon as the command interface sees them, and pixels are written to RDRAM
-immediately, so CPU readback, frame buffer effects and XBUS command lists behave like hardware.
+Commands behave as if they finished the moment `DPC_END` is written: CPU readback, frame buffer
+effects and XBUS command lists behave like hardware.
+
+### Threaded RDP
+
+The rasterizer runs on worker threads while the emulation thread continues, and the result is
+bit-identical to single-threaded rendering:
+
+- The **front end** (emulation thread) parses every command immediately, so DPC registers,
+  `SYNC_FULL` and the DP interrupt are unchanged. It also executes state commands and TMEM loads
+  itself (loads read RDRAM at the right moment) and hands draws plus TMEM snapshots to the workers.
+- **Page fence** (`memory.rs`): for every batch the front end marks the 4 KiB RDRAM pages its draws
+  read and write (colour image and, when depth is tested/updated, depth image over the scissor lines).
+  Every RDRAM access from the CPU, RSP DMA, PI/SI/AI DMA and VI scanout goes through `Rdram`, which
+  waits only when it touches a page that an unfinished batch uses. A TMEM load or command list that
+  reads pages the current batch draws into first submits and waits for that batch.
+- **Bands** (`rdp/worker.rs`): with n workers, worker k draws the lines `y % n == k`. Every worker sees
+  all commands, so their state copies stay identical and they agree on synchronisation points.
+  Images are drawn in parallel when their lines cannot share bytes (even base and pitch, no
+  wrap-around, overlapping images share base and pitch); otherwise the workers meet at a barrier, or
+  worker 0 draws alone.
+
+Thread count: `N64System::set_rdp_threads(n)` or the `HEMU_N64_RDP_THREADS` environment variable
+(0 = RDP on the emulation thread). Default: 0 on one core, 1 on 2-3 cores, otherwise cores - 2 (max 4).
 
 ## Building
 
@@ -196,7 +219,18 @@ Interpreter optimisations (no accuracy trade-off, n64-systemtest stays 3721/3721
 - **Batched RCP sync**: SI/RSP/AI time is accumulated and flushed every 32 CPU cycles, and always before the CPU touches any register or bus address at 0x0400_0000 or above, so the CPU never sees stale RCP state.
 - **RSP decode cache**: decoded IMEM instructions are cached per word and revalidated against the opcode.
 
-Donkey Kong 64 intro, headless (`n64_headless`), release build: 27.6 fps → ~47 fps. Remaining profile: CPU interpreter ~32 %, software RDP ~33 %, RSP ~12 %. The next big steps would be running the RDP on its own thread and a CPU recompiler (see TODO.md).
+- **Threaded RDP** (see Renderer Architecture): rasterizing moves off the emulation thread.
+
+Donkey Kong 64 intro, 1200 frames headless (`n64_headless`), release build, 4-core host:
+
+| Configuration | fps |
+|---|---|
+| RDP on the emulation thread | 65.8 |
+| 1 RDP thread | 76.0 |
+| 2 RDP threads | 82.3 |
+| 3 RDP threads | 82.9 |
+
+With 2+ workers the emulation thread waits for the RDP only ~2 % of the time; the remaining cost is the CPU and RSP interpreters, so a CPU recompiler is the next big step (see TODO.md).
 
 ## Known Limitations
 
@@ -205,7 +239,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#n64-nintendo-64) 
 **Main limitations preventing full game compatibility**:
 1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); RCP components are not cycle-accurate
 2. **No Controller Pak**
-3. **Speed** - CPU, RSP and RDP are interpreters; commercial games run below full speed
+3. **Speed** - CPU and RSP are interpreters; Donkey Kong 64's intro runs at ~80 fps headless on a 4-core host, heavier scenes and slower hosts may drop below full speed
 
 ## Future Development
 
