@@ -1,6 +1,8 @@
 //! Right-side property pane with modular sections
 
 use egui::{ScrollArea, Ui};
+use emu_core::cpu_8086::CpuModel;
+use emu_pc::FloppyFormat;
 
 /// Source of input configuration (global config.json or project-specific)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +19,53 @@ pub enum PropertyAction {
     ConfigureInput,                    // Open input configuration dialog
     SetInputSource(InputConfigSource), // Switch between global/project input config
     SetRenderer(String),               // Switch to specified renderer
+    CreateDisk(NewDiskRequest),        // Create a disk image file and mount it
+    SetPcConfig {
+        // Rebuild the PC with this CPU and memory (restarts it)
+        cpu_model: CpuModel,
+        memory_kb: u32,
+    },
+}
+
+/// What kind of disk image to create
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NewDiskKind {
+    HardDisk { size_mb: u32 },
+    Floppy(FloppyFormat),
+}
+
+/// A disk image the user asked for in the "New disk" dialog
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewDiskRequest {
+    pub mount_id: String,
+    pub kind: NewDiskKind,
+    /// Partition and format it (FAT16 hard disk / FAT12 floppy)
+    pub formatted: bool,
+}
+
+/// Hard disk sizes offered in the "New disk" dialog (MB)
+const HARD_DISK_SIZES_MB: [u32; 7] = [20, 40, 100, 250, 504, 1024, 2047];
+
+const FLOPPY_FORMATS: [(FloppyFormat, &str); 4] = [
+    (FloppyFormat::Floppy1_44M, "1.44 MB (3.5\" HD)"),
+    (FloppyFormat::Floppy720K, "720 KB (3.5\" DD)"),
+    (FloppyFormat::Floppy1_2M, "1.2 MB (5.25\" HD)"),
+    (FloppyFormat::Floppy360K, "360 KB (5.25\" DD)"),
+];
+
+/// State of the open "New disk" dialog
+struct NewDiskDialog {
+    mount_name: String,
+    request: NewDiskRequest,
+}
+
+/// Mount points that can take a newly created disk image
+fn creatable_disk(mount_id: &str) -> Option<NewDiskKind> {
+    match mount_id {
+        "HardDrive" => Some(NewDiskKind::HardDisk { size_mb: 504 }),
+        "FloppyA" | "FloppyB" => Some(NewDiskKind::Floppy(FloppyFormat::Floppy1_44M)),
+        _ => None,
+    }
 }
 
 pub struct PropertyPane {
@@ -52,8 +101,11 @@ pub struct PropertyPane {
     pub num_joysticks_detected: usize,
 
     // PC-specific settings
-    pub pc_cpu_model: Option<String>,
+    pub pc_cpu_model: Option<CpuModel>,
     pub pc_memory_kb: Option<u32>,
+    /// CPU/memory picked in the dropdowns, not yet applied
+    pc_cpu_choice: Option<CpuModel>,
+    pc_memory_choice: Option<u32>,
 
     // Mount points
     pub mount_points: Vec<MountPoint>,
@@ -61,8 +113,12 @@ pub struct PropertyPane {
     // Pending action
     pending_action: Option<PropertyAction>,
 
+    // Open "New disk" dialog
+    new_disk: Option<NewDiskDialog>,
+
     // Section visibility (controlled by menu)
     pub metrics_visible: bool,
+    pub machine_visible: bool,
     pub controller_visible: bool,
     pub mounts_visible: bool,
 }
@@ -110,17 +166,24 @@ impl PropertyPane {
             num_joysticks_detected: 0,
             pc_cpu_model: None,
             pc_memory_kb: None,
+            pc_cpu_choice: None,
+            pc_memory_choice: None,
             mount_points: Vec::new(),
             metrics_visible: false,
+            machine_visible: false,
             controller_visible: false,
             mounts_visible: false,
             pending_action: None,
+            new_disk: None,
         }
     }
 
     /// Check if any section is visible
     pub fn any_section_visible(&self) -> bool {
-        self.metrics_visible || self.controller_visible || self.mounts_visible
+        self.metrics_visible
+            || self.machine_visible
+            || self.controller_visible
+            || self.mounts_visible
     }
 
     /// Take the pending action if any
@@ -147,6 +210,16 @@ impl PropertyPane {
                         .default_open(true)
                         .show(ui, |ui| {
                             self.render_metrics(ui);
+                        });
+                    ui.add_space(5.0);
+                }
+
+                // Machine (hardware configuration) section
+                if self.machine_visible {
+                    egui::CollapsingHeader::new(egui::RichText::new("🖥 Machine").strong())
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            self.render_machine(ui);
                         });
                     ui.add_space(5.0);
                 }
@@ -338,63 +411,62 @@ impl PropertyPane {
                     ui.end_row();
                 });
         }
+    }
 
-        // PC-specific settings
-        if self.pc_cpu_model.is_some() {
-            ui.add_space(5.0);
-            ui.separator();
-            ui.label(egui::RichText::new("PC Configuration").strong());
-
-            if let Some(ref mut cpu_model) = self.pc_cpu_model {
-                ui.horizontal(|ui| {
-                    ui.label("CPU Model:");
+    /// CPU and memory: pick, then apply (the PC restarts, like a real one
+    /// after a hardware change; disks stay inserted)
+    fn render_machine(&mut self, ui: &mut Ui) {
+        ui.add_space(3.0);
+        // PC-specific settings: pick CPU and memory, then apply (the PC
+        // restarts, like a real one after a hardware change)
+        if let (Some(cpu), Some(memory_kb)) = (self.pc_cpu_model, self.pc_memory_kb) {
+            let cpu_choice = self.pc_cpu_choice.get_or_insert(cpu);
+            ui.label("CPU Model:");
+            egui::ComboBox::from_id_salt("cpu_model_select")
+                .selected_text(cpu_choice.name())
+                .show_ui(ui, |ui| {
+                    for model in CpuModel::ALL {
+                        ui.selectable_value(cpu_choice, model, model.name());
+                    }
                 });
-                egui::ComboBox::from_id_salt("cpu_model_select")
-                    .selected_text(cpu_model.as_str())
-                    .show_ui(ui, |ui| {
-                        for model in [
-                            "Intel 8086",
-                            "Intel 8088",
-                            "Intel 80186",
-                            "Intel 80188",
-                            "Intel 80286",
-                            "Intel 80386",
-                            "Intel 80486",
-                            "Intel 80486SX",
-                            "Intel 80486DX2",
-                            "Intel 80486SX2",
-                            "Intel 80486DX4",
-                            "Intel Pentium",
-                            "Intel Pentium MMX",
-                        ] {
-                            ui.selectable_value(cpu_model, model.to_string(), model);
-                        }
-                    });
-            }
 
-            if let Some(ref mut memory_kb) = self.pc_memory_kb {
-                ui.horizontal(|ui| {
-                    ui.label("Memory:");
+            let memory_choice = self.pc_memory_choice.get_or_insert(memory_kb);
+            ui.label("Memory:");
+            egui::ComboBox::from_id_salt("memory_select")
+                .selected_text(memory_label(*memory_choice))
+                .show_ui(ui, |ui| {
+                    for kb in emu_pc::PcSystem::MEMORY_SIZES_KB {
+                        ui.selectable_value(memory_choice, kb, memory_label(kb));
+                    }
                 });
-                egui::ComboBox::from_id_salt("memory_select")
-                    .selected_text(format!("{} KB", memory_kb))
-                    .show_ui(ui, |ui| {
-                        for (kb, label) in [
-                            (64, "64 KB"),
-                            (128, "128 KB"),
-                            (256, "256 KB"),
-                            (512, "512 KB"),
-                            (640, "640 KB"),
-                            (1024, "1024 KB (1 MB)"),
-                            (2048, "2048 KB (2 MB)"),
-                            (4096, "4096 KB (4 MB)"),
-                            (8192, "8192 KB (8 MB)"),
-                            (16384, "16384 KB (16 MB)"),
-                        ] {
-                            ui.selectable_value(memory_kb, kb, label);
-                        }
-                    });
+
+            let (cpu_choice, memory_choice) = (*cpu_choice, *memory_choice);
+            if cpu_choice != cpu || memory_choice != memory_kb {
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Apply and restart")
+                        .on_hover_text(
+                            "Restart the PC with this CPU and memory. Disks stay inserted.",
+                        )
+                        .clicked()
+                    {
+                        self.pending_action = Some(PropertyAction::SetPcConfig {
+                            cpu_model: cpu_choice,
+                            memory_kb: memory_choice,
+                        });
+                        self.pc_cpu_choice = None;
+                        self.pc_memory_choice = None;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.pc_cpu_choice = None;
+                        self.pc_memory_choice = None;
+                    }
+                });
             }
+        } else {
+            self.pc_cpu_choice = None;
+            self.pc_memory_choice = None;
+            ui.label(egui::RichText::new("No configurable hardware for this system").italics());
         }
     }
 
@@ -506,17 +578,116 @@ impl PropertyPane {
                         {
                             self.pending_action = Some(PropertyAction::EjectFile(mount.id.clone()));
                         }
-                    } else if ui
-                        .button("Mount...")
-                        .on_hover_text(format!("Load a file to mount in {}", mount.name))
-                        .clicked()
-                    {
-                        self.pending_action = Some(PropertyAction::MountFile(mount.id.clone()));
+                    } else {
+                        if ui
+                            .button("Mount...")
+                            .on_hover_text(format!("Load a file to mount in {}", mount.name))
+                            .clicked()
+                        {
+                            self.pending_action = Some(PropertyAction::MountFile(mount.id.clone()));
+                        }
+                        if let Some(kind) = creatable_disk(&mount.id) {
+                            if ui
+                                .button("New...")
+                                .on_hover_text(format!(
+                                    "Create a new, ready-to-use disk image in {}",
+                                    mount.name
+                                ))
+                                .clicked()
+                            {
+                                self.new_disk = Some(NewDiskDialog {
+                                    mount_name: mount.name.clone(),
+                                    request: NewDiskRequest {
+                                        mount_id: mount.id.clone(),
+                                        kind,
+                                        formatted: true,
+                                    },
+                                });
+                            }
+                        }
                     }
                 });
                 ui.add_space(2.0);
             }
         }
+        self.render_new_disk_dialog(ui.ctx());
+    }
+
+    /// "New disk" window: size/format and whether to partition and format
+    fn render_new_disk_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.new_disk.as_mut() else {
+            return;
+        };
+        let mut open = true;
+        let mut create = false;
+        let mut cancel = false;
+        egui::Window::new(format!("New disk for {}", dialog.mount_name))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let req = &mut dialog.request;
+                match &mut req.kind {
+                    NewDiskKind::HardDisk { size_mb } => {
+                        ui.label("Size:");
+                        egui::ComboBox::from_id_salt("new_disk_size")
+                            .selected_text(size_label(*size_mb))
+                            .show_ui(ui, |ui| {
+                                for mb in HARD_DISK_SIZES_MB {
+                                    ui.selectable_value(size_mb, mb, size_label(mb));
+                                }
+                            });
+                        ui.checkbox(&mut req.formatted, "Partition and format (FAT16)")
+                            .on_hover_text(
+                                "Ready to use as C: right away: one active FAT16 partition, \
+                                 like FDISK + FORMAT. Untick for a blank disk.",
+                            );
+                    }
+                    NewDiskKind::Floppy(format) => {
+                        ui.label("Format:");
+                        let current = FLOPPY_FORMATS
+                            .iter()
+                            .find(|(f, _)| f == format)
+                            .map_or("", |(_, l)| *l);
+                        egui::ComboBox::from_id_salt("new_disk_floppy")
+                            .selected_text(current)
+                            .show_ui(ui, |ui| {
+                                for (f, label) in FLOPPY_FORMATS {
+                                    ui.selectable_value(format, f, label);
+                                }
+                            });
+                        ui.checkbox(&mut req.formatted, "Format (FAT12)");
+                    }
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    create = ui.button("Create...").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        if create {
+            let request = dialog.request.clone();
+            self.pending_action = Some(PropertyAction::CreateDisk(request));
+        }
+        if create || cancel || !open {
+            self.new_disk = None;
+        }
+    }
+}
+
+fn memory_label(kb: u32) -> String {
+    if kb >= 1024 {
+        format!("{} MB", kb / 1024)
+    } else {
+        format!("{} KB", kb)
+    }
+}
+
+fn size_label(mb: u32) -> String {
+    match mb {
+        504 => "504 MB (recommended for Windows 95)".to_string(),
+        mb if mb >= 1024 => format!("{:.1} GB", mb as f32 / 1024.0),
+        mb => format!("{} MB", mb),
     }
 }
 

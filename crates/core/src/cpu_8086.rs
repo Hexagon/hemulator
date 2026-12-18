@@ -45,6 +45,55 @@ pub enum CpuModel {
 }
 
 impl CpuModel {
+    /// Every model, oldest first (for menus and settings)
+    pub const ALL: [CpuModel; 13] = [
+        CpuModel::Intel8086,
+        CpuModel::Intel8088,
+        CpuModel::Intel80186,
+        CpuModel::Intel80188,
+        CpuModel::Intel80286,
+        CpuModel::Intel80386,
+        CpuModel::Intel80486,
+        CpuModel::Intel80486SX,
+        CpuModel::Intel80486DX2,
+        CpuModel::Intel80486SX2,
+        CpuModel::Intel80486DX4,
+        CpuModel::IntelPentium,
+        CpuModel::IntelPentiumMMX,
+    ];
+
+    /// Stable identifier used in project files, e.g. "Intel80486SX"
+    pub fn id(&self) -> &'static str {
+        match self {
+            CpuModel::Intel8086 => "Intel8086",
+            CpuModel::Intel8088 => "Intel8088",
+            CpuModel::Intel80186 => "Intel80186",
+            CpuModel::Intel80188 => "Intel80188",
+            CpuModel::Intel80286 => "Intel80286",
+            CpuModel::Intel80386 => "Intel80386",
+            CpuModel::Intel80486 => "Intel80486",
+            CpuModel::Intel80486SX => "Intel80486SX",
+            CpuModel::Intel80486DX2 => "Intel80486DX2",
+            CpuModel::Intel80486SX2 => "Intel80486SX2",
+            CpuModel::Intel80486DX4 => "Intel80486DX4",
+            CpuModel::IntelPentium => "IntelPentium",
+            CpuModel::IntelPentiumMMX => "IntelPentiumMMX",
+        }
+    }
+
+    /// Model for an identifier from [`CpuModel::id`] or a display name from
+    /// [`CpuModel::name`] (spaces and case ignored)
+    pub fn from_id(text: &str) -> Option<CpuModel> {
+        let key = |s: &str| {
+            s.chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                .to_ascii_lowercase()
+        };
+        let wanted = key(text);
+        Self::ALL.into_iter().find(|m| key(m.id()) == wanted)
+    }
+
     /// Returns true if this CPU model supports 80186+ instructions
     pub fn supports_80186_instructions(&self) -> bool {
         matches!(
@@ -8547,5 +8596,23 @@ mod tests {
     #[allow(dead_code)]
     pub(crate) fn physical_address(segment: u16, offset: u16) -> u32 {
         ((segment as u32) << 4) + (offset as u32)
+    }
+}
+
+#[cfg(test)]
+mod cpu_model_tests {
+    use super::CpuModel;
+
+    #[test]
+    fn cpu_model_ids_round_trip() {
+        for m in CpuModel::ALL {
+            assert_eq!(CpuModel::from_id(m.id()), Some(m));
+            assert_eq!(CpuModel::from_id(m.name()), Some(m));
+        }
+        assert_eq!(
+            CpuModel::from_id("Intel 80486SX"),
+            Some(CpuModel::Intel80486SX)
+        );
+        assert_eq!(CpuModel::from_id("Z80"), None);
     }
 }

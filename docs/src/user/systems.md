@@ -882,9 +882,13 @@ There are two ways to mount disk images and BIOS:
    - Example: `./hemu --slot2 boot.img --slot4 hdd.img`
 
 **Creating Disk Images**:
-- Use `--create-blank-disk <path> <format>` to create blank disks
-- See "Advanced Command-Line Options" section for supported formats
-- Example: `./hemu --create-blank-disk floppy.img 1.44m`
+- GUI: View → Mount Points, then **New...** next to Floppy A:, Floppy B: or Hard Drive C:. Pick a size, save the file, and it is mounted.
+- New hard disks are ready to use as C: (MBR, one active FAT16 partition, like FDISK + FORMAT). Boot DOS from a floppy and C: works at once; run `SYS C:` or an OS setup to make it bootable. Untick "Partition and format" for a blank disk.
+- 504 MB is a good size for Windows 95; FAT16 allows up to 2 GB.
+- Command line: `./hemu --create-blank-disk hdd.img 504m` (floppies: `360k`, `720k`, `1.2m`, `1.44m`; add `-raw` for an unformatted image)
+
+**CPU and Memory**:
+- View → Machine shows the CPU model and memory size. Pick new values and press **Apply and restart**: the PC restarts with them, and inserted disks stay (with unsaved changes). Saved in the `.hemu` project.
 
 **Keyboard Input**:
 - All keyboard keys are passed through to the emulated PC
