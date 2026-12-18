@@ -138,6 +138,11 @@ impl N64Bus {
         self.pif.set_controller4(state);
     }
 
+    /// Plug a controller into (or remove it from) port `port` (0-3)
+    pub fn set_controller_connected(&mut self, port: usize, connected: bool) {
+        self.pif.set_controller_connected(port, connected);
+    }
+
     /// Advance SI DMA timing by `cycles` CPU cycles.
     ///
     /// When a SI DMA is initiated the completion interrupt is deferred by
@@ -904,6 +909,10 @@ impl N64Bus {
             0x1FC0_0000..=0x1FC0_07FF => {
                 let offset = phys_addr & 0x7FF;
                 self.pif.write_ram(offset, val);
+                // A CPU write of the command byte acts like an SI write
+                if offset == 0x7FF {
+                    self.pif.process_commands();
+                }
             }
             _ => {}
         }
@@ -1033,6 +1042,8 @@ impl N64Bus {
                         let dram_addr = self.si_dram_addr as usize;
                         // PIF RAM is 64 bytes at offset 0x7C0 in PIF address space
                         const PIF_RAM_OFFSET: u32 = 0x7C0;
+                        // The PIF runs the latched joybus commands on every read
+                        self.pif.dma_read();
                         for i in 0..64 {
                             let b = self.pif.read_ram(PIF_RAM_OFFSET + i as u32);
                             self.rdram.write_u8(dram_addr + i, b);

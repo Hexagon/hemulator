@@ -8,6 +8,7 @@
 //! - Status bar at the bottom
 
 mod dock_layout;
+pub mod input_dialog;
 mod inspector_tabs;
 mod layout;
 pub mod menu_bar;

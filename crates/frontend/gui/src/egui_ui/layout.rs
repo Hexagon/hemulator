@@ -1,6 +1,7 @@
 //! Main egui application layout with docking support
 
 use super::dock_layout::{DockLayout, InspectorTabViewer, PropertyTabViewer};
+use super::input_dialog::InputDialog;
 use super::menu_bar::MenuBar;
 use super::property_pane::PropertyPane;
 use super::status_bar::StatusBarWidget;
@@ -16,6 +17,7 @@ pub struct EguiApp {
     pub property_pane: PropertyPane,
     pub status_bar: StatusBarWidget,
     pub dock_layout: DockLayout,
+    pub input_dialog: InputDialog,
 
     /// Frame texture for emulator display
     pub emulator_texture: Option<egui::TextureHandle>,
@@ -29,6 +31,7 @@ impl EguiApp {
             property_pane: PropertyPane::new(),
             status_bar: StatusBarWidget::new(),
             dock_layout: DockLayout::new(),
+            input_dialog: InputDialog::default(),
             emulator_texture: None,
         }
     }

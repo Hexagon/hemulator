@@ -480,63 +480,10 @@ impl EmulatorSystem {
                     sys.set_controller(!gb_state);
                 }
             }
-            EmulatorSystem::GBA(sys) => {
-                if port == 0 {
-                    // GBA button layout matches the standard frontend mapping:
-                    // Bit 0: A, Bit 1: B, Bit 2: Select, Bit 3: Start
-                    // Bit 4: Right (was Up in 8-bit), Bit 5: Left (was Down)
-                    // Bit 6: Up (was Left), Bit 7: Down (was Right)
-                    //
-                    // Frontend state (8-bit):
-                    // Bit 0: A, Bit 1: B, Bit 2: Select, Bit 3: Start
-                    // Bit 4: Up, Bit 5: Down, Bit 6: Left, Bit 7: Right
-                    //
-                    // GBA KEYINPUT (10-bit):
-                    // Bit 0: A, Bit 1: B, Bit 2: Select, Bit 3: Start
-                    // Bit 4: Right, Bit 5: Left, Bit 6: Up, Bit 7: Down
-                    // Bit 8: R, Bit 9: L
-                    let gba_state: u16 = (state as u16 & 0x0F)      // A, B, Select, Start stay
-                        | (((state >> 7) & 1) as u16) << 4          // Right (bit 7 -> bit 4)
-                        | (((state >> 6) & 1) as u16) << 5          // Left (bit 6 -> bit 5)
-                        | (((state >> 4) & 1) as u16) << 6          // Up (bit 4 -> bit 6)
-                        | (((state >> 5) & 1) as u16) << 7; // Down (bit 5 -> bit 7)
-                                                            // L/R buttons would need extra key bindings; not mapped from 8-bit state
-                    sys.set_controller(gba_state);
-                }
-            }
+            // GBA, SNES and N64 have wider controllers: see `set_pad`
+            EmulatorSystem::GBA(_) | EmulatorSystem::SNES(_) | EmulatorSystem::N64(_) => {}
             EmulatorSystem::Atari2600(sys) => sys.set_controller(port, state),
             EmulatorSystem::PC(_) => {} // PC doesn't use controller input
-            EmulatorSystem::SNES(_) => {} // SNES controller support stub
-            EmulatorSystem::N64(sys) => {
-                // N64 controller mapping
-                // GUI state bits: 0=A, 1=B, 2=Select, 3=Start, 4=Up, 5=Down, 6=Left, 7=Right
-                // Map to N64 controller with proper button mapping
-                // Note: N64 uses active-high logic (1 = pressed, bit set means button pressed)
-                let mut n64_state = emu_n64::ControllerState::default();
-
-                // Map standard buttons (A, B, Start)
-                n64_state.buttons.a = (state & 0x01) != 0; // Bit 0
-                n64_state.buttons.b = (state & 0x02) != 0; // Bit 1
-                n64_state.buttons.start = (state & 0x08) != 0; // Bit 3
-
-                // Map D-pad
-                n64_state.buttons.d_up = (state & 0x10) != 0; // Bit 4
-                n64_state.buttons.d_down = (state & 0x20) != 0; // Bit 5
-                n64_state.buttons.d_left = (state & 0x40) != 0; // Bit 6
-                n64_state.buttons.d_right = (state & 0x80) != 0; // Bit 7
-
-                // Note: Select button (bit 2) is not used on N64
-                // Z, L, R, and C-buttons would need additional key mappings
-
-                // Set controller state based on port
-                match port {
-                    0 => sys.set_controller1(n64_state),
-                    1 => sys.set_controller2(n64_state),
-                    2 => sys.set_controller3(n64_state),
-                    3 => sys.set_controller4(n64_state),
-                    _ => {}
-                }
-            }
             EmulatorSystem::SMS(sys) => {
                 // SMS has 2 controller ports
                 // Remap from NES-format (active-high) to SMS port $DC format (active-low)
@@ -655,6 +602,96 @@ impl EmulatorSystem {
                 } // A -> Fire
                 sys.set_controller(port, joy);
             }
+        }
+    }
+
+    /// Number of controller ports the frontend feeds
+    fn controller_ports(&self) -> usize {
+        match self {
+            EmulatorSystem::N64(_) => 4,
+            EmulatorSystem::NES(_)
+            | EmulatorSystem::SNES(_)
+            | EmulatorSystem::Atari2600(_)
+            | EmulatorSystem::Atari5200(_)
+            | EmulatorSystem::SMS(_)
+            | EmulatorSystem::ColecoVision(_)
+            | EmulatorSystem::SG1000(_)
+            | EmulatorSystem::MegaDrive(_)
+            | EmulatorSystem::C64(_) => 2,
+            EmulatorSystem::GameBoy(_) | EmulatorSystem::GBA(_) => 1,
+            // PC uses keyboard/mouse.
+            // TODO: CHIP-8 and Game & Watch still read fixed key layouts and
+            // the PS1 core has no pad input yet (see TODO.md)
+            EmulatorSystem::PC(_)
+            | EmulatorSystem::Chip8(_)
+            | EmulatorSystem::GameAndWatch(_)
+            | EmulatorSystem::PS1(_) => 0,
+        }
+    }
+
+    /// Feed a virtual controller to emulated controller port `port`.
+    /// `connected` tells systems that detect controllers (N64) whether a
+    /// controller is plugged into that port.
+    fn set_pad(&mut self, port: usize, pad: &input::PadState, connected: bool) {
+        use input::VirtualButton as V;
+        match self {
+            EmulatorSystem::SNES(sys) => sys.set_controller(port, pad.snes_u16()),
+            EmulatorSystem::GBA(sys) => {
+                if port == 0 {
+                    sys.set_controller(pad.gba_u16());
+                }
+            }
+            EmulatorSystem::N64(sys) => {
+                let mut st = emu_n64::ControllerState::default();
+                let b = &mut st.buttons;
+                b.a = pad.pressed(V::A);
+                b.b = pad.pressed(V::B);
+                b.z = pad.pressed(V::Z);
+                b.start = pad.pressed(V::Start);
+                b.d_up = pad.pressed(V::Up);
+                b.d_down = pad.pressed(V::Down);
+                b.d_left = pad.pressed(V::Left);
+                b.d_right = pad.pressed(V::Right);
+                b.l = pad.pressed(V::L);
+                b.r = pad.pressed(V::R);
+                b.c_up = pad.pressed(V::CUp);
+                b.c_down = pad.pressed(V::CDown);
+                b.c_left = pad.pressed(V::CLeft);
+                b.c_right = pad.pressed(V::CRight);
+                (st.stick_x, st.stick_y) = pad.n64_stick();
+                sys.set_controller_connected(port, connected);
+                match port {
+                    0 => sys.set_controller1(st),
+                    1 => sys.set_controller2(st),
+                    2 => sys.set_controller3(st),
+                    3 => sys.set_controller4(st),
+                    _ => {}
+                }
+            }
+            EmulatorSystem::ColecoVision(sys) => {
+                const KEYPAD: [V; 12] = [
+                    V::Num0,
+                    V::Num1,
+                    V::Num2,
+                    V::Num3,
+                    V::Num4,
+                    V::Num5,
+                    V::Num6,
+                    V::Num7,
+                    V::Num8,
+                    V::Num9,
+                    V::NumStar,
+                    V::NumPound,
+                ];
+                let keypad = KEYPAD
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| pad.pressed(**b))
+                    .fold(0u16, |s, (bit, _)| s | (1 << bit));
+                sys.set_controller(port as u8 + 1, pad.standard_u8());
+                sys.set_keypad(port as u8 + 1, keypad);
+            }
+            _ => self.set_controller(port, pad.standard_u8()),
         }
     }
 
@@ -1201,146 +1238,30 @@ impl EmulatorSystem {
     }
 }
 
-fn key_mapping_to_button(key: Key, mapping: &settings::KeyMapping) -> Option<u8> {
-    // Map key to button based on mapping
-    if Some(key) == string_to_key(&mapping.a) {
-        Some(0)
-    } else if Some(key) == string_to_key(&mapping.b) {
-        Some(1)
-    } else if Some(key) == string_to_key(&mapping.select) {
-        Some(2)
-    } else if Some(key) == string_to_key(&mapping.start) {
-        Some(3)
-    } else if Some(key) == string_to_key(&mapping.up) {
-        Some(4)
-    } else if Some(key) == string_to_key(&mapping.down) {
-        Some(5)
-    } else if Some(key) == string_to_key(&mapping.left) {
-        Some(6)
-    } else if Some(key) == string_to_key(&mapping.right) {
-        Some(7)
-    } else if Some(key) == string_to_key(&mapping.x) {
-        Some(8)
-    } else if Some(key) == string_to_key(&mapping.y) {
-        Some(9)
-    } else if Some(key) == string_to_key(&mapping.l) {
-        Some(10)
-    } else if Some(key) == string_to_key(&mapping.r) {
-        Some(11)
+/// Read all players' input (keyboard + gamepads) and feed it to the
+/// emulated controllers. Every system goes through the same generic
+/// bindings (`settings::InputConfig::resolve`); only the conversion to the
+/// system's controller format differs (`EmulatorSystem::set_pad`).
+fn apply_controller_input(
+    sys: &mut EmulatorSystem,
+    window: &dyn WindowBackend,
+    input: &settings::InputConfig,
+) {
+    let system = sys.system_name().to_string();
+    let pads = if input.bindings.gamepad_enabled {
+        window.gamepads()
     } else {
-        None
+        Vec::new()
+    };
+    for port in 0..sys.controller_ports() {
+        // TODO: Let the user pin a specific controller to a player (see TODO.md)
+        let pad = pads.get(port).map(|(id, _)| *id);
+        let bindings = input.resolve(Some(&system), port);
+        let state = input_mapper::read_pad_state(window, &bindings, pad, input.bindings.deadzone);
+        // Ports beyond the first count as plugged in when a gamepad is
+        // assigned to them (matters for systems that detect controllers)
+        sys.set_pad(port, &state, port == 0 || pad.is_some());
     }
-}
-
-/// Get controller state for a player from current keyboard state (8-bit for NES/GB/Atari)
-fn get_controller_state(window: &dyn WindowBackend, mapping: &settings::KeyMapping) -> u8 {
-    let keys_to_check: Vec<Key> = vec![
-        string_to_key(&mapping.a),
-        string_to_key(&mapping.b),
-        string_to_key(&mapping.select),
-        string_to_key(&mapping.start),
-        string_to_key(&mapping.up),
-        string_to_key(&mapping.down),
-        string_to_key(&mapping.left),
-        string_to_key(&mapping.right),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-
-    let mut state: u8 = 0;
-    for k in keys_to_check.iter() {
-        if window.is_key_down(*k) {
-            if let Some(bit) = key_mapping_to_button(*k, mapping) {
-                state |= 1u8 << bit;
-            }
-        }
-    }
-    state
-}
-
-/// Get SNES controller state from current keyboard state (16-bit)
-///
-/// SNES controllers have 12 buttons laid out as a 16-bit value:
-/// Bit positions: B Y Select Start Up Down Left Right A X L R 0 0 0 0
-///
-/// This function maps the common button IDs (0-11) used by the frontend to the
-/// SNES hardware bit positions according to the official SNES controller specification.
-///
-/// Button ID mapping (from frontend):
-/// - 0: A button
-/// - 1: B button  
-/// - 2: Select
-/// - 3: Start
-/// - 4: Up (D-pad)
-/// - 5: Down (D-pad)
-/// - 6: Left (D-pad)
-/// - 7: Right (D-pad)
-/// - 8: X button
-/// - 9: Y button
-/// - 10: L shoulder
-/// - 11: R shoulder
-///
-/// SNES hardware bit positions (MSB to LSB):
-/// - Bit 15: B button
-/// - Bit 14: Y button
-/// - Bit 13: Select
-/// - Bit 12: Start
-/// - Bit 11: Up
-/// - Bit 10: Down
-/// - Bit 9: Left
-/// - Bit 8: Right
-/// - Bit 7: A button
-/// - Bit 6: X button
-/// - Bit 5: L shoulder
-/// - Bit 4: R shoulder
-/// - Bits 3-0: Unused (always 0)
-fn get_snes_controller_state(window: &dyn WindowBackend, mapping: &settings::KeyMapping) -> u16 {
-    let keys_to_check: Vec<Key> = vec![
-        string_to_key(&mapping.a),
-        string_to_key(&mapping.b),
-        string_to_key(&mapping.select),
-        string_to_key(&mapping.start),
-        string_to_key(&mapping.up),
-        string_to_key(&mapping.down),
-        string_to_key(&mapping.left),
-        string_to_key(&mapping.right),
-        string_to_key(&mapping.x),
-        string_to_key(&mapping.y),
-        string_to_key(&mapping.l),
-        string_to_key(&mapping.r),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-
-    let mut state: u16 = 0;
-    for k in keys_to_check.iter() {
-        if window.is_key_down(*k) {
-            // Map button IDs (0-11) to SNES button positions
-            // NES/common layout: A(0), B(1), Select(2), Start(3), Up(4), Down(5), Left(6), Right(7), X(8), Y(9), L(10), R(11)
-            // SNES layout: B(15), Y(14), Select(13), Start(12), Up(11), Down(10), Left(9), Right(8), A(7), X(6), L(5), R(4)
-            if let Some(button_id) = key_mapping_to_button(*k, mapping) {
-                let snes_bit = match button_id {
-                    0 => 7,  // A -> bit 7
-                    1 => 15, // B -> bit 15
-                    2 => 13, // Select -> bit 13
-                    3 => 12, // Start -> bit 12
-                    4 => 11, // Up -> bit 11
-                    5 => 10, // Down -> bit 10
-                    6 => 9,  // Left -> bit 9
-                    7 => 8,  // Right -> bit 8
-                    8 => 6,  // X -> bit 6
-                    9 => 14, // Y -> bit 14
-                    10 => 5, // L -> bit 5
-                    11 => 4, // R -> bit 4
-                    _ => continue,
-                };
-                state |= 1u16 << snes_bit;
-            }
-        }
-    }
-    state
 }
 
 /// Get CHIP-8 controller state from current keyboard state (16-bit for 16-key hexadecimal keypad)
@@ -1459,104 +1380,6 @@ fn get_gw_controller_state(window: &dyn WindowBackend) -> u16 {
     }
     if window.is_key_down(Key::G) {
         state |= 0x80; // GAME
-    }
-
-    state
-}
-
-/// Get ColecoVision keypad state for player 1 (bit n = key n, 10 = `*`, 11 = `#`)
-///
-/// Keys 0-9 on the number row, `-` = `*` and `=` = `#`.
-fn get_colecovision_keypad_state(window: &dyn WindowBackend) -> u16 {
-    const KEYS: [(Key, u16); 12] = [
-        (Key::Key0, 0),
-        (Key::Key1, 1),
-        (Key::Key2, 2),
-        (Key::Key3, 3),
-        (Key::Key4, 4),
-        (Key::Key5, 5),
-        (Key::Key6, 6),
-        (Key::Key7, 7),
-        (Key::Key8, 8),
-        (Key::Key9, 9),
-        (Key::Minus, 10),
-        (Key::Equals, 11),
-    ];
-    KEYS.iter()
-        .filter(|(key, _)| window.is_key_down(*key))
-        .fold(0, |state, (_, bit)| state | (1 << bit))
-}
-
-/// Get ColecoVision controller state from current keyboard state (8-bit)
-///
-/// ColecoVision controller layout:
-/// - Joystick: 4 directions (bits 4-7)
-/// - Fire Button A (left side): bit 0
-/// - Fire Button B (right side): bit 1
-/// - Start: bit 3
-/// - Select: bit 2
-///
-/// The 12-key numeric keypad is read separately, see [`get_colecovision_keypad_state`].
-///
-/// Player 1 mapping (Problem statement: Arrow keys for joystick, Left Shift and Enter for buttons A and B):
-/// - Arrow Keys: Joystick directions
-/// - Left Shift: Fire Button A
-/// - Enter: Fire Button B
-///
-/// Player 2 mapping (IJKL for joystick, Right Shift and P for buttons):
-/// - I/J/K/L: Joystick directions (I=Up, K=Down, J=Left, L=Right)
-/// - Right Shift: Fire Button A
-/// - P: Fire Button B
-fn get_colecovision_controller_state(
-    window: &dyn WindowBackend,
-    mapping: &settings::KeyMapping,
-) -> u8 {
-    let mut state: u8 = 0;
-
-    // Fire buttons (A and B)
-    if let Some(key) = string_to_key(&mapping.a) {
-        if window.is_key_down(key) {
-            state |= 1 << 0; // Bit 0: Fire Button A
-        }
-    }
-    if let Some(key) = string_to_key(&mapping.b) {
-        if window.is_key_down(key) {
-            state |= 1 << 1; // Bit 1: Fire Button B
-        }
-    }
-
-    // Select and Start (though not commonly used in ColecoVision)
-    if let Some(key) = string_to_key(&mapping.select) {
-        if window.is_key_down(key) {
-            state |= 1 << 2; // Bit 2: Select
-        }
-    }
-    if let Some(key) = string_to_key(&mapping.start) {
-        if window.is_key_down(key) {
-            state |= 1 << 3; // Bit 3: Start
-        }
-    }
-
-    // Joystick directions
-    if let Some(key) = string_to_key(&mapping.up) {
-        if window.is_key_down(key) {
-            state |= 1 << 4; // Bit 4: Up
-        }
-    }
-    if let Some(key) = string_to_key(&mapping.down) {
-        if window.is_key_down(key) {
-            state |= 1 << 5; // Bit 5: Down
-        }
-    }
-    if let Some(key) = string_to_key(&mapping.left) {
-        if window.is_key_down(key) {
-            state |= 1 << 6; // Bit 6: Left
-        }
-    }
-    if let Some(key) = string_to_key(&mapping.right) {
-        if window.is_key_down(key) {
-            state |= 1 << 7; // Bit 7: Right
-        }
     }
 
     state
@@ -4572,26 +4395,14 @@ fn main() {
 
             // Handle controller input
             if !matches!(&sys, EmulatorSystem::PC(_)) {
-                let controller_state = get_controller_state(&window, &settings.input.player1);
-                let snes_state = get_snes_controller_state(&window, &settings.input.player1);
-                let chip8_state = get_chip8_controller_state(&window);
-                let gw_state = get_gw_controller_state(&window);
-                let coleco_p1_state =
-                    get_colecovision_controller_state(&window, &settings.input.player1);
-                let coleco_p2_state =
-                    get_colecovision_controller_state(&window, &settings.input.player2);
-                let coleco_keypad = get_colecovision_keypad_state(&window);
-
                 match &mut sys {
-                    EmulatorSystem::SNES(s) => s.set_controller(0, snes_state),
-                    EmulatorSystem::Chip8(s) => s.set_controller(chip8_state),
-                    EmulatorSystem::GameAndWatch(s) => s.set_controller(gw_state),
-                    EmulatorSystem::ColecoVision(s) => {
-                        s.set_controller(1, coleco_p1_state);
-                        s.set_controller(2, coleco_p2_state);
-                        s.set_keypad(1, coleco_keypad);
+                    EmulatorSystem::Chip8(s) => {
+                        s.set_controller(get_chip8_controller_state(&window))
                     }
-                    _ => sys.set_controller(0, controller_state),
+                    EmulatorSystem::GameAndWatch(s) => {
+                        s.set_controller(get_gw_controller_state(&window))
+                    }
+                    _ => apply_controller_input(&mut sys, &window, &settings.input),
                 }
             } else {
                 if let EmulatorSystem::PC(pc_sys) = &mut sys {
@@ -5565,6 +5376,29 @@ fn main() {
 
         // Render egui UI
         egui_app.ui(egui_backend.egui_ctx(), settings.scaling_mode);
+
+        // Input configuration dialog (edits the active input config)
+        if egui_app.input_dialog.open {
+            let system_id = sys.system_name().to_string();
+            let system_id = (system_id != "pc").then_some(system_id.as_str());
+            let pads = egui_backend.gamepads();
+            let global = runtime_state.input_override.is_none();
+            let cfg = match runtime_state.input_override.as_mut() {
+                Some(c) => c,
+                None => &mut settings.input,
+            };
+            let mut changed = egui_app
+                .input_dialog
+                .poll_capture(&egui_backend, cfg, system_id);
+            changed |= egui_app
+                .input_dialog
+                .show(egui_backend.egui_ctx(), cfg, system_id, &pads);
+            if changed && global {
+                if let Err(e) = settings.save() {
+                    eprintln!("Failed to save input config: {}", e);
+                }
+            }
+        }
 
         // Handle menu actions
         if let Some(action) = egui_app.menu_bar.take_action() {
@@ -7732,6 +7566,12 @@ fn main() {
                     egui_app.menu_bar.controller_visible =
                         egui_app.property_pane.controller_visible;
                 }
+                MenuAction::ConfigureInput => {
+                    let id = sys.system_name().to_string();
+                    egui_app
+                        .input_dialog
+                        .open((id != "pc").then_some(id.as_str()));
+                }
                 MenuAction::ToggleMountPoints => {
                     egui_app.property_pane.mounts_visible = !egui_app.property_pane.mounts_visible;
                     egui_app.menu_bar.mounts_visible = egui_app.property_pane.mounts_visible;
@@ -8148,18 +7988,10 @@ fn main() {
                     }
                 }
                 PropertyAction::ConfigureInput => {
-                    // Input configuration dialog
-                    // Future feature: Allow users to customize keyboard mappings
-                    // Currently uses default mappings defined in settings.rs
-                    // For now, just show a message that this feature is coming soon
-                    egui_app.status_bar.set_message(
-                        "Input configuration dialog coming soon. Edit config.json manually for now."
-                            .to_string(),
-                    );
-                    egui_app.tab_manager.add_log(
-                        "Input configuration: Feature in development. Use config.json for now."
-                            .to_string(),
-                    );
+                    let id = sys.system_name().to_string();
+                    egui_app
+                        .input_dialog
+                        .open((id != "pc").then_some(id.as_str()));
                 }
                 PropertyAction::SetInputSource(source) => {
                     use egui_ui::InputConfigSource;
@@ -9130,29 +8962,20 @@ fn main() {
 
             if !matches!(&sys, EmulatorSystem::PC(_)) {
                 // For non-PC systems, use standard controller mapping (always update, even if egui has focus)
-                let controller_state = get_controller_state(&egui_backend, &settings.input.player1);
-                let snes_state = get_snes_controller_state(&egui_backend, &settings.input.player1);
-                let chip8_state = get_chip8_controller_state(&egui_backend);
-                let gw_state = get_gw_controller_state(&egui_backend);
-
-                // ColecoVision needs special handling for 2-player input
-                let coleco_p1_state =
-                    get_colecovision_controller_state(&egui_backend, &settings.input.player1);
-                let coleco_p2_state =
-                    get_colecovision_controller_state(&egui_backend, &settings.input.player2);
-                let coleco_keypad = get_colecovision_keypad_state(&egui_backend);
-
+                let input_cfg = runtime_state
+                    .input_override
+                    .as_ref()
+                    .unwrap_or(&settings.input);
                 match &mut sys {
-                    EmulatorSystem::SNES(s) => s.set_controller(0, snes_state),
-                    EmulatorSystem::Chip8(s) => s.set_controller(chip8_state),
-                    EmulatorSystem::GameAndWatch(s) => s.set_controller(gw_state),
-                    EmulatorSystem::ColecoVision(s) => {
-                        // Set both players for ColecoVision
-                        s.set_controller(1, coleco_p1_state);
-                        s.set_controller(2, coleco_p2_state);
-                        s.set_keypad(1, coleco_keypad);
+                    EmulatorSystem::Chip8(s) => {
+                        s.set_controller(get_chip8_controller_state(&egui_backend))
                     }
-                    _ => sys.set_controller(0, controller_state),
+                    EmulatorSystem::GameAndWatch(s) => {
+                        s.set_controller(get_gw_controller_state(&egui_backend))
+                    }
+                    // While a binding is captured the press must not reach the game
+                    _ if egui_app.input_dialog.is_capturing() => {}
+                    _ => apply_controller_input(&mut sys, &egui_backend, input_cfg),
                 }
             } else if let EmulatorSystem::PC(pc_sys) = &mut sys {
                 // PC keys go to the emulated keyboard by physical position, in

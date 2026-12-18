@@ -1,7 +1,8 @@
 use crate::display_filter::DisplayFilter;
-use crate::input::ControllerProfile;
+use crate::input::{builtin_system_bindings, default_pad_bindings, PlayerBindings, VirtualButton};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -144,16 +145,10 @@ pub struct InputConfig {
     #[serde(default = "default_host_modifier")]
     pub host_modifier: String,
 
-    /// Optional controller profiles for advanced input configuration.
-    ///
-    /// When present, these profiles may be used by the input system to override
-    /// the per-player `KeyMapping` fields (`player1`–`player4`). The mapping
-    /// between a `ControllerProfile` and a specific player (or device) is not
-    /// defined by `InputConfig` itself; instead, it is determined by the code
-    /// that consumes this configuration (for example, by inspecting fields on
-    /// `ControllerProfile` such as player index, device ID, or device type).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profiles: Option<Vec<ControllerProfile>>,
+    /// Key and gamepad bindings on top of the per-player keyboard mappings
+    /// above (see [`InputConfig::resolve`]).
+    #[serde(default)]
+    pub bindings: InputBindings,
 
     /// Mouse sensitivity multiplier (default: 1.0)
     #[serde(default = "default_mouse_sensitivity")]
@@ -184,10 +179,133 @@ impl Default for InputConfig {
             player3: KeyMapping::player3_default(),
             player4: KeyMapping::player4_default(),
             host_modifier: default_host_modifier(),
-            profiles: None,
+            bindings: InputBindings::default(),
             mouse_sensitivity: default_mouse_sensitivity(),
             mouse_enabled: default_mouse_enabled(),
         }
+    }
+}
+
+/// User binding overrides. Stored as differences from the built-in
+/// defaults, so new defaults reach users who never changed a button.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InputBindings {
+    /// Use gamepads (default: true)
+    #[serde(default = "default_true")]
+    pub gamepad_enabled: bool,
+    /// Analog dead zone, 0.0..1.0 of full deflection (default: 0.25)
+    #[serde(default = "default_deadzone")]
+    pub deadzone: f32,
+    /// Overrides for all systems, per player (index 0 = player 1)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub all: Vec<PlayerBindings>,
+    /// Overrides per system id ("nes", "n64", …), per player
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub systems: BTreeMap<String, Vec<PlayerBindings>>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_deadzone() -> f32 {
+    0.25
+}
+
+impl Default for InputBindings {
+    fn default() -> Self {
+        Self {
+            gamepad_enabled: true,
+            deadzone: default_deadzone(),
+            all: Vec::new(),
+            systems: BTreeMap::new(),
+        }
+    }
+}
+
+/// Where a binding change is stored
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindingScope {
+    AllSystems,
+    System(String),
+}
+
+impl InputBindings {
+    /// Mutable override set for `scope`/`player`, created on demand
+    pub fn overrides_mut(&mut self, scope: &BindingScope, player: usize) -> &mut PlayerBindings {
+        let list = match scope {
+            BindingScope::AllSystems => &mut self.all,
+            BindingScope::System(id) => self.systems.entry(id.clone()).or_default(),
+        };
+        if list.len() <= player {
+            list.resize(player + 1, PlayerBindings::default());
+        }
+        &mut list[player]
+    }
+
+    /// Drop all user overrides for `scope`/`player`
+    pub fn reset(&mut self, scope: &BindingScope, player: usize) {
+        let list = match scope {
+            BindingScope::AllSystems => Some(&mut self.all),
+            BindingScope::System(id) => self.systems.get_mut(id),
+        };
+        if let Some(list) = list {
+            if let Some(b) = list.get_mut(player) {
+                *b = PlayerBindings::default();
+            }
+        }
+    }
+}
+
+impl InputConfig {
+    /// Keyboard mapping of a player (0-3)
+    pub fn key_mapping(&self, player: usize) -> &KeyMapping {
+        match player {
+            0 => &self.player1,
+            1 => &self.player2,
+            2 => &self.player3,
+            _ => &self.player4,
+        }
+    }
+
+    /// Effective bindings of `player` (0-3) for `system`. Layers, later wins
+    /// per virtual button and device kind:
+    /// 1. keyboard mapping (`player1`..`player4`) + default gamepad layout
+    /// 2. user overrides for all systems (`bindings.all`)
+    /// 3. built-in defaults for the system (e.g. N64 layout)
+    /// 4. user overrides for the system (`bindings.systems`)
+    pub fn resolve(&self, system: Option<&str>, player: usize) -> PlayerBindings {
+        let km = self.key_mapping(player);
+        let mut b = PlayerBindings::default();
+        for (vb, key) in [
+            (VirtualButton::A, &km.a),
+            (VirtualButton::B, &km.b),
+            (VirtualButton::X, &km.x),
+            (VirtualButton::Y, &km.y),
+            (VirtualButton::L, &km.l),
+            (VirtualButton::R, &km.r),
+            (VirtualButton::Select, &km.select),
+            (VirtualButton::Start, &km.start),
+            (VirtualButton::Up, &km.up),
+            (VirtualButton::Down, &km.down),
+            (VirtualButton::Left, &km.left),
+            (VirtualButton::Right, &km.right),
+        ] {
+            if !key.is_empty() {
+                b.keys.insert(vb, vec![key.clone()]);
+            }
+        }
+        b.pad = default_pad_bindings();
+        if let Some(o) = self.bindings.all.get(player) {
+            b.overlay(o);
+        }
+        if let Some(sys) = system {
+            b.overlay(&builtin_system_bindings(sys, player));
+            if let Some(o) = self.bindings.systems.get(sys).and_then(|l| l.get(player)) {
+                b.overlay(o);
+            }
+        }
+        b
     }
 }
 
@@ -326,6 +444,77 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::PadInput;
+
+    #[test]
+    fn test_resolve_layers() {
+        let mut cfg = InputConfig::default();
+        let nes = cfg.resolve(Some("nes"), 0);
+        assert_eq!(nes.keys[&VirtualButton::A], vec!["Z".to_string()]);
+        assert_eq!(nes.pad[&VirtualButton::A], vec![PadInput::button("b")]);
+        assert_eq!(nes.keys[&VirtualButton::Up], vec!["Up".to_string()]);
+
+        // N64 built-in layout: arrows drive the analog stick, pad A = A
+        let n64 = cfg.resolve(Some("n64"), 0);
+        assert_eq!(n64.keys[&VirtualButton::StickUp], vec!["Up".to_string()]);
+        assert_eq!(n64.keys[&VirtualButton::Up], vec!["T".to_string()]);
+        assert_eq!(n64.pad[&VirtualButton::A], vec![PadInput::button("a")]);
+        // Player 2 keeps its own keys, no N64 keyboard layer
+        assert_eq!(
+            cfg.resolve(Some("n64"), 1).keys[&VirtualButton::A],
+            vec!["U".to_string()]
+        );
+
+        // User overrides: all systems, then per system wins
+        cfg.bindings
+            .overrides_mut(&BindingScope::AllSystems, 0)
+            .keys
+            .insert(VirtualButton::A, vec!["Space".to_string()]);
+        cfg.bindings
+            .overrides_mut(&BindingScope::System("n64".into()), 0)
+            .pad
+            .insert(VirtualButton::A, vec![PadInput::button("y")]);
+        assert_eq!(
+            cfg.resolve(Some("nes"), 0).keys[&VirtualButton::A],
+            vec!["Space".to_string()]
+        );
+        assert_eq!(
+            cfg.resolve(Some("n64"), 0).pad[&VirtualButton::A],
+            vec![PadInput::button("y")]
+        );
+        assert_eq!(
+            cfg.resolve(Some("nes"), 0).pad[&VirtualButton::A],
+            vec![PadInput::button("b")]
+        );
+
+        cfg.bindings.reset(&BindingScope::System("n64".into()), 0);
+        assert_eq!(
+            cfg.resolve(Some("n64"), 0).pad[&VirtualButton::A],
+            vec![PadInput::button("a")]
+        );
+    }
+
+    #[test]
+    fn test_old_config_with_profiles_still_loads() {
+        let json = r#"{"input":{"player1":{"a":"Z","b":"X","select":"LeftShift","start":"Enter","up":"Up","down":"Down","left":"Left","right":"Right"},"profiles":[]}}"#;
+        let s: Settings = serde_json::from_str(json).unwrap();
+        assert!(s.input.bindings.gamepad_enabled);
+        assert_eq!(s.input.bindings.deadzone, 0.25);
+    }
+
+    #[test]
+    fn test_bindings_serialize_only_overrides() {
+        let mut cfg = InputConfig::default();
+        let json = serde_json::to_string(&cfg.bindings).unwrap();
+        assert!(!json.contains("all"));
+        cfg.bindings
+            .overrides_mut(&BindingScope::System("snes".into()), 1)
+            .keys
+            .insert(VirtualButton::X, vec!["V".to_string()]);
+        let back: InputBindings =
+            serde_json::from_str(&serde_json::to_string(&cfg.bindings).unwrap()).unwrap();
+        assert_eq!(back, cfg.bindings);
+    }
 
     #[test]
     fn test_default_settings() {

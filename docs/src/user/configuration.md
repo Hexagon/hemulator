@@ -106,60 +106,37 @@ These mappings work for all systems:
 - **SNES**: Uses all buttons including X, Y, L, R
 - **Other systems**: May use subsets of these buttons
 
-**Advanced Input Configuration with Controller Profiles**:
+**Gamepad and Per-System Bindings**:
 
-For advanced users, you can define reusable controller profiles that map physical gamepad/joystick inputs to virtual buttons. This allows sharing button mappings between systems and per-game customization.
-
-Example with gamepad profile:
+The easiest way to change bindings is **View → Input Configuration...** in the emulator. It stores only your changes under `input.bindings`:
 
 ```json
 {
   "input": {
     "player1": { /* keyboard mappings as above */ },
-    "player2": { /* keyboard mappings as above */ },
-    "player3": { "a": "", "b": "", ... },
-    "player4": { "a": "", "b": "", ... },
-    "host_modifier": "RightCtrl",
-    "mouse_enabled": false,
-    "mouse_sensitivity": 1.0,
-    "profiles": [
-      {
-        "name": "My Xbox Controller",
-        "device_type": "Gamepad",
-        "mappings": {
-          "A": { "GamepadButton": 0 },
-          "B": { "GamepadButton": 1 },
-          "X": { "GamepadButton": 2 },
-          "Y": { "GamepadButton": 3 },
-          "L": { "GamepadButton": 4 },
-          "R": { "GamepadButton": 5 },
-          "Select": { "GamepadButton": 6 },
-          "Start": { "GamepadButton": 7 },
-          "Up": { "GamepadAxis": { "axis": 1, "direction": -1 } },
-          "Down": { "GamepadAxis": { "axis": 1, "direction": 1 } },
-          "Left": { "GamepadAxis": { "axis": 0, "direction": -1 } },
-          "Right": { "GamepadAxis": { "axis": 0, "direction": 1 } }
-        }
+    "bindings": {
+      "gamepad_enabled": true,
+      "deadzone": 0.25,
+      "all": [
+        { "keys": { "A": ["Space"] }, "pad": { "Start": [{ "Button": "start" }] } }
+      ],
+      "systems": {
+        "n64": [
+          { "pad": { "Z": [{ "Axis": { "axis": "lefttrigger", "positive": true } }] } }
+        ]
       }
-    ]
-  },
-  "window_width": 512,
-  "window_height": 480,
-  "display_filter": "None",
-  "video_backend": "software"
+    }
+  }
 }
 ```
 
-**Input Source Types**:
-- `KeyboardKey`: String name of a keyboard key (e.g., `"Z"`, `"Enter"`, `"LeftShift"`)
-- `MouseButton`: Mouse button number (0 = left, 1 = middle, 2 = right)
-- `GamepadButton`: SDL2 GameController button ID (0-15)
-- `GamepadAxis`: Gamepad axis with direction (`"axis": 0-5`, `"direction": -1 or 1`)
-- `JoystickButton`: Joystick button ID
-- `JoystickAxis`: Joystick axis with direction
-- `JoystickHat`: Joystick hat switch with direction (1=up, 2=right, 4=down, 8=left)
+- `all` holds overrides for all systems and `systems` overrides for one system (`"nes"`, `"snes"`, `"n64"`, `"megadrive"`, ...). Each is a list with one entry per player (index 0 = Player 1).
+- Bindings are layered, later wins per button: keyboard mapping (`player1`-`player4`) and the default gamepad layout → `all` → built-in system layout (e.g. N64) → `systems`.
+- Button names: `Up`, `Down`, `Left`, `Right`, `A`, `B`, `X`, `Y`, `Select`, `Start`, `L`, `R`, `Z`, `CUp`, `CDown`, `CLeft`, `CRight`, `StickUp`, `StickDown`, `StickLeft`, `StickRight`, `Num0`-`Num9`, `NumStar`, `NumPound`.
+- `keys` lists key names (as in `player1`). `pad` lists gamepad inputs named after SDL's GameController layout: `{ "Button": "a" }` (`a`, `b`, `x`, `y`, `back`, `start`, `guide`, `leftshoulder`, `rightshoulder`, `leftstick`, `rightstick`, `dpup`, `dpdown`, `dpleft`, `dpright`) or `{ "Axis": { "axis": "leftx", "positive": true } }` (`leftx`, `lefty`, `rightx`, `righty`, `lefttrigger`, `righttrigger`; `lefty` negative = up).
+- An empty list unbinds a button.
+- Stick bindings are proportional: an axis bound to `StickUp`..`StickRight` gives an analog value (used by the N64 analog stick); a key gives full deflection.
 
-**When profiles are defined**, they only affect inputs for their own device type (e.g., Gamepad vs Keyboard). For any logical button where both a simple mapping and a profile mapping exist for the same device type, the profile mapping is used and the simple mapping is ignored. Keyboard mappings remain active even when you add a gamepad (or other) profile; profiles add support for additional devices rather than disabling keyboard controls.
 - Empty strings ("") mean that button is unmapped
 - The `x`, `y`, `l`, and `r` buttons are used for SNES controllers and may also be reused by other systems
 - The `host_modifier` key (default: "RightCtrl") controls when function keys are passed to the emulator vs the PC system

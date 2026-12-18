@@ -38,6 +38,7 @@ pub enum MenuAction {
     ToggleMachine,                   // Toggle Machine (hardware configuration) section
     ToggleControllerSettings,        // Toggle Controller Settings section visibility
     ToggleMountPoints,               // Toggle Mount Points section visibility
+    ConfigureInput,                  // Open the input (keyboard/gamepad) configuration dialog
 
     // Help menu
     ShowHelp,
@@ -573,6 +574,15 @@ impl MenuBar {
                     .clicked()
                 {
                     self.pending_action = Some(MenuAction::ToggleControllerSettings);
+                    ui.close();
+                }
+
+                if ui
+                    .button("🎮 Input Configuration...")
+                    .on_hover_text("Map keyboard keys and gamepad buttons (Xbox, PlayStation, ...)")
+                    .clicked()
+                {
+                    self.pending_action = Some(MenuAction::ConfigureInput);
                     ui.close();
                 }
 

@@ -53,6 +53,7 @@ For detailed implementation information, see:
 
 **Save System**:
 - ✅ **EEPROM** - 4Kbit/16Kbit on joybus channel 4 (PIF command list parsed like hardware: padding, skips, error flags)
+- ✅ **Controllers** - PIF latches the joybus list on SI write and runs it on every SI read (fixes frozen input in libultra games such as Donkey Kong 64); empty ports report no device
 - ✅ **Flash RAM** - MX29L1100/MX29L1101 command model
 - ❌ **Controller Pak** - Not implemented
 

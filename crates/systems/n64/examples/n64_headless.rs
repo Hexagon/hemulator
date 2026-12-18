@@ -20,7 +20,50 @@ fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|&n| n > 0);
+    // N64_INPUT="<from>-<to>:<buttons>[;...]": hold controller 1 buttons for
+    // a frame range. Buttons: A B Z S(tart) U D L R (d-pad) l r (triggers)
+    // cu cd cl cr (C buttons) x+NN / x-NN / y+NN / y-NN (stick).
+    let input: Vec<(u32, u32, String)> = std::env::var("N64_INPUT")
+        .ok()
+        .map(|v| {
+            v.split(';')
+                .filter_map(|e| {
+                    let (range, btn) = e.split_once(':')?;
+                    let (a, b) = range.split_once('-')?;
+                    Some((a.parse().ok()?, b.parse().ok()?, btn.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     for i in 0..frames {
+        let mut st = emu_n64::ControllerState::default();
+        for (a, b, btns) in &input {
+            if (*a..=*b).contains(&i) {
+                for t in btns.split(',') {
+                    let bt = &mut st.buttons;
+                    match t {
+                        "A" => bt.a = true,
+                        "B" => bt.b = true,
+                        "Z" => bt.z = true,
+                        "S" => bt.start = true,
+                        "U" => bt.d_up = true,
+                        "D" => bt.d_down = true,
+                        "L" => bt.d_left = true,
+                        "R" => bt.d_right = true,
+                        "l" => bt.l = true,
+                        "r" => bt.r = true,
+                        "cu" => bt.c_up = true,
+                        "cd" => bt.c_down = true,
+                        "cl" => bt.c_left = true,
+                        "cr" => bt.c_right = true,
+                        _ if t.starts_with('x') => st.stick_x = t[1..].parse().unwrap_or(0),
+                        _ if t.starts_with('y') => st.stick_y = t[1..].parse().unwrap_or(0),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        sys.set_controller1(st);
         if trace
             && i % std::env::var("N64_PC")
                 .ok()
