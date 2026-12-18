@@ -6,6 +6,7 @@
 #![allow(clippy::upper_case_acronyms)]
 
 mod bios;
+mod bios_keyboard; // BIOS INT 09h scan code translation
 mod bus;
 mod cpu;
 mod debugger; // PC debugger implementation
@@ -89,6 +90,8 @@ pub struct PcSystem {
     instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
     /// Breakpoint manager for debugging
     breakpoint_manager: emu_core::breakpoints::BreakpointManager,
+    /// Host keys currently down (turns key events into scan code bytes)
+    host_keyboard: keyboard::HostKeyboard,
 }
 
 impl Default for PcSystem {
@@ -144,6 +147,7 @@ impl PcSystem {
             boot_delay_frames: 300, // 5 seconds at 60 Hz
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
+            host_keyboard: keyboard::HostKeyboard::new(),
         }
     }
 
@@ -256,58 +260,71 @@ impl PcSystem {
         });
     }
 
+    /// Press a key given by its one-byte set 1 make code. 5Dh and 5Eh stand
+    /// for Right Ctrl and Right Alt (see [`PcKey::from_legacy`]).
     pub fn key_press(&mut self, scancode: u8) {
-        if self.boot_started && self.cpu.bios_installed() {
-            // Through the 8042: IRQ 1 -> INT 09h (hookable) -> BIOS buffer
-            self.send_scancode(scancode, false);
+        self.key_event(PcKey::from_legacy(scancode), true);
+    }
+
+    /// Release a key given by its one-byte set 1 make code
+    pub fn key_release(&mut self, scancode: u8) {
+        self.key_event(PcKey::from_legacy(scancode), false);
+    }
+
+    /// Press or release a physical key. Pressing a key that is already down
+    /// is typematic repeat.
+    pub fn key_event(&mut self, key: PcKey, pressed: bool) {
+        let bytes = if pressed {
+            self.host_keyboard.press(key)
         } else {
-            self.cpu.bus_mut().keyboard.key_press(scancode);
+            self.host_keyboard.release(key)
+        };
+        self.send_keyboard_bytes(&bytes);
+    }
+
+    /// Release every key that is down, for when the host window loses focus
+    /// and will not report the releases
+    pub fn release_all_keys(&mut self) {
+        let bytes = self.host_keyboard.release_all();
+        self.send_keyboard_bytes(&bytes);
+    }
+
+    /// Deliver scan code bytes: through the 8042 (IRQ 1 -> INT 09h, which
+    /// programs and keyboard drivers can hook) once the BIOS is running,
+    /// otherwise into the queue the BIOS drains when INT 16h is called.
+    fn send_keyboard_bytes(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        if self.boot_started && self.cpu.bios_installed() {
+            let kbc = &mut self.cpu.bus_mut().kbc;
+            for &b in bytes {
+                kbc.host_key(b);
+            }
+        } else {
+            for &b in bytes {
+                self.cpu.bus_mut().keyboard.push(b);
+            }
             // Unhalt the CPU if it was waiting for keyboard input (INT 16h AH=00h)
             self.cpu.unhalt();
         }
     }
 
-    /// Handle keyboard release (called by GUI)
-    pub fn key_release(&mut self, scancode: u8) {
-        if self.boot_started && self.cpu.bios_installed() {
-            self.send_scancode(scancode, true);
-        } else {
-            self.cpu.bus_mut().keyboard.key_release(scancode);
+    /// Key event from an SDL2 scan code (a physical key position)
+    pub fn key_event_sdl2(&mut self, sdl_scancode: u32, pressed: bool) {
+        if let Some(key) = keyboard::sdl2_scancode_to_key(sdl_scancode) {
+            self.key_event(key, pressed);
         }
     }
 
-    /// Queue a set-1 make/break code in the keyboard controller. The
-    /// emulator's right Ctrl/Alt codes become their E0-prefixed forms.
-    fn send_scancode(&mut self, scancode: u8, release: bool) {
-        let brk = if release { 0x80 } else { 0x00 };
-        let kbc = &mut self.cpu.bus_mut().kbc;
-        match scancode {
-            keyboard::SCANCODE_RIGHT_CTRL => {
-                kbc.host_key(0xE0);
-                kbc.host_key(0x1D | brk);
-            }
-            keyboard::SCANCODE_RIGHT_ALT => {
-                kbc.host_key(0xE0);
-                kbc.host_key(0x38 | brk);
-            }
-            code => kbc.host_key((code & 0x7F) | brk),
-        }
-    }
-
-    /// Handle keyboard input from SDL2 scancode (called by GUI with SDL2 backend)
-    /// This bypasses the Key enum and directly maps SDL2 scancodes to PC scancodes
+    /// Key press from an SDL2 scan code
     pub fn key_press_sdl2(&mut self, sdl_scancode: u32) {
-        if let Some(pc_scancode) = keyboard::sdl2_scancode_to_pc(sdl_scancode) {
-            self.key_press(pc_scancode);
-        }
+        self.key_event_sdl2(sdl_scancode, true);
     }
 
-    /// Handle keyboard release from SDL2 scancode (called by GUI with SDL2 backend)
-    /// This bypasses the Key enum and directly maps SDL2 scancodes to PC scancodes
+    /// Key release from an SDL2 scan code
     pub fn key_release_sdl2(&mut self, sdl_scancode: u32) {
-        if let Some(pc_scancode) = keyboard::sdl2_scancode_to_pc(sdl_scancode) {
-            self.key_release(pc_scancode);
-        }
+        self.key_event_sdl2(sdl_scancode, false);
     }
 
     /// Set boot priority
@@ -2923,30 +2940,27 @@ mod boot_output_tests {
 
     #[test]
     fn test_keyboard_shift_flags_updated_in_bda() {
-        // Test that keyboard shift flags in BDA are updated during operation
-        // The sync happens when INT 16h is called, which occurs during normal execution
-        use crate::keyboard::SCANCODE_LEFT_SHIFT;
-
+        // Keys go through the 8042 and INT 09h once the BIOS runs; the shift
+        // state lives in the BIOS Data Area where KEYB and programs read it
+        // Boot sector: STI; JMP $
+        let mut floppy = vec![0u8; 1_474_560];
+        floppy[..3].copy_from_slice(&[0xFB, 0xEB, 0xFE]);
+        floppy[510] = 0x55;
+        floppy[511] = 0xAA;
         let mut sys = PcSystem::new();
-
-        // Initialize the system by triggering boot
+        sys.mount("FloppyA", &floppy).unwrap();
         sys.boot_delay_frames = 1;
         sys.boot_started = false;
         let _ = sys.step_frame();
+        let _ = sys.step_frame();
+        assert!(sys.boot_started);
 
-        // Press Left Shift key
-        sys.cpu.bus_mut().keyboard.key_press(SCANCODE_LEFT_SHIFT);
-
-        // Verify that shift flags can be read from keyboard
-        let shift_flags = sys.cpu.bus().keyboard.get_shift_flags();
-        assert_eq!(
-            shift_flags & 0x02,
-            0x02,
-            "Left shift flag should be set in keyboard state"
-        );
-
-        // Note: BDA synchronization happens when INT 16h is called during program execution
-        // The sync_bda_keyboard_buffer() function updates both 0x417 and 0x497
+        sys.key_press(SCANCODE_LEFT_SHIFT);
+        let _ = sys.step_frame();
+        assert_eq!(sys.cpu.bus().read(0x417) & 0x02, 0x02, "Left Shift down");
+        sys.key_release(SCANCODE_LEFT_SHIFT);
+        let _ = sys.step_frame();
+        assert_eq!(sys.cpu.bus().read(0x417) & 0x02, 0, "Left Shift up");
     }
 
     #[test]

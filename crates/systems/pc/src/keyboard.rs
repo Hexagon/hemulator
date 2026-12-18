@@ -1,205 +1,180 @@
-//! PC keyboard input handling
+//! PC keyboard input from the host
 //!
-//! This module implements basic keyboard input for the PC emulator.
-//! It translates window backend Key events to PC keyboard scancodes.
+//! Host keys are physical key positions (SDL2 / USB HID scan codes). They
+//! become scan code set 1 bytes, exactly what an MF-II keyboard behind an
+//! 8042 with translation enabled delivers, including the E0/E1 prefixes.
+//! The emulated machine's BIOS and keyboard drivers (KEYB for national
+//! layouts, Windows' keyboard driver, ...) turn these into characters, so
+//! the guest's own layout setting decides what a key types, as on real
+//! hardware.
+//!
+//! # References
+//! - IBM PS/2 Hardware Interface Technical Reference, "Keyboard" (scan code
+//!   set 1 tables)
+//! - USB HID Usage Tables, Keyboard/Keypad page (07h), which SDL2 scan codes
+//!   follow: <https://wiki.libsdl.org/SDL2/SDL_Scancode>
+//! - Microsoft, "Keyboard Scan Code Specification" (USB usage to set 1 table)
 
-/// Fixed-size ring buffer for keyboard scancodes
-/// Matches hardware behavior with 16-byte buffer
-struct RingBuffer {
-    buffer: [u8; 16],
-    read_pos: usize,
-    write_pos: usize,
-    count: usize,
+use std::collections::VecDeque;
+
+/// A physical PC key as the keyboard reports it
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PcKey {
+    /// Key with a one-byte set 1 make code
+    Set1(u8),
+    /// Key with an E0-prefixed set 1 make code
+    Extended(u8),
+    /// The Pause/Break key (E1 sequence, no break code)
+    Pause,
 }
 
-impl RingBuffer {
-    fn new() -> Self {
-        Self {
-            buffer: [0; 16],
-            read_pos: 0,
-            write_pos: 0,
-            count: 0,
+impl PcKey {
+    /// Key for the emulator's legacy one-byte key codes, where 5Dh and 5Eh
+    /// stand for Right Ctrl and Right Alt
+    pub fn from_legacy(code: u8) -> Self {
+        match code {
+            SCANCODE_RIGHT_CTRL => PcKey::Extended(0x1D),
+            SCANCODE_RIGHT_ALT => PcKey::Extended(0x38),
+            c => PcKey::Set1(c & 0x7F),
         }
-    }
-
-    fn push(&mut self, value: u8) -> bool {
-        if self.count >= 16 {
-            return false; // Buffer full
-        }
-        self.buffer[self.write_pos] = value;
-        self.write_pos = (self.write_pos + 1) % 16;
-        self.count += 1;
-        true
-    }
-
-    fn pop(&mut self) -> Option<u8> {
-        if self.count == 0 {
-            return None;
-        }
-        let value = self.buffer[self.read_pos];
-        self.read_pos = (self.read_pos + 1) % 16;
-        self.count -= 1;
-        Some(value)
-    }
-
-    fn peek(&self) -> Option<u8> {
-        if self.count == 0 {
-            None
-        } else {
-            Some(self.buffer[self.read_pos])
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.count == 0
-    }
-
-    #[allow(dead_code)] // May be used in future
-    fn len(&self) -> usize {
-        self.count
-    }
-
-    fn iter(&self) -> impl Iterator<Item = u8> + '_ {
-        (0..self.count).map(move |i| {
-            let pos = (self.read_pos + i) % 16;
-            self.buffer[pos]
-        })
     }
 }
 
-/// PC keyboard controller
+/// The keyboard's view of which host keys are down. Turns key presses and
+/// releases into set 1 byte sequences.
+#[derive(Debug, Default, Clone)]
+pub struct HostKeyboard {
+    /// Keys down: (key as pressed by the host, key as sent to the PC)
+    held: Vec<(PcKey, PcKey)>,
+}
+
+impl HostKeyboard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn is_held(&self, sent: PcKey) -> bool {
+        self.held.iter().any(|&(_, s)| s == sent)
+    }
+
+    fn ctrl_held(&self) -> bool {
+        self.is_held(PcKey::Set1(0x1D)) || self.is_held(PcKey::Extended(0x1D))
+    }
+
+    fn alt_held(&self) -> bool {
+        self.is_held(PcKey::Set1(0x38)) || self.is_held(PcKey::Extended(0x38))
+    }
+
+    fn make_bytes(key: PcKey) -> Vec<u8> {
+        match key {
+            PcKey::Set1(c) => vec![c],
+            PcKey::Extended(c) => vec![0xE0, c],
+            PcKey::Pause => vec![0xE1, 0x1D, 0x45, 0xE1, 0x9D, 0xC5],
+        }
+    }
+
+    fn break_bytes(key: PcKey) -> Vec<u8> {
+        match key {
+            PcKey::Set1(c) => vec![c | 0x80],
+            PcKey::Extended(c) => vec![0xE0, c | 0x80],
+            PcKey::Pause => vec![],
+        }
+    }
+
+    /// Bytes the keyboard sends when `key` goes down. Pressing a key that is
+    /// already down repeats its make code, like typematic repeat.
+    pub fn press(&mut self, key: PcKey) -> Vec<u8> {
+        if let Some(&(_, sent)) = self.held.iter().find(|&&(k, _)| k == key) {
+            return Self::make_bytes(sent);
+        }
+        let sent = match key {
+            // Ctrl+Pause is Break, Alt+Print Screen is SysReq
+            PcKey::Pause if self.ctrl_held() => PcKey::Extended(0x46),
+            PcKey::Extended(0x37) if self.alt_held() => PcKey::Set1(0x54),
+            k => k,
+        };
+        if sent == PcKey::Pause {
+            return Self::make_bytes(sent);
+        }
+        self.held.push((key, sent));
+        Self::make_bytes(sent)
+    }
+
+    /// Bytes the keyboard sends when `key` goes up (nothing if it was not down)
+    pub fn release(&mut self, key: PcKey) -> Vec<u8> {
+        match self.held.iter().position(|&(k, _)| k == key) {
+            Some(i) => Self::break_bytes(self.held.remove(i).1),
+            None => Vec::new(),
+        }
+    }
+
+    /// Release every key that is down (for example when the window loses
+    /// focus and the host will not report the releases)
+    pub fn release_all(&mut self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for (_, sent) in std::mem::take(&mut self.held) {
+            bytes.extend(Self::break_bytes(sent));
+        }
+        bytes
+    }
+}
+
+/// Scan code bytes waiting for the BIOS while no keyboard interrupt can be
+/// delivered (before boot, or when the program runs without a BIOS)
 pub struct Keyboard {
-    /// Fixed ring buffer of scancodes waiting to be read (16 bytes to match hardware)
-    scancode_buffer: RingBuffer,
-    /// Modifier key states (for INT 16h AH=02h)
-    /// Bit 0 = Right Shift, Bit 1 = Left Shift
-    /// Bit 2 = Ctrl, Bit 3 = Alt
-    /// Bit 4 = Scroll Lock, Bit 5 = Num Lock, Bit 6 = Caps Lock, Bit 7 = Insert
-    shift_flags: u8,
-    /// Track Right Alt (AltGr) separately for international character support
-    altgr_pressed: bool,
+    bytes: VecDeque<u8>,
 }
+
+/// Bytes kept while nobody reads them; more are dropped like a keyboard
+/// whose buffer overflowed
+const KEYBOARD_QUEUE_SIZE: usize = 64;
 
 impl Keyboard {
-    /// Create a new keyboard controller
     pub fn new() -> Self {
         Self {
-            scancode_buffer: RingBuffer::new(),
-            shift_flags: 0,
-            altgr_pressed: false,
+            bytes: VecDeque::new(),
         }
     }
 
-    /// Check if there are scancodes available to read
+    /// Queue a scan code byte
+    pub fn push(&mut self, byte: u8) {
+        if self.bytes.len() < KEYBOARD_QUEUE_SIZE {
+            self.bytes.push_back(byte);
+        }
+    }
+
+    /// Queue the make code of a one-byte key code (see [`PcKey::from_legacy`])
+    pub fn key_press(&mut self, code: u8) {
+        for b in HostKeyboard::make_bytes(PcKey::from_legacy(code)) {
+            self.push(b);
+        }
+    }
+
+    /// Queue the break code of a one-byte key code
+    pub fn key_release(&mut self, code: u8) {
+        for b in HostKeyboard::break_bytes(PcKey::from_legacy(code)) {
+            self.push(b);
+        }
+    }
+
+    /// Check if there are bytes waiting
     pub fn has_data(&self) -> bool {
-        !self.scancode_buffer.is_empty()
+        !self.bytes.is_empty()
     }
 
-    /// Read a scancode from the buffer
-    pub fn read_scancode(&mut self) -> u8 {
-        self.scancode_buffer.pop().unwrap_or(0)
+    /// Take the next byte
+    pub fn pop(&mut self) -> Option<u8> {
+        self.bytes.pop_front()
     }
 
-    /// Peek at the next scancode without consuming it
-    pub fn peek_scancode(&self) -> u8 {
-        self.scancode_buffer.peek().unwrap_or(0)
-    }
-
-    /// Find the first make code (key press) in the buffer, skipping break codes
-    /// Returns None if no make code is found
-    pub fn peek_make_code(&self) -> Option<u8> {
-        self.scancode_buffer.iter().find(|&code| code & 0x80 == 0) // Find first code with high bit clear (make code)
-    }
-
-    /// Add a key press event (generates make code)
-    pub fn key_press(&mut self, key: u8) {
-        // Check if this is a modifier key
-        let is_modifier = matches!(
-            key,
-            SCANCODE_LEFT_SHIFT
-                | SCANCODE_RIGHT_SHIFT
-                | SCANCODE_LEFT_CTRL
-                | SCANCODE_RIGHT_CTRL
-                | SCANCODE_LEFT_ALT
-                | SCANCODE_RIGHT_ALT
-        );
-
-        // Update shift flags for modifier keys
-        match key {
-            SCANCODE_LEFT_SHIFT => self.shift_flags |= 0x02, // Bit 1 = Left Shift
-            SCANCODE_RIGHT_SHIFT => self.shift_flags |= 0x01, // Bit 0 = Right Shift
-            SCANCODE_LEFT_CTRL => self.shift_flags |= 0x04,  // Bit 2 = Ctrl
-            SCANCODE_RIGHT_CTRL => self.shift_flags |= 0x04, // Bit 2 = Ctrl
-            SCANCODE_LEFT_ALT => self.shift_flags |= 0x08,   // Bit 3 = Alt (Left Alt)
-            SCANCODE_RIGHT_ALT => {
-                self.shift_flags |= 0x08; // Bit 3 = Alt (for compatibility)
-                self.altgr_pressed = true; // Track AltGr separately
-            }
-            _ => {}
-        }
-
-        // Only store non-modifier make codes in the buffer for INT 16h
-        // Modifier keys (Shift, Ctrl, Alt) only update shift flags, not the scancode buffer
-        // This prevents INT 16h from reading modifier scancodes which would cause FreeDOS to loop
-        if !is_modifier {
-            let _ = self.scancode_buffer.push(key);
-        }
-    }
-
-    /// Add a key release event (updates shift flags only, no scancode buffered)
-    pub fn key_release(&mut self, key: u8) {
-        // Update shift flags for modifier keys
-        match key {
-            SCANCODE_LEFT_SHIFT => self.shift_flags &= !0x02, // Clear bit 1
-            SCANCODE_RIGHT_SHIFT => self.shift_flags &= !0x01, // Clear bit 0
-            SCANCODE_LEFT_CTRL => self.shift_flags &= !0x04,  // Clear bit 2
-            SCANCODE_RIGHT_CTRL => self.shift_flags &= !0x04, // Clear bit 2
-            SCANCODE_LEFT_ALT => self.shift_flags &= !0x08,   // Clear bit 3
-            SCANCODE_RIGHT_ALT => {
-                self.shift_flags &= !0x08; // Clear bit 3
-                self.altgr_pressed = false; // Clear AltGr flag
-            }
-            _ => {}
-        }
-
-        // Do NOT buffer break codes - INT 16h only needs make codes
-        // The break code was needed for hardware keyboard controllers, but not for
-        // BIOS keyboard services which only report key presses, not releases
-    }
-
-    /// Clear the scancode buffer
+    /// Clear the queue
     pub fn clear(&mut self) {
-        self.scancode_buffer = RingBuffer::new();
+        self.bytes.clear();
     }
 
-    /// Check if ESC key is in the buffer (for boot abort)
+    /// Check if ESC was pressed (for boot abort)
     pub fn has_esc(&self) -> bool {
-        self.scancode_buffer.iter().any(|code| code == SCANCODE_ESC)
-    }
-
-    /// Get the current shift flags (for INT 16h AH=02h)
-    pub fn get_shift_flags(&self) -> u8 {
-        self.shift_flags
-    }
-
-    /// Check if Ctrl is pressed
-    pub fn is_ctrl_pressed(&self) -> bool {
-        self.shift_flags & 0x04 != 0
-    }
-
-    /// Check if Alt is pressed
-    pub fn is_alt_pressed(&self) -> bool {
-        self.shift_flags & 0x08 != 0
-    }
-
-    /// Check if Shift is pressed
-    pub fn is_shift_pressed(&self) -> bool {
-        self.shift_flags & 0x03 != 0 // Either left or right shift
-    }
-
-    /// Check if AltGr (Right Alt) is pressed
-    pub fn is_altgr_pressed(&self) -> bool {
-        self.altgr_pressed
+        self.bytes.contains(&SCANCODE_ESC)
     }
 }
 
@@ -282,90 +257,113 @@ pub const SCANCODE_F10: u8 = 0x44;
 pub const SCANCODE_RIGHT_CTRL: u8 = 0x5D; // Right Ctrl (extended scancode E0 1D)
 pub const SCANCODE_RIGHT_ALT: u8 = 0x5E; // Right Alt/AltGr (extended scancode E0 38)
 
-/// Convert SDL2-style scancode (u32) to PC scancode (u8)
-/// SDL2 scancodes are physical key positions that match PC keyboard layout
-/// This allows direct mapping without going through character translation
-#[allow(dead_code)]
-pub fn sdl2_scancode_to_pc(sdl_scancode: u32) -> Option<u8> {
-    // SDL2 scancodes match USB HID scancodes which are similar to PC scancodes
-    // See: https://wiki.libsdl.org/SDL2/SDL_Scancode
-    match sdl_scancode {
-        // Function keys
-        58 => Some(SCANCODE_F1),  // SDL_SCANCODE_F1
-        59 => Some(SCANCODE_F2),  // SDL_SCANCODE_F2
-        60 => Some(SCANCODE_F3),  // SDL_SCANCODE_F3
-        61 => Some(SCANCODE_F4),  // SDL_SCANCODE_F4
-        62 => Some(SCANCODE_F5),  // SDL_SCANCODE_F5
-        63 => Some(SCANCODE_F6),  // SDL_SCANCODE_F6
-        64 => Some(SCANCODE_F7),  // SDL_SCANCODE_F7
-        65 => Some(SCANCODE_F8),  // SDL_SCANCODE_F8
-        66 => Some(SCANCODE_F9),  // SDL_SCANCODE_F9
-        67 => Some(SCANCODE_F10), // SDL_SCANCODE_F10
-        // Number row
-        39 => Some(SCANCODE_0), // SDL_SCANCODE_0
-        30 => Some(SCANCODE_1), // SDL_SCANCODE_1
-        31 => Some(SCANCODE_2), // SDL_SCANCODE_2
-        32 => Some(SCANCODE_3), // SDL_SCANCODE_3
-        33 => Some(SCANCODE_4), // SDL_SCANCODE_4
-        34 => Some(SCANCODE_5), // SDL_SCANCODE_5
-        35 => Some(SCANCODE_6), // SDL_SCANCODE_6
-        36 => Some(SCANCODE_7), // SDL_SCANCODE_7
-        37 => Some(SCANCODE_8), // SDL_SCANCODE_8
-        38 => Some(SCANCODE_9), // SDL_SCANCODE_9
-        // Letter keys (QWERTY layout)
-        4 => Some(SCANCODE_A),  // SDL_SCANCODE_A
-        5 => Some(SCANCODE_B),  // SDL_SCANCODE_B
-        6 => Some(SCANCODE_C),  // SDL_SCANCODE_C
-        7 => Some(SCANCODE_D),  // SDL_SCANCODE_D
-        8 => Some(SCANCODE_E),  // SDL_SCANCODE_E
-        9 => Some(SCANCODE_F),  // SDL_SCANCODE_F
-        10 => Some(SCANCODE_G), // SDL_SCANCODE_G
-        11 => Some(SCANCODE_H), // SDL_SCANCODE_H
-        12 => Some(SCANCODE_I), // SDL_SCANCODE_I
-        13 => Some(SCANCODE_J), // SDL_SCANCODE_J
-        14 => Some(SCANCODE_K), // SDL_SCANCODE_K
-        15 => Some(SCANCODE_L), // SDL_SCANCODE_L
-        16 => Some(SCANCODE_M), // SDL_SCANCODE_M
-        17 => Some(SCANCODE_N), // SDL_SCANCODE_N
-        18 => Some(SCANCODE_O), // SDL_SCANCODE_O
-        19 => Some(SCANCODE_P), // SDL_SCANCODE_P
-        20 => Some(SCANCODE_Q), // SDL_SCANCODE_Q
-        21 => Some(SCANCODE_R), // SDL_SCANCODE_R
-        22 => Some(SCANCODE_S), // SDL_SCANCODE_S
-        23 => Some(SCANCODE_T), // SDL_SCANCODE_T
-        24 => Some(SCANCODE_U), // SDL_SCANCODE_U
-        25 => Some(SCANCODE_V), // SDL_SCANCODE_V
-        26 => Some(SCANCODE_W), // SDL_SCANCODE_W
-        27 => Some(SCANCODE_X), // SDL_SCANCODE_X
-        28 => Some(SCANCODE_Y), // SDL_SCANCODE_Y
-        29 => Some(SCANCODE_Z), // SDL_SCANCODE_Z
-        // Special keys
-        41 => Some(SCANCODE_ESC),       // SDL_SCANCODE_ESCAPE
-        40 => Some(SCANCODE_ENTER),     // SDL_SCANCODE_RETURN
-        42 => Some(SCANCODE_BACKSPACE), // SDL_SCANCODE_BACKSPACE
-        43 => Some(SCANCODE_TAB),       // SDL_SCANCODE_TAB
-        44 => Some(SCANCODE_SPACE),     // SDL_SCANCODE_SPACE
+/// Map an SDL2 scan code (USB HID usage on the keyboard page) to the PC key
+/// at the same physical position
+pub fn sdl2_scancode_to_key(sdl_scancode: u32) -> Option<PcKey> {
+    use PcKey::{Extended as E, Set1 as S};
+    Some(match sdl_scancode {
+        // Letters A-Z (HID 4-29)
+        4 => S(0x1E),
+        5 => S(0x30),
+        6 => S(0x2E),
+        7 => S(0x20),
+        8 => S(0x12),
+        9 => S(0x21),
+        10 => S(0x22),
+        11 => S(0x23),
+        12 => S(0x17),
+        13 => S(0x24),
+        14 => S(0x25),
+        15 => S(0x26),
+        16 => S(0x32),
+        17 => S(0x31),
+        18 => S(0x18),
+        19 => S(0x19),
+        20 => S(0x10),
+        21 => S(0x13),
+        22 => S(0x1F),
+        23 => S(0x14),
+        24 => S(0x16),
+        25 => S(0x2F),
+        26 => S(0x11),
+        27 => S(0x2D),
+        28 => S(0x15),
+        29 => S(0x2C),
+        // Digits 1-9, 0 (HID 30-39)
+        30..=39 => S(0x02 + (sdl_scancode - 30) as u8),
+        40 => S(0x1C), // Return
+        41 => S(0x01), // Escape
+        42 => S(0x0E), // Backspace
+        43 => S(0x0F), // Tab
+        44 => S(0x39), // Space
+        45 => S(0x0C), // - (Swedish +)
+        46 => S(0x0D), // = (Swedish acute accent)
+        47 => S(0x1A), // [ (Swedish a-ring)
+        48 => S(0x1B), // ] (Swedish diaeresis)
+        49 => S(0x2B), // Backslash
+        50 => S(0x2B), // Non-US # (ISO key left of Enter, Swedish ')
+        51 => S(0x27), // ; (Swedish o-diaeresis)
+        52 => S(0x28), // ' (Swedish a-diaeresis)
+        53 => S(0x29), // ` (Swedish section sign)
+        54 => S(0x33), // ,
+        55 => S(0x34), // .
+        56 => S(0x35), // / (Swedish -)
+        57 => S(0x3A), // Caps Lock
+        // F1-F10, F11, F12
+        58..=67 => S(0x3B + (sdl_scancode - 58) as u8),
+        68 => S(0x57),
+        69 => S(0x58),
+        70 => E(0x37), // Print Screen
+        71 => S(0x46), // Scroll Lock
+        72 => PcKey::Pause,
+        73 => E(0x52),  // Insert
+        74 => E(0x47),  // Home
+        75 => E(0x49),  // Page Up
+        76 => E(0x53),  // Delete
+        77 => E(0x4F),  // End
+        78 => E(0x51),  // Page Down
+        79 => E(0x4D),  // Right
+        80 => E(0x4B),  // Left
+        81 => E(0x50),  // Down
+        82 => E(0x48),  // Up
+        83 => S(0x45),  // Num Lock
+        84 => E(0x35),  // Keypad /
+        85 => S(0x37),  // Keypad *
+        86 => S(0x4A),  // Keypad -
+        87 => S(0x4E),  // Keypad +
+        88 => E(0x1C),  // Keypad Enter
+        89 => S(0x4F),  // Keypad 1
+        90 => S(0x50),  // Keypad 2
+        91 => S(0x51),  // Keypad 3
+        92 => S(0x4B),  // Keypad 4
+        93 => S(0x4C),  // Keypad 5
+        94 => S(0x4D),  // Keypad 6
+        95 => S(0x47),  // Keypad 7
+        96 => S(0x48),  // Keypad 8
+        97 => S(0x49),  // Keypad 9
+        98 => S(0x52),  // Keypad 0
+        99 => S(0x53),  // Keypad .
+        100 => S(0x56), // Non-US backslash (ISO key left of Z, Swedish < >)
+        101 => E(0x5D), // Application (Menu)
+        103 => S(0x59), // Keypad = (Mac)
+        // Japanese and Brazilian keys
+        135 => S(0x73), // International1 (Ro, Brazilian / ?)
+        136 => S(0x70), // International2 (Katakana/Hiragana)
+        137 => S(0x7D), // International3 (Yen)
+        138 => S(0x79), // International4 (Henkan)
+        139 => S(0x7B), // International5 (Muhenkan)
+        133 => S(0x7E), // Keypad , (Brazilian keypad .)
         // Modifiers
-        225 => Some(SCANCODE_LEFT_SHIFT),  // SDL_SCANCODE_LSHIFT
-        229 => Some(SCANCODE_RIGHT_SHIFT), // SDL_SCANCODE_RSHIFT
-        224 => Some(SCANCODE_LEFT_CTRL),   // SDL_SCANCODE_LCTRL
-        228 => Some(SCANCODE_RIGHT_CTRL),  // SDL_SCANCODE_RCTRL
-        226 => Some(SCANCODE_LEFT_ALT),    // SDL_SCANCODE_LALT
-        230 => Some(SCANCODE_RIGHT_ALT),   // SDL_SCANCODE_RALT (AltGr)
-        // Punctuation
-        54 => Some(SCANCODE_COMMA),         // SDL_SCANCODE_COMMA
-        55 => Some(SCANCODE_PERIOD),        // SDL_SCANCODE_PERIOD
-        56 => Some(SCANCODE_SLASH),         // SDL_SCANCODE_SLASH
-        51 => Some(SCANCODE_SEMICOLON),     // SDL_SCANCODE_SEMICOLON
-        52 => Some(SCANCODE_APOSTROPHE),    // SDL_SCANCODE_APOSTROPHE
-        47 => Some(SCANCODE_LEFT_BRACKET),  // SDL_SCANCODE_LEFTBRACKET
-        48 => Some(SCANCODE_RIGHT_BRACKET), // SDL_SCANCODE_RIGHTBRACKET
-        49 => Some(SCANCODE_BACKSLASH),     // SDL_SCANCODE_BACKSLASH
-        45 => Some(SCANCODE_MINUS),         // SDL_SCANCODE_MINUS
-        46 => Some(SCANCODE_EQUALS),        // SDL_SCANCODE_EQUALS
-        53 => Some(SCANCODE_BACKTICK),      // SDL_SCANCODE_GRAVE
-        _ => None,
-    }
+        224 => S(0x1D), // Left Ctrl
+        225 => S(0x2A), // Left Shift
+        226 => S(0x38), // Left Alt
+        227 => E(0x5B), // Left GUI (Windows)
+        228 => E(0x1D), // Right Ctrl
+        229 => S(0x36), // Right Shift
+        230 => E(0x38), // Right Alt (AltGr)
+        231 => E(0x5C), // Right GUI (Windows)
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -373,188 +371,97 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_keyboard_creation() {
-        let kb = Keyboard::new();
-        assert!(!kb.has_data());
-    }
-
-    #[test]
-    fn test_key_press() {
+    fn keyboard_queue_keeps_make_and_break_codes() {
         let mut kb = Keyboard::new();
-
-        kb.key_press(SCANCODE_A);
-        assert!(kb.has_data());
-
-        let code = kb.read_scancode();
-        assert_eq!(code, SCANCODE_A);
         assert!(!kb.has_data());
-    }
-
-    #[test]
-    fn test_key_release() {
-        let mut kb = Keyboard::new();
-
-        kb.key_release(SCANCODE_A);
-        // Key releases don't generate scancodes anymore (INT 16h only needs make codes)
-        assert!(!kb.has_data());
-    }
-
-    #[test]
-    fn test_key_press_release() {
-        let mut kb = Keyboard::new();
-
+        kb.key_press(SCANCODE_LEFT_SHIFT);
         kb.key_press(SCANCODE_A);
         kb.key_release(SCANCODE_A);
-
-        // Only the make code should be in the buffer
-        assert!(kb.has_data());
-        assert_eq!(kb.read_scancode(), SCANCODE_A);
-        assert!(!kb.has_data());
+        kb.key_release(SCANCODE_LEFT_SHIFT);
+        kb.key_press(SCANCODE_RIGHT_ALT);
+        let bytes: Vec<u8> = std::iter::from_fn(|| kb.pop()).collect();
+        assert_eq!(bytes, [0x2A, 0x1E, 0x9E, 0xAA, 0xE0, 0x38]);
     }
 
     #[test]
-    fn test_buffer_overflow() {
+    fn keyboard_queue_overflow_and_clear() {
         let mut kb = Keyboard::new();
-
-        // Fill buffer beyond capacity
-        for i in 0..20 {
-            kb.key_press(i);
+        for _ in 0..100 {
+            kb.push(SCANCODE_A);
         }
-
-        // Should only have max_buffer_size items
         let mut count = 0;
-        while kb.has_data() {
-            kb.read_scancode();
+        while kb.pop().is_some() {
             count += 1;
         }
-        assert_eq!(count, 16); // max_buffer_size
-    }
-
-    #[test]
-    fn test_clear() {
-        let mut kb = Keyboard::new();
-
-        kb.key_press(SCANCODE_A);
-        kb.key_press(SCANCODE_B);
-        assert!(kb.has_data());
-
+        assert_eq!(count, KEYBOARD_QUEUE_SIZE);
+        kb.push(SCANCODE_ESC);
+        assert!(kb.has_esc());
         kb.clear();
         assert!(!kb.has_data());
     }
 
     #[test]
-    fn test_peek_scancode() {
-        let mut kb = Keyboard::new();
-
-        kb.key_press(SCANCODE_A);
-        kb.key_press(SCANCODE_B);
-
-        // Peek should return first item without removing it
-        assert_eq!(kb.peek_scancode(), SCANCODE_A);
-        assert!(kb.has_data());
-
-        // Peek again should return same value
-        assert_eq!(kb.peek_scancode(), SCANCODE_A);
-
-        // Read should consume the item
-        assert_eq!(kb.read_scancode(), SCANCODE_A);
-        assert_eq!(kb.peek_scancode(), SCANCODE_B);
-        assert_eq!(kb.read_scancode(), SCANCODE_B);
-
-        // Peek on empty buffer should return 0
-        assert_eq!(kb.peek_scancode(), 0);
+    fn host_keyboard_sequences() {
+        let mut hk = HostKeyboard::new();
+        assert_eq!(hk.press(PcKey::Extended(0x48)), [0xE0, 0x48]);
+        // Typematic repeat resends the make code
+        assert_eq!(hk.press(PcKey::Extended(0x48)), [0xE0, 0x48]);
+        assert_eq!(hk.release(PcKey::Extended(0x48)), [0xE0, 0xC8]);
+        assert!(hk.release(PcKey::Extended(0x48)).is_empty());
+        assert_eq!(hk.press(PcKey::Pause), [0xE1, 0x1D, 0x45, 0xE1, 0x9D, 0xC5]);
+        assert!(hk.release(PcKey::Pause).is_empty());
     }
 
     #[test]
-    fn test_peek_make_code() {
-        let mut kb = Keyboard::new();
-
-        // With the new behavior, key_release doesn't add scancodes
-        // So we just test with make codes
-        kb.key_press(SCANCODE_A); // Make code
-        kb.key_press(SCANCODE_B); // Make code
-
-        // peek_make_code should find the first make code
-        assert_eq!(kb.peek_make_code(), Some(SCANCODE_A));
-
-        // peek_scancode should return the first item
-        assert_eq!(kb.peek_scancode(), SCANCODE_A);
-
-        // Reading should get first make code
-        assert_eq!(kb.read_scancode(), SCANCODE_A);
-
-        // Now peek_make_code should return the second make code
-        assert_eq!(kb.peek_make_code(), Some(SCANCODE_B));
-
-        // Read the second make code
-        assert_eq!(kb.read_scancode(), SCANCODE_B);
-
-        // No more data
-        assert_eq!(kb.peek_make_code(), None);
+    fn host_keyboard_ctrl_break_and_sysreq() {
+        let mut hk = HostKeyboard::new();
+        hk.press(PcKey::Set1(0x1D));
+        assert_eq!(hk.press(PcKey::Pause), [0xE0, 0x46]);
+        assert_eq!(hk.release(PcKey::Pause), [0xE0, 0xC6]);
+        hk.release(PcKey::Set1(0x1D));
+        hk.press(PcKey::Extended(0x38));
+        assert_eq!(hk.press(PcKey::Extended(0x37)), [0x54]);
+        // Released as SysReq even if Alt goes up first
+        hk.release(PcKey::Extended(0x38));
+        assert_eq!(hk.release(PcKey::Extended(0x37)), [0xD4]);
     }
 
     #[test]
-    fn test_peek_make_code_only_break_codes() {
-        let mut kb = Keyboard::new();
-
-        // With the new behavior, key_release doesn't add scancodes
-        // So the buffer should remain empty
-        kb.key_release(SCANCODE_A);
-        kb.key_release(SCANCODE_B);
-
-        // Should return None since no make codes (and buffer is empty)
-        assert_eq!(kb.peek_make_code(), None);
+    fn host_keyboard_release_all() {
+        let mut hk = HostKeyboard::new();
+        hk.press(PcKey::Set1(0x38));
+        hk.press(PcKey::Extended(0x1D));
+        assert_eq!(hk.release_all(), [0xB8, 0xE0, 0x9D]);
+        assert!(hk.release_all().is_empty());
     }
 
     #[test]
-    fn test_modifier_keys_not_buffered() {
-        let mut kb = Keyboard::new();
+    fn sdl2_iso_keys_map_to_their_positions() {
+        // Swedish a-ring, a-diaeresis, o-diaeresis and the < > key
+        assert_eq!(sdl2_scancode_to_key(47), Some(PcKey::Set1(0x1A)));
+        assert_eq!(sdl2_scancode_to_key(52), Some(PcKey::Set1(0x28)));
+        assert_eq!(sdl2_scancode_to_key(51), Some(PcKey::Set1(0x27)));
+        assert_eq!(sdl2_scancode_to_key(100), Some(PcKey::Set1(0x56)));
+        assert_eq!(sdl2_scancode_to_key(50), Some(PcKey::Set1(0x2B)));
+        assert_eq!(sdl2_scancode_to_key(230), Some(PcKey::Extended(0x38)));
+        assert_eq!(sdl2_scancode_to_key(82), Some(PcKey::Extended(0x48)));
+        assert_eq!(sdl2_scancode_to_key(96), Some(PcKey::Set1(0x48)));
+        assert_eq!(sdl2_scancode_to_key(39), Some(PcKey::Set1(0x0B)));
+        assert_eq!(sdl2_scancode_to_key(69), Some(PcKey::Set1(0x58)));
+    }
 
-        // Modifier keys should update shift flags but NOT be buffered
-        kb.key_press(SCANCODE_LEFT_SHIFT);
-        assert!(!kb.has_data(), "Left Shift should not be buffered");
-        assert_eq!(
-            kb.get_shift_flags() & 0x02,
-            0x02,
-            "Left Shift flag should be set"
-        );
-
-        kb.key_press(SCANCODE_RIGHT_SHIFT);
-        assert!(!kb.has_data(), "Right Shift should not be buffered");
-        assert_eq!(
-            kb.get_shift_flags() & 0x01,
-            0x01,
-            "Right Shift flag should be set"
-        );
-
-        kb.key_press(SCANCODE_LEFT_CTRL);
-        assert!(!kb.has_data(), "Left Ctrl should not be buffered");
-        assert_eq!(kb.get_shift_flags() & 0x04, 0x04, "Ctrl flag should be set");
-
-        kb.key_press(SCANCODE_RIGHT_CTRL);
-        assert!(!kb.has_data(), "Right Ctrl should not be buffered");
-        assert_eq!(
-            kb.get_shift_flags() & 0x04,
-            0x04,
-            "Ctrl flag should still be set"
-        );
-
-        kb.key_press(SCANCODE_LEFT_ALT);
-        assert!(!kb.has_data(), "Left Alt should not be buffered");
-        assert_eq!(kb.get_shift_flags() & 0x08, 0x08, "Alt flag should be set");
-
-        kb.key_press(SCANCODE_RIGHT_ALT);
-        assert!(!kb.has_data(), "Right Alt/AltGr should not be buffered");
-        assert_eq!(
-            kb.get_shift_flags() & 0x08,
-            0x08,
-            "Alt flag should still be set"
-        );
-        assert!(kb.is_altgr_pressed(), "AltGr pressed flag should be set");
-
-        // Regular keys should still be buffered
-        kb.key_press(SCANCODE_A);
-        assert!(kb.has_data(), "Regular keys should be buffered");
-        assert_eq!(kb.read_scancode(), SCANCODE_A);
+    #[test]
+    fn sdl2_letters_match_qwerty_positions() {
+        let letters = "abcdefghijklmnopqrstuvwxyz";
+        let set1 = [
+            0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31,
+            0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
+        ];
+        for (i, _) in letters.chars().enumerate() {
+            assert_eq!(
+                sdl2_scancode_to_key(4 + i as u32),
+                Some(PcKey::Set1(set1[i]))
+            );
+        }
     }
 }

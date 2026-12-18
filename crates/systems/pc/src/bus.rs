@@ -423,6 +423,11 @@ impl PcBus {
         }
     }
 
+    /// Request a CPU reset (Ctrl+Alt+Del in the BIOS keyboard handler)
+    pub fn request_reset(&mut self) {
+        self.reset_request = true;
+    }
+
     /// Take a pending CPU reset request (8042 pulse or port 0x92)
     pub fn take_reset_request(&mut self) -> bool {
         std::mem::take(&mut self.reset_request)
@@ -441,6 +446,7 @@ impl PcBus {
             self.elapsed_ns += ns;
             self.rtc.advance(ns);
             self.vga.advance(ns);
+            self.kbc.advance(ns);
             for port in &mut self.serial {
                 port.advance(ns);
             }

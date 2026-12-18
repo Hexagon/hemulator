@@ -19,8 +19,8 @@ The PC emulator is **in development**. MS-DOS 6.22 installs and boots from hard 
 - ✅ **INT 10h Video BIOS** - Extensive implementation with teletype, cursor control, scrolling, read/write char/attr (video mode switching returns success but doesn't change modes)
 - ✅ **Disk Controller** - Full INT 13h disk I/O (read, write, get params, reset)
 - ✅ **Boot Sector Loading** - Loads from floppy/hard drive with boot priority
-- ✅ **Keyboard** - Full passthrough with host modifier and shift flag tracking
-- ✅ **INT 16h Keyboard Services** - Read keystroke, check keystroke, get shift flags (all functions working)
+- ✅ **Keyboard** - Host keys by physical position as MF-II set-1 scan codes (all 102/105 keys incl. ISO `<>`, keypad, cursor block, F11/F12, Pause/Break, Japanese keys) through the 8042
+- ✅ **INT 09h / INT 16h** - AT BIOS keyboard handler (shift/lock state in the BDA, Alt+keypad codes, Ctrl+Break, Print Screen, Ctrl+Alt+Del) and INT 16h 00h-03h, 05h, 09h, 0Ah, 10h-12h. National layouts work through the guest's KEYB (verified: FreeDOS KEYB SV gives the same result as QEMU/SeaBIOS)
 - ✅ **Mount System** - Multi-slot disk image mounting with validation and GUI integration
 - ✅ **Persistent Disk State** - Disk images are modified in-place (writes persist to files)
 - ✅ **Project Files** - Save/load complete PC configurations with .hemu files
@@ -88,7 +88,12 @@ real PC reaches them, so DOS, TSRs and Windows can hook and chain them:
   `INT 1Ch`; IRQ 1 reads port 60h, calls `INT 15h AH=4Fh` and stores the key
   in the BIOS buffer; IRQ 8 acknowledges the RTC. All send EOI.
 - **Keyboard**: host keys go through the 8042 controller
-  (`emu_core::kbc_8042`) as set-1 scan codes.
+  (`emu_core::kbc_8042`) as set-1 scan codes, by physical position
+  (`keyboard.rs`). After port 60h is read, the next device byte arrives
+  1 ms later like on real hardware, so a driver that hooks INT 09h, reads
+  port 60h and chains to the BIOS reads the same byte twice. The BIOS
+  translation (`bios_keyboard.rs`) keeps all state in the BIOS Data Area
+  (0040:0017h/18h/19h/96h/97h) so KEYB and other TSRs can see and change it.
 - **CMOS/RTC**: MC146818 (`emu_core::rtc_mc146818`) on ports 70h/71h with
   the AT configuration bytes (floppy/disk types, memory sizes, checksum).
 - **CPU reset**: 8042 command FEh, port 92h bit 0, or a triple fault reset
@@ -372,7 +377,13 @@ PC systems can boot from different devices. Set boot priority in:
 
 ## Keyboard Input
 
-**Full Passthrough**: All keys sent to emulated PC
+**Full Passthrough**: All keys sent to emulated PC, by physical key position.
+
+**National layouts** (Swedish, German, French, ...): as on a real PC, the
+BIOS only knows the US layout and the guest OS supplies the layout. Load
+KEYB in DOS, e.g. `KEYB SV` (MS-DOS 6.22: `KEYB SV,,C:\DOS\KEYBOARD.SYS`,
+FreeDOS: `KEYB SV`), or pick the layout in Windows Setup. Without KEYB,
+the Swedish å/ä/ö keys type `[` `'` `;` as on a US keyboard.
 
 **Host Modifier** (Right Ctrl by default):
 - Hold Right Ctrl + F3 to open file dialog
@@ -468,7 +479,10 @@ When adding PC features:
 - **OSDev Wiki**: https://wiki.osdev.org/
 - **Intel 8259A** Programmable Interrupt Controller data sheet (ICW/OCW, AEOI, special mask, poll mode)
 - **Motorola MC146818A** Real-Time Clock data sheet; IBM PC/AT Technical Reference (CMOS layout, shutdown codes)
-- **IBM PS/2 Hardware Interface Technical Reference**: Keyboard/Auxiliary Device Controller (8042)
+- **IBM PS/2 Hardware Interface Technical Reference**: Keyboard/Auxiliary Device Controller (8042), keyboard scan code set 1
+- **IBM PC/AT Technical Reference** BIOS listing (KB_INT, K16) and **IBM PS/2 and PC BIOS Interface Technical Reference** (Keyboard Services, scan code/character tables): INT 09h/16h (`bios_keyboard.rs`)
+- **SeaBIOS** `src/kbd.c`: F0h/E0h keystroke conventions for enhanced keys; QEMU + SeaBIOS + FreeDOS KEYB 2.10 used as reference for the Swedish layout test
+- **USB HID Usage Tables** (Keyboard page) / SDL2 `SDL_Scancode` and Microsoft "Keyboard Scan Code Specification": host key to set-1 mapping
 - **Intel 80286 Programmer's Reference Manual** (1987) and **80386 Programmer's Reference Manual** (1986): protected mode, descriptors, gates, exceptions, chapter 5.2 (paging) and chapter 7 (multitasking, TSS layout)
 - **Intel 82077AA CHMOS Single-Chip Floppy Disk Controller** datasheet (1994): registers, command set, result-phase C/H/R rules (`emu_core::fdc_82077`)
 - **Intel 8237A High Performance Programmable DMA Controller** datasheet (1993) and OSDev wiki "ISA DMA": registers, page registers 81h-8Fh (`emu_core::dma_8237`)

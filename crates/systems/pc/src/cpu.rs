@@ -477,7 +477,8 @@ impl PcCpu {
             TRAP_KEYBOARD_IRQ if (IRQ1_HANDLER..IRQ1_HANDLER + 0x20).contains(&ip) => {
                 self.cpu.ip = ip.wrapping_add(2) as u32;
                 let scancode = self.cpu.ax as u8;
-                self.bios_keyboard_irq(scancode);
+                let action = self.bios_keyboard_irq(scancode);
+                self.cpu.ax = (self.cpu.ax & 0xFFFF_00FF) | (action as u32) << 8;
                 60
             }
             TRAP_RTC_IRQ if (IRQ8_HANDLER..IRQ8_HANDLER + 0x10).contains(&ip) => {
@@ -631,10 +632,13 @@ impl PcCpu {
         // Keyboard flags at 0x0040:0x0017 (shift states, etc.)
         self.mem_write(0x417, 0x00); // No keys pressed
         self.mem_write(0x418, 0x00); // Extended keyboard flags
+        self.mem_write(0x419, 0x00); // Alt+keypad character
+                                     // Keyboard status 3: 101/102-key enhanced keyboard installed
+        self.mem_write(0x496, crate::bios_keyboard::flags3::KBD_101);
 
         // Keyboard buffer area at 0x0040:0x001E (32 bytes) is already zeroed
         // by RAM initialization (vec![0; ram_size] in bus.rs)
-        // The buffer is dynamically filled by sync_bda_keyboard_buffer() in cpu.rs
+        // INT 09h (bios_keyboard_irq) fills it
 
         // Keyboard buffer head/tail pointers at 0x0040:0x001A and 0x001C
         self.mem_write(0x41A, 0x1E); // Buffer head offset
@@ -796,43 +800,135 @@ impl PcCpu {
         }
     }
 
-    /// INT 09h body: translate the scan code read from port 60h into BIOS
-    /// keyboard state and the BDA keyboard buffer
-    fn bios_keyboard_irq(&mut self, scancode: u8) {
-        use crate::keyboard::{SCANCODE_RIGHT_ALT, SCANCODE_RIGHT_CTRL};
-        const BDA_KB_STATUS3: u32 = 0x496; // bit 1: last code was E0
-        let status3 = self.mem_read(BDA_KB_STATUS3);
-        match scancode {
-            0xE0 => {
-                self.mem_write(BDA_KB_STATUS3, status3 | 0x02);
-                return;
+    /// INT 09h body: process the byte read from port 60h. Returns what the
+    /// ROM handler has to do next (see `bios::write_hle_code`): 0 nothing,
+    /// 1 INT 1Bh (Ctrl+Break), 2 INT 05h (Print Screen).
+    fn bios_keyboard_irq(&mut self, byte: u8) -> u8 {
+        use crate::bios_keyboard::*;
+        let mut st = self.kb_state();
+        let action = st.process(byte);
+        self.set_kb_state(&st);
+        match action {
+            KbAction::None => 0,
+            KbAction::Store(key) => {
+                // A full buffer drops the key (a real BIOS beeps)
+                let _ = self.kb_buffer_push(key);
+                0
             }
-            0xE1 | 0x00 | 0xFA | 0xFE | 0xAA | 0xEE | 0xFF => {
-                // Pause prefix, overrun, controller/keyboard responses
-                return;
+            KbAction::CtrlBreak => {
+                let (start, _) = self.kb_buffer_bounds();
+                self.write_word_linear(Self::BDA_KB_BUFFER_HEAD_ADDR, start);
+                self.write_word_linear(Self::BDA_KB_BUFFER_TAIL_ADDR, start);
+                let _ = self.kb_buffer_push(0x0000);
+                let flag = self.mem_read(BDA_BREAK_FLAG);
+                self.mem_write(BDA_BREAK_FLAG, flag | 0x80);
+                1
             }
-            _ => {}
+            KbAction::PrintScreen => 2,
+            KbAction::Reboot => {
+                // Warm boot: POST skips the memory test when 0040:0072h = 1234h
+                self.write_word_linear(0x472, 0x1234);
+                self.cpu.memory.request_reset();
+                0
+            }
+            KbAction::Pause => {
+                // TODO: Pause should hold the CPU inside INT 09h until the
+                // next key is pressed (0040:0018h bit 3). It is ignored.
+                0
+            }
         }
-        let extended = status3 & 0x02 != 0;
-        self.mem_write(BDA_KB_STATUS3, status3 & !0x02);
-        let make = scancode & 0x80 == 0;
-        let code = scancode & 0x7F;
-        let key = if extended {
-            match code {
-                0x1D => SCANCODE_RIGHT_CTRL,
-                0x38 => SCANCODE_RIGHT_ALT,
-                0x2A | 0x36 => return, // fake shifts around extended keys
-                c => c,
-            }
-        } else {
-            code
-        };
-        if make {
-            self.cpu.memory.keyboard.key_press(key);
-        } else {
-            self.cpu.memory.keyboard.key_release(key);
+    }
+
+    /// Keyboard state from the BIOS Data Area
+    fn kb_state(&self) -> crate::bios_keyboard::KbState {
+        use crate::bios_keyboard::*;
+        KbState {
+            flags1: self.mem_read(BDA_FLAGS1),
+            flags2: self.mem_read(BDA_FLAGS2),
+            flags3: self.mem_read(BDA_FLAGS3),
+            alt_input: self.mem_read(BDA_ALT_INPUT),
+            leds: self.mem_read(BDA_LEDS),
         }
-        self.sync_bda_keyboard_buffer();
+    }
+
+    fn set_kb_state(&mut self, st: &crate::bios_keyboard::KbState) {
+        use crate::bios_keyboard::*;
+        self.mem_write(BDA_FLAGS1, st.flags1);
+        self.mem_write(BDA_FLAGS2, st.flags2);
+        self.mem_write(BDA_FLAGS3, st.flags3);
+        self.mem_write(BDA_ALT_INPUT, st.alt_input);
+        self.mem_write(BDA_LEDS, st.leds);
+    }
+
+    fn write_word_linear(&mut self, addr: u32, value: u16) {
+        self.mem_write(addr, value as u8);
+        self.mem_write(addr + 1, (value >> 8) as u8);
+    }
+
+    /// Type-ahead buffer start and end offsets (0040:0080h/0082h), with the
+    /// defaults when they are unset or invalid
+    fn kb_buffer_bounds(&self) -> (u16, u16) {
+        let start = self.read_word_linear(Self::BDA_KB_BUFFER_START_ADDR);
+        let end = self.read_word_linear(Self::BDA_KB_BUFFER_END_ADDR);
+        if start == 0 || end <= start + 2 || start & 1 != 0 || end & 1 != 0 {
+            (
+                Self::BDA_KB_BUFFER_START_OFFSET,
+                Self::BDA_KB_BUFFER_END_OFFSET,
+            )
+        } else {
+            (start, end)
+        }
+    }
+
+    /// Head and tail of the type-ahead buffer, reset to empty if invalid
+    fn kb_buffer_pointers(&mut self) -> (u16, u16) {
+        let (start, end) = self.kb_buffer_bounds();
+        let head = self.read_word_linear(Self::BDA_KB_BUFFER_HEAD_ADDR);
+        let tail = self.read_word_linear(Self::BDA_KB_BUFFER_TAIL_ADDR);
+        let valid = |p: u16| p >= start && p < end && p & 1 == 0;
+        if valid(head) && valid(tail) {
+            (head, tail)
+        } else {
+            self.write_word_linear(Self::BDA_KB_BUFFER_HEAD_ADDR, start);
+            self.write_word_linear(Self::BDA_KB_BUFFER_TAIL_ADDR, start);
+            (start, start)
+        }
+    }
+
+    /// Append a keystroke to the type-ahead buffer. False if it is full.
+    fn kb_buffer_push(&mut self, key: u16) -> bool {
+        let (_, end) = self.kb_buffer_bounds();
+        let (start, _) = self.kb_buffer_bounds();
+        let (head, tail) = self.kb_buffer_pointers();
+        let mut next = tail + 2;
+        if next >= end {
+            next = start;
+        }
+        if next == head {
+            return false;
+        }
+        self.write_word_linear(0x400 + tail as u32, key);
+        self.write_word_linear(Self::BDA_KB_BUFFER_TAIL_ADDR, next);
+        true
+    }
+
+    /// First keystroke in the type-ahead buffer
+    fn kb_buffer_peek(&mut self) -> Option<u16> {
+        let (head, tail) = self.kb_buffer_pointers();
+        (head != tail).then(|| self.read_word_linear(0x400 + head as u32))
+    }
+
+    /// Remove the first keystroke from the type-ahead buffer
+    fn kb_buffer_pop(&mut self) {
+        let (start, end) = self.kb_buffer_bounds();
+        let (head, tail) = self.kb_buffer_pointers();
+        if head != tail {
+            let mut next = head + 2;
+            if next >= end {
+                next = start;
+            }
+            self.write_word_linear(Self::BDA_KB_BUFFER_HEAD_ADDR, next);
+        }
     }
 
     /// Handle INT 10h - BIOS Video Services
@@ -1509,195 +1605,92 @@ impl PcCpu {
     }
 
     /// Handle INT 16h - Keyboard BIOS services
+    ///
+    /// The type-ahead buffer and shift flags live in the BIOS Data Area, so
+    /// programs and keyboard drivers (KEYB) that use them directly see the
+    /// same state as these services.
+    ///
+    /// # Supported Subfunctions (AH register)
+    /// - **00h/10h**: Read keystroke (XT / enhanced form)
+    /// - **01h/11h**: Check for keystroke (XT / enhanced form)
+    /// - **02h/12h**: Get shift flags (/ extended shift flags)
+    /// - **03h**: Set typematic rate (accepted, the host repeats keys)
+    /// - **05h**: Store keystroke in buffer (used by KEYB and macro tools)
+    /// - **09h**: Get keyboard functionality
+    /// - **0Ah**: Get keyboard ID
     #[allow(dead_code)] // Called dynamically based on interrupt number
     fn handle_int16h(&mut self) -> u32 {
         // Skip the INT 16h instruction (2 bytes: 0xCD 0x16)
         // We intercept before CPU executes it, so just advance IP past it
         self.cpu.ip = self.cpu.ip.wrapping_add(2);
 
-        // Synchronize BDA keyboard buffer with internal buffer before processing
-        self.sync_bda_keyboard_buffer();
+        // Keys typed before the keyboard interrupt was available
+        self.drain_host_keyboard_queue();
 
-        // Get function code from AH register
         let ah = ((self.cpu.ax >> 8) & 0xFF) as u8;
-
-        // Enhanced keyboard functions 10h-12h behave like 00h-02h here
         match ah {
-            0x00 | 0x10 => self.int16h_read_keystroke(),
-            0x01 | 0x11 => self.int16h_check_keystroke(),
-            0x02 | 0x12 => self.int16h_get_shift_flags(),
-            _ => {
-                // Unsupported function
+            0x00 => self.int16h_read_keystroke(false),
+            0x10 => self.int16h_read_keystroke(true),
+            0x01 => self.int16h_check_keystroke(false),
+            0x11 => self.int16h_check_keystroke(true),
+            0x02 => {
+                let flags = self.mem_read(crate::bios_keyboard::BDA_FLAGS1);
+                self.cpu.ax = (self.cpu.ax & 0xFFFF_FF00) | flags as u32;
                 51
             }
+            0x12 => {
+                let st = self.kb_state();
+                let ah = crate::bios_keyboard::extended_shift_flags(&st);
+                self.cpu.ax = (self.cpu.ax & 0xFFFF_0000) | (ah as u32) << 8 | st.flags1 as u32;
+                51
+            }
+            0x03 => 51,
+            0x05 => {
+                let ok = self.kb_buffer_push(self.cpu.cx as u16);
+                self.cpu.ax = (self.cpu.ax & 0xFFFF_FF00) | (!ok) as u32;
+                self.set_carry_flag(!ok);
+                51
+            }
+            0x09 => {
+                // Functions 0Ah and 10h-12h are supported
+                self.cpu.ax = (self.cpu.ax & 0xFFFF_FF00) | 0x30;
+                51
+            }
+            0x0A => {
+                // MF-II keyboard with translation
+                self.cpu.bx = (self.cpu.bx & 0xFFFF_0000) | 0x41AB;
+                51
+            }
+            _ => 51,
         }
     }
 
-    /// Synchronize BIOS Data Area keyboard buffer with internal keyboard buffer
-    /// This allows programs to read the keyboard buffer directly from memory (BDA at 0040:001Eh)
-    /// instead of only using INT 16h services
-    fn sync_bda_keyboard_buffer(&mut self) {
-        // BDA keyboard buffer structure:
-        // 0040:001Ah - Buffer head (offset to next character to read)
-        // 0040:001Ch - Buffer tail (offset to next free slot)
-        // 0040:001Eh-003Dh - Circular buffer (16 entries, 2 bytes each: scancode + ASCII)
-        // 0040:0080h - Buffer start pointer (offset value, typically 0x001E)
-        // 0040:0082h - Buffer end pointer (offset value, typically 0x003E)
-
-        // Synchronize keyboard shift flags to BDA
-        // 0040:0017h - Keyboard shift flags (shift/ctrl/alt/lock keys state)
-        // 0040:0097h - Keyboard LED/shift state (dual purpose: mirrors shift flags
-        //              and is also used for LED state management on AT+ keyboards)
-        let shift_flags = self.cpu.memory.keyboard.get_shift_flags();
-        self.mem_write(0x417, shift_flags);
-        self.mem_write(0x497, shift_flags); // Mirror shift flags to 0x497
-
-        // Read current head and tail pointers
-        let mut head_offset = self.mem_read(Self::BDA_KB_BUFFER_HEAD_ADDR) as u16
-            | ((self.mem_read(Self::BDA_KB_BUFFER_HEAD_ADDR + 1) as u16) << 8);
-        let mut tail_offset = self.mem_read(Self::BDA_KB_BUFFER_TAIL_ADDR) as u16
-            | ((self.mem_read(Self::BDA_KB_BUFFER_TAIL_ADDR + 1) as u16) << 8);
-
-        // Read buffer boundaries (or use defaults if not initialized)
-        let buffer_start = {
-            let val = self.mem_read(Self::BDA_KB_BUFFER_START_ADDR) as u16
-                | ((self.mem_read(Self::BDA_KB_BUFFER_START_ADDR + 1) as u16) << 8);
-            if val == 0 {
-                Self::BDA_KB_BUFFER_START_OFFSET
-            } else {
-                val
-            }
-        };
-        let buffer_end = {
-            let val = self.mem_read(Self::BDA_KB_BUFFER_END_ADDR) as u16
-                | ((self.mem_read(Self::BDA_KB_BUFFER_END_ADDR + 1) as u16) << 8);
-            if val == 0 {
-                Self::BDA_KB_BUFFER_END_OFFSET
-            } else {
-                val
-            }
-        };
-
-        // Validate and initialize head/tail if invalid
-        let head_invalid =
-            head_offset < buffer_start || head_offset >= buffer_end || (head_offset & 0x1) != 0;
-        let tail_invalid =
-            tail_offset < buffer_start || tail_offset >= buffer_end || (tail_offset & 0x1) != 0;
-
-        if head_invalid || tail_invalid {
-            // Initialize empty buffer: head = tail = buffer_start
-            head_offset = buffer_start;
-            tail_offset = buffer_start;
-
-            // Write head and tail pointers back to BDA
-            self.mem_write(Self::BDA_KB_BUFFER_HEAD_ADDR, (head_offset & 0xFF) as u8);
-            self.mem_write(
-                Self::BDA_KB_BUFFER_HEAD_ADDR + 1,
-                ((head_offset >> 8) & 0xFF) as u8,
-            );
-            self.mem_write(Self::BDA_KB_BUFFER_TAIL_ADDR, (tail_offset & 0xFF) as u8);
-            self.mem_write(
-                Self::BDA_KB_BUFFER_TAIL_ADDR + 1,
-                ((tail_offset >> 8) & 0xFF) as u8,
-            );
-
-            // Initialize buffer start/end pointers if not set
-            if buffer_start == Self::BDA_KB_BUFFER_START_OFFSET
-                && buffer_end == Self::BDA_KB_BUFFER_END_OFFSET
-            {
-                self.mem_write(Self::BDA_KB_BUFFER_START_ADDR, (buffer_start & 0xFF) as u8);
-                self.mem_write(
-                    Self::BDA_KB_BUFFER_START_ADDR + 1,
-                    ((buffer_start >> 8) & 0xFF) as u8,
-                );
-                self.mem_write(Self::BDA_KB_BUFFER_END_ADDR, (buffer_end & 0xFF) as u8);
-                self.mem_write(
-                    Self::BDA_KB_BUFFER_END_ADDR + 1,
-                    ((buffer_end >> 8) & 0xFF) as u8,
-                );
-            }
-        }
-
-        // Transfer all available keys from internal buffer to BDA buffer
-        // We peek and remove from internal buffer, adding to BDA buffer
-        while let Some(scancode) = self.cpu.memory.keyboard.peek_make_code() {
-            let ascii = self.scancode_to_ascii(scancode);
-
-            // Calculate next tail position
-            let mut new_tail = tail_offset + 2;
-            if new_tail >= buffer_end {
-                new_tail = buffer_start; // Wrap around
-            }
-
-            // Check if buffer is full
-            if new_tail == head_offset {
-                // Buffer full - don't add more keys
-                // In a real BIOS, this might beep
-                break;
-            }
-
-            // Write scancode and ASCII to BDA buffer
-            let addr = 0x400 + tail_offset as u32;
-            self.mem_write(addr, ascii);
-            self.mem_write(addr + 1, scancode);
-
-            // Update tail pointer
-            tail_offset = new_tail;
-            self.mem_write(Self::BDA_KB_BUFFER_TAIL_ADDR, (tail_offset & 0xFF) as u8);
-            self.mem_write(
-                Self::BDA_KB_BUFFER_TAIL_ADDR + 1,
-                ((tail_offset >> 8) & 0xFF) as u8,
-            );
-
-            // Remove from internal buffer now that it's in BDA
-            self.cpu.memory.keyboard.read_scancode();
-
-            emu_core::logging::log(LogCategory::Interrupts, LogLevel::Trace, || {
-                format!(
-                    "BDA KB Buffer: Added scancode=0x{:02X} ascii=0x{:02X} at offset 0x{:04X}",
-                    scancode,
-                    ascii,
-                    tail_offset.wrapping_sub(2)
-                )
-            });
+    /// Run scan code bytes queued while no keyboard interrupt could be
+    /// delivered (before boot) through the INT 09h translation
+    fn drain_host_keyboard_queue(&mut self) {
+        while let Some(byte) = self.cpu.memory.keyboard.pop() {
+            // Ctrl+Break / Print Screen need the ROM handler; dropped here
+            let _ = self.bios_keyboard_irq(byte);
         }
     }
 
-    /// INT 16h, AH=00h: Read keystroke (blocking)
-    fn int16h_read_keystroke(&mut self) -> u32 {
-        // Returns: AH = scan code, AL = ASCII character
-        // Note: In a real BIOS, this would block until a key is available
-        // We emulate blocking by halting the CPU until keyboard input arrives
-
-        // Read from BDA keyboard buffer
-        // Read current head and tail pointers
-        let head_offset = self.mem_read(Self::BDA_KB_BUFFER_HEAD_ADDR) as u16
-            | ((self.mem_read(Self::BDA_KB_BUFFER_HEAD_ADDR + 1) as u16) << 8);
-        let tail_offset = self.mem_read(Self::BDA_KB_BUFFER_TAIL_ADDR) as u16
-            | ((self.mem_read(Self::BDA_KB_BUFFER_TAIL_ADDR + 1) as u16) << 8);
-
-        // Read buffer boundaries
-        let buffer_start = {
-            let val = self.mem_read(Self::BDA_KB_BUFFER_START_ADDR) as u16
-                | ((self.mem_read(Self::BDA_KB_BUFFER_START_ADDR + 1) as u16) << 8);
-            if val == 0 {
-                Self::BDA_KB_BUFFER_START_OFFSET
-            } else {
-                val
+    /// Next keystroke as INT 16h function `enhanced` (10h/11h) or 00h/01h
+    /// sees it, discarding keystrokes that function cannot return
+    fn int16h_next_keystroke(&mut self, enhanced: bool) -> Option<u16> {
+        use crate::bios_keyboard::{int16h_view, KeystrokeView};
+        self.drain_host_keyboard_queue();
+        while let Some(key) = self.kb_buffer_peek() {
+            match int16h_view(key, enhanced) {
+                KeystrokeView::Return(k) => return Some(k),
+                KeystrokeView::Discard => self.kb_buffer_pop(),
             }
-        };
-        let buffer_end = {
-            let val = self.mem_read(Self::BDA_KB_BUFFER_END_ADDR) as u16
-                | ((self.mem_read(Self::BDA_KB_BUFFER_END_ADDR + 1) as u16) << 8);
-            if val == 0 {
-                Self::BDA_KB_BUFFER_END_OFFSET
-            } else {
-                val
-            }
-        };
+        }
+        None
+    }
 
-        // Check if buffer is empty
-        if head_offset == tail_offset {
+    /// INT 16h, AH=00h/10h: Read keystroke (blocking)
+    fn int16h_read_keystroke(&mut self, enhanced: bool) -> u32 {
+        let Some(key) = self.int16h_next_keystroke(enhanced) else {
             // No key yet: re-execute the call after waking up. From the
             // ROM stub the BIOS waits like a real one (STI; HLT) so IRQ 1
             // can fill the buffer; the inline fallback waits for the host.
@@ -1709,87 +1702,30 @@ impl PcCpu {
                 self.cpu.set_halted(true);
             }
             return 51;
-        }
-
-        // Read scancode and ASCII from buffer
-        let addr = 0x400 + head_offset as u32;
-        let ascii = self.mem_read(addr);
-        let scancode = self.mem_read(addr + 1);
-
-        // Advance head pointer
-        let mut new_head = head_offset + 2;
-        if new_head >= buffer_end {
-            new_head = buffer_start; // Wrap around
-        }
-        self.mem_write(Self::BDA_KB_BUFFER_HEAD_ADDR, (new_head & 0xFF) as u8);
-        self.mem_write(
-            Self::BDA_KB_BUFFER_HEAD_ADDR + 1,
-            ((new_head >> 8) & 0xFF) as u8,
-        );
-
-        // Log at trace level for debugging
+        };
+        self.kb_buffer_pop();
         log(LogCategory::Interrupts, LogLevel::Trace, || {
-            format!(
-                "INT 16h AH=00h: Read scancode=0x{:02X} ascii=0x{:02X} '{}'",
-                scancode,
-                ascii,
-                if (0x20..0x7F).contains(&ascii) {
-                    ascii as char
-                } else {
-                    '?'
-                }
-            )
+            format!("INT 16h: read keystroke {:04X}", key)
         });
-
-        // AH = scan code, AL = ASCII character
-        self.cpu.ax = ((scancode as u32) << 8) | (ascii as u32);
-
-        // Ensure CPU is not halted when we return a key
+        // AH = scan code, AL = character
+        self.cpu.ax = (self.cpu.ax & 0xFFFF_0000) | key as u32;
         self.cpu.set_halted(false);
         51
     }
 
-    /// INT 16h, AH=01h: Check for keystroke (non-blocking)
-    fn int16h_check_keystroke(&mut self) -> u32 {
-        // Returns: ZF = 1 if no key available, ZF = 0 if key available
-        // If key available: AH = scan code, AL = ASCII character
-
-        // Read from BDA keyboard buffer
-        // Read current head and tail pointers
-        let head_offset = self.mem_read(Self::BDA_KB_BUFFER_HEAD_ADDR) as u16
-            | ((self.mem_read(Self::BDA_KB_BUFFER_HEAD_ADDR + 1) as u16) << 8);
-        let tail_offset = self.mem_read(Self::BDA_KB_BUFFER_TAIL_ADDR) as u16
-            | ((self.mem_read(Self::BDA_KB_BUFFER_TAIL_ADDR + 1) as u16) << 8);
-
-        // Check if buffer is empty
-        if head_offset == tail_offset {
-            // No keys available
-            self.set_zero_flag(true); // ZF = 1 (no key)
-            self.cpu.ax = 0x0000u32;
-        } else {
-            // Key available - peek at it (don't remove from buffer)
-            let addr = 0x400 + head_offset as u32;
-            let ascii = self.mem_read(addr);
-            let scancode = self.mem_read(addr + 1);
-
-            // Set ZF = 0 (key available)
-            self.set_zero_flag(false);
-
-            // AH = scan code, AL = ASCII character
-            self.cpu.ax = ((scancode as u32) << 8) | (ascii as u32);
+    /// INT 16h, AH=01h/11h: Check for keystroke (non-blocking)
+    fn int16h_check_keystroke(&mut self, enhanced: bool) -> u32 {
+        // ZF = 1 if no key is available, else ZF = 0 and AX = keystroke
+        match self.int16h_next_keystroke(enhanced) {
+            Some(key) => {
+                self.set_zero_flag(false);
+                self.cpu.ax = (self.cpu.ax & 0xFFFF_0000) | key as u32;
+            }
+            None => {
+                self.set_zero_flag(true);
+                self.cpu.ax &= 0xFFFF_0000;
+            }
         }
-
-        51
-    }
-
-    /// INT 16h, AH=02h: Get shift flags
-    fn int16h_get_shift_flags(&mut self) -> u32 {
-        // Returns: AL = shift flags
-        // Bit 0 = right shift, Bit 1 = left shift
-        // Bit 2 = Ctrl, Bit 3 = Alt
-        // Bit 4 = Scroll Lock, Bit 5 = Num Lock, Bit 6 = Caps Lock, Bit 7 = Insert
-        let flags = self.cpu.memory.keyboard.get_shift_flags();
-        self.cpu.ax = (self.cpu.ax & 0xFF00) | (flags as u32);
         51
     }
 
@@ -1864,7 +1800,7 @@ impl PcCpu {
 
         // Call INT 16h AH=00h (read keystroke) to get character
         self.cpu.ax = 0x0000u32; // AH=00h
-        self.int16h_read_keystroke();
+        self.int16h_read_keystroke(false);
 
         // Get the ASCII character from AL (INT 16h returns scancode in AH, ASCII in AL)
         let ascii = (self.cpu.ax & 0xFF) as u8;
@@ -1901,7 +1837,7 @@ impl PcCpu {
             // Read character - use INT 16h AH=01h to check for keystroke
             let saved_ax = self.cpu.ax;
             self.cpu.ax = 0x0100u32; // AH=01h (check keystroke)
-            self.int16h_check_keystroke();
+            self.int16h_check_keystroke(false);
 
             // Check zero flag to see if key is available
             let key_available = (self.cpu.flags & 0x0040) == 0; // ZF=0 means key available
@@ -1909,7 +1845,7 @@ impl PcCpu {
             if key_available {
                 // Key is available - read it with INT 16h AH=00h
                 self.cpu.ax = 0x0000u32; // AH=00h (read keystroke)
-                self.int16h_read_keystroke();
+                self.int16h_read_keystroke(false);
 
                 // Get ASCII character from AL
                 let ascii = (self.cpu.ax & 0xFF) as u8;
@@ -1945,7 +1881,7 @@ impl PcCpu {
 
         // Call INT 16h AH=00h (read keystroke) to get character
         self.cpu.ax = 0x0000u32; // AH=00h
-        self.int16h_read_keystroke();
+        self.int16h_read_keystroke(false);
 
         // Get the ASCII character from AL
         let ascii = (self.cpu.ax & 0xFF) as u8;
@@ -1968,7 +1904,7 @@ impl PcCpu {
 
         // Call INT 16h AH=00h (read keystroke) to get character
         self.cpu.ax = 0x0000u32; // AH=00h
-        self.int16h_read_keystroke();
+        self.int16h_read_keystroke(false);
 
         // Get the ASCII character from AL
         let ascii = (self.cpu.ax & 0xFF) as u8;
@@ -2038,7 +1974,7 @@ impl PcCpu {
 
         // Call INT 16h AH=01h (check keystroke)
         self.cpu.ax = 0x0100u32; // AH=01h
-        self.int16h_check_keystroke();
+        self.int16h_check_keystroke(false);
 
         // Check zero flag to see if key is available
         let key_available = (self.cpu.flags & 0x0040) == 0; // ZF=0 means key available
@@ -5495,261 +5431,6 @@ impl PcCpu {
             );
         }
     }
-
-    /// Convert PC scancode to ASCII character
-    /// Handles Ctrl, Shift, and Alt modifiers
-    fn scancode_to_ascii(&self, scancode: u8) -> u8 {
-        use crate::keyboard::*;
-
-        // Extended ASCII character constants for AltGr combinations
-        const SECTION_SIGN: u8 = 0xA7; // §
-        const CENT_SIGN: u8 = 0xA2; // ¢
-        const AE_LIGATURE: u8 = 0xE6; // æ
-
-        // Skip break codes (high bit set)
-        if scancode & 0x80 != 0 {
-            return 0;
-        }
-
-        // Check modifier states
-        let ctrl_pressed = self.cpu.memory.keyboard.is_ctrl_pressed();
-        let shift_pressed = self.cpu.memory.keyboard.is_shift_pressed();
-        let altgr_pressed = self.cpu.memory.keyboard.is_altgr_pressed();
-
-        // Handle Ctrl+key combinations for letters (generate control characters)
-        if ctrl_pressed {
-            match scancode {
-                SCANCODE_A => return 0x01, // Ctrl+A
-                SCANCODE_B => return 0x02, // Ctrl+B
-                SCANCODE_C => return 0x03, // Ctrl+C (break)
-                SCANCODE_D => return 0x04, // Ctrl+D
-                SCANCODE_E => return 0x05, // Ctrl+E
-                SCANCODE_F => return 0x06, // Ctrl+F
-                SCANCODE_G => return 0x07, // Ctrl+G (bell)
-                SCANCODE_H => return 0x08, // Ctrl+H (backspace)
-                SCANCODE_I => return 0x09, // Ctrl+I (tab)
-                SCANCODE_J => return 0x0A, // Ctrl+J (line feed)
-                SCANCODE_K => return 0x0B, // Ctrl+K
-                SCANCODE_L => return 0x0C, // Ctrl+L (form feed)
-                SCANCODE_M => return 0x0D, // Ctrl+M (carriage return)
-                SCANCODE_N => return 0x0E, // Ctrl+N
-                SCANCODE_O => return 0x0F, // Ctrl+O
-                SCANCODE_P => return 0x10, // Ctrl+P
-                SCANCODE_Q => return 0x11, // Ctrl+Q
-                SCANCODE_R => return 0x12, // Ctrl+R
-                SCANCODE_S => return 0x13, // Ctrl+S
-                SCANCODE_T => return 0x14, // Ctrl+T
-                SCANCODE_U => return 0x15, // Ctrl+U
-                SCANCODE_V => return 0x16, // Ctrl+V
-                SCANCODE_W => return 0x17, // Ctrl+W
-                SCANCODE_X => return 0x18, // Ctrl+X
-                SCANCODE_Y => return 0x19, // Ctrl+Y
-                SCANCODE_Z => return 0x1A, // Ctrl+Z (suspend)
-                _ => {}
-            }
-        }
-
-        // Handle AltGr combinations (for international characters)
-        // Common US International keyboard layout
-        if altgr_pressed {
-            match scancode {
-                SCANCODE_2 => return b'@',
-                SCANCODE_3 => return b'#',
-                SCANCODE_4 => return b'$',
-                SCANCODE_5 => return SECTION_SIGN, // § (section sign)
-                SCANCODE_7 => return b'{',
-                SCANCODE_8 => return b'[',
-                SCANCODE_9 => return b']',
-                SCANCODE_0 => return b'}',
-                SCANCODE_EQUALS => return b'\\',
-                SCANCODE_Q => return AE_LIGATURE, // æ (ae ligature)
-                SCANCODE_E => return CENT_SIGN,   // ¢ (cent sign)
-                SCANCODE_BACKSLASH => return b'|',
-                _ => {}
-            }
-        }
-
-        // Handle letters with Shift modifier
-        if shift_pressed {
-            match scancode {
-                SCANCODE_A => return b'A',
-                SCANCODE_B => return b'B',
-                SCANCODE_C => return b'C',
-                SCANCODE_D => return b'D',
-                SCANCODE_E => return b'E',
-                SCANCODE_F => return b'F',
-                SCANCODE_G => return b'G',
-                SCANCODE_H => return b'H',
-                SCANCODE_I => return b'I',
-                SCANCODE_J => return b'J',
-                SCANCODE_K => return b'K',
-                SCANCODE_L => return b'L',
-                SCANCODE_M => return b'M',
-                SCANCODE_N => return b'N',
-                SCANCODE_O => return b'O',
-                SCANCODE_P => return b'P',
-                SCANCODE_Q => return b'Q',
-                SCANCODE_R => return b'R',
-                SCANCODE_S => return b'S',
-                SCANCODE_T => return b'T',
-                SCANCODE_U => return b'U',
-                SCANCODE_V => return b'V',
-                SCANCODE_W => return b'W',
-                SCANCODE_X => return b'X',
-                SCANCODE_Y => return b'Y',
-                SCANCODE_Z => return b'Z',
-                // Shifted number keys
-                SCANCODE_0 => return b')',
-                SCANCODE_1 => return b'!',
-                SCANCODE_2 => return b'@',
-                SCANCODE_3 => return b'#',
-                SCANCODE_4 => return b'$',
-                SCANCODE_5 => return b'%',
-                SCANCODE_6 => return b'^',
-                SCANCODE_7 => return b'&',
-                SCANCODE_8 => return b'*',
-                SCANCODE_9 => return b'(',
-                // Shifted punctuation
-                SCANCODE_COMMA => return b'<',
-                SCANCODE_PERIOD => return b'>',
-                SCANCODE_SLASH => return b'?',
-                SCANCODE_SEMICOLON => return b':',
-                SCANCODE_APOSTROPHE => return b'"',
-                SCANCODE_LEFT_BRACKET => return b'{',
-                SCANCODE_RIGHT_BRACKET => return b'}',
-                SCANCODE_BACKSLASH => return b'|',
-                SCANCODE_MINUS => return b'_',
-                SCANCODE_EQUALS => return b'+',
-                SCANCODE_BACKTICK => return b'~',
-                _ => {}
-            }
-        }
-
-        // Normal character mapping (without modifiers)
-        match scancode {
-            SCANCODE_A => b'a',
-            SCANCODE_B => b'b',
-            SCANCODE_C => b'c',
-            SCANCODE_D => b'd',
-            SCANCODE_E => b'e',
-            SCANCODE_F => b'f',
-            SCANCODE_G => b'g',
-            SCANCODE_H => b'h',
-            SCANCODE_I => b'i',
-            SCANCODE_J => b'j',
-            SCANCODE_K => b'k',
-            SCANCODE_L => b'l',
-            SCANCODE_M => b'm',
-            SCANCODE_N => b'n',
-            SCANCODE_O => b'o',
-            SCANCODE_P => b'p',
-            SCANCODE_Q => b'q',
-            SCANCODE_R => b'r',
-            SCANCODE_S => b's',
-            SCANCODE_T => b't',
-            SCANCODE_U => b'u',
-            SCANCODE_V => b'v',
-            SCANCODE_W => b'w',
-            SCANCODE_X => b'x',
-            SCANCODE_Y => b'y',
-            SCANCODE_Z => b'z',
-            SCANCODE_0 => b'0',
-            SCANCODE_1 => b'1',
-            SCANCODE_2 => b'2',
-            SCANCODE_3 => b'3',
-            SCANCODE_4 => b'4',
-            SCANCODE_5 => b'5',
-            SCANCODE_6 => b'6',
-            SCANCODE_7 => b'7',
-            SCANCODE_8 => b'8',
-            SCANCODE_9 => b'9',
-            SCANCODE_SPACE => b' ',
-            SCANCODE_ENTER => b'\r', // Carriage return (0x0D) - DOS expects CR not LF
-            SCANCODE_BACKSPACE => 0x08,
-            SCANCODE_TAB => b'\t',
-            SCANCODE_ESC => 0x1B,
-            SCANCODE_COMMA => b',',
-            SCANCODE_PERIOD => b'.',
-            SCANCODE_SLASH => b'/',
-            SCANCODE_SEMICOLON => b';',
-            SCANCODE_APOSTROPHE => b'\'',
-            SCANCODE_LEFT_BRACKET => b'[',
-            SCANCODE_RIGHT_BRACKET => b']',
-            SCANCODE_BACKSLASH => b'\\',
-            SCANCODE_MINUS => b'-',
-            SCANCODE_EQUALS => b'=',
-            SCANCODE_BACKTICK => b'`',
-            _ => 0, // No ASCII equivalent
-        }
-    }
-}
-
-/// Convert PC scancode to ASCII character (simplified mapping)
-/// This is kept for compatibility but should not be used internally
-#[allow(dead_code)]
-fn scancode_to_ascii(scancode: u8) -> u8 {
-    use crate::keyboard::*;
-
-    // Skip break codes (high bit set)
-    if scancode & 0x80 != 0 {
-        return 0;
-    }
-
-    match scancode {
-        SCANCODE_A => b'a',
-        SCANCODE_B => b'b',
-        SCANCODE_C => b'c',
-        SCANCODE_D => b'd',
-        SCANCODE_E => b'e',
-        SCANCODE_F => b'f',
-        SCANCODE_G => b'g',
-        SCANCODE_H => b'h',
-        SCANCODE_I => b'i',
-        SCANCODE_J => b'j',
-        SCANCODE_K => b'k',
-        SCANCODE_L => b'l',
-        SCANCODE_M => b'm',
-        SCANCODE_N => b'n',
-        SCANCODE_O => b'o',
-        SCANCODE_P => b'p',
-        SCANCODE_Q => b'q',
-        SCANCODE_R => b'r',
-        SCANCODE_S => b's',
-        SCANCODE_T => b't',
-        SCANCODE_U => b'u',
-        SCANCODE_V => b'v',
-        SCANCODE_W => b'w',
-        SCANCODE_X => b'x',
-        SCANCODE_Y => b'y',
-        SCANCODE_Z => b'z',
-        SCANCODE_0 => b'0',
-        SCANCODE_1 => b'1',
-        SCANCODE_2 => b'2',
-        SCANCODE_3 => b'3',
-        SCANCODE_4 => b'4',
-        SCANCODE_5 => b'5',
-        SCANCODE_6 => b'6',
-        SCANCODE_7 => b'7',
-        SCANCODE_8 => b'8',
-        SCANCODE_9 => b'9',
-        SCANCODE_SPACE => b' ',
-        SCANCODE_ENTER => b'\r', // Carriage return (0x0D) - DOS expects CR not LF
-        SCANCODE_BACKSPACE => 0x08,
-        SCANCODE_TAB => b'\t',
-        SCANCODE_ESC => 0x1B,
-        SCANCODE_COMMA => b',',
-        SCANCODE_PERIOD => b'.',
-        SCANCODE_SLASH => b'/',
-        SCANCODE_SEMICOLON => b';',
-        SCANCODE_APOSTROPHE => b'\'',
-        SCANCODE_LEFT_BRACKET => b'[',
-        SCANCODE_RIGHT_BRACKET => b']',
-        SCANCODE_BACKSLASH => b'\\',
-        SCANCODE_MINUS => b'-',
-        SCANCODE_EQUALS => b'=',
-        SCANCODE_BACKTICK => b'`',
-        _ => 0, // No ASCII equivalent
-    }
 }
 
 /// CPU register state for save/load
@@ -8002,38 +7683,47 @@ mod tests {
         assert_eq!(cpu.cpu.bx, 0x8000, "BX should remain unchanged");
     }
 
+    /// Type keys into the host queue and collect what INT 16h AH=10h returns
+    fn typed_keystrokes(cpu: &mut PcCpu, keys: &[(u8, bool)]) -> Vec<u16> {
+        for &(code, pressed) in keys {
+            if pressed {
+                cpu.cpu.memory.keyboard.key_press(code);
+            } else {
+                cpu.cpu.memory.keyboard.key_release(code);
+            }
+        }
+        let mut out = Vec::new();
+        while let Some(k) = cpu.int16h_next_keystroke(true) {
+            cpu.kb_buffer_pop();
+            out.push(k);
+        }
+        out
+    }
+
     #[test]
     fn test_keyboard_shift_modifier() {
         use crate::keyboard::*;
 
         let bus = PcBus::new();
         let mut cpu = PcCpu::new(bus);
+        cpu.init_bda();
 
-        // Test lowercase 'a' without shift
-        cpu.cpu.memory.keyboard.key_press(SCANCODE_A);
-        let ascii = cpu.scancode_to_ascii(SCANCODE_A);
-        assert_eq!(ascii, b'a', "Without shift, 'a' should be lowercase");
-
-        // Test uppercase 'A' with shift
-        cpu.cpu.memory.keyboard.key_press(SCANCODE_LEFT_SHIFT);
-        cpu.cpu.memory.keyboard.key_press(SCANCODE_A);
-        let ascii = cpu.scancode_to_ascii(SCANCODE_A);
-        assert_eq!(ascii, b'A', "With shift, 'a' should be uppercase 'A'");
-        cpu.cpu.memory.keyboard.key_release(SCANCODE_A);
-        cpu.cpu.memory.keyboard.key_release(SCANCODE_LEFT_SHIFT);
-
-        // Test Shift+1 = !
-        cpu.cpu.memory.keyboard.key_press(SCANCODE_LEFT_SHIFT);
-        cpu.cpu.memory.keyboard.key_press(SCANCODE_1);
-        let ascii = cpu.scancode_to_ascii(SCANCODE_1);
-        assert_eq!(ascii, b'!', "Shift+1 should produce '!'");
-        cpu.cpu.memory.keyboard.key_release(SCANCODE_1);
-        cpu.cpu.memory.keyboard.key_release(SCANCODE_LEFT_SHIFT);
-
-        // Test plain '1' without shift
-        cpu.cpu.memory.keyboard.key_press(SCANCODE_1);
-        let ascii = cpu.scancode_to_ascii(SCANCODE_1);
-        assert_eq!(ascii, b'1', "Without shift, '1' should be '1'");
+        let keys = typed_keystrokes(
+            &mut cpu,
+            &[
+                (SCANCODE_A, true),
+                (SCANCODE_A, false),
+                (SCANCODE_LEFT_SHIFT, true),
+                (SCANCODE_A, true),
+                (SCANCODE_A, false),
+                (SCANCODE_1, true),
+                (SCANCODE_1, false),
+                (SCANCODE_LEFT_SHIFT, false),
+                (SCANCODE_1, true),
+            ],
+        );
+        assert_eq!(keys, [0x1E61, 0x1E41, 0x0221, 0x0231]);
+        assert_eq!(cpu.mem_read(0x417) & 0x03, 0, "Shift must be released");
     }
 
     #[test]
@@ -8042,56 +7732,70 @@ mod tests {
 
         let bus = PcBus::new();
         let mut cpu = PcCpu::new(bus);
+        cpu.init_bda();
 
-        // Test all shifted number keys
-        cpu.cpu.memory.keyboard.key_press(SCANCODE_LEFT_SHIFT);
-
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_1), b'!');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_2), b'@');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_3), b'#');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_4), b'$');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_5), b'%');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_6), b'^');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_7), b'&');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_8), b'*');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_9), b'(');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_0), b')');
-
-        // Test shifted punctuation
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_MINUS), b'_');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_EQUALS), b'+');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_SEMICOLON), b':');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_APOSTROPHE), b'"');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_COMMA), b'<');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_PERIOD), b'>');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_SLASH), b'?');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_BACKTICK), b'~');
-
-        cpu.cpu.memory.keyboard.key_release(SCANCODE_LEFT_SHIFT);
+        let codes = [
+            SCANCODE_1,
+            SCANCODE_2,
+            SCANCODE_3,
+            SCANCODE_4,
+            SCANCODE_5,
+            SCANCODE_6,
+            SCANCODE_7,
+            SCANCODE_8,
+            SCANCODE_9,
+            SCANCODE_0,
+            SCANCODE_MINUS,
+            SCANCODE_EQUALS,
+            SCANCODE_SEMICOLON,
+            SCANCODE_APOSTROPHE,
+            SCANCODE_COMMA,
+            SCANCODE_PERIOD,
+            SCANCODE_SLASH,
+            SCANCODE_BACKTICK,
+        ];
+        let mut seq = vec![(SCANCODE_LEFT_SHIFT, true)];
+        for &c in &codes {
+            seq.push((c, true));
+            seq.push((c, false));
+        }
+        // The type-ahead buffer holds 15 keystrokes: read it in two halves
+        let mut keys = typed_keystrokes(&mut cpu, &seq[..19]);
+        keys.extend(typed_keystrokes(&mut cpu, &seq[19..]));
+        let chars: Vec<u8> = keys.iter().map(|k| *k as u8).collect();
+        assert_eq!(chars, b"!@#$%^&*()_+:\"<>?~");
     }
 
     #[test]
-    fn test_keyboard_altgr_modifier() {
+    fn test_keyboard_int16h_store_and_extended_keys() {
         use crate::keyboard::*;
 
         let bus = PcBus::new();
         let mut cpu = PcCpu::new(bus);
+        cpu.init_bda();
 
-        // Test AltGr+2 = @
+        // INT 16h AH=05h stores keystrokes, as KEYB does for national characters
+        assert!(cpu.kb_buffer_push(0x1A86)); // a-ring on the Swedish [ key
+                                             // Right Alt is Alt for the BIOS (national AltGr is KEYB's business)
         cpu.cpu.memory.keyboard.key_press(SCANCODE_RIGHT_ALT);
         cpu.cpu.memory.keyboard.key_press(SCANCODE_2);
-        let ascii = cpu.scancode_to_ascii(SCANCODE_2);
-        assert_eq!(ascii, b'@', "AltGr+2 should produce '@'");
-        cpu.cpu.memory.keyboard.key_release(SCANCODE_2);
+        assert_eq!(cpu.int16h_next_keystroke(false), Some(0x1A86));
+        cpu.kb_buffer_pop();
+        assert_eq!(cpu.int16h_next_keystroke(false), Some(0x7900));
+        cpu.kb_buffer_pop();
+        assert_eq!(cpu.mem_read(0x417) & 0x08, 0x08);
+        assert_eq!(cpu.mem_read(0x496) & 0x08, 0x08, "Right Alt flag");
+        // F11 is invisible to AH=00h/01h and visible to AH=10h/11h
         cpu.cpu.memory.keyboard.key_release(SCANCODE_RIGHT_ALT);
-
-        // Test AltGr+7 = {
-        cpu.cpu.memory.keyboard.key_press(SCANCODE_RIGHT_ALT);
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_7), b'{');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_8), b'[');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_9), b']');
-        assert_eq!(cpu.scancode_to_ascii(SCANCODE_0), b'}');
-        cpu.cpu.memory.keyboard.key_release(SCANCODE_RIGHT_ALT);
+        cpu.cpu.memory.keyboard.push(0x57);
+        cpu.cpu.memory.keyboard.push(0x1E);
+        assert_eq!(cpu.int16h_next_keystroke(false), Some(0x1E61));
+        // Fill the buffer: 15 keystrokes fit in the 16-entry ring
+        cpu.kb_buffer_pop();
+        for i in 0..15 {
+            assert!(cpu.kb_buffer_push(0x1E61 + i), "slot {}", i);
+        }
+        assert!(!cpu.kb_buffer_push(0x1E61));
     }
 
     #[test]
