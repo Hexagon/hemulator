@@ -98,7 +98,10 @@ fn flat32_with(setup: impl FnOnce(&mut Cpu8086<Mem>), code: &[u8]) -> Cpu8086<Me
         (HANDLER >> 16) as u8,
         (HANDLER >> 24) as u8,
     ];
-    cpu.memory.load(IDT + 14 * 8, &pf);
+    // #UD (6), #NM (7) and #PF (14) all go to the HLT at HANDLER
+    for v in [6u32, 7, 14] {
+        cpu.memory.load(IDT + v * 8, &pf);
+    }
     // Real-mode stub: LGDT, LIDT, set PE, JMP FAR 08:00010000
     cpu.memory.load(
         0x7C00,
@@ -390,4 +393,67 @@ fn sixteen_bit_data_segment_keeps_16_bit_stack() {
     assert!(!cpu.stack32());
     assert_eq!(cpu.sp & 0xFFFF, 0xFFFA);
     assert_eq!(cpu.memory.r32(0x4_0000 + 0xFFFA), 0x7E);
+}
+
+#[test]
+fn esc_consumes_its_memory_operand() {
+    // No FPU and CR0.EM clear: FLD dword [disp32] does nothing, but the
+    // displacement must be skipped
+    let cpu = flat32(&[
+        0xD9, 0x05, 0x00, 0x00, 0x02, 0x00, // fld dword [20000h]
+        0xDD, 0x5C, 0x24, 0x08, // fstp qword [esp+8]
+        0xB9, 0x07, 0x00, 0x00, 0x00, // mov ecx,7
+    ]);
+    assert_eq!(cpu.cx, 7);
+    assert_eq!(cpu.ip, CODE + 16 + 15 + 1);
+}
+
+#[test]
+fn esc_with_em_raises_device_not_available() {
+    let cpu = flat32(&[
+        0x0F, 0x20, 0xC0, // mov eax,cr0
+        0x0C, 0x04, // or al,4 (EM)
+        0x0F, 0x22, 0xC0, // mov cr0,eax
+        0xD9, 0x05, 0x00, 0x00, 0x02, 0x00, // fld dword [20000h] -> #NM
+    ]);
+    assert_eq!(cpu.ip, HANDLER + 1);
+    assert_eq!(
+        cpu.memory.r32(cpu.sp),
+        CODE + 16 + 8,
+        "fault EIP is the ESC"
+    );
+}
+
+#[test]
+fn wait_with_mp_and_ts_raises_device_not_available() {
+    let cpu = flat32(&[
+        0x0F, 0x20, 0xC0, // mov eax,cr0
+        0x0C, 0x0A, // or al,0Ah (MP, TS)
+        0x0F, 0x22, 0xC0, // mov cr0,eax
+        0x9B, // wait -> #NM
+    ]);
+    assert_eq!(cpu.ip, HANDLER + 1);
+    assert_eq!(cpu.memory.r32(cpu.sp), CODE + 16 + 8);
+}
+
+#[test]
+fn cpuid_is_undefined_before_the_pentium() {
+    let cpu = flat32(&[0x0F, 0xA2]);
+    assert_eq!(cpu.ip, HANDLER + 1);
+    assert_eq!(cpu.memory.r32(cpu.sp), CODE + 16);
+}
+
+#[test]
+fn popfd_sets_ac_on_486_but_not_id() {
+    let cpu = flat32(&[
+        0x9C, // pushfd
+        0x58, // pop eax
+        0x0D, 0x00, 0x00, 0x24, 0x00, // or eax,240000h (ID, AC)
+        0x50, // push eax
+        0x9D, // popfd
+        0x9C, // pushfd
+        0x5B, // pop ebx
+    ]);
+    assert_ne!(cpu.bx & 0x4_0000, 0, "AC settable on a 486");
+    assert_eq!(cpu.bx & 0x20_0000, 0, "no ID bit (no CPUID)");
 }

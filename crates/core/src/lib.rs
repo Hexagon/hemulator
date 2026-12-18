@@ -24,6 +24,8 @@ pub mod disasm_lr35902;
 pub mod disasm_mips_r3000a;
 pub mod disasm_mips_r4300i;
 pub mod disasm_z80;
+pub mod dma_8237;
+pub mod fdc_82077;
 pub mod graphics;
 pub mod instruction_tracer;
 pub mod kbc_8042;

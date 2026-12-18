@@ -447,8 +447,9 @@ fn test_popf_32bit_with_override() {
     // Verify SP incremented by 4
     assert_eq!(cpu.sp, 0x0100, "SP should be incremented by 4");
 
-    // Verify 32-bit flags value was popped from stack
-    assert_eq!(cpu.flags, 0x12345678, "Full 32-bit EFLAGS should be popped");
+    // The defined EFLAGS bits are popped; VM/RF are never loaded by POPFD
+    // and a 386 has no AC or ID bit, so 0x12345678 gives 0x5652
+    assert_eq!(cpu.flags, 0x0000_5652, "32-bit EFLAGS should be popped");
 }
 
 /// Test 32-bit CALL with operand size override

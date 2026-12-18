@@ -51,6 +51,7 @@ pub(crate) const SEG_GS: usize = 5;
 
 /// Exception vectors
 pub(crate) const EXC_UD: u8 = 6;
+pub(crate) const EXC_NM: u8 = 7;
 pub(crate) const EXC_DF: u8 = 8;
 pub(crate) const EXC_TS: u8 = 10;
 pub(crate) const EXC_NP: u8 = 11;
@@ -1297,6 +1298,14 @@ impl<M: Memory8086> Cpu8086<M> {
     pub(crate) fn write_flags_popf(&mut self, value: u32, op32: bool) {
         let mut mask: u32 = if op32 { 0x0024_7FD5 } else { 0x7FD5 };
         mask &= !(FLAG_VM | FLAG_RF);
+        // AC exists from the 486, ID (CPUID present) from the Pentium; the
+        // bits stay clear on older CPUs, which is how software tells them apart
+        if !self.model.supports_80486_instructions() {
+            mask &= !0x0004_0000;
+        }
+        if !self.model.supports_pentium_instructions() {
+            mask &= !0x0020_0000;
+        }
         if self.in_protected_mode() {
             if self.cpl() > 0 {
                 mask &= !FLAG_IOPL;
