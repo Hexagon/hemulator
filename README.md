@@ -6,6 +6,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 
 - 🎮 **Multiple Systems**: 17 emulated platforms — see [System Status](#system-status) for details
 - 💾 **Save States**: 5 slots per game with menu-based save/load (Ctrl+1-5 / Ctrl+Shift+1-5)
+- 🕹️ **Gamepads**: Xbox, PlayStation, Switch and other SDL GameController pads for up to 4 players, analog sticks included; remap keys and buttons per system in View → Input Configuration
 - ⚙️ **Persistent Settings**: Customizable controls, window scaling, and project files
 - 🖥️ **Cross-Platform GUI**: Built with SDL2 for Windows, Linux, and macOS
 - 🎨 **CRT Filters**: Software and OpenGL-accelerated shader-based effects (scanlines, phosphor, full CRT)
@@ -30,7 +31,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **Atari 5200** | 🚧 In Development | 6502C CPU, ANTIC, GTIA, POKEY; early development |
 | **C64** | 🚧 In Development | 6510 CPU, VIC-II, SID 3-voice audio, CIA timers; PRG loading |
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612 FM audio, SN76489 PSG; early development |
-| **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio |
+| **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio; Super FX (GSU) passes krom's GSU tests (not yet tried with commercial games) |
 | **N64** | 🚧 In Development | LLE CPU/RSP/pixel-accurate RDP + audio, passes n64-systemtest 3721/3721; Donkey Kong 64 intro with picture and sound (~80 fps headless with the threaded RDP), title screen and menus playable with keyboard or gamepad |
 | **PS1** | 🚧 In Development | MIPS R3000A CPU, GPU (2D/3D), DMA, timers; Audio/CD-ROM WIP |
 | **PC/DOS** | 🚧 In Development | 8086–80386 CPU; MS-DOS 6.22 and FreeDOS boot, Windows 3.1 runs in standard and 386 enhanced mode (DOS prompt included), EMM386 works, Small Linux 0.8.1 boots to a shell, Windows 95 OSR2 installs and boots to the desktop; no x87 FPU |
