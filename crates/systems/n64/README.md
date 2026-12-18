@@ -14,18 +14,7 @@ The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completel
 - ✅ **FlashRAM** (`flashram.rs`) - MX29L1100/1101 command model
 - ✅ **VI** (`vi.rs`) - software scanout to a 640x480 raster (scaling, interlace, half-line interrupts)
 - ✅ **ISViewer** (`isviewer.rs`) - debug text output
-- ✅ **Audio Output** - AI (Audio Interface) with frontend integration
-  - DMA transfer from RDRAM to audio buffer
-  - 16-bit stereo PCM output at configurable sample rate
-  - AI interrupt generation on DMA completion
-  - Integrated with rodio audio backend
-  - Sample rate control via AI_DACRATE register
-- ✅ **RDP Low-Level Emulation** (`rdp/`) - pixel-accurate software rasterizer that draws straight into RDRAM
-  - Sequential Rust port of parallel-rdp's rasterizer (bit-exact against angrylion and hardware tests)
-  - Edge-coefficient triangles (shade/texture/Z), texture/fill rectangles, 1/2-cycle, COPY and FILL modes
-  - Full TMEM model (LOAD_BLOCK/TILE/TLUT incl. 32-bit and YUV splits), every texture format, TLUT, bilinear/median filtering, LOD/detail/sharpen
-  - Color combiner, blender (incl. hardware divider LUT), coverage/anti-aliasing, alpha compare/dither, Z buffer with compression, Z modes, prim depth
-  - Hidden 9th RDRAM bit for coverage; I4/I8/RGBA5551/RGBA8888 color images
+- ✅ **AI** (`ai.rs`) - Audio Interface per ares: 2-entry DMA FIFO, DAC clocked from AI_DACRATE, AI_LENGTH countdown, status/interrupt semantics, address carry quirk; resampled (sample-and-hold) to 44.1 kHz stereo for the frontend
 - ✅ **Cartridge Loading** - Z64/N64/V64 formats with byte-order conversion
 - ✅ **Save States** - Full state serialization
 - ✅ **Controller Input** - Full 4-controller support via PIF
@@ -119,7 +108,7 @@ cargo test --package emu_n64
 Verification ROMs (not in the repo): n64-systemtest passes 3721/3721; krom's RDP test ROMs
 (PeterLemon/N64 `RDP/`) match the reference captures in shape (the captures include VI filtering,
 so exact colours differ slightly). The headless runner can dump the VI framebuffer straight from RDRAM:
-`N64_FB=out.ppm:240 n64_headless rom.z64 60 /dev/null`; `N64_SNAP=100` writes every 100th frame.
+`N64_FB=out.ppm:240 n64_headless rom.z64 60 /dev/null`; `N64_SNAP=100` writes every 100th frame; `N64_WAV=out.wav` records the audio.
 
 ### Test ROM
 
@@ -240,15 +229,13 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#n64-nintendo-64) 
 
 **Main limitations preventing full game compatibility**:
 1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); RCP components are not cycle-accurate
-2. **Audio Interface** - the AI model has no FIFO/timing; Donkey Kong 64 stops queuing audio after ~500 frames (the game itself keeps running through the DK Rap intro)
-3. **No Controller Pak**
-4. **Speed** - CPU, RSP and RDP are interpreters; commercial games run below full speed
+2. **No Controller Pak**
+3. **Speed** - CPU, RSP and RDP are interpreters; commercial games run below full speed
 
 ## Future Development
 
 ### Critical for Commercial Games
-1. **AI (Audio Interface)** - hardware-accurate DMA FIFO and timing (ares model)
-2. **Performance** - faster CPU/RSP execution (block caching or recompilation)
+1. **Performance** - faster CPU/RSP execution (block caching or recompilation)
 
 ### Nice to Have
 1. RSP single-step mode
@@ -348,7 +335,7 @@ fn test_sign_extension_lw() {
 
 - **Project Documentation**: See [README.md](../../../README.md), [User Manual](https://hemulator.56k.guru/user/systems.html), and [AGENTS.md](../../../AGENTS.md)
 - **RDP**: [parallel-rdp](https://github.com/Themaister/parallel-rdp) (MIT, Hans-Kristian Arntzen) - the software RDP is a sequential Rust port of its shader logic, and `rdp/blender_lut.dat` comes from its `luts.hpp`. angrylion/MAME RDP code was deliberately not used (non-MIT licences).
-- **Hardware references**: NEC VR4300 User's Manual; [n64brew wiki](https://n64brew.dev/); ares N64 core (ISC licence) as behavioural reference for RDRAM/RI, PI, FlashRAM, VI, DPC and VR4300 quirks
+- **Hardware references**: NEC VR4300 User's Manual; [n64brew wiki](https://n64brew.dev/); ares N64 core (ISC licence) as behavioural reference for RDRAM/RI, PI, PIF joybus, AI, FlashRAM, VI, DPC and VR4300 quirks
 - **Test suites**: [n64-systemtest](https://github.com/lemmy-64/n64-systemtest), [PeterLemon/N64](https://github.com/PeterLemon/N64) (krom)
 - **Headless runner**: `cargo run --release -p emu_n64 --example n64_headless -- <rom> <frames> <out.ppm>` (ISViewer output goes to stdout)
 - **Test ROMs**: See `../../../test_roms/README.md`

@@ -31,7 +31,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **C64** | 🚧 In Development | 6510 CPU, VIC-II, SID 3-voice audio, CIA timers; PRG loading |
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612 FM audio, SN76489 PSG; early development |
 | **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA, SPC700+DSP audio |
-| **N64** | 🚧 In Development | 3D rendering works; limited game support |
+| **N64** | 🚧 In Development | LLE CPU/RSP/RDP, passes n64-systemtest; games start (Donkey Kong 64 intro) but run below full speed |
 | **PS1** | 🚧 In Development | MIPS R3000A CPU, GPU (2D/3D), DMA, timers; Audio/CD-ROM WIP |
 | **PC/DOS** | ⚠️ Experimental | COM/EXE loading; CGA/EGA/VGA modes |
 

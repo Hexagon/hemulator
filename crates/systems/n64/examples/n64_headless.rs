@@ -14,6 +14,8 @@ fn main() {
     let t = std::time::Instant::now();
     let mut frame = None;
     let trace = std::env::var("N64_PC").is_ok();
+    let wav = std::env::var("N64_WAV").ok();
+    let mut audio: Vec<i16> = Vec::new();
     let snap: Option<u32> = std::env::var("N64_SNAP")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -31,6 +33,10 @@ fn main() {
             eprintln!("frame {} pc={:016X} vi_origin={:08X} vi_status={:08X} rsp={} rsp_pc={:03X} rdp={:03X}", i, d.pc, vi.origin, vi.status, d.rsp_state, d.rsp_pc, d.rdp_status);
         }
         let f = sys.step_frame().expect("step");
+        // N64_WAV=<path>: record the AI output (44.1 kHz stereo).
+        if wav.is_some() {
+            audio.extend(sys.get_audio_samples(735));
+        }
         print!("{}", sys.take_debug_output());
         // N64_SNAP=<n>: also write every n-th frame as <out>.<frame>.ppm.
         if let Some(n) = snap {
@@ -89,6 +95,29 @@ fn main() {
         file.write_all(&buf).unwrap();
     }
     write_ppm(&out, &frame.unwrap());
+    if let Some(path) = wav {
+        write_wav(&path, &audio);
+    }
+}
+
+fn write_wav(path: &str, samples: &[i16]) {
+    let mut f = std::fs::File::create(path).unwrap();
+    let data_len = (samples.len() * 2) as u32;
+    f.write_all(b"RIFF").unwrap();
+    f.write_all(&(36 + data_len).to_le_bytes()).unwrap();
+    f.write_all(b"WAVEfmt ").unwrap();
+    f.write_all(&16u32.to_le_bytes()).unwrap();
+    f.write_all(&1u16.to_le_bytes()).unwrap(); // PCM
+    f.write_all(&2u16.to_le_bytes()).unwrap(); // stereo
+    f.write_all(&44_100u32.to_le_bytes()).unwrap();
+    f.write_all(&(44_100u32 * 4).to_le_bytes()).unwrap();
+    f.write_all(&4u16.to_le_bytes()).unwrap();
+    f.write_all(&16u16.to_le_bytes()).unwrap();
+    f.write_all(b"data").unwrap();
+    f.write_all(&data_len.to_le_bytes()).unwrap();
+    for s in samples {
+        f.write_all(&s.to_le_bytes()).unwrap();
+    }
 }
 
 fn write_ppm(path: &str, f: &emu_core::types::Frame) {
