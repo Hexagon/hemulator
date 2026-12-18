@@ -234,15 +234,7 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
     - Attitude (0x08): Simplified implementation outputs rotation matrix components
     - Rotate (0x24): Basic 2D rotation implemented
     - Target (0x20): Simplified coordinate transformation (lacks full projection state)
-  - SuperFX/SuperFX2 (GSU-1/GSU-2) graphics coprocessor implemented
-    - 16-bit RISC processor with 16 general-purpose registers
-    - Complete ALU instruction set (ADD, SUB, MULT, AND, OR, XOR, etc.)
-    - Pixel plotting and graphics operations (PLOT, COLOR for GSU-1; RPIX for GSU-2)
-    - Control flow operations (branches, loops, jumps)
-    - Memory access (load/store word, register moves)
-    - WITH register tracking for source/destination selection
-    - GETC ROM reading with ROMBR and R14 pointer
-    - Used in Star Fox, Yoshi's Island, and Doom
+  - Super FX (Mario Chip 1, GSU-1, GSU-2) graphics coprocessor, see Enhancement Chips below
   - **Known Limitations**:
     - Full DSP-1 accuracy requires Parameter command (0x02) and shared projection state
     - Current implementation provides simplified versions of complex commands
@@ -350,22 +342,23 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
   - Save state support included
   - Reference: [DSP-1](https://snes.nesdev.org/wiki/DSP-1), [SNESLab DSP1](https://sneslab.net/wiki/DSP1)
 
-- ✅ **SuperFX/SuperFX2 (GSU-1/GSU-2)** - Graphics coprocessor (core functionality implemented)
-  - Used in ~10 popular games including Star Fox, Yoshi's Island, Doom
-  - Custom 16-bit RISC processor with 16 general-purpose registers
-  - Pixel plotting operations: PLOT, COLOR (GSU-1), RPIX (GSU-2)
-  - Complete ALU: ADD, SUB, MULT, AND, OR, XOR, NOT, INC, DEC
-  - Control flow: branches, loops, jumps with correct PC handling
-  - Memory operations: load/store word, register moves, WITH register selection
-  - ROM reading: GETC with ROMBR bank and R14 pointer
-  - Register mapping at $3000-$32FF in banks $00-$3F, $80-$BF
-  - GSU RAM at $700000-$71FFFF (128 KB) for frame buffer
-  - Save state support included
-  - **Known Limitations**:
-    - Instruction cache allocated but not used (no performance impact)
-    - Simplified timing (not cycle-accurate)
-    - Basic pixel operations (no advanced screen modes)
-  - Reference: [SuperFX](https://snes.nesdev.org/wiki/Super_FX), [SnesLab SuperFX](https://sneslab.net/wiki/Super_FX)
+- ✅ **Super FX (GSU)** - Graphics coprocessor (Star Fox, Stunt Race FX, Yoshi's Island, Doom, ...)
+  - Cycle-driven core modelled on ares: one-byte prefetch pipeline with branch delay slot,
+    512-byte instruction cache (CACHE/LJMP, SNES access at $3100-$32FF), ROM buffer
+    (GETB/GETC via ROMBR:R14) and RAM write buffer with latency, all ALT1/ALT2/ALT3 forms
+  - PLOT/RPIX with the two 8-pixel caches, 2/4/8 bpp, 128/160/192-line and OBJ layouts,
+    dither, transparency, high-nibble/freeze-high (POR)
+  - STOP raises a level IRQ on the SNES CPU (CFGR mask, acknowledged by reading $3031)
+  - While the GSU owns the ROM bus the SNES CPU sees interrupt vectors pointing to WRAM
+    ($0104/$0108/$010C); game pak RAM reads return open bus while it owns RAM
+  - SNES map: registers $00-3F/$80-BF:3000-34FF, RAM $70-71 (+ 8 KB window at $6000),
+    ROM LoROM at $8000 and linear at $40-5F; backup RAM at $78-79 when present
+  - RAM size from the extended header ($FFBD), ROM > 1 MB selects GSU-2
+  - Verified: all 31 krom GSU instruction tests pixel-exact; the GSU RAM output of
+    all 27 krom plot/line/polygon demos matches the reference images
+  - **Known limitations**: GSU does not stall when the CPU holds the bus (RON/RAN = 0);
+    game pak RAM is not persisted as a battery save; not yet run with commercial games
+  - Reference: [fullsnes GSU](https://problemkaputt.de/fullsnes.htm#snescartgsun), [SuperFX](https://snes.nesdev.org/wiki/Super_FX)
 
 - ❌ **Not Yet Implemented**
   - SA-1 - CPU coprocessor with additional 65C816 (Super Mario RPG, Kirby's Dream Land 3)
@@ -382,17 +375,13 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
 
 **Current Status**
 - ⚠️ **DSP-1** - Partially implemented (missing Attitude/Target/Rotate)
-- ✅ **SuperFX/SuperFX2** - Core functionality implemented (PC bugs fixed, WITH/GETC/RPIX added)
+- ✅ **Super FX (GSU)** - Complete core, passes the krom GSU test suite
 
 **Priority 1 - Complete Existing Chips**
 1. **DSP-1 Completion** - Finish Attitude, Target, and Rotate commands
    - Requires proper 3x3 rotation matrix implementation for Attitude
    - Reference bsnes implementation for accuracy
-2. **SuperFX Enhancements** - Add advanced features and optimize
-   - Implement instruction cache for performance (currently allocated but unused)
-   - Add cycle-accurate timing based on CLSR register
-   - Implement advanced screen modes and proper SCBR/SCMR handling
-   - Test extensively with commercial games (Star Fox, Yoshi's Island, Doom)
+2. **Super FX** - Test with commercial games (Star Fox, Yoshi's Island, Doom)
 
 **Priority 2 - Most Common Chips (High Impact)**
 3. **SA-1** - CPU coprocessor, ~30 games including Super Mario RPG
@@ -514,7 +503,7 @@ SnesSystem
 - `src/cartridge.rs` - ROM loading, mapping, and enhancement chip integration
 - `src/coprocessors/mod.rs` - Enhancement chip framework and chip type detection
 - `src/coprocessors/dsp1.rs` - DSP-1 math coprocessor implementation
-- `src/coprocessors/superfx.rs` - SuperFX graphics coprocessor implementation
+- `src/coprocessors/superfx/` - Super FX (GSU): core, instructions, pixel caches, memory map
 
 ## Testing
 
@@ -540,9 +529,9 @@ Games known to work:
 - 🔧 **Tales of Phantasia** - ExHiROM support implemented, should work (not tested)
 - ✅ **Pilotwings** - Should work with DSP-1 support (not tested)
 - ✅ **Super Mario Kart** - Should work with DSP-1 support (not tested)
-- 🔧 **Star Fox** - SuperFX chip implemented, should work (needs testing)
-- 🔧 **Yoshi's Island** - SuperFX2 chip implemented, should work (needs testing)
-- 🔧 **Doom** - SuperFX chip implemented, should work (needs testing)
+- 🔧 **Star Fox** - Super FX implemented, not yet tested with the game
+- 🔧 **Yoshi's Island** - Super FX (GSU-2) implemented, not yet tested with the game
+- 🔧 **Doom** - Super FX (GSU-2) implemented, not yet tested with the game
 - ❌ **Super Mario RPG** - Requires SA-1 chip (not yet implemented)
 - ❌ **Star Ocean** - Requires S-DD1 chip (not yet implemented)
 - ❌ **Mega Man X2/X3** - Requires CX4 chip (not yet implemented)
@@ -598,7 +587,7 @@ cargo run -- game.sfc --log-bus debug
      - DMA engine not functional
      - VLBP (Variable-Length Bit Processing) not implemented
      - Co-processor CPU execution not implemented
-   - SuperFX/SuperFX2 core functionality implemented (Star Fox, Yoshi's Island)
+   - Super FX implemented (see Enhancement Chips)
    - Other chips not yet implemented: S-DD1, CX4, SPC7110, ST-series, OBC-1
    - Games requiring unimplemented chips or features will not work properly
    - See Enhancement Chip Roadmap section for planned implementations

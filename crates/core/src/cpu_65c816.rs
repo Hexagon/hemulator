@@ -197,6 +197,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
     ///
     /// IRQ is ignored if the I flag is set in the status register.
     pub fn trigger_irq(&mut self) {
+        // An IRQ releases WAI even when masked by the I flag (execution then
+        // continues after the WAI without taking the interrupt).
+        self.waiting_for_interrupt = false;
+
         // Respect the I flag: if set, ignore maskable IRQs
         if (self.status & FLAG_IRQ_DISABLE) != 0 {
             return;

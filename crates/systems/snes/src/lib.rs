@@ -186,6 +186,15 @@ const SNES_MASTER_CYCLES_PER_SCANLINE: u32 = 1364;
 const SNES_HBLANK_MASTER_CYCLES: u32 = 268; // ~66 dots × 4 mc
 
 impl SnesSystem {
+    /// Deliver the cartridge chip's IRQ line (e.g. Super FX STOP) to the CPU.
+    /// The line is level-triggered: it stays asserted until the game
+    /// acknowledges it at the chip, so it is re-sampled after every instruction.
+    fn poll_cartridge_irq(&mut self) {
+        if self.cpu.bus().cartridge_irq() {
+            self.cpu.cpu.trigger_irq();
+        }
+    }
+
     /// Create a new SNES system
     pub fn new() -> Self {
         let mut bus = SnesBus::new();
@@ -422,6 +431,7 @@ impl System for SnesSystem {
                 self.current_cycles += master_cycles;
                 self.total_cycles += master_cycles as u64;
                 self.cpu.bus_mut().tick_cycles(master_cycles);
+                self.poll_cartridge_irq();
 
                 // WRAM refresh: 40 mc stolen at H≈538 once per scanline
                 let scanline_mc = self.current_cycles - scanline_start;
@@ -519,6 +529,7 @@ impl System for SnesSystem {
                 self.current_cycles += master_cycles;
                 self.total_cycles += master_cycles as u64;
                 self.cpu.bus_mut().tick_cycles(master_cycles);
+                self.poll_cartridge_irq();
 
                 let scanline_mc = self.current_cycles - scanline_start;
                 let dot = ((scanline_mc * 340) / SNES_MASTER_CYCLES_PER_SCANLINE).min(339);
@@ -625,6 +636,7 @@ impl System for SnesSystem {
                 self.current_cycles += master_cycles;
                 self.total_cycles += master_cycles as u64;
                 self.cpu.bus_mut().tick_cycles(master_cycles);
+                self.poll_cartridge_irq();
 
                 // WRAM refresh: 40 mc stolen at H≈538 once per scanline
                 let scanline_mc = self.current_cycles - scanline_start;

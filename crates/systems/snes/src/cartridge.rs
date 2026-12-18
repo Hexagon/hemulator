@@ -1,6 +1,11 @@
 //! SNES cartridge implementation
 
-use crate::coprocessors::{dsp1::Dsp1, sa1::Sa1, superfx::SuperFx, ChipType, EnhancementChip};
+use crate::coprocessors::{
+    dsp1::Dsp1,
+    sa1::Sa1,
+    superfx::{GsuRevision, SuperFx},
+    ChipType, EnhancementChip,
+};
 use crate::SnesError;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use std::cell::RefCell;
@@ -209,6 +214,28 @@ impl Cartridge {
         score
     }
 
+    /// Build a Super FX board from the ROM header.
+    ///
+    /// Game pak RAM size comes from the expansion RAM size byte ($FFBD) of the
+    /// extended header (present when the maker code byte $FFDA is $33),
+    /// otherwise from the SRAM size byte ($FFD8); 64 KB if neither is set.
+    /// ROMs larger than 1 MB need a GSU-2.
+    fn create_superfx(rom: &[u8], header: usize) -> SuperFx {
+        let size_from = |byte: u8| (1..=8).contains(&byte).then(|| 0x400usize << byte);
+        let extended = rom.get(header + 0x1A) == Some(&0x33);
+        let ram_size = extended
+            .then(|| rom.get(header - 0x03).copied().and_then(size_from))
+            .flatten()
+            .or_else(|| rom.get(header + 0x18).copied().and_then(size_from))
+            .unwrap_or(0x10000);
+        let revision = if rom.len() > 0x10_0000 {
+            GsuRevision::Gsu2
+        } else {
+            GsuRevision::Gsu1
+        };
+        SuperFx::new(revision, rom.to_vec(), ram_size)
+    }
+
     /// Detect enhancement chip from ROM header
     fn detect_chip(
         rom: &[u8],
@@ -239,21 +266,16 @@ impl Cartridge {
                 });
                 Some(RefCell::new(Box::new(Dsp1::new())))
             }
-            ChipType::SuperFx => {
+            ChipType::SuperFx | ChipType::SuperFx2 => {
+                let sfx = Self::create_superfx(rom, header_offset);
                 log(LogCategory::Bus, LogLevel::Info, || {
-                    format!("SNES Cartridge: {} coprocessor detected", chip_type.name())
+                    format!(
+                        "SNES Cartridge: {} coprocessor detected, {} KB game pak RAM",
+                        sfx.chip_type().name(),
+                        sfx.ram().len() / 1024
+                    )
                 });
-                let mut sfx = SuperFx::new();
-                sfx.set_rom(rom.to_vec());
-                Some(RefCell::new(Box::new(sfx)))
-            }
-            ChipType::SuperFx2 => {
-                log(LogCategory::Bus, LogLevel::Info, || {
-                    format!("SNES Cartridge: {} coprocessor detected", chip_type.name())
-                });
-                let mut sfx = SuperFx::new_superfx2();
-                sfx.set_rom(rom.to_vec());
-                Some(RefCell::new(Box::new(sfx)))
+                return (sfx.chip_type(), Some(RefCell::new(Box::new(sfx))));
             }
             ChipType::Sa1 => {
                 log(LogCategory::Bus, LogLevel::Info, || {
@@ -283,6 +305,11 @@ impl Cartridge {
         //   - Banks $20-$3F / $A0-$BF at $8000-$FFFF (DR bit14=0, SR bit14=1)
         // DSP-1 in HiROM: banks $00-$1F at $6000-$7FFF
         if let Some(ref chip) = self.chip {
+            // Chips that own their memory map (e.g. Super FX)
+            if chip.borrow().maps_address(addr) {
+                return chip.borrow_mut().read(addr);
+            }
+
             let bank = (addr >> 16) as u8;
             let offset = (addr & 0xFFFF) as u16;
 
@@ -310,27 +337,6 @@ impl Cartridge {
                 (ChipType::Dsp1, MappingMode::HiROM) => {
                     // DSP-1 HiROM mapping
                     if matches!(bank, 0x00..=0x1F) && (0x6000..=0x7FFF).contains(&offset) {
-                        return chip.borrow_mut().read(addr);
-                    }
-                }
-                (ChipType::SuperFx | ChipType::SuperFx2, _) => {
-                    // SuperFX register mapping: $3000-$32FF in banks $00-$3F, $80-$BF
-                    if matches!(bank, 0x00..=0x3F | 0x80..=0xBF)
-                        && (0x3000..=0x32FF).contains(&offset)
-                    {
-                        return chip.borrow_mut().read(addr);
-                    }
-                    // SuperFX RAM: banks $70-$71 (128 KB) or $70-$73 (256 KB)
-                    if matches!(bank, 0x70..=0x73) {
-                        return chip.borrow_mut().read(addr);
-                    }
-                    // SuperFX ROM passthrough: banks $00-$3F and $80-$BF at $8000-$FFFF
-                    // SuperFX games need CPU to access ROM through SuperFX for decryption/decompression
-                    if matches!(bank, 0x00..=0x3F | 0x80..=0xBF) && offset >= 0x8000 {
-                        return chip.borrow_mut().read(addr);
-                    }
-                    // Also banks $40-$5F for higher ROM access
-                    if matches!(bank, 0x40..=0x5F) {
                         return chip.borrow_mut().read(addr);
                     }
                 }
@@ -570,6 +576,12 @@ impl Cartridge {
     pub fn write(&mut self, addr: u32, val: u8) {
         // Check if this address should be handled by the enhancement chip
         if let Some(ref chip) = self.chip {
+            // Chips that own their memory map (e.g. Super FX)
+            if chip.borrow().maps_address(addr) {
+                chip.borrow_mut().write(addr, val);
+                return;
+            }
+
             let bank = (addr >> 16) as u8;
             let offset = (addr & 0xFFFF) as u16;
 
@@ -593,20 +605,6 @@ impl Cartridge {
                 (ChipType::Dsp1, MappingMode::HiROM) => {
                     // DSP-1 HiROM mapping
                     if matches!(bank, 0x00..=0x1F) && (0x6000..=0x7FFF).contains(&offset) {
-                        chip.borrow_mut().write(addr, val);
-                        return;
-                    }
-                }
-                (ChipType::SuperFx | ChipType::SuperFx2, _) => {
-                    // SuperFX register mapping: $3000-$32FF in banks $00-$3F, $80-$BF
-                    if matches!(bank, 0x00..=0x3F | 0x80..=0xBF)
-                        && (0x3000..=0x32FF).contains(&offset)
-                    {
-                        chip.borrow_mut().write(addr, val);
-                        return;
-                    }
-                    // SuperFX RAM: banks $70-$71 (128 KB) or $70-$73 (256 KB)
-                    if matches!(bank, 0x70..=0x73) {
                         chip.borrow_mut().write(addr, val);
                         return;
                     }
@@ -737,19 +735,27 @@ impl Cartridge {
         self.mapping_mode == MappingMode::ExHiROM
     }
 
-    /// Tick the enhancement chip (if present) for the given number of master cycles
-    /// This allows coprocessors like SuperFX to run asynchronously
+    /// Tick the enhancement chip (if present) for the given number of master cycles.
+    /// Chips that run asynchronously (Super FX) catch up to the SNES CPU here.
     pub fn tick_chip(&mut self, master_cycles: u32) {
         if let Some(ref chip) = self.chip {
-            // Only SuperFX needs continuous ticking
-            if matches!(self.chip_type, ChipType::SuperFx | ChipType::SuperFx2) {
-                // SuperFX runs at 21.48 MHz (same as master clock)
-                // but internally counts in GSU cycles which are different
-                // For now, we'll just run a proportional number of cycles
-                let gsu_cycles = master_cycles as u64;
-                chip.borrow_mut().tick(gsu_cycles);
-            }
+            chip.borrow_mut().tick(master_cycles as u64);
         }
+    }
+
+    /// Whether the enhancement chip decodes this address itself (used by the
+    /// bus for the $2000-$5FFF expansion area).
+    pub fn chip_maps_address(&self, addr: u32) -> bool {
+        self.chip
+            .as_ref()
+            .is_some_and(|chip| chip.borrow().maps_address(addr))
+    }
+
+    /// Level of the enhancement chip's IRQ output.
+    pub fn chip_irq(&self) -> bool {
+        self.chip
+            .as_ref()
+            .is_some_and(|chip| chip.borrow().irq_line())
     }
 }
 
