@@ -34,7 +34,12 @@ enum PiTarget {
 }
 
 /// N64 memory bus
+/// CPU cycles between RCP catch-ups when the CPU does no I/O.
+pub const SYNC_BATCH: u32 = 32;
+
 pub struct N64Bus {
+    /// CPU cycles not yet applied to the RCP/peripherals (see [`N64Bus::sync`]).
+    pending_cycles: u32,
     /// 4MB RDRAM
     rdram: Vec<u8>,
     /// PIF (Peripheral Interface - controllers and boot ROM)
@@ -96,6 +101,7 @@ impl N64Bus {
             pi: PeripheralInterface::new(),
             si_dram_addr: 0,
             si_pending_cycles: 0,
+            pending_cycles: 0,
             cic_seed: 0,
             isviewer: IsViewer::new(),
             ri: RdramInterface::new(RDRAM_SIZE),
@@ -136,6 +142,33 @@ impl N64Bus {
     /// [`SI_DMA_DELAY_CYCLES`].  This method decrements the counter and fires
     /// `MI_INTR_SI` exactly once when it reaches zero.  Should be called once
     /// per CPU instruction from the main execution loop.
+    /// Account `cycles` CPU cycles; the RCP and peripherals catch up in
+    /// batches of [`SYNC_BATCH`] cycles or before the CPU touches anything
+    /// outside RDRAM, so the CPU never observes stale device state.
+    #[inline]
+    pub fn add_cycles(&mut self, cycles: u32) {
+        self.pending_cycles += cycles;
+        if self.pending_cycles >= SYNC_BATCH {
+            self.sync();
+        }
+    }
+
+    /// Bring the RSP/RDP, PI, SI, AI and flash up to the CPU's time.
+    pub fn sync(&mut self) {
+        let c = std::mem::take(&mut self.pending_cycles);
+        if c != 0 {
+            self.tick_si(c);
+            self.tick_rsp(c);
+        }
+    }
+
+    #[inline(always)]
+    fn io_sync(&mut self, paddr: u32) {
+        if paddr >= 0x0400_0000 && self.pending_cycles != 0 {
+            self.sync();
+        }
+    }
+
     pub fn tick_si(&mut self, cycles: u32) {
         if self.ai.tick(cycles, &self.rdram) {
             self.mi.set_interrupt(crate::mi::MI_INTR_AI);
@@ -1075,6 +1108,7 @@ impl N64Bus {
 impl emu_core::cpu_vr4300::Vr4300Bus for N64Bus {
     #[inline]
     fn read_u8(&mut self, paddr: u32) -> u8 {
+        self.io_sync(paddr);
         if Self::is_pbus(paddr) {
             return (self.pbus_read_word(paddr) >> (24 - 8 * (paddr & 3))) as u8;
         }
@@ -1082,6 +1116,7 @@ impl emu_core::cpu_vr4300::Vr4300Bus for N64Bus {
     }
     #[inline]
     fn read_u16(&mut self, paddr: u32) -> u16 {
+        self.io_sync(paddr);
         if Self::is_pbus(paddr) {
             return (self.pbus_read_word(paddr) >> (16 - 8 * (paddr & 2))) as u16;
         }
@@ -1089,6 +1124,7 @@ impl emu_core::cpu_vr4300::Vr4300Bus for N64Bus {
     }
     #[inline]
     fn read_u32(&mut self, paddr: u32) -> u32 {
+        self.io_sync(paddr);
         if Self::is_pbus(paddr) {
             return self.pbus_read_word(paddr);
         }
@@ -1096,6 +1132,7 @@ impl emu_core::cpu_vr4300::Vr4300Bus for N64Bus {
     }
     #[inline]
     fn read_u64(&mut self, paddr: u32) -> u64 {
+        self.io_sync(paddr);
         if Self::is_pbus(paddr) {
             let hi = self.pbus_read_word(paddr) as u64;
             let lo = self.pbus_read_word(paddr + 4) as u64;
@@ -1105,26 +1142,32 @@ impl emu_core::cpu_vr4300::Vr4300Bus for N64Bus {
     }
     #[inline]
     fn write_u8(&mut self, paddr: u32, val: u8) {
+        self.io_sync(paddr);
         self.write_byte(paddr, val)
     }
     #[inline]
     fn write_u16(&mut self, paddr: u32, val: u16) {
+        self.io_sync(paddr);
         self.write_halfword(paddr, val)
     }
     #[inline]
     fn write_u32(&mut self, paddr: u32, val: u32) {
+        self.io_sync(paddr);
         self.write_word(paddr, val)
     }
     #[inline]
     fn write_u64(&mut self, paddr: u32, val: u64) {
+        self.io_sync(paddr);
         self.write_doubleword(paddr, val)
     }
     #[inline]
     fn write_u8_reg(&mut self, paddr: u32, reg: u64) {
+        self.io_sync(paddr);
         self.write_sub_word_reg(paddr, 1, reg)
     }
     #[inline]
     fn write_u16_reg(&mut self, paddr: u32, reg: u64) {
+        self.io_sync(paddr);
         self.write_sub_word_reg(paddr, 2, reg)
     }
 }

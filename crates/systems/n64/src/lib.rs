@@ -89,6 +89,9 @@ pub use pif::{ControllerButtons, ControllerState};
 // Re-export save type for use by the frontend
 pub use cartridge::SaveType;
 
+/// CPU clocks fast-forwarded per step while the CPU idles (`b .` loop).
+const IDLE_SKIP_CHUNK: u32 = 64;
+
 impl Default for N64System {
     fn default() -> Self {
         Self::new()
@@ -386,11 +389,9 @@ impl System for N64System {
                 let cycles = self.cpu.step();
                 self.current_cycles += cycles;
 
-                // Advance deferred SI DMA interrupt counter.
-                self.cpu.bus_mut().tick_si(cycles);
-
-                // Run the RSP (and DP clock) up to the CPU's time.
-                self.cpu.bus_mut().tick_rsp(cycles);
+                // RSP/RDP, PI, SI and AI catch up in batches (and before any
+                // CPU I/O access, see N64Bus::add_cycles).
+                self.cpu.bus_mut().add_cycles(cycles);
 
                 // Propagate MI interrupts to CPU IP2 after every step.
                 // Bus operations (RSP task, RDP display list) can set MI interrupts
@@ -403,6 +404,23 @@ impl System for N64System {
                     if let Some(instruction) = self.disassemble_instruction(pc_before) {
                         let cpu_state = self.get_cpu_state();
                         self.instruction_tracer.trace(instruction, cpu_state);
+                    }
+                } else if self.cpu.cpu.in_idle_loop() {
+                    // libultra idle loop (`b .`): fast-forward it in small
+                    // chunks, keeping the RCP in step, until an interrupt is
+                    // due or the scanline ends.
+                    while self.current_cycles < target_cycles
+                        && !self.cpu.cpu.cop0.interrupt_ready()
+                    {
+                        let chunk = (target_cycles - self.current_cycles).min(IDLE_SKIP_CHUNK) & !1;
+                        if chunk == 0 {
+                            break;
+                        }
+                        self.cpu.cpu.skip_idle(chunk as u64);
+                        self.current_cycles += chunk;
+                        self.cpu.bus_mut().add_cycles(chunk);
+                        let pending = self.cpu.bus().mi().get_pending_interrupts();
+                        self.cpu.cpu.set_interrupt_line(2, pending != 0);
                     }
                 }
             }
@@ -422,6 +440,7 @@ impl System for N64System {
             }
         }
 
+        self.cpu.bus_mut().sync();
         let frame = self.cpu.bus_mut().render_vi();
         Ok(frame)
     }

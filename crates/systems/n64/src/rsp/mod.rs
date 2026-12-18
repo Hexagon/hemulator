@@ -223,6 +223,9 @@ struct Status {
 pub struct Rsp {
     dmem: Box<[u8; 4096]>,
     imem: Box<[u8; 4096]>,
+    /// Decode cache per IMEM word, keyed by the opcode itself so IMEM
+    /// writes need no invalidation.
+    decoded: Box<[(u32, OpInfo); 1024]>,
     /// Scalar unit registers.
     pub r: [u32; 32],
     /// Address of the next instruction.
@@ -247,6 +250,7 @@ impl Rsp {
         let mut rsp = Self {
             dmem: Box::new([0; 4096]),
             imem: Box::new([0; 4096]),
+            decoded: Box::new([(0, decode(0)); 1024]),
             r: [0; 32],
             pc: 0,
             branch: Branch::default(),
@@ -540,13 +544,13 @@ impl Rsp {
         let op0 = Self::word(&self.imem, self.pc);
         self.branch.begin();
         self.pipeline.begin();
-        let info0 = decode(op0);
+        let info0 = self.decode_cached(self.pc, op0);
         self.pipeline.issue(&info0);
         self.execute(op0, host);
 
         if !self.pipeline.single_issue && !info0.branch() {
             let op1 = Self::word(&self.imem, self.pc + 4);
-            let info1 = decode(op1);
+            let info1 = self.decode_cached(self.pc + 4, op1);
             if can_dual_issue(&info0, &info1) {
                 self.epilogue();
                 self.branch.begin();
@@ -558,6 +562,15 @@ impl Rsp {
         self.pipeline.end();
         self.epilogue();
         self.pipeline.clocks
+    }
+
+    #[inline]
+    fn decode_cached(&mut self, pc: u32, op: u32) -> OpInfo {
+        let e = &mut self.decoded[((pc >> 2) & 0x3FF) as usize];
+        if e.0 != op {
+            *e = (op, decode(op));
+        }
+        e.1
     }
 
     fn epilogue(&mut self) {
