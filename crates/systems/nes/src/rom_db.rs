@@ -149,6 +149,41 @@ static ROM_DATABASE: &[RomDbEntry] = &[
     ),
 ];
 
+/// Database keyed by the CRC32 of the ROM data alone (PRG-ROM followed by
+/// CHR-ROM, no header or trainer), the same checksum No-Intro and the NES 2.0
+/// header database use. Unlike `ROM_DATABASE` it still matches when the header
+/// is wrong, which is exactly the case these overrides exist for, so new
+/// entries should go here.
+static ROM_DATA_DATABASE: &[RomDbEntry] = &[
+    // Bee 52 (USA) (Unl) - Camerica BF9093, mirroring hardwired to vertical.
+    // Common dumps carry a horizontal header (byte 6 = $70); the verified dump
+    // is identical except for byte 6 = $71. The game picks its boot path by
+    // testing nametable mirroring: with horizontal mirroring it skips the
+    // Camerica splash and draws the title credits with the wrong pattern table.
+    RomDbEntry::new(
+        0x6C93377C,                // CRC32 of PRG-ROM (64 KB, CHR-RAM board)
+        Some(71),                  // Camerica
+        Some(Mirroring::Vertical), // Hardwired on the BF9093 board
+        None,                      // No timing override
+        Some("BF9093"),            // Board type
+    ),
+];
+
+/// Calculate CRC32 checksum of the ROM data without header: PRG-ROM followed
+/// by CHR-ROM.
+pub fn calculate_data_crc32(prg_rom: &[u8], chr_rom: &[u8]) -> u32 {
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(prg_rom);
+    hasher.update(chr_rom);
+    hasher.finalize()
+}
+
+/// Look up a ROM in the header-independent database by the CRC32 of its
+/// PRG-ROM + CHR-ROM data (see [`calculate_data_crc32`]).
+pub fn lookup_rom_data(crc32: u32) -> Option<&'static RomDbEntry> {
+    ROM_DATA_DATABASE.iter().find(|entry| entry.crc32 == crc32)
+}
+
 /// Calculate CRC32 checksum of ROM data.
 ///
 /// This includes the entire ROM file, including the iNES header.
@@ -182,6 +217,21 @@ pub fn lookup_rom(crc32: u32) -> Option<&'static RomDbEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_data_crc_lookup_ignores_header() {
+        let prg = vec![0x5Au8; 0x4000];
+        let chr = vec![0xA5u8; 0x2000];
+        let crc = calculate_data_crc32(&prg, &chr);
+        // Same as hashing the concatenated data
+        let mut joined = prg.clone();
+        joined.extend_from_slice(&chr);
+        assert_eq!(crc, calculate_crc32(&joined));
+        // Bee 52 is found by its data CRC alone
+        let e = lookup_rom_data(0x6C93377C).expect("Bee 52 entry");
+        assert_eq!(e.mapper, Some(71));
+        assert_eq!(e.mirroring, Some(Mirroring::Vertical));
+    }
 
     #[test]
     fn test_crc32_calculation() {
