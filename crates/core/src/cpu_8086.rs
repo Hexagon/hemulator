@@ -8095,13 +8095,27 @@ impl<M: Memory8086> Cpu8086<M> {
                 }
                 let modrm = self.fetch_u8();
                 let (modbits, reg, rm) = Self::decode_modrm(modrm);
-                let index = self.get_reg16(reg) as i16;
-                let (_seg, ea, _bytes) = self.calc_effective_address(modbits, rm);
-                let lower_bound = self.read_u16(self.ds, ea) as i16;
-                let upper_bound = self.read_u16(self.ds, ea.wrapping_add(2)) as i16;
+                if modbits == 0b11 {
+                    // Register form is undefined (#UD on 186+)
+                    self.raise_ud();
+                    return 10;
+                }
+                let (seg, ea, _bytes) = self.calc_effective_address(modbits, rm);
+                let op32 = self.operand_size_override && self.model.supports_80386_instructions();
+                let out_of_range = if op32 {
+                    let index = self.get_reg32(reg) as i32;
+                    let lower = self.read_u32(seg, ea) as i32;
+                    let upper = self.read_u32(seg, self.offset_add(ea, 4)) as i32;
+                    index < lower || index > upper
+                } else {
+                    let index = self.get_reg16(reg) as i16;
+                    let lower = self.read_u16(seg, ea) as i16;
+                    let upper = self.read_u16(seg, self.offset_add(ea, 2)) as i16;
+                    index < lower || index > upper
+                };
 
-                // If index is out of bounds, generate INT 5 as exception
-                if index < lower_bound || index > upper_bound {
+                // Out of range raises #BR (vector 5) as a fault
+                if out_of_range {
                     self.trigger_interrupt(5, true);
                     self.cycles += 33; // Approximate
                     33

@@ -33,7 +33,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio |
 | **N64** | 🚧 In Development | LLE CPU/RSP/pixel-accurate RDP + audio, passes n64-systemtest 3721/3721; Donkey Kong 64 intro with picture and sound (~80 fps headless with the threaded RDP) |
 | **PS1** | 🚧 In Development | MIPS R3000A CPU, GPU (2D/3D), DMA, timers; Audio/CD-ROM WIP |
-| **PC/DOS** | 🚧 In Development | 8086–80386 CPU; MS-DOS 6.22 and FreeDOS boot, Windows 3.1 runs in standard and 386 enhanced mode (DOS prompt included), EMM386 works, Small Linux 0.8.1 boots to a shell, Windows 95 OSR2 Setup runs to the end of file copying; no x87 FPU, Windows 95 does not boot yet |
+| **PC/DOS** | 🚧 In Development | 8086–80386 CPU; MS-DOS 6.22 and FreeDOS boot, Windows 3.1 runs in standard and 386 enhanced mode (DOS prompt included), EMM386 works, Small Linux 0.8.1 boots to a shell, Windows 95 OSR2 installs and boots to the desktop; no x87 FPU |
 
 **Legend:**
 - ✅ Fully Working - Production ready

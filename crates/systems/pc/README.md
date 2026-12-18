@@ -6,7 +6,7 @@ This crate implements IBM PC/XT emulation for the Hemulator project.
 
 ## Current Status
 
-The PC emulator is **in development**. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`: Program Manager, full-screen MS-DOS Prompt) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Windows 95 OSR2 Setup runs from a hard-disk copy of the WIN95 folder through the wizard, hardware detection and file copying; the installed system does not boot yet (stops at "vmm32.vxd: Missing/unable to load"). Not yet supported: booting Windows 95, x87 FPU, sound and an ATA/IDE controller.
+The PC emulator is **in development**. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`: Program Manager, full-screen MS-DOS Prompt) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Windows 95 OSR2 installs from a hard-disk copy of the WIN95 folder and boots to the desktop. Not yet supported: x87 FPU, sound and an ATA/IDE controller.
 
 ### What Works
 

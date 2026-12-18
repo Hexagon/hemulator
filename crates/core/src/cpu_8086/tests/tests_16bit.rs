@@ -695,6 +695,60 @@ fn test_bound_in_range() {
 }
 
 #[test]
+fn test_bound_uses_segment_override() {
+    let mem = ArrayMemory::new();
+    let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel80186);
+    // #BR handler at 2000:0000
+    cpu.memory.write_u16(5 * 4, 0x0000);
+    cpu.memory.write_u16(5 * 4 + 2, 0x2000);
+    cpu.ax = 50;
+    cpu.ds = 0x1000;
+    cpu.es = 0x3000;
+    // DS bounds would pass, ES bounds (60..100) must be used and fail
+    let ds_addr = physical_address(0x1000, 0x0100);
+    cpu.memory.write_u16(ds_addr, 10);
+    cpu.memory.write_u16(ds_addr + 2, 100);
+    let es_addr = physical_address(0x3000, 0x0100);
+    cpu.memory.write_u16(es_addr, 60);
+    cpu.memory.write_u16(es_addr + 2, 100);
+
+    // BOUND AX, ES:[0x0100]
+    cpu.memory
+        .load_program(0xFFFF0, &[0x26, 0x62, 0x06, 0x00, 0x01]);
+    cpu.ip = 0x0000;
+    cpu.cs = 0xFFFF;
+    cpu.step();
+    assert_eq!(cpu.cs, 0x2000, "out of ES bounds raises #BR");
+    // The fault points at the BOUND instruction (prefix included)
+    let ret_ip = cpu.memory.read_u16(physical_address(cpu.ss, cpu.sp as u16));
+    assert_eq!(ret_ip, 0x0000);
+}
+
+#[test]
+fn test_bound_32bit_operand() {
+    let mem = ArrayMemory::new();
+    let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel80386);
+    cpu.memory.write_u16(5 * 4, 0x0000);
+    cpu.memory.write_u16(5 * 4 + 2, 0x2000);
+    cpu.ax = 0x0001_0000; // EAX = 65536
+    cpu.ds = 0x1000;
+    let addr = physical_address(0x1000, 0x0100);
+    cpu.memory.write_u16(addr, 0); // lower = 0
+    cpu.memory.write_u16(addr + 2, 0);
+    cpu.memory.write_u16(addr + 4, 0); // upper = 0x0002_0000
+    cpu.memory.write_u16(addr + 6, 2);
+
+    // BOUND EAX, [0x0100]: in range as dwords, out of range as words
+    cpu.memory
+        .load_program(0xFFFF0, &[0x66, 0x62, 0x06, 0x00, 0x01]);
+    cpu.ip = 0x0000;
+    cpu.cs = 0xFFFF;
+    cpu.step();
+    assert_eq!(cpu.cs, 0xFFFF);
+    assert_eq!(cpu.ip, 5);
+}
+
+#[test]
 fn test_ins_outs_byte() {
     let mem = ArrayMemory::new();
     let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel80186);

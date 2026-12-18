@@ -653,7 +653,10 @@ impl PcCpu {
         use crate::bios::*;
         const BIOS_SEG: u16 = 0xF000;
         const IRET_STUB: u16 = IRET_INSTRUCTION;
-        for v in 0..0x20u8 {
+        // Every vector starts at a dummy IRET, as on real BIOSes: software
+        // probes unused vectors with INT nn (Windows 95 issues INT 68h to
+        // look for a debugger) and expects a plain return
+        for v in 0..=0xFFu8 {
             self.set_interrupt_vector(v, BIOS_SEG, IRET_STUB);
         }
         for &n in HLE_SERVICES {
@@ -670,6 +673,9 @@ impl PcCpu {
         }
         // Data pointers rather than code
         self.set_interrupt_vector(0x1D, 0, 0);
+        // INT 79h stays zero: copy-protection schemes test it (SeaBIOS
+        // does the same)
+        self.set_interrupt_vector(0x79, 0, 0);
         self.set_interrupt_vector(0x1E, BIOS_SEG, crate::bios::DISK_PARAMETER_TABLE_OFFSET);
         // 8x8 graphics font: INT 1Fh = characters 80h-FFh, INT 43h = all
         use crate::vga_int10::FONT_8X8_OFFSET;
@@ -5622,6 +5628,23 @@ mod tests {
         assert_eq!(cpu.cpu.ip, 0x0000u32);
         assert_eq!(cpu.cpu.ss, 0x0000);
         assert_eq!(cpu.cpu.sp, 0xFFFEu32);
+    }
+
+    #[test]
+    fn post_points_unused_vectors_at_iret() {
+        let bus = PcBus::new();
+        let mut cpu = PcCpu::new(bus);
+        cpu.bios_post();
+        // Software probes unused vectors (Windows 95: INT 68h)
+        for v in [0x22u8, 0x33, 0x60, 0x68, 0x80, 0xFF] {
+            let (seg, off) = cpu.interrupt_vector(v);
+            assert_eq!(
+                (seg, off),
+                (0xF000, crate::bios::IRET_INSTRUCTION),
+                "INT {v:02X}h"
+            );
+        }
+        assert_eq!(cpu.interrupt_vector(0x79), (0, 0));
     }
 
     #[test]
