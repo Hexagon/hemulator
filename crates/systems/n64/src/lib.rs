@@ -12,6 +12,7 @@
 
 #![allow(clippy::upper_case_acronyms)]
 
+mod accessory;
 mod ai;
 mod bus;
 mod cartridge;
@@ -46,6 +47,8 @@ pub enum N64Error {
     NoCartridge,
     #[error("Invalid mount point: {0}")]
     InvalidMountPoint(String),
+    #[error("Invalid media: {0}")]
+    InvalidMedia(String),
 }
 
 /// Debug information for N64 system
@@ -83,9 +86,13 @@ pub struct N64System {
     instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
     /// Breakpoint manager for debugging
     breakpoint_manager: emu_core::breakpoints::BreakpointManager,
+    /// Frontend label of the Controller Pak image in controller 1 (e.g. the
+    /// game it was loaded for), so the frontend can tell when to attach one.
+    controller_pak_tag: Option<String>,
 }
 
 // Re-export controller types for convenience
+pub use accessory::{Accessory, ControllerPak, CONTROLLER_PAK_SIZE};
 pub use pif::{ControllerButtons, ControllerState};
 // Re-export save type for use by the frontend
 pub use cartridge::SaveType;
@@ -109,7 +116,18 @@ impl N64System {
             current_cycles: 0,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
+            controller_pak_tag: None,
         }
+    }
+
+    /// Label of the Controller Pak image attached by the frontend, if any.
+    pub fn controller_pak_tag(&self) -> Option<&str> {
+        self.controller_pak_tag.as_deref()
+    }
+
+    /// Set the label of the attached Controller Pak image.
+    pub fn set_controller_pak_tag(&mut self, tag: Option<String>) {
+        self.controller_pak_tag = tag;
     }
 
     /// Alias of [`N64System::new`] kept for tests and tools.
@@ -371,6 +389,11 @@ impl N64System {
     }
 }
 
+/// Mount point id of the Controller Pak in controller 1's accessory slot.
+/// The pak image (32 KB `.mpk`) is writable media: the frontend persists it
+/// through [`System::modified_media`].
+pub const CONTROLLER_PAK1_MOUNT: &str = "ControllerPak1";
+
 impl System for N64System {
     type Error = N64Error;
 
@@ -500,15 +523,29 @@ impl System for N64System {
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
-        vec![MountPointInfo {
-            id: "Cartridge".to_string(),
-            name: "Cartridge Slot".to_string(),
-            extensions: vec!["z64".to_string(), "n64".to_string(), "v64".to_string()],
-            required: true,
-        }]
+        vec![
+            MountPointInfo {
+                id: "Cartridge".to_string(),
+                name: "Cartridge Slot".to_string(),
+                extensions: vec!["z64".to_string(), "n64".to_string(), "v64".to_string()],
+                required: true,
+            },
+            // TODO: Controller Pak mount points for controllers 2-4 (see TODO.md)
+            MountPointInfo {
+                id: CONTROLLER_PAK1_MOUNT.to_string(),
+                name: "Controller Pak (Controller 1)".to_string(),
+                extensions: vec!["mpk".to_string()],
+                required: false,
+            },
+        ]
     }
 
     fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Self::Error> {
+        if mount_point_id == CONTROLLER_PAK1_MOUNT {
+            return self
+                .set_mempak_data(0, data.to_vec())
+                .map_err(N64Error::InvalidMedia);
+        }
         if mount_point_id != "Cartridge" {
             return Err(N64Error::InvalidMountPoint(mount_point_id.to_string()));
         }
@@ -519,6 +556,10 @@ impl System for N64System {
     }
 
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
+        if mount_point_id == CONTROLLER_PAK1_MOUNT {
+            self.set_mempak_enabled(0, false);
+            return Ok(());
+        }
         if mount_point_id != "Cartridge" {
             return Err(N64Error::InvalidMountPoint(mount_point_id.to_string()));
         }
@@ -528,7 +569,31 @@ impl System for N64System {
     }
 
     fn is_mounted(&self, mount_point_id: &str) -> bool {
-        mount_point_id == "Cartridge" && self.cpu.bus().has_cartridge()
+        match mount_point_id {
+            "Cartridge" => self.cpu.bus().has_cartridge(),
+            CONTROLLER_PAK1_MOUNT => self.cpu.bus().pif().controller_pak(0).is_some(),
+            _ => false,
+        }
+    }
+
+    fn modified_media(&self, mount_point_id: &str) -> Option<&[u8]> {
+        if mount_point_id != CONTROLLER_PAK1_MOUNT {
+            return None;
+        }
+        self.cpu
+            .bus()
+            .pif()
+            .controller_pak(0)
+            .filter(|p| p.is_dirty())
+            .map(|p| p.image())
+    }
+
+    fn mark_media_saved(&mut self, mount_point_id: &str) {
+        if mount_point_id == CONTROLLER_PAK1_MOUNT {
+            if let Some(p) = self.cpu.bus_mut().pif_mut().controller_pak_mut(0) {
+                p.mark_saved();
+            }
+        }
     }
 }
 
@@ -548,9 +613,29 @@ mod tests {
     fn test_mount_points() {
         let sys = N64System::new_for_test();
         let mounts = sys.mount_points();
-        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts.len(), 2);
         assert_eq!(mounts[0].id, "Cartridge");
+        assert_eq!(mounts[1].id, CONTROLLER_PAK1_MOUNT);
         assert_eq!(mounts[0].extensions.len(), 3);
+    }
+
+    #[test]
+    fn test_controller_pak_mount_and_persist() {
+        let mut sys = N64System::new_for_test();
+        assert!(sys.is_mounted(CONTROLLER_PAK1_MOUNT));
+        assert!(sys.modified_media(CONTROLLER_PAK1_MOUNT).is_none());
+
+        let image = vec![0x5Au8; CONTROLLER_PAK_SIZE];
+        sys.mount(CONTROLLER_PAK1_MOUNT, &image).unwrap();
+        assert_eq!(sys.get_mempak_data(0).unwrap(), image);
+        assert!(sys.mount(CONTROLLER_PAK1_MOUNT, &[0u8; 100]).is_err());
+
+        // A guest write marks the pak modified until the frontend saved it
+        let pif = sys.cpu.bus_mut().pif_mut();
+        pif.controller_pak_mut(0).unwrap().mark_saved();
+        sys.unmount(CONTROLLER_PAK1_MOUNT).unwrap();
+        assert!(!sys.is_mounted(CONTROLLER_PAK1_MOUNT));
+        assert!(sys.modified_media(CONTROLLER_PAK1_MOUNT).is_none());
     }
 
     #[test]

@@ -55,7 +55,7 @@ For detailed implementation information, see:
 - ✅ **EEPROM** - 4Kbit/16Kbit on joybus channel 4 (PIF command list parsed like hardware: padding, skips, error flags)
 - ✅ **Controllers** - PIF latches the joybus list on SI write and runs it on every SI read (fixes frozen input in libultra games such as Donkey Kong 64); empty ports report no device
 - ✅ **Flash RAM** - MX29L1100/MX29L1101 command model
-- ❌ **Controller Pak** - Not implemented
+- ✅ **Controller Pak** - joybus 0x02/0x03 with address CRC-5 and data CRC-8, pak-inserted status latch, formatted blank pak; accessory slot is modular (`accessory.rs`) for Rumble/Transfer Pak later. Controller 1 only; the GUI keeps one 32 KB `.mpk` per game in `saves/<rom hash>/` and also accepts a mounted `.mpk`
 
 ### ⏳ Known Gaps
 
@@ -85,7 +85,7 @@ cargo run --release -p emu_n64 --example n64_headless -- rom.z64 600 out.ppm
 ## Development Priorities
 
 1. Performance (CPU/RSP/RDP)
-2. VI filters, Controller Pak
+2. VI filters, Rumble Pak
 3. Cycle-accurate timing
 
 ## References

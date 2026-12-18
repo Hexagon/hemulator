@@ -866,7 +866,10 @@ impl N64Bus {
         (hi << 32) | lo
     }
 
-    #[cfg(test)]
+    pub(crate) fn pif(&self) -> &Pif {
+        &self.pif
+    }
+
     pub(crate) fn pif_mut(&mut self) -> &mut Pif {
         &mut self.pif
     }
