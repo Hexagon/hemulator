@@ -35,15 +35,58 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// Push a dword on the stack
     pub(crate) fn push_u32(&mut self, v: u32) {
-        self.sp = self.sp.wrapping_sub(4) & self.sp_mask();
-        self.write_u32(self.ss, self.sp, v);
+        self.sp = self.merge_sp(self.sp.wrapping_sub(4));
+        self.write_u32(self.ss, self.sp_off(), v);
     }
 
     /// Pop a dword from the stack
     pub(crate) fn pop_u32(&mut self) -> u32 {
-        let v = self.read_u32(self.ss, self.sp);
-        self.sp = self.sp.wrapping_add(4) & self.sp_mask();
+        let v = self.read_u32(self.ss, self.sp_off());
+        self.sp = self.merge_sp(self.sp.wrapping_add(4));
         v
+    }
+
+    /// ENTER imm16, imm8 (80386 PRM): push (E)BP, copy level-1 frame
+    /// pointers from the enclosing frame, push the new frame pointer, then
+    /// reserve `size` bytes. The operand size selects 16/32-bit pushes and
+    /// BP/EBP; the stack size (SS.B) selects SP/ESP addressing.
+    pub(crate) fn enter(&mut self) -> u32 {
+        let size = self.fetch_u16() as u32;
+        let level = (self.fetch_u8() & 0x1F) as u32;
+        let op32 = self.op32();
+        let width = if op32 { 4 } else { 2 };
+        let ptr_mask = self.sp_mask();
+        if op32 {
+            self.push_u32(self.bp);
+        } else {
+            self.push(self.bp as u16);
+        }
+        let frame = self.sp & ptr_mask;
+        let mut bp = self.bp;
+        for _ in 1..level {
+            bp = (bp & !ptr_mask) | (bp.wrapping_sub(width) & ptr_mask);
+            if op32 {
+                let v = self.read_u32(self.ss, bp & ptr_mask);
+                self.push_u32(v);
+            } else {
+                let v = self.read_u16(self.ss, bp & ptr_mask);
+                self.push(v);
+            }
+        }
+        if level > 0 {
+            if op32 {
+                self.push_u32(frame);
+            } else {
+                self.push(frame as u16);
+            }
+        }
+        self.bp = if op32 {
+            frame
+        } else {
+            (self.bp & 0xFFFF_0000) | (frame & 0xFFFF)
+        };
+        self.sp = self.merge_sp(self.sp.wrapping_sub(size));
+        10 + 4 * level
     }
 
     /// Effective address of a memory ModR/M operand honouring the address
@@ -333,26 +376,10 @@ impl<M: Memory8086> Cpu8086<M> {
                 7
             }
             // ENTER imm16, imm8 with 32-bit operands
-            0xC8 if op32 => {
-                let size = self.fetch_u16() as u32;
-                let level = (self.fetch_u8() & 0x1F) as u32;
-                self.push_u32(self.bp);
-                let frame = self.sp;
-                for i in 1..level {
-                    let addr = self.bp.wrapping_sub(4 * i) & 0xFFFF;
-                    let v = self.read_u32(self.ss, addr);
-                    self.push_u32(v);
-                }
-                if level > 0 {
-                    self.push_u32(frame);
-                }
-                self.bp = frame;
-                self.sp = self.sp.wrapping_sub(size) & self.sp_mask();
-                10
-            }
+            0xC8 if op32 => self.enter(),
             // LEAVE with 32-bit operands (16-bit stack)
             0xC9 if op32 => {
-                self.sp = self.bp & self.sp_mask();
+                self.sp = self.merge_sp(self.bp);
                 self.bp = self.pop_u32();
                 4
             }
@@ -612,10 +639,10 @@ impl<M: Memory8086> Cpu8086<M> {
                 2
             }
             0xA1 | 0xA9 => {
-                let v = self.read_u16(self.ss, self.sp);
+                let v = self.read_u16(self.ss, self.sp_off());
                 let idx = if op2 == 0xA1 { SEG_FS } else { SEG_GS };
                 if self.load_segment(idx, v) {
-                    self.sp = self.sp.wrapping_add(4) & self.sp_mask();
+                    self.sp = self.merge_sp(self.sp.wrapping_add(4));
                 }
                 7
             }
@@ -786,6 +813,9 @@ impl<M: Memory8086> Cpu8086<M> {
             };
             let unit = signed.div_euclid(width as i64);
             off = off.wrapping_add((unit * (width as i64 / 8)) as u32);
+            if !self.addr32() {
+                off &= 0xFFFF; // 16-bit addressing wraps the adjusted offset
+            }
             n = signed.rem_euclid(width as i64) as u32;
         }
         self.bit_op_mem(seg, off, n, action);
@@ -817,19 +847,38 @@ impl<M: Memory8086> Cpu8086<M> {
     fn double_shift(&mut self, dst: u32, src: u32, count: u32, left: bool, op32: bool) -> u32 {
         let width: u32 = if op32 { 32 } else { 16 };
         let mask: u64 = if op32 { 0xFFFF_FFFF } else { 0xFFFF };
-        let (r, cf) = if left {
-            // dst:src, shifted left
-            let combined = ((dst as u64 & mask) << width) | (src as u64 & mask);
-            let shifted = combined << count;
-            let r = ((shifted >> width) & mask) as u32;
-            let cf = (combined >> (2 * width - count)) & 1 != 0;
-            (r, cf)
+        let (r, cf) = if op32 {
+            if left {
+                // dst:src, shifted left
+                let combined = ((dst as u64 & mask) << width) | (src as u64 & mask);
+                let shifted = combined << count;
+                let r = ((shifted >> width) & mask) as u32;
+                let cf = (combined >> (2 * width - count)) & 1 != 0;
+                (r, cf)
+            } else {
+                // src:dst, shifted right
+                let combined = ((src as u64 & mask) << width) | (dst as u64 & mask);
+                let r = ((combined >> count) & mask) as u32;
+                let cf = (combined >> (count - 1)) & 1 != 0;
+                (r, cf)
+            }
         } else {
-            // src:dst, shifted right
-            let combined = ((src as u64 & mask) << width) | (dst as u64 & mask);
-            let r = ((combined >> count) & mask) as u32;
-            let cf = (combined >> (count - 1)) & 1 != 0;
-            (r, cf)
+            // 16-bit forms: the 386 shifts the 48-bit pattern dst:src:src
+            // (left) or src:src:dst (right), so counts 17-31 shift source
+            // bits in again (Intel documents the result as undefined;
+            // matches SingleStepTests 80386)
+            let (d, sr) = (dst as u64 & 0xFFFF, src as u64 & 0xFFFF);
+            if left {
+                let combined = (d << 32) | (sr << 16) | sr;
+                let r = ((combined << count) >> 32) as u32 & 0xFFFF;
+                let cf = (combined >> (48 - count)) & 1 != 0;
+                (r, cf)
+            } else {
+                let combined = (sr << 32) | (sr << 16) | d;
+                let r = (combined >> count) as u32 & 0xFFFF;
+                let cf = (combined >> (count - 1)) & 1 != 0;
+                (r, cf)
+            }
         };
         // Counts above the operand width (16-bit forms) leave undefined
         // results on real hardware; this matches the 386's double-width shift

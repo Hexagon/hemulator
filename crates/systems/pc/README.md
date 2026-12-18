@@ -6,7 +6,7 @@ This crate implements IBM PC/XT emulation for the Hemulator project.
 
 ## Current Status
 
-The PC emulator is **in development**. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`: Program Manager, full-screen MS-DOS Prompt) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Not yet supported: Windows 95 (in progress), x87 FPU, sound and an ATA/IDE controller.
+The PC emulator is **in development**. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`: Program Manager, full-screen MS-DOS Prompt) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Windows 95 OSR2 installs from a hard-disk copy of the WIN95 folder and boots to the desktop. Not yet supported: x87 FPU, sound and an ATA/IDE controller.
 
 ### What Works
 
@@ -474,6 +474,8 @@ When adding PC features:
 - **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems.html#pcdos-ibm-pcxt)
 - **Contributing**: [Contributing Guide](https://hemulator.56k.guru/developer/contributing.html)
 - **CPU Reference**: [8086 CPU Reference](https://hemulator.56k.guru/references/8086.html)
+- **SingleStepTests 80386**: per-instruction tests captured from a real 386EX (https://github.com/SingleStepTests/80386), MOO format (https://github.com/dbalsom/moo). Run with `SST386_DIR=... cargo test -p emu_core --release sst386 -- --ignored` (see `crates/core/src/cpu_8086/tests/tests_sst386.rs`)
+- **Intel 8254 Programmable Interval Timer data sheet** (order no. 231164): modes, read-back command, status byte (`emu_core::pit_8254`)
 - **Interrupt Reference**: [PC Interrupts Reference](https://hemulator.56k.guru/references/pc-interrupts.html)
 - **OSDev Wiki**: https://wiki.osdev.org/
 - **Intel 8259A** Programmable Interrupt Controller data sheet (ICW/OCW, AEOI, special mask, poll mode)

@@ -28,7 +28,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio | Some enhancement chips, mosaic | Playing most games with audio |
 | **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio; n64-systemtest 3721/3721; Donkey Kong 64 intro | Full speed, game compatibility, analog/C-button mapping | Development/testing |
 | **PS1** | 🚧 In Development | MIPS R3000A CPU, GPU (2D/3D), DMA, timers | Audio, CD-ROM, save states | Development/testing |
-| **PC/DOS** | 🚧 In Development | 8086–80386 CPU (protected mode, paging), CGA/EGA/VGA, serial mouse, floppy controller; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux | Windows 95, x87 FPU, sound, ATA controller | Running DOS, Windows 3.1, early Linux |
+| **PC/DOS** | 🚧 In Development | 8086–80386 CPU (protected mode, paging), CGA/EGA/VGA, serial mouse, floppy controller; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound, ATA controller | Running DOS, Windows 3.1, early Linux |
 
 ### NES (Nintendo Entertainment System)
 
@@ -722,7 +722,7 @@ For more technical information, see [crates/systems/ps1/](../../../crates/system
 ### PC/DOS (IBM PC/XT)
 
 **Status**: 🚧 In Development  
-**Coverage**: MS-DOS 6.22 (installs and boots from hard disk), FreeDOS, EMM386 (EMS and upper memory), Windows 3.1 in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, Program Manager and full-screen MS-DOS Prompt) and Small Linux 0.8.1 (boots to a shell). Not yet: Windows 95, x87 FPU, sound, ATA/IDE controller
+**Coverage**: MS-DOS 6.22 (installs and boots from hard disk), FreeDOS, EMM386 (EMS and upper memory), Windows 3.1 in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, Program Manager and full-screen MS-DOS Prompt) Small Linux 0.8.1 (boots to a shell) and Windows 95 OSR2 (Setup from a hard-disk copy of the WIN95 folder, first-run configuration and the desktop). Not yet: x87 FPU, sound, ATA/IDE controller
 
 **File Formats**: 
 - Executable: COM/EXE (.com, .exe files)

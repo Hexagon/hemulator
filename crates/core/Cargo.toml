@@ -9,6 +9,7 @@ serde_json = "1.0"
 chrono = "0.4"
 
 [dev-dependencies]
+flate2 = "1"
 criterion = { version = "0.8", features = ["html_reports"] }
 
 [[bench]]

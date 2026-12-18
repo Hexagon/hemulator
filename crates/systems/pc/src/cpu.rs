@@ -653,7 +653,10 @@ impl PcCpu {
         use crate::bios::*;
         const BIOS_SEG: u16 = 0xF000;
         const IRET_STUB: u16 = IRET_INSTRUCTION;
-        for v in 0..0x20u8 {
+        // Every vector starts at a dummy IRET, as on real BIOSes: software
+        // probes unused vectors with INT nn (Windows 95 issues INT 68h to
+        // look for a debugger) and expects a plain return
+        for v in 0..=0xFFu8 {
             self.set_interrupt_vector(v, BIOS_SEG, IRET_STUB);
         }
         for &n in HLE_SERVICES {
@@ -670,6 +673,9 @@ impl PcCpu {
         }
         // Data pointers rather than code
         self.set_interrupt_vector(0x1D, 0, 0);
+        // INT 79h stays zero: copy-protection schemes test it (SeaBIOS
+        // does the same)
+        self.set_interrupt_vector(0x79, 0, 0);
         self.set_interrupt_vector(0x1E, BIOS_SEG, crate::bios::DISK_PARAMETER_TABLE_OFFSET);
         // 8x8 graphics font: INT 1Fh = characters 80h-FFh, INT 43h = all
         use crate::vga_int10::FONT_8X8_OFFSET;
@@ -2750,30 +2756,30 @@ impl PcCpu {
         let return_ip = self.cpu.ip.wrapping_add(2);
 
         // Push FLAGS
-        let sp = self.cpu.sp.wrapping_sub(2);
+        let sp = (self.cpu.sp as u16).wrapping_sub(2) as u32;
         let ss = self.cpu.ss;
         let flags_addr = ((ss as u32) << 4) + sp;
         self.mem_write(flags_addr, (self.cpu.flags & 0xFF) as u8);
         self.mem_write(flags_addr + 1, ((self.cpu.flags >> 8) & 0xFF) as u8);
-        self.cpu.sp = sp;
+        self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | sp;
 
         // Clear IF flag to prevent nested interrupts (standard x86 INT behavior)
         const FLAG_IF: u32 = 0x0200;
         self.cpu.flags &= !FLAG_IF;
 
         // Push CS
-        let sp = self.cpu.sp.wrapping_sub(2);
+        let sp = (self.cpu.sp as u16).wrapping_sub(2) as u32;
         let cs_addr = ((ss as u32) << 4) + sp;
         self.mem_write(cs_addr, (self.cpu.cs & 0xFF) as u8);
         self.mem_write(cs_addr + 1, ((self.cpu.cs >> 8) & 0xFF) as u8);
-        self.cpu.sp = sp;
+        self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | sp;
 
         // Push return IP
-        let sp = self.cpu.sp.wrapping_sub(2);
+        let sp = (self.cpu.sp as u16).wrapping_sub(2) as u32;
         let ip_addr = ((ss as u32) << 4) + sp;
         self.mem_write(ip_addr, (return_ip & 0xFF) as u8);
         self.mem_write(ip_addr + 1, ((return_ip >> 8) & 0xFF) as u8);
-        self.cpu.sp = sp;
+        self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | sp;
 
         // Update IP to point past the INT instruction
         self.cpu.ip = return_ip;
@@ -2782,24 +2788,24 @@ impl PcCpu {
     /// Simulate IRET: pop IP, CS, FLAGS from stack
     fn simulate_iret(&mut self) {
         // Pop IP
-        let sp = self.cpu.sp;
+        let sp = self.cpu.sp & 0xFFFF;
         let ss = self.cpu.ss;
         let ip_addr = ((ss as u32) << 4) + sp;
         let new_ip = self.mem_read(ip_addr) as u16 | ((self.mem_read(ip_addr + 1) as u16) << 8);
-        self.cpu.sp = sp.wrapping_add(2);
+        self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | (sp as u16).wrapping_add(2) as u32;
 
         // Pop CS
-        let sp = self.cpu.sp;
+        let sp = self.cpu.sp & 0xFFFF;
         let cs_addr = ((ss as u32) << 4) + sp;
         let new_cs = self.mem_read(cs_addr) as u16 | ((self.mem_read(cs_addr + 1) as u16) << 8);
-        self.cpu.sp = sp.wrapping_add(2);
+        self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | (sp as u16).wrapping_add(2) as u32;
 
         // Pop FLAGS
-        let sp = self.cpu.sp;
+        let sp = self.cpu.sp & 0xFFFF;
         let flags_addr = ((ss as u32) << 4) + sp;
         let new_flags =
             self.mem_read(flags_addr) as u16 | ((self.mem_read(flags_addr + 1) as u16) << 8);
-        self.cpu.sp = sp.wrapping_add(2);
+        self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | (sp as u16).wrapping_add(2) as u32;
 
         // Update CPU state
         self.cpu.ip = new_ip as u32;
@@ -2814,7 +2820,7 @@ impl PcCpu {
     fn update_flags_on_stack(&mut self) {
         // FLAGS are at SP+4 (after IP and CS which are 2 bytes each)
         let ss = self.cpu.ss;
-        let sp = self.cpu.sp.wrapping_add(4);
+        let sp = (self.cpu.sp as u16).wrapping_add(4) as u32;
         let flags_addr = ((ss as u32) << 4) + sp;
 
         // Write current FLAGS to stack
@@ -5622,6 +5628,23 @@ mod tests {
         assert_eq!(cpu.cpu.ip, 0x0000u32);
         assert_eq!(cpu.cpu.ss, 0x0000);
         assert_eq!(cpu.cpu.sp, 0xFFFEu32);
+    }
+
+    #[test]
+    fn post_points_unused_vectors_at_iret() {
+        let bus = PcBus::new();
+        let mut cpu = PcCpu::new(bus);
+        cpu.bios_post();
+        // Software probes unused vectors (Windows 95: INT 68h)
+        for v in [0x22u8, 0x33, 0x60, 0x68, 0x80, 0xFF] {
+            let (seg, off) = cpu.interrupt_vector(v);
+            assert_eq!(
+                (seg, off),
+                (0xF000, crate::bios::IRET_INSTRUCTION),
+                "INT {v:02X}h"
+            );
+        }
+        assert_eq!(cpu.interrupt_vector(0x79), (0, 0));
     }
 
     #[test]

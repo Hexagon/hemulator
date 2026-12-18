@@ -696,16 +696,16 @@ impl<M: Memory8086> Cpu8086<M> {
     // ------------------------------------------------------------------
 
     fn push16_raw(&mut self, v: u16) {
-        self.sp = self.sp.wrapping_sub(2) & self.sp_mask();
+        self.sp = self.merge_sp(self.sp.wrapping_sub(2));
         let base = self.seg_base(self.ss);
-        let addr = base.wrapping_add(self.sp);
+        let addr = base.wrapping_add(self.sp_off());
         self.lin_write16(addr, v);
     }
 
     fn push32_raw(&mut self, v: u32) {
-        self.sp = self.sp.wrapping_sub(4) & self.sp_mask();
+        self.sp = self.merge_sp(self.sp.wrapping_sub(4));
         let base = self.seg_base(self.ss);
-        let addr = base.wrapping_add(self.sp);
+        let addr = base.wrapping_add(self.sp_off());
         self.lin_write16(addr, v as u16);
         self.lin_write16(addr.wrapping_add(2), (v >> 16) as u16);
     }
@@ -788,7 +788,7 @@ impl<M: Memory8086> Cpu8086<M> {
         self.set_accessed(ss);
         self.ss = ss;
         self.seg_cache[SEG_SS] = d.to_cache(ss);
-        self.sp = sp & self.sp_mask();
+        self.sp = self.merge_sp(sp);
     }
 
     /// After returning to an outer level, null data segment registers the
@@ -1209,7 +1209,7 @@ impl<M: Memory8086> Cpu8086<M> {
         let new_ip = self.stack_peek(0, op32);
         let new_cs = self.stack_peek(size, op32) as u16;
         if !self.protected_segmentation() {
-            self.sp = self.sp.wrapping_add(size * 2 + imm as u32) & self.sp_mask();
+            self.sp = self.merge_sp(self.sp.wrapping_add(size * 2 + imm as u32));
             self.ip = if op32 { new_ip } else { new_ip & 0xFFFF };
             self.commit_cs_real(new_cs);
             return;
@@ -1237,7 +1237,7 @@ impl<M: Memory8086> Cpu8086<M> {
             return;
         }
         if rpl == cpl {
-            self.sp = self.sp.wrapping_add(size * 2 + imm as u32) & self.sp_mask();
+            self.sp = self.merge_sp(self.sp.wrapping_add(size * 2 + imm as u32));
             self.commit_cs(new_cs, d, cpl);
             self.ip = new_ip;
             return;
@@ -1264,7 +1264,7 @@ impl<M: Memory8086> Cpu8086<M> {
         self.commit_cs(new_cs, d, rpl);
         self.ip = new_ip;
         self.switch_stack(new_ss, new_sp, ssd);
-        self.sp = self.sp.wrapping_add(imm as u32) & self.sp_mask();
+        self.sp = self.merge_sp(self.sp.wrapping_add(imm as u32));
         self.invalidate_outer_segments();
     }
 
@@ -1279,7 +1279,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 self.raise_gp(0);
                 return;
             }
-            self.sp = self.sp.wrapping_add(size * 3) & self.sp_mask();
+            self.sp = self.merge_sp(self.sp.wrapping_add(size * 3));
             self.ip = new_ip & 0xFFFF;
             self.commit_cs_real(new_cs);
             // IOPL and VM cannot be changed from V86
@@ -1289,7 +1289,7 @@ impl<M: Memory8086> Cpu8086<M> {
             return;
         }
         if !self.in_protected_mode() {
-            self.sp = self.sp.wrapping_add(size * 3) & self.sp_mask();
+            self.sp = self.merge_sp(self.sp.wrapping_add(size * 3));
             self.ip = if op32 { new_ip } else { new_ip & 0xFFFF };
             self.commit_cs_real(new_cs);
             let keep = if op32 { 0 } else { 0xFFFF_0000 };
@@ -1379,7 +1379,7 @@ impl<M: Memory8086> Cpu8086<M> {
             self.switch_stack(new_ss, new_sp, ssd);
             self.invalidate_outer_segments();
         } else {
-            self.sp = self.sp.wrapping_add(size * 3) & self.sp_mask();
+            self.sp = self.merge_sp(self.sp.wrapping_add(size * 3));
         }
     }
 
