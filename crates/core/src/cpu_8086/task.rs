@@ -162,7 +162,8 @@ impl<M: Memory8086> Cpu8086<M> {
         let mut new_flags = if new386 {
             regs[1]
         } else {
-            (self.flags & 0xFFFF_0000) | (regs[1] & 0xFFFF)
+            // A 286 TSS has no VM bit: the new task never runs in V86
+            (self.flags & 0xFFFD_0000) | (regs[1] & 0xFFFF)
         };
         if kind == SwitchKind::Call {
             new_flags |= FLAG_NT;
@@ -180,6 +181,12 @@ impl<M: Memory8086> Cpu8086<M> {
         // LDT, then CS (sets CPL), then the data segments
         self.task_load_ldt(ldt);
         if self.pending_fault.is_some() {
+            return;
+        }
+        if self.in_v86_mode() {
+            // The new task runs in virtual-8086 mode: no descriptor checks
+            self.load_v86_segments(segs);
+            self.irq_inhibit = false;
             return;
         }
         let cs = segs[1];

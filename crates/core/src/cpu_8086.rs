@@ -785,9 +785,20 @@ impl<M: Memory8086> Cpu8086<M> {
         self.io_write_word(port.wrapping_add(2), (val >> 16) as u16);
     }
 
+    /// Bytes moved by IN/OUT/INS/OUTS (byte form, or word/dword by operand size)
+    pub(crate) fn io_size(&self, word: bool) -> u32 {
+        if !word {
+            1
+        } else if self.operand_size_override && self.model.supports_80386_instructions() {
+            4
+        } else {
+            2
+        }
+    }
+
     /// IN accumulator from `port` (size from opcode and operand-size prefix)
     fn exec_in(&mut self, port: u16, word: bool) {
-        if !self.check_io_privilege() {
+        if !self.check_io_access(port, self.io_size(word)) {
             return;
         }
         if !word {
@@ -803,7 +814,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// OUT accumulator to `port`
     fn exec_out(&mut self, port: u16, word: bool) {
-        if !self.check_io_privilege() {
+        if !self.check_io_access(port, self.io_size(word)) {
             return;
         }
         if !word {
@@ -1473,18 +1484,26 @@ impl<M: Memory8086> Cpu8086<M> {
         result
     }
 
-    /// Public method to read a byte from memory using segment:offset
-    /// This is used for BIOS interrupt handlers that need to access memory
+    /// Read a byte at segment:offset for an emulated firmware routine (BIOS
+    /// interrupt handlers). Goes through paging but never faults: an
+    /// unmapped page reads 0xFF.
     #[inline]
     pub fn read_byte(&mut self, segment: u16, offset: u16) -> u8 {
-        self.read(segment, offset)
+        let addr = self.seg_linear(segment, offset as u32);
+        match self.debug_translate(addr) {
+            Some(p) => self.memory.read(p),
+            None => 0xFF,
+        }
     }
 
-    /// Public method to write a byte to memory using segment:offset
-    /// This is used for BIOS interrupt handlers that need to access memory
+    /// Write a byte at segment:offset for an emulated firmware routine
+    /// (see [`Self::read_byte`]); writes to unmapped pages are dropped
     #[inline]
     pub fn write_byte(&mut self, segment: u16, offset: u16, val: u8) {
-        self.write(segment, offset, val);
+        let addr = self.seg_linear(segment, offset as u32);
+        if let Some(p) = self.firmware_write_address(addr) {
+            self.memory.write(p, val);
+        }
     }
 
     /// Decode ModR/M byte and return (mod, reg, r/m)
@@ -3501,7 +3520,7 @@ impl<M: Memory8086> Cpu8086<M> {
                         match reg {
                             0 => {
                                 // SLDT - Store Local Descriptor Table Register
-                                if !self.in_protected_mode() {
+                                if !self.protected_segmentation() {
                                     self.raise_ud();
                                     return 3;
                                 }
@@ -3512,7 +3531,7 @@ impl<M: Memory8086> Cpu8086<M> {
                             }
                             1 => {
                                 // STR - Store Task Register
-                                if !self.in_protected_mode() {
+                                if !self.protected_segmentation() {
                                     self.raise_ud();
                                     return 3;
                                 }
@@ -6533,10 +6552,15 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // PUSHF - Push Flags (0x9C)
             0x9C => {
+                if self.in_v86_mode() && self.iopl() < 3 {
+                    // IOPL-sensitive in virtual-8086 mode
+                    self.raise_gp(0);
+                    return 10;
+                }
                 if self.operand_size_override && self.model.supports_80386_instructions() {
-                    // 32-bit: PUSHFD - push 32-bit EFLAGS
+                    // 32-bit: PUSHFD - push 32-bit EFLAGS (VM and RF read as 0)
                     self.sp = self.sp.wrapping_sub(4) & self.sp_mask();
-                    self.write_u32(self.ss, self.sp, self.flags);
+                    self.write_u32(self.ss, self.sp, self.flags & !0x0003_0000);
                 } else {
                     // 16-bit: PUSHF - push 16-bit FLAGS
                     self.push(self.flags as u16);
@@ -6547,6 +6571,10 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // POPF - Pop Flags (0x9D)
             0x9D => {
+                if self.in_v86_mode() && self.iopl() < 3 {
+                    self.raise_gp(0);
+                    return 8;
+                }
                 if self.operand_size_override && self.model.supports_80386_instructions() {
                     // 32-bit: POPFD - pop 32-bit EFLAGS
                     let v = self.read_u32(self.ss, self.sp);
@@ -8047,8 +8075,8 @@ impl<M: Memory8086> Cpu8086<M> {
             0x63 => {
                 let modrm = self.fetch_u8();
                 let (modbits, reg, rm) = Self::decode_modrm(modrm);
-                if self.model.supports_80286_instructions() && !self.in_protected_mode() {
-                    // ARPL is not recognized in real mode
+                if self.model.supports_80286_instructions() && !self.protected_segmentation() {
+                    // ARPL is not recognized in real or virtual-8086 mode
                     self.raise_ud();
                     return 7;
                 }
@@ -8513,6 +8541,7 @@ mod tests {
     mod tests_protected; // 286/386 protected mode // Tests for PR #192 bug fixes
     mod tests_segment_override; // Segment override scoping, HLT wake-up (issue #169)
     mod tests_shifts;
+    mod tests_v86; // virtual-8086 mode, I/O permission bitmap
 
     // Helper function for tests to calculate physical address
     #[allow(dead_code)]

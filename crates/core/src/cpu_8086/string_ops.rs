@@ -121,7 +121,7 @@ impl<M: Memory8086> Cpu8086<M> {
         };
         let addr32 = self.address_size_override && self.model.supports_80386_instructions();
         let is_io = (0x6C..=0x6F).contains(&op);
-        if is_io && !self.check_io_privilege() {
+        if is_io && !self.check_io_access(self.dx as u16, size) {
             return 14;
         }
         let src_seg = self.get_segment_with_override(self.ds);

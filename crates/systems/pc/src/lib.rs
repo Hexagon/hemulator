@@ -2197,6 +2197,59 @@ mod memory_tests {
     }
 
     #[test]
+    fn int15h_block_move_uses_rbil_descriptor_layout() {
+        // INT 15h AH=87h: source base at 12h-14h (+17h), target at 1Ah-1Ch
+        // (+1Fh) of the table at ES:SI; the copy works with A20 closed
+        use emu_core::cpu_8086::CpuModel;
+        let mut sys = PcSystem::with_config(
+            CpuModel::Intel80386,
+            2048,
+            Box::new(SoftwareCgaAdapter::new()),
+        );
+        let bus = sys.cpu.bus_mut();
+        bus.xms.set_a20_enabled(true);
+        for (i, b) in [0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]
+            .iter()
+            .enumerate()
+        {
+            bus.write(0x11_0000 + i as u32, *b);
+        }
+        bus.xms.set_a20_enabled(false);
+        let table = 0x2000;
+        for (off, v) in [
+            (0x10, 0xFFu8),
+            (0x11, 0xFF),
+            (0x12, 0x00),
+            (0x13, 0x00),
+            (0x14, 0x11),
+            (0x15, 0x93),
+            (0x18, 0xFF),
+            (0x19, 0xFF),
+            (0x1A, 0x00),
+            (0x1B, 0x30),
+            (0x1C, 0x00),
+            (0x1D, 0x93),
+        ] {
+            bus.write(table + off, v);
+        }
+        for (i, b) in [0xB4, 0x87, 0xCD, 0x15].iter().enumerate() {
+            bus.write(0x1000 + i as u32, *b); // mov ah,87h / int 15h
+        }
+        sys.cpu.cpu.es = 0x0200;
+        sys.cpu.cpu.si = 0;
+        sys.cpu.cpu.cx = 4;
+        sys.cpu.set_cs(0x0000);
+        sys.cpu.set_ip(0x1000);
+        sys.cpu.step();
+        sys.cpu.step();
+        let bus = sys.cpu.bus();
+        let copied: Vec<u8> = (0..8).map(|i| bus.read(0x3000 + i)).collect();
+        assert_eq!(copied, [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+        assert!(!bus.xms.is_a20_enabled(), "A20 gate restored");
+        assert_eq!(sys.cpu.get_registers().ax >> 8, 0, "AH = 0 (success)");
+    }
+
+    #[test]
     fn test_int15h_reports_extended_memory() {
         // Test that INT 15h AH=88h correctly reports extended memory
         use emu_core::cpu_8086::CpuModel;
