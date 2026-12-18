@@ -23,10 +23,13 @@
 //! instruction. Instructions that can fault validate their operands before
 //! changing visible state.
 //!
+//! Hardware task switching lives in `task.rs`, paging in `paging.rs`. The
+//! D/B bit of CS selects the default operand/address size, the B bit of SS
+//! the stack pointer size.
+//!
 //! # Not implemented yet
-//! - Hardware task switching (JMP/CALL to a TSS or task gate, IRET with NT)
 //! - Segment limit and access checks on ordinary memory operands
-//! - Paging, virtual-8086 mode and 32-bit default operand/stack size
+//! - Virtual-8086 mode
 //! - 80286 LOADALL
 //!
 //! # References
@@ -305,7 +308,7 @@ impl<M: Memory8086> Cpu8086<M> {
             }
         }
         if self.in_protected_mode() {
-            if let Some(d) = self.read_descriptor(sel) {
+            if let Some(d) = self.peek_descriptor(sel) {
                 return d.base();
             }
             0
@@ -360,21 +363,28 @@ impl<M: Memory8086> Cpu8086<M> {
     // ------------------------------------------------------------------
 
     #[inline]
-    pub(crate) fn lin_read8(&self, addr: u32) -> u8 {
+    pub(crate) fn lin_read8(&mut self, addr: u32) -> u8 {
+        if self.paging() {
+            return self.paged_read8(addr, true);
+        }
         self.memory.read(addr & self.address_mask())
     }
 
     #[inline]
     pub(crate) fn lin_write8(&mut self, addr: u32, v: u8) {
+        if self.paging() {
+            self.paged_write8(addr, v, true);
+            return;
+        }
         let a = addr & self.address_mask();
         self.memory.write(a, v);
     }
 
-    pub(crate) fn lin_read16(&self, addr: u32) -> u16 {
+    pub(crate) fn lin_read16(&mut self, addr: u32) -> u16 {
         self.lin_read8(addr) as u16 | (self.lin_read8(addr.wrapping_add(1)) as u16) << 8
     }
 
-    pub(crate) fn lin_read32(&self, addr: u32) -> u32 {
+    pub(crate) fn lin_read32(&mut self, addr: u32) -> u32 {
         self.lin_read16(addr) as u32 | (self.lin_read16(addr.wrapping_add(2)) as u32) << 16
     }
 
@@ -410,6 +420,19 @@ impl<M: Memory8086> Cpu8086<M> {
         };
         self.ip = self.instruction_start_ip;
         self.sp = self.instruction_start_sp;
+        if self.paging() && !self.keep_string_progress {
+            // Faults restart the instruction with its original register state
+            let s = self.fault_snapshot;
+            self.ax = s[0];
+            self.bx = s[1];
+            self.cx = s[2];
+            self.dx = s[3];
+            self.si = s[4];
+            self.di = s[5];
+            self.bp = s[6];
+            self.flags = s[7];
+        }
+        self.keep_string_progress = false;
         self.segment_override = None;
         self.operand_size_override = false;
         self.address_size_override = false;
@@ -442,9 +465,42 @@ impl<M: Memory8086> Cpu8086<M> {
     // Descriptor tables
     // ------------------------------------------------------------------
 
+    /// Read the descriptor for `sel` without side effects (no accessed
+    /// bits, no page faults). `None` if outside the table or not mapped.
+    fn peek_descriptor(&self, sel: u16) -> Option<Descriptor> {
+        let index = (sel & !7) as u32;
+        let (base, limit) = if sel & 4 != 0 {
+            if !self.ldt_cache.valid {
+                return None;
+            }
+            (self.ldt_cache.base, self.ldt_cache.limit)
+        } else {
+            (
+                self.protected_mode.gdtr.base,
+                self.protected_mode.gdtr.limit as u32,
+            )
+        };
+        if index + 7 > limit {
+            return None;
+        }
+        let addr = base.wrapping_add(index);
+        let rd = |a: u32| -> Option<u32> {
+            let mut v = 0;
+            for i in 0..4 {
+                let p = self.debug_translate(a.wrapping_add(i))?;
+                v |= (self.memory.read(p) as u32) << (8 * i);
+            }
+            Some(v)
+        };
+        Some(Descriptor {
+            raw_lo: rd(addr)?,
+            raw_hi: rd(addr.wrapping_add(4))?,
+        })
+    }
+
     /// Read the descriptor for `sel` from the GDT or LDT. `None` if the
     /// selector is outside the table limit.
-    pub(crate) fn read_descriptor(&self, sel: u16) -> Option<Descriptor> {
+    pub(crate) fn read_descriptor(&mut self, sel: u16) -> Option<Descriptor> {
         let index = (sel & !7) as u32;
         let (base, limit) = if sel & 4 != 0 {
             if !self.ldt_cache.valid {
@@ -467,7 +523,7 @@ impl<M: Memory8086> Cpu8086<M> {
         })
     }
 
-    fn descriptor_address(&self, sel: u16) -> u32 {
+    pub(crate) fn descriptor_address(&self, sel: u16) -> u32 {
         let base = if sel & 4 != 0 {
             self.ldt_cache.base
         } else {
@@ -596,14 +652,14 @@ impl<M: Memory8086> Cpu8086<M> {
     // ------------------------------------------------------------------
 
     fn push16_raw(&mut self, v: u16) {
-        self.sp = self.sp.wrapping_sub(2) & 0xFFFF;
+        self.sp = self.sp.wrapping_sub(2) & self.sp_mask();
         let base = self.seg_base(self.ss);
         let addr = base.wrapping_add(self.sp);
         self.lin_write16(addr, v);
     }
 
     fn push32_raw(&mut self, v: u32) {
-        self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
+        self.sp = self.sp.wrapping_sub(4) & self.sp_mask();
         let base = self.seg_base(self.ss);
         let addr = base.wrapping_add(self.sp);
         self.lin_write16(addr, v as u16);
@@ -619,9 +675,9 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     /// Read a value from the current stack at SP + `offset` without popping
-    fn stack_peek(&self, offset: u32, op32: bool) -> u32 {
+    fn stack_peek(&mut self, offset: u32, op32: bool) -> u32 {
         let base = self.seg_base(self.ss);
-        let addr = base.wrapping_add(self.sp.wrapping_add(offset) & 0xFFFF);
+        let addr = base.wrapping_add(self.sp.wrapping_add(offset) & self.sp_mask());
         if op32 {
             self.lin_read32(addr)
         } else {
@@ -688,7 +744,7 @@ impl<M: Memory8086> Cpu8086<M> {
         self.set_accessed(ss);
         self.ss = ss;
         self.seg_cache[SEG_SS] = d.to_cache(ss);
-        self.sp = sp & 0xFFFF;
+        self.sp = sp & self.sp_mask();
     }
 
     /// After returning to an outer level, null data segment registers the
@@ -751,8 +807,13 @@ impl<M: Memory8086> Cpu8086<M> {
             return;
         }
         if gtype == 0x5 {
-            // TODO: task gates (hardware task switch) are not implemented
-            self.raise_gp(idt_sel);
+            // Task gate: switch tasks, then push any error code on the new
+            // task's stack
+            self.task_gate_switch(&gate, super::task::SwitchKind::Call);
+            if let (Some(e), None) = (error, self.pending_fault) {
+                let op32 = self.tr_cache.access & 0x08 != 0;
+                self.push_sized(e as u32, op32);
+            }
             return;
         }
         let target = gate.gate_selector();
@@ -906,8 +967,24 @@ impl<M: Memory8086> Cpu8086<M> {
                 self.commit_cs(target, cd, cpl);
                 self.ip = d.gate_offset();
             }
+            0x1 | 0x9 | 0x5 => {
+                // TSS or task gate: task switch
+                let rpl = (sel & 3) as u8;
+                if d.dpl() < cpl || d.dpl() < rpl {
+                    self.raise_gp(sel & !3);
+                    return;
+                }
+                if !d.present() {
+                    self.raise(EXC_NP, Some(sel & !3));
+                    return;
+                }
+                if d.system_type() == 0x5 {
+                    self.task_gate_switch(&d, super::task::SwitchKind::Jump);
+                } else {
+                    self.task_switch(sel, d, super::task::SwitchKind::Jump);
+                }
+            }
             _ => {
-                // TODO: task switches through TSS/task gate descriptors
                 self.raise_gp(sel & !3);
             }
         }
@@ -1026,8 +1103,24 @@ impl<M: Memory8086> Cpu8086<M> {
                     d.gate_offset() & 0xFFFF
                 };
             }
+            0x1 | 0x9 | 0x5 => {
+                // TSS or task gate: task switch with back link
+                let rpl = (sel & 3) as u8;
+                if d.dpl() < cpl || d.dpl() < rpl {
+                    self.raise_gp(sel & !3);
+                    return;
+                }
+                if !d.present() {
+                    self.raise(EXC_NP, Some(sel & !3));
+                    return;
+                }
+                if d.system_type() == 0x5 {
+                    self.task_gate_switch(&d, super::task::SwitchKind::Call);
+                } else {
+                    self.task_switch(sel, d, super::task::SwitchKind::Call);
+                }
+            }
             _ => {
-                // TODO: task switches through TSS/task gate descriptors
                 self.raise_gp(sel & !3);
             }
         }
@@ -1044,7 +1137,7 @@ impl<M: Memory8086> Cpu8086<M> {
         let new_ip = self.stack_peek(0, op32);
         let new_cs = self.stack_peek(size, op32) as u16;
         if !self.in_protected_mode() {
-            self.sp = self.sp.wrapping_add(size * 2 + imm as u32) & 0xFFFF;
+            self.sp = self.sp.wrapping_add(size * 2 + imm as u32) & self.sp_mask();
             self.ip = if op32 { new_ip } else { new_ip & 0xFFFF };
             self.commit_cs_real(new_cs);
             return;
@@ -1072,7 +1165,7 @@ impl<M: Memory8086> Cpu8086<M> {
             return;
         }
         if rpl == cpl {
-            self.sp = self.sp.wrapping_add(size * 2 + imm as u32) & 0xFFFF;
+            self.sp = self.sp.wrapping_add(size * 2 + imm as u32) & self.sp_mask();
             self.commit_cs(new_cs, d, cpl);
             self.ip = new_ip;
             return;
@@ -1099,7 +1192,7 @@ impl<M: Memory8086> Cpu8086<M> {
         self.commit_cs(new_cs, d, rpl);
         self.ip = new_ip;
         self.switch_stack(new_ss, new_sp, ssd);
-        self.sp = self.sp.wrapping_add(imm as u32) & 0xFFFF;
+        self.sp = self.sp.wrapping_add(imm as u32) & self.sp_mask();
         self.invalidate_outer_segments();
     }
 
@@ -1110,7 +1203,7 @@ impl<M: Memory8086> Cpu8086<M> {
         let new_cs = self.stack_peek(size, op32) as u16;
         let new_flags = self.stack_peek(size * 2, op32);
         if !self.in_protected_mode() {
-            self.sp = self.sp.wrapping_add(size * 3) & 0xFFFF;
+            self.sp = self.sp.wrapping_add(size * 3) & self.sp_mask();
             self.ip = if op32 { new_ip } else { new_ip & 0xFFFF };
             self.commit_cs_real(new_cs);
             let keep = if op32 { 0 } else { 0xFFFF_0000 };
@@ -1118,8 +1211,17 @@ impl<M: Memory8086> Cpu8086<M> {
             return;
         }
         if self.flags & FLAG_NT != 0 {
-            // TODO: IRET with NT set returns from a nested task (task switch)
-            self.raise_gp(self.protected_mode.tr & !3);
+            // Return from a nested task to the TSS in the back link
+            let back = self.lin_read16(self.tr_cache.base);
+            if back & 4 != 0 || back & !3 == 0 {
+                self.raise(super::pmode::EXC_TS, Some(back & !3));
+                return;
+            }
+            let Some(d) = self.read_descriptor(back) else {
+                self.raise(super::pmode::EXC_TS, Some(back & !3));
+                return;
+            };
+            self.task_switch(back, d, super::task::SwitchKind::Iret);
             return;
         }
         let cpl = self.cpl();
@@ -1187,7 +1289,7 @@ impl<M: Memory8086> Cpu8086<M> {
             self.switch_stack(new_ss, new_sp, ssd);
             self.invalidate_outer_segments();
         } else {
-            self.sp = self.sp.wrapping_add(size * 3) & 0xFFFF;
+            self.sp = self.sp.wrapping_add(size * 3) & self.sp_mask();
         }
     }
 

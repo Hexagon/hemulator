@@ -961,6 +961,8 @@ impl PcBus {
     /// - Intel 8042 Keyboard Controller Datasheet
     /// - IBM VGA Technical Reference Manual
     /// - IBM PC/XT Technical Reference Manual
+    // TODO: no floppy disk controller (3F0h-3F7h) or 8237 DMA controller;
+    // protected-mode drivers (Linux) cannot reach the floppy drives
     pub fn io_read(&mut self, port: u16) -> u8 {
         if self.vga_active() && self.vga.handles_port(port) {
             return self.vga.io_read(port);

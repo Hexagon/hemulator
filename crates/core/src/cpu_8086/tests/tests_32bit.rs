@@ -82,7 +82,7 @@ fn test_operand_size_override_mov_imm32_memory() {
     cpu.step();
 
     // Verify 32-bit value was written to memory
-    let val_32 = cpu.read_u32(0x1000, 0x0200);
+    let val_32 = cpu.read_u32(0x1000, 0x0200u32);
     assert_eq!(val_32, 0xDEADBEEF, "Full 32-bit value should be written");
     // Verify IP advanced correctly (consumed all 9 bytes)
     assert_eq!(cpu.ip, 0x0109, "IP should advance by 9 bytes");
@@ -737,10 +737,10 @@ fn test_read_write_u32_memory() {
 
     // Write 32-bit value to memory
     let test_value = 0x12345678u32;
-    cpu.write_u32(0x1000, 0x0000, test_value);
+    cpu.write_u32(0x1000, 0x0000u32, test_value);
 
     // Read it back
-    let read_value = cpu.read_u32(0x1000, 0x0000);
+    let read_value = cpu.read_u32(0x1000, 0x0000u32);
     assert_eq!(read_value, test_value, "32-bit read/write should match");
 
     // Verify little-endian byte order
@@ -786,7 +786,7 @@ fn test_read_rm32_memory_mode_16bit_addressing() {
     let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel80386);
 
     // Set up memory with test value
-    cpu.write_u32(0x1000, 0x0100, 0x87654321);
+    cpu.write_u32(0x1000, 0x0100u32, 0x87654321);
 
     // Set BX to 0x0100 for [BX] addressing
     cpu.bx = 0x0100;
@@ -814,7 +814,7 @@ fn test_write_rm32_memory_mode_16bit_addressing() {
     cpu.write_rm32(0b00, 0b100, 0xFEDCBA98);
 
     // Verify memory was updated
-    let value = cpu.read_u32(0x1000, 0x0200);
+    let value = cpu.read_u32(0x1000, 0x0200u32);
     assert_eq!(value, 0xFEDCBA98, "Memory at DS:SI should be updated");
 }
 

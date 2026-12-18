@@ -32,11 +32,17 @@ impl<M: Memory8086> Cpu8086<M> {
         self.seg_base(seg).wrapping_add(off) & self.address_mask()
     }
 
-    fn string_read(&self, seg: u16, offset: u32, addr32: bool, size: u32) -> u32 {
+    fn string_read(&mut self, seg: u16, offset: u32, addr32: bool, size: u32) -> u32 {
         let mut v = 0u32;
         for i in 0..size {
             let off = offset.wrapping_add(i);
-            v |= (self.memory.read(self.string_linear(seg, off, addr32)) as u32) << (8 * i);
+            let lin = self.string_linear(seg, off, addr32);
+            let b = if self.paging() {
+                self.paged_read8(lin, false)
+            } else {
+                self.memory.read(lin)
+            };
+            v |= (b as u32) << (8 * i);
         }
         v
     }
@@ -45,7 +51,11 @@ impl<M: Memory8086> Cpu8086<M> {
         for i in 0..size {
             let off = offset.wrapping_add(i);
             let lin = self.string_linear(seg, off, addr32);
-            self.memory.write(lin, (v >> (8 * i)) as u8);
+            if self.paging() {
+                self.paged_write8(lin, (v >> (8 * i)) as u8, false);
+            } else {
+                self.memory.write(lin, (v >> (8 * i)) as u8);
+            }
         }
     }
 
@@ -138,6 +148,7 @@ impl<M: Memory8086> Cpu8086<M> {
             }
             let si = Self::index_get(self.si, addr32);
             let di = Self::index_get(self.di, addr32);
+            let before = (self.si, self.di, self.ax, self.flags);
             match op {
                 0xA4 | 0xA5 => {
                     let v = self.string_read(src_seg, si, addr32, size);
@@ -189,6 +200,13 @@ impl<M: Memory8086> Cpu8086<M> {
                     self.si = Self::index_step(self.si, size, down, addr32);
                 }
             }
+            if self.pending_fault.is_some() {
+                // A fault in this iteration: keep the registers of the
+                // iterations already done so a REP restarts where it stopped
+                (self.si, self.di, self.ax, self.flags) = before;
+                self.keep_string_progress = rep != Rep::None;
+                break;
+            }
             cycles += per_iter;
             if rep == Rep::None {
                 break;
@@ -229,17 +247,17 @@ impl<M: Memory8086> Cpu8086<M> {
                     self.segment_override = Some(SegmentOverride::GS)
                 }
                 0x66 if self.model.supports_80386_instructions() => {
-                    self.operand_size_override = true
+                    self.operand_size_override = !self.code32()
                 }
                 0x67 if self.model.supports_80386_instructions() => {
-                    self.address_size_override = true
+                    self.address_size_override = !self.code32()
                 }
                 0xF2 => rep = Rep::NotEqual,
                 0xF3 => rep = Rep::Equal,
                 op if self.is_string_op(op) => return self.exec_string_op(op, rep),
                 _ => {
                     // Not a string instruction: the repeat prefix is ignored
-                    self.ip = self.ip.wrapping_sub(1) & 0xFFFF;
+                    self.ip = self.ip.wrapping_sub(1) & self.code_ip_mask();
                     return self.step_inner();
                 }
             }

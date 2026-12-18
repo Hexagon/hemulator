@@ -1,0 +1,393 @@
+//! 80386 system features: 32-bit code/stack segments, paging and hardware
+//! task switching. Each test enters protected mode with flat 4 GB segments
+//! (code 08h with D = 1, data 10h with B = 1) and runs 32-bit code at 10000h.
+
+use crate::cpu_8086::{Cpu8086, CpuModel, Memory8086};
+
+/// 2MB flat memory
+struct Mem {
+    data: Vec<u8>,
+}
+
+impl Mem {
+    fn load(&mut self, addr: u32, bytes: &[u8]) {
+        self.data[addr as usize..addr as usize + bytes.len()].copy_from_slice(bytes);
+    }
+    fn r32(&self, addr: u32) -> u32 {
+        u32::from_le_bytes(
+            self.data[addr as usize..addr as usize + 4]
+                .try_into()
+                .unwrap(),
+        )
+    }
+    fn w32(&mut self, addr: u32, v: u32) {
+        self.load(addr, &v.to_le_bytes());
+    }
+}
+
+impl Memory8086 for Mem {
+    fn read(&self, addr: u32) -> u8 {
+        self.data[(addr as usize) % self.data.len()]
+    }
+    fn write(&mut self, addr: u32, val: u8) {
+        let len = self.data.len();
+        self.data[(addr as usize) % len] = val;
+    }
+}
+
+fn desc(base: u32, limit: u32, access: u8, flags: u8) -> [u8; 8] {
+    [
+        limit as u8,
+        (limit >> 8) as u8,
+        base as u8,
+        (base >> 8) as u8,
+        (base >> 16) as u8,
+        access,
+        ((limit >> 16) & 0x0F) as u8 | (flags << 4),
+        (base >> 24) as u8,
+    ]
+}
+
+const GDT: u32 = 0x1000;
+const IDT: u32 = 0x2000;
+const CODE: u32 = 0x10000;
+const HANDLER: u32 = 0x30000;
+const TSS_A: u32 = 0x60000;
+const TSS_B: u32 = 0x61000;
+const TASK_B: u32 = 0x20000;
+const PD: u32 = 0x80000;
+const PT0: u32 = 0x81000;
+const PT1: u32 = 0x82000;
+
+/// Enter protected mode and run `code` at 10000h until a HLT
+fn flat32(code: &[u8]) -> Cpu8086<Mem> {
+    flat32_with(|_| {}, code)
+}
+
+/// Like `flat32`, with `setup` run on the memory before execution starts
+fn flat32_with(setup: impl FnOnce(&mut Cpu8086<Mem>), code: &[u8]) -> Cpu8086<Mem> {
+    let mut cpu = Cpu8086::with_model(
+        Mem {
+            data: vec![0; 0x20_0000],
+        },
+        CpuModel::Intel80486,
+    );
+    let gdt = [
+        [0; 8],
+        desc(0, 0xFFFFF, 0x9A, 0xC),    // 08: code, 4GB, D=1
+        desc(0, 0xFFFFF, 0x92, 0xC),    // 10: data, 4GB, B=1
+        desc(TSS_A, 0x67, 0x89, 0),     // 18: 386 TSS A
+        desc(TSS_B, 0x67, 0x89, 0),     // 20: 386 TSS B
+        desc(0x40000, 0xFFFF, 0x92, 0), // 28: 16-bit data at 40000h
+    ];
+    for (i, e) in gdt.iter().enumerate() {
+        cpu.memory.load(GDT + i as u32 * 8, e);
+    }
+    cpu.memory
+        .load(0x600, &[0x2F, 0x00, 0x00, 0x10, 0x00, 0x00]);
+    cpu.memory
+        .load(0x606, &[0xFF, 0x07, 0x00, 0x20, 0x00, 0x00]);
+    // #PF (14): 32-bit interrupt gate to 08:HANDLER
+    let pf = [
+        HANDLER as u8,
+        (HANDLER >> 8) as u8,
+        0x08,
+        0x00,
+        0x00,
+        0x8E,
+        (HANDLER >> 16) as u8,
+        (HANDLER >> 24) as u8,
+    ];
+    cpu.memory.load(IDT + 14 * 8, &pf);
+    // Real-mode stub: LGDT, LIDT, set PE, JMP FAR 08:00010000
+    cpu.memory.load(
+        0x7C00,
+        &[
+            0x0F, 0x01, 0x16, 0x00, 0x06, // lgdt [0600h]
+            0x0F, 0x01, 0x1E, 0x06, 0x06, // lidt [0606h]
+            0x0F, 0x20, 0xC0, // mov eax,cr0
+            0x0C, 0x01, // or al,1
+            0x0F, 0x22, 0xC0, // mov cr0,eax
+            0x66, 0xEA, 0x00, 0x00, 0x01, 0x00, 0x08, 0x00, // jmp 08:00010000
+        ],
+    );
+    // 32-bit prologue: flat DS/ES/SS, ESP = 90000h
+    let mut prog = vec![
+        0xB8, 0x10, 0x00, 0x00, 0x00, // mov eax,10h
+        0x8E, 0xD8, // mov ds,ax
+        0x8E, 0xC0, // mov es,ax
+        0x8E, 0xD0, // mov ss,ax
+        0xBC, 0x00, 0x00, 0x09, 0x00, // mov esp,90000h
+    ];
+    prog.extend_from_slice(code);
+    prog.push(0xF4); // hlt
+    cpu.memory.load(CODE, &prog);
+    cpu.memory.load(HANDLER, &[0xF4]);
+    setup(&mut cpu);
+    cpu.cs = 0;
+    cpu.ip = 0x7C00;
+    for _ in 0..10_000 {
+        if cpu.halted {
+            break;
+        }
+        cpu.step();
+    }
+    cpu
+}
+
+#[test]
+fn code32_uses_32_bit_operands_without_prefix() {
+    let cpu = flat32(&[
+        0xB8, 0x78, 0x56, 0x34, 0x12, // mov eax,12345678h
+        0xBB, 0xFF, 0xFF, 0xFF, 0xFF, // mov ebx,-1
+        0x66, 0xBB, 0x34, 0x12, // mov bx,1234h (66 selects 16 bits)
+    ]);
+    assert!(cpu.code32());
+    assert_eq!(cpu.ax, 0x1234_5678);
+    assert_eq!(cpu.bx, 0xFFFF_1234);
+}
+
+#[test]
+fn flat_segments_reach_offsets_above_64k() {
+    let cpu = flat32(&[
+        0xC7, 0x05, 0x56, 0x34, 0x12, 0x00, 0xBE, 0xBA, 0xFE,
+        0xCA, // mov dword [123456h],CAFEBABEh
+        0x8B, 0x0D, 0x56, 0x34, 0x12, 0x00, // mov ecx,[123456h]
+        0x51, // push ecx
+    ]);
+    assert_eq!(cpu.memory.r32(0x12_3456), 0xCAFE_BABE);
+    assert_eq!(cpu.cx, 0xCAFE_BABE);
+    // 32-bit stack: ESP keeps its high bits
+    assert_eq!(cpu.sp, 0x8_FFFC);
+    assert_eq!(cpu.memory.r32(0x8_FFFC), 0xCAFE_BABE);
+}
+
+#[test]
+fn call_and_ret_use_32_bit_eip() {
+    // call +5 / hlt / ...: the callee at +5 returns, EIP continues past
+    let cpu = flat32(&[
+        0xE8, 0x06, 0x00, 0x00, 0x00, // call $+11
+        0xB9, 0x01, 0x00, 0x00, 0x00, // mov ecx,1
+        0xF4, // hlt
+        0xBA, 0x02, 0x00, 0x00, 0x00, // mov edx,2
+        0xC3, // ret
+    ]);
+    assert_eq!(cpu.dx, 2);
+    assert_eq!(cpu.cx, 1);
+    assert_eq!(cpu.sp, 0x9_0000);
+}
+
+#[test]
+fn shift_immediate_follows_displacement() {
+    // C1 /4 with a disp32: the count byte comes after the displacement
+    let mut code = vec![
+        0xC7, 0x05, 0x00, 0x00, 0x02, 0x00, 0x03, 0x00, 0x00, 0x00, // mov dword [20000h],3
+        0xC1, 0x25, 0x00, 0x00, 0x02, 0x00, 0x04, // shl dword [20000h],4
+        0xC0, 0x05, 0x00, 0x00, 0x02, 0x00, 0x01, // rol byte [20000h],1
+    ];
+    code.extend_from_slice(&[0xB9, 0x07, 0x00, 0x00, 0x00]); // mov ecx,7
+    let cpu = flat32(&code);
+    assert_eq!(cpu.memory.r32(0x2_0000), 0x60);
+    assert_eq!(cpu.cx, 7, "decoding continued after the immediate");
+}
+
+/// Page tables: identity map the first 4MB except page 40000h (not
+/// present) and page 41000h (read-only); map 400000h-400FFFh to 50000h.
+fn setup_paging(cpu: &mut Cpu8086<Mem>) {
+    cpu.memory.w32(PD, PT0 | 0x07);
+    cpu.memory.w32(PD + 4, PT1 | 0x07);
+    for i in 0..1024u32 {
+        cpu.memory.w32(PT0 + i * 4, (i << 12) | 0x03);
+    }
+    cpu.memory.w32(PT0 + 0x40 * 4, 0);
+    cpu.memory.w32(PT0 + 0x41 * 4, 0x41000 | 0x01);
+    cpu.memory.w32(PT1, 0x50000 | 0x03);
+}
+
+const ENABLE_PAGING: [u8; 19] = [
+    0xB8, 0x00, 0x00, 0x08, 0x00, // mov eax,PD
+    0x0F, 0x22, 0xD8, // mov cr3,eax
+    0x0F, 0x20, 0xC0, // mov eax,cr0
+    0x0D, 0x00, 0x00, 0x00, 0x80, // or eax,80000000h
+    0x0F, 0x22, 0xC0, // mov cr0,eax
+];
+
+fn paged(code: &[u8]) -> Cpu8086<Mem> {
+    let mut prog = ENABLE_PAGING.to_vec();
+    prog.extend_from_slice(code);
+    flat32_with(setup_paging, &prog)
+}
+
+#[test]
+fn paging_translates_and_sets_accessed_and_dirty() {
+    let cpu = paged(&[
+        0xC7, 0x05, 0x10, 0x00, 0x40, 0x00, 0x44, 0x33, 0x22,
+        0x11, // mov dword [400010h],11223344h
+        0x8B, 0x1D, 0x10, 0x00, 0x40, 0x00, // mov ebx,[400010h]
+    ]);
+    assert!(cpu.paging());
+    assert_eq!(
+        cpu.memory.r32(0x5_0010),
+        0x1122_3344,
+        "linear 400010h is physical 50010h"
+    );
+    assert_eq!(cpu.bx, 0x1122_3344);
+    assert_ne!(cpu.memory.r32(PD + 4) & 0x20, 0, "PDE accessed");
+    assert_eq!(cpu.memory.r32(PT1) & 0x60, 0x60, "PTE accessed and dirty");
+    // A page only read is accessed but not dirty
+    assert_eq!(
+        cpu.memory.r32(PT0 + 0x10 * 4) & 0x60,
+        0x20,
+        "code page accessed, clean"
+    );
+}
+
+#[test]
+fn page_fault_reports_cr2_and_error_code_and_restarts_cleanly() {
+    let cpu = paged(&[
+        0xB8, 0x05, 0x00, 0x00, 0x00, // mov eax,5
+        0x03, 0x05, 0x08, 0x00, 0x04, 0x00, // add eax,[40008h] -> #PF (not present)
+    ]);
+    // Handler at 30000h is HLT: the fault frame is on the stack
+    assert_eq!(cpu.ip, HANDLER + 1);
+    assert_eq!(cpu.cr2, 0x4_0008);
+    assert_eq!(
+        cpu.memory.r32(cpu.sp),
+        0,
+        "error code: not present, read, supervisor"
+    );
+    assert_eq!(
+        cpu.memory.r32(cpu.sp + 4),
+        CODE + 16 + 19 + 5,
+        "EIP of the faulting ADD"
+    );
+    assert_eq!(cpu.ax, 5, "EAX unchanged by the faulting instruction");
+}
+
+#[test]
+fn write_to_read_only_page_faults_with_wp() {
+    let cpu = paged(&[
+        0x0F, 0x20, 0xC0, // mov eax,cr0
+        0x0D, 0x00, 0x00, 0x01, 0x00, // or eax,10000h (WP)
+        0x0F, 0x22, 0xC0, // mov cr0,eax
+        0xC6, 0x05, 0x00, 0x10, 0x04, 0x00, 0x99, // mov byte [41000h],99h
+    ]);
+    assert_eq!(cpu.ip, HANDLER + 1);
+    assert_eq!(cpu.cr2, 0x4_1000);
+    assert_eq!(cpu.memory.r32(cpu.sp), 0x3, "present + write");
+    assert_eq!(cpu.memory.data[0x4_1000], 0, "write suppressed");
+}
+
+#[test]
+fn supervisor_write_to_read_only_page_without_wp_succeeds() {
+    let cpu = paged(&[
+        0xC6, 0x05, 0x00, 0x10, 0x04, 0x00, 0x99, // mov byte [41000h],99h
+    ]);
+    assert_eq!(cpu.memory.data[0x4_1000], 0x99);
+}
+
+/// Task B: EIP = TASK_B, EBX = B0B0B0B0h, flat segments
+fn setup_task_b(cpu: &mut Cpu8086<Mem>) {
+    cpu.memory.w32(TSS_B + 0x20, TASK_B);
+    cpu.memory.w32(TSS_B + 0x24, 0x0002);
+    cpu.memory.w32(TSS_B + 0x34, 0xB0B0_B0B0);
+    cpu.memory.w32(TSS_B + 0x38, 0x8_0000);
+    for (off, sel) in [(0x48, 0x10), (0x4C, 0x08), (0x50, 0x10), (0x54, 0x10)] {
+        cpu.memory.w32(TSS_B + off, sel);
+    }
+}
+
+fn run_tasks(code: &[u8], task_b: &[u8]) -> Cpu8086<Mem> {
+    let mut prog = vec![
+        0x66, 0xB8, 0x18, 0x00, // mov ax,18h
+        0x0F, 0x00, 0xD8, // ltr ax
+    ];
+    prog.extend_from_slice(code);
+    let task_b = task_b.to_vec();
+    flat32_with(
+        move |cpu| {
+            setup_task_b(cpu);
+            cpu.memory.load(TASK_B, &task_b);
+        },
+        &prog,
+    )
+}
+
+#[test]
+fn jmp_to_tss_switches_tasks() {
+    let cpu = run_tasks(
+        &[
+            0xBB, 0xAA, 0xAA, 0xAA, 0xAA, // mov ebx,AAAAAAAAh
+            0xEA, 0x00, 0x00, 0x00, 0x00, 0x20, 0x00, // jmp 20:0
+        ],
+        &[0xF4],
+    );
+    assert_eq!(cpu.ip, TASK_B + 1);
+    assert_eq!(cpu.bx, 0xB0B0_B0B0);
+    assert_eq!(cpu.sp, 0x8_0000);
+    assert_eq!(cpu.protected_mode.tr, 0x20);
+    // Outgoing state saved, busy bits moved, CR0.TS set
+    assert_eq!(cpu.memory.r32(TSS_A + 0x34), 0xAAAA_AAAA);
+    assert_eq!(
+        cpu.memory.r32(TSS_A + 0x20),
+        CODE + 16 + 7 + 5 + 7,
+        "EIP after the JMP"
+    );
+    assert_eq!(
+        cpu.memory.data[(GDT + 0x18 + 5) as usize],
+        0x89,
+        "A available"
+    );
+    assert_eq!(cpu.memory.data[(GDT + 0x20 + 5) as usize], 0x8B, "B busy");
+    assert_ne!(cpu.protected_mode.msw & 0x08, 0);
+}
+
+#[test]
+fn call_to_tss_nests_and_iret_returns() {
+    let cpu = run_tasks(
+        &[
+            0x9A, 0x00, 0x00, 0x00, 0x00, 0x20, 0x00, // call 20:0
+            0xB9, 0x11, 0x00, 0x00, 0x00, // mov ecx,11h (back in task A)
+        ],
+        &[
+            0xBA, 0x22, 0x00, 0x00, 0x00, // mov edx,22h
+            0xCF, // iret (NT set: back to task A)
+        ],
+    );
+    assert_eq!(
+        cpu.memory.r32(TSS_B + 0x30),
+        0x22,
+        "task B ran (EDX saved in its TSS)"
+    );
+    assert_eq!(cpu.dx, 0, "task A's own EDX restored");
+    assert_eq!(cpu.cx, 0x11, "task A resumed after the CALL");
+    assert_eq!(cpu.protected_mode.tr, 0x18);
+    assert_eq!(cpu.memory.data[TSS_B as usize], 0x18, "back link to A");
+    assert_eq!(cpu.flags & 0x4000, 0, "NT clear in task A");
+    assert_eq!(
+        cpu.memory.r32(TSS_B + 0x24) & 0x4000,
+        0,
+        "B saved without NT"
+    );
+    assert_eq!(
+        cpu.memory.data[(GDT + 0x20 + 5) as usize],
+        0x89,
+        "B available"
+    );
+    assert_eq!(cpu.memory.data[(GDT + 0x18 + 5) as usize], 0x8B, "A busy");
+}
+
+#[test]
+fn sixteen_bit_data_segment_keeps_16_bit_stack() {
+    // SS = 28h (B = 0): pushes use SP and wrap within 64K
+    let cpu = flat32(&[
+        0x66, 0xB8, 0x28, 0x00, // mov ax,28h
+        0x8E, 0xD0, // mov ss,ax
+        0xBC, 0x02, 0x00, 0x01, 0x00, // mov esp,10002h
+        0x6A, 0x7F, // push 7Fh
+        0x6A, 0x7E, // push 7Eh (wraps below 0)
+    ]);
+    assert!(!cpu.stack32());
+    assert_eq!(cpu.sp & 0xFFFF, 0xFFFA);
+    assert_eq!(cpu.memory.r32(0x4_0000 + 0xFFFA), 0x7E);
+}

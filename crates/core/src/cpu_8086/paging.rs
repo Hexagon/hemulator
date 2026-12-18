@@ -1,0 +1,213 @@
+//! 80386 paging: two-level page tables, TLB and page faults
+//!
+//! With CR0.PG set every linear address goes through the page directory at
+//! CR3 and a page table to a physical 4 KB frame. Translations are cached in
+//! a direct-mapped TLB that CR3 writes, CR0 writes and INVLPG flush.
+//!
+//! A failed translation records #PF (vector 14) with CR2 = linear address
+//! and the error code (P, W/R, U/S). The access itself reads 0 or is
+//! dropped; `step` rolls the instruction back and delivers the fault, so the
+//! instruction restarts once the handler has mapped the page.
+//!
+//! Accessed bits are set in both levels on a walk, the dirty bit in the
+//! page table entry on the first write through it. Supervisor writes ignore
+//! read-only pages unless CR0.WP is set (486+).
+
+use super::{Cpu8086, Memory8086};
+
+/// Page fault vector
+pub(crate) const EXC_PF: u8 = 14;
+
+const PTE_P: u32 = 0x001;
+const PTE_W: u32 = 0x002;
+const PTE_U: u32 = 0x004;
+const PTE_A: u32 = 0x020;
+const PTE_D: u32 = 0x040;
+
+/// CR0.PG
+pub(crate) const CR0_PG: u32 = 0x8000_0000;
+/// CR0.WP (486+): supervisor writes honour read-only pages
+const CR0_WP: u32 = 0x0001_0000;
+
+const TLB_SIZE: usize = 256;
+
+/// One cached translation
+#[derive(Debug, Clone, Copy, Default)]
+struct TlbEntry {
+    /// Linear page number + 1 (0 = empty)
+    tag: u32,
+    /// Physical frame base
+    frame: u32,
+    /// Effective user/writable bits of both levels
+    user: bool,
+    writable: bool,
+    /// The dirty bit is already set in the page table entry
+    dirty: bool,
+}
+
+/// Direct-mapped translation lookaside buffer
+#[derive(Debug, Clone)]
+pub struct Tlb {
+    entries: Box<[TlbEntry; TLB_SIZE]>,
+}
+
+impl Default for Tlb {
+    fn default() -> Self {
+        Self {
+            entries: Box::new([TlbEntry::default(); TLB_SIZE]),
+        }
+    }
+}
+
+impl Tlb {
+    /// Drop every cached translation
+    pub fn flush(&mut self) {
+        self.entries.fill(TlbEntry::default());
+    }
+
+    /// Drop the translation of the page holding `lin`
+    pub fn flush_page(&mut self, lin: u32) {
+        let page = lin >> 12;
+        let e = &mut self.entries[page as usize % TLB_SIZE];
+        if e.tag == page + 1 {
+            *e = TlbEntry::default();
+        }
+    }
+}
+
+/// Kind of memory access, for the page fault error code
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    Read,
+    Write,
+}
+
+impl<M: Memory8086> Cpu8086<M> {
+    /// Paging is enabled (CR0.PG with CR0.PE)
+    #[inline]
+    pub(crate) fn paging(&self) -> bool {
+        self.cr0_high & CR0_PG != 0 && self.in_protected_mode()
+    }
+
+    /// Translate a linear address. `supervisor` forces a CPL 0 access
+    /// (descriptor tables, TSS, stacks during privilege changes). Returns
+    /// `None` and records #PF when the page is not accessible.
+    #[inline]
+    pub(crate) fn translate(&mut self, lin: u32, access: Access, supervisor: bool) -> Option<u32> {
+        if !self.paging() {
+            return Some(lin & self.address_mask());
+        }
+        let user = !supervisor && self.cpl() == 3;
+        let write = access == Access::Write;
+        let page = lin >> 12;
+        let idx = page as usize % TLB_SIZE;
+        let e = self.tlb.entries[idx];
+        if e.tag == page + 1
+            && (!user || e.user)
+            && (!write || (e.dirty && self.write_allowed(e.writable, user)))
+        {
+            return Some(e.frame | (lin & 0xFFF));
+        }
+        self.walk(lin, write, user)
+    }
+
+    fn write_allowed(&self, writable: bool, user: bool) -> bool {
+        writable
+            || (!user && (self.cr0_high & CR0_WP == 0 || !self.model.supports_80486_instructions()))
+    }
+
+    fn walk(&mut self, lin: u32, write: bool, user: bool) -> Option<u32> {
+        let pde_addr = (self.cr3 & 0xFFFF_F000) | ((lin >> 20) & 0xFFC);
+        let pde = self.phys_read32(pde_addr);
+        if pde & PTE_P == 0 {
+            return self.page_fault(lin, false, write, user);
+        }
+        let pte_addr = (pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC);
+        let pte = self.phys_read32(pte_addr);
+        if pte & PTE_P == 0 {
+            return self.page_fault(lin, false, write, user);
+        }
+        let u = pde & pte & PTE_U != 0;
+        let w = pde & pte & PTE_W != 0;
+        if (user && !u) || (write && !self.write_allowed(w, user)) {
+            return self.page_fault(lin, true, write, user);
+        }
+        if pde & PTE_A == 0 {
+            self.phys_write32(pde_addr, pde | PTE_A);
+        }
+        let new_pte = pte | PTE_A | if write { PTE_D } else { 0 };
+        if new_pte != pte {
+            self.phys_write32(pte_addr, new_pte);
+        }
+        let frame = pte & 0xFFFF_F000;
+        let page = lin >> 12;
+        self.tlb.entries[page as usize % TLB_SIZE] = TlbEntry {
+            tag: page + 1,
+            frame,
+            user: u,
+            writable: w,
+            dirty: new_pte & PTE_D != 0,
+        };
+        Some(frame | (lin & 0xFFF))
+    }
+
+    fn page_fault(&mut self, lin: u32, present: bool, write: bool, user: bool) -> Option<u32> {
+        if self.pending_fault.is_none() {
+            self.cr2 = lin;
+            let err = present as u16 | (write as u16) << 1 | (user as u16) << 2;
+            self.raise(EXC_PF, Some(err));
+        }
+        None
+    }
+
+    fn phys_read32(&self, addr: u32) -> u32 {
+        (0..4).fold(0, |v, i| {
+            v | (self.memory.read(addr.wrapping_add(i)) as u32) << (8 * i)
+        })
+    }
+
+    fn phys_write32(&mut self, addr: u32, v: u32) {
+        for i in 0..4 {
+            self.memory
+                .write(addr.wrapping_add(i), (v >> (8 * i)) as u8);
+        }
+    }
+
+    /// Read a byte at a linear address (paged)
+    #[inline]
+    pub(crate) fn paged_read8(&mut self, lin: u32, supervisor: bool) -> u8 {
+        match self.translate(lin, Access::Read, supervisor) {
+            Some(p) => self.memory.read(p),
+            None => 0,
+        }
+    }
+
+    /// Write a byte at a linear address (paged). Dropped while a fault is
+    /// pending so a faulting instruction leaves memory unchanged after it.
+    #[inline]
+    pub(crate) fn paged_write8(&mut self, lin: u32, v: u8, supervisor: bool) {
+        if self.pending_fault.is_some() && self.paging() {
+            return;
+        }
+        if let Some(p) = self.translate(lin, Access::Write, supervisor) {
+            self.memory.write(p, v);
+        }
+    }
+
+    /// Linear address to physical without side effects (debuggers);
+    /// `None` if not mapped
+    pub fn debug_translate(&self, lin: u32) -> Option<u32> {
+        if !self.paging() {
+            return Some(lin & self.address_mask());
+        }
+        let pde = self.phys_read32((self.cr3 & 0xFFFF_F000) | ((lin >> 20) & 0xFFC));
+        if pde & PTE_P == 0 {
+            return None;
+        }
+        let pte = self.phys_read32((pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC));
+        if pte & PTE_P == 0 {
+            return None;
+        }
+        Some((pte & 0xFFFF_F000) | (lin & 0xFFF))
+    }
+}
