@@ -892,7 +892,8 @@ There are two ways to mount disk images and BIOS:
 - View → Machine shows the CPU model and memory size. Pick new values and press **Apply and restart**: the PC restarts with them, and inserted disks stay (with unsaved changes). Saved in the `.hemu` project.
 
 **Keyboard Input**:
-- All keyboard keys are passed through to the emulated PC
+- All keyboard keys are passed through to the emulated PC by physical position
+- National layouts (Swedish å/ä/ö etc.) come from the guest: load `KEYB SV` (or your layout) in DOS, see "National Keyboard Layouts" in the controls guide
 - Use **Right Ctrl** as host modifier to access emulator function keys (F1-F12)
 - See "PC/DOS Keyboard Input" section for details
 
@@ -909,7 +910,7 @@ There are two ways to mount disk images and BIOS:
     - AH=88h (Get Extended Memory), AH=C0h (Get System Configuration) ✅
     - AH=E801h/E820h (Extended Memory Detection) ✅
     - AH=41h (Wait on External Event) - returns "not supported" ✅
-  - INT 16h (Keyboard): All functions work - read keystroke, check keystroke, and get shift flags
+  - INT 09h/16h (Keyboard): AT BIOS keyboard handler with the state in the BIOS Data Area; INT 16h 00h-03h, 05h, 09h, 0Ah and 10h-12h. Works with KEYB (verified with FreeDOS KEYB SV). The Pause key does not pause yet
   - INT 1Ah (Time/Date Services): **Time/Date and PCI BIOS functions implemented** ✅
     - AH=00h-05h (Time/Date): Read/Set system clock, RTC time/date ✅
     - AH=B1h (PCI BIOS): Returns "not present" for PC/XT (no PCI bus) ✅

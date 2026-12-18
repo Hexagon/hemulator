@@ -377,8 +377,11 @@ pub struct Sdl2EguiBackend {
     // State tracking
     keys_down: std::collections::HashSet<Key>,
     keys_pressed: std::collections::HashSet<Key>,
-    sdl2_scancodes_pressed: Vec<sdl2::keyboard::Scancode>,
-    sdl2_scancodes_released: Vec<sdl2::keyboard::Scancode>,
+    /// SDL2 key events of this frame in order (scan code, pressed); key
+    /// repeats are presses
+    sdl2_key_events: Vec<(sdl2::keyboard::Scancode, bool)>,
+    /// The window lost keyboard focus this frame (key releases may be lost)
+    keyboard_focus_lost: bool,
 
     // Captured mouse (relative mode) for emulated mice
     mouse_captured: bool,
@@ -538,8 +541,8 @@ impl Sdl2EguiBackend {
             active_cursor_icon: sdl2::mouse::SystemCursor::Arrow,
             keys_down: std::collections::HashSet::new(),
             keys_pressed: std::collections::HashSet::new(),
-            sdl2_scancodes_pressed: Vec::new(),
-            sdl2_scancodes_released: Vec::new(),
+            sdl2_key_events: Vec::new(),
+            keyboard_focus_lost: false,
             mouse_captured: false,
             mouse_motion: (0, 0),
             mouse_buttons: [false; 3],
@@ -640,8 +643,7 @@ impl Sdl2EguiBackend {
     /// Returns false if the window should close
     pub fn handle_events(&mut self) -> bool {
         self.keys_pressed.clear();
-        self.sdl2_scancodes_pressed.clear();
-        self.sdl2_scancodes_released.clear();
+        self.sdl2_key_events.clear();
 
         // Collect events first to avoid borrow checker issues
         let events: Vec<_> = self.event_pump.poll_iter().collect();
@@ -659,6 +661,12 @@ impl Sdl2EguiBackend {
                 sdl2::event::Event::Quit { .. } => {
                     return false;
                 }
+                sdl2::event::Event::Window {
+                    win_event: sdl2::event::WindowEvent::FocusLost,
+                    ..
+                } => {
+                    self.keyboard_focus_lost = true;
+                }
                 sdl2::event::Event::KeyDown {
                     keycode, scancode, ..
                 } => {
@@ -669,7 +677,7 @@ impl Sdl2EguiBackend {
                         }
                     }
                     if let Some(scancode) = scancode {
-                        self.sdl2_scancodes_pressed.push(scancode);
+                        self.sdl2_key_events.push((scancode, true));
                     }
                 }
                 sdl2::event::Event::KeyUp {
@@ -681,7 +689,7 @@ impl Sdl2EguiBackend {
                         }
                     }
                     if let Some(scancode) = scancode {
-                        self.sdl2_scancodes_released.push(scancode);
+                        self.sdl2_key_events.push((scancode, false));
                     }
                 }
                 // Game controller events
@@ -901,14 +909,15 @@ impl Sdl2EguiBackend {
         std::mem::take(&mut self.mouse_release_requested)
     }
 
-    /// Get SDL2 scancodes that were pressed this frame
-    pub fn get_sdl2_scancodes_pressed(&self) -> &[sdl2::keyboard::Scancode] {
-        &self.sdl2_scancodes_pressed
+    /// SDL2 key events of this frame in the order they happened
+    /// (scan code, pressed). Key repeats are presses.
+    pub fn get_sdl2_key_events(&self) -> &[(sdl2::keyboard::Scancode, bool)] {
+        &self.sdl2_key_events
     }
 
-    /// Get SDL2 scancodes that were released this frame
-    pub fn get_sdl2_scancodes_released(&self) -> &[sdl2::keyboard::Scancode] {
-        &self.sdl2_scancodes_released
+    /// True once after the window lost keyboard focus
+    pub fn take_keyboard_focus_lost(&mut self) -> bool {
+        std::mem::take(&mut self.keyboard_focus_lost)
     }
 
     /// Toggle fullscreen mode

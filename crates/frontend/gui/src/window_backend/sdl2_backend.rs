@@ -37,10 +37,9 @@ pub struct Sdl2Backend {
     event_pump: EventPump,
     pressed_keys: HashSet<Key>,
     key_pressed_once: HashSet<Key>,
-    /// SDL2 scancodes pressed this frame (for direct PC scancode mapping)
-    sdl2_scancodes_pressed: HashSet<u32>,
-    /// SDL2 scancodes released this frame (for direct PC scancode mapping)
-    sdl2_scancodes_released: HashSet<u32>,
+    /// SDL2 key events of this frame in order (scan code, pressed), for the
+    /// PC's physical key mapping. Key repeats are presses.
+    sdl2_key_events: Vec<(u32, bool)>,
     is_open: bool,
     current_filter: DisplayFilter,
     /// Mouse button clicks this frame (x, y) coordinates
@@ -185,8 +184,7 @@ impl Sdl2Backend {
             event_pump,
             pressed_keys: HashSet::new(),
             key_pressed_once: HashSet::new(),
-            sdl2_scancodes_pressed: HashSet::new(),
-            sdl2_scancodes_released: HashSet::new(),
+            sdl2_key_events: Vec::new(),
             is_open: true,
             current_filter: DisplayFilter::None,
             mouse_clicks: Vec::new(),
@@ -369,14 +367,9 @@ impl Sdl2Backend {
         self.current_filter = filter;
     }
 
-    /// Get SDL2 scancodes pressed this frame (for direct PC scancode mapping)
-    pub fn get_sdl2_scancodes_pressed(&self) -> &HashSet<u32> {
-        &self.sdl2_scancodes_pressed
-    }
-
-    /// Get SDL2 scancodes released this frame (for direct PC scancode mapping)
-    pub fn get_sdl2_scancodes_released(&self) -> &HashSet<u32> {
-        &self.sdl2_scancodes_released
+    /// SDL2 key events of this frame in order (scan code, pressed)
+    pub fn get_sdl2_key_events(&self) -> &[(u32, bool)] {
+        &self.sdl2_key_events
     }
 
     /// Get mouse clicks this frame
@@ -530,8 +523,7 @@ impl WindowBackend for Sdl2Backend {
     fn poll_events(&mut self) {
         // Clear one-time press flags at start of frame
         self.key_pressed_once.clear();
-        self.sdl2_scancodes_pressed.clear();
-        self.sdl2_scancodes_released.clear();
+        self.sdl2_key_events.clear();
         self.mouse_clicks.clear();
 
         // Poll all events
@@ -579,7 +571,7 @@ impl WindowBackend for Sdl2Backend {
                 } => {
                     // Track SDL2 scancode for direct PC mapping
                     if let Some(sc) = scancode {
-                        self.sdl2_scancodes_pressed.insert(sc as u32);
+                        self.sdl2_key_events.push((sc as u32, true));
                     }
 
                     // Try keycode first, fall back to scancode for international keyboards
@@ -598,7 +590,10 @@ impl WindowBackend for Sdl2Backend {
                     repeat: true,
                     ..
                 } => {
-                    // Don't track repeated scancodes
+                    // Repeats are typematic presses for the PC
+                    if let Some(sc) = scancode {
+                        self.sdl2_key_events.push((sc as u32, true));
+                    }
 
                     // Try keycode first, fall back to scancode for international keyboards
                     let key = keycode
@@ -615,7 +610,7 @@ impl WindowBackend for Sdl2Backend {
                 } => {
                     // Track SDL2 scancode for direct PC mapping
                     if let Some(sc) = scancode {
-                        self.sdl2_scancodes_released.insert(sc as u32);
+                        self.sdl2_key_events.push((sc as u32, false));
                     }
 
                     // Try keycode first, fall back to scancode for international keyboards

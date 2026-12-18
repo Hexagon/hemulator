@@ -58,6 +58,10 @@ pub const OUT_A20: u8 = 0x02;
 pub const OUT_KBD_IRQ: u8 = 0x10;
 pub const OUT_AUX_IRQ: u8 = 0x20;
 
+/// Time a PS/2 device needs to clock one byte to the controller (11 bits at
+/// about 12 kHz)
+pub const DEVICE_BYTE_NS: u64 = 1_000_000;
+
 /// A device on the auxiliary (PS/2 mouse) port
 pub trait Ps2AuxDevice: Send {
     /// Byte sent from the host to the device
@@ -322,6 +326,8 @@ pub struct Kbc8042 {
     pub keyboard: Ps2Keyboard,
     /// Optional auxiliary device
     aux: Option<Box<dyn Ps2AuxDevice>>,
+    /// Time until the keyboard or aux device can send its next byte
+    device_holdoff_ns: u64,
 }
 
 impl std::fmt::Debug for Kbc8042 {
@@ -364,6 +370,7 @@ impl Kbc8042 {
             timeout: false,
             keyboard: Ps2Keyboard::new(),
             aux: None,
+            device_holdoff_ns: 0,
         }
     }
 
@@ -426,6 +433,13 @@ impl Kbc8042 {
 
     /// Read the output buffer (port 0x60)
     pub fn read_data(&mut self) -> u8 {
+        if self.obf {
+            // The device sends its next byte only after the 8042 releases the
+            // clock line; until then rereads return the same byte. Keyboard
+            // drivers that hook INT 09h read port 60h and then chain to the
+            // BIOS handler, which reads it again.
+            self.device_holdoff_ns = DEVICE_BYTE_NS;
+        }
         self.obf = false;
         self.output_port &= !(OUT_KBD_IRQ | OUT_AUX_IRQ);
         self.output
@@ -536,6 +550,11 @@ impl Kbc8042 {
         self.refill();
     }
 
+    /// Let `ns` nanoseconds of emulated time pass (device byte transfers)
+    pub fn advance(&mut self, ns: u64) {
+        self.device_holdoff_ns = self.device_holdoff_ns.saturating_sub(ns);
+    }
+
     /// Host key event (scan code set 1 byte)
     // TODO: deliver scan code set 2 when translation (command byte bit 6) is off
     pub fn host_key(&mut self, byte: u8) {
@@ -552,6 +571,9 @@ impl Kbc8042 {
         }
         if let Some((byte, src)) = self.responses.pop_front() {
             self.load(byte, src);
+            return;
+        }
+        if self.device_holdoff_ns > 0 {
             return;
         }
         if self.ram[0] & CMD_KBD_DISABLE == 0 {
@@ -612,7 +634,9 @@ impl Kbc8042 {
 mod tests {
     use super::*;
 
+    /// Read the next byte after the device had time to send it
     fn read_byte(kbc: &mut Kbc8042) -> Option<u8> {
+        kbc.advance(DEVICE_BYTE_NS);
         kbc.refill();
         if kbc.read_status() & STATUS_OBF != 0 {
             Some(kbc.read_data())
@@ -640,6 +664,24 @@ mod tests {
         assert_eq!(read_byte(&mut kbc), Some(0x1E));
         assert_eq!(read_byte(&mut kbc), Some(0x9E));
         assert_eq!(read_byte(&mut kbc), None);
+    }
+
+    #[test]
+    fn next_key_byte_waits_for_the_transfer_time() {
+        let mut kbc = Kbc8042::new();
+        kbc.host_key(0xE0);
+        kbc.host_key(0x38);
+        assert_eq!(kbc.read_data(), 0xE0);
+        // A keyboard driver reads port 60h, then chains to the BIOS, which
+        // reads it again: it must not get the next byte yet
+        kbc.advance(DEVICE_BYTE_NS / 2);
+        kbc.refill();
+        assert_eq!(kbc.read_status() & STATUS_OBF, 0);
+        assert_eq!(kbc.read_data(), 0xE0);
+        kbc.advance(DEVICE_BYTE_NS);
+        kbc.refill();
+        assert!(kbc.irq1());
+        assert_eq!(kbc.read_data(), 0x38);
     }
 
     #[test]

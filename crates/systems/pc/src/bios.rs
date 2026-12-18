@@ -83,6 +83,9 @@ fn write_hle_code(bios: &mut [u8]) {
         0x58, // POP AX
         0xCF, // IRET
     ];
+    // INT 09h. The trap returns what to do next in AH: 1 = INT 1Bh
+    // (Ctrl+Break), 2 = INT 05h (Print Screen), anything else = nothing.
+    // When INT 15h AH=4Fh consumes the key, AH is still 4Fh.
     let irq1: &[u8] = &[
         0x50, // PUSH AX
         0xE4,
@@ -93,16 +96,29 @@ fn write_hle_code(bios: &mut [u8]) {
         0xCD,
         0x15, // INT 15h (keyboard intercept)
         0x73,
-        0x02, // JNC skip (key consumed)
+        0x02, // JNC eoi (key consumed)
         HLE_TRAP_OPCODE,
-        TRAP_KEYBOARD_IRQ, // process scan code in AL
+        TRAP_KEYBOARD_IRQ, // process scan code in AL, action in AH
         0xB0,
-        0x20, // skip: MOV AL,20h
+        0x20, // eoi: MOV AL,20h
         0xE6,
         0x20, // OUT 20h,AL (EOI)
+        0xFE,
+        0xCC, // DEC AH
+        0x75,
+        0x02, // JNZ +2
+        0xCD,
+        0x1B, // INT 1Bh (Ctrl+Break)
+        0xFE,
+        0xCC, // DEC AH
+        0x75,
+        0x02, // JNZ +2
+        0xCD,
+        0x05, // INT 05h (Print Screen)
         0x58, // POP AX
         0xCF, // IRET
     ];
+    const _: () = assert!(IRQ1_HANDLER + 30 <= IRQ8_HANDLER);
     let irq8: &[u8] = &[
         0x50, // PUSH AX
         HLE_TRAP_OPCODE,

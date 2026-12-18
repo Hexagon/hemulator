@@ -4593,14 +4593,9 @@ fn main() {
                     _ => sys.set_controller(0, controller_state),
                 }
             } else {
-                let pressed = window.get_sdl2_scancodes_pressed().clone();
-                let released = window.get_sdl2_scancodes_released().clone();
                 if let EmulatorSystem::PC(pc_sys) = &mut sys {
-                    for scancode in &pressed {
-                        pc_sys.key_press_sdl2(*scancode);
-                    }
-                    for scancode in &released {
-                        pc_sys.key_release_sdl2(*scancode);
+                    for &(scancode, pressed) in window.get_sdl2_key_events() {
+                        pc_sys.key_event_sdl2(scancode, pressed);
                     }
                 }
             }
@@ -9156,17 +9151,18 @@ fn main() {
                     }
                     _ => sys.set_controller(0, controller_state),
                 }
-            } else if !egui_wants_input {
-                // PC systems handle keyboard directly via scancodes (only when egui doesn't need input)
-                let pressed = egui_backend.get_sdl2_scancodes_pressed();
-                let released = egui_backend.get_sdl2_scancodes_released();
-                if let EmulatorSystem::PC(pc_sys) = &mut sys {
-                    for scancode in pressed {
-                        pc_sys.key_press_sdl2(*scancode as u32);
+            } else if let EmulatorSystem::PC(pc_sys) = &mut sys {
+                // PC keys go to the emulated keyboard by physical position, in
+                // order. Presses only while egui does not want the keyboard;
+                // releases always, so no key stays down in the guest.
+                for &(scancode, pressed) in egui_backend.get_sdl2_key_events() {
+                    if pressed && egui_wants_input {
+                        continue;
                     }
-                    for scancode in released {
-                        pc_sys.key_release_sdl2(*scancode as u32);
-                    }
+                    pc_sys.key_event_sdl2(scancode as u32, pressed);
+                }
+                if egui_backend.take_keyboard_focus_lost() {
+                    pc_sys.release_all_keys();
                 }
             }
         } else {

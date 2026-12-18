@@ -95,6 +95,15 @@ The host modifier key can be customized in `config.json` by changing the `host_m
 - Or choose a different modifier key in `config.json` (e.g., `RightAlt`)
 - Some OS-level keyboard shortcuts cannot be overridden by applications
 
+#### National Keyboard Layouts (PC)
+
+Keys reach the emulated PC by their physical position, like a real keyboard. The layout is chosen inside the emulated PC, exactly as on real hardware:
+
+- **DOS**: load KEYB, e.g. `KEYB SV` for Swedish (MS-DOS 6.22: `KEYB SV,,C:\DOS\KEYBOARD.SYS` in `AUTOEXEC.BAT`; FreeDOS: `KEYB SV`). Other layouts: `GR` German, `FR` French, `UK` British, `SU` Finnish, `NO` Norwegian, `DK` Danish, and so on.
+- **Windows**: choose the keyboard layout in Setup or Control Panel.
+
+Without KEYB, DOS uses the US layout, so for example the Swedish Å, Ä and Ö keys type `[`, `'` and `;`. AltGr combinations (`@ { [ ] } \ | $`), dead keys (´ ` ¨ ^ ~) and the `< >` key work once KEYB is loaded.
+
 ### ColecoVision Controller Input
 
 The ColecoVision controller has a joystick, two side fire buttons and a 12-key keypad (0-9, `*`, `#`). Most games ask for a skill level on the keypad before starting.
