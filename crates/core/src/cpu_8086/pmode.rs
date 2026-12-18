@@ -27,9 +27,19 @@
 //! D/B bit of CS selects the default operand/address size, the B bit of SS
 //! the stack pointer size.
 //!
+//! # Virtual-8086 mode
+//! EFLAGS.VM (set by IRETD at CPL 0 or by a task switch) runs real-mode
+//! code at CPL 3 under paging: segments are `selector << 4` with 64KB
+//! limits. CLI/STI/PUSHF/POPF/INT n/IRET fault with #GP(0) unless IOPL is 3,
+//! I/O instructions are checked against the TSS I/O permission bitmap
+//! (whatever IOPL is), and LAR/LSL/VERR/VERW/ARPL/SLDT/STR/LLDT/LTR are #UD.
+//! Interrupts and exceptions leave V86 through a ring 0 interrupt or trap
+//! gate: GS, FS, DS and ES are pushed above the usual SS:ESP, EFLAGS, CS,
+//! EIP frame and loaded with null selectors (80386 PRM chapter 15).
+//!
 //! # Not implemented yet
 //! - Segment limit and access checks on ordinary memory operands
-//! - Virtual-8086 mode
+//! - Pentium virtual mode extensions (CR4.VME/PVI)
 //! - 80286 LOADALL
 //!
 //! # References
@@ -95,6 +105,15 @@ impl SegmentCache {
             flags: 0,
             valid: true,
             real_mode: true,
+        }
+    }
+
+    /// Virtual-8086 segment: base = selector * 16, 64KB limit, DPL 3
+    pub fn v86(selector: u16, code: bool) -> Self {
+        Self {
+            access: if code { 0xFB } else { 0xF3 },
+            real_mode: false,
+            ..Self::real_mode(selector, code)
         }
     }
 }
@@ -218,15 +237,29 @@ impl<M: Memory8086> Cpu8086<M> {
     /// Current privilege level
     #[inline]
     pub fn cpl(&self) -> u8 {
-        if self.in_protected_mode() && !self.seg_cache[SEG_CS].real_mode {
+        if self.in_v86_mode() {
+            3
+        } else if self.in_protected_mode() && !self.seg_cache[SEG_CS].real_mode {
             (self.cs & 3) as u8
         } else {
             0
         }
     }
 
+    /// Virtual-8086 mode (EFLAGS.VM; only ever set in protected mode)
     #[inline]
-    fn iopl(&self) -> u8 {
+    pub fn in_v86_mode(&self) -> bool {
+        self.flags & FLAG_VM != 0
+    }
+
+    /// Protected mode with descriptor-based segmentation (not V86)
+    #[inline]
+    pub(crate) fn protected_segmentation(&self) -> bool {
+        self.in_protected_mode() && !self.in_v86_mode()
+    }
+
+    #[inline]
+    pub(crate) fn iopl(&self) -> u8 {
         ((self.flags & FLAG_IOPL) >> 12) as u8
     }
 
@@ -294,7 +327,7 @@ impl<M: Memory8086> Cpu8086<M> {
     /// treated as real-mode paragraphs.
     #[inline]
     pub(crate) fn seg_base(&self, sel: u16) -> u32 {
-        if !self.cache_dirty {
+        if !self.cache_dirty || self.in_v86_mode() {
             return (sel as u32) << 4;
         }
         self.seg_base_slow(sel)
@@ -553,6 +586,11 @@ impl<M: Memory8086> Cpu8086<M> {
         if idx == SEG_SS {
             self.irq_inhibit = true;
         }
+        if self.in_v86_mode() {
+            self.set_seg_value(idx, sel);
+            self.seg_cache[idx] = SegmentCache::v86(sel, idx == SEG_CS);
+            return true;
+        }
         if !self.in_protected_mode() {
             self.set_seg_value(idx, sel);
             self.seg_cache[idx].selector = sel;
@@ -624,6 +662,11 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// Load CS in real mode
     fn commit_cs_real(&mut self, sel: u16) {
+        if self.in_v86_mode() {
+            self.cs = sel;
+            self.seg_cache[SEG_CS] = SegmentCache::v86(sel, true);
+            return;
+        }
         self.cs = sel;
         self.seg_cache[SEG_CS].selector = sel;
         self.seg_cache[SEG_CS].base = (sel as u32) << 4;
@@ -781,6 +824,12 @@ impl<M: Memory8086> Cpu8086<M> {
             self.deliver_real_mode(vector);
             return;
         }
+        let from_v86 = self.in_v86_mode();
+        if from_v86 && src == IntSource::Software && self.iopl() < 3 {
+            // INT n/INT3/INTO are IOPL-sensitive in V86: the monitor emulates them
+            self.raise_gp(0);
+            return;
+        }
         let ext = if src == IntSource::Software { 0 } else { 1 };
         let idt_sel = (vector as u16) * 8 + 2 + ext;
         let idt = self.protected_mode.idtr;
@@ -843,6 +892,11 @@ impl<M: Memory8086> Cpu8086<M> {
         } else {
             cd.dpl()
         };
+        if from_v86 && new_cpl != 0 {
+            // V86 interrupts must go to a ring 0 non-conforming handler
+            self.raise_gp((target & !3) + ext);
+            return;
+        }
         if new_cpl < self.cpl() {
             let Some((ss, sp)) = self.tss_stack(new_cpl) else {
                 return;
@@ -852,9 +906,26 @@ impl<M: Memory8086> Cpu8086<M> {
             };
             let old_ss = self.ss;
             let old_sp = self.sp;
+            if from_v86 {
+                // Leave V86 before the ring 0 stack is used
+                self.flags &= !FLAG_VM;
+                self.cache_dirty = true;
+            }
             self.switch_stack(ss, sp, ssd);
+            if from_v86 {
+                for idx in [SEG_GS, SEG_FS, SEG_DS, SEG_ES] {
+                    let v = self.seg_value(idx);
+                    self.push_sized(v as u32, gate32);
+                }
+            }
             self.push_sized(old_ss as u32, gate32);
             self.push_sized(old_sp, gate32);
+            if from_v86 {
+                for idx in [SEG_GS, SEG_FS, SEG_DS, SEG_ES] {
+                    self.set_seg_value(idx, 0);
+                    self.seg_cache[idx] = SegmentCache::default();
+                }
+            }
         }
         self.push_sized(old_flags, gate32);
         self.push_sized(old_cs as u32, gate32);
@@ -899,7 +970,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// JMP far
     pub(crate) fn far_jump(&mut self, sel: u16, offset: u32) {
-        if !self.in_protected_mode() {
+        if !self.protected_segmentation() {
             self.ip = offset;
             self.commit_cs_real(sel);
             return;
@@ -993,7 +1064,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// CALL far. Return address is the current IP.
     pub(crate) fn far_call(&mut self, sel: u16, offset: u32, op32: bool) {
-        if !self.in_protected_mode() {
+        if !self.protected_segmentation() {
             let cs = self.cs;
             let ip = self.ip;
             if op32 {
@@ -1137,7 +1208,7 @@ impl<M: Memory8086> Cpu8086<M> {
         let size = if op32 { 4 } else { 2 };
         let new_ip = self.stack_peek(0, op32);
         let new_cs = self.stack_peek(size, op32) as u16;
-        if !self.in_protected_mode() {
+        if !self.protected_segmentation() {
             self.sp = self.sp.wrapping_add(size * 2 + imm as u32) & self.sp_mask();
             self.ip = if op32 { new_ip } else { new_ip & 0xFFFF };
             self.commit_cs_real(new_cs);
@@ -1203,6 +1274,20 @@ impl<M: Memory8086> Cpu8086<M> {
         let new_ip = self.stack_peek(0, op32);
         let new_cs = self.stack_peek(size, op32) as u16;
         let new_flags = self.stack_peek(size * 2, op32);
+        if self.in_v86_mode() {
+            if self.iopl() < 3 {
+                self.raise_gp(0);
+                return;
+            }
+            self.sp = self.sp.wrapping_add(size * 3) & self.sp_mask();
+            self.ip = new_ip & 0xFFFF;
+            self.commit_cs_real(new_cs);
+            // IOPL and VM cannot be changed from V86
+            let mut mask: u32 = if op32 { 0x0024_7FD5 } else { 0x7FD5 };
+            mask &= !(FLAG_IOPL | FLAG_VM);
+            self.flags = (self.flags & !mask) | (new_flags & mask) | 0x0002;
+            return;
+        }
         if !self.in_protected_mode() {
             self.sp = self.sp.wrapping_add(size * 3) & self.sp_mask();
             self.ip = if op32 { new_ip } else { new_ip & 0xFFFF };
@@ -1226,6 +1311,10 @@ impl<M: Memory8086> Cpu8086<M> {
             return;
         }
         let cpl = self.cpl();
+        if op32 && cpl == 0 && new_flags & FLAG_VM != 0 {
+            self.return_to_v86(new_ip, new_cs, new_flags);
+            return;
+        }
         let rpl = (new_cs & 3) as u8;
         if new_cs & !3 == 0 {
             self.raise_gp(0);
@@ -1274,7 +1363,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
         // Flags: IOPL only at CPL 0, IF only when CPL <= IOPL
         let mut mask: u32 = if op32 { 0x0024_7FD5 } else { 0x7FD5 };
-        // TODO: IRETD to virtual-8086 mode (VM=1) is not supported
+        // VM is only set by the IRETD path above (CPL 0)
         mask &= !FLAG_VM;
         if cpl > 0 {
             mask &= !FLAG_IOPL;
@@ -1291,6 +1380,41 @@ impl<M: Memory8086> Cpu8086<M> {
             self.invalidate_outer_segments();
         } else {
             self.sp = self.sp.wrapping_add(size * 3) & self.sp_mask();
+        }
+    }
+
+    /// IRETD at CPL 0 with VM set in the popped EFLAGS: the frame continues
+    /// with ESP, SS, ES, DS, FS and GS, all loaded as V86 segments
+    fn return_to_v86(&mut self, new_ip: u32, new_cs: u16, new_flags: u32) {
+        let new_sp = self.stack_peek(12, true);
+        let segs: [u16; 5] = [16, 20, 24, 28, 32].map(|o| self.stack_peek(o, true) as u16);
+        if self.pending_fault.is_some() {
+            return;
+        }
+        let [ss, es, ds, fs, gs] = segs;
+        self.flags = (new_flags & 0x0027_7FD5) | 0x0002;
+        self.cache_dirty = true;
+        for (idx, sel) in [
+            (SEG_CS, new_cs),
+            (SEG_SS, ss),
+            (SEG_ES, es),
+            (SEG_DS, ds),
+            (SEG_FS, fs),
+            (SEG_GS, gs),
+        ] {
+            self.set_seg_value(idx, sel);
+            self.seg_cache[idx] = SegmentCache::v86(sel, idx == SEG_CS);
+        }
+        self.ip = new_ip & 0xFFFF;
+        self.sp = new_sp;
+    }
+
+    /// Load the segment registers for a task whose EFLAGS has VM set
+    pub(crate) fn load_v86_segments(&mut self, segs: [u16; 6]) {
+        self.cache_dirty = true;
+        for (idx, sel) in segs.into_iter().enumerate() {
+            self.set_seg_value(idx, sel);
+            self.seg_cache[idx] = SegmentCache::v86(sel, idx == SEG_CS);
         }
     }
 
@@ -1317,7 +1441,38 @@ impl<M: Memory8086> Cpu8086<M> {
         self.flags = (self.flags & !mask) | (value & mask) | 0x0002;
     }
 
-    /// True when I/O and CLI/STI are allowed (CPL <= IOPL); raises #GP(0) otherwise
+    /// True when an I/O access of `size` bytes at `port` is allowed; raises
+    /// #GP(0) otherwise. Protected mode allows it when CPL <= IOPL; V86
+    /// mode and code above IOPL fall back to the I/O permission bitmap of a
+    /// 386 TSS (a set bit for any of the bytes denies the access).
+    pub(crate) fn check_io_access(&mut self, port: u16, size: u32) -> bool {
+        if !self.in_protected_mode() || (!self.in_v86_mode() && self.cpl() <= self.iopl()) {
+            return true;
+        }
+        if self.io_bitmap_allows(port, size) {
+            return true;
+        }
+        self.raise_gp(0);
+        false
+    }
+
+    fn io_bitmap_allows(&mut self, port: u16, size: u32) -> bool {
+        let tr = self.tr_cache;
+        // Only a 386 TSS (type 9/B) has a bitmap
+        if !tr.valid || tr.access & 0x08 == 0 || tr.limit < 0x67 {
+            return false;
+        }
+        let map = self.lin_read16(tr.base.wrapping_add(0x66)) as u32;
+        let off = map + (port as u32 >> 3);
+        if off + 1 > tr.limit {
+            return false;
+        }
+        let bits = self.lin_read16(tr.base.wrapping_add(off)) as u32;
+        let mask = ((1u32 << size) - 1) << (port & 7);
+        bits & mask == 0
+    }
+
+    /// True when CLI/STI are allowed (CPL <= IOPL); raises #GP(0) otherwise
     pub(crate) fn check_io_privilege(&mut self) -> bool {
         if self.in_protected_mode() && self.cpl() > self.iopl() {
             // TODO: 386 I/O permission bitmap in the TSS
@@ -1342,7 +1497,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// LLDT
     pub(crate) fn load_ldtr(&mut self, sel: u16) {
-        if !self.in_protected_mode() {
+        if !self.protected_segmentation() {
             self.raise_ud();
             return;
         }
@@ -1376,7 +1531,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// LTR
     pub(crate) fn load_tr(&mut self, sel: u16) {
-        if !self.in_protected_mode() {
+        if !self.protected_segmentation() {
             self.raise_ud();
             return;
         }
@@ -1422,7 +1577,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// LAR: returns the access rights word if valid
     pub(crate) fn lar(&mut self, sel: u16) -> Option<u32> {
-        if !self.in_protected_mode() {
+        if !self.protected_segmentation() {
             self.raise_ud();
             return None;
         }
@@ -1448,7 +1603,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// LSL: returns the segment limit if valid
     pub(crate) fn lsl(&mut self, sel: u16) -> Option<u32> {
-        if !self.in_protected_mode() {
+        if !self.protected_segmentation() {
             self.raise_ud();
             return None;
         }
@@ -1467,7 +1622,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// VERR / VERW
     pub(crate) fn verify_segment(&mut self, sel: u16, write: bool) -> bool {
-        if !self.in_protected_mode() {
+        if !self.protected_segmentation() {
             self.raise_ud();
             return false;
         }

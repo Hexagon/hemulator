@@ -13,7 +13,6 @@
 use crate::cpu::PcCpu;
 use crate::font;
 use crate::vga_bios::{self, ModeInfo};
-use emu_core::cpu_8086::Memory8086;
 
 const BDA_MODE: u32 = 0x449;
 const BDA_COLS: u32 = 0x44A;
@@ -54,22 +53,22 @@ impl PcCpu {
     }
 
     fn bda_word(&self, addr: u32) -> u16 {
-        self.cpu.memory.read(addr) as u16 | (self.cpu.memory.read(addr + 1) as u16) << 8
+        self.mem_read(addr) as u16 | (self.mem_read(addr + 1) as u16) << 8
     }
 
     fn set_bda_word(&mut self, addr: u32, v: u16) {
-        self.cpu.memory.write(addr, v as u8);
-        self.cpu.memory.write(addr + 1, (v >> 8) as u8);
+        self.mem_write(addr, v as u8);
+        self.mem_write(addr + 1, (v >> 8) as u8);
     }
 
     /// Information about the current BIOS mode
     fn vga_mode(&self) -> ModeInfo {
-        let mode = self.cpu.memory.read(BDA_MODE) & 0x7F;
+        let mode = self.mem_read(BDA_MODE) & 0x7F;
         vga_bios::mode_info(mode).unwrap_or_else(|| vga_bios::mode_info(3).unwrap())
     }
 
     fn text_rows(&self) -> u32 {
-        self.cpu.memory.read(BDA_ROWS) as u32 + 1
+        self.mem_read(BDA_ROWS) as u32 + 1
     }
 
     fn text_cols(&self) -> u32 {
@@ -77,21 +76,18 @@ impl PcCpu {
     }
 
     fn char_height(&self) -> u32 {
-        (self.cpu.memory.read(BDA_CHAR_HEIGHT) as u32).max(1)
+        (self.mem_read(BDA_CHAR_HEIGHT) as u32).max(1)
     }
 
     fn cursor(&self, page: u8) -> (u32, u32) {
         let addr = BDA_CURSOR_POS + (page as u32 & 7) * 2;
-        (
-            self.cpu.memory.read(addr) as u32,
-            self.cpu.memory.read(addr + 1) as u32,
-        )
+        (self.mem_read(addr) as u32, self.mem_read(addr + 1) as u32)
     }
 
     fn set_cursor(&mut self, page: u8, col: u32, row: u32) {
         let addr = BDA_CURSOR_POS + (page as u32 & 7) * 2;
-        self.cpu.memory.write(addr, col as u8);
-        self.cpu.memory.write(addr + 1, row as u8);
+        self.mem_write(addr, col as u8);
+        self.mem_write(addr + 1, row as u8);
     }
 
     /// Linear address of a text cell
@@ -123,7 +119,7 @@ impl PcCpu {
             0x06 | 0x07 => {
                 let (top, left) = ((self.cpu.cx >> 8) & 0xFF, self.cpu.cx & 0xFF);
                 let (bottom, right) = ((self.cpu.dx >> 8) & 0xFF, self.cpu.dx & 0xFF);
-                let page = self.cpu.memory.read(BDA_ACTIVE_PAGE);
+                let page = self.mem_read(BDA_ACTIVE_PAGE);
                 self.vga_scroll(
                     page,
                     (top, left, bottom, right),
@@ -137,8 +133,8 @@ impl PcCpu {
                 let (col, row) = self.cursor(page);
                 if self.vga_mode().text {
                     let a = self.text_cell(page, col, row);
-                    let ch = self.cpu.memory.read(a);
-                    let at = self.cpu.memory.read(a + 1);
+                    let ch = self.mem_read(a);
+                    let at = self.mem_read(a + 1);
                     self.cpu.ax = (at as u32) << 8 | ch as u32;
                 } else {
                     // TODO: match the glyph against the font in graphics modes
@@ -164,13 +160,13 @@ impl PcCpu {
             0x0B => {
                 // CGA palette: BH=0 background/border, BH=1 palette select
                 let value = self.bl();
-                let mut pal = self.cpu.memory.read(BDA_PALETTE);
+                let mut pal = self.mem_read(BDA_PALETTE);
                 if self.bh() == 0 {
                     pal = (pal & 0xE0) | (value & 0x1F);
                 } else {
                     pal = (pal & 0xDF) | ((value & 1) << 5);
                 }
-                self.cpu.memory.write(BDA_PALETTE, pal);
+                self.mem_write(BDA_PALETTE, pal);
                 self.vga_apply_cga_palette(pal);
             }
             0x0C => {
@@ -184,10 +180,10 @@ impl PcCpu {
             }
             0x0E => self.vga_teletype(self.al(), self.bl()),
             0x0F => {
-                let mode = self.cpu.memory.read(BDA_MODE);
+                let mode = self.mem_read(BDA_MODE);
                 let cols = self.text_cols() as u8;
                 self.cpu.ax = (cols as u32) << 8 | mode as u32;
-                let page = self.cpu.memory.read(BDA_ACTIVE_PAGE);
+                let page = self.mem_read(BDA_ACTIVE_PAGE);
                 self.cpu.bx = (self.cpu.bx & 0xFF) | (page as u32) << 8;
             }
             0x10 => self.vga_palette(),
@@ -213,21 +209,21 @@ impl PcCpu {
         let Some(info) = vga_bios::set_mode(&mut self.cpu.memory.vga, mode, clear) else {
             return; // Unsupported mode: keep the current one
         };
-        self.cpu.memory.write(BDA_MODE, mode);
+        self.mem_write(BDA_MODE, mode);
         self.set_bda_word(BDA_COLS, info.cols as u16);
         self.set_bda_word(BDA_PAGE_SIZE, info.page_size);
         self.set_bda_word(BDA_PAGE_START, 0);
         for i in 0..16 {
-            self.cpu.memory.write(BDA_CURSOR_POS + i, 0);
+            self.mem_write(BDA_CURSOR_POS + i, 0);
         }
         let (start, end) = if info.text {
             (info.char_height - 3, info.char_height - 2)
         } else {
             (0x06, 0x07)
         };
-        self.cpu.memory.write(BDA_CURSOR_SHAPE, end);
-        self.cpu.memory.write(BDA_CURSOR_SHAPE + 1, start);
-        self.cpu.memory.write(BDA_ACTIVE_PAGE, 0);
+        self.mem_write(BDA_CURSOR_SHAPE, end);
+        self.mem_write(BDA_CURSOR_SHAPE + 1, start);
+        self.mem_write(BDA_ACTIVE_PAGE, 0);
         let crtc_port = if mode == 0x07 || mode == 0x0F {
             0x3B4
         } else {
@@ -235,20 +231,18 @@ impl PcCpu {
         };
         self.set_bda_word(BDA_CRTC_PORT, crtc_port);
         const MODE_CONTROL: [u8; 8] = [0x2C, 0x28, 0x2D, 0x29, 0x2A, 0x2E, 0x1E, 0x29];
-        self.cpu.memory.write(
+        self.mem_write(
             BDA_MODE_CONTROL,
             MODE_CONTROL.get(mode as usize).copied().unwrap_or(0x29),
         );
-        self.cpu
-            .memory
-            .write(BDA_PALETTE, if mode == 0x06 { 0x3F } else { 0x30 });
-        self.cpu.memory.write(BDA_ROWS, info.rows - 1);
+        self.mem_write(BDA_PALETTE, if mode == 0x06 { 0x3F } else { 0x30 });
+        self.mem_write(BDA_ROWS, info.rows - 1);
         self.set_bda_word(BDA_CHAR_HEIGHT, info.char_height as u16);
         // Bit 7: memory not cleared on the last mode set; 256KB VGA
         let control = 0x60 | if clear { 0 } else { 0x80 };
-        self.cpu.memory.write(BDA_VIDEO_CONTROL, control);
-        self.cpu.memory.write(BDA_SWITCHES, 0xF9);
-        self.cpu.memory.write(BDA_VGA_FLAGS, 0x51);
+        self.mem_write(BDA_VIDEO_CONTROL, control);
+        self.mem_write(BDA_SWITCHES, 0xF9);
+        self.mem_write(BDA_VGA_FLAGS, 0x51);
         // Point INT 43h at the graphics font for this mode
         let font = match info.char_height {
             14 => FONT_8X14_OFFSET,
@@ -269,8 +263,8 @@ impl PcCpu {
     fn vga_set_cursor_shape(&mut self) {
         let start = (self.cpu.cx >> 8) as u8;
         let end = self.cpu.cx as u8;
-        self.cpu.memory.write(BDA_CURSOR_SHAPE, end);
-        self.cpu.memory.write(BDA_CURSOR_SHAPE + 1, start);
+        self.mem_write(BDA_CURSOR_SHAPE, end);
+        self.mem_write(BDA_CURSOR_SHAPE + 1, start);
         let h = self.char_height() as u8;
         let (mut s, mut e) = (start & 0x1F, end & 0x1F);
         if h > 8 && s <= 7 && e <= 7 && start & 0x60 == 0 {
@@ -295,7 +289,7 @@ impl PcCpu {
 
     fn vga_select_page(&mut self, page: u8) {
         let info = self.vga_mode();
-        self.cpu.memory.write(BDA_ACTIVE_PAGE, page);
+        self.mem_write(BDA_ACTIVE_PAGE, page);
         let page_size = self.bda_word(BDA_PAGE_SIZE) as u32;
         let start = page as u32 * page_size;
         self.set_bda_word(BDA_PAGE_START, start as u16);
@@ -316,7 +310,7 @@ impl PcCpu {
         if !info.text {
             return;
         }
-        let page = self.cpu.memory.read(BDA_ACTIVE_PAGE);
+        let page = self.mem_read(BDA_ACTIVE_PAGE);
         let (col, row) = self.cursor(page);
         let start = self.bda_word(BDA_PAGE_START) as u32 / 2;
         let loc = start + row * self.text_cols() + col;
@@ -331,9 +325,9 @@ impl PcCpu {
         let info = self.vga_mode();
         if info.text {
             let a = self.text_cell(page, col, row);
-            self.cpu.memory.write(a, ch);
+            self.mem_write(a, ch);
             if let Some(at) = attr {
-                self.cpu.memory.write(a + 1, at);
+                self.mem_write(a + 1, at);
             }
             return;
         }
@@ -363,7 +357,7 @@ impl PcCpu {
     }
 
     fn vga_teletype(&mut self, ch: u8, color: u8) {
-        let page = self.cpu.memory.read(BDA_ACTIVE_PAGE);
+        let page = self.mem_read(BDA_ACTIVE_PAGE);
         let (mut col, mut row) = self.cursor(page);
         let (cols, rows) = (self.text_cols(), self.text_rows());
         match ch {
@@ -389,7 +383,7 @@ impl PcCpu {
             // Scroll up one line, new line takes the attribute under the cursor
             let fill = if self.vga_mode().text {
                 let a = self.text_cell(page, col.min(cols - 1), rows - 1);
-                self.cpu.memory.read(a + 1)
+                self.mem_read(a + 1)
             } else {
                 0
             };
@@ -435,12 +429,12 @@ impl PcCpu {
                     let dst = self.text_cell(page, c, r);
                     if from {
                         let s = self.text_cell(page, c, src);
-                        let (a, b) = (self.cpu.memory.read(s), self.cpu.memory.read(s + 1));
-                        self.cpu.memory.write(dst, a);
-                        self.cpu.memory.write(dst + 1, b);
+                        let (a, b) = (self.mem_read(s), self.mem_read(s + 1));
+                        self.mem_write(dst, a);
+                        self.mem_write(dst + 1, b);
                     } else {
-                        self.cpu.memory.write(dst, b' ');
-                        self.cpu.memory.write(dst + 1, fill);
+                        self.mem_write(dst, b' ');
+                        self.mem_write(dst + 1, fill);
                     }
                 }
             } else {
@@ -551,7 +545,7 @@ impl PcCpu {
 
     /// CGA palette (INT 10h AH=0Bh) mapped onto the attribute controller
     fn vga_apply_cga_palette(&mut self, pal: u8) {
-        let mode = self.cpu.memory.read(BDA_MODE);
+        let mode = self.mem_read(BDA_MODE);
         let vga = &mut self.cpu.memory.vga;
         let ega = |c: u8| (c & 7) | ((c & 8) << 1);
         if matches!(mode, 0x04 | 0x05) {
@@ -572,13 +566,11 @@ impl PcCpu {
     }
 
     fn read_linear(&self, seg: u16, off: u32) -> u8 {
-        self.cpu.memory.read(((seg as u32) << 4) + (off & 0xFFFF))
+        self.mem_read(((seg as u32) << 4) + (off & 0xFFFF))
     }
 
     fn write_linear(&mut self, seg: u16, off: u32, v: u8) {
-        self.cpu
-            .memory
-            .write(((seg as u32) << 4) + (off & 0xFFFF), v);
+        self.mem_write(((seg as u32) << 4) + (off & 0xFFFF), v);
     }
 
     /// INT 10h AH=10h: palette registers and DAC
@@ -705,14 +697,14 @@ impl PcCpu {
         // 400 displayed lines in the VGA text modes
         let rows = (400 / h as u32) as u8;
         let cols = self.text_cols();
-        self.cpu.memory.write(BDA_ROWS, rows - 1);
+        self.mem_write(BDA_ROWS, rows - 1);
         self.set_bda_word(BDA_CHAR_HEIGHT, h as u16);
         self.set_bda_word(
             BDA_PAGE_SIZE,
             ((rows as u32 * cols * 2 + 0xFF) & !0xFF) as u16,
         );
-        self.cpu.memory.write(BDA_CURSOR_SHAPE, h - 2);
-        self.cpu.memory.write(BDA_CURSOR_SHAPE + 1, h - 3);
+        self.mem_write(BDA_CURSOR_SHAPE, h - 2);
+        self.mem_write(BDA_CURSOR_SHAPE + 1, h - 3);
     }
 
     /// INT 10h AH=11h: character generator
@@ -781,7 +773,7 @@ impl PcCpu {
                     3 => 43,
                     _ => 25,
                 };
-                self.cpu.memory.write(BDA_ROWS, rows.saturating_sub(1));
+                self.mem_write(BDA_ROWS, rows.saturating_sub(1));
             }
             0x30 => {
                 // Font information: ES:BP pointer, CX height, DL rows - 1
@@ -796,7 +788,7 @@ impl PcCpu {
                 self.cpu.es = seg;
                 self.cpu.bp = off as u32;
                 self.cpu.cx = self.char_height();
-                let rows = self.cpu.memory.read(BDA_ROWS);
+                let rows = self.mem_read(BDA_ROWS);
                 self.cpu.dx = (self.cpu.dx & 0xFF00) | rows as u32;
             }
             _ => {}
@@ -826,7 +818,7 @@ impl PcCpu {
         let saved = self.cursor(page);
         let (row, col) = ((self.cpu.dx >> 8) & 0xFF, self.cpu.dx & 0xFF);
         self.set_cursor(page, col, row);
-        let active = self.cpu.memory.read(BDA_ACTIVE_PAGE);
+        let active = self.mem_read(BDA_ACTIVE_PAGE);
         let mut off = bp;
         for _ in 0..count {
             let ch = self.read_linear(es, off);

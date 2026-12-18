@@ -194,6 +194,33 @@ impl<M: Memory8086> Cpu8086<M> {
         }
     }
 
+    /// Physical address for a write at `lin` made on behalf of the running
+    /// code by an emulated firmware routine (HLE BIOS in virtual-8086
+    /// mode). Sets the accessed and dirty bits like a CPU write but never
+    /// faults; `None` if the page is not present.
+    pub fn firmware_write_address(&mut self, lin: u32) -> Option<u32> {
+        if !self.paging() {
+            return Some(lin & self.address_mask());
+        }
+        let pde_addr = (self.cr3 & 0xFFFF_F000) | ((lin >> 20) & 0xFFC);
+        let pde = self.phys_read32(pde_addr);
+        if pde & PTE_P == 0 {
+            return None;
+        }
+        let pte_addr = (pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC);
+        let pte = self.phys_read32(pte_addr);
+        if pte & PTE_P == 0 {
+            return None;
+        }
+        if pde & PTE_A == 0 {
+            self.phys_write32(pde_addr, pde | PTE_A);
+        }
+        if pte & (PTE_A | PTE_D) != PTE_A | PTE_D {
+            self.phys_write32(pte_addr, pte | PTE_A | PTE_D);
+        }
+        Some((pte & 0xFFFF_F000) | (lin & 0xFFF))
+    }
+
     /// Linear address to physical without side effects (debuggers);
     /// `None` if not mapped
     pub fn debug_translate(&self, lin: u32) -> Option<u32> {

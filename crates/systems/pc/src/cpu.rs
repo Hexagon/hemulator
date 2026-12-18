@@ -265,6 +265,18 @@ impl PcCpu {
         // Opcode 0xCD (INT) followed by interrupt number
         // In protected mode the BIOS traps and INT interception do not apply
         if self.cpu.in_protected_mode() {
+            // BIOS services called from virtual-8086 mode (a V86 monitor
+            // such as EMM386 or Windows reflecting INT nn into the IVT)
+            // reach the same ROM traps; no INT interception here, the
+            // monitor owns INT n
+            if self.cpu.in_v86_mode() && self.cpu.cs == 0xF000 && !self.cpu.is_halted() {
+                let lin = self.cpu.code_linear_address();
+                if self.mem_read(lin) == crate::bios::HLE_TRAP_OPCODE {
+                    let trap = self.mem_read(lin.wrapping_add(1));
+                    let ip = self.cpu.ip as u16;
+                    return self.hle_trap(trap, ip);
+                }
+            }
             return self.cpu.step();
         }
         let cs = self.cpu.cs;
@@ -272,11 +284,11 @@ impl PcCpu {
         let physical_addr = self.cpu.code_linear_address();
 
         // Peek at the instruction without advancing IP
-        let opcode = self.cpu.memory.read(physical_addr);
+        let opcode = self.mem_read(physical_addr);
 
         // BIOS HLE trap (F1 nn) inside the ROM
         if cs == 0xF000 && opcode == crate::bios::HLE_TRAP_OPCODE && !self.cpu.is_halted() {
-            let trap = self.cpu.memory.read(physical_addr + 1);
+            let trap = self.mem_read(physical_addr + 1);
             return self.hle_trap(trap, ip as u16);
         }
 
@@ -310,7 +322,7 @@ impl PcCpu {
         // the CPU's INT behavior: push FLAGS/CS/IP, clear IF/TF
         if opcode == 0xCD {
             // This is an INT instruction, check the interrupt number
-            let int_num = self.cpu.memory.read(physical_addr + 1);
+            let int_num = self.mem_read(physical_addr + 1);
 
             // Log interrupts for debugging (skip VIDEO_INTERRUPT to reduce noise)
             // Some frequently-called interrupts are only logged at trace level
@@ -397,25 +409,49 @@ impl PcCpu {
         })
     }
 
+    /// Read a byte at a linear address as the running code sees it: in
+    /// virtual-8086 mode through the page tables of the V86 monitor, so
+    /// BIOS services work on the caller's memory. Unmapped pages read 0xFF.
+    pub(crate) fn mem_read(&self, addr: u32) -> u8 {
+        if !self.cpu.in_v86_mode() {
+            return self.cpu.memory.read(addr);
+        }
+        match self.cpu.debug_translate(addr) {
+            Some(p) => self.cpu.memory.read(p),
+            None => 0xFF,
+        }
+    }
+
+    /// Write a byte at a linear address as the running code sees it (see
+    /// [`Self::mem_read`]). Writes to unmapped pages are dropped.
+    pub(crate) fn mem_write(&mut self, addr: u32, val: u8) {
+        if !self.cpu.in_v86_mode() {
+            self.cpu.memory.write(addr, val);
+            return;
+        }
+        if let Some(p) = self.cpu.firmware_write_address(addr) {
+            self.cpu.memory.write(p, val);
+        }
+    }
+
     /// Read IVT entry `n` as (segment, offset)
     fn interrupt_vector(&self, n: u8) -> (u16, u16) {
         let addr = (n as u32) * 4;
-        let off = self.cpu.memory.read(addr) as u16 | (self.cpu.memory.read(addr + 1) as u16) << 8;
-        let seg =
-            self.cpu.memory.read(addr + 2) as u16 | (self.cpu.memory.read(addr + 3) as u16) << 8;
+        let off = self.mem_read(addr) as u16 | (self.mem_read(addr + 1) as u16) << 8;
+        let seg = self.mem_read(addr + 2) as u16 | (self.mem_read(addr + 3) as u16) << 8;
         (seg, off)
     }
 
     fn set_interrupt_vector(&mut self, n: u8, seg: u16, off: u16) {
         let addr = (n as u32) * 4;
-        self.cpu.memory.write(addr, off as u8);
-        self.cpu.memory.write(addr + 1, (off >> 8) as u8);
-        self.cpu.memory.write(addr + 2, seg as u8);
-        self.cpu.memory.write(addr + 3, (seg >> 8) as u8);
+        self.mem_write(addr, off as u8);
+        self.mem_write(addr + 1, (off >> 8) as u8);
+        self.mem_write(addr + 2, seg as u8);
+        self.mem_write(addr + 3, (seg >> 8) as u8);
     }
 
     fn read_word_linear(&self, addr: u32) -> u16 {
-        self.cpu.memory.read(addr) as u16 | (self.cpu.memory.read(addr + 1) as u16) << 8
+        self.mem_read(addr) as u16 | (self.mem_read(addr + 1) as u16) << 8
     }
 
     /// Execute a BIOS ROM trap (`F1 nn` at F000:ip)
@@ -468,8 +504,8 @@ impl PcCpu {
                         .linear_address(self.cpu.ss, (self.cpu.sp as u16).wrapping_add(4));
                     let stacked = self.read_word_linear(frame);
                     let merged = (stacked & !STATUS) | (self.cpu.flags as u16 & STATUS);
-                    self.cpu.memory.write(frame, merged as u8);
-                    self.cpu.memory.write(frame + 1, (merged >> 8) as u8);
+                    self.mem_write(frame, merged as u8);
+                    self.mem_write(frame + 1, (merged >> 8) as u8);
                 }
                 cycles
             }
@@ -550,34 +586,32 @@ impl PcCpu {
 
         // COM port base addresses at 0x0040:0x0000 (4 words)
         // COM1 = 0x03F8, COM2 = 0x02F8, COM3/4 not installed (0)
-        self.cpu.memory.write(0x400, 0xF8);
-        self.cpu.memory.write(0x401, 0x03); // COM1
-        self.cpu.memory.write(0x402, 0xF8);
-        self.cpu.memory.write(0x403, 0x02); // COM2
-        self.cpu.memory.write(0x404, 0x00);
-        self.cpu.memory.write(0x405, 0x00); // COM3 (not installed)
-        self.cpu.memory.write(0x406, 0x00);
-        self.cpu.memory.write(0x407, 0x00); // COM4 (not installed)
+        self.mem_write(0x400, 0xF8);
+        self.mem_write(0x401, 0x03); // COM1
+        self.mem_write(0x402, 0xF8);
+        self.mem_write(0x403, 0x02); // COM2
+        self.mem_write(0x404, 0x00);
+        self.mem_write(0x405, 0x00); // COM3 (not installed)
+        self.mem_write(0x406, 0x00);
+        self.mem_write(0x407, 0x00); // COM4 (not installed)
 
         // LPT port base addresses at 0x0040:0x0008 (4 words)
         // LPT1 = 0x0378, LPT2/3/4 not installed
-        self.cpu.memory.write(0x408, 0x78);
-        self.cpu.memory.write(0x409, 0x03); // LPT1
-        self.cpu.memory.write(0x40A, 0x00);
-        self.cpu.memory.write(0x40B, 0x00); // LPT2 (not installed)
-        self.cpu.memory.write(0x40C, 0x00);
-        self.cpu.memory.write(0x40D, 0x00); // LPT3 (not installed)
-                                            // Note: 0x40E-0x40F is overwritten below with EBDA pointer
+        self.mem_write(0x408, 0x78);
+        self.mem_write(0x409, 0x03); // LPT1
+        self.mem_write(0x40A, 0x00);
+        self.mem_write(0x40B, 0x00); // LPT2 (not installed)
+        self.mem_write(0x40C, 0x00);
+        self.mem_write(0x40D, 0x00); // LPT3 (not installed)
+                                     // Note: 0x40E-0x40F is overwritten below with EBDA pointer
 
         // Extended BIOS Data Area (EBDA) segment pointer at 0x0040:0x000E
         // Points to segment where EBDA starts (typically 0x9FC0 for 1KB EBDA)
         // Critical for Windows, Linux, and some DOS programs
         // We'll place it at top of conventional memory minus 1KB
         let ebda_segment = 0x9FC0u16; // Standard location: 639KB mark
-        self.cpu.memory.write(0x40E, (ebda_segment & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(0x40F, ((ebda_segment >> 8) & 0xFF) as u8);
+        self.mem_write(0x40E, (ebda_segment & 0xFF) as u8);
+        self.mem_write(0x40F, ((ebda_segment >> 8) & 0xFF) as u8);
 
         // Equipment list word at 0x0040:0x0010
         // Bit 0: Floppy drives installed
@@ -586,74 +620,70 @@ impl PcCpu {
         // Bits 9-11: Number of serial ports (2)
         // Bits 14-15: Number of parallel printers (1)
         let equipment_word: u16 = 0b0100_0100_0010_0001; // LPT1, COM1+2, Floppy, CGA
-        self.cpu.memory.write(0x410, (equipment_word & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(0x411, ((equipment_word >> 8) & 0xFF) as u8);
+        self.mem_write(0x410, (equipment_word & 0xFF) as u8);
+        self.mem_write(0x411, ((equipment_word >> 8) & 0xFF) as u8);
 
         // Memory size in KB at 0x0040:0x0013 (conventional memory, max 640KB)
         let memory_kb = self.cpu.memory.memory_kb().min(640);
-        self.cpu.memory.write(0x413, (memory_kb & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(0x414, ((memory_kb >> 8) & 0xFF) as u8);
+        self.mem_write(0x413, (memory_kb & 0xFF) as u8);
+        self.mem_write(0x414, ((memory_kb >> 8) & 0xFF) as u8);
 
         // Keyboard flags at 0x0040:0x0017 (shift states, etc.)
-        self.cpu.memory.write(0x417, 0x00); // No keys pressed
-        self.cpu.memory.write(0x418, 0x00); // Extended keyboard flags
+        self.mem_write(0x417, 0x00); // No keys pressed
+        self.mem_write(0x418, 0x00); // Extended keyboard flags
 
         // Keyboard buffer area at 0x0040:0x001E (32 bytes) is already zeroed
         // by RAM initialization (vec![0; ram_size] in bus.rs)
         // The buffer is dynamically filled by sync_bda_keyboard_buffer() in cpu.rs
 
         // Keyboard buffer head/tail pointers at 0x0040:0x001A and 0x001C
-        self.cpu.memory.write(0x41A, 0x1E); // Buffer head offset
-        self.cpu.memory.write(0x41B, 0x00);
-        self.cpu.memory.write(0x41C, 0x1E); // Buffer tail offset (empty)
-        self.cpu.memory.write(0x41D, 0x00);
+        self.mem_write(0x41A, 0x1E); // Buffer head offset
+        self.mem_write(0x41B, 0x00);
+        self.mem_write(0x41C, 0x1E); // Buffer tail offset (empty)
+        self.mem_write(0x41D, 0x00);
 
         // Keyboard buffer start/end at 0x0040:0x0080 and 0x0082
-        self.cpu.memory.write(0x480, 0x1E); // Buffer start = 0x001E
-        self.cpu.memory.write(0x481, 0x00);
-        self.cpu.memory.write(0x482, 0x3E); // Buffer end = 0x003E (32 bytes)
-        self.cpu.memory.write(0x483, 0x00);
+        self.mem_write(0x480, 0x1E); // Buffer start = 0x001E
+        self.mem_write(0x481, 0x00);
+        self.mem_write(0x482, 0x3E); // Buffer end = 0x003E (32 bytes)
+        self.mem_write(0x483, 0x00);
 
         // Video mode at 0x0040:0x0049 (03h = CGA 80x25 color text)
-        self.cpu.memory.write(0x449, 0x03);
+        self.mem_write(0x449, 0x03);
 
         // Screen columns at 0x0040:0x004A (80 columns)
-        self.cpu.memory.write(0x44A, 80);
-        self.cpu.memory.write(0x44B, 0);
+        self.mem_write(0x44A, 80);
+        self.mem_write(0x44B, 0);
 
         // Video buffer size at 0x0040:0x004C (4000 bytes for 80x25)
-        self.cpu.memory.write(0x44C, 0xA0); // 4000 low byte
-        self.cpu.memory.write(0x44D, 0x0F); // 4000 high byte
+        self.mem_write(0x44C, 0xA0); // 4000 low byte
+        self.mem_write(0x44D, 0x0F); // 4000 high byte
 
         // Video buffer offset at 0x0040:0x004E (current page offset)
-        self.cpu.memory.write(0x44E, 0x00);
-        self.cpu.memory.write(0x44F, 0x00);
+        self.mem_write(0x44E, 0x00);
+        self.mem_write(0x44F, 0x00);
 
         // Cursor positions for 8 pages at 0x0040:0x0050 (16 bytes)
         for i in 0..16 {
-            self.cpu.memory.write(0x450 + i, 0); // All cursors at (0,0)
+            self.mem_write(0x450 + i, 0); // All cursors at (0,0)
         }
 
         // Cursor shape at 0x0040:0x0060 (start/end scan lines)
-        self.cpu.memory.write(0x460, 0x0D); // Start line 13
-        self.cpu.memory.write(0x461, 0x0E); // End line 14
+        self.mem_write(0x460, 0x0D); // Start line 13
+        self.mem_write(0x461, 0x0E); // End line 14
 
         // Active video page at 0x0040:0x0062
-        self.cpu.memory.write(0x462, 0x00); // Page 0
+        self.mem_write(0x462, 0x00); // Page 0
 
         // Video adapter base port at 0x0040:0x0063 (0x3D4 for CGA)
-        self.cpu.memory.write(0x463, 0xD4);
-        self.cpu.memory.write(0x464, 0x03); // 0x03D4
+        self.mem_write(0x463, 0xD4);
+        self.mem_write(0x464, 0x03); // 0x03D4
 
         // CGA mode register value at 0x0040:0x0065
-        self.cpu.memory.write(0x465, 0x29); // Text mode, enable video
+        self.mem_write(0x465, 0x29); // Text mode, enable video
 
         // CGA color palette at 0x0040:0x0066
-        self.cpu.memory.write(0x466, 0x30); // Default palette
+        self.mem_write(0x466, 0x30); // Default palette
 
         // Timer tick count at 0x0040:0x006C (4 bytes, updated by INT 08h),
         // seeded from the RTC time of day like an AT BIOS POST
@@ -661,24 +691,24 @@ impl PcCpu {
         let secs = t.hour as u64 * 3600 + t.minute as u64 * 60 + t.second as u64;
         let ticks = (secs * 1_193_180 / 65_536) as u32;
         for i in 0..4 {
-            self.cpu.memory.write(0x46C + i, (ticks >> (8 * i)) as u8);
+            self.mem_write(0x46C + i, (ticks >> (8 * i)) as u8);
         }
-        self.cpu.memory.write(0x470, 0);
+        self.mem_write(0x470, 0);
 
         // Serial port timeouts at 0x0040:0x007C (seconds, COM1-COM4)
         for i in 0..4 {
-            self.cpu.memory.write(0x47C + i, 0x01);
+            self.mem_write(0x47C + i, 0x01);
         }
 
         // Midnight flag at 0x0040:0x0070
-        self.cpu.memory.write(0x470, 0x00);
+        self.mem_write(0x470, 0x00);
 
         // Break flag at 0x0040:0x0071 (Ctrl+Break pressed)
-        self.cpu.memory.write(0x471, 0x00);
+        self.mem_write(0x471, 0x00);
 
         // Reset flag at 0x0040:0x0072 (warm boot indicator)
-        self.cpu.memory.write(0x472, 0x00);
-        self.cpu.memory.write(0x473, 0x00);
+        self.mem_write(0x472, 0x00);
+        self.mem_write(0x473, 0x00);
 
         // Number of hard drives at 0x0040:0x0075
         let hard_drive_count = if self.cpu.memory.hard_drive().is_some() {
@@ -686,33 +716,33 @@ impl PcCpu {
         } else {
             0u8
         };
-        self.cpu.memory.write(0x475, hard_drive_count);
+        self.mem_write(0x475, hard_drive_count);
 
         // Disk-related BDA fields for INT 13h
         // Last disk operation status at 0x0040:0x0074
-        self.cpu.memory.write(0x474, 0x00); // Success (no error)
+        self.mem_write(0x474, 0x00); // Success (no error)
 
         // Floppy disk controller state at 0x0040:0x008B-0x008F
-        self.cpu.memory.write(0x48B, 0x00); // Diskette data state
-        self.cpu.memory.write(0x48C, 0x00); // Diskette motor status (off)
-        self.cpu.memory.write(0x48D, 0x00); // Diskette motor timeout
-        self.cpu.memory.write(0x48E, 0x00); // Disk status return code
-        self.cpu.memory.write(0x48F, 0x00); // Diskette controller status
+        self.mem_write(0x48B, 0x00); // Diskette data state
+        self.mem_write(0x48C, 0x00); // Diskette motor status (off)
+        self.mem_write(0x48D, 0x00); // Diskette motor timeout
+        self.mem_write(0x48E, 0x00); // Disk status return code
+        self.mem_write(0x48F, 0x00); // Diskette controller status
 
         // Last keyboard LED/Shift key state at 0x0040:0x0097
-        self.cpu.memory.write(0x497, 0x00); // No LEDs/shift keys active
+        self.mem_write(0x497, 0x00); // No LEDs/shift keys active
 
         // Initialize Extended BIOS Data Area (EBDA) at 0x9FC0:0x0000
         // This is critical for Windows and Linux boot
         let ebda_base = 0x9FC00u32; // Physical address (segment 0x9FC0)
 
         // First word of EBDA should contain its size in KB (1KB = 0x0001)
-        self.cpu.memory.write(ebda_base, 0x01);
-        self.cpu.memory.write(ebda_base + 1, 0x00);
+        self.mem_write(ebda_base, 0x01);
+        self.mem_write(ebda_base + 1, 0x00);
 
         // Clear rest of EBDA (1KB total)
         for offset in 2..1024 {
-            self.cpu.memory.write(ebda_base + offset, 0x00);
+            self.mem_write(ebda_base + offset, 0x00);
         }
     }
 
@@ -755,13 +785,13 @@ impl PcCpu {
 
     /// Diskette motor timeout handling done by the BIOS timer interrupt
     fn floppy_motor_tick(&mut self) {
-        let count = self.cpu.memory.read(0x440);
+        let count = self.mem_read(0x440);
         if count > 0 {
             let count = count - 1;
-            self.cpu.memory.write(0x440, count);
+            self.mem_write(0x440, count);
             if count == 0 {
-                let status = self.cpu.memory.read(0x43F);
-                self.cpu.memory.write(0x43F, status & 0xF0);
+                let status = self.mem_read(0x43F);
+                self.mem_write(0x43F, status & 0xF0);
             }
         }
     }
@@ -771,10 +801,10 @@ impl PcCpu {
     fn bios_keyboard_irq(&mut self, scancode: u8) {
         use crate::keyboard::{SCANCODE_RIGHT_ALT, SCANCODE_RIGHT_CTRL};
         const BDA_KB_STATUS3: u32 = 0x496; // bit 1: last code was E0
-        let status3 = self.cpu.memory.read(BDA_KB_STATUS3);
+        let status3 = self.mem_read(BDA_KB_STATUS3);
         match scancode {
             0xE0 => {
-                self.cpu.memory.write(BDA_KB_STATUS3, status3 | 0x02);
+                self.mem_write(BDA_KB_STATUS3, status3 | 0x02);
                 return;
             }
             0xE1 | 0x00 | 0xFA | 0xFE | 0xAA | 0xEE | 0xFF => {
@@ -784,7 +814,7 @@ impl PcCpu {
             _ => {}
         }
         let extended = status3 & 0x02 != 0;
-        self.cpu.memory.write(BDA_KB_STATUS3, status3 & !0x02);
+        self.mem_write(BDA_KB_STATUS3, status3 & !0x02);
         let make = scancode & 0x80 == 0;
         let code = scancode & 0x7F;
         let key = if extended {
@@ -917,8 +947,8 @@ impl PcCpu {
 
         // BIOS data area cursor position storage
         let cursor_addr = 0x450 + (page as u32 * 2);
-        self.cpu.memory.write(cursor_addr, col);
-        self.cpu.memory.write(cursor_addr + 1, row);
+        self.mem_write(cursor_addr, col);
+        self.mem_write(cursor_addr + 1, row);
         51
     }
 
@@ -931,8 +961,8 @@ impl PcCpu {
 
         // Read cursor position from BIOS data area
         let cursor_addr = 0x450 + (page as u32 * 2);
-        let col = self.cpu.memory.read(cursor_addr);
-        let row = self.cpu.memory.read(cursor_addr + 1);
+        let col = self.mem_read(cursor_addr);
+        let row = self.mem_read(cursor_addr + 1);
 
         self.cpu.dx = ((row as u32) << 8) | (col as u32);
         self.cpu.cx = 0x0607u32; // Default cursor shape
@@ -957,8 +987,8 @@ impl PcCpu {
                 for col in left..=right {
                     let offset = (row * 80 + col) * 2;
                     let video_addr = 0xB8000 + offset;
-                    self.cpu.memory.write(video_addr, b' ');
-                    self.cpu.memory.write(video_addr + 1, attr);
+                    self.mem_write(video_addr, b' ');
+                    self.mem_write(video_addr + 1, attr);
                 }
             }
         } else {
@@ -972,14 +1002,14 @@ impl PcCpu {
                         // Copy from below
                         let src_offset = ((row + (lines as u32)) * 80 + col) * 2;
                         let src_addr = 0xB8000 + src_offset;
-                        let ch = self.cpu.memory.read(src_addr);
-                        let at = self.cpu.memory.read(src_addr + 1);
-                        self.cpu.memory.write(video_addr, ch);
-                        self.cpu.memory.write(video_addr + 1, at);
+                        let ch = self.mem_read(src_addr);
+                        let at = self.mem_read(src_addr + 1);
+                        self.mem_write(video_addr, ch);
+                        self.mem_write(video_addr + 1, at);
                     } else {
                         // Fill with blanks
-                        self.cpu.memory.write(video_addr, b' ');
-                        self.cpu.memory.write(video_addr + 1, attr);
+                        self.mem_write(video_addr, b' ');
+                        self.mem_write(video_addr + 1, attr);
                     }
                 }
             }
@@ -1005,8 +1035,8 @@ impl PcCpu {
                 for col in left..=right {
                     let offset = (row * 80 + col) * 2;
                     let video_addr = 0xB8000 + offset;
-                    self.cpu.memory.write(video_addr, b' ');
-                    self.cpu.memory.write(video_addr + 1, attr);
+                    self.mem_write(video_addr, b' ');
+                    self.mem_write(video_addr + 1, attr);
                 }
             }
         } else {
@@ -1020,14 +1050,14 @@ impl PcCpu {
                         // Copy from above
                         let src_offset = ((row - (lines as u32)) * 80 + col) * 2;
                         let src_addr = 0xB8000 + src_offset;
-                        let ch = self.cpu.memory.read(src_addr);
-                        let at = self.cpu.memory.read(src_addr + 1);
-                        self.cpu.memory.write(video_addr, ch);
-                        self.cpu.memory.write(video_addr + 1, at);
+                        let ch = self.mem_read(src_addr);
+                        let at = self.mem_read(src_addr + 1);
+                        self.mem_write(video_addr, ch);
+                        self.mem_write(video_addr + 1, at);
                     } else {
                         // Fill with blanks
-                        self.cpu.memory.write(video_addr, b' ');
-                        self.cpu.memory.write(video_addr + 1, attr);
+                        self.mem_write(video_addr, b' ');
+                        self.mem_write(video_addr + 1, attr);
                     }
                 }
             }
@@ -1044,16 +1074,16 @@ impl PcCpu {
 
         // Get cursor position
         let cursor_addr = 0x450 + (page as u32 * 2);
-        let col = self.cpu.memory.read(cursor_addr) as u32;
-        let row = self.cpu.memory.read(cursor_addr + 1) as u32;
+        let col = self.mem_read(cursor_addr) as u32;
+        let row = self.mem_read(cursor_addr + 1) as u32;
 
         // Calculate offset in text mode video memory (0xB8000)
         // Each character is 2 bytes: char + attribute
         let offset = (row * 80 + col) * 2;
         let video_addr = 0xB8000 + offset;
 
-        let ch = self.cpu.memory.read(video_addr);
-        let attr = self.cpu.memory.read(video_addr + 1);
+        let ch = self.mem_read(video_addr);
+        let attr = self.mem_read(video_addr + 1);
 
         self.cpu.ax = ((attr as u32) << 8) | (ch as u32);
         51
@@ -1070,16 +1100,16 @@ impl PcCpu {
 
         // Get cursor position
         let cursor_addr = 0x450 + (page as u32 * 2);
-        let mut col = self.cpu.memory.read(cursor_addr) as u32;
-        let row = self.cpu.memory.read(cursor_addr + 1) as u32;
+        let mut col = self.mem_read(cursor_addr) as u32;
+        let row = self.mem_read(cursor_addr + 1) as u32;
 
         // Write character(s) to video memory
         for _ in 0..count {
             let offset = (row * 80 + col) * 2;
             let video_addr = 0xB8000 + offset;
 
-            self.cpu.memory.write(video_addr, ch);
-            self.cpu.memory.write(video_addr + 1, attr);
+            self.mem_write(video_addr, ch);
+            self.mem_write(video_addr + 1, attr);
 
             col += 1;
             if col >= 80 {
@@ -1102,14 +1132,14 @@ impl PcCpu {
                     // Copy from below
                     let src_offset = ((row + lines) * 80 + col) * 2;
                     let src_addr = 0xB8000 + src_offset;
-                    let ch = self.cpu.memory.read(src_addr);
-                    let at = self.cpu.memory.read(src_addr + 1);
-                    self.cpu.memory.write(video_addr, ch);
-                    self.cpu.memory.write(video_addr + 1, at);
+                    let ch = self.mem_read(src_addr);
+                    let at = self.mem_read(src_addr + 1);
+                    self.mem_write(video_addr, ch);
+                    self.mem_write(video_addr + 1, at);
                 } else {
                     // Fill bottom lines with blanks
-                    self.cpu.memory.write(video_addr, b' ');
-                    self.cpu.memory.write(video_addr + 1, attr);
+                    self.mem_write(video_addr, b' ');
+                    self.mem_write(video_addr + 1, attr);
                 }
             }
         }
@@ -1131,8 +1161,8 @@ impl PcCpu {
 
         // Get cursor position
         let cursor_addr = 0x450 + (page as u32 * 2);
-        let mut col = self.cpu.memory.read(cursor_addr) as u32;
-        let mut row = self.cpu.memory.read(cursor_addr + 1) as u32;
+        let mut col = self.mem_read(cursor_addr) as u32;
+        let mut row = self.mem_read(cursor_addr + 1) as u32;
 
         // Handle special characters
         match ch {
@@ -1161,9 +1191,9 @@ impl PcCpu {
                 let offset = (row * 80 + col) * 2;
                 let video_addr = 0xB8000 + offset;
 
-                self.cpu.memory.write(video_addr, ch);
+                self.mem_write(video_addr, ch);
                 // Use default attribute (white on black)
-                self.cpu.memory.write(video_addr + 1, 0x07);
+                self.mem_write(video_addr + 1, 0x07);
 
                 col += 1;
                 if col >= 80 {
@@ -1179,8 +1209,8 @@ impl PcCpu {
         }
 
         // Update cursor position
-        self.cpu.memory.write(cursor_addr, col as u8);
-        self.cpu.memory.write(cursor_addr + 1, row as u8);
+        self.mem_write(cursor_addr, col as u8);
+        self.mem_write(cursor_addr + 1, row as u8);
 
         51
     }
@@ -1215,13 +1245,13 @@ impl PcCpu {
 
         // Write string to video memory
         for i in 0..length {
-            let ch = self.cpu.memory.read(string_addr + i);
+            let ch = self.mem_read(string_addr + i);
 
             let offset = (row * 80 + col) * 2;
             let video_addr = 0xB8000 + offset;
 
-            self.cpu.memory.write(video_addr, ch);
-            self.cpu.memory.write(video_addr + 1, attr);
+            self.mem_write(video_addr, ch);
+            self.mem_write(video_addr + 1, attr);
 
             col += 1;
             if col >= 80 {
@@ -1232,8 +1262,8 @@ impl PcCpu {
         // Update cursor position if mode bit 1 is set
         if mode & 0x02 != 0 {
             let cursor_addr = 0x450 + (page as u32 * 2);
-            self.cpu.memory.write(cursor_addr, col as u8);
-            self.cpu.memory.write(cursor_addr + 1, row as u8);
+            self.mem_write(cursor_addr, col as u8);
+            self.mem_write(cursor_addr + 1, row as u8);
         }
 
         51
@@ -1245,7 +1275,7 @@ impl PcCpu {
         // AL = new page number (0..7 for text mode)
         // Store active page in BIOS data area at 0x40:0x62
         let page = (self.cpu.ax & 0xFF) as u8;
-        self.cpu.memory.write(0x462, page & 0x07); // Limit to 8 pages
+        self.mem_write(0x462, page & 0x07); // Limit to 8 pages
         51
     }
 
@@ -1260,8 +1290,8 @@ impl PcCpu {
 
         // Get cursor position
         let cursor_addr = 0x450 + (page as u32 * 2);
-        let mut col = self.cpu.memory.read(cursor_addr) as u32;
-        let row = self.cpu.memory.read(cursor_addr + 1) as u32;
+        let mut col = self.mem_read(cursor_addr) as u32;
+        let row = self.mem_read(cursor_addr + 1) as u32;
 
         // Write character(s) to video memory (character bytes only)
         for _ in 0..count {
@@ -1269,7 +1299,7 @@ impl PcCpu {
             let video_addr = 0xB8000 + offset;
 
             // Write character only, preserve existing attribute
-            self.cpu.memory.write(video_addr, ch);
+            self.mem_write(video_addr, ch);
 
             col += 1;
             if col >= 80 {
@@ -1335,7 +1365,7 @@ impl PcCpu {
         if x < 320 && y < 200 {
             let offset = y * 320 + x;
             let video_addr = 0xA0000 + offset;
-            self.cpu.memory.write(video_addr, color);
+            self.mem_write(video_addr, color);
         }
 
         51
@@ -1354,7 +1384,7 @@ impl PcCpu {
         let color = if x < 320 && y < 200 {
             let offset = y * 320 + x;
             let video_addr = 0xA0000 + offset;
-            self.cpu.memory.read(video_addr)
+            self.mem_read(video_addr)
         } else {
             0
         };
@@ -1519,19 +1549,19 @@ impl PcCpu {
         // 0040:0097h - Keyboard LED/shift state (dual purpose: mirrors shift flags
         //              and is also used for LED state management on AT+ keyboards)
         let shift_flags = self.cpu.memory.keyboard.get_shift_flags();
-        self.cpu.memory.write(0x417, shift_flags);
-        self.cpu.memory.write(0x497, shift_flags); // Mirror shift flags to 0x497
+        self.mem_write(0x417, shift_flags);
+        self.mem_write(0x497, shift_flags); // Mirror shift flags to 0x497
 
         // Read current head and tail pointers
-        let mut head_offset = self.cpu.memory.read(Self::BDA_KB_BUFFER_HEAD_ADDR) as u16
-            | ((self.cpu.memory.read(Self::BDA_KB_BUFFER_HEAD_ADDR + 1) as u16) << 8);
-        let mut tail_offset = self.cpu.memory.read(Self::BDA_KB_BUFFER_TAIL_ADDR) as u16
-            | ((self.cpu.memory.read(Self::BDA_KB_BUFFER_TAIL_ADDR + 1) as u16) << 8);
+        let mut head_offset = self.mem_read(Self::BDA_KB_BUFFER_HEAD_ADDR) as u16
+            | ((self.mem_read(Self::BDA_KB_BUFFER_HEAD_ADDR + 1) as u16) << 8);
+        let mut tail_offset = self.mem_read(Self::BDA_KB_BUFFER_TAIL_ADDR) as u16
+            | ((self.mem_read(Self::BDA_KB_BUFFER_TAIL_ADDR + 1) as u16) << 8);
 
         // Read buffer boundaries (or use defaults if not initialized)
         let buffer_start = {
-            let val = self.cpu.memory.read(Self::BDA_KB_BUFFER_START_ADDR) as u16
-                | ((self.cpu.memory.read(Self::BDA_KB_BUFFER_START_ADDR + 1) as u16) << 8);
+            let val = self.mem_read(Self::BDA_KB_BUFFER_START_ADDR) as u16
+                | ((self.mem_read(Self::BDA_KB_BUFFER_START_ADDR + 1) as u16) << 8);
             if val == 0 {
                 Self::BDA_KB_BUFFER_START_OFFSET
             } else {
@@ -1539,8 +1569,8 @@ impl PcCpu {
             }
         };
         let buffer_end = {
-            let val = self.cpu.memory.read(Self::BDA_KB_BUFFER_END_ADDR) as u16
-                | ((self.cpu.memory.read(Self::BDA_KB_BUFFER_END_ADDR + 1) as u16) << 8);
+            let val = self.mem_read(Self::BDA_KB_BUFFER_END_ADDR) as u16
+                | ((self.mem_read(Self::BDA_KB_BUFFER_END_ADDR + 1) as u16) << 8);
             if val == 0 {
                 Self::BDA_KB_BUFFER_END_OFFSET
             } else {
@@ -1560,17 +1590,13 @@ impl PcCpu {
             tail_offset = buffer_start;
 
             // Write head and tail pointers back to BDA
-            self.cpu
-                .memory
-                .write(Self::BDA_KB_BUFFER_HEAD_ADDR, (head_offset & 0xFF) as u8);
-            self.cpu.memory.write(
+            self.mem_write(Self::BDA_KB_BUFFER_HEAD_ADDR, (head_offset & 0xFF) as u8);
+            self.mem_write(
                 Self::BDA_KB_BUFFER_HEAD_ADDR + 1,
                 ((head_offset >> 8) & 0xFF) as u8,
             );
-            self.cpu
-                .memory
-                .write(Self::BDA_KB_BUFFER_TAIL_ADDR, (tail_offset & 0xFF) as u8);
-            self.cpu.memory.write(
+            self.mem_write(Self::BDA_KB_BUFFER_TAIL_ADDR, (tail_offset & 0xFF) as u8);
+            self.mem_write(
                 Self::BDA_KB_BUFFER_TAIL_ADDR + 1,
                 ((tail_offset >> 8) & 0xFF) as u8,
             );
@@ -1579,17 +1605,13 @@ impl PcCpu {
             if buffer_start == Self::BDA_KB_BUFFER_START_OFFSET
                 && buffer_end == Self::BDA_KB_BUFFER_END_OFFSET
             {
-                self.cpu
-                    .memory
-                    .write(Self::BDA_KB_BUFFER_START_ADDR, (buffer_start & 0xFF) as u8);
-                self.cpu.memory.write(
+                self.mem_write(Self::BDA_KB_BUFFER_START_ADDR, (buffer_start & 0xFF) as u8);
+                self.mem_write(
                     Self::BDA_KB_BUFFER_START_ADDR + 1,
                     ((buffer_start >> 8) & 0xFF) as u8,
                 );
-                self.cpu
-                    .memory
-                    .write(Self::BDA_KB_BUFFER_END_ADDR, (buffer_end & 0xFF) as u8);
-                self.cpu.memory.write(
+                self.mem_write(Self::BDA_KB_BUFFER_END_ADDR, (buffer_end & 0xFF) as u8);
+                self.mem_write(
                     Self::BDA_KB_BUFFER_END_ADDR + 1,
                     ((buffer_end >> 8) & 0xFF) as u8,
                 );
@@ -1616,15 +1638,13 @@ impl PcCpu {
 
             // Write scancode and ASCII to BDA buffer
             let addr = 0x400 + tail_offset as u32;
-            self.cpu.memory.write(addr, ascii);
-            self.cpu.memory.write(addr + 1, scancode);
+            self.mem_write(addr, ascii);
+            self.mem_write(addr + 1, scancode);
 
             // Update tail pointer
             tail_offset = new_tail;
-            self.cpu
-                .memory
-                .write(Self::BDA_KB_BUFFER_TAIL_ADDR, (tail_offset & 0xFF) as u8);
-            self.cpu.memory.write(
+            self.mem_write(Self::BDA_KB_BUFFER_TAIL_ADDR, (tail_offset & 0xFF) as u8);
+            self.mem_write(
                 Self::BDA_KB_BUFFER_TAIL_ADDR + 1,
                 ((tail_offset >> 8) & 0xFF) as u8,
             );
@@ -1651,15 +1671,15 @@ impl PcCpu {
 
         // Read from BDA keyboard buffer
         // Read current head and tail pointers
-        let head_offset = self.cpu.memory.read(Self::BDA_KB_BUFFER_HEAD_ADDR) as u16
-            | ((self.cpu.memory.read(Self::BDA_KB_BUFFER_HEAD_ADDR + 1) as u16) << 8);
-        let tail_offset = self.cpu.memory.read(Self::BDA_KB_BUFFER_TAIL_ADDR) as u16
-            | ((self.cpu.memory.read(Self::BDA_KB_BUFFER_TAIL_ADDR + 1) as u16) << 8);
+        let head_offset = self.mem_read(Self::BDA_KB_BUFFER_HEAD_ADDR) as u16
+            | ((self.mem_read(Self::BDA_KB_BUFFER_HEAD_ADDR + 1) as u16) << 8);
+        let tail_offset = self.mem_read(Self::BDA_KB_BUFFER_TAIL_ADDR) as u16
+            | ((self.mem_read(Self::BDA_KB_BUFFER_TAIL_ADDR + 1) as u16) << 8);
 
         // Read buffer boundaries
         let buffer_start = {
-            let val = self.cpu.memory.read(Self::BDA_KB_BUFFER_START_ADDR) as u16
-                | ((self.cpu.memory.read(Self::BDA_KB_BUFFER_START_ADDR + 1) as u16) << 8);
+            let val = self.mem_read(Self::BDA_KB_BUFFER_START_ADDR) as u16
+                | ((self.mem_read(Self::BDA_KB_BUFFER_START_ADDR + 1) as u16) << 8);
             if val == 0 {
                 Self::BDA_KB_BUFFER_START_OFFSET
             } else {
@@ -1667,8 +1687,8 @@ impl PcCpu {
             }
         };
         let buffer_end = {
-            let val = self.cpu.memory.read(Self::BDA_KB_BUFFER_END_ADDR) as u16
-                | ((self.cpu.memory.read(Self::BDA_KB_BUFFER_END_ADDR + 1) as u16) << 8);
+            let val = self.mem_read(Self::BDA_KB_BUFFER_END_ADDR) as u16
+                | ((self.mem_read(Self::BDA_KB_BUFFER_END_ADDR + 1) as u16) << 8);
             if val == 0 {
                 Self::BDA_KB_BUFFER_END_OFFSET
             } else {
@@ -1693,18 +1713,16 @@ impl PcCpu {
 
         // Read scancode and ASCII from buffer
         let addr = 0x400 + head_offset as u32;
-        let ascii = self.cpu.memory.read(addr);
-        let scancode = self.cpu.memory.read(addr + 1);
+        let ascii = self.mem_read(addr);
+        let scancode = self.mem_read(addr + 1);
 
         // Advance head pointer
         let mut new_head = head_offset + 2;
         if new_head >= buffer_end {
             new_head = buffer_start; // Wrap around
         }
-        self.cpu
-            .memory
-            .write(Self::BDA_KB_BUFFER_HEAD_ADDR, (new_head & 0xFF) as u8);
-        self.cpu.memory.write(
+        self.mem_write(Self::BDA_KB_BUFFER_HEAD_ADDR, (new_head & 0xFF) as u8);
+        self.mem_write(
             Self::BDA_KB_BUFFER_HEAD_ADDR + 1,
             ((new_head >> 8) & 0xFF) as u8,
         );
@@ -1738,10 +1756,10 @@ impl PcCpu {
 
         // Read from BDA keyboard buffer
         // Read current head and tail pointers
-        let head_offset = self.cpu.memory.read(Self::BDA_KB_BUFFER_HEAD_ADDR) as u16
-            | ((self.cpu.memory.read(Self::BDA_KB_BUFFER_HEAD_ADDR + 1) as u16) << 8);
-        let tail_offset = self.cpu.memory.read(Self::BDA_KB_BUFFER_TAIL_ADDR) as u16
-            | ((self.cpu.memory.read(Self::BDA_KB_BUFFER_TAIL_ADDR + 1) as u16) << 8);
+        let head_offset = self.mem_read(Self::BDA_KB_BUFFER_HEAD_ADDR) as u16
+            | ((self.mem_read(Self::BDA_KB_BUFFER_HEAD_ADDR + 1) as u16) << 8);
+        let tail_offset = self.mem_read(Self::BDA_KB_BUFFER_TAIL_ADDR) as u16
+            | ((self.mem_read(Self::BDA_KB_BUFFER_TAIL_ADDR + 1) as u16) << 8);
 
         // Check if buffer is empty
         if head_offset == tail_offset {
@@ -1751,8 +1769,8 @@ impl PcCpu {
         } else {
             // Key available - peek at it (don't remove from buffer)
             let addr = 0x400 + head_offset as u32;
-            let ascii = self.cpu.memory.read(addr);
-            let scancode = self.cpu.memory.read(addr + 1);
+            let ascii = self.mem_read(addr);
+            let scancode = self.mem_read(addr + 1);
 
             // Set ZF = 0 (key available)
             self.set_zero_flag(false);
@@ -1972,7 +1990,7 @@ impl PcCpu {
         // Read and display characters until '$'
         let mut offset = 0;
         loop {
-            let ch = self.cpu.memory.read(string_addr + offset);
+            let ch = self.mem_read(string_addr + offset);
             if ch == b'$' {
                 break;
             }
@@ -2004,7 +2022,7 @@ impl PcCpu {
         let buffer_addr = (ds << 4) + dx;
 
         // Set actual length to 0
-        self.cpu.memory.write(buffer_addr + 1, 0);
+        self.mem_write(buffer_addr + 1, 0);
 
         51
     }
@@ -2263,7 +2281,7 @@ impl PcCpu {
         let mut offset = 0u16;
         loop {
             let addr = ((ds as u32) << 4) + (dx.wrapping_add(offset as u32));
-            let byte = self.cpu.memory.read(addr);
+            let byte = self.mem_read(addr);
             if byte == 0 {
                 break;
             }
@@ -2474,10 +2492,10 @@ impl PcCpu {
         // Increment the timer tick counter in BIOS data area
         // Timer ticks stored at 0x0040:0x006C (4 bytes, little-endian)
         let tick_addr = 0x046C;
-        let mut ticks = self.cpu.memory.read(tick_addr) as u32;
-        ticks |= (self.cpu.memory.read(tick_addr + 1) as u32) << 8;
-        ticks |= (self.cpu.memory.read(tick_addr + 2) as u32) << 16;
-        ticks |= (self.cpu.memory.read(tick_addr + 3) as u32) << 24;
+        let mut ticks = self.mem_read(tick_addr) as u32;
+        ticks |= (self.mem_read(tick_addr + 1) as u32) << 8;
+        ticks |= (self.mem_read(tick_addr + 2) as u32) << 16;
+        ticks |= (self.mem_read(tick_addr + 3) as u32) << 24;
 
         ticks = ticks.wrapping_add(1);
 
@@ -2486,20 +2504,14 @@ impl PcCpu {
             // 1573040 decimal = 0x1800B0
             ticks = 0;
             // Set midnight flag at 0x0040:0x0070
-            self.cpu.memory.write(0x0470, 1);
+            self.mem_write(0x0470, 1);
         }
 
         // Write back the updated tick count
-        self.cpu.memory.write(tick_addr, (ticks & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(tick_addr + 1, ((ticks >> 8) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(tick_addr + 2, ((ticks >> 16) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(tick_addr + 3, ((ticks >> 24) & 0xFF) as u8);
+        self.mem_write(tick_addr, (ticks & 0xFF) as u8);
+        self.mem_write(tick_addr + 1, ((ticks >> 8) & 0xFF) as u8);
+        self.mem_write(tick_addr + 2, ((ticks >> 16) & 0xFF) as u8);
+        self.mem_write(tick_addr + 3, ((ticks >> 24) & 0xFF) as u8);
     }
 
     /// Handle INT 08h - Timer Tick (System Timer) - SOFTWARE interrupt version
@@ -2651,12 +2663,8 @@ impl PcCpu {
         let sp = self.cpu.sp.wrapping_sub(2);
         let ss = self.cpu.ss;
         let flags_addr = ((ss as u32) << 4) + sp;
-        self.cpu
-            .memory
-            .write(flags_addr, (self.cpu.flags & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(flags_addr + 1, ((self.cpu.flags >> 8) & 0xFF) as u8);
+        self.mem_write(flags_addr, (self.cpu.flags & 0xFF) as u8);
+        self.mem_write(flags_addr + 1, ((self.cpu.flags >> 8) & 0xFF) as u8);
         self.cpu.sp = sp;
 
         // Clear IF flag to prevent nested interrupts (standard x86 INT behavior)
@@ -2666,19 +2674,15 @@ impl PcCpu {
         // Push CS
         let sp = self.cpu.sp.wrapping_sub(2);
         let cs_addr = ((ss as u32) << 4) + sp;
-        self.cpu.memory.write(cs_addr, (self.cpu.cs & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(cs_addr + 1, ((self.cpu.cs >> 8) & 0xFF) as u8);
+        self.mem_write(cs_addr, (self.cpu.cs & 0xFF) as u8);
+        self.mem_write(cs_addr + 1, ((self.cpu.cs >> 8) & 0xFF) as u8);
         self.cpu.sp = sp;
 
         // Push return IP
         let sp = self.cpu.sp.wrapping_sub(2);
         let ip_addr = ((ss as u32) << 4) + sp;
-        self.cpu.memory.write(ip_addr, (return_ip & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(ip_addr + 1, ((return_ip >> 8) & 0xFF) as u8);
+        self.mem_write(ip_addr, (return_ip & 0xFF) as u8);
+        self.mem_write(ip_addr + 1, ((return_ip >> 8) & 0xFF) as u8);
         self.cpu.sp = sp;
 
         // Update IP to point past the INT instruction
@@ -2691,28 +2695,27 @@ impl PcCpu {
         let sp = self.cpu.sp;
         let ss = self.cpu.ss;
         let ip_addr = ((ss as u32) << 4) + sp;
-        let new_ip = self.cpu.memory.read(ip_addr) as u16
-            | ((self.cpu.memory.read(ip_addr + 1) as u16) << 8);
+        let new_ip = self.mem_read(ip_addr) as u16 | ((self.mem_read(ip_addr + 1) as u16) << 8);
         self.cpu.sp = sp.wrapping_add(2);
 
         // Pop CS
         let sp = self.cpu.sp;
         let cs_addr = ((ss as u32) << 4) + sp;
-        let new_cs = self.cpu.memory.read(cs_addr) as u16
-            | ((self.cpu.memory.read(cs_addr + 1) as u16) << 8);
+        let new_cs = self.mem_read(cs_addr) as u16 | ((self.mem_read(cs_addr + 1) as u16) << 8);
         self.cpu.sp = sp.wrapping_add(2);
 
         // Pop FLAGS
         let sp = self.cpu.sp;
         let flags_addr = ((ss as u32) << 4) + sp;
-        let new_flags = self.cpu.memory.read(flags_addr) as u16
-            | ((self.cpu.memory.read(flags_addr + 1) as u16) << 8);
+        let new_flags =
+            self.mem_read(flags_addr) as u16 | ((self.mem_read(flags_addr + 1) as u16) << 8);
         self.cpu.sp = sp.wrapping_add(2);
 
         // Update CPU state
         self.cpu.ip = new_ip as u32;
         self.cpu.cs = new_cs;
-        self.cpu.flags = new_flags as u32;
+        // A 16-bit IRET leaves the upper EFLAGS (VM in virtual-8086 mode)
+        self.cpu.flags = (self.cpu.flags & 0xFFFF_0000) | new_flags as u32;
     }
 
     /// Update FLAGS value on stack (for BIOS interrupts that need to return modified flags)
@@ -2725,12 +2728,8 @@ impl PcCpu {
         let flags_addr = ((ss as u32) << 4) + sp;
 
         // Write current FLAGS to stack
-        self.cpu
-            .memory
-            .write(flags_addr, (self.cpu.flags & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(flags_addr + 1, ((self.cpu.flags >> 8) & 0xFF) as u8);
+        self.mem_write(flags_addr, (self.cpu.flags & 0xFF) as u8);
+        self.mem_write(flags_addr + 1, ((self.cpu.flags >> 8) & 0xFF) as u8);
     }
 
     /// Handle INT 13h BIOS disk services
@@ -3125,7 +3124,7 @@ impl PcCpu {
             } else {
                 // Hard drives: read from BIOS Data Area at 0x0040:0x0075
                 // If BDA is not initialized (0), count directly
-                let bda_count = self.cpu.memory.read(BDA_HARD_DRIVE_COUNT);
+                let bda_count = self.mem_read(BDA_HARD_DRIVE_COUNT);
                 if bda_count > 0 {
                     bda_count
                 } else if self.cpu.memory.has_hard_drive() {
@@ -3497,7 +3496,7 @@ impl PcCpu {
         // Offset 4-7: Transfer buffer (segment:offset)
         // Offset 8-15: Starting absolute block number (LBA, qword)
 
-        let dap_size = self.cpu.memory.read(dap_addr);
+        let dap_size = self.mem_read(dap_addr);
         if dap_size < 0x10 {
             // Invalid DAP size
             self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8); // Error
@@ -3505,27 +3504,21 @@ impl PcCpu {
             return 51;
         }
 
-        let num_sectors = u16::from_le_bytes([
-            self.cpu.memory.read(dap_addr + 2),
-            self.cpu.memory.read(dap_addr + 3),
-        ]);
+        let num_sectors =
+            u16::from_le_bytes([self.mem_read(dap_addr + 2), self.mem_read(dap_addr + 3)]);
 
-        let buffer_offset = u16::from_le_bytes([
-            self.cpu.memory.read(dap_addr + 4),
-            self.cpu.memory.read(dap_addr + 5),
-        ]);
+        let buffer_offset =
+            u16::from_le_bytes([self.mem_read(dap_addr + 4), self.mem_read(dap_addr + 5)]);
 
-        let buffer_segment = u16::from_le_bytes([
-            self.cpu.memory.read(dap_addr + 6),
-            self.cpu.memory.read(dap_addr + 7),
-        ]);
+        let buffer_segment =
+            u16::from_le_bytes([self.mem_read(dap_addr + 6), self.mem_read(dap_addr + 7)]);
 
         // Read LBA (64-bit, but we only support 32-bit LBA for now)
         let lba = u32::from_le_bytes([
-            self.cpu.memory.read(dap_addr + 8),
-            self.cpu.memory.read(dap_addr + 9),
-            self.cpu.memory.read(dap_addr + 10),
-            self.cpu.memory.read(dap_addr + 11),
+            self.mem_read(dap_addr + 8),
+            self.mem_read(dap_addr + 9),
+            self.mem_read(dap_addr + 10),
+            self.mem_read(dap_addr + 11),
         ]);
 
         // Read sectors using LBA
@@ -3546,12 +3539,8 @@ impl PcCpu {
             }
 
             // Update DAP with actual number of sectors transferred
-            self.cpu
-                .memory
-                .write(dap_addr + 2, (num_sectors & 0xFF) as u8);
-            self.cpu
-                .memory
-                .write(dap_addr + 3, ((num_sectors >> 8) & 0xFF) as u8);
+            self.mem_write(dap_addr + 2, (num_sectors & 0xFF) as u8);
+            self.mem_write(dap_addr + 3, ((num_sectors >> 8) & 0xFF) as u8);
         }
 
         // Set return values according to INT 13h Extensions specification
@@ -3586,33 +3575,27 @@ impl PcCpu {
         // Read DAP structure
         let dap_addr = ((ds as u32) << 4) + si;
 
-        let dap_size = self.cpu.memory.read(dap_addr);
+        let dap_size = self.mem_read(dap_addr);
         if dap_size < 0x10 {
             self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8);
             self.set_carry_flag(true);
             return 51;
         }
 
-        let num_sectors = u16::from_le_bytes([
-            self.cpu.memory.read(dap_addr + 2),
-            self.cpu.memory.read(dap_addr + 3),
-        ]);
+        let num_sectors =
+            u16::from_le_bytes([self.mem_read(dap_addr + 2), self.mem_read(dap_addr + 3)]);
 
-        let buffer_offset = u16::from_le_bytes([
-            self.cpu.memory.read(dap_addr + 4),
-            self.cpu.memory.read(dap_addr + 5),
-        ]);
+        let buffer_offset =
+            u16::from_le_bytes([self.mem_read(dap_addr + 4), self.mem_read(dap_addr + 5)]);
 
-        let buffer_segment = u16::from_le_bytes([
-            self.cpu.memory.read(dap_addr + 6),
-            self.cpu.memory.read(dap_addr + 7),
-        ]);
+        let buffer_segment =
+            u16::from_le_bytes([self.mem_read(dap_addr + 6), self.mem_read(dap_addr + 7)]);
 
         let lba = u32::from_le_bytes([
-            self.cpu.memory.read(dap_addr + 8),
-            self.cpu.memory.read(dap_addr + 9),
-            self.cpu.memory.read(dap_addr + 10),
-            self.cpu.memory.read(dap_addr + 11),
+            self.mem_read(dap_addr + 8),
+            self.mem_read(dap_addr + 9),
+            self.mem_read(dap_addr + 10),
+            self.mem_read(dap_addr + 11),
         ]);
 
         // Read data from memory
@@ -3653,17 +3636,15 @@ impl PcCpu {
 
         let dap_addr = ((ds as u32) << 4) + si;
 
-        let dap_size = self.cpu.memory.read(dap_addr);
+        let dap_size = self.mem_read(dap_addr);
         if dap_size < 0x10 {
             self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8);
             self.set_carry_flag(true);
             return 51;
         }
 
-        let num_sectors = u16::from_le_bytes([
-            self.cpu.memory.read(dap_addr + 2),
-            self.cpu.memory.read(dap_addr + 3),
-        ]);
+        let num_sectors =
+            u16::from_le_bytes([self.mem_read(dap_addr + 2), self.mem_read(dap_addr + 3)]);
 
         // For verify, we just report success without actually reading
         // In a real system, this would read and verify sectors
@@ -3693,10 +3674,8 @@ impl PcCpu {
             let buffer_addr = ((ds as u32) << 4) + si;
 
             // Read buffer size from first word
-            let buffer_size = u16::from_le_bytes([
-                self.cpu.memory.read(buffer_addr),
-                self.cpu.memory.read(buffer_addr + 1),
-            ]);
+            let buffer_size =
+                u16::from_le_bytes([self.mem_read(buffer_addr), self.mem_read(buffer_addr + 1)]);
 
             if buffer_size < 0x1A {
                 // Buffer too small
@@ -3707,49 +3686,47 @@ impl PcCpu {
 
             // Fill in EDD 1.x structure (26 bytes minimum)
             // Offset 0-1: Buffer size (word)
-            self.cpu.memory.write(buffer_addr, 0x1A); // Size = 26 bytes
-            self.cpu.memory.write(buffer_addr + 1, 0x00);
+            self.mem_write(buffer_addr, 0x1A); // Size = 26 bytes
+            self.mem_write(buffer_addr + 1, 0x00);
 
             // Offset 2-3: Information flags (word)
             // Bit 0: DMA boundary errors handled transparently
             // Bit 1: geometry is valid (CHS)
             // Bit 2: removable media
-            self.cpu.memory.write(buffer_addr + 2, 0x02); // Geometry valid
-            self.cpu.memory.write(buffer_addr + 3, 0x00);
+            self.mem_write(buffer_addr + 2, 0x02); // Geometry valid
+            self.mem_write(buffer_addr + 3, 0x00);
 
             // Offset 4-7: Number of physical cylinders (dword)
             let cyl_bytes = (cylinders as u32).to_le_bytes();
-            self.cpu.memory.write(buffer_addr + 4, cyl_bytes[0]);
-            self.cpu.memory.write(buffer_addr + 5, cyl_bytes[1]);
-            self.cpu.memory.write(buffer_addr + 6, cyl_bytes[2]);
-            self.cpu.memory.write(buffer_addr + 7, cyl_bytes[3]);
+            self.mem_write(buffer_addr + 4, cyl_bytes[0]);
+            self.mem_write(buffer_addr + 5, cyl_bytes[1]);
+            self.mem_write(buffer_addr + 6, cyl_bytes[2]);
+            self.mem_write(buffer_addr + 7, cyl_bytes[3]);
 
             // Offset 8-11: Number of physical heads (dword)
             let head_bytes = (heads as u32).to_le_bytes();
-            self.cpu.memory.write(buffer_addr + 8, head_bytes[0]);
-            self.cpu.memory.write(buffer_addr + 9, head_bytes[1]);
-            self.cpu.memory.write(buffer_addr + 10, head_bytes[2]);
-            self.cpu.memory.write(buffer_addr + 11, head_bytes[3]);
+            self.mem_write(buffer_addr + 8, head_bytes[0]);
+            self.mem_write(buffer_addr + 9, head_bytes[1]);
+            self.mem_write(buffer_addr + 10, head_bytes[2]);
+            self.mem_write(buffer_addr + 11, head_bytes[3]);
 
             // Offset 12-15: Number of physical sectors per track (dword)
             let spt_bytes = (sectors_per_track as u32).to_le_bytes();
-            self.cpu.memory.write(buffer_addr + 12, spt_bytes[0]);
-            self.cpu.memory.write(buffer_addr + 13, spt_bytes[1]);
-            self.cpu.memory.write(buffer_addr + 14, spt_bytes[2]);
-            self.cpu.memory.write(buffer_addr + 15, spt_bytes[3]);
+            self.mem_write(buffer_addr + 12, spt_bytes[0]);
+            self.mem_write(buffer_addr + 13, spt_bytes[1]);
+            self.mem_write(buffer_addr + 14, spt_bytes[2]);
+            self.mem_write(buffer_addr + 15, spt_bytes[3]);
 
             // Offset 16-23: Total number of sectors (qword)
             let total_sectors = cylinders as u64 * heads as u64 * sectors_per_track as u64;
             let total_bytes = total_sectors.to_le_bytes();
             for i in 0..8 {
-                self.cpu
-                    .memory
-                    .write(buffer_addr + 16 + i, total_bytes[i as usize]);
+                self.mem_write(buffer_addr + 16 + i, total_bytes[i as usize]);
             }
 
             // Offset 24-25: Bytes per sector (word)
-            self.cpu.memory.write(buffer_addr + 24, 0x00); // 512 bytes
-            self.cpu.memory.write(buffer_addr + 25, 0x02);
+            self.mem_write(buffer_addr + 24, 0x00); // 512 bytes
+            self.mem_write(buffer_addr + 25, 0x02);
 
             // AH = 0 (success)
             self.cpu.ax &= 0x00FF;
@@ -3872,7 +3849,7 @@ impl PcCpu {
         // Offset 4-7: Transfer buffer address (4 bytes) - unused for seek
         // Offset 8-15: Starting absolute block number (8 bytes)
 
-        let _packet_size = self.cpu.memory.read(packet_addr);
+        let _packet_size = self.mem_read(packet_addr);
 
         // For seek operation, we just validate the request and return success
         // The actual seek is implicit in the next read operation
@@ -3953,10 +3930,10 @@ impl PcCpu {
         let vector_offset = (int_num as u32) * 4;
 
         // Read offset (low word) and segment (high word) from interrupt vector table
-        let offset = self.cpu.memory.read(vector_offset) as u16
-            | ((self.cpu.memory.read(vector_offset + 1) as u16) << 8);
-        let segment = self.cpu.memory.read(vector_offset + 2) as u16
-            | ((self.cpu.memory.read(vector_offset + 3) as u16) << 8);
+        let offset =
+            self.mem_read(vector_offset) as u16 | ((self.mem_read(vector_offset + 1) as u16) << 8);
+        let segment = self.mem_read(vector_offset + 2) as u16
+            | ((self.mem_read(vector_offset + 3) as u16) << 8);
 
         // Vector is overridden if:
         // 1. It's not null (0000:0000) AND
@@ -4398,40 +4375,23 @@ impl PcCpu {
     /// Copies data between conventional and extended memory
     #[allow(dead_code)] // Called from handle_int15h
     fn int15h_extended_memory_block_move(&mut self) -> u32 {
-        // CX = number of words to move (WORDs, not bytes!)
-        // ES:SI = pointer to Global Descriptor Table (GDT)
-        //
-        // GDT format (48 bytes):
-        // 00h-0Fh: Dummy descriptor (not used)
-        // 10h-17h: GDT descriptor (not used)
-        // 18h-1Fh: Source segment descriptor
-        // 20h-27h: Destination segment descriptor
-        // 28h-2Fh: BIOS CS descriptor (not used)
-        // 30h-37h: Stack segment descriptor (not used)
-        //
-        // Segment descriptor format:
-        // +0: WORD - Segment limit (low 16 bits)
-        // +2: WORD - Base address (low 16 bits)
-        // +4: BYTE - Base address (bits 16-23)
-        // +5: BYTE - Access rights
-        // +6: WORD - Reserved
-
-        let cx = self.cpu.cx;
-        let es = self.cpu.es as u32;
-        let si = self.cpu.si;
-        let gdt_addr = (es << 4) + si;
-
-        // Read source descriptor (offset 0x18)
-        let src_base_low = self.cpu.memory.read(gdt_addr + 0x1A) as u32
-            | ((self.cpu.memory.read(gdt_addr + 0x1B) as u32) << 8);
-        let src_base_high = self.cpu.memory.read(gdt_addr + 0x1C) as u32;
-        let src_addr = (src_base_high << 16) | src_base_low;
-
-        // Read destination descriptor (offset 0x20)
-        let dst_base_low = self.cpu.memory.read(gdt_addr + 0x22) as u32
-            | ((self.cpu.memory.read(gdt_addr + 0x23) as u32) << 8);
-        let dst_base_high = self.cpu.memory.read(gdt_addr + 0x24) as u32;
-        let dst_addr = (dst_base_high << 16) | dst_base_low;
+        // CX = number of words to move
+        // ES:SI = descriptor table built by the caller (RBIL INT 15/AH=87h):
+        // 00h-0Fh: zero (BIOS use: dummy and GDT descriptors)
+        // 10h-17h: source descriptor (base 23:0 at 12h, base 31:24 at 17h)
+        // 18h-1Fh: target descriptor (base 23:0 at 1Ah, base 31:24 at 1Fh)
+        // 20h-2Fh: zero (BIOS use: CS and SS descriptors)
+        let cx = self.cpu.cx & 0xFFFF;
+        let gdt_addr = self.cpu.linear_address(self.cpu.es, self.cpu.si as u16);
+        let base = |cpu: &Self, desc: u32| -> u32 {
+            let d = gdt_addr + desc;
+            cpu.mem_read(d + 2) as u32
+                | (cpu.mem_read(d + 3) as u32) << 8
+                | (cpu.mem_read(d + 4) as u32) << 16
+                | (cpu.mem_read(d + 7) as u32) << 24
+        };
+        let src_addr = base(self, 0x10);
+        let dst_addr = base(self, 0x18);
 
         // Copy CX words (CX * 2 bytes)
         let byte_count = cx * 2;
@@ -4443,10 +4403,16 @@ impl PcCpu {
             )
         });
 
+        // The descriptors hold physical addresses: the BIOS copies in
+        // protected mode with paging off and the A20 gate open, then
+        // restores the gate
+        let a20 = self.cpu.memory.xms.is_a20_enabled();
+        self.cpu.memory.xms.set_a20_enabled(true);
         for i in 0..byte_count {
-            let byte = self.cpu.memory.read(src_addr + i);
-            self.cpu.memory.write(dst_addr + i, byte);
+            let byte = self.cpu.memory.read(src_addr.wrapping_add(i));
+            self.cpu.memory.write(dst_addr.wrapping_add(i), byte);
         }
+        self.cpu.memory.xms.set_a20_enabled(a20);
 
         // Clear carry flag (success)
         self.set_carry_flag(false);
@@ -4572,8 +4538,8 @@ impl PcCpu {
         log(LogCategory::Interrupts, LogLevel::Debug, || {
             // Read and display the actual table contents
             let table_addr = ((table_seg as u32) << 4) + table_offset;
-            let byte_count = self.cpu.memory.read(table_addr) as u16
-                | ((self.cpu.memory.read(table_addr + 1) as u16) << 8);
+            let byte_count =
+                self.mem_read(table_addr) as u16 | ((self.mem_read(table_addr + 1) as u16) << 8);
             format!(
                 "INT 15h AH=C0h: Returning ES={:04X} BX={:04X} (table at {:08X})\n\
                   Table contents:\n\
@@ -4591,14 +4557,14 @@ impl PcCpu {
                 table_addr,
                 byte_count,
                 byte_count,
-                self.cpu.memory.read(table_addr + 2),
-                self.cpu.memory.read(table_addr + 3),
-                self.cpu.memory.read(table_addr + 4),
-                self.cpu.memory.read(table_addr + 5),
-                self.cpu.memory.read(table_addr + 6),
-                self.cpu.memory.read(table_addr + 7),
-                self.cpu.memory.read(table_addr + 8),
-                self.cpu.memory.read(table_addr + 9)
+                self.mem_read(table_addr + 2),
+                self.mem_read(table_addr + 3),
+                self.mem_read(table_addr + 4),
+                self.mem_read(table_addr + 5),
+                self.mem_read(table_addr + 6),
+                self.mem_read(table_addr + 7),
+                self.mem_read(table_addr + 8),
+                self.mem_read(table_addr + 9)
             )
         });
 
@@ -4720,68 +4686,30 @@ impl PcCpu {
         let buffer_addr = ((self.cpu.es as u32) << 4) + self.cpu.di;
 
         // Write base address (64-bit, little-endian)
-        self.cpu.memory.write(buffer_addr, (base & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 1, ((base >> 8) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 2, ((base >> 16) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 3, ((base >> 24) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 4, ((base >> 32) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 5, ((base >> 40) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 6, ((base >> 48) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 7, ((base >> 56) & 0xFF) as u8);
+        self.mem_write(buffer_addr, (base & 0xFF) as u8);
+        self.mem_write(buffer_addr + 1, ((base >> 8) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 2, ((base >> 16) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 3, ((base >> 24) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 4, ((base >> 32) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 5, ((base >> 40) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 6, ((base >> 48) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 7, ((base >> 56) & 0xFF) as u8);
 
         // Write length (64-bit, little-endian)
-        self.cpu
-            .memory
-            .write(buffer_addr + 8, (length & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 9, ((length >> 8) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 10, ((length >> 16) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 11, ((length >> 24) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 12, ((length >> 32) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 13, ((length >> 40) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 14, ((length >> 48) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 15, ((length >> 56) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 8, (length & 0xFF) as u8);
+        self.mem_write(buffer_addr + 9, ((length >> 8) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 10, ((length >> 16) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 11, ((length >> 24) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 12, ((length >> 32) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 13, ((length >> 40) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 14, ((length >> 48) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 15, ((length >> 56) & 0xFF) as u8);
 
         // Write type (32-bit, little-endian)
-        self.cpu
-            .memory
-            .write(buffer_addr + 16, (entry_type & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 17, ((entry_type >> 8) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 18, ((entry_type >> 16) & 0xFF) as u8);
-        self.cpu
-            .memory
-            .write(buffer_addr + 19, ((entry_type >> 24) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 16, (entry_type & 0xFF) as u8);
+        self.mem_write(buffer_addr + 17, ((entry_type >> 8) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 18, ((entry_type >> 16) & 0xFF) as u8);
+        self.mem_write(buffer_addr + 19, ((entry_type >> 24) & 0xFF) as u8);
 
         // Set return values (16-bit registers, caller manages 32-bit EAX/ECX)
         // EAX should be 0x534D4150 ('SMAP'), we set lower 16 bits
@@ -4979,10 +4907,8 @@ impl PcCpu {
             self.read_word_linear(0x46C) as u32 | (self.read_word_linear(0x46E) as u32) << 16;
         // Count tick changes rather than comparing against an absolute
         // deadline, so a wait across midnight (tick count reset) still ends
-        let (last, left) = *self.serial_deadline.get_or_insert_with(|| {
-            let secs = self.cpu.memory.read(0x47C + index as u32).max(1) as u32;
-            (ticks, secs * 18 + 1)
-        });
+        let secs = self.mem_read(0x47C + index as u32).max(1) as u32;
+        let (last, left) = *self.serial_deadline.get_or_insert((ticks, secs * 18 + 1));
         let left = if ticks != last { left - 1 } else { left };
         if left == 0 {
             self.serial_deadline = None;
