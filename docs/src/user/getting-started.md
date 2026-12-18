@@ -55,21 +55,22 @@ For PC/XT emulation, you can specify disk images for specific drive slots:
 - `--slot4 <file>`: Hard Drive C:
 - `--slot5 <file>`: Reserved for future use
 
-### Creating Blank Disk Images
+### Creating Disk Images
 
-Create blank floppy or hard drive images for use with PC/XT emulation:
+Create ready-to-use floppy or hard disk images (in the GUI: View → Mount Points → **New...**):
 
 ```bash
-# Create a 1.44MB floppy disk
+# Create a FAT12-formatted 1.44MB floppy disk
 ./hemu --create-blank-disk mydisk.img 1.44m
 
-# Create a 20MB hard drive
-./hemu --create-blank-disk harddrive.img 20m
+# Create a 504MB hard disk, partitioned and FAT16-formatted (usable as C: at once)
+./hemu --create-blank-disk harddrive.img 504m
 ```
 
 **Supported Disk Formats**:
 - Floppy: `360k`, `720k`, `1.2m`, `1.44m`
-- Hard Drive: `10m`, `20m`, `40m`
+- Hard disk: any size from `8m` to `2g` (rounded down to whole cylinders)
+- Add `-raw` (e.g. `504m-raw`) for an all-zero image to set up with FDISK and FORMAT
 
 ### Other Options
 

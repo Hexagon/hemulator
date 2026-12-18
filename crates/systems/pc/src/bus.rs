@@ -702,6 +702,23 @@ impl PcBus {
         }
     }
 
+    /// Move the inserted media, their unsaved-change flags and the boot
+    /// priority to `other` (used when the machine is rebuilt)
+    pub fn move_media_to(&mut self, other: &mut PcBus) {
+        other.floppy_a = self.floppy_a.take();
+        other.floppy_b = self.floppy_b.take();
+        other.hard_drive = self.hard_drive.take();
+        other.cdrom = self.cdrom.take();
+        other.media_dirty = std::mem::take(&mut self.media_dirty);
+        other.boot_priority = self.boot_priority;
+        for drive in 0..2u8 {
+            if other.disk_image(drive).is_some() {
+                other.fdc.media_changed(drive);
+            }
+        }
+        self.media_dirty = [false; 3];
+    }
+
     /// Mount floppy A disk image
     pub fn mount_floppy_a(&mut self, data: Vec<u8>) {
         self.floppy_a = Some(data);

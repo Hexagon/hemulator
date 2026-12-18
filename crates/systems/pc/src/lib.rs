@@ -10,6 +10,7 @@ mod bus;
 mod cpu;
 mod debugger; // PC debugger implementation
 mod disk;
+mod disk_image; // Partitioned/formatted hard disk and floppy images
 mod dpmi; // DPMI (DOS Protected Mode Interface) driver
 mod font; // Shared IBM PC ROM font data
 mod keyboard;
@@ -45,6 +46,10 @@ pub use video_adapter_software::SoftwareCgaAdapter;
 pub use bios::BootPriority; // Export boot priority
 pub use bus::VideoAdapterType; // Export video adapter type
 pub use disk::{create_blank_floppy, create_blank_hard_drive, FloppyFormat, HardDriveFormat}; // Export disk utilities for GUI
+pub use disk_image::{
+    create_floppy, create_hard_disk, translated_geometry, DiskFilesystem, DiskImageError,
+    MAX_HARD_DISK_MB, MIN_HARD_DISK_MB,
+};
 pub use emu_core::cpu_8086::CpuModel as PcCpuModel; // Re-export for external use
 pub use keyboard::*; // Export keyboard scancodes for GUI integration
 pub use video_adapter_cga_graphics::{CgaGraphicsAdapter, CgaMode}; // Export CGA graphics adapter and modes
@@ -196,6 +201,32 @@ impl PcSystem {
     /// Get the memory size in KB
     pub fn memory_kb(&self) -> u32 {
         self.cpu.bus().memory_kb()
+    }
+
+    /// Memory sizes (KB) offered for the machine: up to 640 KB
+    /// conventional, the rest extended memory
+    pub const MEMORY_SIZES_KB: [u32; 12] = [
+        256, 512, 640, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
+    ];
+
+    /// Rebuild the machine with another CPU and memory size, as when the
+    /// owner of a real PC swaps the CPU or adds RAM and switches it on
+    /// again. Inserted media (with their unsaved changes), boot priority
+    /// and video adapter are kept; the machine restarts with the built-in
+    /// BIOS for the new CPU (mount a custom BIOS again afterwards).
+    pub fn reconfigure(&mut self, cpu_model: CpuModel, memory_kb: u32) {
+        let video: Box<dyn VideoAdapter> = match self.cpu.bus().video_adapter_type() {
+            VideoAdapterType::Vga => Box::new(SoftwareVgaAdapter::new()),
+            VideoAdapterType::Ega => Box::new(SoftwareEgaAdapter::new()),
+            _ => Box::new(SoftwareCgaAdapter::new()),
+        };
+        let mut next = PcSystem::with_config(cpu_model, memory_kb, video);
+        self.cpu.bus_mut().move_media_to(next.cpu.bus_mut());
+        if next.cpu.bus().hard_drive().is_some() {
+            next.cpu.bus_mut().write(0x475, 1);
+        }
+        next.update_post_screen();
+        *self = next;
     }
 
     /// Set the CPU model (requires reset to take full effect)
@@ -3226,6 +3257,7 @@ mod freedos_regression {
                 b' ' => (0x39, false),
                 b'.' => (0x34, false),
                 b'>' => (0x34, true),
+                b':' => (0x27, true),
                 b'\r' => (0x1C, false),
                 _ if ROW1.contains(&c) => (
                     0x10 + ROW1.iter().position(|&x| x == c).unwrap() as u8,
@@ -3281,6 +3313,79 @@ mod freedos_regression {
 
         sys.mark_media_saved("FloppyA");
         assert!(sys.modified_media("FloppyA").is_none());
+    }
+
+    /// Changing CPU and memory keeps the inserted disks and unsaved writes
+    #[test]
+    fn reconfigure_keeps_media() {
+        let Some((mut sys, _)) = boot_to_prompt(CpuModel::Intel8086) else {
+            eprintln!("x86boot.img not found, skipping");
+            return;
+        };
+        let hd = create_hard_disk(20, DiskFilesystem::Fat, 7).unwrap();
+        sys.mount("HardDrive", &hd).unwrap();
+        sys.set_boot_priority(BootPriority::HardDriveFirst);
+        type_text(&mut sys, "echo x>t.txt\r");
+        for _ in 0..200 {
+            let _ = sys.step_frame();
+        }
+        let floppy = sys.modified_media("FloppyA").map(<[u8]>::to_vec);
+        assert!(floppy.is_some());
+
+        sys.reconfigure(CpuModel::Intel80386, 8192);
+        assert_eq!(sys.cpu_model(), CpuModel::Intel80386);
+        assert_eq!(sys.memory_kb(), 8192);
+        assert_eq!(sys.boot_priority(), BootPriority::HardDriveFirst);
+        assert_eq!(sys.cpu.bus().hard_drive(), Some(&hd[..]));
+        assert_eq!(sys.modified_media("FloppyA").map(<[u8]>::to_vec), floppy);
+        assert!(sys.modified_media("HardDrive").is_none());
+    }
+
+    /// A hard disk from `create_hard_disk` is usable as C: at once
+    #[test]
+    fn freedos_uses_new_formatted_hard_disk() {
+        let mut sys = PcSystem::with_cpu_model(CpuModel::Intel80386);
+        let hd = create_hard_disk(20, DiskFilesystem::Fat, 0x2026_1218).unwrap();
+        sys.mount("HardDrive", &hd).unwrap();
+        let Some((mut sys, _)) = boot_to_prompt_with(sys) else {
+            eprintln!("x86boot.img not found, skipping");
+            return;
+        };
+        // Letters only after the ':' (Shift can stay latched in DOS, see
+        // "Shift stays down" in TODO.md; it does not matter for letters)
+        type_text(&mut sys, "c:\r");
+        type_text(&mut sys, "md hemu\r");
+        type_text(&mut sys, "dir\r");
+        for _ in 0..300 {
+            let _ = sys.step_frame();
+        }
+        let text = screen_text(&sys);
+        assert!(
+            text.contains("2026-1218"),
+            "volume serial in DIR:\n{}",
+            text
+        );
+        assert!(text.contains("HEMU"), "new directory in DIR:\n{}", text);
+        let image = sys
+            .modified_media("HardDrive")
+            .expect("write to C: should modify the hard disk image");
+        assert!(image.windows(11).any(|w| w == b"HEMU       "));
+    }
+
+    /// Booting a new hard disk with no OS shows the non-system message
+    #[test]
+    fn new_hard_disk_boots_to_non_system_message() {
+        let mut sys = PcSystem::with_cpu_model(CpuModel::Intel80386);
+        let hd = create_hard_disk(20, DiskFilesystem::Fat, 1).unwrap();
+        sys.mount("HardDrive", &hd).unwrap();
+        sys.boot_delay_frames = 0;
+        sys.boot_started = false;
+        sys.ensure_boot_sector_loaded();
+        for _ in 0..120 {
+            let _ = sys.step_frame();
+        }
+        let text = screen_text(&sys);
+        assert!(text.contains("Non-system disk"), "screen:\n{}", text);
     }
 
     #[test]

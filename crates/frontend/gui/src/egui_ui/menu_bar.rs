@@ -35,6 +35,7 @@ pub enum MenuAction {
     ShowInspector,                   // Toggle Inspector dock visibility
     SetDisplayFilter(DisplayFilter), // Set display filter
     ToggleMetrics,                   // Toggle Metrics section visibility
+    ToggleMachine,                   // Toggle Machine (hardware configuration) section
     ToggleControllerSettings,        // Toggle Controller Settings section visibility
     ToggleMountPoints,               // Toggle Mount Points section visibility
 
@@ -51,6 +52,7 @@ pub struct MenuBar {
     pub current_speed: i32,        // Current emulation speed percentage
     pub current_filter: DisplayFilter, // Current display filter
     pub metrics_visible: bool,     // Metrics section visibility
+    pub machine_visible: bool,     // Machine configuration section visibility
     pub controller_visible: bool,  // Controller section visibility
     pub mounts_visible: bool,      // Mount points section visibility
     pub single_mount_system: bool, // Whether system has only one mount point
@@ -66,6 +68,7 @@ impl MenuBar {
             current_speed: 100,
             current_filter: DisplayFilter::None,
             metrics_visible: false,
+            machine_visible: false,
             controller_visible: false,
             mounts_visible: false,
             single_mount_system: false,
@@ -542,6 +545,20 @@ impl MenuBar {
                     .clicked()
                 {
                     self.pending_action = Some(MenuAction::ToggleMetrics);
+                    ui.close();
+                }
+
+                let machine_label = if self.machine_visible {
+                    "☑ Machine"
+                } else {
+                    "☐ Machine"
+                };
+                if ui
+                    .button(machine_label)
+                    .on_hover_text("Toggle Machine panel (CPU, memory)")
+                    .clicked()
+                {
+                    self.pending_action = Some(MenuAction::ToggleMachine);
                     ui.close();
                 }
 
