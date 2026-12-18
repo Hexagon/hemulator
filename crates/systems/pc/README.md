@@ -6,12 +6,12 @@ This crate implements IBM PC/XT emulation for the Hemulator project.
 
 ## Current Status
 
-The PC emulator is **experimental** with CGA/EGA/VGA graphics support and basic BIOS.
+The PC emulator is **in development**. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Not yet supported: Windows enhanced mode and Windows 95 (in progress), x87 FPU, sound and an ATA/IDE controller.
 
 ### What Works
 
 - ✅ **CPU (8086)** - Complete instruction set from `emu_core::cpu_8086`
-- ✅ **CPU Model Selection** - Support for 8086, 8088, 80186, 80188, 80286
+- ✅ **CPU Model Selection** - Support for 8086, 8088, 80186, 80188, 80286, 80386 (protected mode, paging, task switching)
 - ✅ **Memory** - 640KB RAM, 128KB VRAM, 256KB ROM
 - ✅ **BIOS** - Minimal custom BIOS built from assembly
 - ✅ **PIT (8253/8254)** - Full Programmable Interval Timer with timer interrupts (INT 08h)

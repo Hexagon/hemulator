@@ -6,7 +6,7 @@ This crate implements Nintendo Entertainment System emulation for the Hemulator 
 
 ## Current Status
 
-The NES emulator is **fully working** with ~90%+ game coverage through 14 mapper implementations.
+The NES emulator is **fully working** with ~90%+ game coverage through 14 mapper implementations. 84 of 92 text-reporting test ROMs from christopherpow/nes-test-roms pass (remaining failures are listed in TODO.md).
 
 ### What Works
 
@@ -98,7 +98,7 @@ The 2C02 PPU implements:
   - 8KB CHR memory (ROM or RAM)
   - 256-byte OAM (Object Attribute Memory)
   
-- **Timing Model**: Frame-based rendering with scanline support
+- **Timing Model**: Cycle-accurate CPU/PPU/APU interleaving (PPU registers accessed on the right CPU cycle, NMI hijacking, OAM DMA alignment); background/sprite fetches are still done per scanline
   - **NTSC**: 262 scanlines per frame (60.1 Hz refresh rate)
     - 240 visible scanlines (0-239)
     - Post-render scanline (240)

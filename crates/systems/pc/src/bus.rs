@@ -59,6 +59,11 @@ pub struct PcBus {
     floppy_a: Option<Vec<u8>>,
     /// Floppy B disk image
     floppy_b: Option<Vec<u8>>,
+    /// Diskette change line per floppy drive as seen by the INT 13h BIOS
+    /// (set on insert/eject, cleared once AH=16h has reported it)
+    floppy_changed: [bool; 2],
+    /// Media written since mount/last save: [A:, B:, C:]
+    media_dirty: [bool; 3],
     /// Hard drive image
     hard_drive: Option<Vec<u8>>,
     /// CD-ROM drive image (ISO 9660)
@@ -245,6 +250,8 @@ impl PcBus {
             keyboard: Keyboard::new(),
             floppy_a: None,
             floppy_b: None,
+            floppy_changed: [false; 2],
+            media_dirty: [false; 3],
             hard_drive: None,
             cdrom: None,
             disk_controller: DiskController::new(),
@@ -699,12 +706,16 @@ impl PcBus {
     pub fn mount_floppy_a(&mut self, data: Vec<u8>) {
         self.floppy_a = Some(data);
         self.fdc.media_changed(0);
+        self.floppy_changed[0] = true;
+        self.media_dirty[0] = false;
     }
 
     /// Unmount floppy A
     pub fn unmount_floppy_a(&mut self) {
         self.floppy_a = None;
         self.fdc.media_changed(0);
+        self.floppy_changed[0] = true;
+        self.media_dirty[0] = false;
     }
 
     /// Get reference to floppy A
@@ -716,12 +727,16 @@ impl PcBus {
     pub fn mount_floppy_b(&mut self, data: Vec<u8>) {
         self.floppy_b = Some(data);
         self.fdc.media_changed(1);
+        self.floppy_changed[1] = true;
+        self.media_dirty[1] = false;
     }
 
     /// Unmount floppy B
     pub fn unmount_floppy_b(&mut self) {
         self.floppy_b = None;
         self.fdc.media_changed(1);
+        self.floppy_changed[1] = true;
+        self.media_dirty[1] = false;
     }
 
     /// Get reference to floppy B
@@ -732,11 +747,13 @@ impl PcBus {
     /// Mount hard drive image
     pub fn mount_hard_drive(&mut self, data: Vec<u8>) {
         self.hard_drive = Some(data);
+        self.media_dirty[2] = false;
     }
 
     /// Unmount hard drive
     pub fn unmount_hard_drive(&mut self) {
         self.hard_drive = None;
+        self.media_dirty[2] = false;
     }
 
     /// Get reference to hard drive
@@ -778,18 +795,21 @@ impl PcBus {
     /// Get mutable reference to hard drive (for write operations)
     #[allow(dead_code)]
     pub fn hard_drive_mut(&mut self) -> Option<&mut Vec<u8>> {
+        self.mark_media_dirty(0x80);
         self.hard_drive.as_mut()
     }
 
     /// Get mutable reference to floppy A (for write operations)
     #[allow(dead_code)]
     pub fn floppy_a_mut(&mut self) -> Option<&mut Vec<u8>> {
+        self.mark_media_dirty(0x00);
         self.floppy_a.as_mut()
     }
 
     /// Get mutable reference to floppy B (for write operations)
     #[allow(dead_code)]
     pub fn floppy_b_mut(&mut self) -> Option<&mut Vec<u8>> {
+        self.mark_media_dirty(0x01);
         self.floppy_b.as_mut()
     }
 
@@ -815,6 +835,54 @@ impl PcBus {
     }
 
     /// Check if a floppy drive has a disk mounted
+    /// Dirty-flag slot for a BIOS drive number (0 = A:, 1 = B:, 0x80 = C:)
+    fn media_slot(drive: u8) -> Option<usize> {
+        match drive {
+            0x00 => Some(0),
+            0x01 => Some(1),
+            0x80 => Some(2),
+            _ => None,
+        }
+    }
+
+    fn mark_media_dirty(&mut self, drive: u8) {
+        if let Some(i) = Self::media_slot(drive) {
+            self.media_dirty[i] = true;
+        }
+    }
+
+    /// Image for a BIOS drive number if it has been written since mount/last save
+    pub fn modified_disk_image(&self, drive: u8) -> Option<&[u8]> {
+        let i = Self::media_slot(drive)?;
+        if self.media_dirty[i] {
+            self.disk_image(drive)
+        } else {
+            None
+        }
+    }
+
+    /// Mark a BIOS drive's image as saved
+    pub fn mark_disk_saved(&mut self, drive: u8) {
+        if let Some(i) = Self::media_slot(drive) {
+            self.media_dirty[i] = false;
+        }
+    }
+
+    /// Report and clear the BIOS diskette change line for `drive` (0 = A:, 1 = B:).
+    /// With no diskette inserted the line stays active, as on real hardware.
+    pub fn take_floppy_changed(&mut self, drive: u8) -> bool {
+        if drive > 1 {
+            return false;
+        }
+        let present = self.has_floppy(drive);
+        let flag = &mut self.floppy_changed[drive as usize];
+        let changed = *flag || !present;
+        if present {
+            *flag = false;
+        }
+        changed
+    }
+
     pub fn has_floppy(&self, drive: u8) -> bool {
         match drive {
             0 => self.floppy_a.is_some(),
@@ -879,8 +947,13 @@ impl PcBus {
             }
         };
 
-        self.disk_controller
-            .write_sectors(request, buffer, disk_mut)
+        let status = self
+            .disk_controller
+            .write_sectors(request, buffer, disk_mut);
+        if status == 0 {
+            self.mark_media_dirty(request.drive);
+        }
+        status
     }
 
     /// Perform a disk read operation using LBA
@@ -937,8 +1010,13 @@ impl PcBus {
             }
         };
 
-        self.disk_controller
-            .write_sectors_lba(lba, count, buffer, disk_mut)
+        let status = self
+            .disk_controller
+            .write_sectors_lba(lba, count, buffer, disk_mut);
+        if status == 0 {
+            self.mark_media_dirty(drive);
+        }
+        status
     }
 
     /// Read from an I/O port
@@ -1581,6 +1659,7 @@ impl FdcHost for PcBus {
         };
         let img = self.floppy_image(drive).unwrap();
         img[off..off + 512].copy_from_slice(data);
+        self.mark_media_dirty(drive);
         true
     }
 

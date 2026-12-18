@@ -17,26 +17,27 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 
 | System | Status | Coverage/Notes |
 |--------|--------|----------------|
-| **NES** | ✅ Fully Working | ~90% of games via 14 mappers |
+| **NES** | ✅ Fully Working | ~90% of games via 14 mappers; cycle-accurate CPU/PPU/APU, 84/92 accuracy test ROMs pass |
 | **Game Boy** | ✅ Fully Functional | ~99% of games; MBC0/1/2/3/5, HuC1 |
 | **GBA** | ✅ Functional | Most games working; ARM7TDMI CPU, PPU, Flash/EEPROM/SRAM saves |
 | **CHIP-8** | ✅ Fully Working | CHIP-8/Hires/Super-CHIP/XO-CHIP/Mega-CHIP |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking; ~90% game compatibility |
 | **Game Gear** | ✅ Fully Working | SMS-compatible; 160×144 viewport, 12-bit CRAM, GG I/O ports |
 | **Game & Watch** | 🚧 In Development | SM510 CPU, LCD artwork rendering, .mgw container support |
-| **ColecoVision** | 🚧 In Development | Not producing image; full hardware emulation |
+| **ColecoVision** | ✅ Functional | Games run with the real BIOS (Donkey Kong, Space Fury); no Player 2 keypad or expansion modules |
 | **SG-1000** | ⚠️ Experimental | Full hardware emulation |
 | **Atari 2600** | 🚧 In Development | Most cartridge formats; rendering WIP |
 | **Atari 5200** | 🚧 In Development | 6502C CPU, ANTIC, GTIA, POKEY; early development |
 | **C64** | 🚧 In Development | 6510 CPU, VIC-II, SID 3-voice audio, CIA timers; PRG loading |
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612 FM audio, SN76489 PSG; early development |
-| **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA, SPC700+DSP audio |
-| **N64** | 🚧 In Development | LLE CPU/RSP/RDP, passes n64-systemtest; games start (Donkey Kong 64 intro) but run below full speed |
+| **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio |
+| **N64** | 🚧 In Development | LLE CPU/RSP/pixel-accurate RDP + audio, passes n64-systemtest 3721/3721; Donkey Kong 64 intro with picture and sound, below full speed |
 | **PS1** | 🚧 In Development | MIPS R3000A CPU, GPU (2D/3D), DMA, timers; Audio/CD-ROM WIP |
-| **PC/DOS** | ⚠️ Experimental | COM/EXE loading; CGA/EGA/VGA modes |
+| **PC/DOS** | 🚧 In Development | 8086–80386 CPU; MS-DOS 6.22 and FreeDOS boot, Windows 3.1 runs in standard mode, Small Linux 0.8.1 boots to a shell; no V86/enhanced mode or x87 FPU |
 
 **Legend:**
 - ✅ Fully Working - Production ready
+- ✅ Functional - Playable, with known gaps
 - 🚧 In Development - Partial functionality
 - ⚠️ Experimental - Early development
 

@@ -23,7 +23,7 @@ use settings::Settings;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{sync_channel, Receiver};
 use std::time::{Duration, Instant};
 use window_backend::{string_to_key, Key, Sdl2EguiBackend, WindowBackend};
@@ -977,17 +977,47 @@ impl EmulatorSystem {
         }
     }
 
-    /// Get disk image for saving (PC only)
-    fn get_disk_image(&self, mount_id: &str) -> Option<&[u8]> {
-        if let EmulatorSystem::PC(sys) = self {
-            match mount_id {
-                "FloppyA" => sys.get_floppy_a(),
-                "FloppyB" => sys.get_floppy_b(),
-                "HardDrive" => sys.get_hard_drive(),
-                _ => None,
-            }
-        } else {
-            None
+    /// Writable media the guest has modified since mount/last save
+    fn modified_media(&self, mount_id: &str) -> Option<&[u8]> {
+        match self {
+            EmulatorSystem::NES(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::GameBoy(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::GBA(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::Atari2600(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::PC(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::SNES(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::N64(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::SMS(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::Chip8(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::ColecoVision(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::SG1000(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::PS1(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::GameAndWatch(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::Atari5200(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::MegaDrive(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::C64(sys) => sys.modified_media(mount_id),
+        }
+    }
+
+    /// Mark writable media as persisted
+    fn mark_media_saved(&mut self, mount_id: &str) {
+        match self {
+            EmulatorSystem::NES(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::GameBoy(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::GBA(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::Atari2600(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::PC(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::SNES(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::N64(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::SMS(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::Chip8(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::ColecoVision(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::SG1000(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::PS1(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::GameAndWatch(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::Atari5200(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::MegaDrive(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::C64(sys) => sys.mark_media_saved(mount_id),
         }
     }
 
@@ -1600,7 +1630,7 @@ fn save_project(
         // Get system name first to avoid borrowing issue
         let system_name = sys.system_name();
         let relevant_mounts: Vec<&str> = match system_name {
-            "pc" => vec!["BIOS", "FloppyA", "FloppyB", "HardDrive"],
+            "pc" => vec!["BIOS", "FloppyA", "FloppyB", "HardDrive", "CDROM"],
             "atari5200" => vec!["BIOS", "Cartridge"],
             "nes" | "gameboy" | "gba" | "atari2600" | "snes" | "n64" | "megadrive" => {
                 vec!["Cartridge"]
@@ -2377,6 +2407,49 @@ fn load_bios(
 }
 
 /// Helper to update mount_info in tab_manager after mount/unmount operations
+/// Write media the guest has modified (e.g. disk images) back to the files they
+/// were mounted from.
+///
+/// Works for any system that reports writable media through
+/// `System::modified_media`; `only` limits the flush to one mount point. Files
+/// are replaced via a temporary file and rename so a crash can't truncate them.
+/// Returns one log line per image written or failed.
+fn flush_disk_images(
+    sys: &mut EmulatorSystem,
+    runtime_state: &RuntimeState,
+    only: Option<&str>,
+) -> Vec<String> {
+    let mut log = Vec::new();
+    for mp in sys.mount_points() {
+        let id = mp.id.as_str();
+        if only.is_some_and(|o| o != id) {
+            continue;
+        }
+        let (Some(image), Some(path)) = (sys.modified_media(id), runtime_state.get_mount(id))
+        else {
+            continue;
+        };
+        let path = Path::new(path);
+        let tmp = path.with_extension("hemu-tmp");
+        match fs::write(&tmp, image).and_then(|_| fs::rename(&tmp, path)) {
+            Ok(()) => {
+                log.push(format!("Saved {} to {}", mp.name, path.display()));
+                sys.mark_media_saved(id);
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                log.push(format!(
+                    "Failed to save {} to {}: {}",
+                    mp.name,
+                    path.display(),
+                    e
+                ));
+            }
+        }
+    }
+    log
+}
+
 fn update_tab_mount_info(
     egui_app: &mut egui_ui::EguiApp,
     sys: &EmulatorSystem,
@@ -5466,6 +5539,18 @@ fn main() {
         // Handle menu actions
         if let Some(action) = egui_app.menu_bar.take_action() {
             use egui_ui::menu_bar::MenuAction;
+            // Actions that replace the running system: save disk writes first.
+            if matches!(
+                action,
+                MenuAction::NewProjectSystem(_)
+                    | MenuAction::NewProjectAutoDetect
+                    | MenuAction::OpenRecentFile(_)
+                    | MenuAction::OpenProject
+            ) {
+                for line in flush_disk_images(&mut sys, &runtime_state, None) {
+                    egui_app.tab_manager.add_log(line);
+                }
+            }
             match action {
                 MenuAction::NewProjectSystem(system_name) => {
                     // Create a new system based on the selected type
@@ -7934,6 +8019,9 @@ fn main() {
             use egui_ui::property_pane::PropertyAction;
             match action {
                 PropertyAction::MountFile(mount_id) => {
+                    for line in flush_disk_images(&mut sys, &runtime_state, Some(&mount_id)) {
+                        egui_app.tab_manager.add_log(line);
+                    }
                     // Find the mount point info to get allowed extensions
                     let mount_points = sys.mount_points();
                     if let Some(mount_info) = mount_points.iter().find(|mp| mp.id == mount_id) {
@@ -7981,6 +8069,9 @@ fn main() {
                     }
                 }
                 PropertyAction::EjectFile(mount_id) => {
+                    for line in flush_disk_images(&mut sys, &runtime_state, Some(&mount_id)) {
+                        egui_app.tab_manager.add_log(line);
+                    }
                     if let Err(e) = sys.unmount(&mount_id) {
                         egui_app
                             .status_bar
@@ -8204,6 +8295,11 @@ fn main() {
         // Handle tab actions (e.g., create new project)
         if let Some(action) = egui_app.tab_manager.take_action() {
             use egui_ui::TabAction;
+            if matches!(action, TabAction::CreateNewProject(_)) {
+                for line in flush_disk_images(&mut sys, &runtime_state, None) {
+                    egui_app.tab_manager.add_log(line);
+                }
+            }
             match action {
                 TabAction::CreateNewProject(system_name) => {
                     // Create a new system based on the selected type
@@ -9088,5 +9184,35 @@ fn main() {
             }
         }
         last_frame = Instant::now();
+    }
+
+    // Persist guest writes to mounted disk images before exiting.
+    for line in flush_disk_images(&mut sys, &runtime_state, None) {
+        println!("{}", line);
+    }
+}
+
+#[cfg(test)]
+mod disk_flush_tests {
+    use super::*;
+
+    #[test]
+    fn flush_leaves_unmodified_media_alone() {
+        let dir = std::env::temp_dir().join(format!("hemu-flush-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.img");
+        let original = vec![0x11u8; 1_474_560];
+        fs::write(&path, &original).unwrap();
+
+        let mut sys = EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new()));
+        let mut state = RuntimeState::new();
+        state.set_mount("FloppyA".into(), path.to_string_lossy().into_owned());
+
+        // Mounting is not a guest write: nothing is flushed, the file is untouched
+        sys.mount("FloppyA", &[0u8; 1_474_560]).unwrap();
+        assert!(flush_disk_images(&mut sys, &state, None).is_empty());
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

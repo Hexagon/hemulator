@@ -111,6 +111,14 @@ The project uses a **Lumocs-based documentation site** hosted at https://hemulat
 - Build locally: `cd docs && deno task build`
 - View output in `docs/_site/` (excluded from git)
 
+- **Keep system status up to date (REQUIRED)**: Whenever a change alters what a system can do (games or OSes that now run, test-ROM pass counts, a status level change, a limitation fixed or found), update the status in **all** of these places in the same PR:
+  1. `README.md` – the **System Status** table
+  2. `docs/src/user/systems.md` – the overview table at the top **and** the system's section (`**Status**`, `**Coverage**`, `**Known Limitations**`), plus the "Status last reviewed" date
+  3. `crates/systems/<system>/README.md` – the **Current Status** section
+  4. System-specific developer status pages where they exist (e.g. `docs/src/developer/n64-status.md`)
+
+  Status levels: ✅ Fully Working (most games run correctly), ✅ Functional (playable, known gaps), 🚧 In Development (partial, runs some software), ⚠️ Experimental (early, little or nothing runs). Describe status as it is on `main`, back claims with what was verified (test ROM counts, named games/OSes), and never leave a system described as broken after it has been fixed.
+
 - **Keep track of known limitations**: Document known limitations and missing features in the documentation site under each system's "Known Limitations" section. When making changes related to a system, review and update its limitations list if any are fixed.
 
 - **Document development references**: All technical references, datasheets, wikis, and documentation used during system development MUST be tracked in each system's README.md "References" section. When implementing or debugging system features, add references to the sources consulted. This helps future developers understand the technical basis for implementation decisions and locate authoritative documentation. See PC and SMS READMEs for examples of well-documented reference sections.

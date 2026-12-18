@@ -118,6 +118,16 @@ pub trait System {
     /// Check if a mount point has media loaded
     fn is_mounted(&self, mount_point_id: &str) -> bool;
 
+    /// Contents of writable media (e.g. a disk image) that the guest has written
+    /// to since it was mounted or last saved, so the frontend can persist it.
+    /// Default: `None` (no writable media).
+    fn modified_media(&self, _mount_point_id: &str) -> Option<&[u8]> {
+        None
+    }
+
+    /// Mark writable media as saved after the frontend has persisted it.
+    fn mark_media_saved(&mut self, _mount_point_id: &str) {}
+
     /// Get the debugger interface for this system (if available)
     /// Default implementation returns None (no debug support)
     fn debugger(&self) -> Option<&dyn debug::Debugger> {
