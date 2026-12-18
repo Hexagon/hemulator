@@ -25,7 +25,7 @@ emu_ps1 = { path = "../../systems/ps1" }
 emu_gameandwatch = { path = "../../systems/gameandwatch" }
 emu_megadrive = { path = "../../systems/megadrive" }
 emu_c64 = { path = "../../systems/c64" }
-rodio = "0.22"
+rodio = "0.23"
 log = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
