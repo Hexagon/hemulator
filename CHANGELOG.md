@@ -2,6 +2,30 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.39-16](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-16) - 2026-12-18
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-16 -->
+
+### What's Changed
+#### New features
+* PC: virtual-8086 mode, TSS I/O permission bitmap (EMM386 runs) by @Hexagon in https://github.com/Hexagon/hemulator/pull/755
+* PC: Windows 3.1 runs in 386 enhanced mode by @Hexagon in https://github.com/Hexagon/hemulator/pull/756
+* N64: threaded RDP (bit-identical output, Donkey Kong 64 intro 63 → 83 fps) by @Hexagon in https://github.com/Hexagon/hemulator/pull/759
+* PC: keyboard layouts via KEYB (å/ä/ö), full key mapping, AT BIOS keyboard handler by @Hexagon in https://github.com/Hexagon/hemulator/pull/758
+#### Dependency updates
+* chore(deps): update actions/cache action to v6 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/750
+* fix(deps): update rust crate sdl2 to 0.39 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/749
+* fix(deps): update rust crate base64 to 0.23 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/719
+#### Other changes
+* fix(deps): migrate GUI to egui 0.38 / egui_dock 0.23 by @Hexagon in https://github.com/Hexagon/hemulator/pull/752
+* docs: update emulator status in README and docs site by @Hexagon in https://github.com/Hexagon/hemulator/pull/754
+* feat(pc): save disk writes back to image files, BIOS diskette change line by @Hexagon in https://github.com/Hexagon/hemulator/pull/753
+* feat(pc): ready-to-use disk images and CPU/memory changes from the GUI by @Hexagon in https://github.com/Hexagon/hemulator/pull/757
+* ci(release): generate sdl2 bindings with bindgen on i686 by @Hexagon in https://github.com/Hexagon/hemulator/pull/760
+* ci(release): install 32-bit X11 headers for i686 Linux bindgen by @Hexagon in https://github.com/Hexagon/hemulator/pull/762
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-13...v0.0.39-16
+
 ## [v0.0.39-13](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-13) - 2026-12-18
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.39-13 -->
