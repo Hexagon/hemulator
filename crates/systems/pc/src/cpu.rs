@@ -96,8 +96,9 @@ pub struct PcCpu {
     /// True while a BIOS service runs from its ROM stub (interrupts may be
     /// re-enabled while it waits, as a real BIOS does)
     hle_from_stub: bool,
-    /// INT 14h wait deadline (BDA timer ticks) while polling a UART
-    serial_deadline: Option<u32>,
+    /// INT 14h wait while polling a UART: last BDA tick count seen and
+    /// tick changes left before the timeout
+    serial_deadline: Option<(u32, u32)>,
 }
 
 impl PcCpu {
@@ -4975,14 +4976,18 @@ impl PcCpu {
         }
         let ticks =
             self.read_word_linear(0x46C) as u32 | (self.read_word_linear(0x46E) as u32) << 16;
-        let deadline = *self.serial_deadline.get_or_insert_with(|| {
+        // Count tick changes rather than comparing against an absolute
+        // deadline, so a wait across midnight (tick count reset) still ends
+        let (last, left) = *self.serial_deadline.get_or_insert_with(|| {
             let secs = self.cpu.memory.read(0x47C + index as u32).max(1) as u32;
-            ticks.wrapping_add(secs * 18 + 1)
+            (ticks, secs * 18 + 1)
         });
-        if ticks.wrapping_sub(deadline) as i32 >= 0 {
+        let left = if ticks != last { left - 1 } else { left };
+        if left == 0 {
             self.serial_deadline = None;
             return None;
         }
+        self.serial_deadline = Some((ticks, left));
         self.cpu.ip = self.cpu.ip.wrapping_sub(2);
         self.cpu.flags |= 0x0200;
         Some(51)

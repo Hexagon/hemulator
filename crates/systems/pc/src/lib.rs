@@ -3591,4 +3591,26 @@ mod serial_tests {
         assert_eq!(read(&sys, 0x504), 0x41);
         assert_ne!(read(&sys, 0x505) & 0x80, 0, "timeout bit");
     }
+
+    #[test]
+    fn int14h_timeout_survives_midnight() {
+        // Same transmit timeout, started two ticks before the BDA tick
+        // count wraps at midnight
+        let program = [
+            0xFB, // STI
+            0xB8, 0xE3, 0x00, // MOV AX,00E3h
+            0xBA, 0x01, 0x00, // MOV DX,1
+            0xCD, 0x14, // INT 14h
+            0xB8, 0x41, 0x01, 0xCD, 0x14, // MOV AX,0141h; INT 14h
+            0xC6, 0x06, 0x06, 0x05, 0x01, // MOV byte [0506h],1
+            0xEB, 0xFE, // JMP $
+        ];
+        let mut sys = system_with_program(&program);
+        for (i, b) in 0x0018_00AEu32.to_le_bytes().iter().enumerate() {
+            sys.cpu.bus_mut().write(0x46C + i as u32, *b);
+        }
+        frames(&mut sys, 90);
+        assert_eq!(sys.cpu.bus().read(0x470), 1, "midnight passed");
+        assert_eq!(sys.cpu.bus().read(0x506), 1, "transmit timed out");
+    }
 }
