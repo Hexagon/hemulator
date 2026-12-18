@@ -23,7 +23,7 @@ use settings::Settings;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{sync_channel, Receiver};
 use std::time::{Duration, Instant};
 use window_backend::{string_to_key, Key, Sdl2EguiBackend, WindowBackend};
@@ -1600,7 +1600,7 @@ fn save_project(
         // Get system name first to avoid borrowing issue
         let system_name = sys.system_name();
         let relevant_mounts: Vec<&str> = match system_name {
-            "pc" => vec!["BIOS", "FloppyA", "FloppyB", "HardDrive"],
+            "pc" => vec!["BIOS", "FloppyA", "FloppyB", "HardDrive", "CDROM"],
             "atari5200" => vec!["BIOS", "Cartridge"],
             "nes" | "gameboy" | "gba" | "atari2600" | "snes" | "n64" | "megadrive" => {
                 vec!["Cartridge"]
@@ -2377,6 +2377,57 @@ fn load_bios(
 }
 
 /// Helper to update mount_info in tab_manager after mount/unmount operations
+/// Mount points whose images the guest can write to (PC floppies and hard drive).
+const WRITABLE_DISK_MOUNTS: [&str; 3] = ["FloppyA", "FloppyB", "HardDrive"];
+
+/// Write modified disk images back to the files they were mounted from.
+///
+/// Only mounts listed in `WRITABLE_DISK_MOUNTS` are considered; `only` limits the
+/// flush to one mount point. An image is written only when it differs from the
+/// file on disk, via a temporary file and rename so a crash can't truncate it.
+/// Returns one log line per image written or failed.
+fn flush_disk_images(
+    sys: &EmulatorSystem,
+    runtime_state: &RuntimeState,
+    only: Option<&str>,
+) -> Vec<String> {
+    let mut log = Vec::new();
+    for id in WRITABLE_DISK_MOUNTS {
+        if only.is_some_and(|o| o != id) {
+            continue;
+        }
+        let (Some(image), Some(path)) = (sys.get_disk_image(id), runtime_state.get_mount(id))
+        else {
+            continue;
+        };
+        let path = Path::new(path);
+        if !path.is_file() {
+            continue;
+        }
+        match fs::read(path) {
+            Ok(on_disk) if on_disk == image => {}
+            Ok(_) => {
+                let tmp = path.with_extension("hemu-tmp");
+                let result = fs::write(&tmp, image).and_then(|_| fs::rename(&tmp, path));
+                match result {
+                    Ok(()) => log.push(format!("Saved {} to {}", id, path.display())),
+                    Err(e) => {
+                        let _ = fs::remove_file(&tmp);
+                        log.push(format!(
+                            "Failed to save {} to {}: {}",
+                            id,
+                            path.display(),
+                            e
+                        ));
+                    }
+                }
+            }
+            Err(e) => log.push(format!("Failed to read {}: {}", path.display(), e)),
+        }
+    }
+    log
+}
+
 fn update_tab_mount_info(
     egui_app: &mut egui_ui::EguiApp,
     sys: &EmulatorSystem,
@@ -5466,6 +5517,18 @@ fn main() {
         // Handle menu actions
         if let Some(action) = egui_app.menu_bar.take_action() {
             use egui_ui::menu_bar::MenuAction;
+            // Actions that replace the running system: save disk writes first.
+            if matches!(
+                action,
+                MenuAction::NewProjectSystem(_)
+                    | MenuAction::NewProjectAutoDetect
+                    | MenuAction::OpenRecentFile(_)
+                    | MenuAction::OpenProject
+            ) {
+                for line in flush_disk_images(&sys, &runtime_state, None) {
+                    egui_app.tab_manager.add_log(line);
+                }
+            }
             match action {
                 MenuAction::NewProjectSystem(system_name) => {
                     // Create a new system based on the selected type
@@ -7934,6 +7997,9 @@ fn main() {
             use egui_ui::property_pane::PropertyAction;
             match action {
                 PropertyAction::MountFile(mount_id) => {
+                    for line in flush_disk_images(&sys, &runtime_state, Some(&mount_id)) {
+                        egui_app.tab_manager.add_log(line);
+                    }
                     // Find the mount point info to get allowed extensions
                     let mount_points = sys.mount_points();
                     if let Some(mount_info) = mount_points.iter().find(|mp| mp.id == mount_id) {
@@ -7981,6 +8047,9 @@ fn main() {
                     }
                 }
                 PropertyAction::EjectFile(mount_id) => {
+                    for line in flush_disk_images(&sys, &runtime_state, Some(&mount_id)) {
+                        egui_app.tab_manager.add_log(line);
+                    }
                     if let Err(e) = sys.unmount(&mount_id) {
                         egui_app
                             .status_bar
@@ -8204,6 +8273,11 @@ fn main() {
         // Handle tab actions (e.g., create new project)
         if let Some(action) = egui_app.tab_manager.take_action() {
             use egui_ui::TabAction;
+            if matches!(action, TabAction::CreateNewProject(_)) {
+                for line in flush_disk_images(&sys, &runtime_state, None) {
+                    egui_app.tab_manager.add_log(line);
+                }
+            }
             match action {
                 TabAction::CreateNewProject(system_name) => {
                     // Create a new system based on the selected type
@@ -9088,5 +9162,42 @@ fn main() {
             }
         }
         last_frame = Instant::now();
+    }
+
+    // Persist guest writes to mounted disk images before exiting.
+    for line in flush_disk_images(&sys, &runtime_state, None) {
+        println!("{}", line);
+    }
+}
+
+#[cfg(test)]
+mod disk_flush_tests {
+    use super::*;
+
+    #[test]
+    fn flush_writes_back_only_changed_images() {
+        let dir = std::env::temp_dir().join(format!("hemu-flush-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.img");
+        fs::write(&path, vec![0u8; 1_474_560]).unwrap();
+
+        let mut sys = EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new()));
+        let mut state = RuntimeState::new();
+        state.set_mount("FloppyA".into(), path.to_string_lossy().into_owned());
+
+        // Unchanged image: nothing written
+        sys.mount("FloppyA", &fs::read(&path).unwrap()).unwrap();
+        assert!(flush_disk_images(&sys, &state, None).is_empty());
+
+        // Guest-modified image: written back, and only for the requested mount
+        let mut modified = vec![0u8; 1_474_560];
+        modified[512] = 0xAB;
+        sys.mount("FloppyA", &modified).unwrap();
+        assert!(flush_disk_images(&sys, &state, Some("HardDrive")).is_empty());
+        assert_eq!(flush_disk_images(&sys, &state, Some("FloppyA")).len(), 1);
+        assert_eq!(fs::read(&path).unwrap(), modified);
+        assert!(!path.with_extension("hemu-tmp").exists());
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

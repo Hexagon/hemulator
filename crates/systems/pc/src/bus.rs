@@ -59,6 +59,9 @@ pub struct PcBus {
     floppy_a: Option<Vec<u8>>,
     /// Floppy B disk image
     floppy_b: Option<Vec<u8>>,
+    /// Diskette change line per floppy drive as seen by the INT 13h BIOS
+    /// (set on insert/eject, cleared once AH=16h has reported it)
+    floppy_changed: [bool; 2],
     /// Hard drive image
     hard_drive: Option<Vec<u8>>,
     /// CD-ROM drive image (ISO 9660)
@@ -245,6 +248,7 @@ impl PcBus {
             keyboard: Keyboard::new(),
             floppy_a: None,
             floppy_b: None,
+            floppy_changed: [false; 2],
             hard_drive: None,
             cdrom: None,
             disk_controller: DiskController::new(),
@@ -699,12 +703,14 @@ impl PcBus {
     pub fn mount_floppy_a(&mut self, data: Vec<u8>) {
         self.floppy_a = Some(data);
         self.fdc.media_changed(0);
+        self.floppy_changed[0] = true;
     }
 
     /// Unmount floppy A
     pub fn unmount_floppy_a(&mut self) {
         self.floppy_a = None;
         self.fdc.media_changed(0);
+        self.floppy_changed[0] = true;
     }
 
     /// Get reference to floppy A
@@ -716,12 +722,14 @@ impl PcBus {
     pub fn mount_floppy_b(&mut self, data: Vec<u8>) {
         self.floppy_b = Some(data);
         self.fdc.media_changed(1);
+        self.floppy_changed[1] = true;
     }
 
     /// Unmount floppy B
     pub fn unmount_floppy_b(&mut self) {
         self.floppy_b = None;
         self.fdc.media_changed(1);
+        self.floppy_changed[1] = true;
     }
 
     /// Get reference to floppy B
@@ -815,6 +823,21 @@ impl PcBus {
     }
 
     /// Check if a floppy drive has a disk mounted
+    /// Report and clear the BIOS diskette change line for `drive` (0 = A:, 1 = B:).
+    /// With no diskette inserted the line stays active, as on real hardware.
+    pub fn take_floppy_changed(&mut self, drive: u8) -> bool {
+        if drive > 1 {
+            return false;
+        }
+        let present = self.has_floppy(drive);
+        let flag = &mut self.floppy_changed[drive as usize];
+        let changed = *flag || !present;
+        if present {
+            *flag = false;
+        }
+        changed
+    }
+
     pub fn has_floppy(&self, drive: u8) -> bool {
         match drive {
             0 => self.floppy_a.is_some(),

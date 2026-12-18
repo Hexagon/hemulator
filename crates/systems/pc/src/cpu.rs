@@ -3242,13 +3242,10 @@ impl PcCpu {
         let drive = (self.cpu.dx & 0xFF) as u8;
 
         if drive < 0x80 {
-            // Floppy drive
-            // Check if drive exists
-            let has_disk = self.cpu.memory.has_floppy(drive);
-
-            if has_disk {
-                // AH = 01h (floppy with change-line support)
-                self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8);
+            // Floppy drive: A: and B: exist whether or not a diskette is inserted
+            if drive < 2 {
+                // AH = 02h: diskette drive with change-line support (see AH=16h)
+                self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x02 << 8);
                 self.set_carry_flag(false);
             } else {
                 // AH = 00h (no such drive)
@@ -3293,11 +3290,15 @@ impl PcCpu {
         let drive = (self.cpu.dx & 0xFF) as u8;
 
         if drive < 0x80 {
-            // Floppy drive
-            // For now, always report "no change" (AH=00h)
-            // A real implementation would track if the disk was changed
-            self.cpu.ax &= 0x00FF; // AH = 0 (no change detected)
-            self.set_carry_flag(false);
+            // Floppy drive: AH=06h/CF=1 if the diskette was changed (or none is
+            // inserted), otherwise AH=00h/CF=0.
+            if self.cpu.memory.take_floppy_changed(drive) {
+                self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x06 << 8);
+                self.set_carry_flag(true);
+            } else {
+                self.cpu.ax &= 0x00FF;
+                self.set_carry_flag(false);
+            }
         } else {
             // Function not valid for hard drives
             self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8); // Invalid function
@@ -7890,6 +7891,38 @@ mod tests {
         // ES:BX should NOT be modified (INT 13h AH=03h leaves pointer unchanged)
         assert_eq!(cpu.cpu.es, 0x0000, "ES should remain unchanged");
         assert_eq!(cpu.cpu.bx, 0x7C00, "BX should remain unchanged");
+    }
+
+    #[test]
+    fn test_int13h_disk_change_line() {
+        let mut cpu = PcCpu::new(PcBus::new());
+        cpu.cpu.cs = 0x0000;
+        cpu.cpu.ip = 0x1000;
+        let int13 = |cpu: &mut PcCpu, ax: u16| {
+            cpu.cpu.ip = 0x1000;
+            cpu.cpu.memory.write(0x1000, 0xCD);
+            cpu.cpu.memory.write(0x1001, 0x13);
+            cpu.cpu.ax = ax as u32;
+            cpu.cpu.dx = 0x0000; // drive A:
+            cpu.step();
+            ((cpu.cpu.ax >> 8) & 0xFF, cpu.get_carry_flag())
+        };
+
+        // AH=15h: A: is a diskette drive with change-line support, even when empty
+        assert_eq!(int13(&mut cpu, 0x1500), (0x02, false));
+        // Empty drive: change line stays active
+        assert_eq!(int13(&mut cpu, 0x1600), (0x06, true));
+        assert_eq!(int13(&mut cpu, 0x1600), (0x06, true));
+
+        // Insert a diskette: reported once, then cleared
+        cpu.cpu.memory.mount_floppy_a(vec![0; 1474560]);
+        assert_eq!(int13(&mut cpu, 0x1600), (0x06, true));
+        assert_eq!(int13(&mut cpu, 0x1600), (0x00, false));
+
+        // Swapping the diskette raises it again
+        cpu.cpu.memory.mount_floppy_a(vec![0; 1474560]);
+        assert_eq!(int13(&mut cpu, 0x1600), (0x06, true));
+        assert_eq!(int13(&mut cpu, 0x1600), (0x00, false));
     }
 
     #[test]
