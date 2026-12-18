@@ -2750,30 +2750,30 @@ impl PcCpu {
         let return_ip = self.cpu.ip.wrapping_add(2);
 
         // Push FLAGS
-        let sp = self.cpu.sp.wrapping_sub(2);
+        let sp = (self.cpu.sp as u16).wrapping_sub(2) as u32;
         let ss = self.cpu.ss;
         let flags_addr = ((ss as u32) << 4) + sp;
         self.mem_write(flags_addr, (self.cpu.flags & 0xFF) as u8);
         self.mem_write(flags_addr + 1, ((self.cpu.flags >> 8) & 0xFF) as u8);
-        self.cpu.sp = sp;
+        self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | sp;
 
         // Clear IF flag to prevent nested interrupts (standard x86 INT behavior)
         const FLAG_IF: u32 = 0x0200;
         self.cpu.flags &= !FLAG_IF;
 
         // Push CS
-        let sp = self.cpu.sp.wrapping_sub(2);
+        let sp = (self.cpu.sp as u16).wrapping_sub(2) as u32;
         let cs_addr = ((ss as u32) << 4) + sp;
         self.mem_write(cs_addr, (self.cpu.cs & 0xFF) as u8);
         self.mem_write(cs_addr + 1, ((self.cpu.cs >> 8) & 0xFF) as u8);
-        self.cpu.sp = sp;
+        self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | sp;
 
         // Push return IP
-        let sp = self.cpu.sp.wrapping_sub(2);
+        let sp = (self.cpu.sp as u16).wrapping_sub(2) as u32;
         let ip_addr = ((ss as u32) << 4) + sp;
         self.mem_write(ip_addr, (return_ip & 0xFF) as u8);
         self.mem_write(ip_addr + 1, ((return_ip >> 8) & 0xFF) as u8);
-        self.cpu.sp = sp;
+        self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | sp;
 
         // Update IP to point past the INT instruction
         self.cpu.ip = return_ip;
@@ -2782,24 +2782,24 @@ impl PcCpu {
     /// Simulate IRET: pop IP, CS, FLAGS from stack
     fn simulate_iret(&mut self) {
         // Pop IP
-        let sp = self.cpu.sp;
+        let sp = self.cpu.sp & 0xFFFF;
         let ss = self.cpu.ss;
         let ip_addr = ((ss as u32) << 4) + sp;
         let new_ip = self.mem_read(ip_addr) as u16 | ((self.mem_read(ip_addr + 1) as u16) << 8);
-        self.cpu.sp = sp.wrapping_add(2);
+        self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | (sp as u16).wrapping_add(2) as u32;
 
         // Pop CS
-        let sp = self.cpu.sp;
+        let sp = self.cpu.sp & 0xFFFF;
         let cs_addr = ((ss as u32) << 4) + sp;
         let new_cs = self.mem_read(cs_addr) as u16 | ((self.mem_read(cs_addr + 1) as u16) << 8);
-        self.cpu.sp = sp.wrapping_add(2);
+        self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | (sp as u16).wrapping_add(2) as u32;
 
         // Pop FLAGS
-        let sp = self.cpu.sp;
+        let sp = self.cpu.sp & 0xFFFF;
         let flags_addr = ((ss as u32) << 4) + sp;
         let new_flags =
             self.mem_read(flags_addr) as u16 | ((self.mem_read(flags_addr + 1) as u16) << 8);
-        self.cpu.sp = sp.wrapping_add(2);
+        self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | (sp as u16).wrapping_add(2) as u32;
 
         // Update CPU state
         self.cpu.ip = new_ip as u32;
@@ -2814,7 +2814,7 @@ impl PcCpu {
     fn update_flags_on_stack(&mut self) {
         // FLAGS are at SP+4 (after IP and CS which are 2 bytes each)
         let ss = self.cpu.ss;
-        let sp = self.cpu.sp.wrapping_add(4);
+        let sp = (self.cpu.sp as u16).wrapping_add(4) as u32;
         let flags_addr = ((ss as u32) << 4) + sp;
 
         // Write current FLAGS to stack
