@@ -53,6 +53,13 @@ fn main() {
         el,
         frames as f64 / el.as_secs_f64()
     );
+    // N64_HASH: print an FNV-1a hash of RDRAM (compare RDP configurations).
+    if std::env::var("N64_HASH").is_ok() {
+        let h = sys.rdram().iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+            (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+        });
+        eprintln!("rdram hash {:016x} (rdp threads {})", h, sys.rdp_threads());
+    }
     if std::env::var("N64_VI").is_ok() {
         let vi = sys.get_vi_inspector_data();
         eprintln!(

@@ -23,6 +23,8 @@
 //! - 0x04400030: VI_X_SCALE - Horizontal scale
 //! - 0x04400034: VI_Y_SCALE - Vertical scale
 
+use crate::memory::Rdram;
+
 /// VI register offsets (relative to 0x04400000)
 const VI_STATUS: u32 = 0x00;
 const VI_ORIGIN: u32 = 0x04;
@@ -245,8 +247,10 @@ impl VideoInterface {
     /// (port of the ares software VI, without the VI filters).
     ///
     /// TODO: VI anti-aliasing / divot / dither filter and gamma (VI_STATUS
-    /// bits 2..9) are not applied.
-    pub fn render(&mut self, rdram: &[u8]) -> emu_core::types::Frame {
+    /// bits 2..9) are not applied. The AA filter needs the coverage bits,
+    /// which live in the RDP (`rdp::HiddenRam`) and are written by the RDP
+    /// workers: read them only after `Rdram::wait_read` on the same lines.
+    pub fn render(&mut self, rdram: &Rdram) -> emu_core::types::Frame {
         const HSCAN_START: i32 = 108;
         const VSCAN_START: i32 = 34;
         let hscan_stop = HSCAN_START + SCREEN_W as i32;
@@ -296,6 +300,18 @@ impl VideoInterface {
                     let line_addr = origin.wrapping_add((y0 >> 11) * pitch * bpp);
                     let mut x0 =
                         xsub.wrapping_add(xscale.wrapping_mul((dx0 - hstart).max(0) as u32));
+                    // Wait for RDP work still drawing this line.
+                    let first = line_addr.wrapping_add((x0 >> 10) * bpp);
+                    let last_x0 =
+                        x0.wrapping_add(xscale.wrapping_mul((dx1 - dx0 - 1).max(0) as u32));
+                    let last = line_addr.wrapping_add((last_x0 >> 10) * bpp) + bpp;
+                    match last.checked_sub(first) {
+                        Some(len) if len <= 0x10000 => {
+                            rdram.wait_read(first as usize, len as usize)
+                        }
+                        _ => rdram.wait_all(),
+                    }
+                    let rdram = rdram.unfenced();
                     for x in 0..SCREEN_W as i32 {
                         let dx = x + HSCAN_START;
                         if dx < dx0 || dx >= dx1 {

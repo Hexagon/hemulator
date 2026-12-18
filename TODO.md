@@ -10,6 +10,8 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 ### N64 — ✅ Resolved (software renderer added)
 
 #### Low
+- [ ] **RDP thread count in the GUI**: the threaded RDP's worker count is only set by `HEMU_N64_RDP_THREADS` or `N64System::set_rdp_threads`; add a setting to `config.json`/the GUI. — `crates/systems/n64/src/bus.rs` (`default_rdp_threads`)
+- [ ] **RDP front-end cost**: in threaded mode the emulation thread still spends ~8 % of its time parsing commands and running TMEM loads (gather over all 2048 TMEM words per load); a direct-copy fast path for simple loads would cut it. — `crates/systems/n64/src/rdp/texture.rs`
 - [x] **Enable N64 system tests** (18 tests): Software renderer removes GL dependency — `crates/systems/n64/src/lib.rs`
 - [x] **Enable N64 debugger tests** (5 tests): Software renderer removes GL dependency — `crates/systems/n64/src/debugger.rs`
 - [x] **Enable RDP tests** (38 tests): Software renderer removes GL dependency — `crates/systems/n64/src/rdp.rs`
