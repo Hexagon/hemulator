@@ -302,6 +302,47 @@ impl<B: Vr4300Bus> Vr4300<B> {
         elapsed as u32
     }
 
+    /// True when the CPU sits at the top of a `b .` (0x1000FFFF) loop with a
+    /// NOP delay slot in RDRAM via KSEG0/KSEG1 (libultra's idle thread).
+    /// Such a loop has no side effects, so the caller may fast-forward it
+    /// with [`Self::skip_idle`] until an interrupt is due.
+    pub fn in_idle_loop(&mut self) -> bool {
+        if self.next_in_delay || self.next_pc != self.pc.wrapping_add(4) {
+            return false;
+        }
+        if !(0xFFFF_FFFF_8000_0000..=0xFFFF_FFFF_BFFF_FFF8).contains(&self.pc) {
+            return false;
+        }
+        let paddr = self.pc as u32 & 0x1FFF_FFFF;
+        if paddr >= 0x0080_0000 || self.reverse_endian {
+            return false;
+        }
+        self.bus.read_u32(paddr) == 0x1000_FFFF && self.bus.read_u32(paddr + 4) == 0
+    }
+
+    /// Fast-forward an idle loop by `pclocks` pipeline clocks (one
+    /// instruction per clock): advances the cycle counter, Count/Compare and
+    /// Random exactly as executing the loop would. `pclocks` must be even so
+    /// the loop ends at the same instruction.
+    pub fn skip_idle(&mut self, pclocks: u64) {
+        debug_assert!(pclocks.is_multiple_of(2));
+        self.cycles += pclocks;
+        // After at most 64 steps Random is inside its cycle: 31..=Wired
+        // (32 - Wired values), or 31..=0 then 63..=Wired (96 - Wired values)
+        // when Wired > 31.
+        let wired = self.cop0.wired & 0x3F;
+        let period = if wired <= 31 { 32 - wired } else { 96 - wired };
+        let n = if pclocks > 64 {
+            64 + (pclocks - 64) % period
+        } else {
+            pclocks
+        };
+        for _ in 0..n {
+            self.cop0.tick_random();
+        }
+        self.advance_count(pclocks);
+    }
+
     /// Advance Count by `pclocks / 2` and raise the timer interrupt when it
     /// reaches Compare.
     fn advance_count(&mut self, pclocks: u64) {

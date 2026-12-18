@@ -324,3 +324,34 @@ fn fpu_vectors() {
     }
     assert_eq!(failures, 0, "{failures} FPU vector mismatches");
 }
+
+#[test]
+fn idle_skip_matches_executing_the_loop() {
+    // b . ; nop
+    let code = [0x1000_FFFF, NOP];
+    for wired in [0u64, 5, 31, 32, 40, 63] {
+        for n in [2u64, 64, 130, 1000] {
+            let mut a = cpu_with(&code);
+            let mut b = cpu_with(&code);
+            a.cop0.wired = wired;
+            b.cop0.wired = wired;
+            assert!(b.in_idle_loop());
+            let start = a.cycles;
+            while a.cycles - start < n {
+                a.step();
+            }
+            b.skip_idle(n);
+            assert_eq!(a.cycles, b.cycles, "cycles wired={wired} n={n}");
+            assert_eq!(a.pc, b.pc, "pc wired={wired} n={n}");
+            assert_eq!(a.cop0.count, b.cop0.count, "count wired={wired} n={n}");
+            assert_eq!(a.cop0.random, b.cop0.random, "random wired={wired} n={n}");
+            assert!(b.in_idle_loop());
+        }
+    }
+}
+
+#[test]
+fn idle_loop_requires_nop_delay_slot() {
+    let cpu = &mut cpu_with(&[0x1000_FFFF, i_type(0x09, 0, 1, 1)]);
+    assert!(!cpu.in_idle_loop());
+}

@@ -189,39 +189,14 @@ N64System
 
 ## Performance
 
-The N64 emulator uses a **reduced cycle count** for practical performance:
-- Hardware: 93.75 MHz (1,562,500 cycles/frame at 60Hz)
-- Emulator: **50,000 cycles/frame** by default for ~30x better performance
-- Maintains proper timing for interrupts and frame rendering
-- Trade-off: Not cycle-accurate, may have timing issues with some games
+The CPU runs the full hardware clock: 1,562,500 CPU cycles per 60 Hz frame (93.75 MHz). `set_frame_cycles()` / `"n64_frame_cycles"` in `config.json` can lower it, but games then see a slower clock.
 
-### Performance Tuning
+Interpreter optimisations (no accuracy trade-off, n64-systemtest stays 3721/3721):
+- **Idle-loop skip**: a `b .` with a NOP delay slot (how libultra waits for interrupts) is fast-forwarded in chunks of 64 cycles. COUNT/COMPARE and Random advance exactly as if the loop had run; the skip stops as soon as an interrupt is pending.
+- **Batched RCP sync**: SI/RSP/AI time is accumulated and flushed every 32 CPU cycles, and always before the CPU touches any register or bus address at 0x0400_0000 or above, so the CPU never sees stale RCP state.
+- **RSP decode cache**: decoded IMEM instructions are cached per word and revalidated against the opcode.
 
-The frame cycles can be adjusted for different performance/accuracy trade-offs:
-
-**Via Code**:
-```rust
-let mut n64 = N64System::new();
-n64.set_frame_cycles(100000); // Increase for better accuracy
-```
-
-**Via Configuration File** (`config.json`):
-```json
-{
-  "n64_frame_cycles": 100000
-}
-```
-
-**Recommended Values**:
-- **50,000** (default): Best performance, good for most games
-- **100,000**: Better accuracy, still good performance
-- **200,000**: Higher accuracy, moderate performance impact
-- **1,562,500**: Hardware-accurate, very slow (~1fps)
-
-### Additional Optimizations
-
-- **Interrupt checking**: Optimized to once per scanline (262 times/frame) instead of per instruction (~50,000 times/frame)
-- **This allows higher frame_cycles values** with less performance impact
+Donkey Kong 64 intro, headless (`n64_headless`), release build: 27.6 fps → ~47 fps. Remaining profile: CPU interpreter ~32 %, software RDP ~33 %, RSP ~12 %. The next big steps would be running the RDP on its own thread and a CPU recompiler (see TODO.md).
 
 ## Known Limitations
 
