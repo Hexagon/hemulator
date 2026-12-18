@@ -435,158 +435,156 @@ impl Pif {
     pub fn write_ram(&mut self, offset: u32, value: u8) {
         let addr = (offset & 0x7FF) as usize;
         self.ram[addr] = value;
+    }
 
-        // Check if this is a controller command write (PIF RAM offset 0x7C0-0x7FF)
-        // This is where games write controller command blocks
-        if addr >= 0x7C0 {
-            use emu_core::logging::{log, LogCategory, LogLevel};
-            log(LogCategory::PPU, LogLevel::Info, || {
-                format!("PIF: Write to offset 0x{:03X} = 0x{:02X}", addr, value)
-            });
-            self.process_controller_commands();
+    /// Run the joybus command list in PIF RAM (0x7C0-0x7FF).
+    ///
+    /// Format (per channel, channels 0-3 = controller ports, 4 = cartridge):
+    /// - `0x00`: skip this channel
+    /// - `0xFD`: channel reset (skip)
+    /// - `0xFE`: end of command list
+    /// - `0xFF`: alignment padding (does not advance the channel)
+    /// - otherwise `T R tx[T] rx[R]`: T/R low 6 bits are the byte counts;
+    ///   T bit 7 = skip, bit 6 = reset. The PIF writes R back with bit 7
+    ///   set when no device answered and bit 6 on receive overrun.
+    ///
+    /// Behaviour follows ares' PIF HLE (`joyParse`/`joyRun`).
+    fn process_controller_commands(&mut self) {
+        const BASE: usize = 0x7C0;
+        let mut off: usize = 0;
+        let mut channel: usize = 0;
+
+        while channel < 5 && off < 64 {
+            let send = self.ram[BASE + off];
+            off += 1;
+            match send {
+                0xFE => break,
+                0xFF => continue,
+                0x00 | 0xFD => {
+                    channel += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            if off >= 64 {
+                break;
+            }
+            let recv_pos = BASE + off;
+            let recv = self.ram[recv_pos];
+            off += 1;
+            let t = (send & 0x3F) as usize;
+            let r = (recv & 0x3F) as usize;
+            if off + t + r > 64 {
+                break;
+            }
+            let data_start = BASE + off;
+            off += t + r;
+            let ch = channel;
+            channel += 1;
+            if send & 0xC0 != 0 {
+                continue; // skip / reset
+            }
+            self.ram[recv_pos] = r as u8;
+            let (valid, over) = if ch < 4 {
+                self.controller_command(ch, t, r, data_start)
+            } else {
+                self.cartridge_command(t, r, data_start)
+            };
+            if !valid {
+                self.ram[recv_pos] = 0x80 | r as u8;
+            } else if over {
+                self.ram[recv_pos] = 0x40 | r as u8;
+            }
         }
     }
 
-    /// Process controller command blocks in PIF RAM.
-    ///
-    /// The PIF RAM command area starts at 0x7C0.  Games write a sequence of
-    /// channel descriptors in the format `[T, R, tx_bytes..., rx_bytes...]`.
-    /// This function walks through the descriptors, dispatches each command,
-    /// and writes the response bytes back into the same RAM area.
-    ///
-    /// Special T values:
-    /// - 0xFE: channel separator / channel 0 skip (bump channel counter)
-    /// - 0xFF: end-of-channel-list (stop processing)
-    fn process_controller_commands(&mut self) {
-        use emu_core::logging::{log, LogCategory, LogLevel};
-
-        let mut pos: usize = 0x7C0;
-        let mut channel: usize = 0;
-
-        while pos < 0x7FC {
-            let t = self.ram[pos] as usize;
-
-            // End-of-list marker
-            if t == 0xFF {
-                break;
+    /// Controller port command. Returns (valid, overrun).
+    fn controller_command(
+        &mut self,
+        channel: usize,
+        t: usize,
+        r: usize,
+        data_start: usize,
+    ) -> (bool, bool) {
+        if t == 0 {
+            return (false, false);
+        }
+        let cmd = self.ram[data_start];
+        let resp = data_start + t;
+        match cmd {
+            // Info / reset: device type 0x0500 (standard controller) + pak status
+            0x00 | 0xFF if r >= 3 => {
+                self.ram[resp] = 0x05;
+                self.ram[resp + 1] = 0x00;
+                self.ram[resp + 2] = if self.mempak_enabled[channel] {
+                    0x01
+                } else {
+                    0x02
+                };
+                (true, false)
             }
-
-            // Channel separator: skip to next channel without data
-            if t == 0xFE {
-                channel += 1;
-                pos += 1;
-                continue;
+            0x01 if r >= 4 => {
+                let state = self.controller_by_index(channel);
+                self.write_controller_state(resp, &state);
+                (true, r > 4)
             }
-
-            // No-device or skip: still advance pos by 1
-            if t == 0x00 {
-                pos += 1;
-                channel += 1;
-                continue;
+            0x02 if t >= 3 && r >= 33 => {
+                let addr = decode_pak_address(self.ram[data_start + 1], self.ram[data_start + 2]);
+                self.read_mempak_block(channel, addr, resp);
+                (true, false)
             }
-
-            // Need at least the R byte
-            if pos + 1 >= 0x7FC {
-                break;
+            0x03 if t >= 35 && r >= 1 => {
+                let addr = decode_pak_address(self.ram[data_start + 1], self.ram[data_start + 2]);
+                let mut buf = [0u8; 32];
+                buf.copy_from_slice(&self.ram[data_start + 3..data_start + 35]);
+                self.write_mempak_block(channel, addr, &buf, resp);
+                (true, false)
             }
-            let r = self.ram[pos + 1] as usize;
-
-            // 0xFE in the R byte also signals end of channels in some implementations
-            if r == 0xFE {
-                break;
+            _ => {
+                use emu_core::logging::{log, LogCategory, LogLevel};
+                log(LogCategory::PPU, LogLevel::Debug, || {
+                    format!(
+                        "PIF: unhandled controller command 0x{:02X} ch={} T={} R={}",
+                        cmd, channel, t, r
+                    )
+                });
+                (false, false)
             }
+        }
+    }
 
-            // Bounds check: make sure T+R bytes fit in remaining RAM
-            let data_start = pos + 2;
-            if data_start + t > 0x800 {
-                break;
+    /// Cartridge (channel 4) joybus command: EEPROM. Returns (valid, overrun).
+    fn cartridge_command(&mut self, t: usize, r: usize, data_start: usize) -> (bool, bool) {
+        if t == 0 || self.eeprom_type == EepromType::None {
+            return (false, false);
+        }
+        let cmd = self.ram[data_start];
+        let resp = data_start + t;
+        match cmd {
+            // Status: 4 Kbit = 0x0080, 16 Kbit = 0x00C0; third byte = busy
+            0x00 | 0xFF if r >= 3 => {
+                self.ram[resp] = 0x00;
+                self.ram[resp + 1] = if self.eeprom_type == EepromType::Eeprom16K {
+                    0xC0
+                } else {
+                    0x80
+                };
+                self.ram[resp + 2] = 0x00;
+                (true, false)
             }
-
-            // First transmit byte is the command
-            let cmd = if t > 0 { self.ram[data_start] } else { 0 };
-
-            log(LogCategory::PPU, LogLevel::Debug, || {
-                format!(
-                    "PIF: channel={} T={} R={} cmd=0x{:02X} pos=0x{:03X}",
-                    channel, t, r, cmd, pos
-                )
-            });
-
-            match cmd {
-                // 0x00: Controller info / status
-                0x00 if t >= 1 && r >= 3 => {
-                    let resp = data_start + t;
-                    // Standard controller device type: 0x0500
-                    // Status: 0x01 = pak present, 0x02 = no pak
-                    let has_pak = channel < 4 && self.mempak_enabled[channel];
-                    if resp + 2 < 0x800 {
-                        self.ram[resp] = 0x05; // Device type high
-                        self.ram[resp + 1] = 0x00; // Device type low
-                        self.ram[resp + 2] = if has_pak { 0x01 } else { 0x02 };
-                    }
-                }
-                // 0x01: Read controller state (buttons + analog stick)
-                0x01 if t >= 1 && r >= 4 => {
-                    let resp = data_start + t;
-                    let state = self.controller_by_index(channel);
-                    if resp + 3 < 0x800 {
-                        self.write_controller_state(resp, &state);
-                    }
-                }
-                // 0x02: Read controller pak (mempak)
-                0x02 if t >= 3 && r >= 33 => {
-                    let addr_hi = self.ram[data_start + 1];
-                    let addr_lo = self.ram[data_start + 2];
-                    let byte_addr = decode_pak_address(addr_hi, addr_lo);
-                    let resp = data_start + t;
-                    if channel < 4 && resp + 32 < 0x800 {
-                        self.read_mempak_block(channel, byte_addr, resp);
-                    }
-                }
-                // 0x03: Write controller pak (mempak)
-                0x03 if t >= 35 && r >= 1 => {
-                    let addr_hi = self.ram[data_start + 1];
-                    let addr_lo = self.ram[data_start + 2];
-                    let byte_addr = decode_pak_address(addr_hi, addr_lo);
-                    let data_src = data_start + 3;
-                    let resp = data_start + t;
-                    if channel < 4 && data_src + 32 <= 0x800 && resp < 0x800 {
-                        // Copy data out of `ram` before the mutable borrow below
-                        let mut buf = [0u8; 32];
-                        buf.copy_from_slice(&self.ram[data_src..data_src + 32]);
-                        self.write_mempak_block(channel, byte_addr, &buf, resp);
-                    }
-                }
-                // 0x04: EEPROM block read (8 bytes)
-                0x04 if t >= 2 && r >= 8 => {
-                    let block = self.ram[data_start + 1];
-                    let resp = data_start + t;
-                    if block < 0xFF && resp + 7 < 0x800 {
-                        self.read_eeprom_block(resp, block);
-                    }
-                }
-                // 0x05: EEPROM block write (8 bytes)
-                0x05 if t >= 10 && r >= 1 => {
-                    let block = self.ram[data_start + 1];
-                    let resp = data_start + t;
-                    if block < 0xFF && data_start + 10 <= 0x800 && resp < 0x800 {
-                        let mut data = [0u8; 8];
-                        data.copy_from_slice(&self.ram[data_start + 2..data_start + 10]);
-                        self.write_eeprom_block(resp, block, &data);
-                    }
-                }
-                _ => {
-                    log(LogCategory::PPU, LogLevel::Debug, || {
-                        format!(
-                            "PIF: Unhandled command 0x{:02X} on channel {} (T={}, R={})",
-                            cmd, channel, t, r
-                        )
-                    });
-                }
+            0x04 if t >= 2 && r >= 8 => {
+                let block = self.ram[data_start + 1];
+                self.read_eeprom_block(resp, block);
+                (true, false)
             }
-
-            pos += 2 + t + r;
-            channel += 1;
+            0x05 if t >= 10 && r >= 1 => {
+                let block = self.ram[data_start + 1];
+                let mut data = [0u8; 8];
+                data.copy_from_slice(&self.ram[data_start + 2..data_start + 10]);
+                self.write_eeprom_block(resp, block, &data);
+                (true, false)
+            }
+            _ => (false, false),
         }
     }
 
@@ -821,7 +819,11 @@ impl Pif {
     /// Process PIF command block (called after SI DMA write completes)
     /// This is the main entry point for PIF command processing via SI DMA.
     pub fn process_commands(&mut self) {
-        self.process_controller_commands();
+        // Command byte bit 0: run the joybus command list (then cleared).
+        if self.ram[0x7FF] & 0x01 != 0 {
+            self.ram[0x7FF] &= !0x01;
+            self.process_controller_commands();
+        }
     }
 
     /// Update controller 2 state
@@ -871,6 +873,12 @@ fn crc32(data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run the joybus command list as an SI write DMA would (command bit 0).
+    fn exec(pif: &mut Pif) {
+        pif.ram[0x7FF] |= 1;
+        pif.process_commands();
+    }
 
     #[test]
     fn test_pif_creation() {
@@ -923,6 +931,7 @@ mod tests {
         pif.write_ram(0x7C1, 0x04); // R=4 bytes
         pif.write_ram(0x7C2, 0x01); // Command 0x01 (read controller)
 
+        exec(&mut pif);
         // Response should be written at 0x7C3
         let buttons_hi = pif.read_ram(0x7C3);
         let buttons_lo = pif.read_ram(0x7C4);
@@ -979,6 +988,7 @@ mod tests {
         pif.write_ram(0x7C8, 0x04); // ch1: R=4
         pif.write_ram(0x7C9, 0x01); // ch1: cmd (triggers re-parse)
 
+        exec(&mut pif);
         // Controller 1 response is at 0x7C3
         let buttons1 = u16::from_be_bytes([pif.read_ram(0x7C3), pif.read_ram(0x7C4)]);
         assert_eq!(buttons1 & (1 << 15), 1 << 15); // A button
@@ -1076,23 +1086,25 @@ mod tests {
 
         // Write some test data to EEPROM block 5
         let test_data = [0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0];
-        pif.write_ram(0x7C0, 0x0A); // T=10
-        pif.write_ram(0x7C1, 0x01); // R=1
-        pif.write_ram(0x7C2, 0x05); // cmd=0x05 (write)
-        pif.write_ram(0x7C3, 5); // block=5
+        pif.write_ram(0x7C4, 0x0A); // T=10
+        pif.write_ram(0x7C5, 0x01); // R=1
+        pif.write_ram(0x7C6, 0x05); // cmd=0x05 (write)
+        pif.write_ram(0x7C7, 5); // block=5
         for (i, &byte) in test_data.iter().enumerate() {
-            pif.write_ram(0x7C4 + i as u32, byte);
+            pif.write_ram(0x7C8 + i as u32, byte);
         }
 
+        exec(&mut pif);
         // Issue EEPROM read command for block 5
-        pif.write_ram(0x7C0, 0x02); // T=2
-        pif.write_ram(0x7C1, 0x08); // R=8
-        pif.write_ram(0x7C2, 0x04); // cmd=0x04 (read)
-        pif.write_ram(0x7C3, 5); // block=5
+        pif.write_ram(0x7C4, 0x02); // T=2
+        pif.write_ram(0x7C5, 0x08); // R=8
+        pif.write_ram(0x7C6, 0x04); // cmd=0x04 (read)
+        pif.write_ram(0x7C7, 5); // block=5
 
-        // Verify the data was read back correctly (response at 0x7C4)
+        exec(&mut pif);
+        // Verify the data was read back correctly (response at 0x7C8)
         for (i, &expected) in test_data.iter().enumerate() {
-            assert_eq!(pif.read_ram(0x7C4 + i as u32), expected);
+            assert_eq!(pif.read_ram(0x7C8 + i as u32), expected);
         }
     }
 
@@ -1103,17 +1115,19 @@ mod tests {
 
         // Write data to block 10
         let test_data = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11];
-        pif.write_ram(0x7C0, 0x0A); // T=10
-        pif.write_ram(0x7C1, 0x01); // R=1
-        pif.write_ram(0x7C2, 0x05); // cmd=0x05 (write)
-        pif.write_ram(0x7C3, 10); // block=10
+        pif.write_ram(0x7C4, 0x0A); // T=10
+        pif.write_ram(0x7C5, 0x01); // R=1
+        pif.write_ram(0x7C6, 0x05); // cmd=0x05 (write)
+        pif.write_ram(0x7C7, 10); // block=10
         for (i, &byte) in test_data.iter().enumerate() {
-            pif.write_ram(0x7C4 + i as u32, byte);
+            pif.write_ram(0x7C8 + i as u32, byte);
         }
 
-        // Status byte should be 0x00 (success) at response offset 0x7CC
-        assert_eq!(pif.read_ram(0x7CC), 0x00);
+        exec(&mut pif);
+        // Status byte should be 0x00 (success) at response offset 0x7D0
+        assert_eq!(pif.read_ram(0x7D0), 0x00);
 
+        exec(&mut pif);
         // Verify data was written to EEPROM by reading it back
         let saved_data = pif.save_eeprom().unwrap();
         let block_offset = 10 * 8;
@@ -1126,14 +1140,15 @@ mod tests {
         pif.set_eeprom_type(EepromType::Eeprom4K);
 
         // Try to read block 64 (out of range for 4Kbit EEPROM, max is 63)
-        pif.write_ram(0x7C0, 0x02); // T=2
-        pif.write_ram(0x7C1, 0x08); // R=8
-        pif.write_ram(0x7C2, 0x04); // cmd=0x04 (read)
-        pif.write_ram(0x7C3, 64); // block=64 (invalid)
+        pif.write_ram(0x7C4, 0x02); // T=2
+        pif.write_ram(0x7C5, 0x08); // R=8
+        pif.write_ram(0x7C6, 0x04); // cmd=0x04 (read)
+        pif.write_ram(0x7C7, 64); // block=64 (invalid)
 
+        exec(&mut pif);
         // Should return 0xFF for all bytes (error indication)
         for i in 0..8 {
-            assert_eq!(pif.read_ram(0x7C4 + i as u32), 0xFF);
+            assert_eq!(pif.read_ram(0x7C8 + i as u32), 0xFF);
         }
     }
 
@@ -1143,16 +1158,43 @@ mod tests {
         pif.set_eeprom_type(EepromType::Eeprom4K);
 
         // Try to write to block 64 (out of range)
-        pif.write_ram(0x7C0, 0x0A); // T=10
-        pif.write_ram(0x7C1, 0x01); // R=1
-        pif.write_ram(0x7C2, 0x05); // cmd=0x05 (write)
-        pif.write_ram(0x7C3, 64); // block=64 (invalid)
+        pif.write_ram(0x7C4, 0x0A); // T=10
+        pif.write_ram(0x7C5, 0x01); // R=1
+        pif.write_ram(0x7C6, 0x05); // cmd=0x05 (write)
+        pif.write_ram(0x7C7, 64); // block=64 (invalid)
         for i in 0..8 {
-            pif.write_ram(0x7C4 + i as u32, i as u8);
+            pif.write_ram(0x7C8 + i as u32, i as u8);
         }
 
-        // Status byte should be 0x80 (error) at response offset 0x7CC
-        assert_eq!(pif.read_ram(0x7CC), 0x80);
+        exec(&mut pif);
+        // Status byte should be 0x80 (error) at response offset 0x7D0
+        assert_eq!(pif.read_ram(0x7D0), 0x80);
+    }
+
+    /// libultra's EEPROM probe: channels 0-3 skipped, 0xFF padding, status
+    /// command on channel 4 (Donkey Kong 64 loops on this until answered).
+    #[test]
+    fn test_eeprom_status_on_cartridge_channel() {
+        let mut pif = Pif::new();
+        pif.set_eeprom_type(EepromType::Eeprom16K);
+        let block = [0, 0, 0, 0, 0xFF, 0x01, 0x03, 0x00, 0xFF, 0xFF, 0xFF, 0xFE];
+        for (i, &b) in block.iter().enumerate() {
+            pif.write_ram(0x7C0 + i as u32, b);
+        }
+        exec(&mut pif);
+        assert_eq!(pif.read_ram(0x7C6), 0x03, "R byte without error flag");
+        assert_eq!(pif.read_ram(0x7C8), 0x00);
+        assert_eq!(pif.read_ram(0x7C9), 0xC0, "16 Kbit EEPROM");
+        assert_eq!(pif.read_ram(0x7CA), 0x00, "not busy");
+        assert_eq!(pif.read_ram(0x7FF) & 1, 0, "command bit cleared");
+
+        // No EEPROM: the PIF flags the channel as not present.
+        let mut pif = Pif::new();
+        for (i, &b) in block.iter().enumerate() {
+            pif.write_ram(0x7C0 + i as u32, b);
+        }
+        exec(&mut pif);
+        assert_eq!(pif.read_ram(0x7C6), 0x83);
     }
 
     #[test]
@@ -1281,7 +1323,8 @@ mod tests {
         pif.write_ram(0x7C0, 1); // T=1
         pif.write_ram(0x7C1, 3); // R=3
         pif.write_ram(0x7C2, 0x00); // cmd 0x00 (info)
-                                    // Response at 0x7C3: [device_hi, device_lo, status]
+        exec(&mut pif);
+        // Response at 0x7C3: [device_hi, device_lo, status]
         assert_eq!(pif.read_ram(0x7C3), 0x05); // device type high
         assert_eq!(pif.read_ram(0x7C4), 0x00); // device type low
                                                // slot 0 has pak enabled by default → status = 0x01
@@ -1289,7 +1332,7 @@ mod tests {
 
         // Disable pak and re-query
         pif.set_mempak_enabled(0, false);
-        pif.write_ram(0x7C2, 0x00); // re-write to trigger re-parse
+        exec(&mut pif);
         assert_eq!(pif.read_ram(0x7C5), 0x02); // no pak
     }
 }

@@ -76,10 +76,9 @@ pub struct N64Bus {
 }
 
 impl N64Bus {
-    /// Create a new N64 bus with OpenGL renderer
-    /// Requires a GL context for hardware-accelerated rendering
-    pub fn new(gl: glow::Context) -> Result<Self, String> {
-        let rdp = Rdp::new(gl)?;
+    /// Create a new N64 bus.
+    pub fn new() -> Self {
+        let rdp = Rdp::new();
 
         let mut bus = Self {
             rdram: vec![0; RDRAM_SIZE],
@@ -105,39 +104,13 @@ impl N64Bus {
         // Initialize PIF ROM
         bus.pif.init_rom();
 
-        Ok(bus)
+        bus
     }
 
-    /// Create a new N64 bus using the software (CPU-based) renderer.
-    ///
-    /// Does **not** require an OpenGL context, so this is suitable for unit
-    /// tests that run in CI without GPU support.
-    pub fn new_for_test() -> Self {
-        use crate::rdp_renderer_software::SoftwareRdpRenderer;
-        let rdp = Rdp::with_renderer(Box::new(SoftwareRdpRenderer::new(320, 240)));
-
-        let mut bus = Self {
-            rdram: vec![0; RDRAM_SIZE],
-            pif: Pif::new(),
-            cartridge: None,
-            sram: None,
-            flash: None,
-            pi_target: PiTarget::None,
-            rdp,
-            rsp: Rsp::new(),
-            vi: VideoInterface::new(),
-            mi: MipsInterface::new(),
-            ai: AudioInterface::new(),
-            entry_point: None,
-            pi: PeripheralInterface::new(),
-            si_dram_addr: 0,
-            si_pending_cycles: 0,
-            cic_seed: 0,
-            isviewer: IsViewer::new(),
-            ri: RdramInterface::new(RDRAM_SIZE),
-        };
-        bus.pif.init_rom();
-        bus
+    /// Create a bus for unit tests (same as [`N64Bus::new`]).
+    #[cfg(test)]
+    pub(crate) fn new_for_test() -> Self {
+        Self::new()
     }
 
     /// Update controller state (for input handling)
@@ -439,15 +412,9 @@ impl N64Bus {
 
     /// Run queued DP commands (after a DPC write from the CPU).
     fn run_rdp(&mut self) {
-        if self.rdp.process_commands(&self.rdram, self.rsp.dmem()) {
+        if self.rdp.process_commands(&mut self.rdram, self.rsp.dmem()) {
             self.mi.set_interrupt(super::mi::MI_INTR_DP);
         }
-    }
-
-    /// Sync RDP framebuffer to RDRAM once per display frame.
-    /// This is deferred from individual RSP/RDP operations for performance.
-    pub fn sync_rdp_framebuffer(&mut self) {
-        self.rdp.write_framebuffer_to_rdram(&mut self.rdram);
     }
 
     /// Scan out the current VI picture (640x480) from RDRAM.
@@ -857,6 +824,11 @@ impl N64Bus {
         let hi = self.read_word(addr) as u64;
         let lo = self.read_word(addr + 4) as u64;
         (hi << 32) | lo
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pif_mut(&mut self) -> &mut Pif {
+        &mut self.pif
     }
 
     pub fn write_byte(&mut self, addr: u32, val: u8) {

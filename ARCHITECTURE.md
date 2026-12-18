@@ -420,9 +420,7 @@ System (state management) → Renderer trait → {Software, Hardware} implementa
 
 ### Current Implementations
 
-- **N64**: `RdpRenderer` trait (3D triangle rasterization)
-  - `SoftwareRdpRenderer`: CPU-based (complete)
-  - `OpenGLRdpRenderer`: GPU-accelerated (stub)
+- **N64**: no renderer trait; the RDP (`crates/systems/n64/src/rdp/`) is a pixel-accurate software rasterizer that draws into emulated RDRAM, and the VI scans the picture out
   
 - **PC**: `VideoAdapter` trait (text/graphics modes)
   - `SoftwareCgaAdapter`: CGA text mode

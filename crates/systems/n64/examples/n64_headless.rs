@@ -14,6 +14,10 @@ fn main() {
     let t = std::time::Instant::now();
     let mut frame = None;
     let trace = std::env::var("N64_PC").is_ok();
+    let snap: Option<u32> = std::env::var("N64_SNAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n > 0);
     for i in 0..frames {
         if trace
             && i % std::env::var("N64_PC")
@@ -22,10 +26,19 @@ fn main() {
                 .unwrap_or(30)
                 == 0
         {
-            eprintln!("frame {} pc={:016X}", i, sys.get_debug_info().pc);
+            let vi = sys.get_vi_inspector_data();
+            let d = sys.get_debug_info();
+            eprintln!("frame {} pc={:016X} vi_origin={:08X} vi_status={:08X} rsp={} rsp_pc={:03X} rdp={:03X}", i, d.pc, vi.origin, vi.status, d.rsp_state, d.rsp_pc, d.rdp_status);
         }
-        frame = Some(sys.step_frame().expect("step"));
+        let f = sys.step_frame().expect("step");
         print!("{}", sys.take_debug_output());
+        // N64_SNAP=<n>: also write every n-th frame as <out>.<frame>.ppm.
+        if let Some(n) = snap {
+            if (i + 1) % n == 0 {
+                write_ppm(&format!("{}.{:05}.ppm", out, i + 1), &f);
+            }
+        }
+        frame = Some(f);
     }
     let el = t.elapsed();
     eprintln!(
@@ -41,8 +54,45 @@ fn main() {
             vi.status, vi.origin, vi.width, vi.h_start, vi.v_start, vi.x_scale, vi.y_scale
         );
     }
-    let f = frame.unwrap();
-    let mut file = std::fs::File::create(&out).unwrap();
+    // N64_FB=<path>[:height]: dump the VI framebuffer straight from RDRAM
+    // (no VI scaling), decoded per VI_STATUS pixel size.
+    if let Ok(spec) = std::env::var("N64_FB") {
+        let (path, h) = match spec.split_once(':') {
+            Some((p, h)) => (p.to_string(), h.parse().unwrap_or(240)),
+            None => (spec, 240usize),
+        };
+        let vi = sys.get_vi_inspector_data();
+        let ram = sys.rdram();
+        let w = vi.width as usize;
+        let bpp32 = vi.status & 3 == 3;
+        let base = (vi.origin & 0xFF_FFFF) as usize;
+        let mut buf = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let px = if bpp32 {
+                    let o = (base + (y * w + x) * 4) & (ram.len() - 1);
+                    [ram[o], ram[o + 1], ram[o + 2]]
+                } else {
+                    let o = (base + (y * w + x) * 2) & (ram.len() - 1);
+                    let v = u16::from_be_bytes([ram[o], ram[o + 1]]);
+                    let c = |s: u16| {
+                        let c = ((v >> s) & 31) as u8;
+                        (c << 3) | (c >> 2)
+                    };
+                    [c(11), c(6), c(1)]
+                };
+                buf.extend_from_slice(&px);
+            }
+        }
+        let mut file = std::fs::File::create(&path).unwrap();
+        write!(file, "P6\n{} {}\n255\n", w, h).unwrap();
+        file.write_all(&buf).unwrap();
+    }
+    write_ppm(&out, &frame.unwrap());
+}
+
+fn write_ppm(path: &str, f: &emu_core::types::Frame) {
+    let mut file = std::fs::File::create(path).unwrap();
     write!(file, "P6\n{} {}\n255\n", f.width, f.height).unwrap();
     let mut buf = Vec::with_capacity(f.pixels.len() * 3);
     for p in &f.pixels {

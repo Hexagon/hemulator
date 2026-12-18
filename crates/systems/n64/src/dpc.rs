@@ -98,6 +98,13 @@ impl CommandInterface {
                     self.current = self.start;
                     self.start_valid = false;
                 }
+                // Writing END starts the command engine even for an empty
+                // range: hardware reports PIPE_BUSY|START_GCLK until the next
+                // SYNC_FULL (n64-systemtest "RDP STATUS: Flags during a run").
+                if !self.freeze {
+                    self.pipe_busy = true;
+                    self.start_gclk = true;
+                }
                 true
             }
             3 => {
@@ -223,6 +230,19 @@ mod tests {
         assert!(!c.pending(), "frozen");
         assert!(c.write(3, 1 << 2));
         assert!(c.pending());
+    }
+
+    /// Writing END, even for an empty range, reports PIPE_BUSY|START_GCLK
+    /// until SYNC_FULL (n64-systemtest "RDP STATUS: Flags during a run").
+    #[test]
+    fn end_write_sets_pipe_busy_until_sync_full() {
+        let mut c = CommandInterface::new();
+        c.write(0, 0x100);
+        c.write(1, 0x100);
+        assert!(!c.pending());
+        assert_eq!(c.status() & 0x28, 0x28);
+        c.sync_full();
+        assert_eq!(c.status() & 0x28, 0);
     }
 
     #[test]

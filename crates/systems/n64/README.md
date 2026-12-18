@@ -4,7 +4,7 @@ This crate implements Nintendo 64 emulation for the Hemulator project.
 
 ## Current Status
 
-The N64 emulator is a **basic implementation** with functional RDP graphics processor supporting 3D triangle rendering. The emulator can execute test ROMs and render simple graphics, but full game compatibility requires additional work.
+The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completely (3721/3721) and commercial games run their own microcode and draw through the software RDP (Donkey Kong 64 plays its intro). Speed and game compatibility are still being worked on.
 
 ### What Works
 
@@ -20,19 +20,12 @@ The N64 emulator is a **basic implementation** with functional RDP graphics proc
   - AI interrupt generation on DMA completion
   - Integrated with rodio audio backend
   - Sample rate control via AI_DACRATE register
-- ✅ **RDP (Reality Display Processor)** - OpenGL hardware-accelerated graphics rendering
-  - GPU-accelerated using OpenGL 3.3 Core Profile
-  - 3D triangle rasterization (flat, Gouraud shading, textured triangles)
-  - Hardware Z-buffer for depth testing
-  - Display list processing with command support (many commands stubbed - see "What's Missing"):
-    - FILL_RECTANGLE (0x36) - Solid color rectangles
-    - SET_FILL_COLOR (0x37) - Set fill color
-    - SYNC_FULL (0x29) - Pipeline synchronization
-    - SET_SCISSOR (0x2D) - Clipping rectangle
-    - Triangle commands (0x08-0x0F) - Various triangle rendering modes
-    - Texture commands (SET_TILE, SET_TEXTURE_IMAGE, LOAD_BLOCK, LOAD_TILE)
-  - Proper RDRAM display list reading and execution
-  - OpenGL framebuffer readback for display
+- ✅ **RDP Low-Level Emulation** (`rdp/`) - pixel-accurate software rasterizer that draws straight into RDRAM
+  - Sequential Rust port of parallel-rdp's rasterizer (bit-exact against angrylion and hardware tests)
+  - Edge-coefficient triangles (shade/texture/Z), texture/fill rectangles, 1/2-cycle, COPY and FILL modes
+  - Full TMEM model (LOAD_BLOCK/TILE/TLUT incl. 32-bit and YUV splits), every texture format, TLUT, bilinear/median filtering, LOD/detail/sharpen
+  - Color combiner, blender (incl. hardware divider LUT), coverage/anti-aliasing, alpha compare/dither, Z buffer with compression, Z modes, prim depth
+  - Hidden 9th RDRAM bit for coverage; I4/I8/RGBA5551/RGBA8888 color images
 - ✅ **Cartridge Loading** - Z64/N64/V64 formats with byte-order conversion
 - ✅ **Save States** - Full state serialization
 - ✅ **Controller Input** - Full 4-controller support via PIF
@@ -46,20 +39,12 @@ The N64 emulator is a **basic implementation** with functional RDP graphics proc
   - SP DMA (pending/current registers, count/skip, transfer time), status/signals/semaphore, SP_PC
   - Passes all RSP and SP tests in n64-systemtest
 - ✅ **DP command interface** (`dpc.rs`) - DPC_START/END/CURRENT/STATUS/CLOCK semantics, XBUS (commands from DMEM), SYNC_FULL raises the DP interrupt
-- ✅ **Texture Mapping** - TMEM and tile descriptor support
-  - 4KB texture memory
-  - Multiple texture formats (RGBA16, RGBA32, CI4/8, IA, I)
-  - Texture loading (LOAD_BLOCK, LOAD_TILE)
-  - Texture sampling with wrapping/clamping
-- ✅ **Debug Logging** - Comprehensive logging for RDP/RSP operations
 - ✅ **Test ROMs** - Multiple test ROMs for validation
 
 ### What's Missing for Full Compatibility
 
-- ⏳ **RDP Commands** - Many commands stubbed or simplified:
-  - Some texture formats not implemented (returns white for unknown formats)
-  - Advanced blend/combine modes not fully applied to rendering pipeline
-  - Triangle commands from real microcode are not rasterized yet (pixel-accurate RDP is milestone M3), so games currently render black
+- ⏳ **RDP edge cases** - see TODO.md: 1-cycle LOD_FRAC (taken from the 2-cycle path), unsupported TMEM load size combinations (hardware gives garbage), chroma key not applied
+- ⏳ **VI filters** - VI anti-alias/divot/dither filters and gamma are not applied at scanout
 - ⏳ **Save System** - EEPROM, SRAM and FlashRAM; Controller Pak not supported
 - ⏳ **CPU timing** - cache miss penalties and uncached latency not cycle-counted
 
@@ -109,64 +94,32 @@ The N64 emulator is a **basic implementation** with functional RDP graphics proc
 
 ## Renderer Architecture
 
-The N64 RDP uses **OpenGL 3.3+ hardware-accelerated rendering exclusively**. The software renderer has been removed to simplify the codebase and ensure consistent GPU performance.
+The RDP is a CPU software rasterizer (`src/rdp/`), no GPU is needed:
 
-For detailed architecture documentation, see the **[Renderer Implementation Guidelines](../../../AGENTS.md#renderer-implementation)** section in AGENTS.md.
+- `mod.rs` - command decoding, RDP state, DPC integration (`process_commands`)
+- `raster.rs` - span setup, per-pixel shading (combiner, texture sampling), depth/blend, framebuffer load/store
+- `texture.rs` - TMEM, texture loads and sampling
+- `blender_lut.dat` - blender divider table (from parallel-rdp)
 
-### OpenGL Renderer (Required)
-
-**Location**: `src/rdp_renderer_opengl.rs`
-
-**Status**: ✅ Production-ready, GPU-accelerated
-
-**Features**:
-- OpenGL 3.3 Core Profile with hardware acceleration
-- Full triangle rendering (flat, Gouraud, textured, Z-buffered)
-- Hardware depth testing via GPU Z-buffer
-- Shader programs for different rendering modes
-- Vertex buffers and efficient GPU submission
-- Framebuffer readback for display
-- TMEM (Texture Memory) support with tile descriptors
-
-**Requirements**: 
-- OpenGL 3.3+ compatible graphics hardware
-- GL context provided by frontend (SDL2 in current implementation)
-
-**Performance**: Optimized for GPU with minimal CPU overhead
-
-### Architecture Changes (January 2026)
-
-- ❌ **Software renderer removed** - Deleted `rdp_renderer_software.rs` (~850 lines)
-- ✅ **OpenGL is mandatory** - Part of default features, always enabled
-- ✅ **Simplified initialization** - RDP created directly with OpenGL renderer
-- ✅ **GL context required** - `Rdp::new()` and `N64System::new()` require `glow::Context`
-- ✅ **No renderer switching** - Renderer is fixed at system creation time
-
-See `rdp.rs` for RDP command implementation details. For overall renderer architecture, see [AGENTS.md](../../../AGENTS.md#renderer-implementation).
+Primitives are executed as soon as the command interface sees them, and pixels are written to RDRAM
+immediately, so CPU readback, frame buffer effects and XBUS command lists behave like hardware.
 
 ## Building
 
-### Default (OpenGL Renderer - Always Enabled)
 ```bash
 cargo build --package emu_n64
-```
-```bash
-cargo build --package emu_n64 --features opengl
 ```
 
 ## Testing
 
-**Note**: N64 tests require an actual OpenGL context. Tests that create `N64System` are marked as `#[ignore]` and skipped in CI environments.
-
 ```bash
-# Run all tests (non-GL tests only)
 cargo test --package emu_n64
-
-# Run all tests including GL-dependent tests (requires OpenGL 3.3+)
-cargo test --package emu_n64 -- --ignored
 ```
 
-**Test Status**: Tests pass (non-GL), many tests ignored (require OpenGL context)
+Verification ROMs (not in the repo): n64-systemtest passes 3721/3721; krom's RDP test ROMs
+(PeterLemon/N64 `RDP/`) match the reference captures in shape (the captures include VI filtering,
+so exact colours differ slightly). The headless runner can dump the VI framebuffer straight from RDRAM:
+`N64_FB=out.ppm:240 n64_headless rom.z64 60 /dev/null`; `N64_SNAP=100` writes every 100th frame.
 
 ### Test ROM
 
@@ -197,16 +150,7 @@ See `test_roms/n64/README.md` for complete information.
 use emu_n64::N64System;
 use emu_core::System;
 
-// Create OpenGL context (example using glow)
-let gl = unsafe {
-    glow::Context::from_loader_function(|s| {
-        // Your GL function loader here
-        std::ptr::null()
-    })
-};
-
-// Create system (requires GL context)
-let mut n64 = N64System::new(gl)?;
+let mut n64 = N64System::new();
 
 // Load ROM
 let rom_data = std::fs::read("game.z64")?;
@@ -222,8 +166,6 @@ for pixel in &frame.pixels {
 }
 ```
 
-**Note**: In production, the GL context is provided by the frontend (SDL2 in the GUI).
-
 ## Architecture
 
 ### Directory Structure
@@ -236,9 +178,7 @@ src/
   ├── flashram.rs               - FlashRAM save chip
   ├── isviewer.rs               - ISViewer debug output
   ├── rdram.rs                  - RDRAM chips + RDRAM Interface
-  ├── rdp.rs                    - RDP state and display list processor
-  ├── rdp_renderer.rs           - Renderer trait definition
-  ├── rdp_renderer_opengl.rs    - OpenGL hardware renderer (required)
+  ├── rdp/                      - RDP LLE (mod.rs: commands/state; raster.rs: rasterizer; texture.rs: TMEM)
   ├── rsp/                      - RSP LLE (mod.rs: SU, DMA, status; vu.rs: vector unit; decoder.rs: pipeline)
   ├── dpc.rs                    - DP command interface
   ├── vi.rs                     - Video Interface registers
@@ -253,7 +193,7 @@ N64System
       └── N64Bus
           ├── RDRAM (8MB)
           ├── Cartridge ROM
-          ├── RDP ──> OpenGLRdpRenderer (required)
+          ├── RDP (software, draws into RDRAM)
           ├── RSP (LLE)
           └── VI (registers only)
 ```
@@ -272,7 +212,7 @@ The frame cycles can be adjusted for different performance/accuracy trade-offs:
 
 **Via Code**:
 ```rust
-let mut n64 = N64System::new(gl)?;
+let mut n64 = N64System::new();
 n64.set_frame_cycles(100000); // Increase for better accuracy
 ```
 
@@ -294,26 +234,20 @@ n64.set_frame_cycles(100000); // Increase for better accuracy
 - **Interrupt checking**: Optimized to once per scanline (262 times/frame) instead of per instruction (~50,000 times/frame)
 - **This allows higher frame_cycles values** with less performance impact
 
-**OpenGL Renderer** (required):
-- GPU-accelerated rasterization
-- Hardware depth testing
-- Efficient for complex 3D scenes
-- Requires OpenGL 3.3+ compatible hardware
-
 ## Known Limitations
 
 See [User Manual](https://hemulator.56k.guru/user/systems.html#n64-nintendo-64) for the complete list of user-facing limitations.
 
 **Main limitations preventing full game compatibility**:
 1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); RCP components are not cycle-accurate
-2. **RDP not low-level yet** - real triangle commands are not rasterized; games run (e.g. Donkey Kong 64 boots and runs RSP tasks) but show a black screen until M3
+2. **Audio Interface** - the AI model has no FIFO/timing; Donkey Kong 64 stops queuing audio after ~500 frames (the game itself keeps running through the DK Rap intro)
 3. **No Controller Pak**
-4. **Speed** - RSP and CPU are interpreters; commercial games run below full speed
+4. **Speed** - CPU, RSP and RDP are interpreters; commercial games run below full speed
 
 ## Future Development
 
 ### Critical for Commercial Games
-1. **RDP LLE (M3)** - pixel-accurate software RDP drawing straight into RDRAM
+1. **AI (Audio Interface)** - hardware-accurate DMA FIFO and timing (ares model)
 2. **Performance** - faster CPU/RSP execution (block caching or recompilation)
 
 ### Nice to Have
@@ -327,10 +261,9 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#n64-nintendo-64) 
 
 When adding features to the N64 emulator:
 
-1. **Follow the renderer pattern**: Keep renderers separate from RDP state
-2. **Write tests**: Add unit tests for new functionality (mark GL-dependent tests with `#[ignore]`)
+1. **Verify against references**: n64-systemtest, krom test ROMs, parallel-rdp/ares behaviour
+2. **Write tests**: Add unit tests for new functionality
 3. **Document limitations**: Update the User Manual when fixing issues
-4. **GPU optimization**: OpenGL renderer provides hardware-accelerated performance
 
 ### Common Pitfalls and Edge Cases
 
@@ -414,8 +347,8 @@ fn test_sign_extension_lw() {
 ## References
 
 - **Project Documentation**: See [README.md](../../../README.md), [User Manual](https://hemulator.56k.guru/user/systems.html), and [AGENTS.md](../../../AGENTS.md)
-- **RDP Commands**: Documented in `rdp.rs`
-- **Hardware references**: NEC VR4300 User's Manual; [n64brew wiki](https://n64brew.dev/); ares N64 core (ISC licence) as behavioural reference for RDRAM/RI, PI, FlashRAM, VI and VR4300 quirks
+- **RDP**: [parallel-rdp](https://github.com/Themaister/parallel-rdp) (MIT, Hans-Kristian Arntzen) - the software RDP is a sequential Rust port of its shader logic, and `rdp/blender_lut.dat` comes from its `luts.hpp`. angrylion/MAME RDP code was deliberately not used (non-MIT licences).
+- **Hardware references**: NEC VR4300 User's Manual; [n64brew wiki](https://n64brew.dev/); ares N64 core (ISC licence) as behavioural reference for RDRAM/RI, PI, FlashRAM, VI, DPC and VR4300 quirks
 - **Test suites**: [n64-systemtest](https://github.com/lemmy-64/n64-systemtest), [PeterLemon/N64](https://github.com/PeterLemon/N64) (krom)
 - **Headless runner**: `cargo run --release -p emu_n64 --example n64_headless -- <rom> <frames> <out.ppm>` (ISViewer output goes to stdout)
 - **Test ROMs**: See `../../../test_roms/README.md`
