@@ -437,7 +437,6 @@ impl PcBus {
     /// Raises IRQ 0 when PIT channel 0 fires.
     pub fn tick(&mut self, cycles: u32, cpu_hz: u64) {
         if self.pit.clock_at(cycles, cpu_hz) {
-            self.pit.clear_timer_interrupt();
             self.pic.pulse_irq(0);
         }
         let total = cycles as u64 * 1_000_000_000 + self.rtc_ns_remainder;
@@ -1320,6 +1319,7 @@ impl PcBus {
             // Port B (speaker control, keyboard acknowledge, etc.)
             0x61 => {
                 self.speaker_gate = (val & 0x01) != 0;
+                self.pit.set_speaker_gate(self.speaker_gate);
                 // Bit 1: speaker data (directly drives speaker)
                 // We'll use this in combination with PIT channel 2
             }
