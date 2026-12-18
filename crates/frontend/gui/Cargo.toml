@@ -45,7 +45,7 @@ bytemuck = "1.14"
 
 # egui support
 egui = "0.34"
-egui_glow = "0.34"
+egui_glow = "0.38"
 egui_extras = { version = "0.34", features = ["image"] }
 egui_dock = "0.19"
 
