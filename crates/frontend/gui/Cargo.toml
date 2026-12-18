@@ -40,7 +40,7 @@ chrono = "0.4"
 
 # Window and rendering support
 sdl2 = { version = "0.39", features = ["bundled"] }
-glow = "0.17"
+glow = "0.18"
 bytemuck = "1.14"
 
 # egui support
