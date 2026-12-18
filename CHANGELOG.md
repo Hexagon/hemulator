@@ -2,6 +2,39 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.39-13](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-13) - 2026-12-18
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-13 -->
+
+### What's Changed
+#### New features
+* Faster inspector viewers and GUI fixes (inspector tabs after CLI load, FPS counter, no-audio exit) by @Hexagon in https://github.com/Hexagon/hemulator/pull/728
+* SNES: clock-accurate S-DSP, fix APU speed (4x too fast), stereo audio by @Hexagon in https://github.com/Hexagon/hemulator/pull/730
+* PC: planar VGA chip and VGA BIOS modes 00h-13h (Win 3.1 M2) by @Hexagon in https://github.com/Hexagon/hemulator/pull/733
+* PC: 16550A serial ports (COM1/COM2) with Microsoft serial mouse (Win 3.1 M3) by @Hexagon in https://github.com/Hexagon/hemulator/pull/734
+* PC: capture the host mouse in the GUI (click to capture, Ctrl+F10 to release) by @Hexagon in https://github.com/Hexagon/hemulator/pull/735
+* PC: MS-DOS 6.22 installs and boots from hard disk by @Hexagon in https://github.com/Hexagon/hemulator/pull/739
+* CPU: 80386 32-bit operand/address-size forms and 0F instructions by @Hexagon in https://github.com/Hexagon/hemulator/pull/740
+* PC: Windows 3.1 runs in standard mode (INT 1Ah via RTC, MOV r/m,FS/GS) by @Hexagon in https://github.com/Hexagon/hemulator/pull/742
+* CPU: 386 paging, 32-bit segments and hardware task switching (Linux 2.0 kernel boots) by @Hexagon in https://github.com/Hexagon/hemulator/pull/744
+* PC: 82077 floppy controller and 8237 DMA; Small Linux boots to a shell by @Hexagon in https://github.com/Hexagon/hemulator/pull/745
+* N64 M3: low-level software RDP + PIF joybus fix (DK64 intro runs) by @Hexagon in https://github.com/Hexagon/hemulator/pull/746
+* N64: hardware-accurate Audio Interface (sound in Donkey Kong 64) by @Hexagon in https://github.com/Hexagon/hemulator/pull/747
+* N64: idle-loop skip, batched RCP sync, RSP decode cache (DK64 27→47 fps) by @Hexagon in https://github.com/Hexagon/hemulator/pull/748
+#### Dependency updates
+* chore(deps): update dependency deno to v2.9.9 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/700
+* fix(deps): update rust crate rodio to 0.23 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/738
+* fix(deps): update rust crate rfd to 0.18 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/737
+* fix(deps): update rust crate lz4_flex to 0.14 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/732
+#### Other changes
+* NES: NMI hijacking and OAM DMA alignment (84/92 test ROMs) by @Hexagon in https://github.com/Hexagon/hemulator/pull/726
+* PC: 8259/8042/CMOS chipset, hookable BIOS, 286/386 protected mode (Win 3.1 M0+M1) by @Hexagon in https://github.com/Hexagon/hemulator/pull/729
+* ColecoVision: NMI, I/O decoding, keypad, MegaCart + TMS9918A accuracy by @Hexagon in https://github.com/Hexagon/hemulator/pull/736
+* N64 M1: VR4300 core, RDRAM/RI, PI, FlashRAM, VI scanout by @Hexagon in https://github.com/Hexagon/hemulator/pull/741
+* N64 M2: RSP low-level emulation (scalar + vector unit, SP DMA, DPC interface) by @Hexagon in https://github.com/Hexagon/hemulator/pull/743
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-12...v0.0.39-13
+
 ## [v0.0.39-12](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-12) - 2026-12-17
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.39-12 -->
