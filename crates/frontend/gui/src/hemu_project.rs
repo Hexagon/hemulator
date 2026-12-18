@@ -181,7 +181,7 @@ impl HemuProject {
     #[allow(dead_code)]
     pub fn relevant_mount_points(&self) -> Vec<&str> {
         match self.system.as_str() {
-            "pc" => vec!["BIOS", "FloppyA", "FloppyB", "HardDrive"],
+            "pc" => vec!["BIOS", "FloppyA", "FloppyB", "HardDrive", "CDROM"],
             "nes" | "gb" | "gameboy" | "atari2600" | "snes" | "n64" | "sms" => {
                 vec!["Cartridge"]
             }

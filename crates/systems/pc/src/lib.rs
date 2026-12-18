@@ -485,6 +485,16 @@ impl PcSystem {
         bios::update_post_screen_mounts(vram, floppy_a, floppy_b, hard_drive, cdrom, boot_priority);
     }
 
+    /// BIOS drive number of a writable mount point (A:, B:, C:)
+    fn writable_drive(mount_point_id: &str) -> Option<u8> {
+        match mount_point_id {
+            "FloppyA" => Some(0x00),
+            "FloppyB" => Some(0x01),
+            "HardDrive" => Some(0x80),
+            _ => None,
+        }
+    }
+
     /// Get a reference to floppy A disk image (for saving)
     pub fn get_floppy_a(&self) -> Option<&[u8]> {
         self.cpu.bus().floppy_a()
@@ -981,6 +991,18 @@ impl System for PcSystem {
                 Ok(())
             }
             _ => Err(PcError::InvalidMountPoint(mount_point_id.to_string())),
+        }
+    }
+
+    fn modified_media(&self, mount_point_id: &str) -> Option<&[u8]> {
+        self.cpu
+            .bus()
+            .modified_disk_image(Self::writable_drive(mount_point_id)?)
+    }
+
+    fn mark_media_saved(&mut self, mount_point_id: &str) {
+        if let Some(drive) = Self::writable_drive(mount_point_id) {
+            self.cpu.bus_mut().mark_disk_saved(drive);
         }
     }
 
@@ -3137,6 +3159,75 @@ mod freedos_regression {
             info.ip,
             text
         );
+    }
+
+    /// Type ASCII text (lowercase letters, digits, space, '.', '>', '\r')
+    fn type_text(sys: &mut PcSystem, text: &str) {
+        const ROW1: &[u8] = b"qwertyuiop";
+        const ROW2: &[u8] = b"asdfghjkl";
+        const ROW3: &[u8] = b"zxcvbnm";
+        for c in text.bytes() {
+            let (code, shift) = match c {
+                b'1'..=b'9' => (0x02 + (c - b'1'), false),
+                b'0' => (0x0B, false),
+                b' ' => (0x39, false),
+                b'.' => (0x34, false),
+                b'>' => (0x34, true),
+                b'\r' => (0x1C, false),
+                _ if ROW1.contains(&c) => (
+                    0x10 + ROW1.iter().position(|&x| x == c).unwrap() as u8,
+                    false,
+                ),
+                _ if ROW2.contains(&c) => (
+                    0x1E + ROW2.iter().position(|&x| x == c).unwrap() as u8,
+                    false,
+                ),
+                _ if ROW3.contains(&c) => (
+                    0x2C + ROW3.iter().position(|&x| x == c).unwrap() as u8,
+                    false,
+                ),
+                _ => panic!("unsupported char {c}"),
+            };
+            if shift {
+                sys.key_press(0x2A);
+            }
+            sys.key_press(code);
+            let _ = sys.step_frame();
+            sys.key_release(code);
+            if shift {
+                sys.key_release(0x2A);
+            }
+            for _ in 0..3 {
+                let _ = sys.step_frame();
+            }
+        }
+    }
+
+    #[test]
+    fn guest_disk_writes_are_reported_as_modified_media() {
+        let Some((mut sys, _)) = boot_to_prompt(CpuModel::Intel80286) else {
+            eprintln!("x86boot.img not found, skipping");
+            return;
+        };
+        sys.mark_media_saved("FloppyA");
+        assert!(sys.modified_media("FloppyA").is_none());
+
+        type_text(&mut sys, "echo hemuwrite>t.txt\r");
+        for _ in 0..300 {
+            let _ = sys.step_frame();
+        }
+
+        let image = sys
+            .modified_media("FloppyA")
+            .expect("write to A: should mark the image modified");
+        assert!(
+            image.windows(9).any(|w| w == b"hemuwrite"),
+            "written file data should be in the image"
+        );
+        assert!(sys.modified_media("HardDrive").is_none());
+
+        sys.mark_media_saved("FloppyA");
+        assert!(sys.modified_media("FloppyA").is_none());
     }
 
     #[test]
