@@ -4,8 +4,11 @@ This document describes the PS1 (Sony PlayStation) implementation in Hemulator.
 
 ## Current Status
 
-**🚧 In Development** — Basic hardware emulation is functional. BIOS + PS-X EXE loading works;
-full disc (CD-ROM) game compatibility is not yet implemented.
+**🚧 In Development** — Basic hardware emulation is functional. BIOS boot and PS-X EXE
+side-loading work; full disc (CD-ROM) game compatibility is not yet implemented.
+
+**Verified**: krom (PeterLemon) `CPUTest` suite 31/31 (all CPU and GTE tests), the in-repo
+smoke test `test_roms/ps1/test.exe`. No commercial disc has been verified yet.
 
 ### What Works
 
@@ -30,7 +33,13 @@ full disc (CD-ROM) game compatibility is not yet implemented.
 - ✅ **Interrupt Controller** — I_STAT / I_MASK registers, IRQ routing to CPU COP0
 - ✅ **Memory Bus** — 2 MB main RAM, 1 KB scratchpad, 512 KB BIOS ROM, I/O ports
 - ✅ **BIOS Loading** — Required 512 KB BIOS ROM (`bin`/`rom`)
-- ✅ **PS-X EXE Loading** — Direct execution of PlayStation executable files
+- ✅ **PS-X EXE side-loading** — With a BIOS the executable is injected when the BIOS jumps
+  to its shell at `0x80030000` (kernel ready); without a BIOS it starts directly (bare-metal
+  test programs only). BSS is cleared and `$gp`/`$sp`/`$fp` are set from the header.
+- ✅ **Debug TTY** — BIOS putchar (A(3Ch)/B(3Dh)) and the expansion-2 DUART (`0x1F802023`)
+  are captured; read with `Ps1System::take_tty_output()`.
+- ✅ **Load delay slots** — The delay slot sees the old register value, a write in the slot
+  wins over the load, back-to-back loads cancel, LWL/LWR merge with a load in flight
 - ✅ **GTE (COP2)** — Geometry Transform Engine; all commands implemented:
   - RTPS/RTPT (perspective transform), NCLIP (back-face culling), AVSZ3/4 (Z-sort)
   - MVMVA (general matrix×vector), OP (outer product), SQR (square)
@@ -94,10 +103,18 @@ full disc (CD-ROM) game compatibility is not yet implemented.
 ```
 crates/systems/ps1/
 ├── src/
-│   ├── lib.rs       # System trait impl, bus, DMA, timers, IRQ, CD-ROM stubs
+│   ├── lib.rs       # System trait impl, frame loop, EXE side-loading
+│   ├── bus.rs       # Memory map, I/O dispatch, DMA execution
+│   ├── cdrom.rs     # CD-ROM controller
+│   ├── dma.rs       # DMA channel/controller registers
+│   ├── exe.rs       # PS-X EXE parser
+│   ├── irq.rs       # Interrupt controller (I_STAT/I_MASK)
+│   ├── timers.rs    # Root counters 0-2
 │   ├── debugger.rs  # Debugger trait: CPU state, memory regions, disassembly, breakpoints, tracing
 │   ├── gpu.rs       # GPU state machine (GP0/GP1), VRAM, renderer, inspector data
 │   └── spu.rs       # Partial SPU: register file/voices, ADPCM decode, ADSR; no audio output yet
+├── tests/
+│   └── testexe_harness.rs  # Runs external test EXEs (PS1_TESTEXE=...)
 └── Cargo.toml
 ```
 
@@ -190,10 +207,30 @@ Open the **Inspector** dock (View → Inspector) when a PS1 game is loaded to se
 
 See the [User Manual](https://hemulator.56k.guru/user/systems.html#ps1-sony-playstation) for user-facing notes.
 
+## Testing
+
+- `cargo test -p emu_ps1` runs unit tests and the smoke test (`test_roms/ps1/test.exe`, built
+  from `test.s` with `build.sh`; needs `binutils-mipsel-linux-gnu`).
+- External test executables are run with the harness (not in CI, files are not in the repo):
+
+  ```bash
+  git clone https://github.com/PeterLemon/PSX /tmp/PSX
+  PS1_TESTEXE=/tmp/PSX/CPUTest cargo test -p emu_ps1 --release \
+      --test testexe_harness -- --ignored --nocapture
+  ```
+
+  `PS1_BIOS=<bios.bin>` boots through a real BIOS first, `PS1_FRAMES=<n>` sets the run
+  length and `PS1_SHOT_DIR=<dir>` saves the last frame of each program as PPM. Programs
+  that print to the TTY are judged by `PASS`/`FAIL` in the output, krom's screens by the
+  colour of the result column.
+
 ## References
 
 - **nocash PSX-SPX Specifications**: <https://psx-spx.consoledev.net/graphicsprocessingunitgpu/> — comprehensive PS1 hardware reference (GPU chapter used for all rendering fixes)
 - **nocash PSX-SPX (mirror)**: <https://problemkaputt.de/psx-spx.htm>
+- **PSX-SPX CPU specifications** (load delay, COP0, exceptions): <https://psx-spx.consoledev.net/cpuspecifications/>
+- **PSX-SPX PS-X EXE format**: <https://psx-spx.consoledev.net/cdromdrive/#filenameexe-general-purpose-executable>
+- **krom (PeterLemon) PSX tests**: <https://github.com/PeterLemon/PSX> — CPU/GTE/GPU test programs
 - **Avocado PS1 emulator** — reference implementation
 - **Rustation PS1 emulator** — reference implementation
 

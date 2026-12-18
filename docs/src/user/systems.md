@@ -27,7 +27,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
 | **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; n64-systemtest 3721/3721; Donkey Kong 64 intro and menus | Full speed, game compatibility, Rumble/Transfer Pak | Development/testing |
-| **PS1** | 🚧 In Development | MIPS R3000A CPU, GPU (2D/3D), DMA, timers | Audio, CD-ROM, save states | Development/testing |
+| **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D), DMA, timers, PS-X EXE side-loading | Audio, CD-ROM, save states | Development/testing |
 | **PC/DOS** | 🚧 In Development | 8086–80386 CPU (protected mode, paging), CGA/EGA/VGA, serial mouse, floppy controller; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound, ATA controller | Running DOS, Windows 3.1, early Linux |
 
 ### NES (Nintendo Entertainment System)
@@ -645,7 +645,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 ### PS1 (Sony PlayStation)
 
 **Status**: 🚧 In Development  
-**Coverage**: Early development - BIOS boot, PS-X EXE loading
+**Coverage**: Early development - BIOS boot and PS-X EXE side-loading. krom's (PeterLemon) CPUTest suite passes 31/31 (CPU and GTE) and the in-repo smoke test (`test_roms/ps1`) passes. No commercial disc has been verified yet.
 
 **File Formats**:
 - PS-X Executables: .exe, .psexe files (auto-detected by "PS-X EXE" header)
@@ -655,9 +655,9 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 **Features**:
 - **MIPS R3000A CPU** (33.8688 MHz) with full MIPS I instruction set
   - 32-bit registers, HI/LO multiply/divide registers
-  - Branch delay slots and load delay slots
+  - Branch delay slots and load delay slots (old value visible in the delay slot, a write in the slot wins over the load, LWL/LWR merge with a load in flight)
   - COP0 system control processor (exception handling, status register)
-  - COP2 GTE (Geometry Transformation Engine) stub with NCLIP, AVSZ3/AVSZ4
+  - COP2 GTE (Geometry Transformation Engine) with all commands
   - Address translation (KUSEG/KSEG0/KSEG1 segments)
   - Cache isolation support
   - Unaligned memory access (LWL/LWR/SWL/SWR)
@@ -677,7 +677,8 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - **SPU** register interface (24 voices, ADPCM addressing, key on/off)
 - **CD-ROM** controller stub (GetStat, GetID, Test, SetMode commands)
 - **Memory Map**: 2MB RAM, 512KB BIOS ROM, 1KB scratchpad, I/O registers
-- **PS-X EXE Loader**: Parses executable headers, copies code to RAM
+- **PS-X EXE side-loading**: with a BIOS, the executable is injected when the BIOS starts its shell (kernel initialised); without a BIOS it starts directly (bare-metal test programs only). BSS is cleared and `$gp`/`$sp` set from the header
+- **Debug TTY**: BIOS putchar and the expansion-2 DUART are captured (used by test programs)
 - 320×240 default resolution (NTSC)
 
 **Mount Points**:
@@ -689,13 +690,16 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 # Load a PS-X EXE with BIOS
 hemu --bios scph1001.bin game.exe
 
+# Bare-metal test program without a BIOS
+hemu test_roms/ps1/test.exe
+
 # Load via GUI: File → New Project → PS1, then mount BIOS and disc
 ```
 
 **Known Limitations**:
 - **Audio**: SPU has register interface only - no ADPCM decoding or audio output
 - **CD-ROM**: Stub implementation - only basic status commands, no disc reading
-- **GTE**: Geometry Transformation Engine is stubbed - only NCLIP and AVSZ3/AVSZ4 commands implemented
+- **Timing**: CPU runs one instruction per cycle and peripherals are stepped once per scanline
 - **Save States**: Not yet implemented
 - **Controllers**: Joypad registers present but controller input not connected
 - **Textures**: Textured polygon rendering not yet implemented
