@@ -1,5 +1,6 @@
 pub mod display_filter;
 pub mod egui_ui;
+mod frame_pacing;
 mod hemu_project;
 pub mod input;
 pub mod input_mapper;
@@ -8991,19 +8992,15 @@ fn main() {
             // Calculate the actual number of frames we need to catch up
             // We step all necessary frames but only render the last one for smooth visuals
             let frames_behind = (time_diff_secs / target_frame_duration.as_secs_f64()) as usize;
-            let frames_to_step = if frames_behind > 0 {
-                // Cap frames per iteration to prevent pathological catch-up behavior
-                // Higher cap (30) allows faster recovery from lag spikes without audio desync
-                let max_frames_per_iteration: usize = 30;
-                frames_behind.min(max_frames_per_iteration)
-            } else {
-                0
-            };
 
             let mut last_frame_opt: Option<emu_core::types::Frame> = None;
 
-            // Step the calculated number of frames
-            for _ in 0..frames_to_step {
+            // Step due frames within the iteration's time budget, so a host
+            // that cannot keep up still presents (nearly) every frame.
+            let step_start = Instant::now();
+            let mut frames_to_step: usize = 0;
+            while frame_pacing::step_another(frames_to_step, frames_behind, step_start.elapsed()) {
+                frames_to_step += 1;
                 // Step the frame
                 match sys.step_frame() {
                     Ok(frame) => {
@@ -9081,6 +9078,12 @@ fn main() {
 
             // Accumulate emulated time outside the loop (based on frames actually stepped)
             total_emulated_time += target_frame_duration * frames_to_step as u32;
+            // A host slower than real time runs the emulation slower instead
+            // of accumulating an ever-growing backlog.
+            total_emulated_time = frame_pacing::drop_backlog(
+                total_emulated_time,
+                Duration::from_secs_f64(desired_emulated_time_secs),
+            );
 
             // Render only the last frame to the display (always update client screen - requirement 3.2)
             if let Some(mut frame) = last_frame_opt {
