@@ -106,6 +106,10 @@ pub struct InspectorTabViewer<'a> {
 impl<'a> TabViewer for InspectorTabViewer<'a> {
     type Tab = InspectorTab;
 
+    fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
+        egui::Id::unique(tab.title())
+    }
+
     fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
         tab.title().into()
     }
@@ -127,6 +131,10 @@ pub struct PropertyTabViewer<'a> {
 
 impl<'a> TabViewer for PropertyTabViewer<'a> {
     type Tab = PropertyTab;
+
+    fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
+        egui::Id::unique(tab.title())
+    }
 
     fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
         tab.title().into()

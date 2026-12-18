@@ -112,72 +112,74 @@ impl EguiApp {
         style.visuals.widgets.active.fg_stroke.color = white_color;
         ctx.set_global_style(style);
 
-        // Top menu bar
-        Panel::top("menu_bar")
-            .frame(egui::Frame::new().fill(panel_bg))
-            .show(ctx, |ui| {
-                self.menu_bar.ui(ui);
-            });
-
-        // Bottom status bar
-        // Update status bar with current FPS from property pane
-        self.status_bar.set_fps(self.property_pane.fps);
-        Panel::bottom("status_bar")
-            .frame(egui::Frame::new().fill(dock_fill_color))
-            .show(ctx, |ui| {
-                self.status_bar.ui(ui);
-            });
-
-        // Inspector dock at bottom (if visible)
-        if self.dock_layout.inspector_visible {
-            Panel::bottom("inspector_dock")
-                .default_size(250.0)
-                .min_size(100.0)
-                .resizable(true)
-                .frame(egui::Frame::new().fill(dock_fill_color))
-                .show(ctx, |ui| {
-                    let mut inspector_viewer = InspectorTabViewer {
-                        tab_manager: &mut self.tab_manager,
-                    };
-
-                    DockArea::new(&mut self.dock_layout.inspector_state)
-                        .style(Style::from_egui(ui.style().as_ref()))
-                        .show_close_buttons(false)
-                        .show_leaf_close_all_buttons(false)
-                        .show_leaf_collapse_buttons(false)
-                        .show_inside(ui, &mut inspector_viewer);
+        ctx.root_ui(|ui| {
+            // Top menu bar
+            Panel::top("menu_bar")
+                .frame(egui::Frame::new().fill(panel_bg))
+                .show(ui, |ui| {
+                    self.menu_bar.ui(ui);
                 });
-        }
 
-        // Property pane as a dockable right panel (only shown if any section visible)
-        if self.property_pane.any_section_visible() {
-            Panel::right("property_dock")
-                .default_size(300.0)
-                .min_size(200.0)
-                .max_size(500.0)
-                .resizable(true)
+            // Bottom status bar
+            // Update status bar with current FPS from property pane
+            self.status_bar.set_fps(self.property_pane.fps);
+            Panel::bottom("status_bar")
                 .frame(egui::Frame::new().fill(dock_fill_color))
-                .show(ctx, |ui| {
-                    let mut property_viewer = PropertyTabViewer {
-                        property_pane: &mut self.property_pane,
-                    };
-
-                    DockArea::new(&mut self.dock_layout.property_state)
-                        .style(Style::from_egui(ui.style().as_ref()))
-                        .show_close_buttons(false)
-                        .show_leaf_close_all_buttons(false)
-                        .show_leaf_collapse_buttons(false)
-                        .show_inside(ui, &mut property_viewer);
+                .show(ui, |ui| {
+                    self.status_bar.ui(ui);
                 });
-        }
 
-        // Central panel with main tabs (Emulator, NewProject, Help, About)
-        CentralPanel::default()
-            .frame(egui::Frame::new().fill(main_bg_color))
-            .show(ctx, |ui| {
-                self.tab_manager
-                    .ui(ui, &self.emulator_texture, scaling_mode);
-            });
+            // Inspector dock at bottom (if visible)
+            if self.dock_layout.inspector_visible {
+                Panel::bottom("inspector_dock")
+                    .default_size(250.0)
+                    .min_size(100.0)
+                    .resizable(true)
+                    .frame(egui::Frame::new().fill(dock_fill_color))
+                    .show(ui, |ui| {
+                        let mut inspector_viewer = InspectorTabViewer {
+                            tab_manager: &mut self.tab_manager,
+                        };
+
+                        DockArea::new(&mut self.dock_layout.inspector_state)
+                            .style(Style::from_egui(ui.style().as_ref()))
+                            .show_close_buttons(false)
+                            .show_leaf_close_all_buttons(false)
+                            .show_leaf_collapse_buttons(false)
+                            .show_inside(ui, &mut inspector_viewer);
+                    });
+            }
+
+            // Property pane as a dockable right panel (only shown if any section visible)
+            if self.property_pane.any_section_visible() {
+                Panel::right("property_dock")
+                    .default_size(300.0)
+                    .min_size(200.0)
+                    .max_size(500.0)
+                    .resizable(true)
+                    .frame(egui::Frame::new().fill(dock_fill_color))
+                    .show(ui, |ui| {
+                        let mut property_viewer = PropertyTabViewer {
+                            property_pane: &mut self.property_pane,
+                        };
+
+                        DockArea::new(&mut self.dock_layout.property_state)
+                            .style(Style::from_egui(ui.style().as_ref()))
+                            .show_close_buttons(false)
+                            .show_leaf_close_all_buttons(false)
+                            .show_leaf_collapse_buttons(false)
+                            .show_inside(ui, &mut property_viewer);
+                    });
+            }
+
+            // Central panel with main tabs (Emulator, NewProject, Help, About)
+            CentralPanel::default()
+                .frame(egui::Frame::new().fill(main_bg_color))
+                .show(ui, |ui| {
+                    self.tab_manager
+                        .ui(ui, &self.emulator_texture, scaling_mode);
+                });
+        });
     }
 }
 

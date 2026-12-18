@@ -717,7 +717,7 @@ impl TabManager {
             if should_show_emulator {
                 let texture = emulator_texture.as_ref().unwrap();
                 let available_size = ui.available_size();
-                let texture_size = texture.size_vec2();
+                let texture_size = texture.resolution_vec2();
                 let aspect_ratio = texture_size.x / texture_size.y;
 
                 let (display_width, display_height) = match scaling_mode {
@@ -5409,9 +5409,11 @@ mod render_perf_tests {
             ..Default::default()
         };
         // Warm-up frame (fonts etc.)
-        let _ = ctx.run_ui(input(), |ui| f(ui));
+        ctx.run_ui(input(), |ui| f(ui))
+            .drop_without_applying_deltas();
         let start = std::time::Instant::now();
-        let out = ctx.run_ui(input(), |ui| f(ui));
+        let mut out = ctx.run_ui(input(), |ui| f(ui));
+        out.textures_delta.clear();
         let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
         let elapsed = start.elapsed();
         let verts = prims
