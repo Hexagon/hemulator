@@ -40,13 +40,12 @@ The N64 emulator is a **basic implementation** with functional RDP graphics proc
   - Analog stick with full range (-128 to 127 on X/Y axes)
   - Controller command protocol (read state, info)
   - Fully integrated with GUI keyboard mapping
-- ✅ **RSP High-Level Emulation** - F3DEX/F3DEX2 graphics microcode
-  - Complete vertex transformation pipeline
-  - Matrix operations (modelview, projection)
-  - Viewport mapping and frustum clipping
-  - Triangle rendering with shading and Z-buffer
-  - Display list parsing (20+ F3DEX commands implemented)
-  - Lighting calculations (up to 8 lights)
+- ✅ **RSP Low-Level Emulation** (`rsp/`) - game microcode (graphics, audio) runs on an interpreted RSP
+  - Scalar unit with delay slots; vector unit with all computational ops, divide unit and every LWC2/SWC2 form
+  - Pipeline timing: load-use and vector stalls, branch penalty, SU/VU dual issue
+  - SP DMA (pending/current registers, count/skip, transfer time), status/signals/semaphore, SP_PC
+  - Passes all RSP and SP tests in n64-systemtest
+- ✅ **DP command interface** (`dpc.rs`) - DPC_START/END/CURRENT/STATUS/CLOCK semantics, XBUS (commands from DMEM), SYNC_FULL raises the DP interrupt
 - ✅ **Texture Mapping** - TMEM and tile descriptor support
   - 4KB texture memory
   - Multiple texture formats (RGBA16, RGBA32, CI4/8, IA, I)
@@ -57,18 +56,10 @@ The N64 emulator is a **basic implementation** with functional RDP graphics proc
 
 ### What's Missing for Full Compatibility
 
-- ⏳ **Cycle Accuracy** - Uses reduced cycle count (50,000 cycles/frame instead of hardware-accurate 1,562,500) for performance; frame-based timing, not cycle-accurate (configurable via `set_frame_cycles()`)
 - ⏳ **RDP Commands** - Many commands stubbed or simplified:
   - Some texture formats not implemented (returns white for unknown formats)
   - Advanced blend/combine modes not fully applied to rendering pipeline
-  - Performance counters (DPC_CLOCK, DPC_BUFBUSY, DPC_PIPEBUSY, DPC_TMEM) return hardcoded zeros
-- ⏳ **RSP Implementation** - High-Level Emulation only (no Low-Level Emulation):
-  - Only F3DEX/F3DEX2 graphics commands implemented
-  - Audio microcode tasks explicitly not implemented
-  - Some less common F3DEX commands still stubbed (matrix modification, fog, clipping)
-  - Semaphore register always returns 0 (stub)
-  - Signal bits (SIG0-SIG7) not implemented
-  - No instruction-level execution (scalar/vector units not emulated)
+  - Triangle commands from real microcode are not rasterized yet (pixel-accurate RDP is milestone M3), so games currently render black
 - ⏳ **Save System** - EEPROM, SRAM and FlashRAM; Controller Pak not supported
 - ⏳ **CPU timing** - cache miss penalties and uncached latency not cycle-counted
 
@@ -248,7 +239,8 @@ src/
   ├── rdp.rs                    - RDP state and display list processor
   ├── rdp_renderer.rs           - Renderer trait definition
   ├── rdp_renderer_opengl.rs    - OpenGL hardware renderer (required)
-  ├── rsp.rs                    - RSP stub (not implemented)
+  ├── rsp/                      - RSP LLE (mod.rs: SU, DMA, status; vu.rs: vector unit; decoder.rs: pipeline)
+  ├── dpc.rs                    - DP command interface
   ├── vi.rs                     - Video Interface registers
   └── cartridge.rs              - ROM loading and format detection
 ```
@@ -262,7 +254,7 @@ N64System
           ├── RDRAM (8MB)
           ├── Cartridge ROM
           ├── RDP ──> OpenGLRdpRenderer (required)
-          ├── RSP (stub)
+          ├── RSP (LLE)
           └── VI (registers only)
 ```
 
@@ -314,32 +306,22 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#n64-nintendo-64) 
 
 **Main limitations preventing full game compatibility**:
 1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); RCP components are not cycle-accurate
-2. **RDP Incomplete** - Some texture formats missing; blend/combine modes not fully applied to rendering pipeline; performance counters return zeros
-3. **RSP HLE Only** - No instruction-level execution; only F3DEX graphics commands implemented; audio microcode not supported; some less common commands stubbed
-4. **No Controller Pak**
-5. **No RSP LLE** - games that depend on RSP microcode side effects hang (e.g. Donkey Kong 64 during boot)
+2. **RDP not low-level yet** - real triangle commands are not rasterized; games run (e.g. Donkey Kong 64 boots and runs RSP tasks) but show a black screen until M3
+3. **No Controller Pak**
+4. **Speed** - RSP and CPU are interpreters; commercial games run below full speed
 
 ## Future Development
 
 ### Critical for Commercial Games
-1. **RSP Microcode Expansion** - Implement audio microcode support and remaining F3DEX commands (matrix modification, fog, clipping)
-2. **RSP/RDP LLE** - real RSP interpreter and pixel-accurate software RDP (planned M2/M3)
-3. **RDP Blend/Combine Pipeline** - Apply stored othermode settings to rendering pipeline for advanced graphics effects
-4. **Cycle-Accurate Timing** - Improve timing precision for games that depend on it (optional enhancement - configurable system already in place)
+1. **RDP LLE (M3)** - pixel-accurate software RDP drawing straight into RDRAM
+2. **Performance** - faster CPU/RSP execution (block caching or recompilation)
 
 ### Nice to Have
-1. RDP performance counters (DPC_CLOCK, DPC_BUFBUSY, DPC_PIPEBUSY, DPC_TMEM)
-2. RSP semaphore and signal bits implementation
-3. CPU overflow trap exceptions for signed arithmetic
-4. Memory alignment validation
-5. Full cache coherency (currently direct-mapped only)
-6. Extended controller features (rumble, accessory support)
+1. RSP single-step mode
+2. Extended controller features (rumble, accessory support)
 
 ### Long Term
-1. Low-Level RSP Emulation (instruction-level execution)
-2. Complete RDP blend/combine pipeline
-3. Full cache emulation
-4. Game compatibility improvements
+1. Game compatibility improvements
 
 ## Contributing
 

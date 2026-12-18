@@ -9,7 +9,7 @@ use crate::pi::{PeripheralInterface, PiHost};
 use crate::pif::Pif;
 use crate::rdp::Rdp;
 use crate::rdram::RdramInterface;
-use crate::rsp::Rsp;
+use crate::rsp::{Rsp, RspHost};
 use crate::vi::VideoInterface;
 use crate::N64Error;
 use emu_core::logging::{log, LogCategory, LogLevel};
@@ -387,7 +387,7 @@ impl N64Bus {
     /// Get current RSP status register value (for diagnostics)
     #[allow(dead_code)]
     pub fn rsp_status(&self) -> u32 {
-        self.rsp.read_register(0x10) // SP_STATUS
+        self.rsp.status_word()
     }
 
     #[allow(dead_code)] // Reserved for future use
@@ -424,45 +424,22 @@ impl N64Bus {
         &mut self.mi
     }
 
-    /// Execute pending RSP task if RSP is not halted
-    /// Returns true if an SP interrupt should be triggered
-    pub fn process_rsp_task(&mut self) -> bool {
-        // Use disjoint field borrows to avoid cloning 4MB RDRAM
-        // Rust allows borrowing separate struct fields simultaneously
-        let (_cycles, should_interrupt) = self.rsp.execute_task(&mut self.rdram, &mut self.rdp);
-
-        if should_interrupt {
-            // Read task type from DMEM[0xFC0] to decide whether to fire DP interrupt.
-            // M_GFXTASK=1 needs DP interrupt (RDP processed display list),
-            // M_AUDTASK=2 does not (no RDP involvement).
-            let task_type = u32::from_be_bytes([
-                self.rsp.read_dmem(0xFC0),
-                self.rsp.read_dmem(0xFC1),
-                self.rsp.read_dmem(0xFC2),
-                self.rsp.read_dmem(0xFC3),
-            ]);
-
-            // Fire SP interrupt immediately. The N64 OS kernel exception handler
-            // reads MI_INTR, finds the SP bit, and posts a message to the
-            // registered event queue (e.g., gIntrMesgQueue in SM64).
-            self.mi.set_interrupt(super::mi::MI_INTR_SP);
-
-            // For graphics tasks, also fire DP interrupt (display processor done).
-            // SM64's scheduler uses DP_COMPLETE to know when RDP finished rendering,
-            // which triggers sending the completion message to the game thread.
-            if task_type == 1 {
-                self.mi.set_interrupt(super::mi::MI_INTR_DP);
-            }
-        }
-
-        should_interrupt
+    /// Advance the RSP (and its DMA engine) and the DP clock by `cycles`
+    /// CPU cycles. Called after every CPU instruction.
+    pub fn tick_rsp(&mut self, cycles: u32) {
+        let units = cycles * 2;
+        self.rdp.cmd.tick(units);
+        let mut host = RspBusHost {
+            rdram: &mut self.rdram,
+            mi: &mut self.mi,
+            rdp: &mut self.rdp,
+        };
+        self.rsp.run(units, &mut host);
     }
 
-    /// Process pending RDP display list if needed
-    pub fn process_rdp_display_list(&mut self) {
-        if self.rdp.needs_processing() {
-            self.rdp.process_display_list(&self.rdram);
-            // Signal DP interrupt so games know rendering is complete
+    /// Run queued DP commands (after a DPC write from the CPU).
+    fn run_rdp(&mut self) {
+        if self.rdp.process_commands(&self.rdram, self.rsp.dmem()) {
             self.mi.set_interrupt(super::mi::MI_INTR_DP);
         }
     }
@@ -721,15 +698,13 @@ impl N64Bus {
         match phys_addr {
             // RDRAM (0x00000000 - 0x003FFFFF)
             0x0000_0000..=0x007F_FFFF => self.rdram[(phys_addr & 0x007F_FFFF) as usize],
-            // SP DMEM (0x04000000 - 0x04000FFF)
-            0x0400_0000..=0x0400_0FFF => {
-                let offset = phys_addr & 0xFFF;
-                self.rsp.read_dmem(offset)
-            }
-            // SP IMEM (0x04001000 - 0x04001FFF)
-            0x0400_1000..=0x0400_1FFF => {
-                let offset = phys_addr & 0xFFF;
-                self.rsp.read_imem(offset)
+            // SP DMEM/IMEM (0x04000000 - 0x0403FFFF, mirrored)
+            0x0400_0000..=0x0403_FFFF => {
+                if phys_addr & 0x1000 == 0 {
+                    self.rsp.read_dmem(phys_addr)
+                } else {
+                    self.rsp.read_imem(phys_addr)
+                }
             }
             // PIF RAM (0x1FC00000 - 0x1FC007FF)
             0x1FC0_0000..=0x1FC0_07FF => {
@@ -777,16 +752,18 @@ impl N64Bus {
                     0
                 }
             }
-            // RSP registers (0x04040000 - 0x0404001F)
-            0x0404_0000..=0x0404_001F => {
-                let offset = phys_addr & 0x1F;
-                self.rsp.read_register(offset)
+            // SP registers (0x04040000 - 0x0407FFFF, mirrored)
+            0x0404_0000..=0x0407_FFFF => self.rsp.read_register(phys_addr),
+            // SP_PC / SP_IBIST (0x04080000 - 0x040BFFFF)
+            0x0408_0000..=0x040B_FFFF => {
+                if phys_addr & 0x1C == 0 {
+                    self.rsp.read_pc_register()
+                } else {
+                    0
+                }
             }
-            // RDP Command registers (0x04100000 - 0x0410001F)
-            0x0410_0000..=0x0410_001F => {
-                let offset = phys_addr & 0x1F;
-                self.rdp.read_register(offset)
-            }
+            // DP command registers (0x04100000 - 0x041FFFFF, mirrored)
+            0x0410_0000..=0x041F_FFFF => self.rdp.read_register(phys_addr),
             // MI registers (0x04300000 - 0x0430000F)
             0x0430_0000..=0x0430_000F => {
                 let offset = phys_addr & 0x0F;
@@ -833,18 +810,14 @@ impl N64Bus {
             }
             // RDRAM chip registers (0x03F00000 - 0x03FFFFFF)
             0x03F0_0000..=0x03FF_FFFF => self.ri.read_reg(phys_addr, self.mi.rdram_reg_select()),
-            // SP DMEM (0x04000000 - 0x04000FFF)
-            0x0400_0000..=0x0400_0FFF => {
-                let offset = phys_addr & 0xFFF;
-                self.rsp.read_dmem_word(offset)
+            // SP DMEM/IMEM (0x04000000 - 0x0403FFFF, mirrored)
+            0x0400_0000..=0x0403_FFFF => {
+                if phys_addr & 0x1000 == 0 {
+                    self.rsp.read_dmem_word(phys_addr)
+                } else {
+                    self.rsp.read_imem_word(phys_addr)
+                }
             }
-            // SP IMEM (0x04001000 - 0x04001FFF)
-            0x0400_1000..=0x0400_1FFF => {
-                let offset = phys_addr & 0xFFF;
-                self.rsp.read_imem_word(offset)
-            }
-            // SP PC register (0x04080000)
-            0x0408_0000..=0x0408_0003 => self.rsp.pc,
             _ => {
                 let b0 = self.read_byte(addr);
                 let b1 = self.read_byte(addr + 1);
@@ -912,15 +885,13 @@ impl N64Bus {
             0x0000_0000..=0x007F_FFFF => {
                 self.rdram[(phys_addr & 0x007F_FFFF) as usize] = val;
             }
-            // SP DMEM (0x04000000 - 0x04000FFF)
-            0x0400_0000..=0x0400_0FFF => {
-                let offset = phys_addr & 0xFFF;
-                self.rsp.write_dmem(offset, val);
-            }
-            // SP IMEM (0x04001000 - 0x04001FFF)
-            0x0400_1000..=0x0400_1FFF => {
-                let offset = phys_addr & 0xFFF;
-                self.rsp.write_imem(offset, val);
+            // SP DMEM/IMEM (0x04000000 - 0x0403FFFF, mirrored)
+            0x0400_0000..=0x0403_FFFF => {
+                if phys_addr & 0x1000 == 0 {
+                    self.rsp.write_dmem(phys_addr, val);
+                } else {
+                    self.rsp.write_imem(phys_addr, val);
+                }
             }
             // PIF RAM
             0x1FC0_0000..=0x1FC0_07FF => {
@@ -985,48 +956,30 @@ impl N64Bus {
                     dest.copy_from_slice(&val.to_be_bytes());
                 }
             }
-            // SP DMEM (0x04000000 - 0x04000FFF)
-            0x0400_0000..=0x0400_0FFF => {
-                let offset = phys_addr & 0xFFF;
-                self.rsp.write_dmem_word(offset, val);
-            }
-            // SP IMEM (0x04001000 - 0x04001FFF)
-            0x0400_1000..=0x0400_1FFF => {
-                let offset = phys_addr & 0xFFF;
-                self.rsp.write_imem_word(offset, val);
-            }
-            // SP PC register (0x04080000)
-            0x0408_0000..=0x0408_0003 => {
-                self.rsp.pc = val & 0xFFF;
-            }
-            // RSP registers (0x04040000 - 0x0404001F)
-            0x0404_0000..=0x0404_001F => {
-                let offset = phys_addr & 0x1F;
-
-                self.rsp.write_register(offset, val, &mut self.rdram);
-
-                // Handle SP_STATUS write side effects
-                if offset == 0x10 {
-                    // Bit 3: Clear SP interrupt in MI
-                    if val & 0x0008 != 0 {
-                        self.mi.clear_interrupt(super::mi::MI_INTR_SP);
-                    }
-                    // Bit 4: Set SP interrupt in MI
-                    if val & 0x0010 != 0 {
-                        self.mi.set_interrupt(super::mi::MI_INTR_SP);
-                    }
-                    // Check if RSP was un-halted and execute pending task
-                    self.process_rsp_task();
+            // SP DMEM/IMEM (0x04000000 - 0x0403FFFF, mirrored)
+            0x0400_0000..=0x0403_FFFF => {
+                if phys_addr & 0x1000 == 0 {
+                    self.rsp.write_dmem_word(phys_addr, val);
+                } else {
+                    self.rsp.write_imem_word(phys_addr, val);
                 }
             }
-            // RDP Command registers (0x04100000 - 0x0410001F)
-            0x0410_0000..=0x0410_001F => {
-                let offset = phys_addr & 0x1F;
-                self.rdp.write_register(offset, val);
-
-                // If DPC_END was written (offset 0x04), process the display list
-                if offset == 0x04 {
-                    self.process_rdp_display_list();
+            // SP registers (0x04040000 - 0x0407FFFF, mirrored)
+            0x0404_0000..=0x0407_FFFF => match self.rsp.write_register(phys_addr, val) {
+                Some(true) => self.mi.set_interrupt(super::mi::MI_INTR_SP),
+                Some(false) => self.mi.clear_interrupt(super::mi::MI_INTR_SP),
+                None => {}
+            },
+            // SP_PC / SP_IBIST
+            0x0408_0000..=0x040B_FFFF => {
+                if phys_addr & 0x1C == 0 {
+                    self.rsp.write_pc_register(val);
+                }
+            }
+            // DP command registers (0x04100000 - 0x041FFFFF, mirrored)
+            0x0410_0000..=0x041F_FFFF => {
+                if self.rdp.write_register(phys_addr, val) {
+                    self.run_rdp();
                 }
             }
             // MI registers (0x04300000 - 0x0430000F)
@@ -1290,6 +1243,48 @@ impl PiHost for N64Bus {
     fn rdram_write_byte(&mut self, address: u32, data: u8) {
         if let Some(b) = self.rdram.get_mut(address as usize) {
             *b = data;
+        }
+    }
+}
+
+/// RSP view of the rest of the RCP (disjoint borrows of the bus).
+struct RspBusHost<'a> {
+    rdram: &'a mut Vec<u8>,
+    mi: &'a mut MipsInterface,
+    rdp: &'a mut Rdp,
+}
+
+impl RspHost for RspBusHost<'_> {
+    fn rdram_read_u32(&mut self, addr: u32) -> u32 {
+        let a = addr as usize;
+        match self.rdram.get(a..a + 4) {
+            Some(b) => u32::from_be_bytes([b[0], b[1], b[2], b[3]]),
+            None => 0,
+        }
+    }
+
+    fn rdram_write_u32(&mut self, addr: u32, val: u32) {
+        let a = addr as usize;
+        if let Some(b) = self.rdram.get_mut(a..a + 4) {
+            b.copy_from_slice(&val.to_be_bytes());
+        }
+    }
+
+    fn set_sp_interrupt(&mut self, level: bool) {
+        if level {
+            self.mi.set_interrupt(crate::mi::MI_INTR_SP);
+        } else {
+            self.mi.clear_interrupt(crate::mi::MI_INTR_SP);
+        }
+    }
+
+    fn dpc_read(&mut self, reg: u32, _dmem: &[u8; 4096]) -> u32 {
+        self.rdp.read_register(reg << 2)
+    }
+
+    fn dpc_write(&mut self, reg: u32, val: u32, dmem: &[u8; 4096]) {
+        if self.rdp.write_register(reg << 2, val) && self.rdp.process_commands(self.rdram, dmem) {
+            self.mi.set_interrupt(crate::mi::MI_INTR_DP);
         }
     }
 }

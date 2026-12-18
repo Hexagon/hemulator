@@ -3323,12 +3323,12 @@ fn render_n64_rdp_content(ui: &mut Ui, rdp: &super::tabs::N64RdpData) {
                 ui.label(rdp.renderer_name);
                 ui.end_row();
 
-                ui.label(egui::RichText::new("RSP Microcode:").strong());
-                ui.label(rdp.microcode_type);
+                ui.label(egui::RichText::new("RSP:").strong());
+                ui.label(if rdp.rsp_halted { "halted" } else { "running" });
                 ui.end_row();
 
-                ui.label(egui::RichText::new("RSP Vertex Count:").strong());
-                ui.label(format!("{}", rdp.vertex_count));
+                ui.label(egui::RichText::new("RSP PC:").strong());
+                ui.label(egui::RichText::new(format!("0x{:03X}", rdp.rsp_pc)).monospace());
                 ui.end_row();
             });
     });

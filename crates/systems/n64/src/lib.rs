@@ -17,6 +17,7 @@ mod bus;
 mod cartridge;
 mod cpu;
 mod debugger;
+mod dpc;
 mod flashram;
 mod isviewer;
 /// TEMP debug trace
@@ -29,7 +30,7 @@ mod rdp_renderer_opengl;
 mod rdp_renderer_software;
 mod rdram;
 mod rsp;
-mod rsp_hle;
+
 mod vi;
 
 use bus::N64Bus;
@@ -61,10 +62,10 @@ pub struct DebugInfo {
     pub rom_size_mb: f32,
     /// Current PC (program counter)
     pub pc: u64,
-    /// RSP microcode type
-    pub rsp_microcode: String,
+    /// RSP state ("running" / "halted")
+    pub rsp_state: String,
     /// Number of vertices in RSP vertex buffer
-    pub rsp_vertex_count: usize,
+    pub rsp_pc: u32,
     /// RDP status flags
     pub rdp_status: u32,
     /// Frame buffer resolution
@@ -183,16 +184,12 @@ impl N64System {
             0.0
         };
 
-        // Get RSP microcode type
-        let rsp_microcode = match bus.rsp().microcode_type() {
-            rsp_hle::MicrocodeType::F3DEX => "F3DEX".to_string(),
-            rsp_hle::MicrocodeType::F3DEX2 => "F3DEX2".to_string(),
-            rsp_hle::MicrocodeType::Audio => "Audio".to_string(),
-            rsp_hle::MicrocodeType::Unknown => "Unknown".to_string(),
+        let rsp_state = if bus.rsp().is_halted() {
+            "halted".to_string()
+        } else {
+            "running".to_string()
         };
-
-        // Get RSP vertex count
-        let rsp_vertex_count = bus.rsp().vertex_count();
+        let rsp_pc = bus.rsp().pc();
 
         // Get RDP status
         let rdp_status = bus.rdp().read_register(0x0C); // DPC_STATUS register
@@ -205,8 +202,8 @@ impl N64System {
             rom_name,
             rom_size_mb,
             pc: self.cpu.cpu.pc,
-            rsp_microcode,
-            rsp_vertex_count,
+            rsp_state,
+            rsp_pc,
             rdp_status,
             framebuffer_resolution,
             cpu_cycles: self.cpu.cpu.cycles,
@@ -254,12 +251,6 @@ impl N64System {
         let bus = self.cpu.bus();
         let rdp = bus.rdp();
         let rsp = bus.rsp();
-        let microcode_type = match rsp.microcode_type() {
-            rsp_hle::MicrocodeType::F3DEX => "F3DEX",
-            rsp_hle::MicrocodeType::F3DEX2 => "F3DEX2",
-            rsp_hle::MicrocodeType::Audio => "Audio",
-            rsp_hle::MicrocodeType::Unknown => "Unknown",
-        };
         crate::rdp::RdpInspectorData {
             status: rdp.read_register(0x0C),
             color_image_addr: rdp.color_image_address(),
@@ -267,8 +258,8 @@ impl N64System {
             color_image_size: rdp.get_color_image_size(),
             zbuffer_enabled: rdp.is_zbuffer_enabled(),
             renderer_name: rdp.renderer_name(),
-            microcode_type,
-            vertex_count: rsp.vertex_count(),
+            rsp_halted: rsp.is_halted(),
+            rsp_pc: rsp.pc(),
             dpc_start: rdp.read_register(0x00),
             dpc_end: rdp.read_register(0x04),
         }
@@ -402,6 +393,9 @@ impl System for N64System {
 
                 // Advance deferred SI DMA interrupt counter.
                 self.cpu.bus_mut().tick_si(cycles);
+
+                // Run the RSP (and DP clock) up to the CPU's time.
+                self.cpu.bus_mut().tick_rsp(cycles);
 
                 // Propagate MI interrupts to CPU IP2 after every step.
                 // Bus operations (RSP task, RDP display list) can set MI interrupts
@@ -560,13 +554,12 @@ mod tests {
         let mut sys = N64System::new_for_test();
         let bus = sys.cpu.bus_mut();
 
-        // Write to RDP START register
+        // DPC_START / DPC_END are 8-byte aligned 24-bit addresses
         bus.write_word(0x04100000, 0x00123456);
-        assert_eq!(bus.read_word(0x04100000), 0x00123456);
+        assert_eq!(bus.read_word(0x04100000), 0x00123450);
 
-        // Write to RDP END register
         bus.write_word(0x04100004, 0x00789ABC);
-        assert_eq!(bus.read_word(0x04100004), 0x00789ABC);
+        assert_eq!(bus.read_word(0x04100004), 0x00789AB8);
 
         // Read STATUS register
         let status = bus.read_word(0x0410000C);

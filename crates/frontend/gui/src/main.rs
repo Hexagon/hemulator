@@ -5409,8 +5409,8 @@ fn main() {
                             color_image_size: rdp_data.color_image_size,
                             zbuffer_enabled: rdp_data.zbuffer_enabled,
                             renderer_name: rdp_data.renderer_name,
-                            microcode_type: rdp_data.microcode_type,
-                            vertex_count: rdp_data.vertex_count,
+                            rsp_halted: rdp_data.rsp_halted,
+                            rsp_pc: rdp_data.rsp_pc,
                             dpc_start: rdp_data.dpc_start,
                             dpc_end: rdp_data.dpc_end,
                         });

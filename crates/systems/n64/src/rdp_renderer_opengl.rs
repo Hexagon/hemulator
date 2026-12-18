@@ -41,9 +41,10 @@ impl std::ops::Deref for SendContext {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ShaderProgram {
-    Flat,           // Solid color triangles
-    Gouraud,        // Per-vertex color interpolation
-    Textured,       // Textured triangles (decal – texture only)
+    Flat,     // Solid color triangles
+    Gouraud,  // Per-vertex color interpolation
+    Textured, // Textured triangles (decal – texture only)
+    #[allow(dead_code)]
     TexturedShaded, // Textured triangles multiplied by per-vertex shade colour
 }
 
@@ -70,6 +71,7 @@ pub struct OpenGLRdpRenderer {
     // Cached uniform locations (queried once at init, re-used every draw call)
     flat_color_loc: Option<glow::UniformLocation>,
     textured_texture_loc: Option<glow::UniformLocation>,
+    #[allow(dead_code)]
     textured_shaded_texture_loc: Option<glow::UniformLocation>,
 
     // Vertex data

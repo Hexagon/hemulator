@@ -73,24 +73,7 @@ use emu_core::graphics::ColorOps;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::types::Frame;
 
-/// RDP register addresses (relative to 0x04100000)
-const DPC_START: u32 = 0x00; // DMA start address
-const DPC_END: u32 = 0x04; // DMA end address
-const DPC_CURRENT: u32 = 0x08; // DMA current address
-const DPC_STATUS: u32 = 0x0C; // Status register
-const DPC_CLOCK: u32 = 0x10; // Clock counter
-const DPC_BUFBUSY: u32 = 0x14; // Buffer busy counter
-const DPC_PIPEBUSY: u32 = 0x18; // Pipe busy counter
-const DPC_TMEM: u32 = 0x1C; // TMEM load counter
-
-/// RDP status register bits
-const DPC_STATUS_XBUS_DMEM_DMA: u32 = 0x001; // Set XBUS DMEM DMA
-const DPC_STATUS_FREEZE: u32 = 0x002; // Freeze RDP
-const DPC_STATUS_FLUSH: u32 = 0x004; // Flush RDP pipeline
-const DPC_STATUS_START_GCLK: u32 = 0x008; // Start GCLK counter
-const DPC_STATUS_CBUF_READY: u32 = 0x080; // Command buffer ready
-const DPC_STATUS_DMA_BUSY: u32 = 0x100; // DMA in progress
-const DPC_STATUS_PIPE_BUSY: u32 = 0x200; // Pipe busy
+use super::dpc::CommandInterface;
 
 /// Color format for framebuffer
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +91,8 @@ pub enum ColorFormat {
 /// select the input operands for the formula `(A − B) × C + D`.  For the simple
 /// patterns where B=0 and D=0 this reduces to `A × C`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// TODO: Only reachable from the removed RSP HLE; the LLE RDP (M3) replaces it.
+#[allow(dead_code)]
 enum TextureCombineMode {
     /// `TEXEL0 × SHADE` – per-vertex shade colour modulates the texture.
     /// A=TEXEL0(1), C=SHADE(4).  The most common lit-texture mode.
@@ -152,10 +137,10 @@ pub struct RdpInspectorData {
     pub zbuffer_enabled: bool,
     /// Renderer backend name (static; comes from a small fixed set of values)
     pub renderer_name: &'static str,
-    /// RSP microcode type (static; comes from a small fixed set of values)
-    pub microcode_type: &'static str,
-    /// RSP vertex buffer count
-    pub vertex_count: usize,
+    /// RSP halted
+    pub rsp_halted: bool,
+    /// RSP program counter
+    pub rsp_pc: u32,
     /// DPC_START register value
     pub dpc_start: u32,
     /// DPC_END register value
@@ -221,17 +206,8 @@ pub struct Rdp {
     /// ARGB→RGBA5551/8888 conversion + glReadPixels when nothing changed.
     framebuffer_dirty: bool,
 
-    /// DPC registers
-    dpc_start: u32,
-    dpc_end: u32,
-    dpc_current: u32,
-    dpc_status: u32,
-
-    /// Performance counters
-    dpc_clock: u32, // Clock counter (increments by a fixed amount per RDP command processed)
-    dpc_bufbusy: u32,  // Buffer busy counter (cycles waiting for buffer)
-    dpc_pipebusy: u32, // Pipe busy counter (cycles with active pipeline)
-    dpc_tmem: u32,     // TMEM load counter (texture loads performed)
+    /// DP command interface (DPC registers)
+    pub cmd: CommandInterface,
 }
 
 impl Rdp {
@@ -312,14 +288,7 @@ impl Rdp {
             othermode: 0,
             zbuffer_enabled: false,
             framebuffer_dirty: false,
-            dpc_start: 0,
-            dpc_end: 0,
-            dpc_current: 0,
-            dpc_status: DPC_STATUS_CBUF_READY,
-            dpc_clock: 0,
-            dpc_bufbusy: 0,
-            dpc_pipebusy: 0,
-            dpc_tmem: 0,
+            cmd: CommandInterface::new(),
         }
     }
 
@@ -383,15 +352,7 @@ impl Rdp {
         self.color_image_width = 320;
         self.color_image_size = 2;
         self.zbuffer_enabled = false;
-        self.dpc_start = 0;
-        self.dpc_end = 0;
-        self.dpc_current = 0;
-        self.dpc_status = DPC_STATUS_CBUF_READY;
-        // Reset performance counters
-        self.dpc_clock = 0;
-        self.dpc_bufbusy = 0;
-        self.dpc_pipebusy = 0;
-        self.dpc_tmem = 0;
+        self.cmd = CommandInterface::new();
     }
 
     /// Set the fill color for clear operations
@@ -620,6 +581,8 @@ impl Rdp {
     /// * **DECAL / all others**: shade forced to opaque white so the texture is
     ///   displayed unmodified.
     #[allow(clippy::too_many_arguments)]
+    // TODO: Only reachable from the removed RSP HLE; the LLE RDP (M3) replaces it.
+    #[allow(dead_code)]
     pub fn draw_triangle_textured_shaded_zbuf(
         &mut self,
         x0: i32,
@@ -683,6 +646,7 @@ impl Rdp {
     ///   SHADE=4, ENVIRONMENT=5; 6-13 = alpha/LOD inputs; 14-31 = 0.
     /// Only the patterns that affect the textured draw path are decoded; all
     /// other combine equations fall back to [`TextureCombineMode::Decal`].
+    #[allow(dead_code)]
     fn detect_combine_mode(combine_mode: u64) -> TextureCombineMode {
         let a0 = (combine_mode >> 52) & 0xF; // A mux, 4-bit
         let b0 = (combine_mode >> 48) & 0xF; // B mux, 4-bit
@@ -754,54 +718,46 @@ impl Rdp {
 
         let frame = self.renderer.get_frame();
         let origin = self.color_image_addr as usize;
-        let width = frame.width as usize;
-        let height = frame.height as usize;
-
-        match self.color_image_size {
-            2 => {
-                // 16-bit RGBA5551
-                let fb_size = width * height * 2;
-                if origin + fb_size > rdram.len() {
-                    return;
-                }
-                for y in 0..height {
-                    for x in 0..width {
-                        let pixel = frame.pixels[y * width + x];
-                        // Convert ARGB8888 → N64 RGBA5551 (big-endian)
+        let fw = frame.width as usize;
+        // Only the area the RDP can have drawn into (scissor box inside the
+        // colour image) is written back, with the colour image width as
+        // stride, so memory around a small colour image is left untouched.
+        let stride = self.color_image_width.max(1) as usize;
+        let x0 = self.scissor.x_min as usize;
+        let x1 = (self.scissor.x_max as usize).min(fw).min(stride);
+        let y0 = self.scissor.y_min as usize;
+        let y1 = (self.scissor.y_max as usize).min(frame.height as usize);
+        let bpp = match self.color_image_size {
+            2 => 2,
+            3 => 4,
+            _ => 0,
+        };
+        if bpp != 0 {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let pixel = frame.pixels[y * fw + x];
+                    let offset = origin + (y * stride + x) * bpp;
+                    let Some(dst) = rdram.get_mut(offset..offset + bpp) else {
+                        continue;
+                    };
+                    if bpp == 2 {
+                        // ARGB8888 -> RGBA5551 (big-endian)
                         let r = ((pixel >> 19) & 0x1F) as u16;
                         let g = ((pixel >> 11) & 0x1F) as u16;
                         let b = ((pixel >> 3) & 0x1F) as u16;
-                        let a = if (pixel >> 24) > 0 { 1u16 } else { 0 };
-                        let rgba5551 = (r << 11) | (g << 6) | (b << 1) | a;
-                        let offset = origin + (y * width + x) * 2;
-                        rdram[offset] = (rgba5551 >> 8) as u8;
-                        rdram[offset + 1] = (rgba5551 & 0xFF) as u8;
+                        let a = u16::from((pixel >> 24) > 0);
+                        let v = (r << 11) | (g << 6) | (b << 1) | a;
+                        dst.copy_from_slice(&v.to_be_bytes());
+                    } else {
+                        dst.copy_from_slice(&[
+                            (pixel >> 16) as u8,
+                            (pixel >> 8) as u8,
+                            pixel as u8,
+                            (pixel >> 24) as u8,
+                        ]);
                     }
                 }
             }
-            3 => {
-                // 32-bit RGBA8888
-                let fb_size = width * height * 4;
-                if origin + fb_size > rdram.len() {
-                    return;
-                }
-                for y in 0..height {
-                    for x in 0..width {
-                        let pixel = frame.pixels[y * width + x];
-                        // Convert ARGB8888 → RGBA8888 big-endian
-                        let r = ((pixel >> 16) & 0xFF) as u8;
-                        let g = ((pixel >> 8) & 0xFF) as u8;
-                        let b = (pixel & 0xFF) as u8;
-                        let a = ((pixel >> 24) & 0xFF) as u8;
-                        let offset = origin + (y * width + x) * 4;
-                        rdram[offset] = r;
-                        rdram[offset + 1] = g;
-                        rdram[offset + 2] = b;
-                        rdram[offset + 3] = a;
-                    }
-                }
-            }
-            _ => {}
         }
 
         // Only clear the dirty flag after a successful writeback.
@@ -810,187 +766,77 @@ impl Rdp {
         self.framebuffer_dirty = false;
     }
 
-    /// Read from RDP register
+    /// Read a DPC register (byte offset 0x00..0x1C).
     pub fn read_register(&self, offset: u32) -> u32 {
-        match offset {
-            DPC_START => self.dpc_start,
-            DPC_END => self.dpc_end,
-            DPC_CURRENT => self.dpc_current,
-            DPC_STATUS => self.dpc_status,
-            DPC_CLOCK => self.dpc_clock,
-            DPC_BUFBUSY => self.dpc_bufbusy,
-            DPC_PIPEBUSY => self.dpc_pipebusy,
-            DPC_TMEM => self.dpc_tmem,
-            _ => 0,
-        }
+        self.cmd.read((offset & 0x1F) >> 2)
     }
 
-    /// Write to RDP register
-    pub fn write_register(&mut self, offset: u32, value: u32) {
-        log(LogCategory::PPU, LogLevel::Debug, || {
-            format!(
-                "N64 RDP: Write register offset=0x{:02X} value=0x{:08X}",
-                offset, value
-            )
-        });
+    /// Write a DPC register. Returns true when queued commands should run.
+    pub fn write_register(&mut self, offset: u32, value: u32) -> bool {
+        self.cmd.write((offset & 0x1F) >> 2, value)
+    }
 
-        match offset {
-            DPC_START => {
-                self.dpc_start = value & 0x00FFFFFF;
-            }
-            DPC_END => {
-                self.dpc_end = value & 0x00FFFFFF;
-                // Set flag to indicate display list needs processing (only if there's work to do)
-                // The bus will call process_display_list after this write
-                if self.dpc_start != self.dpc_end {
-                    self.dpc_status &= !DPC_STATUS_CBUF_READY;
-                    log(LogCategory::PPU, LogLevel::Info, || {
-                        format!(
-                            "N64 RDP: Display list queued, start=0x{:08X} end=0x{:08X}",
-                            self.dpc_start, self.dpc_end
-                        )
-                    });
+    /// Process queued commands from RDRAM (test helper without XBUS).
+    #[cfg(test)]
+    pub fn process_display_list(&mut self, rdram: &[u8]) -> bool {
+        self.process_commands(rdram, &[0; 4096])
+    }
+
+    /// Run queued commands from RDRAM or, in XBUS mode, from RSP DMEM.
+    /// A command that is not completely inside [current, end) waits for
+    /// more data. Returns true when a SYNC_FULL was executed (DP interrupt).
+    pub fn process_commands(&mut self, rdram: &[u8], dmem: &[u8; 4096]) -> bool {
+        if !self.cmd.pending() {
+            return false;
+        }
+        self.cmd.begin();
+        let xbus = self.cmd.xbus;
+        let word = |a: u32| -> u32 {
+            if xbus {
+                let o = (a & 0xFFF) as usize;
+                let b = |i: usize| dmem[(o + i) & 0xFFF];
+                u32::from_be_bytes([b(0), b(1), b(2), b(3)])
+            } else {
+                let o = (a & 0xFF_FFFF) as usize;
+                if o + 4 <= rdram.len() {
+                    u32::from_be_bytes([rdram[o], rdram[o + 1], rdram[o + 2], rdram[o + 3]])
+                } else {
+                    0
                 }
             }
-            DPC_STATUS => {
-                // Status register write (control bits)
-                if value & DPC_STATUS_XBUS_DMEM_DMA != 0 {
-                    // Toggle XBUS DMEM DMA mode
-                }
-                if value & DPC_STATUS_FREEZE != 0 {
-                    // Freeze/unfreeze RDP
-                }
-                if value & DPC_STATUS_FLUSH != 0 {
-                    // Flush pipeline
-                    self.dpc_status &= !DPC_STATUS_PIPE_BUSY;
-                }
-                if value & DPC_STATUS_START_GCLK != 0 {
-                    // Start/stop clock counter
-                }
+        };
+        let mut sync_full = false;
+        while self.cmd.current < self.cmd.end && !self.cmd.freeze {
+            let addr = self.cmd.current;
+            let w0 = word(addr);
+            let cmd_id = (w0 >> 24) & 0x3F;
+            let size = CommandInterface::command_size(cmd_id);
+            if addr + size > self.cmd.end {
+                break;
             }
-            _ => {}
-        }
-    }
-
-    /// Check if display list processing is needed
-    pub fn needs_processing(&self) -> bool {
-        (self.dpc_status & DPC_STATUS_CBUF_READY) == 0 && self.dpc_start != self.dpc_end
-    }
-
-    /// Set DPC_START register (for RSP to trigger display list processing)
-    #[allow(dead_code)]
-    pub fn set_dpc_start(&mut self, addr: u32) {
-        self.dpc_start = addr & 0x00FFFFFF;
-    }
-
-    /// Set DPC_END register (for RSP to trigger display list processing)
-    #[allow(dead_code)]
-    pub fn set_dpc_end(&mut self, addr: u32) {
-        self.dpc_end = addr & 0x00FFFFFF;
-        if self.dpc_start != self.dpc_end {
-            self.dpc_status &= !DPC_STATUS_CBUF_READY;
-        }
-    }
-
-    /// Process display list commands from RDRAM
-    pub fn process_display_list(&mut self, rdram: &[u8]) {
-        log(LogCategory::PPU, LogLevel::Info, || {
-            format!(
-                "N64 RDP: Processing display list from 0x{:08X} to 0x{:08X} ({} bytes, {} commands)",
-                self.dpc_start, self.dpc_end,
-                self.dpc_end.saturating_sub(self.dpc_start),
-                self.dpc_end.saturating_sub(self.dpc_start) / 8
-            )
-        });
-
-        // Set DMA busy flag
-        self.dpc_status |= DPC_STATUS_DMA_BUSY;
-        self.dpc_status &= !DPC_STATUS_CBUF_READY;
-
-        // Process commands from dpc_start to dpc_end
-        let mut addr = self.dpc_start as usize;
-        let end = self.dpc_end as usize;
-        let mut executed_commands = 0u32;
-
-        while addr < end && addr + 7 < rdram.len() {
-            // Read 64-bit command (8 bytes)
-            let cmd_word0 = u32::from_be_bytes([
-                rdram[addr],
-                rdram[addr + 1],
-                rdram[addr + 2],
-                rdram[addr + 3],
-            ]);
-            let cmd_word1 = u32::from_be_bytes([
-                rdram[addr + 4],
-                rdram[addr + 5],
-                rdram[addr + 6],
-                rdram[addr + 7],
-            ]);
-
-            // Extract command ID from top 6 bits of first word
-            let cmd_id = (cmd_word0 >> 24) & 0x3F;
-
-            // Read word2/word3 for multi-word commands (TEXTURE_RECTANGLE)
-            let cmd_size = Self::rdp_command_size(cmd_id);
-            let (cmd_word2, cmd_word3) = if cmd_size > 8 && addr + 15 < rdram.len() {
-                (
-                    u32::from_be_bytes([
-                        rdram[addr + 8],
-                        rdram[addr + 9],
-                        rdram[addr + 10],
-                        rdram[addr + 11],
-                    ]),
-                    u32::from_be_bytes([
-                        rdram[addr + 12],
-                        rdram[addr + 13],
-                        rdram[addr + 14],
-                        rdram[addr + 15],
-                    ]),
-                )
+            let w1 = word(addr + 4);
+            let (w2, w3) = if size > 8 {
+                (word(addr + 8), word(addr + 12))
             } else {
                 (0, 0)
             };
-
             log(LogCategory::PPU, LogLevel::Trace, || {
                 format!(
-                    "N64 RDP: Command 0x{:02X} at 0x{:08X}: word0=0x{:08X} word1=0x{:08X}",
-                    cmd_id, addr, cmd_word0, cmd_word1
+                    "N64 RDP: Command 0x{:02X} at 0x{:06X}: {:08X} {:08X}",
+                    cmd_id, addr, w0, w1
                 )
             });
-
-            // Execute command
-            self.execute_rdp_command(cmd_id, cmd_word0, cmd_word1, cmd_word2, cmd_word3, rdram);
-
-            // Increment performance counters
-            self.dpc_clock = self.dpc_clock.wrapping_add(10);
-
-            if (0x08..=0x0F).contains(&cmd_id) || cmd_id == 0x36 {
-                self.dpc_pipebusy = self.dpc_pipebusy.wrapping_add(1);
+            // TODO: Triangle commands use the HLE executor's simplified
+            // format; replace with the full RDP rasterizer (M3).
+            self.execute_rdp_command(cmd_id, w0, w1, w2, w3, rdram);
+            self.cmd.current = addr + size;
+            if cmd_id == 0x29 {
+                self.cmd.sync_full();
+                sync_full = true;
             }
-
-            executed_commands = executed_commands.wrapping_add(1);
-
-            // Advance by command size (most are 8 bytes, some are larger)
-            addr += cmd_size;
         }
-
-        // Buffer busy counter: increments by number of commands actually executed
-        self.dpc_bufbusy = self.dpc_bufbusy.wrapping_add(executed_commands);
-
-        // Update current pointer and clear busy flags
-        self.dpc_current = self.dpc_end;
-        self.dpc_status |= DPC_STATUS_CBUF_READY;
-        self.dpc_status &= !DPC_STATUS_DMA_BUSY;
-
-        // Note: framebuffer_dirty is set by individual drawing commands (triangles,
-        // fill rects, texture rects, set_pixel, clear) rather than here.  State-only
-        // display lists (e.g. SET_TILE, SET_SCISSOR, SET_OTHER_MODES) that execute
-        // commands without touching the color buffer will not trigger the expensive
-        // write_framebuffer_to_rdram sync.
-
-        log(LogCategory::PPU, LogLevel::Debug, || {
-            "N64 RDP: Display list processing completed".to_string()
-        });
+        self.cmd.finish();
+        sync_full
     }
 
     /// Load texture data from RDRAM to TMEM (used by LOAD_BLOCK and LOAD_TILE)
@@ -1046,7 +892,6 @@ impl Rdp {
                 .copy_from_slice(&rdram[src_addr..src_addr + actual_bytes]);
 
             // Increment TMEM counter for texture load operations
-            self.dpc_tmem = self.dpc_tmem.wrapping_add(1);
 
             // Notify the renderer that TMEM has changed so it re-uploads on
             // the next textured draw call (avoids stale GPU texture).
@@ -1287,25 +1132,6 @@ impl Rdp {
             }
             // Other formats not yet implemented - return white
             _ => 0xFFFFFFFF,
-        }
-    }
-
-    /// Return the size in bytes of an RDP command by its ID
-    fn rdp_command_size(cmd_id: u32) -> usize {
-        match cmd_id {
-            // Triangle commands have variable sizes based on attributes
-            0x08 => 32,  // Non-shaded triangle
-            0x09 => 48,  // Non-shaded Z-buffered triangle
-            0x0A => 96,  // Textured triangle
-            0x0B => 112, // Textured Z-buffered triangle
-            0x0C => 96,  // Shaded triangle
-            0x0D => 112, // Shaded Z-buffered triangle
-            0x0E => 160, // Shaded textured triangle
-            0x0F => 176, // Shaded textured Z-buffered triangle
-            // Texture rectangle commands are 16 bytes (2 × 64-bit words)
-            0x24 | 0x25 => 16,
-            // All other commands are 8 bytes
-            _ => 8,
         }
     }
 
@@ -1992,6 +1818,10 @@ impl Rdp {
 
 #[cfg(test)]
 mod tests {
+    const DPC_START: u32 = 0x00;
+    const DPC_END: u32 = 0x04;
+    const DPC_STATUS: u32 = 0x0C;
+    const DPC_STATUS_CBUF_READY: u32 = 0x080;
     use super::*;
 
     #[test]
@@ -2168,7 +1998,7 @@ mod tests {
         rdp.process_display_list(&rdram);
 
         // Verify status updated correctly
-        assert_eq!(rdp.dpc_current, 16);
+        assert_eq!(rdp.cmd.current, 16);
         assert!(rdp.read_register(0x0C) & DPC_STATUS_CBUF_READY != 0);
     }
 
@@ -2177,19 +2007,19 @@ mod tests {
         let mut rdp = Rdp::new_for_test();
 
         // Initially should not need processing
-        assert!(!rdp.needs_processing());
+        assert!(!rdp.cmd.pending());
 
         // Set start and end
         rdp.write_register(0x00, 0);
         rdp.write_register(0x04, 16);
 
         // Now should need processing (CBUF_READY cleared when END written)
-        assert!(rdp.needs_processing());
+        assert!(rdp.cmd.pending());
 
         // After processing, should not need it anymore
         let rdram = vec![0u8; 64];
         rdp.process_display_list(&rdram);
-        assert!(!rdp.needs_processing());
+        assert!(!rdp.cmd.pending());
     }
 
     #[test]
@@ -2557,7 +2387,7 @@ mod tests {
         rdram[12..16].copy_from_slice(&cmd_word1.to_be_bytes());
 
         rdp.write_register(0x00, 0);
-        rdp.write_register(0x04, 16);
+        rdp.write_register(0x04, 8 + 176);
         rdp.process_display_list(&rdram);
 
         // Verify triangle was drawn
@@ -2595,7 +2425,7 @@ mod tests {
         rdram[12..16].copy_from_slice(&cmd_word1.to_be_bytes());
 
         rdp.write_register(0x00, 0);
-        rdp.write_register(0x04, 16);
+        rdp.write_register(0x04, 8 + 176);
         rdp.process_display_list(&rdram);
 
         // Verify triangle was drawn
@@ -2634,7 +2464,7 @@ mod tests {
         rdram[12..16].copy_from_slice(&cmd_word1.to_be_bytes());
 
         rdp.write_register(0x00, 0);
-        rdp.write_register(0x04, 16);
+        rdp.write_register(0x04, 8 + 176);
         rdp.process_display_list(&rdram);
 
         // Verify triangle was drawn with shading (should have some red component)
@@ -2670,7 +2500,7 @@ mod tests {
         rdram[12..16].copy_from_slice(&cmd_word1.to_be_bytes());
 
         rdp.write_register(0x00, 0);
-        rdp.write_register(0x04, 16);
+        rdp.write_register(0x04, 8 + 176);
         rdp.process_display_list(&rdram);
 
         // Verify triangle was drawn
@@ -2937,7 +2767,7 @@ mod tests {
 
         // Process the display list
         rdp.write_register(0x00, dl_addr as u32);
-        rdp.write_register(0x04, (dl_addr + 8) as u32);
+        rdp.write_register(0x04, (dl_addr + 176) as u32);
         rdp.process_display_list(&rdram);
 
         // Verify triangle was rendered with texture
@@ -2993,7 +2823,7 @@ mod tests {
         rdram[dl_addr + 4..dl_addr + 8].copy_from_slice(&cmd_word1.to_be_bytes());
 
         rdp.write_register(0x00, dl_addr as u32);
-        rdp.write_register(0x04, (dl_addr + 8) as u32);
+        rdp.write_register(0x04, (dl_addr + 176) as u32);
         rdp.process_display_list(&rdram);
 
         // Verify triangle was rendered

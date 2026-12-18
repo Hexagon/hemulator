@@ -207,6 +207,8 @@ pub trait RdpRenderer: Send {
     /// N64 `G_CC_MODULATERGB` combine mode.  Pass `shade = 0xFFFFFFFF` for all
     /// vertices to fall back to straight texture (DECAL) behaviour.
     #[allow(clippy::too_many_arguments)]
+    // TODO: Only reachable from the removed RSP HLE; the LLE RDP (M3) replaces it.
+    #[allow(dead_code)]
     fn draw_triangle_textured_shaded_zbuffer(
         &mut self,
         x0: i32,

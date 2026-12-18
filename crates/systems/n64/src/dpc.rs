@@ -1,0 +1,238 @@
+//! DP command interface (DPC registers at 0x0410_0000): the front end that
+//! feeds RDP commands from RDRAM or, over the XBUS, from RSP DMEM.
+//!
+//! Register semantics follow ares (ISC licence) `n64/rdp/io.cpp` and
+//! n64brew "Reality Display Processor/Interface".
+
+/// DPC command interface state.
+#[derive(Clone, Debug)]
+pub struct CommandInterface {
+    pub start: u32,
+    pub end: u32,
+    pub current: u32,
+    /// Counts RCP cycles (24 bits).
+    clock: u32,
+    /// Sub-cycle remainder of `clock` in timing units (3 per RCP cycle).
+    clock_frac: u32,
+    pub buffer_busy: bool,
+    pub pipe_busy: bool,
+    pub tmem_busy: bool,
+    /// Commands come from RSP DMEM (XBUS) instead of RDRAM.
+    pub xbus: bool,
+    pub freeze: bool,
+    pub flush: bool,
+    pub start_valid: bool,
+    pub end_valid: bool,
+    pub start_gclk: bool,
+    pub ready: bool,
+}
+
+impl Default for CommandInterface {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CommandInterface {
+    pub fn new() -> Self {
+        Self {
+            start: 0,
+            end: 0,
+            current: 0,
+            clock: 0,
+            clock_frac: 0,
+            buffer_busy: false,
+            pipe_busy: false,
+            tmem_busy: false,
+            xbus: false,
+            freeze: false,
+            flush: false,
+            start_valid: false,
+            end_valid: false,
+            start_gclk: false,
+            ready: true,
+        }
+    }
+
+    pub fn status(&self) -> u32 {
+        self.xbus as u32
+            | (self.freeze as u32) << 1
+            | (self.flush as u32) << 2
+            | (self.start_gclk as u32) << 3
+            | (self.tmem_busy as u32) << 4
+            | (self.pipe_busy as u32) << 5
+            | (self.buffer_busy as u32) << 6
+            | (self.ready as u32) << 7
+            | (self.end_valid as u32) << 9
+            | (self.start_valid as u32) << 10
+    }
+
+    /// Read DPC register `reg` (0..7).
+    pub fn read(&self, reg: u32) -> u32 {
+        match reg & 7 {
+            0 => self.start,
+            1 => self.end,
+            2 => self.current,
+            3 => self.status(),
+            4 => self.clock & 0xFF_FFFF,
+            5 => self.buffer_busy as u32,
+            6 => self.pipe_busy as u32,
+            _ => self.tmem_busy as u32,
+        }
+    }
+
+    /// Write DPC register `reg`. Returns true when queued commands should
+    /// be processed now.
+    pub fn write(&mut self, reg: u32, data: u32) -> bool {
+        match reg & 7 {
+            0 => {
+                if !self.start_valid {
+                    self.start = data & 0xFF_FFF8;
+                }
+                self.start_valid = true;
+                false
+            }
+            1 => {
+                self.end = data & 0xFF_FFF8;
+                if self.start_valid {
+                    self.current = self.start;
+                    self.start_valid = false;
+                }
+                true
+            }
+            3 => {
+                let b = |n: u32| data >> n & 1 != 0;
+                let mut run = false;
+                if b(0) {
+                    self.xbus = false;
+                }
+                if b(1) {
+                    self.xbus = true;
+                }
+                if b(2) {
+                    self.freeze = false;
+                    run = true;
+                }
+                if b(3) {
+                    self.freeze = true;
+                }
+                if b(4) {
+                    self.flush = false;
+                }
+                if b(5) {
+                    self.flush = true;
+                }
+                if b(6) {
+                    self.tmem_busy = false;
+                }
+                if b(7) {
+                    self.pipe_busy = false;
+                }
+                if b(8) {
+                    self.buffer_busy = false;
+                }
+                if b(9) {
+                    self.clock = 0;
+                    self.clock_frac = 0;
+                }
+                run
+            }
+            _ => false, // CURRENT, CLOCK and the busy counters are read-only
+        }
+    }
+
+    /// Advance DPC_CLOCK by `units` (3 per RCP cycle).
+    pub fn tick(&mut self, units: u32) {
+        let total = self.clock_frac + units;
+        self.clock = (self.clock + total / 3) & 0xFF_FFFF;
+        self.clock_frac = total % 3;
+    }
+
+    /// Whether commands are waiting and the interface may run.
+    pub fn pending(&self) -> bool {
+        !self.freeze && self.end > self.current
+    }
+
+    /// Size in bytes of the RDP command with id `cmd`.
+    pub fn command_size(cmd: u32) -> u32 {
+        match cmd & 0x3F {
+            0x08 => 32,
+            0x09 => 48,
+            0x0A => 96,
+            0x0B => 112,
+            0x0C => 96,
+            0x0D => 112,
+            0x0E => 160,
+            0x0F => 176,
+            0x24 | 0x25 => 16,
+            _ => 8,
+        }
+    }
+
+    /// Start of a run: mark the buffers busy.
+    pub fn begin(&mut self) {
+        self.buffer_busy = true;
+        self.pipe_busy = true;
+        self.start_gclk = true;
+    }
+
+    /// End of a run.
+    pub fn finish(&mut self) {
+        self.buffer_busy = false;
+        self.ready = true;
+    }
+
+    /// SYNC_FULL reached: the pipeline is idle.
+    pub fn sync_full(&mut self) {
+        self.buffer_busy = false;
+        self.pipe_busy = false;
+        self.start_gclk = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_end_latch() {
+        let mut c = CommandInterface::new();
+        assert!(!c.write(0, 0x1000));
+        assert_eq!(c.status() >> 10 & 1, 1, "start valid");
+        // A second START before END is ignored
+        c.write(0, 0x2000);
+        assert_eq!(c.start, 0x1000);
+        assert!(c.write(1, 0x1010));
+        assert_eq!(c.current, 0x1000);
+        assert!(c.pending());
+        // END without new START continues from current
+        c.current = 0x1010;
+        c.write(1, 0x1020);
+        assert_eq!(c.current, 0x1010);
+    }
+
+    #[test]
+    fn status_bits() {
+        let mut c = CommandInterface::new();
+        c.write(3, 1 << 1);
+        assert!(c.xbus);
+        c.write(3, 1 << 3);
+        assert!(c.freeze);
+        c.write(0, 0);
+        c.write(1, 8);
+        assert!(!c.pending(), "frozen");
+        assert!(c.write(3, 1 << 2));
+        assert!(c.pending());
+    }
+
+    #[test]
+    fn clock_counts_rcp_cycles() {
+        let mut c = CommandInterface::new();
+        c.tick(10);
+        assert_eq!(c.read(4), 3);
+        c.tick(2);
+        assert_eq!(c.read(4), 4);
+        c.write(3, 1 << 9);
+        assert_eq!(c.read(4), 0);
+    }
+}
