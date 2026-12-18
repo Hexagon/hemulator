@@ -835,7 +835,7 @@ For more technical information, see [crates/systems/ps1/](../../../crates/system
 - **8086/80186/80286/80386 CPU core** with comprehensive instruction set
   - **8086/8088**: All base instructions (MOV, arithmetic, logical, control flow, stack, flags)
   - **80186/80188**: PUSHA/POPA, BOUND, PUSH immediate, IMUL immediate, INS/OUTS, ENTER/LEAVE
-  - **80286/80386**: Protected mode (descriptor tables, protection checks, interrupt/call gates, privilege levels, exceptions); no task switching, paging or virtual-8086 mode yet
+  - **80286/80386**: Protected mode (descriptor tables, protection checks, interrupt/call gates, privilege levels, exceptions, task switching), 32-bit segments and paging; no virtual-8086 mode yet
   - **80386**: Full 32-bit register support with operand size override (0x66 prefix)
     - **32-bit Registers**: EAX, EBX, ECX, EDX, ESI, EDI, EBP, ESP, EIP, EFLAGS
     - **32-bit Addressing**: SIB (Scale-Index-Base) byte support for complex addressing modes
@@ -1083,7 +1083,7 @@ There are two ways to mount disk images and BIOS:
 - **Timing**: Frame-based execution with PIT timer (INT 08h) - not cycle-accurate
 - **Chipset**: 8259 PIC pair, MC146818 CMOS/RTC and 8042 keyboard controller (A20 gate, CPU reset) are emulated. BIOS interrupt vectors can be hooked by DOS and TSRs. With the VGA adapter, all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h and 256-color 13h) work, including programs that program the VGA registers directly. COM1/COM2 are 16550A UARTs (IRQ 4/3, INT 14h) with a Microsoft serial mouse on COM1. MS-DOS 6.22 installs and boots from the hard disk, and Windows 3.1 installs and runs in standard mode (`WIN /S`); enhanced mode does not run yet (no paging/V86)
 - **Hard disks**: The CHS geometry comes from the image (FAT boot sector, partition table, or 63 sectors/16 heads), so images up to about 500 MB work. MS-DOS 6.22 installs from its floppies and boots from C:
-- **386 code**: 32-bit operand and address-size forms work in real and 16-bit protected mode; HIMEM.SYS, DOS=HIGH and SMARTDRV from MS-DOS 6.22 load. Memory offsets above 64K (unreal mode, 32-bit segments) are not supported yet
+- **386 code**: 32-bit operand and address-size forms work in real and 16-bit protected mode; HIMEM.SYS, DOS=HIGH and SMARTDRV from MS-DOS 6.22 load. 32-bit protected-mode code with paging runs: a Linux 2.0 kernel boots until it needs the floppy disk controller, which is not emulated yet
 
 
 

@@ -33,16 +33,16 @@ impl<M: Memory8086> Cpu8086<M> {
         self.address_size_override
     }
 
-    /// Push a dword with a 16-bit stack pointer
+    /// Push a dword on the stack
     pub(crate) fn push_u32(&mut self, v: u32) {
-        self.sp = self.sp.wrapping_sub(4) & 0xFFFF;
+        self.sp = self.sp.wrapping_sub(4) & self.sp_mask();
         self.write_u32(self.ss, self.sp, v);
     }
 
-    /// Pop a dword with a 16-bit stack pointer
+    /// Pop a dword from the stack
     pub(crate) fn pop_u32(&mut self) -> u32 {
         let v = self.read_u32(self.ss, self.sp);
-        self.sp = self.sp.wrapping_add(4) & 0xFFFF;
+        self.sp = self.sp.wrapping_add(4) & self.sp_mask();
         v
     }
 
@@ -84,11 +84,11 @@ impl<M: Memory8086> Cpu8086<M> {
         }
     }
 
-    fn mem_read(&self, seg: u16, off: u32, op32: bool) -> u32 {
+    fn mem_read(&mut self, seg: u16, off: u32, op32: bool) -> u32 {
         if op32 {
             self.read_u32(seg, off)
         } else {
-            self.read_u16(seg, off as u16) as u32
+            self.read_u16(seg, off) as u32
         }
     }
 
@@ -96,7 +96,7 @@ impl<M: Memory8086> Cpu8086<M> {
         if op32 {
             self.write_u32(seg, off, v);
         } else {
-            self.write_u16(seg, off as u16, v as u16);
+            self.write_u16(seg, off, v as u16);
         }
     }
 
@@ -175,7 +175,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 self.reg_set(rm, v as u32, op32);
             } else {
                 let (seg, off) = self.ea(modbits, rm);
-                self.write_u16(seg, off as u16, v);
+                self.write_u16(seg, off, v);
             }
             self.cycles += 2;
             return Some(2);
@@ -281,23 +281,23 @@ impl<M: Memory8086> Cpu8086<M> {
                 let seg = self.get_segment_with_override(self.ds);
                 match opcode {
                     0xA0 => {
-                        let v = self.read(seg, off as u16);
+                        let v = self.read(seg, off);
                         self.ax = (self.ax & 0xFFFF_FF00) | v as u32;
                     }
                     0xA1 => {
                         if op32 {
                             self.ax = self.read_u32(seg, off);
                         } else {
-                            let v = self.read_u16(seg, off as u16);
+                            let v = self.read_u16(seg, off);
                             self.ax = (self.ax & 0xFFFF_0000) | v as u32;
                         }
                     }
-                    0xA2 => self.write(seg, off as u16, self.ax as u8),
+                    0xA2 => self.write(seg, off, self.ax as u8),
                     _ => {
                         if op32 {
                             self.write_u32(seg, off, self.ax);
                         } else {
-                            self.write_u16(seg, off as u16, self.ax as u16);
+                            self.write_u16(seg, off, self.ax as u16);
                         }
                     }
                 }
@@ -325,7 +325,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 }
                 let (seg, off) = self.ea(modbits, rm);
                 let offset = self.read_u32(seg, off);
-                let sel = self.read_u16(seg, (off as u16).wrapping_add(4));
+                let sel = self.read_u16(seg, self.offset_add(off, 4));
                 let idx = if opcode == 0xC4 { SEG_ES } else { SEG_DS };
                 if self.load_segment(idx, sel) {
                     self.set_reg32(reg, offset);
@@ -347,12 +347,12 @@ impl<M: Memory8086> Cpu8086<M> {
                     self.push_u32(frame);
                 }
                 self.bp = frame;
-                self.sp = self.sp.wrapping_sub(size) & 0xFFFF;
+                self.sp = self.sp.wrapping_sub(size) & self.sp_mask();
                 10
             }
             // LEAVE with 32-bit operands (16-bit stack)
             0xC9 if op32 => {
-                self.sp = self.bp & 0xFFFF;
+                self.sp = self.bp & self.sp_mask();
                 self.bp = self.pop_u32();
                 4
             }
@@ -371,7 +371,7 @@ impl<M: Memory8086> Cpu8086<M> {
                         }
                 };
                 if take {
-                    self.ip = self.ip.wrapping_add(disp) & 0xFFFF;
+                    self.ip = self.ip.wrapping_add(disp) & self.ip_op_mask();
                     11
                 } else {
                     4
@@ -385,7 +385,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 match reg {
                     3 | 5 => {
                         // Far forms: let the main decoder re-read ModR/M
-                        self.ip = self.ip.wrapping_sub(1) & 0xFFFF;
+                        self.ip = self.ip.wrapping_sub(1) & self.code_ip_mask();
                         return None;
                     }
                     0 | 1 => {
@@ -404,12 +404,12 @@ impl<M: Memory8086> Cpu8086<M> {
                     2 => {
                         let target = self.read_rm32(modbits, rm);
                         self.push_u32(self.ip);
-                        self.ip = target & 0xFFFF;
+                        self.ip = target;
                         7
                     }
                     4 => {
                         let target = self.read_rm32(modbits, rm);
-                        self.ip = target & 0xFFFF;
+                        self.ip = target;
                         7
                     }
                     6 => {
@@ -523,7 +523,7 @@ impl<M: Memory8086> Cpu8086<M> {
     /// Two-byte opcodes implemented here (both operand sizes). The 0F byte
     /// has been fetched; the second byte is only consumed when handled.
     fn exec_386_0f(&mut self) -> Option<u32> {
-        let op2 = self.read(self.cs, self.ip as u16);
+        let op2 = self.read(self.cs, self.ip);
         let op32 = self.op32();
         let handled = matches!(
             op2,
@@ -599,7 +599,7 @@ impl<M: Memory8086> Cpu8086<M> {
                     self.fetch_u16() as i16 as i32 as u32
                 };
                 if self.check_condition(op2 & 0x0F) {
-                    self.ip = self.ip.wrapping_add(disp) & 0xFFFF;
+                    self.ip = self.ip.wrapping_add(disp) & self.ip_op_mask();
                     7
                 } else {
                     3
@@ -612,10 +612,10 @@ impl<M: Memory8086> Cpu8086<M> {
                 2
             }
             0xA1 | 0xA9 => {
-                let v = self.read_u16(self.ss, self.sp as u16);
+                let v = self.read_u16(self.ss, self.sp);
                 let idx = if op2 == 0xA1 { SEG_FS } else { SEG_GS };
                 if self.load_segment(idx, v) {
-                    self.sp = self.sp.wrapping_add(4) & 0xFFFF;
+                    self.sp = self.sp.wrapping_add(4) & self.sp_mask();
                 }
                 7
             }
@@ -700,7 +700,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 }
                 let (seg, off) = self.ea(modbits, rm);
                 let offset = self.read_u32(seg, off);
-                let sel = self.read_u16(seg, (off as u16).wrapping_add(4));
+                let sel = self.read_u16(seg, self.offset_add(off, 4));
                 let idx = match op2 {
                     0xB2 => SEG_SS,
                     0xB4 => SEG_FS,

@@ -219,13 +219,13 @@ fn group5_with_32bit_operands() {
     cpu.ax = 0x40;
     cpu.step();
     assert_eq!(cpu.sp, 0x7FFC);
-    assert_eq!(cpu.read_u32(0, 0x7FFC), 0x1000_FFFF);
+    assert_eq!(cpu.read_u32(0, 0x7FFCu32), 0x1000_FFFF);
     cpu.step();
-    assert_eq!(cpu.read_u32(0, 0x300), 0x1001_0000);
+    assert_eq!(cpu.read_u32(0, 0x300u32), 0x1001_0000);
     cpu.step();
     assert_eq!(cpu.ip, 0x40);
     assert_eq!(cpu.sp, 0x7FF8);
-    assert_eq!(cpu.read_u32(0, 0x7FF8), 13);
+    assert_eq!(cpu.read_u32(0, 0x7FF8u32), 13);
 }
 
 #[test]

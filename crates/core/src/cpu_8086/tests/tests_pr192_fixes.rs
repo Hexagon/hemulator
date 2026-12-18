@@ -420,7 +420,7 @@ fn test_pushf_32bit_with_override() {
     assert_eq!(cpu.sp, 0x00FC, "SP should be decremented by 4");
 
     // Verify 32-bit flags value was pushed to stack
-    let flags_val = cpu.read_u32(0x1000, 0x00FC);
+    let flags_val = cpu.read_u32(0x1000, 0x00FCu32);
     assert_eq!(flags_val, 0x12345678, "Full 32-bit EFLAGS should be pushed");
 }
 
@@ -435,7 +435,7 @@ fn test_popf_32bit_with_override() {
     cpu.flags = 0x00000000; // Clear flags
 
     // Write 32-bit flags to stack
-    cpu.write_u32(0x1000, 0x00FC, 0x12345678);
+    cpu.write_u32(0x1000, 0x00FCu32, 0x12345678);
 
     // 0x66 0x9D = POPFD (with operand size override)
     cpu.memory.load_program(0xFFFF0, &[0x66, 0x9D]);
@@ -470,7 +470,7 @@ fn test_call_32bit_with_override() {
     cpu.step();
 
     // Verify return address (IP after instruction) was pushed as 32-bit
-    let ret_addr = cpu.read_u32(0x1000, 0x00FC);
+    let ret_addr = cpu.read_u32(0x1000, 0x00FCu32);
     assert_eq!(
         ret_addr, 0x00000206,
         "32-bit return address should be pushed"
@@ -493,7 +493,7 @@ fn test_ret_32bit_with_override() {
     cpu.cs = 0x0000;
 
     // Push a 32-bit return address to stack
-    cpu.write_u32(0x1000, 0x00FC, 0x00001234);
+    cpu.write_u32(0x1000, 0x00FCu32, 0x00001234);
 
     // 0x66 0xC3 = RET near (32-bit)
     cpu.memory.load_program(0xFFFF0, &[0x66, 0xC3]);
