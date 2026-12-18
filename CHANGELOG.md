@@ -2,6 +2,24 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.39-17](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-17) - 2026-12-18
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-17 -->
+
+### What's Changed
+#### New features
+* SNES: complete Super FX (GSU) coprocessor by @Hexagon in https://github.com/Hexagon/hemulator/pull/764
+* Gamepad support (Xbox/PS/Switch) with button mapping for all systems; fix frozen N64 controller input by @Hexagon in https://github.com/Hexagon/hemulator/pull/765
+* N64: Controller Pak saves (fixes "no controller pack" in Doom 64) by @Hexagon in https://github.com/Hexagon/hemulator/pull/768
+#### Bug fixes
+* GUI: show every frame when a system emulates below real time (N64 showed ~1 fps) by @Hexagon in https://github.com/Hexagon/hemulator/pull/763
+#### Other changes
+* PC: Windows 95 installs and boots to the desktop (386 fixes, 8254 PIT, BIOS vectors) by @Hexagon in https://github.com/Hexagon/hemulator/pull/761
+* NES: header-independent ROM database, fix Bee 52 mirroring by @Hexagon in https://github.com/Hexagon/hemulator/pull/766
+* docs: update status after gamepads, Super FX, Windows 95, PC disks and PIT by @Hexagon in https://github.com/Hexagon/hemulator/pull/767
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-16...v0.0.39-17
+
 ## [v0.0.39-16](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-16) - 2026-12-18
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.39-16 -->
