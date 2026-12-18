@@ -6,11 +6,13 @@ nav_order: 5
 
 # Supported Systems
 
-This emulator supports 16 different retro gaming systems. **NES and SMS emulation are fully working**. Other systems are in various stages of development.
+This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy and CHIP-8 emulation are fully working**; GBA, SNES and ColecoVision are functional. Other systems are in various stages of development.
+
+*Status last reviewed: December 18, 2026.*
 
 | System | Status | What Works | What's Missing | Recommended For |
 |--------|--------|------------|----------------|-----------------|
-| **NES** | ✅ Fully Working | Everything | - | Playing NES games |
+| **NES** | ✅ Fully Working | Cycle-accurate CPU/PPU/APU, 14 mappers, 84/92 accuracy test ROMs | A few PPU/DMA edge cases | Playing NES games |
 | **Atari 2600** | 🚧 In Development | TIA, RIOT, cartridge formats | Rendering issues, stability | Testing/development |
 | **Atari 5200** | 🚧 In Development | 6502C CPU, ANTIC, GTIA, POKEY | Video output, full game support | Development/testing |
 | **CHIP-8** | ✅ Fully Working | Complete CHIP-8/Super-CHIP/XO-CHIP | - | Playing CHIP-8 programs |
@@ -18,19 +20,20 @@ This emulator supports 16 different retro gaming systems. **NES and SMS emulatio
 | **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), DMA, timers, sprites, blending | APU, save states | Most games playable |
 | **Game & Watch** | 🚧 In Development | SM510 CPU, LCD artwork rendering, .mgw container | SM511/SM5A variants, melody playback | Playing .mgw games |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking | Some edge cases | Playing SMS games |
-| **ColecoVision** | 🚧 In Development | Z80 CPU, TMS9918A VDP, SN76489 PSG | Not producing image, audio output, BIOS required | Development only |
+| **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, GG I/O ports | Some edge cases | Playing Game Gear games |
+| **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
 | **C64** | 🚧 In Development | 6510 CPU, VIC-II, SID 3-voice audio, CIA timers | SID filter, sprite collision, disk drive | Development/testing |
 | **SG-1000** | ⚠️ Experimental | Z80 CPU, TMS9918A VDP, SN76489 PSG | Audio output, test ROM | Development/testing |
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
-| **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, SPC700+DSP audio | Some enhancement chips | Playing most games with audio |
-| **N64** | 🚧 In Development | CPU, RSP, pixel-accurate RDP, audio | Speed, game compatibility | Development/testing |
+| **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio | Some enhancement chips, mosaic | Playing most games with audio |
+| **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio; n64-systemtest 3721/3721; Donkey Kong 64 intro | Full speed, game compatibility, analog/C-button mapping | Development/testing |
 | **PS1** | 🚧 In Development | MIPS R3000A CPU, GPU (2D/3D), DMA, timers | Audio, CD-ROM, save states | Development/testing |
-| **PC/DOS** | 🧪 Experimental | Multi-slot mounts, disk controller, custom BIOS, CGA/EGA/VGA | Full disk I/O, boot | Development/testing |
+| **PC/DOS** | 🚧 In Development | 8086–80386 CPU (protected mode, paging), CGA/EGA/VGA, serial mouse, floppy controller; MS-DOS 6.22, FreeDOS, Windows 3.1 (standard mode), Small Linux | V86/enhanced mode, x87 FPU, sound, ATA controller | Running DOS, Windows 3.1, early Linux |
 
 ### NES (Nintendo Entertainment System)
 
 **Status**: ✅ Fully Working  
-**Coverage**: ~90% of all NES games (14 mappers supported)
+**Coverage**: ~90% of all NES games (14 mappers supported); 84 of 92 text-reporting test ROMs from nes-test-roms pass
 
 The emulator supports the following NES mappers:
 - **Mapper 0 (NROM)** - Simple games (~10% of games)
@@ -57,7 +60,8 @@ The emulator supports the following NES mappers:
 - Controller support with customizable key mappings
 
 **Known Limitations**:
-- **Timing Model**: Frame-based rendering (not cycle-accurate) - suitable for most games but may not handle edge cases requiring precise PPU timing
+- **Timing Model**: CPU, PPU and APU are cycle-accurate (NMI hijacking, OAM DMA alignment, DMC). Background/sprite content is still fetched per scanline, so mid-scanline scroll or bank changes show on the next line
+- **Remaining test ROM failures**: OAMDATA reads during sprite evaluation, DMC DMA bus conflicts, odd-frame dot skip edge case (see TODO.md)
 - **Unsupported Mappers**: Games using mappers beyond the supported 14 will not work (affects ~10% of games)
 
 ### Atari 2600
@@ -377,8 +381,8 @@ For detailed technical information, see [crates/systems/gba/README.md](../../../
 
 ### ColecoVision
 
-**Status**: 🚧 In Development (not producing image)  
-**Coverage**: Complete hardware emulation - Z80 CPU, TMS9918A VDP, SN76489 PSG fully implemented
+**Status**: ✅ Functional  
+**Coverage**: Games run with the real BIOS (verified with Donkey Kong and Space Fury): VDP NMI, correct I/O port decoding, keypad, RAM mirror and MegaCart bank switching
 
 **ROM Format**: COL (.col files) - automatically detected
 
@@ -423,10 +427,8 @@ For detailed technical information, see [crates/systems/gba/README.md](../../../
   - Memory state (RAM, BIOS, cartridge)
 
 **Known Limitations**:
-- **Not Producing Image**: Currently not generating visible output - under active development
-- **Audio Output**: PSG implemented but not yet connected to audio pipeline - silent gameplay
 - **BIOS Required**: Must provide 8 KB BIOS ROM separately (not included)
-- **Test ROM**: No smoke test ROM yet - testing with commercial ROMs needed
+- **Player 2 keypad**: Not mapped in the frontend yet (Player 2 joystick and fire buttons work)
 - **Timing Model**: Frame-based rendering (not cycle-accurate) - suitable for most games
 - **No Expansion Modules**: Super Game Module and other expansions not supported
 - **Controllers**: Limited to standard joystick (no Super Action Controllers, spinners, etc.)
@@ -443,7 +445,7 @@ For detailed technical information, see [crates/systems/gba/README.md](../../../
 - I/J/K/L = Joystick (I=Up, K=Down, J=Left, L=Right)
 - Right Shift = Fire Button A (left side)
 - P = Fire Button B (right side)
-- 7,8,9,U,I,O,H,J,K,N,M,Comma = Numeric keypad (keys 1-9, *, 0, #)
+- Numeric keypad: not mapped yet
 
 See the [Controls](controls.html#colecovision-controller-input) page for detailed keypad layout.
 
@@ -565,7 +567,8 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
   - Complete SPC700 instruction set
   - 64KB audio RAM (ARAM)
   - IPL boot ROM with upload protocol
-  - DSP with BRR sample playback and hardware-accurate interpolation
+  - Clock-accurate S-DSP (bit-exact against blargg's SPC_DSP) with BRR playback, Gaussian interpolation, echo/FIR, noise and pitch modulation
+  - Stereo output
   - 8-voice synthesis with ADPCM (BRR) sample support
   - Audio output working — games play sound!
 - ✅ **Cartridge Support**:
@@ -576,7 +579,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - ✅ **Save States** - F5-F9 for save, Shift+F5-F9 for load
 
 **Known Limitations**:
-- **Audio**: Echo/reverb effects and some DSP flags not fully implemented
+- **Audio**: S-DSP reworked to be clock-accurate (December 2026); verified with test ROMs, not yet broadly with commercial games
 - **Enhancement Chips**: 
   - DSP-1 partially implemented (missing some math operations)
   - SuperFX/SuperFX2 core functionality implemented
@@ -597,7 +600,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 ### N64 (Nintendo 64)
 
 **Status**: 🚧 In Development (CPU, RSP and RDP low-level emulated; games start but are not yet playable)  
-**Coverage**: Passes n64-systemtest completely; Donkey Kong 64 plays its intro
+**Coverage**: Passes n64-systemtest completely (3721/3721); Donkey Kong 64 plays its intro with picture and sound at roughly 47 fps (headless release build)
 
 **ROM Format**: Z64/N64/V64 (.z64, .n64, .v64 files) - automatically detected with byte-order conversion
 
@@ -717,8 +720,8 @@ For more technical information, see [crates/systems/ps1/](../../../crates/system
 
 ### PC/DOS (IBM PC/XT)
 
-**Status**: 🧪 Experimental (Modular architecture with disk support)  
-**Coverage**: Basic emulation - Custom BIOS, multi-slot mount system
+**Status**: 🚧 In Development  
+**Coverage**: MS-DOS 6.22 (installs and boots from hard disk), FreeDOS, Windows 3.1 in standard mode (`WIN /S`) and Small Linux 0.8.1 (boots to a shell). Not yet: virtual-8086 mode (Windows enhanced mode, EMM386, Windows 95), x87 FPU, sound, ATA/IDE controller
 
 **File Formats**: 
 - Executable: COM/EXE (.com, .exe files)
@@ -976,7 +979,7 @@ There are two ways to mount disk images and BIOS:
   - No parallel port emulation
 - **No audio**: PC speaker tone generation not connected (PIT channel 2 tracks frequency but audio output not implemented)
 - **Timing**: Frame-based execution with PIT timer (INT 08h) - not cycle-accurate
-- **Chipset**: 8259 PIC pair, MC146818 CMOS/RTC and 8042 keyboard controller (A20 gate, CPU reset) are emulated. BIOS interrupt vectors can be hooked by DOS and TSRs. With the VGA adapter, all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h and 256-color 13h) work, including programs that program the VGA registers directly. COM1/COM2 are 16550A UARTs (IRQ 4/3, INT 14h) with a Microsoft serial mouse on COM1. An 82077AA floppy controller with 8237 DMA serves protected-mode floppy drivers. MS-DOS 6.22 installs and boots from the hard disk, and Windows 3.1 installs and runs in standard mode (`WIN /S`); enhanced mode does not run yet (no paging/V86)
+- **Chipset**: 8259 PIC pair, MC146818 CMOS/RTC and 8042 keyboard controller (A20 gate, CPU reset) are emulated. BIOS interrupt vectors can be hooked by DOS and TSRs. With the VGA adapter, all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h and 256-color 13h) work, including programs that program the VGA registers directly. COM1/COM2 are 16550A UARTs (IRQ 4/3, INT 14h) with a Microsoft serial mouse on COM1. An 82077AA floppy controller with 8237 DMA serves protected-mode floppy drivers. MS-DOS 6.22 installs and boots from the hard disk, and Windows 3.1 installs and runs in standard mode (`WIN /S`); enhanced mode does not run yet (no virtual-8086 mode)
 - **Hard disks**: The CHS geometry comes from the image (FAT boot sector, partition table, or 63 sectors/16 heads), so images up to about 500 MB work. MS-DOS 6.22 installs from its floppies and boots from C:
 - **386 code**: 32-bit operand and address-size forms work in real and 16-bit protected mode; HIMEM.SYS, DOS=HIGH and SMARTDRV from MS-DOS 6.22 load. 32-bit protected-mode code with paging runs: Small Linux 0.8.1 (Linux 2.0) boots from its two floppies to a shell. There is no x87 FPU; operating systems that emulate it (Linux) work
 
