@@ -48,7 +48,7 @@ For detailed implementation information, see:
 - ⏳ Chroma key not applied
 
 **Audio**:
-- ✅ AI registers and DMA transfers, frontend audio output
+- ✅ AI per ares: 2-entry DMA FIFO, DAC timing from AI_DACRATE, length countdown, status/interrupts; 44.1 kHz output to the frontend
 - ✅ Audio microcode runs on the RSP LLE
 
 **Save System**:
@@ -61,7 +61,6 @@ For detailed implementation information, see:
 - ⚠️ **Timing** - CPU stepped per VI line; RCP components are not cycle-accurate; n64-systemtest timing/cycle/CP0-hazard builds fail a few tests
 - ⚠️ **VI filters** - anti-alias/divot/dither filters and gamma are not applied at scanout
 - ⚠️ **Speed** - CPU, RSP and RDP are interpreters (~25 fps headless in Donkey Kong 64's intro)
-- ⚠️ **AI** - simplified Audio Interface (no DMA FIFO/timing); Donkey Kong 64 stops queuing audio after ~500 frames
 
 ## Testing
 
@@ -79,14 +78,14 @@ cargo run --release -p emu_n64 --example n64_headless -- rom.z64 600 out.ppm
 # N64_FB=fb.ppm:240  dump the VI framebuffer straight from RDRAM
 # N64_SNAP=100       also write every 100th frame
 # N64_PC=50          print PC/VI/RSP state every 50 frames
+# N64_WAV=out.wav    record the audio output
 ```
 
 ## Development Priorities
 
-1. Audio Interface (DMA FIFO, timing)
-2. Performance (CPU/RSP/RDP)
-3. VI filters, Controller Pak
-4. Cycle-accurate timing
+1. Performance (CPU/RSP/RDP)
+2. VI filters, Controller Pak
+3. Cycle-accurate timing
 
 ## References
 

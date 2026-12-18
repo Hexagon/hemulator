@@ -1,309 +1,203 @@
-//! AI (Audio Interface) - Audio output controller for Nintendo 64
+//! AI (Audio Interface).
 //!
-//! The AI is responsible for:
-//! - Managing audio DMA from RDRAM to the DAC
-//! - Controlling audio sample rate and bit depth
-//! - Generating audio interrupts
+//! The AI streams 16-bit stereo PCM from RDRAM to the DAC. Software queues
+//! up to two DMA buffers (a 2-entry FIFO): writing AI_LENGTH pushes the
+//! buffer at AI_DRAM_ADDR. The DAC consumes one 32-bit stereo frame every
+//! `(AI_DACRATE + 1)` video clocks; when the current buffer runs out the
+//! next one starts and the AI interrupt fires (it also fires when a buffer
+//! is pushed into an empty FIFO).
 //!
-//! ## Memory Map
+//! Registers (0x0450_0000):
+//! - 0x00 AI_DRAM_ADDR (W): address for the next buffer (8-byte aligned)
+//! - 0x04 AI_LENGTH (R/W): write pushes a buffer; read = bytes left in the
+//!   current one (all addresses other than AI_STATUS mirror this on read)
+//! - 0x08 AI_CONTROL (W): bit 0 = DMA enable
+//! - 0x0C AI_STATUS (R/W): bit 31/0 FIFO full, bit 30 busy, bit 25 enable,
+//!   bits 24/20 always set; write acknowledges the interrupt
+//! - 0x10 AI_DACRATE (W), 0x14 AI_BITRATE (W)
 //!
-//! AI registers are memory-mapped at 0x04500000-0x04500017:
-//! - 0x04500000: AI_DRAM_ADDR - DMA source address in RDRAM
-//! - 0x04500004: AI_LEN - Transfer length (bytes to transfer)
-//! - 0x04500008: AI_CONTROL - Audio control (DMA enable, frequency)
-//! - 0x0450000C: AI_STATUS - Audio status (DMA busy, full)
-//! - 0x04500010: AI_DACRATE - DAC sample rate
-//! - 0x04500014: AI_BITRATE - Bit rate control
+//! Behaviour follows ares (`ares/n64/ai`), including the DMA address carry
+//! quirk (bit 13 carry is applied on the next sample).
 //!
-//! ## Audio DMA
-//!
-//! The AI uses DMA to transfer audio samples from RDRAM to the DAC:
-//! 1. CPU writes RDRAM address to AI_DRAM_ADDR
-//! 2. CPU writes transfer length to AI_LEN (triggers DMA)
-//! 3. AI transfers samples from RDRAM to audio buffer
-//! 4. AI generates interrupt when transfer completes
-//!
-//! ## Sample Format
-//!
-//! N64 audio is typically:
-//! - 16-bit signed PCM samples
-//! - Stereo (left/right interleaved)
-//! - Sample rates: 22050 Hz, 32000 Hz, 44100 Hz, 48000 Hz
-//! - Big-endian format (MIPS byte order)
+//! The emulated DAC is resampled to the frontend rate ([`OUTPUT_RATE`])
+//! with a sample-and-hold.
 
-use emu_core::logging::{log, LogCategory, LogLevel};
+/// NTSC video clock (Hz) that AI_DACRATE divides.
+const VIDEO_CLOCK: u64 = 48_681_812;
+/// CPU clock (Hz): `tick` is called with CPU cycles.
+const CPU_CLOCK: u64 = 93_750_000;
+/// Output sample rate delivered to the frontend.
+pub const OUTPUT_RATE: u64 = 44_100;
+/// Upper bound for buffered output frames (~0.75 s) so a paused frontend
+/// can't grow the buffer without limit.
+const MAX_BUFFERED_FRAMES: usize = 32_768;
 
-/// AI register offsets (relative to 0x04500000)
-const AI_DRAM_ADDR: u32 = 0x00;
-const AI_LEN: u32 = 0x04;
-const AI_CONTROL: u32 = 0x08;
-const AI_STATUS: u32 = 0x0C;
-const AI_DACRATE: u32 = 0x10;
-const AI_BITRATE: u32 = 0x14;
-
-/// AI_STATUS register bits
-const AI_STATUS_DMA_BUSY: u32 = 0x40000000; // DMA transfer in progress
-const AI_STATUS_FULL: u32 = 0x80000000; // Audio buffer full
-
-/// Audio Interface controller
 pub struct AudioInterface {
-    /// DMA source address in RDRAM
-    dram_addr: u32,
-
-    /// Transfer length in bytes
-    len: u32,
-
-    /// Audio control register
-    control: u32,
-
-    /// Audio status flags
-    status: u32,
-
-    /// DAC sample rate (CPU cycles per sample)
-    dacrate: u32,
-
-    /// Bit rate control
-    bitrate: u32,
-
-    /// Audio buffer for samples (stereo 16-bit PCM)
-    /// Max buffer size: 128KB for smooth playback
-    audio_buffer: Vec<i16>,
-
-    /// Current playback position in buffer
-    playback_position: usize,
-
-    /// DMA completion pending (triggers AI interrupt)
-    dma_complete_pending: bool,
+    dma_enable: bool,
+    dma_address: [u32; 2],
+    dma_length: [u32; 2],
+    dma_count: u8,
+    dma_address_carry: bool,
+    dac_rate: u32,
+    bit_rate: u32,
+    /// CPU cycles per DAC sample.
+    dac_period: u64,
+    /// CPU cycles accumulated towards the next DAC sample.
+    dac_phase: u64,
+    /// Output clock accumulator in units of CPU_CLOCK / OUTPUT_RATE.
+    out_phase: u64,
+    left: i16,
+    right: i16,
+    /// Interleaved stereo output at OUTPUT_RATE.
+    output: std::collections::VecDeque<i16>,
+    irq: bool,
 }
 
 impl AudioInterface {
-    /// Create a new Audio Interface with default settings
     pub fn new() -> Self {
-        Self {
-            dram_addr: 0,
-            len: 0,
-            control: 0,
-            status: 0,
-            dacrate: 0x0000_0C00, // Default ~48 kHz (CPU freq / 48000)
-            bitrate: 0,
-            audio_buffer: Vec::with_capacity(65536), // 64K samples = 128KB
-            playback_position: 0,
-            dma_complete_pending: false,
-        }
+        let mut ai = Self {
+            dma_enable: false,
+            dma_address: [0; 2],
+            dma_length: [0; 2],
+            dma_count: 0,
+            dma_address_carry: false,
+            dac_rate: 0,
+            bit_rate: 0,
+            dac_period: 0,
+            dac_phase: 0,
+            out_phase: 0,
+            left: 0,
+            right: 0,
+            output: std::collections::VecDeque::with_capacity(8192),
+            irq: false,
+        };
+        ai.set_frequency(44_100);
+        ai
     }
 
-    /// Reset to initial state
-    #[allow(dead_code)] // Public API for future audio reset
-    pub fn reset(&mut self) {
-        self.dram_addr = 0;
-        self.len = 0;
-        self.control = 0;
-        self.status = 0;
-        self.dacrate = 0x0000_0C00;
-        self.bitrate = 0;
-        self.audio_buffer.clear();
-        self.playback_position = 0;
-        self.dma_complete_pending = false;
+    fn set_frequency(&mut self, freq: u64) {
+        self.dac_period = (CPU_CLOCK / freq.max(1)).max(1);
     }
 
-    /// Read from AI register
+    /// DAC sample rate in Hz.
+    #[allow(dead_code)] // inspection/tests
+    pub fn get_sample_rate(&self) -> u32 {
+        (CPU_CLOCK / self.dac_period) as u32
+    }
+
     pub fn read_register(&self, offset: u32) -> u32 {
-        match offset {
-            AI_DRAM_ADDR => self.dram_addr,
-            AI_LEN => self.len,
-            AI_CONTROL => self.control,
-            AI_STATUS => self.status,
-            AI_DACRATE => self.dacrate,
-            AI_BITRATE => self.bitrate,
-            _ => {
-                log(LogCategory::Stubs, LogLevel::Warn, || {
-                    format!("N64 AI: Read from unknown register offset 0x{:02X}", offset)
-                });
-                0
-            }
+        if (offset >> 2) & 7 == 3 {
+            ((self.dma_count > 1) as u32)
+                | (1 << 20)
+                | (1 << 24)
+                | ((self.dma_enable as u32) << 25)
+                | (((self.dma_count > 0) as u32) << 30)
+                | (((self.dma_count > 1) as u32) << 31)
+        } else {
+            self.dma_length[0] & 0x3_FFFF
         }
     }
 
-    /// Write to AI register
-    pub fn write_register(&mut self, offset: u32, value: u32, rdram: &[u8]) {
-        match offset {
-            AI_DRAM_ADDR => {
-                self.dram_addr = value & 0x00FFFFFF; // 24-bit address
-                log(LogCategory::PPU, LogLevel::Debug, || {
-                    format!("N64 AI: Set DRAM address to 0x{:08X}", self.dram_addr)
-                });
-            }
-            AI_LEN => {
-                self.len = value & 0x0003FFFF; // 18-bit length (max 256KB)
-                log(LogCategory::PPU, LogLevel::Info, || {
-                    format!(
-                        "N64 AI: DMA transfer - addr=0x{:08X}, len={} bytes",
-                        self.dram_addr, self.len
-                    )
-                });
-
-                // Trigger DMA transfer when length is written
-                self.transfer_audio_dma(rdram);
-            }
-            AI_CONTROL => {
-                self.control = value & 0x01; // Only bit 0 is used (DMA enable)
-                log(LogCategory::PPU, LogLevel::Debug, || {
-                    format!("N64 AI: Control = 0x{:08X}", self.control)
-                });
-            }
-            AI_STATUS => {
-                // Status register is read-only, but writing clears interrupt
-                self.dma_complete_pending = false;
-                log(LogCategory::PPU, LogLevel::Debug, || {
-                    "N64 AI: Status write - clearing interrupt".to_string()
-                });
-            }
-            AI_DACRATE => {
-                self.dacrate = value & 0x00003FFF; // 14-bit DAC rate
-                let sample_rate = self.calculate_sample_rate();
-                log(LogCategory::PPU, LogLevel::Info, || {
-                    format!(
-                        "N64 AI: DAC rate set to 0x{:04X} (~{} Hz)",
-                        self.dacrate, sample_rate
-                    )
-                });
-            }
-            AI_BITRATE => {
-                self.bitrate = value & 0x0000000F; // 4-bit bitrate
-                log(LogCategory::PPU, LogLevel::Debug, || {
-                    format!("N64 AI: Bit rate = 0x{:X}", self.bitrate)
-                });
-            }
-            _ => {
-                log(LogCategory::Stubs, LogLevel::Warn, || {
-                    format!(
-                        "N64 AI: Write to unknown register offset 0x{:02X} = 0x{:08X}",
-                        offset, value
-                    )
-                });
-            }
-        }
-    }
-
-    /// Transfer audio samples from RDRAM via DMA
-    fn transfer_audio_dma(&mut self, rdram: &[u8]) {
-        if self.len == 0 {
-            return;
-        }
-
-        // Set busy flag
-        self.status |= AI_STATUS_DMA_BUSY;
-
-        let addr = (self.dram_addr & 0x00FFFFFF) as usize;
-        let len = self.len as usize;
-
-        // Audio samples are 16-bit stereo (4 bytes per sample pair)
-        // Transfer samples from RDRAM to audio buffer
-        if addr + len <= rdram.len() {
-            // Convert bytes to 16-bit samples (big-endian)
-            let num_samples = len / 2; // 2 bytes per 16-bit sample
-
-            // Prevent buffer overflow - max 256K samples (512KB)
-            const MAX_BUFFER_SAMPLES: usize = 256 * 1024;
-            let available_space = MAX_BUFFER_SAMPLES.saturating_sub(self.audio_buffer.len());
-
-            if available_space == 0 {
-                // Buffer is full - set full flag and skip transfer
-                self.status |= AI_STATUS_FULL;
-                self.status &= !AI_STATUS_DMA_BUSY;
-                log(LogCategory::PPU, LogLevel::Warn, || {
-                    "N64 AI: Audio buffer full, dropping samples".to_string()
-                });
-                return;
-            }
-
-            let samples_to_transfer = num_samples.min(available_space);
-
-            for i in 0..samples_to_transfer {
-                let byte_offset = addr + (i * 2);
-                if byte_offset + 1 < rdram.len() {
-                    let sample = i16::from_be_bytes([rdram[byte_offset], rdram[byte_offset + 1]]);
-                    self.audio_buffer.push(sample);
+    pub fn write_register(&mut self, offset: u32, value: u32) {
+        match (offset >> 2) & 7 {
+            0 => {
+                if self.dma_count < 2 {
+                    self.dma_address[self.dma_count as usize] = value & 0xFF_FFF8;
                 }
             }
-
-            // Set full flag if buffer is near capacity
-            if self.audio_buffer.len() >= MAX_BUFFER_SAMPLES - 1024 {
-                self.status |= AI_STATUS_FULL;
+            1 => {
+                if self.dma_count < 2 {
+                    if self.dma_count == 0 {
+                        self.irq = true;
+                    }
+                    self.dma_length[self.dma_count as usize] = value & 0x3_FFF8;
+                    self.dma_count += 1;
+                }
             }
-
-            log(LogCategory::PPU, LogLevel::Debug, || {
-                format!(
-                    "N64 AI: Transferred {} samples ({} bytes) from RDRAM 0x{:08X}",
-                    samples_to_transfer, len, addr
-                )
-            });
-        } else {
-            log(LogCategory::PPU, LogLevel::Warn, || {
-                format!(
-                    "N64 AI: DMA address out of bounds: addr=0x{:08X}, len={}",
-                    addr, len
-                )
-            });
+            2 => self.dma_enable = value & 1 != 0,
+            3 => self.irq = false,
+            4 => {
+                self.dac_rate = value & 0x3FFF;
+                self.set_frequency(VIDEO_CLOCK / (self.dac_rate as u64 + 1));
+            }
+            5 => self.bit_rate = value & 0xF,
+            _ => {}
         }
-
-        // Clear busy flag and set completion
-        self.status &= !AI_STATUS_DMA_BUSY;
-        self.dma_complete_pending = true;
     }
 
-    /// Calculate sample rate from DAC rate register
-    /// CPU frequency is ~93.75 MHz, DAC rate divides this
-    fn calculate_sample_rate(&self) -> u32 {
-        if self.dacrate == 0 {
-            return 44100; // Default
+    /// Interrupt requested by a register write (buffer pushed into an
+    /// empty FIFO).
+    pub fn take_irq(&mut self) -> bool {
+        std::mem::take(&mut self.irq)
+    }
+
+    /// Advance by `cycles` CPU cycles. Returns true when the AI interrupt
+    /// should be raised.
+    pub fn tick(&mut self, cycles: u32, rdram: &[u8]) -> bool {
+        let mut raise = self.take_irq();
+        // `tick` is called with a few cycles at a time, so running the DAC
+        // clock before the output clock keeps the hold error negligible.
+        self.dac_phase += cycles as u64;
+        while self.dac_phase >= self.dac_period {
+            self.dac_phase -= self.dac_period;
+            raise |= self.sample(rdram);
         }
-
-        // N64 CPU frequency: 93750000 Hz
-        // Sample rate = CPU freq / (dacrate + 1)
-        const CPU_FREQ: u32 = 93750000;
-        CPU_FREQ / (self.dacrate + 1)
-    }
-
-    /// Get audio samples for playback
-    /// Returns up to `count` stereo samples and removes them from the buffer
-    #[allow(dead_code)] // Public API for future audio output
-    pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
-        let available = self.audio_buffer.len();
-        let to_take = count.min(available);
-
-        // Take samples from the front of the buffer
-        let samples: Vec<i16> = self.audio_buffer.drain(..to_take).collect();
-
-        // Update buffer status
-        if self.audio_buffer.len() < 1024 {
-            self.status &= !AI_STATUS_FULL;
+        self.out_phase += cycles as u64 * OUTPUT_RATE;
+        while self.out_phase >= CPU_CLOCK {
+            self.out_phase -= CPU_CLOCK;
+            if self.output.len() < MAX_BUFFERED_FRAMES * 2 {
+                self.output.push_back(self.left);
+                self.output.push_back(self.right);
+            }
         }
-
-        samples
+        raise
     }
 
-    /// Check if AI interrupt is pending
-    pub fn is_interrupt_pending(&self) -> bool {
-        self.dma_complete_pending
+    /// One DAC sample (ares `AI::sample`). Returns true on buffer switch.
+    fn sample(&mut self, rdram: &[u8]) -> bool {
+        let mut raise = false;
+        if self.dma_count > 0 && self.dma_length[0] > 0 && self.dma_enable {
+            if self.dma_address_carry {
+                let hi = ((self.dma_address[0] >> 13) + 1) & 0x7FF;
+                self.dma_address[0] = (self.dma_address[0] & 0x1FFF) | (hi << 13);
+            }
+            let a = (self.dma_address[0] as usize) & (rdram.len() - 1) & !3;
+            self.left = i16::from_be_bytes([rdram[a], rdram[a + 1]]);
+            self.right = i16::from_be_bytes([rdram[a + 2], rdram[a + 3]]);
+            let lo = ((self.dma_address[0] & 0x1FFF) + 4) & 0x1FFF;
+            self.dma_address[0] = (self.dma_address[0] & !0x1FFF) | lo;
+            self.dma_address_carry = lo == 0;
+            self.dma_length[0] -= 4;
+        }
+        if self.dma_count > 0 && self.dma_length[0] == 0 {
+            self.dma_count -= 1;
+            if self.dma_count > 0 {
+                self.dma_address[0] = self.dma_address[1];
+                self.dma_length[0] = self.dma_length[1];
+                raise = true;
+            }
+        }
+        raise
     }
 
-    /// Clear AI interrupt
-    #[allow(dead_code)] // Public API for interrupt handling
-    pub fn clear_interrupt(&mut self) {
-        self.dma_complete_pending = false;
+    /// Take up to `frames` stereo frames (interleaved L/R) at
+    /// [`OUTPUT_RATE`]. Always returns `frames * 2` samples; an underrun is
+    /// padded with the last DAC value.
+    pub fn get_audio_samples(&mut self, frames: usize) -> Vec<i16> {
+        let mut out = Vec::with_capacity(frames * 2);
+        let n = (frames * 2).min(self.output.len()) & !1;
+        out.extend(self.output.drain(..n));
+        while out.len() < frames * 2 {
+            out.push(self.left);
+            out.push(self.right);
+        }
+        out
     }
 
-    /// Get current sample rate
-    #[allow(dead_code)] // Public API for audio configuration
-    pub fn get_sample_rate(&self) -> u32 {
-        self.calculate_sample_rate()
-    }
-
-    /// Get number of buffered samples
-    #[allow(dead_code)] // Public API for buffer monitoring
-    pub fn buffered_samples(&self) -> usize {
-        self.audio_buffer.len()
+    /// Buffered output frames.
+    #[allow(dead_code)]
+    pub fn buffered_frames(&self) -> usize {
+        self.output.len() / 2
     }
 }
 
@@ -317,77 +211,83 @@ impl Default for AudioInterface {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_ai_creation() {
-        let ai = AudioInterface::new();
-        assert_eq!(ai.dram_addr, 0);
-        assert_eq!(ai.len, 0);
-        assert_eq!(ai.status, 0);
+    fn ram_with_frames(frames: &[(i16, i16)], at: usize) -> Vec<u8> {
+        let mut ram = vec![0u8; 1 << 20];
+        for (i, &(l, r)) in frames.iter().enumerate() {
+            ram[at + i * 4..at + i * 4 + 2].copy_from_slice(&l.to_be_bytes());
+            ram[at + i * 4 + 2..at + i * 4 + 4].copy_from_slice(&r.to_be_bytes());
+        }
+        ram
     }
 
     #[test]
-    fn test_ai_reset() {
+    fn fifo_status_and_interrupts() {
+        let ram = ram_with_frames(&[(1, 2); 8], 0x1000);
         let mut ai = AudioInterface::new();
-        ai.dram_addr = 0x1000;
-        ai.len = 0x400;
-        ai.status = AI_STATUS_DMA_BUSY;
+        ai.write_register(0x08, 1);
+        assert_eq!(ai.read_register(0x0C) & 0xC000_0001, 0);
+        ai.write_register(0x00, 0x1000);
+        ai.write_register(0x04, 16);
+        assert!(ai.tick(0, &ram), "push into empty FIFO raises AI");
+        assert_eq!(ai.read_register(0x0C) >> 30, 0b01, "busy, not full");
+        ai.write_register(0x00, 0x1010);
+        ai.write_register(0x04, 16);
+        assert!(!ai.tick(0, &ram));
+        assert_eq!(ai.read_register(0x0C) >> 30, 0b11, "full");
+        assert_eq!(ai.read_register(0x04), 16);
+        // A third push while full is ignored.
+        ai.write_register(0x04, 8);
+        assert_eq!(ai.read_register(0x0C) >> 30, 0b11);
 
-        ai.reset();
-
-        assert_eq!(ai.dram_addr, 0);
-        assert_eq!(ai.len, 0);
-        assert_eq!(ai.status, 0);
+        // 4 samples drain the first buffer and start the second.
+        let p = ai.dac_period as u32;
+        let mut raised = false;
+        for _ in 0..4 {
+            raised |= ai.tick(p, &ram);
+        }
+        assert!(raised, "buffer switch raises AI");
+        assert_eq!(ai.read_register(0x0C) >> 30, 0b01);
+        assert_eq!(ai.read_register(0x04), 16);
+        for _ in 0..4 {
+            assert!(!ai.tick(p, &ram), "last buffer ending raises nothing");
+        }
+        assert_eq!(ai.read_register(0x0C) >> 30, 0);
     }
 
     #[test]
-    fn test_sample_rate_calculation() {
+    fn dacrate_sets_frequency() {
         let mut ai = AudioInterface::new();
-
-        // Test common sample rates
-        // 48000 Hz: 93750000 / 48000 = 1953.125 ≈ 1953
-        ai.dacrate = 1952; // (dacrate + 1) = 1953
-        let rate = ai.calculate_sample_rate();
-        assert!((47900..=48100).contains(&rate)); // Allow small rounding error
-
-        // 44100 Hz: 93750000 / 44100 = 2125.85 ≈ 2126
-        ai.dacrate = 2125; // (dacrate + 1) = 2126
-        let rate = ai.calculate_sample_rate();
-        assert!((44000..=44200).contains(&rate)); // Allow small rounding error
+        // libultra: dacrate = VI clock / freq - 1 (32 kHz)
+        ai.write_register(0x10, (VIDEO_CLOCK / 32_000 - 1) as u32);
+        let f = ai.get_sample_rate();
+        assert!((31_900..=32_100).contains(&f), "{}", f);
     }
 
     #[test]
-    fn test_audio_dma_transfer() {
+    fn output_is_resampled_stereo() {
+        let frames: Vec<(i16, i16)> = (0..64).map(|i| (i * 10, -i * 10)).collect();
+        let ram = ram_with_frames(&frames, 0x2000);
         let mut ai = AudioInterface::new();
-        let mut rdram = vec![0u8; 0x400000]; // 4MB
-
-        // Write test samples to RDRAM (16-bit big-endian)
-        rdram[0x1000] = 0x12;
-        rdram[0x1001] = 0x34;
-        rdram[0x1002] = 0x56;
-        rdram[0x1003] = 0x78;
-
-        // Set up DMA transfer
-        ai.dram_addr = 0x1000;
-        ai.len = 4; // 4 bytes = 2 samples
-        ai.transfer_audio_dma(&rdram);
-
-        // Check samples were transferred
-        assert_eq!(ai.audio_buffer.len(), 2);
-        assert_eq!(ai.audio_buffer[0], 0x1234i16);
-        assert_eq!(ai.audio_buffer[1], 0x5678i16);
-        assert!(ai.is_interrupt_pending());
-    }
-
-    #[test]
-    fn test_get_audio_samples() {
-        let mut ai = AudioInterface::new();
-        ai.audio_buffer = vec![100, 200, 300, 400, 500];
-
-        let samples = ai.get_audio_samples(3);
-
-        assert_eq!(samples.len(), 3);
-        assert_eq!(samples, vec![100, 200, 300]);
-        assert_eq!(ai.audio_buffer.len(), 2);
-        assert_eq!(ai.audio_buffer, vec![400, 500]);
+        ai.write_register(0x10, (VIDEO_CLOCK / 22_050 - 1) as u32);
+        ai.write_register(0x08, 1);
+        ai.write_register(0x00, 0x2000);
+        ai.write_register(0x04, 64 * 4);
+        // 3.2 ms in small steps: plays all 64 frames (~2.9 ms at 22 kHz).
+        for _ in 0..3000 {
+            ai.tick(100, &ram);
+        }
+        let n = ai.buffered_frames();
+        assert_eq!(
+            n,
+            (300_000 * OUTPUT_RATE / CPU_CLOCK) as usize,
+            "44.1 kHz output"
+        );
+        let out = ai.get_audio_samples(n);
+        assert_eq!(out.len(), n * 2);
+        assert!(out.chunks(2).all(|c| c[0] == -c[1]), "channels stay paired");
+        assert!(out.windows(2).step_by(2).all(|w| w[0] >= 0));
+        assert_eq!(out[out.len() - 2], 630, "holds the last sample");
+        // Underrun pads with the held value.
+        assert_eq!(ai.get_audio_samples(2), vec![630, -630, 630, -630]);
     }
 }

@@ -23,7 +23,7 @@ This emulator supports 16 different retro gaming systems. **NES and SMS emulatio
 | **SG-1000** | ⚠️ Experimental | Z80 CPU, TMS9918A VDP, SN76489 PSG | Audio output, test ROM | Development/testing |
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, SPC700+DSP audio | Some enhancement chips | Playing most games with audio |
-| **N64** | 🚧 In Development | 3D rendering, CPU | Full graphics, audio, games | Development/testing |
+| **N64** | 🚧 In Development | CPU, RSP, pixel-accurate RDP, audio | Speed, game compatibility | Development/testing |
 | **PS1** | 🚧 In Development | MIPS R3000A CPU, GPU (2D/3D), DMA, timers | Audio, CD-ROM, save states | Development/testing |
 | **PC/DOS** | 🧪 Experimental | Multi-slot mounts, disk controller, custom BIOS, CGA/EGA/VGA | Full disk I/O, boot | Development/testing |
 
@@ -638,7 +638,7 @@ For N64 games, the standard controller mappings apply with these button equivale
 - **RSP**: Low-level emulation (scalar + vector unit, SP DMA, DPC command interface)
   - Runs game microcode directly; passes the RSP/SP part of n64-systemtest
   - Single-step mode not implemented
-- **Audio**: Audio interface implemented; audio microcode runs on the RSP but is untested with real games
+- **Audio**: Audio Interface modelled after hardware (DMA FIFO, DAC timing); audio microcode runs on the RSP (verified with Donkey Kong 64)
 - **Save System**: EEPROM and Flash RAM supported; no Controller Pak
 - **Input**: Controller infrastructure complete, needs frontend integration
   - All 14 buttons defined and working (A, B, Z, Start, D-pad, L, R, C-buttons)
@@ -651,7 +651,7 @@ For N64 games, the standard controller mappings apply with these button equivale
   - Overflow traps not implemented (uses wrapping arithmetic)
   - Memory alignment not validated (assumes proper alignment)
   - Cache is direct-mapped only (no full coherency)
-- **Status**: CPU (VR4300), RSP and RDP are low-level emulated and pass all of n64-systemtest (except the separate CPU timing builds). Donkey Kong 64 plays its intro (logos and the DK Rap); audio stops after a few seconds because the Audio Interface is still a simplified model.
+- **Status**: CPU (VR4300), RSP and RDP are low-level emulated and pass all of n64-systemtest (except the separate CPU timing builds). Donkey Kong 64 plays its intro (logos and the DK Rap) with sound.
 
 ### PS1 (Sony PlayStation)
 

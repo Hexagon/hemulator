@@ -137,6 +137,9 @@ impl N64Bus {
     /// `MI_INTR_SI` exactly once when it reaches zero.  Should be called once
     /// per CPU instruction from the main execution loop.
     pub fn tick_si(&mut self, cycles: u32) {
+        if self.ai.tick(cycles, &self.rdram) {
+            self.mi.set_interrupt(crate::mi::MI_INTR_AI);
+        }
         if self.pi.tick(cycles) {
             self.mi.set_interrupt(crate::mi::MI_INTR_PI);
         }
@@ -973,19 +976,14 @@ impl N64Bus {
             // AI registers (0x04500000 - 0x04500017)
             0x0450_0000..=0x0450_0017 => {
                 let offset = phys_addr & 0x1F;
-                self.ai.write_register(offset, val, &self.rdram);
-
-                // Writing to AI_STATUS (0x0C) clears AI interrupt
+                self.ai.write_register(offset, val);
+                // Writing AI_STATUS acknowledges the interrupt.
                 if offset == 0x0C {
                     self.mi.clear_interrupt(crate::mi::MI_INTR_AI);
                 }
-
-                // Check if AI interrupt is pending (from DMA completion)
-                if self.ai.is_interrupt_pending() {
+                // Pushing a buffer into an empty FIFO raises AI at once.
+                if self.ai.take_irq() {
                     self.mi.set_interrupt(crate::mi::MI_INTR_AI);
-                    log(LogCategory::Interrupts, LogLevel::Info, || {
-                        "N64 Bus: AI interrupt triggered".to_string()
-                    });
                 }
             }
             // PI registers (0x04600000 - 0x046FFFFF)
