@@ -26,7 +26,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **SG-1000** | ⚠️ Experimental | Z80 CPU, TMS9918A VDP, SN76489 PSG | Audio output, test ROM | Development/testing |
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
-| **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad); n64-systemtest 3721/3721; Donkey Kong 64 intro and menus | Full speed, game compatibility, Controller/Rumble Pak | Development/testing |
+| **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; n64-systemtest 3721/3721; Donkey Kong 64 intro and menus | Full speed, game compatibility, Rumble/Transfer Pak | Development/testing |
 | **PS1** | 🚧 In Development | MIPS R3000A CPU, GPU (2D/3D), DMA, timers | Audio, CD-ROM, save states | Development/testing |
 | **PC/DOS** | 🚧 In Development | 8086–80386 CPU (protected mode, paging), CGA/EGA/VGA, serial mouse, floppy controller; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound, ATA controller | Running DOS, Windows 3.1, early Linux |
 
@@ -632,7 +632,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
   - Runs game microcode directly; passes the RSP/SP part of n64-systemtest
   - Single-step mode not implemented
 - **Audio**: Audio Interface modelled after hardware (DMA FIFO, DAC timing); audio microcode runs on the RSP (verified with Donkey Kong 64)
-- **Save System**: EEPROM and Flash RAM supported; no Controller Pak
+- **Save System**: EEPROM, SRAM, Flash RAM and Controller Pak (controller 1). Controller Pak saves are stored per game in `saves/<rom hash>/controller_pak1.mpk`; a `.mpk` file can also be mounted in the Controller Pak slot. No Rumble Pak or Transfer Pak
 - **Input**: Standard controller with all buttons and analog stick; Rumble Pak and Transfer Pak not emulated
 - **Memory**: TLB and RDRAM/RI modelled; caches not cycle-accurate
 - **Timing**: Frame-based implementation (50,000 cycles/frame vs hardware's 1,562,500) - not cycle-accurate

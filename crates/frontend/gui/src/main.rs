@@ -2351,6 +2351,81 @@ fn create_disk_from_cli(format: &str) -> Result<(Vec<u8>, String), String> {
     Ok((disk, format!("{} {} MB hard disk", kind, mb)))
 }
 
+/// Attach the per-game Controller Pak image (`saves/<rom hash>/controller_pak1.mpk`)
+/// to a running N64 system and persist what the game writes to it.
+///
+/// The pak is a writable mount point, so it is also saved by
+/// [`flush_disk_images`] on exit and before the system is replaced; this
+/// additionally flushes it every [`N64_PAK_FLUSH_INTERVAL`] while running.
+fn sync_n64_controller_pak(
+    sys: &mut EmulatorSystem,
+    rom_hash: Option<&str>,
+    runtime_state: &mut RuntimeState,
+    last_flush: &mut Instant,
+) -> Vec<String> {
+    use emu_n64::CONTROLLER_PAK1_MOUNT as PAK;
+    let mut log = Vec::new();
+    let EmulatorSystem::N64(n64) = sys else {
+        return log;
+    };
+    let Some(hash) = rom_hash else {
+        return log;
+    };
+    if !n64.is_mounted("Cartridge") {
+        return log;
+    }
+    if n64.controller_pak_tag() != Some(hash) {
+        // Same system, another game: save the previous game's pak first.
+        if n64.controller_pak_tag().is_some() {
+            log.extend(flush_disk_images(sys, runtime_state, Some(PAK)));
+        }
+        let EmulatorSystem::N64(n64) = sys else {
+            return log;
+        };
+        let path = GameSaves::saves_dir()
+            .join(hash)
+            .join("controller_pak1.mpk");
+        let image = match fs::read(&path) {
+            Ok(data) if data.len() == emu_n64::CONTROLLER_PAK_SIZE => data,
+            Ok(_) => {
+                log.push(format!(
+                    "Ignoring {}: not a 32 KB Controller Pak image",
+                    path.display()
+                ));
+                return log;
+            }
+            Err(_) => {
+                let blank = emu_n64::ControllerPak::formatted().image().to_vec();
+                let written = path
+                    .parent()
+                    .map(fs::create_dir_all)
+                    .unwrap_or(Ok(()))
+                    .and_then(|_| fs::write(&path, &blank));
+                if let Err(e) = written {
+                    log.push(format!("Failed to create {}: {}", path.display(), e));
+                }
+                blank
+            }
+        };
+        if let Err(e) = n64.mount(PAK, &image) {
+            log.push(format!("Failed to insert Controller Pak: {}", e));
+            return log;
+        }
+        n64.set_controller_pak_tag(Some(hash.to_string()));
+        runtime_state.set_mount(PAK.to_string(), path.to_string_lossy().into_owned());
+        log.push(format!("Controller Pak: {}", path.display()));
+        *last_flush = Instant::now();
+    }
+    if last_flush.elapsed() >= N64_PAK_FLUSH_INTERVAL {
+        *last_flush = Instant::now();
+        log.extend(flush_disk_images(sys, runtime_state, Some(PAK)));
+    }
+    log
+}
+
+/// How often a running N64 game's Controller Pak writes are saved to disk.
+const N64_PAK_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
+
 fn flush_disk_images(
     sys: &mut EmulatorSystem,
     runtime_state: &RuntimeState,
@@ -4577,6 +4652,7 @@ fn main() {
     // so cap it to ~30 Hz.
     const INSPECTOR_REFRESH_INTERVAL: Duration = Duration::from_millis(33);
     let mut last_inspector_refresh: Option<Instant> = None;
+    let mut last_pak_flush = Instant::now();
 
     // Main event loop with egui
     loop {
@@ -4620,6 +4696,16 @@ fn main() {
                         .set_error(format!("Failed to create N64 system: {}", e));
                 }
             }
+        }
+
+        // N64: attach the game's Controller Pak and persist pak writes
+        for line in sync_n64_controller_pak(
+            &mut sys,
+            rom_hash.as_deref(),
+            &mut runtime_state,
+            &mut last_pak_flush,
+        ) {
+            egui_app.tab_manager.add_log(line);
         }
 
         // Detect transition: ROM has just been loaded or unloaded this frame

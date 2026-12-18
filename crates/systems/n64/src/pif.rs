@@ -57,7 +57,7 @@
 //! This is a simplified PIF implementation:
 //! - Basic controller communication (buttons and analog stick)
 //! - EEPROM support with persistence
-//! - No memory card support (yet)
+//! - Controller accessory slot (Controller Pak) via [`crate::accessory`]
 //! - Minimal boot ROM (just enough to start games)
 
 /// N64 controller button flags
@@ -172,53 +172,7 @@ pub enum EepromType {
     Eeprom16K,
 }
 
-/// N64 controller pak (mempak) capacity in bytes: 32 KB
-const MEMPAK_SIZE: usize = 32 * 1024;
-
-/// CRC-8 for N64 controller pak data verification (polynomial 0x85)
-///
-/// Reference: N64 controller pak protocol documentation
-fn pak_data_crc(data: &[u8]) -> u8 {
-    let mut crc: u8 = 0;
-    for &byte in data {
-        for bit in (0..8).rev() {
-            let xorbit = ((crc >> 7) ^ ((byte >> bit) & 1)) & 1;
-            crc <<= 1;
-            if xorbit != 0 {
-                crc ^= 0x85;
-            }
-        }
-    }
-    // Final 8 flush bits
-    for _ in 0..8 {
-        let xorbit = (crc >> 7) & 1;
-        crc <<= 1;
-        if xorbit != 0 {
-            crc ^= 0x85;
-        }
-    }
-    crc
-}
-
-/// Decode a 2-byte mempak address/CRC pair into a byte offset of a 32-byte block
-/// within the 32 KB controller pak.
-///
-/// The N64 controller pak protocol encodes the target 32-byte block address and
-/// a 5-bit CRC across two bytes:
-///   addr_hi (byte 3): upper 8 bits of the encoded value
-///   addr_lo (byte 4): upper 3 bits are the next address bits, lower 5 bits are CRC
-///
-/// Taken together, the 16 encoded bits form a value whose upper 11 bits select a
-/// 32-byte block and whose lower 5 bits are CRC. This helper masks off the lower
-/// 5 CRC bits, combines the remaining address bits, and returns the resulting
-/// byte offset within the 32 KB mempak address space (0x0000–0x7FE0), aligned to
-/// a 32-byte boundary.
-fn decode_pak_address(addr_hi: u8, addr_lo: u8) -> usize {
-    // Strip lower 5 CRC bits and combine to form block-aligned byte address
-    let raw = ((addr_hi as usize) << 8) | ((addr_lo as usize) & 0xE0);
-    // Mask to 32 KB address space and keep alignment to 32-byte block boundary
-    raw & 0x7FE0
-}
+use crate::accessory::{address_crc, data_crc, Accessory, ControllerPak};
 
 pub struct Pif {
     /// PIF RAM (2KB)
@@ -246,14 +200,13 @@ pub struct Pif {
     #[allow(dead_code)] // Reserved for future multi-byte EEPROM transfers
     eeprom_block: u8,
 
-    /// Controller pak (mempak) data for each of the 4 controller slots.
-    /// Each slot is 32 KB; initialised to all-0x00 (blank formatted state).
-    /// Index 0 = controller 1, etc.
-    mempak_data: [Vec<u8>; 4],
+    /// Accessory plugged into each controller's expansion slot (index 0 =
+    /// controller 1). Controller 1 has a Controller Pak by default.
+    paks: [Option<Accessory>; 4],
 
-    /// Whether a controller pak is inserted in each controller slot.
-    /// When `true` the controller-info response reports pak present (status 0x01).
-    mempak_enabled: [bool; 4],
+    /// Set when an accessory was inserted or removed; the next controller
+    /// status reports "pak changed" (0x03) and pak transfers fail until then.
+    pak_detect_latched: [bool; 4],
 
     /// Whether a controller is plugged into each of the 4 ports. An empty
     /// port does not answer joybus commands (the PIF flags "no device").
@@ -281,16 +234,13 @@ impl Pif {
             eeprom_type: EepromType::None,
             eeprom_data: Vec::new(),
             eeprom_block: 0,
-            // Initialise all four mempak slots as blank 32 KB images.
-            // The first controller slot has a pak inserted by default so that
-            // games which save to the mempak will find one available.
-            mempak_data: [
-                vec![0x00; MEMPAK_SIZE],
-                vec![0x00; MEMPAK_SIZE],
-                vec![0x00; MEMPAK_SIZE],
-                vec![0x00; MEMPAK_SIZE],
+            paks: [
+                Some(Accessory::ControllerPak(ControllerPak::formatted())),
+                None,
+                None,
+                None,
             ],
-            mempak_enabled: [true, false, false, false],
+            pak_detect_latched: [true, false, false, false],
             controller_connected: [true, false, false, false],
             joy_address: [None; 5],
             joy_reset: [false; 5],
@@ -579,11 +529,12 @@ impl Pif {
             0x00 | 0xFF if r >= 3 => {
                 self.ram[resp] = 0x05;
                 self.ram[resp + 1] = 0x00;
-                self.ram[resp + 2] = if self.mempak_enabled[channel] {
-                    0x01
-                } else {
-                    0x02
+                self.ram[resp + 2] = match (&self.paks[channel], self.pak_detect_latched[channel]) {
+                    (Some(_), true) => 0x03,  // pak inserted since last status
+                    (Some(_), false) => 0x01, // pak present
+                    (None, _) => 0x02,        // no pak
                 };
+                self.pak_detect_latched[channel] = false;
                 (true, false)
             }
             0x01 if r >= 4 => {
@@ -591,18 +542,12 @@ impl Pif {
                 self.write_controller_state(resp, &state);
                 (true, r > 4)
             }
-            // TODO: Only the Controller Pak is modelled in the accessory slot;
-            // Rumble Pak / Transfer Pak are not (see TODO.md)
-            0x02 if t >= 3 && r >= 33 => {
-                let addr = decode_pak_address(self.ram[data_start + 1], self.ram[data_start + 2]);
-                self.read_mempak_block(channel, addr, resp);
+            0x02 if t >= 3 && r >= 1 => {
+                self.pak_read(channel, r, data_start, resp);
                 (true, false)
             }
-            0x03 if t >= 35 && r >= 1 => {
-                let addr = decode_pak_address(self.ram[data_start + 1], self.ram[data_start + 2]);
-                let mut buf = [0u8; 32];
-                buf.copy_from_slice(&self.ram[data_start + 3..data_start + 35]);
-                self.write_mempak_block(channel, addr, &buf, resp);
+            0x03 if t >= 4 && r >= 1 => {
+                self.pak_write(channel, t, data_start, resp);
                 (true, false)
             }
             _ => {
@@ -665,115 +610,111 @@ impl Pif {
     }
 
     // -----------------------------------------------------------------------
-    // Controller pak (mempak) helpers
+    // Accessory slot (Controller Pak, ...) transfers
     // -----------------------------------------------------------------------
 
-    /// Read 32 bytes from a mempak slot and write them (+ CRC-8) to PIF RAM.
-    fn read_mempak_block(&mut self, channel: usize, byte_addr: usize, resp: usize) {
-        use emu_core::logging::{log, LogCategory, LogLevel};
+    /// Decode the aligned address of a pak command and check its CRC-5.
+    /// Returns `None` when no accessory can answer (no pak, detect latched
+    /// or bad address CRC).
+    fn pak_address(&self, channel: usize, data_start: usize) -> (u16, bool) {
+        let hi = self.ram[data_start + 1];
+        let lo = self.ram[data_start + 2];
+        let address = (u16::from(hi) << 8 | u16::from(lo)) & !0x1F;
+        let ok = self.paks[channel].is_some()
+            && !self.pak_detect_latched[channel]
+            && address_crc(address) == lo & 0x1F;
+        (address, ok)
+    }
 
-        if !self.mempak_enabled[channel] {
-            // No pak: return 32 bytes of 0xFF and a CRC of 0
-            for i in 0..32 {
-                if resp + i < 0x800 {
-                    self.ram[resp + i] = 0xFF;
-                }
-            }
-            if resp + 32 < 0x800 {
-                self.ram[resp + 32] = 0x00;
-            }
-            return;
-        }
-
-        let pak = &self.mempak_data[channel];
-        let mut data = [0u8; 32];
-        for (i, byte) in data.iter_mut().enumerate() {
-            let src = byte_addr + i;
-            *byte = if src < pak.len() { pak[src] } else { 0xFF };
-        }
-
-        log(LogCategory::PPU, LogLevel::Debug, || {
-            format!("PIF: Mempak read ch={} addr=0x{:04X}", channel, byte_addr)
-        });
-
-        // Write 32 data bytes then the CRC
-        for (i, &byte) in data.iter().enumerate() {
-            if resp + i < 0x800 {
-                self.ram[resp + i] = byte;
+    /// Joybus 0x02: read 32 bytes from the accessory + data CRC.
+    fn pak_read(&mut self, channel: usize, r: usize, data_start: usize, resp: usize) {
+        let (address, ok) = self.pak_address(channel, data_start);
+        let mut buf = [0u8; 32];
+        let len = r.min(32);
+        if ok {
+            if let Some(pak) = self.paks[channel].as_mut() {
+                pak.read(address, &mut buf[..len]);
             }
         }
-        let crc = pak_data_crc(&data);
-        if resp + 32 < 0x800 {
-            self.ram[resp + 32] = crc;
+        self.ram[resp..resp + len].copy_from_slice(&buf[..len]);
+        if r >= 33 {
+            let crc = data_crc(&buf);
+            self.ram[resp + 32] = if ok { crc } else { crc ^ 0xFF };
         }
     }
 
-    /// Write 32 bytes to a mempak slot and store the data CRC in PIF RAM.
-    fn write_mempak_block(
-        &mut self,
-        channel: usize,
-        byte_addr: usize,
-        data: &[u8; 32],
-        resp: usize,
-    ) {
-        use emu_core::logging::{log, LogCategory, LogLevel};
-
-        if !self.mempak_enabled[channel] {
-            if resp < 0x800 {
-                self.ram[resp] = 0x00;
-            }
-            return;
-        }
-
-        log(LogCategory::PPU, LogLevel::Debug, || {
-            format!("PIF: Mempak write ch={} addr=0x{:04X}", channel, byte_addr)
-        });
-
-        let pak = &mut self.mempak_data[channel];
-        for (i, &byte) in data.iter().enumerate() {
-            let dst = byte_addr + i;
-            if dst < pak.len() {
-                pak[dst] = byte;
+    /// Joybus 0x03: write up to 32 bytes to the accessory, answer data CRC.
+    fn pak_write(&mut self, channel: usize, t: usize, data_start: usize, resp: usize) {
+        let (address, ok) = self.pak_address(channel, data_start);
+        let len = (t - 3).min(32);
+        let mut buf = [0u8; 32];
+        buf[..len].copy_from_slice(&self.ram[data_start + 3..data_start + 3 + len]);
+        if ok {
+            if let Some(pak) = self.paks[channel].as_mut() {
+                pak.write(address, &buf[..len]);
             }
         }
+        let crc = if len == 32 { data_crc(&buf) } else { 0 };
+        self.ram[resp] = if ok { crc } else { crc ^ 0xFF };
+    }
 
-        // Return data CRC as the status/response byte
-        let crc = pak_data_crc(data);
-        if resp < 0x800 {
-            self.ram[resp] = crc;
+    /// The accessory in a controller slot, if any.
+    pub fn pak(&self, channel: usize) -> Option<&Accessory> {
+        self.paks.get(channel).and_then(|p| p.as_ref())
+    }
+
+    /// Insert (or with `None` remove) an accessory in a controller slot.
+    pub fn set_pak(&mut self, channel: usize, pak: Option<Accessory>) {
+        if channel < 4 {
+            self.paks[channel] = pak;
+            self.pak_detect_latched[channel] = true;
         }
     }
 
-    /// Return the mempak data for a controller slot (for persistence).
+    /// Controller Pak in a slot, if that slot holds one.
+    pub fn controller_pak(&self, channel: usize) -> Option<&ControllerPak> {
+        match self.pak(channel) {
+            Some(Accessory::ControllerPak(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// Mutable Controller Pak in a slot, if that slot holds one.
+    pub fn controller_pak_mut(&mut self, channel: usize) -> Option<&mut ControllerPak> {
+        match self.paks.get_mut(channel) {
+            Some(Some(Accessory::ControllerPak(p))) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// Return the Controller Pak image of a slot (for persistence).
     pub fn save_mempak(&self, channel: usize) -> Option<Vec<u8>> {
-        if channel < 4 && self.mempak_enabled[channel] {
-            Some(self.mempak_data[channel].clone())
-        } else {
-            None
-        }
+        self.controller_pak(channel).map(|p| p.image().to_vec())
     }
 
-    /// Load previously persisted mempak data into a controller slot.
+    /// Insert a Controller Pak with a previously persisted image.
     pub fn load_mempak(&mut self, channel: usize, data: Vec<u8>) -> Result<(), String> {
         if channel >= 4 {
-            return Err(format!("Invalid mempak channel: {}", channel));
+            return Err(format!("Invalid controller pak channel: {}", channel));
         }
-        if data.len() != MEMPAK_SIZE {
-            return Err(format!(
-                "Mempak data size mismatch: expected {} bytes, got {}",
-                MEMPAK_SIZE,
-                data.len()
-            ));
-        }
-        self.mempak_enabled[channel] = true;
-        self.mempak_data[channel] = data;
+        let pak = ControllerPak::from_image(&data)?;
+        self.set_pak(channel, Some(Accessory::ControllerPak(pak)));
         Ok(())
     }
 
-    /// Enable or disable a controller pak slot.
+    /// Insert a freshly formatted Controller Pak, or remove the accessory.
+    /// Enabling a slot that already holds a Controller Pak keeps its data.
     pub fn set_mempak_enabled(&mut self, channel: usize, enabled: bool) {
-        if channel < 4 {
-            self.mempak_enabled[channel] = enabled;
+        if channel >= 4 {
+            return;
+        }
+        if !enabled {
+            self.set_pak(channel, None);
+        } else if self.controller_pak(channel).is_none() {
+            self.set_pak(
+                channel,
+                Some(Accessory::ControllerPak(ControllerPak::formatted())),
+            );
         }
     }
 
@@ -946,6 +887,7 @@ fn crc32(data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accessory::CONTROLLER_PAK_SIZE;
 
     /// Run the joybus command list as an SI write DMA would (command bit 0).
     fn exec(pif: &mut Pif) {
@@ -1352,106 +1294,155 @@ mod tests {
     // Controller pak (mempak) tests
     // -----------------------------------------------------------------------
 
+    /// Encode a pak address as libultra does: aligned address | CRC-5.
+    fn pak_addr(addr: u16) -> (u8, u8) {
+        let a = addr & !0x1F;
+        let v = a | address_crc(a) as u16;
+        ((v >> 8) as u8, v as u8)
+    }
+
+    /// Run one status query so the "pak inserted" latch is cleared.
+    fn clear_latch(pif: &mut Pif) {
+        pif.write_ram(0x7C0, 1);
+        pif.write_ram(0x7C1, 3);
+        pif.write_ram(0x7C2, 0x00);
+        pif.write_ram(0x7C6, 0xFE);
+        exec(pif);
+    }
+
+    fn pak_write_cmd(pif: &mut Pif, addr: u16, data: &[u8; 32]) -> u8 {
+        let (hi, lo) = pak_addr(addr);
+        pif.write_ram(0x7C0, 35);
+        pif.write_ram(0x7C1, 1);
+        pif.write_ram(0x7C2, 0x03);
+        pif.write_ram(0x7C3, hi);
+        pif.write_ram(0x7C4, lo);
+        for (i, &b) in data.iter().enumerate() {
+            pif.write_ram(0x7C5 + i as u32, b);
+        }
+        pif.write_ram(0x7E6, 0xFE);
+        exec(pif);
+        pif.read_ram(0x7E5)
+    }
+
+    fn pak_read_cmd(pif: &mut Pif, addr: u16) -> ([u8; 32], u8) {
+        let (hi, lo) = pak_addr(addr);
+        pif.write_ram(0x7C0, 3);
+        pif.write_ram(0x7C1, 33);
+        pif.write_ram(0x7C2, 0x02);
+        pif.write_ram(0x7C3, hi);
+        pif.write_ram(0x7C4, lo);
+        pif.write_ram(0x7E6, 0xFE);
+        exec(pif);
+        let mut out = [0u8; 32];
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = pif.read_ram(0x7C5 + i as u32);
+        }
+        (out, pif.read_ram(0x7E5))
+    }
+
     #[test]
     fn test_mempak_default_state() {
         let pif = Pif::new();
-        // Slot 0 has a pak inserted by default; slots 1-3 do not
-        assert!(pif.mempak_enabled[0]);
-        assert!(!pif.mempak_enabled[1]);
-        assert!(!pif.mempak_enabled[2]);
-        assert!(!pif.mempak_enabled[3]);
-        // Slot 0 data is 32 KB of zeros
-        assert_eq!(pif.mempak_data[0].len(), MEMPAK_SIZE);
-        assert!(pif.mempak_data[0].iter().all(|&b| b == 0x00));
+        // Slot 0 has a formatted Controller Pak inserted by default
+        assert!(pif.controller_pak(0).is_some());
+        assert!(pif.pak(1).is_none());
+        assert!(pif.pak(2).is_none());
+        assert!(pif.pak(3).is_none());
+        assert_eq!(
+            pif.save_mempak(0).unwrap(),
+            ControllerPak::formatted().image()
+        );
     }
 
     #[test]
     fn test_mempak_read_write_round_trip() {
         let mut pif = Pif::new();
+        clear_latch(&mut pif);
 
-        // Write 32 bytes to mempak address 0x0020 using PIF command 0x03
-        // Channel 0: T=35 (1 cmd + 2 addr + 32 data), R=1 (crc byte)
-        // Layout in PIF RAM at 0x7C0:
-        //   [0x23, 0x01, 0x03, addr_hi, addr_lo, data[32]]
-        let addr: u16 = 0x0020; // block address
-        let addr_hi = (addr >> 8) as u8;
-        let addr_lo = (addr & 0xE0) as u8; // lower 5 bits would be CRC, set to 0
-
-        pif.write_ram(0x7C0, 35); // T=35
-        pif.write_ram(0x7C1, 1); // R=1
-        pif.write_ram(0x7C2, 0x03); // cmd write-pak
-        pif.write_ram(0x7C3, addr_hi);
-        pif.write_ram(0x7C4, addr_lo);
-        // Write test pattern
-        for i in 0u32..32 {
-            pif.write_ram(0x7C5 + i, (i + 1) as u8);
+        let mut data = [0u8; 32];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i + 1) as u8;
         }
-        // CRC written at response offset = 0x7C2 + 35 = 0x7E5
-        // (just verify no panic)
+        let crc = pak_write_cmd(&mut pif, 0x0320, &data);
+        assert_eq!(crc, data_crc(&data));
+        assert!(pif.controller_pak(0).unwrap().is_dirty());
 
-        // Now read back using command 0x02
-        // T=3 (cmd + addr_hi + addr_lo), R=33 (32 data + 1 crc)
-        pif.write_ram(0x7C0, 3); // T=3
-        pif.write_ram(0x7C1, 33); // R=33
-        pif.write_ram(0x7C2, 0x02); // cmd read-pak
-        pif.write_ram(0x7C3, addr_hi);
-        pif.write_ram(0x7C4, addr_lo);
-        // Response at 0x7C2 + 3 = 0x7C5
-        for i in 0u32..32 {
-            assert_eq!(
-                pif.read_ram(0x7C5 + i),
-                (i + 1) as u8,
-                "mempak byte {} mismatch",
-                i
-            );
-        }
+        let (out, crc) = pak_read_cmd(&mut pif, 0x0320);
+        assert_eq!(out, data);
+        assert_eq!(crc, data_crc(&data));
+        assert_eq!(&pif.save_mempak(0).unwrap()[0x320..0x340], &data);
+    }
+
+    #[test]
+    fn test_mempak_bad_address_crc_fails() {
+        let mut pif = Pif::new();
+        clear_latch(&mut pif);
+        pif.write_ram(0x7C0, 3);
+        pif.write_ram(0x7C1, 33);
+        pif.write_ram(0x7C2, 0x02);
+        pif.write_ram(0x7C3, 0x00);
+        pif.write_ram(0x7C4, 0x20 | 0x1F); // wrong CRC for 0x0020
+        exec(&mut pif);
+        // No data, inverted data CRC
+        assert_eq!(pif.read_ram(0x7E5), data_crc(&[0u8; 32]) ^ 0xFF);
+    }
+
+    #[test]
+    fn test_no_pak_reports_inverted_crc() {
+        let mut pif = Pif::new();
+        pif.set_mempak_enabled(0, false);
+        clear_latch(&mut pif);
+        assert_eq!(pif.read_ram(0x7C5), 0x02);
+        let (_, crc) = pak_read_cmd(&mut pif, 0x0000);
+        assert_eq!(crc, 0xFF);
+        let crc = pak_write_cmd(&mut pif, 0x8000, &[0xFE; 32]);
+        assert_eq!(crc, data_crc(&[0xFE; 32]) ^ 0xFF);
+    }
+
+    #[test]
+    fn test_mempak_is_not_a_rumble_pak() {
+        // libultra's osMotorInit probe: write 0xFE then 0x80 to 0x8000 and
+        // read it back; a Rumble Pak answers 0x80, a Controller Pak does not.
+        let mut pif = Pif::new();
+        clear_latch(&mut pif);
+        let before = pif.save_mempak(0).unwrap();
+        pak_write_cmd(&mut pif, 0x8000, &[0xFE; 32]);
+        pak_write_cmd(&mut pif, 0x8000, &[0x80; 32]);
+        let (out, _) = pak_read_cmd(&mut pif, 0x8000);
+        assert_ne!(out[31], 0x80);
+        assert_eq!(pif.save_mempak(0).unwrap(), before);
     }
 
     #[test]
     fn test_mempak_load_save() {
         let mut pif = Pif::new();
-
-        let pattern: Vec<u8> = (0..MEMPAK_SIZE).map(|i| (i & 0xFF) as u8).collect();
+        let pattern: Vec<u8> = (0..CONTROLLER_PAK_SIZE).map(|i| (i & 0xFF) as u8).collect();
         pif.load_mempak(0, pattern.clone()).unwrap();
-
-        let saved = pif.save_mempak(0).unwrap();
-        assert_eq!(saved, pattern);
+        assert_eq!(pif.save_mempak(0).unwrap(), pattern);
     }
 
     #[test]
     fn test_mempak_size_mismatch() {
         let mut pif = Pif::new();
-        // Wrong size
-        let result = pif.load_mempak(0, vec![0u8; 1024]);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_pak_data_crc_known_value() {
-        // All-zero 32-byte block → deterministic CRC
-        let zeros = [0u8; 32];
-        let crc = pak_data_crc(&zeros);
-        // Just confirm it's not 0 (the algorithm produces a non-trivial result)
-        // and is reproducible
-        assert_eq!(crc, pak_data_crc(&zeros));
+        assert!(pif.load_mempak(0, vec![0u8; 1024]).is_err());
     }
 
     #[test]
     fn test_controller_info_pak_status() {
         let mut pif = Pif::new();
 
-        // Query controller info (cmd 0x00): T=1, R=3
         pif.write_ram(0x7C0, 1); // T=1
         pif.write_ram(0x7C1, 3); // R=3
         pif.write_ram(0x7C2, 0x00); // cmd 0x00 (info)
         exec(&mut pif);
-        // Response at 0x7C3: [device_hi, device_lo, status]
-        assert_eq!(pif.read_ram(0x7C3), 0x05); // device type high
-        assert_eq!(pif.read_ram(0x7C4), 0x00); // device type low
-                                               // slot 0 has pak enabled by default → status = 0x01
+        assert_eq!(pif.read_ram(0x7C3), 0x05);
+        assert_eq!(pif.read_ram(0x7C4), 0x00);
+        // First status after power-on: pak inserted (latched)
+        assert_eq!(pif.read_ram(0x7C5), 0x03);
+        exec(&mut pif);
         assert_eq!(pif.read_ram(0x7C5), 0x01);
 
-        // Disable pak and re-query
         pif.set_mempak_enabled(0, false);
         exec(&mut pif);
         assert_eq!(pif.read_ram(0x7C5), 0x02); // no pak

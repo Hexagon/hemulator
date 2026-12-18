@@ -54,7 +54,8 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 - [ ] **RDP unsupported TMEM loads**: LOAD_* with mismatched texture-image/tile sizes, 4bpp images or non-RGBA 32-bit tiles are ignored (hardware produces garbage). — `crates/systems/n64/src/rdp/texture.rs`
 - [ ] **RDP chroma key**: SET_KEY_R/GB are stored but the key test is not applied in the blender. — `crates/systems/n64/src/rdp/raster.rs`
 - [ ] **VI filters**: VI scanout implements geometry/scaling/interlace but not anti-aliasing, divot, dither filter or gamma. — `crates/systems/n64/src/vi.rs`
-- [ ] **Rumble Pak / Transfer Pak**: Controller accessory slot only models the Controller Pak (mempak on port 1); Rumble Pak writes to 0x8000/0xC000 are not answered as a rumble device and no host rumble is sent. — `crates/systems/n64/src/pif.rs`
+- [ ] **Rumble Pak / Transfer Pak**: The accessory slot only has a Controller Pak variant; add `Accessory::RumblePak` (answer 0x80 at 0x8000, motor on writes to 0xC000, host rumble via SDL) and Transfer Pak. — `crates/systems/n64/src/accessory.rs`
+- [ ] **Controller Pak on controllers 2-4**: only controller 1 has a pak (one `ControllerPak1` mount point / save file); multi-bank (>32 KB) paks are not supported. — `crates/systems/n64/src/lib.rs`
 
 ### Low
 - [x] **Memory alignment validation**: Load/store instructions now raise `AddressError` exceptions (AdEL=4 on load, AdES=5 on store) on misaligned access. `CP0_BADVADDR` is set to the faulting address. (LH/SH = 2 B, LW/SW = 4 B, LD/SD = 8 B). — `crates/core/src/cpu_vr4300/`

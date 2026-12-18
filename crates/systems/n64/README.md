@@ -33,7 +33,7 @@ The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completel
 
 - ⏳ **RDP edge cases** - see TODO.md: 1-cycle LOD_FRAC (taken from the 2-cycle path), unsupported TMEM load size combinations (hardware gives garbage), chroma key not applied
 - ⏳ **VI filters** - VI anti-alias/divot/dither filters and gamma are not applied at scanout
-- ⏳ **Save System** - EEPROM, SRAM and FlashRAM; Controller Pak not supported
+- ✅ **Save System** - EEPROM, SRAM, FlashRAM and Controller Pak (controller 1, saved per game to `saves/<rom hash>/controller_pak1.mpk`)
 - ⏳ **CPU timing** - cache miss penalties and uncached latency not cycle-counted
 
 ### Recent Improvements (January-February 2026)
@@ -237,7 +237,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#n64-nintendo-64) 
 
 **Main limitations preventing full game compatibility**:
 1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); RCP components are not cycle-accurate
-2. **No Controller Pak**
+2. **Accessories** - only the Controller Pak; no Rumble Pak / Transfer Pak, and only controller 1 has a pak
 3. **Speed** - CPU and RSP are interpreters; Donkey Kong 64's intro runs at ~80 fps headless on a 4-core host, heavier scenes and slower hosts may drop below full speed (the GUI then runs slower than real time but presents every frame)
 
 ## Future Development
@@ -342,6 +342,7 @@ fn test_sign_extension_lw() {
 ## References
 
 - **Project Documentation**: See [README.md](../../../README.md), [User Manual](https://hemulator.56k.guru/user/systems.html), and [AGENTS.md](../../../AGENTS.md)
+- **Controller Pak**: ares `ares/n64/controller/gamepad/gamepad.cpp` (pak read/write, detect latch, `formatControllerPak`) and `ares/n64/pif/hle.cpp` (`addressCRC`, `dataCRC`); [n64brew: Controller Pak](https://n64brew.dev/wiki/Controller_Pak)
 - **PIF / joybus**: ares `ares/n64/pif/hle.cpp` (`intA`, `joyParse`, `joyRun`) and [n64brew: PIF-NUS](https://n64brew.dev/wiki/PIF-NUS) / [Joybus Protocol](https://n64brew.dev/wiki/Joybus_Protocol); stick range from [n64brew: Controller](https://n64brew.dev/wiki/Nintendo_64_Controller)
 - **RDP**: [parallel-rdp](https://github.com/Themaister/parallel-rdp) (MIT, Hans-Kristian Arntzen) - the software RDP is a sequential Rust port of its shader logic, and `rdp/blender_lut.dat` comes from its `luts.hpp`. angrylion/MAME RDP code was deliberately not used (non-MIT licences).
 - **Hardware references**: NEC VR4300 User's Manual; [n64brew wiki](https://n64brew.dev/); ares N64 core (ISC licence) as behavioural reference for RDRAM/RI, PI, PIF joybus, AI, FlashRAM, VI, DPC and VR4300 quirks
