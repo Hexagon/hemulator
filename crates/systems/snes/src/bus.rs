@@ -686,6 +686,11 @@ impl SnesBus {
         }
     }
 
+    /// Level of the cartridge enhancement chip's IRQ output (e.g. Super FX STOP).
+    pub fn cartridge_irq(&self) -> bool {
+        self.cartridge.as_ref().is_some_and(|cart| cart.chip_irq())
+    }
+
     pub fn get_chip_type(&self) -> String {
         if let Some(ref cart) = self.cartridge {
             cart.chip_type().name().to_string()
@@ -1332,6 +1337,17 @@ impl Memory65c816 for SnesBus {
                         self.open_bus.set(v);
                         v
                     }
+                    // Expansion area claimed by a cartridge chip (Super FX $3000-$34FF)
+                    0x2000..=0x5FFF
+                        if self
+                            .cartridge
+                            .as_ref()
+                            .is_some_and(|cart| cart.chip_maps_address(addr)) =>
+                    {
+                        let v = self.cartridge.as_ref().map_or(0, |cart| cart.read(addr));
+                        self.open_bus.set(v);
+                        v
+                    }
                     // Other hardware registers
                     0x2000..=0x5FFF => {
                         log(LogCategory::Bus, LogLevel::Trace, || {
@@ -1815,8 +1831,14 @@ impl Memory65c816 for SnesBus {
                             _ => {} // Unused registers, ignore writes
                         }
                     }
-                    // Other hardware registers
-                    0x2000..=0x5FFF => {} // Stub - ignore writes
+                    // Expansion area claimed by a cartridge chip (Super FX $3000-$34FF)
+                    0x2000..=0x5FFF => {
+                        if let Some(ref mut cart) = self.cartridge {
+                            if cart.chip_maps_address(addr) {
+                                cart.write(addr, val);
+                            }
+                        }
+                    }
                     // $6000-$7FFF: Expansion / cartridge-mapped region (SRAM on HiROM)
                     0x6000..=0x7FFF => {
                         if let Some(ref mut cart) = self.cartridge {

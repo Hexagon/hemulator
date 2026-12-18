@@ -80,7 +80,7 @@ impl ChipType {
         // The high nibble encodes the coprocessor family:
         //   $0x = DSP (DSP-1 for most games; DSP-2/3/4 need title-based detection)
         //   $1x = SuperFX (GSU)
-        //   $2x = SuperFX2 / OBC-1
+        //   $2x = OBC-1
         //   $3x = SA-1
         //   $4x = S-DD1
         //   $Ex = SPC7110 / other
@@ -93,8 +93,10 @@ impl ChipType {
 
         match rom_type {
             0x03..=0x06 => ChipType::Dsp1,
+            // The chipset nibble does not tell GSU-1 from GSU-2; the
+            // cartridge refines SuperFx to SuperFx2 from the ROM size.
             0x13..=0x15 | 0x1A => ChipType::SuperFx,
-            0x23..=0x25 => ChipType::SuperFx2,
+            0x23..=0x25 => ChipType::Obc1,
             0x33..=0x35 => ChipType::Sa1,
             0x43..=0x45 => ChipType::Sdd1,
             0xD3 => ChipType::Obc1,
@@ -164,6 +166,22 @@ pub trait EnhancementChip {
     fn tick(&mut self, _cycles: u64) {
         // Default: do nothing
     }
+
+    /// Whether the chip itself decodes this SNES address.
+    ///
+    /// Chips that own their memory map return true for every address they
+    /// handle (registers, ROM and RAM windows); the cartridge then routes the
+    /// access to the chip, including addresses in the $2000-$5FFF expansion
+    /// area that the bus would otherwise treat as open bus. Chips that rely on
+    /// the cartridge's built-in routing keep the default.
+    fn maps_address(&self, _addr: u32) -> bool {
+        false
+    }
+
+    /// Level of the chip's IRQ output to the SNES CPU.
+    fn irq_line(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -189,6 +207,8 @@ mod tests {
         assert_eq!(ChipType::detect(0x14, 0x20), ChipType::SuperFx);
         assert_eq!(ChipType::detect(0x15, 0x20), ChipType::SuperFx);
         assert_eq!(ChipType::detect(0x1A, 0x20), ChipType::SuperFx);
+        // $2x is OBC-1 (Metal Combat), not a Super FX variant
+        assert_eq!(ChipType::detect(0x25, 0x20), ChipType::Obc1);
     }
 
     #[test]
