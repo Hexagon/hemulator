@@ -4063,7 +4063,8 @@ impl<M: Memory8086> Cpu8086<M> {
                     // CPUID - CPU Identification (0x0F 0xA2) - Pentium+
                     0xA2 => {
                         if !self.model.supports_pentium_instructions() {
-                            self.cycles += 2;
+                            // CPUID is undefined before the Pentium
+                            self.raise_ud();
                             return 2;
                         }
                         // Input: EAX = function number
@@ -6519,8 +6520,13 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // WAIT (0x9B)
             0x9B => {
-                // WAIT instruction - normally waits for FPU
-                // For basic emulation, just consume cycles
+                // WAIT: #NM when CR0.MP and CR0.TS are both set
+                if self.model.supports_80286_instructions()
+                    && self.protected_mode.msw & 0x000A == 0x000A
+                {
+                    self.raise(pmode::EXC_NM, None);
+                    return 3;
+                }
                 self.cycles += 3;
                 3
             }
@@ -6545,11 +6551,7 @@ impl<M: Memory8086> Cpu8086<M> {
                     // 32-bit: POPFD - pop 32-bit EFLAGS
                     let v = self.read_u32(self.ss, self.sp);
                     self.sp = self.sp.wrapping_add(4) & self.sp_mask();
-                    if self.in_protected_mode() {
-                        self.write_flags_popf(v, true);
-                    } else {
-                        self.flags = v;
-                    }
+                    self.write_flags_popf(v, true);
                 } else {
                     // 16-bit: POPF - pop 16-bit FLAGS
                     let v = self.pop() as u32;
@@ -7438,9 +7440,22 @@ impl<M: Memory8086> Cpu8086<M> {
             // ESC opcodes (0xD8-0xDF) - FPU instructions
             // For basic emulation, treat as NOPs
             0xD8..=0xDF => {
+                // No coprocessor is fitted. With CR0.EM or CR0.TS set the
+                // instruction raises #NM (device not available) so the OS
+                // can emulate the FPU or switch its context.
+                // TODO: no x87 FPU; without EM the instruction does nothing
+                // (stores leave memory unchanged, like an empty socket)
+                if self.model.supports_80286_instructions() && self.protected_mode.msw & 0x000C != 0
+                {
+                    self.raise(pmode::EXC_NM, None);
+                    return 2;
+                }
                 let modrm = self.fetch_u8();
-                let (modbits, _, _) = Self::decode_modrm(modrm);
-                // Just consume the ModR/M byte and any displacement
+                let (modbits, _, rm) = Self::decode_modrm(modrm);
+                if modbits != 0b11 {
+                    // Consume the displacement of the memory operand
+                    self.calc_effective_address(modbits, rm);
+                }
                 self.cycles += if modbits == 0b11 { 2 } else { 8 };
                 if modbits == 0b11 {
                     2

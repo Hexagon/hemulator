@@ -16,6 +16,8 @@ use crate::pit::Pit;
 use crate::serial::SerialPort;
 use crate::xms::XmsDriver;
 use emu_core::cpu_8086::Memory8086;
+use emu_core::dma_8237::{Dma8237, DmaTransfer};
+use emu_core::fdc_82077::{Fdc82077, FdcHost, FloppyGeometry};
 use emu_core::kbc_8042::Kbc8042;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::pic_8259::DualPic8259;
@@ -92,6 +94,13 @@ pub struct PcBus {
     pub vga: Vga,
     /// Serial ports: COM1 (3F8, IRQ 4) and COM2 (2F8, IRQ 3), 16550A UARTs
     pub serial: [SerialPort; 2],
+    /// DMA controllers: 8-bit channels 0-3 (ports 00-0F) and 16-bit
+    /// channels 4-7 (ports C0-DF, word addresses)
+    pub dma: [Dma8237; 2],
+    /// DMA page registers (ports 80-8F)
+    dma_page: [u8; 16],
+    /// Floppy disk controller (ports 3F0-3F7, IRQ 6, DMA channel 2)
+    pub fdc: Fdc82077,
     /// System control port A (0x92): bit 1 = fast A20
     port92: u8,
     /// CPU reset requested by the keyboard controller or port 0x92
@@ -253,6 +262,9 @@ impl PcBus {
             kbc: Kbc8042::new(),
             vga: Self::initial_vga(),
             serial: [SerialPort::new(0x3F8, 4), SerialPort::new(0x2F8, 3)],
+            dma: [Dma8237::new(), Dma8237::new()],
+            dma_page: [0; 16],
+            fdc: Fdc82077::new(),
             port92: 0,
             reset_request: false,
             rtc_ns_remainder: 0,
@@ -384,6 +396,7 @@ impl PcBus {
         for port in &self.serial {
             self.pic.set_irq(port.irq, port.irq_line());
         }
+        self.pic.set_irq(6, self.fdc.irq());
     }
 
     fn sync_a20_from_kbc(&mut self) {
@@ -423,6 +436,11 @@ impl PcBus {
             self.vga.advance(ns);
             for port in &mut self.serial {
                 port.advance(ns);
+            }
+            if self.fdc.busy() {
+                let mut fdc = std::mem::take(&mut self.fdc);
+                fdc.advance(ns, self);
+                self.fdc = fdc;
             }
         }
         self.kbc.refill();
@@ -680,11 +698,13 @@ impl PcBus {
     /// Mount floppy A disk image
     pub fn mount_floppy_a(&mut self, data: Vec<u8>) {
         self.floppy_a = Some(data);
+        self.fdc.media_changed(0);
     }
 
     /// Unmount floppy A
     pub fn unmount_floppy_a(&mut self) {
         self.floppy_a = None;
+        self.fdc.media_changed(0);
     }
 
     /// Get reference to floppy A
@@ -695,11 +715,13 @@ impl PcBus {
     /// Mount floppy B disk image
     pub fn mount_floppy_b(&mut self, data: Vec<u8>) {
         self.floppy_b = Some(data);
+        self.fdc.media_changed(1);
     }
 
     /// Unmount floppy B
     pub fn unmount_floppy_b(&mut self) {
         self.floppy_b = None;
+        self.fdc.media_changed(1);
     }
 
     /// Get reference to floppy B
@@ -961,8 +983,6 @@ impl PcBus {
     /// - Intel 8042 Keyboard Controller Datasheet
     /// - IBM VGA Technical Reference Manual
     /// - IBM PC/XT Technical Reference Manual
-    // TODO: no floppy disk controller (3F0h-3F7h) or 8237 DMA controller;
-    // protected-mode drivers (Linux) cannot reach the floppy drives
     pub fn io_read(&mut self, port: u16) -> u8 {
         if self.vga_active() && self.vga.handles_port(port) {
             return self.vga.io_read(port);
@@ -973,6 +993,16 @@ impl PcBus {
             return v;
         }
         let value = match port {
+            // DMA controllers and page registers
+            0x00..=0x0F => self.dma[0].read(port as u8),
+            0xC0..=0xDF => self.dma[1].read(((port - 0xC0) >> 1) as u8),
+            0x80..=0x8F => self.dma_page[(port - 0x80) as usize],
+            // Floppy disk controller
+            0x3F0..=0x3F5 | 0x3F7 => {
+                let v = self.fdc.read((port - 0x3F0) as u8);
+                self.update_irq_lines();
+                v
+            }
             // PIT counters (latched/live count, honoring the access mode)
             0x40 => self.pit.read_channel(0),
             0x41 => self.pit.read_channel(1),
@@ -1161,6 +1191,15 @@ impl PcBus {
             return;
         }
         match port {
+            // DMA controllers and page registers
+            0x00..=0x0F => self.dma[0].write(port as u8, val),
+            0xC0..=0xDF => self.dma[1].write(((port - 0xC0) >> 1) as u8, val),
+            0x80..=0x8F => self.dma_page[(port - 0x80) as usize] = val,
+            // Floppy disk controller
+            0x3F0..=0x3F5 | 0x3F7 => {
+                self.fdc.write((port - 0x3F0) as u8, val);
+                self.update_irq_lines();
+            }
             // PIT Channel 0 (system timer)
             0x40 => {
                 self.pit.write_channel(0, val);
@@ -1456,9 +1495,173 @@ impl Memory8086 for PcBus {
     }
 }
 
+/// Physical geometry of a floppy medium from its image size
+fn floppy_media_geometry(len: usize) -> FloppyGeometry {
+    let (cylinders, sectors) = match len {
+        163_840 => (40, 8),
+        184_320 => (40, 9),
+        327_680 => (40, 8),
+        368_640 => (40, 9),
+        737_280 => (80, 9),
+        1_228_800 => (80, 15),
+        2_949_120 => (80, 36),
+        _ => (80, 18),
+    };
+    let heads = if matches!(len, 163_840 | 184_320) {
+        1
+    } else {
+        2
+    };
+    FloppyGeometry {
+        cylinders,
+        heads,
+        sectors,
+    }
+}
+
+impl PcBus {
+    fn floppy_image(&mut self, drive: u8) -> Option<&mut Vec<u8>> {
+        match drive {
+            0 => self.floppy_a.as_mut(),
+            1 => self.floppy_b.as_mut(),
+            _ => None,
+        }
+    }
+
+    fn floppy_offset(&self, drive: u8, c: u8, h: u8, s: u8) -> Option<usize> {
+        let img = match drive {
+            0 => self.floppy_a.as_ref()?,
+            1 => self.floppy_b.as_ref()?,
+            _ => return None,
+        };
+        let g = floppy_media_geometry(img.len());
+        if c >= g.cylinders || h >= g.heads || s == 0 || s > g.sectors {
+            return None;
+        }
+        let lba =
+            (c as usize * g.heads as usize + h as usize) * g.sectors as usize + s as usize - 1;
+        let off = lba * 512;
+        (off + 512 <= img.len()).then_some(off)
+    }
+
+    /// Physical address of a DMA cycle on `channel` (0-7)
+    fn dma_physical(&self, channel: usize, addr: u16) -> u32 {
+        const PAGE_PORT: [usize; 8] = [0x7, 0x3, 0x1, 0x2, 0xF, 0xB, 0x9, 0xA];
+        let page = self.dma_page[PAGE_PORT[channel]] as u32;
+        if channel < 4 {
+            page << 16 | addr as u32
+        } else {
+            (page & 0xFE) << 16 | (addr as u32) << 1
+        }
+    }
+}
+
+impl FdcHost for PcBus {
+    fn geometry(&self, drive: u8) -> Option<FloppyGeometry> {
+        let img = match drive {
+            0 => self.floppy_a.as_ref()?,
+            1 => self.floppy_b.as_ref()?,
+            _ => return None,
+        };
+        Some(floppy_media_geometry(img.len()))
+    }
+
+    fn read_sector(&mut self, drive: u8, c: u8, h: u8, s: u8, buf: &mut [u8]) -> bool {
+        let Some(off) = self.floppy_offset(drive, c, h, s) else {
+            return false;
+        };
+        let img = self.floppy_image(drive).unwrap();
+        buf.copy_from_slice(&img[off..off + 512]);
+        true
+    }
+
+    fn write_sector(&mut self, drive: u8, c: u8, h: u8, s: u8, data: &[u8]) -> bool {
+        let Some(off) = self.floppy_offset(drive, c, h, s) else {
+            return false;
+        };
+        let img = self.floppy_image(drive).unwrap();
+        img[off..off + 512].copy_from_slice(data);
+        true
+    }
+
+    fn dma_transfer(&mut self, buf: &mut [u8], to_memory: bool) -> Option<(usize, bool)> {
+        // The floppy controller uses 8-bit channel 2
+        if !self.dma[0].channel_ready(2) {
+            return None;
+        }
+        let kind = self.dma[0].transfer_type(2);
+        let mut moved = 0;
+        let mut tc = false;
+        for b in buf.iter_mut() {
+            let Some((addr, last)) = self.dma[0].next_address(2) else {
+                break;
+            };
+            let phys = self.dma_physical(2, addr);
+            match (kind, to_memory) {
+                (DmaTransfer::Write, true) => Memory8086::write(self, phys, *b),
+                (DmaTransfer::Read, false) => *b = Memory8086::read(self, phys),
+                _ => {}
+            }
+            moved += 1;
+            if last {
+                tc = true;
+                break;
+            }
+        }
+        Some((moved, tc))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Floppy controller + DMA channel 2 read a sector into memory and
+    /// raise IRQ 6, the way a protected-mode driver uses them
+    #[test]
+    fn fdc_reads_sector_over_dma_channel_2() {
+        let mut bus = PcBus::new();
+        let mut img = vec![0u8; 1_474_560];
+        // C0 H1 S3 = LBA 20
+        img[20 * 512..21 * 512].fill(0x5A);
+        bus.mount_floppy_a(img);
+        bus.pic.init_pc_at(0x00, 0x00);
+        // Reset the controller, motor A on, DMA/IRQ gate
+        bus.io_write(0x3F2, 0x00);
+        bus.io_write(0x3F2, 0x1C);
+        for _ in 0..4 {
+            bus.io_write(0x3F5, 0x08);
+            bus.io_read(0x3F5);
+            bus.io_read(0x3F5);
+        }
+        // DMA channel 2: write to memory, 512 bytes at 0x12000
+        bus.io_write(0x0A, 0x06);
+        bus.io_write(0x0C, 0);
+        bus.io_write(0x0B, 0x46);
+        bus.io_write(0x04, 0x00);
+        bus.io_write(0x04, 0x20);
+        bus.io_write(0x81, 0x01);
+        bus.io_write(0x05, 0xFF);
+        bus.io_write(0x05, 0x01);
+        bus.io_write(0x0A, 0x02);
+        // READ DATA C0 H1 S3
+        for b in [0xE6, 0x04, 0, 1, 3, 2, 18, 0x1B, 0xFF] {
+            bus.io_write(0x3F5, b);
+        }
+        for _ in 0..50 {
+            bus.tick(10_000, 10_000_000);
+        }
+        assert_ne!(bus.pic.master.irr() & 0x40, 0, "IRQ 6 raised");
+        assert_eq!(Memory8086::read(&bus, 0x12000), 0x5A);
+        assert_eq!(Memory8086::read(&bus, 0x121FF), 0x5A);
+        let st0 = bus.io_read(0x3F5);
+        assert_eq!(st0 & 0xC0, 0, "normal termination");
+        assert_eq!(
+            bus.io_read(0x08) & 0x04,
+            0x04,
+            "DMA channel 2 terminal count"
+        );
+    }
 
     #[test]
     fn test_port61_refresh_bit_toggles() {

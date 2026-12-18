@@ -80,6 +80,7 @@ real PC reaches them, so DOS, TSRs and Windows can hook and chain them:
   Each stub is `F1 nn` (an HLE trap into the Rust service) followed by IRET.
   The service's status flags (CF, ZF, ...) are merged into the caller's FLAGS
   image on the stack before the IRET.
+- **Floppy disk controller and DMA**: an 82077AA FDC at 3F0h-3F7h (IRQ 6) works on the same floppy images as INT 13h and transfers through 8237 DMA channel 2 (two 8237s at 00h-0Fh and C0h-DFh, page registers 80h-8Fh). Protected-mode drivers such as Linux's floppy driver use it directly.
 - **Hardware IRQs**: devices raise lines on the 8259 PIC pair
   (`emu_core::pic_8259`, vectors 08h/70h). The CPU acknowledges the PIC and
   vectors through the IVT (real mode) or IDT (protected mode). The default
@@ -395,7 +396,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#pcdos-ibm-pcxt) f
 - Frame-based timing (not cycle-accurate)
 - PC speaker audio output not implemented (PIT channel 2 tracks frequency/state but audio generation not connected to frontend)
 - No parallel ports. Serial ports have no parity/framing error injection
-- Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR, hardware task switching (286/386 TSS, task gates), 32-bit code/stack segments (D/B bit) and 386 paging (TLB, #PF, CR0.WP, INVLPG). Linux 2.0 boots up to mounting the root file system. Not yet: limit checks on ordinary memory operands, virtual-8086 mode, I/O permission bitmap, LOADALL, a floppy disk controller for protected-mode drivers
+- Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR, hardware task switching (286/386 TSS, task gates), 32-bit code/stack segments (D/B bit) and 386 paging (TLB, #PF, CR0.WP, INVLPG). Small Linux 0.8.1 (Linux 2.0) boots to a shell. Not yet: limit checks on ordinary memory operands, virtual-8086 mode, I/O permission bitmap, LOADALL, an x87 FPU (ESC raises #NM when CR0.EM is set so OSes can emulate it)
 - Hard disk CHS geometry is derived from the image (FAT BPB, partition table, else 63 sectors/16 heads, up to 1024 cylinders); CMOS reports it as drive type 47. INT 19h loads the boot sector from A: then C:
 - 80386 operand/address-size forms (0x66/0x67) and the 386 0F integer instructions are implemented (`emu_core` `cpu_8086/op386.rs`); memory offsets still wrap at 64K (no unreal mode or 32-bit segments), debug registers do not raise #DB
 - VGA (adapter type VGA) uses the planar `emu_core::vga` chip; horizontal pel panning, preset row scan and the monochrome underline are not rendered. The CGA and EGA adapter types still use a flat video buffer
@@ -468,6 +469,8 @@ When adding PC features:
 - **Motorola MC146818A** Real-Time Clock data sheet; IBM PC/AT Technical Reference (CMOS layout, shutdown codes)
 - **IBM PS/2 Hardware Interface Technical Reference**: Keyboard/Auxiliary Device Controller (8042)
 - **Intel 80286 Programmer's Reference Manual** (1987) and **80386 Programmer's Reference Manual** (1986): protected mode, descriptors, gates, exceptions, chapter 5.2 (paging) and chapter 7 (multitasking, TSS layout)
+- **Intel 82077AA CHMOS Single-Chip Floppy Disk Controller** datasheet (1994): registers, command set, result-phase C/H/R rules (`emu_core::fdc_82077`)
+- **Intel 8237A High Performance Programmable DMA Controller** datasheet (1993) and OSDev wiki "ISA DMA": registers, page registers 81h-8Fh (`emu_core::dma_8237`)
 - **QEMU** (`qemu-system-i386 -d cpu`): instruction-level reference traces used to check the 32-bit code path while booting Linux 2.0
 - **Ralf Brown's Interrupt List**: INT 15h AH=4Fh, BIOS data area, CMOS shutdown byte
 - **IBM PC/AT Technical Reference**: port 61h refresh-request toggle (bit 4), fixed-disk parameter table / CMOS type 47; Ralf Brown INT 13h AH=08h (ES:DI only for floppies), INT 19h bootstrap
