@@ -758,7 +758,6 @@ dependencies = [
 name = "emu_n64"
 version = "0.1.0"
 dependencies = [
- "crc32fast",
  "emu_core",
  "serde",
  "serde_json",

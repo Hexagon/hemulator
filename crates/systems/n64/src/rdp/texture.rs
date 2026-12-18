@@ -1091,6 +1091,8 @@ fn read_vram16(vram: &Vram, rdram_addr: i32) -> u32 {
     vram.half(rdram_addr)
 }
 
+// Branches mirror parallel-rdp's shader structure (early returns per case).
+#[allow(clippy::needless_late_init)]
 fn update_tmem_32(
     info: &UploadInfo,
     tmem16_index: i32,
@@ -1315,6 +1317,8 @@ fn update_tmem_16(info: &UploadInfo, tmem16_index: i32, vram: &Vram) -> Option<u
     Some(read_vram16(vram, rdram_addr))
 }
 
+// Branches mirror parallel-rdp's shader structure (early returns per case).
+#[allow(clippy::needless_late_init)]
 fn update_tmem_lut(info: &UploadInfo, tmem16_index: i32, vram: &Vram) -> Option<u32> {
     let tmem16_offset = (info.tmem_offset & 0xFFF) >> 1;
     let pixel_offset = (tmem16_index - tmem16_offset) & 0x7FF;
