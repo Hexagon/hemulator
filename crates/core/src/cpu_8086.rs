@@ -157,6 +157,8 @@ pub trait Memory8086 {
     fn io_write(&mut self, _port: u16, _val: u8) {}
 }
 
+// TODO: the Windows 3.1 tutorial reports "Invalid TrueType Font Detected";
+// probably a wrong instruction or flag result (see TODO.md)
 mod op386;
 mod pmode;
 mod string_ops;

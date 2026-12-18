@@ -227,3 +227,20 @@ fn group5_with_32bit_operands() {
     assert_eq!(cpu.sp, 0x7FF8);
     assert_eq!(cpu.read_u32(0, 0x7FF8), 13);
 }
+
+#[test]
+fn mov_rm_fs_gs() {
+    // MOV [0400], FS ; MOV AX, GS ; MOV EBX, FS (zero-extended)
+    let mut cpu = cpu_with(&[0x8C, 0x26, 0x00, 0x04, 0x8C, 0xE8, 0x66, 0x8C, 0xE3]);
+    cpu.fs = 0x1234;
+    cpu.gs = 0x5678;
+    cpu.es = 0x9ABC;
+    cpu.bx = 0xFFFF_FFFF;
+    cpu.step();
+    cpu.step();
+    cpu.step();
+    assert_eq!(cpu.memory.read(0x400), 0x34);
+    assert_eq!(cpu.memory.read(0x401), 0x12);
+    assert_eq!(cpu.ax & 0xFFFF, 0x5678);
+    assert_eq!(cpu.bx, 0x1234);
+}

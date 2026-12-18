@@ -154,6 +154,32 @@ impl<M: Memory8086> Cpu8086<M> {
         if opcode == 0x0F {
             return self.exec_386_0f();
         }
+        if opcode == 0x8C {
+            // MOV r/m, Sreg including FS/GS; a 32-bit register destination
+            // is zero-extended, memory is always written as 16 bits
+            let modrm = self.fetch_u8();
+            let (modbits, reg, rm) = Self::decode_modrm(modrm);
+            let v = match reg {
+                0 => self.es,
+                1 => self.cs,
+                2 => self.ss,
+                3 => self.ds,
+                4 => self.fs,
+                5 => self.gs,
+                _ => {
+                    self.raise_ud();
+                    return Some(2);
+                }
+            };
+            if modbits == 0b11 {
+                self.reg_set(rm, v as u32, op32);
+            } else {
+                let (seg, off) = self.ea(modbits, rm);
+                self.write_u16(seg, off as u16, v);
+            }
+            self.cycles += 2;
+            return Some(2);
+        }
         if !op32 && !addr32 {
             return None;
         }
@@ -222,30 +248,6 @@ impl<M: Memory8086> Cpu8086<M> {
                 let v = self.pop_u32();
                 self.write_rm32(modbits, rm, v);
                 5
-            }
-            // MOV r/m, Sreg: a register destination is zero-extended
-            0x8C if op32 => {
-                let modrm = self.fetch_u8();
-                let (modbits, reg, rm) = Self::decode_modrm(modrm);
-                let v = match reg {
-                    0 => self.es,
-                    1 => self.cs,
-                    2 => self.ss,
-                    3 => self.ds,
-                    4 => self.fs,
-                    5 => self.gs,
-                    _ => {
-                        self.raise_ud();
-                        return Some(2);
-                    }
-                };
-                if modbits == 0b11 {
-                    self.set_reg32(rm, v as u32);
-                } else {
-                    let (seg, off) = self.ea(modbits, rm);
-                    self.write_u16(seg, off as u16, v);
-                }
-                2
             }
             // XCHG EAX, r32
             0x91..=0x97 if op32 => {

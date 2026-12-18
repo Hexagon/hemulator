@@ -445,7 +445,7 @@ For detailed implementation plans, see the [8086 CPU Reference](https://hemulato
 
 **Long Term**:
 - EMS/XMS memory
-- Windows 3.1: standard mode, then paging/V86 for enhanced mode
+- Windows 3.1 enhanced mode (paging/V86); standard mode (`WIN /S`) already runs
 
 ## Contributing
 
