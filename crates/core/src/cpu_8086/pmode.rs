@@ -1446,14 +1446,23 @@ impl<M: Memory8086> Cpu8086<M> {
     /// mode and code above IOPL fall back to the I/O permission bitmap of a
     /// 386 TSS (a set bit for any of the bytes denies the access).
     pub(crate) fn check_io_access(&mut self, port: u16, size: u32) -> bool {
-        if !self.in_protected_mode() || (!self.in_v86_mode() && self.cpl() <= self.iopl()) {
-            return true;
-        }
-        if self.io_bitmap_allows(port, size) {
+        if self.io_access_allowed(port, size) {
             return true;
         }
         self.raise_gp(0);
         false
+    }
+
+    /// True when the running code may access `size` bytes at `port`
+    /// without a fault (the test of [`Self::check_io_access`], without
+    /// raising #GP). Firmware emulation uses it to decide whether port
+    /// I/O it performs for a virtual-8086 task must run as real IN/OUT
+    /// instructions that the V86 monitor can trap.
+    pub fn io_access_allowed(&mut self, port: u16, size: u32) -> bool {
+        if !self.in_protected_mode() || (!self.in_v86_mode() && self.cpl() <= self.iopl()) {
+            return true;
+        }
+        self.io_bitmap_allows(port, size)
     }
 
     fn io_bitmap_allows(&mut self, port: u16, size: u32) -> bool {

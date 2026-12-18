@@ -54,6 +54,11 @@ pub const fn service_stub(n: u8) -> u16 {
     SERVICE_STUB_BASE + (n as u16) * 4
 }
 
+// The port program runner follows the IRET/RETF at 1860h
+const _: () = assert!(crate::bios_io::RUNNER_OFFSET > RETF_INSTRUCTION);
+const _: () =
+    assert!((crate::bios_io::RUNNER_OFFSET as usize) + crate::bios_io::RUNNER.len() <= 0x1A00);
+
 // Every stub must fit below the IRQ handlers
 const _: () = assert!(service_stub(0xFF) + 4 <= SERVICE_STUB_END);
 
@@ -125,6 +130,9 @@ fn write_hle_code(bios: &mut [u8]) {
     }
     bios[IRET_INSTRUCTION as usize] = 0xCF;
     bios[RETF_INSTRUCTION as usize] = 0xCB;
+    // Port program runner for services called from virtual-8086 mode
+    let runner = crate::bios_io::RUNNER_OFFSET as usize;
+    bios[runner..runner + crate::bios_io::RUNNER.len()].copy_from_slice(crate::bios_io::RUNNER);
     // Reset entry: shutdown-code check, then continue with POST at F000:0000
     let entry = SHUTDOWN_CHECK_ENTRY as usize;
     bios[entry..entry + 7].copy_from_slice(&[
@@ -372,6 +380,7 @@ pub fn generate_minimal_bios(cpu_model: CpuModel) -> Vec<u8> {
 
     write_hle_code(&mut bios);
     write_rom_fonts(&mut bios);
+    crate::vga_bios::write_rom_tables(&mut bios);
 
     bios
 }

@@ -11,8 +11,29 @@
 //! - Ralf Brown's Interrupt List, INT 10h AH=00h and the BIOS data area
 //! - FreeVGA project, register descriptions
 
+use crate::bios_io::IoOp;
 use crate::font;
 use emu_core::vga::Vga;
+
+/// ROM segment holding the tables below
+pub const ROM_SEGMENT: u16 = 0xF000;
+/// Register tables for CPU replay of a mode set: one slot per BIOS mode
+/// number 00h-13h (see [`write_rom_tables`])
+pub const ROM_MODE_TABLES: u16 = 0xD000;
+const ROM_MODE_SLOT: u16 = 0x80;
+const SLOT_SEQ: u16 = 0; // 4 words: index 1-4 | value << 8
+const SLOT_CRTC: u16 = 8; // 25 words
+const SLOT_ATTR: u16 = 58; // 21 index/value byte pairs
+const SLOT_GC: u16 = 100; // 9 words
+const SLOT_SIZE: u16 = 118;
+/// Default DAC contents in ROM (6-bit R, G, B per entry)
+pub const ROM_DAC_EGA: u16 = 0xDA00; // 64 entries
+pub const ROM_DAC_256: u16 = 0xDB00; // 256 entries
+const _: () = assert!(SLOT_SIZE <= ROM_MODE_SLOT);
+const _: () = assert!(ROM_MODE_TABLES + 0x14 * ROM_MODE_SLOT <= ROM_DAC_EGA);
+const _: () = assert!(ROM_DAC_EGA + 64 * 3 <= ROM_DAC_256);
+// The System Configuration Table starts at F000:E000
+const _: () = assert!(ROM_DAC_256 as u32 + 256 * 3 <= 0xE000);
 
 /// Description of a BIOS video mode
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -335,16 +356,7 @@ pub fn load_font(vga: &mut Vga, height: u8, map: u8) {
 /// memory is cleared (spaces with attribute 07h in text modes).
 /// Returns `None` for modes the VGA BIOS does not support.
 pub fn set_mode(vga: &mut Vga, mode: u8, clear: bool) -> Option<ModeInfo> {
-    let info = mode_info(mode)?;
-    let t = table(mode)?;
-    vga.load_registers(t.misc, &t.seq, &t.crtc, &t.attr, &t.gc);
-    if mode == 0x13 {
-        load_default_256_dac(vga);
-    } else {
-        load_ega_dac(vga);
-    }
-    // DAC pixel mask
-    vga.io_write(0x3C6, 0xFF);
+    let info = set_mode_registers(vga, mode)?;
     if clear {
         vga.clear_memory();
         if info.text {
@@ -360,9 +372,319 @@ pub fn set_mode(vga: &mut Vga, mode: u8, clear: bool) -> Option<ModeInfo> {
     Some(info)
 }
 
+/// Program the registers and DAC for BIOS mode `mode`, leaving display
+/// memory alone (see [`mode_memory_ops`] for the memory part)
+pub fn set_mode_registers(vga: &mut Vga, mode: u8) -> Option<ModeInfo> {
+    let info = mode_info(mode)?;
+    let t = table(mode)?;
+    vga.load_registers(t.misc, &t.seq, &t.crtc, &t.attr, &t.gc);
+    if mode == 0x13 {
+        load_default_256_dac(vga);
+    } else {
+        load_ega_dac(vga);
+    }
+    // DAC pixel mask
+    vga.io_write(0x3C6, 0xFF);
+    Some(info)
+}
+
+/// The display memory part of [`set_mode`] as CPU accesses, to run after
+/// the mode's registers are loaded: clearing the mode's memory window
+/// (spaces with attribute 07h in text modes) and, for text modes, loading
+/// the ROM font into plane 2
+pub fn mode_memory_ops(mode: u8, clear: bool) -> Vec<IoOp> {
+    let (Some(info), Some(t)) = (mode_info(mode), table(mode)) else {
+        return Vec::new();
+    };
+    let mut ops = Vec::new();
+    if clear {
+        let (count, value) = if info.text {
+            (0x4000, 0x0720)
+        } else if info.segment == 0xA000 {
+            (0x8000, 0)
+        } else {
+            (0x4000, 0)
+        };
+        ops.push(IoOp::Fill {
+            seg: info.segment,
+            off: 0,
+            count,
+            value,
+        });
+    }
+    if info.text {
+        let regs = TextAccess {
+            seq2: t.seq[2],
+            seq4: t.seq[4],
+            gc4: t.gc[4],
+            gc5: t.gc[5],
+            gc6: t.gc[6],
+        };
+        ops.extend(font_ops(regs, FontSource::Rom(info.char_height), 0, 256, 0));
+    }
+    ops
+}
+
+/// Sequencer/graphics controller values a font load restores afterwards
+#[derive(Debug, Clone, Copy)]
+pub struct TextAccess {
+    pub seq2: u8,
+    pub seq4: u8,
+    pub gc4: u8,
+    pub gc5: u8,
+    pub gc6: u8,
+}
+
+impl TextAccess {
+    /// The values currently programmed in `vga`
+    pub fn current(vga: &Vga) -> Self {
+        Self {
+            seq2: vga.seq(2),
+            seq4: vga.seq(4),
+            gc4: vga.gc(4),
+            gc5: vga.gc(5),
+            gc6: vga.gc(6),
+        }
+    }
+}
+
+/// Glyph data for a font load
+#[derive(Debug, Clone, Copy)]
+pub enum FontSource {
+    /// The ROM font with this character height (8, 14 or 16)
+    Rom(u8),
+    /// A user table at `seg:off` with `height` bytes per character
+    User { seg: u16, off: u16, height: u8 },
+}
+
+/// Load `count` glyphs starting at character `first` into character map
+/// `map` (0-7) of plane 2, as CPU accesses the way a VGA BIOS does it:
+/// switch the sequencer and graphics controller to plain access of plane
+/// 2 at A0000h, copy the glyphs into their 32-byte cells (a full ROM font
+/// clears the cells first), then restore `restore`
+pub fn font_ops(
+    restore: TextAccess,
+    source: FontSource,
+    first: u16,
+    count: u16,
+    map: u8,
+) -> Vec<IoOp> {
+    use crate::vga_int10::{FONT_8X14_OFFSET, FONT_8X16_OFFSET, FONT_8X8_OFFSET};
+    let base = (map as u16 & 3) * 0x4000 + (map as u16 >> 2) * 0x2000;
+    let (src_seg, src_off, height) = match source {
+        FontSource::Rom(14) => (ROM_SEGMENT, FONT_8X14_OFFSET, 14),
+        FontSource::Rom(8) => (ROM_SEGMENT, FONT_8X8_OFFSET, 8),
+        FontSource::Rom(_) => (ROM_SEGMENT, FONT_8X16_OFFSET, 16),
+        FontSource::User { seg, off, height } => (seg, off, height.clamp(1, 32) as u16),
+    };
+    let word = |index: u8, value: u8| (value as u16) << 8 | index as u16;
+    let mut ops = vec![
+        IoOp::Out16(0x3C4, word(2, 0x04)), // map mask: plane 2
+        IoOp::Out16(0x3C4, word(4, 0x07)), // sequential, no chain 4
+        IoOp::Out16(0x3CE, word(4, 0x02)), // read map 2
+        IoOp::Out16(0x3CE, word(5, 0x00)), // write mode 0, no odd/even
+        IoOp::Out16(0x3CE, word(6, 0x04)), // A0000h, 64KB, text
+    ];
+    let dst_off = base.wrapping_add(first.wrapping_mul(32));
+    if matches!(source, FontSource::Rom(_)) {
+        ops.push(IoOp::Fill {
+            seg: 0xA000,
+            off: dst_off,
+            count: count * 16,
+            value: 0,
+        });
+    }
+    ops.push(IoOp::Copy {
+        src_seg,
+        src_off,
+        dst_seg: 0xA000,
+        dst_off,
+        row_len: height,
+        dst_stride: 32,
+        rows: count,
+    });
+    ops.extend([
+        IoOp::Out16(0x3C4, word(2, restore.seq2)),
+        IoOp::Out16(0x3C4, word(4, restore.seq4)),
+        IoOp::Out16(0x3CE, word(4, restore.gc4)),
+        IoOp::Out16(0x3CE, word(5, restore.gc5)),
+        IoOp::Out16(0x3CE, word(6, restore.gc6)),
+    ]);
+    ops
+}
+
+/// Write the mode register tables and default palettes into the BIOS ROM
+/// image (64KB, segment F000), for [`mode_port_ops`]
+pub fn write_rom_tables(rom: &mut [u8]) {
+    for mode in 0..0x14u8 {
+        let Some(t) = table(mode) else {
+            continue;
+        };
+        let base = (ROM_MODE_TABLES + mode as u16 * ROM_MODE_SLOT) as usize;
+        for i in 1..5 {
+            let o = base + (SLOT_SEQ as usize) + (i - 1) * 2;
+            rom[o] = i as u8;
+            rom[o + 1] = t.seq[i];
+        }
+        for (i, &v) in t.crtc.iter().enumerate() {
+            let o = base + SLOT_CRTC as usize + i * 2;
+            rom[o] = i as u8;
+            rom[o + 1] = v;
+        }
+        for (i, &v) in t.attr.iter().enumerate() {
+            let o = base + SLOT_ATTR as usize + i * 2;
+            rom[o] = i as u8;
+            rom[o + 1] = v;
+        }
+        for (i, &v) in t.gc.iter().enumerate() {
+            let o = base + SLOT_GC as usize + i * 2;
+            rom[o] = i as u8;
+            rom[o + 1] = v;
+        }
+    }
+    let mut vga = Vga::new();
+    load_ega_dac(&mut vga);
+    for i in 0..64u8 {
+        let (r, g, b) = vga.dac_entry(i);
+        let o = ROM_DAC_EGA as usize + i as usize * 3;
+        rom[o..o + 3].copy_from_slice(&[r, g, b]);
+    }
+    load_default_256_dac(&mut vga);
+    for i in 0..=255u8 {
+        let (r, g, b) = vga.dac_entry(i);
+        let o = ROM_DAC_256 as usize + i as usize * 3;
+        rom[o..o + 3].copy_from_slice(&[r, g, b]);
+    }
+}
+
+/// The port writes of [`set_mode`] as a VGA BIOS performs them (sequencer
+/// reset, misc output, CRTC unlocked, attribute controller after a status
+/// read, graphics controller, DAC, pixel mask), reading the register data
+/// from the ROM tables of [`write_rom_tables`]. Display memory and font
+/// loading are not port I/O and not included.
+pub fn mode_port_ops(mode: u8) -> Option<Vec<IoOp>> {
+    let t = table(mode)?;
+    let slot = ROM_MODE_TABLES + mode as u16 * ROM_MODE_SLOT;
+    let crtc_base = if t.misc & 1 != 0 { 0x3D0 } else { 0x3B0 };
+    let words = |port: u16, off: u16, count: u16| IoOp::OutWords {
+        port,
+        seg: ROM_SEGMENT,
+        off,
+        count,
+    };
+    let (dac, entries) = if mode == 0x13 {
+        (ROM_DAC_256, 256)
+    } else {
+        (ROM_DAC_EGA, 64)
+    };
+    Some(vec![
+        IoOp::Out16(0x3C4, 0x0100), // synchronous reset
+        words(0x3C4, slot + SLOT_SEQ, 4),
+        IoOp::Out8(0x3C2, t.misc),
+        IoOp::Out16(0x3C4, (t.seq[0] as u16) << 8),
+        // Clear the CRTC write protection before loading registers 0-7
+        IoOp::Out16(crtc_base + 4, (((t.crtc[0x11] & 0x7F) as u16) << 8) | 0x11),
+        words(crtc_base + 4, slot + SLOT_CRTC, 25),
+        IoOp::In8(crtc_base + 0xA), // attribute flip-flop to index
+        IoOp::OutBytes {
+            port: 0x3C0,
+            seg: ROM_SEGMENT,
+            off: slot + SLOT_ATTR,
+            count: 42,
+        },
+        IoOp::Out8(0x3C0, 0x20), // palette address source: display on
+        words(0x3CE, slot + SLOT_GC, 9),
+        IoOp::Out8(0x3C8, 0),
+        IoOp::OutBytes {
+            port: 0x3C9,
+            seg: ROM_SEGMENT,
+            off: dac,
+            count: entries * 3,
+        },
+        IoOp::Out8(0x3C6, 0xFF),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Replay `ops` against a VGA, reading block data from `rom`
+    fn replay(vga: &mut Vga, rom: &[u8], ops: &[IoOp]) {
+        for op in ops {
+            match *op {
+                IoOp::Out8(p, v) => vga.io_write(p, v),
+                IoOp::Out16(p, v) => {
+                    vga.io_write(p, v as u8);
+                    vga.io_write(p + 1, (v >> 8) as u8);
+                }
+                IoOp::In8(p) => {
+                    vga.io_read(p);
+                }
+                IoOp::OutBytes {
+                    port, off, count, ..
+                } => {
+                    for i in 0..count {
+                        vga.io_write(port, rom[(off + i) as usize]);
+                    }
+                }
+                IoOp::OutWords {
+                    port, off, count, ..
+                } => {
+                    for i in 0..count {
+                        let o = (off + i * 2) as usize;
+                        vga.io_write(port, rom[o]);
+                        vga.io_write(port + 1, rom[o + 1]);
+                    }
+                }
+                IoOp::Fill { .. } | IoOp::Copy { .. } => panic!("memory op in a port program"),
+            }
+        }
+    }
+
+    #[test]
+    fn mode_port_ops_program_the_same_registers_as_set_mode() {
+        let mut rom = vec![0u8; 0x10000];
+        write_rom_tables(&mut rom);
+        for mode in [
+            0x00u8, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12,
+            0x13,
+        ] {
+            let mut direct = Vga::new();
+            set_mode(&mut direct, 0x12, false);
+            let mut replayed = direct.clone();
+            set_mode(&mut direct, mode, false);
+            replay(&mut replayed, &rom, &mode_port_ops(mode).unwrap());
+            for i in 0..25 {
+                assert_eq!(
+                    replayed.crtc(i),
+                    direct.crtc(i),
+                    "mode {mode:02X} crtc {i:02X}"
+                );
+            }
+            for i in 0..21 {
+                assert_eq!(
+                    replayed.attr(i),
+                    direct.attr(i),
+                    "mode {mode:02X} attr {i:02X}"
+                );
+            }
+            for i in 0..9 {
+                assert_eq!(replayed.gc(i), direct.gc(i), "mode {mode:02X} gc {i}");
+            }
+            for i in 0..5 {
+                assert_eq!(replayed.seq(i), direct.seq(i), "mode {mode:02X} seq {i}");
+            }
+            assert_eq!(replayed.misc(), direct.misc(), "mode {mode:02X} misc");
+            for i in 0..=255u8 {
+                assert_eq!(
+                    replayed.dac_entry(i),
+                    direct.dac_entry(i),
+                    "mode {mode:02X} dac {i}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn all_modes_have_expected_resolution() {

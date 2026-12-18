@@ -6,7 +6,7 @@ This crate implements IBM PC/XT emulation for the Hemulator project.
 
 ## Current Status
 
-The PC emulator is **in development**. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Not yet supported: Windows enhanced mode and Windows 95 (in progress), x87 FPU, sound and an ATA/IDE controller.
+The PC emulator is **in development**. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`: Program Manager, full-screen MS-DOS Prompt) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Not yet supported: Windows 95 (in progress), x87 FPU, sound and an ATA/IDE controller.
 
 ### What Works
 
@@ -396,7 +396,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#pcdos-ibm-pcxt) f
 - Frame-based timing (not cycle-accurate)
 - PC speaker audio output not implemented (PIT channel 2 tracks frequency/state but audio generation not connected to frontend)
 - No parallel ports. Serial ports have no parity/framing error injection
-- Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR, hardware task switching (286/386 TSS, task gates), 32-bit code/stack segments (D/B bit) and 386 paging (TLB, #PF, CR0.WP, INVLPG). Small Linux 0.8.1 (Linux 2.0) boots to a shell. Virtual-8086 mode (IRETD/task switch entry, IOPL-sensitive instructions, interrupts to ring 0 with the V86 segment frame) and the TSS I/O permission bitmap; BIOS services also work when a V86 monitor reflects them (EMM386 4.49 runs DOS 6.22 with EMS and UMBs). Not yet: limit checks on ordinary memory operands, Pentium VME, LOADALL, an x87 FPU (ESC raises #NM when CR0.EM is set so OSes can emulate it)
+- Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR, hardware task switching (286/386 TSS, task gates), 32-bit code/stack segments (D/B bit) and 386 paging (TLB, #PF, CR0.WP, INVLPG). Small Linux 0.8.1 (Linux 2.0) boots to a shell. Virtual-8086 mode (IRETD/task switch entry, IOPL-sensitive instructions, interrupts to ring 0 with the V86 segment frame) and the TSS I/O permission bitmap; BIOS services also work when a V86 monitor reflects them (EMM386 4.49 runs DOS 6.22 with EMS and UMBs). INT 10h called from V86 records its VGA port accesses and the display memory accesses that depend on them (clearing memory after a mode set, font loads into plane 2); when the TSS I/O bitmap traps any of those ports, the register changes are undone and a small 8086 runner in the BIOS ROM (`bios_io.rs`, F000:1880) performs them as IN/OUT and memory instructions, reading mode tables and palettes from ROM (F000:D000-DDFF). Windows 3.1's VDDVGA learns the text mode registers this way; without it `WIN /3` stopped with "Video initialization failed". Not yet: limit checks on ordinary memory operands, Pentium VME, LOADALL, an x87 FPU (ESC raises #NM when CR0.EM is set so OSes can emulate it)
 - Hard disk CHS geometry is derived from the image (FAT BPB, partition table, else 63 sectors/16 heads, up to 1024 cylinders); CMOS reports it as drive type 47. INT 19h loads the boot sector from A: then C:
 - 80386 operand/address-size forms (0x66/0x67) and the 386 0F integer instructions are implemented (`emu_core` `cpu_8086/op386.rs`); memory offsets still wrap at 64K (no unreal mode or 32-bit segments), debug registers do not raise #DB
 - VGA (adapter type VGA) uses the planar `emu_core::vga` chip; horizontal pel panning, preset row scan and the monochrome underline are not rendered. The CGA and EGA adapter types still use a flat video buffer
@@ -446,7 +446,6 @@ For detailed implementation plans, see the [8086 CPU Reference](https://hemulato
 
 **Long Term**:
 - EMS/XMS memory
-- Windows 3.1 enhanced mode (V86 and paging are in place, not yet tested with WIN386); standard mode (`WIN /S`) already runs
 - Windows 95
 
 ## Contributing
@@ -482,6 +481,8 @@ When adding PC features:
 - **IBM PC/AT Technical Reference**, Serial/Parallel Adapter (OUT2 interrupt gating) and BIOS listing (INT 14h)
 - **Microsoft Mouse Programmer's Reference**: serial mouse protocol (power from DTR/RTS, `M` identification, 3-byte packets)
 - **Intel 80386 Programmer's Reference Manual** (1986), chapter 15 (virtual-8086 mode: entering/leaving V86, IOPL-sensitive instructions, interrupt frame) and chapter 8.3 (I/O permission bitmap)
+- **Microsoft Windows 3.1 DDK**, virtual display devices (VDD): a VDD traps the VGA ports of a virtual machine and calls INT 10h inside it to learn mode register values, so BIOS video services must use real port I/O
+- **IBM VGA Technical Reference**, BIOS mode set order (sequencer reset, misc output, CRTC unlock, attribute controller via the input status flip-flop) and font loading through plane 2 at A0000h
 - **Ralf Brown's Interrupt List**: INT 15h AH=87h descriptor table layout (source base at 12h, target base at 1Ah)
 
 ## License

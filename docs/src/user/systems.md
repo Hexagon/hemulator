@@ -28,7 +28,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio | Some enhancement chips, mosaic | Playing most games with audio |
 | **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio; n64-systemtest 3721/3721; Donkey Kong 64 intro | Full speed, game compatibility, analog/C-button mapping | Development/testing |
 | **PS1** | 🚧 In Development | MIPS R3000A CPU, GPU (2D/3D), DMA, timers | Audio, CD-ROM, save states | Development/testing |
-| **PC/DOS** | 🚧 In Development | 8086–80386 CPU (protected mode, paging), CGA/EGA/VGA, serial mouse, floppy controller; MS-DOS 6.22, FreeDOS, Windows 3.1 (standard mode), Small Linux | V86/enhanced mode, x87 FPU, sound, ATA controller | Running DOS, Windows 3.1, early Linux |
+| **PC/DOS** | 🚧 In Development | 8086–80386 CPU (protected mode, paging), CGA/EGA/VGA, serial mouse, floppy controller; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux | Windows 95, x87 FPU, sound, ATA controller | Running DOS, Windows 3.1, early Linux |
 
 ### NES (Nintendo Entertainment System)
 
@@ -721,7 +721,7 @@ For more technical information, see [crates/systems/ps1/](../../../crates/system
 ### PC/DOS (IBM PC/XT)
 
 **Status**: 🚧 In Development  
-**Coverage**: MS-DOS 6.22 (installs and boots from hard disk), FreeDOS, Windows 3.1 in standard mode (`WIN /S`) and Small Linux 0.8.1 (boots to a shell). Not yet: virtual-8086 mode (Windows enhanced mode, EMM386, Windows 95), x87 FPU, sound, ATA/IDE controller
+**Coverage**: MS-DOS 6.22 (installs and boots from hard disk), FreeDOS, EMM386 (EMS and upper memory), Windows 3.1 in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, Program Manager and full-screen MS-DOS Prompt) and Small Linux 0.8.1 (boots to a shell). Not yet: Windows 95, x87 FPU, sound, ATA/IDE controller
 
 **File Formats**: 
 - Executable: COM/EXE (.com, .exe files)
@@ -896,6 +896,7 @@ There are two ways to mount disk images and BIOS:
 - See "PC/DOS Keyboard Input" section for details
 
 **Known Limitations**:
+- **Video BIOS in virtual-8086 mode**: pixel writes and text output in graphics modes (INT 10h AH=0Ch, teletype in modes 04h-13h) still go straight to display memory instead of through the CPU, so a V86 monitor that virtualizes video memory does not see them
 - **BIOS Interrupts**: 
   - INT 10h (Video): Extensive implementation with teletype, cursor control, scrolling, character I/O (video mode switching acknowledged but not functional)
   - INT 13h (Disk): **FULLY IMPLEMENTED** ✅ - All standard and extended functions work
@@ -983,7 +984,7 @@ There are two ways to mount disk images and BIOS:
   - No parallel port emulation
 - **No audio**: PC speaker tone generation not connected (PIT channel 2 tracks frequency but audio output not implemented)
 - **Timing**: Frame-based execution with PIT timer (INT 08h) - not cycle-accurate
-- **Chipset**: 8259 PIC pair, MC146818 CMOS/RTC and 8042 keyboard controller (A20 gate, CPU reset) are emulated. BIOS interrupt vectors can be hooked by DOS and TSRs. With the VGA adapter, all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h and 256-color 13h) work, including programs that program the VGA registers directly. COM1/COM2 are 16550A UARTs (IRQ 4/3, INT 14h) with a Microsoft serial mouse on COM1. An 82077AA floppy controller with 8237 DMA serves protected-mode floppy drivers. MS-DOS 6.22 installs and boots from the hard disk, and Windows 3.1 installs and runs in standard mode (`WIN /S`); EMM386 runs DOS in virtual-8086 mode with EMS and upper memory. Windows 3.1 enhanced mode is not verified yet
+- **Chipset**: 8259 PIC pair, MC146818 CMOS/RTC and 8042 keyboard controller (A20 gate, CPU reset) are emulated. BIOS interrupt vectors can be hooked by DOS and TSRs. With the VGA adapter, all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h and 256-color 13h) work, including programs that program the VGA registers directly. COM1/COM2 are 16550A UARTs (IRQ 4/3, INT 14h) with a Microsoft serial mouse on COM1. An 82077AA floppy controller with 8237 DMA serves protected-mode floppy drivers. MS-DOS 6.22 installs and boots from the hard disk, and Windows 3.1 installs and runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, including the full-screen MS-DOS Prompt); EMM386 runs DOS in virtual-8086 mode with EMS and upper memory. Video BIOS calls made from virtual-8086 mode perform their VGA register and font/clear accesses as real IN/OUT and memory instructions, so V86 monitors such as Windows' VDDVGA can trap them
 - **Hard disks**: The CHS geometry comes from the image (FAT boot sector, partition table, or 63 sectors/16 heads), so images up to about 500 MB work. MS-DOS 6.22 installs from its floppies and boots from C:
 - **386 code**: 32-bit operand and address-size forms work in real and 16-bit protected mode; HIMEM.SYS, DOS=HIGH and SMARTDRV from MS-DOS 6.22 load. 32-bit protected-mode code with paging runs: Small Linux 0.8.1 (Linux 2.0) boots from its two floppies to a shell. There is no x87 FPU; operating systems that emulate it (Linux) work
 
