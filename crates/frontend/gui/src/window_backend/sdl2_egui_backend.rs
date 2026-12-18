@@ -145,6 +145,7 @@ impl EguiInputState {
                     unit: egui::MouseWheelUnit::Point,
                     delta,
                     phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
                     modifiers: self.modifiers,
                 });
             }
@@ -587,7 +588,7 @@ impl Sdl2EguiBackend {
     pub fn end_frame(&mut self) {
         let egui::FullOutput {
             platform_output,
-            textures_delta,
+            mut textures_delta,
             shapes,
             pixels_per_point,
             viewport_output: _,
@@ -622,14 +623,14 @@ impl Sdl2EguiBackend {
             }
         }
 
-        // Paint using egui_glow – accepts egui 0.34 types natively, no transmutes.
+        // Paint using egui_glow – accepts egui 0.38 types natively, no transmutes.
         let clipped_primitives = self.egui_ctx.tessellate(shapes, pixels_per_point);
         let (drawable_w, drawable_h) = self.window.drawable_size();
         self.painter.paint_and_update_textures(
             [drawable_w, drawable_h],
             pixels_per_point,
             &clipped_primitives,
-            &textures_delta,
+            &mut textures_delta,
         );
 
         self.window.gl_swap_window();
