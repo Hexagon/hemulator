@@ -90,6 +90,34 @@ pub struct Vga {
     blink_counter: u32,
 }
 
+/// Register state of a [`Vga`] without display memory (see
+/// [`Vga::registers`]): a firmware emulation can take a snapshot, program
+/// the chip and roll back when the same writes must instead be replayed as
+/// CPU port I/O
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VgaRegisters {
+    misc: u8,
+    feature: u8,
+    enable: u8,
+    seq_index: u8,
+    seq: [u8; 5],
+    gc_index: u8,
+    gc: [u8; 9],
+    crtc_index: u8,
+    crtc: [u8; 25],
+    attr_index: u8,
+    attr: [u8; 21],
+    attr_flip_flop: bool,
+    dac: Vec<u8>,
+    dac_mask: u8,
+    dac_write_index: u8,
+    dac_read_index: u8,
+    dac_write_step: u8,
+    dac_read_step: u8,
+    dac_reading: bool,
+    dac_pending: [u8; 3],
+}
+
 impl Default for Vga {
     fn default() -> Self {
         Self::new()
@@ -148,6 +176,56 @@ impl Vga {
     // ------------------------------------------------------------------
     // Register access helpers (for a BIOS and for tests)
     // ------------------------------------------------------------------
+
+    /// Snapshot of every register (display memory and timing excluded)
+    pub fn registers(&self) -> VgaRegisters {
+        VgaRegisters {
+            misc: self.misc,
+            feature: self.feature,
+            enable: self.enable,
+            seq_index: self.seq_index,
+            seq: self.seq,
+            gc_index: self.gc_index,
+            gc: self.gc,
+            crtc_index: self.crtc_index,
+            crtc: self.crtc,
+            attr_index: self.attr_index,
+            attr: self.attr,
+            attr_flip_flop: self.attr_flip_flop.get(),
+            dac: self.dac.clone(),
+            dac_mask: self.dac_mask,
+            dac_write_index: self.dac_write_index,
+            dac_read_index: self.dac_read_index.get(),
+            dac_write_step: self.dac_write_step,
+            dac_read_step: self.dac_read_step.get(),
+            dac_reading: self.dac_reading,
+            dac_pending: self.dac_pending,
+        }
+    }
+
+    /// Restore a snapshot taken with [`Self::registers`]
+    pub fn set_registers(&mut self, r: &VgaRegisters) {
+        self.misc = r.misc;
+        self.feature = r.feature;
+        self.enable = r.enable;
+        self.seq_index = r.seq_index;
+        self.seq = r.seq;
+        self.gc_index = r.gc_index;
+        self.gc = r.gc;
+        self.crtc_index = r.crtc_index;
+        self.crtc = r.crtc;
+        self.attr_index = r.attr_index;
+        self.attr = r.attr;
+        self.attr_flip_flop.set(r.attr_flip_flop);
+        self.dac.clone_from(&r.dac);
+        self.dac_mask = r.dac_mask;
+        self.dac_write_index = r.dac_write_index;
+        self.dac_read_index.set(r.dac_read_index);
+        self.dac_write_step = r.dac_write_step;
+        self.dac_read_step.set(r.dac_read_step);
+        self.dac_reading = r.dac_reading;
+        self.dac_pending = r.dac_pending;
+    }
 
     /// Sequencer register `i`
     pub fn seq(&self, i: usize) -> u8 {
@@ -252,7 +330,7 @@ impl Vga {
     }
 
     /// Base port of the CRTC/status registers: 0x3D0 (color) or 0x3B0 (mono)
-    fn io_base(&self) -> u16 {
+    pub fn io_base(&self) -> u16 {
         if self.misc & 0x01 != 0 {
             0x3D0
         } else {

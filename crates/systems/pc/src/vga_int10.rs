@@ -10,6 +10,7 @@
 //! - IBM VGA Technical Reference, BIOS interface
 //! - Ralf Brown's Interrupt List, INT 10h and BIOS data area 40:49-40:89
 
+use crate::bios_io::IoOp;
 use crate::cpu::PcCpu;
 use crate::font;
 use crate::vga_bios::{self, ModeInfo};
@@ -36,6 +37,70 @@ pub const FONT_8X14_OFFSET: u16 = 0xB000;
 pub const FONT_8X8_OFFSET: u16 = 0xC000;
 
 impl PcCpu {
+    /// Record a port access for a possible CPU replay (see
+    /// [`crate::bios_io`]); a no-op unless a V86 call is being recorded
+    fn vga_log(&mut self, op: IoOp) {
+        if let Some(log) = &mut self.vga_port_log {
+            log.push(op);
+        }
+    }
+
+    /// Write CRTC register `i` (index/data word at 3x4h)
+    fn vga_set_crtc(&mut self, i: u8, v: u8) {
+        self.cpu.memory.vga.set_crtc(i as usize, v);
+        let port = self.cpu.memory.vga.io_base() + 4;
+        self.vga_log(IoOp::Out16(port, (v as u16) << 8 | i as u16));
+    }
+
+    /// Write sequencer register `i` (index/data word at 3C4h)
+    fn vga_set_seq(&mut self, i: u8, v: u8) {
+        self.cpu.memory.vga.set_seq(i as usize, v);
+        self.vga_log(IoOp::Out16(0x3C4, (v as u16) << 8 | i as u16));
+    }
+
+    /// Write attribute controller register `i`: status read to reset the
+    /// flip-flop, index, data, then palette address source back on
+    fn vga_set_attr(&mut self, i: usize, v: u8) {
+        self.cpu.memory.vga.set_attr(i, v);
+        let status = self.cpu.memory.vga.io_base() + 0xA;
+        self.vga_log(IoOp::In8(status));
+        self.vga_log(IoOp::Out8(0x3C0, i as u8 & 0x1F));
+        self.vga_log(IoOp::Out8(0x3C0, v));
+        self.vga_log(IoOp::Out8(0x3C0, 0x20));
+    }
+
+    /// Write one DAC entry (write index, then R, G, B)
+    fn vga_set_dac(&mut self, index: u8, r: u8, g: u8, b: u8) {
+        self.cpu.memory.vga.set_dac_entry(index, r, g, b);
+        self.vga_log(IoOp::Out8(0x3C8, index));
+        for c in [r, g, b] {
+            self.vga_log(IoOp::Out8(0x3C9, c & 0x3F));
+        }
+    }
+
+    /// Record a font load into plane 2 as CPU accesses
+    fn vga_log_font(&mut self, source: vga_bios::FontSource, first: u16, count: u16, map: u8) {
+        let restore = vga_bios::TextAccess::current(&self.cpu.memory.vga);
+        for op in vga_bios::font_ops(restore, source, first, count, map) {
+            self.vga_log(op);
+        }
+    }
+
+    /// Load a ROM font (8, 14 or 16 lines) into character map `map`
+    fn vga_load_rom_font(&mut self, height: u8, map: u8) {
+        if self.vga_port_log.is_some() {
+            self.vga_log_font(vga_bios::FontSource::Rom(height), 0, 256, map);
+        } else {
+            vga_bios::load_font(&mut self.cpu.memory.vga, height, map);
+        }
+    }
+
+    /// Write a VGA port
+    fn vga_port_out(&mut self, port: u16, v: u8) {
+        self.cpu.memory.vga.io_write(port, v);
+        self.vga_log(IoOp::Out8(port, v));
+    }
+
     fn al(&self) -> u8 {
         self.cpu.ax as u8
     }
@@ -206,8 +271,25 @@ impl PcCpu {
     pub(crate) fn vga_set_mode(&mut self, requested: u8) {
         let mode = requested & 0x7F;
         let clear = requested & 0x80 == 0;
-        let Some(info) = vga_bios::set_mode(&mut self.cpu.memory.vga, mode, clear) else {
-            return; // Unsupported mode: keep the current one
+        let info = if self.vga_port_log.is_some() {
+            // Recorded for the CPU: registers now (later steps read them),
+            // display memory only through the recorded accesses
+            let Some(info) = vga_bios::set_mode_registers(&mut self.cpu.memory.vga, mode) else {
+                return;
+            };
+            let ops = vga_bios::mode_port_ops(mode).unwrap_or_default();
+            for op in ops
+                .into_iter()
+                .chain(vga_bios::mode_memory_ops(mode, clear))
+            {
+                self.vga_log(op);
+            }
+            info
+        } else {
+            let Some(info) = vga_bios::set_mode(&mut self.cpu.memory.vga, mode, clear) else {
+                return; // Unsupported mode: keep the current one
+            };
+            info
         };
         self.mem_write(BDA_MODE, mode);
         self.set_bda_word(BDA_COLS, info.cols as u16);
@@ -251,10 +333,9 @@ impl PcCpu {
         };
         self.set_bda_word(0x43 * 4, font);
         self.set_bda_word(0x43 * 4 + 2, 0xF000);
-        let vga = &mut self.cpu.memory.vga;
         if info.text {
-            vga.set_crtc(0x0A, start);
-            vga.set_crtc(0x0B, end);
+            self.vga_set_crtc(0x0A, start);
+            self.vga_set_crtc(0x0B, end);
         }
     }
 
@@ -282,9 +363,8 @@ impl PcCpu {
                 e = ((e as u16 + 1) * h as u16 / 8) as u8 - 1;
             }
         }
-        let vga = &mut self.cpu.memory.vga;
-        vga.set_crtc(0x0A, (start & 0x20) | s);
-        vga.set_crtc(0x0B, e);
+        self.vga_set_crtc(0x0A, (start & 0x20) | s);
+        self.vga_set_crtc(0x0B, e);
     }
 
     fn vga_select_page(&mut self, page: u8) {
@@ -299,9 +379,8 @@ impl PcCpu {
         } else {
             start
         };
-        let vga = &mut self.cpu.memory.vga;
-        vga.set_crtc(0x0C, (crtc_start >> 8) as u8);
-        vga.set_crtc(0x0D, crtc_start as u8);
+        self.vga_set_crtc(0x0C, (crtc_start >> 8) as u8);
+        self.vga_set_crtc(0x0D, crtc_start as u8);
     }
 
     /// Point the CRTC cursor location at the active page's cursor
@@ -314,9 +393,13 @@ impl PcCpu {
         let (col, row) = self.cursor(page);
         let start = self.bda_word(BDA_PAGE_START) as u32 / 2;
         let loc = start + row * self.text_cols() + col;
-        let vga = &mut self.cpu.memory.vga;
-        vga.set_crtc(0x0E, (loc >> 8) as u8);
-        vga.set_crtc(0x0F, loc as u8);
+        // Only touch the CRTC when the location changes (a BIOS call that
+        // moves no cursor performs no port I/O)
+        let vga = &self.cpu.memory.vga;
+        if vga.crtc(0x0E) != (loc >> 8) as u8 || vga.crtc(0x0F) != loc as u8 {
+            self.vga_set_crtc(0x0E, (loc >> 8) as u8);
+            self.vga_set_crtc(0x0F, loc as u8);
+        }
     }
 
     /// Store a character (and attribute) at a text cell or draw it in a
@@ -473,6 +556,8 @@ impl PcCpu {
     /// Write a pixel directly into display memory (AL bit 7 = XOR in the
     /// 1, 2 and 4 bpp modes)
     pub(crate) fn vga_write_pixel(&mut self, page: u8, x: u32, y: u32, color: u8) {
+        // TODO: In V86 mode write through the CPU (record IoOps like the mode
+        // set) so a monitor that virtualizes video memory sees the pixels
         let info = self.vga_mode();
         let Some((addr, ppb)) = self.vga_pixel_location(page, x, y) else {
             return;
@@ -546,7 +631,6 @@ impl PcCpu {
     /// CGA palette (INT 10h AH=0Bh) mapped onto the attribute controller
     fn vga_apply_cga_palette(&mut self, pal: u8) {
         let mode = self.mem_read(BDA_MODE);
-        let vga = &mut self.cpu.memory.vga;
         let ega = |c: u8| (c & 7) | ((c & 8) << 1);
         if matches!(mode, 0x04 | 0x05) {
             let base = if pal & 0x10 != 0 { 0x10 } else { 0 };
@@ -555,13 +639,13 @@ impl PcCpu {
             } else {
                 [2, 4, 6]
             };
-            vga.set_attr(0, ega(pal & 0x0F));
+            self.vga_set_attr(0, ega(pal & 0x0F));
             for (i, c) in set.iter().enumerate() {
-                vga.set_attr(i + 1, ega(c | (base >> 1)));
+                self.vga_set_attr(i + 1, ega(c | (base >> 1)));
             }
         } else {
             // Text and other modes: border (overscan) color
-            vga.set_attr(0x11, ega(pal & 0x0F));
+            self.vga_set_attr(0x11, ega(pal & 0x0F));
         }
     }
 
@@ -582,23 +666,19 @@ impl PcCpu {
         );
         let es = self.cpu.es;
         match self.al() {
-            0x00 => self
-                .cpu
-                .memory
-                .vga
-                .set_attr(self.bl() as usize & 0x1F, self.bh()),
-            0x01 => self.cpu.memory.vga.set_attr(0x11, self.bh()),
+            0x00 => self.vga_set_attr(self.bl() as usize & 0x1F, self.bh()),
+            0x01 => self.vga_set_attr(0x11, self.bh()),
             0x02 => {
                 for i in 0..17 {
                     let v = self.read_linear(es, dx + i);
                     let reg = if i == 16 { 0x11 } else { i as usize };
-                    self.cpu.memory.vga.set_attr(reg, v);
+                    self.vga_set_attr(reg, v);
                 }
             }
             0x03 => {
                 let mode = self.cpu.memory.vga.attr(0x10);
                 let blink = if self.bl() & 1 != 0 { 0x08 } else { 0x00 };
-                self.cpu.memory.vga.set_attr(0x10, (mode & !0x08) | blink);
+                self.vga_set_attr(0x10, (mode & !0x08) | blink);
             }
             0x07 => {
                 let v = self.cpu.memory.vga.attr(self.bl() as usize & 0x1F);
@@ -617,7 +697,7 @@ impl PcCpu {
             }
             0x10 => {
                 let (r, g, b) = ((dx >> 8) as u8, (cx >> 8) as u8, cx as u8);
-                self.cpu.memory.vga.set_dac_entry(bx as u8, r, g, b);
+                self.vga_set_dac(bx as u8, r, g, b);
             }
             0x12 => {
                 for i in 0..cx {
@@ -629,20 +709,30 @@ impl PcCpu {
                     );
                     self.cpu.memory.vga.set_dac_entry((bx + i) as u8, r, g, b);
                 }
+                // A replay reads the table straight from the caller's buffer
+                if cx > 0 {
+                    self.vga_log(IoOp::Out8(0x3C8, bx as u8));
+                    self.vga_log(IoOp::OutBytes {
+                        port: 0x3C9,
+                        seg: es,
+                        off: dx as u16,
+                        count: (cx.min(256) * 3) as u16,
+                    });
+                }
             }
             0x13 => {
                 // Color page select (P54S paging)
                 let mode = self.cpu.memory.vga.attr(0x10);
                 if self.bl() == 0 {
                     let p54s = if self.bh() & 1 != 0 { 0x80 } else { 0 };
-                    self.cpu.memory.vga.set_attr(0x10, (mode & 0x7F) | p54s);
+                    self.vga_set_attr(0x10, (mode & 0x7F) | p54s);
                 } else {
                     let page = if mode & 0x80 != 0 {
                         self.bh() & 0x0F
                     } else {
                         (self.bh() & 3) << 2
                     };
-                    self.cpu.memory.vga.set_attr(0x14, page);
+                    self.vga_set_attr(0x14, page);
                 }
             }
             0x15 => {
@@ -659,7 +749,7 @@ impl PcCpu {
                     self.write_linear(es, o + 2, b);
                 }
             }
-            0x18 => self.cpu.memory.vga.io_write(0x3C6, self.bl()),
+            0x18 => self.vga_port_out(0x3C6, self.bl()),
             0x19 => {
                 let mask = self.cpu.memory.vga.io_read(0x3C6);
                 self.cpu.bx = (bx & 0xFF00) | mask as u32;
@@ -680,7 +770,7 @@ impl PcCpu {
                     let index = (bx + i) as u8;
                     let (r, g, b) = self.cpu.memory.vga.dac_entry(index);
                     let gray = ((r as u32 * 77 + g as u32 * 151 + b as u32 * 28 + 128) >> 8) as u8;
-                    self.cpu.memory.vga.set_dac_entry(index, gray, gray, gray);
+                    self.vga_set_dac(index, gray, gray, gray);
                 }
             }
             _ => {}
@@ -689,11 +779,10 @@ impl PcCpu {
 
     /// Reprogram a text mode for a character height (INT 10h AH=11h AL=1xh)
     fn vga_text_char_height(&mut self, h: u8) {
-        let vga = &mut self.cpu.memory.vga;
-        let max_scan = vga.crtc(9);
-        vga.set_crtc(9, (max_scan & 0xE0) | (h - 1));
-        vga.set_crtc(0x0A, h.saturating_sub(3));
-        vga.set_crtc(0x0B, h.saturating_sub(2));
+        let max_scan = self.cpu.memory.vga.crtc(9);
+        self.vga_set_crtc(9, (max_scan & 0xE0) | (h - 1));
+        self.vga_set_crtc(0x0A, h.saturating_sub(3));
+        self.vga_set_crtc(0x0B, h.saturating_sub(2));
         // 400 displayed lines in the VGA text modes
         let rows = (400 / h as u32) as u8;
         let cols = self.text_cols();
@@ -721,11 +810,20 @@ impl PcCpu {
                 );
                 let (es, bp) = (self.cpu.es, self.cpu.bp);
                 let base = (block as usize & 3) * 0x4000 + (block as usize >> 2) * 0x2000;
-                for c in 0..count {
-                    for row in 0..height.min(32) {
-                        let v = self.read_linear(es, bp + c * height + row);
-                        let off = base + (((first + c) & 0xFF) as usize) * 32 + row as usize;
-                        self.cpu.memory.vga.plane_mut(2)[off & 0xFFFF] = v;
+                if self.vga_port_log.is_some() {
+                    let source = vga_bios::FontSource::User {
+                        seg: es,
+                        off: bp as u16,
+                        height: height as u8,
+                    };
+                    self.vga_log_font(source, first as u16, count.min(256) as u16, block);
+                } else {
+                    for c in 0..count {
+                        for row in 0..height.min(32) {
+                            let v = self.read_linear(es, bp + c * height + row);
+                            let off = base + (((first + c) & 0xFF) as usize) * 32 + row as usize;
+                            self.cpu.memory.vga.plane_mut(2)[off & 0xFFFF] = v;
+                        }
                     }
                 }
                 if al == 0x10 {
@@ -733,24 +831,24 @@ impl PcCpu {
                 }
             }
             0x01 | 0x11 => {
-                vga_bios::load_font(&mut self.cpu.memory.vga, 14, block);
+                self.vga_load_rom_font(14, block);
                 if al == 0x11 {
                     self.vga_text_char_height(14);
                 }
             }
             0x02 | 0x12 => {
-                vga_bios::load_font(&mut self.cpu.memory.vga, 8, block);
+                self.vga_load_rom_font(8, block);
                 if al == 0x12 {
                     self.vga_text_char_height(8);
                 }
             }
             0x04 | 0x14 => {
-                vga_bios::load_font(&mut self.cpu.memory.vga, 16, block);
+                self.vga_load_rom_font(16, block);
                 if al == 0x14 {
                     self.vga_text_char_height(16);
                 }
             }
-            0x03 => self.cpu.memory.vga.set_seq(3, self.bl()),
+            0x03 => self.vga_set_seq(3, self.bl()),
             0x20 => {
                 // User 8x8 graphics characters 80h-FFh: INT 1Fh = ES:BP
                 let (es, bp) = (self.cpu.es, self.cpu.bp as u16);
