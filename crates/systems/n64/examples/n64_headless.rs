@@ -34,6 +34,13 @@ fn main() {
         el,
         frames as f64 / el.as_secs_f64()
     );
+    if std::env::var("N64_VI").is_ok() {
+        let vi = sys.get_vi_inspector_data();
+        eprintln!(
+            "VI status={:08X} origin={:08X} width={} h_start={:08X} v_start={:08X} x_scale={:08X} y_scale={:08X}",
+            vi.status, vi.origin, vi.width, vi.h_start, vi.v_start, vi.x_scale, vi.y_scale
+        );
+    }
     let f = frame.unwrap();
     let mut file = std::fs::File::create(&out).unwrap();
     write!(file, "P6\n{} {}\n255\n", f.width, f.height).unwrap();

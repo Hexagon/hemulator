@@ -609,23 +609,9 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
   - All 14 buttons supported: A, B, Z, Start, D-pad (4), L, R, C-buttons (4)
   - Analog stick with full range (-128 to 127 on X/Y axes)
   - Controller command protocol for game communication
-- **RSP (Reality Signal Processor)** - High-Level Emulation
-  - Microcode detection (F3DEX/F3DEX2/Audio)
-  - Vertex buffer management (32 vertices)
-  - **Full matrix transformation pipeline**:
-    - 4x4 projection and modelview matrices
-    - Matrix loading from RDRAM (16.16 fixed-point format)
-    - Matrix multiplication (LOAD and MUL modes)
-    - Complete vertex transformation: modelview → projection → perspective divide → viewport
-  - **F3DEX display list commands**:
-    - G_VTX (0x01) - Load vertices
-    - G_TRI1 (0x05), G_TRI2 (0x06), G_QUAD (0x07) - Triangle/quad rendering
-    - G_MTX (0xDA) - Load transformation matrices
-    - G_GEOMETRYMODE (0xD9) - Set rendering flags
-    - G_DL (0xDE) - Display list branching (nested display lists)
-    - G_ENDDL (0xDF) - End display list
-    - RDP passthrough (0xE0-0xFF) - Embedded RDP commands
-  - Task execution framework for graphics microcode
+- **RSP (Reality Signal Processor)** - Low-level emulation
+  - Scalar + vector unit interpreter running the game's own microcode (graphics and audio)
+  - SP DMA, semaphore, signal bits, pipeline timing model
 - RDP (Reality Display Processor) with OpenGL hardware-accelerated rendering
   - **GPU-accelerated**: Uses OpenGL 3.3 Core Profile for high performance
   - **Full feature set**: 3D triangles, Z-buffer, texture mapping, scissor clipping
@@ -719,44 +705,24 @@ For N64 games, the standard controller mappings apply with these button equivale
   - All VI registers accessible (STATUS, ORIGIN, WIDTH, timing, scaling)
   - Not yet used for actual display output (uses RDP internal framebuffer)
   - Scanline tracking and interrupt support in place but not active
-- **RSP**: High-Level Emulation with partial F3DEX display list processing
-  - ✅ **Implemented**:
-    - Microcode detection (F3DEX, F3DEX2, Audio)
-    - Vertex buffer management (32 vertices)
-    - Full matrix transformation pipeline (projection, modelview, viewport)
-    - **10-level matrix stack** with push/pop operations (G_MTX, G_POPMTX)
-    - Display list parsing with command execution
-    - Matrix loading (G_MTX) with LOAD/MUL/PUSH modes
-    - Geometry mode control (G_GEOMETRYMODE)
-    - Triangle rendering commands (G_TRI1, G_TRI2, G_QUAD)
-    - Display list branching (G_DL) for nested lists
-    - **Conditional branching (G_BRANCH_Z)** for Z-buffer-based culling
-    - RDP command passthrough (0xE0-0xFF range)
-    - Vertex transformation with perspective projection
-    - RDP triangle command generation
-  - ⚠️ **Stubbed/Missing**:
-    - Audio microcode tasks (not implemented - no audio output)
-    - G_MOVEWORD, G_MOVEMEM, G_SETOTHERMODE_L/H (logged but ignored)
-    - Semaphore register (always returns 0)
-    - Signal bits (SIG0-SIG7) not implemented
-    - No instruction-level execution (HLE only, no LLE)
-    - No lighting calculations
-    - No texture coordinate generation
-    - Some advanced F3DEX2 commands missing
-- **Audio**: Audio interface implemented but RSP audio microcode not supported - silent gameplay
-- **Save System**: No EEPROM, Flash, or Controller Pak support - games cannot save progress
+- **RSP**: Low-level emulation (scalar + vector unit, SP DMA, DPC command interface)
+  - Runs game microcode directly; passes the RSP/SP part of n64-systemtest
+  - Single-step mode not implemented
+  - Commercial games currently render black because the RDP is not yet low-level (planned)
+- **Audio**: Audio interface implemented; audio microcode runs on the RSP but is untested with real games
+- **Save System**: EEPROM and Flash RAM supported; no Controller Pak
 - **Input**: Controller infrastructure complete, needs frontend integration
   - All 14 buttons defined and working (A, B, Z, Start, D-pad, L, R, C-buttons)
   - Analog stick support implemented (-128 to 127 range)
   - PIF command protocol functional
   - Frontend keyboard/gamepad mapping not yet connected
-- **Memory**: Basic memory map only - no TLB, cache, or accurate timing
+- **Memory**: TLB and RDRAM/RI modelled; caches not cycle-accurate
 - **Timing**: Frame-based implementation (50,000 cycles/frame vs hardware's 1,562,500) - not cycle-accurate
 - **CPU Edge Cases**: 
   - Overflow traps not implemented (uses wrapping arithmetic)
   - Memory alignment not validated (assumes proper alignment)
   - Cache is direct-mapped only (no full coherency)
-- **Status**: Core infrastructure in place (CPU, RDP, RSP HLE with partial F3DEX support, PIF). RSP supports full matrix stack operations and conditional branching. **Textured triangle rendering fully implemented** with TMEM texture loading and sampling. Next steps: complete RSP commands, audio microcode, save system, perspective-correct mapping, lighting, frontend controller integration. Test ROMs can run and render transformed 3D graphics with textures.
+- **Status**: CPU (VR4300) and RSP are low-level emulated and pass n64-systemtest except RDP and CPU timing groups. Commercial games boot and run microcode but show a black screen until the pixel-accurate software RDP lands.
 
 ### PS1 (Sony PlayStation)
 

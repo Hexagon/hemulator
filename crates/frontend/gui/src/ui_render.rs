@@ -482,8 +482,8 @@ pub fn create_n64_debug_overlay(
     rom_name: &str,
     rom_size_mb: f32,
     pc: u64,
-    rsp_microcode: &str,
-    rsp_vertex_count: usize,
+    rsp_state: &str,
+    rsp_pc: u32,
     rdp_status: u32,
     framebuffer_resolution: &str,
     fps: f64,
@@ -498,8 +498,8 @@ pub fn create_n64_debug_overlay(
     let video_line = format!("Video: {}", video_backend);
 
     let pc_line = format!("PC: 0x{:016X}", pc);
-    let rsp_line = format!("RSP: {} microcode", rsp_microcode);
-    let vtx_line = format!("VTX: {} vertices loaded", rsp_vertex_count);
+    let rsp_line = format!("RSP: {}", rsp_state);
+    let vtx_line = format!("RSP PC: 0x{:03X}", rsp_pc);
     let rdp_line = format!("RDP: status=0x{:08X}", rdp_status);
     let fb_line = format!("FB: {}", framebuffer_resolution);
 

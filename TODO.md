@@ -19,8 +19,10 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 ## N64
 
 ### Critical
-- [ ] **RSP LLE (M2)**: No RSP interpreter yet; RSP tasks run through HLE instantly on SP_STATUS write. Needed for scalar+vector microcode, SP DMA/status timing and games that rely on RSP side effects (Donkey Kong 64 waits on an RSP-written word during boot). Remaining n64-systemtest failures are RSP/SP/RDP. — `crates/systems/n64/src/rsp_hle.rs`
-- [ ] **RDP LLE (M3)**: Replace the HLE/OpenGL RDP path with a pixel-accurate software rasterizer (krom test ROMs currently differ from reference PNGs mainly due to RDP text/blend rendering). — `crates/systems/n64/src/rdp.rs`
+- [x] **RSP LLE (M2)**: ~~RSP tasks ran through HLE.~~ RSP is now low-level emulated (scalar + vector unit, pipeline timing, SP DMA, DPC interface); all RSP/SP tests in n64-systemtest pass. The RSP HLE was removed. — `crates/systems/n64/src/rsp/`
+- [ ] **RDP LLE (M3)**: Replace the HLE/OpenGL RDP path with a pixel-accurate software rasterizer that draws straight into RDRAM. Real triangle commands (from game microcode now running on the RSP) are not rasterized yet, so games render black (e.g. Donkey Kong 64 boots and runs RSP tasks). The HLE renderer writes back once per frame, so n64-systemtest's 4 `RDP STATUS` tests (XBUS fill result, pipe-busy flags) fail. — `crates/systems/n64/src/rdp.rs`
+- [ ] **VR4300 timing/cycle tests**: n64-systemtest `timing`/`cycle`/`cop0hazard` builds fail 9 tests (COP0 Random decrement per instruction, branch-in-delay-slot cycle behaviour, CTC1 exception timing). — `crates/core/src/cpu_vr4300/`
+- [ ] **RSP single-step**: SP_STATUS single-step bit is stored but not executed. — `crates/systems/n64/src/rsp/mod.rs`
 - [ ] **Save type detection for unlisted games**: The save-type database has been expanded with ~80 additional titles covering common N64 games. Unknown games silently receive `SaveType::None`. Consider implementing a checksum-based database fallback (e.g. using the ipl3 CRC or the CIC seed) so that unlisted games still get a sensible default. — `crates/systems/n64/src/cartridge.rs`
 
 ### High

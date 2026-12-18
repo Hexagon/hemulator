@@ -130,11 +130,8 @@ impl SystemDebugInfo {
         debug_info.add_field("ROM Name".to_string(), info.rom_name.clone());
         debug_info.add_field("ROM Size".to_string(), format!("{} MB", info.rom_size_mb));
         debug_info.add_field("PC".to_string(), format!("${:016X}", info.pc));
-        debug_info.add_field("RSP Microcode".to_string(), info.rsp_microcode.clone());
-        debug_info.add_field(
-            "RSP Vertex Count".to_string(),
-            format!("{}", info.rsp_vertex_count),
-        );
+        debug_info.add_field("RSP".to_string(), info.rsp_state.clone());
+        debug_info.add_field("RSP PC".to_string(), format!("0x{:03X}", info.rsp_pc));
         debug_info.add_field("RDP Status".to_string(), format!("{:?}", info.rdp_status));
         debug_info.add_field(
             "Framebuffer".to_string(),

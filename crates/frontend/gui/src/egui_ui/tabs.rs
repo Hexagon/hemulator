@@ -428,10 +428,10 @@ pub struct N64RdpData {
     pub zbuffer_enabled: bool,
     /// Renderer backend name (static string; values come from a small fixed set)
     pub renderer_name: &'static str,
-    /// RSP microcode type (static string; values come from a small fixed set)
-    pub microcode_type: &'static str,
-    /// RSP vertex buffer count
-    pub vertex_count: usize,
+    /// RSP halted
+    pub rsp_halted: bool,
+    /// RSP program counter
+    pub rsp_pc: u32,
     /// DPC start address
     pub dpc_start: u32,
     /// DPC end address

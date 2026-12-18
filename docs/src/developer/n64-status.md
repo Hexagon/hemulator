@@ -38,6 +38,23 @@ For detailed implementation information, see:
 
 ### ⏳ Partially Working / In Development
 
+**RSP (Reality Signal Processor)** — ✅ Low-level emulation (ported from ares):
+- ✅ Scalar unit with branch delay slots, COP0 (SP + DPC registers), BREAK/halt
+- ✅ Vector unit: all COP2 computational ops, LWC2/SWC2 (all forms), VRCP/VRSQ tables, flags
+- ✅ Pipeline timing model (dual issue, load-use and vector stalls, branch penalties)
+- ✅ SP DMA (count/skip, pending/current registers), semaphore, SIG0–SIG7, IMEM/DMEM mirrors
+- ✅ Game microcode (graphics and audio) runs as-is; passes all RSP/SP tests in n64-systemtest
+- ❌ Single-step mode (SP_STATUS bit 5) not implemented
+
+**Graphics (RDP)**:
+- ✅ **OpenGL Hardware Renderer** - GPU-accelerated rendering (REQUIRED)
+- ✅ **3D Triangle Rendering** - Flat shading, Gouraud shading, Z-buffer depth testing
+- ✅ **Display List Processing** - RDP command execution
+- ✅ **Basic RDP Commands** - Fill, scissor, sync operations
+- ✅ **Test ROM Rendering** - Colored rectangles and simple 3D scenes work correctly
+
+### ⏳ Partially Working / In Development
+
 **RSP (Reality Signal Processor)**:
 - ⏳ **High-Level Emulation (HLE)** - Partial F3DEX/F3DEX2 support implemented
   - ✅ Microcode detection and vertex transformation pipeline
@@ -59,10 +76,10 @@ For detailed implementation information, see:
   - ❌ Perspective-correct mapping not implemented
 
 **Audio**:
-- ⏳ **Audio Interface (AI)** - Hardware implemented but no microcode support
+- ⏳ **Audio Interface (AI)** - Hardware implemented
   - ✅ AI registers and DMA transfers working
   - ✅ Integration with frontend audio output
-  - ❌ RSP audio microcode tasks not implemented - no sound output
+  - ✅ Audio microcode runs on the RSP LLE (untested with real games)
 
 **Save System**:
 - ✅ **EEPROM** - 4Kbit/16Kbit via PIF joybus
@@ -140,12 +157,10 @@ cargo test --package emu_n64 -- --ignored
 See [User Manual - N64 section](../user/systems.md#n64-nintendo-64) for complete user-facing limitations.
 
 **Critical blockers for commercial games**:
-1. **Incomplete RSP HLE** - Many F3DEX commands stubbed (G_MOVEWORD, G_MOVEMEM, G_SETOTHERMODE_*); audio microcode not implemented
+1. **RDP not low-level** - The RDP rasterizer is still the old simplified one; real microcode-generated triangles (edge coefficients) are not drawn, so commercial games show a black screen (e.g. Donkey Kong 64 boots and runs RSP tasks). Pixel-accurate software RDP is milestone M3.
 2. **Controller Pak** - not implemented
-3. **RDP Commands Incomplete** - SET_OTHER_MODES ignored; some texture formats missing (render as white); performance counters return zeros
-4. **No Audio Microcode** - RSP audio tasks not implemented; games cannot produce sound
-5. **Timing** - Scanline-stepped; RCP components not cycle-accurate
-6. **No RSP LLE** - RSP microcode is not executed (HLE only); games that depend on RSP side effects hang (e.g. Donkey Kong 64 at boot)
+3. **RDP Commands Incomplete** - SET_OTHER_MODES ignored; some texture formats missing (render as white); XBUS (commands from DMEM) not implemented
+4. **Timing** - CPU pipeline timing approximate (n64-systemtest timing/cycle/CP0-hazard groups fail)
 
 **System Requirements**:
 - **OpenGL 3.3+ required** - No software fallback available
@@ -161,9 +176,9 @@ For detailed development roadmap, see the [N64 README](../../../crates/systems/n
 3. Improve VI integration
 
 ### Medium Term
-1. **RSP microcode execution** (essential for commercial games)
-2. Audio interface implementation
-3. Controller input support
+1. **Pixel-accurate software RDP** (M3, essential for commercial games)
+2. Performance (RSP/RDP)
+3. Controller Pak
 
 ### Long Term
 1. Cycle-accurate timing
