@@ -1,0 +1,326 @@
+use super::*;
+
+/// 8 MiB flat RAM at physical address 0.
+struct Ram(Vec<u8>);
+
+impl Ram {
+    fn new() -> Self {
+        Ram(vec![0; 8 << 20])
+    }
+}
+
+impl Vr4300Bus for Ram {
+    fn read_u8(&mut self, p: u32) -> u8 {
+        self.0[p as usize & 0x7F_FFFF]
+    }
+    fn read_u16(&mut self, p: u32) -> u16 {
+        let p = p as usize & 0x7F_FFFF;
+        u16::from_be_bytes([self.0[p], self.0[p + 1]])
+    }
+    fn read_u32(&mut self, p: u32) -> u32 {
+        let p = p as usize & 0x7F_FFFF;
+        u32::from_be_bytes(self.0[p..p + 4].try_into().unwrap())
+    }
+    fn read_u64(&mut self, p: u32) -> u64 {
+        let p = p as usize & 0x7F_FFFF;
+        u64::from_be_bytes(self.0[p..p + 8].try_into().unwrap())
+    }
+    fn write_u8(&mut self, p: u32, v: u8) {
+        self.0[p as usize & 0x7F_FFFF] = v;
+    }
+    fn write_u16(&mut self, p: u32, v: u16) {
+        let p = p as usize & 0x7F_FFFF;
+        self.0[p..p + 2].copy_from_slice(&v.to_be_bytes());
+    }
+    fn write_u32(&mut self, p: u32, v: u32) {
+        let p = p as usize & 0x7F_FFFF;
+        self.0[p..p + 4].copy_from_slice(&v.to_be_bytes());
+    }
+    fn write_u64(&mut self, p: u32, v: u64) {
+        let p = p as usize & 0x7F_FFFF;
+        self.0[p..p + 8].copy_from_slice(&v.to_be_bytes());
+    }
+}
+
+const BASE: u64 = 0xFFFF_FFFF_8000_1000;
+
+/// CPU in kernel mode (status CU0|CU1, BEV clear) with `code` at BASE.
+fn cpu_with(code: &[u32]) -> Vr4300<Ram> {
+    let mut cpu = Vr4300::new(Ram::new());
+    cpu.cop0.status = 0x3400_0000;
+    cpu.update_mode();
+    for (n, w) in code.iter().enumerate() {
+        cpu.bus.write_u32(0x1000 + 4 * n as u32, *w);
+    }
+    cpu.set_pc(BASE);
+    cpu
+}
+
+fn run(cpu: &mut Vr4300<Ram>, n: usize) {
+    for _ in 0..n {
+        cpu.step();
+    }
+}
+
+// Encoders
+fn i_type(op: u32, rs: u32, rt: u32, imm: u16) -> u32 {
+    (op << 26) | (rs << 21) | (rt << 16) | imm as u32
+}
+fn r_type(rs: u32, rt: u32, rd: u32, sa: u32, funct: u32) -> u32 {
+    (rs << 21) | (rt << 16) | (rd << 11) | (sa << 6) | funct
+}
+const NOP: u32 = 0;
+
+#[test]
+fn addiu_lui_ori() {
+    let mut cpu = cpu_with(&[
+        i_type(0x0F, 0, 1, 0x8000), // lui r1, 0x8000
+        i_type(0x0D, 1, 1, 0x1234), // ori r1, r1, 0x1234
+        i_type(0x09, 0, 2, 0xFFFF), // addiu r2, r0, -1
+    ]);
+    run(&mut cpu, 3);
+    assert_eq!(cpu.gpr[1], 0xFFFF_FFFF_8000_1234);
+    assert_eq!(cpu.gpr[2], u64::MAX);
+}
+
+#[test]
+fn branch_delay_slot_executes() {
+    let mut cpu = cpu_with(&[
+        i_type(0x04, 0, 0, 2), // beq r0, r0, +2
+        i_type(0x09, 0, 1, 1), // addiu r1, r0, 1 (delay slot)
+        i_type(0x09, 0, 2, 2), // skipped
+        i_type(0x09, 0, 3, 3), // target
+    ]);
+    run(&mut cpu, 3);
+    assert_eq!(cpu.gpr[1], 1);
+    assert_eq!(cpu.gpr[2], 0);
+    assert_eq!(cpu.gpr[3], 3);
+}
+
+#[test]
+fn branch_likely_nullifies_delay_slot() {
+    let mut cpu = cpu_with(&[
+        i_type(0x15, 0, 0, 2), // bnel r0, r0 (not taken)
+        i_type(0x09, 0, 1, 1), // nullified
+        i_type(0x09, 0, 2, 2),
+    ]);
+    run(&mut cpu, 2);
+    assert_eq!(cpu.gpr[1], 0);
+    assert_eq!(cpu.gpr[2], 2);
+}
+
+#[test]
+fn overflow_exception_in_delay_slot_sets_bd_and_epc() {
+    let mut cpu = cpu_with(&[
+        i_type(0x0F, 0, 1, 0x7FFF), // lui r1, 0x7fff
+        i_type(0x04, 0, 0, 4),      // beq r0, r0, +4
+        r_type(1, 1, 2, 0, 0x20),   // add r2, r1, r1 -> overflow in delay slot
+    ]);
+    run(&mut cpu, 3);
+    assert_eq!(cpu.pc, 0xFFFF_FFFF_8000_0180);
+    assert_eq!(cpu.cop0.epc, BASE + 4);
+    assert_eq!(cpu.cop0.cause >> 31, 1);
+    assert_eq!((cpu.cop0.cause >> 2) & 0x1F, exc::OV as u64);
+    assert_eq!(cpu.gpr[2], 0);
+}
+
+#[test]
+fn unaligned_load_raises_address_error() {
+    let mut cpu = cpu_with(&[
+        i_type(0x0F, 0, 1, 0x8000), // lui r1, 0x8000
+        i_type(0x23, 1, 2, 2),      // lw r2, 2(r1)
+    ]);
+    run(&mut cpu, 2);
+    assert_eq!((cpu.cop0.cause >> 2) & 0x1F, exc::ADEL as u64);
+    assert_eq!(cpu.cop0.badvaddr, 0xFFFF_FFFF_8000_0002);
+    assert_eq!(cpu.cop0.epc, BASE + 4);
+}
+
+#[test]
+fn tlb_miss_uses_refill_vector_and_mapping_works() {
+    // Map virtual 0x00400000 -> physical 0x00200000 (4 KiB pages)
+    let mut cpu = cpu_with(&[i_type(0x23, 0, 2, 0x0000)]); // placeholder
+                                                           // lw r2, 0(r3) with r3 = 0x00400004
+    cpu.bus.write_u32(0x1000, i_type(0x23, 3, 2, 0));
+    cpu.gpr[3] = 0x0040_0004;
+    run(&mut cpu, 1);
+    assert_eq!(cpu.pc, 0xFFFF_FFFF_8000_0000, "TLB refill vector");
+    assert_eq!((cpu.cop0.cause >> 2) & 0x1F, exc::TLBL as u64);
+    assert_eq!(cpu.cop0.badvaddr, 0x0040_0004);
+
+    // Install the mapping and retry
+    let mut cpu = cpu_with(&[i_type(0x23, 3, 2, 0)]);
+    cpu.gpr[3] = 0x0040_0004;
+    cpu.bus.write_u32(0x0020_0004, 0xCAFE_BABE);
+    cpu.cop0.entryhi = 0x0040_0000;
+    cpu.cop0.entrylo0 = ((0x0020_0000 >> 12) << 6) | 0b110; // D|V
+    cpu.cop0.entrylo1 = 0;
+    cpu.cop0.pagemask = 0;
+    cpu.cop0.index = 0;
+    cpu.tlb_write(0);
+    run(&mut cpu, 1);
+    assert_eq!(cpu.gpr[2], 0xFFFF_FFFF_CAFE_BABE);
+}
+
+#[test]
+fn eret_returns_and_clears_exl() {
+    let mut cpu = cpu_with(&[0x4200_0018]); // eret
+    cpu.cop0.status |= 2;
+    cpu.update_mode();
+    cpu.cop0.epc = 0xFFFF_FFFF_8000_2000;
+    run(&mut cpu, 1);
+    assert_eq!(cpu.pc, 0xFFFF_FFFF_8000_2000);
+    assert_eq!(cpu.cop0.status & 2, 0);
+}
+
+#[test]
+fn interrupt_taken_when_enabled() {
+    let mut cpu = cpu_with(&[NOP, NOP]);
+    cpu.cop0.status |= 0x401; // IE, IM2
+    cpu.set_interrupt_line(2, true);
+    run(&mut cpu, 1);
+    assert_eq!(cpu.pc, 0xFFFF_FFFF_8000_0180);
+    assert_eq!(cpu.cop0.epc, BASE);
+    assert_eq!((cpu.cop0.cause >> 2) & 0x1F, 0);
+}
+
+#[test]
+fn count_runs_at_half_rate_and_compare_fires() {
+    let mut cpu = cpu_with(&[NOP; 16]);
+    cpu.cop0.compare = 4;
+    run(&mut cpu, 8);
+    assert_eq!(cpu.cop0.count, 4);
+    assert_ne!(cpu.cop0.cause & (1 << 15), 0);
+}
+
+#[test]
+fn lwl_lwr_combine() {
+    let mut cpu = cpu_with(&[
+        i_type(0x0F, 0, 1, 0x8000), // lui r1, 0x8000
+        i_type(0x22, 1, 2, 0x101),  // lwl r2, 0x101(r1)
+        i_type(0x26, 1, 2, 0x104),  // lwr r2, 0x104(r1)
+    ]);
+    cpu.bus.write_u64(0x100, 0x0011_2233_4455_6677);
+    run(&mut cpu, 3);
+    assert_eq!(cpu.gpr[2], 0x1122_3344);
+}
+
+#[test]
+fn swl_swr_store_bytes() {
+    let mut cpu = cpu_with(&[
+        i_type(0x0F, 0, 1, 0x8000), // lui r1, 0x8000
+        i_type(0x2A, 1, 2, 0x101),  // swl r2, 0x101(r1)
+        i_type(0x2E, 1, 2, 0x104),  // swr r2, 0x104(r1)
+    ]);
+    cpu.gpr[2] = 0xAABB_CCDD;
+    run(&mut cpu, 3);
+    // KSEG0 is cached: the stores sit in the data cache until written back.
+    assert_eq!(cpu.bus.read_u64(0x100), 0);
+    cpu.flush_dcache();
+    assert_eq!(cpu.bus.read_u64(0x100), 0x00AA_BBCC_DD00_0000);
+}
+
+#[test]
+fn cop1_unusable_raises_cpu_exception() {
+    let mut cpu = cpu_with(&[0x4482_0000]); // mtc1 r2, f0
+    cpu.cop0.status &= !(1 << 29);
+    run(&mut cpu, 1);
+    assert_eq!((cpu.cop0.cause >> 2) & 0x1F, exc::CPU as u64);
+    assert_eq!((cpu.cop0.cause >> 28) & 3, 1);
+}
+
+#[test]
+fn fpu_add_single() {
+    // add.s f4, f0, f2
+    let add_s = (0x11 << 26) | (0x10 << 21) | (2 << 16) | (4 << 6);
+    let mut cpu = cpu_with(&[add_s]);
+    cpu.cop0.status |= 1 << 26; // FR=1
+    cpu.update_mode();
+    cpu.fpu.fpr[0] = 1.5f32.to_bits() as u64;
+    cpu.fpu.fpr[2] = 2.25f32.to_bits() as u64;
+    run(&mut cpu, 1);
+    assert_eq!(f32::from_bits(cpu.fpu.fpr[4] as u32), 3.75);
+}
+
+#[test]
+fn fpu_denormal_input_is_unimplemented() {
+    let add_s = (0x11 << 26) | (0x10 << 21) | (2 << 16) | (4 << 6);
+    let mut cpu = cpu_with(&[add_s]);
+    cpu.cop0.status |= 1 << 26;
+    cpu.update_mode();
+    cpu.fpu.fpr[0] = 1; // denormal
+    cpu.fpu.fpr[2] = 1.0f32.to_bits() as u64;
+    run(&mut cpu, 1);
+    assert_eq!((cpu.cop0.cause >> 2) & 0x1F, exc::FPE as u64);
+    assert_ne!(cpu.fpu.fcr31 & (1 << 17), 0);
+}
+
+#[test]
+fn mult_and_div() {
+    let mut cpu = cpu_with(&[
+        r_type(1, 2, 0, 0, 0x18), // mult r1, r2
+        r_type(0, 0, 3, 0, 0x12), // mflo r3
+        r_type(0, 0, 4, 0, 0x10), // mfhi r4
+        r_type(1, 2, 0, 0, 0x1A), // div r1, r2
+        r_type(0, 0, 5, 0, 0x12), // mflo r5
+    ]);
+    cpu.gpr[1] = (-7i64) as u64;
+    cpu.gpr[2] = 2;
+    run(&mut cpu, 5);
+    assert_eq!(cpu.gpr[3] as i64, -14);
+    assert_eq!(cpu.gpr[4] as i64, -1);
+    assert_eq!(cpu.gpr[5] as i64, -3);
+}
+
+/// Compare FPU arithmetic against reference vectors produced by an external
+/// host-fenv model (`FPU_VECTORS=path cargo test -- --ignored fpu_vectors`).
+/// Line format: `dbl op fcr31_in a b result fcr31_out exception`.
+#[test]
+#[ignore]
+fn fpu_vectors() {
+    let Ok(path) = std::env::var("FPU_VECTORS") else {
+        return;
+    };
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut failures = 0;
+    let mut cpu = cpu_with(&[]);
+    for line in text.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let dbl = f[0] == "1";
+        let op: u32 = f[1].parse().unwrap();
+        let fcr_in = u32::from_str_radix(f[2], 16).unwrap();
+        let a = u64::from_str_radix(f[3], 16).unwrap();
+        let b = u64::from_str_radix(f[4], 16).unwrap();
+        let res = u64::from_str_radix(f[5], 16).unwrap();
+        let fcr_out = u32::from_str_radix(f[6], 16).unwrap();
+        let exc = f[7] == "1";
+        let fmt = if dbl { 0x11 } else { 0x10 };
+        let funct = [0, 1, 2, 3, 4][op as usize];
+        let instr = (0x11 << 26) | (fmt << 21) | (2 << 16) | (4 << 6) | funct;
+        cpu.bus.write_u32(0x1000, instr);
+        cpu.set_pc(BASE);
+        cpu.cop0.status = 0x3400_0000;
+        cpu.update_mode();
+        cpu.fpu.fcr31 = fcr_in;
+        cpu.fpu.fpr[0] = a;
+        cpu.fpu.fpr[2] = b;
+        cpu.fpu.fpr[4] = 0;
+        run(&mut cpu, 1);
+        let got_exc = cpu.pc == 0xFFFF_FFFF_8000_0180;
+        let got = if dbl {
+            cpu.fpu.fpr[4]
+        } else {
+            cpu.fpu.fpr[4] & 0xFFFF_FFFF
+        };
+        if got_exc != exc || cpu.fpu.fcr31 != fcr_out || (!exc && got != res) {
+            failures += 1;
+            if failures <= 40 {
+                eprintln!(
+                    "{line}  => got res={got:x} fcr31={:x} exc={got_exc}",
+                    cpu.fpu.fcr31
+                );
+            }
+        }
+    }
+    assert_eq!(failures, 0, "{failures} FPU vector mismatches");
+}

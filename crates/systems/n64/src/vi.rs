@@ -93,7 +93,16 @@ pub struct VideoInterface {
     v_burst: u32,
     x_scale: u32, // Horizontal scale factor
     y_scale: u32, // Vertical scale factor
+    /// Current line within the field and the field (0/1) for interlace.
+    vcounter: u32,
+    field: u32,
+    /// 640x480 output picture (persistent so interlaced fields combine).
+    screen: Vec<u32>,
 }
+
+/// Output picture size: the full NTSC active area in half-pixels/half-lines.
+pub const SCREEN_W: usize = 640;
+pub const SCREEN_H: usize = 480;
 
 impl VideoInterface {
     /// Create a new Video Interface with NTSC defaults
@@ -113,6 +122,9 @@ impl VideoInterface {
             v_burst: 0x000E0204,
             x_scale: 0x0200, // 1:1 scale
             y_scale: 0x0400, // 1:1 scale
+            vcounter: 0,
+            field: 0,
+            screen: vec![0xFF00_0000; SCREEN_W * SCREEN_H],
         }
     }
 
@@ -187,17 +199,145 @@ impl VideoInterface {
         }
     }
 
-    /// Update current scanline (called per frame)
-    /// Returns true if scanline matches VI_INTR and interrupt should be triggered.
-    /// VI_INTR and VI_CURRENT use half-line values (NTSC has 525 half-lines).
-    /// Our scanline parameter is 0..262, so we compare using half-lines.
-    pub fn update_scanline(&mut self, scanline: u32) -> bool {
-        // Store current half-line (scanline * 2) for games that read VI_CURRENT
-        let half_line = scanline * 2;
-        self.current = half_line;
+    /// Lines per field from VI_V_SYNC (half-lines per frame + 1, halved).
+    pub fn lines_per_field(&self) -> u32 {
+        if self.v_sync < 2 {
+            263
+        } else {
+            (self.v_sync >> 1) + 1
+        }
+    }
 
-        // Check if either half-line for this scanline matches VI_INTR
-        half_line == self.intr || half_line + 1 == self.intr
+    /// True when VI_V_SYNC selects interlaced output (even half-line count).
+    pub fn is_interlaced(&self) -> bool {
+        self.v_sync & 1 == 0
+    }
+
+    /// Advance to line `scanline` of the current field. Returns true when
+    /// the VI interrupt (VI_INTR compare) fires on this line. Follows the
+    /// half-line compare rules of the hardware (see ares `VI::main`).
+    pub fn update_scanline(&mut self, scanline: u32) -> bool {
+        if scanline == 0 && self.vcounter != 0 {
+            // New field.
+            if self.is_interlaced() {
+                self.field ^= 1;
+            } else {
+                self.field = 0;
+            }
+        }
+        self.vcounter = scanline;
+        self.current = (scanline << 1) | self.field;
+        let intr = self.intr;
+        if !self.is_interlaced() {
+            return scanline == intr >> 1;
+        }
+        if intr & 1 != 0 {
+            return scanline == intr >> 1;
+        }
+        let half = (scanline << 1) | self.field;
+        (self.field == 0 && half == intr)
+            || (self.field == 1 && half + 1 == intr)
+            || (self.field == 0 && half == self.v_sync && intr == 0)
+    }
+
+    /// Scan out the framebuffer into the 640x480 output picture, honouring
+    /// H/V start/end, X/Y scale and subpixel offsets and interlaced fields
+    /// (port of the ares software VI, without the VI filters).
+    ///
+    /// TODO: VI anti-aliasing / divot / dither filter and gamma (VI_STATUS
+    /// bits 2..9) are not applied.
+    pub fn render(&mut self, rdram: &[u8]) -> emu_core::types::Frame {
+        const HSCAN_START: i32 = 108;
+        const VSCAN_START: i32 = 34;
+        let hscan_stop = HSCAN_START + SCREEN_W as i32;
+        let vscan_stop = VSCAN_START + SCREEN_H as i32;
+        let depth = self.status & 3;
+        let serrate = self.status & 0x40 != 0;
+        if depth < 2 {
+            self.screen.fill(0xFF00_0000);
+        } else {
+            let vstart = ((self.v_start >> 16) & 0x3FF) as i32;
+            let vend = (self.v_start & 0x3FF) as i32;
+            let hstart = ((self.h_start >> 16) & 0x3FF) as i32;
+            let hend = (self.h_start & 0x3FF) as i32;
+            let mut dy0 = vstart;
+            let mut dy1 = if vend < vstart { vscan_stop } else { vend };
+            let mut dx0 = hstart;
+            let mut dx1 = hend;
+            dy0 = dy0.max(VSCAN_START);
+            dy1 = dy1.min(vscan_stop);
+            dx0 = dx0.max(HSCAN_START);
+            dx1 = dx1.min(hscan_stop);
+            // Undocumented guard band (matches parallel-RDP and ares).
+            if dx0 >= HSCAN_START {
+                dx0 += 8;
+            }
+            if dx1 < hscan_stop {
+                dx1 -= 7;
+            }
+            let xscale = self.x_scale & 0xFFF;
+            let xsub = (self.x_scale >> 16) & 0xFFF;
+            let yscale = self.y_scale & 0xFFF;
+            let ysub = (self.y_scale >> 16) & 0xFFF;
+            let pitch = self.width & 0xFFF;
+            let bpp = if depth == 2 { 2 } else { 4 };
+            let origin = self.origin & 0x00FF_FFFF;
+            let mut y0 = ysub.wrapping_add(yscale.wrapping_mul((dy0 - vstart).max(0) as u32));
+            // Lines outside the active window are black.
+            for (row, line) in self.screen.chunks_mut(SCREEN_W).enumerate() {
+                let dy = row as i32 + VSCAN_START;
+                if (dy < dy0 || dy >= dy1) && (!serrate || (dy & 1) == (self.field ^ 1) as i32) {
+                    line.fill(0xFF00_0000);
+                }
+            }
+            for dy in dy0..dy1 {
+                if !serrate || (dy & 1) == (self.field ^ 1) as i32 {
+                    let row = (dy - VSCAN_START) as usize * SCREEN_W;
+                    let line_addr = origin.wrapping_add((y0 >> 11) * pitch * bpp);
+                    let mut x0 =
+                        xsub.wrapping_add(xscale.wrapping_mul((dx0 - hstart).max(0) as u32));
+                    for x in 0..SCREEN_W as i32 {
+                        let dx = x + HSCAN_START;
+                        if dx < dx0 || dx >= dx1 {
+                            self.screen[row + x as usize] = 0xFF00_0000;
+                            continue;
+                        }
+                        let a = line_addr.wrapping_add((x0 >> 10) * bpp) as usize;
+                        let px = if bpp == 2 {
+                            match rdram.get(a..a + 2) {
+                                Some(b) => {
+                                    let p = u16::from_be_bytes([b[0], b[1]]) as u32;
+                                    let r = (p >> 11) & 0x1F;
+                                    let g = (p >> 6) & 0x1F;
+                                    let bl = (p >> 1) & 0x1F;
+                                    0xFF00_0000
+                                        | ((r << 3 | r >> 2) << 16)
+                                        | ((g << 3 | g >> 2) << 8)
+                                        | (bl << 3 | bl >> 2)
+                                }
+                                None => 0xFF00_0000,
+                            }
+                        } else {
+                            match rdram.get(a..a + 4) {
+                                Some(b) => {
+                                    0xFF00_0000
+                                        | (b[0] as u32) << 16
+                                        | (b[1] as u32) << 8
+                                        | b[2] as u32
+                                }
+                                None => 0xFF00_0000,
+                            }
+                        };
+                        self.screen[row + x as usize] = px;
+                        x0 = x0.wrapping_add(xscale);
+                    }
+                }
+                y0 = y0.wrapping_add(yscale);
+            }
+        }
+        let mut frame = emu_core::types::Frame::new(SCREEN_W as u32, SCREEN_H as u32);
+        frame.pixels.copy_from_slice(&self.screen);
+        frame
     }
 
     /// Get the framebuffer origin address

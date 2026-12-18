@@ -17,15 +17,19 @@ mod bus;
 mod cartridge;
 mod cpu;
 mod debugger;
+mod flashram;
+mod isviewer;
+/// TEMP debug trace
 mod mi;
+mod pi;
 mod pif;
 mod rdp;
 mod rdp_renderer;
 mod rdp_renderer_opengl;
 mod rdp_renderer_software;
+mod rdram;
 mod rsp;
 mod rsp_hle;
-mod tlb;
 mod vi;
 
 use bus::N64Bus;
@@ -275,6 +279,11 @@ impl N64System {
         Some(self)
     }
 
+    /// Take text printed by the ROM to the IS-Viewer 64 debug console.
+    pub fn take_debug_output(&mut self) -> String {
+        self.cpu.bus_mut().take_isviewer_output()
+    }
+
     /// Get the current frame_cycles setting
     pub fn get_frame_cycles(&self) -> u32 {
         self.frame_cycles
@@ -377,12 +386,12 @@ impl System for N64System {
             }
         }
 
-        // NTSC has 262 scanlines per frame
-        const SCANLINES_PER_FRAME: u32 = 262;
-        let cycles_per_scanline = self.frame_cycles / SCANLINES_PER_FRAME;
+        // Lines per field come from VI_V_SYNC (263 for NTSC progressive).
+        let scanlines_per_frame = self.cpu.bus().vi().lines_per_field();
+        let cycles_per_scanline = self.frame_cycles / scanlines_per_frame;
 
         // Execute CPU cycles for one frame, updating VI scanline
-        for scanline in 0..SCANLINES_PER_FRAME {
+        for scanline in 0..scanlines_per_frame {
             let target_cycles = (scanline + 1) * cycles_per_scanline;
 
             // Execute CPU until we reach the cycles for this scanline
@@ -398,11 +407,7 @@ impl System for N64System {
                 // Bus operations (RSP task, RDP display list) can set MI interrupts
                 // during a CPU write, so we must update IP2 promptly.
                 let pending = self.cpu.bus().mi().get_pending_interrupts();
-                if pending != 0 {
-                    self.cpu.cpu.set_interrupt(2);
-                } else {
-                    self.cpu.cpu.clear_interrupt(2);
-                }
+                self.cpu.cpu.set_interrupt_line(2, pending != 0);
 
                 // Record instruction in tracer if enabled
                 if self.instruction_tracer.is_enabled() {
@@ -430,19 +435,10 @@ impl System for N64System {
 
         // Sync RDP framebuffer to RDRAM once per display frame.
         // This keeps RDRAM consistent for any CPU reads from the framebuffer region
-        // and is required so the VI RDRAM readback below sees the latest pixels.
+        // and is required so the VI scanout below sees the latest pixels.
         self.cpu.bus_mut().sync_rdp_framebuffer();
 
-        // Primary path: read the framebuffer through VI (RDRAM-based).
-        // This respects VI origin/width/height/color-depth configuration so
-        // CPU-rendered framebuffers (written directly into RDRAM) display correctly.
-        if let Some(vi_frame) = self.cpu.bus().read_vi_framebuffer() {
-            return Ok(vi_frame);
-        }
-
-        // Fallback: return the RDP internal frame when VI isn't configured yet
-        // (e.g. during early boot before the game sets VI registers).
-        let frame = self.cpu.bus().rdp().get_frame().clone();
+        let frame = self.cpu.bus_mut().render_vi();
         Ok(frame)
     }
 
@@ -516,7 +512,6 @@ impl System for N64System {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use emu_core::cpu_mips_r4300i::MemoryMips;
 
     // N64 tests use the software renderer (no OpenGL required) so they run in CI.
 
@@ -562,8 +557,6 @@ mod tests {
 
     #[test]
     fn test_rdp_register_access() {
-        use emu_core::cpu_mips_r4300i::MemoryMips;
-
         let mut sys = N64System::new_for_test();
         let bus = sys.cpu.bus_mut();
 
@@ -581,14 +574,15 @@ mod tests {
     }
 
     #[test]
-    fn test_step_frame_returns_rdp_frame() {
+    fn test_step_frame_returns_vi_frame() {
         let mut sys = N64System::new_for_test();
         let result = sys.step_frame();
         assert!(result.is_ok());
 
         let frame = result.unwrap();
-        assert_eq!(frame.width, 320);
-        assert_eq!(frame.height, 240);
+        // VI scanout always produces the full 640x480 output raster
+        assert_eq!(frame.width, 640);
+        assert_eq!(frame.height, 480);
     }
 
     // N64 smoke tests have been removed as the simple test ROMs don't work in known-good emulators.
@@ -666,8 +660,11 @@ mod tests {
         let intr = sys.cpu.bus().read_word(0x04300008);
         assert_eq!(intr, 0x08);
 
-        // Clear interrupt by writing to MI_INTR
+        // MI_INTR is read-only; the VI interrupt is acknowledged by
+        // writing VI_V_CURRENT.
         sys.cpu.bus_mut().write_word(0x04300008, 0x08);
+        assert_eq!(sys.cpu.bus().read_word(0x04300008), 0x08);
+        sys.cpu.bus_mut().write_word(0x04400010, 0);
         let intr = sys.cpu.bus().read_word(0x04300008);
         assert_eq!(intr, 0, "Interrupt should be cleared");
     }
@@ -677,24 +674,20 @@ mod tests {
         // Test that CPU responds to interrupts
         let mut sys = N64System::new_for_test();
 
-        // Enable interrupts in CPU Status register
-        // Set IE (bit 0) and enable interrupt 3 (VI) in IM field (bit 11)
-        let status = sys.cpu.cpu.cp0[12]; // CP0_STATUS
-        sys.cpu.cpu.cp0[12] = status | 0x01 | (1 << 11); // IE=1, IM3=1
+        // Enable interrupts in CPU Status register: IE (bit 0) and IM2
+        // (bit 10, the RCP/MI interrupt line). Clear ERL/BEV from reset.
+        sys.cpu.cpu.cop0.status = 0x3400_0000 | 0x01 | (1 << 10);
+        sys.cpu.cpu.update_mode_public();
 
         // Set a known PC
-        sys.cpu.cpu.pc = 0x80000000;
+        sys.cpu.cpu.set_pc(0xFFFF_FFFF_8000_0000);
 
-        // Trigger an interrupt in CPU
-        sys.cpu.cpu.set_interrupt(3); // VI interrupt
+        // Raise the RCP interrupt line (IP2)
+        sys.cpu.cpu.set_interrupt_line(2, true);
 
         // Check that interrupt is pending in Cause register
-        let cause = sys.cpu.cpu.cp0[13]; // CP0_CAUSE
-        assert_ne!(
-            cause & (1 << 11),
-            0,
-            "Interrupt 3 should be pending in Cause"
-        );
+        let cause = sys.cpu.cpu.cop0.cause;
+        assert_ne!(cause & (1 << 10), 0, "IP2 should be pending in Cause");
 
         // Execute one instruction - should handle interrupt
         let old_pc = sys.cpu.cpu.pc;
@@ -702,16 +695,16 @@ mod tests {
 
         // After interrupt, PC should be at exception vector
         assert_eq!(
-            sys.cpu.cpu.pc, 0x80000180,
+            sys.cpu.cpu.pc, 0xFFFF_FFFF_8000_0180,
             "PC should jump to exception vector"
         );
 
         // EPC should contain the return address
-        let epc = sys.cpu.cpu.cp0[14]; // CP0_EPC
+        let epc = sys.cpu.cpu.cop0.epc;
         assert_eq!(epc, old_pc, "EPC should contain return address");
 
         // EXL bit should be set in Status
-        let status = sys.cpu.cpu.cp0[12];
+        let status = sys.cpu.cpu.cop0.status;
         assert_ne!(status & 0x02, 0, "EXL bit should be set in Status");
     }
 
@@ -721,15 +714,15 @@ mod tests {
         let mut sys = N64System::new_for_test();
 
         // Setup: Enable interrupts in CPU and MI
-        let status = sys.cpu.cpu.cp0[12];
-        sys.cpu.cpu.cp0[12] = status | 0x01 | (1 << 11); // IE=1, IM3=1
-        sys.cpu.bus_mut().write_word(0x0430000C, 0x0800); // Enable VI in MI
+        sys.cpu.cpu.cop0.status = 0x3400_0000 | 0x01 | (1 << 10); // IE, IM2
+        sys.cpu.cpu.update_mode_public();
+        sys.cpu.bus_mut().write_word(0x0430000C, 0x0080); // Enable VI in MI
 
         // Set VI_INTR to trigger on scanline 50
         sys.cpu.bus_mut().write_word(0x0440000C, 100); // Scanline 50 * 2
 
         // Set a known PC
-        sys.cpu.cpu.pc = 0x80000000;
+        sys.cpu.cpu.set_pc(0xFFFF_FFFF_8000_0000);
         let old_pc = sys.cpu.cpu.pc;
 
         // Trigger VI interrupt manually (simulating what happens during frame execution)
@@ -740,18 +733,18 @@ mod tests {
             .bus_mut()
             .mi_mut()
             .set_interrupt(crate::mi::MI_INTR_VI);
-        sys.cpu.cpu.set_interrupt(3);
+        sys.cpu.cpu.set_interrupt_line(2, true);
 
         // Execute instruction - should handle interrupt
         sys.cpu.step();
 
         // Verify interrupt was handled
         assert_eq!(
-            sys.cpu.cpu.pc, 0x80000180,
+            sys.cpu.cpu.pc, 0xFFFF_FFFF_8000_0180,
             "PC should be at exception vector"
         );
         assert_eq!(
-            sys.cpu.cpu.cp0[14], old_pc,
+            sys.cpu.cpu.cop0.epc, old_pc,
             "EPC should contain return address"
         );
     }
@@ -759,7 +752,6 @@ mod tests {
     #[test]
     fn test_controller_input_integration() {
         // Test that controller input flows from system to PIF correctly
-        use emu_core::cpu_mips_r4300i::MemoryMips;
 
         let mut sys = N64System::new_for_test();
 
@@ -803,7 +795,6 @@ mod tests {
     #[test]
     fn test_controller_multi_player() {
         // Test that multiple controllers work independently
-        use emu_core::cpu_mips_r4300i::MemoryMips;
 
         let mut sys = N64System::new_for_test();
 

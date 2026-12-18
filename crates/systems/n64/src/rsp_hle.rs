@@ -2262,8 +2262,8 @@ impl RspHle {
 
     /// Read 32-bit big-endian value from RDRAM with physical address masking
     fn read_u32_rdram(&self, rdram: &[u8], addr: usize) -> u32 {
-        // Mask to physical RDRAM range (4MB = 0x400000)
-        let phys_addr = addr & 0x003FFFFF;
+        // Mask to physical RDRAM range (8MB with Expansion Pak)
+        let phys_addr = addr & 0x007F_FFFF;
         if phys_addr + 3 < rdram.len() {
             u32::from_be_bytes([
                 rdram[phys_addr],

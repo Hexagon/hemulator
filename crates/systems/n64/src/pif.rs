@@ -362,34 +362,25 @@ impl Pif {
         }
     }
 
-    /// Detect CIC type from IPL3 boot code checksum and return the CIC seed.
-    /// IPL3 code is at ROM[0x40..0x1000] (0xFC0 bytes).
-    /// Returns the CIC seed value for PIF RAM.
-    pub fn detect_cic_seed(rom_data: &[u8]) -> u8 {
+    /// Identify the CIC lockout chip from the CRC-32 of the IPL3 boot code
+    /// (ROM 0x40..0x1000). Returns the CIC model and its seed (IPL2 passes
+    /// the seed to IPL3 in $s6 and PIF RAM).
+    ///
+    /// CRC values from n64brew "CIC-NUS" and the CIC tables used by ares and
+    /// mupen64plus. Unknown IPL3s (e.g. libdragon's open-source IPL3) get
+    /// the CIC-6102 seed.
+    pub fn detect_cic(rom_data: &[u8]) -> (u16, u8) {
         if rom_data.len() < 0x1000 {
-            return 0x3F; // Default CIC-6102
+            return (6102, 0x3F);
         }
-
-        // Compute a simple checksum of IPL3 code (ROM[0x40..0x1000])
-        let mut sum: u64 = 0;
-        for i in (0x40..0x1000).step_by(4) {
-            let word = u32::from_be_bytes([
-                rom_data[i],
-                rom_data[i + 1],
-                rom_data[i + 2],
-                rom_data[i + 3],
-            ]);
-            sum = sum.wrapping_add(word as u64);
-        }
-
-        // Match known IPL3 checksums to CIC types
-        match sum {
-            0x0000001F_F9FBF25E => 0x3F, // CIC-6101 (Star Fox 64)
-            0x0000001F_F9FBD1B0 => 0x3F, // CIC-6102 (most games)
-            0x0000001F_F9FB0DAA => 0x78, // CIC-6103 (Banjo-Kazooie, etc.)
-            0x0000001F_F9FBD860 => 0x91, // CIC-6105 (Zelda OoT, etc.)
-            0x0000001F_F9FBD4E4 => 0x85, // CIC-6106 (F-Zero X, etc.)
-            _ => 0x3F,                   // Default to CIC-6102 seed
+        match crc32(&rom_data[0x40..0x1000]) {
+            0x6170_A4A1 => (6101, 0x3F),
+            0x90BB_6CB5 => (6102, 0x3F),
+            0x0B05_0EE0 => (6103, 0x78),
+            0x98BC_2C86 => (6105, 0x91),
+            0xACC8_580A => (6106, 0x85),
+            0x009E_9EA3 => (7102, 0x3F),
+            _ => (6102, 0x3F),
         }
     }
 
@@ -859,6 +850,22 @@ impl Default for Pif {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// CRC-32 (IEEE 802.3, reflected, as used by zlib).
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
 }
 
 #[cfg(test)]

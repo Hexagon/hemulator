@@ -21,8 +21,11 @@ For detailed implementation information, see:
 ### ✅ Working Components
 
 **Core System**:
-- ✅ **MIPS R4300i CPU** - Instruction set implementation from `emu_core::cpu_mips_r4300i` (with some edge cases - see Known Limitations)
-- ✅ **Memory Bus** - 4MB RDRAM, PIF boot, SP memory, cartridge ROM
+- ✅ **VR4300 CPU** - `emu_core::cpu_vr4300`: full MIPS III integer unit, precise exceptions, 32-entry TLB, I/D caches, FPU with VR4300 unimplemented-operation semantics. Passes all CPU tests in n64-systemtest.
+- ✅ **Memory Bus** - 8MB RDRAM (Expansion Pak) with modelled RDRAM/RI registers, MI repeat mode, RCP 32-bit bus write semantics, cartridge ROM
+- ✅ **PI** - 16-bit PBUS model (bus latch, posted writes, DMA timing and block algorithm), CIC detection by IPL3 CRC (6101/6102/6103/6105/6106/7102)
+- ✅ **VI** - Software scanout (640x480 raster, scaling, interlace, half-line interrupts)
+- ✅ **ISViewer** - Debug text output (used by n64-systemtest)
 - ✅ **Cartridge Loading** - Z64/N64/V64 formats with byte-order conversion
 - ✅ **Save States** - Full system state serialization
 
@@ -62,21 +65,17 @@ For detailed implementation information, see:
   - ❌ RSP audio microcode tasks not implemented - no sound output
 
 **Save System**:
-- ❌ **EEPROM** - Not implemented (4Kbit/16Kbit variants)
-- ❌ **Flash RAM** - Not implemented
+- ✅ **EEPROM** - 4Kbit/16Kbit via PIF joybus
+- ✅ **Flash RAM** - MX29L1100/MX29L1101 command model (status, ID, read, program, sector/chip erase)
 - ❌ **Controller Pak** - Not implemented (memory card support)
 
 **CPU**:
-- ⏳ **Edge Cases** - Some features not implemented
-  - ❌ Overflow traps (uses wrapping arithmetic instead)
-  - ❌ Memory alignment validation
-  - ⚠️ Cache is direct-mapped only (no full coherency)
+- ⚠️ Cache miss penalties and uncached bus latency are not cycle-counted
 
 ### ❌ Not Implemented
 
 - ❌ **Controller Input** - Input system not connected to frontend (infrastructure complete, mapping needed)
-- ❌ **Memory Management** - No full TLB coherency or cache simulation (basic TLB/MMU implemented)
-- ❌ **Cycle-Accurate Timing** - Frame-based timing (50,000 cycles/frame vs hardware's 1,562,500)
+- ⚠️ **Timing** - CPU runs per VI line (1,562,500 cycles/frame); RCP components are not cycle-accurate
 
 ## Renderer Architecture
 
@@ -142,11 +141,11 @@ See [User Manual - N64 section](../user/systems.md#n64-nintendo-64) for complete
 
 **Critical blockers for commercial games**:
 1. **Incomplete RSP HLE** - Many F3DEX commands stubbed (G_MOVEWORD, G_MOVEMEM, G_SETOTHERMODE_*); audio microcode not implemented
-2. **No Save System** - EEPROM/Flash/Controller Pak not implemented; games cannot save progress
+2. **Controller Pak** - not implemented
 3. **RDP Commands Incomplete** - SET_OTHER_MODES ignored; some texture formats missing (render as white); performance counters return zeros
 4. **No Audio Microcode** - RSP audio tasks not implemented; games cannot produce sound
-5. **Frame-based timing** - Uses 50,000 cycles/frame (vs hardware's 1,562,500); not cycle-accurate
-6. **CPU Edge Cases** - Overflow traps not implemented; memory alignment not validated; cache is direct-mapped only
+5. **Timing** - Scanline-stepped; RCP components not cycle-accurate
+6. **No RSP LLE** - RSP microcode is not executed (HLE only); games that depend on RSP side effects hang (e.g. Donkey Kong 64 at boot)
 
 **System Requirements**:
 - **OpenGL 3.3+ required** - No software fallback available
@@ -203,7 +202,7 @@ cargo run --profile release-quick -- rom.z64 --log-ppu info
 - **[AGENTS.md](https://github.com/Hexagon/hemulator/blob/main/AGENTS.md)** - Implementation guidelines
 
 ### Hardware Reference
-- **[MIPS R4300i CPU Reference](../references/mips-r4300i.md)** - CPU documentation
+- **[VR4300 CPU Reference](../references/mips-r4300i.md)** - CPU documentation
 - See N64 README for additional hardware references
 
 ## Change History

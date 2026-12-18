@@ -21,7 +21,7 @@ Hemulator implements several CPU architectures as reusable components. Each CPU 
 - [8080 CPU](8080.md) - Intel 8080 (foundation for Z80)
 - [8086 CPU](8086.md) - Intel 8086/80186/80286/80386 (PC/XT)
 - [LR35902 CPU](lr35902.md) - Sharp LR35902 (Game Boy)
-- [MIPS R4300i CPU](mips-r4300i.md) - MIPS R4300i (Nintendo 64)
+- [VR4300 CPU](mips-r4300i.md) - NEC VR4300 / MIPS R4300i (Nintendo 64)
 - [SPC700 CPU](spc700.md) - Sony SPC700 (SNES Audio)
 - [Z80 CPU](z80.md) - Zilog Z80 (Sega Master System, Game Gear)
 
