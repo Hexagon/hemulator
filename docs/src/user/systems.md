@@ -596,14 +596,14 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 
 ### N64 (Nintendo 64)
 
-**Status**: 🚧 In Development (3D rendering works, limited game support)  
-**Coverage**: Very limited - Core components functional, working towards game compatibility
+**Status**: 🚧 In Development (CPU, RSP and RDP low-level emulated; games start but are not yet playable)  
+**Coverage**: Passes n64-systemtest completely; Donkey Kong 64 shows its intro logos
 
 **ROM Format**: Z64/N64/V64 (.z64, .n64, .v64 files) - automatically detected with byte-order conversion
 
 **Features**:
-- MIPS R4300i CPU core with complete instruction set
-- Memory bus (4MB RDRAM + PIF + SP memory + RDP/VI registers)
+- VR4300 CPU with TLB, caches and FPU
+- Memory bus (8MB RDRAM with Expansion Pak + PIF + SP memory + RDP/VI registers)
 - **PIF (Peripheral Interface)** - Controller support
   - 4 controller ports with full button mapping
   - All 14 buttons supported: A, B, Z, Start, D-pad (4), L, R, C-buttons (4)
@@ -612,45 +612,13 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - **RSP (Reality Signal Processor)** - Low-level emulation
   - Scalar + vector unit interpreter running the game's own microcode (graphics and audio)
   - SP DMA, semaphore, signal bits, pipeline timing model
-- RDP (Reality Display Processor) with OpenGL hardware-accelerated rendering
-  - **GPU-accelerated**: Uses OpenGL 3.3 Core Profile for high performance
-  - **Full feature set**: 3D triangles, Z-buffer, texture mapping, scissor clipping
-  - **Hardware depth testing**: Leverages GPU Z-buffer for efficient occlusion
-  - **3D triangle rasterization** with flat, Gouraud shading, and texture mapping
-  - **Z-buffer (depth buffer)** for hidden surface removal
-  - **Scissor clipping** for efficient rendering
-  - **Texture mapping** with UV coordinate interpolation
-  - OpenGL renderer provides optimal performance for N64 3D graphics
+- **RDP (Reality Display Processor)** - pixel-accurate software rasterizer (no GPU needed)
+  - Triangles, rectangles, textures (all formats, TLUT, filtering, LOD), combiner, blender, anti-aliasing, Z buffer
+  - Draws straight into emulated RDRAM, like the real hardware
 - VI (Video Interface) with display configuration registers
 - ROM loading with automatic byte-order detection and conversion
 - Save states (F5/F6)
 - Resolution: 320x240 pixels (configurable)
-
-**3D Rendering Capabilities**:
-- **Triangle Rendering**:
-  - Flat-shaded triangles (solid color)
-  - Gouraud-shaded triangles (per-vertex color interpolation)
-  - **Textured triangles** (with UV coordinate interpolation)
-  - Z-buffered triangles (depth testing for proper occlusion)
-  - Combined shading + Z-buffer rendering
-  - Combined texture + Z-buffer rendering
-- **Z-Buffer**:
-  - 16-bit depth buffer (0 = near, 0xFFFF = far)
-  - Per-pixel depth testing
-  - Automatic depth buffer updates
-  - Can be enabled/disabled per triangle
-- **Rasterization Features**:
-  - Scanline-based edge walking
-  - Barycentric coordinate interpolation
-  - Per-pixel color and depth interpolation
-  - **Per-pixel texture coordinate interpolation**
-  - Scissor rectangle clipping
-- **Texture Mapping**:
-  - 4KB TMEM (Texture Memory) for texture storage
-  - 8 tile descriptors for texture configuration
-  - RGBA16 (5-5-5-1) and RGBA32 (8-8-8-8) format support
-  - Texture wrapping and clamping modes
-  - LOAD_BLOCK and LOAD_TILE commands for texture loading
 
 **Controller Mapping**:
 For N64 games, the standard controller mappings apply with these button equivalents:
@@ -665,50 +633,11 @@ For N64 games, the standard controller mappings apply with these button equivale
 *Note: Controller mappings can be customized in `config.json`. Full analog stick and shoulder button support coming soon.*
 
 **Known Limitations**:
-- **Renderer**: Uses OpenGL 3.3 for hardware-accelerated GPU rendering
-  - Requires OpenGL 3.3+ compatible graphics hardware
-  - OpenGL 3.3+ is required for N64 emulation (no software fallback)
-- **Graphics**: RDP implementation supports basic display list commands
-  - **Working commands**:
-    - FILL_RECTANGLE - solid color rectangles
-    - SET_FILL_COLOR - set fill color for rectangles
-    - SET_SCISSOR - clipping rectangle support (fully working)
-    - SET_TILE - configure tile descriptors for textures (fully implemented)
-    - SET_TEXTURE_IMAGE - set texture source address (fully implemented)
-    - SYNC commands (SYNC_FULL, SYNC_PIPE, SYNC_TILE, SYNC_LOAD)
-    - SET_COLOR_IMAGE - accepted but uses internal framebuffer
-  - **Triangle commands** (opcodes 0x08-0x0F):
-    - 0x08: Non-shaded triangle (fully implemented)
-    - 0x09: Non-shaded triangle with Z-buffer (fully implemented)
-    - 0x0A: Textured triangle (fully implemented)
-    - 0x0B: Textured triangle with Z-buffer (fully implemented)
-    - 0x0C: Shaded triangle (fully implemented)
-    - 0x0D: Shaded triangle with Z-buffer (fully implemented)
-  - **Stub implementations** (accept but don't fully process):
-    - TEXTURE_RECTANGLE - currently renders as solid rectangle (needs advanced sampling)
-    - SET_OTHER_MODES - rendering mode configuration (ignored)
-  - **TMEM (Texture Memory)**: ✅ Fully implemented
-    - 4KB TMEM buffer with texture loading via LOAD_BLOCK and LOAD_TILE
-    - Tile descriptors (8 tiles) fully configured via SET_TILE
-    - Texture image address tracking via SET_TEXTURE_IMAGE
-    - Texture sampling for RGBA16 and RGBA32 formats
-    - **Textured triangle rendering fully integrated**
-  - **Not implemented**: 
-    - Advanced texture formats (CI, IA, I) - render as white
-    - Anti-aliasing and blending
-    - Perspective-correct texture mapping
-    - Most advanced rendering commands
-    - Performance counters (DPC_CLOCK, DPC_BUFBUSY, DPC_PIPEBUSY, DPC_TMEM) return zeros
-  - Can render 3D textured graphics with depth testing
-  - Full game graphics require perspective-correct mapping, additional RDP features, and more complete RSP emulation
-- **VI (Video Interface)**: Registers implemented but not fully integrated
-  - All VI registers accessible (STATUS, ORIGIN, WIDTH, timing, scaling)
-  - Not yet used for actual display output (uses RDP internal framebuffer)
-  - Scanline tracking and interrupt support in place but not active
+- **Graphics**: The RDP is low-level and pixel-accurate; remaining gaps are minor (1-cycle LOD fraction, chroma key, unsupported TMEM load combinations). VI output filters (anti-alias, divot, dither, gamma) are not applied.
+- **Speed**: CPU, RSP and RDP are interpreters, so commercial games run well below full speed
 - **RSP**: Low-level emulation (scalar + vector unit, SP DMA, DPC command interface)
   - Runs game microcode directly; passes the RSP/SP part of n64-systemtest
   - Single-step mode not implemented
-  - Commercial games currently render black because the RDP is not yet low-level (planned)
 - **Audio**: Audio interface implemented; audio microcode runs on the RSP but is untested with real games
 - **Save System**: EEPROM and Flash RAM supported; no Controller Pak
 - **Input**: Controller infrastructure complete, needs frontend integration
@@ -722,7 +651,7 @@ For N64 games, the standard controller mappings apply with these button equivale
   - Overflow traps not implemented (uses wrapping arithmetic)
   - Memory alignment not validated (assumes proper alignment)
   - Cache is direct-mapped only (no full coherency)
-- **Status**: CPU (VR4300) and RSP are low-level emulated and pass n64-systemtest except RDP and CPU timing groups. Commercial games boot and run microcode but show a black screen until the pixel-accurate software RDP lands.
+- **Status**: CPU (VR4300), RSP and RDP are low-level emulated and pass all of n64-systemtest (except the separate CPU timing builds). Donkey Kong 64 renders its N64/Rareware/Dolby intro and then stops presenting frames; game compatibility is the next focus.
 
 ### PS1 (Sony PlayStation)
 

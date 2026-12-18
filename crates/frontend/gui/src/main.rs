@@ -2281,28 +2281,22 @@ fn create_nes_system(
     nes_sys
 }
 
-/// Create an N64 system with OpenGL hardware renderer
-/// Returns an error if GL context is not available or renderer initialization fails
+/// Create an N64 system. The RDP is emulated in software and renders into
+/// RDRAM, so no GL context is needed (the parameter is kept for callers).
 fn create_n64_system(
-    gl_context: Option<glow::Context>,
+    _gl_context: Option<glow::Context>,
     settings: &Settings,
 ) -> Result<emu_n64::N64System, String> {
-    if let Some(gl) = gl_context {
-        let mut system = emu_n64::N64System::new(gl)?;
+    let mut system = emu_n64::N64System::new();
 
-        // Apply system-specific settings from config.json "extra" field
-        // Example: "n64_frame_cycles": 100000 in config.json
-        if let Some(cycles_value) = settings.extra.get("n64_frame_cycles") {
-            if let Some(cycles) = cycles_value.as_u64() {
-                system.set_frame_cycles(cycles as u32);
-            }
+    // Apply system-specific settings from config.json "extra" field
+    // Example: "n64_frame_cycles": 100000 in config.json
+    if let Some(cycles_value) = settings.extra.get("n64_frame_cycles") {
+        if let Some(cycles) = cycles_value.as_u64() {
+            system.set_frame_cycles(cycles as u32);
         }
-
-        Ok(system)
-    } else {
-        Err("OpenGL context required for N64 emulation: no GL context was created by the frontend or windowing system. \
-Please ensure your system supports hardware-accelerated OpenGL and that the graphics/video backend is configured to create an OpenGL context for the N64 renderer.".to_string())
     }
+    Ok(system)
 }
 
 /// Create an Atari 2600 system

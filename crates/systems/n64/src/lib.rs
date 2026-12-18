@@ -25,9 +25,6 @@ mod mi;
 mod pi;
 mod pif;
 mod rdp;
-mod rdp_renderer;
-mod rdp_renderer_opengl;
-mod rdp_renderer_software;
 mod rdram;
 mod rsp;
 
@@ -92,34 +89,28 @@ pub use pif::{ControllerButtons, ControllerState};
 // Re-export save type for use by the frontend
 pub use cartridge::SaveType;
 
-impl N64System {
-    /// Create a new N64 system with OpenGL renderer
-    /// Requires a GL context for hardware-accelerated rendering
-    pub fn new(gl: glow::Context) -> Result<Self, String> {
-        let bus = N64Bus::new(gl)?;
-        Ok(Self {
-            cpu: N64Cpu::new(bus),
-            // The N64 CPU runs at 93.75MHz with 60fps NTSC = 1,562,500 cycles/frame
-            // Using the correct value ensures games initialize properly
-            frame_cycles: 1_562_500,
-            current_cycles: 0,
-            instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
-            breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
-        })
+impl Default for N64System {
+    fn default() -> Self {
+        Self::new()
     }
+}
 
-    /// Create a new N64 system using the software renderer (no OpenGL required).
-    ///
-    /// Used by unit tests so the test suite can run in CI without a real GL context.
-    pub fn new_for_test() -> Self {
-        let bus = N64Bus::new_for_test();
+impl N64System {
+    /// Create a new N64 system.
+    pub fn new() -> Self {
         Self {
-            cpu: N64Cpu::new(bus),
+            cpu: N64Cpu::new(N64Bus::new()),
+            // The N64 CPU runs at 93.75MHz with 60fps NTSC = 1,562,500 cycles/frame
             frame_cycles: 1_562_500,
             current_cycles: 0,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
         }
+    }
+
+    /// Alias of [`N64System::new`] kept for tests and tools.
+    pub fn new_for_test() -> Self {
+        Self::new()
     }
 
     /// Update controller 1 state
@@ -194,9 +185,8 @@ impl N64System {
         // Get RDP status
         let rdp_status = bus.rdp().read_register(0x0C); // DPC_STATUS register
 
-        // Get framebuffer resolution
-        let frame = bus.rdp().get_frame();
-        let framebuffer_resolution = format!("{}x{}", frame.width, frame.height);
+        // Colour image (render target) width as set by SET_COLOR_IMAGE
+        let framebuffer_resolution = format!("{} px wide", bus.rdp().color_image_width_val());
 
         DebugInfo {
             rom_name,
@@ -242,6 +232,11 @@ impl N64System {
     }
 
     /// Get Video Interface inspector data for the inspector tab.
+    /// Raw RDRAM contents (big-endian bytes), for debugging tools.
+    pub fn rdram(&self) -> &[u8] {
+        self.cpu.bus().rdram()
+    }
+
     pub fn get_vi_inspector_data(&self) -> crate::vi::ViInspectorData {
         self.cpu.bus().vi().inspector_data()
     }
@@ -427,11 +422,6 @@ impl System for N64System {
             }
         }
 
-        // Sync RDP framebuffer to RDRAM once per display frame.
-        // This keeps RDRAM consistent for any CPU reads from the framebuffer region
-        // and is required so the VI scanout below sees the latest pixels.
-        self.cpu.bus_mut().sync_rdp_framebuffer();
-
         let frame = self.cpu.bus_mut().render_vi();
         Ok(frame)
     }
@@ -538,15 +528,6 @@ mod tests {
 
         let mut sys2 = N64System::new_for_test();
         assert!(sys2.load_state(&state).is_ok());
-    }
-
-    #[test]
-    fn test_rdp_integration() {
-        let sys = N64System::new_for_test();
-        let frame = sys.cpu.bus().rdp().get_frame();
-        assert_eq!(frame.width, 320);
-        assert_eq!(frame.height, 240);
-        assert_eq!(frame.pixels.len(), 320 * 240);
     }
 
     #[test]

@@ -758,10 +758,8 @@ dependencies = [
 name = "emu_n64"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "crc32fast",
  "emu_core",
- "glow",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
