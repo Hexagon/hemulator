@@ -1,14 +1,13 @@
 //! MDEC: macroblock decoder (FMV pictures), per psx-spx "Macroblock Decoder".
 //!
-//! Commands arrive at 1F801820h, either written by the CPU or by DMA0. The
-//! run-length decoder consumes parameter halfwords as they arrive, so blocks
-//! are decoded while the data streams in. Decoded macroblocks wait in the
-//! output queue: manual reads (1F801820h) return each 8x8 block in turn,
-//! DMA1 reads return colour macroblocks re-ordered to a 16x16 bitmap, as the
-//! hardware's DMA1 does.
-
-// TODO: Decoding is instant with unbounded FIFOs; model the 32-word input
-// FIFO, per-block output and decode time.
+//! Commands arrive at 1F801820h, either written by the CPU or by DMA0, and
+//! decode parameters go through a 32-word input FIFO. The decoder runs in
+//! CPU time ([`Mdec::advance`]): it takes halfwords from the FIFO and spends
+//! [`BLOCK_CYCLES`] on every finished 8x8 block. Decoded macroblocks wait in
+//! a small output queue (the decoder stalls while it is full, which in turn
+//! fills the input FIFO and holds off DMA0). Manual reads (1F801820h) return
+//! each 8x8 block in turn, DMA1 reads return colour macroblocks re-ordered
+//! to a 16x16 bitmap, as the hardware's DMA1 does.
 
 use std::collections::VecDeque;
 
@@ -71,6 +70,25 @@ const ZAGZIG: [usize; 64] = {
 /// End-of-block / padding code.
 const EOB: u16 = 0xFE00;
 
+/// Input FIFO size in halfwords (32 words, psx-spx).
+const IN_FIFO_HALFWORDS: usize = 64;
+
+/// CPU cycles the decoder spends per run-length halfword.
+const HALFWORD_CYCLES: i64 = 1;
+
+/// CPU cycles the decoder spends per finished 8x8 block (IDCT and colour
+/// conversion). No hardware measurement is available; this gives roughly
+/// 2700 cycles per colour macroblock (about 12500 macroblocks per second,
+/// enough for 320x240 video at 30 fps with headroom, as on hardware).
+pub const BLOCK_CYCLES: i64 = 448;
+
+/// Decoded 8x8 blocks waiting behind the run-length stage: one in the
+/// output FIFO and one in the IDCT stage. While both are taken the
+/// run-length stage keeps decoding but holds the halfword that would
+/// complete its block (Jakub mdec/step-by-step-log: the input FIFO fills
+/// one word before the third block's data is complete).
+const OUT_QUEUE_BLOCKS: usize = 2;
+
 /// Run-length block decoder state (one 8x8 block in progress).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct RlBlock {
@@ -92,16 +110,31 @@ impl RlBlock {
     }
 }
 
-/// One decoded macroblock waiting to be read.
+/// One decoded 8x8 block waiting in the output FIFO.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct OutMacroblock {
-    /// Output words with each 8x8 block in turn (manual reads).
-    blocks: Vec<u32>,
-    /// The same data as a 16x16 bitmap (DMA1) for colour depths.
-    raster: Vec<u32>,
-    /// Words per 8x8 block (for the status "current block" field).
-    words_per_block: usize,
+struct OutBlock {
+    /// Output words of the 8x8 block (manual reads get them in this order).
+    words: Vec<u32>,
+    /// Word offset of each word within its macroblock's 16x16 bitmap, used
+    /// by DMA1 to re-order colour macroblocks in RAM.
+    raster: Vec<u16>,
+    /// Size of the macroblock in words (DMA1 moves to the next one after
+    /// the last block).
+    mb_words: u16,
+    /// Last block of its macroblock.
+    mb_end: bool,
+    /// Status "current block" value (Y1..Y4 = 0..3, mono 4).
+    id: u8,
     pos: usize,
+}
+
+/// A word read by DMA1: data, its offset in the macroblock and whether the
+/// macroblock is complete (then the next one starts `mb_words` further on).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DmaOutWord {
+    pub data: u32,
+    pub offset: u32,
+    pub mb_end: Option<u32>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -136,13 +169,15 @@ pub struct Mdec {
     cr: [i32; 64],
     #[serde(with = "emu_core::serde_state::big_array")]
     cb: [i32; 64],
-    /// Colour macroblock being assembled: 16x16 RGB (8 bits per channel).
-    #[serde(with = "emu_core::serde_state::big_array")]
-    rgb: [[u8; 3]; 256],
-    /// The four luma blocks as output words, in block order.
-    block_words: Vec<u32>,
-
-    output: VecDeque<OutMacroblock>,
+    /// Output FIFO: decoded blocks (one being read, one finished).
+    output: VecDeque<OutBlock>,
+    /// Input FIFO filled (or all parameters received): the decoder may take
+    /// halfwords until the FIFO runs empty.
+    #[serde(default)]
+    in_latched: bool,
+    /// Decoder cycle budget (negative while a block's decode time is due)
+    #[serde(default)]
+    budget: i64,
 }
 
 impl Default for Mdec {
@@ -172,9 +207,9 @@ impl Mdec {
             block_index: 0,
             cr: [0; 64],
             cb: [0; 64],
-            rgb: [[0; 3]; 256],
-            block_words: Vec::new(),
             output: VecDeque::new(),
+            in_latched: false,
+            budget: 0,
         }
     }
 
@@ -187,8 +222,9 @@ impl Mdec {
         self.input.clear();
         self.rl = RlBlock::new();
         self.block_index = 0;
-        self.block_words.clear();
+        self.in_latched = false;
         self.output.clear();
+        self.budget = 0;
         self.depth = Depth::Bit4;
         self.signed = false;
         self.bit15 = false;
@@ -196,13 +232,6 @@ impl Mdec {
 
     pub fn reset(&mut self) {
         *self = Self::new();
-    }
-
-    #[cfg(test)]
-    fn clone_output(&self) -> Self {
-        let mut m = Self::new();
-        m.output = self.output.clone();
-        m
     }
 
     // ------------------------------------------------------------------
@@ -229,12 +258,13 @@ impl Mdec {
 
     /// 1F801820h read: next output word (block order).
     pub fn read_data(&mut self) -> u32 {
-        self.pop_word(false)
+        self.pop_word().data
     }
 
-    /// DMA1 read: next output word (colour macroblocks as 16x16 bitmaps).
-    pub fn dma_read(&mut self) -> u32 {
-        self.pop_word(true)
+    /// DMA1 read: next output word with its place in the macroblock (DMA1
+    /// stores colour macroblocks as 16x16 bitmaps).
+    pub fn dma_read(&mut self) -> DmaOutWord {
+        self.pop_word()
     }
 
     /// DMA0 write: a parameter word.
@@ -244,12 +274,76 @@ impl Mdec {
 
     /// Words ready for DMA1.
     pub fn output_words(&self) -> usize {
-        self.output.iter().map(|m| m.blocks.len() - m.pos).sum()
+        self.output.iter().map(|m| m.words.len() - m.pos).sum()
     }
 
-    /// The current command still accepts parameter words (DMA0 request).
+    /// The current command still accepts parameter words and the input
+    /// FIFO has room (DMA0 request).
     pub fn wants_input(&self) -> bool {
-        self.command != Command::Idle && self.remaining > 0
+        self.command != Command::Idle
+            && self.remaining > 0
+            && !self.input_full()
+            && !(self.in_latched && !self.input.is_empty())
+    }
+
+    fn input_full(&self) -> bool {
+        self.input.len() + 2 > IN_FIFO_HALFWORDS
+    }
+
+    /// Run the decoder for `cycles` CPU cycles. Returns true when it moved
+    /// data (the DMA request lines may have changed).
+    pub fn advance(&mut self, cycles: u32) -> bool {
+        if self.command != Command::Decode {
+            return false;
+        }
+        self.budget += cycles as i64;
+        if self.input.len() >= IN_FIFO_HALFWORDS || self.remaining == 0 {
+            self.in_latched = true;
+        }
+        let mut moved = false;
+        while self.budget > 0 && self.in_latched {
+            let Some(&n) = self.input.front() else {
+                break;
+            };
+            if self.completes_block(n) && !self.block_has_room() {
+                break;
+            }
+            self.input.pop_front();
+            if self.input.is_empty() && self.remaining > 0 {
+                // Wait for the next full FIFO.
+                self.in_latched = false;
+            }
+            moved = true;
+            self.budget -= HALFWORD_CYCLES;
+            let color = self.depth.is_color();
+            let qt = if color && self.block_index < 2 {
+                self.iq_uv
+            } else {
+                self.iq_y
+            };
+            if self.rl_step(n, &qt) {
+                self.finish_block();
+                self.budget -= BLOCK_CYCLES;
+            }
+        }
+        if self.budget > 0 {
+            // Waiting for input or output space: no credit builds up.
+            self.budget = 0;
+        }
+        self.check_done();
+        moved
+    }
+
+    /// A decode command ends once all parameters are in, decoded and read.
+    fn check_done(&mut self) {
+        if self.command == Command::Decode
+            && self.remaining == 0
+            && self.input.is_empty()
+            && self.output.is_empty()
+        {
+            self.command = Command::Idle;
+            self.nop_count = 0xFFFF;
+        }
     }
 
     /// 1F801824h read.
@@ -263,21 +357,32 @@ impl Mdec {
         if busy {
             s |= 1 << 29;
         }
+        let decoding = self.command == Command::Decode;
+        if self.input_full()
+            || decoding && (self.in_latched && !self.input.is_empty() || self.remaining == 0)
+        {
+            // Data-in FIFO full (held until the decoder has drained it), or
+            // last parameter word received
+            s |= 1 << 30;
+        }
         if self.enable_in && self.wants_input() {
             s |= 1 << 28;
         }
         if self.enable_out && !out_empty {
             s |= 1 << 27;
         }
-        let block = match self.output.front() {
-            Some(m) if self.depth.is_color() => (m.pos / m.words_per_block.max(1)).min(3) as u32,
-            Some(_) => 4,
-            None if self.depth.is_color() => match self.block_index {
+        // The block in the IDCT stage behind the output FIFO, else the one
+        // the decoder works on (Cr=4, Cb=5, Y1..Y4=0..3; mono 4).
+        let block = if let Some(b) = self.output.get(1) {
+            b.id as u32
+        } else if self.depth.is_color() {
+            match self.block_index {
                 0 => 4,
                 1 => 5,
                 n => (n - 2) as u32,
-            },
-            None => 4,
+            }
+        } else {
+            4
         };
         s |= block << 16;
         let count = match self.command {
@@ -287,22 +392,26 @@ impl Mdec {
         s | count
     }
 
-    fn pop_word(&mut self, dma: bool) -> u32 {
+    fn pop_word(&mut self) -> DmaOutWord {
         let Some(m) = self.output.front_mut() else {
-            return 0;
+            return DmaOutWord {
+                data: 0,
+                offset: 0,
+                mb_end: None,
+            };
         };
-        let w = if dma {
-            m.raster[m.pos]
-        } else {
-            m.blocks[m.pos]
+        let mut w = DmaOutWord {
+            data: m.words[m.pos],
+            offset: m.raster[m.pos] as u32,
+            mb_end: None,
         };
         m.pos += 1;
-        if m.pos >= m.blocks.len() {
-            self.output.pop_front();
-            if self.output.is_empty() && self.command == Command::Decode && self.remaining == 0 {
-                self.command = Command::Idle;
-                self.nop_count = 0xFFFF;
+        if m.pos >= m.words.len() {
+            if m.mb_end {
+                w.mb_end = Some(m.mb_words as u32);
             }
+            self.output.pop_front();
+            self.check_done();
         }
         w
     }
@@ -323,7 +432,8 @@ impl Mdec {
                 self.bit15 = val & (1 << 25) != 0;
                 self.rl = RlBlock::new();
                 self.block_index = 0;
-                self.block_words.clear();
+                self.in_latched = false;
+                self.budget = 0;
                 if self.remaining == 0 {
                     self.command = Command::Idle;
                 }
@@ -372,16 +482,13 @@ impl Mdec {
                 }
             }
             Command::Decode => {
+                // Software should wait while the FIFO is full (status bit
+                // 30); words written anyway are kept rather than lost.
                 self.input.push_back(val as u16);
                 self.input.push_back((val >> 16) as u16);
-                self.run_decoder();
             }
         }
         if self.remaining == 0 && self.command != Command::Decode {
-            self.command = Command::Idle;
-            self.nop_count = 0xFFFF;
-        }
-        if self.remaining == 0 && self.command == Command::Decode && self.output.is_empty() {
             self.command = Command::Idle;
             self.nop_count = 0xFFFF;
         }
@@ -391,18 +498,21 @@ impl Mdec {
     // Decoding
     // ------------------------------------------------------------------
 
-    fn run_decoder(&mut self) {
-        while let Some(n) = self.input.pop_front() {
-            let color = self.depth.is_color();
-            let qt = if color && self.block_index < 2 {
-                self.iq_uv
-            } else {
-                self.iq_y
-            };
-            if self.rl_step(n, &qt) {
-                self.finish_block();
-            }
+    /// Whether a block finished now can move on: two blocks may wait, and a
+    /// new colour macroblock's Cr block waits until the previous one has
+    /// been read out completely (the colour stage still needs its Cr/Cb).
+    fn block_has_room(&self) -> bool {
+        if self.depth.is_color() && self.block_index == 0 {
+            self.output.is_empty()
+        } else {
+            self.output.len() < OUT_QUEUE_BLOCKS
         }
+    }
+
+    /// Whether halfword `n` would complete the block being decoded.
+    fn completes_block(&self, n: u16) -> bool {
+        let rl = &self.rl;
+        rl.started && rl.k + ((n >> 10) & 0x3F) as usize + 1 >= 63
     }
 
     /// Feed one halfword to the run-length decoder; true when the block is
@@ -465,20 +575,16 @@ impl Mdec {
         match self.block_index {
             0 => self.cr = blk,
             1 => self.cb = blk,
-            n => {
-                let b = n - 2;
-                let (xx, yy) = ((b & 1) * 8, (b >> 1) * 8);
-                self.yuv_to_rgb(&blk, xx, yy);
-            }
+            n => self.output_color(&blk, n - 2),
         }
-        self.block_index += 1;
-        if self.block_index == 6 {
-            self.block_index = 0;
-            self.output_color();
-        }
+        self.block_index = (self.block_index + 1) % 6;
     }
 
-    fn yuv_to_rgb(&mut self, y: &[i32; 64], xx: usize, yy: usize) {
+    /// Colour-convert luma block `b` (Y1..Y4 = 0..3) with the macroblock's
+    /// Cr/Cb and queue it.
+    fn output_color(&mut self, y: &[i32; 64], b: usize) {
+        let (xx, yy) = ((b & 1) * 8, (b >> 1) * 8);
+        let mut rgb = [[0u8; 3]; 64];
         for py in 0..8 {
             for px in 0..8 {
                 let ci = (px + xx) / 2 + ((py + yy) / 2) * 8;
@@ -497,9 +603,49 @@ impl Mdec {
                         *v ^= 0x80;
                     }
                 }
-                self.rgb[(px + xx) + (py + yy) * 16] = [c[0] as u8, c[1] as u8, c[2] as u8];
+                rgb[px + py * 8] = [c[0] as u8, c[1] as u8, c[2] as u8];
             }
         }
+        let (words, row_words): (Vec<u32>, usize) = match self.depth {
+            Depth::Bit15 => {
+                let pix = |p: [u8; 3]| -> u32 {
+                    // Rounded to 5 bits (matches real-hardware frames).
+                    let [r, g, b] = p.map(|c| ((c as u16 + 4) >> 3).min(31));
+                    (r | (g << 5) | (b << 10) | if self.bit15 { 0x8000 } else { 0 }) as u32
+                };
+                let words = rgb
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|p| pix(p[0]) | pix(p[1]) << 16)
+                    .collect();
+                (words, 4)
+            }
+            _ => {
+                let bytes: Vec<u8> = rgb.iter().flatten().copied().collect();
+                let words = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| u32::from_le_bytes(*c))
+                    .collect();
+                (words, 6)
+            }
+        };
+        // Within the 16x16 bitmap a row is two blocks wide.
+        let raster = (0..words.len())
+            .map(|i| {
+                ((yy + i / row_words) * row_words * 2 + (xx / 8) * row_words + i % row_words) as u16
+            })
+            .collect();
+        self.output.push_back(OutBlock {
+            words,
+            raster,
+            mb_words: (row_words * 2 * 16) as u16,
+            mb_end: b == 3,
+            id: b as u8,
+            pos: 0,
+        });
     }
 
     fn output_mono(&mut self, blk: &[i32; 64]) {
@@ -536,65 +682,12 @@ impl Mdec {
                 .collect(),
         };
         let n = words.len();
-        self.output.push_back(OutMacroblock {
-            raster: words.clone(),
-            blocks: words,
-            words_per_block: n,
-            pos: 0,
-        });
-    }
-
-    fn output_color(&mut self) {
-        let (blocks, raster) = match self.depth {
-            Depth::Bit15 => {
-                let pix = |p: [u8; 3]| -> u16 {
-                    // Rounded to 5 bits (matches real-hardware frames).
-                    let [r, g, b] = p.map(|c| ((c as u16 + 4) >> 3).min(31));
-                    r | (g << 5) | (b << 10) | if self.bit15 { 0x8000 } else { 0 }
-                };
-                let mut blocks = Vec::with_capacity(128);
-                for b in 0..4 {
-                    let (xx, yy) = ((b & 1) * 8, (b >> 1) * 8);
-                    for y in 0..8 {
-                        for x in (0..8).step_by(2) {
-                            let i = (xx + x) + (yy + y) * 16;
-                            blocks.push(
-                                pix(self.rgb[i]) as u32 | (pix(self.rgb[i + 1]) as u32) << 16,
-                            );
-                        }
-                    }
-                }
-                let raster = (0..128)
-                    .map(|w| pix(self.rgb[w * 2]) as u32 | (pix(self.rgb[w * 2 + 1]) as u32) << 16)
-                    .collect();
-                (blocks, raster)
-            }
-            _ => {
-                let mut bytes = Vec::with_capacity(768);
-                for b in 0..4 {
-                    let (xx, yy) = ((b & 1) * 8, (b >> 1) * 8);
-                    for y in 0..8 {
-                        for x in 0..8 {
-                            bytes.extend_from_slice(&self.rgb[(xx + x) + (yy + y) * 16]);
-                        }
-                    }
-                }
-                let raster_bytes: Vec<u8> = self.rgb.iter().flatten().copied().collect();
-                let words = |v: &[u8]| -> Vec<u32> {
-                    v.as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|c| u32::from_le_bytes(*c))
-                        .collect()
-                };
-                (words(&bytes), words(&raster_bytes))
-            }
-        };
-        let wpb = blocks.len() / 4;
-        self.output.push_back(OutMacroblock {
-            blocks,
-            raster,
-            words_per_block: wpb,
+        self.output.push_back(OutBlock {
+            words,
+            raster: (0..n as u16).collect(),
+            mb_words: n as u16,
+            mb_end: true,
+            id: 4,
             pos: 0,
         });
     }
@@ -669,9 +762,11 @@ mod tests {
         for c in HEART.as_chunks::<4>().0 {
             m.write_command(u32::from_le_bytes(*c));
         }
+        assert_eq!(m.output_words(), 0, "decoding takes time");
+        m.advance(10_000);
         assert_eq!(m.output_words(), words_out);
         (0..words_out)
-            .flat_map(|_| m.dma_read().to_le_bytes())
+            .flat_map(|_| m.dma_read().data.to_le_bytes())
             .collect()
     }
 
@@ -709,22 +804,53 @@ mod tests {
         assert_eq!(m.status() & 0xFFFF, 0xFE);
     }
 
+    /// Decode one colour macroblock whose Y1..Y4 DC levels differ;
+    /// returns (manual reads, DMA1 bitmap).
+    fn decode_color() -> (Vec<u32>, Vec<u32>) {
+        let feed = |m: &mut Mdec| {
+            // Cr, Cb = 0; Y1..Y4 DC levels differ (q_scale 0: value * 2).
+            let mut hw: Vec<u16> = vec![0x0000, EOB, 0x0000, EOB];
+            for dc in [0x040u16, 0x080, 0x0C0, 0x100] {
+                hw.extend([dc, EOB]);
+            }
+            m.write_command(1 << 29 | 3 << 27 | (hw.len() / 2) as u32);
+            for c in hw.as_chunks::<2>().0 {
+                m.write_command(c[0] as u32 | (c[1] as u32) << 16);
+            }
+        };
+        let mut m = setup();
+        feed(&mut m);
+        let mut blocks = Vec::new();
+        while blocks.len() < 128 {
+            m.advance(10_000);
+            assert!(m.output_words() > 0);
+            // At most two decoded blocks wait.
+            assert!(m.output_words() <= 64);
+            blocks.push(m.read_data());
+        }
+        assert_ne!(m.status() & (1 << 31), 0, "output empty");
+        assert_eq!(m.status() & (1 << 29), 0, "command done");
+
+        let mut m = setup();
+        feed(&mut m);
+        let mut raster = vec![0u32; 128];
+        let mut ends = 0;
+        for _ in 0..128 {
+            m.advance(10_000);
+            let w = m.dma_read();
+            raster[w.offset as usize] = w.data;
+            if let Some(n) = w.mb_end {
+                assert_eq!(n, 128);
+                ends += 1;
+            }
+        }
+        assert_eq!(ends, 1);
+        (blocks, raster)
+    }
+
     #[test]
     fn color_macroblock_block_and_raster_order() {
-        let mut m = setup();
-        // Cr, Cb = 0; Y1..Y4 DC levels differ (q_scale 0: value * 2).
-        let mut hw: Vec<u16> = vec![0x0000, EOB, 0x0000, EOB];
-        for dc in [0x040u16, 0x080, 0x0C0, 0x100] {
-            hw.extend([dc, EOB]);
-        }
-        m.write_command(1 << 29 | 3 << 27 | (hw.len() / 2) as u32);
-        for c in hw.as_chunks::<2>().0 {
-            m.write_command(c[0] as u32 | (c[1] as u32) << 16);
-        }
-        assert_eq!(m.output_words(), 128);
-        let mut probe = m.clone_output();
-        let blocks: Vec<u32> = (0..128).map(|_| m.read_data()).collect();
-        let raster: Vec<u32> = (0..128).map(|_| probe.dma_read()).collect();
+        let (blocks, raster) = decode_color();
         // Block order: 32 words per 8x8 block, Y1 first.
         assert_ne!(blocks[0], blocks[32]);
         assert_eq!(blocks[0], blocks[31]);
@@ -733,5 +859,44 @@ mod tests {
         assert_eq!(raster[4], blocks[32]);
         assert_eq!(raster[64], blocks[64]); // row 8 starts with Y3
         assert_eq!(raster[127], blocks[96]);
+    }
+
+    #[test]
+    fn save_state_mid_decode() {
+        let mut m = setup();
+        let words = HEART.len() / 4;
+        m.write_command(1 << 29 | 1 << 27 | words as u32);
+        for c in HEART.as_chunks::<4>().0.iter().take(20) {
+            m.write_command(u32::from_le_bytes(*c));
+        }
+        let state = serde_json::to_value(&m).unwrap();
+        let mut copy: Mdec = serde_json::from_value(state).unwrap();
+        for mdec in [&mut m, &mut copy] {
+            for c in HEART.as_chunks::<4>().0.iter().skip(20) {
+                mdec.write_command(u32::from_le_bytes(*c));
+            }
+            mdec.advance(10_000);
+        }
+        let a: Vec<u32> = (0..16).map(|_| m.read_data()).collect();
+        let b: Vec<u32> = (0..16).map(|_| copy.read_data()).collect();
+        assert_eq!(a, b);
+        assert_eq!(m.status(), copy.status());
+    }
+
+    #[test]
+    fn decoder_waits_for_full_input_fifo() {
+        let mut m = setup();
+        m.write_command(1 << 29 | 3 << 27 | 100);
+        for _ in 0..31 {
+            m.write_command(0xFE00_FE00);
+        }
+        m.advance(10_000);
+        assert_eq!(m.input.len(), 62, "not started before 32 words");
+        assert_eq!(m.status() & (1 << 30), 0);
+        m.write_command(0xFE00_FE00);
+        assert_ne!(m.status() & (1 << 30), 0, "input FIFO full");
+        m.advance(10_000);
+        assert!(m.input.is_empty());
+        assert_eq!(m.status() & (1 << 30), 0);
     }
 }
