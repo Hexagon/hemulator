@@ -788,9 +788,8 @@ mod tests {
 
         bus.dma.channels[6].base = base_addr;
         bus.dma.channels[6].block_control = word_count;
-        bus.dma.channels[6].control = (1 << 24) | (1 << 28) | (1 << 1); // Enable, trigger, direction=to_ram
-
-        bus.execute_dma(6);
+        bus.write_dpcr(0x0800_0000); // OTC master enable
+        bus.write_chcr(6, (1 << 24) | (1 << 28)); // Start, trigger
 
         // Read back the OT entries
         let read_word = |bus: &Ps1Bus, addr: u32| -> u32 {

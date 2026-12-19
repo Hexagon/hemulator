@@ -330,6 +330,7 @@ impl Gpu {
                 } else {
                     v[0].color
                 };
+                self.draw_px += 1;
                 let texel = match &tex {
                     Some(t) => {
                         let texel = self.fetch_texel(val(3), val(4), t);
@@ -407,6 +408,7 @@ impl Gpu {
                 if !self.in_draw_area(px, py) {
                     continue;
                 }
+                self.draw_px += 1;
                 let texel = match &tex {
                     Some(t) => {
                         let texel = self.fetch_texel(u0 + col * du, v0 + row * dv, t);
@@ -509,6 +511,7 @@ impl Gpu {
             let px = (x >> 16) as i32;
             let py = (y >> 16) as i32;
             if self.in_draw_area(px, py) {
+                self.draw_px += 1;
                 let col = c.map(|v| (v >> 16) as i32);
                 self.plot(px, py, col, None, mode);
             }

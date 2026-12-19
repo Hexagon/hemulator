@@ -21,10 +21,13 @@
 use emu_core::renderer::Renderer;
 use emu_core::types::Frame;
 use std::cell::Cell;
+use std::collections::VecDeque;
 
 mod raster;
 
 /// VRAM dimensions
+/// GP0 command FIFO depth in words.
+const GP0_FIFO_DEPTH: usize = 16;
 const VRAM_WIDTH: usize = 1024;
 const VRAM_HEIGHT: usize = 512;
 
@@ -240,6 +243,15 @@ pub struct Gpu {
     polyline_pending_color: Option<u32>,
     /// Last polyline vertex (with draw offset) and its colour
     polyline_last: ((i32, i32), [i32; 3]),
+    /// Pixels touched by the current drawing command (render time).
+    #[serde(default)]
+    draw_px: u32,
+    /// Remaining render time of the last command, in 1/256 CPU cycles.
+    #[serde(default)]
+    busy: u64,
+    /// GP0 words received while the GPU is drawing (command FIFO).
+    #[serde(default)]
+    fifo: VecDeque<u32>,
     /// Current line is semi-transparent
     line_semi: bool,
     /// Semi-transparency flag for the current primitive (bit 25 of command word)
@@ -340,6 +352,9 @@ impl Gpu {
             polyline_shaded: false,
             polyline_pending_color: None,
             polyline_last: ((0, 0), [0; 3]),
+            draw_px: 0,
+            busy: 0,
+            fifo: VecDeque::new(),
             line_semi: false,
             prim_semi_transparent: false,
             vram_transfer_x: 0,
@@ -459,16 +474,16 @@ impl Gpu {
             stat |= 1 << 24;
         }
         // Bit 26: Ready to receive a command word
-        let ready_cmd = self.gp0_mode == Gp0Mode::Command;
+        let idle = self.busy == 0 && self.fifo.is_empty();
+        let ready_cmd = idle && self.gp0_mode == Gp0Mode::Command;
         // Bit 27: Ready to send VRAM to CPU (a GP0(C0h) transfer is pending)
         let ready_vram = self.vram_read_pending.get();
-        // Bit 28: Ready to receive a DMA block. Rendering is instantaneous,
-        // so the GPU never reports busy.
-        let ready_dma = true;
+        // Bit 28: GP0 write FIFO empty.
+        let ready_dma = self.fifo.is_empty();
         // Bit 25: DMA request, selected by the DMA direction (psx-spx)
         let dreq = match self.dma_direction {
             DmaDirection::Off => false,
-            DmaDirection::Fifo => true,
+            DmaDirection::Fifo => self.fifo.len() < GP0_FIFO_DEPTH,
             DmaDirection::CpuToGp0 => ready_dma,
             DmaDirection::GpuReadToCpu => ready_vram,
         };
@@ -506,6 +521,58 @@ impl Gpu {
 
     /// Write a word to GP0 (command/data port).
     pub fn gp0_write(&mut self, val: u32) {
+        // While a command is being drawn, drawing commands wait in the FIFO.
+        // Drawing happens at once when a command starts, so state commands
+        // (E1h-E6h, NOPs) that are not queued behind another command can
+        // take effect right away.
+        if self.fifo.is_empty() && (self.busy == 0 || !self.word_needs_idle(val)) {
+            self.gp0_process(val);
+        } else {
+            self.fifo.push_back(val);
+        }
+    }
+
+    /// Whether `val` (the next GP0 word) has to wait for drawing to end.
+    fn word_needs_idle(&self, val: u32) -> bool {
+        match self.gp0_mode {
+            Gp0Mode::Command => matches!(val >> 24, 0x02 | 0x20..=0xDF),
+            Gp0Mode::Polyline => true,
+            Gp0Mode::Params | Gp0Mode::VramWrite => false,
+        }
+    }
+
+    /// Words in the command FIFO.
+    pub fn fifo_len(&self) -> usize {
+        self.fifo.len()
+    }
+
+    /// Execute FIFO words while the GPU is idle.
+    fn drain_fifo(&mut self) {
+        while let Some(&val) = self.fifo.front() {
+            if self.busy > 0 && self.word_needs_idle(val) {
+                break;
+            }
+            self.fifo.pop_front();
+            self.gp0_process(val);
+        }
+    }
+
+    /// Complete all queued drawing at once (tests).
+    #[cfg(test)]
+    fn finish_drawing(&mut self) {
+        while self.busy > 0 || !self.fifo.is_empty() {
+            self.busy = 0;
+            self.drain_fifo();
+        }
+    }
+
+    /// Clear the command FIFO and abort drawing (GP1(00h)/GP1(01h)).
+    fn reset_fifo(&mut self) {
+        self.fifo.clear();
+        self.busy = 0;
+    }
+
+    fn gp0_process(&mut self, val: u32) {
         match self.gp0_mode {
             Gp0Mode::Command => {
                 let cmd = (val >> 24) as u8;
@@ -599,7 +666,49 @@ impl Gpu {
         // Extract semi-transparency flag from command word (bit 25)
         let cmd_word = self.gp0_buffer[0];
         self.prim_semi_transparent = cmd_word & (1 << 25) != 0;
+        self.draw_px = 0;
+        self.dispatch_gp0(cmd);
+        self.busy += self.render_cost(cmd);
+    }
 
+    /// Render time of a command in 1/256 CPU cycles, from the pixels it
+    /// touched. Per-pixel costs are fitted to JaCzekanski's gpu/bandwidth
+    /// test on hardware: fill 0.086, flat 0.53, semi-transparent 0.79,
+    /// 4/8-bit textured 1.06, 15-bit textured 2.8 and VRAM copy 1.34 CPU
+    /// cycles per pixel.
+    fn render_cost(&self, cmd: u8) -> u64 {
+        let px = self.draw_px as u64;
+        let draw = |textured: bool, semi: bool| -> u64 {
+            if textured && !self.texture_disable {
+                if matches!(self.tex_depth(), TextureDepth::T15Bit) {
+                    720
+                } else {
+                    270
+                }
+            } else if semi {
+                203
+            } else {
+                136
+            }
+        };
+        match cmd {
+            0x02 => {
+                let w = ((self.gp0_buffer[2] & 0x3FF) + 0xF) & !0xF;
+                let h = (self.gp0_buffer[2] >> 16) & 0x1FF;
+                (w * h) as u64 * 22
+            }
+            0x20..=0x3F | 0x60..=0x7F => px * draw(cmd & 0x04 != 0, cmd & 0x02 != 0),
+            0x40..=0x5F => px * draw(false, cmd & 0x02 != 0),
+            0x80..=0x9F => {
+                let w = ((self.gp0_buffer[3] & 0xFFFF).wrapping_sub(1) & 0x3FF) + 1;
+                let h = ((self.gp0_buffer[3] >> 16).wrapping_sub(1) & 0x1FF) + 1;
+                (w * h) as u64 * 343
+            }
+            _ => 0,
+        }
+    }
+
+    fn dispatch_gp0(&mut self, cmd: u8) {
         match cmd {
             0x00 => {} // NOP
             0x01 => {
@@ -829,6 +938,7 @@ impl Gpu {
             0x00 => self.gp1_reset(),
             0x01 => {
                 // Reset command buffer
+                self.reset_fifo();
                 self.gp0_mode = Gp0Mode::Command;
                 self.gp0_buffer.clear();
                 self.gp0_words_remaining = 0;
@@ -919,6 +1029,7 @@ impl Gpu {
     }
 
     fn gp1_reset(&mut self) {
+        self.reset_fifo();
         self.irq = false;
         self.display_disabled = true;
         self.dma_direction = DmaDirection::Off;
@@ -957,6 +1068,11 @@ impl Gpu {
         self.texture_disable = false;
         self.rect_flip_x = false;
         self.rect_flip_y = false;
+    }
+
+    /// DMA request line (GPUSTAT bit 25).
+    pub fn dma_request(&self) -> bool {
+        self.gpustat() & (1 << 25) != 0
     }
 
     /// Read GP0 (GPUREAD — VRAM data or GPU info).
@@ -1093,6 +1209,12 @@ impl Gpu {
     /// range (GP1(06h)), VBlank covers the lines outside the vertical display
     /// range (GP1(07h)).
     pub fn advance(&mut self, cpu_cycles: u32) -> VideoEvents {
+        if self.busy > 0 {
+            self.busy = self.busy.saturating_sub(cpu_cycles as u64 * 256);
+            if self.busy == 0 {
+                self.drain_fifo();
+            }
+        }
         let mut ev = VideoEvents::default();
         self.video_frac += cpu_cycles * 11;
         let mut video = self.video_frac / 7;
@@ -1497,6 +1619,7 @@ mod tests {
                                     // Now in Polyline mode
         gpu.gp0_write(0x0000_0014); // v2 = (20, 0) — second segment
         gpu.gp0_write(0x5000_5000); // terminator
+        gpu.finish_drawing();
 
         // Pixel at (0,0) should have been written (start of first segment)
         let p0 = gpu.vram[0];
@@ -1526,6 +1649,7 @@ mod tests {
         gpu.gp0_write(0x0000_0000); // v0
         gpu.gp0_write(0x0000_0005); // v1 — now in Polyline mode
         gpu.gp0_write(0x5000_5000); // terminator — should return to Command mode
+        gpu.finish_drawing();
 
         // Send a NOP — should work without panic or garbage
         gpu.gp0_write(0x0000_0000);
@@ -1665,6 +1789,29 @@ mod tests {
         for &w in words {
             gpu.gp0_write(w);
         }
+        gpu.finish_drawing();
+    }
+
+    #[test]
+    fn test_drawing_takes_time_and_queues_commands() {
+        let mut gpu = Gpu::new();
+        full_draw_area(&mut gpu);
+        // 64x64 flat rectangle: 4096 px at ~0.53 cycles each.
+        for w in [0x6000_00FF, 0, (64 << 16) | 64] {
+            gpu.gp0_write(w);
+        }
+        assert_eq!(gpu.gpustat() & (1 << 26), 0, "busy while drawing");
+        // A fill queued behind it waits in the FIFO.
+        for w in [0x0200_FF00, 100, (16 << 16) | 16] {
+            gpu.gp0_write(w);
+        }
+        assert_eq!(gpu.fifo_len(), 3);
+        assert_eq!(gpu.vram[100], 0);
+        gpu.advance(4096 * 136 / 256 + 1);
+        assert_eq!(gpu.fifo_len(), 0);
+        assert_ne!(gpu.vram[100], 0, "queued fill ran when drawing ended");
+        gpu.advance(1000);
+        assert_ne!(gpu.gpustat() & (1 << 26), 0, "idle again");
     }
 
     fn full_draw_area(gpu: &mut Gpu) {
@@ -1780,6 +1927,7 @@ mod tests {
         gpu.gp0_write(0x4000_0068); // R=104
         gpu.gp0_write(10 << 16);
         gpu.gp0_write((10 << 16) | 1);
+        gpu.finish_drawing();
         // (0,10) has offset -3: 104 -> 101 -> 12 (13 undithered)
         assert_eq!(gpu.vram[10 * VRAM_WIDTH] & 0x1F, 12);
     }

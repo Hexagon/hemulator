@@ -90,13 +90,11 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 
 ## PS1
 
-### High
-- [ ] **DMA timing** — DMA transfers complete at once (the CPU is stalled one cycle per word, no chopping or device request lines); only SPU block transfers complete after an average per-word delay. — `crates/systems/ps1/src/bus.rs`
-
 ### Medium
+- [ ] **DMA/GPU timing details** — DMA bursts hold the CPU off the bus completely (hardware lets it keep running from the cache and scratchpad); burst costs are fitted averages (Jakub dma/chopping within about 5 %); the GPU render time is per pixel only (no per-line or texture-cache cost; gpu/bandwidth within 5 %). — `crates/systems/ps1/src/bus.rs`, `crates/systems/ps1/src/gpu/mod.rs`
 - [ ] **MDEC timing and IDCT rounding** — Decoding is instant with unbounded FIFOs (hardware: 32-word input FIFO, per-block output, decode time); the IDCT's intermediate rounding is unknown, so about one sample in six differs by 1 from hardware (Jakub mdec/8bit). After the last manual 1F801820h read the output-empty flag is set, so Jakub's mdec/frame-15bit (non-DMA read loop) hangs on its last stripe. — `crates/systems/ps1/src/mdec.rs`
 - [ ] **XA emphasis and sound map** — XA-ADPCM emphasis (subheader bit 6) and CD-ROM "sound map" playback (ADPCM written by the CPU to 1F801801.1) are not implemented. — `crates/systems/ps1/src/xa.rs`, `crates/systems/ps1/src/cdrom.rs`
-- [ ] **GPU timing and CLUT cache** — Drawing is instantaneous: no command FIFO, render time or busy flags (GPUSTAT bits 26/28 never drop during rendering; Jakub gpu/gpustat, gpu/bandwidth). The CLUT cache is not modelled (Jakub gpu/clut-cache differs where the CLUT is changed in VRAM between draws). — `crates/systems/ps1/src/gpu/`
+- [ ] **GPU CLUT cache** — The CLUT cache is not modelled (Jakub gpu/clut-cache differs where the CLUT is changed in VRAM between draws). — `crates/systems/ps1/src/gpu/`
 
 - [ ] **CPU: remaining timing and user-mode checks** — Memory delays are fixed defaults instead of the MEMCTRL delay registers; no write queue, GTE command latency or load-use interlocks; user-mode access to kernel segments does not raise address errors; COP2 is accessible with SR.CU2 clear. — `crates/core/src/cpu_mips_r3000a.rs`, `crates/systems/ps1/src/bus.rs`
 

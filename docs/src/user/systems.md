@@ -27,7 +27,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
 | **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; n64-systemtest 3721/3721; Donkey Kong 64 intro and menus | Full speed, game compatibility, Rumble/Transfer Pak | Development/testing |
-| **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D, hardware-exact rasterization), DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading | GPU timing, game compatibility | Development/testing |
+| **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D, hardware-exact rasterization), DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading | Game compatibility | Development/testing |
 | **PC/DOS** | 🚧 In Development | 8086–80386 CPU (protected mode, paging), CGA/EGA/VGA, serial mouse, floppy controller; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound, ATA controller | Running DOS, Windows 3.1, early Linux |
 
 ### NES (Nintendo Entertainment System)
@@ -670,9 +670,11 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
   - Texture window, draw area, mask bit settings
   - Semi-transparency modes (average, add, subtract, add quarter)
 - **DMA Controller** (7 channels)
-  - Block transfer and linked-list modes (GPU channel 2)
+  - Burst, block (SyncMode 1) and linked-list modes, chopping, DPCR priorities and device request lines
+  - Transfers run over time: the CPU is held off the bus during each burst and runs between blocks, list nodes and chopping windows (timing within about 5-10 % of hardware in JaCzekanski's dma/chopping test)
   - MDEC, GPU, CD-ROM, SPU, PIO, OTC channels
-  - Interrupt handling (DICR register)
+  - Interrupt handling (DICR register, per-block interrupts)
+- **GPU timing**: 16-word command FIFO, per-pixel render time (fill, flat, semi-transparent, textured, VRAM copy) and GPUSTAT busy/FIFO/DMA-request bits; within 5 % of hardware in JaCzekanski's gpu/bandwidth test
 - **3 Root counters** with all clock sources (system clock, dot clock, HBlank, system clock/8), sync modes, target/overflow IRQs, one-shot/repeat and pulse/toggle modes
 - **Video timing**: 3413 (NTSC) / 3406 (PAL) video clocks per line, 263/314 lines, HBlank and VBlank from the programmed display ranges, GPUSTAT even/odd line bit
 - **CPU timing**: 4 KB instruction cache, RAM/BIOS/I/O access delays, MULT/DIV latency
@@ -711,9 +713,9 @@ hemu test_roms/ps1/test.exe
 **Known Limitations**:
 - **Audio**: SPU sound RAM transfers run without the hardware's per-word timing details; XA emphasis and "sound map" (ADPCM from RAM) are not implemented
 - **CD-ROM**: seek time is approximate; no multi-session or subchannel data beyond Q
-- **Timing**: DMA transfers complete at once (SPU block transfers complete after an average delay); memory delays are fixed defaults, not taken from the memory control registers
+- **Timing**: DMA and GPU timings are fitted averages; the CPU is fully stalled during DMA bursts (hardware keeps running from cache); memory delays are fixed defaults, not taken from the memory control registers
 - **Controllers**: no multitap, mouse or light guns; DualShock rumble is not passed to the gamepad
-- **GPU**: drawing is instantaneous (no command FIFO or render timing, so GPUSTAT never reports busy); the CLUT cache is not modelled
+- **GPU**: the CLUT cache is not modelled
 - **MDEC**: decoding is instant (no FIFO sizes or decode timing); IDCT rounding differs from hardware by one step for some samples
 
 For more technical information, see [crates/systems/ps1/](../../../crates/systems/ps1/).

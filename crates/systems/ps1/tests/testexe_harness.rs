@@ -14,7 +14,8 @@
 //! (default 120). `PS1_PAD="100-110:4000;200-210:8"` holds pad 1 buttons
 //! (hex mask, `emu_ps1::pad::buttons`) during frame ranges. `PS1_WAV=out.wav`
 //! saves the SPU output of `disc_boot` and `bios_shell`. `PS1_VRAM_DIR` saves
-//! the whole VRAM of each program as PPM (compare with ps1-tests' vram.png). `PS1_SHOT_DIR` saves the last frame of each program as PPM.
+//! the whole VRAM of each program as PPM (compare with ps1-tests' vram.png). `PS1_SHOT_DIR` saves the last frame of each program as PPM. `PS1_TTY_LINES`
+//! sets how many TTY lines are printed per program (default 60).
 //!
 //! ```text
 //! PS1_TESTEXE=/path/to/PSX/CPUTest cargo test -p emu_ps1 --release \
@@ -316,7 +317,11 @@ fn testexe_harness() {
             file.strip_prefix(&root).unwrap_or(file).display()
         );
         if !tty.trim().is_empty() {
-            for line in tty.lines().take(60) {
+            let max = std::env::var("PS1_TTY_LINES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(60);
+            for line in tty.lines().take(max) {
                 println!("    | {line}");
             }
         }
