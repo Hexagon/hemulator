@@ -49,7 +49,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs | Real KERNAL/BASIC/character ROMs optional; built-in stubs otherwise |
 | **Mega Drive** | Interpreter | 68000, VDP, YM2612, SN76489 | Stub: Z80 sound CPU |
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
-| **N64** | Interpreter (CPU), JIT (RSP, Cranelift on x86-64/AArch64) | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
+| **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
 | **PC/DOS** | Interpreter | 8086–80386, CGA/EGA/VGA, chipset (PIC, PIT, DMA, FDC, KBC, RTC) | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host |
 

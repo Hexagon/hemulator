@@ -407,7 +407,12 @@ impl System for N64System {
                 .with_note("microcode runs as on hardware")
         };
         EmulationInfo::new(vec![
-            C::processor("CPU", "NEC VR4300", Interpreter),
+            if self.cpu.cpu.blocks.jit_active() {
+                C::processor("CPU", "NEC VR4300", Jit)
+                    .with_note("hot blocks recompiled with Cranelift")
+            } else {
+                C::processor("CPU", "NEC VR4300", Interpreter)
+            },
             rsp,
             C::lle("Video", "RDP").with_note("pixel-accurate software rasterizer"),
             C::lle("Video out", "VI"),

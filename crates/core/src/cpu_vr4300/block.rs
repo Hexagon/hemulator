@@ -163,6 +163,20 @@ impl Blocks {
         self.table.iter().filter(|b| b.native.is_some()).count()
     }
 
+    /// Whether hot blocks are compiled to native code: blocks are enabled,
+    /// the host supports the recompiler and it has not been turned off or
+    /// failed to start.
+    pub fn jit_active(&self) -> bool {
+        #[cfg(vr4300_jit)]
+        {
+            self.enabled && self.use_jit
+        }
+        #[cfg(not(vr4300_jit))]
+        {
+            false
+        }
+    }
+
     /// Turn native code generation on or off (block interpretation stays).
     pub fn set_jit(&mut self, on: bool) {
         #[cfg(vr4300_jit)]
