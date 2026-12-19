@@ -96,7 +96,7 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 - [ ] **XA emphasis and sound map** — XA-ADPCM emphasis (subheader bit 6) and CD-ROM "sound map" playback (ADPCM written by the CPU to 1F801801.1) are not implemented. — `crates/systems/ps1/src/xa.rs`, `crates/systems/ps1/src/cdrom.rs`
 - [ ] **GPU CLUT cache** — The CLUT cache is not modelled (Jakub gpu/clut-cache differs where the CLUT is changed in VRAM between draws). — `crates/systems/ps1/src/gpu/`
 
-- [ ] **CPU: remaining timing and user-mode checks** — Memory delays are fixed defaults instead of the MEMCTRL delay registers; no write queue, GTE command latency or load-use interlocks; user-mode access to kernel segments does not raise address errors; COP2 is accessible with SR.CU2 clear. — `crates/core/src/cpu_mips_r3000a.rs`, `crates/systems/ps1/src/bus.rs`
+- [ ] **CPU: remaining timing and user-mode checks** — Memory delays are fixed defaults instead of the MEMCTRL delay registers (the 4-entry write queue is modelled, but I/O store costs are assumed equal to loads); no GTE command latency or load-use interlocks; user-mode access to kernel segments does not raise address errors; COP2 is accessible with SR.CU2 clear. — `crates/core/src/cpu_mips_r3000a.rs`, `crates/systems/ps1/src/bus.rs`
 
 ### Low
 - [ ] **CD-ROM seek model and sound map** — Seek time is linear in distance (0.1 s + 100 cycles/sector); the drive does not hover around the target while paused (GetlocP differs slightly from hardware); sound-map (ADPCM from RAM) registers are ignored. — `crates/systems/ps1/src/cdrom.rs`

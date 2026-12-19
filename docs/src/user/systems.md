@@ -677,7 +677,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - **GPU timing**: 16-word command FIFO, per-pixel render time (fill, flat, semi-transparent, textured, VRAM copy) and GPUSTAT busy/FIFO/DMA-request bits; within 5 % of hardware in JaCzekanski's gpu/bandwidth test
 - **3 Root counters** with all clock sources (system clock, dot clock, HBlank, system clock/8), sync modes, target/overflow IRQs, one-shot/repeat and pulse/toggle modes
 - **Video timing**: 3413 (NTSC) / 3406 (PAL) video clocks per line, 263/314 lines, HBlank and VBlank from the programmed display ranges, GPUSTAT even/odd line bit
-- **CPU timing**: 4 KB instruction cache, RAM/BIOS/I/O access delays, MULT/DIV latency
+- **CPU timing**: 4 KB instruction cache, RAM/BIOS/I/O access delays, 4-entry write queue, MULT/DIV latency
 - **Interrupt Controller** (I_STAT/I_MASK) with VBlank, timer, DMA, CD-ROM IRQs
 - **SPU**: 24 ADPCM voices with Gaussian interpolation, ADSR envelopes, volume sweeps, pitch modulation, noise, reverb (22.05 kHz with the hardware FIR resampler), capture buffers, IRQ address, manual/DMA transfers and the CD audio input
 - **MDEC** movie decoder: run-length decoding, quant/scale tables, IDCT, 4/8-bit mono and 15/24-bit colour output, DMA0/DMA1 paced by the MDEC's data requests (either order), 16x16 macroblock re-ordering on DMA1; output matches real-hardware dumps (4-bit exact, 8/15-bit within one step)
