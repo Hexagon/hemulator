@@ -54,7 +54,8 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
   lines, HBlank at the end of the horizontal display range, VBlank outside the vertical range,
   GPUSTAT bit 31 (even/odd line or interlace field), bit 13
 - ✅ **CPU timing** — 4 KB instruction cache (tags/valid bits, line fill from the missed word,
-  isolated-cache stores invalidate), RAM/BIOS/I/O load and fetch delays, MULT (6/9/13) and
+  isolated-cache stores invalidate), RAM/BIOS/I/O load and fetch delays, 4-entry write queue
+  (stores drain in the background; loads and bus fetches wait for it), MULT (6/9/13) and
   DIV (36) latency stalling MFHI/MFLO
 - ✅ **Scheduling** — Peripherals are synchronised every 32 CPU cycles and before every I/O
   access; a frame ends when VBlank starts

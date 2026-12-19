@@ -49,6 +49,19 @@ pub trait MemoryR3000A {
         0
     }
 
+    /// Bus cycles a store of `width` bytes to `phys` occupies once it leaves
+    /// the CPU's write queue. 0 means the store bypasses the queue (no bus
+    /// access, e.g. scratchpad). Default: 0 (stores are free).
+    fn store_cycles(&self, _phys: u32, _width: u32) -> u32 {
+        0
+    }
+
+    /// CPU cycles between a store entering the write queue and the earliest
+    /// time its bus access can start. Default: 0.
+    fn store_latency(&self) -> u32 {
+        0
+    }
+
     /// Whether the instruction cache is enabled (PS1: cache control register
     /// bit 11). Default: false (every fetch goes to memory).
     fn icache_enabled(&self) -> bool {
@@ -1096,6 +1109,75 @@ pub struct CpuR3000A<M: MemoryR3000A> {
     stall: u32,
     /// Cycle count at which a running MULT/DIV result becomes available
     muldiv_ready: u64,
+    /// Write queue (bus timing of buffered stores)
+    write_queue: WriteQueue,
+}
+
+/// Depth of the R3000A write queue (psx-spx "Write queue").
+pub const WRITE_QUEUE_DEPTH: usize = 4;
+
+/// Timing model of the R3000A's 4-entry pass-through write queue.
+///
+/// Stores are applied to memory immediately (the queue never reorders
+/// accesses from the CPU's point of view), but their bus time is spent in
+/// the background: the CPU only stalls when the queue is full, or when it
+/// needs the bus itself (a load or an uncached/missed instruction fetch),
+/// in which case the queue drains first.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct WriteQueue {
+    /// Completion times (CPU cycles) of queued stores, oldest first
+    done: [u64; WRITE_QUEUE_DEPTH],
+    /// Number of valid entries in `done`
+    len: usize,
+}
+
+impl WriteQueue {
+    /// Drop stores that have completed by `now`.
+    fn retire(&mut self, now: u64) {
+        let n = self.done[..self.len]
+            .iter()
+            .take_while(|&&d| d <= now)
+            .count();
+        self.done.copy_within(n..self.len, 0);
+        self.len -= n;
+    }
+
+    /// Queue a store issued at `now` that occupies the bus for `cost` cycles,
+    /// starting no earlier than `latency` cycles after it was issued.
+    /// Returns the cycles the CPU stalls because the queue is full.
+    pub fn push(&mut self, now: u64, latency: u32, cost: u32) -> u32 {
+        self.retire(now);
+        let mut stall = 0;
+        if self.len == WRITE_QUEUE_DEPTH {
+            stall = (self.done[0] - now) as u32;
+            self.retire(self.done[0]);
+        }
+        let issue = now + stall as u64 + latency as u64;
+        let start = if self.len > 0 {
+            self.done[self.len - 1].max(issue)
+        } else {
+            issue
+        };
+        self.done[self.len] = start + cost as u64;
+        self.len += 1;
+        stall
+    }
+
+    /// Cycles the CPU must wait at `now` until every queued store is done.
+    pub fn drain(&mut self, now: u64) -> u32 {
+        let wait = if self.len > 0 {
+            self.done[self.len - 1].saturating_sub(now) as u32
+        } else {
+            0
+        };
+        self.len = 0;
+        wait
+    }
+
+    /// Whether the queue holds no pending stores.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
 }
 
 /// Serializable CPU state (everything except the memory bus).
@@ -1116,6 +1198,8 @@ pub struct R3000AState {
     pub icache: ICache,
     pub stall: u32,
     pub muldiv_ready: u64,
+    #[serde(default)]
+    pub write_queue: WriteQueue,
 }
 
 impl<M: MemoryR3000A> CpuR3000A<M> {
@@ -1137,6 +1221,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             icache: self.icache.clone(),
             stall: self.stall,
             muldiv_ready: self.muldiv_ready,
+            write_queue: self.write_queue.clone(),
         }
     }
 
@@ -1157,6 +1242,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
         self.icache = st.icache;
         self.stall = st.stall;
         self.muldiv_ready = st.muldiv_ready;
+        self.write_queue = st.write_queue;
     }
 
     /// Create a new R3000A with the given memory bus.
@@ -1178,6 +1264,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             icache: ICache::default(),
             stall: 0,
             muldiv_ready: 0,
+            write_queue: WriteQueue::default(),
         };
 
         // PRId: R3000A processor identification
@@ -1207,6 +1294,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
         self.icache.reset();
         self.stall = 0;
         self.muldiv_ready = 0;
+        self.write_queue = WriteQueue::default();
     }
 
     /// Continue execution at `addr` (used to start side-loaded programs).
@@ -1298,20 +1386,50 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
 
     fn load8(&mut self, addr: u32) -> u8 {
         let phys = self.translate_addr(addr);
-        self.stall += self.memory.load_cycles(phys, 1);
+        self.data_load_timing(phys, 1);
         self.memory.read_byte(phys)
     }
 
     fn load16(&mut self, addr: u32) -> u16 {
         let phys = self.translate_addr(addr);
-        self.stall += self.memory.load_cycles(phys, 2);
+        self.data_load_timing(phys, 2);
         self.memory.read_halfword(phys)
     }
 
     fn load32(&mut self, addr: u32) -> u32 {
         let phys = self.translate_addr(addr);
-        self.stall += self.memory.load_cycles(phys, 4);
+        self.data_load_timing(phys, 4);
         self.memory.read_word(phys)
+    }
+
+    /// Current time within the executing instruction, in CPU cycles.
+    fn now(&self) -> u64 {
+        self.cycles + self.stall as u64
+    }
+
+    /// Charge a data load: a bus access first waits for the write queue.
+    fn data_load_timing(&mut self, phys: u32, width: u32) {
+        let cost = self.memory.load_cycles(phys, width);
+        if cost > 0 && !self.write_queue.is_empty() {
+            self.stall += self.write_queue.drain(self.now());
+        }
+        self.stall += cost;
+    }
+
+    /// Charge a store: bus stores go through the write queue.
+    fn store_timing(&mut self, phys: u32, width: u32) {
+        let cost = self.memory.store_cycles(phys, width);
+        if cost > 0 {
+            let latency = self.memory.store_latency();
+            self.stall += self.write_queue.push(self.now(), latency, cost);
+        }
+    }
+
+    /// The bus is needed for an instruction fetch: drain the write queue.
+    fn fetch_drain(&mut self) {
+        if !self.write_queue.is_empty() {
+            self.stall += self.write_queue.drain(self.now());
+        }
     }
 
     /// Fetch the instruction word at `pc`, charging cache/memory time.
@@ -1322,10 +1440,12 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
         if cached {
             let words = self.icache.access(phys);
             if words > 0 {
+                self.fetch_drain();
                 // Line fill: first word at memory speed, the rest one cycle each
                 self.stall += self.memory.fetch_cycles(phys) + words - 1;
             }
         } else {
+            self.fetch_drain();
             self.stall += self.memory.fetch_cycles(phys).saturating_sub(1);
         }
         self.memory.read_word(phys)
@@ -1370,6 +1490,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             return;
         }
         let phys = self.translate_addr(addr);
+        self.store_timing(phys, 1);
         self.memory.write_byte(phys, val);
     }
 
@@ -1378,6 +1499,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             return;
         }
         let phys = self.translate_addr(addr);
+        self.store_timing(phys, 2);
         self.memory.write_halfword(phys, val);
     }
 
@@ -1386,6 +1508,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             return;
         }
         let phys = self.translate_addr(addr);
+        self.store_timing(phys, 4);
         self.memory.write_word(phys, val);
     }
 
@@ -2017,7 +2140,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
 
         self.retire_pending_load();
 
-        // TODO: Model the data cache-less write queue, GTE command latency and
+        // TODO: Model GTE command latency and
         // load-use interlocks; memory delays come from MemoryR3000A.
         let cycles = 1 + self.stall;
         self.cycles += cycles as u64;
@@ -2688,6 +2811,23 @@ mod tests {
         assert_eq!((cpu.cop0[COP0_CAUSE] & CAUSE_EXCODE_MASK) >> 2, EXCODE_ADEL);
         assert_eq!(cpu.cop0[COP0_BADVADDR], 0x1002);
         assert_eq!(cpu.pc, 0x8000_0080);
+    }
+
+    #[test]
+    fn write_queue_buffers_four_stores() {
+        let mut q = WriteQueue::default();
+        // Four stores of 8 cycles each fit without stalling
+        for _ in 0..4 {
+            assert_eq!(q.push(0, 3, 5), 0);
+        }
+        // Bus busy 3..23; the fifth waits for the oldest (done at 8)
+        assert_eq!(q.push(0, 3, 5), 8);
+        // Draining at 10 waits for the last one: 3 + 5 * 5 = 28
+        assert_eq!(q.drain(10), 18);
+        assert!(q.is_empty());
+        // Completed stores leave the queue on their own
+        assert_eq!(q.push(100, 3, 5), 0);
+        assert_eq!(q.drain(200), 0);
     }
 
     #[test]

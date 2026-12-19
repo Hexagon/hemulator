@@ -13,6 +13,13 @@ use emu_core::cpu_mips_r3000a::MemoryR3000A;
 
 /// Average cost of one SPU DMA word in request-synchronised mode.
 const SPU_DMA_CYCLES_PER_WORD: u32 = 32;
+/// Bus cycles of a CPU store to main RAM (same as a RAM load).
+const RAM_WRITE_CYCLES: u32 = 5;
+/// Cycles before a store in the write queue can start on the bus. Together
+/// with [`RAM_WRITE_CYCLES`] fitted to Jakub dma/chain-looping, where a load
+/// right after a store waits for it (16 cycles per loop iteration).
+const STORE_LATENCY: u32 = 3;
+
 /// CPU cycles between SyncMode 1 blocks until the device requests the next
 /// one (Jakub dma/chopping: about 10 cycles per block).
 const DMA_BLOCK_GAP: u64 = 10;
@@ -880,6 +887,22 @@ impl MemoryR3000A for Ps1Bus {
             0x1F00_0000..=0x1F7F_FFFF | 0x1F80_2000..=0x1F80_2FFF => 6 * width,
             _ => 2,
         }
+    }
+
+    fn store_cycles(&self, phys: u32, width: u32) -> u32 {
+        match phys {
+            0x0000_0000..=0x007F_FFFF => RAM_WRITE_CYCLES,
+            // Scratchpad is the data cache: no bus access
+            0x1F80_0000..=0x1F80_03FF => 0,
+            // Cache control (KSEG2) does not use the main bus
+            0x1FFE_0000..=0x1FFE_FFFF => 0,
+            // Everything else costs what a load of the same width does
+            _ => self.load_cycles(phys, width).max(1),
+        }
+    }
+
+    fn store_latency(&self) -> u32 {
+        STORE_LATENCY
     }
 
     fn icache_enabled(&self) -> bool {

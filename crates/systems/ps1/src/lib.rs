@@ -261,13 +261,15 @@ impl Ps1System {
     }
 
     /// Hook BIOS calls that are useful outside the emulated machine:
-    /// putchar (A(3Ch) / B(3Dh)) is copied to the debug TTY.
-    fn bios_hooks(&mut self, pc: u32) {
+    /// putchar (A(3Ch) / B(3Dh)) is copied to the debug TTY. Returns the
+    /// character when the instruction at `pc` is such a call.
+    fn bios_hook_char(&self, pc: u32) -> Option<char> {
         let pc = pc & 0x1FFF_FFFF;
         let func = self.cpu.gpr[9];
         if (pc == 0xA0 && func == 0x3C) || (pc == 0xB0 && func == 0x3D) {
-            let c = self.cpu.gpr[4] as u8 as char;
-            self.bus_mut().tty.push(c);
+            Some(self.cpu.gpr[4] as u8 as char)
+        } else {
+            None
         }
     }
 
@@ -344,11 +346,20 @@ impl System for Ps1System {
                 }
                 continue;
             }
-            if matches!(pc_before & 0x1FFF_FFFF, 0xA0 | 0xB0) {
-                self.bios_hooks(pc_before);
-            }
+            let hooked_call = if matches!(pc_before & 0x1FFF_FFFF, 0xA0 | 0xB0) {
+                self.bios_hook_char(pc_before)
+            } else {
+                None
+            };
 
             let mut c = self.cpu.step();
+            // Only count the call if the instruction at the vector ran; an
+            // interrupt taken there re-executes it after the handler returns.
+            if let Some(ch) = hooked_call {
+                if self.cpu.pc == pc_before.wrapping_add(4) {
+                    self.bus_mut().tty.push(ch);
+                }
+            }
             // Cycles the bus was held by DMA started by this instruction
             c += std::mem::take(&mut self.cpu.memory.dma_stall);
             cpu_steps += 1;
