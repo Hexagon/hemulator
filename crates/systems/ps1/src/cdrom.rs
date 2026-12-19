@@ -1074,7 +1074,7 @@ impl CdRom {
         let track = disc.track_at(lba).map(|t| (t.number, t.end));
         if self.scan == 0 {
             if let Ok(raw) = disc.read_sector(lba) {
-                for f in raw.0.chunks_exact(4) {
+                for f in raw.0.as_chunks::<4>().0 {
                     let l = i16::from_le_bytes([f[0], f[1]]);
                     let r = i16::from_le_bytes([f[2], f[3]]);
                     self.push_audio(l, r, false);
@@ -1350,7 +1350,7 @@ mod tests {
     fn xa_sector(lba: u32, file: u8, channel: u8) -> [u8; RAW_SECTOR_SIZE] {
         let mut raw =
             RawSector::mode2_form1(Msf::from_lba(lba), [file, channel, 0x64, 0], &[0; 2048]).0;
-        for portion in raw[24..24 + 0x900].chunks_exact_mut(128) {
+        for portion in raw[24..24 + 0x900].as_chunks_mut::<128>().0 {
             portion[..16].fill(0);
             portion[16..].fill(0x44);
         }

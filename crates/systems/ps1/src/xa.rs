@@ -62,7 +62,7 @@ impl XaDecoder {
         let units = if coding.eight_bit { 4 } else { 8 };
         let mut left: Vec<i16> = Vec::with_capacity(18 * 8 * 28);
         let mut right: Vec<i16> = Vec::with_capacity(if coding.stereo { 18 * 4 * 28 } else { 0 });
-        for portion in data.chunks_exact(128).take(18) {
+        for portion in data.as_chunks::<128>().0.iter().take(18) {
             for u in 0..units {
                 let ch = if coding.stereo { u & 1 } else { 0 };
                 let header = portion[4 + u];
