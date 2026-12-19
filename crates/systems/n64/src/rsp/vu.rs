@@ -177,7 +177,6 @@ impl VectorUnit {
         sclip48(self.acc_get(n) as i64)
     }
 
-
     #[inline]
     fn flag(bits: u8, n: usize) -> bool {
         bits >> n & 1 != 0
