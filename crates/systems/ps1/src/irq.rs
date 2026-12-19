@@ -1,5 +1,6 @@
 //! Interrupt controller (I_STAT / I_MASK).
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct InterruptController {
     /// Interrupt status (I_STAT)
     pub(crate) status: u16,

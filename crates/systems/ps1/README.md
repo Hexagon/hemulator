@@ -56,6 +56,10 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
   DualShock (analog mode 5A73h, config mode F3h with commands 43h-4Dh, Analog button);
   memory cards (128 KB, Read/Write/Get ID, FLAG, checksums, formatted blank cards).
   JaCzekanski's `input/pad` test reports every button; the BIOS memory card manager works.
+- ✅ **Save states** — Every component derives serde `Serialize`/`Deserialize` (large memories
+  as compressed blobs via `emu_core::serde_state`, CPU via `CpuR3000A::save_state`); the BIOS,
+  disc and memory card contents are kept from the running machine. Replay after a load is
+  bit-identical (harness test `save_state_replay`)
 - ✅ **Interrupt Controller** — I_STAT / I_MASK registers, IRQ routing to CPU COP0
 - ✅ **Memory Bus** — 2 MB main RAM, 1 KB scratchpad, 512 KB BIOS ROM, I/O ports
 - ✅ **BIOS Loading** — Required 512 KB BIOS ROM (`bin`/`rom`)
@@ -99,7 +103,6 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
 
 ### What's Missing
 
-- ⏳ **Save States** — Serialization stubs present but not implemented
 - ⏳ **GPU timing** — Drawing is instantaneous (no FIFO or busy flags); CLUT cache not modelled
 - ⏳ **Game Compatibility** — No commercial disc verified yet
 
@@ -236,7 +239,6 @@ Open the **Inspector** dock (View → Inspector) when a PS1 game is loaded to se
 ## Known Limitations
 
 - **Audio gaps** — XA emphasis and the CD "sound map" (ADPCM from RAM) are not implemented
-- **No save states** — State serialization is stubbed
 - **MDEC timing** — decoding is instant; FIFO sizes and decode time are not modelled
 
 See the [User Manual](https://hemulator.56k.guru/user/systems.html#ps1-sony-playstation) for user-facing notes.

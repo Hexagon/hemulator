@@ -36,6 +36,7 @@ pub mod pit_8254;
 pub mod ppu;
 pub mod renderer;
 pub mod rtc_mc146818;
+pub mod serde_state;
 pub mod serial_mouse;
 pub mod tms9918a;
 pub mod uart_8250;

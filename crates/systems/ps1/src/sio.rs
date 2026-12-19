@@ -20,7 +20,7 @@ const CARD_ACK_DELAY: u32 = 170;
 /// How long /ACK stays low.
 const ACK_LOW_CYCLES: u32 = 100;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Target {
     /// Nothing addressed yet in this packet.
     None,
@@ -31,13 +31,14 @@ enum Target {
 }
 
 /// One slot (controller port plus the memory card slot above it).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Slot {
     pub pad: Option<Pad>,
     pub card: Option<MemoryCard>,
 }
 
 /// The SIO0 controller.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Sio0 {
     pub slots: [Slot; 2],
     mode: u16,

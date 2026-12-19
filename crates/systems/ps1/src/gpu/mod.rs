@@ -29,7 +29,7 @@ const VRAM_WIDTH: usize = 1024;
 const VRAM_HEIGHT: usize = 512;
 
 /// GPU state machine for GP0 command processing
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Gp0Mode {
     /// Waiting for a new command
     Command,
@@ -64,7 +64,7 @@ pub struct VideoEvents {
 }
 
 /// Display area horizontal resolution
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 #[allow(dead_code)]
 enum HRes {
     H256,
@@ -87,7 +87,7 @@ impl HRes {
 }
 
 /// Display area vertical resolution
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum VRes {
     V240,
     V480,
@@ -103,7 +103,7 @@ impl VRes {
 }
 
 /// Semi-transparency mode
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 #[allow(dead_code)]
 enum SemiTransparency {
     /// B/2 + F/2
@@ -117,7 +117,7 @@ enum SemiTransparency {
 }
 
 /// Texture depth
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 #[allow(dead_code, clippy::enum_variant_names)]
 enum TextureDepth {
     T4Bit,
@@ -126,7 +126,7 @@ enum TextureDepth {
 }
 
 /// DMA direction
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[allow(dead_code)]
 enum DmaDirection {
     Off,
@@ -136,11 +136,15 @@ enum DmaDirection {
 }
 
 /// PS1 GPU
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Gpu {
     /// Video RAM (1024×512 × 16-bit pixels)
+    #[serde(with = "emu_core::serde_state::blob")]
     vram: Vec<u16>,
 
     /// Current output frame buffer (RGB8)
+    /// Rebuilt from VRAM every frame, so not part of save states.
+    #[serde(skip, default = "empty_frame")]
     frame: Frame,
 
     // ========================================================================
@@ -1288,6 +1292,10 @@ fn gp0_command_length(cmd: u8) -> u32 {
 // ============================================================================
 // Inspector data for debugging GUI
 // ============================================================================
+
+fn empty_frame() -> Frame {
+    Frame::new(320, 240)
+}
 
 /// GPU inspector data exported for the debug UI
 pub struct Ps1GpuInspectorData {

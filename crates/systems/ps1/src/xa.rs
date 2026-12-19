@@ -5,7 +5,7 @@
 //! resamples them to 44.1 kHz with the decoder's 25-point zigzag filter.
 
 /// Coding-info flags from subheader byte 3.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct XaCoding {
     pub stereo: bool,
     pub half_rate: bool,
@@ -26,7 +26,7 @@ const POS: [i32; 4] = [0, 60, 115, 98];
 const NEG: [i32; 4] = [0, 0, -52, -55];
 
 /// Decoder state: ADPCM history per channel and the resampler ring buffers.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct XaDecoder {
     old: [i32; 2],
     older: [i32; 2],

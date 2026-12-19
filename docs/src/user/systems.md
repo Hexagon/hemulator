@@ -27,7 +27,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
 | **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; n64-systemtest 3721/3721; Donkey Kong 64 intro and menus | Full speed, game compatibility, Rumble/Transfer Pak | Development/testing |
-| **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D, hardware-exact rasterization), DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, PS-X EXE side-loading | GPU timing, save states, game compatibility | Development/testing |
+| **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D, hardware-exact rasterization), DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading | GPU timing, game compatibility | Development/testing |
 | **PC/DOS** | 🚧 In Development | 8086–80386 CPU (protected mode, paging), CGA/EGA/VGA, serial mouse, floppy controller; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound, ATA controller | Running DOS, Windows 3.1, early Linux |
 
 ### NES (Nintendo Entertainment System)
@@ -687,6 +687,8 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - **Debug TTY**: BIOS putchar and the expansion-2 DUART are captured (used by test programs)
 - 320×240 default resolution (NTSC)
 
+- **Save states**: the whole machine (CPU, GTE, caches, RAM, VRAM, SPU RAM and every chip's internal state); about 0.7 MB per state. The BIOS, the disc image and memory card contents are not stored, so loading a state never rolls back memory card saves
+
 **Mount Points**:
 - **BIOS** (required): 512KB PlayStation BIOS ROM (.bin/.rom)
 - **Disc** (optional): Game disc image or PS-X EXE (.cue/.bin/.img/.iso/.exe/.psexe)
@@ -710,7 +712,6 @@ hemu test_roms/ps1/test.exe
 - **Audio**: SPU sound RAM transfers run without the hardware's per-word timing details; XA emphasis and "sound map" (ADPCM from RAM) are not implemented
 - **CD-ROM**: seek time is approximate; no multi-session or subchannel data beyond Q
 - **Timing**: DMA transfers complete at once (SPU block transfers complete after an average delay); memory delays are fixed defaults, not taken from the memory control registers
-- **Save States**: Not yet implemented
 - **Controllers**: no multitap, mouse or light guns; DualShock rumble is not passed to the gamepad
 - **GPU**: drawing is instantaneous (no command FIFO or render timing, so GPUSTAT never reports busy); the CLUT cache is not modelled
 - **MDEC**: decoding is instant (no FIFO sizes or decode timing); IDCT rounding differs from hardware by one step for some samples

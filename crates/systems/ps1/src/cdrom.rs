@@ -90,7 +90,7 @@ const INT5_ERROR: u8 = 5;
 
 /// One controller response: interrupt type, response bytes and, for INT1
 /// of a data read, the sector that goes into the data buffer.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Response {
     irq: u8,
     data: Vec<u8>,
@@ -108,7 +108,7 @@ impl Response {
 }
 
 /// What the drive head is doing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Drive {
     Idle,
     /// Seeking to `target`; what to do on arrival.
@@ -120,7 +120,7 @@ enum Drive {
     Playing,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum AfterSeek {
     /// SeekL/SeekP/SetSession: INT2 on arrival.
     Complete,
@@ -129,6 +129,7 @@ enum AfterSeek {
 }
 
 /// PS1 CD-ROM controller.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct CdRom {
     /// Register bank index (0-3), written to 0x1F801800.
     pub(crate) index: u8,
@@ -144,6 +145,7 @@ pub struct CdRom {
     pub(crate) irq_flag: u8,
     irq_line: bool,
 
+    #[serde(skip)]
     disc: Option<Arc<Disc>>,
     motor_on: bool,
     /// Latched "shell is/was open" bit, cleared by GetStat with the lid closed.
@@ -251,6 +253,12 @@ impl CdRom {
 
     /// Insert a disc (closes the lid; the shell-open latch stays set until
     /// the next GetStat, as on hardware).
+    /// Move the inserted disc from `other` (used when restoring a save
+    /// state, which does not contain the disc image).
+    pub(crate) fn adopt_disc(&mut self, other: &mut CdRom) {
+        self.disc = other.disc.take();
+    }
+
     pub fn insert_disc(&mut self, disc: Disc) {
         self.disc = Some(Arc::new(disc));
         self.shell_open = true;

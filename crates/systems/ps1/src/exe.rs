@@ -14,7 +14,7 @@ pub const HEADER_SIZE: usize = 0x800;
 pub const SHELL_ENTRY: u32 = 0x8003_0000;
 
 /// Parsed PS-X EXE.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PsxExe {
     /// Initial program counter.
     pub pc: u32,
@@ -31,6 +31,7 @@ pub struct PsxExe {
     /// Offset added to `sp_base`.
     pub sp_offset: u32,
     /// Program image (without header).
+    #[serde(with = "emu_core::serde_state::blob")]
     pub image: Vec<u8>,
 }
 

@@ -13,7 +13,7 @@
 use std::collections::VecDeque;
 
 /// Output depth from command bits 27-28.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Depth {
     Bit4,
     Bit8,
@@ -36,7 +36,7 @@ impl Depth {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Command {
     Idle,
     Decode,
@@ -72,8 +72,9 @@ const ZAGZIG: [usize; 64] = {
 const EOB: u16 = 0xFE00;
 
 /// Run-length block decoder state (one 8x8 block in progress).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct RlBlock {
+    #[serde(with = "emu_core::serde_state::big_array")]
     coef: [i32; 64],
     k: usize,
     q_scale: i32,
@@ -92,7 +93,7 @@ impl RlBlock {
 }
 
 /// One decoded macroblock waiting to be read.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct OutMacroblock {
     /// Output words with each 8x8 block in turn (manual reads).
     blocks: Vec<u32>,
@@ -103,6 +104,7 @@ struct OutMacroblock {
     pos: usize,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Mdec {
     command: Command,
     /// Parameter words still expected by the current command.
@@ -117,8 +119,11 @@ pub struct Mdec {
     enable_in: bool,
     enable_out: bool,
 
+    #[serde(with = "emu_core::serde_state::big_array")]
     iq_y: [u8; 64],
+    #[serde(with = "emu_core::serde_state::big_array")]
     iq_uv: [u8; 64],
+    #[serde(with = "emu_core::serde_state::big_array")]
     scale: [i16; 64],
     table_pos: usize,
 
@@ -127,9 +132,12 @@ pub struct Mdec {
     rl: RlBlock,
     /// Block being decoded: colour order Cr, Cb, Y1..Y4 = 0..5; mono uses 0.
     block_index: usize,
+    #[serde(with = "emu_core::serde_state::big_array")]
     cr: [i32; 64],
+    #[serde(with = "emu_core::serde_state::big_array")]
     cb: [i32; 64],
     /// Colour macroblock being assembled: 16x16 RGB (8 bits per channel).
+    #[serde(with = "emu_core::serde_state::big_array")]
     rgb: [[u8; 3]; 256],
     /// The four luma blocks as output words, in block order.
     block_words: Vec<u32>,

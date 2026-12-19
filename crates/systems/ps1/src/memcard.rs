@@ -19,7 +19,7 @@ const FLAG_NEW: u8 = 0x08;
 /// FLAG bit 2: last write had an error.
 const FLAG_ERROR: u8 = 0x04;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum State {
     Idle,
     Command,
@@ -31,14 +31,16 @@ enum State {
 }
 
 /// A memory card in one SIO0 slot.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MemoryCard {
+    #[serde(skip)]
     data: Vec<u8>,
     flag: u8,
     state: State,
     address: u16,
     checksum: u8,
     last_tx: u8,
+    #[serde(with = "emu_core::serde_state::big_array")]
     buffer: [u8; FRAME_SIZE],
     /// Set when the card was written since the last save to disk.
     pub dirty: bool,
@@ -51,6 +53,14 @@ impl Default for MemoryCard {
 }
 
 impl MemoryCard {
+    /// Take the card contents from `media` (the card currently inserted)
+    /// while keeping this card's protocol state from a save state. Card data
+    /// is not part of save states, so loading a state never rolls back saves.
+    pub(crate) fn adopt_media(&mut self, media: MemoryCard) {
+        self.data = media.data;
+        self.dirty = media.dirty;
+    }
+
     /// A card from a raw image (shorter images are padded with FFh).
     pub fn from_image(image: &[u8]) -> Self {
         let mut data = vec![0xFF; CARD_SIZE];
