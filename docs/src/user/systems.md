@@ -27,7 +27,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
 | **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; n64-systemtest 3721/3721; Donkey Kong 64 intro and menus | Full speed, game compatibility, Rumble/Transfer Pak | Development/testing |
-| **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D), DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, PS-X EXE side-loading | Textured polygons, save states, game compatibility | Development/testing |
+| **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D, hardware-exact rasterization), DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, PS-X EXE side-loading | GPU timing, save states, game compatibility | Development/testing |
 | **PC/DOS** | 🚧 In Development | 8086–80386 CPU (protected mode, paging), CGA/EGA/VGA, serial mouse, floppy controller; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound, ATA controller | Running DOS, Windows 3.1, early Linux |
 
 ### NES (Nintendo Entertainment System)
@@ -662,9 +662,10 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
   - Cache isolation support
   - Unaligned memory access (LWL/LWR/SWL/SWR)
 - **GPU** with 1MB VRAM (1024×512, 16-bit pixels)
-  - GP0 rendering commands: flat-shaded and Gouraud-shaded triangles/quads
-  - Rectangle and line drawing (Bresenham)
-  - VRAM transfers: CPU↔VRAM, VRAM↔VRAM
+  - Software rasterizer that matches real-hardware VRAM dumps pixel for pixel (JaCzekanski gpu tests): flat/Gouraud/textured triangles and quads with the hardware fill rule and fixed-point interpolation, rectangles with texture flip, lines and polylines with the hardware stepping
+  - Textures: 4/8/15-bit, CLUTs, texture window, raw and modulated texturing, texel STP bit
+  - Dithering as on hardware (Gouraud and texture-blended polygons, all lines; never rectangles)
+  - VRAM transfers: CPU↔VRAM (honours mask bits), VRAM↔VRAM (line-buffered like hardware)
   - GP1 display control: resolution (256-640), interlace, PAL/NTSC, 24-bit color
   - Texture window, draw area, mask bit settings
   - Semi-transparency modes (average, add, subtract, add quarter)
@@ -711,7 +712,7 @@ hemu test_roms/ps1/test.exe
 - **Timing**: DMA transfers complete at once (SPU block transfers complete after an average delay); memory delays are fixed defaults, not taken from the memory control registers
 - **Save States**: Not yet implemented
 - **Controllers**: no multitap, mouse or light guns; DualShock rumble is not passed to the gamepad
-- **Textures**: Textured polygon rendering not yet implemented
+- **GPU**: drawing is instantaneous (no command FIFO or render timing, so GPUSTAT never reports busy); the CLUT cache is not modelled
 - **MDEC**: decoding is instant (no FIFO sizes or decode timing); IDCT rounding differs from hardware by one step for some samples
 
 For more technical information, see [crates/systems/ps1/](../../../crates/systems/ps1/).

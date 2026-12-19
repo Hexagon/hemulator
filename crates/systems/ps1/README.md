@@ -19,14 +19,21 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
 - ✅ **MIPS R3000A CPU** — Full MIPS I instruction set via the `cpu_mips_r3000a` core crate
 - ✅ **GPU** — 2D/3D graphics rendering
   - 1 MB VRAM (1024×512, 16-bit pixels)
-  - Flat-shaded and Gouraud-shaded polygons (triangles and quads)
-  - Textured primitives with 4-bit, 8-bit, and 15-bit texture modes
+  - Rasterizer (`gpu/raster.rs`) verified pixel-exact against real-hardware VRAM dumps
+    from JaCzekanski ps1-tests (triangle, quad, clipping, rectangles, texture-flip,
+    texture-overflow, uv-interpolation, transparency, vram-to-vram-overlap):
+    hardware fill rule, fixed-point colour/UV gradients evaluated from the first vertex,
+    quads split as (v0,v1,v2)+(v1,v2,v3)
+  - Textured primitives with 4-bit, 8-bit, and 15-bit texture modes, texture window,
+    raw/modulated texturing
   - Semi-transparency blending (4 modes); texel STP bit controls per-pixel transparency
-  - Sprite (rectangle) rendering
-  - Dithering (4×4 Bayer matrix when GP0(0xE1) dithering bit is set)
+  - Rectangles with texture flip (GP0(E1h) bits 12/13)
+  - Lines and polylines (flat and Gouraud) with the hardware step algorithm
+  - Dithering (4×4 matrix) for Gouraud/texture-blended polygons and all lines
+  - GPUSTAT: raw texpage bits, texture-disable latch (GP1(09h)), DMA request / ready bits
   - Display resolutions up to 640×480 with correct 5→8-bit color expansion
   - GP0 rendering commands and GP1 display-control commands
-  - VRAM-to-VRAM copies with mask-bit support and CPU→VRAM transfers
+  - VRAM-to-VRAM copies (line-buffered, mask bits) and CPU→VRAM transfers (mask bits)
   - Large-primitive culling (> 1023px wide or > 511px tall)
   - Interlace odd/even field tracking in GPUSTAT
   - VBlank interrupt generation
@@ -93,7 +100,7 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
 ### What's Missing
 
 - ⏳ **Save States** — Serialization stubs present but not implemented
-- ⏳ **GPU Lines** — Polylines and Gouraud-shaded lines incomplete
+- ⏳ **GPU timing** — Drawing is instantaneous (no FIFO or busy flags); CLUT cache not modelled
 - ⏳ **Game Compatibility** — No commercial disc verified yet
 
 ## Hardware Overview
@@ -136,7 +143,8 @@ crates/systems/ps1/
 │   ├── irq.rs       # Interrupt controller (I_STAT/I_MASK)
 │   ├── timers.rs    # Root counters 0-2
 │   ├── debugger.rs  # Debugger trait: CPU state, memory regions, disassembly, breakpoints, tracing
-│   ├── gpu.rs       # GPU state machine (GP0/GP1), VRAM, renderer, inspector data
+│   ├── gpu/mod.rs   # GPU state machine (GP0/GP1), VRAM, transfers, inspector data
+│   ├── gpu/raster.rs # Rasterizer: polygons, rectangles, lines, pixel pipeline
 │   ├── spu/         # SPU: voices, envelopes, reverb, transfers (mod.rs) + tables.rs
 │   ├── mdec.rs      # MDEC macroblock decoder (FMV)
 │   └── xa.rs        # XA-ADPCM decoder and 44.1 kHz zigzag resampler

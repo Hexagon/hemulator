@@ -22,6 +22,8 @@ use emu_core::renderer::Renderer;
 use emu_core::types::Frame;
 use std::cell::Cell;
 
+mod raster;
+
 /// VRAM dimensions
 const VRAM_WIDTH: usize = 1024;
 const VRAM_HEIGHT: usize = 512;
@@ -203,13 +205,19 @@ pub struct Gpu {
     /// Semi-transparency mode
     semi_transparency: SemiTransparency,
     /// Texture depth
-    tex_depth: TextureDepth,
+    /// Raw texpage depth bits (3 is reserved and reads back as 3)
+    tex_depth_bits: u8,
     /// Dithering enable
     dithering: bool,
     /// Draw to display area
     draw_to_display: bool,
     /// Texture disable
     texture_disable: bool,
+    /// GP1(09h): texture disable bit in GP0(E1h) is honoured.
+    texture_disable_allowed: bool,
+    /// GP0(E1h) bits 12-13: textured rectangle X/Y flip.
+    rect_flip_x: bool,
+    rect_flip_y: bool,
 
     // ========================================================================
     // Command FIFO / state machine
@@ -226,6 +234,10 @@ pub struct Gpu {
     polyline_shaded: bool,
     /// Pending color word for shaded polyline (waiting for the matching vertex)
     polyline_pending_color: Option<u32>,
+    /// Last polyline vertex (with draw offset) and its colour
+    polyline_last: ((i32, i32), [i32; 3]),
+    /// Current line is semi-transparent
+    line_semi: bool,
     /// Semi-transparency flag for the current primitive (bit 25 of command word)
     prim_semi_transparent: bool,
 
@@ -246,6 +258,8 @@ pub struct Gpu {
     vram_read_cy: Cell<u32>,
     /// True when a VRAM→CPU read transfer is in progress
     vram_read_active: Cell<bool>,
+    /// A GP0(C0h) word is still waiting in GPUREAD (GPUSTAT bit 27)
+    vram_read_pending: Cell<bool>,
 
     /// GPUREAD latch (Cell for interior mutability during DMA/CPU reads)
     gpu_read_latch: Cell<u32>,
@@ -308,16 +322,21 @@ impl Gpu {
             texpage_x: 0,
             texpage_y: 0,
             semi_transparency: SemiTransparency::Average,
-            tex_depth: TextureDepth::T4Bit,
+            tex_depth_bits: 0,
             dithering: false,
             draw_to_display: false,
             texture_disable: false,
+            texture_disable_allowed: false,
+            rect_flip_x: false,
+            rect_flip_y: false,
             gp0_mode: Gp0Mode::Command,
             gp0_buffer: Vec::with_capacity(16),
             gp0_words_remaining: 0,
             gp0_command: 0,
             polyline_shaded: false,
             polyline_pending_color: None,
+            polyline_last: ((0, 0), [0; 3]),
+            line_semi: false,
             prim_semi_transparent: false,
             vram_transfer_x: 0,
             vram_transfer_y: 0,
@@ -332,6 +351,7 @@ impl Gpu {
             vram_read_cx: Cell::new(0),
             vram_read_cy: Cell::new(0),
             vram_read_active: Cell::new(false),
+            vram_read_pending: Cell::new(false),
             gpu_read_latch: Cell::new(0),
             irq: false,
             scanline: 0,
@@ -353,6 +373,11 @@ impl Gpu {
     // ========================================================================
 
     /// Build the GPUSTAT register value.
+    /// The 1024x512 VRAM, 15-bit pixels with the mask bit.
+    pub fn vram(&self) -> &[u16] {
+        &self.vram
+    }
+
     pub fn gpustat(&self) -> u32 {
         let mut stat = 0u32;
 
@@ -368,11 +393,7 @@ impl Gpu {
             SemiTransparency::AddQuarter => 3,
         } << 5;
         // Bits 7-8: Texture depth
-        stat |= match self.tex_depth {
-            TextureDepth::T4Bit => 0,
-            TextureDepth::T8Bit => 1,
-            TextureDepth::T15Bit => 2,
-        } << 7;
+        stat |= (self.tex_depth_bits as u32) << 7;
         // Bit 9: Dithering
         if self.dithering {
             stat |= 1 << 9;
@@ -433,18 +454,24 @@ impl Gpu {
         if self.irq {
             stat |= 1 << 24;
         }
-        // Bit 25: DMA / Data Request
-        // When DMA direction is set, indicates readiness
-        stat |= 1 << 25; // Always ready for simplicity
-
-        // Bit 26: Ready to receive command
-        if self.gp0_mode == Gp0Mode::Command {
-            stat |= 1 << 26;
-        }
-        // Bit 27: Ready to send VRAM to CPU
-        stat |= 1 << 27;
-        // Bit 28: Ready to receive DMA block
-        stat |= 1 << 28;
+        // Bit 26: Ready to receive a command word
+        let ready_cmd = self.gp0_mode == Gp0Mode::Command;
+        // Bit 27: Ready to send VRAM to CPU (a GP0(C0h) transfer is pending)
+        let ready_vram = self.vram_read_pending.get();
+        // Bit 28: Ready to receive a DMA block. Rendering is instantaneous,
+        // so the GPU never reports busy.
+        let ready_dma = true;
+        // Bit 25: DMA request, selected by the DMA direction (psx-spx)
+        let dreq = match self.dma_direction {
+            DmaDirection::Off => false,
+            DmaDirection::Fifo => true,
+            DmaDirection::CpuToGp0 => ready_dma,
+            DmaDirection::GpuReadToCpu => ready_vram,
+        };
+        stat |= (dreq as u32) << 25
+            | (ready_cmd as u32) << 26
+            | (ready_vram as u32) << 27
+            | (ready_dma as u32) << 28;
 
         // Bits 29-30: DMA direction
         stat |= match self.dma_direction {
@@ -500,11 +527,11 @@ impl Gpu {
                     self.gp0_mode = Gp0Mode::Command;
                     let cmd = self.gp0_command;
                     // Check if this is a polyline command that continues with more vertices
-                    let is_polyline = matches!(cmd, 0x48..=0x4B | 0x58..=0x5B);
+                    let is_polyline = matches!(cmd, 0x48..=0x4F | 0x58..=0x5F);
                     self.execute_gp0(cmd);
                     // After the minimum number of words, polylines continue in Polyline mode
                     if is_polyline {
-                        self.polyline_shaded = matches!(cmd, 0x58..=0x5B);
+                        self.polyline_shaded = matches!(cmd, 0x58..=0x5F);
                         self.gp0_mode = Gp0Mode::Polyline;
                     }
                 }
@@ -525,35 +552,16 @@ impl Gpu {
                     return;
                 }
                 if self.polyline_shaded {
-                    // Shaded polyline: alternating color and vertex words
+                    // Shaded polyline: alternating colour and vertex words
                     match self.polyline_pending_color.take() {
-                        None => {
-                            // This word is a color; save it and wait for vertex
-                            self.polyline_pending_color = Some(val);
-                        }
+                        None => self.polyline_pending_color = Some(val),
                         Some(color_word) => {
-                            // This word is the vertex; draw line from previous vertex
-                            let n = self.gp0_buffer.len();
-                            if n >= 2 {
-                                // Previous vertex is the last word in the buffer
-                                let v_prev = self.decode_vertex(self.gp0_buffer[n - 1]);
-                                let v_next = self.decode_vertex(val);
-                                let (r, g, b) = Self::decode_color(color_word);
-                                self.draw_line(v_prev, v_next, r, g, b);
-                            }
-                            self.gp0_buffer.push(val); // Store current vertex
+                            self.polyline_vertex(val, raster::unpack_color(color_word));
                         }
                     }
                 } else {
-                    // Mono polyline: just vertex words
-                    let n = self.gp0_buffer.len();
-                    if n >= 2 {
-                        let (r, g, b) = Self::decode_color(self.gp0_buffer[0]);
-                        let v_prev = self.decode_vertex(self.gp0_buffer[n - 1]);
-                        let v_next = self.decode_vertex(val);
-                        self.draw_line(v_prev, v_next, r, g, b);
-                    }
-                    self.gp0_buffer.push(val);
+                    let color = self.polyline_last.1;
+                    self.polyline_vertex(val, color);
                 }
             }
         }
@@ -563,9 +571,14 @@ impl Gpu {
         let x = (self.vram_transfer_x + self.vram_transfer_cx) & 0x3FF;
         let y = (self.vram_transfer_y + self.vram_transfer_cy) & 0x1FF;
 
+        // CPU->VRAM transfers honour the GP0(E6h) mask settings.
         let idx = (y as usize) * VRAM_WIDTH + (x as usize);
-        if idx < self.vram.len() {
-            self.vram[idx] = pixel;
+        if !(self.check_mask_bit && self.vram[idx] & 0x8000 != 0) {
+            self.vram[idx] = if self.set_mask_bit {
+                pixel | 0x8000
+            } else {
+                pixel
+            };
         }
 
         self.vram_transfer_cx += 1;
@@ -589,25 +602,9 @@ impl Gpu {
                 // Clear cache
             }
             0x02 => self.gp0_fill_rect(),
-            0x20..=0x23 => self.gp0_mono_triangle(),
-            0x24..=0x27 => self.gp0_textured_triangle(),
-            0x28..=0x2B => self.gp0_mono_quad(),
-            0x2C..=0x2F => self.gp0_textured_quad(),
-            0x30..=0x33 => self.gp0_shaded_triangle(),
-            0x34..=0x37 => self.gp0_shaded_textured_triangle(),
-            0x38..=0x3B => self.gp0_shaded_quad(),
-            0x3C..=0x3F => self.gp0_shaded_textured_quad(),
-            0x40..=0x43 => self.gp0_mono_line(),
-            0x48..=0x4B => self.gp0_mono_polyline(),
-            0x50..=0x53 => self.gp0_shaded_line(),
-            0x58..=0x5B => self.gp0_shaded_polyline(),
-            0x60..=0x63 => self.gp0_mono_rect_variable(),
-            0x64..=0x67 => self.gp0_textured_rect_variable(),
-            0x68..=0x6B => self.gp0_mono_rect_1x1(),
-            0x70..=0x73 => self.gp0_mono_rect_8x8(),
-            0x74..=0x77 => self.gp0_textured_rect_8x8(),
-            0x78..=0x7B => self.gp0_mono_rect_16x16(),
-            0x7C..=0x7F => self.gp0_textured_rect_16x16(),
+            0x20..=0x3F => self.gp0_polygon(),
+            0x40..=0x5F => self.gp0_line(),
+            0x60..=0x7F => self.gp0_rectangle(),
             0x80..=0x9F => self.gp0_vram_to_vram(),
             0xA0..=0xBF => self.gp0_cpu_to_vram(),
             0xC0..=0xDF => self.gp0_vram_to_cpu(),
@@ -629,24 +626,11 @@ impl Gpu {
 
     fn gp0_draw_mode(&mut self) {
         let val = self.gp0_buffer[0];
-        self.texpage_x = val & 0xF;
-        self.texpage_y = ((val >> 4) & 1) * 256;
-        self.semi_transparency = match (val >> 5) & 3 {
-            0 => SemiTransparency::Average,
-            1 => SemiTransparency::Add,
-            2 => SemiTransparency::Sub,
-            3 => SemiTransparency::AddQuarter,
-            _ => unreachable!(),
-        };
-        self.tex_depth = match (val >> 7) & 3 {
-            0 => TextureDepth::T4Bit,
-            1 => TextureDepth::T8Bit,
-            2 | 3 => TextureDepth::T15Bit,
-            _ => unreachable!(),
-        };
+        self.apply_texpage(val);
         self.dithering = val & (1 << 9) != 0;
         self.draw_to_display = val & (1 << 10) != 0;
-        self.texture_disable = val & (1 << 11) != 0;
+        self.rect_flip_x = val & (1 << 12) != 0;
+        self.rect_flip_y = val & (1 << 13) != 0;
     }
 
     fn gp0_texture_window(&mut self) {
@@ -705,813 +689,6 @@ impl Gpu {
         (r, g, b)
     }
 
-    /// Set a pixel in VRAM (with draw area clipping, dithering, mask bit, and semi-transparency).
-    fn set_pixel(&mut self, x: i32, y: i32, r: u8, g: u8, b: u8) {
-        let (r, g, b) = if self.dithering {
-            apply_dither(x, y, r, g, b)
-        } else {
-            (r, g, b)
-        };
-        self.set_pixel_ex(x, y, r, g, b, self.prim_semi_transparent);
-    }
-
-    /// Set a pixel with explicit semi-transparency control.
-    fn set_pixel_ex(&mut self, x: i32, y: i32, r: u8, g: u8, b: u8, semi_transparent: bool) {
-        if x < self.draw_area_left as i32
-            || x > self.draw_area_right as i32
-            || y < self.draw_area_top as i32
-            || y > self.draw_area_bottom as i32
-        {
-            return;
-        }
-        let x = x as u32 & 0x3FF;
-        let y = y as u32 & 0x1FF;
-        let idx = (y as usize) * VRAM_WIDTH + (x as usize);
-
-        if self.check_mask_bit && (self.vram[idx] & 0x8000 != 0) {
-            return;
-        }
-
-        let src_pixel = rgb_to_15bit(r, g, b);
-        let mut pixel = if semi_transparent {
-            let blend_mode = match self.semi_transparency {
-                SemiTransparency::Average => 0,
-                SemiTransparency::Add => 1,
-                SemiTransparency::Sub => 2,
-                SemiTransparency::AddQuarter => 3,
-            };
-            blend_semi_transparent(blend_mode, src_pixel, self.vram[idx])
-        } else {
-            src_pixel
-        };
-
-        if self.set_mask_bit {
-            pixel |= 0x8000;
-        }
-        self.vram[idx] = pixel;
-    }
-
-    // ========================================================================
-    // Flat-shaded triangles (monochrome)
-    // ========================================================================
-
-    fn gp0_mono_triangle(&mut self) {
-        let (r, g, b) = Self::decode_color(self.gp0_buffer[0]);
-        let v0 = self.decode_vertex(self.gp0_buffer[1]);
-        let v1 = self.decode_vertex(self.gp0_buffer[2]);
-        let v2 = self.decode_vertex(self.gp0_buffer[3]);
-        self.draw_flat_triangle(v0, v1, v2, r, g, b);
-    }
-
-    fn gp0_mono_quad(&mut self) {
-        let (r, g, b) = Self::decode_color(self.gp0_buffer[0]);
-        let v0 = self.decode_vertex(self.gp0_buffer[1]);
-        let v1 = self.decode_vertex(self.gp0_buffer[2]);
-        let v2 = self.decode_vertex(self.gp0_buffer[3]);
-        let v3 = self.decode_vertex(self.gp0_buffer[4]);
-        self.draw_flat_triangle(v0, v1, v2, r, g, b);
-        self.draw_flat_triangle(v1, v2, v3, r, g, b);
-    }
-
-    fn draw_flat_triangle(
-        &mut self,
-        v0: (i32, i32),
-        v1: (i32, i32),
-        v2: (i32, i32),
-        r: u8,
-        g: u8,
-        b: u8,
-    ) {
-        // Cull primitives that exceed the hardware limit (> 1023 pixels wide/tall)
-        if !primitive_in_range(v0, v1, v2) {
-            return;
-        }
-
-        // Simple scanline rasterizer
-        let mut verts = [v0, v1, v2];
-        // Sort by Y
-        if verts[0].1 > verts[1].1 {
-            verts.swap(0, 1);
-        }
-        if verts[0].1 > verts[2].1 {
-            verts.swap(0, 2);
-        }
-        if verts[1].1 > verts[2].1 {
-            verts.swap(1, 2);
-        }
-
-        let [top, mid, bot] = verts;
-        let total_height = bot.1 - top.1;
-        if total_height == 0 {
-            return;
-        }
-
-        for y in top.1..=bot.1 {
-            let second_half = y >= mid.1;
-            let seg_height = if second_half {
-                bot.1 - mid.1
-            } else {
-                mid.1 - top.1
-            };
-            if seg_height == 0 {
-                continue;
-            }
-
-            let alpha = (y - top.1) as f32 / total_height as f32;
-            let beta = if second_half {
-                (y - mid.1) as f32 / seg_height as f32
-            } else {
-                (y - top.1) as f32 / seg_height as f32
-            };
-
-            let mut xa = top.0 as f32 + (bot.0 - top.0) as f32 * alpha;
-            let mut xb = if second_half {
-                mid.0 as f32 + (bot.0 - mid.0) as f32 * beta
-            } else {
-                top.0 as f32 + (mid.0 - top.0) as f32 * beta
-            };
-
-            if xa > xb {
-                std::mem::swap(&mut xa, &mut xb);
-            }
-
-            for x in (xa as i32)..=(xb as i32) {
-                self.set_pixel(x, y, r, g, b);
-            }
-        }
-    }
-
-    // ========================================================================
-    // Gouraud-shaded triangles
-    // ========================================================================
-
-    fn gp0_shaded_triangle(&mut self) {
-        let (r0, g0, b0) = Self::decode_color(self.gp0_buffer[0]);
-        let v0 = self.decode_vertex(self.gp0_buffer[1]);
-        let (r1, g1, b1) = Self::decode_color(self.gp0_buffer[2]);
-        let v1 = self.decode_vertex(self.gp0_buffer[3]);
-        let (r2, g2, b2) = Self::decode_color(self.gp0_buffer[4]);
-        let v2 = self.decode_vertex(self.gp0_buffer[5]);
-        self.draw_shaded_triangle(v0, (r0, g0, b0), v1, (r1, g1, b1), v2, (r2, g2, b2));
-    }
-
-    fn gp0_shaded_quad(&mut self) {
-        let (r0, g0, b0) = Self::decode_color(self.gp0_buffer[0]);
-        let v0 = self.decode_vertex(self.gp0_buffer[1]);
-        let (r1, g1, b1) = Self::decode_color(self.gp0_buffer[2]);
-        let v1 = self.decode_vertex(self.gp0_buffer[3]);
-        let (r2, g2, b2) = Self::decode_color(self.gp0_buffer[4]);
-        let v2 = self.decode_vertex(self.gp0_buffer[5]);
-        let (r3, g3, b3) = Self::decode_color(self.gp0_buffer[6]);
-        let v3 = self.decode_vertex(self.gp0_buffer[7]);
-        self.draw_shaded_triangle(v0, (r0, g0, b0), v1, (r1, g1, b1), v2, (r2, g2, b2));
-        self.draw_shaded_triangle(v1, (r1, g1, b1), v2, (r2, g2, b2), v3, (r3, g3, b3));
-    }
-
-    fn draw_shaded_triangle(
-        &mut self,
-        v0: (i32, i32),
-        c0: (u8, u8, u8),
-        v1: (i32, i32),
-        c1: (u8, u8, u8),
-        v2: (i32, i32),
-        c2: (u8, u8, u8),
-    ) {
-        // Cull primitives that exceed the hardware limit (> 1023 pixels wide/tall)
-        if !primitive_in_range(v0, v1, v2) {
-            return;
-        }
-
-        // Barycentric rasterizer for Gouraud shading
-        let min_x = v0.0.min(v1.0).min(v2.0).max(self.draw_area_left as i32);
-        let max_x = v0.0.max(v1.0).max(v2.0).min(self.draw_area_right as i32);
-        let min_y = v0.1.min(v1.1).min(v2.1).max(self.draw_area_top as i32);
-        let max_y = v0.1.max(v1.1).max(v2.1).min(self.draw_area_bottom as i32);
-
-        let area = cross(v0, v1, v2);
-        if area == 0 {
-            return;
-        }
-        let inv_area = 1.0 / area as f32;
-
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                let p = (x, y);
-                let w0 = cross(v1, v2, p);
-                let w1 = cross(v2, v0, p);
-                let w2 = cross(v0, v1, p);
-
-                // Check sign consistency (all same sign or zero)
-                let all_pos = w0 >= 0 && w1 >= 0 && w2 >= 0;
-                let all_neg = w0 <= 0 && w1 <= 0 && w2 <= 0;
-                if !all_pos && !all_neg {
-                    continue;
-                }
-
-                let b0 = w0 as f32 * inv_area;
-                let b1 = w1 as f32 * inv_area;
-                let b2 = w2 as f32 * inv_area;
-
-                let r = (c0.0 as f32 * b0 + c1.0 as f32 * b1 + c2.0 as f32 * b2).clamp(0.0, 255.0)
-                    as u8;
-                let g = (c0.1 as f32 * b0 + c1.1 as f32 * b1 + c2.1 as f32 * b2).clamp(0.0, 255.0)
-                    as u8;
-                let b = (c0.2 as f32 * b0 + c1.2 as f32 * b1 + c2.2 as f32 * b2).clamp(0.0, 255.0)
-                    as u8;
-
-                self.set_pixel(x, y, r, g, b);
-            }
-        }
-    }
-
-    // ========================================================================
-    // Texture sampling
-    // ========================================================================
-
-    /// Decode texture coordinates from a GP0 word.
-    /// Bits 0-7: U, Bits 8-15: V
-    fn decode_texcoord(word: u32) -> (u8, u8) {
-        let u = (word & 0xFF) as u8;
-        let v = ((word >> 8) & 0xFF) as u8;
-        (u, v)
-    }
-
-    /// Decode CLUT position from the texcoord word.
-    /// The CLUT info is in bits 16-31 of the texcoord word.
-    /// Bits 0-5: X/16 (CLUT X in VRAM, 16-pixel steps)
-    /// Bits 6-14: Y (CLUT Y in VRAM)
-    fn decode_clut(word: u32) -> (u32, u32) {
-        let clut = word >> 16;
-        let clut_x = (clut & 0x3F) * 16;
-        let clut_y = (clut >> 6) & 0x1FF;
-        (clut_x, clut_y)
-    }
-
-    /// Decode texpage info from a texcoord word (bits 16-31).
-    /// Returns (texpage_x, texpage_y, tex_depth).
-    fn decode_texpage(word: u32) -> (u32, u32, TextureDepth) {
-        let page = word >> 16;
-        let tx = (page & 0xF) * 64;
-        let ty = ((page >> 4) & 1) * 256;
-        let depth = match (page >> 7) & 3 {
-            0 => TextureDepth::T4Bit,
-            1 => TextureDepth::T8Bit,
-            _ => TextureDepth::T15Bit,
-        };
-        (tx, ty, depth)
-    }
-
-    /// Apply texture window to coordinates.
-    fn apply_tex_window(&self, u: u8, v: u8) -> (u8, u8) {
-        let u_out = (u & !(self.tex_window_mask_x * 8))
-            | ((self.tex_window_offset_x & self.tex_window_mask_x) * 8);
-        let v_out = (v & !(self.tex_window_mask_y * 8))
-            | ((self.tex_window_offset_y & self.tex_window_mask_y) * 8);
-        (u_out, v_out)
-    }
-
-    /// Sample a texel from VRAM given texture coordinates, page, depth, and CLUT.
-    /// Returns (r, g, b, transparent, stp) where:
-    /// - transparent: pixel should be skipped entirely (color==0 with no STP)
-    /// - stp: texel has the semi-transparency bit set (bit 15 in CLUT entry or direct 15-bit)
-    #[allow(clippy::too_many_arguments)]
-    fn sample_texture(
-        &self,
-        u: u8,
-        v: u8,
-        texpage_x: u32,
-        texpage_y: u32,
-        depth: TextureDepth,
-        clut_x: u32,
-        clut_y: u32,
-    ) -> (u8, u8, u8, bool, bool) {
-        match depth {
-            TextureDepth::T4Bit => {
-                // 4-bit indexed: 4 texels per VRAM pixel
-                let texel_x = texpage_x + (u as u32 / 4);
-                let texel_y = texpage_y + v as u32;
-                let vx = (texel_x & 0x3FF) as usize;
-                let vy = (texel_y & 0x1FF) as usize;
-                let vram_pixel = self.vram[vy * VRAM_WIDTH + vx];
-                // Extract 4-bit index based on position within the 16-bit word
-                let shift = (u & 3) * 4;
-                let index = ((vram_pixel >> shift) & 0xF) as u32;
-                // Look up in CLUT
-                let cx = ((clut_x + index) & 0x3FF) as usize;
-                let cy = (clut_y & 0x1FF) as usize;
-                let color = self.vram[cy * VRAM_WIDTH + cx];
-                // CLUT entry 0x0000 = transparent (color==0 regardless of STP bit)
-                if color == 0 {
-                    return (0, 0, 0, true, false);
-                }
-                let stp = color & 0x8000 != 0;
-                let r = expand5to8((color & 0x1F) as u8);
-                let g = expand5to8(((color >> 5) & 0x1F) as u8);
-                let b = expand5to8(((color >> 10) & 0x1F) as u8);
-                (r, g, b, false, stp)
-            }
-            TextureDepth::T8Bit => {
-                // 8-bit indexed: 2 texels per VRAM pixel
-                let texel_x = texpage_x + (u as u32 / 2);
-                let texel_y = texpage_y + v as u32;
-                let vx = (texel_x & 0x3FF) as usize;
-                let vy = (texel_y & 0x1FF) as usize;
-                let vram_pixel = self.vram[vy * VRAM_WIDTH + vx];
-                // Extract 8-bit index
-                let shift = (u & 1) * 8;
-                let index = ((vram_pixel >> shift) & 0xFF) as u32;
-                // Look up in CLUT
-                let cx = ((clut_x + index) & 0x3FF) as usize;
-                let cy = (clut_y & 0x1FF) as usize;
-                let color = self.vram[cy * VRAM_WIDTH + cx];
-                if color == 0 {
-                    return (0, 0, 0, true, false);
-                }
-                let stp = color & 0x8000 != 0;
-                let r = expand5to8((color & 0x1F) as u8);
-                let g = expand5to8(((color >> 5) & 0x1F) as u8);
-                let b = expand5to8(((color >> 10) & 0x1F) as u8);
-                (r, g, b, false, stp)
-            }
-            TextureDepth::T15Bit => {
-                // Direct 15-bit color; bit 15 is STP
-                let texel_x = texpage_x + u as u32;
-                let texel_y = texpage_y + v as u32;
-                let vx = (texel_x & 0x3FF) as usize;
-                let vy = (texel_y & 0x1FF) as usize;
-                let color = self.vram[vy * VRAM_WIDTH + vx];
-                // 0x0000 = fully transparent (black with STP=0)
-                if color == 0 {
-                    return (0, 0, 0, true, false);
-                }
-                let stp = color & 0x8000 != 0;
-                let r = expand5to8((color & 0x1F) as u8);
-                let g = expand5to8(((color >> 5) & 0x1F) as u8);
-                let b = expand5to8(((color >> 10) & 0x1F) as u8);
-                (r, g, b, false, stp)
-            }
-        }
-    }
-
-    /// Modulate a texture color by the primitive color (for texture blending).
-    /// PS1 formula: result = (tex_color * prim_color) / 128, clamped to 255.
-    fn modulate_color(tex: (u8, u8, u8), prim: (u8, u8, u8)) -> (u8, u8, u8) {
-        let r = ((tex.0 as u32 * prim.0 as u32) >> 7).min(255) as u8;
-        let g = ((tex.1 as u32 * prim.1 as u32) >> 7).min(255) as u8;
-        let b = ((tex.2 as u32 * prim.2 as u32) >> 7).min(255) as u8;
-        (r, g, b)
-    }
-
-    // ========================================================================
-    // Textured primitives
-    // ========================================================================
-
-    fn gp0_textured_triangle(&mut self) {
-        // Word layout: color+cmd, v0, tc0+CLUT, v1, tc1+texpage, v2, tc2
-        let (pr, pg, pb) = Self::decode_color(self.gp0_buffer[0]);
-        let raw_tex = (self.gp0_buffer[0] >> 24) & 1 != 0;
-        let v0 = self.decode_vertex(self.gp0_buffer[1]);
-        let (u0, v0t) = Self::decode_texcoord(self.gp0_buffer[2]);
-        let (clut_x, clut_y) = Self::decode_clut(self.gp0_buffer[2]);
-        let v1 = self.decode_vertex(self.gp0_buffer[3]);
-        let (u1, v1t) = Self::decode_texcoord(self.gp0_buffer[4]);
-        let (tp_x, tp_y, tp_depth) = Self::decode_texpage(self.gp0_buffer[4]);
-        let v2 = self.decode_vertex(self.gp0_buffer[5]);
-        let (u2, v2t) = Self::decode_texcoord(self.gp0_buffer[6]);
-
-        if self.texture_disable {
-            self.draw_flat_triangle(v0, v1, v2, pr, pg, pb);
-            return;
-        }
-
-        self.draw_textured_triangle(
-            v0,
-            (u0, v0t),
-            v1,
-            (u1, v1t),
-            v2,
-            (u2, v2t),
-            (pr, pg, pb),
-            raw_tex,
-            tp_x,
-            tp_y,
-            tp_depth,
-            clut_x,
-            clut_y,
-        );
-    }
-
-    fn gp0_textured_quad(&mut self) {
-        // 9 words: color+cmd, v0, tc0+clut, v1, tc1+texpage, v2, tc2, v3, tc3
-        let (pr, pg, pb) = Self::decode_color(self.gp0_buffer[0]);
-        let raw_tex = (self.gp0_buffer[0] >> 24) & 1 != 0;
-        let v0 = self.decode_vertex(self.gp0_buffer[1]);
-        let (u0, v0t) = Self::decode_texcoord(self.gp0_buffer[2]);
-        let (clut_x, clut_y) = Self::decode_clut(self.gp0_buffer[2]);
-        let v1 = self.decode_vertex(self.gp0_buffer[3]);
-        let (u1, v1t) = Self::decode_texcoord(self.gp0_buffer[4]);
-        let (tp_x, tp_y, tp_depth) = Self::decode_texpage(self.gp0_buffer[4]);
-        let v2 = self.decode_vertex(self.gp0_buffer[5]);
-        let (u2, v2t) = Self::decode_texcoord(self.gp0_buffer[6]);
-        let v3 = self.decode_vertex(self.gp0_buffer[7]);
-        let (u3, v3t) = Self::decode_texcoord(self.gp0_buffer[8]);
-
-        if self.texture_disable {
-            self.draw_flat_triangle(v0, v1, v2, pr, pg, pb);
-            self.draw_flat_triangle(v1, v2, v3, pr, pg, pb);
-            return;
-        }
-
-        self.draw_textured_triangle(
-            v0,
-            (u0, v0t),
-            v1,
-            (u1, v1t),
-            v2,
-            (u2, v2t),
-            (pr, pg, pb),
-            raw_tex,
-            tp_x,
-            tp_y,
-            tp_depth,
-            clut_x,
-            clut_y,
-        );
-        self.draw_textured_triangle(
-            v1,
-            (u1, v1t),
-            v2,
-            (u2, v2t),
-            v3,
-            (u3, v3t),
-            (pr, pg, pb),
-            raw_tex,
-            tp_x,
-            tp_y,
-            tp_depth,
-            clut_x,
-            clut_y,
-        );
-    }
-
-    fn gp0_shaded_textured_triangle(&mut self) {
-        // 9 words: c0+cmd, v0, tc0+clut, c1, v1, tc1+texpage, c2, v2, tc2
-        let (r0, g0, b0) = Self::decode_color(self.gp0_buffer[0]);
-        let raw_tex = (self.gp0_buffer[0] >> 24) & 1 != 0;
-        let v0 = self.decode_vertex(self.gp0_buffer[1]);
-        let (u0, v0t) = Self::decode_texcoord(self.gp0_buffer[2]);
-        let (clut_x, clut_y) = Self::decode_clut(self.gp0_buffer[2]);
-        let (r1, g1, b1) = Self::decode_color(self.gp0_buffer[3]);
-        let v1 = self.decode_vertex(self.gp0_buffer[4]);
-        let (u1, v1t) = Self::decode_texcoord(self.gp0_buffer[5]);
-        let (tp_x, tp_y, tp_depth) = Self::decode_texpage(self.gp0_buffer[5]);
-        let (r2, g2, b2) = Self::decode_color(self.gp0_buffer[6]);
-        let v2 = self.decode_vertex(self.gp0_buffer[7]);
-        let (u2, v2t) = Self::decode_texcoord(self.gp0_buffer[8]);
-
-        if self.texture_disable {
-            self.draw_shaded_triangle(v0, (r0, g0, b0), v1, (r1, g1, b1), v2, (r2, g2, b2));
-            return;
-        }
-
-        self.draw_shaded_textured_triangle(
-            v0,
-            (u0, v0t),
-            (r0, g0, b0),
-            v1,
-            (u1, v1t),
-            (r1, g1, b1),
-            v2,
-            (u2, v2t),
-            (r2, g2, b2),
-            raw_tex,
-            tp_x,
-            tp_y,
-            tp_depth,
-            clut_x,
-            clut_y,
-        );
-    }
-
-    fn gp0_shaded_textured_quad(&mut self) {
-        // 12 words: c0+cmd, v0, tc0+clut, c1, v1, tc1+texpage, c2, v2, tc2, c3, v3, tc3
-        let (r0, g0, b0) = Self::decode_color(self.gp0_buffer[0]);
-        let raw_tex = (self.gp0_buffer[0] >> 24) & 1 != 0;
-        let v0 = self.decode_vertex(self.gp0_buffer[1]);
-        let (u0, v0t) = Self::decode_texcoord(self.gp0_buffer[2]);
-        let (clut_x, clut_y) = Self::decode_clut(self.gp0_buffer[2]);
-        let (r1, g1, b1) = Self::decode_color(self.gp0_buffer[3]);
-        let v1 = self.decode_vertex(self.gp0_buffer[4]);
-        let (u1, v1t) = Self::decode_texcoord(self.gp0_buffer[5]);
-        let (tp_x, tp_y, tp_depth) = Self::decode_texpage(self.gp0_buffer[5]);
-        let (r2, g2, b2) = Self::decode_color(self.gp0_buffer[6]);
-        let v2 = self.decode_vertex(self.gp0_buffer[7]);
-        let (u2, v2t) = Self::decode_texcoord(self.gp0_buffer[8]);
-        let (r3, g3, b3) = Self::decode_color(self.gp0_buffer[9]);
-        let v3 = self.decode_vertex(self.gp0_buffer[10]);
-        let (u3, v3t) = Self::decode_texcoord(self.gp0_buffer[11]);
-
-        if self.texture_disable {
-            self.draw_shaded_triangle(v0, (r0, g0, b0), v1, (r1, g1, b1), v2, (r2, g2, b2));
-            self.draw_shaded_triangle(v1, (r1, g1, b1), v2, (r2, g2, b2), v3, (r3, g3, b3));
-            return;
-        }
-
-        self.draw_shaded_textured_triangle(
-            v0,
-            (u0, v0t),
-            (r0, g0, b0),
-            v1,
-            (u1, v1t),
-            (r1, g1, b1),
-            v2,
-            (u2, v2t),
-            (r2, g2, b2),
-            raw_tex,
-            tp_x,
-            tp_y,
-            tp_depth,
-            clut_x,
-            clut_y,
-        );
-        self.draw_shaded_textured_triangle(
-            v1,
-            (u1, v1t),
-            (r1, g1, b1),
-            v2,
-            (u2, v2t),
-            (r2, g2, b2),
-            v3,
-            (u3, v3t),
-            (r3, g3, b3),
-            raw_tex,
-            tp_x,
-            tp_y,
-            tp_depth,
-            clut_x,
-            clut_y,
-        );
-    }
-
-    /// Draw a textured triangle using barycentric rasterization.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_textured_triangle(
-        &mut self,
-        v0: (i32, i32),
-        uv0: (u8, u8),
-        v1: (i32, i32),
-        uv1: (u8, u8),
-        v2: (i32, i32),
-        uv2: (u8, u8),
-        prim_color: (u8, u8, u8),
-        raw_texture: bool,
-        texpage_x: u32,
-        texpage_y: u32,
-        tex_depth: TextureDepth,
-        clut_x: u32,
-        clut_y: u32,
-    ) {
-        // Cull primitives that exceed the hardware limit (> 1023 pixels wide/tall)
-        if !primitive_in_range(v0, v1, v2) {
-            return;
-        }
-
-        let min_x = v0.0.min(v1.0).min(v2.0).max(self.draw_area_left as i32);
-        let max_x = v0.0.max(v1.0).max(v2.0).min(self.draw_area_right as i32);
-        let min_y = v0.1.min(v1.1).min(v2.1).max(self.draw_area_top as i32);
-        let max_y = v0.1.max(v1.1).max(v2.1).min(self.draw_area_bottom as i32);
-
-        let area = cross(v0, v1, v2);
-        if area == 0 {
-            return;
-        }
-        let inv_area = 1.0 / area as f32;
-
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                let p = (x, y);
-                let w0 = cross(v1, v2, p);
-                let w1 = cross(v2, v0, p);
-                let w2 = cross(v0, v1, p);
-
-                let all_pos = w0 >= 0 && w1 >= 0 && w2 >= 0;
-                let all_neg = w0 <= 0 && w1 <= 0 && w2 <= 0;
-                if !all_pos && !all_neg {
-                    continue;
-                }
-
-                let b0 = w0 as f32 * inv_area;
-                let b1 = w1 as f32 * inv_area;
-                let b2 = w2 as f32 * inv_area;
-
-                // Interpolate texture coordinates
-                let u = (uv0.0 as f32 * b0 + uv1.0 as f32 * b1 + uv2.0 as f32 * b2)
-                    .clamp(0.0, 255.0) as u8;
-                let v = (uv0.1 as f32 * b0 + uv1.1 as f32 * b1 + uv2.1 as f32 * b2)
-                    .clamp(0.0, 255.0) as u8;
-                let (u, v) = self.apply_tex_window(u, v);
-
-                let (tr, tg, tb, transparent, stp) =
-                    self.sample_texture(u, v, texpage_x, texpage_y, tex_depth, clut_x, clut_y);
-                if transparent {
-                    continue;
-                }
-
-                let (fr, fg, fb) = if raw_texture {
-                    (tr, tg, tb)
-                } else {
-                    Self::modulate_color((tr, tg, tb), prim_color)
-                };
-
-                // For textured primitives, semi-transparency applies only when
-                // both the primitive flag AND the texel STP bit are set.
-                self.set_pixel_ex(x, y, fr, fg, fb, self.prim_semi_transparent && stp);
-            }
-        }
-    }
-
-    /// Draw a Gouraud-shaded + textured triangle using barycentric rasterization.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_shaded_textured_triangle(
-        &mut self,
-        v0: (i32, i32),
-        uv0: (u8, u8),
-        c0: (u8, u8, u8),
-        v1: (i32, i32),
-        uv1: (u8, u8),
-        c1: (u8, u8, u8),
-        v2: (i32, i32),
-        uv2: (u8, u8),
-        c2: (u8, u8, u8),
-        raw_texture: bool,
-        texpage_x: u32,
-        texpage_y: u32,
-        tex_depth: TextureDepth,
-        clut_x: u32,
-        clut_y: u32,
-    ) {
-        // Cull primitives that exceed the hardware limit (> 1023 pixels wide/tall)
-        if !primitive_in_range(v0, v1, v2) {
-            return;
-        }
-
-        let min_x = v0.0.min(v1.0).min(v2.0).max(self.draw_area_left as i32);
-        let max_x = v0.0.max(v1.0).max(v2.0).min(self.draw_area_right as i32);
-        let min_y = v0.1.min(v1.1).min(v2.1).max(self.draw_area_top as i32);
-        let max_y = v0.1.max(v1.1).max(v2.1).min(self.draw_area_bottom as i32);
-
-        let area = cross(v0, v1, v2);
-        if area == 0 {
-            return;
-        }
-        let inv_area = 1.0 / area as f32;
-
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                let p = (x, y);
-                let w0 = cross(v1, v2, p);
-                let w1 = cross(v2, v0, p);
-                let w2 = cross(v0, v1, p);
-
-                let all_pos = w0 >= 0 && w1 >= 0 && w2 >= 0;
-                let all_neg = w0 <= 0 && w1 <= 0 && w2 <= 0;
-                if !all_pos && !all_neg {
-                    continue;
-                }
-
-                let b0 = w0 as f32 * inv_area;
-                let b1 = w1 as f32 * inv_area;
-                let b2 = w2 as f32 * inv_area;
-
-                // Interpolate texture coordinates
-                let u = (uv0.0 as f32 * b0 + uv1.0 as f32 * b1 + uv2.0 as f32 * b2)
-                    .clamp(0.0, 255.0) as u8;
-                let v = (uv0.1 as f32 * b0 + uv1.1 as f32 * b1 + uv2.1 as f32 * b2)
-                    .clamp(0.0, 255.0) as u8;
-                let (u, v) = self.apply_tex_window(u, v);
-
-                let (tr, tg, tb, transparent, stp) =
-                    self.sample_texture(u, v, texpage_x, texpage_y, tex_depth, clut_x, clut_y);
-                if transparent {
-                    continue;
-                }
-
-                let (fr, fg, fb) = if raw_texture {
-                    (tr, tg, tb)
-                } else {
-                    // Interpolate Gouraud color
-                    let gr = (c0.0 as f32 * b0 + c1.0 as f32 * b1 + c2.0 as f32 * b2)
-                        .clamp(0.0, 255.0) as u8;
-                    let gg = (c0.1 as f32 * b0 + c1.1 as f32 * b1 + c2.1 as f32 * b2)
-                        .clamp(0.0, 255.0) as u8;
-                    let gb = (c0.2 as f32 * b0 + c1.2 as f32 * b1 + c2.2 as f32 * b2)
-                        .clamp(0.0, 255.0) as u8;
-                    Self::modulate_color((tr, tg, tb), (gr, gg, gb))
-                };
-
-                // For textured primitives, semi-transparency applies only when
-                // both the primitive flag AND the texel STP bit are set.
-                self.set_pixel_ex(x, y, fr, fg, fb, self.prim_semi_transparent && stp);
-            }
-        }
-    }
-
-    // ========================================================================
-    // Lines
-    // ========================================================================
-
-    fn gp0_mono_line(&mut self) {
-        let (r, g, b) = Self::decode_color(self.gp0_buffer[0]);
-        let v0 = self.decode_vertex(self.gp0_buffer[1]);
-        let v1 = self.decode_vertex(self.gp0_buffer[2]);
-        self.draw_line(v0, v1, r, g, b);
-    }
-
-    fn gp0_mono_polyline(&mut self) {
-        // Draw the first segment (cmd+color, v0, v1)
-        // Subsequent vertices are handled in Gp0Mode::Polyline via gp0_write
-        if self.gp0_buffer.len() >= 3 {
-            let (r, g, b) = Self::decode_color(self.gp0_buffer[0]);
-            let v0 = self.decode_vertex(self.gp0_buffer[1]);
-            let v1 = self.decode_vertex(self.gp0_buffer[2]);
-            self.draw_line(v0, v1, r, g, b);
-        }
-    }
-
-    fn gp0_shaded_line(&mut self) {
-        // Two-vertex shaded line: [c0+cmd, v0, c1, v1]
-        if self.gp0_buffer.len() >= 4 {
-            let c0 = Self::decode_color(self.gp0_buffer[0]);
-            let v0 = self.decode_vertex(self.gp0_buffer[1]);
-            let c1 = Self::decode_color(self.gp0_buffer[2]);
-            let v1 = self.decode_vertex(self.gp0_buffer[3]);
-            self.draw_shaded_line(v0, c0, v1, c1);
-        }
-    }
-
-    fn gp0_shaded_polyline(&mut self) {
-        // Draw the first segment (cmd+c0, v0, c1, v1)
-        // Subsequent color/vertex pairs are handled in Gp0Mode::Polyline via gp0_write
-        if self.gp0_buffer.len() >= 4 {
-            let c0 = Self::decode_color(self.gp0_buffer[0]);
-            let v0 = self.decode_vertex(self.gp0_buffer[1]);
-            let c1 = Self::decode_color(self.gp0_buffer[2]);
-            let v1 = self.decode_vertex(self.gp0_buffer[3]);
-            self.draw_shaded_line(v0, c0, v1, c1);
-        }
-    }
-
-    fn draw_line(&mut self, v0: (i32, i32), v1: (i32, i32), r: u8, g: u8, b: u8) {
-        self.draw_shaded_line(v0, (r, g, b), v1, (r, g, b));
-    }
-
-    fn draw_shaded_line(
-        &mut self,
-        v0: (i32, i32),
-        c0: (u8, u8, u8),
-        v1: (i32, i32),
-        c1: (u8, u8, u8),
-    ) {
-        // Bresenham's line algorithm with Gouraud color interpolation
-        let (mut x0, mut y0) = v0;
-        let (x1, y1) = v1;
-        let dx = (x1 - x0).abs();
-        let dy = -(y1 - y0).abs();
-        let sx = if x0 < x1 { 1 } else { -1 };
-        let sy = if y0 < y1 { 1 } else { -1 };
-        let mut err = dx + dy;
-
-        let total_steps = dx.max((y1 - y0).abs());
-        let mut step = 0;
-
-        loop {
-            // Interpolate color along the line
-            let t = if total_steps > 0 {
-                step as f32 / total_steps as f32
-            } else {
-                0.0
-            };
-            let r = (c0.0 as f32 + (c1.0 as f32 - c0.0 as f32) * t).clamp(0.0, 255.0) as u8;
-            let g = (c0.1 as f32 + (c1.1 as f32 - c0.1 as f32) * t).clamp(0.0, 255.0) as u8;
-            let b = (c0.2 as f32 + (c1.2 as f32 - c0.2 as f32) * t).clamp(0.0, 255.0) as u8;
-
-            self.set_pixel(x0, y0, r, g, b);
-            if x0 == x1 && y0 == y1 {
-                break;
-            }
-            let e2 = 2 * err;
-            if e2 >= dy {
-                err += dy;
-                x0 += sx;
-            }
-            if e2 <= dx {
-                err += dx;
-                y0 += sy;
-            }
-            step += 1;
-        }
-    }
-
     // ========================================================================
     // Rectangles
     // ========================================================================
@@ -1536,190 +713,6 @@ impl Gpu {
         }
     }
 
-    fn gp0_mono_rect_variable(&mut self) {
-        let (r, g, b) = Self::decode_color(self.gp0_buffer[0]);
-        let (x, y) = self.decode_vertex(self.gp0_buffer[1]);
-        let w = (self.gp0_buffer[2] & 0xFFFF) as i32;
-        let h = (self.gp0_buffer[2] >> 16) as i32;
-        for dy in 0..h {
-            for dx in 0..w {
-                self.set_pixel(x + dx, y + dy, r, g, b);
-            }
-        }
-    }
-
-    fn gp0_textured_rect_variable(&mut self) {
-        // 4 words: color+cmd, vertex, texcoord+clut, size
-        let (pr, pg, pb) = Self::decode_color(self.gp0_buffer[0]);
-        let raw_tex = (self.gp0_buffer[0] >> 24) & 1 != 0;
-        let (x, y) = self.decode_vertex(self.gp0_buffer[1]);
-        let (u_base, v_base) = Self::decode_texcoord(self.gp0_buffer[2]);
-        let (clut_x, clut_y) = Self::decode_clut(self.gp0_buffer[2]);
-        let w = (self.gp0_buffer[3] & 0xFFFF) as i32;
-        let h = (self.gp0_buffer[3] >> 16) as i32;
-
-        if self.texture_disable {
-            for dy in 0..h {
-                for dx in 0..w {
-                    self.set_pixel(x + dx, y + dy, pr, pg, pb);
-                }
-            }
-            return;
-        }
-
-        let tp_x = self.texpage_x * 64;
-        let tp_y = self.texpage_y;
-        let tp_depth = self.tex_depth;
-
-        for dy in 0..h {
-            for dx in 0..w {
-                let u = u_base.wrapping_add(dx as u8);
-                let v = v_base.wrapping_add(dy as u8);
-                let (u, v) = self.apply_tex_window(u, v);
-                let (tr, tg, tb, transparent, stp) =
-                    self.sample_texture(u, v, tp_x, tp_y, tp_depth, clut_x, clut_y);
-                if transparent {
-                    continue;
-                }
-                let (fr, fg, fb) = if raw_tex {
-                    (tr, tg, tb)
-                } else {
-                    Self::modulate_color((tr, tg, tb), (pr, pg, pb))
-                };
-                self.set_pixel_ex(
-                    x + dx,
-                    y + dy,
-                    fr,
-                    fg,
-                    fb,
-                    self.prim_semi_transparent && stp,
-                );
-            }
-        }
-    }
-
-    fn gp0_mono_rect_1x1(&mut self) {
-        let (r, g, b) = Self::decode_color(self.gp0_buffer[0]);
-        let (x, y) = self.decode_vertex(self.gp0_buffer[1]);
-        self.set_pixel(x, y, r, g, b);
-    }
-
-    fn gp0_mono_rect_8x8(&mut self) {
-        let (r, g, b) = Self::decode_color(self.gp0_buffer[0]);
-        let (x, y) = self.decode_vertex(self.gp0_buffer[1]);
-        for dy in 0..8 {
-            for dx in 0..8 {
-                self.set_pixel(x + dx, y + dy, r, g, b);
-            }
-        }
-    }
-
-    fn gp0_textured_rect_8x8(&mut self) {
-        // 3 words: color+cmd, vertex, texcoord+clut
-        let (pr, pg, pb) = Self::decode_color(self.gp0_buffer[0]);
-        let raw_tex = (self.gp0_buffer[0] >> 24) & 1 != 0;
-        let (x, y) = self.decode_vertex(self.gp0_buffer[1]);
-        let (u_base, v_base) = Self::decode_texcoord(self.gp0_buffer[2]);
-        let (clut_x, clut_y) = Self::decode_clut(self.gp0_buffer[2]);
-
-        if self.texture_disable {
-            for dy in 0..8 {
-                for dx in 0..8 {
-                    self.set_pixel(x + dx, y + dy, pr, pg, pb);
-                }
-            }
-            return;
-        }
-
-        let tp_x = self.texpage_x * 64;
-        let tp_y = self.texpage_y;
-        let tp_depth = self.tex_depth;
-
-        for dy in 0..8_i32 {
-            for dx in 0..8_i32 {
-                let u = u_base.wrapping_add(dx as u8);
-                let v = v_base.wrapping_add(dy as u8);
-                let (u, v) = self.apply_tex_window(u, v);
-                let (tr, tg, tb, transparent, stp) =
-                    self.sample_texture(u, v, tp_x, tp_y, tp_depth, clut_x, clut_y);
-                if transparent {
-                    continue;
-                }
-                let (fr, fg, fb) = if raw_tex {
-                    (tr, tg, tb)
-                } else {
-                    Self::modulate_color((tr, tg, tb), (pr, pg, pb))
-                };
-                self.set_pixel_ex(
-                    x + dx,
-                    y + dy,
-                    fr,
-                    fg,
-                    fb,
-                    self.prim_semi_transparent && stp,
-                );
-            }
-        }
-    }
-
-    fn gp0_mono_rect_16x16(&mut self) {
-        let (r, g, b) = Self::decode_color(self.gp0_buffer[0]);
-        let (x, y) = self.decode_vertex(self.gp0_buffer[1]);
-        for dy in 0..16 {
-            for dx in 0..16 {
-                self.set_pixel(x + dx, y + dy, r, g, b);
-            }
-        }
-    }
-
-    fn gp0_textured_rect_16x16(&mut self) {
-        // 3 words: color+cmd, vertex, texcoord+clut
-        let (pr, pg, pb) = Self::decode_color(self.gp0_buffer[0]);
-        let raw_tex = (self.gp0_buffer[0] >> 24) & 1 != 0;
-        let (x, y) = self.decode_vertex(self.gp0_buffer[1]);
-        let (u_base, v_base) = Self::decode_texcoord(self.gp0_buffer[2]);
-        let (clut_x, clut_y) = Self::decode_clut(self.gp0_buffer[2]);
-
-        if self.texture_disable {
-            for dy in 0..16 {
-                for dx in 0..16 {
-                    self.set_pixel(x + dx, y + dy, pr, pg, pb);
-                }
-            }
-            return;
-        }
-
-        let tp_x = self.texpage_x * 64;
-        let tp_y = self.texpage_y;
-        let tp_depth = self.tex_depth;
-
-        for dy in 0..16_i32 {
-            for dx in 0..16_i32 {
-                let u = u_base.wrapping_add(dx as u8);
-                let v = v_base.wrapping_add(dy as u8);
-                let (u, v) = self.apply_tex_window(u, v);
-                let (tr, tg, tb, transparent, stp) =
-                    self.sample_texture(u, v, tp_x, tp_y, tp_depth, clut_x, clut_y);
-                if transparent {
-                    continue;
-                }
-                let (fr, fg, fb) = if raw_tex {
-                    (tr, tg, tb)
-                } else {
-                    Self::modulate_color((tr, tg, tb), (pr, pg, pb))
-                };
-                self.set_pixel_ex(
-                    x + dx,
-                    y + dy,
-                    fr,
-                    fg,
-                    fb,
-                    self.prim_semi_transparent && stp,
-                );
-            }
-        }
-    }
-
     // ========================================================================
     // VRAM transfers
     // ========================================================================
@@ -1732,19 +725,22 @@ impl Gpu {
         let w = ((self.gp0_buffer[3] & 0xFFFF).wrapping_sub(1) & 0x3FF) + 1;
         let h = (((self.gp0_buffer[3] >> 16).wrapping_sub(1)) & 0x1FF) + 1;
 
+        // Each row is read into a line buffer before it is written back, so
+        // horizontally overlapping copies do not smear (rows are processed
+        // top to bottom, so vertical overlap does).
+        let mut row = [0u16; VRAM_WIDTH];
         for dy in 0..h {
+            let sy = ((src_y + dy) & 0x1FF) as usize;
+            let dy2 = ((dst_y + dy) & 0x1FF) as usize;
             for dx in 0..w {
-                let sx = (src_x + dx) & 0x3FF;
-                let sy = (src_y + dy) & 0x1FF;
-                let dx2 = (dst_x + dx) & 0x3FF;
-                let dy2 = (dst_y + dy) & 0x1FF;
-                let src_idx = (sy as usize) * VRAM_WIDTH + (sx as usize);
-                let dst_idx = (dy2 as usize) * VRAM_WIDTH + (dx2 as usize);
-                // Respect mask bit: skip destination pixels with bit 15 set
+                row[dx as usize] = self.vram[sy * VRAM_WIDTH + ((src_x + dx) & 0x3FF) as usize];
+            }
+            for dx in 0..w {
+                let dst_idx = dy2 * VRAM_WIDTH + ((dst_x + dx) & 0x3FF) as usize;
                 if self.check_mask_bit && (self.vram[dst_idx] & 0x8000 != 0) {
                     continue;
                 }
-                let mut pixel = self.vram[src_idx];
+                let mut pixel = row[dx as usize];
                 if self.set_mask_bit {
                     pixel |= 0x8000;
                 }
@@ -1773,6 +769,7 @@ impl Gpu {
         self.vram_read_cx.set(0);
         self.vram_read_cy.set(0);
         self.vram_read_active.set(true);
+        self.vram_read_pending.set(true);
         // Pre-load the first word into the latch
         self.advance_vram_read_latch();
     }
@@ -1889,9 +886,16 @@ impl Gpu {
                 self.display_24bit = val & (1 << 4) != 0;
                 self.interlace = val & (1 << 5) != 0;
             }
+            0x09 => self.texture_disable_allowed = val & 1 != 0,
             0x10..=0x1F => {
                 // Get GPU info
                 match val & 0xF {
+                    2 => self.gpu_read_latch.set(
+                        self.tex_window_mask_x as u32
+                            | (self.tex_window_mask_y as u32) << 5
+                            | (self.tex_window_offset_x as u32) << 10
+                            | (self.tex_window_offset_y as u32) << 15,
+                    ),
                     3 => self
                         .gpu_read_latch
                         .set(self.draw_area_left | (self.draw_area_top << 10)),
@@ -1943,10 +947,12 @@ impl Gpu {
         self.texpage_x = 0;
         self.texpage_y = 0;
         self.semi_transparency = SemiTransparency::Average;
-        self.tex_depth = TextureDepth::T4Bit;
+        self.tex_depth_bits = 0;
         self.dithering = false;
         self.draw_to_display = false;
         self.texture_disable = false;
+        self.rect_flip_x = false;
+        self.rect_flip_y = false;
     }
 
     /// Read GP0 (GPUREAD — VRAM data or GPU info).
@@ -1955,6 +961,9 @@ impl Gpu {
         if self.vram_read_active.get() {
             // Advance by one word (2 pixels) for the next DMA/CPU read
             self.advance_vram_read_latch();
+        } else {
+            // The last word of the transfer has been read
+            self.vram_read_pending.set(false);
         }
         latch
     }
@@ -2202,22 +1211,6 @@ fn pixel15_to_argb(pixel: u16) -> u32 {
     0xFF00_0000 | (r << 16) | (g << 8) | b
 }
 
-/// Cross product for triangle rasterization.
-fn cross(a: (i32, i32), b: (i32, i32), c: (i32, i32)) -> i32 {
-    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
-}
-
-/// Check whether all three triangle vertices are within the PS1's drawable range.
-/// The hardware skips ("culls") triangles whose bounding box exceeds 1023 pixels
-/// in either dimension, preventing runaway rasterization from corrupted geometry.
-fn primitive_in_range(v0: (i32, i32), v1: (i32, i32), v2: (i32, i32)) -> bool {
-    let min_x = v0.0.min(v1.0).min(v2.0);
-    let max_x = v0.0.max(v1.0).max(v2.0);
-    let min_y = v0.1.min(v1.1).min(v2.1);
-    let max_y = v0.1.max(v1.1).max(v2.1);
-    (max_x - min_x) <= 1023 && (max_y - min_y) <= 511
-}
-
 /// PS1 dithering — 4×4 Bayer matrix applied to 8-bit colour before truncation
 /// to 5-bit (via rgb_to_15bit). Offsets are in the range [-4, +3].
 /// Source: Nocash PSX-SPX "Dither" section.
@@ -2227,18 +1220,6 @@ const DITHER_TABLE: [[i8; 4]; 4] = [
     [-3, 1, -4, 0],
     [3, -1, 2, -2],
 ];
-
-/// Apply the PS1 4×4 dither matrix to an RGB888 pixel and return the dithered result.
-/// The dithered values are clamped to [0, 255] before the caller converts to 15-bit.
-fn apply_dither(x: i32, y: i32, r: u8, g: u8, b: u8) -> (u8, u8, u8) {
-    let offset = DITHER_TABLE[(y & 3) as usize][(x & 3) as usize] as i16;
-    let clamp = |v: i16| v.clamp(0, 255) as u8;
-    (
-        clamp(r as i16 + offset),
-        clamp(g as i16 + offset),
-        clamp(b as i16 + offset),
-    )
-}
 
 /// Apply PS1 semi-transparency blending to a pixel.
 /// mode: 0=B/2+F/2, 1=B+F, 2=B-F, 3=B+F/4
@@ -2284,13 +1265,14 @@ fn gp0_command_length(cmd: u8) -> u32 {
         0x34..=0x37 => 9,  // Shaded textured triangle
         0x38..=0x3B => 8,  // Shaded quad
         0x3C..=0x3F => 12, // Shaded textured quad
-        0x40..=0x43 => 3,  // Monochrome line
-        0x48..=0x4B => 3,  // Monochrome polyline (minimum)
-        0x50..=0x53 => 4,  // Shaded line
-        0x58..=0x5B => 4,  // Shaded polyline (minimum)
+        0x40..=0x47 => 3,  // Monochrome line
+        0x48..=0x4F => 3,  // Monochrome polyline (minimum)
+        0x50..=0x57 => 4,  // Shaded line
+        0x58..=0x5F => 4,  // Shaded polyline (minimum)
         0x60..=0x63 => 3,  // Variable-size mono rect
         0x64..=0x67 => 4,  // Variable-size textured rect
         0x68..=0x6B => 2,  // 1x1 mono rect
+        0x6C..=0x6F => 3,  // 1x1 textured rect
         0x70..=0x73 => 2,  // 8x8 mono rect
         0x74..=0x77 => 3,  // 8x8 textured rect
         0x78..=0x7B => 2,  // 16x16 mono rect
@@ -2369,7 +1351,7 @@ impl Gpu {
             draw_offset_y: self.draw_offset_y,
             texpage_x: self.texpage_x,
             texpage_y: self.texpage_y,
-            tex_depth_str: format!("{:?}", self.tex_depth),
+            tex_depth_str: format!("{:?}", self.tex_depth()),
             semi_transparency_str: format!("{:?}", self.semi_transparency),
             dithering: self.dithering,
             set_mask_bit: self.set_mask_bit,
@@ -2453,7 +1435,16 @@ mod tests {
         // Draw with Add semi-transparency: src = pure red (R=31 in 15-bit → 0x001F)
         gpu.semi_transparency = SemiTransparency::Add;
         gpu.prim_semi_transparent = true;
-        gpu.set_pixel(0, 0, 0xF8, 0, 0); // R=248 → 5-bit R=31
+        gpu.plot(
+            0,
+            0,
+            [0xF8, 0, 0],
+            None,
+            raster::PixelMode {
+                semi: true,
+                dither: false,
+            },
+        ); // R=248 → 5-bit R=31
 
         // Expected: bg(0x7C00) + src(0x001F) = 0x7C1F (blue + red = purple)
         assert_eq!(gpu.vram[0], 0x7C1F, "Add blend should sum channels");
@@ -2469,7 +1460,16 @@ mod tests {
         // Draw with Average mode: src = full white (0x7FFF)
         gpu.semi_transparency = SemiTransparency::Average;
         gpu.prim_semi_transparent = true;
-        gpu.set_pixel(100, 0, 0xF8, 0xF8, 0xF8); // near-white (R=G=B=31 after 5-bit)
+        gpu.plot(
+            100,
+            0,
+            [0xF8, 0xF8, 0xF8],
+            None,
+            raster::PixelMode {
+                semi: true,
+                dither: false,
+            },
+        ); // near-white (R=G=B=31 after 5-bit)
 
         // Average(0x7FFF, 0x7FFF) = 0x7FFF (all channels stay at max)
         assert_eq!(
@@ -2547,7 +1547,7 @@ mod tests {
     }
 
     #[test]
-    fn test_gpu_set_pixel_respects_draw_area() {
+    fn test_gpu_line_respects_draw_area() {
         let mut gpu = Gpu::new();
         gpu.draw_area_left = 10;
         gpu.draw_area_right = 20;
@@ -2555,21 +1555,15 @@ mod tests {
         gpu.draw_area_bottom = 20;
         gpu.prim_semi_transparent = false;
 
-        // Pixel outside draw area should not be written
-        gpu.set_pixel(5, 5, 255, 0, 0);
-        assert_eq!(
-            gpu.vram[5 * VRAM_WIDTH + 5],
-            0,
-            "pixel outside draw area should not be written"
-        );
-
-        // Pixel inside draw area should be written
-        gpu.set_pixel(15, 15, 255, 0, 0);
-        assert_ne!(
-            gpu.vram[15 * VRAM_WIDTH + 15],
-            0,
-            "pixel inside draw area should be written"
-        );
+        // Horizontal line y=15 from x=0..30: only x in 10..=20 is written
+        gpu.gp0_write(0x4000_00FF);
+        gpu.gp0_write(15 << 16);
+        gpu.gp0_write((15 << 16) | 30);
+        let row = 15 * VRAM_WIDTH;
+        assert_eq!(gpu.vram[row + 5], 0, "outside draw area");
+        assert_eq!(gpu.vram[row + 25], 0, "outside draw area");
+        assert_eq!(gpu.vram[row + 15] & 0x1F, 31, "inside draw area");
+        assert_eq!(gpu.vram[5 * VRAM_WIDTH + 5], 0);
     }
 
     #[test]
@@ -2659,82 +1653,127 @@ mod tests {
         assert_eq!(argb, 0xFF00_0000, "0x0000 should produce opaque black");
     }
 
+    fn send(gpu: &mut Gpu, words: &[u32]) {
+        for &w in words {
+            gpu.gp0_write(w);
+        }
+    }
+
+    fn full_draw_area(gpu: &mut Gpu) {
+        send(gpu, &[0xE300_0000, 0xE400_0000 | 1023 | (511 << 10)]);
+    }
+
     #[test]
     fn test_large_triangle_culled() {
         let mut gpu = make_gpu();
-
-        // Triangle spanning > 1023 pixels wide — should be silently discarded
-        let v0 = (0, 0);
-        let v1 = (1024, 0);
-        let v2 = (512, 100);
-        gpu.draw_flat_triangle(v0, v1, v2, 255, 0, 0);
-
-        // Nothing should have been written to VRAM (the triangle was culled)
-        let any_written = gpu.vram[..1024].iter().any(|&p| p != 0);
-        assert!(
-            !any_written,
-            "oversized triangle (> 1023px wide) should be culled"
-        );
+        full_draw_area(&mut gpu);
+        // Triangle 1024 pixels wide: discarded by the hardware.
+        send(&mut gpu, &[0x2000_00FF, 0, 1024, 512 | (100 << 16)]);
+        assert!(gpu.vram.iter().all(|&p| p == 0));
     }
 
     #[test]
     fn test_normal_triangle_not_culled() {
         let mut gpu = make_gpu();
-
-        // Triangle within 1023 px — should be drawn
-        let v0 = (10, 10);
-        let v1 = (110, 10);
-        let v2 = (60, 60);
-        gpu.draw_flat_triangle(v0, v1, v2, 255, 0, 0);
-
-        // At least the centroid should be written
-        let centroid_x = 60;
-        let centroid_y = 26;
-        let p = gpu.vram[centroid_y * VRAM_WIDTH + centroid_x];
-        assert_ne!(p, 0, "centroid of a valid triangle should be drawn");
+        full_draw_area(&mut gpu);
+        send(
+            &mut gpu,
+            &[
+                0x2000_00FF,
+                10 | (10 << 16),
+                110 | (10 << 16),
+                60 | (60 << 16),
+            ],
+        );
+        assert_eq!(gpu.vram[26 * VRAM_WIDTH + 60], 0x001F);
     }
 
     #[test]
-    fn test_primitive_in_range_pass() {
-        assert!(primitive_in_range((0, 0), (1023, 0), (511, 511)));
+    fn test_triangle_fill_rule_excludes_right_and_bottom() {
+        let mut gpu = make_gpu();
+        full_draw_area(&mut gpu);
+        // Quad 0,0 - 4,4 as two triangles: exactly 4x4 pixels.
+        send(&mut gpu, &[0x2800_FFFF, 0, 4, 4 << 16, 4 | (4 << 16)]);
+        let drawn: usize = (0..6)
+            .flat_map(|y| (0..6).map(move |x| (x, y)))
+            .filter(|&(x, y)| gpu.vram[y * VRAM_WIDTH + x] != 0)
+            .count();
+        assert_eq!(drawn, 16);
+        assert_eq!(gpu.vram[3 * VRAM_WIDTH + 3], 0x03FF);
+        assert_eq!(gpu.vram[4 * VRAM_WIDTH + 3], 0);
     }
 
     #[test]
-    fn test_primitive_in_range_fail_wide() {
-        // Width = 1024 → rejected
-        assert!(!primitive_in_range((0, 0), (1024, 0), (512, 10)));
+    fn test_gouraud_interpolation_fixed_point() {
+        let mut gpu = make_gpu();
+        full_draw_area(&mut gpu);
+        // 1-pixel-high strip from red to green over 9 pixels (as Jakub's
+        // uv-interpolation test): x = 4 is the midpoint.
+        let (x, y, w) = (0u32, 0u32, 8u32);
+        send(
+            &mut gpu,
+            &[
+                0x3800_00FF,
+                x | (y << 16),
+                0x0000_FF00,
+                (x + w) | (y << 16),
+                0x0000_00FF,
+                x | ((y + 1) << 16),
+                0x0000_FF00,
+                (x + w) | ((y + 1) << 16),
+            ],
+        );
+        // (255 - 255 * 4 / 8) = 127.5 -> 128 after the +0.5 rounding.
+        assert_eq!(gpu.vram[4] & 0x1F, 128 >> 3);
+        assert_eq!(gpu.vram[0], 0x001F);
+        assert_eq!(gpu.vram[8], 0, "right edge excluded");
     }
 
-    #[test]
-    fn test_primitive_in_range_fail_tall() {
-        // Height = 512 → rejected
-        assert!(!primitive_in_range((0, 0), (10, 512), (5, 256)));
+    fn dithered_red(x: i32, y: i32, r: i32) -> u16 {
+        let mut gpu = Gpu::new();
+        let mode = raster::PixelMode {
+            semi: false,
+            dither: true,
+        };
+        gpu.plot(x, y, [r, 0, 0], None, mode);
+        gpu.vram[y as usize * VRAM_WIDTH + x as usize] & 0x1F
     }
 
     #[test]
     fn test_dithering_shifts_channel_values() {
-        // The dither offset at (0,0) is -4 from the DITHER_TABLE.
-        // Starting with R=100, dithered value should be 96.
-        let (r, g, b) = apply_dither(0, 0, 100, 100, 100);
-        assert_eq!(r, 96, "dither at (0,0) should subtract 4");
-        assert_eq!(g, 96);
-        assert_eq!(b, 96);
+        // Offset at (0,0) is -4: 104 -> 100 -> 5-bit 12 (13 undithered).
+        assert_eq!(dithered_red(0, 0, 104), 12);
     }
 
     #[test]
     fn test_dithering_clamps_at_zero() {
-        // Dither offset -4 applied to colour value 2 must clamp to 0, not underflow.
-        let (r, _, _) = apply_dither(0, 0, 2, 0, 0);
-        assert_eq!(r, 0, "dithered value below 0 should clamp to 0");
+        assert_eq!(dithered_red(0, 0, 2), 0);
     }
 
     #[test]
     fn test_dithering_clamps_at_255() {
-        // Dither offset +3 applied to 255 must stay at 255.
-        // Table[1][0] = 2, Table[0][1] = 0, Table[0][3] = 1, Table[1][2] = 3
-        // Use (x=2, y=1) → offset = 3
-        let (r, _, _) = apply_dither(2, 1, 255, 0, 0);
-        assert_eq!(r, 255, "dithered value above 255 should clamp to 255");
+        // (x=2, y=1) has offset +3.
+        assert_eq!(dithered_red(2, 1, 255), 31);
+    }
+
+    #[test]
+    fn test_line_endpoints_and_dither() {
+        let mut gpu = make_gpu();
+        // Diagonal (0,0)-(3,3): k=3, four pixels on the diagonal
+        gpu.gp0_write(0x4000_00F8);
+        gpu.gp0_write(0);
+        gpu.gp0_write((3 << 16) | 3);
+        for i in 0..4 {
+            assert_eq!(gpu.vram[i * VRAM_WIDTH + i] & 0x1F, 31, "pixel {i}");
+        }
+        assert_eq!(gpu.vram[4 * VRAM_WIDTH + 4], 0);
+        // Flat lines are dithered when dithering is on
+        gpu.dithering = true;
+        gpu.gp0_write(0x4000_0068); // R=104
+        gpu.gp0_write(10 << 16);
+        gpu.gp0_write((10 << 16) | 1);
+        // (0,10) has offset -3: 104 -> 101 -> 12 (13 undithered)
+        assert_eq!(gpu.vram[10 * VRAM_WIDTH] & 0x1F, 12);
     }
 
     #[test]
@@ -2845,42 +1884,20 @@ mod tests {
     }
 
     #[test]
-    fn test_texel_stp_controls_semi_transparency() {
+    fn test_texel_clut_lookup() {
         let mut gpu = make_gpu();
-
-        // Build a 1×1 CLUT at VRAM (0, 0):
-        // CLUT[0] = 0x0000 (transparent)
-        // CLUT[1] = 0x8000 | 0x001F = 0x801F (red + STP bit)
-        gpu.vram[0] = 0x0000; // CLUT entry 0
-        gpu.vram[1] = 0x801F; // CLUT entry 1 — red with STP
-
-        // Write a 4-bit texture at (0, 256): index=1 at (u=0, v=0)
-        // 4-bit: one 16-bit word covers 4 texels; index for u=0 is bits[3:0]
-        gpu.vram[256 * VRAM_WIDTH] = 0x0001; // texel 0 = index 1
-
-        // Set up texpage at (0, 0) for 4-bit texture
-        gpu.texpage_x = 0;
-        gpu.texpage_y = 256;
-        gpu.tex_depth = TextureDepth::T4Bit;
-
-        // prim_semi_transparent = true, background = blue (0x7C00)
-        gpu.vram[0] = 0x7C00; // Overwrite CLUT[0] with blue background first
-                              // Actually we need to keep CLUT at a different location. Let's use CLUT at y=1.
-                              // CLUT[0] = 0x0000, CLUT[1] = 0x801F at y=1, x=0..1
-        gpu.vram[VRAM_WIDTH] = 0x0000; // CLUT entry 0
-        gpu.vram[VRAM_WIDTH + 1] = 0x801F; // CLUT entry 1 — red+STP
-
-        // Set background pixel at (0, 0) = blue
-        gpu.vram[0] = 0x7C00; // pure blue
-
-        // Sample the texture: u=0, v=0, texpage=(0,256), CLUT at (0,1)
-        let (r, g, b, transparent, stp) =
-            gpu.sample_texture(0, 0, 0, 256, TextureDepth::T4Bit, 0, 1);
-        assert!(!transparent, "index=1 should not be transparent");
-        assert!(stp, "texel with STP bit in CLUT entry should set stp=true");
-        assert!(r > 0, "red channel should be non-zero");
-        assert_eq!(g, 0, "green should be 0 for red texel");
-        assert_eq!(b, 0, "blue should be 0 for red texel");
+        gpu.vram[VRAM_WIDTH + 1] = 0x801F; // CLUT entry 1 at (0, 1)
+        gpu.vram[256 * VRAM_WIDTH] = 0x0001; // 4-bit texel 0 = index 1
+        let tex = raster::TexSource {
+            page_x: 0,
+            page_y: 256,
+            depth: TextureDepth::T4Bit,
+            clut_x: 0,
+            clut_y: 1,
+            raw: false,
+        };
+        assert_eq!(gpu.fetch_texel(0, 0, &tex), 0x801F);
+        assert_eq!(gpu.fetch_texel(1, 0, &tex), gpu.vram[VRAM_WIDTH]);
     }
 
     #[test]
