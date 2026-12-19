@@ -2,6 +2,16 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.39-20](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-20) - 2026-12-19
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-20 -->
+
+### What's Changed
+#### Bug fixes
+* Smooth audio when emulation runs slower than real time by @Hexagon in https://github.com/Hexagon/hemulator/pull/787
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-19...v0.0.39-20
+
 ## [v0.0.39-19](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-19) - 2026-12-19
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.39-19 -->
