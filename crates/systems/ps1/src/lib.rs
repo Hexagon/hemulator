@@ -8,7 +8,7 @@
 //! - **BIOS**: 512 KB ROM
 //! - **CD-ROM**: 2x speed CD drive
 //! - **GTE**: Geometry Transform Engine (COP2) — hardware 3D math
-//! - **MDEC**: Motion Decoder (for FMV playback)
+//! - **MDEC**: Macroblock decoder (FMV pictures), DMA0/DMA1
 //!
 //! ## Memory Map (Physical)
 //! | Address Range       | Size   | Description          |
@@ -32,6 +32,7 @@ mod dma;
 pub mod exe;
 pub mod gpu;
 mod irq;
+pub mod mdec;
 pub mod memcard;
 pub mod pad;
 pub mod sio;

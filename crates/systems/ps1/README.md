@@ -67,6 +67,9 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
   - Full FLAG register overflow/saturation tracking
 - ✅ **SPU** — 24 ADPCM voices, Gaussian interpolation, ADSR and volume sweeps, pitch
   modulation, noise, reverb, capture buffers, IRQ, FIFO/DMA transfers, CD audio input
+- ✅ **MDEC** — macroblock decoder (`mdec.rs`): RLE, quant/scale tables, IDCT, 4/8/15/24-bit
+  output, DMA0/DMA1 driven by the MDEC data requests, DMA1 16x16 re-ordering; verified
+  against JaCzekanski mdec tests (4-bit exact, 8/15-bit within one step, frame and movie)
 - ✅ **CD audio** — CD-DA and XA-ADPCM (`xa.rs`: 4/8-bit, mono/stereo, 37.8/18.9 kHz,
   25-point zigzag resampling) through the CD volume matrix and mute bits
 - ✅ **Debugger** — Full `Debugger` trait implementation via `crates/systems/ps1/src/debugger.rs`:
@@ -90,7 +93,6 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
 ### What's Missing
 
 - ⏳ **Save States** — Serialization stubs present but not implemented
-- ⏳ **MDEC** — Motion Decoder (FMV) stubbed
 - ⏳ **GPU Lines** — Polylines and Gouraud-shaded lines incomplete
 - ⏳ **Game Compatibility** — No commercial disc verified yet
 
@@ -136,6 +138,7 @@ crates/systems/ps1/
 │   ├── debugger.rs  # Debugger trait: CPU state, memory regions, disassembly, breakpoints, tracing
 │   ├── gpu.rs       # GPU state machine (GP0/GP1), VRAM, renderer, inspector data
 │   ├── spu/         # SPU: voices, envelopes, reverb, transfers (mod.rs) + tables.rs
+│   ├── mdec.rs      # MDEC macroblock decoder (FMV)
 │   └── xa.rs        # XA-ADPCM decoder and 44.1 kHz zigzag resampler
 ├── tests/
 │   └── testexe_harness.rs  # Runs external test EXEs (PS1_TESTEXE=...)
@@ -226,7 +229,7 @@ Open the **Inspector** dock (View → Inspector) when a PS1 game is loaded to se
 
 - **Audio gaps** — XA emphasis and the CD "sound map" (ADPCM from RAM) are not implemented
 - **No save states** — State serialization is stubbed
-- **No MDEC** — Full-motion video sequences will not play
+- **MDEC timing** — decoding is instant; FIFO sizes and decode time are not modelled
 
 See the [User Manual](https://hemulator.56k.guru/user/systems.html#ps1-sony-playstation) for user-facing notes.
 
@@ -266,6 +269,8 @@ See the [User Manual](https://hemulator.56k.guru/user/systems.html#ps1-sony-play
 - **JaCzekanski ps1-tests** (MIT, hardware logs `psx.log` and VRAM dumps): <https://github.com/JaCzekanski/ps1-tests>
 - **PSX-SPX CPU specifications** (load delay, COP0, exceptions): <https://psx-spx.consoledev.net/cpuspecifications/>
 - **PSX-SPX Controllers and Memory Cards** (SIO0 ports, pad/DualShock and card protocols): <https://psx-spx.consoledev.net/controllersandmemorycards/>
+- **PSX-SPX Macroblock Decoder (MDEC)**: <https://psx-spx.consoledev.net/macroblockdecodermdec/>
+- **PSX-SPX Sound Processing Unit** (SPU, reverb, XA-ADPCM): <https://psx-spx.consoledev.net/soundprocessingunitspu/>
 - **PSX-SPX CD-ROM drive** (registers, commands, response timing): <https://psx-spx.consoledev.net/cdromdrive/>
 - **ECMA-130** (CD-ROM sector format, EDC/ECC) and **ECMA-119** (ISO 9660), used by `emu_core::optical`
 - **PSX-SPX PS-X EXE format**: <https://psx-spx.consoledev.net/cdromdrive/#filenameexe-general-purpose-executable>

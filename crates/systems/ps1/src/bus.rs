@@ -4,6 +4,7 @@ use crate::cdrom::CdRom;
 use crate::dma::{Dma, DmaChannel};
 use crate::gpu::Gpu;
 use crate::irq::*;
+use crate::mdec::Mdec;
 use crate::sio::Sio0;
 use crate::spu::Spu;
 use crate::timers::{RootCounters, VideoTicks};
@@ -25,6 +26,7 @@ pub struct Ps1Bus {
     pub gpu: Gpu,
     /// SPU
     pub spu: Spu,
+    pub mdec: Mdec,
     /// DMA controller
     pub(crate) dma: Dma,
     /// Interrupt controller
@@ -53,6 +55,9 @@ pub struct Ps1Bus {
     /// completes, per channel. The data moves at once; the CPU keeps running
     /// between blocks and sees the channel busy until then.
     dma_busy: [u32; 7],
+    /// MDEC channels (0 = in, 1 = out) waiting on the MDEC's data request:
+    /// (current address, words left).
+    mdec_dma: [Option<(u32, u32)>; 2],
     /// CPU cycles not yet applied to the peripherals (see [`Ps1Bus::sync`])
     pub(crate) pending_cycles: u32,
     /// VBlank started since the frame loop last checked
@@ -87,12 +92,14 @@ impl Ps1Bus {
             scratchpad: vec![0; SCRATCHPAD_SIZE],
             gpu: Gpu::new(),
             spu: Spu::new(),
+            mdec: Mdec::new(),
             dma: Dma::new(),
             irq: InterruptController::new(),
             timers: RootCounters::new(),
             spu_cycles: 0,
             dma_stall: 0,
             dma_busy: [0; 7],
+            mdec_dma: [None; 2],
             pending_cycles: 0,
             frame_done: false,
             bios_loaded: false,
@@ -110,12 +117,14 @@ impl Ps1Bus {
         self.scratchpad.fill(0);
         self.gpu.reset();
         self.spu.reset();
+        self.mdec.reset();
         self.dma.reset();
         self.irq.reset();
         self.timers.reset();
         self.spu_cycles = 0;
         self.dma_stall = 0;
         self.dma_busy = [0; 7];
+        self.mdec_dma = [None; 2];
         self.pending_cycles = 0;
         self.frame_done = false;
         self.cdrom.reset(); // keeps the disc
@@ -317,9 +326,9 @@ impl Ps1Bus {
             0x1F80_1810 => self.gpu.gpuread(),
             0x1F80_1814 => self.gpu.gpustat(),
 
-            // MDEC (Motion Decoder) — stub
-            0x1F80_1820 => 0,           // MDEC data/response
-            0x1F80_1824 => 0x8000_0000, // MDEC status: ready, no DMA
+            // MDEC (Motion Decoder)
+            0x1F80_1820 => self.mdec.read_data(),
+            0x1F80_1824 => self.mdec.status(),
 
             // Timer registers
             0x1F80_1100..=0x1F80_112F => self.timers.read(addr - 0x1F80_1100) as u32,
@@ -402,6 +411,10 @@ impl Ps1Bus {
                         4 => self.dma.channels[ch].block_control = val,
                         8 => {
                             self.dma.channels[ch].control = val;
+                            if ch < 2 && val & (1 << 24) == 0 {
+                                // Stopping an MDEC channel drops its request.
+                                self.mdec_dma[ch] = None;
+                            }
                             if self.dma.channels[ch].active() && self.dma.channel_enabled(ch) {
                                 self.execute_dma(ch);
                             }
@@ -422,9 +435,12 @@ impl Ps1Bus {
             0x1F80_1810 => self.gpu.gp0_write(val),
             0x1F80_1814 => self.gpu.gp1_write(val),
 
-            // MDEC (Motion Decoder) — stub
-            0x1F80_1820 => {} // MDEC command/parameter
-            0x1F80_1824 => {} // MDEC control/reset
+            // MDEC (Motion Decoder)
+            0x1F80_1820 => {
+                self.mdec.write_command(val);
+                self.service_mdec_dma();
+            }
+            0x1F80_1824 => self.mdec.write_control(val),
 
             // Timer registers (word access)
             0x1F80_1100..=0x1F80_112F => self.timers.write(addr - 0x1F80_1100, val as u16),
@@ -458,6 +474,27 @@ impl Ps1Bus {
 
     pub(crate) fn execute_dma(&mut self, ch: usize) {
         let channel = self.dma.channels[ch].clone();
+        if ch < 2 {
+            // MDEC in/out move data while the MDEC requests it, so DMA0 and
+            // DMA1 can be started in either order.
+            let words = match channel.sync_mode() {
+                0 => match channel.block_control & 0xFFFF {
+                    0 => 0x10000,
+                    n => n,
+                },
+                _ => {
+                    // A block count of 0 runs until stopped (as 0x10000).
+                    let blocks = match (channel.block_control >> 16) & 0xFFFF {
+                        0 => 0x10000,
+                        n => n,
+                    };
+                    (channel.block_control & 0xFFFF) * blocks
+                }
+            };
+            self.mdec_dma[ch] = Some((channel.base & 0x1F_FFFC, words));
+            self.service_mdec_dma();
+            return;
+        }
         let words = match channel.sync_mode() {
             0 | 1 => self.dma_block_transfer(ch, &channel),
             2 => self.dma_linked_list(ch, &channel),
@@ -474,6 +511,70 @@ impl Ps1Bus {
         // The CPU is held off the bus while the DMA runs (about one cycle per word).
         self.dma_stall += words;
         self.finish_dma(ch);
+    }
+
+    /// Move words for pending MDEC DMA channels while the MDEC accepts or
+    /// provides data; complete a channel when its count is done.
+    fn service_mdec_dma(&mut self) {
+        loop {
+            let mut moved = false;
+            if let Some((addr, left)) = self.mdec_dma[0] {
+                let mut addr = addr;
+                let mut left = left;
+                while left > 0 && self.mdec.wants_input() {
+                    let w = self.ram_word(addr);
+                    self.mdec.dma_write(w);
+                    addr = addr.wrapping_add(4) & 0x1F_FFFC;
+                    left -= 1;
+                    moved = true;
+                    self.dma_stall += 1;
+                }
+                if left == 0 {
+                    self.mdec_dma[0] = None;
+                    self.dma.channels[0].base = addr;
+                    self.finish_dma(0);
+                } else {
+                    self.mdec_dma[0] = Some((addr, left));
+                }
+            }
+            if let Some((addr, left)) = self.mdec_dma[1] {
+                let mut addr = addr;
+                let mut left = left;
+                while left > 0 && self.mdec.output_words() > 0 {
+                    let w = self.mdec.dma_read();
+                    self.set_ram_word(addr, w);
+                    addr = addr.wrapping_add(4) & 0x1F_FFFC;
+                    left -= 1;
+                    moved = true;
+                    self.dma_stall += 1;
+                }
+                if left == 0 {
+                    self.mdec_dma[1] = None;
+                    self.dma.channels[1].base = addr;
+                    self.finish_dma(1);
+                } else {
+                    self.mdec_dma[1] = Some((addr, left));
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+    }
+
+    fn ram_word(&self, addr: u32) -> u32 {
+        let a = (addr & 0x1F_FFFC) as usize;
+        u32::from_le_bytes([
+            self.ram[a],
+            self.ram[a + 1],
+            self.ram[a + 2],
+            self.ram[a + 3],
+        ])
+    }
+
+    fn set_ram_word(&mut self, addr: u32, val: u32) {
+        let a = (addr & 0x1F_FFFC) as usize;
+        self.ram[a..a + 4].copy_from_slice(&val.to_le_bytes());
     }
 
     fn finish_dma(&mut self, ch: usize) {
