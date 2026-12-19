@@ -2,6 +2,28 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.39-18](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-18) - 2026-12-19
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-18 -->
+
+### What's Changed
+#### New features
+* PS1: PS-X EXE side-loading, debug TTY, CPU load delay fixes and test harness by @Hexagon in https://github.com/Hexagon/hemulator/pull/769
+* PS1: cycle timing for timers, video, CPU cache and memory; BIOS boots to the logo by @Hexagon in https://github.com/Hexagon/hemulator/pull/770
+* PS1: CD-ROM controller and CUE/BIN/ISO disc support by @Hexagon in https://github.com/Hexagon/hemulator/pull/771
+* PS1: controllers (digital pad, DualShock) and memory cards by @Hexagon in https://github.com/Hexagon/hemulator/pull/772
+#### Dependency updates
+* chore(deps): update actions/checkout action to v7 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/751
+#### Other changes
+* PS1: complete SPU and CD audio (CD-DA, XA-ADPCM) by @Hexagon in https://github.com/Hexagon/hemulator/pull/773
+* PS1: MDEC video decoder (FMV) with DMA by @Hexagon in https://github.com/Hexagon/hemulator/pull/774
+* PS1: hardware-exact GPU rasterizer (P7) by @Hexagon in https://github.com/Hexagon/hemulator/pull/775
+* PS1: save states (P8) by @Hexagon in https://github.com/Hexagon/hemulator/pull/776
+* PS1: DMA and GPU timing (P9) by @Hexagon in https://github.com/Hexagon/hemulator/pull/777
+* PS1: CPU write queue (P10) by @Hexagon in https://github.com/Hexagon/hemulator/pull/778
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-17...v0.0.39-18
+
 ## [v0.0.39-17](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-17) - 2026-12-18
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.39-17 -->
