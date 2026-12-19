@@ -429,12 +429,36 @@ impl System for N64System {
             // Execute CPU until we reach the cycles for this scanline
             while self.current_cycles < target_cycles {
                 let pc_before = self.cpu.cpu.pc as u32;
-                let cycles = self.cpu.step();
+                let tracing = self.instruction_tracer.is_enabled();
+                // A block of instructions stops at the instruction that
+                // reaches the next RCP catch-up or the end of the scanline,
+                // so everything below happens at the same instruction as
+                // with single steps.
+                let budget =
+                    (target_cycles - self.current_cycles).min(self.cpu.bus().cycles_until_sync());
+                // The MI line reaches IP2 only after the next instruction
+                // (see below); a block may start only once it has.
+                let ip2_stale = (self.cpu.bus().mi().get_pending_interrupts() != 0)
+                    != (self.cpu.cpu.cop0.cause & (1 << 10) != 0);
+                let block = if tracing || ip2_stale {
+                    None
+                } else {
+                    self.cpu.cpu.run_block(budget)
+                };
+                let cycles = match block {
+                    Some(cycles) => {
+                        self.cpu.bus_mut().sync_if_due();
+                        cycles
+                    }
+                    None => {
+                        let cycles = self.cpu.step();
+                        // RSP/RDP, PI, SI and AI catch up in batches (and
+                        // before any CPU I/O access, see N64Bus::add_cycles).
+                        self.cpu.bus_mut().add_cycles(cycles);
+                        cycles
+                    }
+                };
                 self.current_cycles += cycles;
-
-                // RSP/RDP, PI, SI and AI catch up in batches (and before any
-                // CPU I/O access, see N64Bus::add_cycles).
-                self.cpu.bus_mut().add_cycles(cycles);
 
                 // Propagate MI interrupts to CPU IP2 after every step.
                 // Bus operations (RSP task, RDP display list) can set MI interrupts
@@ -443,7 +467,7 @@ impl System for N64System {
                 self.cpu.cpu.set_interrupt_line(2, pending != 0);
 
                 // Record instruction in tracer if enabled
-                if self.instruction_tracer.is_enabled() {
+                if tracing {
                     if let Some(instruction) = self.disassemble_instruction(pc_before) {
                         let cpu_state = self.get_cpu_state();
                         self.instruction_tracer.trace(instruction, cpu_state);

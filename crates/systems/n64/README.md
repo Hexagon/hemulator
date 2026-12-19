@@ -222,6 +222,11 @@ Interpreter optimisations (no accuracy trade-off, n64-systemtest stays 3721/3721
   - Verified bit-identical against the interpreter: Donkey Kong 64 (1500 frames) and all 408 krom test ROMs (RDRAM hash after 120 frames).
   - `HEMU_N64_RSP_JIT=0` uses the block engine only, `HEMU_N64_RSP_INTERP=1` the plain interpreter (for comparisons).
 
+- **VR4300 block engine** (`emu_core::cpu_vr4300::block`): cached kernel code (KSEG0) runs as blocks of up to 32 instructions, continuing past not-taken conditional branches. A block runs only while no interrupt is ready and stops at a time budget (VI line, RCP sync, Count = Compare), after any access to an RCP/PI register, and at COP0/CACHE/exceptions; Count and Random are advanced in bulk with the same result as single steps. Blocks are revalidated through per-line instruction-cache stamps.
+- **VR4300 recompiler** (`emu_core::cpu_vr4300::jit`, feature `vr4300-jit`, x86-64 and AArch64 hosts, Cranelift): blocks that run 16 times are compiled on a background thread; until the code is ready the block engine runs them, so results do not depend on compile timing. Integer ALU, branches/jumps and loads/stores that hit the data cache in KSEG0 are native; everything else (multiply/divide, COP0/COP1, uncached and I/O accesses) calls the interpreter's implementation. Code is cached by block content.
+  - Verified bit-identical against the interpreter: Donkey Kong 64 (1500 frames), all krom test ROMs (RDRAM hash after 120 frames) and n64-systemtest 3721/3721 in every mode.
+  - `HEMU_N64_CPU_JIT=0` uses the block engine only, `HEMU_N64_CPU_INTERP=1` the plain interpreter.
+
 - **Threaded RDP** (see Renderer Architecture): rasterizing moves off the emulation thread.
 
 Donkey Kong 64 intro, 1200 frames headless (`n64_headless`), release build, 4-core host:
@@ -233,7 +238,7 @@ Donkey Kong 64 intro, 1200 frames headless (`n64_headless`), release build, 4-co
 | 2 RDP threads | 82.3 |
 | 3 RDP threads | 82.9 |
 
-With 2+ workers the emulation thread waits for the RDP only ~2 % of the time; the remaining cost is the CPU and RSP interpreters, so a CPU recompiler is the next big step (see TODO.md).
+With 2+ workers the emulation thread waits for the RDP only ~2 % of the time; the remaining cost is the CPU and RSP. (Table measured before the recompilers; see below for the CPU recompiler's effect.)
 
 ## Known Limitations
 
@@ -242,12 +247,12 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#n64-nintendo-64) 
 **Main limitations preventing full game compatibility**:
 1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); RCP components are not cycle-accurate
 2. **Accessories** - only the Controller Pak; no Rumble Pak / Transfer Pak, and only controller 1 has a pak
-3. **Speed** - CPU and RSP are interpreters; Donkey Kong 64's intro runs at ~80 fps headless on a 4-core host, heavier scenes and slower hosts may drop below full speed (the GUI then runs slower than real time but presents every frame)
+3. **Speed** - CPU and RSP recompilers still call the interpreter for FPU, vector unit and multiply/divide; Donkey Kong 64's intro runs at ~80 fps headless on a 4-core host, heavier scenes and slower hosts may drop below full speed (the GUI then runs slower than real time but presents every frame)
 
 ## Future Development
 
 ### Critical for Commercial Games
-1. **Performance** - vector unit in the RSP recompiler (SIMD), then a VR4300 recompiler
+1. **Performance** - vector unit in the RSP recompiler (SIMD), native COP1 and multiply/divide in the VR4300 recompiler
 
 ### Nice to Have
 1. RSP single-step mode

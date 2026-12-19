@@ -49,12 +49,34 @@ impl DLine {
 /// Instruction cache.
 pub struct ICache {
     pub lines: Box<[ILine; 512]>,
+    /// Per-line modification stamp, set from `next_stamp` whenever the CPU
+    /// changes a line (fill, tag store, invalidate). The block engine uses
+    /// it to validate translated code without re-reading the words.
+    pub(crate) stamps: Box<[u32; 512]>,
+    next_stamp: u32,
+    /// Set when the stamp counter wrapped: stamps recorded before may
+    /// match again, so the block engine must forget its blocks.
+    pub(crate) stamps_wrapped: bool,
 }
 
 impl ICache {
     pub fn new() -> Self {
         Self {
             lines: Box::new([ILine::default(); 512]),
+            stamps: Box::new([0; 512]),
+            next_stamp: 1,
+            stamps_wrapped: false,
+        }
+    }
+
+    /// Record that line `idx` changed.
+    #[inline]
+    pub(crate) fn touch(&mut self, idx: usize) {
+        self.stamps[idx] = self.next_stamp;
+        self.next_stamp = self.next_stamp.wrapping_add(1);
+        if self.next_stamp == 0 {
+            self.next_stamp = 1;
+            self.stamps_wrapped = true;
         }
     }
 

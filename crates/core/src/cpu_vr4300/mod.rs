@@ -34,15 +34,19 @@
 //!   used as a behavioural reference for hardware quirks verified by
 //!   n64-systemtest.
 
+mod block;
 mod cache;
 mod cop0;
 mod exec;
 mod fpu;
+#[cfg(vr4300_jit)]
+mod jit;
 mod tlb;
 
 #[cfg(test)]
 mod tests;
 
+pub use block::Blocks;
 pub use cache::{DCache, ICache};
 pub use cop0::Cop0;
 pub use fpu::Fpu;
@@ -72,6 +76,21 @@ pub trait Vr4300Bus {
     /// Uncached SH, see [`Vr4300Bus::write_u8_reg`].
     fn write_u16_reg(&mut self, paddr: u32, reg: u64) {
         self.write_u16(paddr, reg as u16);
+    }
+
+    /// Account `cycles` PClocks executed by [`Vr4300::run_block`] without
+    /// any other side effect. The block engine reports time before each
+    /// memory access and at block end, so the bus sees the same time on
+    /// every access as with single steps; the caller then does whatever it
+    /// normally does per step (device sync, interrupt lines).
+    fn advance(&mut self, _cycles: u32) {}
+
+    /// Counter the bus increments on every access that can change device
+    /// state visible to the CPU (interrupt lines). [`Vr4300::run_block`]
+    /// ends a block after such an access. A bus that keeps the default
+    /// must not change interrupt state on accesses.
+    fn io_counter(&self) -> u32 {
+        0
     }
 }
 
@@ -151,6 +170,8 @@ pub struct Vr4300<B: Vr4300Bus> {
     pub cycles: u64,
     /// Odd PClock pending for the Count register (Count runs at PClock / 2).
     count_half: bool,
+    /// Translated code blocks (see [`Self::run_block`]).
+    pub blocks: Blocks,
     /// Memory bus.
     pub bus: B,
 }
@@ -181,6 +202,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
             addr64: false,
             cycles: 0,
             count_half: false,
+            blocks: Blocks::new(),
             bus,
         };
         cpu.reset();
@@ -201,6 +223,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
         self.ll_bit = false;
         self.cycles = 0;
         self.count_half = false;
+        self.blocks.clear();
         self.set_pc(0xFFFF_FFFF_BFC0_0000);
         self.update_mode();
     }
@@ -354,9 +377,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
         } else {
             pclocks
         };
-        for _ in 0..n {
-            self.cop0.tick_random();
-        }
+        self.cop0.tick_random_n(n);
         self.advance_count(pclocks);
     }
 
@@ -842,6 +863,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
         line.tag = tag;
         line.valid = true;
         line.words = words;
+        self.icache.touch(idx);
     }
 
     fn icache_writeback(&mut self, idx: usize) {
@@ -917,6 +939,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
                 let l = &mut self.icache.lines[ICache::index(vaddr)];
                 l.tag = tag;
                 l.valid = false;
+                self.icache.touch(ICache::index(vaddr));
             }
             0x04 => {
                 // I: index load tag
@@ -929,6 +952,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
                 let l = &mut self.icache.lines[ICache::index(vaddr)];
                 l.tag = cache::tag_from_tag_lo(taglo);
                 l.valid = taglo & 0x80 != 0;
+                self.icache.touch(ICache::index(vaddr));
             }
             0x10 => {
                 // I: hit invalidate
@@ -936,6 +960,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
                 if l.hit(paddr) {
                     l.valid = false;
                 }
+                self.icache.touch(ICache::index(vaddr));
             }
             0x14 => {
                 // I: fill
