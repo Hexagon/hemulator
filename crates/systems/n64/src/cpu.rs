@@ -15,9 +15,14 @@ pub struct N64Cpu {
 
 impl N64Cpu {
     pub fn new(bus: N64Bus) -> Self {
-        Self {
-            cpu: Vr4300::new(bus),
-        }
+        let mut cpu = Vr4300::new(bus);
+        // Debug switch: HEMU_N64_CPU_INTERP=1 runs every instruction
+        // through the plain interpreter step.
+        cpu.blocks.enabled = std::env::var("HEMU_N64_CPU_INTERP").map_or(true, |v| v != "1");
+        // HEMU_N64_CPU_JIT=0 interprets the blocks instead of compiling them.
+        cpu.blocks
+            .set_jit(std::env::var("HEMU_N64_CPU_JIT").map_or(true, |v| v != "0"));
+        Self { cpu }
     }
 
     pub fn reset(&mut self) {

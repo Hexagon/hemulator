@@ -93,6 +93,26 @@ impl Cop0 {
         }
     }
 
+    /// `n` [`Self::tick_random`] steps at once.
+    pub(crate) fn tick_random_n(&mut self, mut n: u64) {
+        let wired = self.wired & 0x3F;
+        while n > 0 {
+            if self.random == wired {
+                self.random = 31;
+                n -= 1;
+                continue;
+            }
+            // Decrements until Random reaches Wired.
+            let d = self.random.wrapping_sub(wired) & 0x3F;
+            if n < d {
+                self.random = self.random.wrapping_sub(n) & 0x3F;
+                return;
+            }
+            self.random = wired;
+            n -= d;
+        }
+    }
+
     /// Read a register as seen by DMFC0 (MFC0 sign-extends the low word).
     pub fn read(&self, reg: usize) -> u64 {
         match reg {
