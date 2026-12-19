@@ -4701,10 +4701,16 @@ fn main() {
     let mut total_emulated_time = Duration::ZERO; // Total time emulated so far
     let mut last_frame = Instant::now();
 
-    // FPS tracking - display FPS only
+    // FPS tracking. The FPS shown is emulated frames per second (60 = full
+    // speed for NTSC systems). When the host is slower than real time the
+    // loop runs several emulated frames per presented frame, so the
+    // presented rate would understate the emulation speed.
     let mut display_frame_times: Vec<Duration> = Vec::with_capacity(60);
-    let mut current_fps = 60.0; // Display FPS
+    let mut current_fps = 60.0; // Emulated FPS
     let mut last_presented = Instant::now();
+    let mut fps_window_start = Instant::now();
+    let mut fps_window_emulated: usize = 0;
+    let mut fps_window_presented: usize = 0;
 
     // GUI update throttling
     let mut frame_counter: u64 = 0;
@@ -9124,6 +9130,8 @@ fn main() {
                 }
             }
 
+            fps_window_emulated += frames_to_step;
+
             // Accumulate emulated time outside the loop (based on frames actually stepped)
             total_emulated_time += target_frame_duration * frames_to_step as u32;
             // A host slower than real time runs the emulation slower instead
@@ -9259,21 +9267,44 @@ fn main() {
         // End egui frame and render
         egui_backend.end_frame();
 
-        // Display FPS tracking (separate from emulation FPS - requirement 3.3).
-        // Measured over the full loop iteration (including the pacing sleep), so it
-        // reports frames actually presented rather than 1 / work time.
+        // Presented-frame rate, measured over the full loop iteration
+        // (including the pacing sleep). Used as the FPS while no emulation runs.
         let frame_dt = last_frame.elapsed();
         display_frame_times.push(last_presented.elapsed());
         last_presented = Instant::now();
+        fps_window_presented += 1;
         if display_frame_times.len() > 60 {
             display_frame_times.remove(0);
         }
-        if !display_frame_times.is_empty() {
+        let display_fps = {
             let total_time: Duration = display_frame_times.iter().sum();
-            let avg_frame_time = total_time.as_secs_f64() / display_frame_times.len() as f64;
-            if avg_frame_time > 0.0 {
-                current_fps = (1.0 / avg_frame_time) as f32;
+            let avg = total_time.as_secs_f64() / display_frame_times.len() as f64;
+            if avg > 0.0 {
+                (1.0 / avg) as f32
+            } else {
+                0.0
             }
+        };
+        // Emulated FPS, averaged over windows of half a second.
+        let window = fps_window_start.elapsed();
+        if window >= Duration::from_millis(500) {
+            let secs = window.as_secs_f64();
+            let emulated_fps = (fps_window_emulated as f64 / secs) as f32;
+            current_fps = if fps_window_emulated > 0 {
+                emulated_fps
+            } else {
+                display_fps
+            };
+            if cli_args.benchmark && fps_window_emulated > 0 {
+                eprintln!(
+                    "emulated {:.1} fps, presented {:.1} fps",
+                    emulated_fps,
+                    fps_window_presented as f64 / secs
+                );
+            }
+            fps_window_start = Instant::now();
+            fps_window_emulated = 0;
+            fps_window_presented = 0;
         }
 
         // Frame timing - skip sleep in benchmark mode
