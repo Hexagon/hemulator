@@ -15,7 +15,7 @@ a full PPU rendering pipeline, DMA controller, hardware timers, cartridge identi
   - 128 sprites with normal and affine transforms
   - Layer compositing with priority, windowing, color effects
   - Alpha blending, brightness increase/decrease
-  - Mosaic effect for backgrounds
+  - Mosaic effect for all background types and per sprite
 - **Cartridge Identification**: Full GBA ROM header parsing
   - Game title, game code, maker code (30+ known publishers)
   - Region detection from game code
@@ -42,8 +42,9 @@ a full PPU rendering pipeline, DMA controller, hardware timers, cartridge identi
 
 ## Known Limitations
 
-- APU audio not implemented
-- No save state support
+- Save states do not include DMA, timer or APU state, so audio may glitch after loading
+- HBlank OAM access restriction (`DISPCNT` bit 5) and the per-line sprite limit are not emulated
+- Stop mode (`HALTCNT` bit 7) is ignored; only Halt is implemented
 - Serial/link cable not implemented
 
 ## References

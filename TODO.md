@@ -87,7 +87,8 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 - [ ] **Medal of Honor white screen**: HBlank polling loop — verify HBlank timing fix resolves the issue
 
 ### Medium
-- [ ] **Implement halt/stop modes** (`HALTCNT` at `0x04000301`) — `crates/systems/gba/src/lib.rs`
+- [ ] **Implement stop mode** (`HALTCNT` bit 7 at `0x04000301`): Halt works, Stop is ignored — `crates/systems/gba/src/lib.rs`
+- [ ] **Complete save states**: DMA, timer and APU state are not saved or restored — `crates/systems/gba/src/lib.rs`
 - [ ] **HBlank OAM access restriction** (`DISPCNT` bit 5) — `crates/systems/gba/src/ppu.rs`
 
 ## PS1
