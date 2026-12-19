@@ -95,7 +95,7 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 
 ### Medium
 - [ ] **Save States** — `save_state()` / `load_state()` are stubs (return empty/no-op). Need full serialization of CPU, GPU, SPU, RAM, and DMA state. — `crates/systems/ps1/src/lib.rs`
-- [ ] **MDEC** — Motion Decoder (FMV) stubbed; no macroblock decoding. — `crates/systems/ps1/src/lib.rs`
+- [ ] **MDEC timing and IDCT rounding** — Decoding is instant with unbounded FIFOs (hardware: 32-word input FIFO, per-block output, decode time); the IDCT's intermediate rounding is unknown, so about one sample in six differs by 1 from hardware (Jakub mdec/8bit). After the last manual 1F801820h read the output-empty flag is set, so Jakub's mdec/frame-15bit (non-DMA read loop) hangs on its last stripe. — `crates/systems/ps1/src/mdec.rs`
 - [ ] **XA emphasis and sound map** — XA-ADPCM emphasis (subheader bit 6) and CD-ROM "sound map" playback (ADPCM written by the CPU to 1F801801.1) are not implemented. — `crates/systems/ps1/src/xa.rs`, `crates/systems/ps1/src/cdrom.rs`
 - [ ] **GPU Gouraud shading for lines** — Gouraud (per-vertex color) for line and polyline primitives uses start color only. — `crates/systems/ps1/src/gpu.rs`
 - [ ] **Textured primitive semi-transparency** — Semi-transparency for textured primitives uses the STP bit from CLUT entries which is not yet propagated correctly. — `crates/systems/ps1/src/gpu.rs`

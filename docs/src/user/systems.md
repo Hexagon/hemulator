@@ -27,7 +27,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
 | **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; n64-systemtest 3721/3721; Donkey Kong 64 intro and menus | Full speed, game compatibility, Rumble/Transfer Pak | Development/testing |
-| **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D), DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, PS-X EXE side-loading | Audio, save states | Development/testing |
+| **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D), DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, PS-X EXE side-loading | Textured polygons, save states, game compatibility | Development/testing |
 | **PC/DOS** | 🚧 In Development | 8086–80386 CPU (protected mode, paging), CGA/EGA/VGA, serial mouse, floppy controller; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound, ATA controller | Running DOS, Windows 3.1, early Linux |
 
 ### NES (Nintendo Entertainment System)
@@ -677,6 +677,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - **CPU timing**: 4 KB instruction cache, RAM/BIOS/I/O access delays, MULT/DIV latency
 - **Interrupt Controller** (I_STAT/I_MASK) with VBlank, timer, DMA, CD-ROM IRQs
 - **SPU**: 24 ADPCM voices with Gaussian interpolation, ADSR envelopes, volume sweeps, pitch modulation, noise, reverb (22.05 kHz with the hardware FIR resampler), capture buffers, IRQ address, manual/DMA transfers and the CD audio input
+- **MDEC** movie decoder: run-length decoding, quant/scale tables, IDCT, 4/8-bit mono and 15/24-bit colour output, DMA0/DMA1 paced by the MDEC's data requests (either order), 16x16 macroblock re-ordering on DMA1; output matches real-hardware dumps (4-bit exact, 8/15-bit within one step)
 - **CD audio**: CD-DA playback and XA-ADPCM (4/8-bit, mono/stereo, 37.8/18.9 kHz, zigzag resampling to 44.1 kHz) through the CD volume matrix, Mute/Demute and ADPCM mute
 - **Controllers and memory cards** (SIO0): digital pad and DualShock (digital and analog mode, configuration commands, Analog button), two memory card slots with Read/Write/Get ID, byte timing from the baud rate and /ACK interrupts
 - **CD-ROM** controller: all retail commands (Setloc, ReadN/ReadS, SeekL/P, Play with reports and auto-pause, Pause/Stop/Init, GetlocL/P, GetTN/TD, GetID with region, Test, ReadTOC...), INT1-INT5 sequencing with an interrupt queue, single/double speed (75/150 sectors/s), 2048/2340-byte sector modes, XA filter; disc images are read lazily through the shared `emu_core::optical` module (also usable by the PC CD-ROM)
@@ -711,7 +712,7 @@ hemu test_roms/ps1/test.exe
 - **Save States**: Not yet implemented
 - **Controllers**: no multitap, mouse or light guns; DualShock rumble is not passed to the gamepad
 - **Textures**: Textured polygon rendering not yet implemented
-- **MDEC**: Movie decoder not implemented
+- **MDEC**: decoding is instant (no FIFO sizes or decode timing); IDCT rounding differs from hardware by one step for some samples
 
 For more technical information, see [crates/systems/ps1/](../../../crates/systems/ps1/).
 
