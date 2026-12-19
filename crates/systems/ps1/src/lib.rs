@@ -46,6 +46,7 @@ use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::renderer::Renderer;
 use emu_core::types::Frame;
 use emu_core::{MountPointInfo, System};
+use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
 
@@ -92,6 +93,10 @@ pub enum Ps1Error {
 // ============================================================================
 
 /// PlayStation 1 emulator system.
+/// Format version of [`Ps1System`] save states; bump when the layout of
+/// any serialized component changes incompatibly.
+const SAVE_STATE_VERSION: u64 = 1;
+
 pub struct Ps1System {
     cpu: CpuR3000A<Ps1Bus>,
     total_cycles: u64,
@@ -381,17 +386,52 @@ impl System for Ps1System {
     }
 
     fn save_state(&self) -> Value {
-        // TODO: Implement full save state
-        serde_json::json!({})
+        let state = || -> Result<Value, serde_json::Error> {
+            Ok(serde_json::json!({
+                "system": "ps1",
+                "version": SAVE_STATE_VERSION,
+                "cpu": serde_json::to_value(self.cpu.save_state())?,
+                "bus": serde_json::to_value(&self.cpu.memory)?,
+                "total_cycles": self.total_cycles,
+                "frame_index": self.frame_index,
+                "pending_exe": serde_json::to_value(&self.pending_exe)?,
+                "direct_boot": self.direct_boot,
+            }))
+        };
+        state().unwrap_or(Value::Null)
     }
 
-    fn load_state(&mut self, _state: &Value) -> Result<(), serde_json::Error> {
-        // TODO: Implement full state restore
+    fn load_state(&mut self, state: &Value) -> Result<(), serde_json::Error> {
+        use serde::de::Error;
+        if state.get("system").and_then(Value::as_str) != Some("ps1") {
+            return Err(serde_json::Error::custom("not a PS1 save state"));
+        }
+        let version = state.get("version").and_then(Value::as_u64).unwrap_or(0);
+        if version != SAVE_STATE_VERSION {
+            return Err(serde_json::Error::custom(format!(
+                "unsupported PS1 save state version {version} (expected {SAVE_STATE_VERSION})"
+            )));
+        }
+        // Decode everything before touching the running machine, so a bad
+        // state leaves it unchanged.
+        let cpu = emu_core::cpu_mips_r3000a::R3000AState::deserialize(&state["cpu"])?;
+        let bus = Ps1Bus::deserialize(&state["bus"])?;
+        let total_cycles = u64::deserialize(&state["total_cycles"])?;
+        let frame_index = u64::deserialize(&state["frame_index"])?;
+        let pending_exe = Option::<exe::PsxExe>::deserialize(&state["pending_exe"])?;
+        let direct_boot = bool::deserialize(&state["direct_boot"])?;
+
+        self.cpu.load_state(cpu);
+        self.cpu.memory.restore_state(bus);
+        self.total_cycles = total_cycles;
+        self.frame_index = frame_index;
+        self.pending_exe = pending_exe;
+        self.direct_boot = direct_boot;
         Ok(())
     }
 
     fn supports_save_states(&self) -> bool {
-        false
+        true
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
@@ -808,6 +848,51 @@ mod tests {
         let px = |x: u32, y: u32| frame.pixels[(y * frame.width + x) as usize] & 0xFF_FFFF;
         assert_eq!(px(160, 112), 0x00FF00, "centre box should be green");
         assert_eq!(px(10, 10), 0x0000FF, "background should be blue");
+    }
+
+    #[test]
+    fn test_save_state_round_trip_is_deterministic() {
+        let exe = include_bytes!("../../../../test_roms/ps1/test.exe");
+        let mut sys = Ps1System::new();
+        sys.mount("disc", exe).unwrap();
+        sys.step_frame().unwrap();
+        // Through text, like a save-state file.
+        let text = serde_json::to_string(&sys.save_state()).unwrap();
+
+        let run = |sys: &mut Ps1System| {
+            let mut out = Vec::new();
+            for _ in 0..2 {
+                out.push(sys.step_frame().unwrap().pixels);
+            }
+            (out, sys.get_total_cycles(), sys.cpu.pc, sys.vram().to_vec())
+        };
+        let first = run(&mut sys);
+        let state: Value = serde_json::from_str(&text).unwrap();
+        sys.load_state(&state).unwrap();
+        let second = run(&mut sys);
+        assert!(first == second, "replay after load_state must be identical");
+    }
+
+    #[test]
+    fn test_load_state_rejects_other_systems() {
+        let mut sys = Ps1System::new();
+        let bad = serde_json::json!({ "system": "nes", "version": 1 });
+        assert!(sys.load_state(&bad).is_err());
+        let mut state = sys.save_state();
+        state["version"] = serde_json::json!(999);
+        assert!(sys.load_state(&state).is_err());
+    }
+
+    #[test]
+    fn test_load_state_keeps_memory_card_contents() {
+        let mut sys = Ps1System::new();
+        let state = sys.save_state();
+        // Data written to the card after the state was saved survives a load.
+        let mut image = memcard::MemoryCard::formatted().image().to_vec();
+        image[0x2000] = 0xAB;
+        sys.set_memory_card(0, Some(memcard::MemoryCard::from_image(&image)));
+        sys.load_state(&state).unwrap();
+        assert_eq!(sys.memory_card(0).unwrap().image()[0x2000], 0xAB);
     }
 
     #[test]

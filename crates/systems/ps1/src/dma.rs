@@ -1,7 +1,7 @@
 //! DMA controller (7 channels).
 
 /// DMA channel state
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DmaChannel {
     /// Base address
     pub(crate) base: u32,
@@ -34,6 +34,7 @@ impl DmaChannel {
 }
 
 /// DMA controller with 7 channels
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Dma {
     /// Control register (DPCR)
     pub(crate) control: u32,

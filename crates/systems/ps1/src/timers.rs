@@ -23,7 +23,7 @@
 use std::cell::Cell;
 
 /// One root counter.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Timer {
     index: usize,
     counter: u16,
@@ -234,7 +234,7 @@ pub struct VideoTicks {
 }
 
 /// The three root counters.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RootCounters {
     pub timers: [Timer; 3],
 }

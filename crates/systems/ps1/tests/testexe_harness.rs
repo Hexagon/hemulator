@@ -437,3 +437,66 @@ fn bios_shell() {
         }
     }
 }
+
+/// Save-state replay check: boot the BIOS (and `PS1_DISC` if set) for
+/// `PS1_FRAMES` frames, save a state, run `PS1_REPLAY` frames (default 300,
+/// with `PS1_PAD` input), load the state and run them again. Video, audio and
+/// cycle counts must be identical.
+#[test]
+#[ignore]
+fn save_state_replay() {
+    let Ok(bios) = std::env::var("PS1_BIOS") else {
+        eprintln!("PS1_BIOS not set; skipping");
+        return;
+    };
+    let env_u32 = |k: &str, d: u32| {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let frames = env_u32("PS1_FRAMES", 600);
+    let replay = env_u32("PS1_REPLAY", 300);
+    let mut sys = Ps1System::new();
+    sys.mount("bios", &std::fs::read(bios).expect("read PS1_BIOS"))
+        .expect("mount bios");
+    if let Ok(disc) = std::env::var("PS1_DISC") {
+        sys.insert_disc_path(Path::new(&disc)).expect("insert disc");
+    }
+    let script = pad_script();
+    for frame in 0..frames {
+        apply_pad(&mut sys, &script, frame);
+        sys.step_frame().expect("step");
+        let n = sys.audio_buffered_frames();
+        sys.get_audio_samples(n);
+    }
+    let t = std::time::Instant::now();
+    let text = serde_json::to_string(&sys.save_state()).expect("serialize");
+    println!(
+        "state: {} KiB, saved in {:?}",
+        text.len() / 1024,
+        t.elapsed()
+    );
+    let run = |sys: &mut Ps1System| {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |v: u64| hash = (hash ^ v).wrapping_mul(0x100_0000_01b3);
+        for frame in frames..frames + replay {
+            apply_pad(sys, &script, frame);
+            let f = sys.step_frame().expect("step");
+            f.pixels.iter().for_each(|&p| mix(p as u64));
+            let n = sys.audio_buffered_frames();
+            sys.get_audio_samples(n)
+                .iter()
+                .for_each(|&s| mix(s as u16 as u64));
+        }
+        (hash, sys.get_total_cycles(), sys.debug_pc())
+    };
+    let first = run(&mut sys);
+    let t = std::time::Instant::now();
+    let state: serde_json::Value = serde_json::from_str(&text).expect("parse");
+    sys.load_state(&state).expect("load_state");
+    println!("loaded in {:?}", t.elapsed());
+    let second = run(&mut sys);
+    println!("first {first:x?}\nsecond {second:x?}");
+    assert_eq!(first, second, "replay after load_state differs");
+}

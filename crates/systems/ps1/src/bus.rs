@@ -15,12 +15,16 @@ use emu_core::cpu_mips_r3000a::MemoryR3000A;
 const SPU_DMA_CYCLES_PER_WORD: u32 = 32;
 
 /// PS1 memory bus — connects CPU to RAM, BIOS, GPU, SPU, DMA, etc.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Ps1Bus {
     /// Main RAM (2 MB)
+    #[serde(with = "emu_core::serde_state::blob")]
     pub(crate) ram: Vec<u8>,
     /// BIOS ROM (512 KB)
+    #[serde(skip)]
     pub(crate) bios: Vec<u8>,
     /// Scratchpad / D-Cache (1 KB)
+    #[serde(with = "emu_core::serde_state::blob")]
     pub(crate) scratchpad: Vec<u8>,
     /// GPU
     pub gpu: Gpu,
@@ -85,6 +89,34 @@ impl Default for Ps1Bus {
 }
 
 impl Ps1Bus {
+    /// Replace this bus with `state` (deserialized from a save state),
+    /// keeping what save states do not contain: the BIOS, the disc and the
+    /// memory card contents. Controllers and cards stay as currently
+    /// inserted; their protocol state comes from the save state when the
+    /// same kind of device is present in both.
+    pub(crate) fn restore_state(&mut self, mut state: Ps1Bus) {
+        state.bios = std::mem::take(&mut self.bios);
+        state.bios_loaded = self.bios_loaded;
+        state.cdrom.adopt_disc(&mut self.cdrom);
+        for (new, old) in state.sio0.slots.iter_mut().zip(self.sio0.slots.iter_mut()) {
+            new.pad = match (old.pad.take(), new.pad.take()) {
+                (Some(o), Some(mut n)) if o.kind == n.kind => {
+                    n.input = o.input;
+                    Some(n)
+                }
+                (o, _) => o,
+            };
+            new.card = match (old.card.take(), new.card.take()) {
+                (Some(o), Some(mut n)) => {
+                    n.adopt_media(o);
+                    Some(n)
+                }
+                (o, _) => o,
+            };
+        }
+        *self = state;
+    }
+
     pub fn new() -> Self {
         Self {
             ram: vec![0; RAM_SIZE],

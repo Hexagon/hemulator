@@ -31,7 +31,7 @@ pub mod buttons {
 }
 
 /// Which controller model is plugged in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PadKind {
     /// SCPH-1080 digital pad (ID 5A41h); no L3/R3.
     Digital,
@@ -41,7 +41,7 @@ pub enum PadKind {
 }
 
 /// Input state of one controller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PadInput {
     /// Pressed buttons, see [`buttons`].
     pub buttons: u16,
@@ -65,7 +65,7 @@ impl Default for PadInput {
 }
 
 /// A controller plugged into one SIO0 port.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Pad {
     pub kind: PadKind,
     pub input: PadInput,

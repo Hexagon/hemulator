@@ -243,7 +243,7 @@ const UNR_TABLE: [u8; 257] = [
 ];
 
 /// GTE data registers (32 × 32-bit)
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct GteRegisters {
     /// Data registers (COP2 data, accessed via MFC2/MTC2/LWC2/SWC2)
     pub data: [u32; 32],
@@ -1010,11 +1010,13 @@ impl GteRegisters {
 /// requested word to the end of the line. Stores with SR.IsC set go to the
 /// cache instead of memory and invalidate the addressed line (this is how
 /// the BIOS flushes the cache).
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ICache {
     /// Per line: tag (physical address bits 31..12) or `u32::MAX` if never filled.
+    #[serde(with = "crate::serde_state::big_array")]
     tags: [u32; 256],
     /// Per line: valid bit for each of the four words.
+    #[serde(with = "crate::serde_state::big_array")]
     valid: [u8; 256],
 }
 
@@ -1096,7 +1098,67 @@ pub struct CpuR3000A<M: MemoryR3000A> {
     muldiv_ready: u64,
 }
 
+/// Serializable CPU state (everything except the memory bus).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct R3000AState {
+    pub gpr: [u32; 32],
+    pub pc: u32,
+    pub next_pc: u32,
+    pub in_delay_slot: bool,
+    pub hi: u32,
+    pub lo: u32,
+    pub cop0: [u32; 32],
+    pub gte: GteRegisters,
+    pub cycles: u64,
+    pub load_delay: (usize, u32),
+    pub pending_load: (usize, u32),
+    pub written_reg: usize,
+    pub icache: ICache,
+    pub stall: u32,
+    pub muldiv_ready: u64,
+}
+
 impl<M: MemoryR3000A> CpuR3000A<M> {
+    /// Snapshot the CPU registers, pipeline and cache for a save state.
+    pub fn save_state(&self) -> R3000AState {
+        R3000AState {
+            gpr: self.gpr,
+            pc: self.pc,
+            next_pc: self.next_pc,
+            in_delay_slot: self.in_delay_slot,
+            hi: self.hi,
+            lo: self.lo,
+            cop0: self.cop0,
+            gte: self.gte.clone(),
+            cycles: self.cycles,
+            load_delay: self.load_delay,
+            pending_load: self.pending_load,
+            written_reg: self.written_reg,
+            icache: self.icache.clone(),
+            stall: self.stall,
+            muldiv_ready: self.muldiv_ready,
+        }
+    }
+
+    /// Restore a snapshot taken with [`CpuR3000A::save_state`].
+    pub fn load_state(&mut self, st: R3000AState) {
+        self.gpr = st.gpr;
+        self.pc = st.pc;
+        self.next_pc = st.next_pc;
+        self.in_delay_slot = st.in_delay_slot;
+        self.hi = st.hi;
+        self.lo = st.lo;
+        self.cop0 = st.cop0;
+        self.gte = st.gte;
+        self.cycles = st.cycles;
+        self.load_delay = st.load_delay;
+        self.pending_load = st.pending_load;
+        self.written_reg = st.written_reg;
+        self.icache = st.icache;
+        self.stall = st.stall;
+        self.muldiv_ready = st.muldiv_ready;
+    }
+
     /// Create a new R3000A with the given memory bus.
     pub fn new(memory: M) -> Self {
         let mut cpu = Self {

@@ -31,7 +31,7 @@ const MAX_BUFFERED: usize = SPU_SAMPLE_RATE as usize;
 // Envelopes (ADSR and volume sweep share the same generator)
 // ============================================================================
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct EnvParams {
     shift: u8,
     step: u8,
@@ -84,7 +84,7 @@ fn envelope_tick(level: i16, p: EnvParams, counter: &mut u32) -> i16 {
 }
 
 /// A volume register: fixed level or sweep.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Volume {
     reg: u16,
     level: i16,
@@ -115,7 +115,7 @@ impl Volume {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum AdsrPhase {
     #[default]
     Off,
@@ -129,7 +129,7 @@ enum AdsrPhase {
 // Voice
 // ============================================================================
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Voice {
     vol_l: Volume,
     vol_r: Volume,
@@ -298,8 +298,11 @@ const CNT_REVERB_ENABLE: u16 = 1 << 7;
 const CNT_UNMUTE: u16 = 1 << 14;
 const CNT_ENABLE: u16 = 1 << 15;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Spu {
+    #[serde(with = "emu_core::serde_state::blob")]
     ram: Vec<u8>,
+    #[serde(with = "emu_core::serde_state::big_array")]
     voices: [Voice; NUM_VOICES],
     /// Raw register file (offsets 0x000-0x3FF from 1F801C00h), for reads
     /// of registers without side effects.
@@ -326,10 +329,13 @@ pub struct Spu {
     reverb: [u16; 32],
     reverb_base: u32,
     reverb_cur: u32,
+    #[serde(with = "emu_core::serde_state::big_array2")]
     reverb_in: [[i16; 64]; 2],
+    #[serde(with = "emu_core::serde_state::big_array2")]
     reverb_out: [[i16; 64]; 2],
     reverb_pos: usize,
     reverb_odd: bool,
+    #[serde(skip)]
     audio_buffer: Vec<i16>,
 }
 
