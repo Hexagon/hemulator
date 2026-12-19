@@ -41,6 +41,8 @@ pub(super) struct TexSource {
     pub depth: TextureDepth,
     pub clut_x: u32,
     pub clut_y: u32,
+    /// CLUT attribute as given in the command (cache tag).
+    pub clut_attr: u32,
     /// Raw texture (no blending with the primitive colour).
     pub raw: bool,
 }
@@ -68,10 +70,9 @@ impl Gpu {
             | ((self.tex_window_offset_y & self.tex_window_mask_y) * 8);
         let (u, v) = (u as u32, v as u32);
         let row = ((tex.page_y + v) & 0x1FF) as usize * VRAM_WIDTH;
-        let clut = |index: u32| -> u16 {
-            let cx = ((tex.clut_x + index) & 0x3FF) as usize;
-            self.vram[(tex.clut_y & 0x1FF) as usize * VRAM_WIDTH + cx]
-        };
+        // Palette entries come from the CLUT cache (see `load_clut`).
+        let clut =
+            |index: u32| -> u16 { self.clut_cache.get(index as usize).copied().unwrap_or(0) };
         match tex.depth {
             TextureDepth::T4Bit => {
                 let w = self.vram[row + ((tex.page_x + u / 4) & 0x3FF) as usize];
@@ -83,6 +84,24 @@ impl Gpu {
             }
             TextureDepth::T15Bit => self.vram[row + ((tex.page_x + u) & 0x3FF) as usize],
         }
+    }
+
+    /// Fill the CLUT cache for a 4/8-bit textured primitive: reload when
+    /// the CLUT position differs or more entries are needed than cached.
+    pub(super) fn load_clut(&mut self, tex: &TexSource) {
+        let needed = match tex.depth {
+            TextureDepth::T4Bit => 16,
+            TextureDepth::T8Bit => 256,
+            TextureDepth::T15Bit => return,
+        };
+        if self.clut_cache.len() >= needed && self.clut_cache_tag == tex.clut_attr {
+            return;
+        }
+        let row = (tex.clut_y & 0x1FF) as usize * VRAM_WIDTH;
+        self.clut_cache = (0..needed as u32)
+            .map(|i| self.vram[row + ((tex.clut_x + i) & 0x3FF) as usize])
+            .collect();
+        self.clut_cache_tag = tex.clut_attr;
     }
 
     /// Shade and write one pixel. `color` is the 8-bit primitive colour;
@@ -209,11 +228,15 @@ impl Gpu {
                 depth: self.tex_depth(),
                 clut_x: (clut & 0x3F) * 16,
                 clut_y: (clut >> 6) & 0x1FF,
+                clut_attr: clut & 0x7FFF,
                 raw,
             })
         } else {
             None
         };
+        if let Some(t) = &tex {
+            self.load_clut(t);
+        }
         let mode = PixelMode {
             semi,
             dither: self.dithering && (gouraud || tex.is_some_and(|t| !t.raw)),
@@ -383,8 +406,12 @@ impl Gpu {
             depth: self.tex_depth(),
             clut_x: (clut & 0x3F) * 16,
             clut_y: (clut >> 6) & 0x1FF,
+            clut_attr: clut & 0x7FFF,
             raw,
         });
+        if let Some(t) = &tex {
+            self.load_clut(t);
+        }
         let mode = PixelMode {
             semi,
             dither: false,

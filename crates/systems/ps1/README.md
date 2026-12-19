@@ -26,6 +26,8 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
     quads split as (v0,v1,v2)+(v1,v2,v3)
   - Textured primitives with 4-bit, 8-bit, and 15-bit texture modes, texture window,
     raw/modulated texturing
+  - CLUT cache: palettes are cached between primitives and reloaded only for a new CLUT
+    position or when more entries are needed; GP0(01h) and GP1(00h/01h) clear it
   - Semi-transparency blending (4 modes); texel STP bit controls per-pixel transparency
   - Rectangles with texture flip (GP0(E1h) bits 12/13)
   - Lines and polylines (flat and Gouraud) with the hardware step algorithm
@@ -113,7 +115,7 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
 
 ### What's Missing
 
-- ⏳ **GPU CLUT cache** — not modelled
+- ⏳ **GPU texture cache** — the 2 KB texture cache is not modelled (the CLUT cache is)
 - ⏳ **Game Compatibility** — No commercial disc verified yet
 
 ## Hardware Overview

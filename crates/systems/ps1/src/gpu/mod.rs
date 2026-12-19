@@ -220,6 +220,15 @@ pub struct Gpu {
     draw_to_display: bool,
     /// Texture disable
     texture_disable: bool,
+    /// CLUT cache: palette entries loaded for 4/8-bit textures. It is kept
+    /// between primitives and reloaded only when a primitive uses another
+    /// CLUT position or needs more entries than were loaded (Jakub
+    /// gpu/clut-cache); empty = invalid.
+    #[serde(default)]
+    clut_cache: Vec<u16>,
+    /// CLUT attribute (bits 0-14 of the texcoord word) of the cached entries.
+    #[serde(default)]
+    clut_cache_tag: u32,
     /// GP1(09h): texture disable bit in GP0(E1h) is honoured.
     texture_disable_allowed: bool,
     /// GP0(E1h) bits 12-13: textured rectangle X/Y flip.
@@ -342,6 +351,8 @@ impl Gpu {
             dithering: false,
             draw_to_display: false,
             texture_disable: false,
+            clut_cache: Vec::new(),
+            clut_cache_tag: 0,
             texture_disable_allowed: false,
             rect_flip_x: false,
             rect_flip_y: false,
@@ -566,10 +577,12 @@ impl Gpu {
         }
     }
 
-    /// Clear the command FIFO and abort drawing (GP1(00h)/GP1(01h)).
+    /// Clear the command FIFO and abort drawing (GP1(00h)/GP1(01h)); this
+    /// also resets the CLUT cache.
     fn reset_fifo(&mut self) {
         self.fifo.clear();
         self.busy = 0;
+        self.clut_cache.clear();
     }
 
     fn gp0_process(&mut self, val: u32) {
@@ -712,7 +725,8 @@ impl Gpu {
         match cmd {
             0x00 => {} // NOP
             0x01 => {
-                // Clear cache
+                // Clear cache (texture cache is not modelled; CLUT cache)
+                self.clut_cache.clear();
             }
             0x02 => self.gp0_fill_rect(),
             0x20..=0x3F => self.gp0_polygon(),
@@ -2050,10 +2064,49 @@ mod tests {
             depth: TextureDepth::T4Bit,
             clut_x: 0,
             clut_y: 1,
+            clut_attr: 1 << 6,
             raw: false,
         };
+        gpu.load_clut(&tex);
         assert_eq!(gpu.fetch_texel(0, 0, &tex), 0x801F);
         assert_eq!(gpu.fetch_texel(1, 0, &tex), gpu.vram[VRAM_WIDTH]);
+    }
+
+    #[test]
+    fn test_clut_cache_reload_rules() {
+        let mut gpu = make_gpu();
+        gpu.vram[VRAM_WIDTH + 1] = 0x1111;
+        gpu.vram[VRAM_WIDTH + 20] = 0x2222;
+        gpu.vram[256 * VRAM_WIDTH] = 0x0001; // texel 0 = index 1
+        let mut tex = raster::TexSource {
+            page_x: 0,
+            page_y: 256,
+            depth: TextureDepth::T4Bit,
+            clut_x: 0,
+            clut_y: 1,
+            clut_attr: 1 << 6,
+            raw: false,
+        };
+        gpu.load_clut(&tex);
+        gpu.vram[VRAM_WIDTH + 1] = 0x3333;
+        // Same CLUT: cached entries are used
+        gpu.load_clut(&tex);
+        assert_eq!(gpu.fetch_texel(0, 0, &tex), 0x1111);
+        // 8-bit needs more entries: reload
+        tex.depth = TextureDepth::T8Bit;
+        gpu.load_clut(&tex);
+        assert_eq!(gpu.fetch_texel(0, 0, &tex), 0x3333);
+        assert_eq!(gpu.clut_cache[20], 0x2222);
+        // Back to 4-bit: all needed entries are cached
+        gpu.vram[VRAM_WIDTH + 1] = 0x4444;
+        tex.depth = TextureDepth::T4Bit;
+        gpu.load_clut(&tex);
+        assert_eq!(gpu.fetch_texel(0, 0, &tex), 0x3333);
+        // GP0(01h) clears the cache
+        gpu.gp0_write(0x0100_0000);
+        gpu.finish_drawing();
+        gpu.load_clut(&tex);
+        assert_eq!(gpu.fetch_texel(0, 0, &tex), 0x4444);
     }
 
     #[test]
