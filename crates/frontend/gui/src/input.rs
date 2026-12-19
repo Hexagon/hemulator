@@ -73,11 +73,23 @@ pub enum VirtualButton {
     Num9,
     NumStar,
     NumPound,
+
+    // PlayStation: second shoulder pair, stick clicks, right stick and
+    // the DualShock Analog button
+    L2,
+    R2,
+    L3,
+    R3,
+    RStickUp,
+    RStickDown,
+    RStickLeft,
+    RStickRight,
+    Analog,
 }
 
 impl VirtualButton {
     /// Every virtual button, in display order.
-    pub const ALL: [VirtualButton; 33] = [
+    pub const ALL: [VirtualButton; 42] = [
         VirtualButton::Up,
         VirtualButton::Down,
         VirtualButton::Left,
@@ -111,6 +123,15 @@ impl VirtualButton {
         VirtualButton::Num9,
         VirtualButton::NumStar,
         VirtualButton::NumPound,
+        VirtualButton::L2,
+        VirtualButton::R2,
+        VirtualButton::L3,
+        VirtualButton::R3,
+        VirtualButton::RStickUp,
+        VirtualButton::RStickDown,
+        VirtualButton::RStickLeft,
+        VirtualButton::RStickRight,
+        VirtualButton::Analog,
     ];
 
     /// Index into [`PadState`] (position in [`VirtualButton::ALL`]).
@@ -154,6 +175,15 @@ impl VirtualButton {
             VirtualButton::Num9 => "Keypad 9",
             VirtualButton::NumStar => "Keypad *",
             VirtualButton::NumPound => "Keypad #",
+            VirtualButton::L2 => "L2",
+            VirtualButton::R2 => "R2",
+            VirtualButton::L3 => "L3",
+            VirtualButton::R3 => "R3",
+            VirtualButton::RStickUp => "Right Stick Up",
+            VirtualButton::RStickDown => "Right Stick Down",
+            VirtualButton::RStickLeft => "Right Stick Left",
+            VirtualButton::RStickRight => "Right Stick Right",
+            VirtualButton::Analog => "Analog",
         }
     }
 }
@@ -172,6 +202,31 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
         "n64" => v.extend([
             StickUp, StickDown, StickLeft, StickRight, A, B, Z, L, R, Start, CUp, CDown, CLeft,
             CRight,
+        ]),
+        // PlayStation: B = Cross, A = Circle, Y = Square, X = Triangle,
+        // L/R = L1/R1
+        "ps1" => v.extend([
+            B,
+            A,
+            Y,
+            X,
+            L,
+            R,
+            L2,
+            R2,
+            Select,
+            Start,
+            L3,
+            R3,
+            StickUp,
+            StickDown,
+            StickLeft,
+            StickRight,
+            RStickUp,
+            RStickDown,
+            RStickLeft,
+            RStickRight,
+            Analog,
         ]),
         "megadrive" => v.extend([A, B, Select, Start]),
         "sms" | "gamegear" => v.extend([A, B, Start]),
@@ -396,6 +451,32 @@ pub fn builtin_system_bindings(system: &str, player: usize) -> PlayerBindings {
             }
             b
         }
+        // PlayStation DualShock on an Xbox-style pad: face buttons by
+        // position, L1/R1 on the bumpers, L2/R2 on the triggers, sticks on
+        // the sticks (the d-pad stays on the d-pad), Analog on Guide.
+        "ps1" => {
+            let mut b = PlayerBindings::default()
+                .pad(Up, vec![PadInput::button("dpup")])
+                .pad(Down, vec![PadInput::button("dpdown")])
+                .pad(Left, vec![PadInput::button("dpleft")])
+                .pad(Right, vec![PadInput::button("dpright")])
+                .pad(L, vec![PadInput::button("leftshoulder")])
+                .pad(R, vec![PadInput::button("rightshoulder")])
+                .pad(L2, vec![PadInput::axis("lefttrigger", true)])
+                .pad(R2, vec![PadInput::axis("righttrigger", true)])
+                .pad(L3, vec![PadInput::button("leftstick")])
+                .pad(R3, vec![PadInput::button("rightstick")])
+                .pad(RStickUp, vec![PadInput::axis("righty", false)])
+                .pad(RStickDown, vec![PadInput::axis("righty", true)])
+                .pad(RStickLeft, vec![PadInput::axis("rightx", false)])
+                .pad(RStickRight, vec![PadInput::axis("rightx", true)])
+                .pad(Analog, vec![PadInput::button("guide")]);
+            if player == 0 {
+                // Keyboard: L2/R2 on 1/2 next to L1/R1 (Q/W)
+                b = b.key(L2, "1").key(R2, "2");
+            }
+            b
+        }
         // Mega Drive 3-button pad: A left, B bottom, C right (C is the
         // frontend's Select bit).
         "megadrive" => PlayerBindings::default()
@@ -459,6 +540,14 @@ impl PadState {
         (
             self.value(VirtualButton::StickRight) - self.value(VirtualButton::StickLeft),
             self.value(VirtualButton::StickUp) - self.value(VirtualButton::StickDown),
+        )
+    }
+
+    /// Right analog stick position in -1.0..=1.0 (x right, y up)
+    pub fn right_stick(&self) -> (f32, f32) {
+        (
+            self.value(VirtualButton::RStickRight) - self.value(VirtualButton::RStickLeft),
+            self.value(VirtualButton::RStickUp) - self.value(VirtualButton::RStickDown),
         )
     }
 

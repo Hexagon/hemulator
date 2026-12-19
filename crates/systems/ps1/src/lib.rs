@@ -32,6 +32,9 @@ mod dma;
 pub mod exe;
 pub mod gpu;
 mod irq;
+pub mod memcard;
+pub mod pad;
+pub mod sio;
 pub mod spu;
 mod timers;
 
@@ -112,7 +115,11 @@ impl Default for Ps1System {
 
 impl Ps1System {
     pub fn new() -> Self {
-        let bus = Ps1Bus::new();
+        let mut bus = Ps1Bus::new();
+        // Like a console out of the box: a controller in port 1 (a DualShock,
+        // which starts in digital mode) and a formatted card in slot 1.
+        bus.sio0.slots[0].pad = Some(pad::Pad::new(pad::PadKind::DualShock));
+        bus.sio0.slots[0].card = Some(memcard::MemoryCard::formatted());
         Self {
             cpu: CpuR3000A::new(bus),
             total_cycles: 0,
@@ -166,6 +173,49 @@ impl Ps1System {
         let disc = emu_core::optical::Disc::open(path).map_err(|e| Ps1Error::Io(e.to_string()))?;
         self.insert_disc(disc);
         Ok(())
+    }
+
+    /// Plug a controller into port 0 or 1 (`None` unplugs it).
+    pub fn set_pad_kind(&mut self, port: usize, kind: Option<pad::PadKind>) {
+        if let Some(slot) = self.bus_mut().sio0.slots.get_mut(port) {
+            match (kind, &mut slot.pad) {
+                (Some(k), Some(p)) if p.kind == k => {}
+                (Some(k), _) => slot.pad = Some(pad::Pad::new(k)),
+                (None, _) => slot.pad = None,
+            }
+        }
+    }
+
+    /// Set the buttons and sticks of the controller in `port`.
+    pub fn set_pad_input(&mut self, port: usize, input: pad::PadInput) {
+        if let Some(p) = self.pad_mut(port) {
+            p.input = input;
+        }
+    }
+
+    /// The controller in `port`, if one is plugged in.
+    pub fn pad_mut(&mut self, port: usize) -> Option<&mut pad::Pad> {
+        self.bus_mut()
+            .sio0
+            .slots
+            .get_mut(port)
+            .and_then(|s| s.pad.as_mut())
+    }
+
+    /// The memory card in `slot` (0 or 1), if one is inserted.
+    pub fn memory_card(&self, slot: usize) -> Option<&memcard::MemoryCard> {
+        self.bus()
+            .sio0
+            .slots
+            .get(slot)
+            .and_then(|s| s.card.as_ref())
+    }
+
+    /// Insert (`Some`) or remove (`None`) a memory card.
+    pub fn set_memory_card(&mut self, slot: usize, card: Option<memcard::MemoryCard>) {
+        if let Some(s) = self.bus_mut().sio0.slots.get_mut(slot) {
+            s.card = card;
+        }
     }
 
     /// The disc in the drive, if any.
@@ -353,12 +403,36 @@ impl System for Ps1System {
                 ],
                 required: false,
             },
+            MountPointInfo {
+                id: "memcard1".to_string(),
+                name: "Memory Card 1".to_string(),
+                extensions: vec!["mcr".to_string(), "mcd".to_string(), "mc".to_string()],
+                required: false,
+            },
+            MountPointInfo {
+                id: "memcard2".to_string(),
+                name: "Memory Card 2".to_string(),
+                extensions: vec!["mcr".to_string(), "mcd".to_string(), "mc".to_string()],
+                required: false,
+            },
         ]
     }
 
     fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Ps1Error> {
         match mount_point_id {
             "bios" => self.bus_mut().load_bios(data),
+            "memcard1" | "memcard2" => {
+                if data.len() != memcard::CARD_SIZE {
+                    return Err(Ps1Error::Io(format!(
+                        "Memory card images are {} bytes (got {})",
+                        memcard::CARD_SIZE,
+                        data.len()
+                    )));
+                }
+                let slot = (mount_point_id == "memcard2") as usize;
+                self.set_memory_card(slot, Some(memcard::MemoryCard::from_image(data)));
+                Ok(())
+            }
             "disc" => {
                 if exe::PsxExe::is_exe(data) {
                     self.sideload_exe(data)
@@ -395,6 +469,11 @@ impl System for Ps1System {
                 self.bus_mut().cdrom.eject();
                 Ok(())
             }
+            "memcard1" | "memcard2" => {
+                let slot = (mount_point_id == "memcard2") as usize;
+                self.set_memory_card(slot, None);
+                Ok(())
+            }
             _ => Err(Ps1Error::Io(format!(
                 "Unknown mount point: {}",
                 mount_point_id
@@ -402,10 +481,34 @@ impl System for Ps1System {
         }
     }
 
+    fn modified_media(&self, mount_point_id: &str) -> Option<&[u8]> {
+        let slot = match mount_point_id {
+            "memcard1" => 0,
+            "memcard2" => 1,
+            _ => return None,
+        };
+        self.memory_card(slot)
+            .filter(|c| c.dirty)
+            .map(|c| c.image())
+    }
+
+    fn mark_media_saved(&mut self, mount_point_id: &str) {
+        let slot = match mount_point_id {
+            "memcard1" => 0,
+            "memcard2" => 1,
+            _ => return,
+        };
+        if let Some(c) = self.bus_mut().sio0.slots[slot].card.as_mut() {
+            c.dirty = false;
+        }
+    }
+
     fn is_mounted(&self, mount_point_id: &str) -> bool {
         match mount_point_id {
             "bios" => self.bus().bios_loaded,
             "disc" => self.bus().cdrom.has_disc() || self.loaded_exe.is_some(),
+            "memcard1" => self.memory_card(0).is_some(),
+            "memcard2" => self.memory_card(1).is_some(),
             _ => false,
         }
     }

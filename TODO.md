@@ -109,8 +109,7 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 ### Low
 - [ ] **CD-ROM seek model and sound map** — Seek time is linear in distance (0.1 s + 100 cycles/sector); the drive does not hover around the target while paused (GetlocP differs slightly from hardware); sound-map (ADPCM from RAM) registers are ignored. — `crates/systems/ps1/src/cdrom.rs`
 - [ ] **GUI reads whole disc images for hashing** — Opening a .bin loads the full file to compute the save-state hash before the disc is opened lazily. — `crates/frontend/gui/src/main.rs`
-- [ ] **Joypad/Controller input** — Controller polling via SIO is stubbed; digital pad button state not connected to the emulator input system. — `crates/systems/ps1/src/lib.rs`
-- [ ] **Memory Card** — Memory card SIO protocol not implemented. — `crates/systems/ps1/src/lib.rs`
+- [ ] **SIO0 details** — JOY_STAT baud timer bits, RX/TX interrupt modes and DualShock rumble output to the frontend are not implemented; no multitap, mouse, Guncon or neGcon. — `crates/systems/ps1/src/sio.rs`, `crates/systems/ps1/src/pad.rs`
 
 ## NES
 
@@ -209,5 +208,4 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Raw joysticks without a GameController mapping**: Devices SDL does not recognise as gamepads are opened but cannot be bound (only GameController buttons/axes are bindable). — `crates/frontend/gui/src/input_mapper.rs`
 
 ### Low
-- [ ] **PS1 digital/analog pad**: The PS1 core has no pad input yet, so the generic bindings are not fed to it (`controller_ports()` returns 0). — `crates/frontend/gui/src/main.rs`
 - [ ] **CHIP-8 / Game & Watch bindings**: These still read fixed keyboard layouts instead of the generic bindings. — `crates/frontend/gui/src/main.rs`

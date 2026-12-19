@@ -4,6 +4,7 @@ use crate::cdrom::CdRom;
 use crate::dma::{Dma, DmaChannel};
 use crate::gpu::Gpu;
 use crate::irq::*;
+use crate::sio::Sio0;
 use crate::spu::Spu;
 use crate::timers::{RootCounters, VideoTicks};
 use crate::{Ps1Error, BIOS_SIZE, RAM_SIZE, SCRATCHPAD_SIZE};
@@ -31,12 +32,8 @@ pub struct Ps1Bus {
     pub(crate) bios_loaded: bool,
     /// CD-ROM controller
     pub(crate) cdrom: CdRom,
-    /// Joypad state
-    pub(crate) joy_data: u16,
-    /// Joypad status
-    pub(crate) joy_stat: u32,
-    /// Joypad control
-    pub(crate) joy_ctrl: u16,
+    /// SIO0: controllers and memory cards
+    pub(crate) sio0: Sio0,
     /// Memory control registers
     pub(crate) mem_ctrl: [u32; 9],
     /// RAM size register
@@ -92,9 +89,7 @@ impl Ps1Bus {
             frame_done: false,
             bios_loaded: false,
             cdrom: CdRom::new(),
-            joy_data: 0xFFFF,
-            joy_stat: 0x05, // TX Ready 1 + TX Ready 2
-            joy_ctrl: 0,
+            sio0: Sio0::new(),
             mem_ctrl: [0; 9],
             ram_size_reg: 0,
             cache_ctrl: 0,
@@ -115,6 +110,7 @@ impl Ps1Bus {
         self.pending_cycles = 0;
         self.frame_done = false;
         self.cdrom.reset(); // keeps the disc
+        self.sio0.reset(); // keeps controllers and cards
     }
 
     pub fn load_bios(&mut self, data: &[u8]) -> Result<(), Ps1Error> {
@@ -176,6 +172,10 @@ impl Ps1Bus {
             self.timers.vblank(false);
         }
 
+        if self.sio0.advance(cycles) {
+            self.irq.raise(IRQ_PAD);
+        }
+
         self.cdrom.advance(cycles);
         if self.cdrom.update_irq() {
             self.irq.raise(IRQ_CDROM);
@@ -208,12 +208,34 @@ impl Ps1Bus {
         std::mem::take(&mut self.tty)
     }
 
+    fn sio0_read(&mut self, addr: u32) -> u32 {
+        match addr & 0xF {
+            0x0 => self.sio0.read_data() as u32,
+            0x4 => self.sio0.stat(),
+            0x8 => self.sio0.mode() as u32,
+            0xA => self.sio0.ctrl() as u32,
+            0xE => self.sio0.baud() as u32,
+            _ => 0,
+        }
+    }
+
+    fn sio0_write(&mut self, addr: u32, val: u32) {
+        match addr & 0xF {
+            0x0 => self.sio0.write_data(val as u8),
+            0x8 => self.sio0.write_mode(val as u16),
+            0xA => self.sio0.write_ctrl(val as u16),
+            0xE => self.sio0.write_baud(val as u16),
+            _ => {}
+        }
+    }
+
     // ========================================================================
     // I/O read dispatch
     // ========================================================================
 
     pub(crate) fn io_read_byte(&mut self, addr: u32) -> u8 {
         match addr {
+            0x1F80_1040..=0x1F80_104F => self.sio0_read(addr) as u8,
             0x1F80_1800..=0x1F80_1803 => self.cdrom.read(addr & 3),
             // Expansion Region 2 (0x1F802000-0x1F802FFF) — return 0xFF (no expansion hw)
             0x1F80_2000..=0x1F80_2FFF => 0xFF,
@@ -223,6 +245,7 @@ impl Ps1Bus {
 
     pub(crate) fn io_read_halfword(&mut self, addr: u32) -> u16 {
         match addr {
+            0x1F80_1040..=0x1F80_104F => self.sio0_read(addr) as u16,
             // Interrupt controller
             0x1F80_1070 => self.irq.status,
             0x1F80_1074 => self.irq.mask,
@@ -236,11 +259,6 @@ impl Ps1Bus {
             // Timer registers
             0x1F80_1100..=0x1F80_112F => self.timers.read(addr - 0x1F80_1100),
 
-            // Joypad
-            0x1F80_1040 => self.joy_data,
-            0x1F80_1044 => (self.joy_stat | 0x05) as u16, // Always report TX Ready
-            0x1F80_104A => self.joy_ctrl,
-
             // Expansion Region 2 — no expansion hardware
             0x1F80_2000..=0x1F80_2FFF => 0xFFFF,
 
@@ -250,6 +268,7 @@ impl Ps1Bus {
 
     pub(crate) fn io_read_word(&mut self, addr: u32) -> u32 {
         match addr {
+            0x1F80_1040..=0x1F80_104F => self.sio0_read(addr),
             // Interrupt controller
             0x1F80_1070 => self.irq.status as u32,
             0x1F80_1074 => self.irq.mask as u32,
@@ -283,11 +302,6 @@ impl Ps1Bus {
             // Timer registers
             0x1F80_1100..=0x1F80_112F => self.timers.read(addr - 0x1F80_1100) as u32,
 
-            // Joypad
-            0x1F80_1040 => self.joy_data as u32,
-            0x1F80_1044 => self.joy_stat | 0x05, // Always report TX Ready
-            0x1F80_104E => 0,                    // JOY_BAUD
-
             // Memory control
             0x1F80_1000..=0x1F80_1020 => {
                 let idx = ((addr - 0x1F80_1000) / 4) as usize;
@@ -316,6 +330,7 @@ impl Ps1Bus {
 
     pub(crate) fn io_write_byte(&mut self, addr: u32, val: u8) {
         match addr {
+            0x1F80_1040..=0x1F80_104F => self.sio0_write(addr, val as u32),
             // Expansion 2 DUART channel A TX (debug TTY used by dev kits and test suites)
             0x1F80_2023 | 0x1F80_2080 => self.tty.push(val as char),
             0x1F80_1800..=0x1F80_1803 => {
@@ -330,6 +345,7 @@ impl Ps1Bus {
 
     pub(crate) fn io_write_halfword(&mut self, addr: u32, val: u16) {
         match addr {
+            0x1F80_1040..=0x1F80_104F => self.sio0_write(addr, val as u32),
             // Interrupt controller
             0x1F80_1070 => self.irq.status &= val, // Write 0 to acknowledge
             0x1F80_1074 => self.irq.mask = val,
@@ -343,15 +359,13 @@ impl Ps1Bus {
             // Timer registers
             0x1F80_1100..=0x1F80_112F => self.timers.write(addr - 0x1F80_1100, val),
 
-            // Joypad
-            0x1F80_104A => self.joy_ctrl = val,
-
             _ => {}
         }
     }
 
     pub(crate) fn io_write_word(&mut self, addr: u32, val: u32) {
         match addr {
+            0x1F80_1040..=0x1F80_104F => self.sio0_write(addr, val),
             // Interrupt controller
             0x1F80_1070 => self.irq.status &= val as u16,
             0x1F80_1074 => self.irq.mask = val as u16,
@@ -392,11 +406,6 @@ impl Ps1Bus {
 
             // Timer registers (word access)
             0x1F80_1100..=0x1F80_112F => self.timers.write(addr - 0x1F80_1100, val as u16),
-
-            // Joypad
-            0x1F80_1040 => self.joy_data = val as u16,
-            0x1F80_1044 => {} // Read-only status
-            0x1F80_104A => self.joy_ctrl = val as u16,
 
             // Memory control
             0x1F80_1000..=0x1F80_1020 => {

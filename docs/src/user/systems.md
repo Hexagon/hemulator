@@ -27,7 +27,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
 | **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; n64-systemtest 3721/3721; Donkey Kong 64 intro and menus | Full speed, game compatibility, Rumble/Transfer Pak | Development/testing |
-| **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D), DMA, timers, CD-ROM (CUE/BIN/ISO), PS-X EXE side-loading | Audio, controllers, save states | Development/testing |
+| **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D), DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, PS-X EXE side-loading | Audio, save states | Development/testing |
 | **PC/DOS** | 🚧 In Development | 8086–80386 CPU (protected mode, paging), CGA/EGA/VGA, serial mouse, floppy controller; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound, ATA controller | Running DOS, Windows 3.1, early Linux |
 
 ### NES (Nintendo Entertainment System)
@@ -645,7 +645,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 ### PS1 (Sony PlayStation)
 
 **Status**: 🚧 In Development  
-**Coverage**: Early development - the SCPH-1001 BIOS boots discs: homebrew test discs (CUE/BIN built from JaCzekanski's ps1-tests) start their program from the disc, and PS-X EXEs can be side-loaded. JaCzekanski's `cdrom/timing` test reports command, seek and sector timings close to the real-hardware log. krom's (PeterLemon) CPUTest suite passes 31/31 (CPU and GTE) and the in-repo smoke test (`test_roms/ps1`) passes. JaCzekanski's ps1-tests timer test output is within a few cycles of real hardware. No commercial disc has been verified yet (controllers are not connected).
+**Coverage**: Early development - the SCPH-1001 BIOS boots discs: homebrew test discs (CUE/BIN built from JaCzekanski's ps1-tests) start their program from the disc, and PS-X EXEs can be side-loaded. JaCzekanski's `cdrom/timing` test reports command, seek and sector timings close to the real-hardware log. krom's (PeterLemon) CPUTest suite passes 31/31 (CPU and GTE) and the in-repo smoke test (`test_roms/ps1`) passes. JaCzekanski's ps1-tests timer test output is within a few cycles of real hardware. JaCzekanski's `input/pad` test reads every button, and the BIOS memory card manager reads, write-tests and formats cards. No commercial disc has been verified yet.
 
 **File Formats**:
 - PS-X Executables: .exe, .psexe files (auto-detected by "PS-X EXE" header)
@@ -677,6 +677,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - **CPU timing**: 4 KB instruction cache, RAM/BIOS/I/O access delays, MULT/DIV latency
 - **Interrupt Controller** (I_STAT/I_MASK) with VBlank, timer, DMA, CD-ROM IRQs
 - **SPU** register interface (24 voices, ADPCM addressing, key on/off)
+- **Controllers and memory cards** (SIO0): digital pad and DualShock (digital and analog mode, configuration commands, Analog button), two memory card slots with Read/Write/Get ID, byte timing from the baud rate and /ACK interrupts
 - **CD-ROM** controller: all retail commands (Setloc, ReadN/ReadS, SeekL/P, Play with reports and auto-pause, Pause/Stop/Init, GetlocL/P, GetTN/TD, GetID with region, Test, ReadTOC...), INT1-INT5 sequencing with an interrupt queue, single/double speed (75/150 sectors/s), 2048/2340-byte sector modes, XA filter; disc images are read lazily through the shared `emu_core::optical` module (also usable by the PC CD-ROM)
 - **Memory Map**: 2MB RAM, 512KB BIOS ROM, 1KB scratchpad, I/O registers
 - **PS-X EXE side-loading**: with a BIOS, the executable is injected when the BIOS starts its shell (kernel initialised); without a BIOS it starts directly (bare-metal test programs only). BSS is cleared and `$gp`/`$sp` set from the header
@@ -686,6 +687,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 **Mount Points**:
 - **BIOS** (required): 512KB PlayStation BIOS ROM (.bin/.rom)
 - **Disc** (optional): Game disc image or PS-X EXE (.cue/.bin/.img/.iso/.exe/.psexe)
+- **Memory Card 1 / 2** (optional): raw 128 KB card images (.mcr/.mcd/.mc). Without a mounted card, slot 1 uses `saves/ps1/memcard1.mcr` (created formatted), shared by all games like a real card; writes are saved within 2 seconds
 
 **Usage**:
 ```bash
@@ -706,10 +708,9 @@ hemu test_roms/ps1/test.exe
 - **CD-ROM**: XA-ADPCM and CD-DA audio are not played yet (sectors are read and filtered, the sound is not output); seek time is approximate; no multi-session or subchannel data beyond Q
 - **Timing**: DMA transfers complete at once; memory delays are fixed defaults, not taken from the memory control registers
 - **Save States**: Not yet implemented
-- **Controllers**: Joypad registers present but controller input not connected
+- **Controllers**: no multitap, mouse or light guns; DualShock rumble is not passed to the gamepad
 - **Textures**: Textured polygon rendering not yet implemented
 - **MDEC**: Movie decoder not implemented
-- **Memory Cards**: Not implemented
 
 For more technical information, see [crates/systems/ps1/](../../../crates/systems/ps1/).
 
