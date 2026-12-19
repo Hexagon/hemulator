@@ -339,12 +339,6 @@ impl Dma {
     /// Returns channels that should be activated.
     pub fn notify_timing(&mut self, timing: DmaStartTiming) {
         for (ch_idx, ch) in self.channels.iter_mut().enumerate() {
-            // Sound FIFO Special timing only applies to DMA1 and DMA2.
-            // DMA3 Special = Video Capture which has its own trigger.
-            if timing == DmaStartTiming::Special && ch_idx == 3 {
-                continue;
-            }
-
             if ch.enabled() && ch.start_timing() == timing {
                 ch.active = true;
 
@@ -588,6 +582,26 @@ impl Dma {
 impl Default for Dma {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Dma {
+    /// Start the sound DMA channels (1 and 2, special timing) that feed the
+    /// FIFOs asking for data. `fifos`: bit 0 = FIFO A, bit 1 = FIFO B.
+    ///
+    /// A channel feeding the other FIFO must not run: its data would be
+    /// dropped when that FIFO is full.
+    pub fn request_fifo_refill(&mut self, fifos: u8) {
+        for ch in &mut self.channels[1..=2] {
+            let wanted = match ch.dst_addr & !3 {
+                0x0400_00A0 => fifos & 1 != 0,
+                0x0400_00A4 => fifos & 2 != 0,
+                _ => false,
+            };
+            if wanted && ch.enabled() && ch.start_timing() == DmaStartTiming::Special {
+                ch.active = true;
+            }
+        }
     }
 }
 

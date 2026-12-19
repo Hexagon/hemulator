@@ -41,6 +41,8 @@ pub const SYNC_BATCH: u32 = 32;
 pub struct N64Bus {
     /// CPU cycles not yet applied to the RCP/peripherals (see [`N64Bus::sync`]).
     pending_cycles: u32,
+    /// CPU accesses outside RDRAM so far (see `Vr4300Bus::io_counter`).
+    io_count: u32,
     /// RDRAM (8 MiB), fenced against the threaded RDP.
     rdram: Rdram,
     /// PIF (Peripheral Interface - controllers and boot ROM)
@@ -104,6 +106,7 @@ impl N64Bus {
             si_dram_addr: 0,
             si_pending_cycles: 0,
             pending_cycles: 0,
+            io_count: 0,
             cic_seed: 0,
             isviewer: IsViewer::new(),
             ri: RdramInterface::new(RDRAM_SIZE),
@@ -171,9 +174,28 @@ impl N64Bus {
 
     #[inline(always)]
     fn io_sync(&mut self, paddr: u32) {
-        if paddr >= 0x0400_0000 && self.pending_cycles != 0 {
+        if paddr >= 0x0400_0000 {
+            self.io_count = self.io_count.wrapping_add(1);
+            if self.pending_cycles != 0 {
+                self.sync();
+            }
+        }
+    }
+
+    /// RCP catch-up after [`emu_core::cpu_vr4300::Vr4300::run_block`],
+    /// which reports its cycles through `Vr4300Bus::advance`: same as
+    /// [`Self::add_cycles`] for the cycles already accounted.
+    #[inline]
+    pub fn sync_if_due(&mut self) {
+        if self.pending_cycles >= SYNC_BATCH {
             self.sync();
         }
+    }
+
+    /// Cycles the CPU may run before the next batched RCP catch-up.
+    #[inline]
+    pub fn cycles_until_sync(&self) -> u32 {
+        SYNC_BATCH.saturating_sub(self.pending_cycles).max(1)
     }
 
     pub fn tick_si(&mut self, cycles: u32) {
@@ -1174,6 +1196,14 @@ impl emu_core::cpu_vr4300::Vr4300Bus for N64Bus {
     fn write_u16_reg(&mut self, paddr: u32, reg: u64) {
         self.io_sync(paddr);
         self.write_sub_word_reg(paddr, 2, reg)
+    }
+    #[inline]
+    fn advance(&mut self, cycles: u32) {
+        self.pending_cycles += cycles;
+    }
+    #[inline]
+    fn io_counter(&self) -> u32 {
+        self.io_count
     }
 }
 

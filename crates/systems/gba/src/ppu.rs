@@ -86,7 +86,6 @@ const BLDY: usize = 0x054;
 
 const DISPCNT_BG_MODE_MASK: u16 = 0x0007;
 const DISPCNT_FRAME_SELECT: u16 = 1 << 4;
-#[allow(dead_code)] // TODO: Implement HBlank OAM access restriction
 const DISPCNT_HBLANK_OAM_ACCESS: u16 = 1 << 5;
 const DISPCNT_OBJ_MAPPING: u16 = 1 << 6; // 0=2D, 1=1D
 const DISPCNT_FORCED_BLANK: u16 = 1 << 7;
@@ -136,7 +135,6 @@ const BLDCNT_BD_2ND: u16 = 1 << 13;
 // Attribute 0
 const OBJ_ATTR0_Y_MASK: u16 = 0x00FF;
 const OBJ_ATTR0_MODE_MASK: u16 = 0x0300;
-#[allow(dead_code)] // Matching value for completeness
 const OBJ_ATTR0_MODE_NORMAL: u16 = 0x0000;
 const OBJ_ATTR0_MODE_AFFINE: u16 = 0x0100;
 const OBJ_ATTR0_MODE_HIDDEN: u16 = 0x0200;
@@ -146,7 +144,6 @@ const OBJ_ATTR0_GFX_MODE_MASK: u16 = 0x0C00;
 const OBJ_ATTR0_GFX_NORMAL: u16 = 0x0000;
 const OBJ_ATTR0_GFX_BLEND: u16 = 0x0400;
 const OBJ_ATTR0_GFX_WINDOW: u16 = 0x0800;
-#[allow(dead_code)] // TODO: Implement per-sprite mosaic
 const OBJ_ATTR0_MOSAIC: u16 = 1 << 12;
 const OBJ_ATTR0_PALETTE_MODE: u16 = 1 << 13; // 0=4bpp, 1=8bpp
 const OBJ_ATTR0_SHAPE_MASK: u16 = 0xC000;
@@ -413,33 +410,39 @@ impl Ppu {
                 }
                 if dispcnt & DISPCNT_BG2_ENABLE != 0 {
                     self.render_affine_bg(2, line, io, palette, vram);
+                    self.apply_bg_mosaic_h(2, io);
                 }
             }
             2 => {
                 // Mode 2: 2 affine
                 if dispcnt & DISPCNT_BG2_ENABLE != 0 {
                     self.render_affine_bg(2, line, io, palette, vram);
+                    self.apply_bg_mosaic_h(2, io);
                 }
                 if dispcnt & DISPCNT_BG3_ENABLE != 0 {
                     self.render_affine_bg(3, line, io, palette, vram);
+                    self.apply_bg_mosaic_h(3, io);
                 }
             }
             3 => {
                 // Mode 3: 240x160 direct color bitmap
                 if dispcnt & DISPCNT_BG2_ENABLE != 0 {
                     self.render_bitmap_mode3(line, io, vram);
+                    self.apply_bg_mosaic_h(2, io);
                 }
             }
             4 => {
                 // Mode 4: 240x160 paletted bitmap
                 if dispcnt & DISPCNT_BG2_ENABLE != 0 {
                     self.render_bitmap_mode4(line, dispcnt, io, palette, vram);
+                    self.apply_bg_mosaic_h(2, io);
                 }
             }
             5 => {
                 // Mode 5: 160x128 direct color bitmap
                 if dispcnt & DISPCNT_BG2_ENABLE != 0 {
                     self.render_bitmap_mode5(line, dispcnt, io, vram);
+                    self.apply_bg_mosaic_h(2, io);
                 }
             }
             _ => {} // Invalid mode
@@ -579,19 +582,7 @@ impl Ppu {
             };
         }
 
-        // Apply horizontal mosaic
-        if mosaic {
-            let mos = read_io_u16(io, MOSAIC);
-            let bg_mos_h = ((mos) & 0xF) as usize + 1;
-            if bg_mos_h > 1 {
-                for x in 0..SCREEN_WIDTH {
-                    let src = (x / bg_mos_h) * bg_mos_h;
-                    if src != x {
-                        self.bg_lines[bg_idx][x] = self.bg_lines[bg_idx][src];
-                    }
-                }
-            }
-        }
+        self.apply_bg_mosaic_h(bg_idx, io);
     }
 
     // =========================================================================
@@ -601,7 +592,7 @@ impl Ppu {
     fn render_affine_bg(
         &mut self,
         bg_idx: usize,
-        _line: u32,
+        line: u32,
         io: &[u8],
         palette: &[u8],
         vram: &[u8],
@@ -616,11 +607,7 @@ impl Ppu {
         let pixel_size = map_size * 8; // pixels per side
 
         // Get current reference point
-        let (ref_x, ref_y) = if bg_idx == 2 {
-            (self.bg2_ref_x, self.bg2_ref_y)
-        } else {
-            (self.bg3_ref_x, self.bg3_ref_y)
-        };
+        let (ref_x, ref_y) = self.affine_line_ref(bg_idx, line, io);
 
         // Get affine parameters for per-pixel horizontal stepping
         // Affine matrix: [PA PB]   where PA/PB affect X coordinate
@@ -695,6 +682,38 @@ impl Ppu {
         }
     }
 
+    /// Reference point to use when drawing `line` of an affine or bitmap BG.
+    ///
+    /// With vertical mosaic, every line in a mosaic block repeats the block's
+    /// first line, so the per-line PB/PD steps since then are undone.
+    fn affine_line_ref(&self, bg_idx: usize, line: u32, io: &[u8]) -> (i32, i32) {
+        let (ref_x, ref_y, pb_offset, pd_offset) = if bg_idx == 2 {
+            (self.bg2_ref_x, self.bg2_ref_y, BG2PB, BG2PD)
+        } else {
+            (self.bg3_ref_x, self.bg3_ref_y, BG3PB, BG3PD)
+        };
+        if read_io_u16(io, BG0CNT + bg_idx * 2) & BGCNT_MOSAIC == 0 {
+            return (ref_x, ref_y);
+        }
+        let mosaic_v = ((read_io_u16(io, MOSAIC) >> 4) & 0xF) as u32 + 1;
+        let lines_into_block = (line % mosaic_v) as i32;
+        (
+            ref_x - lines_into_block * read_io_i16(io, pb_offset) as i32,
+            ref_y - lines_into_block * read_io_i16(io, pd_offset) as i32,
+        )
+    }
+
+    /// Apply horizontal mosaic to a rendered BG line if the BG has it enabled.
+    fn apply_bg_mosaic_h(&mut self, bg_idx: usize, io: &[u8]) {
+        if read_io_u16(io, BG0CNT + bg_idx * 2) & BGCNT_MOSAIC == 0 {
+            return;
+        }
+        let mosaic_h = (read_io_u16(io, MOSAIC) & 0xF) as usize + 1;
+        for x in 0..SCREEN_WIDTH {
+            self.bg_lines[bg_idx][x] = self.bg_lines[bg_idx][x - x % mosaic_h];
+        }
+    }
+
     /// Increment affine reference points by PB/PD for the next scanline.
     ///
     /// Per GBA hardware, after each scanline the internal reference points
@@ -720,13 +739,12 @@ impl Ppu {
     // Bitmap mode rendering (Modes 3, 4, 5)
     // =========================================================================
 
-    fn render_bitmap_mode3(&mut self, _line: u32, io: &[u8], vram: &[u8]) {
+    fn render_bitmap_mode3(&mut self, line: u32, io: &[u8], vram: &[u8]) {
         let bgcnt = read_io_u16(io, BG0CNT + 2 * 2); // BG2CNT
         let priority = (bgcnt & BGCNT_PRIORITY_MASK) as u8;
 
         // Use BG2 affine parameters for rotation/scaling
-        let ref_x = self.bg2_ref_x;
-        let ref_y = self.bg2_ref_y;
+        let (ref_x, ref_y) = self.affine_line_ref(2, line, io);
         let pa = read_io_i16(io, BG2PA) as i32;
         let pc = read_io_i16(io, BG2PC) as i32;
 
@@ -761,7 +779,7 @@ impl Ppu {
 
     fn render_bitmap_mode4(
         &mut self,
-        _line: u32,
+        line: u32,
         dispcnt: u16,
         io: &[u8],
         palette: &[u8],
@@ -776,8 +794,7 @@ impl Ppu {
         };
 
         // Use BG2 affine parameters for rotation/scaling
-        let ref_x = self.bg2_ref_x;
-        let ref_y = self.bg2_ref_y;
+        let (ref_x, ref_y) = self.affine_line_ref(2, line, io);
         let pa = read_io_i16(io, BG2PA) as i32;
         let pc = read_io_i16(io, BG2PC) as i32;
 
@@ -798,8 +815,10 @@ impl Ppu {
             let offset = page + tex_y as usize * SCREEN_WIDTH + tex_x as usize;
             if offset < vram.len() {
                 let idx = vram[offset] as usize;
-                // In bitmap modes, palette index 0 is a valid color (not transparent).
-                // Transparency only applies to tiled/text/affine modes.
+                // Index 0 is transparent: lower layers and sprites show through
+                if idx == 0 {
+                    continue;
+                }
                 let color = palette_lookup(palette, idx);
                 self.bg_lines[2][x] = LayerPixel {
                     color,
@@ -812,7 +831,7 @@ impl Ppu {
         }
     }
 
-    fn render_bitmap_mode5(&mut self, _line: u32, dispcnt: u16, io: &[u8], vram: &[u8]) {
+    fn render_bitmap_mode5(&mut self, line: u32, dispcnt: u16, io: &[u8], vram: &[u8]) {
         let bgcnt = read_io_u16(io, BG0CNT + 2 * 2);
         let priority = (bgcnt & BGCNT_PRIORITY_MASK) as u8;
         let page = if dispcnt & DISPCNT_FRAME_SELECT != 0 {
@@ -826,8 +845,7 @@ impl Ppu {
         const MODE5_HEIGHT: i32 = 128;
 
         // Use BG2 affine parameters for rotation/scaling
-        let ref_x = self.bg2_ref_x;
-        let ref_y = self.bg2_ref_y;
+        let (ref_x, ref_y) = self.affine_line_ref(2, line, io);
         let pa = read_io_i16(io, BG2PA) as i32;
         let pc = read_io_i16(io, BG2PC) as i32;
 
@@ -863,15 +881,22 @@ impl Ppu {
         &mut self,
         line: u32,
         dispcnt: u16,
-        _io: &[u8],
+        io: &[u8],
         palette: &[u8],
         vram: &[u8],
         oam: &[u8],
     ) {
         let obj_1d_mapping = dispcnt & DISPCNT_OBJ_MAPPING != 0;
+        let bitmap_mode = dispcnt & DISPCNT_BG_MODE_MASK >= 3;
+        let mosaic_reg = read_io_u16(io, MOSAIC);
+        let obj_mosaic_h = ((mosaic_reg >> 8) & 0xF) as i32 + 1;
+        let obj_mosaic_v = ((mosaic_reg >> 12) & 0xF) as i32 + 1;
+
+        let drawable = obj_drawable_widths(line, dispcnt, oam);
 
         // OAM contains 128 entries, each 8 bytes (3 attributes + 1 rotation/scale param)
-        // Sprites are rendered in reverse order so lower-numbered sprites have higher priority
+        // Sprites are rendered in reverse order so that, at equal priority,
+        // lower-numbered sprites end up on top
         for obj_idx in (0..128).rev() {
             let oam_offset = obj_idx * 8;
             let attr0 = oam[oam_offset] as u16 | ((oam[oam_offset + 1] as u16) << 8);
@@ -927,19 +952,40 @@ impl Ppu {
                 continue;
             }
 
-            let tile_base_id = (attr2 & OBJ_ATTR2_TILE_MASK) as usize;
+            // Mosaic samples from the block's first line, clamped to the sprite
+            let mosaic = attr0 & OBJ_ATTR0_MOSAIC != 0;
+            let local_y = if mosaic {
+                (local_y - line as i32 % obj_mosaic_v).max(0)
+            } else {
+                local_y
+            };
+
+            let mut tile_base_id = (attr2 & OBJ_ATTR2_TILE_MASK) as usize;
+            if is_8bpp && !obj_1d_mapping {
+                tile_base_id &= !1; // 2D mapping ignores the low bit for 8bpp
+            }
+            // In bitmap modes the lower half of OBJ VRAM belongs to the BG
+            // frame buffer, and sprites using those tiles are not displayed
+            if bitmap_mode && tile_base_id < 512 {
+                continue;
+            }
             let priority = ((attr2 & OBJ_ATTR2_PRIORITY_MASK) >> 10) as u8;
             let pal_bank = ((attr2 & OBJ_ATTR2_PALETTE_MASK) >> 12) as usize;
 
             // OBJ VRAM starts at 0x10000
             let obj_vram_base = 0x10000;
 
-            for local_x in 0..(bound_w as i32) {
+            for local_x in 0..drawable[obj_idx] as i32 {
                 let screen_x = obj_x + local_x;
                 if screen_x < 0 || screen_x >= SCREEN_WIDTH as i32 {
                     continue;
                 }
                 let sx = screen_x as usize;
+                let local_x = if mosaic {
+                    (local_x - screen_x % obj_mosaic_h).max(0)
+                } else {
+                    local_x
+                };
 
                 // For non-affine: apply flips and compute texture coordinates
                 let (tex_x, tex_y) = if is_affine {
@@ -1069,9 +1115,9 @@ impl Ppu {
                 if is_obj_window {
                     // OBJ window: pixel marks the window region
                     self.obj_window[sx] = true;
-                } else {
-                    // Only overwrite if higher priority (lower numbered sprites win)
-                    // Since we iterate in reverse, later writes (lower indices) override
+                } else if priority <= self.obj_line[sx].priority {
+                    // The lowest priority value wins; on a tie the lower-numbered
+                    // sprite does, since we iterate in reverse
                     self.obj_line[sx] = LayerPixel {
                         color,
                         priority,
@@ -1082,10 +1128,6 @@ impl Ppu {
                 }
             }
         }
-
-        // Apply mosaic to OBJ if needed
-        // (OBJ mosaic is per-sprite via attr0 bit, but we simplify to global here)
-        // TODO: Per-sprite mosaic tracking
     }
 
     // =========================================================================
@@ -1334,6 +1376,48 @@ pub fn gba_color_to_rgb(color: u16) -> u32 {
     let g8 = (g << 3) | (g >> 2);
     let b8 = (b << 3) | (b >> 2);
     0xFF000000 | (r8 << 16) | (g8 << 8) | b8
+}
+
+/// Number of columns of each sprite that fit in the line's OBJ render time.
+///
+/// The hardware walks OAM from sprite 0 and stops when out of cycles: 1210 per
+/// line, or 954 when DISPCNT bit 5 frees HBlank for OAM access. A normal sprite
+/// costs its width; an affine one costs 10 plus twice its width.
+fn obj_drawable_widths(line: u32, dispcnt: u16, oam: &[u8]) -> [u32; 128] {
+    let mut cycles: u32 = if dispcnt & DISPCNT_HBLANK_OAM_ACCESS != 0 {
+        954
+    } else {
+        1210
+    };
+    let mut drawable = [0; 128];
+    for (obj_idx, columns) in drawable.iter_mut().enumerate() {
+        let attr0 = read_io_u16(oam, obj_idx * 8);
+        let attr1 = read_io_u16(oam, obj_idx * 8 + 2);
+        let mode = attr0 & OBJ_ATTR0_MODE_MASK;
+        let shape = ((attr0 & OBJ_ATTR0_SHAPE_MASK) >> 14) as usize;
+        if mode == OBJ_ATTR0_MODE_HIDDEN || shape >= OBJ_SIZES.len() {
+            continue;
+        }
+        let size = ((attr1 & OBJ_ATTR1_SIZE_MASK) >> 14) as usize;
+        let (mut width, mut height) = OBJ_SIZES[shape][size];
+        if mode == OBJ_ATTR0_MODE_AFFINE_DOUBLE {
+            width *= 2;
+            height *= 2;
+        }
+        // Sprite Y wraps at 256
+        let y = (attr0 & OBJ_ATTR0_Y_MASK) as u32;
+        if (line + 256 - y) % 256 >= height {
+            continue;
+        }
+        let (setup, per_column) = if mode == OBJ_ATTR0_MODE_NORMAL {
+            (0, 1)
+        } else {
+            (10, 2)
+        };
+        *columns = (cycles.saturating_sub(setup) / per_column).min(width);
+        cycles = cycles.saturating_sub(setup + width * per_column);
+    }
+    drawable
 }
 
 /// Read a 16-bit value from I/O register array
@@ -1887,5 +1971,234 @@ mod tests {
         io[BG2X + 3] = 0x0F; // bits 24-27 = 0xF, bit 27 set
         let val = read_io_28bit_signed(&io, BG2X);
         assert!(val < 0);
+    }
+
+    const RED: u16 = 0x001F;
+    const BLUE: u16 = 0x7C00;
+
+    fn put16(mem: &mut [u8], offset: usize, val: u16) {
+        mem[offset..offset + 2].copy_from_slice(&val.to_le_bytes());
+    }
+
+    /// PPU memory with all sprites hidden and OBJ palette 1 = red, 2 = blue
+    /// (bank 0, colors 1 and 2).
+    struct Mem {
+        io: Vec<u8>,
+        palette: Vec<u8>,
+        vram: Vec<u8>,
+        oam: Vec<u8>,
+    }
+
+    impl Mem {
+        fn new(dispcnt: u16) -> Self {
+            let mut m = Self {
+                io: vec![0; 0x400],
+                palette: vec![0; 0x400],
+                vram: vec![0; 0x18000],
+                oam: vec![0; 0x400],
+            };
+            put16(&mut m.io, DISPCNT, dispcnt);
+            put16(&mut m.io, BG2PA, 0x100);
+            put16(&mut m.io, BG2PD, 0x100);
+            put16(&mut m.palette, 0x202, RED);
+            put16(&mut m.palette, 0x204, BLUE);
+            for i in 0..128 {
+                put16(&mut m.oam, i * 8, OBJ_ATTR0_MODE_HIDDEN);
+            }
+            m
+        }
+
+        /// Place an 8x8 4bpp sprite
+        fn sprite(&mut self, idx: usize, flags0: u16, x: u16, y: u16, tile: u16, prio: u16) {
+            put16(&mut self.oam, idx * 8, flags0 | y);
+            put16(&mut self.oam, idx * 8 + 2, x);
+            put16(&mut self.oam, idx * 8 + 4, tile | (prio << 10));
+        }
+
+        fn fill_obj_tile(&mut self, tile: usize, color: u8) {
+            let base = 0x10000 + tile * 32;
+            self.vram[base..base + 32].fill(color | (color << 4));
+        }
+
+        fn render(&self, ppu: &mut Ppu, line: u32) {
+            ppu.render_scanline(line, &self.io, &self.palette, &self.vram, &self.oam);
+        }
+    }
+
+    #[test]
+    fn test_obj_priority_value_beats_oam_index() {
+        let mut m = Mem::new(DISPCNT_OBJ_ENABLE);
+        m.fill_obj_tile(1, 1);
+        m.fill_obj_tile(2, 2);
+        let mut ppu = Ppu::new();
+
+        // OBJ 1 has the better priority value, so it covers OBJ 0
+        m.sprite(0, 0, 0, 0, 1, 2);
+        m.sprite(1, 0, 0, 0, 2, 0);
+        m.render(&mut ppu, 0);
+        assert_eq!(ppu.frame.pixels[0], gba_color_to_rgb(BLUE));
+
+        // At equal priority the lower OAM index wins
+        m.sprite(1, 0, 0, 0, 2, 2);
+        m.render(&mut ppu, 0);
+        assert_eq!(ppu.frame.pixels[0], gba_color_to_rgb(RED));
+    }
+
+    #[test]
+    fn test_bitmap_mode_hides_low_obj_tiles() {
+        let mut m = Mem::new(3 | DISPCNT_OBJ_ENABLE);
+        m.fill_obj_tile(511, 1);
+        m.fill_obj_tile(512, 1);
+        m.sprite(0, 0, 0, 0, 511, 0);
+        m.sprite(1, 0, 8, 0, 512, 0);
+        let mut ppu = Ppu::new();
+        m.render(&mut ppu, 0);
+        assert_eq!(ppu.frame.pixels[0], gba_color_to_rgb(0));
+        assert_eq!(ppu.frame.pixels[8], gba_color_to_rgb(RED));
+    }
+
+    #[test]
+    fn test_obj_mosaic_is_per_sprite() {
+        let mut m = Mem::new(DISPCNT_OBJ_ENABLE);
+        // 4x4 OBJ mosaic
+        put16(&mut m.io, MOSAIC, 0x3300);
+        // Tile 1: only the top-left pixel is red, the rest is blue
+        m.fill_obj_tile(1, 2);
+        m.vram[0x10000 + 32] = 0x21;
+        m.sprite(0, OBJ_ATTR0_MOSAIC, 0, 0, 1, 0);
+        m.sprite(1, 0, 8, 0, 1, 0);
+        let mut ppu = Ppu::new();
+        for line in 0..8 {
+            m.render(&mut ppu, line);
+        }
+        let px = |x: usize, y: usize| ppu.frame.pixels[y * SCREEN_WIDTH + x];
+        // Mosaic sprite: the red pixel fills a 4x4 block
+        assert_eq!(px(3, 3), gba_color_to_rgb(RED));
+        assert_eq!(px(4, 0), gba_color_to_rgb(BLUE));
+        assert_eq!(px(0, 4), gba_color_to_rgb(BLUE));
+        // Sprite without the mosaic bit is unaffected
+        assert_eq!(px(8, 0), gba_color_to_rgb(RED));
+        assert_eq!(px(9, 0), gba_color_to_rgb(BLUE));
+        assert_eq!(px(8, 1), gba_color_to_rgb(BLUE));
+    }
+
+    #[test]
+    fn test_obj_mosaic_unaligned_sprite_clamps_to_edge() {
+        let mut m = Mem::new(DISPCNT_OBJ_ENABLE);
+        put16(&mut m.io, MOSAIC, 0x3300);
+        m.fill_obj_tile(1, 1);
+        m.sprite(0, OBJ_ATTR0_MOSAIC, 2, 2, 1, 0);
+        let mut ppu = Ppu::new();
+        m.render(&mut ppu, 2);
+        let row = 2 * SCREEN_WIDTH;
+        assert_eq!(ppu.frame.pixels[row + 1], gba_color_to_rgb(0));
+        assert_eq!(ppu.frame.pixels[row + 2], gba_color_to_rgb(RED));
+        assert_eq!(ppu.frame.pixels[row + 9], gba_color_to_rgb(RED));
+    }
+
+    #[test]
+    fn test_bitmap_bg_mosaic() {
+        let mut m = Mem::new(3 | DISPCNT_BG2_ENABLE);
+        put16(&mut m.io, BG0CNT + 4, BGCNT_MOSAIC);
+        put16(&mut m.io, MOSAIC, 0x0033); // 4x4 BG mosaic
+                                          // Every pixel gets a unique color within the tested area
+        for y in 0..8 {
+            for x in 0..8 {
+                put16(&mut m.vram, (y * SCREEN_WIDTH + x) * 2, (y * 8 + x) as u16);
+            }
+        }
+        let mut ppu = Ppu::new();
+        ppu.latch_affine_registers(&m.io);
+        for line in 0..8 {
+            m.render(&mut ppu, line);
+        }
+        for y in 0..8 {
+            for x in 0..8 {
+                let expected = ((y / 4 * 4) * 8 + x / 4 * 4) as u16;
+                assert_eq!(
+                    ppu.frame.pixels[y * SCREEN_WIDTH + x],
+                    gba_color_to_rgb(expected),
+                    "pixel ({x},{y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_affine_bg_mosaic() {
+        let mut m = Mem::new(1 | DISPCNT_BG2_ENABLE);
+        // Map at 0x800, tiles at 0; every map entry is tile 0
+        put16(&mut m.io, BG0CNT + 4, BGCNT_MOSAIC | (1 << 8));
+        put16(&mut m.io, MOSAIC, 0x0011); // 2x2 BG mosaic
+        put16(&mut m.palette, 2, RED);
+        put16(&mut m.palette, 4, BLUE);
+        // Tile 0: red at even x on even rows, blue elsewhere
+        for y in 0..8 {
+            for x in 0..8 {
+                m.vram[y * 8 + x] = if x % 2 == 0 && y % 2 == 0 { 1 } else { 2 };
+            }
+        }
+        let mut ppu = Ppu::new();
+        ppu.latch_affine_registers(&m.io);
+        for line in 0..4 {
+            m.render(&mut ppu, line);
+        }
+        for y in 0..4 {
+            for x in 0..8 {
+                assert_eq!(
+                    ppu.frame.pixels[y * SCREEN_WIDTH + x],
+                    gba_color_to_rgb(RED),
+                    "pixel ({x},{y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_mode4_index_0_is_transparent() {
+        let mut m = Mem::new(4 | DISPCNT_BG2_ENABLE | DISPCNT_OBJ_ENABLE);
+        put16(&mut m.palette, 2, BLUE);
+        m.vram[1] = 1; // pixel 0 = index 0, pixel 1 = index 1
+        m.fill_obj_tile(512, 1);
+        // Sprite behind BG2 (priority 1 vs 0)
+        m.sprite(0, 0, 0, 0, 512, 1);
+        let mut ppu = Ppu::new();
+        m.render(&mut ppu, 0);
+        assert_eq!(ppu.frame.pixels[0], gba_color_to_rgb(RED));
+        assert_eq!(ppu.frame.pixels[1], gba_color_to_rgb(BLUE));
+    }
+
+    #[test]
+    fn test_obj_8bpp_2d_mapping_ignores_low_tile_bit() {
+        let mut m = Mem::new(DISPCNT_OBJ_ENABLE);
+        // The 8bpp tile at ID 2 covers IDs 2 and 3
+        m.vram[0x10000 + 64..0x10000 + 128].fill(1);
+        m.sprite(0, OBJ_ATTR0_PALETTE_MODE, 0, 0, 3, 0);
+        let mut ppu = Ppu::new();
+        m.render(&mut ppu, 7);
+        assert_eq!(ppu.frame.pixels[7 * SCREEN_WIDTH], gba_color_to_rgb(RED));
+    }
+
+    #[test]
+    fn test_obj_line_cycle_limit() {
+        // 64x64 sprites, all on line 0
+        let mut m = Mem::new(DISPCNT_OBJ_ENABLE);
+        for i in 0..128 {
+            m.sprite(i, 0, 0xC000, 0, 1, 0);
+        }
+        // 1210 = 18 * 64 + 58
+        let full = obj_drawable_widths(0, DISPCNT_OBJ_ENABLE, &m.oam);
+        assert_eq!((full[17], full[18], full[19]), (64, 58, 0));
+        // 954 = 14 * 64 + 58
+        let freed = obj_drawable_widths(0, DISPCNT_HBLANK_OAM_ACCESS, &m.oam);
+        assert_eq!((freed[13], freed[14], freed[15]), (64, 58, 0));
+        // Affine double-size: 10 + 2 * 128 cycles each; 1210 = 4 * 266 + 146
+        for i in 0..128 {
+            m.sprite(i, OBJ_ATTR0_MODE_AFFINE_DOUBLE, 0xC000, 0, 1, 0);
+        }
+        let affine = obj_drawable_widths(0, DISPCNT_OBJ_ENABLE, &m.oam);
+        assert_eq!((affine[3], affine[4], affine[5]), (128, 68, 0));
+        // Sprites on other lines cost nothing
+        assert_eq!(obj_drawable_widths(150, 0, &m.oam), [0; 128]);
     }
 }

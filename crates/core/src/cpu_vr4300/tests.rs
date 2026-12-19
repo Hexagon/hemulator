@@ -366,3 +366,81 @@ fn idle_loop_requires_nop_delay_slot() {
     let cpu = &mut cpu_with(&[0x1000_FFFF, i_type(0x09, 0, 1, 1)]);
     assert!(!cpu.at_idle_loop());
 }
+
+/// The block engine (and recompiler, where built) gives exactly the state
+/// single steps give, whatever cycle budget the caller uses.
+#[test]
+fn blocks_match_single_steps() {
+    let j = |op: u32, target: u64| (op << 26) | ((target >> 2) as u32 & 0x03FF_FFFF);
+    let code = [
+        i_type(0x0F, 0, 8, 0x8010), // 0: lui r8, 0x8010
+        i_type(0x09, 0, 9, 3000),   // 1: addiu r9, r0, 3000
+        i_type(0x23, 8, 10, 0),     // 2: lw r10, 0(r8)
+        r_type(10, 9, 10, 0, 0x21), // 3: addu r10, r10, r9
+        i_type(0x2B, 8, 10, 0),     // 4: sw r10, 0(r8)
+        r_type(0, 10, 11, 3, 0x00), // 5: sll r11, r10, 3
+        r_type(11, 9, 12, 0, 0x26), // 6: xor r12, r11, r9
+        i_type(0x3F, 8, 12, 8),     // 7: sd r12, 8(r8)
+        i_type(0x20, 8, 13, 9),     // 8: lb r13, 9(r8)
+        r_type(10, 9, 0, 0, 0x19),  // 9: multu r10, r9
+        r_type(0, 0, 14, 0, 0x12),  // 10: mflo r14
+        i_type(0x0A, 9, 15, 1000),  // 11: slti r15, r9, 1000
+        i_type(0x04, 15, 0, 2),     // 12: beq r15, r0, 15
+        i_type(0x09, 16, 16, 1),    // 13: addiu r16, r16, 1 (delay)
+        i_type(0x09, 17, 17, 3),    // 14: addiu r17, r17, 3
+        i_type(0x15, 15, 0, 1),     // 15: bnel r15, r0, 17
+        i_type(0x09, 18, 18, 1),    // 16: addiu r18, r18, 1 (delay)
+        0x4013_4800,                // 17: mfc0 r19, Count
+        i_type(0x0C, 9, 20, 7),     // 18: andi r20, r9, 7
+        i_type(0x09, 8, 8, 16),     // 19: addiu r8, r8, 16
+        i_type(0x09, 9, 9, 0xFFFF), // 20: addiu r9, r9, -1
+        i_type(0x05, 9, 0, 0xFFEC), // 21: bne r9, r0, 2
+        r_type(0, 9, 21, 2, 0x38),  // 22: dsll r21, r9, 2 (delay)
+        j(0x03, BASE + 4 * 26),     // 23: jal 26
+        NOP,                        // 24
+        i_type(0x04, 0, 0, 0xFFFF), // 25: b . (after return)
+        r_type(31, 0, 0, 0, 0x08),  // 26: jr r31
+        i_type(0x09, 22, 22, 5),    // 27: addiu r22, r22, 5 (delay)
+    ];
+    let mut a = cpu_with(&code);
+    let mut b = cpu_with(&code);
+    a.cop0.compare = 3000;
+    b.cop0.compare = 3000;
+    a.blocks.enabled = false;
+    let mut budget = 1;
+    #[allow(unused_mut, unused_variables)]
+    let mut waited = false;
+    while b.cycles < 150_000 {
+        if !waited && b.cycles > 20_000 {
+            // Install what the compiler thread has been asked for, so the
+            // rest runs native code.
+            waited = true;
+            #[cfg(vr4300_jit)]
+            b.blocks.collect_native(true);
+        }
+        budget = budget % 13 + 1;
+        if b.run_block(budget).is_none() {
+            b.step();
+        }
+        while a.cycles < b.cycles {
+            a.step();
+        }
+        assert_eq!(a.cycles, b.cycles, "cycles at pc {:X}", b.pc);
+        assert_eq!(a.gpr, b.gpr, "registers at pc {:X}", b.pc);
+        assert_eq!((a.hi, a.lo), (b.hi, b.lo));
+        assert_eq!(
+            (a.pc, a.next_pc, a.next_in_delay, a.cur_pc, a.cur_in_delay),
+            (b.pc, b.next_pc, b.next_in_delay, b.cur_pc, b.cur_in_delay)
+        );
+        assert_eq!(
+            (a.cop0.count, a.cop0.random, a.cop0.cause, a.count_half),
+            (b.cop0.count, b.cop0.random, b.cop0.cause, b.count_half)
+        );
+    }
+    assert_eq!(b.gpr[9], 0, "loop finished");
+    #[cfg(vr4300_jit)]
+    assert!(b.blocks.native_blocks() > 0, "recompiler used");
+    a.flush_dcache();
+    b.flush_dcache();
+    assert!(a.bus.0 == b.bus.0, "memory");
+}
