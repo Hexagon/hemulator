@@ -91,9 +91,9 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 ## PS1
 
 ### High
-- [ ] **CD-ROM command handling** — Only GetStat/GetID stubs; no disc data streaming or sector reads. Required for running real game discs. — `crates/systems/ps1/src/lib.rs`
+- [ ] **CD-ROM audio** — XA-ADPCM sectors are filtered but not decoded, CD-DA play advances position and reports but outputs no sound; both need the SPU CD input (volume matrix and mute are already latched). — `crates/systems/ps1/src/cdrom.rs`
 
-- [ ] **DMA and CD-ROM timing** — DMA transfers complete at once (the CPU is stalled one cycle per word, no chopping or device request lines) and the CD-ROM controller is still clocked per scanline with fixed delays. — `crates/systems/ps1/src/bus.rs`, `crates/systems/ps1/src/cdrom.rs`
+- [ ] **DMA timing** — DMA transfers complete at once (the CPU is stalled one cycle per word, no chopping or device request lines). — `crates/systems/ps1/src/bus.rs`
 
 ### Medium
 - [ ] **Save States** — `save_state()` / `load_state()` are stubs (return empty/no-op). Need full serialization of CPU, GPU, SPU, RAM, and DMA state. — `crates/systems/ps1/src/lib.rs`
@@ -107,6 +107,8 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 - [ ] **CPU: remaining timing and user-mode checks** — Memory delays are fixed defaults instead of the MEMCTRL delay registers; no write queue, GTE command latency or load-use interlocks; user-mode access to kernel segments does not raise address errors; COP2 is accessible with SR.CU2 clear. — `crates/core/src/cpu_mips_r3000a.rs`, `crates/systems/ps1/src/bus.rs`
 
 ### Low
+- [ ] **CD-ROM seek model and sound map** — Seek time is linear in distance (0.1 s + 100 cycles/sector); the drive does not hover around the target while paused (GetlocP differs slightly from hardware); sound-map (ADPCM from RAM) registers are ignored. — `crates/systems/ps1/src/cdrom.rs`
+- [ ] **GUI reads whole disc images for hashing** — Opening a .bin loads the full file to compute the save-state hash before the disc is opened lazily. — `crates/frontend/gui/src/main.rs`
 - [ ] **Joypad/Controller input** — Controller polling via SIO is stubbed; digital pad button state not connected to the emulator input system. — `crates/systems/ps1/src/lib.rs`
 - [ ] **Memory Card** — Memory card SIO protocol not implemented. — `crates/systems/ps1/src/lib.rs`
 

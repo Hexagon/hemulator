@@ -30,6 +30,7 @@ pub mod graphics;
 pub mod instruction_tracer;
 pub mod kbc_8042;
 pub mod logging;
+pub mod optical;
 pub mod pic_8259;
 pub mod pit_8254;
 pub mod ppu;

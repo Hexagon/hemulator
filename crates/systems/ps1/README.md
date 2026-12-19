@@ -4,12 +4,14 @@ This document describes the PS1 (Sony PlayStation) implementation in Hemulator.
 
 ## Current Status
 
-**🚧 In Development** — Basic hardware emulation is functional. BIOS boot and PS-X EXE
-side-loading work; full disc (CD-ROM) game compatibility is not yet implemented.
+**🚧 In Development** — Basic hardware emulation is functional. The BIOS boots discs
+(CUE/BIN/ISO) and PS-X EXEs can be side-loaded; games are not playable yet (no controllers,
+no audio).
 
 **Verified**: krom (PeterLemon) `CPUTest` suite 31/31 (all CPU and GTE tests), the in-repo
-smoke test `test_roms/ps1/test.exe`. The SCPH-1001 BIOS boots to the Sony Computer Entertainment
-logo and then waits for the CD-ROM drive. JaCzekanski's `timers` test reports delays within a
+smoke test `test_roms/ps1/test.exe`. The SCPH-1001 BIOS boots homebrew test discs (ISO 9660 with
+`SYSTEM.CNF`) and runs their program. JaCzekanski's `cdrom/timing` test shows command, seek
+and sector timings close to the real-hardware log. JaCzekanski's `timers` test reports delays within a
 few cycles of the real-hardware log. No commercial disc has been verified yet.
 
 ### What Works
@@ -79,12 +81,12 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
 
 ### What's Missing
 
-- ⏳ **CD-ROM** — Command handling is minimal (GetStat, GetID stubs only); no disc data streaming
+- ⏳ **CD-ROM audio** — XA-ADPCM and CD-DA sectors are read but not played (SPU CD input, P5)
 - ⏳ **SPU Audio** — Voice ADPCM decoding, ADSR envelopes, and reverb not implemented
 - ⏳ **Save States** — Serialization stubs present but not implemented
 - ⏳ **MDEC** — Motion Decoder (FMV) stubbed
 - ⏳ **GPU Lines** — Polylines and Gouraud-shaded lines incomplete
-- ⏳ **Game Compatibility** — Real game discs require CD-ROM support
+- ⏳ **Game Compatibility** — No commercial disc verified yet; controllers are not connected
 
 ## Hardware Overview
 
@@ -212,7 +214,7 @@ Open the **Inspector** dock (View → Inspector) when a PS1 game is loaded to se
 
 ## Known Limitations
 
-- **No CD-ROM disc support** — Real game discs cannot be run yet
+- **No CD audio** — XA-ADPCM and CD-DA are not output yet
 - **No audio** — SPU register file is present but ADPCM/reverb output is not implemented
 - **No save states** — State serialization is stubbed
 - **No MDEC** — Full-motion video sequences will not play
@@ -238,6 +240,12 @@ See the [User Manual](https://hemulator.56k.guru/user/systems.html#ps1-sony-play
   length and `PS1_SHOT_DIR=<dir>` saves the last frame of each program as PPM. Programs
   that print to the TTY are judged by `PASS`/`FAIL` in the output, krom's screens by the
   colour of the result column.
+- Disc boot: `PS1_BIOS=<bios> PS1_DISC=<image.cue|.bin|.iso> cargo test -p emu_ps1 --release
+  --test testexe_harness disc_boot -- --ignored --nocapture` boots the image through the BIOS
+  and prints the TTY (and compares a `psx.log` next to the image). A test disc can be made from
+  any PS-X EXE: put it in a folder as `PSX.EXE` with a `SYSTEM.CNF` containing
+  `BOOT = cdrom:\PSX.EXE;1`, run `genisoimage -o disc.iso <folder>`, and wrap the ISO in Mode 2
+  sectors with `emu_core::optical::sector::RawSector::mode2_form1` (or load the .iso directly).
 
 ## References
 
@@ -248,6 +256,8 @@ See the [User Manual](https://hemulator.56k.guru/user/systems.html#ps1-sony-play
 - **PSX-SPX Memory Control / cache control**: <https://psx-spx.consoledev.net/memorycontrol/>
 - **JaCzekanski ps1-tests** (MIT, hardware logs `psx.log` and VRAM dumps): <https://github.com/JaCzekanski/ps1-tests>
 - **PSX-SPX CPU specifications** (load delay, COP0, exceptions): <https://psx-spx.consoledev.net/cpuspecifications/>
+- **PSX-SPX CD-ROM drive** (registers, commands, response timing): <https://psx-spx.consoledev.net/cdromdrive/>
+- **ECMA-130** (CD-ROM sector format, EDC/ECC) and **ECMA-119** (ISO 9660), used by `emu_core::optical`
 - **PSX-SPX PS-X EXE format**: <https://psx-spx.consoledev.net/cdromdrive/#filenameexe-general-purpose-executable>
 - **krom (PeterLemon) PSX tests**: <https://github.com/PeterLemon/PSX> — CPU/GTE/GPU test programs
 - **Avocado PS1 emulator** — reference implementation

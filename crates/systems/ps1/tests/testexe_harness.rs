@@ -213,3 +213,55 @@ fn testexe_harness() {
         files.len()
     );
 }
+
+/// Boot a disc image through the BIOS and print the debug TTY.
+///
+/// `PS1_DISC` is a .cue, .bin or .iso, `PS1_BIOS` is required. `PS1_FRAMES`
+/// (default 600) and `PS1_SHOT_DIR` work as above. A `psx.log` next to the
+/// disc image is compared like for executables.
+///
+/// ```text
+/// PS1_BIOS=scph1001.bin PS1_DISC=game.cue cargo test -p emu_ps1 --release \
+///     --test testexe_harness disc_boot -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+fn disc_boot() {
+    let (Ok(disc), Ok(bios)) = (std::env::var("PS1_DISC"), std::env::var("PS1_BIOS")) else {
+        eprintln!("PS1_DISC and PS1_BIOS not set; skipping");
+        return;
+    };
+    let frames: u32 = std::env::var("PS1_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600);
+    let mut sys = Ps1System::new();
+    sys.mount("bios", &std::fs::read(bios).expect("read PS1_BIOS"))
+        .expect("mount bios");
+    let disc = Path::new(&disc);
+    sys.insert_disc_path(disc).expect("open disc");
+    sys.reset();
+    let mut tty = String::new();
+    let mut last = None;
+    for _ in 0..frames {
+        last = Some(sys.step_frame().expect("step"));
+        tty.push_str(&sys.take_tty_output());
+    }
+    for line in tty.lines() {
+        println!("    | {line}");
+    }
+    if let Some(dir) = std::env::var("PS1_SHOT_DIR").ok().map(PathBuf::from) {
+        let _ = std::fs::create_dir_all(&dir);
+        let name = disc.file_stem().unwrap().to_string_lossy().to_string();
+        save_ppm(&dir.join(format!("{name}.ppm")), &last.unwrap());
+    }
+    if let Some(log) = disc
+        .parent()
+        .map(|d| d.join("psx.log"))
+        .filter(|p| p.exists())
+    {
+        let (same, total) = compare_log(&std::fs::read_to_string(log).unwrap(), &tty);
+        println!("psx.log lines matching: {same}/{total}");
+    }
+    println!("pc = {:08X}", sys.debug_pc());
+}

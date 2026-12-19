@@ -114,8 +114,7 @@ impl Ps1Bus {
         self.dma_stall = 0;
         self.pending_cycles = 0;
         self.frame_done = false;
-        self.cdrom.reset();
-        // Don't clear bios or disc_data
+        self.cdrom.reset(); // keeps the disc
     }
 
     pub fn load_bios(&mut self, data: &[u8]) -> Result<(), Ps1Error> {
@@ -177,11 +176,8 @@ impl Ps1Bus {
             self.timers.vblank(false);
         }
 
-        // TODO: Clock the CD-ROM controller in system cycles instead of scanlines.
-        if video.hblank_ended {
-            self.cdrom.step();
-        }
-        if (self.cdrom.irq_flag & self.cdrom.irq_enable) != 0 {
+        self.cdrom.advance(cycles);
+        if self.cdrom.update_irq() {
             self.irq.raise(IRQ_CDROM);
         }
 
@@ -218,18 +214,7 @@ impl Ps1Bus {
 
     pub(crate) fn io_read_byte(&mut self, addr: u32) -> u8 {
         match addr {
-            // CD-ROM registers (0x1F801800-0x1F801803)
-            0x1F80_1800 => self.cdrom.read_status(),
-            0x1F80_1801 => self.cdrom.read_response(),
-            0x1F80_1802 => self.cdrom.read_data(),
-            0x1F80_1803 => {
-                let index = self.cdrom.index;
-                match index & 1 {
-                    0 => self.cdrom.irq_enable | 0xE0,
-                    1 => self.cdrom.irq_flag | 0xE0,
-                    _ => unreachable!(),
-                }
-            }
+            0x1F80_1800..=0x1F80_1803 => self.cdrom.read(addr & 3),
             // Expansion Region 2 (0x1F802000-0x1F802FFF) — return 0xFF (no expansion hw)
             0x1F80_2000..=0x1F80_2FFF => 0xFF,
             _ => 0,
@@ -333,93 +318,10 @@ impl Ps1Bus {
         match addr {
             // Expansion 2 DUART channel A TX (debug TTY used by dev kits and test suites)
             0x1F80_2023 | 0x1F80_2080 => self.tty.push(val as char),
-            // CD-ROM registers
-            0x1F80_1800 => {
-                // Index register (bits 0-1)
-                self.cdrom.index = val & 3;
-            }
-            0x1F80_1801 => {
-                let index = self.cdrom.index;
-                match index {
-                    0 => {
-                        // Command register
-                        self.cdrom.execute_command(val);
-                        // Raise CD-ROM IRQ immediately if flag matches enable
-                        if (self.cdrom.irq_flag & self.cdrom.irq_enable) != 0 {
-                            self.irq.raise(IRQ_CDROM);
-                        }
-                    }
-                    1 => {
-                        // Sound Map Data Out (stub)
-                    }
-                    2 => {
-                        // Sound Map Coding Info (stub)
-                    }
-                    3 => {
-                        // Audio Volume Apply (stub)
-                    }
-                    _ => {}
-                }
-            }
-            0x1F80_1802 => {
-                let index = self.cdrom.index;
-                match index {
-                    0 => self.cdrom.params.push(val), // Parameter FIFO
-                    1 => self.cdrom.irq_enable = val & 0x1F,
-                    2 => {
-                        // Audio Volume Left->Left (stub)
-                    }
-                    3 => {
-                        // Audio Volume Right->Left (stub)
-                    }
-                    _ => {}
-                }
-            }
-            0x1F80_1803 => {
-                let index = self.cdrom.index;
-                match index {
-                    0 => {
-                        // Request register
-                        if val & 0x80 != 0 {
-                            // Want data — load sector into data FIFO if available
-                            self.cdrom.load_data_fifo();
-                        } else {
-                            // Clear data FIFO
-                            self.cdrom.data_fifo.clear();
-                            self.cdrom.data_fifo_pos.set(0);
-                        }
-                    }
-                    1 => {
-                        // Interrupt flag acknowledge
-                        let was_data_irq = self.cdrom.irq_flag == 1 && self.cdrom.read_active;
-                        self.cdrom.irq_flag &= !(val & 0x1F);
-                        if val & 0x40 != 0 {
-                            self.cdrom.params.clear();
-                        }
-                        // DON'T deliver pending 2nd responses here — they must be
-                        // delivered via step() with proper timing. Immediate delivery
-                        // causes the BIOS to lose the INT2/INT5 when it acknowledges
-                        // I_STAT in the same interrupt handler that processed INT3.
-                        // Instead, ensure step() will deliver soon by setting a
-                        // minimal delivery delay if it hasn't been set or has expired.
-                        if self.cdrom.irq_flag == 0
-                            && self.cdrom.pending_irq != 0
-                            && self.cdrom.delivery_delay == 0
-                        {
-                            self.cdrom.delivery_delay = 1;
-                        }
-                        // If we just acknowledged a sector data INT1, advance to next sector
-                        if was_data_irq && self.cdrom.irq_flag == 0 {
-                            self.cdrom.advance_read();
-                        }
-                    }
-                    2 => {
-                        // Audio Volume Left->Right (stub)
-                    }
-                    3 => {
-                        // Audio Volume Apply Changes (stub)
-                    }
-                    _ => {}
+            0x1F80_1800..=0x1F80_1803 => {
+                self.cdrom.write(addr & 3, val);
+                if self.cdrom.update_irq() {
+                    self.irq.raise(IRQ_CDROM);
                 }
             }
             _ => {}
