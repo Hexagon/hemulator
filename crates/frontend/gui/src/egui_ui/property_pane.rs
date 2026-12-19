@@ -72,6 +72,8 @@ pub struct PropertyPane {
     // Machine metrics
     pub fps: f32,
     pub system_name: String,
+    /// How the running system is emulated.
+    pub emulation: emu_core::emulation::EmulationInfo,
     pub paused: bool,
     pub speed: f32,
     pub cpu_freq_target: Option<f64>,
@@ -147,6 +149,7 @@ impl PropertyPane {
         Self {
             fps: 0.0,
             system_name: String::new(),
+            emulation: emu_core::emulation::EmulationInfo::default(),
             paused: false,
             speed: 1.0,
             cpu_freq_target: None,
@@ -328,6 +331,24 @@ impl PropertyPane {
                 ui.label("System:");
                 ui.label(egui::RichText::new(&self.system_name).strong());
             });
+        }
+
+        let summary = self.emulation.summary();
+        if !summary.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label("Emulation:");
+                ui.label(egui::RichText::new(summary).strong());
+            });
+            egui::CollapsingHeader::new("Emulation details")
+                .id_salt("emulation_details_header")
+                .default_open(false)
+                .show(ui, |ui| {
+                    super::status_bar::emulation_details_ui(
+                        ui,
+                        "pane_emulation_grid",
+                        &self.emulation,
+                    );
+                });
         }
 
         if self.paused {

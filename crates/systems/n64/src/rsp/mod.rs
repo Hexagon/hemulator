@@ -294,6 +294,12 @@ impl Rsp {
         rsp
     }
 
+    /// Whether hot blocks are run by the recompiler (false: interpreter
+    /// only, because the host is unsupported or it was disabled).
+    pub fn jit_active(&self) -> bool {
+        self.use_blocks && self.jit.is_some()
+    }
+
     /// Power-on state.
     pub fn reset(&mut self) {
         self.dmem.fill(0);

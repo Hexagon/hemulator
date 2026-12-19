@@ -1150,6 +1150,16 @@ pub struct InspectorData {
 impl System for Chip8System {
     type Error = Chip8Error;
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        EmulationInfo::new(vec![C::processor(
+            "CPU",
+            "CHIP-8 virtual machine",
+            Interpreter,
+        )
+        .with_note("CHIP-8 is a bytecode VM, there is no hardware to model")])
+    }
+
     fn reset(&mut self) {
         *self = Self::new();
         self.program_loaded = false;

@@ -596,6 +596,16 @@ pub enum NesError {
 impl System for NesSystem {
     type Error = NesError;
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        EmulationInfo::new(vec![
+            C::processor("CPU", "Ricoh 2A03 (6502)", Interpreter).with_note("cycle-accurate"),
+            C::lle("Video", "2C02 PPU"),
+            C::lle("Audio", "2A03 APU"),
+            C::lle("Cartridge", "Mappers"),
+        ])
+    }
+
     fn reset(&mut self) {
         self.cpu.reset();
         self.total_cycles = 0;

@@ -1006,6 +1006,17 @@ impl GbaSystem {
 impl System for GbaSystem {
     type Error = GbaError;
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        EmulationInfo::new(vec![
+            C::processor("CPU", "ARM7TDMI", Interpreter),
+            C::lle("Video", "PPU"),
+            C::lle("Audio", "APU + DMA sound"),
+            C::hle("BIOS", "GBA BIOS")
+                .with_note("built-in: BIOS calls (SWI) implemented by the emulator"),
+        ])
+    }
+
     fn reset(&mut self) {
         self.cpu.reset();
         self.ppu.reset();

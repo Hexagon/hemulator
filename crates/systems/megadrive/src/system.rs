@@ -155,6 +155,17 @@ impl Default for MegaDriveSystem {
 impl System for MegaDriveSystem {
     type Error = MegaDriveError;
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        EmulationInfo::new(vec![
+            C::processor("CPU", "Motorola 68000", Interpreter),
+            C::stub("Sound CPU", "Zilog Z80")
+                .with_note("not emulated yet: Z80 RAM only, the games' sound drivers do not run"),
+            C::lle("Video", "VDP YM7101"),
+            C::lle("Audio", "YM2612 + SN76489"),
+        ])
+    }
+
     fn reset(&mut self) {
         self.cpu.memory.reset();
         self.cpu.reset();

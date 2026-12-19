@@ -412,6 +412,15 @@ pub struct DebugInfo {
 impl System for Atari2600System {
     type Error = Atari2600Error;
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        EmulationInfo::new(vec![
+            C::processor("CPU", "MOS 6507", Interpreter),
+            C::lle("Video/Audio", "TIA"),
+            C::lle("I/O, timer", "RIOT 6532"),
+        ])
+    }
+
     fn reset(&mut self) {
         self.cpu.reset();
         if let Some(bus) = self.cpu.bus_mut() {

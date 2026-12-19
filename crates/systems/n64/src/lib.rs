@@ -397,6 +397,31 @@ pub const CONTROLLER_PAK1_MOUNT: &str = "ControllerPak1";
 impl System for N64System {
     type Error = N64Error;
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        let rsp = if self.cpu.bus().rsp().jit_active() {
+            C::processor("RSP", "Reality Signal Processor", Jit)
+                .with_note("hot blocks recompiled with Cranelift, microcode runs as on hardware")
+        } else {
+            C::processor("RSP", "Reality Signal Processor", Interpreter)
+                .with_note("microcode runs as on hardware")
+        };
+        EmulationInfo::new(vec![
+            if self.cpu.cpu.blocks.jit_active() {
+                C::processor("CPU", "NEC VR4300", Jit)
+                    .with_note("hot blocks recompiled with Cranelift")
+            } else {
+                C::processor("CPU", "NEC VR4300", Interpreter)
+            },
+            rsp,
+            C::lle("Video", "RDP").with_note("pixel-accurate software rasterizer"),
+            C::lle("Video out", "VI"),
+            C::lle("Audio", "AI"),
+            C::hle("Boot", "PIF ROM (IPL1/IPL2)")
+                .with_note("built-in: emulator sets up the boot state, the cartridge's IPL3 runs as on hardware"),
+        ])
+    }
+
     fn reset(&mut self) {
         self.cpu.reset();
         self.cpu.bus_mut().rdp_mut().reset();

@@ -25,6 +25,7 @@ pub mod disasm_mips_r3000a;
 pub mod disasm_mips_r4300i;
 pub mod disasm_z80;
 pub mod dma_8237;
+pub mod emulation;
 pub mod fdc_82077;
 pub mod graphics;
 pub mod instruction_tracer;
@@ -142,6 +143,11 @@ pub trait System {
     fn get_total_cycles(&self) -> u64 {
         0
     }
+
+    /// How each component of this system is emulated (LLE/HLE, interpreter
+    /// or JIT), for display in the frontend. Reflects the current state,
+    /// e.g. whether a real BIOS is mounted or a recompiler is active.
+    fn emulation_info(&self) -> emulation::EmulationInfo;
 }
 
 #[cfg(test)]
@@ -189,6 +195,10 @@ mod tests {
 
         fn unmount(&mut self, _mount_point_id: &str) -> Result<(), Self::Error> {
             Ok(())
+        }
+
+        fn emulation_info(&self) -> crate::emulation::EmulationInfo {
+            crate::emulation::EmulationInfo::default()
         }
 
         fn is_mounted(&self, _mount_point_id: &str) -> bool {

@@ -42,6 +42,29 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 - 🚧 In Development - Partial functionality
 - ⚠️ Experimental - Early development
 
+## Emulation Methods
+
+How each system is emulated. **LLE** (low-level): the hardware is modelled and the original code and firmware run on it. **HLE** (high-level): the emulator implements a component's behaviour or firmware itself. **Stub**: not emulated yet. **Interpreter / JIT**: how guest code is executed (JIT recompiles hot code to native code). The GUI shows the same information for the running system in the status bar (hover for details) and under Metrics in the property pane.
+
+| System | CPU execution | Emulated at low level | High level / not yet emulated |
+|--------|---------------|-----------------------|-------------------------------|
+| **NES** | Interpreter | 2A03 CPU (cycle-accurate), PPU, APU, mappers | – |
+| **Game Boy** | Interpreter | LR35902, PPU, APU, MBCs | HLE boot ROM (post-boot state, no logo) |
+| **GBA** | Interpreter | ARM7TDMI, PPU, APU, DMA | HLE BIOS (SWI calls implemented by the emulator) |
+| **CHIP-8** | Interpreter | CHIP-8 VM (no real hardware) | – |
+| **SMS / Game Gear** | Interpreter | Z80, VDP, SN76489 | Real BIOS optional; built-in HLE BIOS otherwise |
+| **Game & Watch** | Interpreter | SM510, LCD segments | – |
+| **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
+| **SG-1000** | Interpreter | Z80, TMS9918A, SN76489 | – |
+| **Atari 2600** | Interpreter | 6507, TIA, RIOT | – |
+| **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY | Real BIOS optional; built-in HLE BIOS otherwise |
+| **C64** | Interpreter | 6510, VIC-II, SID, CIAs | Real KERNAL/BASIC/character ROMs optional; built-in stubs otherwise |
+| **Mega Drive** | Interpreter | 68000, VDP, YM2612, SN76489 | Stub: Z80 sound CPU |
+| **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
+| **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
+| **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
+| **PC/DOS** | Interpreter | 8086–80386, CGA/EGA/VGA, chipset (PIC, PIT, DMA, FDC, KBC, RTC) | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host |
+
 ## Documentation
 
 - 📚 **[Complete Documentation Site](https://hemulator.56k.guru)** - User guides, developer references, system details

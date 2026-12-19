@@ -299,6 +299,37 @@ impl Default for SnesSystem {
 impl System for SnesSystem {
     type Error = SnesError;
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        let mut components = vec![
+            C::processor("CPU", "WDC 65C816", Interpreter),
+            C::lle("Video", "PPU"),
+            C::processor("Sound CPU", "SPC700", Interpreter),
+            C::lle("Audio", "S-DSP"),
+        ];
+        match self.cartridge_info.as_ref().map(|i| i.chip_type.as_str()) {
+            Some("DSP-1") => components.push(
+                C::hle("Coprocessor", "DSP-1")
+                    .with_note("math functions implemented by the emulator, no µPD77C25 firmware"),
+            ),
+            Some(chip @ ("SuperFX" | "SuperFX 2")) => components.push(C::processor(
+                "Coprocessor",
+                if chip == "SuperFX" {
+                    "Super FX (GSU)"
+                } else {
+                    "Super FX 2 (GSU-2)"
+                },
+                Interpreter,
+            )),
+            Some("SA-1") => components.push(
+                C::stub("Coprocessor", "SA-1 (65C816)")
+                    .with_note("registers and arithmetic unit only, the SA-1 CPU does not run"),
+            ),
+            _ => {}
+        }
+        EmulationInfo::new(components)
+    }
+
     fn reset(&mut self) {
         log(LogCategory::CPU, LogLevel::Info, || {
             "SNES: System reset".to_string()

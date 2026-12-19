@@ -53,6 +53,10 @@ pub struct C64System {
     total_cycles: u64,
     /// Cartridge/PRG loaded flag
     cartridge_loaded: bool,
+    /// Real KERNAL/BASIC/character ROMs mounted (otherwise built-in stubs).
+    real_kernal: bool,
+    real_basic: bool,
+    real_charrom: bool,
 
     /// Debugging: instruction tracer
     pub(crate) instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
@@ -85,6 +89,9 @@ impl C64System {
             cia2,
             total_cycles: 0,
             cartridge_loaded: false,
+            real_kernal: false,
+            real_basic: false,
+            real_charrom: false,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
         }
@@ -224,6 +231,19 @@ impl Default for C64System {
 
 impl System for C64System {
     type Error = C64Error;
+
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        EmulationInfo::new(vec![
+            C::processor("CPU", "MOS 6510", Interpreter),
+            C::lle("Video", "VIC-II"),
+            C::lle("Audio", "SID"),
+            C::lle("I/O, timers", "CIA 6526 x2"),
+            C::firmware("KERNAL", "KERNAL ROM", self.real_kernal),
+            C::firmware("BASIC", "BASIC ROM", self.real_basic),
+            C::firmware("Charset", "Character ROM", self.real_charrom),
+        ])
+    }
 
     fn reset(&mut self) {
         self.vic.borrow_mut().reset();
@@ -435,6 +455,7 @@ impl System for C64System {
                     padded[0x2000 - data.len()..].copy_from_slice(data);
                     self.cpu.memory.load_kernal(padded);
                 }
+                self.real_kernal = true;
                 self.cpu.reset();
                 Ok(())
             }
@@ -448,6 +469,7 @@ impl System for C64System {
                     padded[0x2000 - data.len()..].copy_from_slice(data);
                     self.cpu.memory.load_basic(padded);
                 }
+                self.real_basic = true;
                 Ok(())
             }
             "charrom" => {
@@ -460,6 +482,7 @@ impl System for C64System {
                     padded[0x1000 - data.len()..].copy_from_slice(data);
                     self.cpu.memory.load_char_rom(padded);
                 }
+                self.real_charrom = true;
                 Ok(())
             }
             _ => Err(C64Error::InvalidMountPoint(mount_point_id.to_string())),
@@ -474,17 +497,20 @@ impl System for C64System {
             }
             "kernal" => {
                 self.cpu.memory.load_kernal(crate::bus::make_stub_kernal());
+                self.real_kernal = false;
                 self.cpu.reset();
                 Ok(())
             }
             "basic" => {
                 self.cpu.memory.load_basic(crate::bus::make_stub_basic());
+                self.real_basic = false;
                 Ok(())
             }
             "charrom" => {
                 self.cpu
                     .memory
                     .load_char_rom(crate::bus::make_default_char_rom());
+                self.real_charrom = false;
                 Ok(())
             }
             _ => Err(C64Error::InvalidMountPoint(mount_point_id.to_string())),

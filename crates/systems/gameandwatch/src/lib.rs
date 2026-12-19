@@ -417,6 +417,14 @@ impl Default for GameAndWatchSystem {
 impl System for GameAndWatchSystem {
     type Error = GameAndWatchError;
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        EmulationInfo::new(vec![
+            C::processor("CPU", "Sharp SM510", Interpreter),
+            C::lle("Display", "LCD segments"),
+        ])
+    }
+
     fn reset(&mut self) {
         let had_rom = self.rom_loaded;
         let rom_backup = self.cpu.rom.clone();

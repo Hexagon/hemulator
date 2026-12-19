@@ -240,6 +240,16 @@ impl Default for SmsSystem {
 impl System for SmsSystem {
     type Error = SmsError;
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        EmulationInfo::new(vec![
+            C::processor("CPU", "Zilog Z80A", Interpreter),
+            C::lle("Video", "VDP 315-5124/5246"),
+            C::lle("Audio", "SN76489"),
+            C::firmware("BIOS", "SMS BIOS", self.bios_loaded),
+        ])
+    }
+
     fn reset(&mut self) {
         log(LogCategory::CPU, LogLevel::Info, || {
             "SMS: System reset".to_string()
