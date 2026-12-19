@@ -18,9 +18,18 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 - [x] **Enable RSP HLE tests** (20 tests): Software renderer removes GL dependency — `crates/systems/n64/src/rsp_hle.rs`
 - [x] **Enable GUI logging integration test** (1 test, `test_logging_n64_rdp_unknown_command`): Software renderer removes GL dependency — `crates/frontend/gui/tests/logging_integration.rs`
 
+## Save states
+
+### Critical
+- [ ] **Loading a state corrupts the game (SNES, NES, Game Boy, N64, C64)**: reported on SNES with v0.0.39-19: loading a state shows garbled graphics, then a black screen. `save_state()` stores only CPU registers (NES: only the A register; C64: CPU and I/O port), not RAM, VRAM, PPU, APU, mapper or coprocessor state, so loading puts old registers on top of current memory. Save and restore the full machine state, and reject old incomplete states by version. Until then `supports_save_states()` should return false for these systems. — `crates/systems/{snes,nes,gb,n64}/src/lib.rs`, `crates/systems/c64/src/system.rs`
+
+### Medium
+- [ ] **Atari 2600/5200 states**: `save_state()` stores the bus and cycle count but no CPU registers; verify and add them. — `crates/systems/{atari2600,atari5200}/src/lib.rs`
+
 ## N64
 
 ### Critical
+- [ ] **Commercial games far below full speed**: manual testing on v0.0.39-19 (Windows x86_64, 2026-12-19) gave about 10-15 fps (tested with Super Mario 64), although the DK64 intro is documented at ~80 fps headless. Check that the CPU/RSP recompilers are active (status bar shows JIT), then profile. — `crates/systems/n64/src/`, `crates/core/src/cpu_vr4300/`
 - [x] **RSP LLE (M2)**: ~~RSP tasks ran through HLE.~~ RSP is now low-level emulated (scalar + vector unit, pipeline timing, SP DMA, DPC interface); all RSP/SP tests in n64-systemtest pass. The RSP HLE was removed. — `crates/systems/n64/src/rsp/`
 - [x] **RDP LLE (M3)**: ~~HLE/OpenGL RDP path.~~ Replaced by a pixel-accurate software rasterizer (port of parallel-rdp) drawing straight into RDRAM; n64-systemtest passes 3721/3721. — `crates/systems/n64/src/rdp/`
 - [x] **Donkey Kong 64 stalled after intro**: ~~PIF ignored the EEPROM probe on joybus channel 4.~~ PIF command list now parsed like hardware (0xFF padding, 0xFE end, channel 4 = cartridge EEPROM, error flags, command bit). DK64 plays the DK Rap intro. — `crates/systems/n64/src/pif.rs`
@@ -117,7 +126,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## SNES
 
 ### High
-- [ ] **Super FX: verify with commercial games**: GSU core passes all krom GSU tests, but Star Fox, Stunt Race FX, Yoshi's Island and Doom have not been run yet. — `crates/systems/snes/src/coprocessors/superfx/`
+- [ ] **Super FX: commercial games still broken**: GSU core passes all krom GSU tests, but manual testing on v0.0.39-19 (Windows x86_64, 2026-12-19) found Super FX games still broken, with no visible improvement from the new GSU core. Tested with Star Fox (USA, Rev 2); exact symptom still to be recorded. Stunt Race FX, Yoshi's Island and Doom: no results recorded. — `crates/systems/snes/src/coprocessors/superfx/`
 - [ ] **Super FX: RON/RAN bus wait**: when the SNES CPU holds the ROM/RAM bus (SCMR.RON/RAN = 0) the GSU should stall on access; it currently proceeds. Needs mid-instruction suspension of the GSU. — `crates/systems/snes/src/coprocessors/superfx/memory.rs`
 - [ ] **Forced blank per scanline**: lines rendered while INIDISP bit 7 is set (e.g. via HDMA) are not output black, and VRAM DMA under such an HDMA table loses writes (krom GSU 8bpp demos show a split image although GSU RAM is correct). — `crates/systems/snes/src/ppu.rs`
 
