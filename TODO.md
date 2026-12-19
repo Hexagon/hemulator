@@ -91,16 +91,12 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 ## PS1
 
 ### High
-- [ ] **CD-ROM audio** — XA-ADPCM sectors are filtered but not decoded, CD-DA play advances position and reports but outputs no sound; both need the SPU CD input (volume matrix and mute are already latched). — `crates/systems/ps1/src/cdrom.rs`
-
-- [ ] **DMA timing** — DMA transfers complete at once (the CPU is stalled one cycle per word, no chopping or device request lines). — `crates/systems/ps1/src/bus.rs`
+- [ ] **DMA timing** — DMA transfers complete at once (the CPU is stalled one cycle per word, no chopping or device request lines); only SPU block transfers complete after an average per-word delay. — `crates/systems/ps1/src/bus.rs`
 
 ### Medium
 - [ ] **Save States** — `save_state()` / `load_state()` are stubs (return empty/no-op). Need full serialization of CPU, GPU, SPU, RAM, and DMA state. — `crates/systems/ps1/src/lib.rs`
 - [ ] **MDEC** — Motion Decoder (FMV) stubbed; no macroblock decoding. — `crates/systems/ps1/src/lib.rs`
-- [ ] **SPU Reverb** — Reverb processing unit not yet implemented; voices are mixed without reverb. — `crates/systems/ps1/src/spu.rs`
-- [ ] **SPU Pitch Modulation** — FM (pitch modulation) between voices not yet implemented. — `crates/systems/ps1/src/spu.rs`
-- [ ] **SPU Noise generator** — Noise channel not yet connected (noise_enable register decoded but not used in sample generation). — `crates/systems/ps1/src/spu.rs`
+- [ ] **XA emphasis and sound map** — XA-ADPCM emphasis (subheader bit 6) and CD-ROM "sound map" playback (ADPCM written by the CPU to 1F801801.1) are not implemented. — `crates/systems/ps1/src/xa.rs`, `crates/systems/ps1/src/cdrom.rs`
 - [ ] **GPU Gouraud shading for lines** — Gouraud (per-vertex color) for line and polyline primitives uses start color only. — `crates/systems/ps1/src/gpu.rs`
 - [ ] **Textured primitive semi-transparency** — Semi-transparency for textured primitives uses the STP bit from CLUT entries which is not yet propagated correctly. — `crates/systems/ps1/src/gpu.rs`
 

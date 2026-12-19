@@ -10,6 +10,9 @@ use crate::timers::{RootCounters, VideoTicks};
 use crate::{Ps1Error, BIOS_SIZE, RAM_SIZE, SCRATCHPAD_SIZE};
 use emu_core::cpu_mips_r3000a::MemoryR3000A;
 
+/// Average cost of one SPU DMA word in request-synchronised mode.
+const SPU_DMA_CYCLES_PER_WORD: u32 = 32;
+
 /// PS1 memory bus — connects CPU to RAM, BIOS, GPU, SPU, DMA, etc.
 pub struct Ps1Bus {
     /// Main RAM (2 MB)
@@ -46,6 +49,10 @@ pub struct Ps1Bus {
     pub(crate) spu_cycles: u32,
     /// CPU cycles the bus was held by DMA, charged to the CPU on the next tick
     pub(crate) dma_stall: u32,
+    /// Cycles until a running request-synchronised (mode 1) transfer
+    /// completes, per channel. The data moves at once; the CPU keeps running
+    /// between blocks and sees the channel busy until then.
+    dma_busy: [u32; 7],
     /// CPU cycles not yet applied to the peripherals (see [`Ps1Bus::sync`])
     pub(crate) pending_cycles: u32,
     /// VBlank started since the frame loop last checked
@@ -85,6 +92,7 @@ impl Ps1Bus {
             timers: RootCounters::new(),
             spu_cycles: 0,
             dma_stall: 0,
+            dma_busy: [0; 7],
             pending_cycles: 0,
             frame_done: false,
             bios_loaded: false,
@@ -107,6 +115,7 @@ impl Ps1Bus {
         self.timers.reset();
         self.spu_cycles = 0;
         self.dma_stall = 0;
+        self.dma_busy = [0; 7];
         self.pending_cycles = 0;
         self.frame_done = false;
         self.cdrom.reset(); // keeps the disc
@@ -176,6 +185,15 @@ impl Ps1Bus {
             self.irq.raise(IRQ_PAD);
         }
 
+        for ch in 0..7 {
+            if self.dma_busy[ch] > 0 {
+                self.dma_busy[ch] = self.dma_busy[ch].saturating_sub(cycles);
+                if self.dma_busy[ch] == 0 {
+                    self.finish_dma(ch);
+                }
+            }
+        }
+
         self.cdrom.advance(cycles);
         if self.cdrom.update_irq() {
             self.irq.raise(IRQ_CDROM);
@@ -185,7 +203,11 @@ impl Ps1Bus {
         self.spu_cycles += cycles;
         while self.spu_cycles >= CYCLES_PER_SPU_SAMPLE {
             self.spu_cycles -= CYCLES_PER_SPU_SAMPLE;
-            self.spu.tick_samples(1);
+            let cd = self.cdrom.audio_sample();
+            self.spu.tick(cd);
+        }
+        if self.spu.take_irq() {
+            self.irq.raise(IRQ_SPU);
         }
 
         result
@@ -441,11 +463,20 @@ impl Ps1Bus {
             2 => self.dma_linked_list(ch, &channel),
             _ => 0,
         };
-        // TODO: Run DMA transfers over time (per-channel timing, chopping and
-        // device request lines) instead of completing them at once.
+        // TODO: Run all DMA transfers over time (per-channel timing, chopping
+        // and device request lines) instead of completing them at once.
+        if ch == 4 && channel.sync_mode() == 1 {
+            // SPU block transfers are paced by the SPU's data request; the
+            // CPU runs in between (Jakub spu/memory-transfer timing).
+            self.dma_busy[ch] = words.max(1) * SPU_DMA_CYCLES_PER_WORD;
+            return;
+        }
         // The CPU is held off the bus while the DMA runs (about one cycle per word).
         self.dma_stall += words;
+        self.finish_dma(ch);
+    }
 
+    fn finish_dma(&mut self, ch: usize) {
         // Mark transfer complete
         self.dma.channels[ch].control &= !(1 << 24); // Clear enable bit
         self.dma.channels[ch].control &= !(1 << 28); // Clear trigger
@@ -508,6 +539,7 @@ impl Ps1Bus {
                 let data = match ch {
                     2 => self.gpu.gpuread(),          // GPU read
                     3 => self.cdrom.read_data_word(), // CD-ROM
+                    4 => self.spu.dma_read(),         // SPU RAM
                     _ => 0,
                 };
                 let phys = (addr & 0x1F_FFFF) as usize;
@@ -535,8 +567,7 @@ impl Ps1Bus {
                     2 => self.gpu.gp0_write(data), // GPU write
                     4 => {
                         // SPU DMA write
-                        self.spu.write_register(0x1A8, data as u16);
-                        self.spu.write_register(0x1A8, (data >> 16) as u16);
+                        self.spu.dma_write(data);
                     }
                     _ => {}
                 }

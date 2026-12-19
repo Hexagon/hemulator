@@ -16,6 +16,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use crate::xa::{XaCoding, XaDecoder};
 use emu_core::optical::msf::{from_bcd, is_bcd, to_bcd};
 use emu_core::optical::sector::{RawSector, RAW_SECTOR_SIZE};
 use emu_core::optical::{Disc, Msf};
@@ -52,6 +53,8 @@ const READ_TOC_DELAY: i64 = CPU_CLOCK / 2;
 const SPIN_UP_DELAY: i64 = CPU_CLOCK / 2;
 /// Minimum gap between acknowledging one interrupt and the next.
 const IRQ_RETRIGGER_DELAY: i64 = 1000;
+/// CD audio buffered for the SPU (half a second at 44.1 kHz).
+const AUDIO_QUEUE_MAX: usize = 22050;
 
 // Stat byte bits.
 const STAT_ERROR: u8 = 0x01;
@@ -175,6 +178,12 @@ pub struct CdRom {
     volume_pending: [u8; 4],
     pub(crate) volume: [u8; 4],
     adpcm_muted: bool,
+    /// XA-ADPCM decoder state.
+    xa: XaDecoder,
+    /// Decoded CD audio at 44.1 kHz waiting for the SPU: (left, right, is_xa).
+    audio: VecDeque<(i16, i16, bool)>,
+    /// Number of XA frames in `audio` (ADPBUSY).
+    xa_queued: usize,
     /// Region letter reported by GetID when the disc does not say
     /// (b'A', b'E' or b'I'); `None` uses the disc's license text.
     pub region_override: Option<u8>,
@@ -222,6 +231,9 @@ impl CdRom {
             volume_pending: [0x80, 0, 0x80, 0],
             volume: [0x80, 0, 0x80, 0],
             adpcm_muted: false,
+            xa: XaDecoder::new(),
+            audio: VecDeque::new(),
+            xa_queued: 0,
             region_override: None,
         }
     }
@@ -340,9 +352,47 @@ impl CdRom {
         }
     }
 
+    fn push_audio(&mut self, l: i16, r: i16, is_xa: bool) {
+        if self.audio.len() >= AUDIO_QUEUE_MAX {
+            if let Some((_, _, x)) = self.audio.pop_front() {
+                if x {
+                    self.xa_queued -= 1;
+                }
+            }
+        }
+        self.audio.push_back((l, r, is_xa));
+        if is_xa {
+            self.xa_queued += 1;
+        }
+    }
+
+    /// Next 44.1 kHz CD audio frame for the SPU's CD input, after the
+    /// Mute/Demute state, ADPCM mute and the CD volume matrix.
+    pub fn audio_sample(&mut self) -> (i16, i16) {
+        let Some((l, r, is_xa)) = self.audio.pop_front() else {
+            return (0, 0);
+        };
+        if is_xa {
+            self.xa_queued -= 1;
+        }
+        if self.muted || (is_xa && self.adpcm_muted) {
+            return (0, 0);
+        }
+        let [ll, lr, rr, rl] = self.volume.map(|v| v as i32);
+        let (l, r) = (l as i32, r as i32);
+        let out_l = ((l * ll) >> 7) + ((r * rl) >> 7);
+        let out_r = ((r * rr) >> 7) + ((l * lr) >> 7);
+        (
+            out_l.clamp(-0x8000, 0x7FFF) as i16,
+            out_r.clamp(-0x8000, 0x7FFF) as i16,
+        )
+    }
+
     fn status(&self) -> u8 {
         let mut s = self.index & 3;
-        // TODO: Bit 2 ADPBUSY once XA-ADPCM playback exists (P5).
+        if self.xa_queued > 0 {
+            s |= 0x04;
+        }
         if self.params.is_empty() {
             s |= 0x08;
         }
@@ -511,6 +561,11 @@ impl CdRom {
         self.drive_timer = self.seek_time(target);
         self.motor_on = true;
         self.drive = Drive::Seeking { target, then };
+        // A seek starts a new stream: drop buffered CD audio and the XA
+        // decoder history.
+        self.xa.reset();
+        self.audio.clear();
+        self.xa_queued = 0;
     }
 
     // ------------------------------------------------------------------
@@ -971,7 +1026,15 @@ impl CdRom {
                 let filtered = self.mode & MODE_XA_FILTER != 0
                     && (sub[0] != self.filter_file || sub[1] != self.filter_channel);
                 if !filtered {
-                    // TODO: Decode XA-ADPCM and feed it to the SPU CD input (P5).
+                    let coding = XaCoding::from_byte(sub[3]);
+                    let mut frames = Vec::with_capacity(4704);
+                    self.xa
+                        .decode_sector(&raw.0[24..24 + 0x900], coding, &mut |l, r| {
+                            frames.push((l, r))
+                        });
+                    for (l, r) in frames {
+                        self.push_audio(l, r, true);
+                    }
                 }
                 return;
             }
@@ -1009,8 +1072,15 @@ impl CdRom {
             return;
         }
         let track = disc.track_at(lba).map(|t| (t.number, t.end));
-        // TODO: Send the CD-DA samples to the SPU CD input (P5); `muted`
-        // and `volume` apply there.
+        if self.scan == 0 {
+            if let Ok(raw) = disc.read_sector(lba) {
+                for f in raw.0.chunks_exact(4) {
+                    let l = i16::from_le_bytes([f[0], f[1]]);
+                    let r = i16::from_le_bytes([f[2], f[3]]);
+                    self.push_audio(l, r, false);
+                }
+            }
+        }
         let step: i64 = match self.scan {
             0 => 1,
             s => s as i64 * 8,
@@ -1273,5 +1343,108 @@ mod tests {
         cd.index = 1;
         cd.write(3, 0x40);
         assert_eq!(cd.status() & 0x18, 0x18);
+    }
+
+    /// Raw Mode 2 Form 2 XA-ADPCM sector: mono 37.8 kHz 4-bit, every
+    /// nibble +4 with shift 0 / filter 0 (a constant 0x4000 level).
+    fn xa_sector(lba: u32, file: u8, channel: u8) -> [u8; RAW_SECTOR_SIZE] {
+        let mut raw =
+            RawSector::mode2_form1(Msf::from_lba(lba), [file, channel, 0x64, 0], &[0; 2048]).0;
+        for portion in raw[24..24 + 0x900].chunks_exact_mut(128) {
+            portion[..16].fill(0);
+            portion[16..].fill(0x44);
+        }
+        raw
+    }
+
+    #[test]
+    fn xa_adpcm_sectors_feed_cd_audio_and_skip_int1() {
+        let mut img = Vec::new();
+        img.extend_from_slice(
+            &RawSector::mode2_form1(Msf::from_lba(0), [0, 0, 8, 0], &[0; 2048]).0,
+        );
+        for lba in 1..20 {
+            img.extend_from_slice(&xa_sector(lba, 1, 2));
+        }
+        let mut cd = CdRom::new();
+        cd.insert_disc(Disc::from_image(Box::new(img)).unwrap());
+        cd.reset();
+        cd.irq_enable = 0x1F;
+        command(
+            &mut cd,
+            0x0E,
+            &[MODE_XA_ADPCM | MODE_XA_FILTER | MODE_DOUBLE_SPEED],
+        );
+        wait_irq(&mut cd);
+        command(&mut cd, 0x0D, &[1, 2]); // Setfilter file 1 channel 2
+        wait_irq(&mut cd);
+        command(&mut cd, 0x02, &[0x00, 0x02, 0x01]); // LBA 1
+        wait_irq(&mut cd);
+        command(&mut cd, 0x1B, &[]); // ReadS
+        assert_eq!(wait_irq(&mut cd).0, 3);
+        // Run long enough for several sectors; none should raise INT1.
+        for _ in 0..20_000 {
+            cd.advance(1000);
+            assert_ne!(cd.irq_flag & 7, 1, "XA sector delivered as data");
+        }
+        assert_ne!(cd.status() & 0x04, 0, "ADPBUSY");
+        let mut peak = 0;
+        for _ in 0..4704 {
+            let (l, r) = cd.audio_sample();
+            assert_eq!(l, r);
+            peak = peak.max(l);
+        }
+        let expected = (0x4000 * 0x73EB / 0x8000) as i16;
+        assert!((peak - expected).abs() < 0x100, "peak {peak:#x}");
+
+        // ADPCM mute (register 3.3 bit 0) silences XA only.
+        cd.index = 3;
+        cd.write(3, 0x01);
+        assert_eq!(cd.audio_sample(), (0, 0));
+    }
+
+    #[test]
+    fn cd_da_play_applies_volume_matrix() {
+        let cue = "FILE \"d.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:00:10\n";
+        let mut img = Vec::new();
+        for lba in 0..10 {
+            img.extend_from_slice(
+                &RawSector::mode2_form1(Msf::from_lba(lba), [0, 0, 8, 0], &[0; 2048]).0,
+            );
+        }
+        for _ in 0..40 {
+            for _ in 0..588 {
+                img.extend_from_slice(&1000i16.to_le_bytes());
+                img.extend_from_slice(&(-2000i16).to_le_bytes());
+            }
+        }
+        let disc = Disc::from_cue(cue, |_| Ok(Box::new(img.clone()))).unwrap();
+        let mut cd = CdRom::new();
+        cd.insert_disc(disc);
+        cd.reset();
+        cd.irq_enable = 0x1F;
+        // Index 2: reg 2 = L->L, reg 3 = L->R. Index 3: reg 1 = R->R,
+        // reg 2 = R->L, reg 3 bit 5 applies.
+        cd.index = 2;
+        cd.write(2, 0x80);
+        cd.write(3, 0x00);
+        cd.index = 3;
+        cd.write(1, 0x80);
+        cd.write(2, 0x20);
+        cd.write(3, 0x20);
+        command(&mut cd, 0x0C, &[]); // Demute
+        wait_irq(&mut cd);
+        command(&mut cd, 0x03, &[0x02]); // Play track 2
+        wait_irq(&mut cd);
+        for _ in 0..20_000 {
+            cd.advance(1000);
+        }
+        // Skip a few frames, then check the matrix.
+        let (l, r) = cd.audio_sample();
+        assert_eq!(l, 1000 - 500);
+        assert_eq!(r, -2000);
+        command(&mut cd, 0x0B, &[]); // Mute
+        wait_irq(&mut cd);
+        assert_eq!(cd.audio_sample(), (0, 0));
     }
 }

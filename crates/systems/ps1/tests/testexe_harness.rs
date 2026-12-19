@@ -12,7 +12,8 @@
 //! `PS1_BIOS` optionally points to a BIOS image; without it the executable is
 //! started directly with no kernel. `PS1_FRAMES` sets the frame count
 //! (default 120). `PS1_PAD="100-110:4000;200-210:8"` holds pad 1 buttons
-//! (hex mask, `emu_ps1::pad::buttons`) during frame ranges. `PS1_SHOT_DIR` saves the last frame of each program as PPM.
+//! (hex mask, `emu_ps1::pad::buttons`) during frame ranges. `PS1_WAV=out.wav`
+//! saves the SPU output of `disc_boot` and `bios_shell`. `PS1_SHOT_DIR` saves the last frame of each program as PPM.
 //!
 //! ```text
 //! PS1_TESTEXE=/path/to/PSX/CPUTest cargo test -p emu_ps1 --release \
@@ -124,6 +125,62 @@ fn save_ppm(path: &Path, frame: &emu_core::types::Frame) {
 /// Compare our TTY output against a reference log, line by line, ignoring
 /// lines printed by the BIOS before the test starts. Returns (matching, total)
 /// over the reference lines.
+/// Collects SPU output when `PS1_WAV` names a .wav file to write.
+struct WavDump {
+    path: Option<PathBuf>,
+    samples: Vec<i16>,
+}
+
+impl WavDump {
+    fn from_env() -> Self {
+        Self {
+            path: std::env::var("PS1_WAV").ok().map(PathBuf::from),
+            samples: Vec::new(),
+        }
+    }
+
+    fn collect(&mut self, sys: &mut Ps1System) {
+        let buffered = sys.audio_buffered_frames();
+        let samples = sys.get_audio_samples(buffered);
+        if self.path.is_some() {
+            self.samples.extend(samples);
+        }
+    }
+
+    fn finish(&self) {
+        let Some(path) = &self.path else { return };
+        let data_len = (self.samples.len() * 2) as u32;
+        let mut out = Vec::with_capacity(44 + data_len as usize);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_len).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        out.extend_from_slice(&2u16.to_le_bytes()); // stereo
+        out.extend_from_slice(&44100u32.to_le_bytes());
+        out.extend_from_slice(&(44100u32 * 4).to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        for s in &self.samples {
+            out.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(path, out).expect("write PS1_WAV");
+        let peak = self
+            .samples
+            .iter()
+            .map(|s| s.unsigned_abs())
+            .max()
+            .unwrap_or(0);
+        println!(
+            "wav: {} ({} frames, peak {peak})",
+            path.display(),
+            self.samples.len() / 2
+        );
+    }
+}
+
 fn compare_log(reference: &str, ours: &str) -> (usize, usize) {
     let norm = |l: &str| l.trim().to_string();
     let ours: Vec<String> = ours.lines().map(norm).collect();
@@ -232,6 +289,7 @@ fn testexe_harness() {
             Some((same, total)) => format!("psx.log lines matching: {same}/{total}"),
             None => format!("red={red} green={green}"),
         };
+        let detail = format!("{detail}, pc={:08X}", sys.debug_pc());
         println!(
             "{:?} {} ({detail})",
             verdict,
@@ -279,11 +337,14 @@ fn disc_boot() {
     let mut tty = String::new();
     let mut last = None;
     let script = pad_script();
+    let mut wav = WavDump::from_env();
     for frame in 0..frames {
         apply_pad(&mut sys, &script, frame);
         last = Some(sys.step_frame().expect("step"));
+        wav.collect(&mut sys);
         tty.push_str(&sys.take_tty_output());
     }
+    wav.finish();
     for line in tty.lines() {
         println!("    | {line}");
     }
@@ -334,9 +395,11 @@ fn bios_shell() {
         }
     }
     let script = pad_script();
+    let mut wav = WavDump::from_env();
     for frame in 0..frames {
         apply_pad(&mut sys, &script, frame);
         let f = sys.step_frame().expect("step");
+        wav.collect(&mut sys);
         if let Some(dir) = &dir {
             if (every > 0 && frame % every == 0) || frame + 1 == frames {
                 let _ = std::fs::create_dir_all(dir);
@@ -344,6 +407,7 @@ fn bios_shell() {
             }
         }
     }
+    wav.finish();
     for slot in 0..2 {
         if let Some(card) = sys.memory_card(slot) {
             println!("card {slot}: dirty={}", card.dirty);

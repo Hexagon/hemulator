@@ -676,7 +676,8 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - **Video timing**: 3413 (NTSC) / 3406 (PAL) video clocks per line, 263/314 lines, HBlank and VBlank from the programmed display ranges, GPUSTAT even/odd line bit
 - **CPU timing**: 4 KB instruction cache, RAM/BIOS/I/O access delays, MULT/DIV latency
 - **Interrupt Controller** (I_STAT/I_MASK) with VBlank, timer, DMA, CD-ROM IRQs
-- **SPU** register interface (24 voices, ADPCM addressing, key on/off)
+- **SPU**: 24 ADPCM voices with Gaussian interpolation, ADSR envelopes, volume sweeps, pitch modulation, noise, reverb (22.05 kHz with the hardware FIR resampler), capture buffers, IRQ address, manual/DMA transfers and the CD audio input
+- **CD audio**: CD-DA playback and XA-ADPCM (4/8-bit, mono/stereo, 37.8/18.9 kHz, zigzag resampling to 44.1 kHz) through the CD volume matrix, Mute/Demute and ADPCM mute
 - **Controllers and memory cards** (SIO0): digital pad and DualShock (digital and analog mode, configuration commands, Analog button), two memory card slots with Read/Write/Get ID, byte timing from the baud rate and /ACK interrupts
 - **CD-ROM** controller: all retail commands (Setloc, ReadN/ReadS, SeekL/P, Play with reports and auto-pause, Pause/Stop/Init, GetlocL/P, GetTN/TD, GetID with region, Test, ReadTOC...), INT1-INT5 sequencing with an interrupt queue, single/double speed (75/150 sectors/s), 2048/2340-byte sector modes, XA filter; disc images are read lazily through the shared `emu_core::optical` module (also usable by the PC CD-ROM)
 - **Memory Map**: 2MB RAM, 512KB BIOS ROM, 1KB scratchpad, I/O registers
@@ -704,9 +705,9 @@ hemu test_roms/ps1/test.exe
 ```
 
 **Known Limitations**:
-- **Audio**: SPU has register interface only - no ADPCM decoding or audio output
-- **CD-ROM**: XA-ADPCM and CD-DA audio are not played yet (sectors are read and filtered, the sound is not output); seek time is approximate; no multi-session or subchannel data beyond Q
-- **Timing**: DMA transfers complete at once; memory delays are fixed defaults, not taken from the memory control registers
+- **Audio**: SPU sound RAM transfers run without the hardware's per-word timing details; XA emphasis and "sound map" (ADPCM from RAM) are not implemented
+- **CD-ROM**: seek time is approximate; no multi-session or subchannel data beyond Q
+- **Timing**: DMA transfers complete at once (SPU block transfers complete after an average delay); memory delays are fixed defaults, not taken from the memory control registers
 - **Save States**: Not yet implemented
 - **Controllers**: no multitap, mouse or light guns; DualShock rumble is not passed to the gamepad
 - **Textures**: Textured polygon rendering not yet implemented

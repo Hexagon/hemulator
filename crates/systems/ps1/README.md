@@ -65,7 +65,10 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
   - NCS/NCT, NCDS/NCDT, NCCS/NCCT (normal-color lighting pipelines)
   - CC, CDP, DCPL (color operations), DPCS/DPCT (depth cue), INTPL, GPF, GPL
   - Full FLAG register overflow/saturation tracking
-- ✅ **SPU (stub)** — 24-voice register file; audio output not yet implemented
+- ✅ **SPU** — 24 ADPCM voices, Gaussian interpolation, ADSR and volume sweeps, pitch
+  modulation, noise, reverb, capture buffers, IRQ, FIFO/DMA transfers, CD audio input
+- ✅ **CD audio** — CD-DA and XA-ADPCM (`xa.rs`: 4/8-bit, mono/stereo, 37.8/18.9 kHz,
+  25-point zigzag resampling) through the CD volume matrix and mute bits
 - ✅ **Debugger** — Full `Debugger` trait implementation via `crates/systems/ps1/src/debugger.rs`:
   - CPU state: all 32 GPRs, PC, HI, LO, COP0 SR/Cause/EPC, status-register flags
   - Memory regions: Main RAM, Scratchpad, I/O, BIOS, KSEG0/KSEG1 mirrors
@@ -86,8 +89,6 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
 
 ### What's Missing
 
-- ⏳ **CD-ROM audio** — XA-ADPCM and CD-DA sectors are read but not played (SPU CD input, P5)
-- ⏳ **SPU Audio** — Voice ADPCM decoding, ADSR envelopes, and reverb not implemented
 - ⏳ **Save States** — Serialization stubs present but not implemented
 - ⏳ **MDEC** — Motion Decoder (FMV) stubbed
 - ⏳ **GPU Lines** — Polylines and Gouraud-shaded lines incomplete
@@ -134,7 +135,8 @@ crates/systems/ps1/
 │   ├── timers.rs    # Root counters 0-2
 │   ├── debugger.rs  # Debugger trait: CPU state, memory regions, disassembly, breakpoints, tracing
 │   ├── gpu.rs       # GPU state machine (GP0/GP1), VRAM, renderer, inspector data
-│   └── spu.rs       # Partial SPU: register file/voices, ADPCM decode, ADSR; no audio output yet
+│   ├── spu/         # SPU: voices, envelopes, reverb, transfers (mod.rs) + tables.rs
+│   └── xa.rs        # XA-ADPCM decoder and 44.1 kHz zigzag resampler
 ├── tests/
 │   └── testexe_harness.rs  # Runs external test EXEs (PS1_TESTEXE=...)
 └── Cargo.toml
@@ -222,8 +224,7 @@ Open the **Inspector** dock (View → Inspector) when a PS1 game is loaded to se
 
 ## Known Limitations
 
-- **No CD audio** — XA-ADPCM and CD-DA are not output yet
-- **No audio** — SPU register file is present but ADPCM/reverb output is not implemented
+- **Audio gaps** — XA emphasis and the CD "sound map" (ADPCM from RAM) are not implemented
 - **No save states** — State serialization is stubbed
 - **No MDEC** — Full-motion video sequences will not play
 
