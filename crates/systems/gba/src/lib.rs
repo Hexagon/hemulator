@@ -102,6 +102,8 @@ pub struct GbaBus {
     /// Bits: 0=A, 1=B, 2=Select, 3=Start, 4=Right, 5=Left, 6=Up, 7=Down, 8=R, 9=L
     /// 0 = pressed, 1 = released. Default: 0x03FF (all released)
     keyinput: u16,
+    /// Whether the KEYCNT condition held at the last check (the IRQ is edge-triggered)
+    keypad_condition: bool,
     /// Dirty flags for affine reference point writes.
     /// Bit 0=BG2X, bit 1=BG2Y, bit 2=BG3X, bit 3=BG3Y.
     /// Set when the game writes to these registers; cleared after the PPU latches them.
@@ -188,6 +190,7 @@ impl GbaBus {
             ie: 0,
             if_flags: 0,
             keyinput: 0x03FF, // All buttons released
+            keypad_condition: false,
             affine_ref_dirty: 0,
             apu: apu::GbaApu::new(),
             halt_requested: false,
@@ -216,6 +219,22 @@ impl GbaBus {
     pub fn request_interrupt(&mut self, irq_bit: u16) {
         self.if_flags |= irq_bit;
         self.update_irq_line();
+    }
+
+    /// Raise the keypad IRQ when the KEYCNT condition becomes true.
+    /// Games rely on this to wake up from Stop (sleep mode).
+    fn update_keypad_irq(&mut self) {
+        let keycnt = u16::from_le_bytes([self.io[REG_KEYCNT], self.io[REG_KEYCNT + 1]]);
+        let selected = keycnt & 0x03FF;
+        let pressed = !self.keyinput & selected;
+        let all_required = keycnt & KEYCNT_CONDITION_AND != 0;
+        let condition = keycnt & KEYCNT_IRQ_ENABLE != 0
+            && pressed != 0
+            && (!all_required || pressed == selected);
+        if condition && !self.keypad_condition {
+            self.request_interrupt(IRQ_KEYPAD);
+        }
+        self.keypad_condition = condition;
     }
 
     /// Update the aggregate IRQ pending flag
@@ -318,14 +337,16 @@ impl GbaBus {
                 }
             }
 
-            // HALTCNT (0x04000301) - Halt/Stop
-            0x04000301 => {
-                if val & 0x80 == 0 {
-                    // Bit 7 = 0: Halt mode (wait for interrupt)
-                    self.halt_requested = true;
-                }
-                // Bit 7 = 1: Stop mode (deep sleep) — treat as halt for emulation
+            // KEYCNT (0x04000132) - Keypad interrupt control
+            0x04000132..=0x04000133 => {
+                self.io[offset] = val;
+                self.update_keypad_irq();
             }
+
+            // HALTCNT (0x04000301) - Halt/Stop
+            // Stop (bit 7 = 1) is treated as Halt: both wait for an enabled
+            // interrupt, and games only enable the wake-up sources before Stop.
+            0x04000301 => self.halt_requested = true,
 
             // Affine reference point registers - writing immediately updates
             // the PPU's internal reference point (they are write-only latches).
@@ -710,6 +731,7 @@ const CYCLES_PER_FRAME: u64 = CYCLES_PER_SCANLINE * TOTAL_SCANLINES as u64;
 // I/O register offsets
 const REG_DISPSTAT: usize = 0x004;
 const REG_VCOUNT: usize = 0x006;
+const REG_KEYCNT: usize = 0x132;
 
 // DISPSTAT bits
 const DISPSTAT_VBLANK: u8 = 1 << 0;
@@ -723,6 +745,11 @@ const DISPSTAT_VCOUNT_IRQ: u8 = 1 << 5;
 const IRQ_VBLANK: u16 = 1 << 0;
 const IRQ_HBLANK: u16 = 1 << 1;
 const IRQ_VCOUNT: u16 = 1 << 2;
+const IRQ_KEYPAD: u16 = 1 << 12;
+
+// KEYCNT bits
+const KEYCNT_IRQ_ENABLE: u16 = 1 << 14;
+const KEYCNT_CONDITION_AND: u16 = 1 << 15;
 
 /// Tile viewer data for debugging GBA PPU graphics.
 ///
@@ -824,6 +851,7 @@ impl GbaSystem {
         // Frontend format uses the same bit layout but active-high.
         // So we just invert and mask to 10 bits.
         self.cpu.memory.keyinput = (!state) & 0x03FF;
+        self.cpu.memory.update_keypad_irq();
     }
 
     /// Check if a ROM is loaded
@@ -954,7 +982,8 @@ impl GbaSystem {
         let dispstat = self.cpu.memory.io[REG_DISPSTAT];
         let vcount_target = self.cpu.memory.io[REG_DISPSTAT + 1];
 
-        let in_vblank = self.scanline >= VISIBLE_SCANLINES;
+        // The flag is already clear on the last line of the frame (227)
+        let in_vblank = (VISIBLE_SCANLINES..TOTAL_SCANLINES - 1).contains(&self.scanline);
         let in_hblank = self.scanline_cycles >= HBLANK_START;
         let vcount_match = self.scanline as u8 == vcount_target;
 
@@ -1062,11 +1091,8 @@ impl System for GbaSystem {
                 for _ in 0..overflows {
                     let refill = self.cpu.memory.apu.on_timer_overflow(timer_idx);
                     if refill != 0 {
-                        // Request DMA refill for FIFOs that are running low
-                        self.cpu
-                            .memory
-                            .dma
-                            .notify_timing(dma::DmaStartTiming::Special);
+                        // Request DMA refill for the FIFOs that are running low
+                        self.cpu.memory.dma.request_fifo_refill(refill);
                         sound_dma_requested = true;
                     }
                 }
@@ -1495,5 +1521,90 @@ impl System for GbaSystem {
 
     fn debugger(&self) -> Option<&dyn emu_core::debug::Debugger> {
         Some(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY_A: u16 = 1 << 0;
+    const KEY_START: u16 = 1 << 3;
+
+    #[test]
+    fn keypad_irq_any_key_fires_once_per_press() {
+        let mut sys = GbaSystem::new();
+        sys.cpu
+            .memory
+            .write_halfword(0x0400_0132, KEYCNT_IRQ_ENABLE | KEY_A | KEY_START);
+        assert_eq!(sys.cpu.memory.if_flags, 0);
+
+        sys.set_controller(KEY_A);
+        assert_eq!(sys.cpu.memory.if_flags, IRQ_KEYPAD);
+
+        // Acknowledge; holding the key must not fire again
+        sys.cpu.memory.write_halfword(0x0400_0202, IRQ_KEYPAD);
+        sys.set_controller(KEY_A);
+        assert_eq!(sys.cpu.memory.if_flags, 0);
+    }
+
+    #[test]
+    fn keypad_irq_and_condition_needs_all_keys() {
+        let mut sys = GbaSystem::new();
+        sys.cpu.memory.write_halfword(
+            0x0400_0132,
+            KEYCNT_IRQ_ENABLE | KEYCNT_CONDITION_AND | KEY_A | KEY_START,
+        );
+        sys.set_controller(KEY_A);
+        assert_eq!(sys.cpu.memory.if_flags, 0);
+        sys.set_controller(KEY_A | KEY_START);
+        assert_eq!(sys.cpu.memory.if_flags, IRQ_KEYPAD);
+    }
+
+    #[test]
+    fn stop_halts_until_keypad_irq() {
+        let mut sys = GbaSystem::new();
+        // B . in ROM
+        sys.cpu.memory.load_rom(&0xEAFF_FFFEu32.to_le_bytes());
+        sys.cpu.gpr[15] = 0x0800_0000;
+        sys.cpu.memory.ie = IRQ_KEYPAD;
+        sys.cpu
+            .memory
+            .write_halfword(0x0400_0132, KEYCNT_IRQ_ENABLE | KEY_A);
+        sys.cpu.memory.write_byte(0x0400_0301, 0x80);
+
+        sys.step_frame().unwrap();
+        assert!(sys.cpu.halted);
+        sys.set_controller(KEY_A);
+        sys.step_frame().unwrap();
+        assert!(!sys.cpu.halted);
+    }
+
+    #[test]
+    fn vblank_flag_covers_lines_160_to_226() {
+        let mut sys = GbaSystem::new();
+        for (line, expected) in [(159, 0), (160, 1), (226, 1), (227, 0)] {
+            sys.scanline = line;
+            sys.update_display_status();
+            let flag = sys.cpu.memory.io[REG_DISPSTAT] & DISPSTAT_VBLANK;
+            assert_eq!(flag, expected, "line {line}");
+        }
+    }
+
+    #[test]
+    fn fifo_refill_only_runs_the_matching_dma() {
+        let mut sys = GbaSystem::new();
+        let bus = &mut sys.cpu.memory;
+        // DMA1 -> FIFO A, DMA2 -> FIFO B, both special timing with repeat
+        for (base, fifo) in [(0x0400_00BCu32, 0x0400_00A0), (0x0400_00C8, 0x0400_00A4)] {
+            bus.write_word(base, 0x0200_0000);
+            bus.write_word(base + 4, fifo);
+            bus.write_halfword(base + 10, 0xB600);
+        }
+        bus.dma.request_fifo_refill(0b10); // FIFO B only
+                                           // One channel moves 4 words at 2 cycles each
+        assert_eq!(sys.execute_dma(), 8);
+        sys.cpu.memory.dma.request_fifo_refill(0b11);
+        assert_eq!(sys.execute_dma(), 16);
     }
 }

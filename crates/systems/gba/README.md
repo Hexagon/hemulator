@@ -12,7 +12,7 @@ a full PPU rendering pipeline, DMA controller, hardware timers, cartridge identi
 - **ARM7TDMI CPU**: Complete ARM and Thumb instruction sets, 7 processor modes, banked registers, hardware interrupts
 - **PPU**: Scanline-based 240×160 rendering
   - Background modes 0–5 (text, affine, bitmap)
-  - 128 sprites with normal and affine transforms
+  - 128 sprites with normal and affine transforms, limited by the per-line OBJ render time
   - Layer compositing with priority, windowing, color effects
   - Alpha blending, brightness increase/decrease
   - Mosaic effect for all background types and per sprite
@@ -25,6 +25,7 @@ a full PPU rendering pipeline, DMA controller, hardware timers, cartridge identi
   - ARM and Thumb disassembly via `disasm_arm7tdmi`
   - Full CPU state: R0–R15, CPSR, all condition flags (N/Z/C/V/I/F/T), processor mode
   - 9 memory regions: BIOS, EWRAM, IWRAM, I/O, Palette, VRAM, OAM, ROM (dynamic size), SRAM
+- **Keypad Interrupt**: `KEYCNT` any-key and all-keys conditions, used to wake from sleep mode
 - **Hardware Timers**: 4 × 16-bit timers with full functionality
   - Prescaler dividers: F/1, F/64, F/256, F/1024
   - Cascade mode (timer N counts overflows from timer N-1)
@@ -43,8 +44,7 @@ a full PPU rendering pipeline, DMA controller, hardware timers, cartridge identi
 ## Known Limitations
 
 - Save states do not include DMA, timer or APU state, so audio may glitch after loading
-- HBlank OAM access restriction (`DISPCNT` bit 5) and the per-line sprite limit are not emulated
-- Stop mode (`HALTCNT` bit 7) is ignored; only Halt is implemented
+- Stop mode behaves like Halt: the CPU waits for an enabled interrupt, but the screen and sound stay on
 - Serial/link cable not implemented
 
 ## References

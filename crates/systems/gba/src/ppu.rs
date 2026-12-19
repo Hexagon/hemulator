@@ -86,7 +86,6 @@ const BLDY: usize = 0x054;
 
 const DISPCNT_BG_MODE_MASK: u16 = 0x0007;
 const DISPCNT_FRAME_SELECT: u16 = 1 << 4;
-#[allow(dead_code)] // TODO: Implement HBlank OAM access restriction
 const DISPCNT_HBLANK_OAM_ACCESS: u16 = 1 << 5;
 const DISPCNT_OBJ_MAPPING: u16 = 1 << 6; // 0=2D, 1=1D
 const DISPCNT_FORCED_BLANK: u16 = 1 << 7;
@@ -136,7 +135,6 @@ const BLDCNT_BD_2ND: u16 = 1 << 13;
 // Attribute 0
 const OBJ_ATTR0_Y_MASK: u16 = 0x00FF;
 const OBJ_ATTR0_MODE_MASK: u16 = 0x0300;
-#[allow(dead_code)] // Matching value for completeness
 const OBJ_ATTR0_MODE_NORMAL: u16 = 0x0000;
 const OBJ_ATTR0_MODE_AFFINE: u16 = 0x0100;
 const OBJ_ATTR0_MODE_HIDDEN: u16 = 0x0200;
@@ -817,8 +815,10 @@ impl Ppu {
             let offset = page + tex_y as usize * SCREEN_WIDTH + tex_x as usize;
             if offset < vram.len() {
                 let idx = vram[offset] as usize;
-                // In bitmap modes, palette index 0 is a valid color (not transparent).
-                // Transparency only applies to tiled/text/affine modes.
+                // Index 0 is transparent: lower layers and sprites show through
+                if idx == 0 {
+                    continue;
+                }
                 let color = palette_lookup(palette, idx);
                 self.bg_lines[2][x] = LayerPixel {
                     color,
@@ -892,6 +892,8 @@ impl Ppu {
         let obj_mosaic_h = ((mosaic_reg >> 8) & 0xF) as i32 + 1;
         let obj_mosaic_v = ((mosaic_reg >> 12) & 0xF) as i32 + 1;
 
+        let drawable = obj_drawable_widths(line, dispcnt, oam);
+
         // OAM contains 128 entries, each 8 bytes (3 attributes + 1 rotation/scale param)
         // Sprites are rendered in reverse order so that, at equal priority,
         // lower-numbered sprites end up on top
@@ -958,7 +960,10 @@ impl Ppu {
                 local_y
             };
 
-            let tile_base_id = (attr2 & OBJ_ATTR2_TILE_MASK) as usize;
+            let mut tile_base_id = (attr2 & OBJ_ATTR2_TILE_MASK) as usize;
+            if is_8bpp && !obj_1d_mapping {
+                tile_base_id &= !1; // 2D mapping ignores the low bit for 8bpp
+            }
             // In bitmap modes the lower half of OBJ VRAM belongs to the BG
             // frame buffer, and sprites using those tiles are not displayed
             if bitmap_mode && tile_base_id < 512 {
@@ -970,7 +975,7 @@ impl Ppu {
             // OBJ VRAM starts at 0x10000
             let obj_vram_base = 0x10000;
 
-            for local_x in 0..(bound_w as i32) {
+            for local_x in 0..drawable[obj_idx] as i32 {
                 let screen_x = obj_x + local_x;
                 if screen_x < 0 || screen_x >= SCREEN_WIDTH as i32 {
                     continue;
@@ -1371,6 +1376,48 @@ pub fn gba_color_to_rgb(color: u16) -> u32 {
     let g8 = (g << 3) | (g >> 2);
     let b8 = (b << 3) | (b >> 2);
     0xFF000000 | (r8 << 16) | (g8 << 8) | b8
+}
+
+/// Number of columns of each sprite that fit in the line's OBJ render time.
+///
+/// The hardware walks OAM from sprite 0 and stops when out of cycles: 1210 per
+/// line, or 954 when DISPCNT bit 5 frees HBlank for OAM access. A normal sprite
+/// costs its width; an affine one costs 10 plus twice its width.
+fn obj_drawable_widths(line: u32, dispcnt: u16, oam: &[u8]) -> [u32; 128] {
+    let mut cycles: u32 = if dispcnt & DISPCNT_HBLANK_OAM_ACCESS != 0 {
+        954
+    } else {
+        1210
+    };
+    let mut drawable = [0; 128];
+    for (obj_idx, columns) in drawable.iter_mut().enumerate() {
+        let attr0 = read_io_u16(oam, obj_idx * 8);
+        let attr1 = read_io_u16(oam, obj_idx * 8 + 2);
+        let mode = attr0 & OBJ_ATTR0_MODE_MASK;
+        let shape = ((attr0 & OBJ_ATTR0_SHAPE_MASK) >> 14) as usize;
+        if mode == OBJ_ATTR0_MODE_HIDDEN || shape >= OBJ_SIZES.len() {
+            continue;
+        }
+        let size = ((attr1 & OBJ_ATTR1_SIZE_MASK) >> 14) as usize;
+        let (mut width, mut height) = OBJ_SIZES[shape][size];
+        if mode == OBJ_ATTR0_MODE_AFFINE_DOUBLE {
+            width *= 2;
+            height *= 2;
+        }
+        // Sprite Y wraps at 256
+        let y = (attr0 & OBJ_ATTR0_Y_MASK) as u32;
+        if (line + 256 - y) % 256 >= height {
+            continue;
+        }
+        let (setup, per_column) = if mode == OBJ_ATTR0_MODE_NORMAL {
+            (0, 1)
+        } else {
+            (10, 2)
+        };
+        *columns = (cycles.saturating_sub(setup) / per_column).min(width);
+        cycles = cycles.saturating_sub(setup + width * per_column);
+    }
+    drawable
 }
 
 /// Read a 16-bit value from I/O register array
@@ -2105,5 +2152,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_mode4_index_0_is_transparent() {
+        let mut m = Mem::new(4 | DISPCNT_BG2_ENABLE | DISPCNT_OBJ_ENABLE);
+        put16(&mut m.palette, 2, BLUE);
+        m.vram[1] = 1; // pixel 0 = index 0, pixel 1 = index 1
+        m.fill_obj_tile(512, 1);
+        // Sprite behind BG2 (priority 1 vs 0)
+        m.sprite(0, 0, 0, 0, 512, 1);
+        let mut ppu = Ppu::new();
+        m.render(&mut ppu, 0);
+        assert_eq!(ppu.frame.pixels[0], gba_color_to_rgb(RED));
+        assert_eq!(ppu.frame.pixels[1], gba_color_to_rgb(BLUE));
+    }
+
+    #[test]
+    fn test_obj_8bpp_2d_mapping_ignores_low_tile_bit() {
+        let mut m = Mem::new(DISPCNT_OBJ_ENABLE);
+        // The 8bpp tile at ID 2 covers IDs 2 and 3
+        m.vram[0x10000 + 64..0x10000 + 128].fill(1);
+        m.sprite(0, OBJ_ATTR0_PALETTE_MODE, 0, 0, 3, 0);
+        let mut ppu = Ppu::new();
+        m.render(&mut ppu, 7);
+        assert_eq!(ppu.frame.pixels[7 * SCREEN_WIDTH], gba_color_to_rgb(RED));
+    }
+
+    #[test]
+    fn test_obj_line_cycle_limit() {
+        // 64x64 sprites, all on line 0
+        let mut m = Mem::new(DISPCNT_OBJ_ENABLE);
+        for i in 0..128 {
+            m.sprite(i, 0, 0xC000, 0, 1, 0);
+        }
+        // 1210 = 18 * 64 + 58
+        let full = obj_drawable_widths(0, DISPCNT_OBJ_ENABLE, &m.oam);
+        assert_eq!((full[17], full[18], full[19]), (64, 58, 0));
+        // 954 = 14 * 64 + 58
+        let freed = obj_drawable_widths(0, DISPCNT_HBLANK_OAM_ACCESS, &m.oam);
+        assert_eq!((freed[13], freed[14], freed[15]), (64, 58, 0));
+        // Affine double-size: 10 + 2 * 128 cycles each; 1210 = 4 * 266 + 146
+        for i in 0..128 {
+            m.sprite(i, OBJ_ATTR0_MODE_AFFINE_DOUBLE, 0xC000, 0, 1, 0);
+        }
+        let affine = obj_drawable_widths(0, DISPCNT_OBJ_ENABLE, &m.oam);
+        assert_eq!((affine[3], affine[4], affine[5]), (128, 68, 0));
+        // Sprites on other lines cost nothing
+        assert_eq!(obj_drawable_widths(150, 0, &m.oam), [0; 128]);
     }
 }
