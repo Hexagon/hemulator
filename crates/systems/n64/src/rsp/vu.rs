@@ -35,19 +35,33 @@ impl VReg {
     /// Element-select broadcast (`vt[e]`).
     #[inline]
     pub fn sel(&self, e: u32) -> VReg {
-        let mut out = [0u16; 8];
-        for (n, o) in out.iter_mut().enumerate() {
-            let src = match e {
-                0 | 1 => n,
-                2 | 3 => (n & !1) | (e as usize & 1),
-                4..=7 => (n & !3) | (e as usize & 3),
-                _ => e as usize & 7,
-            };
-            *o = self.0[src];
+        if e < 2 {
+            return *self;
         }
-        VReg(out)
+        let idx = &SEL_LANES[e as usize & 15];
+        VReg(std::array::from_fn(|n| self.0[idx[n] as usize]))
     }
 }
+
+/// Source lane of each destination lane for element selector `e`.
+const SEL_LANES: [[u8; 8]; 16] = {
+    let mut t = [[0u8; 8]; 16];
+    let mut e = 0;
+    while e < 16 {
+        let mut n = 0;
+        while n < 8 {
+            t[e][n] = match e {
+                0 | 1 => n,
+                2 | 3 => (n & !1) | (e & 1),
+                4..=7 => (n & !3) | (e & 3),
+                _ => e & 7,
+            } as u8;
+            n += 1;
+        }
+        e += 1;
+    }
+    t
+};
 
 #[inline]
 fn clamp16(v: i64) -> u16 {
@@ -822,6 +836,13 @@ impl VectorUnit {
             0x04 => {
                 // LQV
                 let mut address = rs.wrapping_add(imm.wrapping_mul(16));
+                if e == 0 && address & 15 == 0 {
+                    let a = (address & 0xFF0) as usize;
+                    for (n, lane) in v.0.iter_mut().enumerate() {
+                        *lane = u16::from_be_bytes([dmem[a + 2 * n], dmem[a + 2 * n + 1]]);
+                    }
+                    return;
+                }
                 let end = (16 + e).saturating_sub((address & 15) as usize).min(16);
                 for offset in e..end {
                     v.set_byte(offset, rd(address));
@@ -924,6 +945,13 @@ impl VectorUnit {
             0x04 => {
                 // SQV
                 let mut address = rs.wrapping_add(imm.wrapping_mul(16));
+                if e == 0 && address & 15 == 0 {
+                    let a = (address & 0xFF0) as usize;
+                    for (n, lane) in v.0.iter().enumerate() {
+                        dmem[a + 2 * n..a + 2 * n + 2].copy_from_slice(&lane.to_be_bytes());
+                    }
+                    return;
+                }
                 let end = e + (16 - (address & 15) as usize);
                 for offset in e..end {
                     wr(address, v.byte(offset));

@@ -305,8 +305,25 @@ impl<B: Vr4300Bus> Vr4300<B> {
     /// True when the CPU sits at the top of a `b .` (0x1000FFFF) loop with a
     /// NOP delay slot in RDRAM via KSEG0/KSEG1 (libultra's idle thread).
     /// Such a loop has no side effects, so the caller may fast-forward it
-    /// with [`Self::skip_idle`] until an interrupt is due.
+    /// with [`Self::skip_idle`] until an interrupt is due. The loop is
+    /// recognised once it has run one iteration (see [`Self::just_looped_back`]).
     pub fn in_idle_loop(&mut self) -> bool {
+        if !self.just_looped_back() {
+            return false;
+        }
+        self.at_idle_loop()
+    }
+
+    /// True when the last step was the delay slot of a branch back to the
+    /// instruction before it (`b .`). Cheap filter for [`Self::in_idle_loop`]
+    /// so the per-instruction check needs no memory reads.
+    #[inline(always)]
+    pub fn just_looped_back(&self) -> bool {
+        self.cur_pc == self.pc.wrapping_add(4)
+    }
+
+    /// [`Self::in_idle_loop`] without the [`Self::just_looped_back`] filter.
+    pub fn at_idle_loop(&mut self) -> bool {
         if self.next_in_delay || self.next_pc != self.pc.wrapping_add(4) {
             return false;
         }
