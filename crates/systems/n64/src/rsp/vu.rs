@@ -35,33 +35,23 @@ impl VReg {
     /// Element-select broadcast (`vt[e]`).
     #[inline]
     pub fn sel(&self, e: u32) -> VReg {
-        if e < 2 {
-            return *self;
+        let v = &self.0;
+        match e & 15 {
+            0 | 1 => *self,
+            2 | 3 => {
+                let k = (e & 1) as usize;
+                let (a, b, c, d) = (v[k], v[2 + k], v[4 + k], v[6 + k]);
+                VReg([a, a, b, b, c, c, d, d])
+            }
+            4..=7 => {
+                let k = (e & 3) as usize;
+                let (a, b) = (v[k], v[4 + k]);
+                VReg([a, a, a, a, b, b, b, b])
+            }
+            _ => VReg([v[(e & 7) as usize]; 8]),
         }
-        let idx = &SEL_LANES[e as usize & 15];
-        VReg(std::array::from_fn(|n| self.0[idx[n] as usize]))
     }
 }
-
-/// Source lane of each destination lane for element selector `e`.
-const SEL_LANES: [[u8; 8]; 16] = {
-    let mut t = [[0u8; 8]; 16];
-    let mut e = 0;
-    while e < 16 {
-        let mut n = 0;
-        while n < 8 {
-            t[e][n] = match e {
-                0 | 1 => n,
-                2 | 3 => (n & !1) | (e & 1),
-                4..=7 => (n & !3) | (e & 3),
-                _ => e & 7,
-            } as u8;
-            n += 1;
-        }
-        e += 1;
-    }
-    t
-};
 
 #[inline]
 fn clamp16(v: i64) -> u16 {
@@ -72,6 +62,23 @@ fn clamp16(v: i64) -> u16 {
 #[inline]
 fn sclip48(v: i64) -> i64 {
     (v << 16) >> 16
+}
+
+/// How a multiply instruction forms its result lane from the accumulator.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Out {
+    /// Low 16 bits.
+    L,
+    /// Middle 16 bits.
+    M,
+    /// Bits 31..16 clamped to a signed 16-bit value.
+    SatM,
+    /// Low 16 bits, 0 / 0xFFFF when bits 47..16 overflow a signed 16-bit value.
+    SatL,
+    /// VMULU.
+    Unsigned,
+    /// VMACU.
+    UnsignedAcc,
 }
 
 /// Vector unit state.
@@ -168,24 +175,6 @@ impl VectorUnit {
     #[inline]
     fn acc_signed(&self, n: usize) -> i64 {
         sclip48(self.acc_get(n) as i64)
-    }
-
-    #[inline]
-    fn saturate(&self, n: usize, slice: bool, negative: u16, positive: u16) -> u16 {
-        let h = self.acch[n];
-        let m = self.accm[n];
-        if (h as i16) < 0 {
-            if h != 0xFFFF || (m as i16) >= 0 {
-                return negative;
-            }
-        } else if h != 0 || (m as i16) < 0 {
-            return positive;
-        }
-        if slice {
-            m
-        } else {
-            self.accl[n]
-        }
     }
 
     #[inline]
@@ -566,47 +555,21 @@ impl VectorUnit {
     }
 
     fn vmulf(&mut self, vd: usize, vs: &VReg, vte: &VReg, unsigned: bool) {
-        let mut out = [0u16; 8];
-        for n in 0..8 {
-            let p = vs.s(n) as i64 * vte.s(n) as i64 * 2 + 0x8000;
-            self.acc_set(n, p as u64);
-            out[n] = if !unsigned {
-                self.saturate(n, true, 0x8000, 0x7FFF)
-            } else {
-                let h = self.acch[n] as i16;
-                let m = self.accm[n] as i16;
-                if h < 0 {
-                    0
-                } else if (h ^ m) < 0 {
-                    0xFFFF
-                } else {
-                    self.accm[n]
-                }
-            };
-        }
-        self.r[vd] = VReg(out);
+        let o = if unsigned { Out::Unsigned } else { Out::SatM };
+        self.mul_acc(vd, vs, vte, false, o, |s, t| {
+            (s as i16 as i32 * t as i16 as i32) as i64 * 2 + 0x8000
+        });
     }
 
     fn vmacf(&mut self, vd: usize, vs: &VReg, vte: &VReg, unsigned: bool) {
-        let mut out = [0u16; 8];
-        for n in 0..8 {
-            let p = vs.s(n) as i64 * vte.s(n) as i64 * 2;
-            self.acc_set(n, self.acc_get(n).wrapping_add(p as u64));
-            out[n] = if !unsigned {
-                self.saturate(n, true, 0x8000, 0x7FFF)
-            } else {
-                let h = self.acch[n] as i16;
-                let m = self.accm[n] as i16;
-                if h < 0 {
-                    0
-                } else if h != 0 || m < 0 {
-                    0xFFFF
-                } else {
-                    self.accm[n]
-                }
-            };
-        }
-        self.r[vd] = VReg(out);
+        let o = if unsigned {
+            Out::UnsignedAcc
+        } else {
+            Out::SatM
+        };
+        self.mul_acc(vd, vs, vte, true, o, |s, t| {
+            (s as i16 as i32 * t as i16 as i32) as i64 * 2
+        });
     }
 
     fn vmulq(&mut self, vd: usize, vs: &VReg, vte: &VReg) {
@@ -641,79 +604,129 @@ impl VectorUnit {
     }
 
     fn vmudl(&mut self, vd: usize, vs: &VReg, vte: &VReg) {
-        for n in 0..8 {
-            let p = (vs.0[n] as u32 * vte.0[n] as u32) >> 16;
-            self.acc_set(n, p as u16 as u64);
-        }
-        self.r[vd] = VReg(self.accl);
+        self.mul_acc(vd, vs, vte, false, Out::L, |s, t| {
+            ((s as u32 * t as u32) >> 16) as i64
+        });
     }
 
     fn vmudm(&mut self, vd: usize, vs: &VReg, vte: &VReg) {
-        for n in 0..8 {
-            let p = vs.s(n) as i64 * vte.0[n] as i64;
-            self.acc_set(n, p as u64);
-        }
-        self.r[vd] = VReg(self.accm);
+        self.mul_acc(vd, vs, vte, false, Out::M, |s, t| {
+            (s as i16 as i32 * t as i32) as i64
+        });
     }
 
     fn vmudn(&mut self, vd: usize, vs: &VReg, vte: &VReg) {
-        for n in 0..8 {
-            let p = vs.0[n] as i64 * vte.s(n) as i64;
-            self.acc_set(n, p as u64);
-        }
-        self.r[vd] = VReg(self.accl);
+        self.mul_acc(vd, vs, vte, false, Out::L, |s, t| {
+            (s as i32 * t as i16 as i32) as i64
+        });
     }
 
     fn vmudh(&mut self, vd: usize, vs: &VReg, vte: &VReg) {
-        let mut out = [0u16; 8];
-        for n in 0..8 {
-            let p = (vs.s(n) as i64 * vte.s(n) as i64) << 16;
-            self.acc_set(n, p as u64);
-            out[n] = self.saturate(n, true, 0x8000, 0x7FFF);
-        }
-        self.r[vd] = VReg(out);
+        self.mul_acc(vd, vs, vte, false, Out::SatM, |s, t| {
+            ((s as i16 as i32 * t as i16 as i32) as i64) << 16
+        });
     }
 
     fn vmadl(&mut self, vd: usize, vs: &VReg, vte: &VReg) {
-        let mut out = [0u16; 8];
-        for n in 0..8 {
-            let p = (vs.0[n] as u32 * vte.0[n] as u32) >> 16;
-            self.acc_set(n, self.acc_get(n).wrapping_add(p as u64));
-            out[n] = self.saturate(n, false, 0x0000, 0xFFFF);
-        }
-        self.r[vd] = VReg(out);
+        self.mul_acc(vd, vs, vte, true, Out::SatL, |s, t| {
+            ((s as u32 * t as u32) >> 16) as i64
+        });
     }
 
     fn vmadm(&mut self, vd: usize, vs: &VReg, vte: &VReg) {
-        let mut out = [0u16; 8];
-        for n in 0..8 {
-            let p = vs.s(n) as i64 * vte.0[n] as i64;
-            self.acc_set(n, self.acc_get(n).wrapping_add(p as u64));
-            out[n] = self.saturate(n, true, 0x8000, 0x7FFF);
-        }
-        self.r[vd] = VReg(out);
+        self.mul_acc(vd, vs, vte, true, Out::SatM, |s, t| {
+            (s as i16 as i32 * t as i32) as i64
+        });
     }
 
     fn vmadn(&mut self, vd: usize, vs: &VReg, vte: &VReg) {
-        let mut out = [0u16; 8];
-        for n in 0..8 {
-            let p = vs.0[n] as i64 * vte.s(n) as i64;
-            self.acc_set(n, self.acc_get(n).wrapping_add(p as u64));
-            out[n] = self.saturate(n, false, 0x0000, 0xFFFF);
-        }
-        self.r[vd] = VReg(out);
+        self.mul_acc(vd, vs, vte, true, Out::SatL, |s, t| {
+            (s as i32 * t as i16 as i32) as i64
+        });
     }
 
     fn vmadh(&mut self, vd: usize, vs: &VReg, vte: &VReg) {
+        // Only the upper 32 bits of the accumulator take part.
+        let (mut h, mut m) = (self.acch, self.accm);
         let mut out = [0u16; 8];
         for n in 0..8 {
-            let r = ((self.acc_get(n) >> 16) as u32)
-                .wrapping_add((vs.s(n) as i32 * vte.s(n) as i32) as u32);
-            self.acch[n] = (r >> 16) as u16;
-            self.accm[n] = r as u16;
-            out[n] = self.saturate(n, true, 0x8000, 0x7FFF);
+            let hm = ((h[n] as u32) << 16 | m[n] as u32) as i32;
+            let r = hm.wrapping_add(vs.0[n] as i16 as i32 * vte.0[n] as i16 as i32);
+            h[n] = (r >> 16) as u16;
+            m[n] = r as u16;
+            out[n] = r.clamp(-32768, 32767) as u16;
         }
+        self.acch = h;
+        self.accm = m;
         self.r[vd] = VReg(out);
+    }
+
+    /// Multiply (and accumulate) lane by lane: the 48-bit accumulator is
+    /// set to (or incremented by) `prod(vs[n], vt[n])` and the result lane
+    /// taken from it as `out` says. Written without data-dependent branches
+    /// so the compiler can vectorize it.
+    #[inline(always)]
+    fn mul_acc(
+        &mut self,
+        vd: usize,
+        vs: &VReg,
+        vte: &VReg,
+        accumulate: bool,
+        out: Out,
+        prod: impl Fn(u16, u16) -> i64,
+    ) {
+        let (mut h, mut m, mut l) = (self.acch, self.accm, self.accl);
+        let mut o = [0u16; 8];
+        for n in 0..8 {
+            let a = if accumulate {
+                (h[n] as i64) << 32 | (m[n] as i64) << 16 | l[n] as i64
+            } else {
+                0
+            };
+            let r = a.wrapping_add(prod(vs.0[n], vte.0[n]));
+            h[n] = (r >> 32) as u16;
+            m[n] = (r >> 16) as u16;
+            l[n] = r as u16;
+            let hm = (r >> 16) as i32;
+            o[n] = match out {
+                Out::L => l[n],
+                Out::M => m[n],
+                Out::SatM => hm.clamp(-32768, 32767) as u16,
+                Out::SatL => {
+                    if hm < -32768 {
+                        0
+                    } else if hm > 32767 {
+                        0xFFFF
+                    } else {
+                        l[n]
+                    }
+                }
+                Out::Unsigned => {
+                    let (hh, mm) = (h[n] as i16, m[n] as i16);
+                    if hh < 0 {
+                        0
+                    } else if (hh ^ mm) < 0 {
+                        0xFFFF
+                    } else {
+                        m[n]
+                    }
+                }
+                Out::UnsignedAcc => {
+                    let (hh, mm) = (h[n] as i16, m[n] as i16);
+                    if hh < 0 {
+                        0
+                    } else if hh != 0 || mm < 0 {
+                        0xFFFF
+                    } else {
+                        m[n]
+                    }
+                }
+            };
+        }
+        self.acch = h;
+        self.accm = m;
+        self.accl = l;
+        self.r[vd] = VReg(o);
     }
 
     fn vmov(&mut self, vd: usize, de: usize, vte: &VReg) {
