@@ -43,5 +43,4 @@ pub(crate) const IRQ_TIMER2: u16 = 1 << 6;
 pub(crate) const IRQ_PAD: u16 = 1 << 7;
 #[allow(dead_code)]
 pub(crate) const IRQ_SIO: u16 = 1 << 8;
-#[allow(dead_code)]
 pub(crate) const IRQ_SPU: u16 = 1 << 9;
