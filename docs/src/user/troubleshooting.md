@@ -29,6 +29,7 @@ nav_order: 7
 - The emulator requires a working audio output device
 - On Linux, ensure ALSA is properly configured
 - Check your system's audio settings
+- When a system runs slower than real time on your computer (the FPS counter shows less than 60/50), the sound plays slower at the same pitch instead of breaking up. It returns to normal speed once the emulation keeps up. Sound is about 0.1 s behind the picture.
 - Game Boy audio is not yet connected to the frontend
 
 ### Settings not saving
