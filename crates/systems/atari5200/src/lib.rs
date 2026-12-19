@@ -689,6 +689,16 @@ pub struct DebugInfo {
 impl System for Atari5200System {
     type Error = Atari5200Error;
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        EmulationInfo::new(vec![
+            C::processor("CPU", "MOS 6502C", Interpreter),
+            C::lle("Video", "ANTIC + GTIA"),
+            C::lle("Audio, input", "POKEY"),
+            C::firmware("BIOS", "5200 BIOS ROM", self.bios_loaded),
+        ])
+    }
+
     fn reset(&mut self) {
         self.cpu.reset();
         if let Some(bus) = self.cpu.bus_mut() {

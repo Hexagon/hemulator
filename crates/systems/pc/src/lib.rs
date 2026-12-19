@@ -98,6 +98,8 @@ pub struct PcSystem {
     breakpoint_manager: emu_core::breakpoints::BreakpointManager,
     /// Host keys currently down (turns key events into scan code bytes)
     host_keyboard: keyboard::HostKeyboard,
+    /// A BIOS ROM image was mounted instead of the built-in BIOS.
+    custom_bios: bool,
 }
 
 impl Default for PcSystem {
@@ -154,6 +156,7 @@ impl PcSystem {
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
             host_keyboard: keyboard::HostKeyboard::new(),
+            custom_bios: false,
         }
     }
 
@@ -713,6 +716,23 @@ pub struct DebugInfo {
 impl System for PcSystem {
     type Error = PcError;
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        EmulationInfo::new(vec![
+            C::processor("CPU", self.cpu.model().name(), Interpreter),
+            C::lle("Video", self.video.name().to_string()),
+            C::lle("Chipset", "PIC, PIT, DMA, FDC, KBC, RTC"),
+            if self.custom_bios {
+                C::lle("BIOS", "PC BIOS").with_note("real ROM")
+            } else {
+                C::hle("BIOS", "PC BIOS")
+                    .with_note("built-in: BIOS and video BIOS services implemented by the emulator")
+            },
+            C::hle("XMS/DPMI", "XMS and DPMI host")
+                .with_note("built-in drivers; HIMEM.SYS and EMM386 from DOS also work"),
+        ])
+    }
+
     fn reset(&mut self) {
         self.cpu.reset();
         self.cpu.bus_mut().reset();
@@ -994,6 +1014,7 @@ impl System for PcSystem {
                     return Err(PcError::InvalidExecutable);
                 }
                 self.cpu.bus_mut().load_bios(data);
+                self.custom_bios = true;
                 Ok(())
             }
             "FloppyA" => {
@@ -1062,6 +1083,7 @@ impl System for PcSystem {
                 let cpu_model = self.cpu.model();
                 let bios = generate_minimal_bios(cpu_model);
                 self.cpu.bus_mut().load_bios(&bios);
+                self.custom_bios = false;
                 Ok(())
             }
             "FloppyA" => {

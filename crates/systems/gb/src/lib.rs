@@ -421,6 +421,18 @@ pub enum GbError {
 impl System for GbSystem {
     type Error = GbError;
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        EmulationInfo::new(vec![
+            C::processor("CPU", "Sharp LR35902", Interpreter),
+            C::lle("Video", "PPU"),
+            C::lle("Audio", "APU"),
+            C::lle("Cartridge", "MBC"),
+            C::hle("Boot ROM", "DMG boot ROM")
+                .with_note("built-in: sets the post-boot register state, no logo"),
+        ])
+    }
+
     fn reset(&mut self) {
         self.cpu.reset();
         self.total_cycles = 0;

@@ -218,6 +218,20 @@ impl Default for ColecoVisionSystem {
 impl System for ColecoVisionSystem {
     type Error = ColecoVisionError;
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        EmulationInfo::new(vec![
+            C::processor("CPU", "Zilog Z80A", Interpreter),
+            C::lle("Video", "TMS9918A"),
+            C::lle("Audio", "SN76489"),
+            if self.bios_loaded {
+                C::lle("BIOS", "ColecoVision BIOS").with_note("real ROM")
+            } else {
+                C::stub("BIOS", "ColecoVision BIOS").with_note("not mounted (required)")
+            },
+        ])
+    }
+
     fn reset(&mut self) {
         self.cpu.reset();
         self.vdp.borrow_mut().reset();

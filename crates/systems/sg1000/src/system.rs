@@ -156,6 +156,15 @@ impl Sg1000System {
 impl System for Sg1000System {
     type Error = Sg1000Error;
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        EmulationInfo::new(vec![
+            C::processor("CPU", "Zilog Z80A", Interpreter),
+            C::lle("Video", "TMS9918A"),
+            C::lle("Audio", "SN76489"),
+        ])
+    }
+
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
         // Execute one frame worth of CPU cycles
         let mut cycles_this_frame = 0;

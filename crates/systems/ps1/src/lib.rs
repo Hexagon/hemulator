@@ -300,6 +300,24 @@ impl Ps1System {
 impl System for Ps1System {
     type Error = Ps1Error;
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        EmulationInfo::new(vec![
+            C::processor("CPU", "MIPS R3000A", Interpreter),
+            C::lle("3D math", "GTE (COP2)"),
+            C::lle("Video", "GPU").with_note("software rasterizer"),
+            C::lle("Audio", "SPU"),
+            C::lle("Video decoder", "MDEC"),
+            C::hle("CD-ROM", "CD-ROM controller")
+                .with_note("command-level model of the controller's firmware"),
+            if self.bus().bios_loaded {
+                C::lle("BIOS", "PS1 BIOS").with_note("real ROM")
+            } else {
+                C::hle("BIOS", "PS1 BIOS").with_note("none: executable started directly")
+            },
+        ])
+    }
+
     fn reset(&mut self) {
         self.cpu.reset();
         self.cpu.memory.reset();

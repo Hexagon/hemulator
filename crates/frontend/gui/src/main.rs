@@ -413,6 +413,27 @@ impl EmulatorSystem {
         true
     }
 
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        match self {
+            EmulatorSystem::NES(sys) => sys.emulation_info(),
+            EmulatorSystem::GameBoy(sys) => sys.emulation_info(),
+            EmulatorSystem::GBA(sys) => sys.emulation_info(),
+            EmulatorSystem::Atari2600(sys) => sys.emulation_info(),
+            EmulatorSystem::PC(sys) => sys.emulation_info(),
+            EmulatorSystem::SNES(sys) => sys.emulation_info(),
+            EmulatorSystem::N64(sys) => sys.emulation_info(),
+            EmulatorSystem::SMS(sys) => sys.emulation_info(),
+            EmulatorSystem::Chip8(sys) => sys.emulation_info(),
+            EmulatorSystem::ColecoVision(sys) => sys.emulation_info(),
+            EmulatorSystem::SG1000(sys) => sys.emulation_info(),
+            EmulatorSystem::PS1(sys) => sys.emulation_info(),
+            EmulatorSystem::GameAndWatch(sys) => sys.emulation_info(),
+            EmulatorSystem::Atari5200(sys) => sys.emulation_info(),
+            EmulatorSystem::MegaDrive(sys) => sys.emulation_info(),
+            EmulatorSystem::C64(sys) => sys.emulation_info(),
+        }
+    }
+
     fn supports_save_states(&self) -> bool {
         match self {
             EmulatorSystem::NES(sys) => sys.supports_save_states(),
@@ -4885,6 +4906,11 @@ fn main() {
         // Update egui app state (only periodically to reduce overhead)
         if should_update_gui {
             egui_app.property_pane.update_fps(current_fps);
+            let emulation = sys.emulation_info();
+            if emulation != egui_app.property_pane.emulation {
+                egui_app.status_bar.emulation = emulation.clone();
+                egui_app.property_pane.emulation = emulation;
+            }
             egui_app.property_pane.paused = settings.emulation_speed == 0.0;
             egui_app.property_pane.speed = settings.emulation_speed as f32;
             egui_app.property_pane.cpu_freq_target = sys.get_cpu_freq_target();
