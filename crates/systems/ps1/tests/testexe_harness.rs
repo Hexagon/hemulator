@@ -13,7 +13,8 @@
 //! started directly with no kernel. `PS1_FRAMES` sets the frame count
 //! (default 120). `PS1_PAD="100-110:4000;200-210:8"` holds pad 1 buttons
 //! (hex mask, `emu_ps1::pad::buttons`) during frame ranges. `PS1_WAV=out.wav`
-//! saves the SPU output of `disc_boot` and `bios_shell`. `PS1_SHOT_DIR` saves the last frame of each program as PPM.
+//! saves the SPU output of `disc_boot` and `bios_shell`. `PS1_VRAM_DIR` saves
+//! the whole VRAM of each program as PPM (compare with ps1-tests' vram.png). `PS1_SHOT_DIR` saves the last frame of each program as PPM.
 //!
 //! ```text
 //! PS1_TESTEXE=/path/to/PSX/CPUTest cargo test -p emu_ps1 --release \
@@ -181,6 +182,20 @@ impl WavDump {
     }
 }
 
+/// Save the full VRAM as a 1024x512 PPM (5-bit channels expanded by `<< 3`,
+/// like JaCzekanski's vram.png dumps).
+fn save_vram_ppm(path: &Path, vram: &[u16]) {
+    let mut out = b"P6\n1024 512\n255\n".to_vec();
+    for &p in vram {
+        out.extend_from_slice(&[
+            ((p & 31) << 3) as u8,
+            (((p >> 5) & 31) << 3) as u8,
+            (((p >> 10) & 31) << 3) as u8,
+        ]);
+    }
+    let _ = std::fs::write(path, out);
+}
+
 fn compare_log(reference: &str, ours: &str) -> (usize, usize) {
     let norm = |l: &str| l.trim().to_string();
     let ours: Vec<String> = ours.lines().map(norm).collect();
@@ -290,6 +305,11 @@ fn testexe_harness() {
             None => format!("red={red} green={green}"),
         };
         let detail = format!("{detail}, pc={:08X}", sys.debug_pc());
+        if let Some(dir) = std::env::var("PS1_VRAM_DIR").ok().map(PathBuf::from) {
+            let _ = std::fs::create_dir_all(&dir);
+            let name = file.file_stem().unwrap().to_string_lossy().to_string();
+            save_vram_ppm(&dir.join(format!("{name}.ppm")), sys.vram());
+        }
         println!(
             "{:?} {} ({detail})",
             verdict,

@@ -266,6 +266,11 @@ impl Ps1System {
         }
     }
 
+    /// The GPU's 1024x512 VRAM (15-bit pixels and mask bit).
+    pub fn vram(&self) -> &[u16] {
+        self.bus().gpu.vram()
+    }
+
     /// Current CPU program counter.
     pub fn debug_pc(&self) -> u32 {
         self.cpu.pc
