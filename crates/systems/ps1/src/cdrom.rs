@@ -428,6 +428,11 @@ impl CdRom {
         }
     }
 
+    /// Data request for DMA channel 3: the data FIFO holds unread bytes.
+    pub fn data_ready(&self) -> bool {
+        self.data_pos < self.data_fifo.len()
+    }
+
     /// Read a little-endian word from the data FIFO (DMA channel 3).
     pub fn read_data_word(&mut self) -> u32 {
         u32::from_le_bytes([

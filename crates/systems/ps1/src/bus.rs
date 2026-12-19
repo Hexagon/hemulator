@@ -1,7 +1,7 @@
 //! Memory bus: RAM, BIOS, scratchpad and I/O dispatch.
 
 use crate::cdrom::CdRom;
-use crate::dma::{Dma, DmaChannel};
+use crate::dma::{Dma, DmaChannel, CHCR_MASK, CHCR_MASK_OTC};
 use crate::gpu::Gpu;
 use crate::irq::*;
 use crate::mdec::Mdec;
@@ -13,6 +13,16 @@ use emu_core::cpu_mips_r3000a::MemoryR3000A;
 
 /// Average cost of one SPU DMA word in request-synchronised mode.
 const SPU_DMA_CYCLES_PER_WORD: u32 = 32;
+/// CPU cycles between SyncMode 1 blocks until the device requests the next
+/// one (Jakub dma/chopping: about 10 cycles per block).
+const DMA_BLOCK_GAP: u64 = 10;
+/// Extra cycles per chopping window on top of the CPU window
+/// (Jakub dma/chopping: window period = DMA words + CPU cycles + 6).
+const DMA_CHOP_GAP: u64 = 6;
+/// Bus cycles of a linked-list node on top of its data words (header fetch).
+const DMA_LIST_NODE_COST: u64 = 5;
+/// CPU cycles between linked-list nodes.
+const DMA_LIST_GAP: u64 = 8;
 
 /// PS1 memory bus — connects CPU to RAM, BIOS, GPU, SPU, DMA, etc.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -55,10 +65,6 @@ pub struct Ps1Bus {
     pub(crate) spu_cycles: u32,
     /// CPU cycles the bus was held by DMA, charged to the CPU on the next tick
     pub(crate) dma_stall: u32,
-    /// Cycles until a running request-synchronised (mode 1) transfer
-    /// completes, per channel. The data moves at once; the CPU keeps running
-    /// between blocks and sees the channel busy until then.
-    dma_busy: [u32; 7],
     /// MDEC channels (0 = in, 1 = out) waiting on the MDEC's data request:
     /// (current address, words left).
     mdec_dma: [Option<(u32, u32)>; 2],
@@ -130,7 +136,6 @@ impl Ps1Bus {
             timers: RootCounters::new(),
             spu_cycles: 0,
             dma_stall: 0,
-            dma_busy: [0; 7],
             mdec_dma: [None; 2],
             pending_cycles: 0,
             frame_done: false,
@@ -155,7 +160,6 @@ impl Ps1Bus {
         self.timers.reset();
         self.spu_cycles = 0;
         self.dma_stall = 0;
-        self.dma_busy = [0; 7];
         self.mdec_dma = [None; 2];
         self.pending_cycles = 0;
         self.frame_done = false;
@@ -226,14 +230,8 @@ impl Ps1Bus {
             self.irq.raise(IRQ_PAD);
         }
 
-        for ch in 0..7 {
-            if self.dma_busy[ch] > 0 {
-                self.dma_busy[ch] = self.dma_busy[ch].saturating_sub(cycles);
-                if self.dma_busy[ch] == 0 {
-                    self.finish_dma(ch);
-                }
-            }
-        }
+        self.dma.run.now += cycles as u64;
+        self.service_dma();
 
         self.cdrom.advance(cycles);
         if self.cdrom.update_irq() {
@@ -441,26 +439,17 @@ impl Ps1Bus {
                     match reg {
                         0 => self.dma.channels[ch].base = val & 0x00FF_FFFC,
                         4 => self.dma.channels[ch].block_control = val,
-                        8 => {
-                            self.dma.channels[ch].control = val;
-                            if ch < 2 && val & (1 << 24) == 0 {
-                                // Stopping an MDEC channel drops its request.
-                                self.mdec_dma[ch] = None;
-                            }
-                            if self.dma.channels[ch].active() && self.dma.channel_enabled(ch) {
-                                self.execute_dma(ch);
-                            }
-                        }
+                        8 => self.write_chcr(ch, val),
                         _ => {}
                     }
                 }
             }
-            0x1F80_10F0 => self.dma.control = val,
+            0x1F80_10F0 => self.write_dpcr(val),
             0x1F80_10F4 => {
                 // DICR: bits 24-30 are acknowledged by writing 1
                 let ack = (val >> 24) & 0x7F;
                 let prev = self.dma.interrupt;
-                self.dma.interrupt = (val & 0x00FF_803F) | ((prev & !(ack << 24)) & 0x7F00_0000);
+                self.dma.interrupt = (val & 0x00FF_807F) | ((prev & !(ack << 24)) & 0x7F00_0000);
             }
 
             // GPU
@@ -504,45 +493,26 @@ impl Ps1Bus {
     // DMA execution
     // ========================================================================
 
-    pub(crate) fn execute_dma(&mut self, ch: usize) {
-        let channel = self.dma.channels[ch].clone();
-        if ch < 2 {
-            // MDEC in/out move data while the MDEC requests it, so DMA0 and
-            // DMA1 can be started in either order.
-            let words = match channel.sync_mode() {
-                0 => match channel.block_control & 0xFFFF {
+    /// Start the MDEC channels (0/1); they move data whenever the MDEC
+    /// requests it, so DMA0 and DMA1 can be started in either order.
+    fn start_mdec_dma(&mut self, ch: usize) {
+        let channel = &self.dma.channels[ch];
+        let words = match channel.sync_mode() {
+            0 => match channel.block_control & 0xFFFF {
+                0 => 0x10000,
+                n => n,
+            },
+            _ => {
+                // A block count of 0 runs until stopped (as 0x10000).
+                let blocks = match (channel.block_control >> 16) & 0xFFFF {
                     0 => 0x10000,
                     n => n,
-                },
-                _ => {
-                    // A block count of 0 runs until stopped (as 0x10000).
-                    let blocks = match (channel.block_control >> 16) & 0xFFFF {
-                        0 => 0x10000,
-                        n => n,
-                    };
-                    (channel.block_control & 0xFFFF) * blocks
-                }
-            };
-            self.mdec_dma[ch] = Some((channel.base & 0x1F_FFFC, words));
-            self.service_mdec_dma();
-            return;
-        }
-        let words = match channel.sync_mode() {
-            0 | 1 => self.dma_block_transfer(ch, &channel),
-            2 => self.dma_linked_list(ch, &channel),
-            _ => 0,
+                };
+                (channel.block_control & 0xFFFF) * blocks
+            }
         };
-        // TODO: Run all DMA transfers over time (per-channel timing, chopping
-        // and device request lines) instead of completing them at once.
-        if ch == 4 && channel.sync_mode() == 1 {
-            // SPU block transfers are paced by the SPU's data request; the
-            // CPU runs in between (Jakub spu/memory-transfer timing).
-            self.dma_busy[ch] = words.max(1) * SPU_DMA_CYCLES_PER_WORD;
-            return;
-        }
-        // The CPU is held off the bus while the DMA runs (about one cycle per word).
-        self.dma_stall += words;
-        self.finish_dma(ch);
+        self.mdec_dma[ch] = Some((channel.base & 0x1F_FFFC, words));
+        self.service_mdec_dma();
     }
 
     /// Move words for pending MDEC DMA channels while the MDEC accepts or
@@ -614,10 +584,15 @@ impl Ps1Bus {
         self.dma.channels[ch].control &= !(1 << 24); // Clear enable bit
         self.dma.channels[ch].control &= !(1 << 28); // Clear trigger
 
-        // Set the channel's interrupt flag if its IRQ is enabled; the CPU
-        // interrupt fires on the rising edge of the DICR master flag.
+        self.dma_flag(ch);
+    }
+
+    /// Set a channel's DICR flag (slice/list interrupts when DICR bits 0-6
+    /// ask for them, completion otherwise); the CPU interrupt fires on the
+    /// rising edge of the DICR master flag.
+    fn dma_flag(&mut self, ch: usize) {
         let was_active = self.dma.irq_active();
-        if self.dma.interrupt & (1 << (16 + ch)) != 0 {
+        if self.dma.interrupt & (1 << (16 + ch)) != 0 && self.dma.interrupt & (1 << 23) != 0 {
             self.dma.interrupt |= 1 << (24 + ch);
         }
         if !was_active && self.dma.irq_active() {
@@ -625,142 +600,251 @@ impl Ps1Bus {
         }
     }
 
-    pub(crate) fn dma_block_transfer(&mut self, ch: usize, channel: &DmaChannel) -> u32 {
-        let mut addr = channel.base & 0x1F_FFFC;
-        let word_count = match channel.sync_mode() {
-            0 => {
-                let n = channel.block_control & 0xFFFF;
-                if n == 0 {
-                    0x10000
-                } else {
-                    n
-                }
-            }
-            1 => {
-                let block_size = channel.block_control & 0xFFFF;
-                let block_count = (channel.block_control >> 16) & 0xFFFF;
-                block_size * block_count
-            }
-            _ => return 0,
-        };
+    // ------------------------------------------------------------------
+    // DMA engine
+    //
+    // Transfers run over time in bursts: a whole SyncMode 0 transfer (or one
+    // chopping window), one SyncMode 1 block, or one linked-list node. The
+    // CPU is held off the bus for the duration of a burst and runs in
+    // between (chopping CPU window, until the device requests the next block,
+    // between list nodes). Bursts start when the channel is enabled in DPCR,
+    // its gap has elapsed, the bus is free and the device requests data;
+    // channels are served by DPCR priority.
+    // ------------------------------------------------------------------
 
-        let step: i32 = if channel.step_backward() { -4 } else { 4 };
-
-        // OTC (channel 6): Ordering Table Clear — writes reverse linked-list into RAM
-        if ch == 6 {
-            for i in 0..word_count {
-                let phys = (addr & 0x1F_FFFF) as usize;
-                let data = if i == word_count - 1 {
-                    0x00FF_FFFFu32 // End-of-list marker
-                } else {
-                    (addr.wrapping_sub(4)) & 0x1F_FFFF // Pointer to previous entry
-                };
-                if phys + 3 < self.ram.len() {
-                    self.ram[phys] = data as u8;
-                    self.ram[phys + 1] = (data >> 8) as u8;
-                    self.ram[phys + 2] = (data >> 16) as u8;
-                    self.ram[phys + 3] = (data >> 24) as u8;
-                }
-                addr = addr.wrapping_sub(4); // OTC always steps backward
-            }
-            return word_count;
-        }
-
-        if channel.direction_to_ram() {
-            // Device → RAM
-            for _ in 0..word_count {
-                let data = match ch {
-                    2 => self.gpu.gpuread(),          // GPU read
-                    3 => self.cdrom.read_data_word(), // CD-ROM
-                    4 => self.spu.dma_read(),         // SPU RAM
-                    _ => 0,
-                };
-                let phys = (addr & 0x1F_FFFF) as usize;
-                if phys + 3 < self.ram.len() {
-                    self.ram[phys] = data as u8;
-                    self.ram[phys + 1] = (data >> 8) as u8;
-                    self.ram[phys + 2] = (data >> 16) as u8;
-                    self.ram[phys + 3] = (data >> 24) as u8;
-                }
-                addr = (addr as i32 + step) as u32;
-            }
+    /// GP0/CHCR write: store the control register and start the channel if
+    /// its start conditions are met.
+    pub(crate) fn write_chcr(&mut self, ch: usize, val: u32) {
+        self.dma.channels[ch].control = if ch == 6 {
+            (val & CHCR_MASK_OTC) | 2
         } else {
-            // RAM → Device
-            for _ in 0..word_count {
-                let phys = (addr & 0x1F_FFFF) as usize;
-                let data = if phys + 3 < self.ram.len() {
-                    self.ram[phys] as u32
-                        | (self.ram[phys + 1] as u32) << 8
-                        | (self.ram[phys + 2] as u32) << 16
-                        | (self.ram[phys + 3] as u32) << 24
-                } else {
-                    0
-                };
-                match ch {
-                    2 => self.gpu.gp0_write(data), // GPU write
-                    4 => {
-                        // SPU DMA write
-                        self.spu.dma_write(data);
-                    }
-                    _ => {}
-                }
-                addr = (addr as i32 + step) as u32;
+            val & CHCR_MASK
+        };
+        if val & (1 << 24) == 0 {
+            // Stopping a channel abandons its transfer.
+            self.dma.run.next_at[ch] = None;
+            if ch < 2 {
+                self.mdec_dma[ch] = None;
             }
+            return;
         }
-        word_count
+        self.try_start_dma(ch);
     }
 
-    pub(crate) fn dma_linked_list(&mut self, ch: usize, channel: &DmaChannel) -> u32 {
-        // Only GPU (channel 2) uses linked list mode
-        if ch != 2 {
-            return 0;
+    /// DPCR write: channels may have been enabled.
+    pub(crate) fn write_dpcr(&mut self, val: u32) {
+        self.dma.control = val;
+        for ch in 0..7 {
+            self.try_start_dma(ch);
         }
-        if channel.direction_to_ram() {
-            return 0; // Linked list is RAM → GPU only
+        self.service_dma();
+    }
+
+    fn try_start_dma(&mut self, ch: usize) {
+        let control = self.dma.channels[ch].control;
+        if control & (1 << 24) == 0 || !self.dma.channel_enabled(ch) {
+            return;
         }
+        if ch < 2 {
+            if self.mdec_dma[ch].is_none() {
+                self.start_mdec_dma(ch);
+            }
+            return;
+        }
+        if self.dma.run.next_at[ch].is_some() {
+            return;
+        }
+        let mode = self.dma_mode(ch);
+        // SyncMode 0 waits for the trigger bit or the device's request;
+        // SyncModes 1 and 2 run on requests, a set trigger forces the first
+        // block.
+        if mode == 0 && control & (1 << 28) == 0 && !self.dma_request(ch) {
+            return;
+        }
+        let bc = self.dma.channels[ch].block_control & 0xFFFF;
+        self.dma.run.words_left[ch] = if bc == 0 { 0x10000 } else { bc };
+        self.dma.run.next_at[ch] = Some(self.dma.run.now);
+        self.service_dma();
+    }
 
-        let mut addr = channel.base & 0x1F_FFFC;
-        let mut safety = 0u32;
-        let mut words = 0u32;
+    /// OTC ignores the sync mode.
+    fn dma_mode(&self, ch: usize) -> u32 {
+        if ch == 6 {
+            0
+        } else {
+            self.dma.channels[ch].sync_mode()
+        }
+    }
 
-        loop {
-            let phys = (addr & 0x1F_FFFF) as usize;
-            let header = if phys + 3 < self.ram.len() {
-                self.ram[phys] as u32
-                    | (self.ram[phys + 1] as u32) << 8
-                    | (self.ram[phys + 2] as u32) << 16
-                    | (self.ram[phys + 3] as u32) << 24
-            } else {
-                0x00FF_FFFF // Terminate
-            };
+    /// Device data request (DREQ) for a channel.
+    fn dma_request(&self, ch: usize) -> bool {
+        match ch {
+            2 => self.gpu.dma_request(),
+            3 => self.cdrom.data_ready(),
+            // PIO has nothing attached; OTC has no request line (it only
+            // runs when triggered).
+            5 | 6 => false,
+            _ => true,
+        }
+    }
 
-            let word_count = header >> 24;
-            words += word_count + 1;
-            for i in 1..=word_count {
-                let data_addr = ((addr + i * 4) & 0x1F_FFFF) as usize;
-                let data = if data_addr + 3 < self.ram.len() {
-                    self.ram[data_addr] as u32
-                        | (self.ram[data_addr + 1] as u32) << 8
-                        | (self.ram[data_addr + 2] as u32) << 16
-                        | (self.ram[data_addr + 3] as u32) << 24
-                } else {
-                    0
+    /// Run every burst that is due by the current DMA clock.
+    pub(crate) fn service_dma(&mut self) {
+        'outer: loop {
+            if self.dma.run.next_at.iter().all(Option::is_none) {
+                return;
+            }
+            for ch in self.dma.priority_order() {
+                let Some(next) = self.dma.run.next_at[ch] else {
+                    continue;
                 };
-                self.gpu.gp0_write(data);
+                if !self.dma.channel_enabled(ch) {
+                    continue;
+                }
+                let start = next.max(self.dma.run.bus_free_at);
+                if start > self.dma.run.now {
+                    continue;
+                }
+                let forced = self.dma.channels[ch].control & (1 << 28) != 0;
+                if !forced && self.dma_mode(ch) != 0 && !self.dma_request(ch) {
+                    continue;
+                }
+                self.dma_burst(ch, start);
+                continue 'outer;
             }
+            return;
+        }
+    }
 
-            // Next node
-            if header & 0x00FF_FFFF == 0x00FF_FFFF {
-                break; // End marker
+    /// Transfer one burst of channel `ch` starting at DMA time `start`.
+    fn dma_burst(&mut self, ch: usize, start: u64) {
+        // The trigger bit clears when a transfer (or forced block) begins.
+        self.dma.channels[ch].control &= !(1 << 28);
+        let channel = self.dma.channels[ch].clone();
+        let (cost, gap, done) = match self.dma_mode(ch) {
+            0 => {
+                let left = self.dma.run.words_left[ch];
+                let chopped = channel.chopping() && ch != 6;
+                let n = if chopped {
+                    channel.chop_dma_words().min(left)
+                } else {
+                    left
+                };
+                let end = self.dma_move(ch, &channel, channel.base, n);
+                let left = left - n;
+                self.dma.run.words_left[ch] = left;
+                let mut gap = 0;
+                if chopped {
+                    // Chopping updates MADR and BC as it goes.
+                    self.dma.channels[ch].base = end;
+                    let c = &mut self.dma.channels[ch].block_control;
+                    *c = (*c & 0xFFFF_0000) | (left & 0xFFFF);
+                    gap = channel.chop_cpu_cycles() as u64 + DMA_CHOP_GAP;
+                }
+                (n as u64, gap, left == 0)
             }
-            addr = header & 0x1F_FFFC;
-
-            safety += 1;
-            if safety > 0x10_0000 {
-                break; // Safety limit
+            1 => {
+                let bs = match channel.block_control & 0xFFFF {
+                    0 => 0x10000,
+                    n => n,
+                };
+                let end = self.dma_move(ch, &channel, channel.base, bs);
+                let blocks = (channel.block_control >> 16).wrapping_sub(1) & 0xFFFF;
+                self.dma.channels[ch].base = end;
+                self.dma.channels[ch].block_control = (blocks << 16) | (bs & 0xFFFF);
+                let bs64 = bs as u64;
+                let gap = match ch {
+                    // The SPU drains its FIFO into sound RAM at about one
+                    // word per 32 cycles before requesting the next block.
+                    4 => (SPU_DMA_CYCLES_PER_WORD - 1) as u64 * bs64,
+                    // The GPU accepts a block a little slower the larger it
+                    // is, and reads VRAM at about 1.5 cycles per word
+                    // (Jakub dma/chopping, gpu/bandwidth).
+                    2 if channel.direction_to_ram() => DMA_BLOCK_GAP + bs64 / 8 + bs64 / 2,
+                    2 => DMA_BLOCK_GAP + bs64 / 8,
+                    _ => DMA_BLOCK_GAP,
+                };
+                (bs as u64, gap, blocks == 0)
+            }
+            2 => {
+                // One linked-list node: header, then its words to the GPU.
+                let addr = channel.base & 0x1F_FFFC;
+                let header = self.ram_word(addr);
+                let n = header >> 24;
+                if ch == 2 && !channel.direction_to_ram() {
+                    for i in 1..=n {
+                        let w = self.ram_word(addr.wrapping_add(i * 4));
+                        self.gpu.gp0_write(w);
+                    }
+                }
+                let end = header & 0x80_0000 != 0;
+                self.dma.channels[ch].base = header & 0xFF_FFFF;
+                (n as u64 + DMA_LIST_NODE_COST, DMA_LIST_GAP, end)
+            }
+            _ => (0, 0, true),
+        };
+        self.dma_stall += cost as u32;
+        self.dma.run.bus_free_at = start + cost;
+        if done {
+            self.dma.run.next_at[ch] = None;
+            self.finish_dma(ch);
+        } else {
+            self.dma.run.next_at[ch] = Some(start + cost + gap);
+            if self.dma.interrupt & (1 << ch) != 0 {
+                self.dma_flag(ch);
             }
         }
-        words
+    }
+
+    /// Move `n` words between RAM at `addr` and the channel's device;
+    /// returns the address after the last word.
+    fn dma_move(&mut self, ch: usize, channel: &DmaChannel, addr: u32, n: u32) -> u32 {
+        let backward = ch == 6 || channel.step_backward();
+        let step = |a: u32| {
+            if backward {
+                a.wrapping_sub(4) & 0xFF_FFFC
+            } else {
+                a.wrapping_add(4) & 0xFF_FFFC
+            }
+        };
+        let mut addr = addr & 0xFF_FFFC;
+        for i in 0..n {
+            if ch == 6 {
+                // OTC: each entry points to the previous one; the last is
+                // the end marker.
+                let w = if i == n - 1 {
+                    0x00FF_FFFF
+                } else {
+                    addr.wrapping_sub(4) & 0x1F_FFFF
+                };
+                self.dma_ram_write(addr, w);
+            } else if channel.direction_to_ram() {
+                let w = match ch {
+                    2 => self.gpu.gpuread(),
+                    3 => self.cdrom.read_data_word(),
+                    4 => self.spu.dma_read(),
+                    _ => 0xFFFF_FFFF,
+                };
+                self.dma_ram_write(addr, w);
+            } else {
+                let w = self.ram_word(addr & 0x1F_FFFC);
+                match ch {
+                    2 => self.gpu.gp0_write(w),
+                    4 => self.spu.dma_write(w),
+                    _ => {}
+                }
+            }
+            addr = step(addr);
+        }
+        addr
+    }
+
+    /// DMA write to RAM; addresses past the 2 MB (mirrored to 8 MB) RAM are
+    /// dropped.
+    fn dma_ram_write(&mut self, addr: u32, w: u32) {
+        if addr < 0x80_0000 {
+            self.set_ram_word(addr, w);
+        }
     }
 }
 

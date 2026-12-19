@@ -31,6 +31,9 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
   - Lines and polylines (flat and Gouraud) with the hardware step algorithm
   - Dithering (4×4 matrix) for Gouraud/texture-blended polygons and all lines
   - GPUSTAT: raw texpage bits, texture-disable latch (GP1(09h)), DMA request / ready bits
+  - Render timing: 16-word GP0 FIFO; each command keeps the GPU busy for a per-pixel time
+    fitted to JaCzekanski's gpu/bandwidth (within 5 %), later drawing commands wait in the
+    FIFO, GPUSTAT bits 25/26/28 follow it
   - Display resolutions up to 640×480 with correct 5→8-bit color expansion
   - GP0 rendering commands and GP1 display-control commands
   - VRAM-to-VRAM copies (line-buffered, mask bits) and CPU→VRAM transfers (mask bits)
@@ -38,7 +41,11 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
   - Interlace odd/even field tracking in GPUSTAT
   - VBlank interrupt generation
 - ✅ **DMA Controller** — 7 channels (MDEC-in/out, GPU, CD-ROM, SPU, PIO, OTC)
-  - Block-transfer and linked-list modes
+  - Burst, block and linked-list modes, chopping, DPCR priorities, device requests (DREQ)
+  - Time-based: each burst (transfer, chopping window, block or list node) stalls the CPU
+    for its length; the CPU runs between bursts. Costs fitted to JaCzekanski's
+    dma/chopping (within about 5-10 %)
+  - MADR/BCR updated like hardware; CHCR read/write masks (OTC: bits 24/28/30)
   - DMA interrupt controller with channel-level enable/mask
 - ✅ **Root counters** (`timers.rs`) — All clock sources (system clock, dot clock, HBlank,
   system clock/8), sync modes 0-3 for HBlank/VBlank, reset at target or 0xFFFF, one-shot/repeat,
@@ -103,7 +110,7 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
 
 ### What's Missing
 
-- ⏳ **GPU timing** — Drawing is instantaneous (no FIFO or busy flags); CLUT cache not modelled
+- ⏳ **GPU CLUT cache** — not modelled
 - ⏳ **Game Compatibility** — No commercial disc verified yet
 
 ## Hardware Overview
