@@ -155,6 +155,24 @@ impl Ps1System {
         self.bus_mut().spu.get_audio_samples(count)
     }
 
+    /// Put a disc in the drive (lid closes; the BIOS sees a disc change).
+    pub fn insert_disc(&mut self, disc: emu_core::optical::Disc) {
+        self.bus_mut().cdrom.insert_disc(disc);
+    }
+
+    /// Open a disc image from a path (.cue with its BIN files, .bin, .img
+    /// or .iso) and put it in the drive.
+    pub fn insert_disc_path(&mut self, path: &std::path::Path) -> Result<(), Ps1Error> {
+        let disc = emu_core::optical::Disc::open(path).map_err(|e| Ps1Error::Io(e.to_string()))?;
+        self.insert_disc(disc);
+        Ok(())
+    }
+
+    /// The disc in the drive, if any.
+    pub fn disc(&self) -> Option<&emu_core::optical::Disc> {
+        self.bus().cdrom.disc()
+    }
+
     /// Side-load a PS-X EXE.
     ///
     /// With a BIOS mounted, the system is reset and the executable is copied
@@ -326,7 +344,9 @@ impl System for Ps1System {
                 id: "disc".to_string(),
                 name: "Disc Image".to_string(),
                 extensions: vec![
+                    "cue".to_string(),
                     "bin".to_string(),
+                    "img".to_string(),
                     "iso".to_string(),
                     "exe".to_string(),
                     "psexe".to_string(),
@@ -342,15 +362,17 @@ impl System for Ps1System {
             "disc" => {
                 if exe::PsxExe::is_exe(data) {
                     self.sideload_exe(data)
+                } else if data.starts_with(b"FILE")
+                    || data.windows(6).take(256).any(|w| w == b"TRACK ")
+                {
+                    Err(Ps1Error::Io(
+                        "CUE sheets must be opened by path (Ps1System::insert_disc_path)".into(),
+                    ))
                 } else {
-                    // Assume raw disc image — auto-detect sector size
-                    let sector_size = if data.len().is_multiple_of(2352) {
-                        2352
-                    } else {
-                        2048
-                    };
-                    self.bus_mut().cdrom.disc_data = data.to_vec();
-                    self.bus_mut().cdrom.disc_sector_size = sector_size;
+                    // Single image: raw 2352-byte BIN or 2048-byte ISO
+                    let disc = emu_core::optical::Disc::from_image(Box::new(data.to_vec()))
+                        .map_err(|e| Ps1Error::Io(e.to_string()))?;
+                    self.insert_disc(disc);
                     Ok(())
                 }
             }
@@ -370,7 +392,7 @@ impl System for Ps1System {
             }
             "disc" => {
                 self.loaded_exe = None;
-                self.bus_mut().cdrom.disc_data.clear();
+                self.bus_mut().cdrom.eject();
                 Ok(())
             }
             _ => Err(Ps1Error::Io(format!(
@@ -383,7 +405,7 @@ impl System for Ps1System {
     fn is_mounted(&self, mount_point_id: &str) -> bool {
         match mount_point_id {
             "bios" => self.bus().bios_loaded,
-            "disc" => !self.bus().cdrom.disc_data.is_empty() || self.loaded_exe.is_some(),
+            "disc" => self.bus().cdrom.has_disc() || self.loaded_exe.is_some(),
             _ => false,
         }
     }

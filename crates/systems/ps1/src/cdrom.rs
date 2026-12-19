@@ -1,69 +1,183 @@
-//! CD-ROM controller.
+//! CD-ROM controller (CXD1199/CXD2510 behind the HC05 sub-CPU).
+//!
+//! The disc itself comes from the shared [`emu_core::optical`] module, so the
+//! same CUE/BIN/ISO code serves every system with a CD drive. This file only
+//! models the PS1 controller: the four index-banked registers, the parameter,
+//! response and data FIFOs, the command set with its two-stage responses
+//! (INT3 acknowledge, then INT2 complete or INT5 error), and the drive
+//! mechanics (seek, read at 75 or 150 sectors/s, CD-DA play with reports).
+//!
+//! Everything is clocked in CPU cycles through [`CdRom::advance`].
+//!
+//! References:
+//! - psx-spx CD-ROM drive: <https://psx-spx.consoledev.net/cdromdrive/>
+//! - psx-spx command execution times (response delays used below)
 
-use std::cell::Cell;
+use std::collections::VecDeque;
+use std::sync::Arc;
 
-/// Convert BCD byte to binary
-pub(crate) fn bcd_to_bin(bcd: u8) -> u8 {
-    (bcd >> 4) * 10 + (bcd & 0x0F)
+use emu_core::optical::msf::{from_bcd, is_bcd, to_bcd};
+use emu_core::optical::sector::{RawSector, RAW_SECTOR_SIZE};
+use emu_core::optical::{Disc, Msf};
+
+/// CPU clock (the controller timings below are in CPU cycles).
+const CPU_CLOCK: i64 = 33_868_800;
+/// One sector at single speed (75 sectors/s).
+pub const SECTOR_CYCLES_1X: i64 = CPU_CLOCK / 75;
+/// One sector at double speed.
+pub const SECTOR_CYCLES_2X: i64 = CPU_CLOCK / 150;
+
+/// First-response (INT3) delay with the motor on (psx-spx GetStat average).
+const ACK_DELAY: i64 = 0xC4E1;
+/// First-response delay with the motor stopped.
+const ACK_DELAY_STOPPED: i64 = 0x5CF4;
+/// First-response delay of Init (measured on hardware: ~75000).
+const ACK_DELAY_INIT: i64 = 75_000;
+/// Second response of GetID.
+const GETID_DELAY: i64 = 0x4A00;
+/// Second response of Init (hardware average ~476000 after the command).
+const INIT_DELAY: i64 = 476_000;
+/// Second response of Pause/Stop when already paused/stopped.
+const IDLE_COMPLETE_DELAY: i64 = 0x1DF2;
+/// Second response of Pause while reading, single/double speed
+/// (JaCzekanski cdrom/timing on hardware: ~1.01M/1.04M after the command).
+const PAUSE_DELAY_1X: i64 = 1_010_000;
+const PAUSE_DELAY_2X: i64 = 1_035_000;
+/// Second response of Stop while spinning, single/double speed.
+const STOP_DELAY_1X: i64 = 0xD38ACA;
+const STOP_DELAY_2X: i64 = 0x18A6076;
+/// Time the drive needs to read the TOC.
+const READ_TOC_DELAY: i64 = CPU_CLOCK / 2;
+/// Motor spin-up when a read/seek starts with the motor off.
+const SPIN_UP_DELAY: i64 = CPU_CLOCK / 2;
+/// Minimum gap between acknowledging one interrupt and the next.
+const IRQ_RETRIGGER_DELAY: i64 = 1000;
+
+// Stat byte bits.
+const STAT_ERROR: u8 = 0x01;
+const STAT_MOTOR: u8 = 0x02;
+const STAT_SEEK_ERROR: u8 = 0x04;
+const STAT_ID_ERROR: u8 = 0x08;
+const STAT_SHELL_OPEN: u8 = 0x10;
+const STAT_READING: u8 = 0x20;
+const STAT_SEEKING: u8 = 0x40;
+const STAT_PLAYING: u8 = 0x80;
+
+// Error codes (second byte of INT5).
+const ERR_INVALID_PARAM: u8 = 0x10;
+const ERR_PARAM_COUNT: u8 = 0x20;
+const ERR_INVALID_COMMAND: u8 = 0x40;
+const ERR_NOT_READY: u8 = 0x80;
+
+// Mode bits (Setmode).
+const MODE_CDDA: u8 = 0x01;
+const MODE_AUTOPAUSE: u8 = 0x02;
+const MODE_REPORT: u8 = 0x04;
+const MODE_XA_FILTER: u8 = 0x08;
+const MODE_SIZE_2340: u8 = 0x20;
+const MODE_XA_ADPCM: u8 = 0x40;
+const MODE_DOUBLE_SPEED: u8 = 0x80;
+
+// Interrupt types.
+const INT1_DATA_READY: u8 = 1;
+const INT2_COMPLETE: u8 = 2;
+const INT3_ACK: u8 = 3;
+const INT4_DATA_END: u8 = 4;
+const INT5_ERROR: u8 = 5;
+
+/// One controller response: interrupt type, response bytes and, for INT1
+/// of a data read, the sector that goes into the data buffer.
+#[derive(Debug, Clone)]
+struct Response {
+    irq: u8,
+    data: Vec<u8>,
+    sector: Option<Vec<u8>>,
 }
 
-/// Convert MSF (minute:second:frame in BCD) to LBA (logical block address)
-pub(crate) fn msf_to_lba(mm: u8, ss: u8, ff: u8) -> u32 {
-    let m = bcd_to_bin(mm) as u32;
-    let s = bcd_to_bin(ss) as u32;
-    let f = bcd_to_bin(ff) as u32;
-    // Standard CD: LBA = (m*60+s)*75 + f - 150
-    // The 150 offset accounts for the 2-second pregap
-    let raw = (m * 60 + s) * 75 + f;
-    raw.saturating_sub(150)
+impl Response {
+    fn new(irq: u8, data: &[u8]) -> Self {
+        Self {
+            irq,
+            data: data.to_vec(),
+            sector: None,
+        }
+    }
 }
 
-/// PS1 CD-ROM controller with FIFO management, two-stage responses, and sector reading.
-///
-/// The PS1 CD-ROM uses an asynchronous command/response model:
-/// - Commands generate INT3 (acknowledge) immediately
-/// - Many commands then generate a delayed INT2 (complete) or INT1 (data ready)
-/// - The BIOS polls the status register and IRQ flags to detect responses
-/// - Response and data FIFOs use `Cell<usize>` for interior mutability during `&self` reads
+/// What the drive head is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drive {
+    Idle,
+    /// Seeking to `target`; what to do on arrival.
+    Seeking {
+        target: u32,
+        then: AfterSeek,
+    },
+    Reading,
+    Playing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterSeek {
+    /// SeekL/SeekP/SetSession: INT2 on arrival.
+    Complete,
+    Read,
+    Play,
+}
+
+/// PS1 CD-ROM controller.
 pub struct CdRom {
-    /// Register bank index (0-3), written to 0x1F801800
-    pub index: u8,
-    /// Parameter FIFO (up to 16 bytes)
-    pub params: Vec<u8>,
-    /// Response FIFO
-    pub(crate) response: Vec<u8>,
-    /// Response read position (Cell for interior mutability during &self reads)
-    pub(crate) response_pos: Cell<usize>,
-    /// Data FIFO (sector data, up to 2048 bytes)
-    pub data_fifo: Vec<u8>,
-    /// Data FIFO read position
-    pub data_fifo_pos: Cell<usize>,
-    /// IRQ enable register (5 bits)
-    pub irq_enable: u8,
-    /// IRQ flag register (5 bits)
-    pub irq_flag: u8,
-    /// Seek target from Setloc (BCD: MM, SS, FF)
-    pub(crate) seek_target: [u8; 3],
-    /// Whether we're actively reading sectors
-    pub read_active: bool,
-    /// Current read position (LBA)
-    pub read_lba: u32,
-    /// Pending 2nd response data (for two-stage commands like GetID, Init)
-    pub(crate) pending_response: Vec<u8>,
-    /// Pending 2nd response IRQ type
-    pub pending_irq: u8,
-    /// Drive mode byte (set by SetMode command 0x0E)
-    pub(crate) mode_byte: u8,
-    /// Sector buffer (last read sector's user data)
-    pub sector_buffer: Vec<u8>,
-    /// Delay counter for pending response delivery (in scanlines)
-    pub delivery_delay: u32,
-    /// Whether the motor is spinning
-    pub(crate) motor_on: bool,
-    /// Disc image data
-    pub disc_data: Vec<u8>,
-    /// Detected sector size in disc image (2048 for ISO, 2352 for BIN)
-    pub disc_sector_size: usize,
+    /// Register bank index (0-3), written to 0x1F801800.
+    pub(crate) index: u8,
+    params: Vec<u8>,
+    response: Vec<u8>,
+    response_pos: usize,
+    data_fifo: Vec<u8>,
+    data_pos: usize,
+    /// Sector delivered with the last INT1, loaded into the data FIFO by
+    /// the request register.
+    sector_buffer: Vec<u8>,
+    pub(crate) irq_enable: u8,
+    pub(crate) irq_flag: u8,
+    irq_line: bool,
+
+    disc: Option<Arc<Disc>>,
+    motor_on: bool,
+    /// Latched "shell is/was open" bit, cleared by GetStat with the lid closed.
+    shell_open: bool,
+    seek_error: bool,
+    drive: Drive,
+    drive_timer: i64,
+    mode: u8,
+    filter_file: u8,
+    filter_channel: u8,
+    muted: bool,
+    /// Setloc target not yet used by a seek/read.
+    setloc: Option<u32>,
+    /// Current head position (LBA, 0 = 00:02:00).
+    position: u32,
+    /// Header + subheader of the last data sector read (for GetlocL).
+    last_header: Option<[u8; 8]>,
+    /// CD-DA fast forward (+1) / rewind (-1) while playing.
+    scan: i8,
+
+    /// Command being transmitted (BUSYSTS) and its remaining delay.
+    command: Option<(u8, Vec<u8>)>,
+    command_timer: i64,
+    /// Second response scheduled after the first.
+    second: Option<Response>,
+    second_timer: i64,
+    /// Responses waiting for the CPU to acknowledge the current interrupt.
+    queue: VecDeque<Response>,
+    retrigger_timer: i64,
+
+    /// CD audio volume matrix (L->L, L->R, R->R, R->L), pending and applied.
+    volume_pending: [u8; 4],
+    pub(crate) volume: [u8; 4],
+    adpcm_muted: bool,
+    /// Region letter reported by GetID when the disc does not say
+    /// (b'A', b'E' or b'I'); `None` uses the disc's license text.
+    pub region_override: Option<u8>,
 }
 
 impl Default for CdRom {
@@ -77,390 +191,1087 @@ impl CdRom {
         Self {
             index: 0,
             params: Vec::with_capacity(16),
-            response: Vec::new(),
-            response_pos: Cell::new(0),
+            response: Vec::with_capacity(16),
+            response_pos: 0,
             data_fifo: Vec::new(),
-            data_fifo_pos: Cell::new(0),
+            data_pos: 0,
+            sector_buffer: Vec::new(),
             irq_enable: 0,
             irq_flag: 0,
-            seek_target: [0; 3],
-            read_active: false,
-            read_lba: 0,
-            pending_response: Vec::new(),
-            pending_irq: 0,
-            mode_byte: 0,
-            sector_buffer: Vec::new(),
-            delivery_delay: 0,
+            irq_line: false,
+            disc: None,
             motor_on: false,
-            disc_data: Vec::new(),
-            disc_sector_size: 2352,
+            shell_open: true,
+            seek_error: false,
+            drive: Drive::Idle,
+            drive_timer: 0,
+            mode: 0,
+            filter_file: 0,
+            filter_channel: 0,
+            muted: false,
+            setloc: None,
+            position: 0,
+            last_header: None,
+            scan: 0,
+            command: None,
+            command_timer: 0,
+            second: None,
+            second_timer: 0,
+            queue: VecDeque::new(),
+            retrigger_timer: 0,
+            volume_pending: [0x80, 0, 0x80, 0],
+            volume: [0x80, 0, 0x80, 0],
+            adpcm_muted: false,
+            region_override: None,
         }
     }
 
+    /// Power-on reset. The disc stays in the drive.
     pub fn reset(&mut self) {
-        let disc_data = std::mem::take(&mut self.disc_data);
-        let disc_sector_size = self.disc_sector_size;
+        let disc = self.disc.take();
+        let region = self.region_override;
         *self = Self::new();
-        self.disc_data = disc_data;
-        self.disc_sector_size = disc_sector_size;
+        self.region_override = region;
+        self.disc = disc;
+        self.shell_open = self.disc.is_none();
+        self.motor_on = self.disc.is_some();
     }
 
-    /// Compute the status register byte (0x1F801800 read)
-    pub fn read_status(&self) -> u8 {
-        let index = self.index & 3;
-        let prmempt = if self.params.is_empty() { 1 << 3 } else { 0 };
-        let prmwrdy = if self.params.len() < 16 { 1 << 4 } else { 0 };
-        let rslrrdy = if self.response_pos.get() < self.response.len() {
-            1 << 5
-        } else {
-            0
-        };
-        let drqsts = if self.data_fifo_pos.get() < self.data_fifo.len() {
-            1 << 6
-        } else {
-            0
-        };
-        index | prmempt | prmwrdy | rslrrdy | drqsts
+    /// Insert a disc (closes the lid; the shell-open latch stays set until
+    /// the next GetStat, as on hardware).
+    pub fn insert_disc(&mut self, disc: Disc) {
+        self.disc = Some(Arc::new(disc));
+        self.shell_open = true;
+        self.drive = Drive::Idle;
+        self.position = 0;
+        self.setloc = None;
+        self.last_header = None;
     }
 
-    /// Read and pop a byte from the response FIFO (0x1F801801 read)
-    pub fn read_response(&self) -> u8 {
-        let pos = self.response_pos.get();
-        if pos < self.response.len() {
-            self.response_pos.set(pos + 1);
-            self.response[pos]
-        } else {
-            0
-        }
+    /// Open the lid and remove the disc.
+    pub fn eject(&mut self) {
+        self.disc = None;
+        self.shell_open = true;
+        self.motor_on = false;
+        self.drive = Drive::Idle;
     }
 
-    /// Read and pop a byte from the data FIFO (0x1F801802 read)
-    pub fn read_data(&self) -> u8 {
-        let pos = self.data_fifo_pos.get();
-        if pos < self.data_fifo.len() {
-            self.data_fifo_pos.set(pos + 1);
-            self.data_fifo[pos]
-        } else {
-            0
-        }
+    pub fn disc(&self) -> Option<&Disc> {
+        self.disc.as_deref()
     }
 
-    /// Read 4 bytes from the data FIFO as a little-endian word (for DMA channel 3)
-    pub fn read_data_word(&self) -> u32 {
-        let mut val = 0u32;
-        for i in 0..4 {
-            val |= (self.read_data() as u32) << (i * 8);
-        }
-        val
+    pub fn has_disc(&self) -> bool {
+        self.disc.is_some()
     }
 
-    /// Get the drive status byte used in command responses
-    pub(crate) fn stat_byte(&self) -> u8 {
-        let mut stat = 0u8;
-        if self.motor_on {
-            stat |= 0x02;
-        }
-        if self.read_active {
-            stat |= 0x20;
-        }
-        stat
-    }
+    // ------------------------------------------------------------------
+    // Registers
+    // ------------------------------------------------------------------
 
-    /// Set the first response (clears previous, sets IRQ flag)
-    pub(crate) fn set_response(&mut self, data: &[u8], irq: u8) {
-        self.response.clear();
-        self.response_pos.set(0);
-        self.response.extend_from_slice(data);
-        self.irq_flag = irq;
-    }
-
-    /// Queue a second response for delivery after IRQ acknowledge
-    pub(crate) fn queue_pending(&mut self, data: &[u8], irq: u8) {
-        self.pending_response.clear();
-        self.pending_response.extend_from_slice(data);
-        self.pending_irq = irq;
-        self.delivery_delay = 50; // ~50 scanlines delay
-    }
-
-    /// Deliver pending 2nd response
-    pub fn deliver_pending(&mut self) {
-        if self.pending_irq != 0 {
-            self.response.clear();
-            self.response_pos.set(0);
-            let pending = std::mem::take(&mut self.pending_response);
-            self.response.extend_from_slice(&pending);
-            self.irq_flag = self.pending_irq;
-            self.pending_irq = 0;
-            self.delivery_delay = 0;
-        }
-    }
-
-    /// Load sector buffer into data FIFO (triggered by Request Register bit 7)
-    pub fn load_data_fifo(&mut self) {
-        if !self.sector_buffer.is_empty() {
-            self.data_fifo.clear();
-            self.data_fifo_pos.set(0);
-            self.data_fifo.extend_from_slice(&self.sector_buffer);
-        }
-    }
-
-    /// Read a sector's user data from the disc image (pure function, no &self)
-    pub(crate) fn read_sector_data(lba: u32, disc_data: &[u8], sector_size: usize) -> Vec<u8> {
-        let offset = lba as usize * sector_size;
-        if offset >= disc_data.len() {
-            return vec![0; 2048];
-        }
-
-        if sector_size == 2352 {
-            // Raw sector: extract user data based on mode byte
-            let mode = if offset + 15 < disc_data.len() {
-                disc_data[offset + 15]
-            } else {
-                1
-            };
-            let data_offset = match mode {
-                2 => 24, // Mode 2 Form 1: sync(12)+header(4)+subheader(8)+data
-                _ => 16, // Mode 1: sync(12)+header(4)+data
-            };
-            let start = offset + data_offset;
-            let end = (start + 2048).min(disc_data.len());
-            if start < disc_data.len() {
-                disc_data[start..end].to_vec()
-            } else {
-                vec![0; 2048]
+    /// Read 0x1F801800 + `reg`.
+    pub fn read(&mut self, reg: u32) -> u8 {
+        match reg & 3 {
+            0 => self.status(),
+            1 => {
+                if self.response_pos < self.response.len() {
+                    self.response_pos += 1;
+                    self.response[self.response_pos - 1]
+                } else {
+                    0
+                }
             }
-        } else {
-            // ISO format: pure user data
-            let end = (offset + 2048).min(disc_data.len());
-            disc_data[offset..end].to_vec()
+            2 => self.read_data(),
+            _ => {
+                if self.index & 1 == 0 {
+                    0xE0 | self.irq_enable
+                } else {
+                    0xE0 | self.irq_flag
+                }
+            }
         }
     }
 
-    /// Execute a CD-ROM command
-    pub fn execute_command(&mut self, cmd: u8) {
-        let stat = self.stat_byte();
+    /// Write 0x1F801800 + `reg`.
+    pub fn write(&mut self, reg: u32, val: u8) {
+        match (reg & 3, self.index) {
+            (0, _) => self.index = val & 3,
+            (1, 0) => self.start_command(val),
+            // TODO: Sound map (ADPCM from RAM) data out / coding info.
+            (1, 1) | (1, 2) => {}
+            (1, 3) => self.volume_pending[2] = val,
+            (2, 0) => {
+                if self.params.len() < 16 {
+                    self.params.push(val);
+                }
+            }
+            (2, 1) => self.irq_enable = val & 0x1F,
+            (2, 2) => self.volume_pending[0] = val,
+            (2, 3) => self.volume_pending[3] = val,
+            (3, 0) => {
+                // Request register: bit 7 = want data.
+                if val & 0x80 != 0 {
+                    if self.data_pos >= self.data_fifo.len() {
+                        self.data_fifo.clone_from(&self.sector_buffer);
+                        self.data_pos = 0;
+                    }
+                } else {
+                    self.data_fifo.clear();
+                    self.data_pos = 0;
+                }
+            }
+            (3, 1) => {
+                let before = self.irq_flag;
+                self.irq_flag &= !(val & 0x1F);
+                if val & 0x40 != 0 {
+                    self.params.clear();
+                }
+                if before != 0 && self.irq_flag == 0 {
+                    self.retrigger_timer = IRQ_RETRIGGER_DELAY;
+                }
+            }
+            (3, 2) => self.volume_pending[1] = val,
+            (3, 3) => {
+                self.adpcm_muted = val & 0x01 != 0;
+                if val & 0x20 != 0 {
+                    self.volume = self.volume_pending;
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn status(&self) -> u8 {
+        let mut s = self.index & 3;
+        // TODO: Bit 2 ADPBUSY once XA-ADPCM playback exists (P5).
+        if self.params.is_empty() {
+            s |= 0x08;
+        }
+        if self.params.len() < 16 {
+            s |= 0x10;
+        }
+        if self.response_pos < self.response.len() {
+            s |= 0x20;
+        }
+        if self.data_pos < self.data_fifo.len() {
+            s |= 0x40;
+        }
+        if self.command.is_some() {
+            s |= 0x80;
+        }
+        s
+    }
+
+    fn read_data(&mut self) -> u8 {
+        if self.data_pos < self.data_fifo.len() {
+            self.data_pos += 1;
+            self.data_fifo[self.data_pos - 1]
+        } else {
+            0
+        }
+    }
+
+    /// Read a little-endian word from the data FIFO (DMA channel 3).
+    pub fn read_data_word(&mut self) -> u32 {
+        u32::from_le_bytes([
+            self.read_data(),
+            self.read_data(),
+            self.read_data(),
+            self.read_data(),
+        ])
+    }
+
+    /// Returns true on a rising edge of the controller's interrupt line.
+    pub fn update_irq(&mut self) -> bool {
+        let line = self.irq_flag & self.irq_enable != 0;
+        let edge = line && !self.irq_line;
+        self.irq_line = line;
+        edge
+    }
+
+    // ------------------------------------------------------------------
+    // Timing
+    // ------------------------------------------------------------------
+
+    /// Advance the controller by `cycles` CPU cycles.
+    pub fn advance(&mut self, cycles: u32) {
+        let cycles = cycles as i64;
+
+        if self.command.is_some() {
+            self.command_timer -= cycles;
+            if self.command_timer <= 0 {
+                let (cmd, params) = self.command.take().unwrap();
+                self.execute(cmd, &params);
+            }
+        }
+
+        if self.second.is_some() {
+            self.second_timer -= cycles;
+            if self.second_timer <= 0 {
+                let r = self.second.take().unwrap();
+                self.queue.push_back(r);
+            }
+        }
+
+        if self.drive != Drive::Idle {
+            self.drive_timer -= cycles;
+            // A long tick can cover several sectors.
+            while self.drive != Drive::Idle && self.drive_timer <= 0 {
+                self.drive_event();
+            }
+        }
+
+        if self.retrigger_timer > 0 {
+            self.retrigger_timer -= cycles;
+        }
+        if self.irq_flag == 0 && self.retrigger_timer <= 0 {
+            if let Some(r) = self.queue.pop_front() {
+                self.deliver(r);
+            }
+        }
+    }
+
+    fn deliver(&mut self, r: Response) {
+        self.response = r.data;
+        self.response_pos = 0;
+        self.irq_flag = r.irq;
+        if let Some(sector) = r.sector {
+            self.sector_buffer = sector;
+        }
+    }
+
+    fn sector_period(&self) -> i64 {
+        if self.mode & MODE_DOUBLE_SPEED != 0 {
+            SECTOR_CYCLES_2X
+        } else {
+            SECTOR_CYCLES_1X
+        }
+    }
+
+    fn seek_time(&self, target: u32) -> i64 {
+        // TODO: Seek time is a linear approximation (about 1 s across the
+        // whole disc); real seeks depend on sled/track jumps.
+        let diff = (target as i64 - self.position as i64).unsigned_abs() as i64;
+        let spin_up = if self.motor_on { 0 } else { SPIN_UP_DELAY };
+        // Hardware needs ~0.1 s even for short seeks (cdrom/timing).
+        spin_up + CPU_CLOCK / 10 + diff * 100
+    }
+
+    fn stat(&self) -> u8 {
+        let mut s = 0;
+        if self.motor_on {
+            s |= STAT_MOTOR;
+        }
+        if self.seek_error {
+            s |= STAT_SEEK_ERROR;
+        }
+        if self.shell_open {
+            s |= STAT_SHELL_OPEN;
+        }
+        match self.drive {
+            Drive::Idle => {}
+            Drive::Seeking { .. } => s |= STAT_SEEKING,
+            Drive::Reading => s |= STAT_READING,
+            Drive::Playing => s |= STAT_PLAYING,
+        }
+        s
+    }
+
+    fn start_command(&mut self, cmd: u8) {
+        let params = std::mem::take(&mut self.params);
+        self.command_timer = match cmd {
+            0x0A => ACK_DELAY_INIT,
+            _ if self.motor_on => ACK_DELAY,
+            _ => ACK_DELAY_STOPPED,
+        };
+        self.command = Some((cmd, params));
+    }
+
+    /// Stop delivering sectors/reports that were read but not yet raised.
+    fn drop_pending_sectors(&mut self) {
+        self.queue.retain(|r| r.irq != INT1_DATA_READY);
+    }
+
+    fn ack(&mut self) {
+        let s = self.stat();
+        self.queue.push_back(Response::new(INT3_ACK, &[s]));
+    }
+
+    fn error(&mut self, code: u8) {
+        let s = self.stat() | STAT_ERROR;
+        self.queue.push_back(Response::new(INT5_ERROR, &[s, code]));
+    }
+
+    fn schedule_second(&mut self, r: Response, delay: i64) {
+        self.second = Some(r);
+        self.second_timer = delay;
+    }
+
+    fn start_seek(&mut self, then: AfterSeek) {
+        let target = self.setloc.take().unwrap_or(self.position);
+        self.drive_timer = self.seek_time(target);
+        self.motor_on = true;
+        self.drive = Drive::Seeking { target, then };
+    }
+
+    // ------------------------------------------------------------------
+    // Commands
+    // ------------------------------------------------------------------
+
+    fn execute(&mut self, cmd: u8, params: &[u8]) {
+        let expected: &[usize] = match cmd {
+            0x02 => &[3],
+            0x03 => &[0, 1],
+            0x0D => &[2],
+            0x0E => &[1],
+            0x12 | 0x14 => &[1],
+            0x19 => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+            0x00 | 0x17 | 0x18 | 0x1D | 0x1F => &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+            _ => &[0],
+        };
+        if !expected.contains(&params.len()) {
+            self.error(ERR_PARAM_COUNT);
+            return;
+        }
+        let needs_disc = matches!(
+            cmd,
+            0x03..=0x06 | 0x10 | 0x11 | 0x12 | 0x13 | 0x14 | 0x15 | 0x16 | 0x1B | 0x1E
+        );
+        if needs_disc && self.disc.is_none() {
+            self.error(ERR_NOT_READY);
+            return;
+        }
 
         match cmd {
             0x01 => {
-                // GetStat — returns drive status byte
-                self.motor_on = true;
-                let s = self.stat_byte();
-                self.set_response(&[s], 3);
+                // GetStat: the response shows the shell latch, then clears it.
+                self.ack();
+                if self.disc.is_some() {
+                    self.shell_open = false;
+                }
+                self.seek_error = false;
             }
             0x02 => {
-                // Setloc(mm, ss, ff) — set seek target
-                if self.params.len() >= 3 {
-                    self.seek_target = [self.params[0], self.params[1], self.params[2]];
+                // Setloc(amm, ass, asect) in BCD.
+                if !params.iter().all(|&b| is_bcd(b)) || from_bcd(params[1]) >= 60 {
+                    self.error(ERR_INVALID_PARAM);
+                    return;
                 }
-                self.set_response(&[stat], 3);
+                let msf = Msf::from_bcd(params[0], params[1], params[2]);
+                if from_bcd(params[2]) >= 75 {
+                    self.error(ERR_INVALID_PARAM);
+                    return;
+                }
+                self.setloc = Some(msf.to_lba());
+                self.ack();
             }
             0x03 => {
-                // Play — start audio playback (stub)
-                self.set_response(&[stat], 3);
+                // Play([track])
+                if let Some(&t) = params.first().filter(|&&t| t != 0) {
+                    let disc = self.disc.as_ref().unwrap();
+                    let start = disc.track(from_bcd(t)).map(|t| t.start);
+                    match start {
+                        Some(lba) => self.setloc = Some(lba),
+                        None => {
+                            self.error(ERR_INVALID_PARAM);
+                            return;
+                        }
+                    }
+                }
+                self.scan = 0;
+                self.ack();
+                if self.setloc.is_some() {
+                    self.start_seek(AfterSeek::Play);
+                } else {
+                    self.motor_on = true;
+                    self.drive = Drive::Playing;
+                    self.drive_timer = self.sector_period();
+                }
             }
-            0x06 => {
-                // ReadN — read data sectors with retry
-                self.motor_on = true;
-                let lba = msf_to_lba(
-                    self.seek_target[0],
-                    self.seek_target[1],
-                    self.seek_target[2],
-                );
-                self.read_lba = lba;
-                self.read_active = true;
-                let s = self.stat_byte();
-                self.set_response(&[s], 3); // INT3: acknowledge
-                                            // Load first sector and set delivery delay for INT1
-                self.sector_buffer =
-                    Self::read_sector_data(lba, &self.disc_data, self.disc_sector_size);
-                self.delivery_delay = 100;
+            0x04 | 0x05 => {
+                // Forward / Backward (only meaningful while playing).
+                if self.drive != Drive::Playing {
+                    self.error(ERR_NOT_READY);
+                    return;
+                }
+                self.scan = if cmd == 0x04 { 1 } else { -1 };
+                self.ack();
+            }
+            0x06 | 0x1B => {
+                // ReadN / ReadS
+                self.ack();
+                if self.setloc.is_some() || self.drive != Drive::Reading {
+                    self.start_seek(AfterSeek::Read);
+                }
             }
             0x07 => {
                 // MotorOn
-                self.motor_on = true;
-                let s = self.stat_byte();
-                self.set_response(&[s], 3);
-                let s2 = self.stat_byte();
-                self.queue_pending(&[s2], 2);
+                if self.motor_on {
+                    self.error(ERR_INVALID_COMMAND);
+                    return;
+                }
+                self.ack();
+                self.motor_on = self.disc.is_some();
+                let s = self.stat();
+                self.schedule_second(Response::new(INT2_COMPLETE, &[s]), SPIN_UP_DELAY);
             }
             0x08 => {
                 // Stop
+                let delay = if !self.motor_on {
+                    IDLE_COMPLETE_DELAY
+                } else if self.mode & MODE_DOUBLE_SPEED != 0 {
+                    STOP_DELAY_2X
+                } else {
+                    STOP_DELAY_1X
+                };
+                self.drop_pending_sectors();
+                self.drive = Drive::Idle;
+                self.ack();
                 self.motor_on = false;
-                self.read_active = false;
-                self.set_response(&[stat], 3);
-                let s = self.stat_byte();
-                self.queue_pending(&[s], 2);
+                let s = self.stat();
+                self.schedule_second(Response::new(INT2_COMPLETE, &[s]), delay);
             }
             0x09 => {
-                // Pause
-                self.read_active = false;
-                self.set_response(&[stat], 3);
-                let s = self.stat_byte();
-                self.queue_pending(&[s], 2);
+                // Pause: the ack still shows the read/play bit.
+                let delay = match self.drive {
+                    Drive::Idle => IDLE_COMPLETE_DELAY,
+                    _ if self.mode & MODE_DOUBLE_SPEED != 0 => PAUSE_DELAY_2X,
+                    _ => PAUSE_DELAY_1X,
+                };
+                self.drop_pending_sectors();
+                self.ack();
+                if let Drive::Seeking { target, .. } = self.drive {
+                    self.position = target;
+                }
+                self.drive = Drive::Idle;
+                let s = self.stat();
+                self.schedule_second(Response::new(INT2_COMPLETE, &[s]), delay);
             }
             0x0A => {
-                // Init — initialize controller
-                self.motor_on = true;
-                self.mode_byte = 0x20; // Default mode
-                let s = self.stat_byte();
-                self.set_response(&[s], 3);
-                let s2 = self.stat_byte();
-                self.queue_pending(&[s2], 2);
+                self.drop_pending_sectors();
+                // Init: abort everything, mode = 20h, motor on.
+                self.ack();
+                self.drive = Drive::Idle;
+                self.second = None;
+                self.mode = MODE_SIZE_2340;
+                self.motor_on = self.disc.is_some();
+                self.scan = 0;
+                self.last_header = None;
+                let s = self.stat();
+                self.schedule_second(Response::new(INT2_COMPLETE, &[s]), INIT_DELAY);
             }
             0x0B => {
-                // Mute
-                self.set_response(&[stat], 3);
+                self.muted = true;
+                self.ack();
             }
             0x0C => {
-                // Demute
-                self.set_response(&[stat], 3);
+                self.muted = false;
+                self.ack();
             }
             0x0D => {
-                // SetFilter (file, channel from params)
-                self.set_response(&[stat], 3);
+                self.filter_file = params[0];
+                self.filter_channel = params[1];
+                self.ack();
             }
             0x0E => {
-                // SetMode — set drive mode
-                if !self.params.is_empty() {
-                    self.mode_byte = self.params[0];
-                }
-                self.set_response(&[stat], 3);
+                self.mode = params[0];
+                self.ack();
             }
             0x0F => {
-                // Getparam — returns mode, file, channel, etc.
-                self.set_response(&[stat, self.mode_byte, 0x00, 0x00, 0x00], 3);
+                let s = self.stat();
+                let r = [s, self.mode, 0, self.filter_file, self.filter_channel];
+                self.queue.push_back(Response::new(INT3_ACK, &r));
             }
             0x10 => {
-                // GetlocL — get logical position (data sector header)
-                self.set_response(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], 3);
+                // GetlocL: header and subheader of the last data sector.
+                match self.last_header {
+                    Some(h) if self.motor_on && !matches!(self.drive, Drive::Seeking { .. }) => {
+                        self.queue.push_back(Response::new(INT3_ACK, &h));
+                    }
+                    _ => self.error(ERR_NOT_READY),
+                }
             }
             0x11 => {
-                // GetlocP — get physical position (subQ data)
-                self.set_response(&[0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], 3);
+                // GetlocP: subchannel Q of the current position.
+                if !self.motor_on {
+                    self.error(ERR_NOT_READY);
+                    return;
+                }
+                let q = self.disc.as_ref().unwrap().subq(self.position);
+                let rel = q.relative.to_bcd();
+                let abs = q.absolute.to_bcd();
+                let track = if q.track == 0xAA {
+                    0xAA
+                } else {
+                    to_bcd(q.track)
+                };
+                let r = [
+                    track,
+                    to_bcd(q.index),
+                    rel[0],
+                    rel[1],
+                    rel[2],
+                    abs[0],
+                    abs[1],
+                    abs[2],
+                ];
+                self.queue.push_back(Response::new(INT3_ACK, &r));
             }
-            0x13 => {
-                // GetTN — get first/last track numbers
-                self.set_response(&[stat, 0x01, 0x01], 3);
-            }
-            0x14 => {
-                // GetTD — get track start position
-                self.set_response(&[stat, 0x00, 0x02], 3);
-            }
-            0x15 => {
-                // SeekL — seek to data sector
-                self.motor_on = true;
-                let s = self.stat_byte();
-                self.set_response(&[s], 3);
-                let s2 = self.stat_byte();
-                self.queue_pending(&[s2], 2);
-            }
-            0x16 => {
-                // SeekP — seek to audio position
-                self.motor_on = true;
-                let s = self.stat_byte();
-                self.set_response(&[s], 3);
-                let s2 = self.stat_byte();
-                self.queue_pending(&[s2], 2);
-            }
-            0x19 => {
-                // Test — sub-function in param
-                let sub = self.params.first().copied().unwrap_or(0);
-                match sub {
-                    0x20 => {
-                        // Get BIOS date/version: 97/01/10 Rev C3
-                        self.set_response(&[0x98, 0x06, 0x10, 0xC3], 3);
+            0x12 => {
+                // SetSession: single-session images only have session 1.
+                match params[0] {
+                    0 => self.error(ERR_INVALID_PARAM),
+                    1 => {
+                        self.ack();
+                        self.setloc = Some(0);
+                        self.start_seek(AfterSeek::Complete);
                     }
                     _ => {
-                        self.set_response(&[0], 3);
+                        self.ack();
+                        let s = self.stat() | STAT_ERROR;
+                        self.schedule_second(
+                            Response::new(INT5_ERROR, &[s, ERR_INVALID_COMMAND]),
+                            SPIN_UP_DELAY,
+                        );
                     }
                 }
             }
-            0x1A => {
-                // GetID — identify disc
-                self.motor_on = true;
-                let s = self.stat_byte();
-                self.set_response(&[s], 3); // INT3: acknowledge (always first)
-                if self.disc_data.is_empty() {
-                    // No disc: queue INT5 error response
-                    self.queue_pending(&[0x11, 0x80], 5);
+            0x13 => {
+                // GetTN
+                let disc = self.disc.as_ref().unwrap();
+                let r = [
+                    self.stat(),
+                    to_bcd(disc.first_track()),
+                    to_bcd(disc.last_track()),
+                ];
+                self.queue.push_back(Response::new(INT3_ACK, &r));
+            }
+            0x14 => {
+                // GetTD(track): 0 = lead-out.
+                let disc = self.disc.as_ref().unwrap();
+                if !is_bcd(params[0]) {
+                    self.error(ERR_INVALID_PARAM);
+                    return;
+                }
+                let n = from_bcd(params[0]);
+                let lba = if n == 0 {
+                    Some(disc.leadout())
                 } else {
-                    // Game disc present: queue INT2 with disc info
-                    // stat=0x02, flags=0(licensed), type=0x20(mode2), atip=0, "SCEA"
-                    self.queue_pending(&[0x02, 0x00, 0x20, 0x00, b'S', b'C', b'E', b'A'], 2);
+                    disc.track(n).map(|t| t.start)
+                };
+                match lba {
+                    Some(lba) => {
+                        let m = Msf::from_lba(lba).to_bcd();
+                        let r = [self.stat(), m[0], m[1]];
+                        self.queue.push_back(Response::new(INT3_ACK, &r));
+                    }
+                    None => self.error(ERR_INVALID_PARAM),
                 }
             }
-            0x1B => {
-                // ReadS — read data sectors without retry (same as ReadN)
-                self.motor_on = true;
-                let lba = msf_to_lba(
-                    self.seek_target[0],
-                    self.seek_target[1],
-                    self.seek_target[2],
-                );
-                self.read_lba = lba;
-                self.read_active = true;
-                let s = self.stat_byte();
-                self.set_response(&[s], 3);
-                self.sector_buffer =
-                    Self::read_sector_data(lba, &self.disc_data, self.disc_sector_size);
-                self.delivery_delay = 100;
+            0x15 | 0x16 => {
+                // SeekL / SeekP
+                self.ack();
+                self.start_seek(AfterSeek::Complete);
+            }
+            0x19 => self.test(params),
+            0x1A => self.get_id(),
+            0x1C => {
+                // Reset (controller only; the disc stays).
+                let disc = self.disc.take();
+                let region = self.region_override;
+                let enable = self.irq_enable;
+                *self = Self::new();
+                self.disc = disc;
+                self.region_override = region;
+                self.irq_enable = enable;
+                self.shell_open = self.disc.is_none();
+                self.motor_on = self.disc.is_some();
+                self.ack();
             }
             0x1E => {
                 // ReadTOC
-                self.set_response(&[stat], 3);
-                let s = self.stat_byte();
-                self.queue_pending(&[s], 2);
+                self.ack();
+                self.drive = Drive::Idle;
+                self.motor_on = true;
+                let s = self.stat();
+                self.schedule_second(Response::new(INT2_COMPLETE, &[s]), READ_TOC_DELAY);
             }
+            // Sync, SetClock/GetClock (debug only), GetQ, VideoCD and unknown
+            // commands are rejected by the retail controller.
+            _ => self.error(ERR_INVALID_COMMAND),
+        }
+    }
+
+    fn test(&mut self, params: &[u8]) {
+        match params[0] {
+            // Controller version/date: 1994-09-19, vC0 (SCPH-1001 era).
+            0x20 => self
+                .queue
+                .push_back(Response::new(INT3_ACK, &[0x94, 0x09, 0x19, 0xC0])),
+            // Region string of the controller.
+            0x22 => self.queue.push_back(Response::new(INT3_ACK, b"for U/C")),
+            // Start/stop SCEx counters.
+            0x04 => self.ack(),
+            0x05 => self.queue.push_back(Response::new(INT3_ACK, &[0, 0])),
             _ => {
-                // Unknown command — just acknowledge
-                self.set_response(&[stat], 3);
+                self.queue
+                    .push_back(Response::new(INT5_ERROR, &[0x11, ERR_INVALID_PARAM]));
             }
         }
-        self.params.clear();
     }
 
-    /// Step the CD-ROM controller (called per scanline).
-    /// Returns true if a CD-ROM IRQ should be raised.
-    pub fn step(&mut self) -> bool {
-        if self.delivery_delay > 0 {
-            self.delivery_delay -= 1;
-            if self.delivery_delay == 0 {
-                // Sector data delivery (read active, no other pending response)
-                if self.read_active && self.pending_irq == 0 {
-                    if self.irq_flag == 0 {
-                        self.response.clear();
-                        self.response_pos.set(0);
-                        self.response.push(self.stat_byte());
-                        self.irq_flag = 1; // INT1: data ready
-                        return true;
-                    } else {
-                        // Previous IRQ not yet acknowledged, retry next scanline
-                        self.delivery_delay = 1;
+    fn get_id(&mut self) {
+        let Some(disc) = self.disc.clone() else {
+            self.ack();
+            self.schedule_second(
+                Response::new(INT5_ERROR, &[0x08, 0x40, 0, 0, 0, 0, 0, 0]),
+                GETID_DELAY,
+            );
+            return;
+        };
+        self.ack();
+        let first = disc.track(disc.first_track());
+        if !first.is_some_and(|t| t.kind.is_data()) {
+            // Audio CD.
+            let s = self.stat() | STAT_ID_ERROR;
+            self.schedule_second(
+                Response::new(INT5_ERROR, &[s, 0x90, 0, 0, 0, 0, 0, 0]),
+                GETID_DELAY,
+            );
+            return;
+        }
+        // The SCEx region string lives in the disc's wobble groove, which
+        // images do not carry. Use the license text in sector 4 instead and
+        // fall back to the configured region (as a modchip would).
+        let region = self.region_override.unwrap_or_else(|| {
+            let data = disc.read_data(4).unwrap_or_default();
+            let text = String::from_utf8_lossy(&data);
+            if text.contains("Sony Computer Entertainment Euro") {
+                b'E'
+            } else if text.contains("Sony Computer Entertainment Inc") {
+                b'I'
+            } else {
+                b'A'
+            }
+        });
+        let mode2 = disc.read_sector(0).map(|s| s.mode() == 2).unwrap_or(true);
+        let s = self.stat();
+        let r = [
+            s,
+            0x00,
+            if mode2 { 0x20 } else { 0x00 },
+            0x00,
+            b'S',
+            b'C',
+            b'E',
+            region,
+        ];
+        self.schedule_second(Response::new(INT2_COMPLETE, &r), GETID_DELAY);
+    }
+
+    // ------------------------------------------------------------------
+    // Drive mechanics
+    // ------------------------------------------------------------------
+
+    fn drive_event(&mut self) {
+        match self.drive {
+            Drive::Idle => {}
+            Drive::Seeking { target, then } => {
+                self.position = target;
+                let leadout = self.disc.as_ref().map_or(0, |d| d.leadout());
+                if target >= leadout {
+                    // Seeking past the lead-out stops the drive.
+                    self.seek_error = true;
+                    self.motor_on = false;
+                    self.last_header = None;
+                    self.drive = Drive::Idle;
+                    let s = self.stat() | STAT_ERROR;
+                    self.queue
+                        .push_back(Response::new(INT5_ERROR, &[s, ERR_INVALID_PARAM]));
+                    return;
+                }
+                match then {
+                    AfterSeek::Complete => {
+                        // A data seek ends by reading the target's header.
+                        if let Some(disc) = &self.disc {
+                            if let Ok(raw) = disc.read_sector(target) {
+                                if raw.has_sync() {
+                                    let mut h = [0u8; 8];
+                                    h.copy_from_slice(&raw.0[12..20]);
+                                    self.last_header = Some(h);
+                                }
+                            }
+                        }
+                        self.drive = Drive::Idle;
+                        let s = self.stat();
+                        self.queue.push_back(Response::new(INT2_COMPLETE, &[s]));
+                    }
+                    AfterSeek::Read => {
+                        self.drive = Drive::Reading;
+                        self.drive_timer += self.sector_period();
+                    }
+                    AfterSeek::Play => {
+                        self.drive = Drive::Playing;
+                        self.drive_timer += self.sector_period();
                     }
                 }
-                // Pending second response delivery
-                if self.pending_irq != 0 {
-                    if self.irq_flag == 0 {
-                        self.deliver_pending();
-                        return true;
+            }
+            Drive::Reading => {
+                self.drive_timer += self.sector_period();
+                self.read_sector();
+            }
+            Drive::Playing => {
+                self.drive_timer += self.sector_period();
+                self.play_sector();
+            }
+        }
+    }
+
+    fn end_of_disc(&mut self) {
+        self.drive = Drive::Idle;
+        let s = self.stat();
+        self.queue.push_back(Response::new(INT4_DATA_END, &[s]));
+    }
+
+    fn read_sector(&mut self) {
+        let Some(disc) = self.disc.clone() else {
+            self.drive = Drive::Idle;
+            return;
+        };
+        let lba = self.position;
+        if lba >= disc.leadout() {
+            self.end_of_disc();
+            return;
+        }
+        self.position += 1;
+        let raw = disc
+            .read_sector(lba)
+            .unwrap_or(RawSector([0; RAW_SECTOR_SIZE]));
+        let track_is_audio = disc.track_at(lba).is_some_and(|t| !t.kind.is_data());
+        if track_is_audio && self.mode & MODE_CDDA == 0 {
+            // Reading audio without CDDA mode is a read error.
+            let s = self.stat() | STAT_ERROR;
+            self.queue
+                .push_back(Response::new(INT5_ERROR, &[s, ERR_NOT_READY]));
+            self.drive = Drive::Idle;
+            return;
+        }
+
+        if raw.mode() == 2 || raw.mode() == 1 {
+            let mut h = [0u8; 8];
+            h.copy_from_slice(&raw.0[12..20]);
+            self.last_header = Some(h);
+        }
+
+        // XA-ADPCM sectors (real-time audio, form 2) go to the decoder and
+        // never raise INT1 when ADPCM is enabled.
+        if raw.mode() == 2 && self.mode & MODE_XA_ADPCM != 0 {
+            let sub = raw.subheader();
+            let submode = sub[2];
+            if submode & 0x44 == 0x44 {
+                let filtered = self.mode & MODE_XA_FILTER != 0
+                    && (sub[0] != self.filter_file || sub[1] != self.filter_channel);
+                if !filtered {
+                    // TODO: Decode XA-ADPCM and feed it to the SPU CD input (P5).
+                }
+                return;
+            }
+        }
+
+        let sector = if self.mode & MODE_SIZE_2340 != 0 {
+            raw.0[12..RAW_SECTOR_SIZE].to_vec()
+        } else {
+            let start = if raw.mode() == 2 { 24 } else { 16 };
+            raw.0[start..start + 2048].to_vec()
+        };
+        let s = self.stat();
+        let r = Response {
+            irq: INT1_DATA_READY,
+            data: vec![s],
+            sector: Some(sector),
+        };
+        // The controller only buffers a limited number of sectors; an
+        // undelivered INT1 is replaced by the newer sector.
+        if let Some(pos) = self.queue.iter().position(|q| q.irq == INT1_DATA_READY) {
+            self.queue[pos] = r;
+        } else {
+            self.queue.push_back(r);
+        }
+    }
+
+    fn play_sector(&mut self) {
+        let Some(disc) = self.disc.clone() else {
+            self.drive = Drive::Idle;
+            return;
+        };
+        let lba = self.position;
+        if lba >= disc.leadout() {
+            self.end_of_disc();
+            return;
+        }
+        let track = disc.track_at(lba).map(|t| (t.number, t.end));
+        // TODO: Send the CD-DA samples to the SPU CD input (P5); `muted`
+        // and `volume` apply there.
+        let step: i64 = match self.scan {
+            0 => 1,
+            s => s as i64 * 8,
+        };
+        let next = (lba as i64 + step).max(0) as u32;
+        self.position = next;
+
+        if let Some((number, end)) = track {
+            if self.mode & MODE_AUTOPAUSE != 0 && next >= end {
+                self.drive = Drive::Idle;
+                let s = self.stat();
+                self.queue.push_back(Response::new(INT4_DATA_END, &[s]));
+                return;
+            }
+            if self.mode & MODE_REPORT != 0 {
+                let q = disc.subq(lba);
+                let f = q.absolute.frame;
+                if f % 10 == 0 {
+                    let (msf, sec_flag) = if f % 20 == 0 {
+                        (q.absolute, 0)
                     } else {
-                        // Previous IRQ not yet acknowledged, retry next scanline
-                        self.delivery_delay = 1;
+                        (q.relative, 0x80)
+                    };
+                    let m = msf.to_bcd();
+                    let r = [
+                        self.stat(),
+                        to_bcd(number),
+                        to_bcd(q.index),
+                        m[0],
+                        m[1] | sec_flag,
+                        m[2],
+                        0,
+                        0,
+                    ];
+                    if !self.queue.iter().any(|q| q.irq == INT1_DATA_READY) {
+                        self.queue.push_back(Response::new(INT1_DATA_READY, &r));
                     }
                 }
             }
         }
+    }
+}
 
-        false
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Mode 2 disc whose sector `n` carries `n as u8` in its user data.
+    fn test_disc(sectors: u32) -> Disc {
+        let mut img = Vec::new();
+        for lba in 0..sectors {
+            let data = [lba as u8; 2048];
+            let s = RawSector::mode2_form1(Msf::from_lba(lba), [0, 0, 8, 0], &data);
+            img.extend_from_slice(&s.0);
+        }
+        Disc::from_image(Box::new(img)).unwrap()
     }
 
-    /// Advance to next sector after INT1 acknowledge (called from io_write_byte)
-    pub fn advance_read(&mut self) {
-        if self.read_active {
-            self.read_lba += 1;
-            self.sector_buffer =
-                Self::read_sector_data(self.read_lba, &self.disc_data, self.disc_sector_size);
-            self.delivery_delay = 100;
+    /// Run until an interrupt is raised, acknowledge it and return
+    /// (irq, response bytes).
+    fn wait_irq(cd: &mut CdRom) -> (u8, Vec<u8>) {
+        for _ in 0..100_000 {
+            cd.advance(1000);
+            if cd.irq_flag != 0 {
+                let irq = cd.irq_flag;
+                let mut resp = Vec::new();
+                cd.index = 0;
+                while cd.status() & 0x20 != 0 {
+                    resp.push(cd.read(1));
+                }
+                cd.index = 1;
+                cd.write(3, 0x1F);
+                cd.index = 0;
+                return (irq, resp);
+            }
         }
+        panic!("no interrupt");
+    }
+
+    fn command(cd: &mut CdRom, cmd: u8, params: &[u8]) {
+        cd.index = 0;
+        for &p in params {
+            cd.write(2, p);
+        }
+        cd.write(1, cmd);
+    }
+
+    fn cd_with_disc(sectors: u32) -> CdRom {
+        let mut cd = CdRom::new();
+        cd.insert_disc(test_disc(sectors));
+        cd.reset();
+        cd.irq_enable = 0x1F;
+        cd
+    }
+
+    #[test]
+    fn getstat_clears_shell_latch() {
+        let mut cd = CdRom::new();
+        cd.insert_disc(test_disc(10));
+        cd.irq_enable = 0x1F;
+        command(&mut cd, 0x01, &[]);
+        assert!(cd.status() & 0x80 != 0, "busy while transmitting");
+        let (irq, r) = wait_irq(&mut cd);
+        assert_eq!(irq, 3);
+        assert_eq!(r[0] & STAT_SHELL_OPEN, STAT_SHELL_OPEN);
+        command(&mut cd, 0x01, &[]);
+        let (_, r) = wait_irq(&mut cd);
+        assert_eq!(r[0] & STAT_SHELL_OPEN, 0);
+    }
+
+    #[test]
+    fn getid_licensed_and_no_disc() {
+        let mut cd = cd_with_disc(10);
+        command(&mut cd, 0x1A, &[]);
+        assert_eq!(wait_irq(&mut cd).0, 3);
+        let (irq, r) = wait_irq(&mut cd);
+        assert_eq!(irq, 2);
+        assert_eq!(&r[1..], &[0x00, 0x20, 0x00, b'S', b'C', b'E', b'A']);
+
+        let mut cd = CdRom::new();
+        cd.irq_enable = 0x1F;
+        command(&mut cd, 0x1A, &[]);
+        assert_eq!(wait_irq(&mut cd).0, 3);
+        let (irq, r) = wait_irq(&mut cd);
+        assert_eq!(irq, 5);
+        assert_eq!(&r[..2], &[0x08, 0x40]);
+    }
+
+    #[test]
+    fn setloc_readn_delivers_sectors() {
+        let mut cd = cd_with_disc(40);
+        command(&mut cd, 0x0E, &[0x80]); // double speed, 2048-byte sectors
+        wait_irq(&mut cd);
+        command(&mut cd, 0x02, &[0x00, 0x02, 0x16]); // LBA 16
+        wait_irq(&mut cd);
+        command(&mut cd, 0x06, &[]);
+        assert_eq!(wait_irq(&mut cd).0, 3);
+        for expected in 16..19u8 {
+            let (irq, r) = wait_irq(&mut cd);
+            assert_eq!(irq, 1);
+            assert_eq!(r[0] & STAT_READING, STAT_READING);
+            cd.write(3, 0x80); // want data
+            let mut buf = Vec::new();
+            while cd.status() & 0x40 != 0 {
+                buf.push(cd.read(2));
+            }
+            assert_eq!(buf.len(), 2048);
+            assert!(buf.iter().all(|&b| b == expected));
+            cd.write(3, 0x00);
+        }
+        // GetlocL reports the header of the last sector.
+        command(&mut cd, 0x10, &[]);
+        let (_, r) = wait_irq(&mut cd);
+        assert_eq!(&r[..4], &[0x00, 0x02, 0x18, 0x02]);
+        command(&mut cd, 0x09, &[]);
+        assert_eq!(wait_irq(&mut cd).0, 3);
+        let (irq, r) = wait_irq(&mut cd);
+        // A sector INT1 may still be queued ahead of the pause INT2.
+        let (irq, r) = if irq == 1 {
+            wait_irq(&mut cd)
+        } else {
+            (irq, r)
+        };
+        assert_eq!(irq, 2);
+        assert_eq!(r[0] & STAT_READING, 0);
+    }
+
+    #[test]
+    fn whole_sector_mode() {
+        let mut cd = cd_with_disc(30);
+        command(&mut cd, 0x0E, &[0xA0]);
+        wait_irq(&mut cd);
+        command(&mut cd, 0x02, &[0x00, 0x02, 0x05]);
+        wait_irq(&mut cd);
+        command(&mut cd, 0x1B, &[]);
+        wait_irq(&mut cd);
+        assert_eq!(wait_irq(&mut cd).0, 1);
+        cd.write(3, 0x80);
+        let mut n = 0;
+        let mut first = [0u8; 4];
+        while cd.status() & 0x40 != 0 {
+            let b = cd.read(2);
+            if n < 4 {
+                first[n] = b;
+            }
+            n += 1;
+        }
+        assert_eq!(n, 2340);
+        assert_eq!(first, [0x00, 0x02, 0x05, 0x02]);
+    }
+
+    #[test]
+    fn sector_timing_single_speed() {
+        let mut cd = cd_with_disc(30);
+        cd.mode = 0;
+        cd.drive = Drive::Reading;
+        cd.drive_timer = SECTOR_CYCLES_1X;
+        cd.advance((SECTOR_CYCLES_1X - 10) as u32);
+        assert!(cd.queue.is_empty());
+        cd.advance(20);
+        assert_eq!(cd.irq_flag, 1);
+    }
+
+    #[test]
+    fn errors() {
+        let mut cd = cd_with_disc(10);
+        command(&mut cd, 0x02, &[0x00]);
+        let (irq, r) = wait_irq(&mut cd);
+        assert_eq!((irq, r[1]), (5, ERR_PARAM_COUNT));
+        command(&mut cd, 0x02, &[0x00, 0x99, 0x00]);
+        let (irq, r) = wait_irq(&mut cd);
+        assert_eq!((irq, r[1]), (5, ERR_INVALID_PARAM));
+        command(&mut cd, 0x00, &[]);
+        let (irq, r) = wait_irq(&mut cd);
+        assert_eq!((irq, r[1]), (5, ERR_INVALID_COMMAND));
+        let mut cd = CdRom::new();
+        cd.irq_enable = 0x1F;
+        command(&mut cd, 0x06, &[]);
+        let (irq, r) = wait_irq(&mut cd);
+        assert_eq!((irq, r[1]), (5, ERR_NOT_READY));
+    }
+
+    #[test]
+    fn toc_commands() {
+        let mut cd = cd_with_disc(1000);
+        command(&mut cd, 0x13, &[]);
+        let (_, r) = wait_irq(&mut cd);
+        assert_eq!(&r[1..], &[0x01, 0x01]);
+        command(&mut cd, 0x14, &[0x00]);
+        let (_, r) = wait_irq(&mut cd);
+        // 1000 sectors + 150 = 1150 = 00:15:25
+        assert_eq!(&r[1..], &[0x00, 0x15]);
+        command(&mut cd, 0x14, &[0x01]);
+        let (_, r) = wait_irq(&mut cd);
+        assert_eq!(&r[1..], &[0x00, 0x02]);
+        command(&mut cd, 0x19, &[0x20]);
+        let (_, r) = wait_irq(&mut cd);
+        assert_eq!(r, [0x94, 0x09, 0x19, 0xC0]);
+    }
+
+    #[test]
+    fn irq_edge_and_param_fifo() {
+        let mut cd = cd_with_disc(10);
+        cd.irq_enable = 0;
+        command(&mut cd, 0x01, &[]);
+        for _ in 0..100 {
+            cd.advance(1000);
+        }
+        assert_eq!(cd.irq_flag, 3);
+        assert!(!cd.update_irq());
+        cd.index = 1;
+        cd.write(2, 0x1F);
+        assert!(cd.update_irq(), "enabling a pending flag is an edge");
+        assert!(!cd.update_irq());
+        cd.index = 0;
+        for i in 0..20 {
+            cd.write(2, i);
+        }
+        assert_eq!(cd.status() & 0x18, 0, "FIFO full, not empty");
+        cd.index = 1;
+        cd.write(3, 0x40);
+        assert_eq!(cd.status() & 0x18, 0x18);
     }
 }

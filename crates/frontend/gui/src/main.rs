@@ -226,6 +226,26 @@ impl EmulatorSystem {
         }
     }
 
+    /// Mount media that was read from `path`. Disc images for systems with a
+    /// CD drive are opened by path (CUE sheets reference other files and
+    /// large images are read lazily); everything else goes through `mount`.
+    fn mount_file(
+        &mut self,
+        mount_point_id: &str,
+        data: &[u8],
+        path: &std::path::Path,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if let EmulatorSystem::PS1(sys) = self {
+            let is_exe = data.len() >= 8 && &data[0..8] == b"PS-X EXE";
+            if mount_point_id == "disc" && !is_exe {
+                return sys
+                    .insert_disc_path(path)
+                    .map_err(|e| Box::new(e) as Box<dyn std::error::Error>);
+            }
+        }
+        self.mount(mount_point_id, data)
+    }
+
     #[allow(dead_code)]
     fn mount(
         &mut self,
@@ -2175,6 +2195,68 @@ fn create_c64_system(_settings: &Settings) -> emu_c64::C64System {
 
 /// Helper function to load BIOS from CLI argument or auto-search in ROM directory
 /// Returns (bios_data, bios_path) if found, None otherwise
+/// Create a PS1 system for a game file: find a BIOS (CLI path or next to the
+/// game), then side-load a PS-X EXE or put a disc image in the drive. Disc
+/// images are opened by path so CUE sheets can find their BIN files.
+/// Returns the system, the BIOS path if one was loaded and a status message.
+fn build_ps1_system(
+    data: &[u8],
+    path: &str,
+    cli_bios_path: Option<&String>,
+) -> (emu_ps1::Ps1System, Option<String>, String) {
+    let mut ps1_sys = emu_ps1::Ps1System::new();
+    let bios_candidates = [
+        "scph1001.bin",
+        "scph5501.bin",
+        "scph5500.bin",
+        "scph5502.bin",
+        "scph7001.bin",
+        "scph7502.bin",
+        "ps1.bin",
+        "psx.bin",
+        "bios.bin",
+        "bios.rom",
+    ];
+    let bios_path = load_bios(
+        cli_bios_path,
+        Some(path),
+        &bios_candidates,
+        Some(512 * 1024), // PS1 BIOS must be 512KB
+    )
+    .and_then(
+        |(bios_data, bios_path)| match ps1_sys.mount("bios", &bios_data) {
+            Ok(()) => Some(bios_path),
+            Err(e) => {
+                eprintln!("Failed to mount PS1 BIOS: {}", e);
+                None
+            }
+        },
+    );
+    if bios_path.is_none() {
+        eprintln!("Warning: PS1 BIOS not found. System will not boot properly.");
+        eprintln!("  Use --bios <file> or place a 512KB BIOS in the ROM directory");
+    }
+
+    let is_exe = data.len() >= 8 && &data[0..8] == b"PS-X EXE";
+    let result = if is_exe {
+        ps1_sys.mount("disc", data).map_err(|e| e.to_string())
+    } else {
+        ps1_sys
+            .insert_disc_path(std::path::Path::new(path))
+            .map_err(|e| e.to_string())
+    };
+    let what = if is_exe { "PS-X EXE" } else { "PS1 disc" };
+    let status = match (&result, bios_path.is_some()) {
+        (Err(e), _) => {
+            eprintln!("Failed to load {}: {}", what, e);
+            format!("Failed to load {}: {}", what, e)
+        }
+        (Ok(()), true) => format!("{} loaded", what),
+        (Ok(()), false) => format!("{} loaded (BIOS missing - will not boot)", what),
+    };
+    (ps1_sys, bios_path, status)
+}
+
 fn load_bios(
     cli_bios_path: Option<&String>,
     rom_path_for_search: Option<&str>,
@@ -4017,69 +4099,16 @@ fn main() {
                                 }
                             } else {
                                 // Loaded a game/disc image — search for BIOS separately
-                                let bios_candidates = [
-                                    "scph1001.bin",
-                                    "scph5501.bin",
-                                    "scph5500.bin",
-                                    "scph5502.bin",
-                                    "scph7001.bin",
-                                    "scph7502.bin",
-                                    "ps1.bin",
-                                    "psx.bin",
-                                    "bios.bin",
-                                    "bios.rom",
-                                ];
-
-                                let bios_result = load_bios(
-                                    cli_args.bios_path.as_ref(),
-                                    Some(p),
-                                    &bios_candidates,
-                                    Some(512 * 1024), // PS1 BIOS must be 512KB
-                                );
-
-                                let bios_loaded_ok =
-                                    if let Some((bios_data, bios_path)) = bios_result {
-                                        if ps1_sys.mount("bios", &bios_data).is_ok() {
-                                            runtime_state.set_mount("bios".to_string(), bios_path);
-                                            true
-                                        } else {
-                                            eprintln!("Failed to mount PS1 BIOS");
-                                            false
-                                        }
-                                    } else {
-                                        false
-                                    };
-
-                                if !bios_loaded_ok {
-                                    eprintln!(
-                                        "Warning: PS1 BIOS not found. System will not boot properly."
-                                    );
-                                    eprintln!("  Use --bios <file> or place a 512KB BIOS in the ROM directory");
+                                let (ps1_sys, bios_path, status) =
+                                    build_ps1_system(&data, p, cli_args.bios_path.as_ref());
+                                if let Some(bios_path) = bios_path {
+                                    runtime_state.set_mount("bios".to_string(), bios_path);
                                 }
-
                                 sys = EmulatorSystem::PS1(Box::new(ps1_sys));
-
-                                // If data is a PS-X EXE, mount it as disc
-                                if data.len() >= 8 && &data[0..8] == b"PS-X EXE" {
-                                    if let Err(e) = sys.mount("disc", &data) {
-                                        eprintln!("Failed to load PS-X EXE: {}", e);
-                                    }
-                                } else {
-                                    // Mount as raw disc image
-                                    if let Err(e) = sys.mount("disc", &data) {
-                                        eprintln!("Failed to load PS1 disc image: {}", e);
-                                    }
-                                }
                                 rom_loaded = true;
                                 runtime_state.set_mount("disc".to_string(), p.clone());
-                                if bios_loaded_ok {
-                                    status_message = "PS1 disc loaded".to_string();
-                                } else {
-                                    status_message =
-                                        "PS1 disc loaded (BIOS missing - will not boot)"
-                                            .to_string();
-                                }
-                                println!("Loaded PS1 disc: {}", p);
+                                status_message = status;
+                                println!("Loaded PS1 media: {}", p);
                             }
                             if let Err(e) = settings.save() {
                                 eprintln!("Warning: Failed to save settings: {}", e);
@@ -6445,14 +6474,15 @@ fn main() {
                                     }
                                     Ok(SystemType::PS1) => {
                                         rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let ps1_sys = emu_ps1::Ps1System::new();
-                                        sys = EmulatorSystem::PS1(Box::new(ps1_sys));
-                                        // If data is a PS-X EXE, mount it as disc
-                                        if data.len() >= 8 && &data[0..8] == b"PS-X EXE" {
-                                            if let Err(e) = sys.mount("disc", &data) {
-                                                eprintln!("Failed to load PS-X EXE: {}", e);
-                                            }
+                                        let (ps1_sys, bios_path, ps1_status) = build_ps1_system(
+                                            &data,
+                                            &path_str,
+                                            cli_args.bios_path.as_ref(),
+                                        );
+                                        if let Some(bios_path) = bios_path {
+                                            runtime_state.set_mount("bios".to_string(), bios_path);
                                         }
+                                        sys = EmulatorSystem::PS1(Box::new(ps1_sys));
                                         rom_loaded = true;
                                         egui_app.property_pane.system_name = "PS1".to_string();
                                         runtime_state
@@ -6464,9 +6494,7 @@ fn main() {
                                         egui_app.update_recent_files(
                                             settings.get_recent_files().to_vec(),
                                         );
-                                        egui_app
-                                            .status_bar
-                                            .set_message("PS1 disc loaded".to_string());
+                                        egui_app.status_bar.set_message(ps1_status);
                                         let _ = sys.resolution();
                                         if let Some(ref hash) = rom_hash {
                                             _game_saves = GameSaves::load(hash);
@@ -7380,13 +7408,15 @@ fn main() {
                                     }
                                     Ok(SystemType::PS1) => {
                                         rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let ps1_sys = emu_ps1::Ps1System::new();
-                                        sys = EmulatorSystem::PS1(Box::new(ps1_sys));
-                                        if data.len() >= 8 && &data[0..8] == b"PS-X EXE" {
-                                            if let Err(e) = sys.mount("disc", &data) {
-                                                eprintln!("Failed to load PS-X EXE: {}", e);
-                                            }
+                                        let (ps1_sys, bios_path, ps1_status) = build_ps1_system(
+                                            &data,
+                                            &file_path,
+                                            cli_args.bios_path.as_ref(),
+                                        );
+                                        if let Some(bios_path) = bios_path {
+                                            runtime_state.set_mount("bios".to_string(), bios_path);
                                         }
+                                        sys = EmulatorSystem::PS1(Box::new(ps1_sys));
                                         rom_loaded = true;
                                         egui_app.property_pane.system_name = "PS1".to_string();
                                         egui_app.property_pane.rendering_backend =
@@ -7402,9 +7432,7 @@ fn main() {
                                         egui_app.update_recent_files(
                                             settings.get_recent_files().to_vec(),
                                         );
-                                        egui_app
-                                            .status_bar
-                                            .set_message("PS1 disc loaded".to_string());
+                                        egui_app.status_bar.set_message(ps1_status);
                                         let _ = sys.resolution();
                                         if let Some(ref hash) = rom_hash {
                                             _game_saves = GameSaves::load(hash);
@@ -7996,7 +8024,7 @@ fn main() {
                         {
                             match fs::read(&path) {
                                 Ok(data) => {
-                                    if let Err(e) = sys.mount(&mount_id, &data) {
+                                    if let Err(e) = sys.mount_file(&mount_id, &data, &path) {
                                         egui_app
                                             .status_bar
                                             .set_message(format!("Error mounting: {}", e));
@@ -8553,7 +8581,7 @@ fn main() {
                             match std::fs::read(&path) {
                                 Ok(data) => {
                                     rom_hash = Some(GameSaves::rom_hash(&data));
-                                    if let Err(e) = sys.mount(&mount_info.id, &data) {
+                                    if let Err(e) = sys.mount_file(&mount_info.id, &data, &path) {
                                         egui_app
                                             .status_bar
                                             .set_message(format!("Error mounting: {}", e));
