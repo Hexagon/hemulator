@@ -1,3 +1,4 @@
+mod audio_out;
 pub mod display_filter;
 pub mod egui_ui;
 mod frame_pacing;
@@ -15,7 +16,7 @@ pub mod window_backend;
 use egui_ui::EguiApp;
 use emu_core::{types::Frame, System};
 use hemu_project::HemuProject;
-use rodio::{DeviceSinkBuilder, Source};
+use rodio::DeviceSinkBuilder;
 use rom_detect::{
     detect_rom_type_with_extension, is_ps1_bios_file, pc_disk_mount_target, SystemType,
 };
@@ -25,7 +26,6 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{sync_channel, Receiver};
 use std::time::{Duration, Instant};
 use window_backend::{string_to_key, Key, Sdl2EguiBackend, WindowBackend};
 
@@ -1465,41 +1465,6 @@ fn get_gw_controller_state(window: &dyn WindowBackend) -> u16 {
     }
 
     state
-}
-
-/// Streaming audio source backed by a channel. When there's no data, it outputs silence to avoid
-/// underruns.
-struct StreamSource {
-    rx: Receiver<i16>,
-    sample_rate: u32,
-    channels: u16,
-}
-
-impl Iterator for StreamSource {
-    type Item = f32;
-
-    fn next(&mut self) -> Option<f32> {
-        let s = self.rx.try_recv().unwrap_or(0);
-        Some(s as f32 / 32768.0)
-    }
-}
-
-impl Source for StreamSource {
-    fn current_span_len(&self) -> Option<usize> {
-        None
-    }
-
-    fn channels(&self) -> std::num::NonZero<u16> {
-        std::num::NonZero::new(self.channels).unwrap()
-    }
-
-    fn sample_rate(&self) -> std::num::NonZero<u32> {
-        std::num::NonZero::new(self.sample_rate).unwrap()
-    }
-
-    fn total_duration(&self) -> Option<std::time::Duration> {
-        None
-    }
 }
 
 /// Save current emulation state to a .hemu project file
@@ -4558,14 +4523,10 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let (audio_tx, audio_rx) = sync_channel::<i16>(44100 * 2);
-        _stream.mixer().add(StreamSource {
-            rx: audio_rx,
-            sample_rate: 44100,
-            channels: 2,
-        });
+        let audio = audio_out::AudioQueue::new();
+        _stream.mixer().add(audio.stream());
 
-        const SAMPLE_RATE: usize = 44100;
+        const SAMPLE_RATE: usize = audio_out::SAMPLE_RATE as usize;
         let mut audio_sample_remainder: f64 = 0.0;
         let mut last_frame = Instant::now();
 
@@ -4587,18 +4548,7 @@ fn main() {
                     let samples_per_frame = samples_per_frame_f.floor() as usize;
                     audio_sample_remainder = samples_per_frame_f - samples_per_frame as f64;
                     let audio_samples = sys.get_audio_samples(samples_per_frame);
-                    let expected_stereo = samples_per_frame * 2;
-                    if audio_samples.len() == expected_stereo {
-                        for sample in audio_samples {
-                            let _ = audio_tx.try_send(sample);
-                        }
-                    } else {
-                        for i in 0..samples_per_frame {
-                            let sample = audio_samples.get(i).copied().unwrap_or(0);
-                            let _ = audio_tx.try_send(sample);
-                            let _ = audio_tx.try_send(sample);
-                        }
-                    }
+                    audio.push_frame_samples(&audio_samples, samples_per_frame);
 
                     // Render frame
                     if let Err(e) = window.update_with_buffer(
@@ -4695,16 +4645,12 @@ fn main() {
     }
 
     // Initialize audio output
-    // Without an audio device the emulator keeps running silently: samples sent to
-    // `audio_tx` are simply dropped once the receiver is gone.
-    let (audio_tx, audio_rx) = sync_channel::<i16>(44100 * 2);
+    // Without an audio device the emulator keeps running silently: the queue
+    // has no consumer and drops what exceeds its maximum fill.
+    let audio = audio_out::AudioQueue::new();
     let _stream = match DeviceSinkBuilder::open_default_sink() {
         Ok(s) => {
-            s.mixer().add(StreamSource {
-                rx: audio_rx,
-                sample_rate: 44100,
-                channels: 2,
-            });
+            s.mixer().add(audio.stream());
             Some(s)
         }
         Err(e) => {
@@ -4712,7 +4658,6 @@ fn main() {
                 "Warning: Failed to initialize audio: {}. Audio will be disabled.",
                 e
             );
-            drop(audio_rx);
             None
         }
     };
@@ -4749,7 +4694,7 @@ fn main() {
     let mut debug_dump_triggered = false;
 
     // Audio sample rate
-    const SAMPLE_RATE: usize = 44100;
+    const SAMPLE_RATE: usize = audio_out::SAMPLE_RATE as usize;
     let mut audio_sample_remainder: f64 = 0.0;
 
     // Load saves for current ROM if available
@@ -9095,19 +9040,7 @@ fn main() {
                         let samples_per_frame = samples_per_frame_f.floor() as usize;
                         audio_sample_remainder = samples_per_frame_f - samples_per_frame as f64;
                         let audio_samples = sys.get_audio_samples(samples_per_frame);
-                        let expected_mono = samples_per_frame;
-                        let expected_stereo = samples_per_frame * 2;
-                        if audio_samples.len() == expected_stereo {
-                            for sample in audio_samples {
-                                let _ = audio_tx.try_send(sample);
-                            }
-                        } else {
-                            for i in 0..expected_mono {
-                                let sample = audio_samples.get(i).copied().unwrap_or(0);
-                                let _ = audio_tx.try_send(sample);
-                                let _ = audio_tx.try_send(sample);
-                            }
-                        }
+                        audio.push_frame_samples(&audio_samples, samples_per_frame);
                     }
                     Err(e) => {
                         eprintln!("Emulation error: {}", e);
