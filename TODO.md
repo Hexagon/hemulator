@@ -26,6 +26,8 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 - [x] **Donkey Kong 64 stalled after intro**: ~~PIF ignored the EEPROM probe on joybus channel 4.~~ PIF command list now parsed like hardware (0xFF padding, 0xFE end, channel 4 = cartridge EEPROM, error flags, command bit). DK64 plays the DK Rap intro. — `crates/systems/n64/src/pif.rs`
 - [x] **AI (Audio Interface) model**: ~~no DMA FIFO or playback timing.~~ Ported ares' AI (2-entry FIFO, DACRATE timing, length countdown, interrupts); DK64 audio keeps playing. — `crates/systems/n64/src/ai.rs`
 - [ ] **VR4300 timing/cycle tests**: n64-systemtest `timing`/`cycle`/`cop0hazard` builds fail 9 tests (COP0 Random decrement per instruction, branch-in-delay-slot cycle behaviour, CTC1 exception timing). — `crates/core/src/cpu_vr4300/`
+- [ ] **RSP recompiler: vector unit**: COP2 computational instructions and LWC2/SWC2 still call the interpreter's vector unit from compiled code; they are now the main RSP cost (~15 % of the emulation thread in DK64). Compile them to Cranelift SIMD (i16x8). — `crates/systems/n64/src/rsp/jit.rs`, `crates/systems/n64/src/rsp/vu.rs`
+- [ ] **VR4300 recompiler**: the CPU interpreter is ~45 % of the emulation thread. — `crates/core/src/cpu_vr4300/`
 - [ ] **RSP single-step**: SP_STATUS single-step bit is stored but not executed. — `crates/systems/n64/src/rsp/mod.rs`
 - [ ] **Save type detection for unlisted games**: The save-type database has been expanded with ~80 additional titles covering common N64 games. Unknown games silently receive `SaveType::None`. Consider implementing a checksum-based database fallback (e.g. using the ipl3 CRC or the CIC seed) so that unlisted games still get a sensible default. — `crates/systems/n64/src/cartridge.rs`
 

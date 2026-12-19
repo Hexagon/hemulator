@@ -24,7 +24,13 @@
 //! - ares N64 core (ISC licence), `n64/rsp`: behavioural reference
 //! - n64-systemtest (lemmy-64): RSP and SP test suites used for verification
 
+mod block;
 pub mod decoder;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod jit;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "jit_stub.rs"]
+mod jit;
 pub mod vu;
 
 use decoder::{decode, OpInfo, BRANCH, BYPASS, LOAD, STORE, VNOP_GROUP};
@@ -109,14 +115,14 @@ impl Branch {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct Stage {
     load: bool,
     r_write: u32,
     v_write: u32,
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct Current {
     stage: Stage,
     store: bool,
@@ -126,7 +132,7 @@ struct Current {
 }
 
 /// RSP pipeline model (ares `RSP::Pipeline`).
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct Pipeline {
     clocks: u32,
     single_issue: bool,
@@ -237,6 +243,21 @@ pub struct Rsp {
     status: Status,
     /// Time budget in units (positive = RSP is behind the CPU).
     clock: i64,
+    /// Bumped on every IMEM write (validates cached blocks).
+    imem_gen: u64,
+    /// Blocks with precomputed pipeline timing (see `block.rs`).
+    blocks: block::BlockCache,
+    /// Run through the block engine (default) or the plain interpreter
+    /// (`HEMU_N64_RSP_INTERP=1`, for comparisons).
+    use_blocks: bool,
+    /// Recompiler for hot blocks (`None`: block interpreter only, also
+    /// with `HEMU_N64_RSP_JIT=0`).
+    jit: Option<Box<jit::Jit>>,
+    #[cfg_attr(
+        not(any(target_arch = "x86_64", target_arch = "aarch64")),
+        allow(dead_code)
+    )]
+    jit_ctx: jit::JitCtx,
 }
 
 impl Default for Rsp {
@@ -259,6 +280,15 @@ impl Rsp {
             dma: Dma::default(),
             status: Status::default(),
             clock: 0,
+            imem_gen: 0,
+            blocks: block::BlockCache::new(),
+            use_blocks: std::env::var_os("HEMU_N64_RSP_INTERP").is_none(),
+            jit: if std::env::var("HEMU_N64_RSP_JIT").as_deref() == Ok("0") {
+                None
+            } else {
+                jit::Jit::new().map(Box::new)
+            },
+            jit_ctx: jit::JitCtx::default(),
         };
         rsp.reset();
         rsp
@@ -268,6 +298,8 @@ impl Rsp {
     pub fn reset(&mut self) {
         self.dmem.fill(0);
         self.imem.fill(0);
+        self.imem_gen += 1;
+        self.blocks.clear();
         self.r = [0; 32];
         self.pc = 0;
         self.branch.set_pc(0);
@@ -302,6 +334,7 @@ impl Rsp {
 
     pub fn write_imem(&mut self, offset: u32, value: u8) {
         self.imem[(offset & 0xFFF) as usize] = value;
+        self.imem_gen += 1;
     }
 
     fn word(mem: &[u8; 4096], offset: u32) -> u32 {
@@ -327,7 +360,8 @@ impl Rsp {
     }
 
     pub fn write_imem_word(&mut self, offset: u32, value: u32) {
-        Self::set_word(&mut self.imem, offset, value)
+        Self::set_word(&mut self.imem, offset, value);
+        self.imem_gen += 1;
     }
 
     // ------------------------------------------------------------------
@@ -451,6 +485,7 @@ impl Rsp {
     pub fn write_pc_register(&mut self, data: u32) {
         self.pc = data & 0xFFC;
         self.branch.set_pc(self.pc);
+        self.blocks.resume = None;
     }
 
     // ------------------------------------------------------------------
@@ -493,6 +528,9 @@ impl Rsp {
         } else {
             &mut self.dmem
         };
+        if c.imem && self.dma.busy_read {
+            self.imem_gen += 1;
+        }
         let mut i = 0;
         while i <= c.length {
             for half in [0u32, 4] {
@@ -528,6 +566,10 @@ impl Rsp {
     /// while it is running and progressing DMA in any case.
     pub fn run(&mut self, units: u32, host: &mut dyn RspHost) {
         self.clock += units as i64;
+        if self.use_blocks {
+            self.run_blocks(host);
+            return;
+        }
         while self.clock > 0 {
             let used = if self.status.halted {
                 self.clock as u32
