@@ -89,6 +89,24 @@ Changes are saved to `config.json` right away (or to the project when the input 
 
 With a gamepad the left stick is a real analog stick (scaled to the N64 range of about ±85, with the octagonal gate of the original controller). Controller port 1 is always connected; ports 2-4 are connected when a gamepad is assigned to that player, so games see the right number of players.
 
+### PlayStation Controller
+
+PS1 uses a DualShock in port 1 (port 2 is connected when a gamepad is assigned to player 2). It starts in digital mode like the real controller; press **Analog** (Guide button on the gamepad) to switch to analog mode, unless the game locks the mode.
+
+| Keyboard | Gamepad | PlayStation |
+|----------|---------|-------------|
+| Arrow keys | D-pad | D-pad |
+| X | A (bottom) | Cross |
+| Z | B (right) | Circle |
+| S | X (left) | Square |
+| A | Y (top) | Triangle |
+| Q / W | LB / RB | L1 / R1 |
+| 1 / 2 | LT / RT | L2 / R2 |
+| Left Shift / Enter | Back / Start | Select / Start |
+| - | Left / right stick (click) | Left / right stick (L3 / R3) |
+
+In the input configuration dialog the face buttons use SNES names: B = Cross, A = Circle, Y = Square, X = Triangle, L/R = L1/R1.
+
 **Mouse Support**: Mouse input is available for systems that support it (currently PC). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement.
 
 ### PC/DOS Keyboard Input

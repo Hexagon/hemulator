@@ -11,7 +11,8 @@
 //!
 //! `PS1_BIOS` optionally points to a BIOS image; without it the executable is
 //! started directly with no kernel. `PS1_FRAMES` sets the frame count
-//! (default 120). `PS1_SHOT_DIR` saves the last frame of each program as PPM.
+//! (default 120). `PS1_PAD="100-110:4000;200-210:8"` holds pad 1 buttons
+//! (hex mask, `emu_ps1::pad::buttons`) during frame ranges. `PS1_SHOT_DIR` saves the last frame of each program as PPM.
 //!
 //! ```text
 //! PS1_TESTEXE=/path/to/PSX/CPUTest cargo test -p emu_ps1 --release \
@@ -21,6 +22,38 @@
 use emu_core::System;
 use emu_ps1::Ps1System;
 use std::path::{Path, PathBuf};
+
+/// Pad 1 buttons to hold at `frame`, from `PS1_PAD="from-to:mask;..."`
+/// (mask in hex, bits as in `emu_ps1::pad::buttons`).
+fn pad_script() -> Vec<(u32, u32, u16)> {
+    std::env::var("PS1_PAD")
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|e| {
+            let (range, mask) = e.split_once(':')?;
+            let (a, b) = range.split_once('-')?;
+            Some((
+                a.trim().parse().ok()?,
+                b.trim().parse().ok()?,
+                u16::from_str_radix(mask.trim().trim_start_matches("0x"), 16).ok()?,
+            ))
+        })
+        .collect()
+}
+
+fn apply_pad(sys: &mut Ps1System, script: &[(u32, u32, u16)], frame: u32) {
+    let buttons = script
+        .iter()
+        .filter(|(a, b, _)| (*a..=*b).contains(&frame))
+        .fold(0, |m, (_, _, x)| m | x);
+    sys.set_pad_input(
+        0,
+        emu_ps1::pad::PadInput {
+            buttons,
+            ..Default::default()
+        },
+    );
+}
 
 fn collect(path: &Path, out: &mut Vec<PathBuf>) {
     if path.is_dir() {
@@ -145,7 +178,9 @@ fn testexe_harness() {
         }
         let mut tty = String::new();
         let mut last = None;
-        for _ in 0..frames {
+        let script = pad_script();
+        for frame in 0..frames {
+            apply_pad(&mut sys, &script, frame);
             match sys.step_frame() {
                 Ok(f) => last = Some(f),
                 Err(e) => {
@@ -243,7 +278,9 @@ fn disc_boot() {
     sys.reset();
     let mut tty = String::new();
     let mut last = None;
-    for _ in 0..frames {
+    let script = pad_script();
+    for frame in 0..frames {
+        apply_pad(&mut sys, &script, frame);
         last = Some(sys.step_frame().expect("step"));
         tty.push_str(&sys.take_tty_output());
     }
@@ -264,4 +301,55 @@ fn disc_boot() {
         println!("psx.log lines matching: {same}/{total}");
     }
     println!("pc = {:08X}", sys.debug_pc());
+}
+
+/// Boot the BIOS with no disc (to its shell) and save screenshots.
+/// `PS1_BIOS` required; `PS1_PAD`, `PS1_FRAMES` (default 900) and
+/// `PS1_SHOT_DIR` work as above; `PS1_SHOT_EVERY=n` saves a frame every n
+/// frames; `PS1_CARD1`/`PS1_CARD2` insert memory card images.
+#[test]
+#[ignore]
+fn bios_shell() {
+    let Ok(bios) = std::env::var("PS1_BIOS") else {
+        eprintln!("PS1_BIOS not set; skipping");
+        return;
+    };
+    let frames: u32 = std::env::var("PS1_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(900);
+    let every: u32 = std::env::var("PS1_SHOT_EVERY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let dir = std::env::var("PS1_SHOT_DIR").ok().map(PathBuf::from);
+    let mut sys = Ps1System::new();
+    sys.mount("bios", &std::fs::read(bios).expect("read PS1_BIOS"))
+        .expect("mount bios");
+    for (slot, var) in ["PS1_CARD1", "PS1_CARD2"].iter().enumerate() {
+        if let Ok(path) = std::env::var(var) {
+            let image = std::fs::read(path).expect("read memory card");
+            sys.mount(if slot == 0 { "memcard1" } else { "memcard2" }, &image)
+                .expect("mount memory card");
+        }
+    }
+    let script = pad_script();
+    for frame in 0..frames {
+        apply_pad(&mut sys, &script, frame);
+        let f = sys.step_frame().expect("step");
+        if let Some(dir) = &dir {
+            if (every > 0 && frame % every == 0) || frame + 1 == frames {
+                let _ = std::fs::create_dir_all(dir);
+                save_ppm(&dir.join(format!("shell_{frame:05}.ppm")), &f);
+            }
+        }
+    }
+    for slot in 0..2 {
+        if let Some(card) = sys.memory_card(slot) {
+            println!("card {slot}: dirty={}", card.dirty);
+            if let Some(dir) = &dir {
+                let _ = std::fs::write(dir.join(format!("card{}.mcr", slot + 1)), card.image());
+            }
+        }
+    }
 }

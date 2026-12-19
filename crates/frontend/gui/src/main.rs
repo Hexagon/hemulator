@@ -558,9 +558,7 @@ impl EmulatorSystem {
                     sys.set_controller(2, state);
                 }
             }
-            EmulatorSystem::PS1(_) => {
-                // PS1 controller not yet implemented
-            }
+            EmulatorSystem::PS1(_) => {} // uses set_pad
             EmulatorSystem::GameAndWatch(_) => {
                 // Game & Watch uses 16-bit controller via set_controller_16
             }
@@ -639,13 +637,10 @@ impl EmulatorSystem {
             | EmulatorSystem::MegaDrive(_)
             | EmulatorSystem::C64(_) => 2,
             EmulatorSystem::GameBoy(_) | EmulatorSystem::GBA(_) => 1,
+            EmulatorSystem::PS1(_) => 2,
             // PC uses keyboard/mouse.
-            // TODO: CHIP-8 and Game & Watch still read fixed key layouts and
-            // the PS1 core has no pad input yet (see TODO.md)
-            EmulatorSystem::PC(_)
-            | EmulatorSystem::Chip8(_)
-            | EmulatorSystem::GameAndWatch(_)
-            | EmulatorSystem::PS1(_) => 0,
+            // TODO: CHIP-8 and Game & Watch still read fixed key layouts (see TODO.md)
+            EmulatorSystem::PC(_) | EmulatorSystem::Chip8(_) | EmulatorSystem::GameAndWatch(_) => 0,
         }
     }
 
@@ -686,6 +681,52 @@ impl EmulatorSystem {
                     2 => sys.set_controller3(st),
                     3 => sys.set_controller4(st),
                     _ => {}
+                }
+            }
+            EmulatorSystem::PS1(sys) => {
+                use emu_ps1::pad::{buttons as pb, PadInput, PadKind};
+                // Port 2 gets a controller once a gamepad is assigned to it.
+                if port == 1 {
+                    sys.set_pad_kind(1, connected.then_some(PadKind::DualShock));
+                }
+                let map = [
+                    (V::Select, pb::SELECT),
+                    (V::L3, pb::L3),
+                    (V::R3, pb::R3),
+                    (V::Start, pb::START),
+                    (V::Up, pb::UP),
+                    (V::Right, pb::RIGHT),
+                    (V::Down, pb::DOWN),
+                    (V::Left, pb::LEFT),
+                    (V::L2, pb::L2),
+                    (V::R2, pb::R2),
+                    (V::L, pb::L1),
+                    (V::R, pb::R1),
+                    (V::X, pb::TRIANGLE),
+                    (V::A, pb::CIRCLE),
+                    (V::B, pb::CROSS),
+                    (V::Y, pb::SQUARE),
+                ];
+                let buttons = map
+                    .iter()
+                    .filter(|(v, _)| pad.pressed(*v))
+                    .fold(0u16, |m, (_, bit)| m | bit);
+                // -1..1 (up positive) to 00h..FFh (up = 00h)
+                let axis = |v: f32| ((v.clamp(-1.0, 1.0) + 1.0) * 127.5).round() as u8;
+                let (lx, ly) = pad.stick();
+                let (rx, ry) = pad.right_stick();
+                sys.set_pad_input(
+                    port,
+                    PadInput {
+                        buttons,
+                        left_x: axis(lx),
+                        left_y: axis(-ly),
+                        right_x: axis(rx),
+                        right_y: axis(-ry),
+                    },
+                );
+                if let Some(p) = sys.pad_mut(port) {
+                    p.set_analog_button(pad.pressed(V::Analog));
                 }
             }
             EmulatorSystem::ColecoVision(sys) => {
@@ -2505,7 +2546,63 @@ fn sync_n64_controller_pak(
     log
 }
 
-/// How often a running N64 game's Controller Pak writes are saved to disk.
+/// Insert the PS1 memory card in slot 1 from `saves/ps1/memcard1.mcr`
+/// (created formatted on first use) unless the user mounted one, and save
+/// card writes every [`N64_PAK_FLUSH_INTERVAL`] while running. Like a real
+/// card it is shared by all games. Writes are also saved by
+/// [`flush_disk_images`] on exit and before the system is replaced.
+fn sync_ps1_memory_card(
+    sys: &mut EmulatorSystem,
+    runtime_state: &mut RuntimeState,
+    last_flush: &mut Instant,
+) -> Vec<String> {
+    const CARD: &str = "memcard1";
+    let mut log = Vec::new();
+    let EmulatorSystem::PS1(ps1) = sys else {
+        return log;
+    };
+    if runtime_state.get_mount(CARD).is_none() && ps1.is_mounted(CARD) {
+        let path = GameSaves::saves_dir().join("ps1").join("memcard1.mcr");
+        let image = match fs::read(&path) {
+            Ok(data) if data.len() == emu_ps1::memcard::CARD_SIZE => data,
+            Ok(_) => {
+                log.push(format!(
+                    "Ignoring {}: not a 128 KB memory card image",
+                    path.display()
+                ));
+                return log;
+            }
+            Err(_) => {
+                let blank = emu_ps1::memcard::MemoryCard::formatted().image().to_vec();
+                let written = path
+                    .parent()
+                    .map(fs::create_dir_all)
+                    .unwrap_or(Ok(()))
+                    .and_then(|_| fs::write(&path, &blank));
+                if let Err(e) = written {
+                    log.push(format!("Failed to create {}: {}", path.display(), e));
+                }
+                blank
+            }
+        };
+        if let Err(e) = ps1.mount(CARD, &image) {
+            log.push(format!("Failed to insert memory card: {}", e));
+            return log;
+        }
+        runtime_state.set_mount(CARD.to_string(), path.to_string_lossy().into_owned());
+        log.push(format!("Memory card 1: {}", path.display()));
+        *last_flush = Instant::now();
+    }
+    if last_flush.elapsed() >= N64_PAK_FLUSH_INTERVAL {
+        *last_flush = Instant::now();
+        for id in ["memcard1", "memcard2"] {
+            log.extend(flush_disk_images(sys, runtime_state, Some(id)));
+        }
+    }
+    log
+}
+
+/// How often a running game's Controller Pak / memory card writes are saved to disk.
 const N64_PAK_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 
 fn flush_disk_images(
@@ -4725,6 +4822,11 @@ fn main() {
                         .set_error(format!("Failed to create N64 system: {}", e));
                 }
             }
+        }
+
+        // PS1: attach the shared memory card and persist card writes
+        for line in sync_ps1_memory_card(&mut sys, &mut runtime_state, &mut last_pak_flush) {
+            egui_app.tab_manager.add_log(line);
         }
 
         // N64: attach the game's Controller Pak and persist pak writes

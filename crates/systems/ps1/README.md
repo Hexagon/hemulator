@@ -5,8 +5,8 @@ This document describes the PS1 (Sony PlayStation) implementation in Hemulator.
 ## Current Status
 
 **🚧 In Development** — Basic hardware emulation is functional. The BIOS boots discs
-(CUE/BIN/ISO) and PS-X EXEs can be side-loaded; games are not playable yet (no controllers,
-no audio).
+(CUE/BIN/ISO), PS-X EXEs can be side-loaded, controllers and memory cards work; no commercial
+game has been verified yet and there is no audio.
 
 **Verified**: krom (PeterLemon) `CPUTest` suite 31/31 (all CPU and GTE tests), the in-repo
 smoke test `test_roms/ps1/test.exe`. The SCPH-1001 BIOS boots homebrew test discs (ISO 9660 with
@@ -44,6 +44,11 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
   DIV (36) latency stalling MFHI/MFLO
 - ✅ **Scheduling** — Peripherals are synchronised every 32 CPU cycles and before every I/O
   access; a frame ends when VBlank starts
+- ✅ **SIO0 controllers and memory cards** (`sio.rs`, `pad.rs`, `memcard.rs`) — JOY_* registers,
+  byte timing from JOY_BAUD/JOY_MODE, /ACK with IRQ7, slot select; digital pad (ID 5A41h) and
+  DualShock (analog mode 5A73h, config mode F3h with commands 43h-4Dh, Analog button);
+  memory cards (128 KB, Read/Write/Get ID, FLAG, checksums, formatted blank cards).
+  JaCzekanski's `input/pad` test reports every button; the BIOS memory card manager works.
 - ✅ **Interrupt Controller** — I_STAT / I_MASK registers, IRQ routing to CPU COP0
 - ✅ **Memory Bus** — 2 MB main RAM, 1 KB scratchpad, 512 KB BIOS ROM, I/O ports
 - ✅ **BIOS Loading** — Required 512 KB BIOS ROM (`bin`/`rom`)
@@ -86,7 +91,7 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
 - ⏳ **Save States** — Serialization stubs present but not implemented
 - ⏳ **MDEC** — Motion Decoder (FMV) stubbed
 - ⏳ **GPU Lines** — Polylines and Gouraud-shaded lines incomplete
-- ⏳ **Game Compatibility** — No commercial disc verified yet; controllers are not connected
+- ⏳ **Game Compatibility** — No commercial disc verified yet
 
 ## Hardware Overview
 
@@ -120,6 +125,9 @@ crates/systems/ps1/
 │   ├── lib.rs       # System trait impl, frame loop, EXE side-loading
 │   ├── bus.rs       # Memory map, I/O dispatch, DMA execution
 │   ├── cdrom.rs     # CD-ROM controller
+│   ├── sio.rs       # SIO0 port (controllers, memory cards)
+│   ├── pad.rs       # Digital pad / DualShock
+│   ├── memcard.rs   # Memory card
 │   ├── dma.rs       # DMA channel/controller registers
 │   ├── exe.rs       # PS-X EXE parser
 │   ├── irq.rs       # Interrupt controller (I_STAT/I_MASK)
@@ -256,6 +264,7 @@ See the [User Manual](https://hemulator.56k.guru/user/systems.html#ps1-sony-play
 - **PSX-SPX Memory Control / cache control**: <https://psx-spx.consoledev.net/memorycontrol/>
 - **JaCzekanski ps1-tests** (MIT, hardware logs `psx.log` and VRAM dumps): <https://github.com/JaCzekanski/ps1-tests>
 - **PSX-SPX CPU specifications** (load delay, COP0, exceptions): <https://psx-spx.consoledev.net/cpuspecifications/>
+- **PSX-SPX Controllers and Memory Cards** (SIO0 ports, pad/DualShock and card protocols): <https://psx-spx.consoledev.net/controllersandmemorycards/>
 - **PSX-SPX CD-ROM drive** (registers, commands, response timing): <https://psx-spx.consoledev.net/cdromdrive/>
 - **ECMA-130** (CD-ROM sector format, EDC/ECC) and **ECMA-119** (ISO 9660), used by `emu_core::optical`
 - **PSX-SPX PS-X EXE format**: <https://psx-spx.consoledev.net/cdromdrive/#filenameexe-general-purpose-executable>
