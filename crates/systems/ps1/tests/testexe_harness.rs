@@ -88,6 +88,31 @@ fn save_ppm(path: &Path, frame: &emu_core::types::Frame) {
     let _ = std::fs::write(path, out);
 }
 
+/// Compare our TTY output against a reference log, line by line, ignoring
+/// lines printed by the BIOS before the test starts. Returns (matching, total)
+/// over the reference lines.
+fn compare_log(reference: &str, ours: &str) -> (usize, usize) {
+    let norm = |l: &str| l.trim().to_string();
+    let ours: Vec<String> = ours.lines().map(norm).collect();
+    let refs: Vec<String> = reference
+        .lines()
+        .map(norm)
+        .filter(|l| !l.is_empty())
+        .collect();
+    // Align on the first reference line
+    let start = refs
+        .first()
+        .and_then(|first| ours.iter().position(|l| l == first))
+        .unwrap_or(0);
+    let ours: Vec<&String> = ours[start..].iter().filter(|l| !l.is_empty()).collect();
+    let same = refs
+        .iter()
+        .zip(ours.iter())
+        .filter(|(a, b)| *a == **b)
+        .count();
+    (same, refs.len())
+}
+
 #[test]
 #[ignore]
 fn testexe_harness() {
@@ -144,8 +169,21 @@ fn testexe_harness() {
         } else {
             Verdict::Unknown
         };
+        // Reference TTY log from real hardware next to the executable
+        // (JaCzekanski/ps1-tests ship one as psx.log).
+        let log_match = file
+            .parent()
+            .map(|d| d.join("psx.log"))
+            .filter(|p| p.exists())
+            .map(|p| compare_log(&std::fs::read_to_string(p).unwrap_or_default(), &tty));
         let (colour, red, green) = colour_verdict(&frame);
-        let verdict = if tty_verdict != Verdict::Unknown {
+        let verdict = if let Some((same, total)) = log_match {
+            if same == total {
+                Verdict::Pass
+            } else {
+                Verdict::Fail
+            }
+        } else if tty_verdict != Verdict::Unknown {
             tty_verdict
         } else {
             colour
@@ -155,8 +193,12 @@ fn testexe_harness() {
             Verdict::Fail => fail += 1,
             Verdict::Unknown => unknown += 1,
         }
+        let detail = match log_match {
+            Some((same, total)) => format!("psx.log lines matching: {same}/{total}"),
+            None => format!("red={red} green={green}"),
+        };
         println!(
-            "{:?} {} (red={red} green={green})",
+            "{:?} {} ({detail})",
             verdict,
             file.strip_prefix(&root).unwrap_or(file).display()
         );

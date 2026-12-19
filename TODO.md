@@ -93,7 +93,7 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 ### High
 - [ ] **CD-ROM command handling** — Only GetStat/GetID stubs; no disc data streaming or sector reads. Required for running real game discs. — `crates/systems/ps1/src/lib.rs`
 
-- [ ] **Event-driven timing** — The CPU runs one instruction per cycle and timers, GPU, CD-ROM and DMA are stepped once per scanline (DMA completes instantly). Needs a cycle scheduler, timer clock sources/sync modes, per-cycle GPU H/VBlank and DMA timing. — `crates/systems/ps1/src/lib.rs`
+- [ ] **DMA and CD-ROM timing** — DMA transfers complete at once (the CPU is stalled one cycle per word, no chopping or device request lines) and the CD-ROM controller is still clocked per scanline with fixed delays. — `crates/systems/ps1/src/bus.rs`, `crates/systems/ps1/src/cdrom.rs`
 
 ### Medium
 - [ ] **Save States** — `save_state()` / `load_state()` are stubs (return empty/no-op). Need full serialization of CPU, GPU, SPU, RAM, and DMA state. — `crates/systems/ps1/src/lib.rs`
@@ -104,7 +104,7 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 - [ ] **GPU Gouraud shading for lines** — Gouraud (per-vertex color) for line and polyline primitives uses start color only. — `crates/systems/ps1/src/gpu.rs`
 - [ ] **Textured primitive semi-transparency** — Semi-transparency for textured primitives uses the STP bit from CLUT entries which is not yet propagated correctly. — `crates/systems/ps1/src/gpu.rs`
 
-- [ ] **CPU: memory access timing and user-mode checks** — No instruction cache, RAM/BIOS wait states or MULT/DIV latency; user-mode access to kernel segments does not raise address errors; COP2 is accessible with SR.CU2 clear. — `crates/core/src/cpu_mips_r3000a.rs`
+- [ ] **CPU: remaining timing and user-mode checks** — Memory delays are fixed defaults instead of the MEMCTRL delay registers; no write queue, GTE command latency or load-use interlocks; user-mode access to kernel segments does not raise address errors; COP2 is accessible with SR.CU2 clear. — `crates/core/src/cpu_mips_r3000a.rs`, `crates/systems/ps1/src/bus.rs`
 
 ### Low
 - [ ] **Joypad/Controller input** — Controller polling via SIO is stubbed; digital pad button state not connected to the emulator input system. — `crates/systems/ps1/src/lib.rs`

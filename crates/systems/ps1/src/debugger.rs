@@ -31,7 +31,7 @@ impl Debugger for Ps1System {
                 0xA000_0000..=0xBFFF_FFFF => addr & 0x1FFF_FFFF, // KSEG1: strip bits 31-29
                 _ => addr,                                       // KUSEG or already physical
             };
-            result.push(bus.read_byte(phys));
+            result.push(bus.peek_byte(phys));
         }
 
         Some(result)

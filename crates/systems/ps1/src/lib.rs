@@ -45,29 +45,16 @@ use serde_json::Value;
 use thiserror::Error;
 
 pub use bus::Ps1Bus;
-use irq::*;
 
 // ============================================================================
 // Constants
 // ============================================================================
 
 /// CPU clock frequency: 33.8688 MHz
-#[allow(dead_code)]
 const CPU_CLOCK_HZ: u64 = 33_868_800;
 
-/// GPU dot clock (NTSC): ~53.693 MHz (not directly used, but useful reference)
-#[allow(dead_code)]
-const GPU_DOT_CLOCK_HZ: u64 = 53_693_175;
-
-/// Scanlines per frame (NTSC)
-const SCANLINES_NTSC: u32 = 263;
-/// Scanlines per frame (PAL)
-#[allow(dead_code)]
-const SCANLINES_PAL: u32 = 314;
-
-/// CPU cycles per scanline (~128.67 for NTSC 60fps)
-/// 33868800 / 60 / 263 ≈ 2148
-const CYCLES_PER_SCANLINE: u32 = 2148;
+/// Upper bound on CPU cycles in one `step_frame` (two PAL frames).
+const MAX_CYCLES_PER_FRAME: u32 = (CPU_CLOCK_HZ / 25) as u32;
 
 /// Main RAM size: 2 MB
 pub(crate) const RAM_SIZE: usize = 2 * 1024 * 1024;
@@ -204,6 +191,11 @@ impl Ps1System {
         }
     }
 
+    /// Current CPU program counter.
+    pub fn debug_pc(&self) -> u32 {
+        self.cpu.pc
+    }
+
     /// Take the text written to the debug TTY since the last call.
     pub fn take_tty_output(&mut self) -> String {
         self.bus_mut().take_tty_output()
@@ -243,109 +235,59 @@ impl System for Ps1System {
             return Err(Ps1Error::NoBios);
         }
 
-        // TODO: Replace the per-scanline stepping with an event scheduler (timer clock
-        // sources, per-cycle GPU H/VBlank, CD-ROM and DMA timing).
-        let total_scanlines = SCANLINES_NTSC;
+        // Run until the GPU starts VBlank (one video frame). The cap keeps a
+        // frame bounded if the display timing is programmed oddly.
+        let max_cycles = MAX_CYCLES_PER_FRAME;
+        let mut frame_cycles: u32 = 0;
         let mut cpu_steps: u32 = 0;
-        let mut timer_irqs: u32 = 0;
 
-        'frame: for _scanline in 0..total_scanlines {
-            // Run CPU for one scanline worth of cycles
-            let mut cycles_this_line = 0u32;
-            while cycles_this_line < CYCLES_PER_SCANLINE {
-                // Capture PC before step for instruction tracing and breakpoints
-                let pc_before = self.cpu.pc;
+        while frame_cycles < max_cycles {
+            let pc_before = self.cpu.pc;
 
-                // Check execute breakpoint before stepping; halt mid-frame so the
-                // outer loop can observe the hit via check_breakpoint().
-                if self.breakpoint_manager.should_break_execute(pc_before) {
-                    log(LogCategory::CPU, LogLevel::Debug, || {
-                        format!("PS1: Breakpoint hit at PC=0x{:08X}", pc_before)
-                    });
-                    break 'frame;
+            // Check execute breakpoint before stepping; halt mid-frame so the
+            // outer loop can observe the hit via check_breakpoint().
+            if self.breakpoint_manager.should_break_execute(pc_before) {
+                log(LogCategory::CPU, LogLevel::Debug, || {
+                    format!("PS1: Breakpoint hit at PC=0x{:08X}", pc_before)
+                });
+                break;
+            }
+
+            if self.pending_exe.is_some() && pc_before == exe::SHELL_ENTRY {
+                if let Some(exe) = self.pending_exe.take() {
+                    self.start_exe(&exe);
                 }
+                continue;
+            }
+            if matches!(pc_before & 0x1FFF_FFFF, 0xA0 | 0xB0) {
+                self.bios_hooks(pc_before);
+            }
 
-                if self.pending_exe.is_some() && pc_before == exe::SHELL_ENTRY {
-                    if let Some(exe) = self.pending_exe.take() {
-                        self.start_exe(&exe);
-                    }
-                    continue;
-                }
-                if matches!(pc_before & 0x1FFF_FFFF, 0xA0 | 0xB0) {
-                    self.bios_hooks(pc_before);
-                }
+            let mut c = self.cpu.step();
+            // Cycles the bus was held by DMA started by this instruction
+            c += std::mem::take(&mut self.cpu.memory.dma_stall);
+            cpu_steps += 1;
+            frame_cycles += c;
+            self.total_cycles += c as u64;
 
-                let c = self.cpu.step();
-                cycles_this_line += c;
-                self.total_cycles += c as u64;
-                cpu_steps += 1;
-
-                // Record instruction if tracing is enabled
-                if self.instruction_tracer.is_enabled() {
-                    if let Some(instr) = self.disassemble_instruction(pc_before) {
-                        let cpu_state = self.get_cpu_state();
-                        self.instruction_tracer.trace(instr, cpu_state);
-                    }
+            if self.instruction_tracer.is_enabled() {
+                if let Some(instr) = self.disassemble_instruction(pc_before) {
+                    let cpu_state = self.get_cpu_state();
+                    self.instruction_tracer.trace(instr, cpu_state);
                 }
             }
 
-            // Step timers
-            let timer0_irq = self.cpu.memory.timers[0].step(cycles_this_line);
-            let timer1_irq = self.cpu.memory.timers[1].step(cycles_this_line);
-            let timer2_irq = self.cpu.memory.timers[2].step(cycles_this_line);
-
-            if timer0_irq {
-                self.cpu.memory.irq.raise(IRQ_TIMER0);
-                timer_irqs += 1;
-                log(LogCategory::Interrupts, LogLevel::Debug, || {
-                    "PS1: Timer0 IRQ".to_string()
-                });
-            }
-            if timer1_irq {
-                self.cpu.memory.irq.raise(IRQ_TIMER1);
-                timer_irqs += 1;
-                log(LogCategory::Interrupts, LogLevel::Debug, || {
-                    "PS1: Timer1 IRQ".to_string()
-                });
-            }
-            if timer2_irq {
-                self.cpu.memory.irq.raise(IRQ_TIMER2);
-                timer_irqs += 1;
-                log(LogCategory::Interrupts, LogLevel::Debug, || {
-                    "PS1: Timer2 IRQ".to_string()
-                });
-            }
-
-            // Step GPU scanline
-            self.cpu.memory.gpu.step_scanline();
-
-            // Step CD-ROM controller
-            self.cpu.memory.cdrom.step();
-            // Level-triggered: always assert IRQ while CD-ROM has active interrupt
-            if (self.cpu.memory.cdrom.irq_flag & self.cpu.memory.cdrom.irq_enable) != 0 {
-                self.cpu.memory.irq.raise(IRQ_CDROM);
-            }
-
-            // VBlank interrupt
-            if self.cpu.memory.gpu.in_vblank && _scanline == 240 {
-                self.cpu.memory.irq.raise(IRQ_VBLANK);
-                log(LogCategory::Interrupts, LogLevel::Debug, || {
-                    format!("PS1: VBlank IRQ (frame={})", self.frame_index)
-                });
+            self.cpu.memory.add_cycles(c);
+            if std::mem::take(&mut self.cpu.memory.frame_done) {
+                break;
             }
         }
 
-        // Generate SPU audio samples for this frame
-        // At 44100 Hz and ~60 fps (NTSC), each frame needs ~735 stereo samples
-        const SPU_SAMPLES_PER_FRAME: usize = 735;
-        self.cpu.memory.spu.tick_samples(SPU_SAMPLES_PER_FRAME);
-
-        // Log frame statistics at trace level (every 60 frames)
         if self.frame_index.is_multiple_of(60) {
             log(LogCategory::CPU, LogLevel::Trace, || {
                 format!(
-                    "PS1 TRACE: frame={} pc=0x{:08X} steps={} cycles={} timer_irqs={}",
-                    self.frame_index, self.cpu.pc, cpu_steps, self.total_cycles, timer_irqs,
+                    "PS1 TRACE: frame={} pc=0x{:08X} steps={} cycles={}",
+                    self.frame_index, self.cpu.pc, cpu_steps, self.total_cycles,
                 )
             });
         }
@@ -729,5 +671,40 @@ mod tests {
         let px = |x: u32, y: u32| frame.pixels[(y * frame.width + x) as usize] & 0xFF_FFFF;
         assert_eq!(px(160, 112), 0x00FF00, "centre box should be green");
         assert_eq!(px(10, 10), 0x0000FF, "background should be blue");
+    }
+
+    #[test]
+    fn test_ps1_frame_timing_ntsc() {
+        // BIOS: infinite loop. One step_frame ends at VBlank start; the
+        // distance between two VBlanks is one NTSC field: 263 lines of 3413
+        // video clocks at 11/7 of the CPU clock.
+        let mut bios = vec![0u8; 512 * 1024];
+        write_le32(&mut bios, 0, encode_j(2, 0xBFC00000 >> 2));
+        let mut sys = Ps1System::new();
+        sys.bus_mut().load_bios(&bios).unwrap();
+        sys.step_frame().unwrap();
+        let start = sys.get_total_cycles();
+        sys.step_frame().unwrap();
+        let frame = sys.get_total_cycles() - start;
+        let expected = 263 * 3413 * 7 / 11;
+        assert!(
+            frame.abs_diff(expected) <= bus::SYNC_INTERVAL as u64 + 4,
+            "frame = {frame} cycles, expected about {expected}"
+        );
+        assert_ne!(sys.bus().irq.status & crate::irq::IRQ_VBLANK, 0);
+    }
+
+    #[test]
+    fn test_ps1_timer1_counts_hblanks_per_frame() {
+        let mut bios = vec![0u8; 512 * 1024];
+        write_le32(&mut bios, 0, encode_j(2, 0xBFC00000 >> 2));
+        let mut sys = Ps1System::new();
+        sys.bus_mut().load_bios(&bios).unwrap();
+        sys.step_frame().unwrap();
+        // Timer 1 clocked by HBlank
+        sys.bus_mut().timers.write(0x14, 1 << 8);
+        sys.step_frame().unwrap();
+        let lines = sys.bus_mut().timers.read(0x10);
+        assert!((262..=264).contains(&lines), "hblanks per frame = {lines}");
     }
 }

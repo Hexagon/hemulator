@@ -25,10 +25,35 @@
 //! - nocash PSX specifications (https://problemkaputt.de/psx-spx.htm)
 
 /// Memory interface for the R3000A CPU.
+///
+/// Reads take `&mut self` because many devices have read side effects
+/// (FIFOs, acknowledge-on-read flags). Debuggers use [`MemoryR3000A::peek_byte`].
 pub trait MemoryR3000A {
-    fn read_byte(&self, addr: u32) -> u8;
-    fn read_halfword(&self, addr: u32) -> u16;
-    fn read_word(&self, addr: u32) -> u32;
+    fn read_byte(&mut self, addr: u32) -> u8;
+    fn read_halfword(&mut self, addr: u32) -> u16;
+    fn read_word(&mut self, addr: u32) -> u32;
+    /// Read a byte without side effects (for debuggers). Defaults to 0.
+    fn peek_byte(&self, _addr: u32) -> u8 {
+        0
+    }
+
+    /// CPU cycles for an instruction fetch of one word from physical address
+    /// `phys` that does not come from the instruction cache. Default: 1.
+    fn fetch_cycles(&self, _phys: u32) -> u32 {
+        1
+    }
+
+    /// Extra CPU cycles a data load of `width` bytes from `phys` stalls the
+    /// pipeline. Default: 0.
+    fn load_cycles(&self, _phys: u32, _width: u32) -> u32 {
+        0
+    }
+
+    /// Whether the instruction cache is enabled (PS1: cache control register
+    /// bit 11). Default: false (every fetch goes to memory).
+    fn icache_enabled(&self) -> bool {
+        false
+    }
     fn write_byte(&mut self, addr: u32, val: u8);
     fn write_halfword(&mut self, addr: u32, val: u16);
     fn write_word(&mut self, addr: u32, val: u32);
@@ -978,6 +1003,63 @@ impl GteRegisters {
 // MIPS R3000A CPU
 // ============================================================================
 
+/// R3000A instruction cache: 4 KB direct mapped, 256 lines of four words.
+///
+/// Only tags and valid bits are kept (the data always comes from memory);
+/// the cache decides how long a fetch takes. A miss fills the line from the
+/// requested word to the end of the line. Stores with SR.IsC set go to the
+/// cache instead of memory and invalidate the addressed line (this is how
+/// the BIOS flushes the cache).
+#[derive(Clone)]
+pub struct ICache {
+    /// Per line: tag (physical address bits 31..12) or `u32::MAX` if never filled.
+    tags: [u32; 256],
+    /// Per line: valid bit for each of the four words.
+    valid: [u8; 256],
+}
+
+impl Default for ICache {
+    fn default() -> Self {
+        Self {
+            tags: [u32::MAX; 256],
+            valid: [0; 256],
+        }
+    }
+}
+
+impl ICache {
+    fn line(addr: u32) -> usize {
+        ((addr >> 4) & 0xFF) as usize
+    }
+
+    /// Look up `phys`; on a miss the line is filled. Returns the number of
+    /// words fetched from memory (0 on a hit).
+    fn access(&mut self, phys: u32) -> u32 {
+        let line = Self::line(phys);
+        let tag = phys >> 12;
+        let word = (phys >> 2) & 3;
+        if self.tags[line] == tag && self.valid[line] & (1 << word) != 0 {
+            return 0;
+        }
+        if self.tags[line] != tag {
+            self.tags[line] = tag;
+            self.valid[line] = 0;
+        }
+        // Fill from the requested word to the end of the line
+        self.valid[line] |= 0xF & !((1u8 << word) - 1);
+        4 - word
+    }
+
+    /// Invalidate the line holding `addr` (isolated-cache store).
+    fn invalidate(&mut self, addr: u32) {
+        self.valid[Self::line(addr)] = 0;
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// MIPS R3000A CPU for PlayStation 1.
 pub struct CpuR3000A<M: MemoryR3000A> {
     /// General Purpose Registers (32 × 32-bit). R0 is always zero.
@@ -1006,6 +1088,12 @@ pub struct CpuR3000A<M: MemoryR3000A> {
     pending_load: (usize, u32),
     /// Register written by the current instruction (0 = none)
     written_reg: usize,
+    /// Instruction cache (timing)
+    pub icache: ICache,
+    /// Extra cycles accumulated by the current instruction (memory wait states)
+    stall: u32,
+    /// Cycle count at which a running MULT/DIV result becomes available
+    muldiv_ready: u64,
 }
 
 impl<M: MemoryR3000A> CpuR3000A<M> {
@@ -1025,6 +1113,9 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             load_delay: (0, 0), // No pending load (reg 0 = zero, discarded)
             pending_load: (0, 0),
             written_reg: 0,
+            icache: ICache::default(),
+            stall: 0,
+            muldiv_ready: 0,
         };
 
         // PRId: R3000A processor identification
@@ -1051,6 +1142,9 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
         self.load_delay = (0, 0);
         self.pending_load = (0, 0);
         self.written_reg = 0;
+        self.icache.reset();
+        self.stall = 0;
+        self.muldiv_ready = 0;
     }
 
     /// Continue execution at `addr` (used to start side-loaded programs).
@@ -1140,24 +1234,77 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
         }
     }
 
-    fn load8(&self, addr: u32) -> u8 {
+    fn load8(&mut self, addr: u32) -> u8 {
         let phys = self.translate_addr(addr);
+        self.stall += self.memory.load_cycles(phys, 1);
         self.memory.read_byte(phys)
     }
 
-    fn load16(&self, addr: u32) -> u16 {
+    fn load16(&mut self, addr: u32) -> u16 {
         let phys = self.translate_addr(addr);
+        self.stall += self.memory.load_cycles(phys, 2);
         self.memory.read_halfword(phys)
     }
 
-    fn load32(&self, addr: u32) -> u32 {
+    fn load32(&mut self, addr: u32) -> u32 {
         let phys = self.translate_addr(addr);
+        self.stall += self.memory.load_cycles(phys, 4);
         self.memory.read_word(phys)
     }
 
-    fn store8(&mut self, addr: u32, val: u8) {
-        // If cache is isolated, writes go to cache only (ignored for now)
+    /// Fetch the instruction word at `pc`, charging cache/memory time.
+    fn fetch(&mut self, pc: u32) -> u32 {
+        let phys = self.translate_addr(pc);
+        // KUSEG and KSEG0 are cached, KSEG1 is not
+        let cached = pc < 0xA000_0000 && self.memory.icache_enabled();
+        if cached {
+            let words = self.icache.access(phys);
+            if words > 0 {
+                // Line fill: first word at memory speed, the rest one cycle each
+                self.stall += self.memory.fetch_cycles(phys) + words - 1;
+            }
+        } else {
+            self.stall += self.memory.fetch_cycles(phys).saturating_sub(1);
+        }
+        self.memory.read_word(phys)
+    }
+
+    /// Stall until a running MULT/DIV has finished.
+    fn wait_muldiv(&mut self) {
+        let now = self.cycles + self.stall as u64 + 1;
+        if self.muldiv_ready > now {
+            self.stall += (self.muldiv_ready - now) as u32;
+        }
+    }
+
+    /// Start a MULT/DIV that takes `latency` cycles.
+    fn start_muldiv(&mut self, latency: u32) {
+        self.muldiv_ready = self.cycles + self.stall as u64 + 1 + latency as u64;
+    }
+
+    /// MULT latency depends on the magnitude of the first operand.
+    fn mult_latency(rs: u32, signed: bool) -> u32 {
+        let v = if signed && (rs as i32) < 0 { !rs } else { rs };
+        if v < 0x800 {
+            6
+        } else if v < 0x10_0000 {
+            9
+        } else {
+            13
+        }
+    }
+
+    /// A store with the cache isolated goes to the instruction cache only.
+    fn isolated_store(&mut self, addr: u32) -> bool {
         if self.cop0[COP0_SR] & SR_ISC != 0 {
+            self.icache.invalidate(self.translate_addr(addr));
+            return true;
+        }
+        false
+    }
+
+    fn store8(&mut self, addr: u32, val: u8) {
+        if self.isolated_store(addr) {
             return;
         }
         let phys = self.translate_addr(addr);
@@ -1165,7 +1312,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
     }
 
     fn store16(&mut self, addr: u32, val: u16) {
-        if self.cop0[COP0_SR] & SR_ISC != 0 {
+        if self.isolated_store(addr) {
             return;
         }
         let phys = self.translate_addr(addr);
@@ -1173,7 +1320,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
     }
 
     fn store32(&mut self, addr: u32, val: u32) {
-        if self.cop0[COP0_SR] & SR_ISC != 0 {
+        if self.isolated_store(addr) {
             return;
         }
         let phys = self.translate_addr(addr);
@@ -1263,7 +1410,8 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
         }
 
         // Fetch instruction
-        let instruction = self.load32(self.pc);
+        self.stall = 0;
+        let instruction = self.fetch(self.pc);
 
         // Advance PC (delay slot handling)
         let current_pc = self.pc;
@@ -1336,18 +1484,21 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
                     self.exception(EXCODE_BP);
                 }
                 FUNCT_MFHI => {
+                    self.wait_muldiv();
                     self.set_reg(rd, self.hi);
                 }
                 FUNCT_MTHI => {
                     self.hi = self.reg(rs);
                 }
                 FUNCT_MFLO => {
+                    self.wait_muldiv();
                     self.set_reg(rd, self.lo);
                 }
                 FUNCT_MTLO => {
                     self.lo = self.reg(rs);
                 }
                 FUNCT_MULT => {
+                    self.start_muldiv(Self::mult_latency(self.reg(rs), true));
                     let a = self.reg(rs) as i32 as i64;
                     let b = self.reg(rt) as i32 as i64;
                     let result = a * b;
@@ -1355,6 +1506,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
                     self.hi = (result >> 32) as u32;
                 }
                 FUNCT_MULTU => {
+                    self.start_muldiv(Self::mult_latency(self.reg(rs), false));
                     let a = self.reg(rs) as u64;
                     let b = self.reg(rt) as u64;
                     let result = a * b;
@@ -1362,6 +1514,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
                     self.hi = (result >> 32) as u32;
                 }
                 FUNCT_DIV => {
+                    self.start_muldiv(36);
                     let n = self.reg(rs) as i32;
                     let d = self.reg(rt) as i32;
                     if d == 0 {
@@ -1378,6 +1531,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
                     }
                 }
                 FUNCT_DIVU => {
+                    self.start_muldiv(36);
                     let n = self.reg(rs);
                     let d = self.reg(rt);
                     // Division by zero: LO = 0xFFFFFFFF, HI = dividend
@@ -1801,9 +1955,11 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
 
         self.retire_pending_load();
 
-        // TODO: Model instruction cache, memory wait states and MULT/DIV latency.
-        self.cycles += 1;
-        1
+        // TODO: Model the data cache-less write queue, GTE command latency and
+        // load-use interlocks; memory delays come from MemoryR3000A.
+        let cycles = 1 + self.stall;
+        self.cycles += cycles as u64;
+        cycles
     }
 }
 
@@ -1829,19 +1985,19 @@ mod tests {
     }
 
     impl MemoryR3000A for TestMemory {
-        fn read_byte(&self, addr: u32) -> u8 {
+        fn read_byte(&mut self, addr: u32) -> u8 {
             let addr = (addr & 0x1FFF_FFFF) as usize % self.data.len();
             self.data.get(addr).copied().unwrap_or(0)
         }
 
-        fn read_halfword(&self, addr: u32) -> u16 {
+        fn read_halfword(&mut self, addr: u32) -> u16 {
             let addr = (addr & 0x1FFF_FFFF) as usize % self.data.len();
             let lo = self.data.get(addr).copied().unwrap_or(0) as u16;
             let hi = self.data.get(addr + 1).copied().unwrap_or(0) as u16;
             lo | (hi << 8)
         }
 
-        fn read_word(&self, addr: u32) -> u32 {
+        fn read_word(&mut self, addr: u32) -> u32 {
             let addr = (addr & 0x1FFF_FFFF) as usize % self.data.len();
             let b0 = self.data.get(addr).copied().unwrap_or(0) as u32;
             let b1 = self.data.get(addr + 1).copied().unwrap_or(0) as u32;
@@ -2470,5 +2626,33 @@ mod tests {
         assert_eq!((cpu.cop0[COP0_CAUSE] & CAUSE_EXCODE_MASK) >> 2, EXCODE_ADEL);
         assert_eq!(cpu.cop0[COP0_BADVADDR], 0x1002);
         assert_eq!(cpu.pc, 0x8000_0080);
+    }
+
+    #[test]
+    fn icache_line_fill_and_hits() {
+        let mut c = ICache::default();
+        assert_eq!(c.access(0x1004), 3, "miss at word 1 fills words 1-3");
+        assert_eq!(c.access(0x1008), 0);
+        assert_eq!(
+            c.access(0x1000),
+            4,
+            "word 0 was not filled: refill from word 0"
+        );
+        assert_eq!(c.access(0x2000), 4, "same line, different tag");
+        c.invalidate(0x2000);
+        assert_eq!(c.access(0x2004), 3);
+    }
+
+    #[test]
+    fn mflo_waits_for_div() {
+        let mut cpu = make_cpu();
+        write_instr(&mut cpu.memory, 0x1000, encode_i(ADDIU, 0, 1, 100));
+        write_instr(&mut cpu.memory, 0x1004, encode_i(ADDIU, 0, 2, 7));
+        write_instr(&mut cpu.memory, 0x1008, 0x0022_001A); // div r1, r2
+        write_instr(&mut cpu.memory, 0x100C, 0x0000_1812); // mflo r3
+        cpu.jump_to(0x1000);
+        let total: u32 = (0..4).map(|_| cpu.step()).sum();
+        assert_eq!(cpu.gpr[3], 14);
+        assert!(total >= 36, "DIV latency must stall MFLO (took {total})");
     }
 }
