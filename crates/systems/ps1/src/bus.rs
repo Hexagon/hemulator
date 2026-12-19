@@ -240,6 +240,10 @@ impl Ps1Bus {
         self.dma.run.now += cycles as u64;
         self.service_dma();
 
+        if self.mdec.advance(cycles) && self.mdec_dma.iter().any(Option::is_some) {
+            self.service_mdec_dma();
+        }
+
         self.cdrom.advance(cycles);
         if self.cdrom.update_irq() {
             self.irq.raise(IRQ_CDROM);
@@ -549,10 +553,14 @@ impl Ps1Bus {
             if let Some((addr, left)) = self.mdec_dma[1] {
                 let mut addr = addr;
                 let mut left = left;
+                // `addr` is the start of the current macroblock; DMA1 places
+                // each word at its offset in the 16x16 bitmap.
                 while left > 0 && self.mdec.output_words() > 0 {
                     let w = self.mdec.dma_read();
-                    self.set_ram_word(addr, w);
-                    addr = addr.wrapping_add(4) & 0x1F_FFFC;
+                    self.set_ram_word(addr.wrapping_add(w.offset * 4) & 0x1F_FFFC, w.data);
+                    if let Some(mb_words) = w.mb_end {
+                        addr = addr.wrapping_add(mb_words * 4) & 0x1F_FFFC;
+                    }
                     left -= 1;
                     moved = true;
                     self.dma_stall += 1;
