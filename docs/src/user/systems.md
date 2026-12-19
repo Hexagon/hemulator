@@ -663,7 +663,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
   - Unaligned memory access (LWL/LWR/SWL/SWR)
 - **GPU** with 1MB VRAM (1024×512, 16-bit pixels)
   - Software rasterizer that matches real-hardware VRAM dumps pixel for pixel (JaCzekanski gpu tests): flat/Gouraud/textured triangles and quads with the hardware fill rule and fixed-point interpolation, rectangles with texture flip, lines and polylines with the hardware stepping
-  - Textures: 4/8/15-bit, CLUTs, texture window, raw and modulated texturing, texel STP bit
+  - Textures: 4/8/15-bit, CLUTs with the CLUT cache, texture window, raw and modulated texturing, texel STP bit
   - Dithering as on hardware (Gouraud and texture-blended polygons, all lines; never rectangles)
   - VRAM transfers: CPU↔VRAM (honours mask bits), VRAM↔VRAM (line-buffered like hardware)
   - GP1 display control: resolution (256-640), interlace, PAL/NTSC, 24-bit color
@@ -715,7 +715,7 @@ hemu test_roms/ps1/test.exe
 - **CD-ROM**: seek time is approximate; no multi-session or subchannel data beyond Q
 - **Timing**: DMA and GPU timings are fitted averages; the CPU is fully stalled during DMA bursts (hardware keeps running from cache); memory delays are fixed defaults, not taken from the memory control registers
 - **Controllers**: no multitap, mouse or light guns; DualShock rumble is not passed to the gamepad
-- **GPU**: the CLUT cache is not modelled
+- **GPU**: the texture cache is not modelled (the CLUT cache is)
 - **MDEC**: decode time per block is an estimate; IDCT rounding differs from hardware by one step for some samples
 
 For more technical information, see [crates/systems/ps1/](../../../crates/systems/ps1/).
