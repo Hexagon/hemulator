@@ -663,7 +663,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
   - Unaligned memory access (LWL/LWR/SWL/SWR)
 - **GPU** with 1MB VRAM (1024×512, 16-bit pixels)
   - Software rasterizer that matches real-hardware VRAM dumps pixel for pixel (JaCzekanski gpu tests): flat/Gouraud/textured triangles and quads with the hardware fill rule and fixed-point interpolation, rectangles with texture flip, lines and polylines with the hardware stepping
-  - Textures: 4/8/15-bit, CLUTs, texture window, raw and modulated texturing, texel STP bit
+  - Textures: 4/8/15-bit, CLUTs with the CLUT cache, texture window, raw and modulated texturing, texel STP bit
   - Dithering as on hardware (Gouraud and texture-blended polygons, all lines; never rectangles)
   - VRAM transfers: CPU↔VRAM (honours mask bits), VRAM↔VRAM (line-buffered like hardware)
   - GP1 display control: resolution (256-640), interlace, PAL/NTSC, 24-bit color
@@ -680,7 +680,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - **CPU timing**: 4 KB instruction cache, RAM/BIOS/I/O access delays, 4-entry write queue, MULT/DIV latency
 - **Interrupt Controller** (I_STAT/I_MASK) with VBlank, timer, DMA, CD-ROM IRQs
 - **SPU**: 24 ADPCM voices with Gaussian interpolation, ADSR envelopes, volume sweeps, pitch modulation, noise, reverb (22.05 kHz with the hardware FIR resampler), capture buffers, IRQ address, manual/DMA transfers and the CD audio input
-- **MDEC** movie decoder: run-length decoding, quant/scale tables, IDCT, 4/8-bit mono and 15/24-bit colour output, DMA0/DMA1 paced by the MDEC's data requests (either order), 16x16 macroblock re-ordering on DMA1; output matches real-hardware dumps (4-bit exact, 8/15-bit within one step)
+- **MDEC** movie decoder: run-length decoding, quant/scale tables, IDCT, 4/8-bit mono and 15/24-bit colour output, input/output FIFOs and decode time, DMA0/DMA1 paced by the MDEC's data requests (either order), 16x16 macroblock re-ordering on DMA1; output matches real-hardware dumps (4-bit exact, 8/15-bit within one step)
 - **CD audio**: CD-DA playback and XA-ADPCM (4/8-bit, mono/stereo, 37.8/18.9 kHz, zigzag resampling to 44.1 kHz) through the CD volume matrix, Mute/Demute and ADPCM mute
 - **Controllers and memory cards** (SIO0): digital pad and DualShock (digital and analog mode, configuration commands, Analog button), two memory card slots with Read/Write/Get ID, byte timing from the baud rate and /ACK interrupts
 - **CD-ROM** controller: all retail commands (Setloc, ReadN/ReadS, SeekL/P, Play with reports and auto-pause, Pause/Stop/Init, GetlocL/P, GetTN/TD, GetID with region, Test, ReadTOC...), INT1-INT5 sequencing with an interrupt queue, single/double speed (75/150 sectors/s), 2048/2340-byte sector modes, XA filter; disc images are read lazily through the shared `emu_core::optical` module (also usable by the PC CD-ROM)
@@ -715,8 +715,8 @@ hemu test_roms/ps1/test.exe
 - **CD-ROM**: seek time is approximate; no multi-session or subchannel data beyond Q
 - **Timing**: DMA and GPU timings are fitted averages; the CPU is fully stalled during DMA bursts (hardware keeps running from cache); memory delays are fixed defaults, not taken from the memory control registers
 - **Controllers**: no multitap, mouse or light guns; DualShock rumble is not passed to the gamepad
-- **GPU**: the CLUT cache is not modelled
-- **MDEC**: decoding is instant (no FIFO sizes or decode timing); IDCT rounding differs from hardware by one step for some samples
+- **GPU**: the texture cache is not modelled (the CLUT cache is)
+- **MDEC**: decode time per block is an estimate; IDCT rounding differs from hardware by one step for some samples
 
 For more technical information, see [crates/systems/ps1/](../../../crates/systems/ps1/).
 

@@ -26,6 +26,8 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
     quads split as (v0,v1,v2)+(v1,v2,v3)
   - Textured primitives with 4-bit, 8-bit, and 15-bit texture modes, texture window,
     raw/modulated texturing
+  - CLUT cache: palettes are cached between primitives and reloaded only for a new CLUT
+    position or when more entries are needed; GP0(01h) and GP1(00h/01h) clear it
   - Semi-transparency blending (4 modes); texel STP bit controls per-pixel transparency
   - Rectangles with texture flip (GP0(E1h) bits 12/13)
   - Lines and polylines (flat and Gouraud) with the hardware step algorithm
@@ -87,7 +89,9 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
 - ✅ **SPU** — 24 ADPCM voices, Gaussian interpolation, ADSR and volume sweeps, pitch
   modulation, noise, reverb, capture buffers, IRQ, FIFO/DMA transfers, CD audio input
 - ✅ **MDEC** — macroblock decoder (`mdec.rs`): RLE, quant/scale tables, IDCT, 4/8/15/24-bit
-  output, DMA0/DMA1 driven by the MDEC data requests, DMA1 16x16 re-ordering; verified
+  output, 32-word input FIFO handed to the decoder when full, per-block output FIFO with
+  pipeline stalls and decode time (status flags follow JaCzekanski mdec/step-by-step-log),
+  DMA0/DMA1 driven by the MDEC data requests, DMA1 16x16 re-ordering; verified
   against JaCzekanski mdec tests (4-bit exact, 8/15-bit within one step, frame and movie)
 - ✅ **CD audio** — CD-DA and XA-ADPCM (`xa.rs`: 4/8-bit, mono/stereo, 37.8/18.9 kHz,
   25-point zigzag resampling) through the CD volume matrix and mute bits
@@ -111,7 +115,7 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
 
 ### What's Missing
 
-- ⏳ **GPU CLUT cache** — not modelled
+- ⏳ **GPU texture cache** — the 2 KB texture cache is not modelled (the CLUT cache is)
 - ⏳ **Game Compatibility** — No commercial disc verified yet
 
 ## Hardware Overview
@@ -247,7 +251,7 @@ Open the **Inspector** dock (View → Inspector) when a PS1 game is loaded to se
 ## Known Limitations
 
 - **Audio gaps** — XA emphasis and the CD "sound map" (ADPCM from RAM) are not implemented
-- **MDEC timing** — decoding is instant; FIFO sizes and decode time are not modelled
+- **MDEC details** — decode time per block is an estimate (no hardware measurement); IDCT rounding differs by one step for some samples
 
 See the [User Manual](https://hemulator.56k.guru/user/systems.html#ps1-sony-playstation) for user-facing notes.
 
