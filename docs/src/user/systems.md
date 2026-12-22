@@ -6,7 +6,7 @@ nav_order: 5
 
 # Supported Systems
 
-This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 5200 and SG-1000 emulation are fully working**; GBA, SNES and ColecoVision are functional. Other systems are in various stages of development.
+This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 5200 and SG-1000 emulation are fully working**; GBA, SNES, ColecoVision and PC/DOS are functional. Other systems are in various stages of development.
 
 *Status last reviewed: December 22, 2026.*
 
@@ -26,9 +26,9 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves); picture and sound checked against MAME | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
-| **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; n64-systemtest 3721/3721; Donkey Kong 64 intro and menus | Full speed, game compatibility, Rumble/Transfer Pak | Development/testing |
+| **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; CPU/RSP JIT; n64-systemtest 3721/3721; Donkey Kong 64 intro, level demos, menus and opening story | Save states, cartridge saves on disk, full speed in heavy scenes, game compatibility, Rumble/Transfer Pak | Development/testing |
 | **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D, hardware-exact rasterization), DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading | Game compatibility | Development/testing |
-| **PC/DOS** | 🚧 In Development | 8086–80386 CPU (protected mode, paging), CGA/EGA/VGA, serial mouse, floppy controller; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound, ATA controller | Running DOS, Windows 3.1, early Linux |
+| **PC/DOS** | ✅ Functional | 8086–80386 CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, PC speaker tones, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound cards, ATA controller | Running DOS, Windows 3.1, Windows 95, early Linux |
 
 ## Emulation Methods
 
@@ -595,19 +595,19 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 
 ### N64 (Nintendo 64)
 
-**Status**: 🚧 In Development (CPU, RSP and RDP low-level emulated; Donkey Kong 64 runs its intro and menus with working controls, gameplay not yet verified)  
-**Coverage**: Passes n64-systemtest completely (3721/3721); Donkey Kong 64 plays its intro with picture and sound at roughly 80 fps (headless release build, 4-core host) and responds to the controller: Start skips the intro, the title screen leads to the main menu and file select (stick and buttons verified)
+**Status**: 🚧 In Development (CPU, RSP and RDP low-level emulated; Donkey Kong 64 starts a new game with working controls, playing through a level not yet verified)  
+**Coverage**: Passes n64-systemtest completely (3721/3721). Donkey Kong 64 plays its intro with picture and sound, runs its 3D level demos and responds to the controller: Start skips the intro, and the title screen leads to the main menu, file select and a new game, whose opening story plays. No other commercial game has been tested
 
 **ROM Format**: Z64/N64/V64 (.z64, .n64, .v64 files) - automatically detected with byte-order conversion
 
 **Features**:
-- VR4300 CPU with TLB, caches and FPU
+- VR4300 CPU with TLB, caches and FPU; hot code is recompiled to native code (JIT) on x86-64 and AArch64
 - Memory bus (8MB RDRAM with Expansion Pak + PIF + SP memory + RDP/VI registers)
 - **PIF (Peripheral Interface)** - joybus like hardware: the command list is latched on SI write and run on every SI read (libultra only reads after the first setup), empty ports answer "no device"
   - 4 controller ports; port 1 always connected, ports 2-4 when a gamepad is assigned
   - All 14 buttons plus the analog stick (proportional from a gamepad, octagonal ±85 range)
 - **RSP (Reality Signal Processor)** - Low-level emulation
-  - Scalar + vector unit interpreter running the game's own microcode (graphics and audio)
+  - Scalar + vector unit running the game's own microcode (graphics and audio); scalar code is recompiled to native code (JIT) on x86-64 and AArch64
   - SP DMA, semaphore, signal bits, pipeline timing model
 - **RDP (Reality Display Processor)** - pixel-accurate software rasterizer (no GPU needed)
   - Triangles, rectangles, textures (all formats, TLUT, filtering, LOD), combiner, blender, anti-aliasing, Z buffer
@@ -615,27 +615,22 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
   - Rasterizes on worker threads (identical output); `HEMU_N64_RDP_THREADS=0` keeps it on the emulation thread
 - VI (Video Interface) with display configuration registers
 - ROM loading with automatic byte-order detection and conversion
-- Save states (F5/F6)
-- Resolution: 320x240 pixels (configurable)
+- Output: 640x480 picture, scaled by the VI from the game's framebuffer (usually 320x240)
 
 **Controller Mapping**: Keyboard: arrows = analog stick, T/F/G/H = D-pad, Z = A, X = B, A = Z trigger, Q/W = L/R, I/J/K/L = C buttons, Enter = Start. Gamepad: left stick = analog stick, A = A, X = B, LT/B = Z, LB/RB = L/R, right stick/Y = C buttons. Change it in View → Input Configuration (see [Controls](controls.md)).
 
 **Known Limitations**:
 - **Graphics**: The RDP is low-level and pixel-accurate; remaining gaps are minor (1-cycle LOD fraction, chroma key, unsupported TMEM load combinations). VI output filters (anti-alias, divot, dither, gamma) are not applied.
-- **Speed**: CPU and RSP are interpreters (the RDP rasterizes on worker threads); Donkey Kong 64's intro runs at ~80 fps headless on a 4-core host, slower hosts and heavier scenes can drop below full speed
+- **Speed**: CPU and RSP are recompiled to native code on x86-64 and AArch64 (interpreters elsewhere), and the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 30 fps, so heavy scenes run below full speed
 - **RSP**: Low-level emulation (scalar + vector unit, SP DMA, DPC command interface)
   - Runs game microcode directly; passes the RSP/SP part of n64-systemtest
   - Single-step mode not implemented
 - **Audio**: Audio Interface modelled after hardware (DMA FIFO, DAC timing); audio microcode runs on the RSP (verified with Donkey Kong 64)
-- **Save System**: EEPROM, SRAM, Flash RAM and Controller Pak (controller 1). Controller Pak saves are stored per game in `saves/<rom hash>/controller_pak1.mpk`; a `.mpk` file can also be mounted in the Controller Pak slot. No Rumble Pak or Transfer Pak
+- **Save states**: Not working yet. Only the CPU registers are stored, so loading a state does not restore the game
+- **Save System**: EEPROM, SRAM, Flash RAM and Controller Pak (controller 1) are emulated. Only the Controller Pak is written to disk: saves on the cartridge (EEPROM/SRAM/Flash RAM) are lost when the game is closed. Controller Pak saves are stored per game in `saves/<rom hash>/controller_pak1.mpk`; a `.mpk` file can also be mounted in the Controller Pak slot. No Rumble Pak or Transfer Pak
 - **Input**: Standard controller with all buttons and analog stick; Rumble Pak and Transfer Pak not emulated
-- **Memory**: TLB and RDRAM/RI modelled; caches not cycle-accurate
-- **Timing**: Frame-based implementation (50,000 cycles/frame vs hardware's 1,562,500) - not cycle-accurate
-- **CPU Edge Cases**: 
-  - Overflow traps not implemented (uses wrapping arithmetic)
-  - Memory alignment not validated (assumes proper alignment)
-  - Cache is direct-mapped only (no full coherency)
-- **Status**: CPU (VR4300), RSP and RDP are low-level emulated and pass all of n64-systemtest (except the separate CPU timing builds). Donkey Kong 64 plays its intro (logos and the DK Rap) with sound.
+- **Timing**: The CPU runs the full 1,562,500 cycles per frame, but is stepped per video line; the RCP is not cycle-accurate
+- **CPU**: Overflow, alignment and TLB exceptions behave like hardware; cache miss penalties are not counted, and the separate timing builds of n64-systemtest still fail a few tests
 
 ### PS1 (Sony PlayStation)
 
@@ -717,8 +712,8 @@ For more technical information, see [crates/systems/ps1/](../../../crates/system
 
 ### PC/DOS (IBM PC/XT)
 
-**Status**: 🚧 In Development  
-**Coverage**: MS-DOS 6.22 (installs and boots from hard disk), FreeDOS, EMM386 (EMS and upper memory), Windows 3.1 in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, Program Manager and full-screen MS-DOS Prompt), Small Linux 0.8.1 (boots to a shell) and Windows 95 OSR2 (Setup from a hard-disk copy of the WIN95 folder, first-run configuration and the desktop). Not yet: x87 FPU, sound, ATA/IDE controller
+**Status**: ✅ Functional (DOS and Windows run; no FPU or sound card)  
+**Coverage**: MS-DOS 6.22 (installs and boots from hard disk), FreeDOS, EMM386 (EMS and upper memory), Windows 3.1 in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, Program Manager and full-screen MS-DOS Prompt), Small Linux 0.8.1 (boots to a shell) and Windows 95 OSR2 (Setup from a hard-disk copy of the WIN95 folder, first-run configuration and the desktop). Swedish å/ä/ö verified with FreeDOS KEYB. Not yet: x87 FPU, sound cards, ATA/IDE controller. DOS games have not been tested systematically
 
 **File Formats**: 
 - Executable: COM/EXE (.com, .exe files)
@@ -731,6 +726,7 @@ For more technical information, see [crates/systems/ps1/](../../../crates/system
   - **8086/8088**: All base instructions (MOV, arithmetic, logical, control flow, stack, flags)
   - **80186/80188**: PUSHA/POPA, BOUND, PUSH immediate, IMUL immediate, INS/OUTS, ENTER/LEAVE
   - **80286/80386**: Protected mode (descriptor tables, protection checks, interrupt/call gates, privilege levels, exceptions, task switching), 32-bit segments, paging and virtual-8086 mode (EMM386 works)
+  - **486/Pentium models**: Selectable; the 386 core with a higher clock and the main added integer instructions, but no FPU
   - **80386**: Full 32-bit register support with operand size override (0x66 prefix)
     - **32-bit Registers**: EAX, EBX, ECX, EDX, ESI, EDI, EBP, ESP, EIP, EFLAGS
     - **32-bit Addressing**: SIB (Scale-Index-Base) byte support for complex addressing modes
@@ -808,7 +804,7 @@ Example configuration file:
 **Configuration Options**:
 
 - **`cpu_model`** (optional, default: "Intel8086")
-  - Valid values: `"Intel8086"`, `"Intel8088"`, `"Intel80186"`, `"Intel80188"`, `"Intel80286"`, `"Intel80386"`
+  - Valid values: `"Intel8086"`, `"Intel8088"`, `"Intel80186"`, `"Intel80188"`, `"Intel80286"`, `"Intel80386"`, `"Intel80486"`, `"Intel80486SX"`, `"Intel80486DX2"`, `"Intel80486SX2"`, `"Intel80486DX4"`, `"IntelPentium"`, `"IntelPentiumMMX"` (Windows 95 needs at least `"Intel80386"`)
   - Controls which CPU instruction set is available
   - Intel8086/8088: Original IBM PC/XT instruction set
   - Intel80186/80188: Adds PUSHA/POPA, BOUND, IMUL immediate, etc.
@@ -981,7 +977,7 @@ There are two ways to mount disk images and BIOS:
 - **Input**: Keyboard through the 8042 and the AT BIOS handler (see INT 09h/16h above)
   - Mouse: a Microsoft serial mouse on COM1 (and the built-in INT 33h driver). Click the screen to capture the mouse, Ctrl+F10 releases it
   - No parallel port emulation
-- **No audio**: PC speaker tone generation not connected (PIT channel 2 tracks frequency but audio output not implemented)
+- **Audio**: PC speaker tones only (a square wave at the PIT channel 2 frequency, updated once per frame); digitized speaker sound, AdLib and Sound Blaster are not emulated
 - **Timing**: Frame-based execution; the 8254 PIT (all modes, read-back, GATE inputs) drives INT 08h - not cycle-accurate
 - **Chipset**: 8259 PIC pair, MC146818 CMOS/RTC and 8042 keyboard controller (A20 gate, CPU reset) are emulated. BIOS interrupt vectors can be hooked by DOS and TSRs. With the VGA adapter, all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h and 256-color 13h) work, including programs that program the VGA registers directly. COM1/COM2 are 16550A UARTs (IRQ 4/3, INT 14h) with a Microsoft serial mouse on COM1. An 82077AA floppy controller with 8237 DMA serves protected-mode floppy drivers. MS-DOS 6.22 installs and boots from the hard disk, and Windows 3.1 installs and runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, including the full-screen MS-DOS Prompt); EMM386 runs DOS in virtual-8086 mode with EMS and upper memory. Video BIOS calls made from virtual-8086 mode perform their VGA register and font/clear accesses as real IN/OUT and memory instructions, so V86 monitors such as Windows' VDDVGA can trap them
 - **Hard disks**: The CHS geometry comes from the image (FAT boot sector, partition table, or 63 sectors/16 heads), so existing images up to about 500 MB work, and disks created by hemulator (LBA-assisted geometry) up to 2 GB. MS-DOS 6.22 installs from its floppies and boots from C:

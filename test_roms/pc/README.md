@@ -139,14 +139,11 @@ cd comprehensive_boot
 - Successful boot reaches the "BOOT>" prompt
 
 **Purpose:**
-This test is designed to help diagnose the FreeDOS/MS-DOS freeze issue by:
+This test was written to diagnose a FreeDOS/MS-DOS boot freeze (since fixed) and is kept as a regression test. It works by:
 1. Replicating the DOS boot process (disk reads, multi-sector loading)
 2. Testing all CPU operations used during boot
 3. Verifying memory operations
 4. Simulating the IO.SYS/MSDOS.SYS loading sequence
-
-**Known Issue:**
-Both FreeDOS and MS-DOS currently freeze during boot in the emulator. The comprehensive boot test helps isolate where the freeze occurs by testing each component independently.
 
 ## Boot Process
 
@@ -250,28 +247,7 @@ dw 0xAA55    ; Boot signature
 
 ## Known Issues
 
-### FreeDOS/MS-DOS Boot Freeze
-
-Both FreeDOS and MS-DOS currently freeze during boot. The debug output shows:
-
-**FreeDOS:**
-- Successfully loads boot sector
-- Makes many INT 13h calls (100+ disk reads)
-- Reads sectors from cylinder 36
-- Eventually stops responding after reading cylinder 36, head 1, sector 18
-
-**MS-DOS:**
-- Successfully loads boot sector
-- Makes several INT 13h calls
-- Reads FAT and directory sectors
-- Encounters "Undefined 0xFF operation with op=7" errors
-- Stops responding
-
-The comprehensive boot test was created to help isolate this issue by testing:
-- CPU operations that DOS would use
-- Memory operations
-- Disk I/O patterns similar to DOS
-- Multi-sector reads like IO.SYS loading
+The FreeDOS/MS-DOS boot freeze described here earlier is fixed; both boot. For current limitations see the [PC README](../../crates/systems/pc/README.md).
 
 ## Testing
 
