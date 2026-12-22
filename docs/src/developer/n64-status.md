@@ -5,9 +5,9 @@ nav_order: 3
 ---
 # N64 Emulator Development Status
 
-**Last Updated**: December 18, 2026  
+**Last Updated**: December 22, 2026  
 **Status**: CPU, RSP and RDP low-level emulated; n64-systemtest passes 3721/3721  
-**ROM Tested**: n64-systemtest (all pass), krom RDP test ROMs (match reference captures in shape), Donkey Kong 64 (intro incl. DK Rap renders)
+**ROM Tested**: n64-systemtest (all pass), krom RDP test ROMs (match reference captures in shape), Donkey Kong 64 (intro, level demos, menus, new game with opening story; playing through a level not verified)
 
 ## Overview
 
@@ -21,13 +21,13 @@ For detailed implementation information, see:
 ### ✅ Working Components
 
 **Core System**:
-- ✅ **VR4300 CPU** - `emu_core::cpu_vr4300`: full MIPS III integer unit, precise exceptions, 32-entry TLB, I/D caches, FPU with VR4300 unimplemented-operation semantics. Passes all CPU tests in n64-systemtest.
+- ✅ **VR4300 CPU** - `emu_core::cpu_vr4300`: full MIPS III integer unit, precise exceptions, 32-entry TLB, I/D caches, FPU with VR4300 unimplemented-operation semantics. Block engine and Cranelift recompiler (x86-64/AArch64), bit-identical to the interpreter. Passes all CPU tests in n64-systemtest.
 - ✅ **Memory Bus** - 8MB RDRAM (Expansion Pak) with modelled RDRAM/RI registers, MI repeat mode, RCP 32-bit bus write semantics, cartridge ROM
 - ✅ **PI** - 16-bit PBUS model (bus latch, posted writes, DMA timing and block algorithm), CIC detection by IPL3 CRC (6101/6102/6103/6105/6106/7102)
 - ✅ **VI** - Software scanout (640x480 raster, scaling, interlace, half-line interrupts)
 - ✅ **ISViewer** - Debug text output (used by n64-systemtest)
 - ✅ **Cartridge Loading** - Z64/N64/V64 formats with byte-order conversion
-- ✅ **Save States** - Full system state serialization
+- ❌ **Save States** - only the CPU registers are stored (no RDRAM, RCP, TLB or FPU state), so loading a state does not restore the game
 
 **RSP (Reality Signal Processor)** — low-level emulation (ported from ares):
 - ✅ Scalar unit with branch delay slots, COP0 (SP + DPC registers), BREAK/halt
@@ -35,6 +35,7 @@ For detailed implementation information, see:
 - ✅ Pipeline timing model (dual issue, load-use and vector stalls, branch penalties)
 - ✅ SP DMA (count/skip, pending/current registers), semaphore, SIG0–SIG7, IMEM/DMEM mirrors
 - ✅ Game microcode (graphics and audio) runs as-is
+- ✅ Block engine and Cranelift recompiler (x86-64/AArch64), bit-identical to the interpreter; the vector unit still calls the interpreter's implementation
 - ❌ Single-step mode (SP_STATUS bit 5) not implemented
 
 **RDP (Reality Display Processor)** — pixel-accurate software rasterizer (`crates/systems/n64/src/rdp/`), optionally on worker threads with bit-identical output:
@@ -54,14 +55,16 @@ For detailed implementation information, see:
 **Save System**:
 - ✅ **EEPROM** - 4Kbit/16Kbit on joybus channel 4 (PIF command list parsed like hardware: padding, skips, error flags)
 - ✅ **Controllers** - PIF latches the joybus list on SI write and runs it on every SI read (fixes frozen input in libultra games such as Donkey Kong 64); empty ports report no device
+- ✅ **SRAM** - 32 KB
 - ✅ **Flash RAM** - MX29L1100/MX29L1101 command model
+- ❌ **Cartridge saves on disk** - the GUI does not store EEPROM/SRAM/Flash RAM; they are lost when the game is closed
 - ✅ **Controller Pak** - joybus 0x02/0x03 with address CRC-5 and data CRC-8, pak-inserted status latch, formatted blank pak; accessory slot is modular (`accessory.rs`) for Rumble/Transfer Pak later. Controller 1 only; the GUI keeps one 32 KB `.mpk` per game in `saves/<rom hash>/` and also accepts a mounted `.mpk`
 
 ### ⏳ Known Gaps
 
 - ⚠️ **Timing** - CPU stepped per VI line; RCP components are not cycle-accurate; n64-systemtest timing/cycle/CP0-hazard builds fail a few tests
 - ⚠️ **VI filters** - anti-alias/divot/dither filters and gamma are not applied at scanout
-- ⚠️ **Speed** - CPU and RSP are interpreters; the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at ~83 fps headless on a 4-core host (66 fps with the RDP on the emulation thread). On hosts that emulate below real time, the GUI now drops the backlog and presents every frame (before, it showed ~1 fps)
+- ⚠️ **Speed** - CPU and RSP use recompilers on x86-64/AArch64; the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 30 fps (measured December 22, 2026 on a 4-core cloud VM). FPU, vector unit and multiply/divide still go through the interpreter. On hosts that emulate below real time, the GUI drops the backlog and presents every frame
 
 ## Testing
 
@@ -84,9 +87,10 @@ cargo run --release -p emu_n64 --example n64_headless -- rom.z64 600 out.ppm
 
 ## Development Priorities
 
-1. Performance (CPU/RSP/RDP)
-2. VI filters, Rumble Pak
-3. Cycle-accurate timing
+1. Working save states, and cartridge saves (EEPROM/SRAM/Flash RAM) on disk
+2. Performance (RSP vector unit, FPU and multiply/divide in the recompilers)
+3. VI filters, Rumble Pak
+4. Cycle-accurate timing
 
 ## References
 
@@ -96,6 +100,7 @@ cargo run --release -p emu_n64 --example n64_headless -- rom.z64 600 out.ppm
 - ares N64 core (ISC) - behavioural reference for RSP, DPC, PI, RDRAM/RI, VI
 
 **Major Milestones**:
+- **December 2026**: Recompilers for the RSP and VR4300 (Cranelift), gamepads with analog stick, Controller Pak saved per game
 - **December 2026**: Threaded RDP (worker threads, line-interleaved bands, RDRAM page fence); bit-identical output, Donkey Kong 64 intro 66 → 83 fps headless
 - **December 2026**: M3 - pixel-accurate software RDP replaces the OpenGL/HLE renderer; n64-systemtest 3721/3721
 - **December 2026**: M2 - RSP LLE replaces RSP HLE

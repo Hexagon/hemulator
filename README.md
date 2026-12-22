@@ -1,6 +1,6 @@
 # Hemulator — Multi-System Console Emulator
 
-A cross-platform, multi-system console emulator written in Rust. **NES emulation is fully working** with ~90% game coverage. **GBA emulation is functional** with most games working. 17 systems are supported in various stages of development — see [System Status](#system-status) below.
+A cross-platform, multi-system console emulator written in Rust. **NES emulation is fully working** with ~90% game coverage. **GBA emulation is functional** with most games working. **PC emulation is functional**: MS-DOS, Windows 3.1 and Windows 95 run. 17 systems are supported in various stages of development — see [System Status](#system-status) below.
 
 ## Features
 
@@ -32,9 +32,9 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **C64** | 🚧 In Development | 6510 CPU, VIC-II, SID 3-voice audio, CIA timers; PRG loading |
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612 FM audio, SN76489 PSG; early development |
 | **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio; Super FX (GSU) passes krom's GSU tests (not yet tried with commercial games) |
-| **N64** | 🚧 In Development | LLE CPU/RSP/pixel-accurate RDP + audio, passes n64-systemtest 3721/3721; Donkey Kong 64 intro with picture and sound (~80 fps headless with the threaded RDP), title screen and menus playable with keyboard or gamepad; Controller Pak saves |
+| **N64** | 🚧 In Development | LLE CPU/RSP/pixel-accurate RDP + audio with JIT for CPU and RSP, passes n64-systemtest 3721/3721; Donkey Kong 64 runs its intro, level demos and menus with picture, sound and working controls, and a new game starts and plays the opening story; Controller Pak saves; heavy 3D scenes below full speed, save states and cartridge saves on disk missing |
 | **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D, hardware-exact rasterization), DMA, timers, PS-X EXE side-loading, CD-ROM (CUE/BIN/ISO), digital pad/DualShock, memory cards; SPU audio (ADSR, reverb, noise, pitch modulation) with CD-DA and XA-ADPCM; MDEC video decoder; save states; BIOS boots homebrew discs |
-| **PC/DOS** | 🚧 In Development | 8086–80386 CPU; MS-DOS 6.22 and FreeDOS boot, Windows 3.1 runs in standard and 386 enhanced mode (DOS prompt included), EMM386 works, Small Linux 0.8.1 boots to a shell, Windows 95 OSR2 installs and boots to the desktop; no x87 FPU |
+| **PC/DOS** | ✅ Functional | 8086–80386 CPU; MS-DOS 6.22 and FreeDOS boot, Windows 3.1 runs in standard and 386 enhanced mode (DOS prompt included), EMM386 works, Small Linux 0.8.1 boots to a shell, Windows 95 OSR2 installs and boots to the desktop; national keyboard layouts (å/ä/ö) via KEYB, serial mouse; no x87 FPU or sound card (PC speaker tones only) |
 
 **Legend:**
 - ✅ Fully Working - Production ready
