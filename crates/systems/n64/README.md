@@ -4,7 +4,7 @@ This crate implements Nintendo 64 emulation for the Hemulator project.
 
 ## Current Status
 
-The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completely (3721/3721) and commercial games run their own microcode and draw through the software RDP (Donkey Kong 64 plays its intro, and Start, the title screen, main menu and file select respond to the controller). Speed and game compatibility are still being worked on.
+The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completely (3721/3721) and commercial games run their own microcode and draw through the software RDP (Donkey Kong 64 plays its intro and 3D level demos, the title screen, main menu and file select respond to the controller, and a new game starts and plays the opening story). Speed and game compatibility are still being worked on.
 
 ### What Works
 
@@ -16,12 +16,12 @@ The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completel
 - ✅ **ISViewer** (`isviewer.rs`) - debug text output
 - ✅ **AI** (`ai.rs`) - Audio Interface per ares: 2-entry DMA FIFO, DAC clocked from AI_DACRATE, AI_LENGTH countdown, status/interrupt semantics, address carry quirk; resampled (sample-and-hold) to 44.1 kHz stereo for the frontend
 - ✅ **Cartridge Loading** - Z64/N64/V64 formats with byte-order conversion
-- ✅ **Save States** - Full state serialization
+- ❌ **Save States** - `save_state()` only stores the CPU registers (no RDRAM, RCP, TLB or FPU state), so loading a state does not restore the game
 - ✅ **Controller Input** (`pif.rs`) - 4 controller ports via the PIF joybus
   - Command list latched on SI write (command bit 0) and run on every 64-byte SI read, like the real PIF / ares `joyParse`/`joyRun`; libultra polls with SI reads only after one setup write
   - Empty ports answer "no device" (`set_controller_connected`); port 1 is connected by default
   - All 14 buttons and the analog stick; the GUI feeds keyboard and gamepads through the generic input mapping (`crates/frontend/gui/src/input.rs`) with a proportional, octagon-gated stick
-- ✅ **RSP Low-Level Emulation** (`rsp/`) - game microcode (graphics, audio) runs on an interpreted RSP
+- ✅ **RSP Low-Level Emulation** (`rsp/`) - game microcode (graphics, audio) runs on the emulated RSP (recompiled to native code on x86-64/AArch64)
   - Scalar unit with delay slots; vector unit with all computational ops, divide unit and every LWC2/SWC2 form
   - Pipeline timing: load-use and vector stalls, branch penalty, SU/VU dual issue
   - SP DMA (pending/current registers, count/skip, transfer time), status/signals/semaphore, SP_PC
@@ -33,52 +33,8 @@ The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completel
 
 - ⏳ **RDP edge cases** - see TODO.md: 1-cycle LOD_FRAC (taken from the 2-cycle path), unsupported TMEM load size combinations (hardware gives garbage), chroma key not applied
 - ⏳ **VI filters** - VI anti-alias/divot/dither filters and gamma are not applied at scanout
-- ✅ **Save System** - EEPROM, SRAM, FlashRAM and Controller Pak (controller 1, saved per game to `saves/<rom hash>/controller_pak1.mpk`)
+- ⏳ **Save System** - EEPROM, SRAM, FlashRAM and Controller Pak (controller 1) are emulated. The GUI stores the Controller Pak per game (`saves/<rom hash>/controller_pak1.mpk`), but never calls `get_save_data()`/`set_save_data()`, so cartridge saves are lost on exit
 - ⏳ **CPU timing** - cache miss penalties and uncached latency not cycle-counted
-
-### Recent Improvements (January-February 2026)
-
-- ✅ **RSP F3DEX Command Implementation** (February 2026) - Implemented key F3DEX microcode commands
-  - **G_MOVEWORD (0xDB)**: Now handles G_MW_NUMLIGHT and G_MW_SEGMENT
-    - Sets number of active lights for lighting calculations
-    - Configures segment base addresses for segmented addressing
-  - **G_SETOTHERMODE_L (0xB2)**: Stores lower other modes with proper bit masking
-    - Controls alpha compare, depth source, render mode settings
-  - **G_SETOTHERMODE_H (0xB3)**: Stores upper other modes with proper bit masking
-    - Controls cycle type, texture filtering, dithering settings
-  - Impact: Better compatibility with games using these rendering configuration commands
-- ✅ **RDP SET_OTHER_MODES Implementation** (February 2026) - RDP command for rendering pipeline configuration
-  - Stores full 64-bit othermode value (cycle type, texture filtering, alpha compare, z-mode)
-  - Extracts and logs common rendering mode fields for debugging
-  - Foundation for future rendering pipeline enhancements
-- ✅ **Viewport Y-Axis Transformation Fix** (January 15, 2026) - Corrected viewport transformation in RSP HLE
-  - Fixed incorrect Y-axis calculation in `clip_to_screen` function
-  - Changed from `vp_y + (1.0 - ndc_y) * scale_y` to `vp_y + (ndc_y + 1.0) * scale_y`
-  - Aligns with N64 standard viewport transformation: `screen = vtrans + ndc * vscale`
-  - Fixes vertical positioning and orientation of rendered 3D triangles
-  - Added comprehensive viewport transformation tests
-- ✅ **TLB/MMU Integration** (January 13, 2026) - CP0 TLB instructions fully implemented and operational
-  - **TLBWI** (TLB Write Indexed) - Write TLB entries at specific index
-  - **TLBWR** (TLB Write Random) - Write TLB entries at random index  
-  - **TLBR** (TLB Read) - Read TLB entries into CP0 registers
-  - **TLBP** (TLB Probe) - Search TLB for matching entries
-  - Full CP0 register integration (EntryHi, EntryLo0, EntryLo1, PageMask, Index)
-  - Comprehensive logging for TLB operations
-- ✅ **Audio Output Integration** (January 13, 2026) - AI module now connected to frontend audio backend
-  - Audio samples stream from AI buffer to rodio audio output
-  - 16-bit stereo PCM at configurable sample rate (typically 44.1kHz)
-  - DMA-based audio transfer from RDRAM fully functional
-  - AI interrupts integrated with MI (MIPS Interface)
-- ✅ **Performance Optimization** (January 9, 2026) - Reduced frame cycles from 1,562,500 to 50,000 for ~30x better performance (~1fps → ~30-60fps)
-  - **Additional optimizations**: Moved interrupt checking from per-instruction to per-scanline (~190x fewer checks)
-  - **Configurable cycles**: Added `set_frame_cycles()` method for runtime performance tuning
-  - **System-specific settings**: Frame cycles can be configured via `config.json` using `"n64_frame_cycles"` key
-- ✅ **Enhanced RDP Logging** - Added INFO-level logging for debugging:
-  - Display list processing shows command count and byte size
-  - FILL_RECTANGLE operations log coordinates, dimensions, and color
-  - SET_FILL_COLOR operations log color values
-  - SYNC_FULL operations confirm pipeline synchronization
-- ✅ **Better Debugging Visibility** - Critical operations moved to INFO level for runtime monitoring
 
 ## Renderer Architecture
 
@@ -206,7 +162,7 @@ N64System
           ├── Cartridge ROM
           ├── RDP (software, draws into RDRAM)
           ├── RSP (LLE)
-          └── VI (registers only)
+          └── VI (software scanout)
 ```
 
 ## Performance
@@ -238,7 +194,7 @@ Donkey Kong 64 intro, 1200 frames headless (`n64_headless`), release build, 4-co
 | 2 RDP threads | 82.3 |
 | 3 RDP threads | 82.9 |
 
-With 2+ workers the emulation thread waits for the RDP only ~2 % of the time; the remaining cost is the CPU and RSP. (Table measured before the recompilers; see below for the CPU recompiler's effect.)
+With 2+ workers the emulation thread waits for the RDP only ~2 % of the time; the remaining cost is the CPU and RSP. (Table measured before the recompilers.)
 
 ## Known Limitations
 
@@ -247,12 +203,14 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#n64-nintendo-64) 
 **Main limitations preventing full game compatibility**:
 1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); RCP components are not cycle-accurate
 2. **Accessories** - only the Controller Pak; no Rumble Pak / Transfer Pak, and only controller 1 has a pak
-3. **Speed** - CPU and RSP recompilers still call the interpreter for FPU, vector unit and multiply/divide; Donkey Kong 64's intro runs at ~80 fps headless on a 4-core host, heavier scenes and slower hosts may drop below full speed (the GUI then runs slower than real time but presents every frame)
+3. **Saving** - save states do not work, and cartridge saves (EEPROM/SRAM/FlashRAM) are not written to disk
+4. **Speed** - CPU and RSP recompilers still call the interpreter for FPU, vector unit and multiply/divide; Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 30 fps (the GUI then runs slower than real time but presents every frame)
 
 ## Future Development
 
 ### Critical for Commercial Games
-1. **Performance** - vector unit in the RSP recompiler (SIMD), native COP1 and multiply/divide in the VR4300 recompiler
+1. **Saving** - complete save states, cartridge saves on disk
+2. **Performance** - vector unit in the RSP recompiler (SIMD), native COP1 and multiply/divide in the VR4300 recompiler
 
 ### Nice to Have
 1. RSP single-step mode
@@ -295,19 +253,11 @@ All division instructions **already handle division by zero correctly**:
 - If divisor is 0, operation is skipped (HI/LO unchanged)
 - Matches MIPS behavior (no trap, unpredictable result)
 
-#### Overflow Traps (NOT IMPLEMENTED)
-Signed arithmetic instructions (ADD, ADDI, SUB, etc.) **should trap on overflow** per MIPS spec:
-- **Current behavior**: Uses `wrapping_add`/`wrapping_sub` (no trap)
-- **Rationale**: Most N64 software doesn't rely on overflow traps
-- **Unsigned variants** (ADDU, ADDIU, SUBU): Never trap (correct)
+#### Overflow Traps
+ADD, ADDI, SUB, DADD, DADDI and DSUB raise an integer overflow exception; the unsigned variants (ADDU, ADDIU, SUBU, ...) never trap.
 
 #### Memory Alignment
-Load/store instructions have alignment requirements:
-- **LH/SH**: 2-byte aligned
-- **LW/SW**: 4-byte aligned
-- **LD/SD**: 8-byte aligned
-- **Current**: Not validated (most code is properly aligned)
-- **Unaligned access**: Use LWL/LWR/LDL/LDR instructions
+Unaligned LH/LW/LD/SH/SW/SD and instruction fetches raise address error exceptions (AdEL/AdES). Unaligned access uses LWL/LWR/LDL/LDR and SWL/SWR/SDL/SDR.
 
 #### TLB Translation Edge Cases
 The TLB implementation includes robust edge case handling:

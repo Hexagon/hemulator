@@ -6,12 +6,12 @@ This crate implements IBM PC/XT emulation for the Hemulator project.
 
 ## Current Status
 
-The PC emulator is **in development**. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`: Program Manager, full-screen MS-DOS Prompt) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Windows 95 OSR2 installs from a hard-disk copy of the WIN95 folder and boots to the desktop. Not yet supported: x87 FPU, sound and an ATA/IDE controller.
+The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`: Program Manager, full-screen MS-DOS Prompt) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Windows 95 OSR2 installs from a hard-disk copy of the WIN95 folder and boots to the desktop. Swedish and other national keyboard layouts work through the guest's KEYB. Sound is limited to simple PC speaker tones. Not yet supported: x87 FPU, sound cards and an ATA/IDE controller.
 
 ### What Works
 
 - ✅ **CPU (8086)** - Complete instruction set from `emu_core::cpu_8086`
-- ✅ **CPU Model Selection** - Support for 8086, 8088, 80186, 80188, 80286, 80386 (protected mode, paging, task switching)
+- ✅ **CPU Model Selection** - 8086, 8088, 80186, 80188, 80286 and 80386 (protected mode, paging, virtual-8086 mode, task switching). 486 and Pentium models can be selected too: the 386 core with a higher clock and the main added integer instructions (XADD, CMPXCHG, BSWAP, CPUID, RDTSC), but no FPU
 - ✅ **Memory** - 640KB conventional plus configurable extended memory (up to 256 MB), 128KB VRAM, 256KB ROM
 - ✅ **BIOS** - Minimal custom BIOS built from assembly
 - ✅ **PIT (8254)** - Complete 8254 from `emu_core::pit_8254`: modes 0-5, BCD, counter latch, read-back of count and status, GATE inputs (counter 2 gate = port 61h bit 0), IRQ 0 on OUT0
@@ -66,7 +66,9 @@ All fonts include complete CP437 (Code Page 437) character set with:
 
 ### What's Missing
 
-- ⏳ **Audio**: PC speaker tone generation not implemented (PIT channel 2 tracks frequency/state but audio output not connected)
+- ⏳ **Audio**: PC speaker tones only, as a square wave at the PIT channel 2 frequency sampled once per frame; the speaker data bit (port 61h bit 1) is ignored, so digitized speaker sound does not work. No AdLib or Sound Blaster
+- ⏳ **x87 FPU**: not implemented
+- ⏳ **ATA/IDE controller**: hard disks are reached through INT 13h only
 - ⏳ **Parallel**: No LPT port support
 - ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1
 - ⏳ **INT 21h**: DOS API functions are mostly stubs
@@ -241,7 +243,7 @@ cargo run --release -p emu_gui -- --slot2 boot.img
 
 The PC crate includes comprehensive tests:
 
-- **136 total tests** (9 new tests added):
+- Unit and integration tests:
   - CPU tests (8086 instruction set, INT 13h, INT 16h keyboard integration)
   - Video adapter tests (CGA, EGA, VGA modes)
   - **Video adapter switching tests** (runtime adapter changes)
@@ -349,11 +351,7 @@ PC systems use `.hemu` project files to save complete system configurations. Thi
 
 ### Persistent Disk State
 
-**Important**: Disk writes in PC systems are **in-memory only** during a session. To persist changes:
-1. The GUI currently doesn't auto-save disk modifications
-2. Disk images remain unchanged on the file system
-3. This prevents accidental corruption of disk images
-4. Future versions may add explicit "Save Disk Image" functionality
+**Important**: Guest writes change the mounted image in memory. The GUI writes changed images back to their files on eject, when another image is mounted, when switching system or project and on exit. Keep a copy of images you want unchanged.
 
 ### Boot Priority
 
@@ -407,7 +405,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems.html#pcdos-ibm-pcxt) f
 - INT 10h (Video BIOS) extensively implemented (teletype, cursor control, scrolling, character I/O and all standard mode sets)
 - INT 21h (DOS API) is partially implemented (character I/O works; file operations are stubs)
 - Frame-based timing (not cycle-accurate)
-- PC speaker audio output not implemented (PIT channel 2 tracks frequency/state but audio generation not connected to frontend)
+- PC speaker audio is an approximation: one square wave per frame at the PIT channel 2 frequency, port 61h bit 1 ignored
 - No parallel ports. Serial ports have no parity/framing error injection
 - Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR, hardware task switching (286/386 TSS, task gates), 32-bit code/stack segments (D/B bit) and 386 paging (TLB, #PF, CR0.WP, INVLPG). Small Linux 0.8.1 (Linux 2.0) boots to a shell. Virtual-8086 mode (IRETD/task switch entry, IOPL-sensitive instructions, interrupts to ring 0 with the V86 segment frame) and the TSS I/O permission bitmap; BIOS services also work when a V86 monitor reflects them (EMM386 4.49 runs DOS 6.22 with EMS and UMBs). INT 10h called from V86 records its VGA port accesses and the display memory accesses that depend on them (clearing memory after a mode set, font loads into plane 2); when the TSS I/O bitmap traps any of those ports, the register changes are undone and a small 8086 runner in the BIOS ROM (`bios_io.rs`, F000:1880) performs them as IN/OUT and memory instructions, reading mode tables and palettes from ROM (F000:D000-DDFF). Windows 3.1's VDDVGA learns the text mode registers this way; without it `WIN /3` stopped with "Video initialization failed". Not yet: limit checks on ordinary memory operands, Pentium VME, LOADALL, an x87 FPU (ESC raises #NM when CR0.EM is set so OSes can emulate it)
 - Hard disk CHS geometry is derived from the image (FAT BPB, partition table, else 63 sectors/16 heads, up to 1024 cylinders). Disks created by hemulator use LBA-assisted translation (63 sectors, 16-255 heads), so they work up to 2 GB; CMOS reports it as drive type 47. INT 19h loads the boot sector from A: then C:
@@ -427,7 +425,7 @@ The 80386 model runs 32-bit software: 32-bit registers, operand/address-size pre
 ## Future Improvements
 
 **Short Term**:
-- Connect PC speaker audio output (PIT channel 2 frequency already tracked)
+- Accurate PC speaker (sample OUT2 and port 61h bit 1 over time)
 - Expand INT 21h DOS API (file I/O, etc.)
 - Additional video modes
 
