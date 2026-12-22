@@ -572,11 +572,11 @@ impl EmulatorSystem {
                 }
             }
             EmulatorSystem::SG1000(sys) => {
-                // SG-1000 has 2 controller ports
-                if port == 0 {
-                    sys.set_controller(1, state);
-                } else if port == 1 {
-                    sys.set_controller(2, state);
+                // GUI bits: 0=A, 1=B, 2=Select, 3=Start, 4-7=directions as the system
+                sys.set_controller(port, state & 0xF3);
+                // The SC-3000 has the button on its keyboard
+                if port == 0 && sys.model() == emu_sg1000::Model::Sg1000 {
+                    sys.set_pause_button(state & 0x08 != 0);
                 }
             }
             EmulatorSystem::PS1(_) => {} // uses set_pad
@@ -875,9 +875,8 @@ impl EmulatorSystem {
                 // Z80 CPU - debugger implementation needed to expose PC
                 None
             }
-            EmulatorSystem::SG1000(_) => {
-                // Z80 CPU - debugger implementation needed to expose PC
-                None
+            EmulatorSystem::SG1000(sys) => {
+                sys.debugger().map(|debugger| debugger.get_cpu_state().pc)
             }
             EmulatorSystem::PS1(_) => {
                 // R3000A CPU - PC can be exposed here later
@@ -953,7 +952,7 @@ impl EmulatorSystem {
             EmulatorSystem::SMS(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::Chip8(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::ColecoVision(_) => emu_core::apu::TimingMode::Ntsc,
-            EmulatorSystem::SG1000(_) => emu_core::apu::TimingMode::Ntsc,
+            EmulatorSystem::SG1000(sys) => sys.timing(),
             EmulatorSystem::PS1(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::GameAndWatch(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::Atari5200(_) => emu_core::apu::TimingMode::Ntsc,
@@ -1053,7 +1052,10 @@ impl EmulatorSystem {
             }
             EmulatorSystem::Chip8(_) => "chip8",
             EmulatorSystem::ColecoVision(_) => "colecovision",
-            EmulatorSystem::SG1000(_) => "sg1000",
+            EmulatorSystem::SG1000(sys) => match sys.model() {
+                emu_sg1000::Model::Sg1000 => "sg1000",
+                emu_sg1000::Model::Sc3000 => "sc3000",
+            },
             EmulatorSystem::PS1(_) => "ps1",
             EmulatorSystem::GameAndWatch(_) => "gameandwatch",
             EmulatorSystem::Atari5200(_) => "atari5200",
@@ -1081,7 +1083,10 @@ impl EmulatorSystem {
             }
             EmulatorSystem::Chip8(_) => SystemType::Chip8,
             EmulatorSystem::ColecoVision(_) => SystemType::ColecoVision,
-            EmulatorSystem::SG1000(_) => SystemType::SG1000,
+            EmulatorSystem::SG1000(sys) => match sys.model() {
+                emu_sg1000::Model::Sg1000 => SystemType::SG1000,
+                emu_sg1000::Model::Sc3000 => SystemType::SC3000,
+            },
             EmulatorSystem::PS1(_) => SystemType::PS1,
             EmulatorSystem::GameAndWatch(_) => SystemType::GameAndWatch,
             EmulatorSystem::Atari5200(_) => SystemType::Atari5200,
@@ -1344,6 +1349,32 @@ fn apply_controller_input(
         // assigned to them (matters for systems that detect controllers)
         sys.set_pad(port, &state, port == 0 || pad.is_some());
     }
+}
+
+/// Model and name for a detected SG-1000 or SC-3000 cartridge
+fn sg1000_model(kind: SystemType) -> (emu_sg1000::Model, &'static str) {
+    let model = match kind {
+        SystemType::SC3000 => emu_sg1000::Model::Sc3000,
+        _ => emu_sg1000::Model::Sg1000,
+    };
+    (model, sg1000_name(model))
+}
+
+fn sg1000_name(model: emu_sg1000::Model) -> &'static str {
+    match model {
+        emu_sg1000::Model::Sg1000 => "SG-1000",
+        emu_sg1000::Model::Sc3000 => "SC-3000",
+    }
+}
+
+/// Create the machine with the given name (see [`sg1000_name`])
+fn create_sg1000_system(name: &str) -> emu_sg1000::Sg1000System {
+    use emu_sg1000::Model;
+    let model = [Model::Sg1000, Model::Sc3000]
+        .into_iter()
+        .find(|&model| sg1000_name(model) == name)
+        .unwrap_or_default();
+    emu_sg1000::Sg1000System::with_model(model)
 }
 
 /// Get CHIP-8 controller state from current keyboard state (16-bit for 16-key hexadecimal keypad)
@@ -2377,6 +2408,14 @@ fn create_disk_image(
             "floppy.img".to_string(),
             Ok(emu_pc::create_floppy(format, filesystem, serial)),
         ),
+        NewDiskKind::Cassette => (
+            "tape.wav".to_string(),
+            Ok(emu_core::cassette::Cassette::default().to_wav()),
+        ),
+    };
+    let (kind_name, extension) = match request.kind {
+        NewDiskKind::Cassette => ("Cassette tape", "wav"),
+        _ => ("Disk image", "img"),
     };
     let image = match image {
         Ok(image) => image,
@@ -2388,17 +2427,19 @@ fn create_disk_image(
         }
     };
     let Some(path) = rfd::FileDialog::new()
-        .set_title("Save new disk image")
+        .set_title(format!("Save new {}", kind_name.to_lowercase()))
         .set_file_name(&default_name)
-        .add_filter("Disk image", &["img"])
+        .add_filter(kind_name, &[extension])
         .save_file()
     else {
         return;
     };
     if let Err(e) = fs::write(&path, &image) {
-        egui_app
-            .status_bar
-            .set_message(format!("Error writing disk image: {}", e));
+        egui_app.status_bar.set_message(format!(
+            "Error writing {}: {}",
+            kind_name.to_lowercase(),
+            e
+        ));
         return;
     }
     for line in flush_disk_images(sys, runtime_state, Some(&request.mount_id)) {
@@ -3385,6 +3426,43 @@ fn main() {
                     }
                 }
             }
+            "sg1000" | "sc3000" => {
+                let (model, name) = sg1000_model(if system_name.eq_ignore_ascii_case("sc3000") {
+                    SystemType::SC3000
+                } else {
+                    SystemType::SG1000
+                });
+                let mut sg1000_sys = emu_sg1000::Sg1000System::with_model(model);
+                rom_loaded = true;
+                status_message = format!("Clean {} system started", name);
+
+                if let Some(p) = rom_path
+                    .as_ref()
+                    .filter(|p| !p.to_lowercase().ends_with(".hemu"))
+                {
+                    let mounted = std::fs::read(p)
+                        .map_err(|e| e.to_string())
+                        .and_then(|data| {
+                            sg1000_sys
+                                .mount("Cartridge", &data)
+                                .map_err(|e| e.to_string())?;
+                            Ok(GameSaves::rom_hash(&data))
+                        });
+                    match mounted {
+                        Ok(hash) => {
+                            rom_hash = Some(hash);
+                            runtime_state.set_mount("Cartridge".to_string(), p.clone());
+                            status_message = format!("{} cartridge loaded", name);
+                        }
+                        Err(e) => {
+                            eprintln!("Failed to load {} ROM: {}", name, e);
+                            status_message = format!("Error: {}", e);
+                        }
+                    }
+                }
+                println!("{}", status_message);
+                sys = EmulatorSystem::SG1000(Box::new(sg1000_sys));
+            }
             "megadrive" | "genesis" | "md" | "gen" => {
                 sys = EmulatorSystem::MegaDrive(Box::new(create_megadrive_system(&settings)));
                 rom_loaded = true;
@@ -4141,11 +4219,12 @@ fn main() {
                                 }
                             }
                         }
-                        Ok(SystemType::SG1000) => {
+                        Ok(kind @ (SystemType::SG1000 | SystemType::SC3000)) => {
                             rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut sg1000_sys = emu_sg1000::Sg1000System::new();
+                            let (model, name) = sg1000_model(kind);
+                            let mut sg1000_sys = emu_sg1000::Sg1000System::with_model(model);
                             if let Err(e) = sg1000_sys.mount("Cartridge", &data) {
-                                eprintln!("Failed to load SG-1000 ROM: {}", e);
+                                eprintln!("Failed to load {} ROM: {}", name, e);
                                 status_message = format!("Error: {}", e);
                                 rom_hash = None;
                             } else {
@@ -4155,8 +4234,8 @@ fn main() {
                                 if let Err(e) = settings.save() {
                                     eprintln!("Warning: Failed to save settings: {}", e);
                                 }
-                                status_message = "SG-1000 cartridge loaded".to_string();
-                                println!("Loaded SG-1000 cartridge: {}", p);
+                                status_message = format!("{} cartridge loaded", name);
+                                println!("Loaded {} cartridge: {}", name, p);
                             }
                         }
                         Ok(SystemType::PS1) => {
@@ -4566,6 +4645,11 @@ fn main() {
             }
 
             // Handle controller input
+            if let EmulatorSystem::SG1000(sg1000_sys) = &mut sys {
+                for &(scancode, pressed) in window.get_sdl2_key_events() {
+                    sg1000_sys.key_event(scancode, pressed);
+                }
+            }
             if !matches!(&sys, EmulatorSystem::PC(_)) {
                 match &mut sys {
                     EmulatorSystem::Chip8(s) => {
@@ -5000,9 +5084,9 @@ fn main() {
                 }
                 EmulatorSystem::SG1000(s) => {
                     if let Some(debugger) = s.debugger() {
-                        SystemDebugInfo::from_debugger("SG-1000", debugger)
+                        SystemDebugInfo::from_debugger(sg1000_name(s.model()), debugger)
                     } else {
-                        SystemDebugInfo::new("SG-1000".to_string())
+                        SystemDebugInfo::new(sg1000_name(s.model()).to_string())
                     }
                 }
                 EmulatorSystem::PS1(s) => {
@@ -5082,7 +5166,11 @@ fn main() {
                 }
                 EmulatorSystem::SG1000(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("SG-1000", debugger, &sys))
+                    Some(create_enhanced_debug_state(
+                        sg1000_name(s.model()),
+                        debugger,
+                        &sys,
+                    ))
                 }
                 EmulatorSystem::PS1(_) => None,
                 EmulatorSystem::GameAndWatch(s) => {
@@ -5746,14 +5834,14 @@ fn main() {
                                 &runtime_state,
                             );
                         }
-                        "SG-1000" => {
-                            sys = EmulatorSystem::SG1000(Box::new(emu_sg1000::Sg1000System::new()));
+                        name @ ("SG-1000" | "SC-3000") => {
+                            sys = EmulatorSystem::SG1000(Box::new(create_sg1000_system(name)));
                             configure_system_ui(
                                 &mut egui_app,
                                 &sys,
-                                "SG-1000",
+                                name,
                                 &mut rom_loaded,
-                                "Created new SG-1000 system",
+                                &format!("Created new {} system", name),
                                 &runtime_state,
                             );
                         }
@@ -6519,9 +6607,11 @@ fn main() {
                                             }
                                         }
                                     }
-                                    Ok(SystemType::SG1000) => {
+                                    Ok(kind @ (SystemType::SG1000 | SystemType::SC3000)) => {
                                         rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut sg1000_sys = emu_sg1000::Sg1000System::new();
+                                        let (model, name) = sg1000_model(kind);
+                                        let mut sg1000_sys =
+                                            emu_sg1000::Sg1000System::with_model(model);
                                         if let Err(e) = sg1000_sys.mount("Cartridge", &data) {
                                             egui_app
                                                 .status_bar
@@ -6530,8 +6620,7 @@ fn main() {
                                         } else {
                                             rom_loaded = true;
                                             sys = EmulatorSystem::SG1000(Box::new(sg1000_sys));
-                                            egui_app.property_pane.system_name =
-                                                "SG-1000".to_string();
+                                            egui_app.property_pane.system_name = name.to_string();
                                             runtime_state.set_mount(
                                                 "Cartridge".to_string(),
                                                 path_str.clone(),
@@ -6546,9 +6635,9 @@ fn main() {
                                             egui_app.update_recent_files(
                                                 settings.get_recent_files().to_vec(),
                                             );
-                                            egui_app.status_bar.set_message(
-                                                "SG-1000 cartridge loaded".to_string(),
-                                            );
+                                            egui_app
+                                                .status_bar
+                                                .set_message(format!("{} cartridge loaded", name));
                                             let _ = sys.resolution();
                                             if let Some(ref hash) = rom_hash {
                                                 _game_saves = GameSaves::load(hash);
@@ -7449,9 +7538,11 @@ fn main() {
                                             }
                                         }
                                     }
-                                    Ok(SystemType::SG1000) => {
+                                    Ok(kind @ (SystemType::SG1000 | SystemType::SC3000)) => {
                                         rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut sg1000_sys = emu_sg1000::Sg1000System::new();
+                                        let (model, name) = sg1000_model(kind);
+                                        let mut sg1000_sys =
+                                            emu_sg1000::Sg1000System::with_model(model);
                                         if let Err(e) = sg1000_sys.mount("Cartridge", &data) {
                                             egui_app
                                                 .status_bar
@@ -7460,8 +7551,7 @@ fn main() {
                                         } else {
                                             rom_loaded = true;
                                             sys = EmulatorSystem::SG1000(Box::new(sg1000_sys));
-                                            egui_app.property_pane.system_name =
-                                                "SG-1000".to_string();
+                                            egui_app.property_pane.system_name = name.to_string();
                                             egui_app.property_pane.rendering_backend =
                                                 sys.get_current_renderer_name();
                                             egui_app.property_pane.available_renderers =
@@ -7480,9 +7570,9 @@ fn main() {
                                             egui_app.update_recent_files(
                                                 settings.get_recent_files().to_vec(),
                                             );
-                                            egui_app.status_bar.set_message(
-                                                "SG-1000 cartridge loaded".to_string(),
-                                            );
+                                            egui_app
+                                                .status_bar
+                                                .set_message(format!("{} cartridge loaded", name));
                                             let _ = sys.resolution();
                                             if let Some(ref hash) = rom_hash {
                                                 _game_saves = GameSaves::load(hash);
@@ -8593,19 +8683,19 @@ fn main() {
                                 .status_bar
                                 .set_message("Created new ColecoVision system".to_string());
                         }
-                        "SG-1000" => {
-                            sys = EmulatorSystem::SG1000(Box::new(emu_sg1000::Sg1000System::new()));
+                        name @ ("SG-1000" | "SC-3000") => {
+                            sys = EmulatorSystem::SG1000(Box::new(create_sg1000_system(name)));
                             rom_loaded = true; // Mark system as created even without ROM
                             rom_hash = None;
                             runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "SG-1000".to_string();
+                            egui_app.property_pane.system_name = name.to_string();
                             egui_app.property_pane.rendering_backend =
                                 sys.get_current_renderer_name();
                             egui_app.property_pane.available_renderers =
                                 sys.get_available_renderers();
                             egui_app
                                 .status_bar
-                                .set_message("Created new SG-1000 system".to_string());
+                                .set_message(format!("Created new {} system", name));
                         }
                         "PS1" => {
                             sys = EmulatorSystem::PS1(Box::new(emu_ps1::Ps1System::new()));
@@ -9147,6 +9237,17 @@ fn main() {
             // This allows controller input to work even when docked panels are visible.
             let egui_wants_input = egui_backend.egui_ctx().egui_wants_keyboard_input();
 
+            if let EmulatorSystem::SG1000(sg1000_sys) = &mut sys {
+                // Keyboard of the SC-3000, with the same rules as for the PC below
+                for &(scancode, pressed) in egui_backend.get_sdl2_key_events() {
+                    if !(pressed && egui_wants_input) {
+                        sg1000_sys.key_event(scancode as u32, pressed);
+                    }
+                }
+                if egui_backend.take_keyboard_focus_lost() {
+                    sg1000_sys.release_all_keys();
+                }
+            }
             if !matches!(&sys, EmulatorSystem::PC(_)) {
                 // For non-PC systems, use standard controller mapping (always update, even if egui has focus)
                 let input_cfg = runtime_state

@@ -3,7 +3,7 @@
 //! Thin wrapper around [`emu_core::apu::sn76489::Sn76489Adapter`] using the
 //! ColecoVision CPU clock rate (3.579545 MHz, NTSC only).
 
-use emu_core::apu::{sn76489::Sn76489Adapter, TimingMode};
+use emu_core::apu::{Sn76489Adapter, Sn76489Variant, TimingMode};
 
 /// ColecoVision CPU clock frequency (Hz). The ColecoVision was NTSC-only.
 const CPU_HZ: f64 = 3_579_545.0;
@@ -14,12 +14,22 @@ pub struct ColecoVisionPsg(Sn76489Adapter);
 impl ColecoVisionPsg {
     /// Create a new ColecoVision PSG.
     pub fn new() -> Self {
-        Self(Sn76489Adapter::new(TimingMode::Ntsc, CPU_HZ, CPU_HZ))
+        Self(Sn76489Adapter::with_variant(
+            Sn76489Variant::Discrete,
+            TimingMode::Ntsc,
+            CPU_HZ,
+            CPU_HZ,
+        ))
     }
 
     /// Write to the PSG data port.
     pub fn write(&mut self, data: u8) {
         self.0.write(data);
+    }
+
+    /// Advance the chip by a number of CPU cycles.
+    pub fn run(&mut self, cycles: u32) {
+        self.0.run(cycles);
     }
 
     /// Reset the PSG to its power-on state.

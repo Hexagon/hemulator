@@ -1,191 +1,295 @@
-//! SG-1000 memory bus implementation
+//! SG-1000 and SC-3000 memory and I/O bus
 //!
 //! Memory map:
-//! - 0x0000-0xBFFF: Cartridge ROM (up to 48KB)
-//! - 0xC000-0xC3FF: RAM (1KB, mirrored to 0xFFFF)
+//! - 0x0000-0xBFFF: Cartridge (see [`crate::cartridge`])
+//! - 0xC000-0xFFFF: Work RAM, repeated: 1 KB (SG-1000) or 2 KB (SC-3000)
 //!
-//! I/O ports:
-//! - 0x40-0x7F: PSG (SN76489) - all ports mirrored
-//! - 0x80-0xFF (even): VDP data - mirrored on all even ports
-//! - 0x80-0xFF (odd): VDP control/status - mirrored on all odd ports
-//! - 0xC0-0xFF (even): Controller 1 - mirrored on all even ports
-//! - 0xC0-0xFF (odd): Controller 2 - mirrored on all odd ports
+//! I/O ports of the SG-1000:
+//! - 0x40-0x7F: PSG (SN76489)
+//! - 0x80-0xBF: VDP (even = data, odd = control/status)
+//! - 0xC0-0xFF: Joysticks (even = port A, odd = port B)
+//!
+//! The SC-3000 enables each chip with one address line that must be low, so ports
+//! can reach several chips at once:
+//! - A7: PSG, officially 0x7F
+//! - A6: VDP, officially 0xBE-0xBF
+//! - A5: PPI (8255), officially 0xDC-0xDF
+//!
+//! Port A and B carry the same signals on both machines: the joysticks, and on the
+//! SC-3000 also the keyboard row selected with PPI port C.
 
+use crate::cartridge::{work_ram_size, Cartridge};
+use crate::keyboard::Keyboard;
 use crate::psg::Sg1000Psg;
+use crate::system::Model;
+use crate::tape::Recorder;
 use emu_core::cpu_z80::MemoryZ80;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::ppi_8255::{Port, Ppi8255};
 use emu_core::tms9918a::Tms9918a;
+use serde::Deserialize;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// SG-1000 memory bus
-pub struct Sg1000Memory {
-    // RAM (1KB)
-    ram: [u8; 0x400],
+/// Bits of a joystick state, see [`Sg1000Memory::set_controller`]
+pub mod buttons {
+    pub const UP: u8 = 0x01;
+    pub const DOWN: u8 = 0x02;
+    pub const LEFT: u8 = 0x04;
+    pub const RIGHT: u8 = 0x08;
+    pub const FIRE_LEFT: u8 = 0x10;
+    pub const FIRE_RIGHT: u8 = 0x20;
+}
 
-    // Cartridge ROM
-    pub(crate) rom: Vec<u8>,
+/// Signal of the PPI port C bit that drives the cassette output
+const TAPE_OUT: u8 = 0x10;
+/// Keyboard row with the joysticks
+const JOYSTICK_ROW: u8 = 7;
+
+/// Memory, I/O devices and the bus between them
+pub struct Sg1000Memory {
+    model: Model,
+    ram: Vec<u8>,
+    pub(crate) cartridge: Option<Cartridge>,
 
     // Shared components
     vdp: Rc<RefCell<Tms9918a>>,
     psg: Rc<RefCell<Sg1000Psg>>,
 
-    // Controller state
-    controller1: u8,
-    controller2: u8,
+    // SC-3000
+    ppi: Ppi8255,
+    pub(crate) keyboard: Keyboard,
+    pub(crate) recorder: Recorder,
+
+    /// Pressed joystick buttons (see [`buttons`]), active high
+    controllers: [u8; 2],
+    /// CPU cycle counter, for the timing of the tape
+    pub(crate) now: u64,
 }
 
 impl Sg1000Memory {
-    /// Create a new SG-1000 memory bus
-    pub fn new(rom: Vec<u8>, vdp: Rc<RefCell<Tms9918a>>, psg: Rc<RefCell<Sg1000Psg>>) -> Self {
+    /// Create a bus without a cartridge
+    pub fn new(model: Model, vdp: Rc<RefCell<Tms9918a>>, psg: Rc<RefCell<Sg1000Psg>>) -> Self {
         Self {
-            ram: [0; 0x400],
-            rom,
+            model,
+            ram: vec![0; model.work_ram()],
+            cartridge: None,
             vdp,
             psg,
-            controller1: 0xFF,
-            controller2: 0xFF,
+            ppi: Ppi8255::new(),
+            keyboard: Keyboard::default(),
+            recorder: Recorder::default(),
+            controllers: [0; 2],
+            now: 0,
         }
     }
 
-    /// Set controller 1 state (type-safe method)
-    pub fn set_controller1(&mut self, state: u8) {
-        self.controller1 = state;
+    /// Insert a cartridge, or remove it with `None`
+    pub fn set_cartridge(&mut self, rom: Option<Vec<u8>>) {
+        let built_in = self.model.work_ram();
+        let size = rom
+            .as_deref()
+            .map_or(built_in, |rom| work_ram_size(rom, built_in));
+        self.ram = vec![0; size];
+        self.cartridge = rom.map(|rom| Cartridge::new(rom, self.model == Model::Sc3000));
     }
 
-    /// Set controller 2 state (type-safe method)
-    pub fn set_controller2(&mut self, state: u8) {
-        self.controller2 = state;
+    pub fn reset(&mut self) {
+        self.ram.fill(0);
+        if let Some(cartridge) = &mut self.cartridge {
+            cartridge.reset();
+        }
+        self.ppi = Ppi8255::new();
+        self.recorder.reset();
+        self.now = 0;
     }
 
-    /// Set controller state (generic method for backward compatibility)
-    pub fn set_controller(&mut self, port: u8, state: u8) {
-        match port {
-            1 => self.set_controller1(state),
-            2 => self.set_controller2(state),
-            _ => {} // Ignore invalid ports
+    /// Size of the work RAM in bytes
+    pub fn work_ram_len(&self) -> usize {
+        self.ram.len()
+    }
+
+    /// Set the pressed buttons (see [`buttons`]) of joystick 0 or 1
+    pub fn set_controller(&mut self, port: usize, pressed: u8) {
+        if let Some(controller) = self.controllers.get_mut(port) {
+            *controller = pressed;
+        }
+    }
+
+    /// Joystick lines, active low: bits 0-5 joystick 1, 6-11 joystick 2
+    fn joystick_lines(&self) -> u16 {
+        let pressed = |i: usize| (self.controllers[i] & 0x3F) as u16;
+        0x0FFF & !(pressed(0) | pressed(1) << 6)
+    }
+
+    /// Levels of the 12 input lines, from the joysticks or a keyboard row
+    fn input_lines(&self) -> u16 {
+        if self.model == Model::Sg1000 {
+            return self.joystick_lines();
+        }
+        match self.ppi.output(Port::C) & 7 {
+            JOYSTICK_ROW => self.joystick_lines(),
+            row => self.keyboard.row(row),
+        }
+    }
+
+    /// Port A: input lines 0-7
+    fn read_port_a(&self) -> u8 {
+        self.input_lines() as u8
+    }
+
+    /// Port B: input lines 8-11. The upper bits are /CONT from the cartridge slot
+    /// and FAULT and BUSY from the printer, all pulled up, and the tape signal.
+    fn read_port_b(&mut self) -> u8 {
+        let tape = match self.model {
+            Model::Sg1000 => true, // not connected
+            Model::Sc3000 => self.recorder.read(self.now),
+        };
+        (self.input_lines() >> 8) as u8 | 0x70 | (tape as u8) << 7
+    }
+
+    fn read_ppi(&mut self, port: u8) -> u8 {
+        match port & 3 {
+            0 => {
+                let pins = self.read_port_a();
+                self.ppi.read(Port::A, pins)
+            }
+            1 => {
+                let pins = self.read_port_b();
+                self.ppi.read(Port::B, pins)
+            }
+            2 => self.ppi.output(Port::C),
+            _ => 0xFF, // the control register cannot be read
+        }
+    }
+
+    fn write_ppi(&mut self, port: u8, value: u8) {
+        self.ppi.write(port & 3, value);
+        let level = self.ppi.output(Port::C) & TAPE_OUT != 0;
+        self.recorder.write(level, self.now);
+    }
+
+    fn read_vdp(&mut self, port: u8) -> u8 {
+        let mut vdp = self.vdp.borrow_mut();
+        if port & 1 == 0 {
+            vdp.read_data()
+        } else {
+            vdp.read_status()
+        }
+    }
+
+    fn write_vdp(&mut self, port: u8, value: u8) {
+        let mut vdp = self.vdp.borrow_mut();
+        if port & 1 == 0 {
+            vdp.write_data(value)
+        } else {
+            vdp.write_control(value)
         }
     }
 
     /// Get state for save state
     pub fn get_state(&self) -> serde_json::Value {
         serde_json::json!({
-            "ram": self.ram.to_vec(),
-            "controller1": self.controller1,
-            "controller2": self.controller2,
+            "ram": self.ram,
+            "cartridge": self.cartridge.as_ref().map(Cartridge::state),
+            "ppi": self.ppi,
+            "tape": self.recorder.state(),
         })
     }
 
     /// Set state from save state
     pub fn set_state(&mut self, state: &serde_json::Value) -> Result<(), serde_json::Error> {
-        if let Some(ram) = state.get("ram").and_then(|v| v.as_array()) {
-            for (i, val) in ram.iter().enumerate() {
-                if i < self.ram.len() {
-                    if let Some(byte) = val.as_u64() {
-                        self.ram[i] = byte as u8;
-                    }
-                }
+        if let Some(ram) = state.get("ram") {
+            let ram = Vec::<u8>::deserialize(ram)?;
+            for (cell, value) in self.ram.iter_mut().zip(ram) {
+                *cell = value;
             }
         }
-
-        if let Some(c1) = state.get("controller1").and_then(|v| v.as_u64()) {
-            self.controller1 = c1 as u8;
+        // States from before these parts were emulated do not have them
+        if let Some(cartridge_state) = state.get("cartridge").filter(|s| !s.is_null()) {
+            let cartridge_state = Deserialize::deserialize(cartridge_state)?;
+            if let Some(cartridge) = &mut self.cartridge {
+                cartridge.set_state(cartridge_state);
+            }
         }
-
-        if let Some(c2) = state.get("controller2").and_then(|v| v.as_u64()) {
-            self.controller2 = c2 as u8;
+        if let Some(ppi) = state.get("ppi") {
+            self.ppi = Deserialize::deserialize(ppi)?;
         }
-
+        if let Some(tape) = state.get("tape") {
+            self.recorder.set_state(tape)?;
+        }
         Ok(())
     }
 }
 
 impl MemoryZ80 for Sg1000Memory {
     fn read(&self, addr: u16) -> u8 {
-        match addr {
-            // Cartridge ROM (up to 48KB)
-            0x0000..=0xBFFF => {
-                let index = addr as usize;
-                if index < self.rom.len() {
-                    self.rom[index]
-                } else {
-                    0xFF
-                }
-            }
-            // RAM (1KB, mirrored to 0xFFFF)
-            0xC000..=0xFFFF => self.ram[((addr - 0xC000) & 0x3FF) as usize],
+        if let Some(value) = self.cartridge.as_ref().and_then(|c| c.read(addr)) {
+            value
+        } else if addr >= 0xC000 {
+            self.ram[addr as usize % self.ram.len()]
+        } else {
+            0xFF
         }
     }
 
     fn write(&mut self, addr: u16, value: u8) {
-        match addr {
-            // Cartridge ROM (read-only)
-            0x0000..=0xBFFF => {}
-            // RAM (1KB, mirrored to 0xFFFF)
-            0xC000..=0xFFFF => {
-                self.ram[((addr - 0xC000) & 0x3FF) as usize] = value;
-            }
+        let taken = self
+            .cartridge
+            .as_mut()
+            .is_some_and(|c| c.write(addr, value));
+        if !taken && addr >= 0xC000 {
+            let size = self.ram.len();
+            self.ram[addr as usize % size] = value;
         }
     }
 
     fn io_read(&mut self, port: u8) -> u8 {
-        // Per SMS Power! SG-1000 I/O port map:
-        // - VDP Data: all even ports from 0x80-0xFF
-        // - VDP Status: all odd ports from 0x80-0xFF
-        // - Controller 1: all even ports from 0xC0-0xFF
-        // - Controller 2: all odd ports from 0xC0-0xFF
-        // Controller ports at 0xC0+ take priority over VDP
-        match port {
-            // Controller ports (0xC0-0xFF) - these take priority
-            0xC0..=0xFF if (port & 1) == 0 => self.controller1,
-            0xC0..=0xFF => self.controller2,
-            // VDP ports (mirrored on all even/odd from 0x80-0xBF)
-            0x80..=0xBF => {
-                if (port & 1) == 0 {
-                    // Even port = VDP data
-                    self.vdp.borrow_mut().read_data()
-                } else {
-                    // Odd port = VDP status
-                    self.vdp.borrow_mut().read_status()
-                }
-            }
-            _ => {
-                log(LogCategory::Bus, LogLevel::Debug, || {
-                    format!("SG-1000: Read from unmapped port ${:02X}", port)
-                });
-                0xFF
+        match self.model {
+            Model::Sg1000 => match port {
+                0x80..=0xBF => self.read_vdp(port),
+                0xC0..=0xFF if port & 1 == 0 => self.read_port_a(),
+                0xC0..=0xFF => self.read_port_b(),
+                _ => unmapped_read(port),
+            },
+            Model::Sc3000 => {
+                // The PPI wins if both chips drive the bus
+                let vdp = (port & 0x40 == 0).then(|| self.read_vdp(port));
+                let ppi = (port & 0x20 == 0).then(|| self.read_ppi(port));
+                ppi.or(vdp).unwrap_or_else(|| unmapped_read(port))
             }
         }
     }
 
     fn io_write(&mut self, port: u8, value: u8) {
-        // Per SMS Power! SG-1000 I/O port map:
-        // - PSG: all ports from 0x40-0x7F (both even and odd)
-        // - VDP Data: all even ports from 0x80-0xFF
-        // - VDP Control: all odd ports from 0x80-0xFF
-        match port {
-            // PSG (mirrored on all ports from 0x40-0x7F)
-            0x40..=0x7F => self.psg.borrow_mut().write(value),
-            // VDP ports (mirrored on all even/odd from 0x80 onwards)
-            0x80..=0xFF => {
-                if (port & 1) == 0 {
-                    // Even port = VDP data
-                    self.vdp.borrow_mut().write_data(value)
-                } else {
-                    // Odd port = VDP control
-                    self.vdp.borrow_mut().write_control(value)
+        match self.model {
+            Model::Sg1000 => match port {
+                0x40..=0x7F => self.psg.borrow_mut().write(value),
+                0x80..=0xBF => self.write_vdp(port, value),
+                _ => log(LogCategory::Bus, LogLevel::Debug, || {
+                    format!("SG-1000: Write ${value:02X} to unmapped port ${port:02X}")
+                }),
+            },
+            Model::Sc3000 => {
+                if port & 0x80 == 0 {
+                    self.psg.borrow_mut().write(value);
                 }
-            }
-            _ => {
-                log(LogCategory::Bus, LogLevel::Debug, || {
-                    format!(
-                        "SG-1000: Write ${:02X} to unmapped port ${:02X}",
-                        value, port
-                    )
-                });
+                if port & 0x40 == 0 {
+                    self.write_vdp(port, value);
+                }
+                if port & 0x20 == 0 {
+                    self.write_ppi(port, value);
+                }
             }
         }
     }
+}
+
+fn unmapped_read(port: u8) -> u8 {
+    log(LogCategory::Bus, LogLevel::Debug, || {
+        format!("SG-1000: Read from unmapped port ${port:02X}")
+    });
+    0xFF
 }
 
 #[cfg(test)]
@@ -194,12 +298,16 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    /// Create a test memory bus with minimal ROM and shared components
-    fn create_test_bus() -> Sg1000Memory {
-        let rom = vec![0; 0x8000]; // 32KB dummy ROM
+    fn create_bus(model: Model) -> Sg1000Memory {
         let vdp = Rc::new(RefCell::new(Tms9918a::new()));
         let psg = Rc::new(RefCell::new(Sg1000Psg::new()));
-        Sg1000Memory::new(rom, vdp, psg)
+        let mut bus = Sg1000Memory::new(model, vdp, psg);
+        bus.set_cartridge(Some(vec![0; 0x8000]));
+        bus
+    }
+
+    fn create_test_bus() -> Sg1000Memory {
+        create_bus(Model::Sg1000)
     }
 
     #[test]
@@ -309,41 +417,65 @@ mod tests {
     }
 
     #[test]
-    fn test_controller_mirroring() {
-        // Controller 1 should be readable from all even ports 0xC0-0xFF
-        // Controller 2 should be readable from all odd ports 0xC0-0xFF
-        let mut bus = create_test_bus();
+    fn test_joystick_lines() {
+        for (model, mirror) in [(Model::Sg1000, 0xC0), (Model::Sc3000, 0xD0)] {
+            let mut bus = create_bus(model);
+            if model == Model::Sc3000 {
+                bus.io_write(0xDF, 0x92);
+                bus.io_write(0xDE, 0x07);
+            }
+            let tape = if model == Model::Sc3000 { 0x00 } else { 0x80 };
+            assert_eq!(bus.io_read(0xDC), 0xFF);
+            assert_eq!(bus.io_read(0xDD), 0x7F | tape);
 
-        // Set controller states
-        bus.set_controller(1, 0x12);
-        bus.set_controller(2, 0x34);
-
-        // Read controller 1 from various even ports in 0xC0-0xFF range
-        assert_eq!(bus.io_read(0xC0), 0x12);
-        assert_eq!(bus.io_read(0xC2), 0x12);
-        assert_eq!(bus.io_read(0xFE), 0x12);
-
-        // Read controller 2 from various odd ports in 0xC0-0xFF range
-        assert_eq!(bus.io_read(0xC1), 0x34);
-        assert_eq!(bus.io_read(0xC3), 0x34);
-        assert_eq!(bus.io_read(0xFF), 0x34);
+            bus.set_controller(0, buttons::LEFT | buttons::FIRE_RIGHT);
+            bus.set_controller(1, buttons::UP | buttons::RIGHT | buttons::FIRE_LEFT);
+            assert_eq!(bus.io_read(0xDC), !(0x04 | 0x20 | 0x40));
+            assert_eq!(bus.io_read(0xDD), (0x7F & !(0x02 | 0x04)) | tape);
+            assert_eq!(bus.io_read(mirror), !(0x04 | 0x20 | 0x40));
+        }
     }
 
     #[test]
-    fn test_controller_priority_over_vdp() {
-        // Controller ports (0xC0-0xFF) should take priority over VDP
-        // Even though VDP is also mapped to 0x80-0xFF, controllers override at 0xC0+
-        let mut bus = create_test_bus();
+    fn test_keyboard_rows() {
+        let mut bus = create_bus(Model::Sc3000);
+        bus.set_controller(0, buttons::UP);
+        bus.keyboard.key_event(37, true); // 8: row 0, column 8
+        bus.io_write(0xDF, 0x92);
+        bus.io_write(0xDE, 0x00);
+        assert_eq!(bus.io_read(0xDC), 0xFF);
+        assert_eq!(bus.io_read(0xDD) & 0x0F, 0x0E);
+        bus.io_write(0xDE, 0x07);
+        assert_eq!(bus.io_read(0xDC), 0xFE);
+        assert_eq!(bus.io_read(0xDE), 0x07);
+        assert_eq!(bus.io_read(0xDF), 0xFF);
+    }
 
-        // Set controller states
-        bus.set_controller(1, 0xAA);
-        bus.set_controller(2, 0x55);
+    #[test]
+    fn test_sc3000_port_enables_overlap() {
+        // Port $00 has A7, A6 and A5 low: PSG, VDP and PPI all take the write
+        let mut bus = create_bus(Model::Sc3000);
+        let psg_before = bus.psg.borrow().get_state();
+        bus.io_write(0x02, 0x9F & 0x90);
+        assert_ne!(bus.psg.borrow().get_state(), psg_before);
+        assert_eq!(bus.vdp.borrow().get_state()["vram"][0], 0x90);
+        // Only the VDP answers on $A0-$BF and nothing on $E0-$FF
+        bus.io_write(0xBF, 0x00);
+        bus.io_write(0xBF, 0x00);
+        assert_eq!(bus.io_read(0xBE), 0x90);
+        assert_eq!(bus.io_read(0xE0), 0xFF);
+    }
 
-        // Reading from 0xC0+ should return controller values, not VDP
-        assert_eq!(bus.io_read(0xC0), 0xAA); // Controller 1, not VDP data
-        assert_eq!(bus.io_read(0xC1), 0x55); // Controller 2, not VDP status
-        assert_eq!(bus.io_read(0xFE), 0xAA); // Controller 1
-        assert_eq!(bus.io_read(0xFF), 0x55); // Controller 2
+    #[test]
+    fn test_work_ram_mirrors() {
+        for (model, size) in [(Model::Sg1000, 0x400u16), (Model::Sc3000, 0x800)] {
+            let mut bus = create_bus(model);
+            bus.set_cartridge(None);
+            bus.write(0xC000, 0x5A);
+            assert_eq!(bus.read(0xC000 + size), 0x5A);
+            assert_eq!(bus.read(0xC000 + size / 2), 0x00);
+            assert_eq!(bus.read(0x8000), 0xFF);
+        }
     }
 
     #[test]

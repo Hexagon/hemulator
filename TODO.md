@@ -125,6 +125,15 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **SPC700 per-access timing**: The SPC700 core executes instructions atomically, so all I/O accesses of an instruction are treated as happening on its last cycle. Exact for the usual `MOV dp,A`/`MOV A,dp` patterns, but read-modify-write or multi-access instructions on $F0-$FF can be off by a cycle or two. — `crates/core/src/cpu_spc700.rs`, `crates/core/src/apu/spc700.rs`
 - [ ] **Multiply/divide hardware timing**: Math unit computes results immediately. Hardware takes 8 cycles (multiply) / 16 cycles (divide). May affect timing-sensitive code. — `crates/systems/snes/src/bus.rs`
 
+## SG-1000 / SC-3000
+
+### Low
+- [ ] **Graphic board pen in the GUI**: `Sg1000System::set_pen` takes the pen position, but the frontend does not send the mouse position on the display. — `crates/frontend/gui/src/main.rs`
+- [ ] **PAL in the GUI**: `Sg1000System::set_timing` supports PAL machines, but there is no region setting. — `crates/frontend/gui/src/main.rs`
+- [ ] **SF-7000 disk station**: 64 KB RAM, a 765 floppy controller, a second 8255 in strobed mode and an 8251 UART. — `crates/systems/sg1000/src/bus.rs`
+- [ ] **8255 modes 1 and 2**: only plain input and output (mode 0) is implemented. — `crates/core/src/ppi_8255.rs`
+- [ ] **Multi-game cartridges**: cartridges with their own bank registers (such as the Survivors multicart) are not recognized. — `crates/systems/sg1000/src/cartridge.rs`
+
 ## Mega Drive / Genesis
 
 ### Medium

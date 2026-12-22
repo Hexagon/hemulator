@@ -21,7 +21,7 @@ nav_order: 1
    - `.gb`/`.gbc` for Game Boy
    - `.ch8`/`.c8` for CHIP-8/Super-CHIP/XO-CHIP
    - `.col` for ColecoVision
-   - `.sg`/`.sc` for SG-1000
+   - `.sg` for SG-1000 and `.sc` for SC-3000
    - `.com`/`.exe`/`.img` for PC/DOS
 5. **Start playing!** Use the controls listed in the [Controls](controls.md) section
 

@@ -6,7 +6,7 @@ nav_order: 5
 
 # Supported Systems
 
-This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8 and Atari 5200 emulation are fully working**; GBA, SNES and ColecoVision are functional. Other systems are in various stages of development.
+This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 5200 and SG-1000 emulation are fully working**; GBA, SNES and ColecoVision are functional. Other systems are in various stages of development.
 
 *Status last reviewed: December 22, 2026.*
 
@@ -23,7 +23,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, GG I/O ports | Some edge cases | Playing Game Gear games |
 | **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
 | **C64** | 🚧 In Development | 6510 CPU, VIC-II, SID 3-voice audio, CIA timers | SID filter, sprite collision, disk drive | Development/testing |
-| **SG-1000** | ⚠️ Experimental | Z80 CPU, TMS9918A VDP, SN76489 PSG | Audio output, test ROM | Development/testing |
+| **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves); picture and sound checked against MAME | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
 | **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; n64-systemtest 3721/3721; Donkey Kong 64 intro and menus | Full speed, game compatibility, Rumble/Transfer Pak | Development/testing |
@@ -43,7 +43,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **SMS / Game Gear** | Interpreter | Z80, VDP, SN76489 | Real BIOS optional; built-in HLE BIOS otherwise |
 | **Game & Watch** | Interpreter | SM510, LCD segments | – |
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
-| **SG-1000** | Interpreter | Z80, TMS9918A, SN76489 | – |
+| **SG-1000 / SC-3000** | Interpreter | Z80, TMS9918A, SN76489AN, 8255 PPI (SC-3000) | – |
 | **Atari 2600** | Interpreter | 6507, TIA, RIOT | – |
 | **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs | Real KERNAL/BASIC/character ROMs optional; built-in stubs otherwise |
@@ -494,73 +494,45 @@ See the [Controls](controls.html#colecovision-controller-input) page for detaile
 
 For detailed technical information, see [crates/systems/colecovision/README.md](../../../crates/systems/colecovision/README.md).
 
-### SG-1000
+### SG-1000 and SC-3000
 
-**Status**: ⚠️ Experimental  
-**Coverage**: Complete hardware emulation - Z80 CPU, TMS9918A VDP, SN76489 PSG fully implemented
+**Status**: ✅ Fully Working  
+**Coverage**: The SG-1000 console and the SC-3000 home computer: Z80 CPU, TMS9918A video, SN76489AN sound, joysticks, keyboard and cassette tape. About 100 homebrew games, Monaco GP, Choplifter and BASIC Level III were compared with MAME.
 
-**ROM Format**: SG (.sg, .sc files) - automatically detected
+**ROM Format**: `.sg` starts an SG-1000 and `.sc` an SC-3000. No BIOS is needed. You can also pick the machine with **File > New Project** and mount any cartridge in it, or start with `--system sg1000` or `--system sc3000`.
 
-**Features**:
-- **Z80 CPU**: Complete instruction set (shared with ColecoVision and SMS)
-  - 3.579545 MHz clock speed (NTSC)
-  - Reuses the Z80 CPU implementation from `emu_core`
-- **TMS9918A VDP**: Same graphics chip as ColecoVision
-  - 256×192 resolution
-  - 16-color palette
-  - 16 KB VRAM
-  - 4 graphics modes (Graphics I/II, Text, Multicolor)
-  - 32 hardware sprites with collision detection
-  - Frame interrupts at 60 Hz
-- **SN76489 PSG**: Same sound chip as ColecoVision and SMS
-  - 3 square wave tone generators
-  - 1 noise generator
-  - Reuses the SN76489 implementation from `emu_core`
-- **Memory System**:
-  - No BIOS ROM (boots directly from cartridge)
-  - Up to 48 KB cartridge ROM
-  - 1 KB work RAM (mirrored in upper address space)
-  - Different memory map than ColecoVision (cartridge at 0x0000)
-- **Controller Support**: 2 controller ports
-  - Standard joystick with fire buttons
-  - Full button mapping
-- **Save States** (F5/F6): Complete state serialization
-  - CPU state (all Z80 registers)
-  - VDP state (VRAM, registers)
-  - PSG audio state (all channels)
-  - Memory state (RAM contents)
+**Cartridges**: up to 48 KB, with RAM where the cartridge has it (such as BASIC Level III, The Castle and Othello), games on the Taiwanese MSX adapter, and banked homebrew up to 4 MB. The hardware is recognized from the contents.
 
-**Hardware Differences from ColecoVision**:
-- **No BIOS**: SG-1000 boots directly from cartridge (ColecoVision requires BIOS)
-- **Memory Map**: Cartridge at 0x0000 instead of 0x8000
-- **I/O Ports**: PSG at 0x7F instead of 0xA0
-- **Same Components**: Identical Z80, TMS9918A, and SN76489 chips
+**SG-1000 controls** (can be changed in the input settings):
+- Arrow keys = joystick
+- Z = left button, X = right button
+- Enter = PAUSE button on the console
+
+**SC-3000 keyboard**: keys are mapped by position, so symbols are where the SC-3000 has them: Shift+8 gives `(` and the key right of L gives `;`. Letters are upper case, and lower case with Shift.
+
+| SC-3000 key | PC key |
+|-------------|--------|
+| FUNC | Tab |
+| CTRL | Ctrl |
+| GRAPH | Left Alt |
+| ENG DIER'S | Page Down |
+| π | Page Up |
+| INS/DEL | Backspace |
+| HOME/CLR | Home |
+| BREAK | Escape |
+| RESET | Pause |
+
+The arrow keys and buttons for the joystick work at the same time.
+
+**SC-3000 tape**: mount a tape under **Mount Points > Cassette tape**, or create a blank one with **New...**. The tape runs by itself while a program loads or saves, so there are no buttons to press.
+- `.wav` files can be loaded and recorded to. Recordings are saved in the file.
+- `.bit` files can only be loaded.
+- In BASIC: `SAVE "NAME"` and `LOAD`. The tape starts over at its end, so a program is found wherever the tape is.
 
 **Known Limitations**:
-- **Audio Output**: PSG implemented but not yet connected to audio pipeline - silent gameplay
-- **Test ROM**: No smoke test ROM yet - testing with commercial ROMs needed
-- **Timing Model**: Frame-based rendering (not cycle-accurate) - suitable for most games
-- **No SC-3000**: Keyboard computer variant not supported
-- **Controllers**: Limited to standard joystick
-
-**Controls**: SG-1000 controller mapped to same keyboard layout as NES:
-- Arrow keys = D-pad
-- Z = Fire 1
-- X = Fire 2
-- Enter = Not used
-- Left Shift = Not used
-
-**ROM Loading**: 
-- ROMs with .sg or .sc extension are auto-detected as SG-1000
-- No BIOS required (unlike ColecoVision)
-- Cartridges up to 48 KB supported
-
-**Technical Details**:
-- Z80 clock speed: 3.579545 MHz (NTSC colorburst frequency)
-- VDP frame rate: 60 Hz
-- Display resolution: 256×192 pixels
-- Color depth: 4-bit RGB (16 total colors)
-- Audio sample rate: 44100 Hz (when connected)
+- The pen of the Terebi Oekaki graphic board is emulated but cannot be moved yet
+- No SF-7000 disk station or printer, and no menus of multi-game cartridges
+- The machine always runs as NTSC (60 Hz) in the program
 
 For detailed technical information, see [crates/systems/sg1000/README.md](../../../crates/systems/sg1000/README.md).
 

@@ -26,7 +26,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **Game Gear** | ✅ Fully Working | SMS-compatible; 160×144 viewport, 12-bit CRAM, GG I/O ports |
 | **Game & Watch** | 🚧 In Development | SM510 CPU, LCD artwork rendering, .mgw container support |
 | **ColecoVision** | ✅ Functional | Games run with the real BIOS (Donkey Kong, Space Fury); no Player 2 keypad or expansion modules |
-| **SG-1000** | ⚠️ Experimental | Full hardware emulation |
+| **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves); picture and sound checked against MAME |
 | **Atari 2600** | 🚧 In Development | Most cartridge formats; rendering WIP |
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47); 69 commercial games checked, all run; no BIOS needed; analog sticks, keypads, 4 players |
 | **C64** | 🚧 In Development | 6510 CPU, VIC-II, SID 3-voice audio, CIA timers; PRG loading |
@@ -55,7 +55,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **SMS / Game Gear** | Interpreter | Z80, VDP, SN76489 | Real BIOS optional; built-in HLE BIOS otherwise |
 | **Game & Watch** | Interpreter | SM510, LCD segments | – |
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
-| **SG-1000** | Interpreter | Z80, TMS9918A, SN76489 | – |
+| **SG-1000 / SC-3000** | Interpreter | Z80, TMS9918A, SN76489AN, 8255 PPI (SC-3000) | – |
 | **Atari 2600** | Interpreter | 6507, TIA, RIOT | – |
 | **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs | Real KERNAL/BASIC/character ROMs optional; built-in stubs otherwise |

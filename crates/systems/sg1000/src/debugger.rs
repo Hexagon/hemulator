@@ -3,7 +3,7 @@
 //! Provides debug introspection for the SG-1000 system including disassembly,
 //! memory inspection, and CPU state tracking.
 
-use crate::Sg1000System;
+use crate::{CartridgeKind, Sg1000System};
 use emu_core::cpu_z80::MemoryZ80;
 use emu_core::debug::{CpuRegister, CpuState, Debugger, DisassembledInstruction, MemoryRegion};
 use emu_core::disasm_z80;
@@ -34,28 +34,46 @@ impl Debugger for Sg1000System {
     }
 
     fn get_memory_regions(&self) -> Vec<MemoryRegion> {
-        vec![
-            // Cartridge ROM
-            MemoryRegion::new(
-                "Cartridge",
-                0x0000,
-                0xBFFF,
-                "Cartridge ROM (up to 48KB)",
-                true,
-                false,
-            ),
-            // RAM
-            MemoryRegion::new("RAM", 0xC000, 0xC3FF, "Work RAM (1KB)", true, true),
-            // RAM Mirror
-            MemoryRegion::new(
-                "RAM Mirror",
-                0xC400,
+        let (kind, ram_size) = self.memory_info();
+        let ram_end = 0xC000 + ram_size as u32 - 1;
+        let mut regions = vec![MemoryRegion::new(
+            "Cartridge",
+            0x0000,
+            0xBFFF,
+            match kind {
+                None => "No cartridge",
+                Some(CartridgeKind::Standard) => "Cartridge ROM, RAM from $8000 if small",
+                Some(CartridgeKind::Ram32K) => "Cartridge ROM, RAM from $8000 to $FFFF",
+                Some(CartridgeKind::RamAt2000) => "Cartridge ROM, RAM at $2000-$3FFF",
+                Some(CartridgeKind::Banked) => "Three 16KB banks of cartridge ROM",
+                Some(CartridgeKind::GraphicBoard) => "Cartridge ROM, tablet from $8000",
+            },
+            true,
+            false,
+        )];
+        if kind == Some(CartridgeKind::Ram32K) {
+            regions.push(MemoryRegion::new(
+                "RAM",
+                0x8000,
                 0xFFFF,
-                "Mirror of C000-C3FF",
+                "Cartridge RAM (32KB)",
                 true,
                 true,
-            ),
-        ]
+            ));
+        } else {
+            regions.push(MemoryRegion::new(
+                "RAM", 0xC000, ram_end, "Work RAM", true, true,
+            ));
+            regions.push(MemoryRegion::new(
+                "RAM Mirror",
+                ram_end + 1,
+                0xFFFF,
+                "Mirror of the work RAM",
+                true,
+                true,
+            ));
+        }
+        regions
     }
 
     fn get_cpu_state(&self) -> CpuState {

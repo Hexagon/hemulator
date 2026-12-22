@@ -251,6 +251,7 @@ impl System for ColecoVisionSystem {
             let pc_before = self.cpu.pc as u32;
             let cpu_cycles = self.cpu.step();
             self.cycles += cpu_cycles as u64;
+            self.psg.borrow_mut().run(cpu_cycles);
 
             if self.instruction_tracer.is_enabled() {
                 if let Some(instr) = self.disassemble_instruction(pc_before) {
@@ -269,8 +270,9 @@ impl System for ColecoVisionSystem {
 
             // The VDP /INT output is wired to the Z80 /NMI pin, which is edge-triggered
             if int_line && !self.vdp_int_prev {
-                self.cpu.nmi();
-                self.cycles += 11;
+                let nmi_cycles = self.cpu.nmi();
+                self.cycles += nmi_cycles as u64;
+                self.psg.borrow_mut().run(nmi_cycles);
             }
             self.vdp_int_prev = int_line;
         }
@@ -284,39 +286,7 @@ impl System for ColecoVisionSystem {
             "version": 1,
             "cycles": self.cycles,
             "vdp_int_prev": self.vdp_int_prev,
-            "cpu": {
-                // Main registers
-                "a": self.cpu.a,
-                "f": self.cpu.f,
-                "b": self.cpu.b,
-                "c": self.cpu.c,
-                "d": self.cpu.d,
-                "e": self.cpu.e,
-                "h": self.cpu.h,
-                "l": self.cpu.l,
-                // Shadow registers
-                "a_prime": self.cpu.a_prime,
-                "f_prime": self.cpu.f_prime,
-                "b_prime": self.cpu.b_prime,
-                "c_prime": self.cpu.c_prime,
-                "d_prime": self.cpu.d_prime,
-                "e_prime": self.cpu.e_prime,
-                "h_prime": self.cpu.h_prime,
-                "l_prime": self.cpu.l_prime,
-                // Index registers
-                "ix": self.cpu.ix,
-                "iy": self.cpu.iy,
-                // Special registers
-                "i": self.cpu.i,
-                "r": self.cpu.r,
-                "sp": self.cpu.sp,
-                "pc": self.cpu.pc,
-                // Interrupt state
-                "iff1": self.cpu.iff1,
-                "iff2": self.cpu.iff2,
-                "im": self.cpu.im,
-                "halted": self.cpu.halted,
-            },
+            "cpu": self.cpu.save_state(),
             "vdp": self.vdp.borrow().get_state(),
             "psg": self.psg.borrow().get_state(),
             "memory": self.cpu.memory.get_state(),
@@ -337,56 +307,7 @@ impl System for ColecoVisionSystem {
 
         // Load CPU state
         if let Some(cpu_state) = state.get("cpu") {
-            macro_rules! load_u8 {
-                ($field:literal, $target:expr) => {
-                    if let Some(val) = cpu_state.get($field).and_then(|v| v.as_u64()) {
-                        $target = val as u8;
-                    }
-                };
-            }
-
-            macro_rules! load_u16 {
-                ($field:literal, $target:expr) => {
-                    if let Some(val) = cpu_state.get($field).and_then(|v| v.as_u64()) {
-                        $target = val as u16;
-                    }
-                };
-            }
-
-            macro_rules! load_bool {
-                ($field:literal, $target:expr) => {
-                    if let Some(val) = cpu_state.get($field).and_then(|v| v.as_bool()) {
-                        $target = val;
-                    }
-                };
-            }
-
-            load_u8!("a", self.cpu.a);
-            load_u8!("f", self.cpu.f);
-            load_u8!("b", self.cpu.b);
-            load_u8!("c", self.cpu.c);
-            load_u8!("d", self.cpu.d);
-            load_u8!("e", self.cpu.e);
-            load_u8!("h", self.cpu.h);
-            load_u8!("l", self.cpu.l);
-            load_u8!("a_prime", self.cpu.a_prime);
-            load_u8!("f_prime", self.cpu.f_prime);
-            load_u8!("b_prime", self.cpu.b_prime);
-            load_u8!("c_prime", self.cpu.c_prime);
-            load_u8!("d_prime", self.cpu.d_prime);
-            load_u8!("e_prime", self.cpu.e_prime);
-            load_u8!("h_prime", self.cpu.h_prime);
-            load_u8!("l_prime", self.cpu.l_prime);
-            load_u16!("ix", self.cpu.ix);
-            load_u16!("iy", self.cpu.iy);
-            load_u8!("i", self.cpu.i);
-            load_u8!("r", self.cpu.r);
-            load_u16!("sp", self.cpu.sp);
-            load_u16!("pc", self.cpu.pc);
-            load_bool!("iff1", self.cpu.iff1);
-            load_bool!("iff2", self.cpu.iff2);
-            load_u8!("im", self.cpu.im);
-            load_bool!("halted", self.cpu.halted);
+            self.cpu.load_state(cpu_state);
         }
 
         // Load VDP state

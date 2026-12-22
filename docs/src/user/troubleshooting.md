@@ -24,7 +24,7 @@ nav_order: 7
 - Check the console output (if running from terminal) for specific error messages
 - For Atari 2600: Some ROM dumps may have headers that need to be removed - use headerless ROMs
 - For ColecoVision: BIOS is required for full compatibility (some games may work without it)
-- For SG-1000: Similar to ColecoVision as both use the TMS9918A VDP
+- For SG-1000: `.sg` files start the console and `.sc` files the SC-3000 computer. If a program does not react to the controls, try the other machine with **File > New Project**
 
 ### Audio issues
 - The emulator requires a working audio output device

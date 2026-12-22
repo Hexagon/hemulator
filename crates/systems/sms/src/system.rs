@@ -307,6 +307,7 @@ impl System for SmsSystem {
             let cpu_cycles = self.cpu.step() as u64;
             self.cycles += cpu_cycles;
             self.total_cycles += cpu_cycles;
+            self.psg.borrow_mut().run(cpu_cycles as u32);
 
             // Record instruction if tracing is enabled
             if self.instruction_tracer.is_enabled() {
@@ -333,7 +334,10 @@ impl System for SmsSystem {
             // The ISR reads the status register to identify the interrupt type,
             // which clears ALL pending flags and de-asserts /INT.
             if self.vdp.borrow().irq_line_active() {
-                self.cpu.interrupt(0xFF);
+                let irq_cycles = self.cpu.interrupt(0xFF);
+                self.cycles += irq_cycles as u64;
+                self.total_cycles += irq_cycles as u64;
+                self.psg.borrow_mut().run(irq_cycles);
             }
         }
 
@@ -358,39 +362,7 @@ impl System for SmsSystem {
                 emu_core::apu::TimingMode::Ntsc | emu_core::apu::TimingMode::Gba => "ntsc",
                 emu_core::apu::TimingMode::Pal => "pal",
             },
-            "cpu": {
-                // Main registers
-                "a": self.cpu.a,
-                "f": self.cpu.f,
-                "b": self.cpu.b,
-                "c": self.cpu.c,
-                "d": self.cpu.d,
-                "e": self.cpu.e,
-                "h": self.cpu.h,
-                "l": self.cpu.l,
-                // Shadow registers
-                "a_prime": self.cpu.a_prime,
-                "f_prime": self.cpu.f_prime,
-                "b_prime": self.cpu.b_prime,
-                "c_prime": self.cpu.c_prime,
-                "d_prime": self.cpu.d_prime,
-                "e_prime": self.cpu.e_prime,
-                "h_prime": self.cpu.h_prime,
-                "l_prime": self.cpu.l_prime,
-                // Index registers
-                "ix": self.cpu.ix,
-                "iy": self.cpu.iy,
-                // Special registers
-                "i": self.cpu.i,
-                "r": self.cpu.r,
-                "sp": self.cpu.sp,
-                "pc": self.cpu.pc,
-                // Interrupt state
-                "iff1": self.cpu.iff1,
-                "iff2": self.cpu.iff2,
-                "im": self.cpu.im,
-                "halted": self.cpu.halted,
-            },
+            "cpu": self.cpu.save_state(),
             "memory": {
                 "ram": self.cpu.memory.get_ram(),
                 "rom_bank_0": self.cpu.memory.get_rom_bank_0(),
@@ -419,30 +391,6 @@ impl System for SmsSystem {
         }
 
         // Helper macros for loading values
-        macro_rules! load_u8 {
-            ($state:expr, $field:literal, $target:expr) => {
-                if let Some(val) = $state.get($field).and_then(|v| v.as_u64()) {
-                    $target = val as u8;
-                }
-            };
-        }
-
-        macro_rules! load_u16 {
-            ($state:expr, $field:literal, $target:expr) => {
-                if let Some(val) = $state.get($field).and_then(|v| v.as_u64()) {
-                    $target = val as u16;
-                }
-            };
-        }
-
-        macro_rules! load_bool {
-            ($state:expr, $field:literal, $target:expr) => {
-                if let Some(val) = $state.get($field).and_then(|v| v.as_bool()) {
-                    $target = val;
-                }
-            };
-        }
-
         // Load cycles
         if let Some(cycles) = state.get("cycles").and_then(|v| v.as_u64()) {
             self.cycles = cycles;
@@ -468,32 +416,7 @@ impl System for SmsSystem {
 
         // Load CPU state
         if let Some(cpu_state) = state.get("cpu") {
-            load_u8!(cpu_state, "a", self.cpu.a);
-            load_u8!(cpu_state, "f", self.cpu.f);
-            load_u8!(cpu_state, "b", self.cpu.b);
-            load_u8!(cpu_state, "c", self.cpu.c);
-            load_u8!(cpu_state, "d", self.cpu.d);
-            load_u8!(cpu_state, "e", self.cpu.e);
-            load_u8!(cpu_state, "h", self.cpu.h);
-            load_u8!(cpu_state, "l", self.cpu.l);
-            load_u8!(cpu_state, "a_prime", self.cpu.a_prime);
-            load_u8!(cpu_state, "f_prime", self.cpu.f_prime);
-            load_u8!(cpu_state, "b_prime", self.cpu.b_prime);
-            load_u8!(cpu_state, "c_prime", self.cpu.c_prime);
-            load_u8!(cpu_state, "d_prime", self.cpu.d_prime);
-            load_u8!(cpu_state, "e_prime", self.cpu.e_prime);
-            load_u8!(cpu_state, "h_prime", self.cpu.h_prime);
-            load_u8!(cpu_state, "l_prime", self.cpu.l_prime);
-            load_u16!(cpu_state, "ix", self.cpu.ix);
-            load_u16!(cpu_state, "iy", self.cpu.iy);
-            load_u8!(cpu_state, "i", self.cpu.i);
-            load_u8!(cpu_state, "r", self.cpu.r);
-            load_u16!(cpu_state, "sp", self.cpu.sp);
-            load_u16!(cpu_state, "pc", self.cpu.pc);
-            load_bool!(cpu_state, "iff1", self.cpu.iff1);
-            load_bool!(cpu_state, "iff2", self.cpu.iff2);
-            load_u8!(cpu_state, "im", self.cpu.im);
-            load_bool!(cpu_state, "halted", self.cpu.halted);
+            self.cpu.load_state(cpu_state);
         }
 
         // Load memory state

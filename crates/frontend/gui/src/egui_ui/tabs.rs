@@ -759,6 +759,7 @@ impl TabManager {
                         "CHIP-8" => "💻",
                         "ColecoVision" => "🕹️",
                         "SG-1000" => "🎮",
+                        "SC-3000" => "🖥",
                         _ => "🎮",
                     };
                     ui.heading(

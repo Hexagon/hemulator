@@ -229,8 +229,9 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
             Analog,
         ]),
         "megadrive" => v.extend([A, B, Select, Start]),
-        "sms" | "gamegear" => v.extend([A, B, Start]),
-        "atari2600" | "c64" | "sg1000" => v.extend([A, B]),
+        // Start = Pause button on the SG-1000
+        "sms" | "gamegear" | "sg1000" => v.extend([A, B, Start]),
+        "atari2600" | "c64" | "sc3000" => v.extend([A, B]),
         // Atari 5200: A/B = bottom/top fire, Select = Pause, Y = Reset
         "atari5200" => v.extend([
             StickUp, StickDown, StickLeft, StickRight, A, B, Start, Select, Y, Num1, Num2, Num3,
