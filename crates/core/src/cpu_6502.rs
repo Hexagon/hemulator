@@ -27,6 +27,18 @@ pub trait Memory6502 {
     /// write of the unmodified value. Defaults to off.
     const DUMMY_WRITES: bool = false;
 
+    /// Whether every CPU cycle is a bus access, as on the real chip: internal
+    /// cycles perform their (discarded) read in hardware order, so the number
+    /// of `read`/`write` calls per instruction equals its cycle count and a
+    /// system can run the rest of the machine from the bus callbacks. Combine
+    /// with `DUMMY_READS` and `DUMMY_WRITES`. Defaults to off.
+    const CYCLE_EXACT: bool = false;
+
+    /// Whether ADC/SBC honour the D flag (binary coded decimal). True for the
+    /// 6502, 6507 and 6510; the NES's 2A03 has decimal mode disconnected.
+    /// Defaults to off.
+    const DECIMAL_MODE: bool = false;
+
     /// Side-effect-free read used for instruction pre-decoding (cycle
     /// penalty computation). Defaults to `read`.
     fn peek(&self, addr: u16) -> u8 {
@@ -147,6 +159,21 @@ impl<M: Memory6502> Cpu6502<M> {
         (hi << 8) | lo
     }
 
+    /// Internal CPU cycle: a discarded read of `addr` (see
+    /// [`Memory6502::CYCLE_EXACT`]).
+    #[inline(always)]
+    fn idle_read(&self, addr: u16) {
+        if M::CYCLE_EXACT {
+            let _ = self.read(addr);
+        }
+    }
+
+    /// Internal stack cycle before a pull (JSR, PLA, PLP, RTS, RTI).
+    #[inline(always)]
+    fn idle_stack(&self) {
+        self.idle_read(0x0100 | self.sp as u16);
+    }
+
     #[inline(always)]
     fn fetch_u8(&mut self) -> u8 {
         let v = self.read(self.pc);
@@ -164,6 +191,7 @@ impl<M: Memory6502> Cpu6502<M> {
     #[inline]
     fn addr_zero_page_x(&mut self) -> u16 {
         let zp = self.fetch_u8();
+        self.idle_read(zp as u16);
         zp.wrapping_add(self.x) as u16
     }
 
@@ -198,6 +226,7 @@ impl<M: Memory6502> Cpu6502<M> {
     #[inline]
     fn addr_zero_page_y(&mut self) -> u16 {
         let zp = self.fetch_u8();
+        self.idle_read(zp as u16);
         zp.wrapping_add(self.y) as u16
     }
 
@@ -305,6 +334,8 @@ impl<M: Memory6502> Cpu6502<M> {
         // Games like Micro Machines rely on this to handle frame-based logic.
         self.in_nmi = true;
         // Push PC and status, then jump to NMI vector at $FFFA.
+        self.idle_read(self.pc);
+        self.idle_read(self.pc);
         self.push_u16(self.pc);
         let mut s = self.status;
         s &= !0x10; // clear B
@@ -331,6 +362,8 @@ impl<M: Memory6502> Cpu6502<M> {
     /// before CLI/SEI/PLP take effect, so the caller decides).
     pub fn trigger_irq_unmasked(&mut self) {
         // Push PC and status, then jump to IRQ/BRK vector at $FFFE.
+        self.idle_read(self.pc);
+        self.idle_read(self.pc);
         self.push_u16(self.pc);
         let mut s = self.status;
         s &= !0x10; // clear B
@@ -384,6 +417,65 @@ impl<M: Memory6502> Cpu6502<M> {
     /// Perform ADC operation on a value and update accumulator and flags
     #[inline(always)]
     fn adc(&mut self, val: u8) {
+        if M::DECIMAL_MODE && (self.status & 0x08) != 0 {
+            self.adc_decimal(val);
+        } else {
+            self.adc_binary(val);
+        }
+    }
+
+    /// Perform SBC operation on a value and update accumulator and flags
+    #[inline(always)]
+    fn sbc(&mut self, val: u8) {
+        if M::DECIMAL_MODE && (self.status & 0x08) != 0 {
+            self.sbc_decimal(val);
+        } else {
+            // A - M - (1 - C) is ADC of the one's complement
+            self.adc_binary(!val);
+        }
+    }
+
+    /// NMOS 6502 decimal ADC: Z comes from the binary sum, N and V from the
+    /// sum before the high digit is corrected, C from the decimal result.
+    fn adc_decimal(&mut self, val: u8) {
+        let carry = (self.status & 0x01) as u16;
+        let (a, m) = (self.a as u16, val as u16);
+        let binary = (a + m + carry) as u8;
+        let mut lo = (a & 0x0F) + (m & 0x0F) + carry;
+        if lo > 9 {
+            lo = ((lo + 6) & 0x0F) + 0x10;
+        }
+        let mut sum = (a & 0xF0) + (m & 0xF0) + lo;
+        self.set_zero_and_negative(binary);
+        self.status = (self.status & !0xC0) | (sum as u8 & 0x80);
+        if !(a ^ m) & (a ^ sum) & 0x80 != 0 {
+            self.status |= 0x40;
+        }
+        if sum > 0x9F {
+            sum += 0x60;
+        }
+        self.set_carry(sum > 0xFF);
+        self.a = sum as u8;
+    }
+
+    /// NMOS 6502 decimal SBC: all flags come from the binary subtraction.
+    fn sbc_decimal(&mut self, val: u8) {
+        let borrow = 1 - (self.status & 0x01) as i16;
+        let (a, m) = (self.a as i16, val as i16);
+        let mut lo = (a & 0x0F) - (m & 0x0F) - borrow;
+        if lo < 0 {
+            lo = ((lo - 6) & 0x0F) - 0x10;
+        }
+        let mut diff = (a & 0xF0) - (m & 0xF0) + lo;
+        if diff < 0 {
+            diff -= 0x60;
+        }
+        self.adc_binary(!val);
+        self.a = diff as u8;
+    }
+
+    #[inline(always)]
+    fn adc_binary(&mut self, val: u8) {
         let carry_in = if (self.status & 0x01) != 0 {
             1u16
         } else {
@@ -480,13 +572,18 @@ impl<M: Memory6502> Cpu6502<M> {
     #[inline(always)]
     fn execute_instruction(&mut self) -> u32 {
         log(LogCategory::CPU, LogLevel::Trace, || {
-            let op = self.read(self.pc);
+            let op = self.memory.peek(self.pc);
             format!(
                 "CPU: PC={:04X} OP={:02X} A={:02X} X={:02X} Y={:02X} SP={:02X} P={:02X}",
                 self.pc, op, self.a, self.x, self.y, self.sp, self.status
             )
         });
         let op = self.fetch_u8();
+        if M::CYCLE_EXACT && is_single_byte_opcode(op) {
+            // The byte after a one-byte instruction (and BRK's padding byte)
+            // is always fetched and discarded.
+            let _ = self.read(self.pc);
+        }
         match op {
             0x08 => {
                 // PHP
@@ -499,6 +596,7 @@ impl<M: Memory6502> Cpu6502<M> {
             }
             0x28 => {
                 // PLP
+                self.idle_stack();
                 let mut s = self.pop_u8();
                 s |= 0x20; // bit 5 always set
                 s &= !0x10; // B flag not stored as a real latch
@@ -1079,25 +1177,7 @@ impl<M: Memory6502> Cpu6502<M> {
                     }
                     _ => (0, false),
                 };
-                let m = m as i16;
-                let carry = if (self.status & 0x01) != 0 { 1 } else { 0 };
-                let value = m ^ 0xFF; // one's complement
-                let sum = (self.a as u16) + (value as u16) + (carry as u16);
-                let result = (sum & 0xFF) as u8;
-                // set carry if no borrow occurred (i.e., sum > 0xFF means carry out)
-                if sum > 0xFF {
-                    self.status |= 0x01
-                } else {
-                    self.status &= !0x01
-                }
-                // overflow detection for subtraction: V = (A ^ M) & (A ^ result) & 0x80
-                if (((self.a ^ (m as u8)) & (self.a ^ result)) & 0x80) != 0 {
-                    self.status |= 0x40;
-                } else {
-                    self.status &= !0x40;
-                }
-                self.a = result;
-                self.set_zero_and_negative(self.a);
+                self.sbc(m);
                 let base_cycles = match op {
                     0xE9 => 2, // immediate
                     0xE5 => 3, // zero page
@@ -1249,6 +1329,10 @@ impl<M: Memory6502> Cpu6502<M> {
                     self.pc = ((self.pc as i32).wrapping_add(rel)) as u16;
                     // Branch taken: 3 cycles, +1 if page boundary crossed
                     let page_crossed = (old_pc & 0xFF00) != (self.pc & 0xFF00);
+                    self.idle_read(old_pc);
+                    if page_crossed {
+                        self.idle_read((old_pc & 0xFF00) | (self.pc & 0x00FF));
+                    }
                     let cycles = if page_crossed { 4 } else { 3 };
                     self.cycles += cycles as u64;
                     cycles
@@ -1462,7 +1546,7 @@ impl<M: Memory6502> Cpu6502<M> {
             }
             0x96 => {
                 // STX zero page,Y
-                let zp = self.fetch_u8().wrapping_add(self.y) as u16;
+                let zp = self.addr_zero_page_y();
                 self.write(zp, self.x);
                 self.cycles += 4;
                 4
@@ -1595,6 +1679,7 @@ impl<M: Memory6502> Cpu6502<M> {
             }
             0x68 => {
                 // PLA
+                self.idle_stack();
                 let v = self.pop_u8();
                 self.a = v;
                 self.set_zero_and_negative(self.a);
@@ -1603,22 +1688,35 @@ impl<M: Memory6502> Cpu6502<M> {
             }
             0x20 => {
                 // JSR absolute
-                let addr = self.fetch_u16();
-                let ret = self.pc.wrapping_sub(1);
-                self.push_u16(ret);
-                self.pc = addr;
+                if M::CYCLE_EXACT {
+                    // The high byte is fetched after the return address (the
+                    // address of that byte) has been pushed.
+                    let lo = self.fetch_u8() as u16;
+                    self.idle_stack();
+                    self.push_u16(self.pc);
+                    let hi = self.fetch_u8() as u16;
+                    self.pc = (hi << 8) | lo;
+                } else {
+                    let addr = self.fetch_u16();
+                    let ret = self.pc.wrapping_sub(1);
+                    self.push_u16(ret);
+                    self.pc = addr;
+                }
                 self.cycles += 6;
                 6
             }
             0x60 => {
                 // RTS
+                self.idle_stack();
                 let ret = self.pop_u16();
+                self.idle_read(ret);
                 self.pc = ret.wrapping_add(1);
                 self.cycles += 6;
                 6
             }
             0x40 => {
                 // RTI
+                self.idle_stack();
                 let mut s = self.pop_u8();
                 s |= 0x20; // bit 5 always set
                 s &= !0x10; // B flag not stored by interrupts
@@ -1694,7 +1792,7 @@ impl<M: Memory6502> Cpu6502<M> {
             }
             0xBF => {
                 // LAX Absolute,Y
-                let addr = self.addr_absolute_y();
+                let (addr, _) = self.addr_absolute_y_page();
                 let val = self.read(addr);
                 self.a = val;
                 self.x = val;
@@ -1714,7 +1812,7 @@ impl<M: Memory6502> Cpu6502<M> {
             }
             0xB3 => {
                 // LAX (Indirect),Y
-                let addr = self.addr_indirect_y();
+                let (addr, _) = self.addr_indirect_y_page();
                 let val = self.read(addr);
                 self.a = val;
                 self.x = val;
@@ -1874,25 +1972,7 @@ impl<M: Memory6502> Cpu6502<M> {
                 let addr = self.fetch_u8() as u16;
                 let val = self.read(addr).wrapping_add(1);
                 self.write(addr, val);
-                // SBC logic (using one's complement like official SBC)
-                let carry = if (self.status & 0x01) != 0 { 1 } else { 0 };
-                let value = val ^ 0xFF; // one's complement
-                let sum = (self.a as u16) + (value as u16) + (carry as u16);
-                let result = (sum & 0xFF) as u8;
-                // Carry set if no borrow (sum > 0xFF)
-                if sum > 0xFF {
-                    self.status |= 0x01;
-                } else {
-                    self.status &= !0x01;
-                }
-                // Overflow detection
-                if (((self.a ^ val) & (self.a ^ result)) & 0x80) != 0 {
-                    self.status |= 0x40;
-                } else {
-                    self.status &= !0x40;
-                }
-                self.a = result;
-                self.set_zero_and_negative(self.a);
+                self.sbc(val);
                 self.cycles += 5;
                 5
             }
@@ -1901,22 +1981,7 @@ impl<M: Memory6502> Cpu6502<M> {
                 let addr = self.addr_zero_page_x();
                 let val = self.read(addr).wrapping_add(1);
                 self.write(addr, val);
-                let carry = if (self.status & 0x01) != 0 { 1 } else { 0 };
-                let value = val ^ 0xFF;
-                let sum = (self.a as u16) + (value as u16) + (carry as u16);
-                let result = (sum & 0xFF) as u8;
-                if sum > 0xFF {
-                    self.status |= 0x01;
-                } else {
-                    self.status &= !0x01;
-                }
-                if (((self.a ^ val) & (self.a ^ result)) & 0x80) != 0 {
-                    self.status |= 0x40;
-                } else {
-                    self.status &= !0x40;
-                }
-                self.a = result;
-                self.set_zero_and_negative(self.a);
+                self.sbc(val);
                 self.cycles += 6;
                 6
             }
@@ -1925,22 +1990,7 @@ impl<M: Memory6502> Cpu6502<M> {
                 let addr = self.fetch_u16();
                 let val = self.read(addr).wrapping_add(1);
                 self.write(addr, val);
-                let carry = if (self.status & 0x01) != 0 { 1 } else { 0 };
-                let value = val ^ 0xFF;
-                let sum = (self.a as u16) + (value as u16) + (carry as u16);
-                let result = (sum & 0xFF) as u8;
-                if sum > 0xFF {
-                    self.status |= 0x01;
-                } else {
-                    self.status &= !0x01;
-                }
-                if (((self.a ^ val) & (self.a ^ result)) & 0x80) != 0 {
-                    self.status |= 0x40;
-                } else {
-                    self.status &= !0x40;
-                }
-                self.a = result;
-                self.set_zero_and_negative(self.a);
+                self.sbc(val);
                 self.cycles += 6;
                 6
             }
@@ -1949,22 +1999,7 @@ impl<M: Memory6502> Cpu6502<M> {
                 let addr = self.addr_absolute_x();
                 let val = self.read(addr).wrapping_add(1);
                 self.write(addr, val);
-                let carry = if (self.status & 0x01) != 0 { 1 } else { 0 };
-                let value = val ^ 0xFF;
-                let sum = (self.a as u16) + (value as u16) + (carry as u16);
-                let result = (sum & 0xFF) as u8;
-                if sum > 0xFF {
-                    self.status |= 0x01;
-                } else {
-                    self.status &= !0x01;
-                }
-                if (((self.a ^ val) & (self.a ^ result)) & 0x80) != 0 {
-                    self.status |= 0x40;
-                } else {
-                    self.status &= !0x40;
-                }
-                self.a = result;
-                self.set_zero_and_negative(self.a);
+                self.sbc(val);
                 self.cycles += 7;
                 7
             }
@@ -1973,22 +2008,7 @@ impl<M: Memory6502> Cpu6502<M> {
                 let addr = self.addr_absolute_y();
                 let val = self.read(addr).wrapping_add(1);
                 self.write(addr, val);
-                let carry = if (self.status & 0x01) != 0 { 1 } else { 0 };
-                let value = val ^ 0xFF;
-                let sum = (self.a as u16) + (value as u16) + (carry as u16);
-                let result = (sum & 0xFF) as u8;
-                if sum > 0xFF {
-                    self.status |= 0x01;
-                } else {
-                    self.status &= !0x01;
-                }
-                if (((self.a ^ val) & (self.a ^ result)) & 0x80) != 0 {
-                    self.status |= 0x40;
-                } else {
-                    self.status &= !0x40;
-                }
-                self.a = result;
-                self.set_zero_and_negative(self.a);
+                self.sbc(val);
                 self.cycles += 7;
                 7
             }
@@ -1997,22 +2017,7 @@ impl<M: Memory6502> Cpu6502<M> {
                 let addr = self.addr_indirect_x();
                 let val = self.read(addr).wrapping_add(1);
                 self.write(addr, val);
-                let carry = if (self.status & 0x01) != 0 { 1 } else { 0 };
-                let value = val ^ 0xFF;
-                let sum = (self.a as u16) + (value as u16) + (carry as u16);
-                let result = (sum & 0xFF) as u8;
-                if sum > 0xFF {
-                    self.status |= 0x01;
-                } else {
-                    self.status &= !0x01;
-                }
-                if (((self.a ^ val) & (self.a ^ result)) & 0x80) != 0 {
-                    self.status |= 0x40;
-                } else {
-                    self.status &= !0x40;
-                }
-                self.a = result;
-                self.set_zero_and_negative(self.a);
+                self.sbc(val);
                 self.cycles += 8;
                 8
             }
@@ -2021,22 +2026,7 @@ impl<M: Memory6502> Cpu6502<M> {
                 let addr = self.addr_indirect_y();
                 let val = self.read(addr).wrapping_add(1);
                 self.write(addr, val);
-                let carry = if (self.status & 0x01) != 0 { 1 } else { 0 };
-                let value = val ^ 0xFF;
-                let sum = (self.a as u16) + (value as u16) + (carry as u16);
-                let result = (sum & 0xFF) as u8;
-                if sum > 0xFF {
-                    self.status |= 0x01;
-                } else {
-                    self.status &= !0x01;
-                }
-                if (((self.a ^ val) & (self.a ^ result)) & 0x80) != 0 {
-                    self.status |= 0x40;
-                } else {
-                    self.status &= !0x40;
-                }
-                self.a = result;
-                self.set_zero_and_negative(self.a);
+                self.sbc(val);
                 self.cycles += 8;
                 8
             }
@@ -2527,7 +2517,7 @@ impl<M: Memory6502> Cpu6502<M> {
             0xEB => {
                 // SBC #imm (alias of $E9)
                 let m = self.fetch_u8();
-                self.adc(!m);
+                self.sbc(m);
                 2
             }
             0x0B | 0x2B => {
@@ -2556,7 +2546,19 @@ impl<M: Memory6502> Cpu6502<M> {
                 self.set_zero_and_negative(self.a);
                 let b6 = (self.a >> 6) & 1;
                 let b5 = (self.a >> 5) & 1;
-                self.set_carry(b6 != 0);
+                if M::DECIMAL_MODE && (self.status & 0x08) != 0 {
+                    // Decimal mode adjusts each digit of the AND result
+                    if (v & 0x0F) + (v & 0x01) > 5 {
+                        self.a = (self.a & 0xF0) | ((self.a + 6) & 0x0F);
+                    }
+                    let fix = (v as u16 & 0xF0) + (v as u16 & 0x10) > 0x50;
+                    if fix {
+                        self.a = self.a.wrapping_add(0x60);
+                    }
+                    self.set_carry(fix);
+                } else {
+                    self.set_carry(b6 != 0);
+                }
                 if (b6 ^ b5) != 0 {
                     self.status |= 0x40;
                 } else {
@@ -2645,11 +2647,23 @@ impl<M: Memory6502> Cpu6502<M> {
                 // zero-page forms perform a (harmless) read
                 if op & 0x0F == 0x04 {
                     let _ = self.read(a as u16);
+                    if op & 0x10 != 0 {
+                        self.idle_read(a.wrapping_add(self.x) as u16);
+                    }
                 }
                 2
             }
             0x0C | 0x1C | 0x3C | 0x5C | 0x7C | 0xDC | 0xFC => {
-                let _ = self.fetch_u16();
+                if M::CYCLE_EXACT {
+                    let addr = if op == 0x0C {
+                        self.fetch_u16()
+                    } else {
+                        self.addr_absolute_x_page().0
+                    };
+                    let _ = self.read(addr);
+                } else {
+                    let _ = self.fetch_u16();
+                }
                 4
             }
             _ => {
@@ -2668,9 +2682,15 @@ impl<M: Memory6502> Cpu6502<M> {
     }
 }
 
-/// Base cycle counts for all 256 NMOS 6502 opcodes (official and unofficial),
-/// excluding page-crossing and branch-taken penalties.
-#[rustfmt::skip]
+/// Opcodes without operand bytes. Their second cycle fetches the next byte
+/// and throws it away.
+const fn is_single_byte_opcode(op: u8) -> bool {
+    matches!(op, 0x00 | 0x40 | 0x60) || matches!(op & 0x1F, 0x12) || {
+        let lo = op & 0x0F;
+        lo == 0x8 || (lo == 0xA) || (lo == 0x2 && op < 0x80)
+    }
+}
+
 /// Read-modify-write opcodes with a memory operand (official ASL/LSR/ROL/ROR/
 /// INC/DEC and unofficial SLO/RLA/SRE/RRA/DCP/ISC).
 const fn is_rmw_opcode(op: u8) -> bool {
@@ -2682,6 +2702,9 @@ const fn is_rmw_opcode(op: u8) -> bool {
     matches!(lo, 0x6 | 0xE | 0x3 | 0x7 | 0xF) || (lo == 0xB && hi & 1 == 1)
 }
 
+/// Base cycle counts for all 256 NMOS 6502 opcodes (official and unofficial),
+/// excluding page-crossing and branch-taken penalties.
+#[rustfmt::skip]
 const CYCLE_TABLE: [u8; 256] = [
     7, 6, 2, 8, 3, 3, 5, 5, 3, 2, 2, 2, 4, 4, 6, 6, 2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7,
     6, 6, 2, 8, 3, 3, 5, 5, 4, 2, 2, 2, 4, 4, 6, 6, 2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7,
@@ -3993,5 +4016,128 @@ mod tests {
         let cycles = cpu4.step(); // BNE +16 (branch NOT taken because Z=1)
         assert_eq!(cycles, 2); // Only 2 cycles for branch not taken
         assert_eq!(cpu4.pc, 0x8004); // PC advances past the branch instruction
+    }
+
+    /// Memory with every cycle-exact option on, logging all bus accesses.
+    struct ExactMemory {
+        data: Vec<u8>,
+        log: std::cell::RefCell<Vec<(u16, bool)>>,
+    }
+
+    impl Memory6502 for ExactMemory {
+        const DUMMY_READS: bool = true;
+        const DUMMY_WRITES: bool = true;
+        const CYCLE_EXACT: bool = true;
+        const DECIMAL_MODE: bool = true;
+
+        fn read(&self, addr: u16) -> u8 {
+            self.log.borrow_mut().push((addr, false));
+            self.data[addr as usize]
+        }
+
+        fn write(&mut self, addr: u16, val: u8) {
+            self.log.borrow_mut().push((addr, true));
+            self.data[addr as usize] = val;
+        }
+
+        fn peek(&self, addr: u16) -> u8 {
+            self.data[addr as usize]
+        }
+    }
+
+    fn exact_cpu(program: &[u8]) -> Cpu6502<ExactMemory> {
+        let mut data = vec![0u8; 0x10000];
+        data[0x20F0..0x20F0 + program.len()].copy_from_slice(program);
+        let mut cpu = Cpu6502::new(ExactMemory {
+            data,
+            log: Default::default(),
+        });
+        cpu.pc = 0x20F0;
+        cpu
+    }
+
+    #[test]
+    fn cycle_exact_bus_has_one_access_per_cycle() {
+        for op in 0..=255u8 {
+            for index in [0x01, 0xFF] {
+                for status in [0x24, 0xE7] {
+                    for operand in [0x10, 0x7F] {
+                        let mut cpu = exact_cpu(&[op, operand, 0x30]);
+                        // Pointer whose low byte crosses a page with index $FF
+                        cpu.memory.data[0x10] = 0x80;
+                        cpu.memory.data[0x7F] = 0x80;
+                        cpu.x = index;
+                        cpu.y = index;
+                        cpu.status = status;
+                        let cycles = cpu.step();
+                        assert_eq!(
+                            cpu.memory.log.borrow().len() as u32,
+                            cycles,
+                            "opcode {op:02X} index {index:02X} status {status:02X}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cycle_exact_jsr_and_interrupt_order() {
+        let mut cpu = exact_cpu(&[0x20, 0x34, 0x12]);
+        cpu.sp = 0xFF;
+        cpu.step();
+        assert_eq!(cpu.pc, 0x1234);
+        assert_eq!(
+            *cpu.memory.log.borrow(),
+            [
+                (0x20F0, false),
+                (0x20F1, false),
+                (0x01FF, false),
+                (0x01FF, true),
+                (0x01FE, true),
+                (0x20F2, false)
+            ]
+        );
+        assert_eq!(cpu.memory.data[0x01FF], 0x20);
+        assert_eq!(cpu.memory.data[0x01FE], 0xF2);
+
+        cpu.memory.log.borrow_mut().clear();
+        cpu.trigger_nmi();
+        assert_eq!(cpu.memory.log.borrow().len(), 7);
+    }
+
+    #[test]
+    fn decimal_mode_adc_sbc() {
+        let bcd = |v: u8| (v / 10) << 4 | (v % 10);
+        for a in 0..100u8 {
+            for m in 0..100u8 {
+                for carry in 0..2u8 {
+                    let mut cpu = exact_cpu(&[0x69, bcd(m), 0xE9, bcd(m)]);
+                    cpu.a = bcd(a);
+                    cpu.status = 0x28 | carry;
+                    cpu.step();
+                    let sum = a as u16 + m as u16 + carry as u16;
+                    assert_eq!(cpu.a, bcd((sum % 100) as u8));
+                    assert_eq!(cpu.status & 1 != 0, sum > 99);
+
+                    cpu.a = bcd(a);
+                    cpu.status = 0x28 | carry;
+                    cpu.step();
+                    let diff = a as i16 - m as i16 - (1 - carry as i16);
+                    assert_eq!(cpu.a, bcd(diff.rem_euclid(100) as u8));
+                    assert_eq!(cpu.status & 1 != 0, diff >= 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn decimal_flag_ignored_without_decimal_mode() {
+        let mut cpu = Cpu6502::new(ArrayMemory::new());
+        cpu.memory.load_program(0x8000, &[0x69, 0x09]);
+        cpu.a = 0x09;
+        cpu.status = 0x28;
+        cpu.step();
+        assert_eq!(cpu.a, 0x12);
     }
 }

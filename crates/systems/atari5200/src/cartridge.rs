@@ -1,160 +1,397 @@
-//! Atari 5200 cartridge handling
+//! Atari 5200 cartridges.
 //!
-//! The Atari 5200 uses raw binary ROM cartridges with no standard header.
-//! Cartridge sizes are typically 8KB, 16KB, or 32KB.
+//! The cartridge has the address range $4000-$BFFF to itself:
 //!
-//! # Banking
+//! | Mapper       | Size       | Layout |
+//! |--------------|------------|--------|
+//! | One chip     | 4/8/16 KB  | mirrored through $8000-$BFFF |
+//! | Two chips    | 16 KB      | first half at $4000-$7FFF, second at $8000-$BFFF |
+//! | Flat         | 32 KB      | $4000-$BFFF |
+//! | Bounty Bob   | 40 KB      | two 4 KB windows at $4000 and $5000 with four banks each, selected by $4FF6-$4FF9 and $5FF6-$5FF9; fixed 8 KB at $8000 and $A000 |
+//! | Super Cart   | 64-512 KB  | 32 KB banks, selected by $BFC0-$BFFF |
 //!
-//! - **8KB**: No banking, mapped at $8000-$9FFF (mirrored to $A000-$BFFF)
-//! - **16KB**: No banking, mapped at $8000-$BFFF
-//! - **32KB**: Two 16KB banks, bank switching via address access
-//!   - Bank 0: $8000-$BFFF (default)
-//!   - Switch by writing to specific addresses
+//! Banks are switched by any access, read or write. Images are raw dumps
+//! (`.a52`, `.bin`) or have the 16-byte `CART` header (`.car`) that names the
+//! mapper. A raw 16 KB dump does not tell how many chips the board has: known
+//! two-chip games are recognized by checksum and others by looking at which
+//! addresses the code uses.
 
-use std::cell::Cell;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+const KB: usize = 1024;
 
 #[derive(Debug, Error)]
 pub enum CartridgeError {
-    #[error("Invalid ROM size: {0} bytes (expected 8192, 16384, or 32768)")]
+    #[error("Invalid ROM size: {0} bytes (expected 4, 8, 16, 32, 40, 64, 128, 256 or 512 KB)")]
     InvalidSize(usize),
+    #[error("CART image type {0} is not an Atari 5200 cartridge")]
+    UnsupportedType(u32),
+    #[error("CART image is {actual} bytes, but its type needs {expected}")]
+    SizeMismatch { expected: usize, actual: usize },
 }
 
-/// Cartridge banking scheme
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BankingScheme {
-    /// 8KB ROM, no banking
-    Rom8K,
-    /// 16KB ROM, no banking
-    Rom16K,
-    /// 32KB ROM, 2 banks of 16KB
-    Rom32K,
+/// Cartridge board
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mapper {
+    OneChip,
+    TwoChips,
+    Flat32K,
+    BountyBob {
+        /// The fixed 8 KB come first in the image instead of last
+        fixed_first: bool,
+    },
+    SuperCart,
+}
+
+impl Mapper {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mapper::OneChip => "One chip",
+            Mapper::TwoChips => "Two chips (16 KB)",
+            Mapper::Flat32K => "32 KB",
+            Mapper::BountyBob { .. } => "Bounty Bob (40 KB)",
+            Mapper::SuperCart => "Super Cart",
+        }
+    }
 }
 
 /// Atari 5200 cartridge
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Cartridge {
+    #[serde(skip)]
     rom: Vec<u8>,
-    scheme: BankingScheme,
-    current_bank: Cell<usize>,
+    mapper: Mapper,
+    /// Bounty Bob: bank of each window. Super Cart: 32 KB bank in `[0]`.
+    banks: [u8; 2],
 }
 
 impl Cartridge {
-    /// Create a new cartridge from ROM data
-    pub fn new(rom: Vec<u8>) -> Result<Self, CartridgeError> {
-        let scheme = match rom.len() {
-            8192 => BankingScheme::Rom8K,
-            16384 => BankingScheme::Rom16K,
-            32768 => BankingScheme::Rom32K,
-            other => return Err(CartridgeError::InvalidSize(other)),
+    /// Create a cartridge from a raw or `CART` image.
+    pub fn new(image: &[u8]) -> Result<Self, CartridgeError> {
+        let (mapper, rom) = if image.starts_with(b"CART") && image.len() > 16 {
+            Self::parse_cart_header(image)?
+        } else {
+            (Self::detect(image)?, image)
         };
+        let mut cartridge = Self {
+            rom: rom.to_vec(),
+            mapper,
+            banks: [0; 2],
+        };
+        cartridge.reset();
+        Ok(cartridge)
+    }
 
-        Ok(Self {
-            rom,
-            scheme,
-            current_bank: Cell::new(0),
+    fn parse_cart_header(image: &[u8]) -> Result<(Mapper, &[u8]), CartridgeError> {
+        let kind = u32::from_be_bytes([image[4], image[5], image[6], image[7]]);
+        let (mapper, size) = match kind {
+            4 => (Mapper::Flat32K, 32),
+            6 => (Mapper::TwoChips, 16),
+            7 => (Mapper::BountyBob { fixed_first: false }, 40),
+            16 => (Mapper::OneChip, 16),
+            19 => (Mapper::OneChip, 8),
+            20 => (Mapper::OneChip, 4),
+            71 => (Mapper::SuperCart, 64),
+            72 => (Mapper::SuperCart, 128),
+            73 => (Mapper::SuperCart, 256),
+            74 => (Mapper::SuperCart, 512),
+            159 => (Mapper::BountyBob { fixed_first: true }, 40),
+            other => return Err(CartridgeError::UnsupportedType(other)),
+        };
+        let rom = &image[16..];
+        if rom.len() != size * KB {
+            return Err(CartridgeError::SizeMismatch {
+                expected: size * KB,
+                actual: rom.len(),
+            });
+        }
+        Ok((mapper, rom))
+    }
+
+    fn detect(rom: &[u8]) -> Result<Mapper, CartridgeError> {
+        if rom.len() % KB != 0 {
+            return Err(CartridgeError::InvalidSize(rom.len()));
+        }
+        Ok(match rom.len() / KB {
+            4 | 8 => Mapper::OneChip,
+            16 if has_two_chips(rom) => Mapper::TwoChips,
+            16 => Mapper::OneChip,
+            32 => Mapper::Flat32K,
+            40 => {
+                // The start address is at the end of the fixed 8 KB
+                let start_ok = |at: usize| {
+                    (0x4000..0xC000).contains(&u16::from_le_bytes([rom[at], rom[at + 1]]))
+                };
+                Mapper::BountyBob {
+                    fixed_first: !start_ok(0x9FFE) && start_ok(0x1FFE),
+                }
+            }
+            64 | 128 | 256 | 512 => Mapper::SuperCart,
+            _ => return Err(CartridgeError::InvalidSize(rom.len())),
         })
     }
 
-    /// Read a byte from the cartridge ROM space ($8000-$BFFF)
-    pub fn read(&self, addr: u16) -> u8 {
-        let offset = (addr as usize) & 0x3FFF; // Offset within 16KB window
-
-        match self.scheme {
-            BankingScheme::Rom8K => {
-                // 8KB ROM mirrored in the 16KB space
-                let rom_offset = offset & 0x1FFF;
-                self.rom.get(rom_offset).copied().unwrap_or(0xFF)
-            }
-            BankingScheme::Rom16K => self.rom.get(offset).copied().unwrap_or(0xFF),
-            BankingScheme::Rom32K => {
-                let bank = self.current_bank.get();
-                let rom_offset = bank * 0x4000 + offset;
-                self.rom.get(rom_offset).copied().unwrap_or(0xFF)
-            }
+    /// Select the power-on banks.
+    pub fn reset(&mut self) {
+        self.banks = [0; 2];
+        if self.mapper == Mapper::SuperCart {
+            self.banks[0] = self.last_super_bank();
         }
     }
 
-    /// Write to cartridge space (for bank switching)
-    pub fn write(&self, addr: u16, _val: u8) {
-        if self.scheme == BankingScheme::Rom32K {
-            // 32KB uses address-based bank switching
-            // $BFE0-$BFE7: select bank 0, $BFE8-$BFEF: select bank 1
-            match addr {
-                0xBFE0..=0xBFE7 => self.current_bank.set(0),
-                0xBFE8..=0xBFEF => self.current_bank.set(1),
-                _ => {}
-            }
-        }
+    fn last_super_bank(&self) -> u8 {
+        (self.rom.len() / (32 * KB)).saturating_sub(1) as u8
     }
 
-    /// Get ROM size
     pub fn size(&self) -> usize {
         self.rom.len()
     }
 
-    /// Get banking scheme
-    pub fn scheme(&self) -> BankingScheme {
-        self.scheme
+    pub fn mapper(&self) -> Mapper {
+        self.mapper
     }
 
-    /// Get current bank
-    pub fn current_bank(&self) -> usize {
-        self.current_bank.get()
+    /// Selected banks: two for Bounty Bob, one for the Super Cart.
+    pub fn banks(&self) -> &[u8] {
+        match self.mapper {
+            Mapper::BountyBob { .. } => &self.banks,
+            Mapper::SuperCart => &self.banks[..1],
+            _ => &[],
+        }
+    }
+
+    /// Take the ROM contents from `other` (they are not in save states).
+    pub fn restore_rom(&mut self, other: &mut Cartridge) {
+        self.rom = std::mem::take(&mut other.rom);
+        self.mapper = other.mapper;
+    }
+
+    /// Read without side effects; `None` where the cartridge drives nothing.
+    pub fn read(&self, addr: u16) -> Option<u8> {
+        let a = addr as usize;
+        let offset = match self.mapper {
+            Mapper::OneChip if a >= 0x8000 => (a - 0x8000) & (self.rom.len() - 1),
+            Mapper::OneChip => return None,
+            Mapper::TwoChips => (a & 0x1FFF) + if a >= 0x8000 { 8 * KB } else { 0 },
+            Mapper::Flat32K => a - 0x4000,
+            Mapper::BountyBob { fixed_first } => {
+                let (fixed, banked) = if fixed_first {
+                    (0, 8 * KB)
+                } else {
+                    (32 * KB, 0)
+                };
+                match a {
+                    0x4000..=0x4FFF => banked + self.banks[0] as usize * 4 * KB + (a & 0xFFF),
+                    0x5000..=0x5FFF => banked + (4 + self.banks[1] as usize) * 4 * KB + (a & 0xFFF),
+                    0x8000.. => fixed + (a & 0x1FFF),
+                    _ => return None,
+                }
+            }
+            Mapper::SuperCart => self.banks[0] as usize * 32 * KB + (a - 0x4000),
+        };
+        self.rom.get(offset).copied()
+    }
+
+    /// Bank switching, on any access to $4000-$BFFF.
+    pub fn access(&mut self, addr: u16) {
+        match self.mapper {
+            Mapper::BountyBob { .. } => match addr {
+                0x4FF6..=0x4FF9 => self.banks[0] = (addr - 0x4FF6) as u8,
+                0x5FF6..=0x5FF9 => self.banks[1] = (addr - 0x5FF6) as u8,
+                _ => {}
+            },
+            Mapper::SuperCart => {
+                let select = (addr >> 2 & 3) as u8;
+                let bank = match addr {
+                    0xBFC0..=0xBFCF => (self.banks[0] & 0x03) | select << 2,
+                    0xBFD0..=0xBFDF => (self.banks[0] & 0x0C) | select,
+                    0xBFE0..=0xBFFF => 0x0F,
+                    _ => return,
+                };
+                self.banks[0] = bank & self.last_super_bank();
+            }
+            _ => {}
+        }
     }
 }
+
+fn has_two_chips(rom: &[u8]) -> bool {
+    if TWO_CHIP_GAMES.contains(&crc32(rom)) {
+        return true;
+    }
+    // The start vector and most jump targets lie where the code is mapped.
+    // $4000-$7FFF is only there on two-chip boards, and code in the first
+    // half of a one-chip board uses $8000-$9FFF, a mirror of the second chip
+    // on the other.
+    let start = u16::from_le_bytes([rom[0x3FFE], rom[0x3FFF]]);
+    if (0x4000..0x8000).contains(&start) {
+        return true;
+    }
+    let mut low = 0;
+    let mut middle = 0;
+    for op in rom.windows(3).filter(|op| matches!(op[0], 0x20 | 0x4C)) {
+        match op[2] {
+            0x40..=0x7F => low += 1,
+            0x80..=0x9F => middle += 1,
+            _ => {}
+        }
+    }
+    low > 16 && low > 2 * middle
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    !data.iter().fold(!0u32, |crc, &byte| {
+        (0..8).fold(crc ^ byte as u32, |c, _| {
+            c >> 1 ^ if c & 1 != 0 { 0xEDB8_8320 } else { 0 }
+        })
+    })
+}
+
+/// CRC-32 of the known 16 KB games on two-chip boards (MAME's software list)
+const TWO_CHIP_GAMES: &[u32] = &[
+    0x4019ECEC, // Astro Chase
+    0xB3B8E314, // Battlezone (prototype)
+    0x04807705, // Buck Rogers - Planet of Zoom
+    0x536A70FE, // Centipede
+    0xF1F42BBD, // Congo Bongo
+    0xFD541C80, // Countermeasure
+    0xBD52623B, // Defender
+    0x6A687F9C, // Dig Dug
+    0x04B299A4, // Frisky Tom (prototype)
+    0x0AF19345, // Frogger II: Threeedeep!
+    0xCFD4A7F9, // Gyruss
+    0xD9AE4518, // James Bond
+    0xBFD30C01, // Joust
+    0x59983C40, // Jr Pacman (prototype)
+    0x2C676662, // Jungle Hunt
+    0xECFA624F, // Kangaroo
+    0x84DF4925, // Looney Tunes Hotel (prototype)
+    0x931A454A, // Microgammon SB (prototype)
+    0xC597C087, // Miniature Golf (prototype)
+    0x2A640143, // Montezuma's Revenge
+    0x752F5EFD, // Ms. Pac-Man
+    0x8873EF51, // Pac-Man
+    0xABC2D1E4, // Pole Position
+    0xA18A9A40, // Popeye
+    0xAEA6D2C2, // Qix
+    0x0F996184, // RealSports Basketball (prototype, 19821105)
+    0x4336C2CC, // RealSports Football
+    0xECBD1853, // RealSports Soccer
+    0x10F33C90, // RealSports Tennis
+    0xA97606AB, // Road Runner (prototype)
+    0xB68D61E8, // Space Dungeon
+    0x73B5B6FB, // Sport Goofy (prototype)
+    0x7D819A9F, // Star Raiders
+    0x69F23548, // Star Trek
+    0x75F566DF, // Star Wars - The Arcade Game
+    0x1D1CEE27, // Stargate (prototype)
+    0xB8FAAEC3, // Xari Arena (prototype)
+    0xE8B130C4, // PAM Diag 2.0
+    0xCE07D9AD, // Atari PAM Diagnostics (rev 2.3)
+];
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_8k_cartridge() {
-        let mut rom = vec![0u8; 8192];
-        rom[0] = 0x42;
-        rom[0x1FFC] = 0x00; // Reset vector low
-        rom[0x1FFD] = 0x80; // Reset vector high
-        let cart = Cartridge::new(rom).unwrap();
-        assert_eq!(cart.scheme(), BankingScheme::Rom8K);
-        assert_eq!(cart.read(0x8000), 0x42);
-        // Mirrored
-        assert_eq!(cart.read(0xA000), 0x42);
+    /// ROM where every 4 KB block is filled with its number, apart from the
+    /// start vector.
+    fn rom(kb: usize) -> Vec<u8> {
+        let mut rom: Vec<u8> = (0..kb * KB).map(|i| (i / (4 * KB)) as u8).collect();
+        let end = rom.len();
+        rom[end - 2..].copy_from_slice(&[0x00, 0x80]);
+        rom
+    }
+
+    fn map(cart: &Cartridge) -> Vec<Option<u8>> {
+        (4..12).map(|page| cart.read(page << 12)).collect()
+    }
+
+    fn with_header(kind: u32, rom: &[u8]) -> Vec<u8> {
+        let mut image = b"CART".to_vec();
+        image.extend(kind.to_be_bytes());
+        image.extend([0; 8]);
+        image.extend(rom);
+        image
     }
 
     #[test]
-    fn test_16k_cartridge() {
-        let mut rom = vec![0u8; 16384];
-        rom[0] = 0x42;
-        rom[0x2000] = 0x84;
-        let cart = Cartridge::new(rom).unwrap();
-        assert_eq!(cart.scheme(), BankingScheme::Rom16K);
-        assert_eq!(cart.read(0x8000), 0x42);
-        assert_eq!(cart.read(0xA000), 0x84);
+    fn small_cartridges_are_mirrored() {
+        let n = None;
+        let cases = [
+            (4, [n, n, n, n, Some(0), Some(0), Some(0), Some(0)]),
+            (8, [n, n, n, n, Some(0), Some(1), Some(0), Some(1)]),
+            (16, [n, n, n, n, Some(0), Some(1), Some(2), Some(3)]),
+        ];
+        for (size, expected) in cases {
+            let cart = Cartridge::new(&rom(size)).unwrap();
+            assert_eq!(cart.mapper(), Mapper::OneChip);
+            assert_eq!(map(&cart), expected);
+        }
     }
 
     #[test]
-    fn test_32k_cartridge() {
-        let mut rom = vec![0u8; 32768];
-        rom[0] = 0x42; // Bank 0, offset 0
-        rom[0x4000] = 0x84; // Bank 1, offset 0
-        let cart = Cartridge::new(rom).unwrap();
-        assert_eq!(cart.scheme(), BankingScheme::Rom32K);
-
-        // Default bank 0
-        assert_eq!(cart.read(0x8000), 0x42);
-
-        // Switch to bank 1
-        cart.write(0xBFE8, 0);
-        assert_eq!(cart.read(0x8000), 0x84);
-
-        // Switch back to bank 0
-        cart.write(0xBFE0, 0);
-        assert_eq!(cart.read(0x8000), 0x42);
+    fn two_chip_and_flat_layout() {
+        let cart = Cartridge::new(&with_header(6, &rom(16))).unwrap();
+        assert_eq!(map(&cart), [0, 1, 0, 1, 2, 3, 2, 3].map(Some));
+        let cart = Cartridge::new(&rom(32)).unwrap();
+        assert_eq!(map(&cart), [0, 1, 2, 3, 4, 5, 6, 7].map(Some));
     }
 
     #[test]
-    fn test_invalid_size() {
-        let rom = vec![0u8; 1024];
-        assert!(Cartridge::new(rom).is_err());
+    fn two_chip_heuristic() {
+        let mut image = rom(16);
+        assert!(!has_two_chips(&image));
+        for i in 0..20 {
+            image[0x100 + i * 3..0x103 + i * 3].copy_from_slice(&[0x20, 0x00, 0x41]);
+        }
+        assert!(has_two_chips(&image));
+    }
+
+    #[test]
+    fn bounty_bob_banks() {
+        for (kind, base, fixed) in [(7, 0, 8), (159, 2, 0)] {
+            let mut cart = Cartridge::new(&with_header(kind, &rom(40))).unwrap();
+            for bank in 0..4 {
+                cart.access(0x4FF6 + bank);
+                cart.access(0x5FF9 - bank);
+                assert_eq!(cart.read(0x4000), Some(base + bank as u8));
+                assert_eq!(cart.read(0x5000), Some(base + 7 - bank as u8));
+                assert_eq!(cart.read(0x6000), None);
+                assert_eq!(cart.read(0x8000), Some(fixed));
+                assert_eq!(cart.read(0xA000), Some(fixed));
+            }
+        }
+    }
+
+    #[test]
+    fn super_cart_banks() {
+        let mut cart = Cartridge::new(&rom(512)).unwrap();
+        assert_eq!(cart.banks(), [15]);
+        cart.access(0xBFC4); // bank 4-7
+        cart.access(0xBFD8); // third of the group
+        assert_eq!(cart.banks(), [6]);
+        assert_eq!(cart.read(0x4000), Some(6 * 8));
+        cart.access(0xBFE0);
+        assert_eq!(cart.banks(), [15]);
+
+        let mut cart = Cartridge::new(&rom(64)).unwrap();
+        assert_eq!(cart.banks(), [1]);
+        cart.access(0xBFD0);
+        assert_eq!(cart.banks(), [0]);
+    }
+
+    #[test]
+    fn rejects_bad_images() {
+        assert!(Cartridge::new(&[0; 1000]).is_err());
+        assert!(Cartridge::new(&[0; 12 * KB]).is_err());
+        assert!(Cartridge::new(&with_header(1, &rom(8))).is_err());
+        assert!(Cartridge::new(&with_header(4, &rom(8))).is_err());
+    }
+
+    #[test]
+    fn crc32_check_value() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
     }
 }

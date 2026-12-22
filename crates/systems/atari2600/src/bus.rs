@@ -77,6 +77,8 @@ impl Atari2600Bus {
 }
 
 impl Memory6502 for Atari2600Bus {
+    const DECIMAL_MODE: bool = true;
+
     fn read(&self, addr: u16) -> u8 {
         // 6507 only has 13-bit address bus
         let addr = addr & 0x1FFF;
