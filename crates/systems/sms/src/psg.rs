@@ -60,6 +60,11 @@ impl SmsPsg {
         self.0.write(data);
     }
 
+    /// Advance the chip by a number of CPU cycles.
+    pub fn run(&mut self, cycles: u32) {
+        self.0.run(cycles);
+    }
+
     /// Reset the PSG to its initial state.
     pub fn reset(&mut self) {
         log(LogCategory::APU, LogLevel::Info, || {

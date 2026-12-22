@@ -23,6 +23,7 @@ pub enum SystemType {
     Chip8,
     ColecoVision,
     SG1000,
+    SC3000,
     PS1,
     GameAndWatch,
     Atari5200,
@@ -145,10 +146,8 @@ pub fn detect_rom_type_with_extension(
                 // ColecoVision cartridge
                 return Ok(SystemType::ColecoVision);
             }
-            "sg" | "sc" => {
-                // SG-1000 cartridge (.sg) or SC-3000 (.sc)
-                return Ok(SystemType::SG1000);
-            }
+            "sg" => return Ok(SystemType::SG1000),
+            "sc" => return Ok(SystemType::SC3000),
             "a26" => {
                 // For .a26 extension, prefer Atari detection
                 // Check if size matches known Atari cartridge sizes

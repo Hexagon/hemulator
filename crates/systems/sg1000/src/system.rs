@@ -1,12 +1,15 @@
-//! SG-1000 main system implementation
+//! SG-1000 and SC-3000 main system implementation
 
-use crate::bus::Sg1000Memory;
+use crate::bus::{buttons, Sg1000Memory};
+use crate::cartridge::CartridgeKind;
 use crate::psg::Sg1000Psg;
+use emu_core::apu::TimingMode;
+use emu_core::cassette::CassetteError;
 use emu_core::cpu_z80::CpuZ80;
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::renderer::Renderer;
-use emu_core::tms9918a::Tms9918a;
+use emu_core::tms9918a::{Tms9918a, LINES_PER_FRAME, LINES_PER_FRAME_PAL};
 use emu_core::types::Frame;
 use emu_core::{MountPointInfo, System};
 use serde_json::Value;
@@ -21,7 +24,33 @@ pub enum Sg1000Error {
     InvalidMountPoint,
     #[error("Cartridge not loaded")]
     CartridgeNotLoaded,
+    #[error("Tape image not supported: {0}")]
+    Tape(#[from] CassetteError),
 }
+
+/// Machine to emulate
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Model {
+    /// SG-1000 console
+    #[default]
+    Sg1000,
+    /// SC-3000 home computer: the same hardware with a keyboard, a cassette port
+    /// and more RAM
+    Sc3000,
+}
+
+impl Model {
+    /// Built-in work RAM in bytes
+    pub fn work_ram(self) -> usize {
+        match self {
+            Self::Sg1000 => 0x400,
+            Self::Sc3000 => 0x800,
+        }
+    }
+}
+
+/// CPU cycles per scanline (342 VDP pixel clocks / 1.5)
+const CYCLES_PER_LINE: u32 = 228;
 
 /// Data for the tile viewer tab (SG-1000)
 #[derive(Clone)]
@@ -43,14 +72,15 @@ pub struct Sg1000System {
     vdp: Rc<RefCell<Tms9918a>>,
     psg: Rc<RefCell<Sg1000Psg>>,
 
-    // Timing
+    model: Model,
+    /// Video standard: TMS9918A (NTSC) or TMS9929A (PAL). The CPU clock is the same.
+    timing: TimingMode,
     cycles: u64,
-    cpu_cycles_per_frame: u32,
-    #[allow(dead_code)] // Calculated but reserved for future use (e.g., line interrupts)
-    scanline_cycles: u32,
-
-    // Loaded media
-    cartridge_loaded: bool,
+    /// CPU cycles since the start of the frame
+    frame_cycles: u32,
+    /// PAUSE button of the console, or a NMI that has not been taken yet
+    pause_pressed: bool,
+    nmi_pending: bool,
 
     // Debugging
     /// Instruction tracer for debugging
@@ -62,52 +92,121 @@ pub struct Sg1000System {
 impl Sg1000System {
     /// Create a new SG-1000 system
     pub fn new() -> Self {
+        Self::with_model(Model::Sg1000)
+    }
+
+    /// Create a given machine
+    pub fn with_model(model: Model) -> Self {
         // Create shared components
         let vdp = Rc::new(RefCell::new(Tms9918a::new()));
         let psg = Rc::new(RefCell::new(Sg1000Psg::new()));
-
-        // Create empty ROM
-        let rom = vec![0; 0x8000]; // 32KB default ROM size
-        let memory = Sg1000Memory::new(rom, Rc::clone(&vdp), Rc::clone(&psg));
-
-        // Create CPU
-        let cpu = CpuZ80::new(memory);
-
-        // SG-1000 timing: 3.579545 MHz CPU, 60 Hz (NTSC)
-        let cpu_frequency = 3_579_545;
-        let frame_rate = 60;
-        let cpu_cycles_per_frame = cpu_frequency / frame_rate;
-
-        // 262 scanlines per frame (NTSC)
-        let scanlines_per_frame = 262;
-        let scanline_cycles = cpu_cycles_per_frame / scanlines_per_frame;
+        let memory = Sg1000Memory::new(model, Rc::clone(&vdp), Rc::clone(&psg));
 
         Self {
-            cpu,
+            cpu: CpuZ80::new(memory),
             vdp,
             psg,
+            model,
+            timing: TimingMode::Ntsc,
             cycles: 0,
-            cpu_cycles_per_frame,
-            scanline_cycles,
-            cartridge_loaded: false,
+            frame_cycles: 0,
+            pause_pressed: false,
+            nmi_pending: false,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
         }
     }
 
-    /// Set controller 1 state (type-safe method)
-    pub fn set_controller1(&mut self, state: u8) {
-        self.cpu.memory.set_controller1(state);
+    /// The emulated machine
+    pub fn model(&self) -> Model {
+        self.model
     }
 
-    /// Set controller 2 state (type-safe method)
-    pub fn set_controller2(&mut self, state: u8) {
-        self.cpu.memory.set_controller2(state);
+    /// Video standard
+    pub fn timing(&self) -> TimingMode {
+        self.timing
     }
 
-    /// Set controller state (generic method for backward compatibility)
-    pub fn set_controller(&mut self, port: u8, state: u8) {
-        self.cpu.memory.set_controller(port, state);
+    /// Select the video standard: PAL machines draw 313 lines instead of 262
+    pub fn set_timing(&mut self, timing: TimingMode) {
+        self.timing = timing;
+        self.vdp.borrow_mut().set_lines_per_frame(self.lines());
+        self.frame_cycles %= self.cycles_per_frame();
+    }
+
+    fn lines(&self) -> u16 {
+        match self.timing {
+            TimingMode::Pal => LINES_PER_FRAME_PAL,
+            _ => LINES_PER_FRAME,
+        }
+    }
+
+    fn cycles_per_frame(&self) -> u32 {
+        CYCLES_PER_LINE * self.lines() as u32
+    }
+
+    /// Hardware found on the cartridge, and the size of the work RAM in bytes
+    pub fn memory_info(&self) -> (Option<CartridgeKind>, usize) {
+        let memory = &self.cpu.memory;
+        let kind = memory.cartridge.as_ref().map(|c| c.kind());
+        (kind, memory.work_ram_len())
+    }
+
+    /// Set the joystick on port 0 or 1 from pressed buttons, active high:
+    /// bit 0 left trigger, 1 right trigger, 4 up, 5 down, 6 left, 7 right.
+    pub fn set_controller(&mut self, port: usize, state: u8) {
+        let lines = [
+            buttons::FIRE_LEFT,
+            buttons::FIRE_RIGHT,
+            0,
+            0,
+            buttons::UP,
+            buttons::DOWN,
+            buttons::LEFT,
+            buttons::RIGHT,
+        ];
+        let pressed = (0..8)
+            .filter(|bit| state & (1 << bit) != 0)
+            .fold(0, |pressed, bit| pressed | lines[bit]);
+        self.cpu.memory.set_controller(port, pressed);
+    }
+
+    /// Set the PAUSE button of the console, which causes a NMI
+    pub fn set_pause_button(&mut self, pressed: bool) {
+        self.nmi_pending |= pressed && !self.pause_pressed;
+        self.pause_pressed = pressed;
+    }
+
+    /// Press or release a key of the SC-3000 keyboard, given by its USB HID usage
+    /// (the SDL scancode)
+    pub fn key_event(&mut self, usage: u32, pressed: bool) {
+        if self.model == Model::Sc3000 {
+            self.cpu.memory.keyboard.key_event(usage, pressed);
+            let reset = self.cpu.memory.keyboard.reset_pressed();
+            self.set_pause_button(reset);
+        }
+    }
+
+    /// Release all keys, for when the window loses the focus
+    pub fn release_all_keys(&mut self) {
+        self.cpu.memory.keyboard.release_all();
+        self.pause_pressed = false;
+    }
+
+    /// Put the pen of the Terebi Oekaki graphic board on a position of the
+    /// 256×192 surface, or lift it with `None`
+    pub fn set_pen(&mut self, pen: Option<(u8, u8)>) {
+        if let Some(cartridge) = &mut self.cpu.memory.cartridge {
+            cartridge.set_pen(pen);
+        }
+    }
+
+    /// Account for time spent by the CPU
+    fn advance(&mut self, cycles: u32) {
+        self.cycles += cycles as u64;
+        self.frame_cycles += cycles;
+        self.cpu.memory.now = self.cycles;
+        self.psg.borrow_mut().run(cycles);
     }
 
     /// Get tile viewer data for debugging
@@ -161,24 +260,21 @@ impl System for Sg1000System {
         EmulationInfo::new(vec![
             C::processor("CPU", "Zilog Z80A", Interpreter),
             C::lle("Video", "TMS9918A"),
-            C::lle("Audio", "SN76489"),
+            C::lle("Audio", "SN76489AN"),
+            match self.model {
+                Model::Sg1000 => C::lle("I/O", "Joystick ports, PAUSE"),
+                Model::Sc3000 => C::lle("I/O", "8255 PPI, keyboard, cassette port"),
+            },
         ])
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
-        // Execute one frame worth of CPU cycles
-        let mut cycles_this_frame = 0;
+        let cycles_per_frame = self.cycles_per_frame();
 
-        // SG-1000 timing: 262 scanlines per frame (NTSC)
-        let total_scanlines = 262_u64;
-        let target_cycles = self.cpu_cycles_per_frame as u64;
-
-        while cycles_this_frame < self.cpu_cycles_per_frame {
-            // Execute one CPU instruction
+        while self.frame_cycles < cycles_per_frame {
             let pc_before = self.cpu.pc as u32;
             let cycles = self.cpu.step();
-            cycles_this_frame += cycles;
-            self.cycles += cycles as u64;
+            self.advance(cycles);
 
             // Record instruction if tracing is enabled
             if self.instruction_tracer.is_enabled() {
@@ -188,37 +284,56 @@ impl System for Sg1000System {
                 }
             }
 
-            // Update VDP scanline based on cycles executed (for interrupt timing)
-            let current_scanline =
-                (cycles_this_frame as u64 * total_scanlines / target_cycles) % total_scanlines;
-            self.vdp.borrow_mut().set_scanline(current_scanline as u16);
+            // Advance the VDP beam (renders lines as they complete)
+            let line = (self.frame_cycles / CYCLES_PER_LINE) as u16 % self.lines();
+            self.vdp.borrow_mut().set_scanline(line);
 
-            // VDP /INT is level-triggered on the Z80 /INT pin (cleared by reading VDP status)
+            if std::mem::take(&mut self.nmi_pending) {
+                let cycles = self.cpu.nmi();
+                self.advance(cycles);
+            }
+            // The VDP holds /INT low until the program reads its status
             if self.vdp.borrow().interrupt_line() {
-                self.cpu.interrupt(0xFF);
+                let cycles = self.cpu.interrupt(0xFF);
+                self.advance(cycles);
             }
         }
+        self.frame_cycles -= cycles_per_frame;
+        self.cpu.memory.recorder.update(self.cycles);
 
         Ok(self.vdp.borrow().get_frame().clone())
     }
 
     fn reset(&mut self) {
         self.cpu.reset();
+        self.cpu.memory.reset();
         self.vdp.borrow_mut().reset();
         self.psg.borrow_mut().reset();
         self.cycles = 0;
+        self.frame_cycles = 0;
+        self.nmi_pending = false;
         log(LogCategory::Bus, LogLevel::Info, || {
             "SG-1000: System reset".to_string()
         });
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
-        vec![MountPointInfo {
+        let extensions = |list: &[&str]| list.iter().map(|e| e.to_string()).collect();
+        let mut mounts = vec![MountPointInfo {
             id: "Cartridge".to_string(),
             name: "Cartridge".to_string(),
-            extensions: vec!["sg".to_string(), "sc".to_string()],
+            extensions: extensions(&["sg", "sc", "bin"]),
             required: true,
-        }]
+        }];
+        if self.model == Model::Sc3000 {
+            mounts.push(MountPointInfo {
+                id: "Tape".to_string(),
+                name: "Cassette tape".to_string(),
+                extensions: extensions(&["wav", "bit"]),
+                required: false,
+            });
+        }
+        mounts
     }
 
     fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Self::Error> {
@@ -227,31 +342,50 @@ impl System for Sg1000System {
                 if data.is_empty() {
                     return Err(Sg1000Error::CartridgeNotLoaded);
                 }
-                self.cpu.memory.rom = data.to_vec();
-                self.cartridge_loaded = true;
+                self.cpu.memory.set_cartridge(Some(data.to_vec()));
+                self.reset();
                 log(LogCategory::Bus, LogLevel::Info, || {
-                    format!("SG-1000: Cartridge loaded ({} bytes)", data.len())
+                    let (kind, ram) = self.memory_info();
+                    format!(
+                        "SG-1000: Cartridge loaded ({} bytes, {:?}, {} bytes work RAM)",
+                        data.len(),
+                        kind,
+                        ram
+                    )
                 });
                 Ok(())
             }
+            "Tape" if self.model == Model::Sc3000 => Ok(self.cpu.memory.recorder.insert(data)?),
             _ => Err(Sg1000Error::InvalidMountPoint),
         }
     }
 
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
         match mount_point_id {
-            "Cartridge" => {
-                self.cpu.memory.rom = vec![0; 0x8000];
-                self.cartridge_loaded = false;
-                Ok(())
-            }
-            _ => Err(Sg1000Error::InvalidMountPoint),
+            "Cartridge" => self.cpu.memory.set_cartridge(None),
+            "Tape" => self.cpu.memory.recorder.eject(),
+            _ => return Err(Sg1000Error::InvalidMountPoint),
+        }
+        Ok(())
+    }
+
+    fn modified_media(&self, mount_point_id: &str) -> Option<&[u8]> {
+        match mount_point_id {
+            "Tape" => self.cpu.memory.recorder.modified(),
+            _ => None,
+        }
+    }
+
+    fn mark_media_saved(&mut self, mount_point_id: &str) {
+        if mount_point_id == "Tape" {
+            self.cpu.memory.recorder.mark_saved();
         }
     }
 
     fn is_mounted(&self, mount_point_id: &str) -> bool {
         match mount_point_id {
-            "Cartridge" => self.cartridge_loaded,
+            "Cartridge" => self.cpu.memory.cartridge.is_some(),
+            "Tape" => self.cpu.memory.recorder.is_loaded(),
             _ => false,
         }
     }
@@ -263,41 +397,10 @@ impl System for Sg1000System {
     fn save_state(&self) -> Value {
         serde_json::json!({
             "system": "sg1000",
-            "version": 1,
+            "version": 2,
             "cycles": self.cycles,
-            "cpu": {
-                // Main registers
-                "a": self.cpu.a,
-                "f": self.cpu.f,
-                "b": self.cpu.b,
-                "c": self.cpu.c,
-                "d": self.cpu.d,
-                "e": self.cpu.e,
-                "h": self.cpu.h,
-                "l": self.cpu.l,
-                // Shadow registers
-                "a_prime": self.cpu.a_prime,
-                "f_prime": self.cpu.f_prime,
-                "b_prime": self.cpu.b_prime,
-                "c_prime": self.cpu.c_prime,
-                "d_prime": self.cpu.d_prime,
-                "e_prime": self.cpu.e_prime,
-                "h_prime": self.cpu.h_prime,
-                "l_prime": self.cpu.l_prime,
-                // Index registers
-                "ix": self.cpu.ix,
-                "iy": self.cpu.iy,
-                // Special registers
-                "i": self.cpu.i,
-                "r": self.cpu.r,
-                "sp": self.cpu.sp,
-                "pc": self.cpu.pc,
-                // Interrupt state
-                "iff1": self.cpu.iff1,
-                "iff2": self.cpu.iff2,
-                "im": self.cpu.im,
-                "halted": self.cpu.halted,
-            },
+            "frame_cycles": self.frame_cycles,
+            "cpu": self.cpu.save_state(),
             "vdp": self.vdp.borrow().get_state(),
             "psg": self.psg.borrow().get_state(),
             "memory": self.cpu.memory.get_state(),
@@ -318,56 +421,7 @@ impl System for Sg1000System {
 
         // Load CPU state
         if let Some(cpu_state) = state.get("cpu") {
-            macro_rules! load_u8 {
-                ($field:literal, $target:expr) => {
-                    if let Some(val) = cpu_state.get($field).and_then(|v| v.as_u64()) {
-                        $target = val as u8;
-                    }
-                };
-            }
-
-            macro_rules! load_u16 {
-                ($field:literal, $target:expr) => {
-                    if let Some(val) = cpu_state.get($field).and_then(|v| v.as_u64()) {
-                        $target = val as u16;
-                    }
-                };
-            }
-
-            macro_rules! load_bool {
-                ($field:literal, $target:expr) => {
-                    if let Some(val) = cpu_state.get($field).and_then(|v| v.as_bool()) {
-                        $target = val;
-                    }
-                };
-            }
-
-            load_u8!("a", self.cpu.a);
-            load_u8!("f", self.cpu.f);
-            load_u8!("b", self.cpu.b);
-            load_u8!("c", self.cpu.c);
-            load_u8!("d", self.cpu.d);
-            load_u8!("e", self.cpu.e);
-            load_u8!("h", self.cpu.h);
-            load_u8!("l", self.cpu.l);
-            load_u8!("a_prime", self.cpu.a_prime);
-            load_u8!("f_prime", self.cpu.f_prime);
-            load_u8!("b_prime", self.cpu.b_prime);
-            load_u8!("c_prime", self.cpu.c_prime);
-            load_u8!("d_prime", self.cpu.d_prime);
-            load_u8!("e_prime", self.cpu.e_prime);
-            load_u8!("h_prime", self.cpu.h_prime);
-            load_u8!("l_prime", self.cpu.l_prime);
-            load_u16!("ix", self.cpu.ix);
-            load_u16!("iy", self.cpu.iy);
-            load_u8!("i", self.cpu.i);
-            load_u8!("r", self.cpu.r);
-            load_u16!("sp", self.cpu.sp);
-            load_u16!("pc", self.cpu.pc);
-            load_bool!("iff1", self.cpu.iff1);
-            load_bool!("iff2", self.cpu.iff2);
-            load_u8!("im", self.cpu.im);
-            load_bool!("halted", self.cpu.halted);
+            self.cpu.load_state(cpu_state);
         }
 
         // Load VDP state
@@ -388,7 +442,12 @@ impl System for Sg1000System {
         // Load cycles
         if let Some(cycles) = state.get("cycles").and_then(|v| v.as_u64()) {
             self.cycles = cycles;
+            self.cpu.memory.now = cycles;
         }
+        if let Some(cycles) = state.get("frame_cycles").and_then(|v| v.as_u64()) {
+            self.frame_cycles = cycles as u32 % self.cycles_per_frame();
+        }
+        self.nmi_pending = false;
 
         Ok(())
     }
@@ -433,7 +492,7 @@ mod tests {
     fn test_system_creation() {
         let system = Sg1000System::new();
         assert_eq!(system.cycles, 0);
-        assert!(!system.cartridge_loaded);
+        assert!(!system.is_mounted("Cartridge"));
     }
 
     #[test]
@@ -532,26 +591,124 @@ mod tests {
         assert!(system.is_mounted("Cartridge"));
     }
 
+    /// Program that counts frames at $C000 with the VDP interrupt, and presses of
+    /// PAUSE at $C001
+    fn counter_program() -> Vec<u8> {
+        let mut rom = vec![0; 0x4000];
+        let mut put = |addr: usize, code: &[u8]| rom[addr..addr + code.len()].copy_from_slice(code);
+        // JP $0100
+        put(0x0000, &[0xC3, 0x00, 0x01]);
+        // PUSH AF; IN A,($BF); LD A,($C000); INC A; LD ($C000),A; POP AF; EI; RET
+        put(
+            0x0038,
+            &[
+                0xF5, 0xDB, 0xBF, 0x3A, 0x00, 0xC0, 0x3C, 0x32, 0x00, 0xC0, 0xF1, 0xFB, 0xC9,
+            ],
+        );
+        // PUSH AF; LD A,($C001); INC A; LD ($C001),A; POP AF; RETN
+        put(
+            0x0066,
+            &[
+                0xF5, 0x3A, 0x01, 0xC0, 0x3C, 0x32, 0x01, 0xC0, 0xF1, 0xED, 0x45,
+            ],
+        );
+        // LD SP,$C400; LD A,$E0; OUT ($BF),A; LD A,$81; OUT ($BF),A; IM 1; EI
+        put(
+            0x0100,
+            &[
+                0x31, 0x00, 0xC4, 0x3E, 0xE0, 0xD3, 0xBF, 0x3E, 0x81, 0xD3, 0xBF, 0xED, 0x56, 0xFB,
+            ],
+        );
+        // loop: LD HL,($C002); INC HL; LD ($C002),HL; JR loop
+        put(
+            0x010E,
+            &[0x2A, 0x02, 0xC0, 0x23, 0x22, 0x02, 0xC0, 0x18, 0xF7],
+        );
+        rom
+    }
+
+    fn run(system: &mut Sg1000System, frames: usize) {
+        for _ in 0..frames {
+            system.step_frame().unwrap();
+        }
+    }
+
     #[test]
-    fn test_save_state_roundtrip() {
+    fn frame_interrupt_and_timing() {
+        for (timing, lines) in [(TimingMode::Ntsc, 262), (TimingMode::Pal, 313)] {
+            let mut system = Sg1000System::new();
+            system.set_timing(timing);
+            system.mount("Cartridge", &counter_program()).unwrap();
+            run(&mut system, 50);
+            assert_eq!(system.cpu.memory.read(0xC000), 50);
+            let cycles = 50 * 228 * lines;
+            assert!(system.cycles.abs_diff(cycles) < 40, "{}", system.cycles);
+        }
+    }
+
+    #[test]
+    fn pause_causes_one_nmi_per_press() {
         let mut system = Sg1000System::new();
+        system.mount("Cartridge", &counter_program()).unwrap();
+        run(&mut system, 2);
+        for presses in 1..=3 {
+            system.set_pause_button(true);
+            run(&mut system, 5);
+            system.set_pause_button(false);
+            run(&mut system, 2);
+            assert_eq!(system.cpu.memory.read(0xC001), presses);
+        }
 
-        // Mount and run a bit
-        let cartridge = vec![0; 0x8000];
-        system.mount("Cartridge", &cartridge).unwrap();
-        let _ = system.step_frame();
+        // The key next to the keyboard of the SC-3000 does the same
+        let mut system = Sg1000System::with_model(Model::Sc3000);
+        system.mount("Cartridge", &counter_program()).unwrap();
+        run(&mut system, 2);
+        system.key_event(72, true);
+        run(&mut system, 2);
+        assert_eq!(system.cpu.memory.read(0xC001), 1);
+    }
 
-        // Save state
-        let state = system.save_state();
+    #[test]
+    fn controller_bits_reach_the_ports() {
+        let mut system = Sg1000System::new();
+        system.set_controller(0, 0x01 | 0x40); // left trigger, left
+        system.set_controller(1, 0x02 | 0x10); // right trigger, up
+        assert_eq!(system.cpu.memory.io_read(0xDC), !(0x10 | 0x04 | 0x40));
+        assert_eq!(system.cpu.memory.io_read(0xDD), !0x08);
+    }
 
-        // Modify system
-        system.reset();
+    #[test]
+    fn save_state_continues_identically() {
+        for model in [Model::Sg1000, Model::Sc3000] {
+            let mut system = Sg1000System::with_model(model);
+            system.mount("Cartridge", &counter_program()).unwrap();
+            run(&mut system, 7);
+            let state = system.save_state();
+            run(&mut system, 20);
+            let expected = system.save_state();
 
-        // Load state
-        let result = system.load_state(&state);
-        assert!(result.is_ok());
+            let mut other = Sg1000System::with_model(model);
+            other.mount("Cartridge", &counter_program()).unwrap();
+            other.load_state(&state).unwrap();
+            run(&mut other, 20);
+            assert_eq!(other.save_state()["cpu"], expected["cpu"]);
+            assert_eq!(other.save_state()["memory"], expected["memory"]);
+            assert_eq!(other.cycles, system.cycles);
+        }
+    }
 
-        // State should be restored
-        // Note: We don't check exact cycles because load_state may not restore them exactly
+    #[test]
+    fn only_the_computer_has_a_tape_port() {
+        let blank = emu_core::cassette::Cassette::default().to_wav();
+        assert!(Sg1000System::new().mount("Tape", &blank).is_err());
+        let mut computer = Sg1000System::with_model(Model::Sc3000);
+        assert!(computer.mount("Tape", &blank).is_ok());
+        let ids = |model| {
+            let system = Sg1000System::with_model(model);
+            let mounts = system.mount_points();
+            mounts.into_iter().map(|m| m.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Model::Sg1000), ["Cartridge"]);
+        assert_eq!(ids(Model::Sc3000), ["Cartridge", "Tape"]);
     }
 }

@@ -19,10 +19,21 @@ use crate::logging::{log, LogCategory, LogLevel};
 use crate::renderer::Renderer;
 use crate::types::Frame;
 
-/// Scanlines per frame (NTSC)
+/// Scanlines per frame of the TMS9918A/TMS9928A (NTSC)
 pub const LINES_PER_FRAME: u16 = 262;
+/// Scanlines per frame of the TMS9929A (PAL)
+pub const LINES_PER_FRAME_PAL: u16 = 313;
 /// Active display lines
 pub const ACTIVE_LINES: u16 = 192;
+
+/// Display modes, selected by the M1 and M2 bits
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Graphics,
+    Multicolor,
+    Text,
+    TextAndMulticolor,
+}
 
 /// TMS9918A VDP state and rendering
 pub struct Tms9918a {
@@ -51,6 +62,7 @@ pub struct Tms9918a {
 
     // Current scanline
     scanline: u16,
+    lines_per_frame: u16,
 
     // TMS9918A color palette (16 colors, ARGB8888 format)
     palette: [u32; 16],
@@ -71,7 +83,8 @@ impl Tms9918a {
             sprite_overflow: false,
             sprite_collision: false,
             fifth_sprite_number: 31,
-            scanline: 262, // Start at end of frame
+            scanline: 0,
+            lines_per_frame: LINES_PER_FRAME,
             palette: [
                 // TMS9918A standard palette (ARGB8888)
                 0xFF000000, // 0: Transparent
@@ -113,17 +126,19 @@ impl Tms9918a {
                     format!("TMS9918A: Register R{} = ${:02X}", reg, value)
                 });
                 self.read_mode = false;
-            } else {
-                // Address write (bit 7 = 0)
-                self.address_register =
-                    (self.address_register & 0x00FF) | ((data as u16 & 0x3F) << 8);
+            }
 
+            // The address register is loaded in both cases, so a register write
+            // also moves the VRAM pointer
+            self.address_register = (self.address_register & 0x00FF) | ((data as u16 & 0x3F) << 8);
+
+            if (data & 0x80) == 0 {
                 // Bit 6 determines read/write mode
                 self.read_mode = (data & 0x40) == 0;
 
                 // If entering read mode, fill read-ahead buffer
                 if self.read_mode {
-                    self.read_ahead_buffer = self.vram[(self.address_register & 0x3FFF) as usize];
+                    self.read_ahead_buffer = self.read_vram(self.address_register as usize);
                     self.address_register = self.address_register.wrapping_add(1) & 0x3FFF;
                 }
             }
@@ -137,7 +152,8 @@ impl Tms9918a {
 
         // Write to VRAM. The TMS9918A also latches the written byte into the
         // read-ahead buffer, so a following data read returns it.
-        self.vram[(self.address_register & 0x3FFF) as usize] = data;
+        let address = self.vram_address(self.address_register as usize);
+        self.vram[address] = data;
         self.read_ahead_buffer = data;
         self.address_register = self.address_register.wrapping_add(1) & 0x3FFF;
     }
@@ -150,7 +166,7 @@ impl Tms9918a {
         let value = self.read_ahead_buffer;
 
         // Read next byte into buffer
-        self.read_ahead_buffer = self.vram[(self.address_register & 0x3FFF) as usize];
+        self.read_ahead_buffer = self.read_vram(self.address_register as usize);
         self.address_register = self.address_register.wrapping_add(1) & 0x3FFF;
 
         value
@@ -188,7 +204,32 @@ impl Tms9918a {
         status
     }
 
-    /// Advance the VDP to `scanline` (0..262, NTSC).
+    /// Select the number of scanlines per frame: [`LINES_PER_FRAME`] or
+    /// [`LINES_PER_FRAME_PAL`]
+    pub fn set_lines_per_frame(&mut self, lines: u16) {
+        self.lines_per_frame = lines;
+        self.scanline %= lines;
+    }
+
+    /// Memory cell behind a VRAM address.
+    ///
+    /// R1 bit 7 selects how addresses are split into DRAM rows and columns. With
+    /// the bit clear (4K chips) other cells of the 16K chips are reached, so data
+    /// written before the bit is set seems to move.
+    fn vram_address(&self, address: usize) -> usize {
+        if self.registers[1] & 0x80 != 0 {
+            address & 0x3FFF
+        } else {
+            (address & 0x203F) | ((address >> 6) & 0x40) | ((address & 0x0FC0) << 1)
+        }
+    }
+
+    #[inline]
+    fn read_vram(&self, address: usize) -> u8 {
+        self.vram[self.vram_address(address)]
+    }
+
+    /// Advance the VDP to `scanline` (counted from the first active line).
     ///
     /// Every active-display line that is passed is rendered with the VDP state
     /// at that moment, so register/VRAM changes mid-frame and the sprite status
@@ -196,16 +237,12 @@ impl Tms9918a {
     /// the beam leaves the active display (start of line 192), regardless of
     /// the interrupt-enable bit; see [`Self::interrupt_line`].
     pub fn set_scanline(&mut self, scanline: u16) {
-        let target = scanline % LINES_PER_FRAME;
-        if self.scanline >= LINES_PER_FRAME {
-            // Power-on sentinel: start of a fresh frame
-            self.scanline = 0;
-        }
+        let target = scanline % self.lines_per_frame;
         while self.scanline != target {
             if self.scanline < ACTIVE_LINES {
                 self.render_scanline(self.scanline as u8);
             }
-            self.scanline = (self.scanline + 1) % LINES_PER_FRAME;
+            self.scanline = (self.scanline + 1) % self.lines_per_frame;
             if self.scanline == ACTIVE_LINES {
                 self.frame_interrupt_pending = true;
             }
@@ -334,6 +371,7 @@ impl Tms9918a {
         load_bool!(state, "sprite_collision", self.sprite_collision);
         load_u8!(state, "fifth_sprite_number", self.fifth_sprite_number);
         load_u16!(state, "scanline", self.scanline);
+        self.scanline %= self.lines_per_frame;
 
         Ok(())
     }
@@ -360,34 +398,49 @@ impl Tms9918a {
         self.frame.pixels[line_offset..line_offset + 256].fill(backdrop_color);
 
         if display_enabled {
-            let mode = self.get_graphics_mode();
+            let mode = self.mode();
             match mode {
-                0 => self.render_graphics_i(line, line_offset),
-                1 => self.render_text_mode(line, line_offset),
-                2 => self.render_graphics_ii(line, line_offset),
-                3 => self.render_multicolor_mode(line, line_offset),
-                _ => {}
+                Mode::Graphics => self.render_graphics(line, line_offset),
+                Mode::Multicolor => self.render_multicolor(line, line_offset),
+                Mode::Text => self.render_text(line, line_offset),
+                Mode::TextAndMulticolor => self.render_text_and_multicolor(line_offset),
             }
 
-            // Text mode has no sprites
-            if mode != 1 {
+            // The text modes have no sprites
+            if matches!(mode, Mode::Graphics | Mode::Multicolor) {
                 self.render_sprites(line, line_offset);
             }
         }
     }
 
-    /// Get current graphics mode from register bits
-    fn get_graphics_mode(&self) -> u8 {
-        let m3 = (self.registers[0] & 0x02) != 0; // R0 bit 1: M3 (Graphics II)
-        let m1 = (self.registers[1] & 0x10) != 0; // R1 bit 4: M1 (Text)
-        let m2 = (self.registers[1] & 0x08) != 0; // R1 bit 3: M2 (Multicolor)
+    /// Display mode without the M3 bit, which only affects table addressing
+    fn mode(&self) -> Mode {
+        let m1 = (self.registers[1] & 0x10) != 0;
+        let m2 = (self.registers[1] & 0x08) != 0;
+        match (m1, m2) {
+            (false, false) => Mode::Graphics,
+            (false, true) => Mode::Multicolor,
+            (true, false) => Mode::Text,
+            (true, true) => Mode::TextAndMulticolor,
+        }
+    }
 
-        match (m1, m2, m3) {
-            (false, false, false) => 0, // Graphics I
-            (true, false, _) => 1,      // Text
-            (false, false, true) => 2,  // Graphics II
-            (false, true, _) => 3,      // Multicolor
-            _ => 1,                     // Undocumented M1+M2: text-like, show as text
+    /// M3 bit: split the pattern and color tables in thirds of the screen
+    fn thirds(&self) -> bool {
+        (self.registers[0] & 0x02) != 0
+    }
+
+    /// Address of the 8 pattern bytes for a name in a given character row.
+    ///
+    /// With M3 set, each third of the screen selects its own 256 patterns. R4 bit
+    /// 2 is then the table half and the lower bits are ANDed with the third (a
+    /// hardware quirk that games rely on; the usual value is R4=$03).
+    fn pattern_address(&self, name: usize, row: usize) -> usize {
+        let r4 = self.registers[4] as usize;
+        if self.thirds() {
+            ((r4 & 0x04) << 11) | (((row >> 3) & r4 & 0x03) << 11) | (name << 3)
+        } else {
+            ((r4 & 0x07) << 11) | (name << 3)
         }
     }
 
@@ -400,40 +453,43 @@ impl Tms9918a {
         }
     }
 
-    /// Render Graphics I mode
-    fn render_graphics_i(&mut self, line: u8, line_offset: usize) {
+    /// Render Graphics I, or Graphics II if M3 is set
+    fn render_graphics(&mut self, line: u8, line_offset: usize) {
         let name_table_base = ((self.registers[2] & 0x0F) as usize) << 10;
-        let pattern_table_base = ((self.registers[4] & 0x07) as usize) << 11;
-        let color_table_base = (self.registers[3] as usize) << 6;
-
+        let r3 = self.registers[3] as usize;
         let tile_row = (line / 8) as usize;
         let pattern_row = (line % 8) as usize;
 
         for tile_col in 0..32 {
-            let pattern_index = self.vram[name_table_base + tile_row * 32 + tile_col] as usize;
-            // One color byte per group of 8 patterns
-            let color_byte = self.vram[color_table_base + (pattern_index >> 3)];
+            let name = self.read_vram(name_table_base + tile_row * 32 + tile_col) as usize;
+            let color_address = if self.thirds() {
+                // One color byte per pattern row. R3 bit 7 is the table half; the
+                // other bits are ANDed with the character index.
+                let index = (tile_row >> 3) << 8 | name;
+                ((r3 & 0x80) << 6) | ((index & ((r3 & 0x7F) << 3 | 0x07)) << 3) | pattern_row
+            } else {
+                // One color byte per group of 8 patterns
+                (r3 << 6) + (name >> 3)
+            };
+            let color_byte = self.read_vram(color_address);
             let fg = self.color(color_byte >> 4);
             let bg = self.color(color_byte);
-            let pattern = self.vram[pattern_table_base + pattern_index * 8 + pattern_row];
+            let pattern = self.read_vram(self.pattern_address(name, tile_row) + pattern_row);
             self.draw_pattern_row(tile_col * 8, line_offset, pattern, fg, bg);
         }
     }
 
     /// Render Text mode (40×24, 6×8 characters, 8-pixel borders left and right)
-    fn render_text_mode(&mut self, line: u8, line_offset: usize) {
+    fn render_text(&mut self, line: u8, line_offset: usize) {
         let name_table_base = ((self.registers[2] & 0x0F) as usize) << 10;
-        let pattern_table_base = ((self.registers[4] & 0x07) as usize) << 11;
-
         let fg = self.color(self.registers[7] >> 4);
         let bg = self.color(self.registers[7]);
-
         let tile_row = (line / 8) as usize;
         let pattern_row = (line % 8) as usize;
 
         for char_col in 0..40 {
-            let pattern_index = self.vram[name_table_base + tile_row * 40 + char_col] as usize;
-            let pattern = self.vram[pattern_table_base + pattern_index * 8 + pattern_row];
+            let name = self.read_vram(name_table_base + tile_row * 40 + char_col) as usize;
+            let pattern = self.read_vram(self.pattern_address(name, tile_row) + pattern_row);
             for bit in 0..6 {
                 let on = (pattern & (0x80 >> bit)) != 0;
                 self.frame.pixels[line_offset + 8 + char_col * 6 + bit] = if on { fg } else { bg };
@@ -441,53 +497,31 @@ impl Tms9918a {
         }
     }
 
-    /// Render Graphics II mode
-    ///
-    /// The screen is split in three 8-row bands, each selecting its own 256
-    /// patterns. R4 bit 2 / R3 bit 7 select the table halves, while the low bits
-    /// of R4 and R3 act as AND masks on the pattern/color index (a hardware
-    /// quirk that games rely on; typical values are R3=$FF, R4=$03).
-    fn render_graphics_ii(&mut self, line: u8, line_offset: usize) {
-        let name_table_base = ((self.registers[2] & 0x0F) as usize) << 10;
-        let pattern_table_base = ((self.registers[4] & 0x04) as usize) << 11;
-        let pattern_mask = (((self.registers[4] & 0x03) as usize) << 8) | 0xFF;
-        let color_table_base = ((self.registers[3] & 0x80) as usize) << 6;
-        let color_mask = (((self.registers[3] & 0x7F) as usize) << 3) | 0x07;
-
-        let tile_row = (line / 8) as usize;
-        let pattern_row = (line % 8) as usize;
-        let third = tile_row / 8;
-
-        for tile_col in 0..32 {
-            let name = self.vram[name_table_base + tile_row * 32 + tile_col] as usize;
-            let char_index = (third << 8) | name;
-            let pattern =
-                self.vram[pattern_table_base + ((char_index & pattern_mask) << 3) + pattern_row];
-            let color_byte =
-                self.vram[color_table_base + ((char_index & color_mask) << 3) + pattern_row];
-            let fg = self.color(color_byte >> 4);
-            let bg = self.color(color_byte);
-            self.draw_pattern_row(tile_col * 8, line_offset, pattern, fg, bg);
-        }
-    }
-
     /// Render Multicolor mode (64×48 blocks of 4×4 pixels)
-    fn render_multicolor_mode(&mut self, line: u8, line_offset: usize) {
+    fn render_multicolor(&mut self, line: u8, line_offset: usize) {
         let name_table_base = ((self.registers[2] & 0x0F) as usize) << 10;
-        let pattern_table_base = ((self.registers[4] & 0x07) as usize) << 11;
-
         let tile_row = (line / 8) as usize;
         // Each name row uses 2 pattern bytes, selected by (row & 3)
         let byte_in_pattern = (tile_row & 3) * 2 + ((line % 8) / 4) as usize;
 
         for tile_col in 0..32 {
-            let pattern_index = self.vram[name_table_base + tile_row * 32 + tile_col] as usize;
-            let colors = self.vram[pattern_table_base + pattern_index * 8 + byte_in_pattern];
+            let name = self.read_vram(name_table_base + tile_row * 32 + tile_col) as usize;
+            let colors = self.read_vram(self.pattern_address(name, tile_row) + byte_in_pattern);
             let left = self.color(colors >> 4);
             let right = self.color(colors);
             let x = line_offset + tile_col * 8;
             self.frame.pixels[x..x + 4].fill(left);
             self.frame.pixels[x + 4..x + 8].fill(right);
+        }
+    }
+
+    /// M1 and M2 together (undocumented) show stripes: 4 pixels of text color and
+    /// 2 of background, whatever is in VRAM
+    fn render_text_and_multicolor(&mut self, line_offset: usize) {
+        let fg = self.color(self.registers[7] >> 4);
+        for char_col in 0..40 {
+            let x = line_offset + 8 + char_col * 6;
+            self.frame.pixels[x..x + 4].fill(fg);
         }
     }
 
@@ -519,7 +553,7 @@ impl Tms9918a {
 
         for sprite_num in 0..32usize {
             let attr_addr = sprite_attr_base + sprite_num * 4;
-            let y_raw = self.vram[attr_addr];
+            let y_raw = self.read_vram(attr_addr);
             if y_raw == 0xD0 {
                 last_sprite = sprite_num as u8;
                 break;
@@ -545,9 +579,9 @@ impl Tms9918a {
             }
             shown += 1;
 
-            let x_raw = self.vram[attr_addr + 1] as i16;
-            let pattern_num = self.vram[attr_addr + 2] as usize;
-            let attr = self.vram[attr_addr + 3];
+            let x_raw = self.read_vram(attr_addr + 1) as i16;
+            let pattern_num = self.read_vram(attr_addr + 2) as usize;
+            let attr = self.read_vram(attr_addr + 3);
             let x_start = if attr & 0x80 != 0 { x_raw - 32 } else { x_raw };
             let color_code = attr & 0x0F;
             let color = self.palette[color_code as usize];
@@ -560,9 +594,10 @@ impl Tms9918a {
             };
             // 16×16: left column at +0..15, right column at +16..31
             let bits: u16 = if size16 {
-                ((self.vram[pattern_addr] as u16) << 8) | self.vram[pattern_addr + 16] as u16
+                ((self.read_vram(pattern_addr) as u16) << 8)
+                    | self.read_vram(pattern_addr + 16) as u16
             } else {
-                (self.vram[pattern_addr] as u16) << 8
+                (self.read_vram(pattern_addr) as u16) << 8
             };
 
             for px in 0..pixels_wide {
@@ -609,7 +644,9 @@ impl Renderer for Tms9918a {
     }
 
     fn reset(&mut self) {
+        let lines_per_frame = self.lines_per_frame;
         *self = Self::new();
+        self.lines_per_frame = lines_per_frame;
     }
 
     fn resize(&mut self, _width: u32, _height: u32) {
@@ -718,5 +755,70 @@ mod tests {
         assert!(vdp.interrupt_line());
         vdp.read_status();
         assert!(!vdp.interrupt_line());
+    }
+
+    #[test]
+    fn register_write_moves_the_vram_pointer() {
+        let mut vdp = graphics_ii();
+        set_reg(&mut vdp, 7, 0x34); // Pointer: $0734
+        vdp.write_data(0x5A);
+        assert_eq!(vdp.read_vram(0x0734), 0x5A);
+    }
+
+    #[test]
+    fn address_split_for_4k_memory_moves_data() {
+        let mut vdp = graphics_ii();
+        set_reg(&mut vdp, 1, 0x00);
+        write_vram(&mut vdp, 0x1041, &[0xA5]); // A12, A6 and A0
+        assert_eq!(vdp.read_vram(0x1041), 0xA5);
+        set_reg(&mut vdp, 1, 0x80);
+        assert_eq!(vdp.read_vram(0x00C1), 0xA5);
+        // Every cell is still reachable
+        set_reg(&mut vdp, 1, 0x00);
+        let mut seen = vec![false; 0x4000];
+        for address in 0..0x4000 {
+            seen[vdp.vram_address(address)] = true;
+        }
+        assert!(seen.iter().all(|&s| s));
+    }
+
+    #[test]
+    fn text_mode_with_m3_uses_thirds() {
+        let mut vdp = graphics_ii();
+        set_reg(&mut vdp, 1, 0xD0);
+        set_reg(&mut vdp, 7, 0xF4);
+        write_vram(&mut vdp, 0x0800, &[0x80]); // Name 0, middle third
+        vdp.render_frame();
+        let px = &vdp.get_frame().pixels;
+        assert_eq!(px[64 * 256 + 8], vdp.palette[15]);
+        assert_eq!(px[8], vdp.palette[4]);
+    }
+
+    #[test]
+    fn m1_and_m2_together_show_stripes() {
+        let mut vdp = graphics_ii();
+        set_reg(&mut vdp, 1, 0xD8);
+        set_reg(&mut vdp, 7, 0xF4);
+        vdp.render_frame();
+        let row: Vec<bool> = vdp.get_frame().pixels[..256]
+            .iter()
+            .map(|&p| p == vdp.palette[15])
+            .collect();
+        assert_eq!(
+            row[7..15],
+            [false, true, true, true, true, false, false, true]
+        );
+        assert!(!row[248]);
+    }
+
+    #[test]
+    fn pal_frame_has_313_lines() {
+        let mut vdp = graphics_ii();
+        vdp.set_lines_per_frame(LINES_PER_FRAME_PAL);
+        vdp.set_scanline(312);
+        assert_eq!(vdp.scanline(), 312);
+        vdp.reset();
+        vdp.set_scanline(300);
+        assert_eq!(vdp.scanline(), 300);
     }
 }

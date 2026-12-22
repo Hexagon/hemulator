@@ -141,6 +141,11 @@ button. Several pressed keys wire-AND their codes like the real hardware.
 
 ## Recent Improvements
 
+### Shared Chips (December 2026)
+- The Z80 passes the SingleStepTests suite (flags, undocumented instructions, durations)
+- SN76489AN: noise had twice the right frequency and tones were slightly flat
+- TMS9918A: Graphics II address masks in all modes, 4K/16K address layout
+
 ### Audio Pipeline Integration (February 2026)
 - **PSG Audio Now Functional**: Complete audio pipeline integration with frontend
   - SN76489 PSG now generates and outputs audio samples to the frontend

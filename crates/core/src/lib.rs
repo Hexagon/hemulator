@@ -2,6 +2,7 @@
 
 pub mod apu;
 pub mod breakpoints;
+pub mod cassette;
 pub mod cpu_6502;
 pub mod cpu_65c816;
 pub mod cpu_8080;
@@ -34,6 +35,7 @@ pub mod logging;
 pub mod optical;
 pub mod pic_8259;
 pub mod pit_8254;
+pub mod ppi_8255;
 pub mod ppu;
 pub mod renderer;
 pub mod rtc_mc146818;

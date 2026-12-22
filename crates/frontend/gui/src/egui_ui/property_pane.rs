@@ -27,11 +27,15 @@ pub enum PropertyAction {
     },
 }
 
-/// What kind of disk image to create
+/// What kind of disk image or tape to create
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NewDiskKind {
-    HardDisk { size_mb: u32 },
+    HardDisk {
+        size_mb: u32,
+    },
     Floppy(FloppyFormat),
+    /// Blank cassette tape, which has nothing to choose in the dialog
+    Cassette,
 }
 
 /// A disk image the user asked for in the "New disk" dialog
@@ -59,11 +63,12 @@ struct NewDiskDialog {
     request: NewDiskRequest,
 }
 
-/// Mount points that can take a newly created disk image
+/// Mount points that can take a newly created disk image or tape
 fn creatable_disk(mount_id: &str) -> Option<NewDiskKind> {
     match mount_id {
         "HardDrive" => Some(NewDiskKind::HardDisk { size_mb: 504 }),
         "FloppyA" | "FloppyB" => Some(NewDiskKind::Floppy(FloppyFormat::Floppy1_44M)),
+        "Tape" => Some(NewDiskKind::Cassette),
         _ => None,
     }
 }
@@ -611,19 +616,24 @@ impl PropertyPane {
                             if ui
                                 .button("New...")
                                 .on_hover_text(format!(
-                                    "Create a new, ready-to-use disk image in {}",
+                                    "Create a new, ready-to-use image in {}",
                                     mount.name
                                 ))
                                 .clicked()
                             {
-                                self.new_disk = Some(NewDiskDialog {
-                                    mount_name: mount.name.clone(),
-                                    request: NewDiskRequest {
-                                        mount_id: mount.id.clone(),
-                                        kind,
-                                        formatted: true,
-                                    },
-                                });
+                                let request = NewDiskRequest {
+                                    mount_id: mount.id.clone(),
+                                    kind,
+                                    formatted: true,
+                                };
+                                if kind == NewDiskKind::Cassette {
+                                    self.pending_action = Some(PropertyAction::CreateDisk(request));
+                                } else {
+                                    self.new_disk = Some(NewDiskDialog {
+                                        mount_name: mount.name.clone(),
+                                        request,
+                                    });
+                                }
                             }
                         }
                     }
@@ -679,6 +689,7 @@ impl PropertyPane {
                             });
                         ui.checkbox(&mut req.formatted, "Format (FAT12)");
                     }
+                    NewDiskKind::Cassette => {}
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
