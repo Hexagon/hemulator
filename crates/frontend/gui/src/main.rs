@@ -5851,16 +5851,16 @@ fn main() {
                             "All ROM Files",
                             &[
                                 "nes", "unf", "gb", "gbc", "gba", "bin", "a26", "a52", "car",
-                                "smc", "sfc", "z64", "n64", "v64", "com", "exe", "sms", "gg",
-                                "ch8", "c8", "col", "sg", "sc", "gw", "gnw", "mgw", "md", "gen",
-                                "smd",
+                                "rom", "smc", "sfc", "z64", "n64", "v64", "com", "exe", "sms",
+                                "gg", "ch8", "c8", "col", "sg", "sc", "gw", "gnw", "mgw", "md",
+                                "gen", "smd",
                             ],
                         )
                         .add_filter("NES ROMs", &["nes", "unf"])
                         .add_filter("Game Boy ROMs", &["gb", "gbc"])
                         .add_filter("GBA ROMs", &["gba"])
                         .add_filter("Atari 2600 ROMs", &["a26", "bin"])
-                        .add_filter("Atari 5200 ROMs", &["a52", "car", "bin"])
+                        .add_filter("Atari 5200 ROMs", &["a52", "car", "bin", "rom"])
                         .add_filter("Mega Drive ROMs", &["md", "gen", "smd", "bin"])
                         .add_filter("SNES ROMs", &["smc", "sfc", "bin"])
                         .add_filter("N64 ROMs", &["z64", "n64", "v64", "bin"])

@@ -13,8 +13,8 @@
 //! Banks are switched by any access, read or write. Images are raw dumps
 //! (`.a52`, `.bin`) or have the 16-byte `CART` header (`.car`) that names the
 //! mapper. A raw 16 KB dump does not tell how many chips the board has: known
-//! two-chip games are recognized by checksum and others by looking at which
-//! addresses the code uses.
+//! two-chip games are recognized by checksum and others by where their calls and
+//! jumps lead.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -220,24 +220,31 @@ fn has_two_chips(rom: &[u8]) -> bool {
     if TWO_CHIP_GAMES.contains(&crc32(rom)) {
         return true;
     }
-    // The start vector and most jump targets lie where the code is mapped.
-    // $4000-$7FFF is only there on two-chip boards, and code in the first
-    // half of a one-chip board uses $8000-$9FFF, a mirror of the second chip
-    // on the other.
+    // $4000-$7FFF is only there on two-chip boards
     let start = u16::from_le_bytes([rom[0x3FFE], rom[0x3FFF]]);
     if (0x4000..0x8000).contains(&start) {
         return true;
     }
-    let mut low = 0;
-    let mut middle = 0;
+    // Otherwise see on which board the calls and jumps land on the start of a
+    // routine, which is right after the end of another one. Targets in
+    // $A000-$BFFF are the same on both boards.
+    let starts_routine = |at: usize| {
+        at >= 3 && (matches!(rom[at - 1], 0x40 | 0x60) || matches!(rom[at - 3], 0x4C | 0x6C))
+    };
+    let (mut one_chip, mut two_chips) = (0, 0);
     for op in rom.windows(3).filter(|op| matches!(op[0], 0x20 | 0x4C)) {
-        match op[2] {
-            0x40..=0x7F => low += 1,
-            0x80..=0x9F => middle += 1,
+        let target = u16::from_le_bytes([op[1], op[2]]) as usize;
+        let offset = target & 0x1FFF;
+        match target {
+            0x4000..=0x7FFF => two_chips += starts_routine(offset) as u32,
+            0x8000..=0x9FFF => {
+                one_chip += starts_routine(offset) as u32;
+                two_chips += starts_routine(8 * KB + offset) as u32;
+            }
             _ => {}
         }
     }
-    low > 16 && low > 2 * middle
+    two_chips > 16 && two_chips > 2 * one_chip
 }
 
 fn crc32(data: &[u8]) -> u32 {
@@ -341,12 +348,21 @@ mod tests {
 
     #[test]
     fn two_chip_heuristic() {
-        let mut image = rom(16);
-        assert!(!has_two_chips(&image));
-        for i in 0..20 {
-            image[0x100 + i * 3..0x103 + i * 3].copy_from_slice(&[0x20, 0x00, 0x41]);
-        }
-        assert!(has_two_chips(&image));
+        // Calls of a routine that follows an RTS at offset $2100, which is
+        // $A100 on a one-chip board and $8100 on a two-chip board
+        let image_calling = |target: u16| {
+            let mut image = rom(16);
+            image[0x20FF] = 0x60;
+            for call in image[0x3000..].chunks_exact_mut(3).take(20) {
+                call[0] = 0x20;
+                call[1..].copy_from_slice(&target.to_le_bytes());
+            }
+            image
+        };
+        assert!(!has_two_chips(&image_calling(0xA100)));
+        assert!(has_two_chips(&image_calling(0x8100)));
+        // Nothing starts there on a two-chip board
+        assert!(!has_two_chips(&image_calling(0x8200)));
     }
 
     #[test]

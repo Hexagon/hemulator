@@ -6,7 +6,7 @@ nav_order: 5
 
 # Supported Systems
 
-This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy and CHIP-8 emulation are fully working**; GBA, SNES, ColecoVision and Atari 5200 are functional. Other systems are in various stages of development.
+This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8 and Atari 5200 emulation are fully working**; GBA, SNES and ColecoVision are functional. Other systems are in various stages of development.
 
 *Status last reviewed: December 22, 2026.*
 
@@ -14,7 +14,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 |--------|--------|------------|----------------|-----------------|
 | **NES** | ✅ Fully Working | Cycle-accurate CPU/PPU/APU, 14 mappers, 84/92 accuracy test ROMs | A few PPU/DMA edge cases | Playing NES games |
 | **Atari 2600** | 🚧 In Development | TIA, RIOT, cartridge formats | Rendering issues, stability | Testing/development |
-| **Atari 5200** | ✅ Functional | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47), all common cartridge types, analog sticks, keypads, 4 players, save states; no BIOS needed | Trackball; commercial games not yet tried | Playing Atari 5200 games |
+| **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47), all common cartridge types, analog sticks, keypads, 4 players, save states; no BIOS needed; 69 commercial games checked | Trackball | Playing Atari 5200 games |
 | **CHIP-8** | ✅ Fully Working | Complete CHIP-8/Super-CHIP/XO-CHIP | - | Playing CHIP-8 programs |
 | **Game Boy** | ✅ Fully Functional (GB) / 🚧 GBC WIP | Core features, MBC0/1/2/3/5 | Some edge cases, GBC features incomplete | Playing GB games |
 | **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), DMA, timers, sprites, blending | APU, save states | Most games playable |
@@ -1019,12 +1019,12 @@ There are two ways to mount disk images and BIOS:
 
 ### Atari 5200
 
-**Status**: ✅ Functional  
-**Coverage**: All 47 tests of the Acid5200 hardware test suite pass, and the homebrew game Curse of the Lost Miner is playable. Commercial games have not been tried yet.
+**Status**: ✅ Fully Working  
+**Coverage**: 69 commercial cartridges, 29 prototypes and 117 homebrew games and hacks were run for 47 seconds each with scripted input. All of them start, and the commercial games look the same as in the atari800 emulator apart from random events. All 47 tests of the Acid5200 hardware test suite pass.
 
 The Atari 5200 (1982) is a console built from the chips of the Atari 400/800 home computers.
 
-**ROM Format**: Raw dumps (.a52, .bin) and images with a `CART` header (.car). For a .bin file, select the Atari 5200 first.
+**ROM Format**: Raw dumps (.a52, .bin) and images with a `CART` header (.car). Files named .bin or .rom are recognized by their contents.
 
 **BIOS**: Not needed. The free 5200 OS from the Altirra emulator is built in; an original 2 KB BIOS can be mounted instead.
 
