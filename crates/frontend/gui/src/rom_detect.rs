@@ -53,6 +53,36 @@ fn cart_header_is_5200(data: &[u8]) -> Option<bool> {
     ))
 }
 
+/// Whether a headerless image is an Atari 5200 cartridge.
+///
+/// The start vector must point into the cartridge, and the code must access
+/// the registers of GTIA ($C0xx), ANTIC ($D4xx) and POKEY ($E8xx) with absolute
+/// addresses. No other system with raw images of these sizes has them there: on
+/// the Atari 2600, everything above $1FFF is a mirror.
+fn is_atari_5200_rom(data: &[u8]) -> bool {
+    let kb = data.len() / 1024;
+    if !data.len().is_multiple_of(1024)
+        || !matches!(kb, 4 | 8 | 16 | 32 | 40 | 64 | 128 | 256 | 512)
+    {
+        return false;
+    }
+    let vector = |at: usize| u16::from_le_bytes([data[at], data[at + 1]]);
+    // Bounty Bob dumps can have the fixed bank first
+    let has_start = (0x4000..0xBFFE).contains(&vector(data.len() - 2))
+        || kb == 40 && (0x4000..0xBFFE).contains(&vector(0x1FFE));
+    // Loads and stores of the first 32 registers
+    let accesses = data
+        .windows(3)
+        .filter(|op| {
+            matches!(op[0], 0x8C | 0x8D | 0x8E | 0x9D | 0xAD)
+                && op[1] < 0x20
+                && matches!(op[2], 0xC0 | 0xD4 | 0xE8)
+        })
+        .count();
+    // Random data has one match in 35 KB
+    has_start && accesses >= 5 + kb / 8
+}
+
 /// Detect ROM type with file extension hint and optional preferred system
 /// This function first checks the file extension for unambiguous cases (like .ch8 for CHIP-8),
 /// then uses the preferred system for ambiguous extensions (like .bin),
@@ -155,6 +185,9 @@ pub fn detect_rom_type_with_extension(
                 if ext_lower == "iso" && data.len() >= 32 * 1024 {
                     return Ok(SystemType::PC);
                 }
+                if is_atari_5200_rom(data) {
+                    return Ok(SystemType::Atari5200);
+                }
                 // For .bin extension (ambiguous), use preferred system if provided
                 if let Some(preferred) = preferred_system {
                     // Validate the size matches the preferred system's expectations
@@ -240,6 +273,9 @@ pub fn detect_rom_type_with_extension(
                 return Ok(SystemType::PS1);
             }
             _ => {
+                if is_atari_5200_rom(data) {
+                    return Ok(SystemType::Atari5200);
+                }
                 // Unknown extension - use preferred system if provided
                 if let Some(preferred) = preferred_system {
                     // For unknown extensions, trust the preferred system
@@ -334,6 +370,11 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
                 return Ok(SystemType::SMS);
             }
         }
+    }
+
+    // Check for Atari 5200 (before SNES and Atari 2600, which go by size alone)
+    if is_atari_5200_rom(data) {
+        return Ok(SystemType::Atari5200);
     }
 
     // Also check common SMS ROM sizes (headerless) that don't overlap with common SNES sizes
@@ -962,5 +1003,23 @@ mod edge_case_tests {
         );
         // Type 1 is an 8 KB cartridge for the Atari 400/800
         assert!(detect_rom_type_with_extension(&image(1), Some("car"), None).is_err());
+    }
+
+    #[test]
+    fn test_atari_5200_bin_detected_by_content() {
+        // test.a52 is 8 KB, a size that Atari 2600 cartridges have too
+        let rom = include_bytes!("../../../../test_roms/atari5200/test.a52");
+        for ext in ["bin", "rom"] {
+            assert_eq!(
+                detect_rom_type_with_extension(rom, Some(ext), Some(SystemType::Atari2600))
+                    .unwrap(),
+                SystemType::Atari5200
+            );
+        }
+        let atari_2600 = include_bytes!("../../../../test_roms/atari2600/test.bin");
+        assert_eq!(
+            detect_rom_type_with_extension(atari_2600, Some("bin"), None).unwrap(),
+            SystemType::Atari2600
+        );
     }
 }

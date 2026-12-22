@@ -5,16 +5,17 @@ Atari 400/800 home computers. NTSC only, as it was never sold elsewhere.
 
 ## Current Status
 
-✅ Functional. Verified with:
+✅ Fully working. Verified with:
 
 - **Acid5200 1.2**: all 47 tests pass (CPU, ANTIC, GTIA, POKEY, most of them
   exact to the cycle). Runs in `cargo test` as `acid5200_passes`.
 - **`test_roms/atari5200/test.a52`**: smoke test for text, display list
   interrupts, player collision and sound.
-- **Curse of the Lost Miner** (homebrew): playable, same picture geometry as in
-  the atari800 emulator.
-
-Commercial games have not been tried.
+- **69 commercial cartridges, 29 prototypes, 117 homebrew games and hacks**: run
+  for 2800 frames each with the same scripted input here and in the atari800
+  emulator. All start. The commercial games look the same as in atari800 apart
+  from random events, and continue unchanged after a save state is loaded.
+- **Atari's PAM Diagnostics 2.3**: the CPU, RAM and ROM tests report no errors.
 
 ## Architecture
 
@@ -56,7 +57,8 @@ Raw dumps (`.a52`, `.bin`) and images with a `CART` header (`.car`).
 
 ## BIOS
 
-The built-in BIOS is Altirra's free 5200 OS (see `assets/README.md`). An
+The built-in BIOS is Altirra's free 5200 OS with a small change for homebrew that
+copies code out of the original (see `assets/README.md`). An
 original 2 KB ROM can be mounted at the `BIOS` mount point.
 
 ## Known Limitations

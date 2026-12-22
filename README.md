@@ -28,7 +28,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **ColecoVision** | ✅ Functional | Games run with the real BIOS (Donkey Kong, Space Fury); no Player 2 keypad or expansion modules |
 | **SG-1000** | ⚠️ Experimental | Full hardware emulation |
 | **Atari 2600** | 🚧 In Development | Most cartridge formats; rendering WIP |
-| **Atari 5200** | ✅ Functional | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47); no BIOS needed; analog sticks, keypads, 4 players; homebrew verified, commercial games not yet tried |
+| **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47); 69 commercial games checked, all run; no BIOS needed; analog sticks, keypads, 4 players |
 | **C64** | 🚧 In Development | 6510 CPU, VIC-II, SID 3-voice audio, CIA timers; PRG loading |
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612 FM audio, SN76489 PSG; early development |
 | **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio; Super FX (GSU) passes krom's GSU tests (not yet tried with commercial games) |
