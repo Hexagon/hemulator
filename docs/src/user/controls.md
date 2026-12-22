@@ -159,6 +159,16 @@ The ColecoVision controller has a joystick, two side fire buttons and a 12-key k
 
 The Player 2 keypad is not mapped yet.
 
+### SG-1000 and SC-3000 Input
+
+| Key | Action | Notes |
+|-----|--------|-------|
+| Player 1 joystick / A / B | Joystick, left button, right button | Default: arrows, Z, X |
+| Player 2 joystick / A / B | Joystick, left button, right button | Default: I/J/K/L, U, O |
+| Player 1 Start | PAUSE button on the console | SG-1000 only. Default: Enter |
+
+The SC-3000 also has its [keyboard](systems.md#sg-1000-and-sc-3000), which works at the same time as the joystick keys.
+
 ### Atari 5200 Controller Input
 
 The controller has an analog stick, two fire buttons, a 12-key keypad and Start, Pause and Reset. Many games ask you to press Start, or a keypad key, before they begin.

@@ -94,10 +94,10 @@ def assemble_z80(rom):
     rom[pc] = 0xBF  # VDP control port
     pc += 1
     
-    # Register 3: Color Table Base - $FF (at $2000 for Graphics I)
+    # Register 3: Color Table Base - $80 (at $2000)
     rom[pc] = 0x3E  # LD A, n
     pc += 1
-    rom[pc] = 0xFF  # Color table at $2000
+    rom[pc] = 0x80  # Color table at $2000 (0x80 << 6)
     pc += 1
     rom[pc] = 0xD3  # OUT (n), A
     pc += 1

@@ -207,7 +207,7 @@ pub fn get_tabs_for_system(system_type: Option<&SystemType>) -> Vec<InspectorTab
             SystemType::GameAndWatch => {
                 tabs.push(InspectorTab::Mounts); // Game & Watch uses Mounts tab for "Program"
             }
-            SystemType::SG1000 => {
+            SystemType::SG1000 | SystemType::SC3000 => {
                 tabs.push(InspectorTab::Cartridge);
                 tabs.extend_from_slice(&[InspectorTab::Sg1000Tiles, InspectorTab::Sg1000Palettes]);
             }

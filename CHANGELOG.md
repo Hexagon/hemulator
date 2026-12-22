@@ -2,6 +2,18 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.39-22](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-22) - 2026-12-22
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-22 -->
+
+### What's Changed
+#### New features
+* SG-1000: complete emulation, and the SC-3000 with keyboard and tape by @Hexagon in https://github.com/Hexagon/hemulator/pull/800
+#### Other changes
+* docs: update PC/DOS and N64 status by @Hexagon in https://github.com/Hexagon/hemulator/pull/799
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-21...v0.0.39-22
+
 ## [v0.0.39-21](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-21) - 2026-12-22
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.39-21 -->

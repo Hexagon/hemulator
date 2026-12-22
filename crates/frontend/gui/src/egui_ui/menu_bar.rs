@@ -217,6 +217,16 @@ impl MenuBar {
                     }
 
                     if ui
+                        .button("SC-3000")
+                        .on_hover_text("Sega SC-3000 home computer")
+                        .clicked()
+                    {
+                        self.pending_action =
+                            Some(MenuAction::NewProjectSystem("SC-3000".to_string()));
+                        ui.close();
+                    }
+
+                    if ui
                         .button("CHIP-8")
                         .on_hover_text("CHIP-8 / Super-CHIP / XO-CHIP")
                         .clicked()

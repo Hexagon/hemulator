@@ -172,7 +172,7 @@ The PSG uses a two-layer architecture similar to the NES APU:
 - Timing mode support (NTSC @ 3.579545 MHz / PAL @ 3.546894 MHz)
 - Integration with SMS system timing
 
-**Core Implementation (`emu_core::apu::sn76489`):**
+**Core Implementation (`emu_core::apu::sn76489`, `Sega` variant):**
 - 3 square wave tone generators with 10-bit frequency control
 - 1 noise generator with 16-bit LFSR (Sega variant)
 - 4-bit volume control per channel (0=max, 15=mute)
@@ -185,7 +185,7 @@ The PSG uses a two-layer architecture similar to the NES APU:
 3. Average output over CPU cycles to generate final sample
 4. Use cycle accumulation to handle fractional cycles
 
-This approach ensures cycle-accurate audio emulation similar to the NES,
+The chip runs along with the CPU, so register writes are heard at the right moment,
 producing high-quality audio output that accurately represents the original
 hardware behavior.
 

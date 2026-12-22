@@ -1,23 +1,29 @@
-//! SG-1000 emulator implementation
+//! SG-1000 and SC-3000 emulator implementation
 //!
-//! This crate implements emulation of the Sega SG-1000 home console.
+//! This crate implements emulation of the Sega SG-1000 home console and of the
+//! SC-3000 home computer, which adds a keyboard and a cassette port.
 //!
 //! # Architecture
 //!
 //! - **CPU**: Zilog Z80A @ 3.58 MHz
 //! - **VDP**: Texas Instruments TMS9918A
 //! - **PSG**: Texas Instruments SN76489
-//! - **RAM**: 1 KB main RAM, 16 KB video RAM
+//! - **RAM**: 1 KB main RAM (SC-3000: 2 KB), 16 KB video RAM
+//! - **PPI** (SC-3000): Intel 8255
 //!
 //! The SG-1000 shares very similar hardware with the ColecoVision,
 //! using the same core components (Z80, TMS9918A VDP, SN76489 PSG).
 
 mod bus;
+mod cartridge;
 mod debugger;
+mod keyboard;
 mod psg;
 mod system;
+mod tape;
 
-pub use system::Sg1000System;
+pub use cartridge::CartridgeKind;
+pub use system::{Model, Sg1000System};
 
 #[cfg(test)]
 mod tests {
@@ -48,48 +54,12 @@ mod tests {
         // Verify we have actual pixel data
         assert_eq!(frame.pixels.len(), 256 * 192);
 
-        // Count unique colors to verify rendering is happening
-        use std::collections::HashMap;
-        let mut color_counts: HashMap<u32, usize> = HashMap::new();
-        for &pixel in &frame.pixels {
-            *color_counts.entry(pixel).or_insert(0) += 1;
-        }
-
-        // The test ROM attempts to produce a checkerboard pattern
-        // Ideally we'd see 2 colors with ~50/50 distribution, but at minimum
-        // we should verify the VDP is rendering (not all transparent/zero)
-        assert!(
-            !color_counts.is_empty(),
-            "Expected rendered output, got empty frame"
-        );
-
-        let total_pixels = frame.pixels.len();
-
-        if color_counts.len() >= 2 {
-            // Multiple colors detected - validate distribution is reasonable
-            let mut counts: Vec<_> = color_counts.values().cloned().collect();
-            counts.sort_unstable();
-
-            // Check that no single color dominates too heavily (would indicate backdrop only)
-            let max_count = counts[counts.len() - 1];
-            let max_percentage = (max_count as f32 / total_pixels as f32) * 100.0;
-
-            assert!(
-                max_percentage <= 95.0,
-                "Expected meaningful color variation, but one color dominates at {:.1}%",
-                max_percentage
-            );
-        } else {
-            // Single color - acceptable as long as it's a valid color
-            // (indicates VDP is at least rendering backdrop color)
-            let color = *color_counts.keys().next().unwrap();
-            assert!(
-                color != 0,
-                "Expected valid backdrop color, got transparent/zero"
-            );
-
-            // Note: Future enhancement would be to verify the test ROM actually
-            // renders the checkerboard pattern correctly once VDP implementation is complete
-        }
+        // The checkerboard is half white (0xAA and 0x55 patterns) and half black
+        let colors: std::collections::HashSet<u32> = frame.pixels.iter().copied().collect();
+        assert_eq!(colors.len(), 2);
+        let first = frame.pixels[0];
+        let count = frame.pixels.iter().filter(|&&p| p == first).count();
+        assert_eq!(count, 256 * 192 / 2);
+        assert_ne!(frame.pixels[0], frame.pixels[1]);
     }
 }

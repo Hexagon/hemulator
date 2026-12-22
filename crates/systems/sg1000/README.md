@@ -1,127 +1,104 @@
-# SG-1000 Emulator
+# SG-1000 and SC-3000 Emulator
 
-This crate implements an SG-1000 emulator for the Hemulator multi-system emulator.
+Emulates the Sega SG-1000 console (1983) and the SC-3000 home computer, which is the same
+hardware with a keyboard, a cassette port and more RAM. `Model` selects the machine.
+
+## Current Status
+
+| Component | Status |
+|-----------|--------|
+| Z80 (`emu_core::cpu_z80`) | Complete: passes the SingleStepTests suite and zexdoc |
+| TMS9918A / TMS9929A (`emu_core::tms9918a`) | All modes, sprites with the 4-per-line limit, 262 or 313 lines; drawn per line |
+| SN76489AN (`emu_core::apu::sn76489`, `Discrete` variant) | Complete |
+| Joysticks and PAUSE (NMI) | Complete |
+| 8255 PPI (`emu_core::ppi_8255`) and keyboard | Complete; keys that ghost on the real matrix do not |
+| Cassette (`emu_core::cassette`) | Loading and recording |
+| Cartridges | See below |
+| Save states | Complete. Tapes stay in the recorder, like other media |
+
+### Cartridges
+
+There is no header that describes a cartridge, so `cartridge.rs` derives the hardware from the
+size of the ROM and the addresses its program uses:
+
+| Kind | Hardware |
+|------|----------|
+| `Standard` | Up to 48 KB ROM. RAM at $8000-$BFFF if the ROM leaves it free |
+| `Ram32K` | SC-3000: 32 KB ROM and 32 KB RAM instead of the work RAM (BASIC Level IIIB) |
+| `RamAt2000` | 8 KB RAM at $2000-$3FFF (MSX games on the Taiwanese adapter) |
+| `Banked` | More than 48 KB: three 16 KB slots selected at $FFFD-$FFFF |
+| `GraphicBoard` | Terebi Oekaki with its pen tablet |
+
+Programs whose variables do not fit in the 1 KB of the console, or are laid out for an MSX at
+$E000, get 8 KB work RAM.
+
+### Known limitations
+
+- The pen of the graphic board is available as `Sg1000System::set_pen` but not in the frontend
+- No SF-7000 disk station, printer or multi-game cartridges with their own bank registers
+- The frontend always selects NTSC; `Sg1000System::set_timing` supports PAL
 
 ## Hardware
 
-The SG-1000 (1983) is Sega's first home video game console.
+- **CPU**: Z80A at 3.579545 MHz, 228 cycles per line
+- **Video**: TMS9918A, 256×192, 16 KB video RAM. Its interrupt is wired to /INT
+- **Sound**: SN76489AN, three tones and noise
+- **RAM**: 1 KB (SG-1000) or 2 KB (SC-3000)
 
-### CPU
-- **Zilog Z80A** @ 3.579545 MHz (NTSC)
-- 8-bit microprocessor
-- Reuses the Z80 CPU implementation from `emu_core`
-
-### Graphics - TMS9918A VDP
-- **Texas Instruments TMS9918A** Video Display Processor
-- Same chip as ColecoVision
-- 256×192 pixel resolution
-- 16-color palette
-- 16 KB VRAM
-- 4 graphics modes (Graphics I/II, Text, Multicolor)
-- 32 hardware sprites with collision detection
-
-### Audio - SN76489 PSG
-- **Texas Instruments SN76489** Programmable Sound Generator
-- Same chip as ColecoVision and SMS
-- 3 square wave tone generators
-- 1 noise generator
-- Reuses the SN76489 implementation from `emu_core`
-
-### Memory Map
+### Memory map
 
 ```
-0x0000-0xBFFF  Cartridge ROM (up to 48KB)
-0xC000-0xC3FF  RAM (1 KB)
-0xC400-0xFFFF  RAM Mirror (repeats 0xC000-0xC3FF)
+$0000-$BFFF  Cartridge
+$C000-$FFFF  Work RAM, repeated (a cartridge can replace it)
 ```
 
-### I/O Ports
+### I/O ports
+
+SG-1000:
 
 ```
-0x7F       SN76489 PSG (write only)
-0xBE       VDP Data (read/write)
-0xBF       VDP Control/Status (read/write)
-0xDC-0xDF  Controller ports
+$40-$7F  SN76489AN (write)
+$80-$BF  VDP: even = data, odd = control/status
+$C0-$FF  Joysticks: even = port A, odd = port B (read)
 ```
 
-## Implementation Details
+The SC-3000 enables each chip with one address line that must be low, so a port can reach
+several chips: A7 the SN76489AN ($7F), A6 the VDP ($BE-$BF) and A5 the PPI ($DC-$DF).
 
-### Hardware Reuse
+| Bit | Port A ($DC) | Port B ($DD) |
+|-----|--------------|--------------|
+| 0 | Joystick 1 up | Joystick 2 left |
+| 1 | Joystick 1 down | Joystick 2 right |
+| 2 | Joystick 1 left | Joystick 2 left button |
+| 3 | Joystick 1 right | Joystick 2 right button |
+| 4 | Joystick 1 left button | /CONT from the cartridge slot |
+| 5 | Joystick 1 right button | FAULT from the printer |
+| 6 | Joystick 2 up | BUSY from the printer |
+| 7 | Joystick 2 down | Signal from the tape |
 
-The SG-1000 shares all major components with the ColecoVision:
-- **Z80 CPU**: Identical processor and clock speed
-- **TMS9918A VDP**: Same graphics chip
-- **SN76489 PSG**: Same sound chip
+All are active low. On the SC-3000, port C ($DE) bits 0-2 select the keyboard row that bits 0-11
+show; the joysticks are row 7. Port C bit 4 is the signal to the tape.
 
-The key differences are:
-- **No BIOS ROM**: SG-1000 boots directly from cartridge
-- **Different memory map**: Cartridge at 0x0000 instead of 0x8000
-- **Different I/O ports**: PSG at 0x7F instead of 0xA0
+## Tapes
 
-### VDP and PSG
-
-The VDP and PSG modules are copied from the ColecoVision implementation, as the hardware is identical. This maximizes code reuse while maintaining separate system implementations.
-
-### Save States
-
-Full save state support includes:
-- CPU state (all Z80 registers)
-- VDP state (VRAM, registers, internal state)  
-- PSG state (all channel states)
-- Memory (RAM contents)
-
-## System Requirements
-
-The SG-1000 only requires a cartridge ROM to run - no BIOS is needed.
-
-## Known Limitations
-
-- No SC-3000 support (keyboard computer variant)
-- No cassette tape support
-- Controllers limited to standard joystick
-
-## Recent Fixes
-
-### Audio Pipeline Integration (February 2026)
-- **PSG Audio Now Functional**: Complete audio pipeline integration with frontend
-  - SN76489 PSG now generates and outputs audio samples to the frontend
-  - Cycle-accurate audio generation matching SMS implementation
-  - PSG properly resets on system reset
-  - Audio quality: 44.1 kHz mono output with exponential volume curve
-- **Impact**: Games now have sound! All 3 tone channels and 1 noise channel working correctly
-
-### TMS9918A Display Blank Bit (January 2026)
-- **Fixed display blanking**: When bit 6 of register 1 is set (display blanked), the entire display now shows only the backdrop color (register 7, lower 4 bits)
-- **Previous behavior**: Only sprites were disabled when blanked, but background tiles were still rendered
-- **Correct behavior**: Both tiles and sprites are disabled when blanked, matching TMS9918A hardware behavior
-- **Impact**: Fixes games like Bomb Jack that show only a blue screen instead of graphics (game was blanking display during initialization)
-
-### TMS9918A Sprite Rendering (January 2026)
-- **Fixed sprite transparency**: Sprites with color code 0 are now properly treated as transparent and not drawn, matching TMS9918A hardware behavior
-- **Impact**: Fixes missing sprites in games like 007 where sprites were incorrectly rendered as invisible black rectangles
-
-## References
-
-### Technical Documentation
-- [TMS9918A Datasheet](http://www.vdp-tester.com/TMS9918A_and_TMS9928A_Data_Manual.pdf)
-- [SG-1000 Tech Specs](http://www.smspower.org/Development/SG1000)
-- [Z80 CPU User Manual](http://www.zilog.com/docs/z80/um0080.pdf)
-- [SN76489 Datasheet](http://www.smspower.org/maxim/Documents/SN76489)
-
-### Development Resources
-- [SG-1000 Programming Guide](http://www.smspower.org/Development/SG1000)
-- [TMS9918A Programming](http://map.grauw.nl/resources/video/texasinstruments_tms9918.pdf)
-- [SG-1000 Memory Map](http://www.smspower.org/Development/MemoryMap-SG)
+The computer cannot start or stop the recorder. `tape.rs` lets it follow the program: the tape
+moves while the program polls the port as fast as a loader does, and a recording is stored when
+the program has stopped writing for 1.5 seconds. WAV (8 or 16 bit PCM) and `.bit` files can be
+loaded; recordings are saved as WAV.
 
 ## Testing
 
-Currently no test ROM or smoke tests are implemented. Test ROMs can be created using:
-- z80asm assembler
-- SDCC (Small Device C Compiler) for Z80
+`cargo test -p emu_sg1000` runs unit tests and the test ROM in `test_roms/sg1000`. The Z80 can
+be checked with the external SingleStepTests suite, see `crates/core/tests/z80_single_step.rs`.
 
-Example test ROM structure would verify:
-- VDP initialization and mode switching
-- Pattern/color table loading
-- Sprite rendering
-- Controller input
-- Audio output
+Checked by hand against MAME 0.264 with the same input in both: about 100 homebrew games,
+Monaco GP and Choplifter (picture, and sound for Monaco GP), and BASIC Level III with typing,
+`SAVE` and `LOAD`.
+
+## References
+
+- [SG-1000 development at SMS Power!](https://www.smspower.org/Development/SG1000): ports, memory
+  map, keyboard, tape format and graphic board
+- [SN76489 notes](https://www.smspower.org/Development/SN76489)
+- Charles MacDonald, *Sega SC-3000H hardware notes* (2004)
+- [TMS9918A data manual](http://www.vdp-tester.com/TMS9918A_and_TMS9928A_Data_Manual.pdf)
