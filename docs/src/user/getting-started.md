@@ -17,6 +17,7 @@ nav_order: 1
    - `.z64`/`.n64`/`.v64` for N64
    - `.sms` for Sega Master System
    - `.a26`/`.bin` for Atari 2600
+   - `.a52`/`.car` for Atari 5200
    - `.gb`/`.gbc` for Game Boy
    - `.ch8`/`.c8` for CHIP-8/Super-CHIP/XO-CHIP
    - `.col` for ColecoVision

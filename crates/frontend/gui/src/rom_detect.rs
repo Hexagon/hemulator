@@ -43,6 +43,16 @@ impl fmt::Display for UnsupportedRomError {
 
 impl Error for UnsupportedRomError {}
 
+/// Whether an image with an Atari `CART` header is for the 5200; `None` without
+/// the header.
+fn cart_header_is_5200(data: &[u8]) -> Option<bool> {
+    let kind = data.strip_prefix(b"CART")?.first_chunk::<4>()?;
+    Some(matches!(
+        u32::from_be_bytes(*kind),
+        4 | 6 | 7 | 16 | 19 | 20 | 71..=74 | 159
+    ))
+}
+
 /// Detect ROM type with file extension hint and optional preferred system
 /// This function first checks the file extension for unambiguous cases (like .ch8 for CHIP-8),
 /// then uses the preferred system for ambiguous extensions (like .bin),
@@ -52,6 +62,17 @@ pub fn detect_rom_type_with_extension(
     extension: Option<&str>,
     preferred_system: Option<SystemType>,
 ) -> Result<SystemType, UnsupportedRomError> {
+    // Atari CART container: the type tells the machine
+    if let Some(is_5200) = cart_header_is_5200(data) {
+        return if is_5200 {
+            Ok(SystemType::Atari5200)
+        } else {
+            Err(UnsupportedRomError {
+                reason: "CART image for the Atari 8-bit computers".to_string(),
+            })
+        };
+    }
+
     // Check file extension first for unambiguous cases
     // CHIP-8 files (.ch8, .c8) have no header and overlap in size with PC COM files
     if let Some(ext) = extension {
@@ -138,6 +159,15 @@ pub fn detect_rom_type_with_extension(
                 if let Some(preferred) = preferred_system {
                     // Validate the size matches the preferred system's expectations
                     match preferred {
+                        SystemType::Atari5200 => {
+                            if matches!(
+                                data.len() / 1024,
+                                4 | 8 | 16 | 32 | 40 | 64 | 128 | 256 | 512
+                            ) && data.len().is_multiple_of(1024)
+                            {
+                                return Ok(SystemType::Atari5200);
+                            }
+                        }
                         SystemType::Atari2600 => {
                             if matches!(data.len(), 2048 | 4096 | 8192 | 12288 | 16384 | 32768) {
                                 return Ok(SystemType::Atari2600);
@@ -379,12 +409,12 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
     // Check if it might be a raw binary
     if data.len().is_multiple_of(1024) {
         return Err(UnsupportedRomError {
-            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.bin), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), PS1 (.exe/.psexe/.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
+            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), PS1 (.exe/.psexe/.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
         });
     }
 
     Err(UnsupportedRomError {
-        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.bin), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), PS1 (.exe/.psexe/.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
+        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), PS1 (.exe/.psexe/.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
             .to_string(),
     })
 }
@@ -916,5 +946,21 @@ mod edge_case_tests {
             detect_rom_type_with_extension(&data, Some("iso"), None).unwrap(),
             SystemType::PC
         );
+    }
+
+    #[test]
+    fn test_atari_cart_header() {
+        let image = |kind: u8| {
+            let mut data = b"CART\0\0\0".to_vec();
+            data.push(kind);
+            data.resize(16 + 32 * 1024, 0);
+            data
+        };
+        assert_eq!(
+            detect_rom_type_with_extension(&image(4), Some("car"), None).unwrap(),
+            SystemType::Atari5200
+        );
+        // Type 1 is an 8 KB cartridge for the Atari 400/800
+        assert!(detect_rom_type_with_extension(&image(1), Some("car"), None).is_err());
     }
 }

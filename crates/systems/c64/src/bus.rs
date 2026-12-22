@@ -231,6 +231,8 @@ impl C64Bus {
 }
 
 impl Memory6502 for C64Bus {
+    const DECIMAL_MODE: bool = true;
+
     fn read(&self, addr: u16) -> u8 {
         match addr {
             // 6510 I/O port

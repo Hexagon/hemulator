@@ -21,6 +21,7 @@ Save states are stored in `saves/<rom_hash>/states.json`:
 **Save State Support by System**:
 - **NES**: Fully supported - save and load states with F5-F6 when a cartridge is loaded
 - **Atari 2600**: Fully supported - save and load states with F5-F6
+- **Atari 5200**: Fully supported - save and load states with F5-F6
 - **Game Boy**: Fully supported - save and load states with F5-F6
 - **PC/DOS**: Not supported - PC systems use **Project files** (.hemu) instead
   - **F8** saves the current VM configuration to a `.hemu` project file

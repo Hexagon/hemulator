@@ -28,7 +28,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **ColecoVision** | ✅ Functional | Games run with the real BIOS (Donkey Kong, Space Fury); no Player 2 keypad or expansion modules |
 | **SG-1000** | ⚠️ Experimental | Full hardware emulation |
 | **Atari 2600** | 🚧 In Development | Most cartridge formats; rendering WIP |
-| **Atari 5200** | 🚧 In Development | 6502C CPU, ANTIC, GTIA, POKEY; early development |
+| **Atari 5200** | ✅ Functional | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47); no BIOS needed; analog sticks, keypads, 4 players; homebrew verified, commercial games not yet tried |
 | **C64** | 🚧 In Development | 6510 CPU, VIC-II, SID 3-voice audio, CIA timers; PRG loading |
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612 FM audio, SN76489 PSG; early development |
 | **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio; Super FX (GSU) passes krom's GSU tests (not yet tried with commercial games) |
@@ -57,7 +57,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
 | **SG-1000** | Interpreter | Z80, TMS9918A, SN76489 | – |
 | **Atari 2600** | Interpreter | 6507, TIA, RIOT | – |
-| **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY | Real BIOS optional; built-in HLE BIOS otherwise |
+| **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs | Real KERNAL/BASIC/character ROMs optional; built-in stubs otherwise |
 | **Mega Drive** | Interpreter | 68000, VDP, YM2612, SN76489 | Stub: Z80 sound CPU |
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |

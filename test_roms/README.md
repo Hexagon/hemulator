@@ -18,6 +18,7 @@ These test ROMs are designed to:
 - **Game Boy** - Implementation with smoke test and visible output validation
 - **Game Boy Color** - DMG-compatible mode with smoke test
 - **Atari 2600** - Full implementation with smoke test
+- **Atari 5200** - Text, color bars, player graphics and collision test, plus the Acid5200 suite (MIT license), which must pass completely
 - **SMS** - Sega Master System with checkerboard pattern smoke test
 - **SG-1000** - Sega SG-1000 with TMS9918A Graphics I mode smoke test
 - **N64** - Basic RDP display list implementation with smoke test
@@ -50,6 +51,9 @@ cd gb && ./build.sh
 # Atari 2600
 cd atari2600 && ./build.sh
 
+# Atari 5200
+cd atari5200 && ./build.sh
+
 # SMS (Sega Master System)
 cd sms && ./build.sh
 
@@ -69,6 +73,7 @@ cd n64 && ./build_systemtest.sh
 - **SNES**: cc65 (65816 assembler/linker, compatible with 6502 tools)
 - **Game Boy**: rgbds (GB assembler/linker)
 - **Atari 2600**: dasm (6502 assembler)
+- **Atari 5200**: cc65 (6502 assembler/linker)
 - **SMS**: Python 3 (for ROM generation script)
 - **SG-1000**: Python 3 (for ROM generation script)
 - **ColecoVision**: Python 3 (for ROM generation script)

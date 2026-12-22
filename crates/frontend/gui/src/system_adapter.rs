@@ -91,6 +91,41 @@ impl SystemDebugInfo {
         debug_info
     }
 
+    pub fn from_atari5200(info: &emu_atari5200::DebugInfo) -> Self {
+        let mut debug_info = Self::new("Atari 5200".to_string());
+        let mut add = |name: &str, value: String| debug_info.add_field(name.to_string(), value);
+        let hex = |bytes: &[u8]| {
+            let digits: Vec<String> = bytes.iter().map(|b| format!("{b:02X}")).collect();
+            digits.join(" ")
+        };
+        match &info.cartridge {
+            Some(cart) => {
+                add("Cartridge", format!("{} KB", cart.size / 1024));
+                add("Board", cart.mapper.to_string());
+                if !cart.banks.is_empty() {
+                    add("Banks", hex(&cart.banks));
+                }
+            }
+            None => add("Cartridge", "none".to_string()),
+        }
+        let blank = if info.in_vblank { " (blank)" } else { "" };
+        add("Scanline", format!("{}{}", info.scanline, blank));
+        add("Cycle", info.cycle.to_string());
+        add("Display list", format!("${:04X}", info.display_list));
+        add(
+            "Instruction",
+            format!("${:02X}", info.display_list_instruction),
+        );
+        add("DMACTL", format!("${:02X}", info.dma_control));
+        add("PRIOR", format!("${:02X}", info.priority));
+        add("COLPM0-3", hex(&info.colors[..4]));
+        add("COLPF0-3", hex(&info.colors[4..8]));
+        add("COLBK", hex(&info.colors[8..]));
+        add("HPOSP0-3", hex(&info.positions[..4]));
+        add("HPOSM0-3", hex(&info.positions[4..]));
+        debug_info
+    }
+
     pub fn from_pc(info: &emu_pc::DebugInfo) -> Self {
         let mut debug_info = Self::new("PC".to_string());
         debug_info.add_field(
