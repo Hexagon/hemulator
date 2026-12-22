@@ -42,7 +42,7 @@ Hemulator is built on a modular architecture that separates reusable emulation c
 ## Core Components
 
 **CPU Implementations**: Reusable CPU cores shared across systems
-- 6502 (NES, Atari 2600)
+- 6502 (NES, Atari 2600, Atari 5200, C64)
 - 65C816 (SNES)
 - LR35902 (Game Boy)
 - Z80 (SMS)

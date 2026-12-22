@@ -110,7 +110,7 @@ impl Cartridge {
     }
 
     fn detect(rom: &[u8]) -> Result<Mapper, CartridgeError> {
-        if rom.len() % KB != 0 {
+        if !rom.len().is_multiple_of(KB) {
             return Err(CartridgeError::InvalidSize(rom.len()));
         }
         Ok(match rom.len() / KB {

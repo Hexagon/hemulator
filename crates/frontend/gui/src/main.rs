@@ -583,7 +583,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(_) => {
                 // Game & Watch uses 16-bit controller via set_controller_16
             }
-            EmulatorSystem::Atari5200(sys) => sys.set_controller(port, state),
+            EmulatorSystem::Atari5200(sys) => sys.set_digital_controller(port, state),
             EmulatorSystem::MegaDrive(sys) => {
                 // Mega Drive 3-button pad (active LOW: 0=pressed, 1=released)
                 // MD bits: 0=Up, 1=Down, 2=Left, 3=Right, 4=B, 5=C, 6=A, 7=Start
@@ -647,11 +647,10 @@ impl EmulatorSystem {
     /// Number of controller ports the frontend feeds
     fn controller_ports(&self) -> usize {
         match self {
-            EmulatorSystem::N64(_) => 4,
+            EmulatorSystem::N64(_) | EmulatorSystem::Atari5200(_) => 4,
             EmulatorSystem::NES(_)
             | EmulatorSystem::SNES(_)
             | EmulatorSystem::Atari2600(_)
-            | EmulatorSystem::Atari5200(_)
             | EmulatorSystem::SMS(_)
             | EmulatorSystem::ColecoVision(_)
             | EmulatorSystem::SG1000(_)
@@ -751,27 +750,28 @@ impl EmulatorSystem {
                 }
             }
             EmulatorSystem::ColecoVision(sys) => {
-                const KEYPAD: [V; 12] = [
-                    V::Num0,
-                    V::Num1,
-                    V::Num2,
-                    V::Num3,
-                    V::Num4,
-                    V::Num5,
-                    V::Num6,
-                    V::Num7,
-                    V::Num8,
-                    V::Num9,
-                    V::NumStar,
-                    V::NumPound,
-                ];
-                let keypad = KEYPAD
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, b)| pad.pressed(**b))
-                    .fold(0u16, |s, (bit, _)| s | (1 << bit));
                 sys.set_controller(port as u8 + 1, pad.standard_u8());
-                sys.set_keypad(port as u8 + 1, keypad);
+                sys.set_keypad(port as u8 + 1, pad.keypad_u16());
+            }
+            EmulatorSystem::Atari5200(sys) => {
+                use emu_atari5200::controller::{Controller, Key, KEYPAD};
+                let (x, y) = pad.stick();
+                let full = |b: V| pad.pressed(b) as i8 as f32;
+                let mut c = Controller::default();
+                c.set_stick(
+                    x + full(V::Right) - full(V::Left),
+                    -y + full(V::Down) - full(V::Up),
+                );
+                c.fire = pad.pressed(V::A);
+                c.top_fire = pad.pressed(V::B);
+                c.set_key(Key::Start, pad.pressed(V::Start));
+                c.set_key(Key::Pause, pad.pressed(V::Select));
+                c.set_key(Key::Reset, pad.pressed(V::Y));
+                let keypad = pad.keypad_u16();
+                for (bit, key) in KEYPAD.into_iter().enumerate() {
+                    c.set_key(key, keypad >> bit & 1 != 0);
+                }
+                sys.set_controller(port, c);
             }
             _ => self.set_controller(port, pad.standard_u8()),
         }
@@ -1029,7 +1029,7 @@ impl EmulatorSystem {
             EmulatorSystem::SG1000(_) => (256, 192),       // TMS9918A resolution
             EmulatorSystem::PS1(_) => (320, 240),          // PS1 standard resolution
             EmulatorSystem::GameAndWatch(_) => (160, 120), // LCD segment grid
-            EmulatorSystem::Atari5200(_) => (320, 192),    // ANTIC standard resolution
+            EmulatorSystem::Atari5200(_) => (336, 240),    // ANTIC with overscan
             EmulatorSystem::MegaDrive(_) => (320, 224),    // Mega Drive standard resolution
             EmulatorSystem::C64(_) => (320, 200),          // VIC-II standard resolution
         }
@@ -5019,7 +5019,7 @@ fn main() {
                         SystemDebugInfo::new("Game & Watch".to_string())
                     }
                 }
-                EmulatorSystem::Atari5200(_) => SystemDebugInfo::new("Atari 5200".to_string()),
+                EmulatorSystem::Atari5200(s) => SystemDebugInfo::from_atari5200(&s.debug_info()),
                 EmulatorSystem::MegaDrive(s) => {
                     if let Some(debugger) = s.debugger() {
                         SystemDebugInfo::from_debugger("Mega Drive", debugger)
@@ -5089,7 +5089,10 @@ fn main() {
                     let debugger: &dyn Debugger = s.as_ref();
                     Some(create_enhanced_debug_state("Game & Watch", debugger, &sys))
                 }
-                EmulatorSystem::Atari5200(_) => None,
+                EmulatorSystem::Atari5200(s) => {
+                    let debugger: &dyn Debugger = s.as_ref();
+                    Some(create_enhanced_debug_state("Atari 5200", debugger, &sys))
+                }
                 EmulatorSystem::MegaDrive(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
                     Some(create_enhanced_debug_state("Mega Drive", debugger, &sys))
@@ -5120,7 +5123,7 @@ fn main() {
                     EmulatorSystem::SG1000(s) => Some(s.as_ref()),
                     EmulatorSystem::PS1(_) => None,
                     EmulatorSystem::GameAndWatch(s) => Some(s.as_ref()),
-                    EmulatorSystem::Atari5200(_) => None,
+                    EmulatorSystem::Atari5200(s) => Some(s.as_ref()),
                     EmulatorSystem::MegaDrive(s) => Some(s.as_ref()),
                     EmulatorSystem::C64(s) => Some(s.as_ref()),
                 };
@@ -5847,16 +5850,17 @@ fn main() {
                         .add_filter(
                             "All ROM Files",
                             &[
-                                "nes", "unf", "gb", "gbc", "gba", "bin", "a26", "a52", "smc",
-                                "sfc", "z64", "n64", "v64", "com", "exe", "sms", "gg", "ch8", "c8",
-                                "col", "sg", "sc", "gw", "gnw", "mgw", "md", "gen", "smd",
+                                "nes", "unf", "gb", "gbc", "gba", "bin", "a26", "a52", "car",
+                                "smc", "sfc", "z64", "n64", "v64", "com", "exe", "sms", "gg",
+                                "ch8", "c8", "col", "sg", "sc", "gw", "gnw", "mgw", "md", "gen",
+                                "smd",
                             ],
                         )
                         .add_filter("NES ROMs", &["nes", "unf"])
                         .add_filter("Game Boy ROMs", &["gb", "gbc"])
                         .add_filter("GBA ROMs", &["gba"])
                         .add_filter("Atari 2600 ROMs", &["a26", "bin"])
-                        .add_filter("Atari 5200 ROMs", &["a52", "bin"])
+                        .add_filter("Atari 5200 ROMs", &["a52", "car", "bin"])
                         .add_filter("Mega Drive ROMs", &["md", "gen", "smd", "bin"])
                         .add_filter("SNES ROMs", &["smc", "sfc", "bin"])
                         .add_filter("N64 ROMs", &["z64", "n64", "v64", "bin"])

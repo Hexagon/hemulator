@@ -527,10 +527,11 @@ impl Gtia {
 ///
 /// GTIA makes its hues by delaying the color subcarrier in equal steps from
 /// the color burst. The colors are decoded from that signal, with the step
-/// adjusted (as with the console's trimmer) so hue 15 is close to hue 1.
+/// adjusted (as with the console's trimmer) so hue 15 is close to hue 1. TV
+/// sets show the burst phase itself, hue 1, as gold.
 pub fn palette() -> Vec<u32> {
     const HUE_STEP: f32 = 25.7;
-    const BURST_PHASE: f32 = 180.0;
+    const HUE_1_PHASE: f32 = 165.0;
     const SATURATION: f32 = 0.17;
     const GAMMA: f32 = 0.9;
     (0..256u32)
@@ -540,7 +541,7 @@ pub fn palette() -> Vec<u32> {
             let (u, v) = if hue == 0 {
                 (0.0, 0.0)
             } else {
-                let angle = (BURST_PHASE - (hue - 1) as f32 * HUE_STEP).to_radians();
+                let angle = (HUE_1_PHASE - (hue - 1) as f32 * HUE_STEP).to_radians();
                 (SATURATION * angle.cos(), SATURATION * angle.sin())
             };
             let level = |v: f32| (v.clamp(0.0, 1.0).powf(GAMMA) * 255.0).round() as u32;

@@ -106,3 +106,96 @@ fn debugger_does_not_disturb_the_machine() {
     sys.add_breakpoint(sys.get_cpu_state().pc);
     assert!(sys.check_breakpoint().is_some());
 }
+
+/// Text on the screen of Acid5200 (display memory at $0300-$07FF)
+fn acid5200_screen(sys: &Atari5200System) -> String {
+    let screen = sys.read_memory(0x0300, 0x500).unwrap();
+    let text: String = screen
+        .iter()
+        .map(|c| match c & 0x7F {
+            c @ 0x00..=0x3F => (c + 0x20) as char,
+            c @ 0x40..=0x5F => (c - 0x40) as char,
+            c => c as char,
+        })
+        .collect();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Avery Lee's accuracy tests for the CPU, ANTIC, GTIA and POKEY
+#[test]
+fn acid5200_passes() {
+    let rom = include_bytes!("../../../../test_roms/atari5200/acid5200.rom");
+    let mut sys = Atari5200System::new();
+    sys.mount("Cartridge", rom).unwrap();
+    let mut screen = String::new();
+    for _ in 0..40 {
+        for _ in 0..60 {
+            sys.step_frame().unwrap();
+        }
+        screen = acid5200_screen(&sys);
+        assert!(!screen.contains("FAIL"), "{screen}");
+        if screen.contains("All tests complete.") {
+            break;
+        }
+    }
+    assert!(screen.contains("Passed: 47 Failed: 0"), "{screen}");
+}
+
+#[test]
+fn smoke_test_rom() {
+    let rom = include_bytes!("../../../../test_roms/atari5200/test.a52");
+    let mut sys = Atari5200System::new();
+    sys.mount("Cartridge", rom).unwrap();
+    let mut frame = sys.step_frame().unwrap();
+    for _ in 0..10 {
+        frame = sys.step_frame().unwrap();
+    }
+    assert_eq!(sys.read_memory(0x3FFF, 1).unwrap(), [0xA5]);
+    let pixel = |x: usize, y: usize| frame.pixels[y * DISPLAY_WIDTH + x];
+    let palette = gtia::palette();
+    assert_eq!(pixel(0, 0), palette[0x00]);
+    assert_eq!(pixel(8, 24), palette[0x94]); // text line
+    assert_eq!(pixel(168, 0), palette[0x1A]); // player 0 at the center
+    for bar in 0..16 {
+        let y = 8 * bar + 50;
+        assert_eq!(pixel(0, y), palette[bar * 16 + 6], "color bar {bar}");
+    }
+    // The stick moves the player, and POKEY plays
+    let mut controller = Controller::default();
+    controller.set_stick(-1.0, 0.0);
+    sys.set_controller(0, controller);
+    sys.get_audio_samples(735);
+    for _ in 0..4 {
+        frame = sys.step_frame().unwrap();
+    }
+    assert_ne!(frame.pixels[168], palette[0x1A]);
+    let samples = sys.get_audio_samples(735);
+    let (min, max) = (samples.iter().min().unwrap(), samples.iter().max().unwrap());
+    assert!(max - min > 1000, "{min}..{max}");
+}
+
+/// Keypad games read KBCODE with debouncing off.
+#[test]
+fn keypad_reaches_pokey() {
+    // LDA #$02: STA SKCTL: LDA KBCODE: STA $80: JMP *-5
+    let mut sys = boot(&[
+        0xA9, 0x02, 0x8D, 0x0F, 0xE8, 0xAD, 0x09, 0xE8, 0x85, 0x80, 0x4C, 0x05, 0x80,
+    ]);
+    for (key, code) in [(Key::Num1, 15), (Key::Star, 3), (Key::Start, 12)] {
+        let mut controller = Controller::default();
+        controller.set_key(key, true);
+        sys.set_controller(0, controller.clone());
+        for _ in 0..3 {
+            sys.step_frame().unwrap();
+        }
+        let kbcode = sys.read_memory(0x80, 1).unwrap()[0];
+        assert_eq!(kbcode >> 1 & 15, code, "{key:?}");
+        assert_eq!(kbcode & 0xC0, 0);
+        controller.top_fire = true;
+        sys.set_controller(0, controller);
+        for _ in 0..3 {
+            sys.step_frame().unwrap();
+        }
+        assert_eq!(sys.read_memory(0x80, 1).unwrap()[0] & 0xC0, 0xC0);
+    }
+}

@@ -6,15 +6,15 @@ nav_order: 5
 
 # Supported Systems
 
-This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy and CHIP-8 emulation are fully working**; GBA, SNES and ColecoVision are functional. Other systems are in various stages of development.
+This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy and CHIP-8 emulation are fully working**; GBA, SNES, ColecoVision and Atari 5200 are functional. Other systems are in various stages of development.
 
-*Status last reviewed: December 19, 2026.*
+*Status last reviewed: December 22, 2026.*
 
 | System | Status | What Works | What's Missing | Recommended For |
 |--------|--------|------------|----------------|-----------------|
 | **NES** | ✅ Fully Working | Cycle-accurate CPU/PPU/APU, 14 mappers, 84/92 accuracy test ROMs | A few PPU/DMA edge cases | Playing NES games |
 | **Atari 2600** | 🚧 In Development | TIA, RIOT, cartridge formats | Rendering issues, stability | Testing/development |
-| **Atari 5200** | 🚧 In Development | 6502C CPU, ANTIC, GTIA, POKEY | Video output, full game support | Development/testing |
+| **Atari 5200** | ✅ Functional | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47), all common cartridge types, analog sticks, keypads, 4 players, save states; no BIOS needed | Trackball; commercial games not yet tried | Playing Atari 5200 games |
 | **CHIP-8** | ✅ Fully Working | Complete CHIP-8/Super-CHIP/XO-CHIP | - | Playing CHIP-8 programs |
 | **Game Boy** | ✅ Fully Functional (GB) / 🚧 GBC WIP | Core features, MBC0/1/2/3/5 | Some edge cases, GBC features incomplete | Playing GB games |
 | **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), DMA, timers, sprites, blending | APU, save states | Most games playable |
@@ -45,7 +45,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
 | **SG-1000** | Interpreter | Z80, TMS9918A, SN76489 | – |
 | **Atari 2600** | Interpreter | 6507, TIA, RIOT | – |
-| **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY | Real BIOS optional; built-in HLE BIOS otherwise |
+| **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs | Real KERNAL/BASIC/character ROMs optional; built-in stubs otherwise |
 | **Mega Drive** | Interpreter | 68000, VDP, YM2612, SN76489 | Stub: Z80 sound CPU |
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
@@ -1019,23 +1019,30 @@ There are two ways to mount disk images and BIOS:
 
 ### Atari 5200
 
-**Status**: 🚧 In Development
+**Status**: ✅ Functional  
+**Coverage**: All 47 tests of the Acid5200 hardware test suite pass, and the homebrew game Curse of the Lost Miner is playable. Commercial games have not been tried yet.
 
-The Atari 5200 (1982) is a home video game console based on the Atari 400/800 computer architecture.
+The Atari 5200 (1982) is a console built from the chips of the Atari 400/800 home computers.
 
-**Hardware**:
-- **CPU**: MOS 6502C @ 1.79 MHz (NTSC)
-- **ANTIC**: DMA-driven display list processor (320×192 hi-res / 160×192 standard)
-- **GTIA**: Color generation, player-missile graphics, collision detection
-- **POKEY**: 4-channel audio, analog input, timers, serial I/O
+**ROM Format**: Raw dumps (.a52, .bin) and images with a `CART` header (.car). For a .bin file, select the Atari 5200 first.
 
-**What Works**:
-- 6502C CPU execution via reusable core
-- ANTIC, GTIA, and POKEY hardware emulation
+**BIOS**: Not needed. The free 5200 OS from the Altirra emulator is built in; an original 2 KB BIOS can be mounted instead.
+
+**Features**:
+- **CPU**: 6502C @ 1.79 MHz (NTSC) with undocumented instructions, decimal mode and the exact bus cycles of each instruction
+- **ANTIC**: All display list modes, scrolling, display list and vertical blank interrupts, WSYNC, and the DMA cycles taken from the CPU
+- **GTIA**: Players and missiles with collisions, priorities, the 9- and 16-color modes, and register changes in the middle of a line
+- **POKEY**: Four sound channels with all distortions, 16-bit and high-pass modes, timers, keypad scanning and analog sticks
+- **Cartridges**: 4, 8, 16 (one or two chips), 32 and 40 KB (Bounty Bob), and Super Cart 64-512 KB
+- **Controllers**: Up to four, with analog stick, two fire buttons and keypad
+- **Debugger** and **save states**
+- 336×240 picture, including the border
 
 **Known Limitations**:
-- Video output not yet fully functional
-- Limited game compatibility
+- The trackball controller is not emulated as such; games that use it can be controlled with an analog stick
+- The expansion port and light pen are not emulated (no released 5200 product used them)
+
+**Controls**: See [Atari 5200 Controller Input](controls.md#atari-5200-controller-input).
 
 ---
 

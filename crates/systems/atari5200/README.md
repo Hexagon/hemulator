@@ -1,81 +1,71 @@
 # Atari 5200 Implementation
 
-The Atari 5200 SuperSystem (1982) is a home video game console based on the Atari 400/800
-computer architecture.
+The Atari 5200 SuperSystem (1982) is a console built from the chips of the
+Atari 400/800 home computers. NTSC only, as it was never sold elsewhere.
 
-## Hardware Overview
+## Current Status
 
-### CPU — MOS 6502C
+✅ Functional. Verified with:
 
-A CMOS variant of the 6502 running at 1.79 MHz (NTSC).  Uses the reusable `cpu_6502` from
-`emu_core`.
+- **Acid5200 1.2**: all 47 tests pass (CPU, ANTIC, GTIA, POKEY, most of them
+  exact to the cycle). Runs in `cargo test` as `acid5200_passes`.
+- **`test_roms/atari5200/test.a52`**: smoke test for text, display list
+  interrupts, player collision and sound.
+- **Curse of the Lost Miner** (homebrew): playable, same picture geometry as in
+  the atari800 emulator.
 
-### ANTIC — Alphanumeric Television Interface Controller
+Commercial games have not been tried.
 
-A DMA-driven display list processor that generates the playfield display.
+## Architecture
 
-- Reads a "display list" program from memory
-- Multiple character and bitmap modes
-- Supports horizontal/vertical scrolling
-- Generates DLI/VBI interrupts
-- Resolution: up to 320×192 (hi-res) or 160×192 (standard)
+| Part | Where | Notes |
+|------|-------|-------|
+| CPU, 6502C | `emu_core::cpu_6502` | `CYCLE_EXACT` memory: every bus cycle, dummy ones included, goes through the bus |
+| ANTIC | `antic.rs` | Display list, playfield, DMA schedule, NMI, WSYNC; one step per machine cycle |
+| GTIA | `gtia.rs` | Two color clocks per machine cycle; colors, players, missiles, priority, collisions |
+| POKEY | `emu_core::apu::pokey` | Reusable: polynomial counters, timers, IRQ, serial output timing, keyboard scan, pots, audio |
+| Bus | `bus.rs` | Memory map, and the clock: a CPU access advances all chips by one cycle, or more while ANTIC has the bus |
+| Cartridges | `cartridge.rs` | Mapper detection and bank switching |
+| Controllers | `controller.rs` | Analog stick, fire buttons, keypad matrix |
+| Debugger | `debugger.rs` | Disassembly, memory regions, registers |
 
-### GTIA — George's Television Interface Adapter
-
-Handles color generation, player-missile graphics, and collision detection.
-
-- 9 color registers (4 player, 4 playfield, 1 background)
-- 4 player sprites (8 pixels wide, full-screen tall)
-- 4 missiles (2 pixels wide)
-- 128-color NTSC palette (hue × luminance)
-- Hardware collision detection
-
-### POKEY — POtentiometer and KEYboard IC
-
-Handles sound, input, timers, and serial I/O.
-
-- 4-channel audio (square waves with distortion)
-- Paddle/joystick analog input
-- Random number generation
-- Programmable timers
+The chips are independent of the console, so that an Atari 800 can use them.
 
 ## Memory Map
 
 ```
-$0000-$3FFF: 16KB RAM
-$4000-$7FFF: Unused (open bus)
-$8000-$BFFF: Cartridge ROM (8KB, 16KB, or 32KB banked)
-$C000-$C0FF: GTIA registers
-$D400-$D4FF: ANTIC registers
-$E800-$E8FF: POKEY registers
-$F800-$FFFF: Built-in BIOS ROM (2KB)
+$0000-$3FFF: 16 KB RAM
+$4000-$BFFF: Cartridge
+$C000-$CFFF: GTIA
+$D400-$D4FF: ANTIC
+$E800-$EFFF: POKEY
+$F800-$FFFF: BIOS (2 KB, font included)
 ```
 
-## Cartridge Support
+## Cartridges
 
-| Size | Banking | Description |
-|------|---------|-------------|
-| 8KB  | None    | ROM at $8000-$9FFF, mirrored |
-| 16KB | None    | ROM at $8000-$BFFF |
-| 32KB | F8-type | Two 16KB banks, switched via $BFE0-$BFEF |
+| Size | Layout |
+|------|--------|
+| 4, 8, 16 KB (one chip) | Mirrored through $8000-$BFFF |
+| 16 KB (two chips) | $4000-$7FFF and $8000-$BFFF |
+| 32 KB | $4000-$BFFF |
+| 40 KB (Bounty Bob) | Two 4 KB windows with four banks each, fixed 8 KB |
+| 64-512 KB (Super Cart) | 32 KB banks |
 
-## Implementation Status
+Raw dumps (`.a52`, `.bin`) and images with a `CART` header (`.car`).
 
-**Implemented:**
-- 6502C CPU via reusable `cpu_6502` core
-- ANTIC display list processor (multiple graphics modes)
-- GTIA player-missile graphics, color registers, and collision detection
-- POKEY audio (4 channels) and input handling
-- 8KB / 16KB / 32KB cartridge loading with F8-type banking
+## BIOS
 
-**Not Yet Implemented:**
-- Video output not yet fully functional
-- Full game compatibility pending
-- Paddle/analog controller support
-- BIOS ROM loading
+The built-in BIOS is Altirra's free 5200 OS (see `assets/README.md`). An
+original 2 KB ROM can be mounted at the `BIOS` mount point.
+
+## Known Limitations
+
+- Trackball: not emulated as such, only as a stick
+- Expansion port (serial input) and light pen: not emulated
 
 ## References
 
-- [Atari 5200 Technical Reference Manual](https://archive.org/details/Atari_5200_Technical_Reference_Notes)
-- [ANTIC and GTIA technical documentation (AtariAge)](https://www.atarimax.com/jindroush.atari.org/atanttim.html)
-- [POKEY datasheet (Atari)](https://archive.org/details/pokey-doc)
+- [Altirra Hardware Reference Manual](https://www.virtualdub.org/altirra.html)
+- [Acid5200 test suite](https://www.virtualdub.org/altirra.html)
+- [Atari 5200 Technical Reference Notes](https://archive.org/details/Atari_5200_Technical_Reference_Notes)

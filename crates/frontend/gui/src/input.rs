@@ -230,7 +230,12 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
         ]),
         "megadrive" => v.extend([A, B, Select, Start]),
         "sms" | "gamegear" => v.extend([A, B, Start]),
-        "atari2600" | "atari5200" | "c64" | "sg1000" => v.extend([A, B]),
+        "atari2600" | "c64" | "sg1000" => v.extend([A, B]),
+        // Atari 5200: A/B = bottom/top fire, Select = Pause, Y = Reset
+        "atari5200" => v.extend([
+            StickUp, StickDown, StickLeft, StickRight, A, B, Start, Select, Y, Num1, Num2, Num3,
+            Num4, Num5, Num6, Num7, Num8, Num9, NumStar, Num0, NumPound,
+        ]),
         "colecovision" => v.extend([
             A, B, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, NumStar, Num0, NumPound,
         ]),
@@ -483,22 +488,55 @@ pub fn builtin_system_bindings(system: &str, player: usize) -> PlayerBindings {
             .pad(A, vec![PadInput::button("x")])
             .pad(B, vec![PadInput::button("a")])
             .pad(Select, vec![PadInput::button("b")]),
-        // ColecoVision keypad on the number row, `-` = `*`, `=` = `#`
-        "colecovision" if player == 0 => PlayerBindings::default()
-            .key(Num0, "0")
-            .key(Num1, "1")
-            .key(Num2, "2")
-            .key(Num3, "3")
-            .key(Num4, "4")
-            .key(Num5, "5")
-            .key(Num6, "6")
-            .key(Num7, "7")
-            .key(Num8, "8")
-            .key(Num9, "9")
-            .key(NumStar, "Minus")
-            .key(NumPound, "Equals"),
+        "colecovision" if player == 0 => keypad_on_number_row(PlayerBindings::default()),
+        // Atari 5200: the analog stick is on the left stick and the d-pad
+        // moves it all the way. The keypad keys games ask for most are on the
+        // free buttons. Reset has no pad button, to avoid accidents.
+        "atari5200" => {
+            let b = PlayerBindings::default()
+                .pad(Up, vec![PadInput::button("dpup")])
+                .pad(Down, vec![PadInput::button("dpdown")])
+                .pad(Left, vec![PadInput::button("dpleft")])
+                .pad(Right, vec![PadInput::button("dpright")])
+                .pad(
+                    A,
+                    vec![PadInput::button("a"), PadInput::axis("righttrigger", true)],
+                )
+                .pad(
+                    B,
+                    vec![PadInput::button("b"), PadInput::axis("lefttrigger", true)],
+                )
+                .pad(Y, vec![])
+                .pad(Num1, vec![PadInput::button("x")])
+                .pad(Num2, vec![PadInput::button("y")])
+                .pad(NumStar, vec![PadInput::button("leftshoulder")])
+                .pad(NumPound, vec![PadInput::button("rightshoulder")]);
+            if player == 0 {
+                keypad_on_number_row(b)
+            } else {
+                b
+            }
+        }
         _ => PlayerBindings::default(),
     }
+}
+
+/// Keypad 0-9 on the number row, `-` = `*`, `=` = `#`
+fn keypad_on_number_row(bindings: PlayerBindings) -> PlayerBindings {
+    use VirtualButton::*;
+    bindings
+        .key(Num0, "0")
+        .key(Num1, "1")
+        .key(Num2, "2")
+        .key(Num3, "3")
+        .key(Num4, "4")
+        .key(Num5, "5")
+        .key(Num6, "6")
+        .key(Num7, "7")
+        .key(Num8, "8")
+        .key(Num9, "9")
+        .key(NumStar, "Minus")
+        .key(NumPound, "Equals")
 }
 
 /// Analog/digital state of one virtual controller.
@@ -549,6 +587,19 @@ impl PadState {
             self.value(VirtualButton::RStickRight) - self.value(VirtualButton::RStickLeft),
             self.value(VirtualButton::RStickUp) - self.value(VirtualButton::RStickDown),
         )
+    }
+
+    /// Keypad buttons 0-9, *, # as bits 0-11
+    pub fn keypad_u16(&self) -> u16 {
+        use VirtualButton::*;
+        let order = [
+            Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, NumStar, NumPound,
+        ];
+        order
+            .into_iter()
+            .enumerate()
+            .filter(|(_, b)| self.pressed(*b))
+            .fold(0, |s, (bit, _)| s | 1 << bit)
     }
 
     /// Standard 8-bit layout used by most systems:
@@ -629,6 +680,14 @@ mod tests {
         assert_eq!(p.snes_u16(), (1 << 7) | (1 << 8));
         p.feed(VirtualButton::L, 1.0);
         assert_eq!(p.gba_u16(), 1 | (1 << 4) | (1 << 9));
+    }
+
+    #[test]
+    fn keypad_layout() {
+        let mut p = PadState::default();
+        p.feed(VirtualButton::Num1, 1.0);
+        p.feed(VirtualButton::NumPound, 1.0);
+        assert_eq!(p.keypad_u16(), 0x802);
     }
 
     #[test]

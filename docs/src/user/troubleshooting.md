@@ -12,6 +12,7 @@ nav_order: 7
   - SNES: SMC/SFC format (.smc, .sfc files) - supports 512-byte SMC headers
   - N64: Z64/N64/V64 format (.z64, .n64, .v64 files) - all byte orders supported
   - Atari 2600: Raw binary (.a26 or .bin files) - must be 2K, 4K, 8K, 12K, 16K, or 32K in size
+  - Atari 5200: Raw dump (.a52, .bin) or CART image (.car) - no BIOS needed
   - Game Boy: GB/GBC format (.gb, .gbc files)
   - SMS: SMS format (.sms files)
   - ColecoVision: Cartridge format (.col files)

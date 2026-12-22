@@ -159,6 +159,24 @@ The ColecoVision controller has a joystick, two side fire buttons and a 12-key k
 
 The Player 2 keypad is not mapped yet.
 
+### Atari 5200 Controller Input
+
+The controller has an analog stick, two fire buttons, a 12-key keypad and Start, Pause and Reset. Many games ask you to press Start, or a keypad key, before they begin.
+
+| Atari 5200 | Keyboard (Player 1) | Gamepad |
+|------------|---------------------|---------|
+| Stick | Arrow keys | Left stick (proportional), D-pad |
+| Bottom fire | Z | A, RT |
+| Top fire | X | B, LT |
+| Start | Enter | Start |
+| Pause | Left Shift | Back/View |
+| Reset | S | - |
+| Keypad 1 / 2 | 1 / 2 | X / Y |
+| Keypad 0-9 | 0-9 (number row) | - |
+| Keypad `*` / `#` | `-` / `=` | LB / RB |
+
+Up to four controllers are supported. The keypads of players 2-4 have no keyboard keys by default; bind them in the Input Configuration dialog.
+
 ### User Interface
 
 The emulator features a menu bar at the top and a status bar at the bottom of the window:

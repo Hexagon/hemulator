@@ -59,7 +59,8 @@ mod irq {
 pub const POT_MAX: u8 = 228;
 
 /// Cycle at which the slow clocks first tick after initialization mode ends.
-/// Both are truncated polynomial counters that restart part-way through.
+/// Both are truncated polynomial counters that restart part-way through: 19 and
+/// 78 cycles before their next pulse, which takes two more to reach the timers.
 const FIRST_TICK_64KHZ: u8 = 21;
 const FIRST_TICK_15KHZ: u8 = 80;
 
