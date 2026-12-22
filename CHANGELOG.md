@@ -2,6 +2,17 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.39-21](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-21) - 2026-12-22
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-21 -->
+
+### What's Changed
+#### New features
+* Atari 5200: cycle-accurate emulation, no BIOS needed by @Hexagon in https://github.com/Hexagon/hemulator/pull/796
+* Atari 5200: more games start, .bin files are recognized by @Hexagon in https://github.com/Hexagon/hemulator/pull/797
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-20...v0.0.39-21
+
 ## [v0.0.39-20](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-20) - 2026-12-19
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.39-20 -->
