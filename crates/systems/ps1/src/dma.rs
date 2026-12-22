@@ -102,14 +102,17 @@ impl Dma {
         self.control & (1 << (ch * 4 + 3)) != 0
     }
 
+    /// DICR bit 31 (psx-spx): force bit 15, or master enable bit 23 with a
+    /// channel whose flag (bits 24-30) *and* enable (bits 16-22) are set.
+    /// A flag left over from a channel whose enable was cleared afterwards
+    /// does not count; otherwise bit 31 stays high and later completions
+    /// never produce the rising edge that raises IRQ3 (Tetris Plus and
+    /// Castlevania SotN hang waiting for an SPU DMA event).
     pub(crate) fn irq_active(&self) -> bool {
-        // Force IRQ bit 15
         let force = self.interrupt & (1 << 15) != 0;
-        // Master enable bit 23
         let master = self.interrupt & (1 << 23) != 0;
-        // Channel IRQ flags (bits 24-30) & enables (bits 16-22)
         let flags = (self.interrupt >> 24) & 0x7F;
-        // The per-channel enables (bits 16-22) only gate setting the flags.
-        force || (master && flags != 0)
+        let enables = (self.interrupt >> 16) & 0x7F;
+        force || (master && flags & enables != 0)
     }
 }

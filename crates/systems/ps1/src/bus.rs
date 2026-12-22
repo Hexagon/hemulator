@@ -309,6 +309,8 @@ impl Ps1Bus {
         match addr {
             0x1F80_1040..=0x1F80_104F => self.sio0_read(addr) as u8,
             0x1F80_1800..=0x1F80_1803 => self.cdrom.read(addr & 3),
+            // DMA registers are 32-bit: a narrow read sees its byte lane.
+            0x1F80_1080..=0x1F80_10FF => (self.io_read_word(addr & !3) >> ((addr & 3) * 8)) as u8,
             // Expansion Region 2 (0x1F802000-0x1F802FFF) — return 0xFF (no expansion hw)
             0x1F80_2000..=0x1F80_2FFF => 0xFF,
             _ => 0,
@@ -330,6 +332,9 @@ impl Ps1Bus {
 
             // Timer registers
             0x1F80_1100..=0x1F80_112F => self.timers.read(addr - 0x1F80_1100),
+
+            // DMA registers (32-bit)
+            0x1F80_1080..=0x1F80_10FF => (self.io_read_word(addr & !3) >> ((addr & 2) * 8)) as u16,
 
             // Expansion Region 2 — no expansion hardware
             0x1F80_2000..=0x1F80_2FFF => 0xFFFF,
@@ -411,6 +416,14 @@ impl Ps1Bus {
                     self.irq.raise(IRQ_CDROM);
                 }
             }
+            // DMA registers are 32-bit: a narrow store writes the whole
+            // register with the value in its byte lane (as Mednafen does).
+            // libcd clears its DICR channel 3 enable with LBU/SB on
+            // 1F8010F6h; dropping that store made every CD sector look like
+            // the end of a movie frame (Tetris Plus FMV crash).
+            0x1F80_1080..=0x1F80_10FF => {
+                self.io_write_word(addr & !3, (val as u32) << ((addr & 3) * 8))
+            }
             _ => {}
         }
     }
@@ -430,6 +443,11 @@ impl Ps1Bus {
 
             // Timer registers
             0x1F80_1100..=0x1F80_112F => self.timers.write(addr - 0x1F80_1100, val),
+
+            // DMA registers (32-bit), see io_write_byte
+            0x1F80_1080..=0x1F80_10FF => {
+                self.io_write_word(addr & !3, (val as u32) << ((addr & 2) * 8))
+            }
 
             _ => {}
         }
@@ -460,7 +478,14 @@ impl Ps1Bus {
                 // DICR: bits 24-30 are acknowledged by writing 1
                 let ack = (val >> 24) & 0x7F;
                 let prev = self.dma.interrupt;
+                let was_active = self.dma.irq_active();
                 self.dma.interrupt = (val & 0x00FF_807F) | ((prev & !(ack << 24)) & 0x7F00_0000);
+                // Bit 31 going 0 -> 1 raises IRQ3 whatever the cause, also a
+                // write (force bit 15, or enabling a channel whose flag is
+                // still set).
+                if !was_active && self.dma.irq_active() {
+                    self.irq.raise(IRQ_DMA);
+                }
             }
 
             // GPU
@@ -607,7 +632,9 @@ impl Ps1Bus {
     /// rising edge of the DICR master flag.
     fn dma_flag(&mut self, ch: usize) {
         let was_active = self.dma.irq_active();
-        if self.dma.interrupt & (1 << (16 + ch)) != 0 && self.dma.interrupt & (1 << 23) != 0 {
+        // The flag is gated by the channel's own enable only (bit 23 gates
+        // the master flag, not the channel flags).
+        if self.dma.interrupt & (1 << (16 + ch)) != 0 {
             self.dma.interrupt |= 1 << (24 + ch);
         }
         if !was_active && self.dma.irq_active() {

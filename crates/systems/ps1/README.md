@@ -5,14 +5,20 @@ This document describes the PS1 (Sony PlayStation) implementation in Hemulator.
 ## Current Status
 
 **🚧 In Development** — Basic hardware emulation is functional. The BIOS boots discs
-(CUE/BIN/ISO), PS-X EXEs can be side-loaded, controllers and memory cards work; no commercial
-game has been verified yet and there is no audio.
+(CUE/BIN/ISO), PS-X EXEs can be side-loaded, controllers and memory cards work, and commercial
+discs boot (see Verified).
 
 **Verified**: krom (PeterLemon) `CPUTest` suite 31/31 (all CPU and GTE tests), the in-repo
 smoke test `test_roms/ps1/test.exe`. The SCPH-1001 BIOS boots homebrew test discs (ISO 9660 with
 `SYSTEM.CNF`) and runs their program. JaCzekanski's `cdrom/timing` test shows command, seek
 and sector timings close to the real-hardware log. JaCzekanski's `timers` test reports delays within a
-few cycles of the real-hardware log. No commercial disc has been verified yet.
+few cycles of the real-hardware log.
+
+Commercial discs (SCPH-1001 BIOS, headless `disc_boot` harness): Castlevania: Symphony of the
+Night (USA) plays its intro FMV and reaches the title screen; Rally Cross (Europe) reaches its
+main menu; Tetris Plus (Europe) plays its intro sequence (logos, loading screen, story); Gran
+Turismo (Europe) shows its notice screens, then stays black inside its CD streaming interrupt
+handler.
 
 ### What Works
 
@@ -116,7 +122,7 @@ few cycles of the real-hardware log. No commercial disc has been verified yet.
 ### What's Missing
 
 - ⏳ **GPU texture cache** — the 2 KB texture cache is not modelled (the CLUT cache is)
-- ⏳ **Game Compatibility** — No commercial disc verified yet
+- ⏳ **Game Compatibility** — A few commercial discs reach their menus; Gran Turismo stops after its notice screens
 
 ## Hardware Overview
 

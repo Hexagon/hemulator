@@ -335,8 +335,9 @@ fn testexe_harness() {
 /// Boot a disc image through the BIOS and print the debug TTY.
 ///
 /// `PS1_DISC` is a .cue, .bin or .iso, `PS1_BIOS` is required. `PS1_FRAMES`
-/// (default 600) and `PS1_SHOT_DIR` work as above. A `psx.log` next to the
-/// disc image is compared like for executables.
+/// (default 600) and `PS1_SHOT_DIR` work as above; `PS1_SHOT_EVERY=n` also
+/// saves a frame every n frames. A `psx.log` next to the disc image is
+/// compared like for executables.
 ///
 /// ```text
 /// PS1_BIOS=scph1001.bin PS1_DISC=game.cue cargo test -p emu_ps1 --release \
@@ -363,19 +364,32 @@ fn disc_boot() {
     let mut last = None;
     let script = pad_script();
     let mut wav = WavDump::from_env();
+    let shot_dir = std::env::var("PS1_SHOT_DIR").ok().map(PathBuf::from);
+    let every: u32 = std::env::var("PS1_SHOT_EVERY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let name = disc.file_stem().unwrap().to_string_lossy().to_string();
     for frame in 0..frames {
         apply_pad(&mut sys, &script, frame);
-        last = Some(sys.step_frame().expect("step"));
+        let f = sys.step_frame().expect("step");
         wav.collect(&mut sys);
         tty.push_str(&sys.take_tty_output());
+        if let Some(dir) = &shot_dir {
+            if every > 0 && frame % every == 0 {
+                let _ = std::fs::create_dir_all(dir);
+                save_ppm(&dir.join(format!("{name}_{frame:05}.ppm")), &f);
+                println!("frame {frame}: pc={:08X}", sys.debug_pc());
+            }
+        }
+        last = Some(f);
     }
     wav.finish();
     for line in tty.lines() {
         println!("    | {line}");
     }
-    if let Some(dir) = std::env::var("PS1_SHOT_DIR").ok().map(PathBuf::from) {
-        let _ = std::fs::create_dir_all(&dir);
-        let name = disc.file_stem().unwrap().to_string_lossy().to_string();
+    if let Some(dir) = &shot_dir {
+        let _ = std::fs::create_dir_all(dir);
         save_ppm(&dir.join(format!("{name}.ppm")), &last.unwrap());
     }
     if let Some(log) = disc
@@ -386,7 +400,7 @@ fn disc_boot() {
         let (same, total) = compare_log(&std::fs::read_to_string(log).unwrap(), &tty);
         println!("psx.log lines matching: {same}/{total}");
     }
-    println!("pc = {:08X}", sys.debug_pc());
+    println!("{}", sys.debug_summary());
 }
 
 /// Boot the BIOS with no disc (to its shell) and save screenshots.

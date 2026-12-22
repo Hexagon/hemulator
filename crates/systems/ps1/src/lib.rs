@@ -283,6 +283,96 @@ impl Ps1System {
         self.cpu.pc
     }
 
+    /// Execute one instruction (or start a pending side-loaded executable)
+    /// and bring the peripherals along. Returns the CPU cycles it took, or
+    /// `None` when `check_breakpoints` is set and the PC is at an execute
+    /// breakpoint (nothing is executed then).
+    #[inline]
+    fn step_one(&mut self, check_breakpoints: bool) -> Option<u32> {
+        let pc_before = self.cpu.pc;
+
+        if check_breakpoints && self.breakpoint_manager.should_break_execute(pc_before) {
+            log(LogCategory::CPU, LogLevel::Debug, || {
+                format!("PS1: Breakpoint hit at PC=0x{:08X}", pc_before)
+            });
+            return None;
+        }
+
+        if self.pending_exe.is_some() && pc_before == exe::SHELL_ENTRY {
+            if let Some(exe) = self.pending_exe.take() {
+                self.start_exe(&exe);
+            }
+            return Some(0);
+        }
+        let hooked_call = if matches!(pc_before & 0x1FFF_FFFF, 0xA0 | 0xB0) {
+            self.bios_hook_char(pc_before)
+        } else {
+            None
+        };
+
+        let mut c = self.cpu.step();
+        // Only count the call if the instruction at the vector ran; an
+        // interrupt taken there re-executes it after the handler returns.
+        if let Some(ch) = hooked_call {
+            if self.cpu.pc == pc_before.wrapping_add(4) {
+                self.bus_mut().tty.push(ch);
+            }
+        }
+        // Cycles the bus was held by DMA started by this instruction
+        c += std::mem::take(&mut self.cpu.memory.dma_stall);
+        self.total_cycles += c as u64;
+
+        if self.instruction_tracer.is_enabled() {
+            if let Some(instr) = self.disassemble_instruction(pc_before) {
+                let cpu_state = self.get_cpu_state();
+                self.instruction_tracer.trace(instr, cpu_state);
+            }
+        }
+
+        self.cpu.memory.add_cycles(c);
+        Some(c)
+    }
+
+    /// Execute a single instruction (debugger single-step; breakpoints are
+    /// not checked). Returns true when a video frame ended during it; the
+    /// frame is not rendered until the next [`System::step_frame`].
+    pub fn step_instruction(&mut self) -> bool {
+        self.step_one(false);
+        std::mem::take(&mut self.cpu.memory.frame_done)
+    }
+
+    /// Multi-line description of the CPU, interrupt, DMA, GPU and CD-ROM
+    /// state, for debugging stalls.
+    pub fn debug_summary(&self) -> String {
+        use emu_core::cpu_mips_r3000a::{COP0_CAUSE, COP0_EPC, COP0_SR};
+        let bus = self.bus();
+        let mut s = format!(
+            "pc={:08X} sr={:08X} cause={:08X} epc={:08X} ra={:08X} sp={:08X}\n",
+            self.cpu.pc,
+            self.cpu.cop0[COP0_SR],
+            self.cpu.cop0[COP0_CAUSE],
+            self.cpu.cop0[COP0_EPC],
+            self.cpu.gpr[31],
+            self.cpu.gpr[29],
+        );
+        s += &format!(
+            "i_stat={:04X} i_mask={:04X} dpcr={:08X} dicr={:08X} gpustat={:08X}\n",
+            bus.irq.status,
+            bus.irq.mask,
+            bus.dma.control,
+            bus.dma.interrupt,
+            bus.gpu.gpustat(),
+        );
+        for (n, ch) in bus.dma.channels.iter().enumerate() {
+            s += &format!(
+                "dma{n}: madr={:08X} bcr={:08X} chcr={:08X}\n",
+                ch.base, ch.block_control, ch.control
+            );
+        }
+        s += &format!("cdrom: {}\n", bus.cdrom.debug_summary());
+        s
+    }
+
     /// Take the text written to the debug TTY since the last call.
     pub fn take_tty_output(&mut self) -> String {
         self.bus_mut().take_tty_output()
@@ -347,51 +437,13 @@ impl System for Ps1System {
         let mut cpu_steps: u32 = 0;
 
         while frame_cycles < max_cycles {
-            let pc_before = self.cpu.pc;
-
-            // Check execute breakpoint before stepping; halt mid-frame so the
-            // outer loop can observe the hit via check_breakpoint().
-            if self.breakpoint_manager.should_break_execute(pc_before) {
-                log(LogCategory::CPU, LogLevel::Debug, || {
-                    format!("PS1: Breakpoint hit at PC=0x{:08X}", pc_before)
-                });
+            // Halt mid-frame at an execute breakpoint so the outer loop can
+            // observe the hit via check_breakpoint().
+            let Some(c) = self.step_one(true) else {
                 break;
-            }
-
-            if self.pending_exe.is_some() && pc_before == exe::SHELL_ENTRY {
-                if let Some(exe) = self.pending_exe.take() {
-                    self.start_exe(&exe);
-                }
-                continue;
-            }
-            let hooked_call = if matches!(pc_before & 0x1FFF_FFFF, 0xA0 | 0xB0) {
-                self.bios_hook_char(pc_before)
-            } else {
-                None
             };
-
-            let mut c = self.cpu.step();
-            // Only count the call if the instruction at the vector ran; an
-            // interrupt taken there re-executes it after the handler returns.
-            if let Some(ch) = hooked_call {
-                if self.cpu.pc == pc_before.wrapping_add(4) {
-                    self.bus_mut().tty.push(ch);
-                }
-            }
-            // Cycles the bus was held by DMA started by this instruction
-            c += std::mem::take(&mut self.cpu.memory.dma_stall);
             cpu_steps += 1;
             frame_cycles += c;
-            self.total_cycles += c as u64;
-
-            if self.instruction_tracer.is_enabled() {
-                if let Some(instr) = self.disassemble_instruction(pc_before) {
-                    let cpu_state = self.get_cpu_state();
-                    self.instruction_tracer.trace(instr, cpu_state);
-                }
-            }
-
-            self.cpu.memory.add_cycles(c);
             if std::mem::take(&mut self.cpu.memory.frame_done) {
                 break;
             }
@@ -921,6 +973,48 @@ mod tests {
         sys.set_memory_card(0, Some(memcard::MemoryCard::from_image(&image)));
         sys.load_state(&state).unwrap();
         assert_eq!(sys.memory_card(0).unwrap().image()[0x2000], 0xAB);
+    }
+
+    #[test]
+    fn test_dicr_master_flag_needs_enabled_channel() {
+        let mut sys = Ps1System::new();
+        let bus = sys.bus_mut();
+        // Flags of channels 2/3 left set after their enables were cleared;
+        // only channel 4 enabled: bit 31 must stay low (psx-spx formula).
+        bus.dma.interrupt = (0b0000_1100 << 24) | (1 << 23) | (1 << 20);
+        assert!(!bus.dma.irq_active());
+        assert_eq!(bus.io_read_word(0x1F80_10F4) >> 31, 0);
+        // A write that enables channel 3 while its flag is set raises IRQ3.
+        bus.irq.status = 0;
+        bus.io_write_word(0x1F80_10F4, (1 << 23) | (1 << 20) | (1 << 19));
+        assert!(bus.dma.irq_active());
+        assert_ne!(bus.irq.status & crate::irq::IRQ_DMA, 0);
+    }
+
+    #[test]
+    fn test_dma_registers_byte_access() {
+        let mut sys = Ps1System::new();
+        let bus = sys.bus_mut();
+        bus.io_write_word(0x1F80_10F4, 0x009A_0000);
+        // libcd: LBU/SB on 1F8010F6h to clear the channel 3 enable.
+        assert_eq!(bus.io_read_byte(0x1F80_10F6), 0x9A);
+        bus.io_write_byte(0x1F80_10F6, 0x92);
+        assert_eq!(bus.dma.interrupt & 0x00FF_0000, 0x0092_0000);
+        assert_eq!(bus.io_read_halfword(0x1F80_10F6), 0x0092);
+    }
+
+    #[test]
+    fn test_pal_frame_shows_vertical_display_range() {
+        let mut sys = Ps1System::new();
+        let gpu = &mut sys.bus_mut().gpu;
+        gpu.gp1_write(0x0800_0009); // 320 wide, PAL
+        gpu.gp1_write(0x0700_0000 | (0x123 << 10) | 0x23); // 256 lines
+        let f = gpu.render_frame();
+        assert_eq!((f.width, f.height), (320, 256));
+        gpu.gp1_write(0x0800_0001); // NTSC
+        gpu.gp1_write(0x0700_0000 | (0x100 << 10) | 0x10); // 240 lines
+        let f = gpu.render_frame();
+        assert_eq!((f.width, f.height), (320, 240));
     }
 
     #[test]

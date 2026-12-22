@@ -284,6 +284,26 @@ impl CdRom {
         self.disc.is_some()
     }
 
+    /// One-line description of the controller state, for debugging.
+    pub fn debug_summary(&self) -> String {
+        format!(
+            "drive={:?} pos={} mode={:02X} stat={:02X} irq_flag={} irq_enable={:02X} \
+             command={:?} second={:?} queued={:?} data={}/{} params={:?}",
+            self.drive,
+            self.position,
+            self.mode,
+            self.stat(),
+            self.irq_flag,
+            self.irq_enable,
+            self.command,
+            self.second.as_ref().map(|r| (r.irq, &r.data)),
+            self.queue.iter().map(|r| r.irq).collect::<Vec<_>>(),
+            self.data_pos,
+            self.data_fifo.len(),
+            self.params,
+        )
+    }
+
     // ------------------------------------------------------------------
     // Registers
     // ------------------------------------------------------------------
