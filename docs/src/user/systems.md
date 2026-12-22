@@ -27,7 +27,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
 | **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; CPU/RSP JIT; n64-systemtest 3721/3721; Donkey Kong 64 intro, level demos, menus and opening story | Save states, cartridge saves on disk, full speed in heavy scenes, game compatibility, Rumble/Transfer Pak | Development/testing |
-| **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D, hardware-exact rasterization), DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading | Game compatibility | Development/testing |
+| **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D, hardware-exact rasterization), DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading; Castlevania SotN and Rally Cross reach their title screen/menu | Game compatibility | Development/testing |
 | **PC/DOS** | ✅ Functional | 8086–80386 CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, PC speaker tones, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound cards, ATA controller | Running DOS, Windows 3.1, Windows 95, early Linux |
 
 ## Emulation Methods
@@ -635,7 +635,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 ### PS1 (Sony PlayStation)
 
 **Status**: 🚧 In Development  
-**Coverage**: Early development - the SCPH-1001 BIOS boots discs: homebrew test discs (CUE/BIN built from JaCzekanski's ps1-tests) start their program from the disc, and PS-X EXEs can be side-loaded. JaCzekanski's `cdrom/timing` test reports command, seek and sector timings close to the real-hardware log. krom's (PeterLemon) CPUTest suite passes 31/31 (CPU and GTE) and the in-repo smoke test (`test_roms/ps1`) passes. JaCzekanski's ps1-tests timer test output is within a few cycles of real hardware. JaCzekanski's `input/pad` test reads every button, and the BIOS memory card manager reads, write-tests and formats cards. No commercial disc has been verified yet.
+**Coverage**: Early development - the SCPH-1001 BIOS boots discs: homebrew test discs (CUE/BIN built from JaCzekanski's ps1-tests) start their program from the disc, and PS-X EXEs can be side-loaded. JaCzekanski's `cdrom/timing` test reports command, seek and sector timings close to the real-hardware log. krom's (PeterLemon) CPUTest suite passes 31/31 (CPU and GTE) and the in-repo smoke test (`test_roms/ps1`) passes. JaCzekanski's ps1-tests timer test output is within a few cycles of real hardware. JaCzekanski's `input/pad` test reads every button, and the BIOS memory card manager reads, write-tests and formats cards. Commercial discs boot through the BIOS: Castlevania: Symphony of the Night (USA) plays its intro FMV and reaches the title screen, Rally Cross (Europe) reaches its main menu, Tetris Plus (Europe) plays its intro sequence; Gran Turismo (Europe) shows its notice screens and then stays black.
 
 **File Formats**:
 - PS-X Executables: .exe, .psexe files (auto-detected by "PS-X EXE" header)
@@ -677,7 +677,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - **Memory Map**: 2MB RAM, 512KB BIOS ROM, 1KB scratchpad, I/O registers
 - **PS-X EXE side-loading**: with a BIOS, the executable is injected when the BIOS starts its shell (kernel initialised); without a BIOS it starts directly (bare-metal test programs only). BSS is cleared and `$gp`/`$sp` set from the header
 - **Debug TTY**: BIOS putchar and the expansion-2 DUART are captured (used by test programs)
-- 320×240 default resolution (NTSC)
+- 320×240 default resolution (NTSC); the frame height follows the vertical display range (256 lines in PAL games)
 
 - **Save states**: the whole machine (CPU, GTE, caches, RAM, VRAM, SPU RAM and every chip's internal state); about 0.7 MB per state. The BIOS, the disc image and memory card contents are not stored, so loading a state never rolls back memory card saves
 

@@ -96,15 +96,6 @@ enum VRes {
     V480,
 }
 
-impl VRes {
-    fn pixels(&self) -> u32 {
-        match self {
-            VRes::V240 => 240,
-            VRes::V480 => 480,
-        }
-    }
-}
-
 /// Semi-transparency mode
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 #[allow(dead_code)]
@@ -1109,7 +1100,7 @@ impl Gpu {
     /// Build the output frame from VRAM display area.
     pub fn render_frame(&mut self) -> &Frame {
         let w = self.hres.pixels();
-        let h = self.vres.pixels();
+        let h = self.display_height();
 
         if self.frame.width != w || self.frame.height != h {
             self.frame = Frame::new(w, h);
@@ -1169,6 +1160,27 @@ impl Gpu {
         }
 
         &self.frame
+    }
+
+    /// Lines shown per frame: the vertical display range (GP1(07h)),
+    /// doubled in 480-line mode. PAL games show 256 lines (psx-spx default
+    /// Y1=23h, Y2=123h) and lost their bottom 16 lines with a fixed 240.
+    /// Ranges outside 16..=256 (NTSC) or 16..=288 (PAL) lines, as set
+    /// briefly during boot, fall back to 240.
+    fn display_height(&self) -> u32 {
+        let lines = self
+            .display_vert_end
+            .saturating_sub(self.display_vert_start);
+        let max = if self.is_pal { 288 } else { 256 };
+        let lines = if (16..=max).contains(&lines) {
+            lines
+        } else {
+            240
+        };
+        match self.vres {
+            VRes::V480 => lines * 2,
+            VRes::V240 => lines,
+        }
     }
 
     /// Video clocks per scanline.
