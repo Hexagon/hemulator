@@ -353,10 +353,8 @@ mod tests {
         let image_calling = |target: u16| {
             let mut image = rom(16);
             image[0x20FF] = 0x60;
-            for call in image[0x3000..].chunks_exact_mut(3).take(20) {
-                call[0] = 0x20;
-                call[1..].copy_from_slice(&target.to_le_bytes());
-            }
+            let [low, high] = target.to_le_bytes();
+            image[0x3000..0x303C].copy_from_slice(&[0x20, low, high].repeat(20));
             image
         };
         assert!(!has_two_chips(&image_calling(0xA100)));
