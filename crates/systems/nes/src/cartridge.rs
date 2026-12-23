@@ -89,6 +89,9 @@ impl Cartridge {
 
         // Clean up corrupted header bytes
         // Many old ROMs have garbage data in the header from tools like DiskDude!
+        // Byte 9 bit 0 is the iNES 1.0 PAL flag: keep it when the rest of the
+        // header after byte 9 is clean, so the cleanup below does not drop it.
+        let ines_pal = !is_nes2 && header[9] == 0x01 && header[10..16].iter().all(|&b| b == 0);
         if !is_nes2 {
             // For iNES 1.0, handle two types of corruption:
 
@@ -142,6 +145,9 @@ impl Cartridge {
                 });
                 header[13..16].fill(0);
             }
+        }
+        if ines_pal {
+            header[9] = 0x01;
         }
 
         let prg_size = header[4] as usize * 16 * 1024;

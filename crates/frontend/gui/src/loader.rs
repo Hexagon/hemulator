@@ -66,7 +66,7 @@ pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let failed = |e: &dyn std::fmt::Display| format!("Failed to load {name}: {e}");
 
-    let data = fs::read(&path).map_err(|e| failed(&e))?;
+    let mut data = fs::read(&path).map_err(|e| failed(&e))?;
     let system = match request.system {
         Some(system) => system,
         None => {
@@ -75,6 +75,9 @@ pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
             detect_rom_type_with_extension(&data, extension, current).map_err(|e| failed(&e))?
         }
     };
+    if system == SystemType::NES {
+        mark_european_nes(&mut data, &name);
+    }
     match system {
         SystemType::C64 => load_c64(&data, &path, request),
         SystemType::PC => load_pc(&data, &path, request, settings),
@@ -191,6 +194,20 @@ fn load_c64(data: &[u8], path: &Path, request: Request) -> Result<Loaded, String
     })
 }
 
+/// iNES 1.0 headers rarely say whether a cartridge is PAL, so European dumps
+/// would run 20% fast at NTSC speed. When the file name carries a European
+/// tag ("(E)", "(Europe)", "(PAL)"), set the iNES PAL flag (byte 9 bit 0).
+/// NES 2.0 headers state the region themselves and are left alone.
+fn mark_european_nes(data: &mut [u8], name: &str) {
+    let is_ines1 = data.len() > 16 && data[..4] == *b"NES\x1A" && data[7] & 0x0C != 0x08;
+    let european = ["(E)", "(Europe", "(PAL)", "(EU)"]
+        .iter()
+        .any(|tag| name.contains(tag));
+    if is_ines1 && european {
+        data[9] |= 1;
+    }
+}
+
 fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -280,6 +297,26 @@ impl BiosFiles {
 mod tests {
     use super::*;
     use crate::storage::test_dir;
+
+    #[test]
+    fn european_nes_file_runs_at_pal_speed() {
+        let ines = || {
+            let mut d = vec![0u8; 32];
+            d[..4].copy_from_slice(b"NES\x1A");
+            d
+        };
+        let mut d = ines();
+        mark_european_nes(&mut d, "Asterix (E).nes");
+        assert_eq!(d[9] & 1, 1);
+        let mut d = ines();
+        mark_european_nes(&mut d, "Arkanoid (USA).nes");
+        assert_eq!(d[9] & 1, 0);
+        // NES 2.0 states its region in byte 12
+        let mut d = ines();
+        d[7] = 0x08;
+        mark_european_nes(&mut d, "Asterix (E).nes");
+        assert_eq!(d[9] & 1, 0);
+    }
 
     fn request(path: &Path) -> Request<'_> {
         Request {
