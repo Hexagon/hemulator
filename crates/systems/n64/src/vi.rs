@@ -302,59 +302,33 @@ impl VideoInterface {
                     line.fill(0xFF00_0000);
                 }
             }
+            let left = ((dx0 - HSCAN_START) as usize).min(SCREEN_W);
+            let right = (dx1 - HSCAN_START).max(left as i32) as usize;
+            // The output line made last, and the memory it shows.
+            let mut previous: Option<(usize, u32)> = None;
             for dy in dy0..dy1 {
                 if !serrate || (dy & 1) == (self.field ^ 1) as i32 {
                     let row = (dy - VSCAN_START) as usize * SCREEN_W;
                     let line_addr = origin.wrapping_add((y0 >> 11) * pitch * bpp);
-                    let mut x0 =
-                        xsub.wrapping_add(xscale.wrapping_mul((dx0 - hstart).max(0) as u32));
-                    // Wait for RDP work still drawing this line.
-                    let first = line_addr.wrapping_add((x0 >> 10) * bpp);
-                    let last_x0 =
-                        x0.wrapping_add(xscale.wrapping_mul((dx1 - dx0 - 1).max(0) as u32));
-                    let last = line_addr.wrapping_add((last_x0 >> 10) * bpp) + bpp;
-                    match last.checked_sub(first) {
-                        Some(len) if len <= 0x10000 => {
-                            rdram.wait_read(first as usize, len as usize)
+                    match previous {
+                        Some((from, addr)) if addr == line_addr => {
+                            self.screen.copy_within(from..from + SCREEN_W, row);
                         }
-                        _ => rdram.wait_all(),
-                    }
-                    let rdram = rdram.unfenced();
-                    for x in 0..SCREEN_W as i32 {
-                        let dx = x + HSCAN_START;
-                        if dx < dx0 || dx >= dx1 {
-                            self.screen[row + x as usize] = 0xFF00_0000;
-                            continue;
+                        _ => {
+                            let line = &mut self.screen[row..row + SCREEN_W];
+                            line[..left].fill(0xFF00_0000);
+                            line[right..].fill(0xFF00_0000);
+                            let x0 = xsub
+                                .wrapping_add(xscale.wrapping_mul((dx0 - hstart).max(0) as u32));
+                            let line = &mut line[left..right];
+                            if bpp == 2 {
+                                scan_line::<2>(line, rdram, line_addr, x0, xscale);
+                            } else {
+                                scan_line::<4>(line, rdram, line_addr, x0, xscale);
+                            }
                         }
-                        let a = line_addr.wrapping_add((x0 >> 10) * bpp) as usize;
-                        let px = if bpp == 2 {
-                            match rdram.get(a..a + 2) {
-                                Some(b) => {
-                                    let p = u16::from_be_bytes([b[0], b[1]]) as u32;
-                                    let r = (p >> 11) & 0x1F;
-                                    let g = (p >> 6) & 0x1F;
-                                    let bl = (p >> 1) & 0x1F;
-                                    0xFF00_0000
-                                        | ((r << 3 | r >> 2) << 16)
-                                        | ((g << 3 | g >> 2) << 8)
-                                        | (bl << 3 | bl >> 2)
-                                }
-                                None => 0xFF00_0000,
-                            }
-                        } else {
-                            match rdram.get(a..a + 4) {
-                                Some(b) => {
-                                    0xFF00_0000
-                                        | (b[0] as u32) << 16
-                                        | (b[1] as u32) << 8
-                                        | b[2] as u32
-                                }
-                                None => 0xFF00_0000,
-                            }
-                        };
-                        self.screen[row + x as usize] = px;
-                        x0 = x0.wrapping_add(xscale);
                     }
+                    previous = Some((row, line_addr));
                 }
                 y0 = y0.wrapping_add(yscale);
             }
@@ -446,6 +420,44 @@ impl VideoInterface {
 impl Default for VideoInterface {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Read one output line from the picture line at `line_addr` with `BYTES`
+/// per pixel, from position `x0` on (22.10 fixed point) in steps of `step`.
+fn scan_line<const BYTES: usize>(
+    line: &mut [u32],
+    rdram: &Rdram,
+    line_addr: u32,
+    x0: u32,
+    step: u32,
+) {
+    let address = |x: u32| line_addr.wrapping_add((x >> 10) * BYTES as u32);
+    // Wait for RDP work still drawing this line.
+    let first = address(x0);
+    let steps = (line.len() as u32).saturating_sub(1);
+    let last = address(x0.wrapping_add(step.wrapping_mul(steps))) + BYTES as u32;
+    match last.checked_sub(first) {
+        Some(len) if len <= 0x10000 => rdram.wait_read(first as usize, len as usize),
+        _ => rdram.wait_all(),
+    }
+    let rdram = rdram.unfenced();
+    let mut x = x0;
+    for out in line {
+        let a = address(x) as usize;
+        let rgb = match rdram.get(a..a + BYTES) {
+            Some(b) if BYTES == 2 => {
+                let p = u16::from_be_bytes([b[0], b[1]]) as u32;
+                let r = (p >> 11) & 0x1F;
+                let g = (p >> 6) & 0x1F;
+                let bl = (p >> 1) & 0x1F;
+                (r << 3 | r >> 2) << 16 | (g << 3 | g >> 2) << 8 | (bl << 3 | bl >> 2)
+            }
+            Some(b) => (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32,
+            None => 0,
+        };
+        *out = 0xFF00_0000 | rgb;
+        x = x.wrapping_add(step);
     }
 }
 
@@ -618,5 +630,46 @@ mod tests {
         assert_eq!(data.display_width, 320);
         // framebuffer width (VI_WIDTH) is also 320
         assert_eq!(data.width, 320);
+    }
+
+    /// A 320x240 picture is shown at twice its size: every picture line
+    /// on two output lines, and nothing outside the active window.
+    #[test]
+    fn scaled_picture() {
+        for bytes in [2usize, 4] {
+            let mut rdram = Rdram::new(0x10_0000, crate::memory::Progress::new());
+            for y in 0..240usize {
+                for x in 0..320usize {
+                    let a = 0x1000 + (y * 320 + x) * bytes;
+                    let (r, g) = ((x & 31) as u32, (y & 31) as u32);
+                    if bytes == 2 {
+                        rdram.write_u16(a, (r << 11 | g << 6) as u16);
+                    } else {
+                        rdram.write_u32(a, r << 27 | g << 19);
+                    }
+                }
+            }
+            let mut vi = VideoInterface::new();
+            vi.write_register(VI_STATUS, if bytes == 2 { 2 } else { 3 });
+            vi.write_register(VI_ORIGIN, 0x1000);
+            vi.write_register(VI_WIDTH, 320);
+            vi.write_register(VI_H_START, 108 << 16 | 748);
+            vi.write_register(VI_V_START, 34 << 16 | 514);
+            vi.write_register(VI_X_SCALE, 0x200);
+            vi.write_register(VI_Y_SCALE, 0x400);
+            let frame = vi.render(&rdram);
+            for (i, &px) in frame.pixels.iter().enumerate() {
+                let (x, y) = (i % SCREEN_W, i / SCREEN_W);
+                // The first 8 columns are blanked (guard band).
+                let want = if x < 8 {
+                    0
+                } else {
+                    let (r, g) = (((x / 2) & 31) as u32, ((y / 2) & 31) as u32);
+                    let wide = |c: u32| if bytes == 2 { c << 3 | c >> 2 } else { c << 3 };
+                    wide(r) << 16 | wide(g) << 8
+                };
+                assert_eq!(px, 0xFF00_0000 | want, "{bytes} bytes, {x},{y}");
+            }
+        }
     }
 }
