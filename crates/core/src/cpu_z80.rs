@@ -27,7 +27,7 @@ const FLAG_XY: u8 = FLAG_X | FLAG_Y;
 /// Memory interface trait for the Z80 CPU
 pub trait MemoryZ80 {
     /// Read a byte from memory
-    fn read(&self, addr: u16) -> u8;
+    fn read(&mut self, addr: u16) -> u8;
 
     /// Write a byte to memory
     fn write(&mut self, addr: u16, val: u8);
@@ -357,7 +357,7 @@ impl<M: MemoryZ80> CpuZ80<M> {
         u16::from_le_bytes([low, high])
     }
 
-    fn read_u16(&self, addr: u16) -> u16 {
+    fn read_u16(&mut self, addr: u16) -> u16 {
         let low = self.memory.read(addr);
         let high = self.memory.read(addr.wrapping_add(1));
         u16::from_le_bytes([low, high])
@@ -1363,7 +1363,7 @@ mod tests {
     }
 
     impl MemoryZ80 for TestMemory {
-        fn read(&self, addr: u16) -> u8 {
+        fn read(&mut self, addr: u16) -> u8 {
             self.ram[addr as usize]
         }
 
@@ -1702,7 +1702,7 @@ mod tests {
         // IN F,(C) (ED 70) – reads from port C, sets flags, discards result.
         struct IoMem([u8; 0x10000]);
         impl MemoryZ80 for IoMem {
-            fn read(&self, a: u16) -> u8 {
+            fn read(&mut self, a: u16) -> u8 {
                 self.0[a as usize]
             }
             fn write(&mut self, a: u16, v: u8) {

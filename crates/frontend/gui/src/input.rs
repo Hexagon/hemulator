@@ -228,7 +228,8 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
             RStickRight,
             Analog,
         ]),
-        "megadrive" => v.extend([A, B, Select, Start]),
+        // Select = C and L = Mode, see `button_label`
+        "megadrive" => v.extend([A, B, Select, X, Y, Z, Start, L]),
         // Start = Pause button on the SG-1000
         "sms" | "gamegear" | "sg1000" => v.extend([A, B, Start]),
         "c64" | "sc3000" => v.extend([A, B]),
@@ -271,6 +272,8 @@ pub fn button_label(system: &str, button: VirtualButton) -> &'static str {
         ("gameandwatch", Select) => "Game B",
         ("gameandwatch", L) => "Time",
         ("gameandwatch", R) => "Alarm",
+        ("megadrive", Select) => "C",
+        ("megadrive", L) => "Mode",
         ("c64", A) => "Fire",
         ("c64", B) => "Space",
         ("gameandwatch", L3) => "ACL (reset)",
@@ -513,12 +516,28 @@ pub fn builtin_system_bindings(system: &str, player: usize) -> PlayerBindings {
             }
             b
         }
-        // Mega Drive 3-button pad: A left, B bottom, C right (C is the
-        // frontend's Select bit).
-        "megadrive" => PlayerBindings::default()
-            .pad(A, vec![PadInput::button("x")])
-            .pad(B, vec![PadInput::button("a")])
-            .pad(Select, vec![PadInput::button("b")]),
+        // Mega Drive 6-button pad: A, B and C from the left button to the right
+        // one, X, Y and Z above them on the left shoulder, the top button and
+        // the right shoulder
+        "megadrive" => {
+            let b = PlayerBindings::default()
+                .pad(A, vec![PadInput::button("x")])
+                .pad(B, vec![PadInput::button("a")])
+                .pad(Select, vec![PadInput::button("b")])
+                .pad(X, vec![PadInput::button("leftshoulder")])
+                .pad(Y, vec![PadInput::button("y")])
+                .pad(Z, vec![PadInput::button("rightshoulder")])
+                .pad(L, vec![PadInput::button("back")]);
+            if player == 0 {
+                b.key(Select, "C")
+                    .key(X, "A")
+                    .key(Y, "S")
+                    .key(Z, "D")
+                    .key(L, "Q")
+            } else {
+                b
+            }
+        }
         // Game & Watch: models with four corner buttons have an up/down pair
         // under each thumb. The left one is on the d-pad and the left stick,
         // the right one on Y/A and the right stick. ACL is unbound.

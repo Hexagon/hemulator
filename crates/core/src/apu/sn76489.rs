@@ -188,7 +188,7 @@ impl Sn76489Psg {
     }
 
     /// Current output level: 0.0 to 1.0 per channel, summed
-    fn level(&self) -> f32 {
+    pub fn level(&self) -> f32 {
         let tones: f32 = (0..3)
             .filter(|&i| self.tone_output[i])
             .map(|i| Self::volume_to_amplitude(self.volume[i]))
@@ -201,12 +201,12 @@ impl Sn76489Psg {
     }
 
     /// Input clocks until the output level can change
-    fn clocks_to_step(&self) -> u32 {
+    pub fn clocks_to_step(&self) -> u32 {
         PRESCALER - self.prescaler as u32
     }
 
     /// Advance at most [`Self::clocks_to_step`] input clocks
-    fn advance(&mut self, clocks: u32) {
+    pub fn advance(&mut self, clocks: u32) {
         self.prescaler += clocks as u8;
         if self.prescaler as u32 >= PRESCALER {
             self.prescaler = 0;

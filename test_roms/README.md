@@ -23,6 +23,7 @@ These test ROMs are designed to:
 - **SG-1000** - Sega SG-1000 with TMS9918A Graphics I mode smoke test
 - **N64** - Basic RDP display list implementation with smoke test
 - **ColecoVision** - Graphics II mode with multi-color bands and sprites
+- **Mega Drive** - Color bars, sprites, tones and eight checks of DMA, Z80, sound timer, save RAM, interrupts and collisions
 - **PS1** - PS-X EXE with CPU load-delay checks, GPU fill (green box on blue = pass) and `PASS` on the debug TTY (`ps1/build.sh`, needs `binutils-mipsel-linux-gnu`)
 
 ## Future Systems
@@ -62,6 +63,9 @@ cd sg1000 && ./build.sh
 
 # C64
 cd c64 && ./build.sh
+
+# Mega Drive
+cd megadrive && ./build.sh
 
 # ColecoVision
 cd colecovision && ./build.sh
@@ -217,6 +221,7 @@ These ROMs are included in the smoke tests for each system crate:
 - `crates/systems/sms/src/system.rs` - SMS smoke test
 - `crates/systems/sg1000/src/lib.rs` - SG-1000 smoke test
 - `crates/systems/c64/src/tests.rs` - C64 smoke test
+- `crates/systems/megadrive/src/tests.rs` - Mega Drive smoke test
 - `crates/systems/colecovision/src/lib.rs` - ColecoVision smoke test (manual VDP initialization)
 
 **Note**: N64 smoke tests removed. The simple test ROMs don't work in known-good emulators. For N64 testing, use n64-systemtest manually: `cargo run --profile release-quick -- test_roms/n64/n64-systemtest.n64`

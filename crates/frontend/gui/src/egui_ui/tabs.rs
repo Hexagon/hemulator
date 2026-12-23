@@ -2077,11 +2077,7 @@ impl TabManager {
                                 );
                             });
                             ui.add_space(5.0);
-                            ui.label("VDP Tile Data (4bpp, 8×8 tiles)");
-                            ui.separator();
-                            // Show first 512 tiles (typical for a 64KB VRAM with 32-byte tiles)
-                            let tile_count = (md_data.vram.len() / 32).min(512);
-                            ui.label(format!("Tiles available: {}", tile_count));
+                            Self::render_megadrive_tiles(ui, md_data);
                             ui.add_space(5.0);
                             // Show palette swatches for quick reference
                             ui.label("Active Palette (first 16 colors):");
@@ -2134,6 +2130,48 @@ impl TabManager {
                     });
                 }
             });
+    }
+
+    /// All 2048 tiles of the VRAM with a palette that the user chooses
+    fn render_megadrive_tiles(ui: &mut Ui, data: &MegaDriveTileData) {
+        const COLUMNS: usize = 32;
+        const SCALE: f32 = 2.0;
+        let id = ui.scope_id().with("megadrive_tiles");
+        let mut palette = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(0);
+        ui.horizontal(|ui| {
+            ui.label("Palette:");
+            for n in 0..4 {
+                ui.selectable_value(&mut palette, n, n.to_string());
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(id, palette));
+        ui.separator();
+
+        let rows = (data.vram.len() / 32).div_ceil(COLUMNS);
+        let (width, height) = (COLUMNS * 8, rows * 8);
+        let colors: Vec<_> = (0..16)
+            .map(|n| {
+                let color = data.palette.get(palette * 16 + n).copied().unwrap_or(0);
+                let [_, r, g, b] = color.to_be_bytes();
+                egui::Color32::from_rgb(r, g, b)
+            })
+            .collect();
+        let mut canvas = PixelCanvas::new(width, height, egui::Color32::BLACK);
+        for (address, &byte) in data.vram.iter().enumerate() {
+            let tile = address / 32;
+            let x = tile % COLUMNS * 8 + address % 4 * 2;
+            let y = tile / COLUMNS * 8 + address / 4 % 8;
+            canvas.set(x, y, colors[byte as usize >> 4]);
+            canvas.set(x + 1, y, colors[byte as usize & 15]);
+        }
+        let size = egui::Vec2::new(width as f32, height as f32) * SCALE;
+        let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
+        canvas.paint(ui.ctx(), &painter, id.with("canvas"), response.rect);
+        if let Some(position) = response.hover_pos() {
+            let cell = ((position - response.rect.min) / (8.0 * SCALE)).floor();
+            let tile = (cell.y as usize * COLUMNS + cell.x as usize).min(0x7FF);
+            response.on_hover_text(format!("Tile ${tile:03X} at ${:04X}", tile * 32));
+        }
     }
 
     pub fn render_tilemaps_tab(&self, ui: &mut Ui) {

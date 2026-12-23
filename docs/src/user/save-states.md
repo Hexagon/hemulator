@@ -21,8 +21,8 @@ Save states are stored in `saves/<rom_hash>/states.json`:
 - If you try to load a state with a different ROM mounted, you'll get an error
 
 **Save State Support by System**:
-- **NES, Game Boy, SNES, PS1, Atari 2600, Atari 5200, CHIP-8, Game & Watch, C64**: Supported
-- **SMS, Game Gear, SG-1000/SC-3000, ColecoVision, GBA, Mega Drive**: Not available yet
+- **NES, Game Boy, SNES, PS1, Atari 2600, Atari 5200, CHIP-8, Game & Watch, C64, Mega Drive**: Supported
+- **SMS, Game Gear, SG-1000/SC-3000, ColecoVision, GBA**: Not available yet
 - **N64**: Not working yet - only the CPU registers are stored, so a loaded state does not restore the game
 - **PC/DOS**: Not supported - PC systems use **Project files** (.hemu) instead
   - **File → Save Project** saves the current VM configuration to a `.hemu` project file

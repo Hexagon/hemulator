@@ -1,439 +1,566 @@
-//! Mega Drive bus / memory map
+//! The two processors and everything they share
 //!
-//! Maps the 68000's 24-bit address space to the various devices:
-//!   $000000-$3FFFFF  Cartridge ROM (up to 4 MB)
-//!   $A00000-$A0FFFF  Z80 address space (RAM + YM2612 + PSG + bank register)
-//!   $A10000-$A1001F  I/O area (controllers)
-//!   $A11100          Z80 bus request
-//!   $A11200          Z80 reset
-//!   $C00000-$C00003  VDP data port
-//!   $C00004-$C00007  VDP control port
-//!   $C00008-$C0000F  VDP HV counter
-//!   $C00011          PSG
-//!   $FF0000-$FFFFFF  68K work RAM (64 KB, mirrored)
+//! The 68000 leads: each of its accesses and pauses moves the master clock. The
+//! other chips catch up when it could see or change something of theirs. The
+//! chips belong to [`Hardware`], which is the memory of the Z80, because the Z80
+//! reaches all of them too.
 
-use crate::m68k::Memory68k;
-use crate::psg::Psg;
-use crate::vdp::Vdp;
-use crate::ym2612::Ym2612;
-use std::cell::RefCell;
+use crate::audio::Audio;
+use crate::cartridge::{Cartridge, Region};
+use crate::pad::Port;
+use crate::vdp::{DmaSource, Vdp};
+use emu_core::cpu_68000::Bus68000;
+use emu_core::cpu_z80::{CpuZ80, MemoryZ80};
+use serde::{Deserialize, Serialize};
 
-const WORK_RAM_SIZE: usize = 0x10000; // 64 KB
-const Z80_RAM_SIZE: usize = 0x2000; // 8 KB
+/// Master clocks for a clock of each processor
+pub const CPU_DIVIDER: u64 = 7;
+pub const Z80_DIVIDER: u64 = 15;
 
-/// Mega Drive bus connecting the 68000 to all devices
-pub struct MdBus {
-    pub rom: Vec<u8>,
+/// Clocks of an access of the 68000
+const ACCESS: u64 = 4 * CPU_DIVIDER;
+/// The memory chips need two clocks of the 68000 for refresh now and then.
+const REFRESH_PERIOD: u64 = 128 * CPU_DIVIDER;
+const REFRESH: u64 = 2 * CPU_DIVIDER;
+/// What it costs both processors when the Z80 uses the bus of the 68000
+const Z80_BANK_WAIT: u64 = 3 * Z80_DIVIDER;
+const CPU_BANK_WAIT: u64 = 8 * CPU_DIVIDER;
+
+/// Memory that the VDP can copy from
+struct MainMemory<'a> {
+    cartridge: &'a Option<Cartridge>,
+    ram: &'a [u8],
+}
+
+impl MainMemory<'_> {
+    fn read(&self, addr: u32) -> Option<u16> {
+        match addr >> 20 & 0xF {
+            0x0..=0x7 => Some(
+                self.cartridge
+                    .as_ref()
+                    .map_or(0xFFFF, |cartridge| cartridge.read_word(addr & 0x7F_FFFE)),
+            ),
+            0xE | 0xF => {
+                let index = addr as usize & 0xFFFE;
+                Some(u16::from_be_bytes([self.ram[index], self.ram[index + 1]]))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl DmaSource for MainMemory<'_> {
+    fn read_dma(&self, addr: u32) -> u16 {
+        self.read(addr).unwrap_or(0xFFFF)
+    }
+}
+
+/// All chips except the processors
+#[derive(Serialize, Deserialize)]
+pub struct Hardware {
+    pub vdp: Vdp,
+    pub audio: Audio,
+    #[serde(skip)]
+    pub cartridge: Option<Cartridge>,
+    #[serde(with = "emu_core::serde_state::blob")]
     pub ram: Vec<u8>,
+    #[serde(with = "emu_core::serde_state::blob")]
     pub z80_ram: Vec<u8>,
+    pub ports: [Port; 3],
+    pub region: Region,
+    /// Upper bits of the address that the Z80 sees in its upper half
+    z80_bank: u32,
 
-    pub vdp: RefCell<Vdp>,
-    pub ym2612: Ym2612,
-    pub psg: Psg,
-
-    // I/O
-    pub controller_1: u16,
-    pub controller_2: u16,
-    io_ctrl_1: u8,
-    io_ctrl_2: u8,
-    io_ctrl_ext: u8,
-
-    // Z80 control
-    pub z80_bus_requested: bool,
-    pub z80_reset: bool,
-    z80_bank_register: u32,
-    z80_bank_shift: u8,
-
-    // Region (PAL/NTSC)
-    pub region_pal: bool,
-
-    // SRAM (battery-backed)
-    sram: Vec<u8>,
-    sram_enabled: bool,
-    sram_start: u32,
-    sram_end: u32,
+    /// Time up to which the sound chips have run
+    audio_clock: u64,
+    /// Time of the Z80, while it runs
+    z80_clock: u64,
+    /// Clocks that the Z80 took from the 68000
+    stolen: u64,
+    /// The Z80 has used the bus of the 68000 in this instruction.
+    has_used_bus: bool,
 }
 
-impl MdBus {
-    pub fn new() -> Self {
-        Self {
-            rom: Vec::new(),
-            ram: vec![0; WORK_RAM_SIZE],
-            z80_ram: vec![0; Z80_RAM_SIZE],
-            vdp: RefCell::new(Vdp::new()),
-            ym2612: Ym2612::new(),
-            psg: Psg::new(),
-            controller_1: 0xFFFF, // All buttons released
-            controller_2: 0xFFFF,
-            io_ctrl_1: 0x00,
-            io_ctrl_2: 0x00,
-            io_ctrl_ext: 0x00,
-            z80_bus_requested: false,
-            z80_reset: true,
-            z80_bank_register: 0,
-            z80_bank_shift: 0,
-            region_pal: false,
-            sram: Vec::new(),
-            sram_enabled: false,
-            sram_start: 0,
-            sram_end: 0,
-        }
-    }
+/// Run something of the VDP that needs the memory for DMA.
+macro_rules! with_memory {
+    ($hardware:expr, |$vdp:ident, $memory:ident| $body:expr) => {{
+        let $memory = &MainMemory {
+            cartridge: &$hardware.cartridge,
+            ram: &$hardware.ram,
+        };
+        let $vdp = &mut $hardware.vdp;
+        $body
+    }};
+}
 
-    pub fn load_rom(&mut self, data: &[u8]) {
-        self.rom = data.to_vec();
-
-        // Detect region from ROM header at $1F0
-        self.region_pal = false;
-        if data.len() > 0x1F0 {
-            // Region string is at $1F0, up to 16 bytes
-            let region_end = (data.len()).min(0x200);
-            let region_bytes = &data[0x1F0..region_end];
-            let has_europe = region_bytes.iter().any(|&b| b == b'E' || b == b'8');
-            let has_ntsc = region_bytes
-                .iter()
-                .any(|&b| b == b'J' || b == b'U' || b == b'1' || b == b'4');
-            // PAL if Europe-only (no NTSC regions)
-            if has_europe && !has_ntsc {
-                self.region_pal = true;
-            }
-        }
-
-        // Pass PAL flag to VDP
-        self.vdp.borrow_mut().region_pal = self.region_pal;
-
-        // Check for SRAM info in header at $1B0-$1BF
-        if self.rom.len() > 0x1C0 {
-            let sram_flag = self.rom.get(0x1B0).copied().unwrap_or(0);
-            if sram_flag == b'R' && self.rom.get(0x1B1).copied().unwrap_or(0) == b'A' {
-                let sram_type = self.rom.get(0x1B2).copied().unwrap_or(0);
-                if sram_type & 0x40 != 0 {
-                    // Even addresses
-                    self.sram_start = u32::from_be_bytes([
-                        self.rom.get(0x1B4).copied().unwrap_or(0),
-                        self.rom.get(0x1B5).copied().unwrap_or(0),
-                        self.rom.get(0x1B6).copied().unwrap_or(0),
-                        self.rom.get(0x1B7).copied().unwrap_or(0),
-                    ]);
-                    self.sram_end = u32::from_be_bytes([
-                        self.rom.get(0x1B8).copied().unwrap_or(0),
-                        self.rom.get(0x1B9).copied().unwrap_or(0),
-                        self.rom.get(0x1BA).copied().unwrap_or(0),
-                        self.rom.get(0x1BB).copied().unwrap_or(0),
-                    ]);
-                    let sram_size = (self.sram_end.saturating_sub(self.sram_start) + 1) as usize;
-                    let sram_size = sram_size.min(0x10000); // Cap at 64KB
-                    self.sram = vec![0xFF; sram_size];
-                    self.sram_enabled = true;
-                }
-            }
-        }
-    }
-
-    pub fn reset(&mut self) {
-        self.ram = vec![0; WORK_RAM_SIZE];
-        self.z80_ram = vec![0; Z80_RAM_SIZE];
-        self.vdp.borrow_mut().reset();
-        self.ym2612.reset();
-        self.psg.reset();
-        self.controller_1 = 0xFFFF;
-        self.controller_2 = 0xFFFF;
-        self.io_ctrl_1 = 0x00;
-        self.io_ctrl_2 = 0x00;
-        self.io_ctrl_ext = 0x00;
-        self.z80_bus_requested = false;
-        self.z80_reset = true;
-        self.z80_bank_register = 0;
-        self.z80_bank_shift = 0;
-    }
-
-    /// Read controller data port (3-button pad)
-    /// Bits: _CBRLDU (active low)
-    fn read_controller(&self, ctrl: u16, io_ctrl: u8) -> u8 {
-        // TH line controlled by bit 6 of io_ctrl
-        let th_out = io_ctrl & 0x40 != 0;
-        if th_out {
-            // TH=1: returns _C_BRLDU
-            let up = if ctrl & 0x0001 == 0 { 0 } else { 0x01 };
-            let down = if ctrl & 0x0002 == 0 { 0 } else { 0x02 };
-            let left = if ctrl & 0x0004 == 0 { 0 } else { 0x04 };
-            let right = if ctrl & 0x0008 == 0 { 0 } else { 0x08 };
-            let b = if ctrl & 0x0010 == 0 { 0 } else { 0x10 };
-            let c = if ctrl & 0x0020 == 0 { 0 } else { 0x20 };
-            0x40 | c | b | right | left | down | up
+impl Hardware {
+    pub fn new(region: Region) -> Self {
+        let master_hz = if region.is_pal() {
+            53_203_424.0
         } else {
-            // TH=0: returns __SA__DU
-            let up = if ctrl & 0x0001 == 0 { 0 } else { 0x01 };
-            let down = if ctrl & 0x0002 == 0 { 0 } else { 0x02 };
-            let a = if ctrl & 0x0040 == 0 { 0 } else { 0x10 };
-            let start = if ctrl & 0x0080 == 0 { 0 } else { 0x20 };
-            start | a | down | up
+            53_693_175.0
+        };
+        Self {
+            vdp: Vdp::new(region.is_pal()),
+            audio: Audio::new(master_hz),
+            cartridge: None,
+            ram: vec![0; 0x1_0000],
+            z80_ram: vec![0; 0x2000],
+            ports: Default::default(),
+            region,
+            z80_bank: 0,
+            audio_clock: 0,
+            z80_clock: 0,
+            stolen: 0,
+            has_used_bus: false,
         }
     }
 
-    /// Execute pending 68K-to-VRAM/CRAM/VSRAM DMA transfer
-    fn execute_pending_dma(&self) {
-        if self.vdp.borrow().dma_pending() {
-            let rom = &self.rom;
-            let ram = &self.ram;
-            self.vdp.borrow_mut().do_dma_68k(&|addr| {
-                let addr = addr & 0xFFFFFF;
-                match addr {
-                    0x000000..=0x3FFFFF => {
-                        let a = addr as usize;
-                        if a + 1 < rom.len() {
-                            ((rom[a] as u16) << 8) | rom[a + 1] as u16
-                        } else {
-                            0xFFFF
-                        }
-                    }
-                    0xE00000..=0xFFFFFF => {
-                        let a = (addr & 0xFFFF) as usize;
-                        if a + 1 < ram.len() {
-                            ((ram[a] as u16) << 8) | ram[a + 1] as u16
-                        } else {
-                            ((ram[a % ram.len()] as u16) << 8) | ram[(a + 1) % ram.len()] as u16
-                        }
-                    }
-                    _ => 0xFFFF,
+    pub fn run_vdp(&mut self, now: u64) {
+        with_memory!(self, |vdp, memory| vdp.run_to(now, memory));
+    }
+
+    pub fn run_audio(&mut self, now: u64) {
+        let clocks = now.saturating_sub(self.audio_clock);
+        self.audio.run(clocks as u32);
+        self.audio_clock += clocks;
+    }
+
+    // --- VDP ports ---
+
+    fn read_vdp(&mut self, addr: u32, open: u16) -> u16 {
+        match addr & 0x1C {
+            0x00 => with_memory!(self, |vdp, memory| vdp.read_data(memory)),
+            // The chip does not drive the upper bits.
+            0x04 => self.vdp.read_control() | open & 0xFC00,
+            0x08 | 0x0C => self.vdp.read_counters(),
+            _ => open,
+        }
+    }
+
+    fn write_vdp(&mut self, addr: u32, val: u16, now: u64) {
+        match addr & 0x1C {
+            0x00 => with_memory!(self, |vdp, memory| vdp.write_data(val, memory)),
+            0x04 => with_memory!(self, |vdp, memory| vdp.write_control(val, memory)),
+            0x10 | 0x14 => {
+                self.run_audio(now);
+                self.audio.write_psg(val as u8);
+            }
+            0x1C => self.vdp.write_test(val),
+            _ => {}
+        }
+    }
+
+    // --- Ports ---
+
+    fn read_io(&self, addr: u32, now: u64) -> u8 {
+        let register = addr as usize >> 1 & 15;
+        match register {
+            0 => {
+                let region = match self.region {
+                    Region::Japan => 0x00,
+                    Region::Americas => 0x80,
+                    Region::Europe => 0xC0,
+                };
+                // Nothing is connected to the expansion port.
+                region | 0x20
+            }
+            1..=3 => self.ports[register - 1].read_data(now),
+            4..=6 => self.ports[register - 4].read_control(),
+            _ => self.ports[(register - 7) / 3].read_serial((register - 7) % 3),
+        }
+    }
+
+    fn write_io(&mut self, addr: u32, val: u8, now: u64) {
+        let register = addr as usize >> 1 & 15;
+        match register {
+            0 => {}
+            1..=3 => self.ports[register - 1].write_data(val, now),
+            4..=6 => self.ports[register - 4].write_control(val, now),
+            _ => self.ports[(register - 7) / 3].write_serial((register - 7) % 3, val),
+        }
+    }
+
+    // --- Main memory ---
+
+    /// Read ROM or RAM without side effects.
+    pub fn peek_word(&self, addr: u32) -> Option<u16> {
+        let memory = MainMemory {
+            cartridge: &self.cartridge,
+            ram: &self.ram,
+        };
+        memory.read(addr)
+    }
+
+    fn write_memory(&mut self, addr: u32, val: u8) {
+        match addr >> 20 & 0xF {
+            0x0..=0x7 => {
+                if let Some(cartridge) = &mut self.cartridge {
+                    cartridge.write_byte(addr & 0x7F_FFFF, val);
                 }
-            });
+            }
+            0xE | 0xF => self.ram[addr as usize & 0xFFFF] = val,
+            _ => {}
         }
     }
-}
 
-impl Memory68k for MdBus {
-    fn read_byte(&self, addr: u32) -> u8 {
-        let addr = addr & 0xFFFFFF;
+    // --- Memory of the Z80 ---
+
+    fn use_main_bus(&mut self) {
+        self.has_used_bus = true;
+        self.stolen += CPU_BANK_WAIT;
+    }
+
+    /// Read what the Z80 sees, without side effects. The chips give 0xFF.
+    pub fn peek_z80(&self, addr: u16) -> u8 {
         match addr {
-            // ROM
-            0x000000..=0x3FFFFF => {
-                // Check SRAM overlap
-                if self.sram_enabled && addr >= self.sram_start && addr <= self.sram_end {
-                    let sram_addr = (addr - self.sram_start) as usize;
-                    return self.sram.get(sram_addr).copied().unwrap_or(0xFF);
-                }
-                self.rom.get(addr as usize).copied().unwrap_or(0xFF)
+            0x0000..=0x3FFF => self.z80_ram[addr as usize & 0x1FFF],
+            0x8000.. => {
+                let addr = self.z80_bank | addr as u32 & 0x7FFF;
+                let word = self.peek_word(addr & !1).unwrap_or(0xFFFF);
+                word.to_be_bytes()[addr as usize & 1]
             }
-
-            // Z80 space (accessible when bus is requested)
-            0xA00000..=0xA0FFFF => {
-                let z80_addr = (addr & 0xFFFF) as usize;
-                match z80_addr {
-                    0x0000..=0x1FFF => self.z80_ram.get(z80_addr).copied().unwrap_or(0),
-                    0x4000..=0x4003 => {
-                        // YM2612 read (status)
-                        self.ym2612.read_status()
-                    }
-                    _ => 0xFF,
-                }
-            }
-
-            // I/O registers (byte-wide, mirrored to even addresses)
-            0xA10000 | 0xA10001 => {
-                // Version register: bit 7 = overseas, bit 6 = PAL, bits 3-0 = revision
-                if self.region_pal {
-                    0xE0
-                } else {
-                    0xA0
-                }
-            }
-            0xA10002 | 0xA10003 => self.read_controller(self.controller_1, self.io_ctrl_1),
-            0xA10004 | 0xA10005 => self.read_controller(self.controller_2, self.io_ctrl_2),
-            0xA10006 | 0xA10007 => 0xFF, // EXT port
-            0xA10008 | 0xA10009 => self.io_ctrl_1,
-            0xA1000A | 0xA1000B => self.io_ctrl_2,
-            0xA1000C | 0xA1000D => self.io_ctrl_ext,
-
-            // Z80 bus request status — always granted (no Z80 emulated)
-            0xA11100 | 0xA11101 => 0x00,
-
-            // VDP ($C00000-$DFFFFF, mirrored every 32 bytes)
-            0xC00000..=0xDFFFFF => {
-                let vdp_reg = addr & 0x1F;
-                match vdp_reg {
-                    0x00..=0x03 => {
-                        let word = self.vdp.borrow_mut().read_data();
-                        if addr & 1 == 0 {
-                            (word >> 8) as u8
-                        } else {
-                            word as u8
-                        }
-                    }
-                    0x04..=0x07 => {
-                        let word = self.vdp.borrow_mut().read_control();
-                        if addr & 1 == 0 {
-                            (word >> 8) as u8
-                        } else {
-                            word as u8
-                        }
-                    }
-                    0x08..=0x0F => {
-                        let word = self.vdp.borrow().read_hv_counter();
-                        if addr & 1 == 0 {
-                            (word >> 8) as u8
-                        } else {
-                            word as u8
-                        }
-                    }
-                    _ => 0xFF,
-                }
-            }
-
-            // Work RAM ($E00000-$FFFFFF, mirrored)
-            0xE00000..=0xFFFFFF => {
-                let ram_addr = (addr & 0xFFFF) as usize;
-                self.ram[ram_addr]
-            }
-
             _ => 0xFF,
         }
     }
 
-    fn read_word(&self, addr: u32) -> u16 {
-        let addr = addr & 0xFFFFFE; // Word-aligned
+    fn read_z80(&mut self, addr: u16, now: u64) -> u8 {
         match addr {
-            // VDP ($C00000-$DFFFFF, mirrored every 32 bytes)
-            0xC00000..=0xDFFFFF => {
-                let vdp_reg = addr & 0x1E; // word-aligned offset within 32-byte window
-                match vdp_reg {
-                    0x00 | 0x02 => self.vdp.borrow_mut().read_data(),
-                    0x04 | 0x06 => self.vdp.borrow_mut().read_control(),
-                    0x08..=0x0E => self.vdp.borrow().read_hv_counter(),
-                    _ => 0xFFFF,
+            0x4000..=0x5FFF => {
+                self.run_audio(now);
+                self.audio.fm_status()
+            }
+            0x7F00..=0x7FFF => {
+                let word = self.read_vdp(addr as u32, 0xFFFF);
+                word.to_be_bytes()[addr as usize & 1]
+            }
+            0x8000.. => {
+                self.use_main_bus();
+                let addr = self.z80_bank | addr as u32 & 0x7FFF;
+                if addr >> 16 == 0xC0 {
+                    let word = self.read_vdp(addr, 0xFFFF);
+                    return word.to_be_bytes()[addr as usize & 1];
+                }
+                self.peek_z80(addr as u16 | 0x8000)
+            }
+            _ => self.peek_z80(addr),
+        }
+    }
+
+    fn write_z80(&mut self, addr: u16, val: u8, now: u64) {
+        match addr {
+            0x0000..=0x3FFF => self.z80_ram[addr as usize & 0x1FFF] = val,
+            0x4000..=0x5FFF => {
+                self.run_audio(now);
+                self.audio.write_fm(addr as u8 & 3, val);
+            }
+            0x6000..=0x60FF => {
+                // The register gets its nine bits one by one.
+                self.z80_bank = self.z80_bank >> 1 & 0xFF_8000 | (val as u32 & 1) << 23;
+            }
+            0x6100..=0x7EFF => {}
+            0x7F00..=0x7FFF => self.write_vdp(addr as u32, val as u16 * 0x101, now),
+            0x8000.. => {
+                self.use_main_bus();
+                let addr = self.z80_bank | addr as u32 & 0x7FFF;
+                if addr >> 16 == 0xC0 {
+                    self.write_vdp(addr, val as u16 * 0x101, now);
+                } else {
+                    self.write_memory(addr, val);
                 }
             }
+        }
+    }
+}
 
-            _ => {
-                let hi = self.read_byte(addr) as u16;
-                let lo = self.read_byte(addr | 1) as u16;
-                (hi << 8) | lo
+impl MemoryZ80 for Hardware {
+    fn read(&mut self, addr: u16) -> u8 {
+        self.read_z80(addr, self.z80_clock)
+    }
+
+    fn write(&mut self, addr: u16, val: u8) {
+        self.write_z80(addr, val, self.z80_clock);
+    }
+}
+
+/// State of the bus itself
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Control {
+    /// Master clock
+    pub clock: u64,
+    next_refresh: u64,
+    /// Last word on the bus. It is read again where nothing answers.
+    data: u16,
+    is_z80_stopped: bool,
+    is_z80_reset: bool,
+    /// The Z80 waits for the end of a DMA to use the bus.
+    is_z80_waiting: bool,
+}
+
+pub struct MainBus {
+    pub z80: CpuZ80<Hardware>,
+    pub control: Control,
+}
+
+impl MainBus {
+    pub fn new(region: Region) -> Self {
+        Self {
+            z80: CpuZ80::new(Hardware::new(region)),
+            control: Control {
+                clock: 0,
+                next_refresh: REFRESH_PERIOD,
+                data: 0,
+                is_z80_stopped: false,
+                is_z80_reset: true,
+                is_z80_waiting: false,
+            },
+        }
+    }
+
+    /// What the reset button does. The rest of the console does not notice it.
+    pub fn reset(&mut self) {
+        self.set_z80_reset(true);
+        self.control.is_z80_stopped = false;
+        let hardware = self.hardware_mut();
+        hardware.ports.iter_mut().for_each(Port::reset);
+        if let Some(cartridge) = &mut hardware.cartridge {
+            cartridge.reset();
+        }
+    }
+
+    pub fn hardware(&self) -> &Hardware {
+        &self.z80.memory
+    }
+
+    pub fn hardware_mut(&mut self) -> &mut Hardware {
+        &mut self.z80.memory
+    }
+
+    // --- Time ---
+
+    /// Let all chips except the sound catch up.
+    pub fn sync(&mut self) {
+        let now = self.control.clock;
+        self.hardware_mut().run_vdp(now);
+        self.run_z80();
+        self.control.clock += std::mem::take(&mut self.hardware_mut().stolen);
+    }
+
+    fn run_z80(&mut self) {
+        let now = self.control.clock;
+        if self.control.is_z80_stopped || self.control.is_z80_reset {
+            self.hardware_mut().z80_clock = now;
+            return;
+        }
+        if self.control.is_z80_waiting {
+            if self.hardware().vdp.holds_bus() {
+                self.hardware_mut().z80_clock = now;
+                return;
+            }
+            self.control.is_z80_waiting = false;
+        }
+        while self.hardware().z80_clock < now {
+            let start = self.hardware().z80_clock;
+            let mut cycles = 0;
+            if self.hardware().vdp.z80_interrupt(start) {
+                cycles = self.z80.interrupt(0xFF);
+            }
+            if cycles == 0 {
+                cycles = self.z80.step();
+            }
+            let hardware = self.hardware_mut();
+            hardware.z80_clock += cycles as u64 * Z80_DIVIDER;
+            if std::mem::take(&mut hardware.has_used_bus) {
+                hardware.z80_clock += Z80_BANK_WAIT;
+                if hardware.vdp.holds_bus() {
+                    self.control.is_z80_waiting = true;
+                    return;
+                }
             }
         }
     }
 
-    fn write_byte(&mut self, addr: u32, val: u8) {
-        let addr = addr & 0xFFFFFF;
-        match addr {
-            // ROM area — check SRAM
-            0x000000..=0x3FFFFF => {
-                if self.sram_enabled && addr >= self.sram_start && addr <= self.sram_end {
-                    let sram_addr = (addr - self.sram_start) as usize;
-                    if let Some(cell) = self.sram.get_mut(sram_addr) {
-                        *cell = val;
-                    }
-                }
-                // Otherwise ignore writes to ROM
-            }
-
-            // Z80 space
-            0xA00000..=0xA0FFFF => {
-                let z80_addr = (addr & 0xFFFF) as usize;
-                match z80_addr {
-                    0x0000..=0x1FFF => {
-                        if let Some(cell) = self.z80_ram.get_mut(z80_addr) {
-                            *cell = val;
-                        }
-                    }
-                    0x4000 => self.ym2612.write_address(0, val),
-                    0x4001 => self.ym2612.write_data(0, val),
-                    0x4002 => self.ym2612.write_address(1, val),
-                    0x4003 => self.ym2612.write_data(1, val),
-                    0x6000..=0x60FF => {
-                        // Z80 bank register
-                        self.z80_bank_register =
-                            (self.z80_bank_register >> 1) | ((val as u32 & 1) << 23);
-                        self.z80_bank_shift += 1;
-                        if self.z80_bank_shift >= 9 {
-                            self.z80_bank_shift = 0;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
-            // I/O control (even and odd addresses mirror)
-            0xA10002 | 0xA10003 => self.io_ctrl_1 = (self.io_ctrl_1 & !0x40) | (val & 0x40),
-            0xA10004 | 0xA10005 => self.io_ctrl_2 = (self.io_ctrl_2 & !0x40) | (val & 0x40),
-            0xA10008 | 0xA10009 => self.io_ctrl_1 = val,
-            0xA1000A | 0xA1000B => self.io_ctrl_2 = val,
-            0xA1000C | 0xA1000D => self.io_ctrl_ext = val,
-
-            // Z80 bus request
-            0xA11100 | 0xA11101 => {
-                self.z80_bus_requested = val & 0x01 != 0;
-            }
-            // Z80 reset
-            0xA11200 | 0xA11201 => {
-                let was_reset = self.z80_reset;
-                self.z80_reset = val & 0x01 == 0;
-                if was_reset && !self.z80_reset {
-                    // Z80 coming out of reset — clear bank register
-                    self.z80_bank_register = 0;
-                    self.z80_bank_shift = 0;
-                }
-            }
-
-            // TMSS ($A14000-$A14003) — ignore writes (no lock implemented)
-            0xA14000..=0xA14003 => {}
-
-            // VDP ($C00000-$DFFFFF, mirrored every 32 bytes)
-            0xC00000..=0xDFFFFF => {
-                let vdp_reg = addr & 0x1F;
-                match vdp_reg {
-                    0x00..=0x03 => {
-                        self.vdp
-                            .borrow_mut()
-                            .write_data(((val as u16) << 8) | val as u16);
-                    }
-                    0x04..=0x07 => {
-                        self.vdp
-                            .borrow_mut()
-                            .write_control(((val as u16) << 8) | val as u16);
-                        self.execute_pending_dma();
-                    }
-                    0x11 | 0x13 | 0x15 | 0x17 => {
-                        self.psg.write(val);
-                    }
-                    _ => {}
-                }
-            }
-
-            // Work RAM ($E00000-$FFFFFF, mirrored)
-            0xE00000..=0xFFFFFF => {
-                let ram_addr = (addr & 0xFFFF) as usize;
-                self.ram[ram_addr] = val;
-            }
-
-            _ => {} // Ignore unmapped writes
+    /// Wait until the VDP has done its DMA, which keeps the 68000 off its bus.
+    fn wait_for_dma(&mut self) {
+        while self.hardware().vdp.holds_bus() {
+            self.control.clock += 2 * CPU_DIVIDER;
+            self.sync();
         }
     }
 
-    fn write_word(&mut self, addr: u32, val: u16) {
-        let addr = addr & 0xFFFFFE;
-        match addr {
-            // VDP ($C00000-$DFFFFF, mirrored every 32 bytes)
-            0xC00000..=0xDFFFFF => {
-                let vdp_reg = addr & 0x1E; // word-aligned offset within 32-byte window
-                match vdp_reg {
-                    0x00 | 0x02 => {
-                        self.vdp.borrow_mut().write_data(val);
-                    }
-                    0x04 | 0x06 => {
-                        self.vdp.borrow_mut().write_control(val);
-                        self.execute_pending_dma();
-                    }
-                    0x10..=0x16 => {
-                        self.psg.write(val as u8);
-                    }
-                    _ => {}
+    /// Time of an access. Afterwards the other chips are where the 68000 is.
+    fn begin_access(&mut self, addr: u32) {
+        let control = &mut self.control;
+        control.clock += ACCESS;
+        let is_memory = !matches!(addr >> 20 & 0xF, 0x8..=0xD);
+        if control.clock >= control.next_refresh {
+            if is_memory {
+                control.clock += REFRESH;
+            }
+            control.next_refresh = control.clock + REFRESH_PERIOD;
+        }
+        if !is_memory {
+            self.sync();
+        }
+    }
+
+    /// The VDP may have kept the bus waiting, and it may have begun a DMA.
+    fn end_vdp_access(&mut self) {
+        let behind = self
+            .hardware()
+            .vdp
+            .clock()
+            .saturating_sub(self.control.clock);
+        self.control.clock += behind.next_multiple_of(CPU_DIVIDER);
+        self.wait_for_dma();
+    }
+
+    // --- Z80 ---
+
+    fn is_z80_bus_free(&self) -> bool {
+        self.control.is_z80_stopped && !self.control.is_z80_reset
+    }
+
+    fn set_z80_reset(&mut self, is_reset: bool) {
+        if is_reset && !self.control.is_z80_reset {
+            let now = self.control.clock;
+            let hardware = self.hardware_mut();
+            hardware.run_audio(now);
+            hardware.audio.reset_fm();
+            self.z80.reset();
+            self.control.is_z80_waiting = false;
+        }
+        self.control.is_z80_reset = is_reset;
+    }
+
+    // --- Addresses outside of the memory ---
+
+    /// Read a register. Those with 8 bits show them in both halves, and the Z80
+    /// side has a byte for each address.
+    fn read_device(&mut self, addr: u32) -> u16 {
+        let now = self.control.clock;
+        let open = self.control.data;
+        match addr >> 16 & 0xFF {
+            0xA0 => {
+                if !self.is_z80_bus_free() {
+                    return open;
+                }
+                self.control.clock += CPU_DIVIDER;
+                let addr = addr as u16 & 0x7FFF;
+                self.hardware_mut().read_z80(addr, now) as u16 * 0x101
+            }
+            0xA1 => match addr & 0xFF00 {
+                0x0000 if addr & 0xE0 == 0 => self.hardware().read_io(addr, now) as u16 * 0x101,
+                // Bit 0 of the upper byte is 0 when the Z80 has let go of its bus.
+                0x1100 => open & !0x0100 | (!self.is_z80_bus_free() as u16) << 8,
+                _ => open,
+            },
+            0xC0..=0xDF if addr & 0x07_00E0 == 0 => {
+                let val = self.hardware_mut().read_vdp(addr, open);
+                self.end_vdp_access();
+                val
+            }
+            _ => open,
+        }
+    }
+
+    /// Write to a register. `val` has a byte in both halves.
+    fn write_device(&mut self, addr: u32, val: u16, is_byte: bool) {
+        let now = self.control.clock;
+        let is_upper = !is_byte || addr & 1 == 0;
+        match addr >> 16 & 0xFF {
+            0xA0 => {
+                if self.is_z80_bus_free() {
+                    self.control.clock += CPU_DIVIDER;
+                    let addr = addr as u16 & 0x7FFF;
+                    // A word only gets there with its upper byte.
+                    self.hardware_mut().write_z80(addr, (val >> 8) as u8, now);
                 }
             }
-
-            _ => {
-                self.write_byte(addr, (val >> 8) as u8);
-                self.write_byte(addr | 1, val as u8);
+            0xA1 => match addr & 0xFF00 {
+                0x0000 if addr & 0xE0 == 0 => self.hardware_mut().write_io(addr, val as u8, now),
+                0x1100 if is_upper => self.control.is_z80_stopped = val & 0x100 != 0,
+                0x1200 if is_upper => self.set_z80_reset(val & 0x100 == 0),
+                0x3000 => {
+                    if let Some(cartridge) = &mut self.hardware_mut().cartridge {
+                        cartridge.write_register(addr | 1, val as u8);
+                    }
+                }
+                _ => {}
+            },
+            0xC0..=0xDF if addr & 0x07_00E0 == 0 => {
+                self.hardware_mut().write_vdp(addr, val, now);
+                self.end_vdp_access();
             }
+            _ => {}
         }
+    }
+
+    /// Read a word, or the word around a byte.
+    fn read(&mut self, addr: u32) -> u16 {
+        let addr = addr & 0xFF_FFFF;
+        self.begin_access(addr);
+        let val = match self.hardware().peek_word(addr & !1) {
+            Some(val) => val,
+            None => self.read_device(addr),
+        };
+        self.control.data = val;
+        val
+    }
+}
+
+impl Bus68000 for MainBus {
+    fn read_word(&mut self, addr: u32, _function: u8) -> u16 {
+        self.read(addr)
+    }
+
+    fn read_byte(&mut self, addr: u32, _function: u8) -> u8 {
+        self.read(addr).to_be_bytes()[addr as usize & 1]
+    }
+
+    fn write_word(&mut self, addr: u32, val: u16, _function: u8) {
+        let addr = addr & 0xFF_FFFE;
+        self.begin_access(addr);
+        if self.hardware().peek_word(addr).is_some() {
+            let [high, low] = val.to_be_bytes();
+            self.hardware_mut().write_memory(addr, high);
+            self.hardware_mut().write_memory(addr | 1, low);
+        } else {
+            self.write_device(addr, val, false);
+        }
+    }
+
+    fn write_byte(&mut self, addr: u32, val: u8, _function: u8) {
+        let addr = addr & 0xFF_FFFF;
+        self.begin_access(addr);
+        if self.hardware().peek_word(addr).is_some() {
+            self.hardware_mut().write_memory(addr, val);
+        } else {
+            self.write_device(addr, val as u16 * 0x101, true);
+        }
+    }
+
+    fn idle(&mut self, clocks: u32) {
+        self.control.clock += clocks as u64 * CPU_DIVIDER;
+    }
+
+    /// The console does not support the cycle: what TAS writes gets lost.
+    fn test_and_set(&mut self, addr: u32, function: u8) -> u8 {
+        let val = self.read_byte(addr, function);
+        self.idle(6);
+        val
+    }
+
+    fn interrupt_level(&mut self) -> u8 {
+        self.sync();
+        let now = self.control.clock;
+        self.hardware().vdp.interrupt_level(now)
+    }
+
+    fn acknowledge_interrupt(&mut self, level: u8) -> u8 {
+        self.idle(4);
+        self.sync();
+        self.hardware_mut().vdp.acknowledge_interrupt();
+        24 + level
     }
 }

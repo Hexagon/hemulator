@@ -220,8 +220,9 @@ impl ColecoVisionMemory {
     }
 }
 
-impl MemoryZ80 for ColecoVisionMemory {
-    fn read(&self, addr: u16) -> u8 {
+impl ColecoVisionMemory {
+    /// What the CPU would read at an address
+    pub fn peek(&self, addr: u16) -> u8 {
         match addr {
             0x0000..=0x1FFF => self.bios.get(addr as usize).copied().unwrap_or(0xFF),
             0x6000..=0x7FFF => self.ram[(addr & 0x3FF) as usize],
@@ -229,6 +230,12 @@ impl MemoryZ80 for ColecoVisionMemory {
             // Expansion port: open bus
             _ => 0xFF,
         }
+    }
+}
+
+impl MemoryZ80 for ColecoVisionMemory {
+    fn read(&mut self, addr: u16) -> u8 {
+        self.peek(addr)
     }
 
     fn write(&mut self, addr: u16, value: u8) {

@@ -587,42 +587,8 @@ impl EmulatorSystem {
             EmulatorSystem::PS1(_) => {}          // uses set_pad
             EmulatorSystem::GameAndWatch(_) => {} // uses set_pad
             EmulatorSystem::Atari5200(sys) => sys.set_digital_controller(port, state),
-            EmulatorSystem::MegaDrive(sys) => {
-                // Mega Drive 3-button pad (active LOW: 0=pressed, 1=released)
-                // MD bits: 0=Up, 1=Down, 2=Left, 3=Right, 4=B, 5=C, 6=A, 7=Start
-                // GUI bits: 0=A, 1=B, 2=Select, 3=Start, 4=Up, 5=Down, 6=Left, 7=Right
-                let mut md_state: u16 = 0xFFFF; // All released
-                if state & 0x10 != 0 {
-                    md_state &= !0x01;
-                } // Up
-                if state & 0x20 != 0 {
-                    md_state &= !0x02;
-                } // Down
-                if state & 0x40 != 0 {
-                    md_state &= !0x04;
-                } // Left
-                if state & 0x80 != 0 {
-                    md_state &= !0x08;
-                } // Right
-                if state & 0x02 != 0 {
-                    md_state &= !0x10;
-                } // B -> MD B
-                if state & 0x04 != 0 {
-                    md_state &= !0x20;
-                } // Select -> MD C
-                if state & 0x01 != 0 {
-                    md_state &= !0x40;
-                } // A -> MD A
-                if state & 0x08 != 0 {
-                    md_state &= !0x80;
-                } // Start -> MD Start
-                if port == 0 {
-                    sys.set_controller_1(md_state);
-                } else if port == 1 {
-                    sys.set_controller_2(md_state);
-                }
-            }
-            EmulatorSystem::C64(_) => {} // see apply_c64_input
+            EmulatorSystem::MegaDrive(_) => {} // uses set_pad
+            EmulatorSystem::C64(_) => {}       // see apply_c64_input
         }
     }
 
@@ -794,6 +760,28 @@ impl EmulatorSystem {
                     c.set_key(key, keypad >> bit & 1 != 0);
                 }
                 sys.set_controller(port, c);
+            }
+            EmulatorSystem::MegaDrive(sys) => {
+                use emu_megadrive::buttons as md;
+                let map = [
+                    (V::Up, md::UP),
+                    (V::Down, md::DOWN),
+                    (V::Left, md::LEFT),
+                    (V::Right, md::RIGHT),
+                    (V::A, md::A),
+                    (V::B, md::B),
+                    (V::Select, md::C),
+                    (V::X, md::X),
+                    (V::Y, md::Y),
+                    (V::Z, md::Z),
+                    (V::Start, md::START),
+                    (V::L, md::MODE),
+                ];
+                let pressed = map
+                    .iter()
+                    .filter(|(button, _)| pad.pressed(*button))
+                    .fold(0, |all, (_, bit)| all | bit);
+                sys.set_buttons(port, pressed);
             }
             _ => self.set_controller(port, pad.standard_u8()),
         }
@@ -977,7 +965,7 @@ impl EmulatorSystem {
             EmulatorSystem::PS1(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::GameAndWatch(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::Atari5200(_) => emu_core::apu::TimingMode::Ntsc,
-            EmulatorSystem::MegaDrive(_) => emu_core::apu::TimingMode::Ntsc,
+            EmulatorSystem::MegaDrive(sys) => sys.timing(),
             EmulatorSystem::C64(sys) if sys.model().is_pal() => emu_core::apu::TimingMode::Pal,
             EmulatorSystem::C64(_) => emu_core::apu::TimingMode::Ntsc,
         }
@@ -1569,9 +1557,10 @@ fn save_project(
                 "Characters",
                 "Drive",
             ],
-            "nes" | "gameboy" | "gba" | "atari2600" | "snes" | "n64" | "megadrive" => {
+            "nes" | "gameboy" | "gba" | "atari2600" | "snes" | "n64" => {
                 vec!["Cartridge"]
             }
+            "megadrive" => vec!["cartridge"],
             _ => vec![],
         };
 
@@ -2671,6 +2660,55 @@ fn sync_ps1_memory_card(
     log
 }
 
+/// Give the Mega Drive cartridge its save file `saves/<ROM hash>/saveram.srm`
+/// unless the user mounted another one, and save its writes every
+/// [`N64_PAK_FLUSH_INTERVAL`] while running. The file is created when the game
+/// first writes to its RAM.
+fn sync_megadrive_save_ram(
+    sys: &mut EmulatorSystem,
+    rom_hash: Option<&str>,
+    runtime_state: &mut RuntimeState,
+    last_flush: &mut Instant,
+) -> Vec<String> {
+    use emu_megadrive::SAVE_RAM;
+    let mut log = Vec::new();
+    let EmulatorSystem::MegaDrive(megadrive) = sys else {
+        return log;
+    };
+    let Some(hash) = rom_hash else {
+        return log;
+    };
+    if megadrive.can_save() && !megadrive.is_mounted(SAVE_RAM) {
+        let path = GameSaves::saves_dir().join(hash).join("saveram.srm");
+        let data = match fs::read(&path) {
+            Ok(data) => {
+                log.push(format!("Save RAM: {}", path.display()));
+                data
+            }
+            // No data leaves the RAM as it is.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => {
+                // Without a mount nothing overwrites the file.
+                if runtime_state.current_mounts.remove(SAVE_RAM).is_some() {
+                    log.push(format!("Failed to read {}: {}", path.display(), e));
+                }
+                return log;
+            }
+        };
+        if let Err(e) = megadrive.mount(SAVE_RAM, &data) {
+            log.push(format!("Failed to load the save RAM: {}", e));
+            return log;
+        }
+        runtime_state.set_mount(SAVE_RAM.to_string(), path.to_string_lossy().into_owned());
+        *last_flush = Instant::now();
+    }
+    if last_flush.elapsed() >= N64_PAK_FLUSH_INTERVAL {
+        *last_flush = Instant::now();
+        log.extend(flush_disk_images(sys, runtime_state, Some(SAVE_RAM)));
+    }
+    log
+}
+
 /// How often a running game's Controller Pak / memory card writes are saved to disk.
 const N64_PAK_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -2691,7 +2729,12 @@ fn flush_disk_images(
         };
         let path = Path::new(path);
         let tmp = path.with_extension("hemu-tmp");
-        match fs::write(&tmp, image).and_then(|_| fs::rename(&tmp, path)) {
+        let written = path
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|_| fs::write(&tmp, image))
+            .and_then(|_| fs::rename(&tmp, path));
+        match written {
             Ok(()) => {
                 log.push(format!("Saved {} to {}", mp.name, path.display()));
                 sys.mark_media_saved(id);
@@ -4943,6 +4986,16 @@ fn main() {
 
         // PS1: attach the shared memory card and persist card writes
         for line in sync_ps1_memory_card(&mut sys, &mut runtime_state, &mut last_pak_flush) {
+            egui_app.tab_manager.add_log(line);
+        }
+
+        // Mega Drive: attach the game's save file and persist its writes
+        for line in sync_megadrive_save_ram(
+            &mut sys,
+            rom_hash.as_deref(),
+            &mut runtime_state,
+            &mut last_pak_flush,
+        ) {
             egui_app.tab_manager.add_log(line);
         }
 
@@ -8267,7 +8320,7 @@ fn main() {
             use egui_ui::property_pane::PropertyAction;
             match action {
                 PropertyAction::MountFile(mount_id) => {
-                    for line in flush_disk_images(&mut sys, &runtime_state, Some(&mount_id)) {
+                    for line in flush_disk_images(&mut sys, &runtime_state, None) {
                         egui_app.tab_manager.add_log(line);
                     }
                     // Find the mount point info to get allowed extensions
@@ -8288,6 +8341,10 @@ fn main() {
                                             .status_bar
                                             .set_message(format!("Error mounting: {}", e));
                                     } else {
+                                        // The game's saves belong to its hash.
+                                        if mount_id.eq_ignore_ascii_case("cartridge") {
+                                            rom_hash = Some(GameSaves::rom_hash(&data));
+                                        }
                                         let path_str = path.to_string_lossy().to_string();
                                         runtime_state.set_mount(mount_id.clone(), path_str.clone());
                                         egui_app.status_bar.set_message(format!(
@@ -8317,7 +8374,7 @@ fn main() {
                     }
                 }
                 PropertyAction::EjectFile(mount_id) => {
-                    for line in flush_disk_images(&mut sys, &runtime_state, Some(&mount_id)) {
+                    for line in flush_disk_images(&mut sys, &runtime_state, None) {
                         egui_app.tab_manager.add_log(line);
                     }
                     if let Err(e) = sys.unmount(&mount_id) {

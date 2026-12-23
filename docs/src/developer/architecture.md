@@ -45,7 +45,8 @@ Hemulator is built on a modular architecture that separates reusable emulation c
 - 6502 (NES, Atari 2600, Atari 5200, C64)
 - 65C816 (SNES)
 - LR35902 (Game Boy)
-- Z80 (SMS)
+- Z80 (SMS, SG-1000, ColecoVision, Mega Drive)
+- 68000 (Mega Drive)
 - MIPS R4300i (N64)
 - 8086/80386 (PC)
 

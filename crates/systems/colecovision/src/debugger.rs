@@ -4,7 +4,6 @@
 //! memory inspection, and CPU state tracking.
 
 use crate::ColecoVisionSystem;
-use emu_core::cpu_z80::MemoryZ80;
 use emu_core::debug::{CpuRegister, CpuState, Debugger, DisassembledInstruction, MemoryRegion};
 use emu_core::disasm_z80;
 
@@ -27,7 +26,7 @@ impl Debugger for ColecoVisionSystem {
             if addr > 0xFFFF {
                 break;
             }
-            result.push(self.cpu.memory.read(addr as u16));
+            result.push(self.cpu.memory.peek(addr as u16));
         }
 
         Some(result)
