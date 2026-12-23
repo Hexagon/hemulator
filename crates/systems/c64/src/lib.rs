@@ -21,6 +21,7 @@ mod debugger;
 pub mod expansion;
 mod hardware;
 pub mod keyboard;
+pub mod media;
 pub mod memory;
 pub mod vic;
 
@@ -223,6 +224,40 @@ impl C64System {
         }
     }
 
+    /// Take the ROMs of another machine.
+    pub fn take_roms(&mut self, other: &mut Self) {
+        let clock = self.model.parts().clock();
+        let old = other.hardware_mut();
+        let new = self.hardware_mut();
+        new.roms = std::mem::take(&mut old.roms);
+        if new.roms.characters.is_empty() {
+            new.roms.characters = vec![0; 0x1000];
+        }
+        new.drive = old.drive.take().map(|mut drive| {
+            drive.eject();
+            drive.set_host_clock(clock);
+            drive
+        });
+        self.power_cycle();
+    }
+
+    /// Whether the program waits for a line of text, as BASIC does
+    pub fn is_waiting_for_text(&self) -> bool {
+        // KERNAL's input loop, which leaves the cursor blinking
+        let hardware = self.cpu.memory.hardware();
+        !hardware.roms.kernal.is_empty()
+            && self.autostart.is_done()
+            && hardware.ram[0xCC] == 0
+            && (0xE5CA..=0xE5D5).contains(&self.cpu.pc)
+    }
+
+    /// Whether the ROMs that most programs need are there
+    pub fn has_system_roms(&self) -> bool {
+        let hardware = self.cpu.memory.hardware();
+        let has_characters = hardware.roms.characters.iter().any(|&b| b != 0);
+        !hardware.roms.kernal.is_empty() && !hardware.roms.basic.is_empty() && has_characters
+    }
+
     fn hardware_mut(&mut self) -> &mut Hardware {
         self.cpu.memory.hardware_mut()
     }
@@ -253,9 +288,6 @@ impl C64System {
         let hardware = self.hardware_mut();
         hardware.inputs.set_key(column, row, pressed);
         hardware.update_inputs();
-        if pressed {
-            self.autostart.cancel_commands();
-        }
     }
 
     /// Press or release the key that belongs to a key of the host's keyboard,
@@ -264,7 +296,7 @@ impl C64System {
         let hardware = self.hardware_mut();
         hardware.inputs.key_event(usage, pressed);
         hardware.update_inputs();
-        if pressed {
+        if pressed && usage == keyboard::RUN_STOP {
             self.autostart.cancel_commands();
         }
     }
@@ -595,7 +627,17 @@ impl System for C64System {
                 };
                 self.hardware_mut().cartridge = Some(cartridge);
             }
-            "KERNAL" => self.hardware_mut().roms.kernal = check_rom(data, 0x2000)?,
+            "KERNAL" => {
+                let kernal = match data.len() {
+                    0x4000 => {
+                        // Both ROMs in one chip, as in later machines
+                        self.hardware_mut().roms.basic = data[..0x2000].to_vec();
+                        &data[0x2000..]
+                    }
+                    _ => data,
+                };
+                self.hardware_mut().roms.kernal = check_rom(kernal, 0x2000)?;
+            }
             "BASIC" => self.hardware_mut().roms.basic = check_rom(data, 0x2000)?,
             "Characters" => self.hardware_mut().roms.characters = check_rom(data, 0x1000)?,
             other => return Err(C64Error::InvalidMountPoint(other.to_string())),

@@ -125,7 +125,7 @@ pub fn detect_rom_type_with_extension(
             }
             "a52" => return Ok(SystemType::Atari5200),
             "md" | "gen" | "smd" => return Ok(SystemType::MegaDrive),
-            "prg" | "crt" => return Ok(SystemType::C64),
+            "prg" | "p00" | "crt" | "d64" | "g64" | "t64" | "tap" => return Ok(SystemType::C64),
             "nes" => {
                 // For .nes extension, still verify it has iNES header
                 if data.len() >= 16 && &data[0..4] == b"NES\x1A" {

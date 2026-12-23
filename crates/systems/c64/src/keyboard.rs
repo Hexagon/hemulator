@@ -61,6 +61,12 @@ pub fn keys_for_char(c: char) -> Option<Vec<Contact>> {
 /// USB HID usage (and SDL scancode) of the key used as RESTORE: Page Up
 const RESTORE: u32 = 75;
 
+/// Not a key of the host but a second button of a controller, which presses
+/// the space bar
+pub const SPACE_BUTTON: u32 = 0x1_0000;
+/// USB HID usage of the key used as RUN/STOP: Escape
+pub const RUN_STOP: u32 = 41;
+
 /// Keys by USB HID usage, which are also the SDL scancodes. Keys are where
 /// they are on the C64. The flag tells that SHIFT goes with the key, for keys
 /// that the C64 does not have.
@@ -109,6 +115,7 @@ const KEYS: &[(u32, Contact, bool)] = &[
     (42, (0, 0), false), // Backspace: DEL
     (43, (7, 2), false), // Tab: CTRL
     (44, SPACE, false),
+    (SPACE_BUTTON, SPACE, false),
     (45, (5, 0), false),  // Right of 0: +
     (46, (5, 3), false),  // Then: -
     (47, (5, 6), false),  // Right of P: @
