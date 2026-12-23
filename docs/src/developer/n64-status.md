@@ -9,7 +9,7 @@ nav_order: 3
 
 **Last Updated**: December 23, 2026  
 **Status**: Functional. CPU, RSP and RDP low-level emulated; n64-systemtest passes 3721/3721 (last run before the memory and RDP timing of December 23, 2026)  
-**ROM Tested**: n64-systemtest (all pass), krom RDP test ROMs (match reference captures in shape), Donkey Kong 64 (intro, level demos, menus, new game with the complete opening story, first steps in DK's treehouse and outside it; a whole level not verified), 32 homebrew demos from scene.org and pouët.net (31 run; RDRAM and picture identical with recompilers and interpreter after 200 frames; the first text screens of the POM '99 TRSI intro stay black because it never sets the RDP's primitive color and relies on what was left there)
+**ROM Tested**: n64-systemtest (all pass), krom RDP test ROMs (match reference captures in shape), homebrew demos (see the [system README](https://github.com/Hexagon/hemulator/blob/main/crates/systems/n64/README.md))
 
 ## Overview
 
