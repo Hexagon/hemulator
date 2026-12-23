@@ -2,6 +2,24 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.40-4](https://github.com/Hexagon/hemulator/releases/tag/v0.0.40-4) - 2026-12-23
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### New features
+* Display filters on the GPU, at the resolution of the window by @Hexagon in https://github.com/Hexagon/hemulator/pull/832
+* Show pictures with the proportions of the original screens by @Hexagon in https://github.com/Hexagon/hemulator/pull/833
+* Atari 7800: new system, no BIOS needed by @Oliodh in https://github.com/Hexagon/hemulator/pull/834
+#### Dependency updates
+* Update Rust crate zune-jpeg to v0.5.19 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/829
+#### Other changes
+* fix(n64): show YUV video, pass nemu64-test, scan out line by line by @Hexagon in https://github.com/Hexagon/hemulator/pull/835
+* N64: South Park at full speed, every frame shown when behind; NES: European games at PAL speed by @Oliodh in https://github.com/Hexagon/hemulator/pull/837
+* Atari 7800: European games at PAL timing, RAM for Epyx games by @Oliodh in https://github.com/Hexagon/hemulator/pull/838
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.40-3...v0.0.40-4
+
 ## [v0.0.40-3](https://github.com/Hexagon/hemulator/releases/tag/v0.0.40-3) - 2026-12-23
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.40-3 -->
