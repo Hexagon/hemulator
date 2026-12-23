@@ -1,14 +1,16 @@
 //! N64 (Nintendo 64) emulation implementation.
 //!
-//! This module provides a basic N64 system emulator using the MIPS R4300i CPU core
-//! from `emu_core`, along with N64-specific components:
-//!
-//! - **CPU**: MIPS R4300i (64-bit processor running at 93.75 MHz)
-//! - **RCP**: Reality Co-Processor (graphics and audio)
-//!   - **RDP**: Reality Display Processor (graphics rasterization)
-//!   - **RSP**: Reality Signal Processor (geometry/audio processing - stub)
-//! - **Memory**: 4MB RDRAM + cartridge ROM
-//! - **Timing**: NTSC (~60 Hz frame rate)
+//! - **CPU**: NEC VR4300 at 93.75 MHz (`emu_core::cpu_vr4300`), with TLB,
+//!   caches and a recompiler for hot code
+//! - **RSP**: runs the game's microcode on an emulated scalar and vector unit,
+//!   with a recompiler
+//! - **RDP**: pixel-accurate software rasterizer, on worker threads
+//! - **VI/AI/PI/SI/MI/RI**: video and audio output, cartridge and controller
+//!   DMA, interrupts and RDRAM configuration
+//! - **PIF**: controllers, Controller Paks and cartridge EEPROM. Its boot ROM
+//!   is replaced by the state it leaves behind
+//! - **Cartridge**: ROM, SRAM, FlashRAM and the IS-Viewer debug console
+//! - **Memory**: 8 MiB RDRAM (with the Expansion Pak)
 
 #![allow(clippy::upper_case_acronyms)]
 
@@ -21,7 +23,6 @@ mod debugger;
 mod dpc;
 mod flashram;
 mod isviewer;
-/// TEMP debug trace
 mod memory;
 mod mi;
 mod pi;
@@ -29,14 +30,17 @@ mod pif;
 mod rdp;
 mod rdram;
 mod rsp;
-
+mod sram;
 mod vi;
 
-use bus::N64Bus;
+use bus::{BusState, N64Bus};
 use cpu::N64Cpu;
+use emu_core::cpu_vr4300::Vr4300State;
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::{types::Frame, MountPointInfo, System};
+use serde::Deserialize;
+use serde_json::Value;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -89,6 +93,8 @@ pub struct N64System {
     /// Frontend label of the Controller Pak image in controller 1 (e.g. the
     /// game it was loaded for), so the frontend can tell when to attach one.
     controller_pak_tag: Option<String>,
+    /// The frontend mounted a file for the cartridge's save storage.
+    has_save_file: bool,
 }
 
 // Re-export controller types for convenience
@@ -117,6 +123,7 @@ impl N64System {
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
             controller_pak_tag: None,
+            has_save_file: false,
         }
     }
 
@@ -337,36 +344,10 @@ impl N64System {
         });
     }
 
-    /// Export the cartridge save data (SRAM, EEPROM, or FlashRAM) for persistence.
-    ///
-    /// Returns `None` when no save storage is configured for the loaded cartridge.
-    /// The format matches what [`Self::set_save_data`] expects, making round-trips
-    /// lossless:
-    ///
-    /// ```no_run
-    /// # use emu_n64::N64System;
-    /// # fn f(sys: &mut N64System, saved: Vec<u8>) {
-    /// // Save
-    /// if let Some(data) = sys.get_save_data() {
-    ///     std::fs::write("save.bin", &data).ok();
-    /// }
-    /// // Load
-    /// if let Ok(data) = std::fs::read("save.bin") {
-    ///     sys.set_save_data(data).ok();
-    /// }
-    /// # }
-    /// ```
-    pub fn get_save_data(&self) -> Option<Vec<u8>> {
-        self.cpu.bus().get_save_data()
-    }
-
-    /// Import previously persisted save data.
-    ///
-    /// Returns `Err` if the data length does not match the configured save storage,
-    /// if no save storage is configured for the current cartridge, or if another
-    /// underlying error occurs.
-    pub fn set_save_data(&mut self, data: Vec<u8>) -> Result<(), String> {
-        self.cpu.bus_mut().set_save_data(data)
+    /// Whether the game's cartridge has storage for saves, or may have
+    /// ([`SAVE_RAM`]).
+    pub fn can_save(&self) -> bool {
+        self.cpu.bus().can_save()
     }
 
     /// Export controller pak (mempak) data for the given controller slot (0-based).
@@ -393,6 +374,14 @@ impl N64System {
 /// The pak image (32 KB `.mpk`) is writable media: the frontend persists it
 /// through [`System::modified_media`].
 pub const CONTROLLER_PAK1_MOUNT: &str = "ControllerPak1";
+
+/// Mount point id of the save storage in the cartridge: SRAM, EEPROM or
+/// FlashRAM, as the bare contents of the chip. Writable media like the
+/// Controller Pak.
+pub const SAVE_RAM: &str = "SaveRam";
+
+/// Version of the save state format.
+const SAVE_STATE_VERSION: u64 = 2;
 
 impl System for N64System {
     type Error = N64Error;
@@ -537,33 +526,40 @@ impl System for N64System {
         Ok(frame)
     }
 
-    fn save_state(&self) -> serde_json::Value {
-        serde_json::json!({
-            "version": 1,
-            "cpu": {
-                "gpr": self.cpu.cpu.gpr,
-                "pc": self.cpu.cpu.pc,
-                "hi": self.cpu.cpu.hi,
-                "lo": self.cpu.cpu.lo,
-                "cycles": self.cpu.cpu.cycles,
-            }
-        })
+    fn save_state(&self) -> Value {
+        let state = || -> Result<Value, serde_json::Error> {
+            Ok(serde_json::json!({
+                "system": "n64",
+                "version": SAVE_STATE_VERSION,
+                "cpu": serde_json::to_value(self.cpu.cpu.save_state())?,
+                "bus": serde_json::to_value(self.cpu.bus().save_state())?,
+            }))
+        };
+        state().unwrap_or(Value::Null)
     }
 
-    fn load_state(&mut self, v: &serde_json::Value) -> Result<(), serde_json::Error> {
-        if let Some(cpu_state) = v.get("cpu") {
-            if let Some(gpr_array) = cpu_state["gpr"].as_array() {
-                for (i, val) in gpr_array.iter().enumerate() {
-                    if i < 32 {
-                        self.cpu.cpu.gpr[i] = val.as_u64().unwrap_or(0);
-                    }
-                }
-            }
-            self.cpu.cpu.pc = cpu_state["pc"].as_u64().unwrap_or(0);
-            self.cpu.cpu.hi = cpu_state["hi"].as_u64().unwrap_or(0);
-            self.cpu.cpu.lo = cpu_state["lo"].as_u64().unwrap_or(0);
-            self.cpu.cpu.cycles = cpu_state["cycles"].as_u64().unwrap_or(0);
+    fn load_state(&mut self, state: &Value) -> Result<(), serde_json::Error> {
+        use serde::de::Error;
+        if state.get("system").and_then(Value::as_str) != Some("n64") {
+            return Err(serde_json::Error::custom("not an N64 save state"));
         }
+        let version = state.get("version").and_then(Value::as_u64).unwrap_or(0);
+        if version != SAVE_STATE_VERSION {
+            return Err(serde_json::Error::custom(format!(
+                "unsupported N64 save state version {version} (expected {SAVE_STATE_VERSION})"
+            )));
+        }
+        // Decode everything before touching the running machine, so a bad
+        // state leaves it unchanged.
+        let cpu = Vr4300State::deserialize(&state["cpu"])?;
+        let bus = BusState::deserialize(&state["bus"])?;
+        self.cpu
+            .bus()
+            .check_state(&bus)
+            .map_err(serde_json::Error::custom)?;
+
+        self.cpu.cpu.load_state(cpu);
+        self.cpu.bus_mut().load_state(bus);
         Ok(())
     }
 
@@ -586,6 +582,14 @@ impl System for N64System {
                 extensions: vec!["mpk".to_string()],
                 required: false,
             },
+            MountPointInfo {
+                id: SAVE_RAM.to_string(),
+                name: "Cartridge Save".to_string(),
+                extensions: ["srm", "sav", "eep", "sra", "fla"]
+                    .map(str::to_string)
+                    .to_vec(),
+                required: false,
+            },
         ]
     }
 
@@ -595,11 +599,23 @@ impl System for N64System {
                 .set_mempak_data(0, data.to_vec())
                 .map_err(N64Error::InvalidMedia);
         }
+        if mount_point_id == SAVE_RAM {
+            // No data keeps the storage as it is.
+            if !data.is_empty() {
+                self.cpu
+                    .bus_mut()
+                    .set_save_data(data.to_vec())
+                    .map_err(N64Error::InvalidMedia)?;
+            }
+            self.has_save_file = true;
+            return Ok(());
+        }
         if mount_point_id != "Cartridge" {
             return Err(N64Error::InvalidMountPoint(mount_point_id.to_string()));
         }
 
         self.cpu.bus_mut().load_cartridge(data)?;
+        self.has_save_file = false;
         self.reset();
         Ok(())
     }
@@ -607,6 +623,10 @@ impl System for N64System {
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
         if mount_point_id == CONTROLLER_PAK1_MOUNT {
             self.set_mempak_enabled(0, false);
+            return Ok(());
+        }
+        if mount_point_id == SAVE_RAM {
+            self.has_save_file = false;
             return Ok(());
         }
         if mount_point_id != "Cartridge" {
@@ -621,11 +641,16 @@ impl System for N64System {
         match mount_point_id {
             "Cartridge" => self.cpu.bus().has_cartridge(),
             CONTROLLER_PAK1_MOUNT => self.cpu.bus().pif().controller_pak(0).is_some(),
+            SAVE_RAM => self.has_save_file,
             _ => false,
         }
     }
 
     fn modified_media(&self, mount_point_id: &str) -> Option<&[u8]> {
+        if mount_point_id == SAVE_RAM {
+            let bus = self.cpu.bus();
+            return bus.save_data().filter(|_| bus.save_data_dirty());
+        }
         if mount_point_id != CONTROLLER_PAK1_MOUNT {
             return None;
         }
@@ -642,6 +667,8 @@ impl System for N64System {
             if let Some(p) = self.cpu.bus_mut().pif_mut().controller_pak_mut(0) {
                 p.mark_saved();
             }
+        } else if mount_point_id == SAVE_RAM {
+            self.cpu.bus_mut().mark_save_data_saved();
         }
     }
 }
@@ -662,7 +689,8 @@ mod tests {
     fn test_mount_points() {
         let sys = N64System::new_for_test();
         let mounts = sys.mount_points();
-        assert_eq!(mounts.len(), 2);
+        assert_eq!(mounts.len(), 3);
+        assert_eq!(mounts[2].id, SAVE_RAM);
         assert_eq!(mounts[0].id, "Cartridge");
         assert_eq!(mounts[1].id, CONTROLLER_PAK1_MOUNT);
         assert_eq!(mounts[0].extensions.len(), 3);
@@ -694,13 +722,121 @@ mod tests {
         // Should not panic
     }
 
+    /// A ROM whose boot code runs `program` from SP DMEM.
+    fn rom(program: &[u32]) -> Vec<u8> {
+        let mut rom = vec![0u8; 0x1000];
+        rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        for (i, w) in program.iter().enumerate() {
+            rom[0x40 + 4 * i..][..4].copy_from_slice(&w.to_be_bytes());
+        }
+        rom
+    }
+
+    /// Copies itself to RDRAM, then keeps counting there from cached code
+    /// and writes the count to memory, SRAM and the FPU.
+    const COUNTER: [u32; 20] = [
+        0x3C08_A400, // lui   t0, 0xA400
+        0x3C09_A000, // lui   t1, 0xA000
+        0x240A_0020, // addiu t2, zero, 32
+        0x8D0B_0060, // copy: lw t3, 0x60(t0)
+        0xAD2B_1000, // sw    t3, 0x1000(t1)
+        0x2508_0004, // addiu t0, t0, 4
+        0x254A_FFFF, // addiu t2, t2, -1
+        0x1540_FFFB, // bne   t2, zero, copy
+        0x2529_0004, // addiu t1, t1, 4  (from here on also run in RDRAM)
+        0x3C09_8000, // lui   t1, 0x8000
+        0x3529_1010, // ori   t1, t1, 0x1010
+        0x0120_0008, // jr    t1
+        0x3C0C_A800, // lui   t4, 0xA800
+        0x3C0D_A000, // lui   t5, 0xA000
+        0x254A_0001, // loop: addiu t2, t2, 1
+        0xADAA_2000, // sw    t2, 0x2000(t5)
+        0x448A_0000, // mtc1  t2, f0
+        0xAD8A_0000, // sw    t2, 0(t4)
+        0x1000_FFFB, // b     loop
+        0x4680_0020, // cvt.s.w f0, f0
+    ];
+
+    /// A machine with `rom` in it and RDRAM set up as after a normal boot.
+    fn booted(rom: &[u8]) -> N64System {
+        let mut sys = N64System::new_for_test();
+        sys.mount("Cartridge", rom).unwrap();
+        sys.cpu.bus_mut().configure_rdram();
+        sys
+    }
+
     #[test]
-    fn test_save_load_state() {
-        let sys = N64System::new_for_test();
+    fn loaded_state_continues_the_same_way() {
+        let rom = rom(&COUNTER);
+        let mut sys = booted(&rom);
+        for _ in 0..3 {
+            sys.step_frame().unwrap();
+        }
+        let count =
+            |sys: &N64System| u32::from_be_bytes(sys.rdram()[0x2000..0x2004].try_into().unwrap());
+        // Through text, as the frontend stores it
+        let text = sys.save_state().to_string();
+        let state: Value = serde_json::from_str(&text).unwrap();
+
+        // A machine in the middle of something else
+        let mut other = N64System::new_for_test();
+        other.mount("Cartridge", &rom).unwrap();
+        other.step_frame().unwrap();
+        other.load_state(&state).unwrap();
+        let before = count(&other);
+        for _ in 0..3 {
+            sys.step_frame().unwrap();
+            other.step_frame().unwrap();
+        }
+        assert!(count(&other) > before.max(1000));
+        assert!(sys.save_state() == other.save_state());
+        assert_eq!(other.modified_media(SAVE_RAM).unwrap().len(), 0x8000);
+    }
+
+    #[test]
+    fn unusable_state_changes_nothing() {
+        let mut sys = N64System::new_for_test();
+        sys.mount("Cartridge", &rom(&COUNTER)).unwrap();
+        sys.step_frame().unwrap();
         let state = sys.save_state();
 
-        let mut sys2 = N64System::new_for_test();
-        assert!(sys2.load_state(&state).is_ok());
+        let mut other_game = N64System::new_for_test();
+        other_game
+            .mount("Cartridge", &rom(&[0x1000_FFFF, 0]))
+            .unwrap();
+        let mut old_version = state.clone();
+        old_version["version"] = 1.into();
+        let mut damaged = state.clone();
+        damaged["bus"]["rdram"] = "".into();
+        assert!(other_game.load_state(&state).is_err());
+        assert!(sys.load_state(&old_version).is_err());
+        assert!(sys.load_state(&damaged).is_err());
+        assert!(sys.load_state(&Value::Null).is_err());
+        assert!(sys.save_state() == state);
+    }
+
+    #[test]
+    fn cartridge_save_is_a_file() {
+        let mut rom = rom(&COUNTER);
+        rom[0x3B..0x3F].copy_from_slice(b"NDOE");
+        let mut sys = booted(&rom);
+        assert!(sys.can_save());
+        assert!(!sys.is_mounted(SAVE_RAM));
+        assert!(sys.mount(SAVE_RAM, &[0; 100]).is_err());
+        // No file yet
+        sys.mount(SAVE_RAM, &[]).unwrap();
+        assert!(sys.is_mounted(SAVE_RAM));
+        assert!(sys.modified_media(SAVE_RAM).is_none());
+        // The size of the file decides which chip the cartridge has
+        sys.mount(SAVE_RAM, &[0x5A; 0x8000]).unwrap();
+        for _ in 0..2 {
+            sys.step_frame().unwrap();
+        }
+        let save = sys.modified_media(SAVE_RAM).unwrap().to_vec();
+        assert_eq!((save.len(), save[4]), (0x8000, 0x5A));
+        assert_ne!(save[..4], [0x5A; 4]);
+        sys.mark_media_saved(SAVE_RAM);
+        assert!(sys.modified_media(SAVE_RAM).is_none());
     }
 
     #[test]

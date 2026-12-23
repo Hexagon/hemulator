@@ -1,10 +1,12 @@
 //! VR4300 joint TLB: 32 entries, each mapping an even/odd page pair.
 
+use serde::{Deserialize, Serialize};
+
 /// Number of TLB entries.
 pub const TLB_ENTRIES: usize = 32;
 
 /// One TLB entry in decoded form.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct TlbEntry {
     /// PageMask register value (bits 24..13).
     pub page_mask: u64,
@@ -72,10 +74,11 @@ pub(crate) enum Lookup {
 }
 
 /// The joint TLB.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tlb {
     pub entries: [TlbEntry; TLB_ENTRIES],
     /// Index of the most recently matched entry (lookup accelerator).
+    #[serde(skip)]
     last: usize,
 }
 

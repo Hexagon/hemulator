@@ -23,6 +23,7 @@
 //! with a sample-and-hold.
 
 use crate::memory::Rdram;
+use serde::{Deserialize, Serialize};
 
 /// NTSC video clock (Hz) that AI_DACRATE divides.
 const VIDEO_CLOCK: u64 = 48_681_812;
@@ -34,6 +35,7 @@ pub const OUTPUT_RATE: u64 = 44_100;
 /// can't grow the buffer without limit.
 const MAX_BUFFERED_FRAMES: usize = 32_768;
 
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AudioInterface {
     dma_enable: bool,
     dma_address: [u32; 2],

@@ -61,7 +61,7 @@
 //! - Minimal boot ROM (just enough to start games)
 
 /// N64 controller button flags
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ControllerButtons {
     /// A button
     pub a: bool,
@@ -151,7 +151,7 @@ impl ControllerButtons {
 }
 
 /// Controller state (buttons + analog stick)
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct ControllerState {
     /// Button states
     pub buttons: ControllerButtons,
@@ -162,7 +162,7 @@ pub struct ControllerState {
 }
 
 /// EEPROM type and size
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EepromType {
     /// No EEPROM present
     None,
@@ -172,10 +172,24 @@ pub enum EepromType {
     Eeprom16K,
 }
 
-use crate::accessory::{address_crc, data_crc, Accessory, ControllerPak};
+use serde::{Deserialize, Serialize};
+impl EepromType {
+    /// Capacity in bytes.
+    fn size(self) -> usize {
+        match self {
+            EepromType::None => 0,
+            EepromType::Eeprom4K => 512,
+            EepromType::Eeprom16K => 2048,
+        }
+    }
+}
 
+use crate::accessory::{address_crc, data_crc, Accessory, ControllerPak, CONTROLLER_PAK_SIZE};
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Pif {
     /// PIF RAM (2KB)
+    #[serde(with = "emu_core::serde_state::big_array")]
     ram: [u8; 0x800],
 
     /// Controller 1 state
@@ -194,11 +208,15 @@ pub struct Pif {
     eeprom_type: EepromType,
 
     /// EEPROM data storage (max 2KB for 16Kbit)
+    #[serde(with = "emu_core::serde_state::blob")]
     eeprom_data: Vec<u8>,
 
-    /// Current EEPROM block being accessed (for multi-byte transfers)
-    #[allow(dead_code)] // Reserved for future multi-byte EEPROM transfers
-    eeprom_block: u8,
+    /// The game changed the EEPROM since it was last saved.
+    eeprom_dirty: bool,
+
+    /// It is not known which EEPROM the cartridge has: answer as the small
+    /// one until the game uses a block that only the large one has.
+    eeprom_grows: bool,
 
     /// Accessory plugged into each controller's expansion slot (index 0 =
     /// controller 1). Controller 1 has a Controller Pak by default.
@@ -233,7 +251,8 @@ impl Pif {
             controller4: ControllerState::default(),
             eeprom_type: EepromType::None,
             eeprom_data: Vec::new(),
-            eeprom_block: 0,
+            eeprom_dirty: false,
+            eeprom_grows: false,
             paks: [
                 Some(Accessory::ControllerPak(ControllerPak::formatted())),
                 None,
@@ -260,51 +279,70 @@ impl Pif {
         channel < 4 && self.controller_connected[channel]
     }
 
-    /// Set EEPROM type and initialize storage
-    pub fn set_eeprom_type(&mut self, eeprom_type: EepromType) {
+    /// Fit a blank EEPROM (or none) to the cartridge. With `grows` the 4 Kbit
+    /// one becomes a 16 Kbit one when the game uses a block above 63.
+    pub fn set_eeprom_type(&mut self, eeprom_type: EepromType, grows: bool) {
         self.eeprom_type = eeprom_type;
-
-        // Initialize EEPROM storage based on type
-        let size = match eeprom_type {
-            EepromType::None => 0,
-            EepromType::Eeprom4K => 512,   // 4Kbit = 512 bytes
-            EepromType::Eeprom16K => 2048, // 16Kbit = 2048 bytes
-        };
-
-        self.eeprom_data = vec![0xFF; size]; // EEPROM defaults to all 1s when blank
+        self.eeprom_grows = grows;
+        self.eeprom_dirty = false;
+        self.eeprom_data = vec![0xFF; eeprom_type.size()];
     }
 
-    /// Load EEPROM data from a previously saved buffer
+    /// Fit an EEPROM holding `data` (512 or 2048 bytes) to the cartridge.
     pub fn load_eeprom(&mut self, data: Vec<u8>) -> Result<(), String> {
-        if self.eeprom_type == EepromType::None {
-            return Err("No EEPROM configured".to_string());
-        }
-
-        let expected_size = match self.eeprom_type {
-            EepromType::Eeprom4K => 512,
-            EepromType::Eeprom16K => 2048,
-            EepromType::None => 0,
-        };
-
-        if data.len() != expected_size {
-            return Err(format!(
-                "EEPROM data size mismatch: expected {} bytes, got {}",
-                expected_size,
-                data.len()
-            ));
-        }
-
+        let eeprom_type = [EepromType::Eeprom4K, EepromType::Eeprom16K]
+            .into_iter()
+            .find(|t| t.size() == data.len())
+            .ok_or_else(|| format!("an EEPROM cannot hold {} bytes", data.len()))?;
+        self.set_eeprom_type(eeprom_type, false);
         self.eeprom_data = data;
         Ok(())
     }
 
-    /// Return the current EEPROM data for persistence (returns `None` when no EEPROM is present)
-    pub fn save_eeprom(&self) -> Option<Vec<u8>> {
-        if self.eeprom_type != EepromType::None {
-            Some(self.eeprom_data.clone())
-        } else {
-            None
+    /// Contents of the EEPROM, if there is one.
+    pub fn eeprom(&self) -> Option<&[u8]> {
+        (self.eeprom_type != EepromType::None).then_some(&self.eeprom_data[..])
+    }
+
+    /// The game changed the EEPROM since it was last saved.
+    pub fn eeprom_dirty(&self) -> bool {
+        self.eeprom_dirty
+    }
+
+    /// The contents were replaced and are not saved yet.
+    pub fn mark_eeprom_changed(&mut self) {
+        self.eeprom_dirty = true;
+    }
+
+    /// Continue from a saved state, with the controllers that are plugged in
+    /// now. A Controller Pak that gets other contents counts as changed.
+    pub fn load_state(&mut self, state: Pif) {
+        let mut old = std::mem::replace(self, state);
+        self.controller_connected = old.controller_connected;
+        for channel in 0..4 {
+            match (
+                self.controller_pak_mut(channel),
+                old.controller_pak_mut(channel),
+            ) {
+                (Some(new), Some(old)) => new.replaces(old),
+                (Some(new), None) => new.mark_changed(),
+                _ => {}
+            }
         }
+    }
+
+    pub fn mark_eeprom_saved(&mut self) {
+        self.eeprom_dirty = false;
+    }
+
+    /// Whether the parts of a loaded state fit together.
+    pub fn is_consistent(&self) -> bool {
+        self.eeprom_data.len() == self.eeprom_type.size()
+            && (0..4).all(|i| {
+                self.controller_pak(i)
+                    .is_none_or(|p| p.image().len() == CONTROLLER_PAK_SIZE)
+            })
+            && self.joy_address.iter().flatten().all(|&a| a < 64)
     }
 
     /// Initialize PIF ROM in RAM
@@ -584,17 +622,27 @@ impl Pif {
             }
             0x04 if t >= 2 && r >= 8 => {
                 let block = self.ram[data_start + 1];
+                self.grow_eeprom(block);
                 self.read_eeprom_block(resp, block);
                 (true, false)
             }
             0x05 if t >= 10 && r >= 1 => {
                 let block = self.ram[data_start + 1];
+                self.grow_eeprom(block);
                 let mut data = [0u8; 8];
                 data.copy_from_slice(&self.ram[data_start + 2..data_start + 10]);
                 self.write_eeprom_block(resp, block, &data);
                 (true, false)
             }
             _ => (false, false),
+        }
+    }
+
+    /// See [`Self::set_eeprom_type`].
+    fn grow_eeprom(&mut self, block: u8) {
+        if self.eeprom_grows && self.eeprom_type == EepromType::Eeprom4K && block >= 64 {
+            self.eeprom_type = EepromType::Eeprom16K;
+            self.eeprom_data.resize(EepromType::Eeprom16K.size(), 0xFF);
         }
     }
 
@@ -801,8 +849,11 @@ impl Pif {
             format!("PIF: EEPROM write block {} at addr 0x{:03X}", block, addr)
         });
 
-        // Copy 8 bytes from data to EEPROM
-        self.eeprom_data[addr..addr + 8].copy_from_slice(data);
+        let stored = &mut self.eeprom_data[addr..addr + 8];
+        if stored != data {
+            stored.copy_from_slice(data);
+            self.eeprom_dirty = true;
+        }
 
         self.ram[offset] = 0x00; // Success status
     }
@@ -1123,10 +1174,10 @@ mod tests {
     #[test]
     fn test_eeprom_4k_initialization() {
         let mut pif = Pif::new();
-        pif.set_eeprom_type(EepromType::Eeprom4K);
+        pif.set_eeprom_type(EepromType::Eeprom4K, false);
 
         // Verify EEPROM storage is initialized to 0xFF (blank EEPROM default)
-        let data = pif.save_eeprom().unwrap();
+        let data = pif.eeprom().unwrap().to_vec();
         assert_eq!(data.len(), 512); // 4Kbit = 512 bytes
         assert!(data.iter().all(|&b| b == 0xFF));
     }
@@ -1134,10 +1185,10 @@ mod tests {
     #[test]
     fn test_eeprom_16k_initialization() {
         let mut pif = Pif::new();
-        pif.set_eeprom_type(EepromType::Eeprom16K);
+        pif.set_eeprom_type(EepromType::Eeprom16K, false);
 
         // Verify EEPROM storage is initialized to 0xFF
-        let data = pif.save_eeprom().unwrap();
+        let data = pif.eeprom().unwrap().to_vec();
         assert_eq!(data.len(), 2048); // 16Kbit = 2048 bytes
         assert!(data.iter().all(|&b| b == 0xFF));
     }
@@ -1145,7 +1196,7 @@ mod tests {
     #[test]
     fn test_eeprom_read_command() {
         let mut pif = Pif::new();
-        pif.set_eeprom_type(EepromType::Eeprom4K);
+        pif.set_eeprom_type(EepromType::Eeprom4K, false);
 
         // Write some test data to EEPROM block 5
         let test_data = [0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0];
@@ -1174,7 +1225,7 @@ mod tests {
     #[test]
     fn test_eeprom_write_command() {
         let mut pif = Pif::new();
-        pif.set_eeprom_type(EepromType::Eeprom4K);
+        pif.set_eeprom_type(EepromType::Eeprom4K, false);
 
         // Write data to block 10
         let test_data = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11];
@@ -1192,7 +1243,7 @@ mod tests {
 
         exec(&mut pif);
         // Verify data was written to EEPROM by reading it back
-        let saved_data = pif.save_eeprom().unwrap();
+        let saved_data = pif.eeprom().unwrap().to_vec();
         let block_offset = 10 * 8;
         assert_eq!(&saved_data[block_offset..block_offset + 8], &test_data);
     }
@@ -1200,7 +1251,7 @@ mod tests {
     #[test]
     fn test_eeprom_out_of_range_read() {
         let mut pif = Pif::new();
-        pif.set_eeprom_type(EepromType::Eeprom4K);
+        pif.set_eeprom_type(EepromType::Eeprom4K, false);
 
         // Try to read block 64 (out of range for 4Kbit EEPROM, max is 63)
         pif.write_ram(0x7C4, 0x02); // T=2
@@ -1218,7 +1269,7 @@ mod tests {
     #[test]
     fn test_eeprom_out_of_range_write() {
         let mut pif = Pif::new();
-        pif.set_eeprom_type(EepromType::Eeprom4K);
+        pif.set_eeprom_type(EepromType::Eeprom4K, false);
 
         // Try to write to block 64 (out of range)
         pif.write_ram(0x7C4, 0x0A); // T=10
@@ -1239,7 +1290,7 @@ mod tests {
     #[test]
     fn test_eeprom_status_on_cartridge_channel() {
         let mut pif = Pif::new();
-        pif.set_eeprom_type(EepromType::Eeprom16K);
+        pif.set_eeprom_type(EepromType::Eeprom16K, false);
         let block = [0, 0, 0, 0, 0xFF, 0x01, 0x03, 0x00, 0xFF, 0xFF, 0xFF, 0xFE];
         for (i, &b) in block.iter().enumerate() {
             pif.write_ram(0x7C0 + i as u32, b);
@@ -1263,7 +1314,7 @@ mod tests {
     #[test]
     fn test_eeprom_load_save() {
         let mut pif = Pif::new();
-        pif.set_eeprom_type(EepromType::Eeprom4K);
+        pif.set_eeprom_type(EepromType::Eeprom4K, false);
 
         // Create test data
         let test_eeprom: Vec<u8> = (0..512).map(|i| (i % 256) as u8).collect();
@@ -1272,22 +1323,37 @@ mod tests {
         pif.load_eeprom(test_eeprom.clone()).unwrap();
 
         // Save and verify it matches
-        let saved = pif.save_eeprom().unwrap();
+        let saved = pif.eeprom().unwrap().to_vec();
         assert_eq!(saved, test_eeprom);
     }
 
     #[test]
     fn test_eeprom_size_mismatch() {
         let mut pif = Pif::new();
-        pif.set_eeprom_type(EepromType::Eeprom4K);
+        pif.set_eeprom_type(EepromType::Eeprom4K, false);
 
-        // Try to load wrong size data (2048 bytes for 4Kbit EEPROM)
-        let wrong_size_data = vec![0u8; 2048];
-        let result = pif.load_eeprom(wrong_size_data);
+        assert!(pif.load_eeprom(vec![0u8; 1000]).is_err());
+        assert_eq!(pif.eeprom().unwrap().len(), 512);
+        // The data of a larger chip brings that chip
+        pif.load_eeprom(vec![0u8; 2048]).unwrap();
+        assert_eq!(pif.eeprom_type, EepromType::Eeprom16K);
+    }
 
-        // Should return error
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("size mismatch"));
+    #[test]
+    fn test_unknown_eeprom_grows_when_used() {
+        let mut pif = Pif::new();
+        pif.set_eeprom_type(EepromType::Eeprom4K, true);
+        pif.grow_eeprom(63);
+        assert_eq!(pif.eeprom().unwrap().len(), 512);
+        pif.write_eeprom_block(0x7C0, 2, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(pif.eeprom_dirty());
+        pif.grow_eeprom(64);
+        let data = pif.eeprom().unwrap();
+        assert_eq!((data.len(), data[16], data[2047]), (2048, 1, 0xFF));
+
+        pif.set_eeprom_type(EepromType::Eeprom4K, false);
+        pif.grow_eeprom(64);
+        assert_eq!(pif.eeprom().unwrap().len(), 512);
     }
 
     // -----------------------------------------------------------------------

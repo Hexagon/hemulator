@@ -14,11 +14,13 @@
 //! - ares N64 core, `n64/cartridge/flash.cpp` (ISC licence): command set,
 //!   status stale-read quirk and timings.
 
+use serde::{Deserialize, Serialize};
+
 /// FlashRAM size in bytes.
 pub const FLASH_SIZE: usize = 128 * 1024;
 
 /// Chip model (identifies the silicon ID and timing).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlashModel {
     pub manufacturer: u16,
     pub device: u16,
@@ -40,7 +42,7 @@ pub const MX29L1101: FlashModel = FlashModel {
     program: 3 * MS + MS / 2,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Mode {
     ReadArray,
     Status,
@@ -48,7 +50,7 @@ enum Mode {
     LoadPage,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum EraseSetup {
     None,
     Chip,
@@ -61,9 +63,12 @@ const ST_ERASE_BUSY: u8 = 1 << 1;
 const ST_PROGRAM_BUSY: u8 = 1 << 0;
 
 /// FlashRAM chip state and contents.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FlashRam {
-    pub data: Vec<u8>,
+    #[serde(with = "emu_core::serde_state::blob")]
+    data: Vec<u8>,
+    /// The game changed the contents since they were last saved.
+    dirty: bool,
     model: FlashModel,
     mode: Mode,
     status: u8,
@@ -71,6 +76,7 @@ pub struct FlashRam {
     erase_sector: u32,
     /// Remaining PClocks of an erase/program operation.
     busy: u32,
+    #[serde(with = "emu_core::serde_state::big_array")]
     page: [u8; 128],
     offset: u32,
     burst: u32,
@@ -82,9 +88,12 @@ pub struct FlashRam {
 }
 
 impl FlashRam {
-    pub fn new(model: FlashModel) -> Self {
+    /// A chip holding `data`.
+    pub fn new(model: FlashModel, data: Vec<u8>) -> Self {
+        debug_assert_eq!(data.len(), FLASH_SIZE);
         let mut f = Self {
-            data: vec![0xFF; FLASH_SIZE],
+            data,
+            dirty: false,
             model,
             mode: Mode::ReadArray,
             status: 0,
@@ -102,6 +111,29 @@ impl FlashRam {
         };
         f.power();
         f
+    }
+
+    /// A blank chip.
+    pub fn blank(model: FlashModel) -> Self {
+        Self::new(model, vec![0xFF; FLASH_SIZE])
+    }
+
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// The game changed the contents since they were last saved.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.dirty = false;
+    }
+
+    /// The contents were replaced and are not saved yet.
+    pub fn mark_changed(&mut self) {
+        self.dirty = true;
     }
 
     fn macronix(&self) -> bool {
@@ -242,6 +274,7 @@ impl FlashRam {
                         self.model.sector_erase
                     }
                 };
+                self.dirty = true;
                 self.erase_setup = EraseSetup::None;
                 self.start_busy(ST_ERASE_BUSY, duration);
             }
@@ -250,6 +283,7 @@ impl FlashRam {
                 for i in 0..128 {
                     self.data[base + i] &= self.page[i];
                 }
+                self.dirty = true;
                 self.page = [0xFF; 128];
                 self.start_busy(ST_PROGRAM_BUSY, self.model.program);
             }
@@ -296,7 +330,7 @@ mod tests {
 
     #[test]
     fn silicon_id() {
-        let mut f = FlashRam::new(MX29L1101);
+        let mut f = FlashRam::blank(MX29L1101);
         cmd(&mut f, 0xE100_0000);
         f.pi_address(0x0800_0000);
         let id: Vec<u16> = (0..4).map(|_| f.pi_read_half().unwrap()).collect();
@@ -305,7 +339,7 @@ mod tests {
 
     #[test]
     fn program_page_and_read_back() {
-        let mut f = FlashRam::new(MX29L1101);
+        let mut f = FlashRam::blank(MX29L1101);
         cmd(&mut f, 0xB400_0000);
         f.pi_address(0x0800_0000);
         for i in 0..64u16 {
@@ -322,7 +356,7 @@ mod tests {
 
     #[test]
     fn sector_erase_sets_busy_then_ready() {
-        let mut f = FlashRam::new(MX29L1101);
+        let mut f = FlashRam::blank(MX29L1101);
         f.data[0x4000] = 0;
         cmd(&mut f, 0x4B00_0080); // sector 1
         cmd(&mut f, 0x7800_0000);

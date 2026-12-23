@@ -1,8 +1,10 @@
 //! System control coprocessor (COP0) register file.
 
+use serde::{Deserialize, Serialize};
+
 /// COP0 registers. Values are stored in their architectural layout and
 /// masked on write.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Cop0 {
     pub index: u64,
     /// Random register; decremented each instruction between 31 and Wired.

@@ -16,7 +16,7 @@ The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completel
 - ✅ **ISViewer** (`isviewer.rs`) - debug text output
 - ✅ **AI** (`ai.rs`) - Audio Interface per ares: 2-entry DMA FIFO, DAC clocked from AI_DACRATE, AI_LENGTH countdown, status/interrupt semantics, address carry quirk; resampled (sample-and-hold) to 44.1 kHz stereo for the frontend
 - ✅ **Cartridge Loading** - Z64/N64/V64 formats with byte-order conversion
-- ❌ **Save States** - `save_state()` only stores the CPU registers (no RDRAM, RCP, TLB or FPU state), so loading a state does not restore the game
+- ✅ **Save States** - the whole machine; a loaded state continues bit for bit as the saved machine did
 - ✅ **Controller Input** (`pif.rs`) - 4 controller ports via the PIF joybus
   - Command list latched on SI write (command bit 0) and run on every 64-byte SI read, like the real PIF / ares `joyParse`/`joyRun`; libultra polls with SI reads only after one setup write
   - Empty ports answer "no device" (`set_controller_connected`); port 1 is connected by default
@@ -33,7 +33,7 @@ The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completel
 
 - ⏳ **RDP edge cases** - see TODO.md: 1-cycle LOD_FRAC (taken from the 2-cycle path), unsupported TMEM load size combinations (hardware gives garbage), chroma key not applied
 - ⏳ **VI filters** - VI anti-alias/divot/dither filters and gamma are not applied at scanout
-- ⏳ **Save System** - EEPROM, SRAM, FlashRAM and Controller Pak (controller 1) are emulated. The GUI stores the Controller Pak per game (`saves/<rom hash>/controller_pak1.mpk`), but never calls `get_save_data()`/`set_save_data()`, so cartridge saves are lost on exit
+- ✅ **Save System** - EEPROM, SRAM (32 and 96 KB), FlashRAM and Controller Pak (controller 1), stored per game by the GUI (`saves/<rom hash>/saveram.srm` and `controller_pak1.mpk`). The kind of chip shows in how the game uses it; only cartridges with a 16 Kbit EEPROM are listed (`cartridge.rs`), because games ask for the size. Homebrew ROMs can name it in the header
 - ⏳ **CPU timing** - cache miss penalties and uncached latency not cycle-counted
 
 ## Renderer Architecture
@@ -142,6 +142,7 @@ src/
   ├── bus.rs                    - Memory bus (RDRAM, PIF, cartridge)
   ├── cpu.rs                    - VR4300 wrapper (IPL2 HLE)
   ├── pi.rs                     - Peripheral Interface (PBUS, DMA)
+  ├── sram.rs                   - SRAM save chip
   ├── flashram.rs               - FlashRAM save chip
   ├── isviewer.rs               - ISViewer debug output
   ├── rdram.rs                  - RDRAM chips + RDRAM Interface
@@ -203,14 +204,12 @@ See [User Manual](https://hemulator.56k.guru/user/systems/#n64-nintendo-64) for 
 **Main limitations preventing full game compatibility**:
 1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); RCP components are not cycle-accurate
 2. **Accessories** - only the Controller Pak; no Rumble Pak / Transfer Pak, and only controller 1 has a pak
-3. **Saving** - save states do not work, and cartridge saves (EEPROM/SRAM/FlashRAM) are not written to disk
-4. **Speed** - CPU and RSP recompilers still call the interpreter for FPU, vector unit and multiply/divide; Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 30 fps (the GUI then runs slower than real time but presents every frame)
+3. **Speed** - CPU and RSP recompilers still call the interpreter for FPU, vector unit and multiply/divide; Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 30 fps (the GUI then runs slower than real time but presents every frame)
 
 ## Future Development
 
 ### Critical for Commercial Games
-1. **Saving** - complete save states, cartridge saves on disk
-2. **Performance** - vector unit in the RSP recompiler (SIMD), native COP1 and multiply/divide in the VR4300 recompiler
+1. **Performance** - vector unit in the RSP recompiler (SIMD), native COP1 and multiply/divide in the VR4300 recompiler
 
 ### Nice to Have
 1. RSP single-step mode

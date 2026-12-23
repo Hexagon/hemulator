@@ -24,6 +24,7 @@
 //! - 0x04400034: VI_Y_SCALE - Vertical scale
 
 use crate::memory::Rdram;
+use serde::{Deserialize, Serialize};
 
 /// VI register offsets (relative to 0x04400000)
 const VI_STATUS: u32 = 0x00;
@@ -79,6 +80,7 @@ pub struct ViInspectorData {
 }
 
 /// Video Interface controller
+#[derive(Clone, Serialize, Deserialize)]
 pub struct VideoInterface {
     /// VI registers
     status: u32,
@@ -99,6 +101,7 @@ pub struct VideoInterface {
     vcounter: u32,
     field: u32,
     /// 640x480 output picture (persistent so interlaced fields combine).
+    #[serde(with = "emu_core::serde_state::blob")]
     screen: Vec<u32>,
 }
 
@@ -107,6 +110,11 @@ pub const SCREEN_W: usize = 640;
 pub const SCREEN_H: usize = 480;
 
 impl VideoInterface {
+    /// Whether the parts of a loaded state fit together.
+    pub fn is_consistent(&self) -> bool {
+        self.screen.len() == SCREEN_W * SCREEN_H
+    }
+
     /// Create a new Video Interface with NTSC defaults
     pub fn new() -> Self {
         Self {

@@ -5,6 +5,7 @@
 //!
 //! - [`big_array`]: fixed arrays longer than 32 elements (`[T; N]`).
 //! - [`big_array2`]: two-dimensional fixed arrays (`[[T; M]; N]`).
+//! - [`blob_array`]: large boxed arrays (`Box<[u16; N]>`), as [`blob`].
 //! - [`blob`]: large memories (`Vec<u8>`, `Vec<u16>`, ...) stored as one
 //!   string (`"z:"` + base64 of the deflate-compressed little-endian bytes)
 //!   instead of a JSON number array.
@@ -139,6 +140,28 @@ pub mod blob {
             ));
         }
         Ok(bytes.chunks(T::SIZE).map(T::read_le).collect())
+    }
+}
+
+/// `Box<[T; N]>` of integers, encoded like [`blob`].
+pub mod blob_array {
+    use super::*;
+
+    pub fn serialize<S: Serializer, T: BlobElem, const N: usize>(
+        a: &[T; N],
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        blob::serialize(a, s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>, T: BlobElem, const N: usize>(
+        d: D,
+    ) -> Result<Box<[T; N]>, D::Error> {
+        let v: Vec<T> = blob::deserialize(d)?;
+        let len = v.len();
+        v.into_boxed_slice()
+            .try_into()
+            .map_err(|_| D::Error::invalid_length(len, &"fixed-size array"))
     }
 }
 

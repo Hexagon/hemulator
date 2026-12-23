@@ -1,20 +1,22 @@
 //! N64 memory bus implementation
 
 use crate::ai::AudioInterface;
-use crate::cartridge::Cartridge;
+use crate::cartridge::{Cartridge, RomId, SaveType};
 use crate::flashram::{FlashRam, MX29L1101};
 use crate::isviewer::IsViewer;
 use crate::memory::Rdram;
 use crate::mi::MipsInterface;
 use crate::pi::{PeripheralInterface, PiHost};
-use crate::pif::Pif;
-use crate::rdp::Rdp;
+use crate::pif::{EepromType, Pif};
+use crate::rdp::{Rdp, RdpState};
 use crate::rdram::RdramInterface;
-use crate::rsp::{Rsp, RspHost};
+use crate::rsp::{Rsp, RspHost, RspState};
+use crate::sram::{Sram, BANK_SIZE};
 use crate::vi::VideoInterface;
 use crate::N64Error;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::types::Frame;
+use serde::{Deserialize, Serialize};
 
 /// RDRAM size: 4 MiB on the main board plus the 4 MiB Expansion Pak, which
 /// is always inserted (several games require it and none break with it).
@@ -25,19 +27,48 @@ pub const RDRAM_SIZE: usize = 8 * 1024 * 1024;
 const SI_DMA_DELAY_CYCLES: u32 = 750;
 
 /// Device on the PI bus selected by the last address cycle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum PiTarget {
     None,
     Rom(u32),
     Sram(u32),
+    /// Save chip of a cartridge not yet known to have one
+    /// ([`N64Bus::identify_save_chip`]).
+    Unidentified(u32),
     Flash,
     IsViewer,
 }
 
-/// N64 memory bus
 /// CPU cycles between RCP catch-ups when the CPU does no I/O.
 pub const SYNC_BATCH: u32 = 32;
 
+/// State of the [`N64Bus`] in a save state. The cartridge ROM is only
+/// identified, not stored.
+#[derive(Serialize, Deserialize)]
+pub struct BusState {
+    rom: Option<RomId>,
+    #[serde(with = "emu_core::serde_state::blob")]
+    rdram: Vec<u8>,
+    pending_cycles: u32,
+    io_count: u32,
+    pif: Pif,
+    save_type: SaveType,
+    sram: Option<Sram>,
+    flash: Option<FlashRam>,
+    pi_target: PiTarget,
+    rdp: RdpState,
+    rsp: RspState,
+    vi: VideoInterface,
+    mi: MipsInterface,
+    ai: AudioInterface,
+    pi: PeripheralInterface,
+    si_dram_addr: u32,
+    si_pending_cycles: u32,
+    isviewer: IsViewer,
+    ri: RdramInterface,
+}
+
+/// N64 memory bus
 pub struct N64Bus {
     /// CPU cycles not yet applied to the RCP/peripherals (see [`N64Bus::sync`]).
     pending_cycles: u32,
@@ -49,8 +80,11 @@ pub struct N64Bus {
     pif: Pif,
     /// Cartridge (optional)
     cartridge: Option<Cartridge>,
+    /// Save storage of the cartridge. The EEPROM types are in the PIF, which
+    /// is where the chip is wired.
+    save_type: SaveType,
     /// Cartridge SRAM (PI domain 2), when the cartridge has one.
-    sram: Option<Vec<u8>>,
+    sram: Option<Sram>,
     /// Cartridge FlashRAM (PI domain 2), when the cartridge has one.
     flash: Option<FlashRam>,
     /// Device selected by the last PI bus address cycle.
@@ -93,6 +127,7 @@ impl N64Bus {
             rdram: Rdram::new(RDRAM_SIZE, rdp.progress()),
             pif: Pif::new(),
             cartridge: None,
+            save_type: SaveType::None,
             sram: None,
             flash: None,
             pi_target: PiTarget::None,
@@ -122,6 +157,12 @@ impl N64Bus {
     #[cfg(test)]
     pub(crate) fn new_for_test() -> Self {
         Self::new()
+    }
+
+    /// RDRAM set up as after a completed boot.
+    #[cfg(test)]
+    pub(crate) fn configure_rdram(&mut self) {
+        self.ri.configure_as_booted();
     }
 
     /// Update controller state (for input handling)
@@ -296,78 +337,172 @@ impl N64Bus {
         Ok(())
     }
 
-    /// Configure the save storage for the given save type.
-    ///
-    /// Calling this resets both cart save storage and EEPROM to their blank (all-0xFF) state.
-    pub fn configure_save_type(&mut self, save_type: crate::cartridge::SaveType) {
-        use crate::cartridge::SaveType;
-        use crate::pif::EepromType;
-
-        // Reset any existing save storage
+    /// Fit blank save storage of the given type to the cartridge.
+    pub fn configure_save_type(&mut self, save_type: SaveType) {
+        self.save_type = save_type;
         self.sram = None;
         self.flash = None;
-        self.pif.set_eeprom_type(EepromType::None);
-
-        match save_type {
-            SaveType::None => {}
-            SaveType::Eeprom4K => {
-                self.pif.set_eeprom_type(EepromType::Eeprom4K);
-            }
-            SaveType::Eeprom16K => {
-                self.pif.set_eeprom_type(EepromType::Eeprom16K);
-            }
-            SaveType::Sram => {
-                // 32 KB SRAM, initialised to all-0xFF (blank)
-                self.sram = Some(vec![0xFF; 32768]);
-            }
-            SaveType::FlashRam => {
-                // 128 KB FlashRAM, blank (all 0xFF).
-                self.flash = Some(FlashRam::new(MX29L1101));
-            }
-        }
-    }
-
-    /// Export save data for persistence.
-    ///
-    /// Returns `None` when no save storage is configured for the current cartridge.
-    pub fn get_save_data(&self) -> Option<Vec<u8>> {
-        if let Some(ref buf) = self.sram {
-            return Some(buf.clone());
-        }
-        if let Some(ref f) = self.flash {
-            return Some(f.data.clone());
-        }
-        self.pif.save_eeprom()
-    }
-
-    /// Import previously persisted save data.
-    ///
-    /// Returns `Err` if the data length does not match the configured save storage,
-    /// if no save storage is configured for the current cartridge, or if another
-    /// underlying error occurs (e.g. EEPROM type not set).
-    pub fn set_save_data(&mut self, data: Vec<u8>) -> Result<(), String> {
-        // SRAM / FlashRAM
-        let buf = match (&mut self.sram, &mut self.flash) {
-            (Some(b), _) => Some(b),
-            (None, Some(f)) => Some(&mut f.data),
-            _ => None,
+        let (eeprom, grows) = match save_type {
+            SaveType::Eeprom4K => (EepromType::Eeprom4K, false),
+            SaveType::Eeprom16K => (EepromType::Eeprom16K, false),
+            SaveType::Unknown => (EepromType::Eeprom4K, true),
+            _ => (EepromType::None, false),
         };
-        if let Some(buf) = buf {
-            if data.len() != buf.len() {
-                return Err(format!(
-                    "Save data size mismatch: expected {} bytes, got {}",
-                    buf.len(),
-                    data.len()
-                ));
+        self.pif.set_eeprom_type(eeprom, grows);
+        match save_type {
+            SaveType::Sram => self.sram = Some(Sram::blank(BANK_SIZE)),
+            SaveType::Sram768K => self.sram = Some(Sram::blank(3 * BANK_SIZE)),
+            SaveType::FlashRam => self.flash = Some(FlashRam::blank(MX29L1101)),
+            _ => {}
+        }
+    }
+
+    /// The game writes to PI domain 2 of a cartridge whose save storage is
+    /// not known. Only FlashRAM has registers at 0x1_0000, and its driver
+    /// writes a command there before anything else.
+    fn identify_save_chip(&mut self, offset: u32) {
+        let save_type = if offset & 0x1_0000 != 0 {
+            SaveType::FlashRam
+        } else {
+            SaveType::Sram
+        };
+        log(LogCategory::Bus, LogLevel::Info, || {
+            format!("N64 Bus: the game uses {:?} for its saves", save_type)
+        });
+        self.configure_save_type(save_type);
+    }
+
+    /// The game's saved data (contents of the save chip), if the cartridge
+    /// can save.
+    pub fn save_data(&self) -> Option<&[u8]> {
+        match (&self.sram, &self.flash) {
+            (Some(sram), _) => Some(sram.data()),
+            (_, Some(flash)) => Some(flash.data()),
+            _ => self.pif.eeprom(),
+        }
+    }
+
+    /// The game changed its saved data since [`Self::mark_save_data_saved`].
+    pub fn save_data_dirty(&self) -> bool {
+        match (&self.sram, &self.flash) {
+            (Some(sram), _) => sram.is_dirty(),
+            (_, Some(flash)) => flash.is_dirty(),
+            _ => self.pif.eeprom_dirty(),
+        }
+    }
+
+    pub fn mark_save_data_saved(&mut self) {
+        match (&mut self.sram, &mut self.flash) {
+            (Some(sram), _) => sram.mark_saved(),
+            (_, Some(flash)) => flash.mark_saved(),
+            _ => self.pif.mark_eeprom_saved(),
+        }
+    }
+
+    /// Put saved data into the cartridge. Its size says which chip it came
+    /// from; the cartridge gets that chip, also when another one was expected.
+    pub fn set_save_data(&mut self, data: Vec<u8>) -> Result<(), String> {
+        let save_type = SaveType::from_size(data.len())
+            .ok_or_else(|| format!("no cartridge saves {} bytes", data.len()))?;
+        self.configure_save_type(save_type);
+        match save_type {
+            SaveType::Eeprom4K | SaveType::Eeprom16K => self.pif.load_eeprom(data)?,
+            SaveType::Sram | SaveType::Sram768K => self.sram = Some(Sram::new(data)),
+            SaveType::FlashRam => self.flash = Some(FlashRam::new(MX29L1101, data)),
+            SaveType::None | SaveType::Unknown => {}
+        }
+        Ok(())
+    }
+
+    /// Whether the cartridge has, or may have, save storage.
+    pub fn can_save(&self) -> bool {
+        self.save_type != SaveType::None
+    }
+
+    /// Everything the machine behind the CPU remembers, except the ROM.
+    pub fn save_state(&self) -> BusState {
+        BusState {
+            rom: self.cartridge.as_ref().map(Cartridge::rom_id),
+            rdp: self.rdp.save_state(),
+            rdram: self.rdram.all().to_vec(),
+            pending_cycles: self.pending_cycles,
+            io_count: self.io_count,
+            pif: self.pif.clone(),
+            save_type: self.save_type,
+            sram: self.sram.clone(),
+            flash: self.flash.clone(),
+            pi_target: self.pi_target,
+            rsp: self.rsp.save_state(),
+            vi: self.vi.clone(),
+            mi: self.mi.clone(),
+            ai: self.ai.clone(),
+            pi: self.pi.clone(),
+            si_dram_addr: self.si_dram_addr,
+            si_pending_cycles: self.si_pending_cycles,
+            isviewer: self.isviewer.clone(),
+            ri: self.ri.clone(),
+        }
+    }
+
+    /// Why `state` cannot be loaded into this machine, if it cannot.
+    pub fn check_state(&self, state: &BusState) -> Result<(), &'static str> {
+        if state.rom != self.cartridge.as_ref().map(Cartridge::rom_id) {
+            return Err("the save state belongs to another game");
+        }
+        let fits = state.rdram.len() == self.rdram.len()
+            && state.pif.is_consistent()
+            && state.vi.is_consistent()
+            && state.isviewer.is_consistent()
+            && state.ri.is_consistent(RDRAM_SIZE)
+            && state.sram.as_ref().is_none_or(|s| {
+                matches!(
+                    SaveType::from_size(s.data().len()),
+                    Some(SaveType::Sram | SaveType::Sram768K)
+                )
+            })
+            && state
+                .flash
+                .as_ref()
+                .is_none_or(|f| SaveType::from_size(f.data().len()) == Some(SaveType::FlashRam));
+        if fits {
+            Ok(())
+        } else {
+            Err("the save state is damaged")
+        }
+    }
+
+    /// Continue from a saved state that passed [`Self::check_state`].
+    ///
+    /// Which controllers are plugged in stays as it is, and save storage that
+    /// gets other contents counts as changed by the game, so that the save
+    /// files follow.
+    pub fn load_state(&mut self, state: BusState) {
+        self.rdp.load_state(state.rdp);
+        self.rdram.all_mut().copy_from_slice(&state.rdram);
+        self.pending_cycles = state.pending_cycles;
+        self.io_count = state.io_count;
+        let old_save = self.save_data().map(<[u8]>::to_vec);
+        self.pif.load_state(state.pif);
+        self.save_type = state.save_type;
+        self.sram = state.sram;
+        self.flash = state.flash;
+        if self.save_data() != old_save.as_deref() {
+            match (&mut self.sram, &mut self.flash) {
+                (Some(sram), _) => sram.mark_changed(),
+                (_, Some(flash)) => flash.mark_changed(),
+                _ => self.pif.mark_eeprom_changed(),
             }
-            buf.copy_from_slice(&data);
-            return Ok(());
         }
-        // EEPROM — or no save storage configured at all
-        if self.pif.save_eeprom().is_none() {
-            return Err("No save storage configured for this cartridge".to_string());
-        }
-        self.pif.load_eeprom(data)
+        self.pi_target = state.pi_target;
+        self.rsp.load_state(state.rsp);
+        self.vi = state.vi;
+        self.mi = state.mi;
+        self.ai = state.ai;
+        self.pi = state.pi;
+        self.si_dram_addr = state.si_dram_addr;
+        self.si_pending_cycles = state.si_pending_cycles;
+        self.isviewer = state.isviewer;
+        self.ri = state.ri;
     }
 
     /// Export controller pak (mempak) data for a given controller slot (0-based).
@@ -398,8 +533,7 @@ impl N64Bus {
 
     pub fn unload_cartridge(&mut self) {
         self.cartridge = None;
-        self.sram = None;
-        self.flash = None;
+        self.configure_save_type(SaveType::None);
     }
 
     pub fn has_cartridge(&self) -> bool {
@@ -651,14 +785,13 @@ impl N64Bus {
                 }
             }
             if (0x0800_0000..=0x0FFF_FFFF).contains(&a) {
-                let o = (a - 0x0800_0000) as usize;
-                if let Some(sram) = &self.sram {
-                    let o = o & (sram.len() - 1) & !1;
-                    return u16::from_be_bytes([sram[o], sram[o + 1]]);
+                let o = a - 0x0800_0000;
+                if let Some(v) = self.sram.as_ref().and_then(|s| s.read_half(o)) {
+                    return v;
                 }
                 if let Some(f) = &self.flash {
-                    let o = o & 0x1_FFFE;
-                    return u16::from_be_bytes([f.data[o], f.data[o + 1]]);
+                    let o = o as usize & 0x1_FFFE;
+                    return u16::from_be_bytes([f.data()[o], f.data()[o + 1]]);
                 }
             }
             a as u16
@@ -1221,13 +1354,14 @@ impl PiHost for N64Bus {
             }
         } else if (0x0800_0000..=0x0FFF_FFFF).contains(&address) {
             let o = address - 0x0800_0000;
-            if let Some(sram) = &self.sram {
-                // TODO: 96 KiB banked SRAM (bank in address bits 19..18).
-                self.pi_target = PiTarget::Sram(o & (sram.len() as u32 - 1));
+            if self.sram.is_some() {
+                self.pi_target = PiTarget::Sram(o);
             } else if let Some(f) = &mut self.flash {
                 if f.pi_address(address) {
                     self.pi_target = PiTarget::Flash;
                 }
+            } else if self.save_type == SaveType::Unknown {
+                self.pi_target = PiTarget::Unidentified(o);
             }
         }
         self.pi_target != PiTarget::None
@@ -1235,7 +1369,7 @@ impl PiHost for N64Bus {
 
     fn pi_read_half(&mut self) -> Option<u16> {
         match self.pi_target {
-            PiTarget::None => None,
+            PiTarget::None | PiTarget::Unidentified(_) => None,
             PiTarget::Rom(o) => {
                 let cart = self.cartridge.as_ref()?;
                 if o as usize >= cart.size() {
@@ -1245,10 +1379,8 @@ impl PiHost for N64Bus {
                 Some(u16::from_be_bytes([cart.read(o), cart.read(o + 1)]))
             }
             PiTarget::Sram(o) => {
-                let sram = self.sram.as_ref()?;
-                let i = o as usize & (sram.len() - 1) & !1;
                 self.pi_target = PiTarget::Sram(o + 2);
-                Some(u16::from_be_bytes([sram[i], sram[i + 1]]))
+                self.sram.as_ref()?.read_half(o)
             }
             PiTarget::Flash => self.flash.as_mut()?.pi_read_half(),
             PiTarget::IsViewer => Some(self.isviewer.pi_read_half()),
@@ -1256,8 +1388,12 @@ impl PiHost for N64Bus {
     }
 
     fn pi_write_half(&mut self, data: u16) -> bool {
+        if let PiTarget::Unidentified(o) = self.pi_target {
+            self.identify_save_chip(o);
+            self.pi_address(0x0800_0000 + o);
+        }
         match self.pi_target {
-            PiTarget::None | PiTarget::Rom(_) => {
+            PiTarget::None | PiTarget::Rom(_) | PiTarget::Unidentified(_) => {
                 if let PiTarget::Rom(o) = self.pi_target {
                     self.pi_target = PiTarget::Rom(o + 2);
                 }
@@ -1265,8 +1401,7 @@ impl PiHost for N64Bus {
             }
             PiTarget::Sram(o) => {
                 if let Some(sram) = self.sram.as_mut() {
-                    let i = o as usize & (sram.len() - 1) & !1;
-                    sram[i..i + 2].copy_from_slice(&data.to_be_bytes());
+                    sram.write_half(o, data);
                 }
                 self.pi_target = PiTarget::Sram(o + 2);
                 false
@@ -1330,11 +1465,46 @@ impl RspHost for RspBusHost<'_> {
 
 #[cfg(test)]
 mod tests {
-    /// PI register readback is validated through N64Bus::read_word / write_word.
-    /// However, constructing N64Bus requires a real OpenGL context (for the RDP
-    /// renderer), so bus-level integration tests must run in a windowed environment.
-    /// The current RDRAM / PI state is exercised by the RSP HLE and RDP unit tests
-    /// in their respective modules (which mock the bus with plain byte arrays).
+    use super::{N64Bus, SaveType};
+
+    /// A write by the game to PI domain 2, finished before returning.
+    fn pi_write(bus: &mut N64Bus, address: u32, value: u32) {
+        bus.pbus_write_word(address, value);
+        bus.tick_si(100_000);
+    }
+
+    #[test]
+    fn save_chip_shows_in_how_the_game_uses_it() {
+        // SRAM is written directly
+        let mut bus = N64Bus::new_for_test();
+        bus.configure_save_type(SaveType::Unknown);
+        assert_eq!(bus.save_data().map(<[u8]>::len), Some(512));
+        bus.pbus_read_word(0x0800_0000);
+        assert_eq!(bus.save_type, SaveType::Unknown);
+        pi_write(&mut bus, 0x0800_0100, 0x1234_5678);
+        assert_eq!(bus.save_type, SaveType::Sram);
+        assert_eq!(bus.pbus_read_word(0x0800_0100), 0x1234_5678);
+        assert!(bus.save_data_dirty());
+        assert_eq!(
+            &bus.save_data().unwrap()[0x100..0x104],
+            &[0x12, 0x34, 0x56, 0x78]
+        );
+
+        // FlashRAM gets a command first
+        let mut bus = N64Bus::new_for_test();
+        bus.configure_save_type(SaveType::Unknown);
+        pi_write(&mut bus, 0x0801_0000, 0xE100_0000);
+        assert_eq!(bus.save_type, SaveType::FlashRam);
+        assert_eq!(bus.pbus_read_word(0x0800_0000), 0x1111_8001);
+        assert!(!bus.save_data_dirty());
+
+        // Without storage nothing answers
+        let mut bus = N64Bus::new_for_test();
+        pi_write(&mut bus, 0x0800_0100, 0x1234_5678);
+        assert_eq!(bus.save_data(), None);
+        assert!(!bus.can_save());
+    }
+
     #[test]
     fn test_si_dma_deferred_interrupt() {
         let mut bus = super::N64Bus::new_for_test();

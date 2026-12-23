@@ -23,6 +23,8 @@
 //! - Bit 4: PI (Peripheral Interface)
 //! - Bit 5: DP (Display Processor)
 
+use serde::{Deserialize, Serialize};
+
 /// MI register offsets (relative to 0x04300000)
 const MI_MODE: u32 = 0x00;
 const MI_VERSION: u32 = 0x04;
@@ -39,6 +41,7 @@ pub const MI_INTR_PI: u32 = 0x10; // Bit 4
 pub const MI_INTR_DP: u32 = 0x20; // Bit 5
 
 /// MIPS Interface (MI) - Interrupt controller
+#[derive(Clone, Serialize, Deserialize)]
 pub struct MipsInterface {
     /// MI_MODE register - system mode control
     mode: u32,

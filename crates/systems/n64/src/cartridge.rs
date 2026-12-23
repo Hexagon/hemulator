@@ -1,6 +1,7 @@
 //! N64 cartridge implementation
 
 use crate::N64Error;
+use serde::{Deserialize, Serialize};
 
 /// N64 ROM magic number (big-endian format)
 #[allow(dead_code)] // Used in tests
@@ -12,7 +13,7 @@ pub const N64_ROM_MAGIC: [u8; 4] = [0x80, 0x37, 0x12, 0x40];
 /// - EEPROM (4Kbit or 16Kbit): Most common; accessed via PIF serial commands
 /// - SRAM (256Kbit): Battery-backed RAM at 0x08000000
 /// - FlashRAM (1Mbit): Larger storage accessed via serial commands
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SaveType {
     /// No save chip present (game has no saves or uses password system)
     None,
@@ -22,19 +23,47 @@ pub enum SaveType {
     Eeprom16K,
     /// 256Kbit SRAM (32768 bytes) - battery-backed RAM at 0x08000000
     Sram,
+    /// 768Kbit SRAM (98304 bytes) - three banks of 32 KiB
+    Sram768K,
     /// 1Mbit FlashRAM (131072 bytes) - accessed via serial commands
     FlashRam,
+    /// Not known: found out from what the game does. Until it writes to the
+    /// PI bus the cartridge answers as one with an EEPROM.
+    Unknown,
 }
 
 impl SaveType {
-    /// Return the size in bytes of the save data, or 0 for None
-    pub fn size_bytes(self) -> usize {
-        match self {
-            SaveType::None => 0,
-            SaveType::Eeprom4K => 512,
-            SaveType::Eeprom16K => 2048,
-            SaveType::Sram => 32768,
-            SaveType::FlashRam => 131072,
+    /// The storage whose contents are `size` bytes.
+    pub fn from_size(size: usize) -> Option<Self> {
+        Some(match size {
+            512 => SaveType::Eeprom4K,
+            2048 => SaveType::Eeprom16K,
+            0x8000 => SaveType::Sram,
+            0x1_8000 => SaveType::Sram768K,
+            0x2_0000 => SaveType::FlashRam,
+            _ => return None,
+        })
+    }
+}
+
+/// What tells a ROM from others in a save state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RomId {
+    size: usize,
+    hash: u64,
+}
+
+impl RomId {
+    fn of(rom: &[u8]) -> Self {
+        // FNV-1a over 64-bit words
+        let hash = rom.chunks(8).fold(0xCBF2_9CE4_8422_2325, |h, c| {
+            let mut word = [0; 8];
+            word[..c.len()].copy_from_slice(c);
+            (h ^ u64::from_le_bytes(word)).wrapping_mul(0x100_0000_01B3)
+        });
+        Self {
+            size: rom.len(),
+            hash,
         }
     }
 }
@@ -55,6 +84,7 @@ enum ByteOrder {
 pub struct Cartridge {
     /// ROM data (converted to big-endian)
     rom: Vec<u8>,
+    id: RomId,
 }
 
 impl Cartridge {
@@ -75,7 +105,8 @@ impl Cartridge {
             ByteOrder::MiddleEndian => Self::convert_middle_endian(data),
         };
 
-        Ok(Self { rom })
+        let id = RomId::of(&rom);
+        Ok(Self { rom, id })
     }
 
     fn detect_byte_order(data: &[u8]) -> Result<ByteOrder, N64Error> {
@@ -128,259 +159,80 @@ impl Cartridge {
         self.rom.len()
     }
 
-    /// Get the 4-byte cartridge ID from the ROM header (bytes 0x38–0x3B).
-    ///
-    /// Layout:
-    /// - 0x38: media type ('N' for Nintendo 64 cartridge)
-    /// - 0x39–0x3A: 2-char game code (e.g. "SM" for Super Mario 64)
-    /// - 0x3B: country/region code ('E' = USA, 'J' = Japan, 'P' = PAL)
-    ///
-    /// Returns `None` when the ROM is too short to contain the header.
-    pub fn game_id(&self) -> Option<[u8; 4]> {
-        if self.rom.len() < 0x3C {
-            return None;
-        }
-        Some([
-            self.rom[0x38],
-            self.rom[0x39],
-            self.rom[0x3A],
-            self.rom[0x3B],
-        ])
+    /// Identification for save states.
+    pub fn rom_id(&self) -> RomId {
+        self.id
     }
 
-    /// Detect the save type for this cartridge based on its game ID.
+    /// The cartridge ID in the ROM header (0x3B-0x3E): media type ('N' for a
+    /// cartridge), two characters for the game (e.g. "SM" for Super Mario 64)
+    /// and the region ('E' = USA, 'J' = Japan, 'P' = Europe). The version
+    /// follows at 0x3F.
+    pub fn game_id(&self) -> [u8; 4] {
+        std::array::from_fn(|i| self.read(0x3B + i as u32))
+    }
+
+    /// The storage this cartridge has for saves, as far as the ROM tells.
     ///
-    /// N64 games do not store the save type in the ROM header, so a game-ID
-    /// lookup table is used instead.  Unknown games default to [`SaveType::None`].
+    /// Commercial ROMs do not say it. Which bus the storage is on and what
+    /// kind it is shows as soon as the game uses it ([`SaveType::Unknown`]);
+    /// the only thing it cannot show is the size of an EEPROM, which games
+    /// ask the cartridge for. Homebrew ROMs can say it in the header.
     pub fn save_type(&self) -> SaveType {
-        let Some(id) = self.game_id() else {
-            return SaveType::None;
-        };
-        detect_save_type(&id)
+        let id = self.game_id();
+        if &id[1..3] == b"ED" {
+            // "Advanced Homebrew ROM Header": save type in the high nibble
+            // of the version byte.
+            return match self.read(0x3F) >> 4 {
+                0 => SaveType::None,
+                1 => SaveType::Eeprom4K,
+                2 => SaveType::Eeprom16K,
+                3 => SaveType::Sram,
+                4 => SaveType::Sram768K,
+                5 => SaveType::FlashRam,
+                _ => SaveType::Unknown,
+            };
+        }
+        if EEPROM_16K_GAMES.contains(&[id[1], id[2]]) {
+            SaveType::Eeprom16K
+        } else {
+            SaveType::Unknown
+        }
     }
 }
 
-/// Look up the save type for a 4-byte cartridge ID.
-///
-/// The database covers the most common retail N64 titles.  Games not listed
-/// default to [`SaveType::None`].
-fn detect_save_type(id: &[u8; 4]) -> SaveType {
-    // Convenience: compare against a string literal
-    let id_str = std::str::from_utf8(id).unwrap_or("");
-
-    match id_str {
-        // --- SRAM (256Kbit = 32 KB) ---
-        // Star Wars: Shadows of the Empire
-        "NSWE" | "NSWJ" | "NSWP" => SaveType::Sram,
-        // Paper Mario
-        "NMQE" | "NMQJ" | "NMQP" => SaveType::Sram,
-        // Doom 64 — uses SRAM (note: NDME is NOT Dr. Mario 64; that game is NM7E)
-        "NDME" | "NDMJ" | "NDMP" => SaveType::Sram,
-        // Duke Nukem 64
-        "NDNE" => SaveType::Sram,
-        // Command & Conquer 64
-        "NCNE" | "NCNJ" => SaveType::Sram,
-        // Duke Nukem: Zero Hour
-        "NNZE" | "NNZJ" | "NNZP" => SaveType::Sram,
-        // Hexen 64
-        "NHXE" | "NHXJ" | "NHXP" => SaveType::Sram,
-        // Killer Instinct Gold
-        "NKIE" | "NKIJ" => SaveType::Sram,
-        // Mission: Impossible
-        "NMIE" | "NMIP" => SaveType::Sram,
-        // Turok: Rage Wars
-        "NTJE" | "NTJJ" | "NTJP" => SaveType::Sram,
-        // All-Star Baseball 99
-        "NA9E" | "NA9J" => SaveType::Sram,
-        // BattleTanx
-        "NBTE" => SaveType::Sram,
-        // BattleTanx: Global Assault
-        "NB4E" => SaveType::Sram,
-        // Sin and Punishment (Japan only)
-        "NSEJ" => SaveType::Sram,
-        // Indiana Jones and the Infernal Machine
-        "NIJE" => SaveType::Sram,
-        // Clayfighter Sculptor's Cut
-        "NCFE" => SaveType::Sram,
-        // War Gods
-        "NWGE" => SaveType::Sram,
-        // Wetrix
-        "NWTE" | "NWTJ" | "NWTP" => SaveType::Sram,
-        // Rampage 2: Universal Tour
-        "NRGE" | "NRGP" => SaveType::Sram,
-        // FIFA 99
-        "NFIE" | "NFIJ" | "NFIP" => SaveType::Sram,
-        // Star Wars: Episode I Racer
-        "NSTE" | "NSTJ" | "NSTP" => SaveType::Sram,
-
-        // --- EEPROM 16 Kbit (2 KB) ---
-        // The Legend of Zelda: Ocarina of Time (all regions)
-        "NZLE" | "NZLJ" | "NZLP" => SaveType::Eeprom16K,
-        // The Legend of Zelda: Majora's Mask (all regions)
-        "NZSE" | "NZSJ" | "NZSP" => SaveType::Eeprom16K,
-        // Donkey Kong 64
-        "NDOE" | "NDOJ" | "NDOP" => SaveType::Eeprom16K,
-        // F-Zero X
-        "NFZE" | "NFZJ" | "NFZP" => SaveType::Eeprom16K,
-        // Perfect Dark
-        "NPDE" | "NPDJ" | "NPDP" => SaveType::Eeprom16K,
-        // Pokemon Snap
-        "NPPE" | "NPPJ" | "NPPP" => SaveType::Eeprom16K,
-        // Pokemon Puzzle League
-        "NPUE" => SaveType::Eeprom16K,
-        // Harvest Moon 64
-        "NHME" => SaveType::Eeprom16K,
-        // Ogre Battle 64
-        "NOBE" => SaveType::Eeprom16K,
-        // Castlevania: Legacy of Darkness
-        "NCDE" | "NCDJ" | "NCDP" => SaveType::Eeprom16K,
-        // Animal Forest (Doubutsu no Mori) — Japan only N64 release of Animal Crossing
-        "NAFE" | "NAFJ" => SaveType::Eeprom16K,
-        // Hey You, Pikachu!
-        "NHPE" | "NHPJ" => SaveType::Eeprom16K,
-        // Mickey's Speedway USA
-        "NMUE" | "NMUJ" | "NMUP" => SaveType::Eeprom16K,
-        // Tarzan
-        "NTAE" | "NTAP" => SaveType::Eeprom16K,
-
-        // --- EEPROM 4 Kbit (512 bytes) ---
-        // Super Mario 64 (all regions)
-        "NSME" | "NSMJ" | "NSMP" | "NSMF" => SaveType::Eeprom4K,
-        // Banjo-Kazooie (all regions)
-        "NBKE" | "NBKJ" | "NBKP" => SaveType::Eeprom4K,
-        // Diddy Kong Racing (all regions)
-        "NDYE" | "NDYJ" | "NDYP" => SaveType::Eeprom4K,
-        // Yoshi's Story (all regions)
-        "NYSE" | "NYSJ" | "NYSP" => SaveType::Eeprom4K,
-        // Kirby 64: The Crystal Shards
-        "NK4E" | "NK4J" | "NK4P" => SaveType::Eeprom4K,
-        // Goldeneye 007
-        "NGEE" | "NGEJ" | "NGEP" => SaveType::Eeprom4K,
-        // Turok: Dinosaur Hunter
-        "NTUE" | "NTUJ" | "NTUP" => SaveType::Eeprom4K,
-        // Mario Kart 64
-        "NM8E" | "NM8J" | "NM8P" => SaveType::Eeprom4K,
-        // Star Fox 64 / Lylat Wars
-        "NFXE" | "NFXJ" | "NFXP" => SaveType::Eeprom4K,
-        // Wave Race 64
-        "NWRE" | "NWRJ" | "NWRP" => SaveType::Eeprom4K,
-        // 1080° Snowboarding
-        "NTWE" | "NTWJ" | "NTWP" => SaveType::Eeprom4K,
-        // Pilotwings 64
-        "NPWE" | "NPWJ" | "NPWP" => SaveType::Eeprom4K,
-        // Super Smash Bros.
-        "NALE" | "NALJ" | "NALP" => SaveType::Eeprom4K,
-        // Mario Golf
-        "NMGE" | "NMGJ" | "NMGP" => SaveType::Eeprom4K,
-        // Mario Tennis
-        "NMTE" | "NMTJ" | "NMTP" => SaveType::Eeprom4K,
-        // Mario Party
-        "NMPE" | "NMPJ" | "NMPP" => SaveType::Eeprom4K,
-        // Mario Party 2
-        "NM2E" | "NM2J" | "NM2P" => SaveType::Eeprom4K,
-        // Mario Party 3
-        "NM3E" | "NM3J" | "NM3P" => SaveType::Eeprom4K,
-        // Excitebike 64
-        "NEXE" => SaveType::Eeprom4K,
-        // Dr. Mario 64 (NDME is Doom 64; Dr. Mario 64's actual ID is NM7E)
-        "NM7E" | "NM7J" | "NM7P" => SaveType::Eeprom4K,
-        // Tetrisphere
-        "NTSE" => SaveType::Eeprom4K,
-        // Tetris 64
-        "NTTE" | "NTTJ" => SaveType::Eeprom4K,
-        // NHL Breakaway 98
-        "NNHE" => SaveType::Eeprom4K,
-        // Body Harvest
-        "NBHE" | "NBHJ" | "NBHP" => SaveType::Eeprom4K,
-        // Bomberman 64
-        "NB6E" | "NB6J" | "NB6P" => SaveType::Eeprom4K,
-        // Bomberman Hero
-        "NBME" | "NBMJ" | "NBMP" => SaveType::Eeprom4K,
-        // Castlevania 64
-        "NCVE" | "NCVJ" | "NCVP" => SaveType::Eeprom4K,
-        // Cruis'n USA
-        "NCRE" | "NCRJ" => SaveType::Eeprom4K,
-        // Cruis'n World
-        "NKRE" | "NKRJ" | "NKREP" => SaveType::Eeprom4K,
-        // Destruction Derby 64
-        "NDDE" | "NDDP" => SaveType::Eeprom4K,
-        // Extreme-G
-        "NXGE" | "NXGJ" | "NXGP" => SaveType::Eeprom4K,
-        // Hybrid Heaven
-        "NHYE" | "NHYJ" | "NHYP" => SaveType::Eeprom4K,
-        // Jet Force Gemini
-        "NJFE" | "NJFJ" | "NJFP" => SaveType::Eeprom4K,
-        // Mischief Makers (Yuke Yuke!! Trouble Makers)
-        "NMFE" | "NMFJ" | "NMFP" => SaveType::Eeprom4K,
-        // Mortal Kombat 4
-        "NM4E" | "NM4P" => SaveType::Eeprom4K,
-        // NBA Courtside
-        "NBCE" | "NBCJ" => SaveType::Eeprom4K,
-        // Rayman 2: The Great Escape
-        "NRYE" | "NRYJ" | "NRYP" => SaveType::Eeprom4K,
-        // San Francisco Rush
-        "NRFE" | "NRFP" => SaveType::Eeprom4K,
-        // Shadow Man
-        "NSHE" | "NSHJ" | "NSHP" => SaveType::Eeprom4K,
-        // Snowboard Kids
-        "NSBE" | "NSBJ" | "NSBP" => SaveType::Eeprom4K,
-        // Snowboard Kids 2
-        "NK2E" | "NK2J" | "NK2P" => SaveType::Eeprom4K,
-        // Spider-Man
-        "NSPE" | "NSPJ" | "NSPP" => SaveType::Eeprom4K,
-        // Star Wars: Rogue Squadron
-        "NRSE" | "NRSJ" | "NRSP" => SaveType::Eeprom4K,
-        // Tonic Trouble
-        "NTOE" | "NTOP" => SaveType::Eeprom4K,
-        // Turok 3: Shadow of Oblivion
-        "NT3E" | "NT3J" | "NT3P" => SaveType::Eeprom4K,
-        // Vigilante 8
-        "NVIE" | "NVIP" => SaveType::Eeprom4K,
-        // WCW/nWo Revenge
-        "NWNE" | "NWNJ" | "NWNP" => SaveType::Eeprom4K,
-        // WCW/nWo World Tour
-        "NWOE" | "NWOJ" => SaveType::Eeprom4K,
-        // WWF No Mercy
-        "NW4E" | "NW4J" | "NW4P" => SaveType::Eeprom4K,
-        // WWF WrestleMania 2000
-        "NW2E" | "NW2J" | "NW2P" => SaveType::Eeprom4K,
-        // WWF War Zone
-        "NWZE" | "NWZJ" | "NWZP" => SaveType::Eeprom4K,
-        // Beetle Adventure Racing
-        "NBVE" | "NBVJ" | "NBVP" => SaveType::Eeprom4K,
-        // Forsaken 64
-        "NFOE" | "NFOJ" | "NFOP" => SaveType::Eeprom4K,
-        // Lode Runner 3D
-        "NLRE" | "NLRJ" | "NLRP" => SaveType::Eeprom4K,
-        // Mortal Kombat Mythologies: Sub-Zero
-        "NMKE" | "NMKJ" => SaveType::Eeprom4K,
-        // Mortal Kombat Trilogy
-        "NMRE" | "NMRJ" => SaveType::Eeprom4K,
-        // San Francisco Rush 2049
-        "NFRE" | "NFRP" => SaveType::Eeprom4K,
-
-        // --- FlashRAM (1 Mbit = 128 KB) ---
-        // Banjo-Tooie (all regions)
-        "NB8E" | "NB8J" | "NB8P" => SaveType::FlashRam,
-        // Conker's Bad Fur Day
-        "NFUE" | "NFUJ" | "NFUP" => SaveType::FlashRam,
-        // Turok 2: Seeds of Evil
-        "NT2E" | "NT2J" | "NT2P" => SaveType::FlashRam,
-        // Pokémon Stadium (all regions)
-        "NPSE" | "NPSJ" | "NPSP" => SaveType::FlashRam,
-        // Pokémon Stadium 2 (Gold and Silver)
-        "NPGE" | "NPGJ" | "NPGP" => SaveType::FlashRam,
-        // Resident Evil 2
-        "NBID" => SaveType::FlashRam,
-        // Tony Hawk's Pro Skater
-        "NQCE" | "NQCJ" | "NQCP" => SaveType::FlashRam,
-        // Tony Hawk's Pro Skater 2
-        "NTHE" | "NTHJ" | "NTHP" => SaveType::FlashRam,
-
-        // Unknown game — assume no save
-        _ => SaveType::None,
-    }
-}
+/// Game codes (cartridge ID without media type and region) of the cartridges
+/// with a 16 Kbit EEPROM.
+#[rustfmt::skip]
+const EEPROM_16K_GAMES: [[u8; 2]; 27] = [
+    *b"3D", // Doraemon 3
+    *b"B7", // Banjo-Tooie
+    *b"CW", // Cruis'n World
+    *b"CZ", // Custom Robo V2
+    *b"D2", // Doraemon 2
+    *b"D3", // Castlevania (the Japanese release)
+    *b"D4", // Castlevania: Legacy of Darkness (the Japanese release)
+    *b"D6", // Densha de Go! 64
+    *b"DO", // Donkey Kong 64
+    *b"DP", // Donkey Kong 64 (demo)
+    *b"EP", // Star Wars Episode I: Racer
+    *b"EV", // Neon Genesis Evangelion
+    *b"FU", // Conker's Bad Fur Day
+    *b"GT", // GT 64: Championship Edition
+    *b"IM", // Ide Yousuke no Mahjong Juku
+    *b"K4", // Kirby 64: The Crystal Shards
+    *b"M8", // Mario Tennis
+    *b"MV", // Mario Party 3
+    *b"MX", // Excitebike 64
+    *b"NB", // Kobe Bryant in NBA Courtside
+    *b"NX", // Excitebike 64 (demo)
+    *b"PD", // Perfect Dark
+    *b"PP", // Parlor! Pro 64
+    *b"R7", // Robot Ponkottsu 64
+    *b"RZ", // Ridge Racer 64
+    *b"UB", // PD Ultraman Battle Collection 64
+    *b"YS", // Yoshi's Story
+];
 
 #[cfg(test)]
 mod tests {
@@ -441,177 +293,30 @@ mod tests {
     }
 
     #[test]
-    fn test_game_id_short_rom() {
-        // Minimum-sized loadable ROM (0x1000 bytes) — the game ID bytes at 0x38–0x3B
-        // are within range and default to 0x00.
-        let mut data = vec![0u8; 0x1000];
-        data[0..4].copy_from_slice(&N64_ROM_MAGIC);
-        let cart = Cartridge::load(&data).unwrap();
-        let id = cart.game_id().unwrap();
-        assert_eq!(id, [0, 0, 0, 0]);
+    fn test_save_type_from_header() {
+        let save_type = |id: &[u8; 4], version: u8| {
+            let mut data = vec![0u8; 0x1000];
+            data[0..4].copy_from_slice(&N64_ROM_MAGIC);
+            data[0x3B..0x3F].copy_from_slice(id);
+            data[0x3F] = version;
+            let cart = Cartridge::load(&data).unwrap();
+            assert_eq!(cart.game_id(), *id);
+            cart.save_type()
+        };
+        assert_eq!(save_type(b"NDOE", 0), SaveType::Eeprom16K);
+        assert_eq!(save_type(b"NSME", 0), SaveType::Unknown);
+        assert_eq!(save_type(b"NSME", 0x51), SaveType::Unknown);
+        assert_eq!(save_type(b"NED\0", 0x51), SaveType::FlashRam);
+        assert_eq!(save_type(b"NED\0", 0x02), SaveType::None);
     }
 
     #[test]
-    fn test_game_id_known_game() {
-        let mut data = vec![0u8; 0x1000];
-        data[0..4].copy_from_slice(&N64_ROM_MAGIC);
-        // Write Super Mario 64 US game ID at 0x38 (uses EEPROM 4K)
-        data[0x38] = b'N';
-        data[0x39] = b'S';
-        data[0x3A] = b'M';
-        data[0x3B] = b'E';
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.game_id(), Some(*b"NSME"));
-        assert_eq!(cart.save_type(), SaveType::Eeprom4K);
-    }
-
-    #[test]
-    fn test_save_type_sram() {
-        let mut data = vec![0u8; 0x1000];
-        data[0..4].copy_from_slice(&N64_ROM_MAGIC);
-        // Paper Mario US (uses SRAM)
-        data[0x38] = b'N';
-        data[0x39] = b'M';
-        data[0x3A] = b'Q';
-        data[0x3B] = b'E';
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::Sram);
-    }
-
-    #[test]
-    fn test_save_type_sram_extended() {
-        let mut data = vec![0u8; 0x1000];
-        data[0..4].copy_from_slice(&N64_ROM_MAGIC);
-
-        // Killer Instinct Gold (SRAM)
-        data[0x38..0x3C].copy_from_slice(b"NKIE");
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::Sram);
-
-        // Sin and Punishment Japan (SRAM)
-        data[0x38..0x3C].copy_from_slice(b"NSEJ");
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::Sram);
-
-        // Command & Conquer (SRAM)
-        data[0x38..0x3C].copy_from_slice(b"NCNE");
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::Sram);
-    }
-
-    #[test]
-    fn test_save_type_eeprom16k() {
-        let mut data = vec![0u8; 0x1000];
-        data[0..4].copy_from_slice(&N64_ROM_MAGIC);
-        // Zelda OOT US
-        data[0x38] = b'N';
-        data[0x39] = b'Z';
-        data[0x3A] = b'L';
-        data[0x3B] = b'E';
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::Eeprom16K);
-    }
-
-    #[test]
-    fn test_save_type_eeprom16k_extended() {
-        let mut data = vec![0u8; 0x1000];
-        data[0..4].copy_from_slice(&N64_ROM_MAGIC);
-
-        // Castlevania: Legacy of Darkness (16K EEPROM)
-        data[0x38..0x3C].copy_from_slice(b"NCDE");
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::Eeprom16K);
-
-        // Hey You Pikachu (16K EEPROM)
-        data[0x38..0x3C].copy_from_slice(b"NHPE");
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::Eeprom16K);
-
-        // Mickey's Speedway USA (16K EEPROM)
-        data[0x38..0x3C].copy_from_slice(b"NMUE");
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::Eeprom16K);
-    }
-
-    #[test]
-    fn test_save_type_eeprom4k() {
-        let mut data = vec![0u8; 0x1000];
-        data[0..4].copy_from_slice(&N64_ROM_MAGIC);
-        // Mario Kart 64 US
-        data[0x38] = b'N';
-        data[0x39] = b'M';
-        data[0x3A] = b'8';
-        data[0x3B] = b'E';
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::Eeprom4K);
-    }
-
-    #[test]
-    fn test_save_type_eeprom4k_extended() {
-        let mut data = vec![0u8; 0x1000];
-        data[0..4].copy_from_slice(&N64_ROM_MAGIC);
-
-        // Jet Force Gemini (4K EEPROM)
-        data[0x38..0x3C].copy_from_slice(b"NJFE");
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::Eeprom4K);
-
-        // GoldenEye PAL (4K EEPROM)
-        data[0x38..0x3C].copy_from_slice(b"NGEP");
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::Eeprom4K);
-
-        // Snowboard Kids (4K EEPROM)
-        data[0x38..0x3C].copy_from_slice(b"NSBE");
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::Eeprom4K);
-
-        // WWF No Mercy (4K EEPROM)
-        data[0x38..0x3C].copy_from_slice(b"NW4E");
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::Eeprom4K);
-
-        // Bomberman 64 (4K EEPROM)
-        data[0x38..0x3C].copy_from_slice(b"NB6E");
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::Eeprom4K);
-    }
-
-    #[test]
-    fn test_save_type_flashram_extended() {
-        let mut data = vec![0u8; 0x1000];
-        data[0..4].copy_from_slice(&N64_ROM_MAGIC);
-
-        // Tony Hawk's Pro Skater (FlashRAM)
-        data[0x38..0x3C].copy_from_slice(b"NQCE");
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::FlashRam);
-
-        // Conker's Bad Fur Day PAL (FlashRAM)
-        data[0x38..0x3C].copy_from_slice(b"NFUP");
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::FlashRam);
-    }
-
-    #[test]
-    fn test_save_type_none_unknown() {
-        let mut data = vec![0u8; 0x1000];
-        data[0..4].copy_from_slice(&N64_ROM_MAGIC);
-        // Unknown game ID
-        data[0x38] = b'N';
-        data[0x39] = b'X';
-        data[0x3A] = b'X';
-        data[0x3B] = b'E';
-        let cart = Cartridge::load(&data).unwrap();
-        assert_eq!(cart.save_type(), SaveType::None);
-    }
-
-    #[test]
-    fn test_save_type_size_bytes() {
-        assert_eq!(SaveType::None.size_bytes(), 0);
-        assert_eq!(SaveType::Eeprom4K.size_bytes(), 512);
-        assert_eq!(SaveType::Eeprom16K.size_bytes(), 2048);
-        assert_eq!(SaveType::Sram.size_bytes(), 32768);
-        assert_eq!(SaveType::FlashRam.size_bytes(), 131072);
+    fn test_save_type_from_size() {
+        assert_eq!(SaveType::from_size(512), Some(SaveType::Eeprom4K));
+        assert_eq!(SaveType::from_size(2048), Some(SaveType::Eeprom16K));
+        assert_eq!(SaveType::from_size(32768), Some(SaveType::Sram));
+        assert_eq!(SaveType::from_size(98304), Some(SaveType::Sram768K));
+        assert_eq!(SaveType::from_size(131072), Some(SaveType::FlashRam));
+        assert_eq!(SaveType::from_size(100), None);
     }
 }

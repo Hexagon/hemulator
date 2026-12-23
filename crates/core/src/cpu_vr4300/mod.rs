@@ -47,10 +47,12 @@ mod tlb;
 mod tests;
 
 pub use block::Blocks;
-pub use cache::{DCache, ICache};
+pub use cache::{DCache, DLine, ICache, ILine};
 pub use cop0::Cop0;
 pub use fpu::Fpu;
 pub use tlb::{Tlb, TlbEntry};
+
+use serde::{Deserialize, Serialize};
 
 /// Physical memory interface of the VR4300 (the SysAD bus).
 ///
@@ -176,7 +178,82 @@ pub struct Vr4300<B: Vr4300Bus> {
     pub bus: B,
 }
 
+/// State of a [`Vr4300`] in a save state. Translated code is not part of it.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Vr4300State {
+    gpr: [u64; 32],
+    hi: u64,
+    lo: u64,
+    pc: u64,
+    next_pc: u64,
+    next_in_delay: bool,
+    cur_pc: u64,
+    cur_in_delay: bool,
+    cop0: Cop0,
+    tlb: Tlb,
+    fpu: Fpu,
+    #[serde(with = "crate::serde_state::big_array")]
+    icache: [ILine; 512],
+    #[serde(with = "crate::serde_state::big_array")]
+    dcache: [DLine; 512],
+    cop2_latch: u64,
+    ll_bit: bool,
+    cycles: u64,
+    count_half: bool,
+}
+
 impl<B: Vr4300Bus> Vr4300<B> {
+    /// Everything the CPU remembers between two instructions.
+    pub fn save_state(&self) -> Vr4300State {
+        Vr4300State {
+            gpr: self.gpr,
+            hi: self.hi,
+            lo: self.lo,
+            pc: self.pc,
+            next_pc: self.next_pc,
+            next_in_delay: self.next_in_delay,
+            cur_pc: self.cur_pc,
+            cur_in_delay: self.cur_in_delay,
+            cop0: self.cop0.clone(),
+            tlb: self.tlb.clone(),
+            fpu: self.fpu.clone(),
+            icache: *self.icache.lines,
+            dcache: *self.dcache.lines,
+            cop2_latch: self.cop2_latch,
+            ll_bit: self.ll_bit,
+            cycles: self.cycles,
+            count_half: self.count_half,
+        }
+    }
+
+    /// Continue from a saved state. The bus is restored separately.
+    pub fn load_state(&mut self, state: Vr4300State) {
+        self.gpr = state.gpr;
+        self.gpr[0] = 0;
+        self.hi = state.hi;
+        self.lo = state.lo;
+        self.pc = state.pc;
+        self.next_pc = state.next_pc;
+        self.next_in_delay = state.next_in_delay;
+        self.cur_pc = state.cur_pc;
+        self.cur_in_delay = state.cur_in_delay;
+        self.exception_raised = false;
+        self.cop0 = state.cop0;
+        self.tlb = state.tlb;
+        self.fpu = state.fpu;
+        // New line stamps and no blocks: code translated from the old
+        // cache contents must not match.
+        self.icache = ICache::new();
+        *self.icache.lines = state.icache;
+        *self.dcache.lines = state.dcache;
+        self.blocks.clear();
+        self.cop2_latch = state.cop2_latch;
+        self.ll_bit = state.ll_bit;
+        self.cycles = state.cycles;
+        self.count_half = state.count_half;
+        self.update_mode();
+    }
+
     /// Create a CPU in its cold-reset state.
     pub fn new(bus: B) -> Self {
         let mut cpu = Self {

@@ -16,6 +16,8 @@
 //!
 //! References: n64brew wiki "RDRAM" / "RDRAM Interface", Rambus RDRAM datasheets.
 
+use serde::{Deserialize, Serialize};
+
 /// Size of one RDRAM chip (2 MiB).
 pub const CHIP_SIZE: usize = 2 * 1024 * 1024;
 
@@ -32,7 +34,7 @@ const RI_BANK_STATUS: u32 = 7;
 /// Value of RI_SELECT that enables RX and TX to the chips.
 const RI_SELECT_RX_TX: u32 = 0x14;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Chip {
     enable: bool,
     auto_current: bool,
@@ -60,6 +62,7 @@ struct Chip {
 }
 
 /// RDRAM Interface plus the register files of the RDRAM chips.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct RdramInterface {
     // RI registers
     mode: u32,
@@ -93,6 +96,11 @@ impl RdramInterface {
         };
         ri.power_on(ram_size);
         ri
+    }
+
+    /// Whether a loaded state is for `ram_size` bytes of RDRAM.
+    pub fn is_consistent(&self, ram_size: usize) -> bool {
+        self.chips.len() == (ram_size / CHIP_SIZE).max(1)
     }
 
     /// Cold reset: RI unconfigured, chips unconfigured.

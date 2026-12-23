@@ -5,8 +5,10 @@
 //! against hardware by n64-systemtest. Element 0 is the most significant
 //! (first in memory) 16-bit lane, byte 0 the most significant byte.
 
+use serde::{Deserialize, Serialize};
+
 /// One 128-bit vector register as eight 16-bit lanes (lane 0 first).
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct VReg(pub [u16; 8]);
 
 impl VReg {
@@ -82,7 +84,7 @@ enum Out {
 }
 
 /// Vector unit state.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct VectorUnit {
     pub r: [VReg; 32],
     pub acch: [u16; 8],
@@ -97,8 +99,37 @@ pub struct VectorUnit {
     pub divin: i16,
     pub divout: i16,
     pub divdp: bool,
+    #[serde(skip, default = "reciprocal_table")]
     reciprocals: Box<[u16; 512]>,
+    #[serde(skip, default = "inverse_square_root_table")]
     inverse_square_roots: Box<[u16; 512]>,
+}
+
+/// ROM of the reciprocal instructions (VRCP).
+fn reciprocal_table() -> Box<[u16; 512]> {
+    let mut reciprocals = Box::new([0u16; 512]);
+    reciprocals[0] = 0xFFFF;
+    for (index, r) in reciprocals.iter_mut().enumerate().skip(1) {
+        let a = index as u64 + 512;
+        let b = (1u64 << 34) / a;
+        *r = ((b + 1) >> 8) as u16;
+    }
+    reciprocals
+}
+
+/// ROM of the reciprocal square root instructions (VRSQ).
+fn inverse_square_root_table() -> Box<[u16; 512]> {
+    let mut inverse_square_roots = Box::new([0u16; 512]);
+    for (index, r) in inverse_square_roots.iter_mut().enumerate() {
+        let a = (index as u64 + 512) >> (index & 1);
+        let mut b = 1u64 << 17;
+        // largest b where b < 1.0 / sqrt(a)
+        while a * (b + 1) * (b + 1) < (1u64 << 44) {
+            b += 1;
+        }
+        *r = (b >> 1) as u16;
+    }
+    inverse_square_roots
 }
 
 impl Default for VectorUnit {
@@ -109,23 +140,6 @@ impl Default for VectorUnit {
 
 impl VectorUnit {
     pub fn new() -> Self {
-        let mut reciprocals = Box::new([0u16; 512]);
-        reciprocals[0] = 0xFFFF;
-        for (index, r) in reciprocals.iter_mut().enumerate().skip(1) {
-            let a = index as u64 + 512;
-            let b = (1u64 << 34) / a;
-            *r = ((b + 1) >> 8) as u16;
-        }
-        let mut inverse_square_roots = Box::new([0u16; 512]);
-        for (index, r) in inverse_square_roots.iter_mut().enumerate() {
-            let a = (index as u64 + 512) >> (index & 1);
-            let mut b = 1u64 << 17;
-            // largest b where b < 1.0 / sqrt(a)
-            while a * (b + 1) * (b + 1) < (1u64 << 44) {
-                b += 1;
-            }
-            *r = (b >> 1) as u16;
-        }
         Self {
             r: [VReg::default(); 32],
             acch: [0; 8],
@@ -139,8 +153,8 @@ impl VectorUnit {
             divin: 0,
             divout: 0,
             divdp: false,
-            reciprocals,
-            inverse_square_roots,
+            reciprocals: reciprocal_table(),
+            inverse_square_roots: inverse_square_root_table(),
         }
     }
 
