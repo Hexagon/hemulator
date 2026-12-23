@@ -9,7 +9,7 @@ use std::fmt;
 /// single authoritative list and can never drift apart.
 pub use emu_pc::FLOPPY_IMAGE_SIZES;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::upper_case_acronyms)]
 pub enum SystemType {
     NES,
@@ -30,6 +30,98 @@ pub enum SystemType {
     Atari5200,
     MegaDrive,
     C64,
+}
+
+impl SystemType {
+    pub const ALL: [Self; 18] = [
+        Self::NES,
+        Self::GameBoy,
+        Self::GBA,
+        Self::Atari2600,
+        Self::Atari5200,
+        Self::PC,
+        Self::SNES,
+        Self::N64,
+        Self::SMS,
+        Self::GameGear,
+        Self::SG1000,
+        Self::SC3000,
+        Self::MegaDrive,
+        Self::PS1,
+        Self::ColecoVision,
+        Self::C64,
+        Self::Chip8,
+        Self::GameAndWatch,
+    ];
+
+    /// Name for the user, also in the menus
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NES => "NES",
+            Self::GameBoy => "Game Boy",
+            Self::GBA => "GBA",
+            Self::Atari2600 => "Atari 2600",
+            Self::Atari5200 => "Atari 5200",
+            Self::PC => "PC",
+            Self::SNES => "SNES",
+            Self::N64 => "N64",
+            Self::SMS => "SMS",
+            Self::GameGear => "Game Gear",
+            Self::SG1000 => "SG-1000",
+            Self::SC3000 => "SC-3000",
+            Self::MegaDrive => "Mega Drive",
+            Self::PS1 => "PS1",
+            Self::ColecoVision => "ColecoVision",
+            Self::C64 => "C64",
+            Self::Chip8 => "CHIP-8",
+            Self::GameAndWatch => "Game & Watch",
+        }
+    }
+
+    /// Name in project files and on the command line
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::NES => "nes",
+            Self::GameBoy => "gameboy",
+            Self::GBA => "gba",
+            Self::Atari2600 => "atari2600",
+            Self::Atari5200 => "atari5200",
+            Self::PC => "pc",
+            Self::SNES => "snes",
+            Self::N64 => "n64",
+            Self::SMS => "sms",
+            Self::GameGear => "gamegear",
+            Self::SG1000 => "sg1000",
+            Self::SC3000 => "sc3000",
+            Self::MegaDrive => "megadrive",
+            Self::PS1 => "ps1",
+            Self::ColecoVision => "colecovision",
+            Self::C64 => "c64",
+            Self::Chip8 => "chip8",
+            Self::GameAndWatch => "gameandwatch",
+        }
+    }
+
+    /// The system with a [`name`](Self::name), an [`id`](Self::id) or another
+    /// common name, in any case and with or without spaces.
+    pub fn from_name(name: &str) -> Option<Self> {
+        let id: String = name
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        Some(match id.as_str() {
+            "gb" => Self::GameBoy,
+            "gameboyadvance" => Self::GBA,
+            "atari" => Self::Atari2600,
+            "atari52" => Self::Atari5200,
+            "gg" => Self::GameGear,
+            "genesis" | "md" | "gen" => Self::MegaDrive,
+            "commodore64" => Self::C64,
+            "gamewatch" | "gw" => Self::GameAndWatch,
+            id => return Self::ALL.into_iter().find(|system| system.id() == id),
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -509,7 +601,7 @@ fn is_ps1_disc_image(data: &[u8]) -> bool {
     false
 }
 
-/// Public check if data appears to be a PS1 BIOS (for use by main.rs)
+/// Public check if data appears to be a PS1 BIOS
 pub fn is_ps1_bios_file(data: &[u8]) -> bool {
     is_ps1_bios(data)
 }

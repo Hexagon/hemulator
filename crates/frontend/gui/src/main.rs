@@ -7,6 +7,7 @@ mod frame_pacing;
 mod hemu_project;
 pub mod input;
 pub mod input_mapper;
+mod loader;
 mod project;
 pub mod rom_detect; // Made public so egui_ui can use rom_detect::SystemType (ROM type metadata for the UI)
 mod save_state;
@@ -20,9 +21,7 @@ pub mod window_backend;
 use egui_ui::EguiApp;
 use emu_core::{types::Frame, System};
 use rodio::DeviceSinkBuilder;
-use rom_detect::{
-    detect_rom_type_with_extension, is_ps1_bios_file, pc_disk_mount_target, SystemType,
-};
+use rom_detect::SystemType;
 use save_state::GameSaves;
 use settings::Settings;
 use std::borrow::Cow;
@@ -1073,57 +1072,13 @@ impl EmulatorSystem {
         }
     }
 
-    fn system_name(&self) -> &str {
-        match self {
-            EmulatorSystem::NES(_) => "nes",
-            EmulatorSystem::GameBoy(_) => "gameboy",
-            EmulatorSystem::GBA(_) => "gba",
-            EmulatorSystem::Atari2600(_) => "atari2600",
-            EmulatorSystem::PC(_) => "pc",
-            EmulatorSystem::SNES(_) => "snes",
-            EmulatorSystem::N64(_) => "n64",
-            EmulatorSystem::SMS(sys) => {
-                if sys.is_game_gear() {
-                    "gamegear"
-                } else {
-                    "sms"
-                }
-            }
-            EmulatorSystem::Chip8(_) => "chip8",
-            EmulatorSystem::ColecoVision(_) => "colecovision",
-            EmulatorSystem::SG1000(sys) => match sys.model() {
-                emu_sg1000::Model::Sg1000 => "sg1000",
-                emu_sg1000::Model::Sc3000 => "sc3000",
-            },
-            EmulatorSystem::PS1(_) => "ps1",
-            EmulatorSystem::GameAndWatch(_) => "gameandwatch",
-            EmulatorSystem::Atari5200(_) => "atari5200",
-            EmulatorSystem::MegaDrive(_) => "megadrive",
-            EmulatorSystem::C64(_) => "c64",
-        }
+    fn system_name(&self) -> &'static str {
+        self.system_type().id()
     }
 
-    /// Name for the user, one of [`SYSTEM_NAMES`]
+    /// Name for the user
     fn display_name(&self) -> &'static str {
-        match self {
-            EmulatorSystem::NES(_) => "NES",
-            EmulatorSystem::GameBoy(_) => "Game Boy",
-            EmulatorSystem::GBA(_) => "GBA",
-            EmulatorSystem::Atari2600(_) => "Atari 2600",
-            EmulatorSystem::PC(_) => "PC",
-            EmulatorSystem::SNES(_) => "SNES",
-            EmulatorSystem::N64(_) => "N64",
-            EmulatorSystem::SMS(sys) if sys.is_game_gear() => "Game Gear",
-            EmulatorSystem::SMS(_) => "SMS",
-            EmulatorSystem::Chip8(_) => "CHIP-8",
-            EmulatorSystem::ColecoVision(_) => "ColecoVision",
-            EmulatorSystem::SG1000(sys) => sg1000_name(sys.model()),
-            EmulatorSystem::PS1(_) => "PS1",
-            EmulatorSystem::GameAndWatch(_) => "Game & Watch",
-            EmulatorSystem::Atari5200(_) => "Atari 5200",
-            EmulatorSystem::MegaDrive(_) => "Mega Drive",
-            EmulatorSystem::C64(_) => "C64",
-        }
+        self.system_type().name()
     }
 
     /// Get the SystemType for ROM detection hints
@@ -1502,22 +1457,6 @@ fn apply_c64_input(
     }
 }
 
-/// Model and name for a detected SG-1000 or SC-3000 cartridge
-fn sg1000_model(kind: SystemType) -> (emu_sg1000::Model, &'static str) {
-    let model = match kind {
-        SystemType::SC3000 => emu_sg1000::Model::Sc3000,
-        _ => emu_sg1000::Model::Sg1000,
-    };
-    (model, sg1000_name(model))
-}
-
-fn sg1000_name(model: emu_sg1000::Model) -> &'static str {
-    match model {
-        emu_sg1000::Model::Sg1000 => "SG-1000",
-        emu_sg1000::Model::Sc3000 => "SC-3000",
-    }
-}
-
 /// Get CHIP-8 controller state from current keyboard state (16-bit for 16-key hexadecimal keypad)
 ///
 /// CHIP-8 has a 16-key hexadecimal keypad (0x0-0xF):
@@ -1597,74 +1536,54 @@ fn get_chip8_controller_state(window: &dyn WindowBackend) -> u16 {
     state
 }
 
-/// Every system by [`EmulatorSystem::display_name`]
-#[cfg(test)]
-const SYSTEM_NAMES: [&str; 18] = [
-    "NES",
-    "Game Boy",
-    "GBA",
-    "Atari 2600",
-    "PC",
-    "SNES",
-    "N64",
-    "SMS",
-    "Game Gear",
-    "CHIP-8",
-    "ColecoVision",
-    "SG-1000",
-    "SC-3000",
-    "PS1",
-    "Game & Watch",
-    "Atari 5200",
-    "Mega Drive",
-    "C64",
-];
+/// Names of the systems for `--system`
+fn system_ids() -> String {
+    SystemType::ALL.map(SystemType::id).join(", ")
+}
 
-/// Create a system without media. `name` is its name in the menus or in a
-/// project file, in any case and with or without spaces.
+/// Create a system without media.
 fn create_system(
-    name: &str,
+    system: SystemType,
     settings: &Settings,
     gl: Option<glow::Context>,
-) -> Result<EmulatorSystem, String> {
-    let id: String = name
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    Ok(match id.as_str() {
-        "nes" => EmulatorSystem::NES(Box::new(create_nes_system(&settings.video_backend, gl))),
-        "gameboy" | "gb" => EmulatorSystem::GameBoy(Box::new(emu_gb::GbSystem::new())),
-        "gba" => EmulatorSystem::GBA(Box::new(hemu_gba::GbaSystem::new())),
-        "atari2600" => EmulatorSystem::Atari2600(Box::new(create_atari2600_system(settings))),
-        "pc" => EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new())),
-        "snes" => EmulatorSystem::SNES(Box::new(emu_snes::SnesSystem::new())),
-        "n64" => EmulatorSystem::N64(Box::new(
-            create_n64_system(gl, settings)
-                .map_err(|e| format!("Failed to create N64 system: {e}"))?,
-        )),
-        "sms" => EmulatorSystem::SMS(Box::new(emu_sms::SmsSystem::new())),
-        "gamegear" | "gg" => EmulatorSystem::SMS(Box::new(emu_sms::SmsSystem::new_game_gear())),
-        "chip8" => EmulatorSystem::Chip8(Box::new(emu_chip8::Chip8System::new())),
-        "colecovision" => {
+) -> EmulatorSystem {
+    use emu_sg1000::{Model, Sg1000System};
+    match system {
+        SystemType::NES => {
+            EmulatorSystem::NES(Box::new(create_nes_system(&settings.video_backend, gl)))
+        }
+        SystemType::GameBoy => EmulatorSystem::GameBoy(Box::new(emu_gb::GbSystem::new())),
+        SystemType::GBA => EmulatorSystem::GBA(Box::new(hemu_gba::GbaSystem::new())),
+        SystemType::Atari2600 => {
+            EmulatorSystem::Atari2600(Box::new(create_atari2600_system(settings)))
+        }
+        SystemType::PC => EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new())),
+        SystemType::SNES => EmulatorSystem::SNES(Box::new(emu_snes::SnesSystem::new())),
+        SystemType::N64 => EmulatorSystem::N64(Box::new(create_n64_system(settings))),
+        SystemType::SMS => EmulatorSystem::SMS(Box::new(emu_sms::SmsSystem::new())),
+        SystemType::GameGear => EmulatorSystem::SMS(Box::new(emu_sms::SmsSystem::new_game_gear())),
+        SystemType::Chip8 => EmulatorSystem::Chip8(Box::new(emu_chip8::Chip8System::new())),
+        SystemType::ColecoVision => {
             EmulatorSystem::ColecoVision(Box::new(emu_colecovision::ColecoVisionSystem::new()))
         }
-        "sg1000" | "sc3000" => {
-            let model = match id.as_str() {
-                "sc3000" => emu_sg1000::Model::Sc3000,
-                _ => emu_sg1000::Model::Sg1000,
-            };
-            EmulatorSystem::SG1000(Box::new(emu_sg1000::Sg1000System::with_model(model)))
+        SystemType::SG1000 => {
+            EmulatorSystem::SG1000(Box::new(Sg1000System::with_model(Model::Sg1000)))
         }
-        "ps1" => EmulatorSystem::PS1(Box::new(emu_ps1::Ps1System::new())),
-        "gameandwatch" | "gamewatch" => {
+        SystemType::SC3000 => {
+            EmulatorSystem::SG1000(Box::new(Sg1000System::with_model(Model::Sc3000)))
+        }
+        SystemType::PS1 => EmulatorSystem::PS1(Box::new(emu_ps1::Ps1System::new())),
+        SystemType::GameAndWatch => {
             EmulatorSystem::GameAndWatch(Box::new(emu_gameandwatch::GameAndWatchSystem::new()))
         }
-        "atari5200" => EmulatorSystem::Atari5200(Box::new(create_atari5200_system(settings))),
-        "megadrive" => EmulatorSystem::MegaDrive(Box::new(create_megadrive_system(settings))),
-        "c64" => EmulatorSystem::C64(Box::new(create_c64_system(settings))),
-        _ => return Err(format!("Unknown system: {name}")),
-    })
+        SystemType::Atari5200 => {
+            EmulatorSystem::Atari5200(Box::new(create_atari5200_system(settings)))
+        }
+        SystemType::MegaDrive => {
+            EmulatorSystem::MegaDrive(Box::new(create_megadrive_system(settings)))
+        }
+        SystemType::C64 => EmulatorSystem::C64(Box::new(create_c64_system(settings))),
+    }
 }
 
 /// Ask for a file and save the running system as a project. `window` is the
@@ -1887,9 +1806,7 @@ impl CliArgs {
                     if let Some(system) = arg_iter.next() {
                         args.system = Some(system);
                     } else {
-                        eprintln!(
-                            "Error: --system requires a value (pc, nes, gb, gba, atari2600, atari5200, snes, n64)."
-                        );
+                        eprintln!("Error: --system requires a value ({}).", system_ids());
                         std::process::exit(1);
                     }
                 }
@@ -2146,9 +2063,8 @@ impl CliArgs {
         eprintln!(
             "  --no-gui                 Run in a plain SDL2 window without the egui overlay (faster startup, minimal UI)"
         );
-        eprintln!(
-            "  -S, --system <SYSTEM>    Start clean system (pc, nes, gb, gba, atari2600, atari5200, sms, gg, snes, n64)"
-        );
+        eprintln!("  -S, --system <SYSTEM>    Start this system, with the file if there is one:");
+        eprintln!("                           {}", system_ids());
         eprintln!("  --bios <file>            Load BIOS file (for PS1, ColecoVision, SMS, PC)");
         eprintln!("  --slot1 <file>           Load file into slot 1 (BIOS for PC)");
         eprintln!("  --slot2 <file>           Load file into slot 2 (Floppy A for PC)");
@@ -2304,11 +2220,8 @@ fn create_nes_system(
 }
 
 /// Create an N64 system. The RDP is emulated in software and renders into
-/// RDRAM, so no GL context is needed (the parameter is kept for callers).
-fn create_n64_system(
-    _gl_context: Option<glow::Context>,
-    settings: &Settings,
-) -> Result<emu_n64::N64System, String> {
+/// RDRAM, so no GL context is needed.
+fn create_n64_system(settings: &Settings) -> emu_n64::N64System {
     let mut system = emu_n64::N64System::new();
 
     // Apply system-specific settings from config.json "extra" field
@@ -2318,7 +2231,7 @@ fn create_n64_system(
             system.set_frame_cycles(cycles as u32);
         }
     }
-    Ok(system)
+    system
 }
 
 /// Create an Atari 2600 system
@@ -2336,128 +2249,6 @@ fn create_megadrive_system(_settings: &Settings) -> emu_megadrive::MegaDriveSyst
 
 fn create_c64_system(_settings: &Settings) -> emu_c64::C64System {
     emu_c64::C64System::new()
-}
-
-/// Helper function to load BIOS from CLI argument or auto-search in ROM directory
-/// Returns (bios_data, bios_path) if found, None otherwise
-/// Create a PS1 system for a game file: find a BIOS (CLI path or next to the
-/// game), then side-load a PS-X EXE or put a disc image in the drive. Disc
-/// images are opened by path so CUE sheets can find their BIN files.
-/// Returns the system, the BIOS path if one was loaded and a status message.
-fn build_ps1_system(
-    data: &[u8],
-    path: &str,
-    cli_bios_path: Option<&String>,
-) -> (emu_ps1::Ps1System, Option<String>, String) {
-    let mut ps1_sys = emu_ps1::Ps1System::new();
-    let bios_candidates = [
-        "scph1001.bin",
-        "scph5501.bin",
-        "scph5500.bin",
-        "scph5502.bin",
-        "scph7001.bin",
-        "scph7502.bin",
-        "ps1.bin",
-        "psx.bin",
-        "bios.bin",
-        "bios.rom",
-    ];
-    let bios_path = load_bios(
-        cli_bios_path,
-        Some(path),
-        &bios_candidates,
-        Some(512 * 1024), // PS1 BIOS must be 512KB
-    )
-    .and_then(
-        |(bios_data, bios_path)| match ps1_sys.mount("bios", &bios_data) {
-            Ok(()) => Some(bios_path),
-            Err(e) => {
-                eprintln!("Failed to mount PS1 BIOS: {}", e);
-                None
-            }
-        },
-    );
-    if bios_path.is_none() {
-        eprintln!("Warning: PS1 BIOS not found. System will not boot properly.");
-        eprintln!("  Use --bios <file> or place a 512KB BIOS in the ROM directory");
-    }
-
-    let is_exe = data.len() >= 8 && &data[0..8] == b"PS-X EXE";
-    let result = if is_exe {
-        ps1_sys.mount("disc", data).map_err(|e| e.to_string())
-    } else {
-        ps1_sys
-            .insert_disc_path(std::path::Path::new(path))
-            .map_err(|e| e.to_string())
-    };
-    let what = if is_exe { "PS-X EXE" } else { "PS1 disc" };
-    let status = match (&result, bios_path.is_some()) {
-        (Err(e), _) => {
-            eprintln!("Failed to load {}: {}", what, e);
-            format!("Failed to load {}: {}", what, e)
-        }
-        (Ok(()), true) => format!("{} loaded", what),
-        (Ok(()), false) => format!("{} loaded (BIOS missing - will not boot)", what),
-    };
-    (ps1_sys, bios_path, status)
-}
-
-fn load_bios(
-    cli_bios_path: Option<&String>,
-    rom_path_for_search: Option<&str>,
-    bios_filenames: &[&str],
-    expected_size: Option<usize>,
-) -> Option<(Vec<u8>, String)> {
-    // First, try CLI-provided BIOS path
-    if let Some(bios_path) = cli_bios_path {
-        match std::fs::read(bios_path) {
-            Ok(bios_data) => {
-                // Verify size if specified
-                if let Some(size) = expected_size {
-                    if bios_data.len() != size {
-                        eprintln!(
-                            "Warning: BIOS file {} has unexpected size {} (expected {})",
-                            bios_path,
-                            bios_data.len(),
-                            size
-                        );
-                        return None;
-                    }
-                }
-                println!("Loaded BIOS from: {}", bios_path);
-                return Some((bios_data, bios_path.clone()));
-            }
-            Err(e) => {
-                eprintln!("Error loading BIOS from {}: {}", bios_path, e);
-                return None;
-            }
-        }
-    }
-
-    // If no CLI path provided, try auto-search in ROM directory
-    if let Some(rom_path) = rom_path_for_search {
-        if let Ok(rom_path_abs) = std::path::Path::new(rom_path).canonicalize() {
-            if let Some(parent_dir) = rom_path_abs.parent() {
-                for candidate in bios_filenames {
-                    let bios_path = parent_dir.join(candidate);
-                    if bios_path.exists() {
-                        if let Ok(bios_data) = std::fs::read(&bios_path) {
-                            // Verify size if specified
-                            if let Some(size) = expected_size {
-                                if bios_data.len() != size {
-                                    continue; // Try next candidate
-                                }
-                            }
-                            println!("Auto-detected BIOS from: {}", bios_path.display());
-                            return Some((bios_data, bios_path.to_string_lossy().to_string()));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    None
 }
 
 /// Helper to update mount_info in tab_manager after mount/unmount operations
@@ -2888,6 +2679,8 @@ fn configure_system_ui(
     runtime_state: &RuntimeState,
 ) {
     *rom_loaded = true;
+    // The last picture of the previous system
+    egui_app.emulator_texture = None;
     egui_app.property_pane.reset_choices();
     egui_app.property_pane.system_name = system_name.to_string();
     egui_app.property_pane.rendering_backend = sys.get_current_renderer_name();
@@ -3429,513 +3222,37 @@ fn main() {
     // Create runtime state for tracking current project and mounts
     let mut runtime_state = RuntimeState::new();
 
-    // Determine what to load based on CLI args
-    let rom_path = cli_args.rom_path.as_ref().cloned();
-
     let mut sys: EmulatorSystem = EmulatorSystem::NES(Box::default());
     let mut rom_hash: Option<String> = None;
     let mut rom_loaded = false;
     let mut status_message = String::new();
-    // Deferred N64 ROM loading: N64 requires GL context, which is only available
-    // after the event loop starts. Store ROM data + path here for deferred creation.
-    let mut pending_n64_rom: Option<(Vec<u8>, String)> = None;
 
-    // Initialize system based on --system parameter if specified
-    if let Some(ref system_name) = cli_args.system {
-        match system_name.to_lowercase().as_str() {
-            "nes" => {
-                sys = EmulatorSystem::NES(Box::default());
-                rom_loaded = true; // Mark system as loaded even without ROM
-                status_message = "Clean NES system started".to_string();
-                println!("Started clean NES system");
-
-                // If a file is provided with --system nes, load it directly
-                if let Some(ref p) = rom_path {
-                    if !p.to_lowercase().ends_with(".hemu") {
-                        match std::fs::read(p) {
-                            Ok(data) => {
-                                rom_hash = Some(GameSaves::rom_hash(&data));
-                                if let EmulatorSystem::NES(nes_sys) = &mut sys {
-                                    if let Err(e) = nes_sys.mount("Cartridge", &data) {
-                                        eprintln!("Failed to load NES ROM: {}", e);
-                                        status_message = format!("Error: {}", e);
-                                        rom_hash = None;
-                                    } else {
-                                        rom_loaded = true;
-                                        runtime_state.set_mount("Cartridge".to_string(), p.clone());
-                                        if let Err(e) = settings.save() {
-                                            eprintln!("Warning: Failed to save settings: {}", e);
-                                        }
-                                        status_message = "NES ROM loaded".to_string();
-                                        println!("Loaded NES ROM: {}", p);
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!("Failed to read file: {}", e);
-                            }
-                        }
-                    }
-                }
-            }
-            "gb" | "gameboy" => {
-                sys = EmulatorSystem::GameBoy(Box::new(emu_gb::GbSystem::new()));
-                rom_loaded = true; // Mark system as loaded even without ROM
-                status_message = "Clean Game Boy system started".to_string();
-                println!("Started clean Game Boy system");
-
-                // If a file is provided with --system gb, load it directly
-                if let Some(ref p) = rom_path {
-                    if !p.to_lowercase().ends_with(".hemu") {
-                        match std::fs::read(p) {
-                            Ok(data) => {
-                                rom_hash = Some(GameSaves::rom_hash(&data));
-                                if let EmulatorSystem::GameBoy(gb_sys) = &mut sys {
-                                    if let Err(e) = gb_sys.mount("Cartridge", &data) {
-                                        eprintln!("Failed to load Game Boy ROM: {}", e);
-                                        status_message = format!("Error: {}", e);
-                                        rom_hash = None;
-                                    } else {
-                                        rom_loaded = true;
-                                        runtime_state.set_mount("Cartridge".to_string(), p.clone());
-                                        if let Err(e) = settings.save() {
-                                            eprintln!("Warning: Failed to save settings: {}", e);
-                                        }
-                                        status_message = "Game Boy ROM loaded".to_string();
-                                        println!("Loaded Game Boy ROM: {}", p);
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!("Failed to read file: {}", e);
-                            }
-                        }
-                    }
-                }
-            }
-            "gba" | "gameboyadvance" => {
-                sys = EmulatorSystem::GBA(Box::new(hemu_gba::GbaSystem::new()));
-                rom_loaded = true; // Mark system as loaded even without ROM
-                status_message = "Clean GBA system started".to_string();
-                println!("Started clean GBA system");
-
-                // If a file is provided with --system gba, load it directly
-                if let Some(ref p) = rom_path {
-                    if !p.to_lowercase().ends_with(".hemu") {
-                        match std::fs::read(p) {
-                            Ok(data) => {
-                                rom_hash = Some(GameSaves::rom_hash(&data));
-                                if let EmulatorSystem::GBA(gba_sys) = &mut sys {
-                                    if let Err(e) = gba_sys.mount("Cartridge", &data) {
-                                        eprintln!("Failed to load GBA ROM: {}", e);
-                                        status_message = format!("Error: {}", e);
-                                        rom_hash = None;
-                                    } else {
-                                        rom_loaded = true;
-                                        runtime_state.set_mount("Cartridge".to_string(), p.clone());
-                                        if let Err(e) = settings.save() {
-                                            eprintln!("Warning: Failed to save settings: {}", e);
-                                        }
-                                        status_message = "GBA ROM loaded".to_string();
-                                        println!("Loaded GBA ROM: {}", p);
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!("Failed to read file: {}", e);
-                            }
-                        }
-                    }
-                }
-            }
-            "atari2600" | "atari" => {
-                sys = EmulatorSystem::Atari2600(Box::new(create_atari2600_system(&settings)));
-                rom_loaded = true; // Mark system as loaded even without ROM
-                status_message = "Clean Atari 2600 system started".to_string();
-                println!("Started clean Atari 2600 system");
-
-                // If a file is provided with --system atari2600, load it directly
-                if let Some(ref p) = rom_path {
-                    if !p.to_lowercase().ends_with(".hemu") {
-                        match std::fs::read(p) {
-                            Ok(data) => {
-                                rom_hash = Some(GameSaves::rom_hash(&data));
-                                if let EmulatorSystem::Atari2600(atari_sys) = &mut sys {
-                                    if let Err(e) = atari_sys.mount("Cartridge", &data) {
-                                        eprintln!("Failed to load Atari 2600 ROM: {}", e);
-                                        status_message = format!("Error: {}", e);
-                                        rom_hash = None;
-                                    } else {
-                                        rom_loaded = true;
-                                        runtime_state.set_mount("Cartridge".to_string(), p.clone());
-                                        if let Err(e) = settings.save() {
-                                            eprintln!("Warning: Failed to save settings: {}", e);
-                                        }
-                                        status_message = "Atari 2600 ROM loaded".to_string();
-                                        println!("Loaded Atari 2600 ROM: {}", p);
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!("Failed to read file: {}", e);
-                            }
-                        }
-                    }
-                }
-            }
-            "atari5200" | "atari52" => {
-                sys = EmulatorSystem::Atari5200(Box::new(create_atari5200_system(&settings)));
-                rom_loaded = true;
-                status_message = "Clean Atari 5200 system started".to_string();
-                println!("Started clean Atari 5200 system");
-
-                if let Some(ref p) = rom_path {
-                    if !p.to_lowercase().ends_with(".hemu") {
-                        match std::fs::read(p) {
-                            Ok(data) => {
-                                rom_hash = Some(GameSaves::rom_hash(&data));
-                                if let EmulatorSystem::Atari5200(atari_sys) = &mut sys {
-                                    if let Err(e) = atari_sys.mount("Cartridge", &data) {
-                                        eprintln!("Failed to load Atari 5200 ROM: {}", e);
-                                        status_message = format!("Error: {}", e);
-                                        rom_hash = None;
-                                    } else {
-                                        rom_loaded = true;
-                                        runtime_state.set_mount("Cartridge".to_string(), p.clone());
-                                        if let Err(e) = settings.save() {
-                                            eprintln!("Warning: Failed to save settings: {}", e);
-                                        }
-                                        status_message = "Atari 5200 ROM loaded".to_string();
-                                        println!("Loaded Atari 5200 ROM: {}", p);
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!("Failed to read file: {}", e);
-                            }
-                        }
-                    }
-                }
-            }
-            "sg1000" | "sc3000" => {
-                let (model, name) = sg1000_model(if system_name.eq_ignore_ascii_case("sc3000") {
-                    SystemType::SC3000
-                } else {
-                    SystemType::SG1000
-                });
-                let mut sg1000_sys = emu_sg1000::Sg1000System::with_model(model);
-                rom_loaded = true;
-                status_message = format!("Clean {} system started", name);
-
-                if let Some(p) = rom_path
-                    .as_ref()
-                    .filter(|p| !p.to_lowercase().ends_with(".hemu"))
-                {
-                    let mounted = std::fs::read(p)
-                        .map_err(|e| e.to_string())
-                        .and_then(|data| {
-                            sg1000_sys
-                                .mount("Cartridge", &data)
-                                .map_err(|e| e.to_string())?;
-                            Ok(GameSaves::rom_hash(&data))
-                        });
-                    match mounted {
-                        Ok(hash) => {
-                            rom_hash = Some(hash);
-                            runtime_state.set_mount("Cartridge".to_string(), p.clone());
-                            status_message = format!("{} cartridge loaded", name);
-                        }
-                        Err(e) => {
-                            eprintln!("Failed to load {} ROM: {}", name, e);
-                            status_message = format!("Error: {}", e);
-                        }
-                    }
-                }
-                println!("{}", status_message);
-                sys = EmulatorSystem::SG1000(Box::new(sg1000_sys));
-            }
-            "megadrive" | "genesis" | "md" | "gen" => {
-                sys = EmulatorSystem::MegaDrive(Box::new(create_megadrive_system(&settings)));
-                rom_loaded = true;
-                status_message = "Clean Mega Drive system started".to_string();
-                println!("Started clean Mega Drive system");
-
-                if let Some(ref p) = rom_path {
-                    if !p.to_lowercase().ends_with(".hemu") {
-                        match std::fs::read(p) {
-                            Ok(data) => {
-                                rom_hash = Some(GameSaves::rom_hash(&data));
-                                if let EmulatorSystem::MegaDrive(md_sys) = &mut sys {
-                                    if let Err(e) = md_sys.mount("cartridge", &data) {
-                                        eprintln!("Failed to load Mega Drive ROM: {}", e);
-                                        status_message = format!("Error: {}", e);
-                                        rom_hash = None;
-                                    } else {
-                                        status_message = "Mega Drive ROM loaded".to_string();
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!("Failed to read file: {}", e);
-                            }
-                        }
-                    }
-                }
-            }
-            "c64" | "commodore64" => {
-                sys = EmulatorSystem::C64(Box::new(create_c64_system(&settings)));
-                rom_loaded = true;
-                status_message = "Clean C64 system started".to_string();
-                println!("Started clean C64 system");
-
-                if let Some(p) = rom_path
-                    .as_ref()
-                    .filter(|p| !p.to_lowercase().ends_with(".hemu"))
-                {
-                    let bios = cli_args.bios_path.as_deref();
-                    let loaded = std::fs::read(p).map_err(|e| e.to_string());
-                    match loaded.and_then(|data| {
-                        rom_hash = Some(GameSaves::rom_hash(&data));
-                        c64::load(&data, p, bios, None)
-                    }) {
-                        Ok(loaded) => {
-                            for (id, path) in loaded.mounts {
-                                runtime_state.set_mount(id, path);
-                            }
-                            println!("{}", loaded.message);
-                            status_message = loaded.message;
-                            sys = EmulatorSystem::C64(Box::new(loaded.system));
-                        }
-                        Err(e) => {
-                            eprintln!("Failed to load {}: {}", p, e);
-                            status_message = format!("Error: {}", e);
-                            rom_hash = None;
-                        }
-                    }
-                }
-            }
-            "pc" => {
-                sys = EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new()));
-                rom_loaded = true; // Mark system as loaded even without ROM
-                status_message = "Clean PC system started".to_string();
-                println!("Started clean PC system");
-
-                // If a file is provided with --system pc, mount it to FloppyB
-                if let Some(ref p) = rom_path {
-                    if !p.to_lowercase().ends_with(".hemu") {
-                        match std::fs::read(p) {
-                            Ok(data) => {
-                                if let EmulatorSystem::PC(pc_sys) = &mut sys {
-                                    if let Err(e) = pc_sys.mount("FloppyB", &data) {
-                                        eprintln!("Failed to mount file to FloppyB: {}", e);
-                                        status_message = format!("Error: {}", e);
-                                    } else {
-                                        rom_loaded = true;
-                                        runtime_state.set_mount("FloppyB".to_string(), p.clone());
-                                        if let Err(e) = settings.save() {
-                                            eprintln!("Warning: Failed to save settings: {}", e);
-                                        }
-                                        status_message = format!("File loaded to FloppyB: {}", p);
-                                        println!("Mounted file to FloppyB: {}", p);
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!("Failed to read file: {}", e);
-                            }
-                        }
-                    }
-                }
-            }
-            "snes" => {
-                sys = EmulatorSystem::SNES(Box::new(emu_snes::SnesSystem::new()));
-                rom_loaded = true; // Mark system as loaded even without ROM
-                status_message = "Clean SNES system started".to_string();
-                println!("Started clean SNES system");
-
-                // If a file is provided with --system snes, load it directly
-                if let Some(ref p) = rom_path {
-                    if !p.to_lowercase().ends_with(".hemu") {
-                        match std::fs::read(p) {
-                            Ok(data) => {
-                                rom_hash = Some(GameSaves::rom_hash(&data));
-                                if let EmulatorSystem::SNES(snes_sys) = &mut sys {
-                                    if let Err(e) = snes_sys.mount("Cartridge", &data) {
-                                        eprintln!("Failed to load SNES ROM: {}", e);
-                                        status_message = format!("Error: {}", e);
-                                        rom_hash = None;
-                                    } else {
-                                        rom_loaded = true;
-                                        runtime_state.set_mount("Cartridge".to_string(), p.clone());
-                                        if let Err(e) = settings.save() {
-                                            eprintln!("Warning: Failed to save settings: {}", e);
-                                        }
-                                        status_message = "SNES ROM loaded".to_string();
-                                        println!("Loaded SNES ROM: {}", p);
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!("Failed to read file: {}", e);
-                            }
-                        }
-                    }
-                }
-            }
-            "n64" => {
-                // N64 requires a real GL context for its renderer, which isn't
-                // available until the event loop starts. Defer creation.
-                status_message = "N64 system (pending GL init)".to_string();
-                println!("N64 system will be created when GL context is available");
-
-                // If a file is provided with --system n64, store it for deferred loading
-                if let Some(ref p) = rom_path {
-                    if !p.to_lowercase().ends_with(".hemu") {
-                        match std::fs::read(p) {
-                            Ok(data) => {
-                                pending_n64_rom = Some((data, p.clone()));
-                            }
-                            Err(e) => {
-                                eprintln!("Failed to read file: {}", e);
-                            }
-                        }
-                    }
-                } else {
-                    // --system n64 with no ROM: still defer creation
-                    pending_n64_rom = Some((vec![], String::new()));
-                }
-            }
-            "gameandwatch" | "gw" => {
-                sys = EmulatorSystem::GameAndWatch(Box::new(
-                    emu_gameandwatch::GameAndWatchSystem::new(),
-                ));
-                rom_loaded = true;
-                status_message = "Clean Game & Watch system started".to_string();
-                println!("Started clean Game & Watch system");
-
-                if let Some(ref p) = rom_path {
-                    if !p.to_lowercase().ends_with(".hemu") {
-                        match std::fs::read(p) {
-                            Ok(data) => {
-                                rom_hash = Some(GameSaves::rom_hash(&data));
-                                if let EmulatorSystem::GameAndWatch(gw_sys) = &mut sys {
-                                    if let Err(e) = gw_sys.mount("Program", &data) {
-                                        eprintln!("Failed to load Game & Watch ROM: {}", e);
-                                        status_message = format!("Error: {}", e);
-                                        rom_hash = None;
-                                    } else {
-                                        rom_loaded = true;
-                                        runtime_state.set_mount("Program".to_string(), p.clone());
-                                        if let Err(e) = settings.save() {
-                                            eprintln!("Warning: Failed to save settings: {}", e);
-                                        }
-                                        status_message = "Game & Watch ROM loaded".to_string();
-                                        println!("Loaded Game & Watch ROM: {}", p);
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!("Failed to read file: {}", e);
-                            }
-                        }
-                    }
-                }
-            }
-            "sms" => {
-                sys = EmulatorSystem::SMS(Box::new(emu_sms::SmsSystem::new()));
-                rom_loaded = true;
-                status_message = "Clean SMS system started".to_string();
-                println!("Started clean SMS system");
-
-                if let Some(ref p) = rom_path {
-                    if !p.to_lowercase().ends_with(".hemu") {
-                        match std::fs::read(p) {
-                            Ok(data) => {
-                                rom_hash = Some(GameSaves::rom_hash(&data));
-                                if let EmulatorSystem::SMS(sms_sys) = &mut sys {
-                                    if let Err(e) = sms_sys.mount("cartridge", &data) {
-                                        eprintln!("Failed to load SMS ROM: {}", e);
-                                        status_message = format!("Error: {}", e);
-                                        rom_hash = None;
-                                    } else {
-                                        rom_loaded = true;
-                                        runtime_state.set_mount("cartridge".to_string(), p.clone());
-                                        if let Err(e) = settings.save() {
-                                            eprintln!("Warning: Failed to save settings: {}", e);
-                                        }
-                                        status_message = "SMS ROM loaded".to_string();
-                                        println!("Loaded SMS ROM: {}", p);
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!("Failed to read file: {}", e);
-                            }
-                        }
-                    }
-                }
-            }
-            "gg" | "gamegear" => {
-                sys = EmulatorSystem::SMS(Box::new(emu_sms::SmsSystem::new_game_gear()));
-                rom_loaded = true;
-                status_message = "Clean Game Gear system started".to_string();
-                println!("Started clean Game Gear system");
-
-                if let Some(ref p) = rom_path {
-                    if !p.to_lowercase().ends_with(".hemu") {
-                        match std::fs::read(p) {
-                            Ok(data) => {
-                                rom_hash = Some(GameSaves::rom_hash(&data));
-                                if let EmulatorSystem::SMS(gg_sys) = &mut sys {
-                                    if let Err(e) = gg_sys.mount("cartridge", &data) {
-                                        eprintln!("Failed to load Game Gear ROM: {}", e);
-                                        status_message = format!("Error: {}", e);
-                                        rom_hash = None;
-                                    } else {
-                                        rom_loaded = true;
-                                        runtime_state.set_mount("cartridge".to_string(), p.clone());
-                                        if let Err(e) = settings.save() {
-                                            eprintln!("Warning: Failed to save settings: {}", e);
-                                        }
-                                        status_message = "Game Gear ROM loaded".to_string();
-                                        println!("Loaded Game Gear ROM: {}", p);
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!("Failed to read file: {}", e);
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {
-                eprintln!("Error: Unknown system '{}'", system_name);
-                eprintln!("Valid systems: pc, nes, gb, gba, atari2600, atari5200, megadrive, sms, gg, snes, n64, gameandwatch");
-                std::process::exit(1);
-            }
-        }
-    } else {
-        // No --system specified, default to NES for now (will be replaced by file loading below)
-        sys = EmulatorSystem::NES(Box::default());
+    // The system the user asked for starts even without a game.
+    let system = cli_args.system.as_deref().map(|name| {
+        SystemType::from_name(name).unwrap_or_else(|| {
+            eprintln!("Error: Unknown system '{name}'");
+            eprintln!("Valid systems: {}", system_ids());
+            std::process::exit(1);
+        })
+    });
+    if let Some(system) = system {
+        sys = create_system(system, &settings, None);
+        rom_loaded = true;
+        status_message = format!("Clean {} system started", system.name());
+        println!("{status_message}");
     }
 
     let mut project_display = None;
     let mut project_problems = Vec::new();
 
-    // Try to load ROM/project file if path is available
-    // Check if it's a .hemu project file first (before reading as ROM)
-    // Skip if already loaded via --system
-    if let Some(p) = &rom_path {
-        if rom_loaded {
-            // Already loaded via --system, skip auto-detection
-        } else if p.to_lowercase().ends_with(".hemu") {
-            match project::open(Path::new(p), &settings, None) {
+    if let Some(path) = cli_args.rom_path.as_ref().map(PathBuf::from) {
+        if hemu_project::is_project(&path) {
+            match project::open(&path, &settings, None) {
                 Ok(opened) => {
                     for problem in &opened.problems {
                         eprintln!("{problem}");
                     }
-                    println!("Loaded project: {p}");
+                    println!("Loaded project: {}", path.display());
                     sys = opened.sys;
                     runtime_state = opened.runtime_state;
                     rom_hash = opened.rom_hash;
@@ -3956,457 +3273,29 @@ fn main() {
                 }
             }
         } else {
-            // Regular ROM file detection (not a .hemu file)
-            match std::fs::read(p) {
-                Ok(data) => {
-                    // Check file extension first for CHIP-8 (since it overlaps with PC COM files in size)
-                    let extension = std::path::Path::new(p)
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| e.to_lowercase());
-
-                    // Use extension-aware detection with preferred system hint
-                    // If --system was specified, use that as preferred system for ambiguous formats
-                    let preferred_system = if cli_args.system.is_some() && rom_loaded {
-                        Some(sys.system_type())
-                    } else {
-                        None
-                    };
-
-                    let system_type = detect_rom_type_with_extension(
-                        &data,
-                        extension.as_deref(),
-                        preferred_system,
-                    );
-
-                    match system_type {
-                        Ok(SystemType::NES) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut nes_sys = emu_nes::NesSystem::default();
-                            // Use the mount point system to load the cartridge
-                            if let Err(e) = nes_sys.mount("Cartridge", &data) {
-                                eprintln!("Failed to load NES ROM: {}", e);
-                                status_message = format!("Error: {}", e);
-                                rom_hash = None;
-                            } else {
-                                // Enable OpenGL renderer if requested (note: GL context not available at startup)
-                                // OpenGL can be enabled later when switching renderers
-                                rom_loaded = true;
-                                sys = EmulatorSystem::NES(Box::new(nes_sys));
-                                runtime_state.set_mount("Cartridge".to_string(), p.clone());
-                                if let Err(e) = settings.save() {
-                                    eprintln!("Warning: Failed to save settings: {}", e);
-                                }
-                                status_message = "NES ROM loaded".to_string();
-                                println!("Loaded NES ROM: {}", p);
-                            }
-                        }
-                        Ok(SystemType::Atari2600) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut a2600_sys = create_atari2600_system(&settings);
-                            if let Err(e) = a2600_sys.mount("Cartridge", &data) {
-                                eprintln!("Failed to load Atari 2600 ROM: {}", e);
-                                status_message = format!("Error: {}", e);
-                                rom_hash = None;
-                            } else {
-                                rom_loaded = true;
-                                sys = EmulatorSystem::Atari2600(Box::new(a2600_sys));
-                                runtime_state.set_mount("Cartridge".to_string(), p.clone());
-                                if let Err(e) = settings.save() {
-                                    eprintln!("Warning: Failed to save settings: {}", e);
-                                }
-                            }
-                        }
-                        Ok(SystemType::Atari5200) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut a5200_sys = create_atari5200_system(&settings);
-
-                            // Atari 5200 BIOS is optional - try CLI arg first, then auto-search
-                            let bios_candidates = [
-                                "5200.rom",
-                                "5200.bin",
-                                "ataribas.rom",
-                                "bios.rom",
-                                "bios.bin",
-                            ];
-
-                            let bios_result = load_bios(
-                                cli_args.bios_path.as_ref(),
-                                Some(p),
-                                &bios_candidates,
-                                None, // 5200 BIOS can be 2KB or 4KB
-                            );
-
-                            if let Some((bios_data, bios_path)) = bios_result {
-                                if a5200_sys.mount("BIOS", &bios_data).is_ok() {
-                                    runtime_state.set_mount("BIOS".to_string(), bios_path);
-                                } else {
-                                    eprintln!("Failed to mount Atari 5200 BIOS");
-                                }
-                            }
-
-                            if let Err(e) = a5200_sys.mount("Cartridge", &data) {
-                                eprintln!("Failed to load Atari 5200 ROM: {}", e);
-                                status_message = format!("Error: {}", e);
-                                rom_hash = None;
-                            } else {
-                                rom_loaded = true;
-                                sys = EmulatorSystem::Atari5200(Box::new(a5200_sys));
-                                runtime_state.set_mount("Cartridge".to_string(), p.clone());
-                                if let Err(e) = settings.save() {
-                                    eprintln!("Warning: Failed to save settings: {}", e);
-                                }
-                            }
-                        }
-                        Ok(SystemType::MegaDrive) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut md_sys = create_megadrive_system(&settings);
-                            if let Err(e) = md_sys.mount("cartridge", &data) {
-                                eprintln!("Failed to load Mega Drive ROM: {}", e);
-                                status_message = format!("Error: {}", e);
-                                rom_hash = None;
-                            } else {
-                                rom_loaded = true;
-                                sys = EmulatorSystem::MegaDrive(Box::new(md_sys));
-                                runtime_state.set_mount("cartridge".to_string(), p.clone());
-                                if let Err(e) = settings.save() {
-                                    eprintln!("Warning: Failed to save settings: {}", e);
-                                }
-                            }
-                        }
-                        Ok(SystemType::C64) => {
-                            let bios = cli_args.bios_path.as_deref();
-                            match c64::load(&data, p, bios, None) {
-                                Ok(loaded) => {
-                                    rom_hash = Some(GameSaves::rom_hash(&data));
-                                    rom_loaded = true;
-                                    for (id, path) in loaded.mounts {
-                                        runtime_state.set_mount(id, path);
-                                    }
-                                    println!("{}", loaded.message);
-                                    status_message = loaded.message;
-                                    sys = EmulatorSystem::C64(Box::new(loaded.system));
-                                    if let Err(e) = settings.save() {
-                                        eprintln!("Warning: Failed to save settings: {}", e);
-                                    }
-                                }
-                                Err(e) => {
-                                    eprintln!("Failed to load C64 file: {}", e);
-                                    status_message = format!("Error: {}", e);
-                                    rom_hash = None;
-                                }
-                            }
-                        }
-                        Ok(SystemType::GameBoy) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut gb_sys = emu_gb::GbSystem::new();
-                            if let Err(e) = gb_sys.mount("Cartridge", &data) {
-                                eprintln!("Failed to load Game Boy ROM: {}", e);
-                                status_message = format!("Error: {}", e);
-                                rom_hash = None;
-                            } else {
-                                rom_loaded = true;
-                                sys = EmulatorSystem::GameBoy(Box::new(gb_sys));
-                                runtime_state.set_mount("Cartridge".to_string(), p.clone());
-                                if let Err(e) = settings.save() {
-                                    eprintln!("Warning: Failed to save settings: {}", e);
-                                }
-                                status_message = "Game Boy ROM loaded".to_string();
-                                println!("Loaded Game Boy ROM: {}", p);
-                            }
-                        }
-                        Ok(SystemType::GBA) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut gba_sys = hemu_gba::GbaSystem::new();
-                            if let Err(e) = gba_sys.mount("Cartridge", &data) {
-                                eprintln!("Failed to load GBA ROM: {}", e);
-                                status_message = format!("Error: {}", e);
-                                rom_hash = None;
-                            } else {
-                                rom_loaded = true;
-                                sys = EmulatorSystem::GBA(Box::new(gba_sys));
-                                runtime_state.set_mount("Cartridge".to_string(), p.clone());
-                                if let Err(e) = settings.save() {
-                                    eprintln!("Warning: Failed to save settings: {}", e);
-                                }
-                                status_message = "GBA ROM loaded".to_string();
-                                println!("Loaded GBA ROM: {}", p);
-                            }
-                        }
-                        Ok(SystemType::PC) => {
-                            rom_hash = None; // PC systems don't use ROM hash
-                            let mut pc_sys = emu_pc::PcSystem::new();
-
-                            // Determine the correct mount point for .img/.ima disk images;
-                            // other PC files (.com/.exe) simply start a bare system.
-                            let ext_str = extension.as_deref().unwrap_or("");
-                            let (mount_id, msg) = pc_disk_mount_target(ext_str, data.len());
-                            if mount_id.is_empty() {
-                                status_message = msg.to_string();
-                                if !matches!(ext_str, "img" | "ima") {
-                                    println!(
-                                        "Initialized PC system. Mount disk images to proceed."
-                                    );
-                                }
-                            } else if let Err(e) = pc_sys.mount(mount_id, &data) {
-                                eprintln!("Failed to mount {}: {}", mount_id, e);
-                                status_message = format!("Error: {}", e);
-                            } else {
-                                runtime_state.set_mount(mount_id.to_string(), p.clone());
-                                status_message = format!("{}: {}", msg, p);
-                                println!("Mounted {}: {}", mount_id, p);
-                            }
-
-                            sys = EmulatorSystem::PC(Box::new(pc_sys));
-                            rom_loaded = true; // Mark as loaded so slot-args block reuses this system
-                            if let Err(e) = settings.save() {
-                                eprintln!("Warning: Failed to save settings: {}", e);
-                            }
-                        }
-                        Ok(SystemType::SNES) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut snes_sys = emu_snes::SnesSystem::new();
-                            if let Err(e) = snes_sys.mount("Cartridge", &data) {
-                                eprintln!("Failed to load SNES ROM: {}", e);
-                                status_message = format!("Error: {}", e);
-                                rom_hash = None;
-                            } else {
-                                rom_loaded = true;
-                                sys = EmulatorSystem::SNES(Box::new(snes_sys));
-                                runtime_state.set_mount("Cartridge".to_string(), p.clone());
-                                if let Err(e) = settings.save() {
-                                    eprintln!("Warning: Failed to save settings: {}", e);
-                                }
-                                status_message = "SNES ROM loaded".to_string();
-                                println!("Loaded SNES ROM: {}", p);
-                            }
-                        }
-                        Ok(SystemType::N64) => {
-                            // N64 requires GL context — defer creation to event loop
-                            pending_n64_rom = Some((data.clone(), p.clone()));
-                            status_message = "N64 ROM detected (pending GL init)".to_string();
-                            println!("N64 ROM will be loaded when GL context is available: {}", p);
-                        }
-                        Ok(SystemType::SMS) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut sms_sys = emu_sms::SmsSystem::new();
-
-                            // SMS BIOS is optional - try CLI arg first, then auto-search
-                            let bios_candidates =
-                                ["bios.sms", "sms.rom", "sms.bin", "bios.rom", "bios.bin"];
-
-                            let bios_result = load_bios(
-                                cli_args.bios_path.as_ref(),
-                                Some(p),
-                                &bios_candidates,
-                                None, // SMS BIOS size can vary
-                            );
-
-                            if let Some((bios_data, bios_path)) = bios_result {
-                                if sms_sys.mount("bios", &bios_data).is_ok() {
-                                    runtime_state.set_mount("bios".to_string(), bios_path);
-                                } else {
-                                    eprintln!("Failed to mount SMS BIOS");
-                                }
-                            }
-
-                            // Load the cartridge
-                            if let Err(e) = sms_sys.mount("cartridge", &data) {
-                                eprintln!("Failed to load SMS ROM: {}", e);
-                                status_message = format!("Error: {}", e);
-                                rom_hash = None;
-                            } else {
-                                rom_loaded = true;
-                                sys = EmulatorSystem::SMS(Box::new(sms_sys));
-                                runtime_state.set_mount("cartridge".to_string(), p.clone());
-                                if let Err(e) = settings.save() {
-                                    eprintln!("Warning: Failed to save settings: {}", e);
-                                }
-                                status_message = "SMS ROM loaded".to_string();
-                                println!("Loaded SMS ROM: {}", p);
-                            }
-                        }
-                        Ok(SystemType::GameGear) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut gg_sys = emu_sms::SmsSystem::new_game_gear();
-
-                            if let Err(e) = gg_sys.mount("cartridge", &data) {
-                                eprintln!("Failed to load Game Gear ROM: {}", e);
-                                status_message = format!("Error: {}", e);
-                                rom_hash = None;
-                            } else {
-                                rom_loaded = true;
-                                sys = EmulatorSystem::SMS(Box::new(gg_sys));
-                                runtime_state.set_mount("cartridge".to_string(), p.clone());
-                                if let Err(e) = settings.save() {
-                                    eprintln!("Warning: Failed to save settings: {}", e);
-                                }
-                                status_message = "Game Gear ROM loaded".to_string();
-                                println!("Loaded Game Gear ROM: {}", p);
-                            }
-                        }
-                        Ok(SystemType::Chip8) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut chip8_sys = emu_chip8::Chip8System::new();
-                            if let Err(e) = chip8_sys.mount("Program", &data) {
-                                eprintln!("Failed to load CHIP-8 ROM: {}", e);
-                                status_message = format!("Error: {}", e);
-                                rom_hash = None;
-                            } else {
-                                rom_loaded = true;
-                                sys = EmulatorSystem::Chip8(Box::new(chip8_sys));
-                                runtime_state.set_mount("Program".to_string(), p.clone());
-                                if let Err(e) = settings.save() {
-                                    eprintln!("Warning: Failed to save settings: {}", e);
-                                }
-                                status_message = "CHIP-8 program loaded".to_string();
-                                println!("Loaded CHIP-8 program: {}", p);
-                            }
-                        }
-                        Ok(SystemType::ColecoVision) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut coleco_sys = emu_colecovision::ColecoVisionSystem::new();
-
-                            // ColecoVision requires BIOS - try CLI arg first, then auto-search
-                            let bios_candidates = [
-                                "ColecoVision BIOS (1982).col",
-                                "coleco.rom",
-                                "coleco.bin",
-                                "bios.rom",
-                                "bios.bin",
-                            ];
-
-                            let bios_result = load_bios(
-                                cli_args.bios_path.as_ref(),
-                                Some(p),
-                                &bios_candidates,
-                                Some(8192), // ColecoVision BIOS must be 8KB
-                            );
-
-                            let bios_loaded = if let Some((bios_data, bios_path)) = bios_result {
-                                if coleco_sys.mount("BIOS", &bios_data).is_ok() {
-                                    runtime_state.set_mount("BIOS".to_string(), bios_path);
-                                    true
-                                } else {
-                                    eprintln!("Failed to mount ColecoVision BIOS");
-                                    false
-                                }
-                            } else {
-                                false
-                            };
-
-                            if !bios_loaded {
-                                eprintln!("Warning: ColecoVision BIOS not found. System will not boot properly.");
-                            }
-
-                            // Load the cartridge
-                            if let Err(e) = coleco_sys.mount("Cartridge", &data) {
-                                eprintln!("Failed to load ColecoVision ROM: {}", e);
-                                status_message = format!("Error: {}", e);
-                                rom_hash = None;
-                            } else {
-                                rom_loaded = true;
-                                sys = EmulatorSystem::ColecoVision(Box::new(coleco_sys));
-                                runtime_state.set_mount("Cartridge".to_string(), p.clone());
-                                if let Err(e) = settings.save() {
-                                    eprintln!("Warning: Failed to save settings: {}", e);
-                                }
-                                if bios_loaded {
-                                    status_message = "ColecoVision cartridge loaded".to_string();
-                                    println!("Loaded ColecoVision cartridge: {}", p);
-                                } else {
-                                    status_message = "ColecoVision cartridge loaded (BIOS missing - will not boot)".to_string();
-                                    println!("Loaded ColecoVision cartridge: {} (BIOS missing)", p);
-                                }
-                            }
-                        }
-                        Ok(kind @ (SystemType::SG1000 | SystemType::SC3000)) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let (model, name) = sg1000_model(kind);
-                            let mut sg1000_sys = emu_sg1000::Sg1000System::with_model(model);
-                            if let Err(e) = sg1000_sys.mount("Cartridge", &data) {
-                                eprintln!("Failed to load {} ROM: {}", name, e);
-                                status_message = format!("Error: {}", e);
-                                rom_hash = None;
-                            } else {
-                                rom_loaded = true;
-                                sys = EmulatorSystem::SG1000(Box::new(sg1000_sys));
-                                runtime_state.set_mount("Cartridge".to_string(), p.clone());
-                                if let Err(e) = settings.save() {
-                                    eprintln!("Warning: Failed to save settings: {}", e);
-                                }
-                                status_message = format!("{} cartridge loaded", name);
-                                println!("Loaded {} cartridge: {}", name, p);
-                            }
-                        }
-                        Ok(SystemType::PS1) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut ps1_sys = emu_ps1::Ps1System::new();
-
-                            // Check if the loaded file IS the BIOS itself
-                            let loaded_file_is_bios = is_ps1_bios_file(&data);
-
-                            if loaded_file_is_bios {
-                                // User opened the BIOS file directly — mount it as BIOS
-                                if ps1_sys.mount("bios", &data).is_ok() {
-                                    runtime_state.set_mount("bios".to_string(), p.clone());
-                                    sys = EmulatorSystem::PS1(Box::new(ps1_sys));
-                                    rom_loaded = true;
-                                    status_message =
-                                        "PS1 BIOS loaded — ready (load a game or run BIOS)"
-                                            .to_string();
-                                    println!("Loaded PS1 BIOS: {}", p);
-                                } else {
-                                    eprintln!("Failed to mount PS1 BIOS from: {}", p);
-                                    status_message = "Failed to load PS1 BIOS".to_string();
-                                }
-                            } else {
-                                // Loaded a game/disc image — search for BIOS separately
-                                let (ps1_sys, bios_path, status) =
-                                    build_ps1_system(&data, p, cli_args.bios_path.as_ref());
-                                if let Some(bios_path) = bios_path {
-                                    runtime_state.set_mount("bios".to_string(), bios_path);
-                                }
-                                sys = EmulatorSystem::PS1(Box::new(ps1_sys));
-                                rom_loaded = true;
-                                runtime_state.set_mount("disc".to_string(), p.clone());
-                                status_message = status;
-                                println!("Loaded PS1 media: {}", p);
-                            }
-                            if let Err(e) = settings.save() {
-                                eprintln!("Warning: Failed to save settings: {}", e);
-                            }
-                        }
-                        Ok(SystemType::GameAndWatch) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut gw_sys = emu_gameandwatch::GameAndWatchSystem::new();
-                            if let Err(e) = gw_sys.mount("Program", &data) {
-                                eprintln!("Failed to load Game & Watch ROM: {}", e);
-                                status_message = format!("Error: {}", e);
-                                rom_hash = None;
-                            } else {
-                                rom_loaded = true;
-                                sys = EmulatorSystem::GameAndWatch(Box::new(gw_sys));
-                                runtime_state.set_mount("Program".to_string(), p.clone());
-                                if let Err(e) = settings.save() {
-                                    eprintln!("Warning: Failed to save settings: {}", e);
-                                }
-                                status_message = "Game & Watch program loaded".to_string();
-                                println!("Loaded Game & Watch ROM: {}", p);
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("Unsupported ROM: {}", e);
-                            status_message = format!("Unsupported ROM: {}", e);
-                        }
-                    } // closes match system_type
-                } // closes Ok(data)
-                Err(e) => {
-                    eprintln!("Failed to read ROM file: {}", e);
+            let request = loader::Request {
+                path: &path,
+                system,
+                current: None,
+                bios: cli_args.bios_path.as_deref().map(Path::new),
+            };
+            match loader::load(request, &settings, None) {
+                Ok(game) => {
+                    settings.add_recent_file(game.path.to_string_lossy().into_owned());
+                    if let Err(e) = settings.save() {
+                        eprintln!("Warning: Failed to save settings: {}", e);
+                    }
+                    status_message = game.start(&mut sys, &mut runtime_state, &mut rom_hash);
+                    rom_loaded = true;
+                    println!("{status_message}");
                 }
-            } // closes match std::fs::read
-        } // closes else block for non-.hemu files
-    } // closes if let Some(p) = &rom_path
+                Err(e) => {
+                    eprintln!("{e}");
+                    status_message = e;
+                }
+            }
+        }
+    }
 
     // Apply debug options after ROM loading
     if rom_loaded {
@@ -4431,65 +3320,22 @@ fn main() {
     }
 
     // Load slot files for PC system
-    if let EmulatorSystem::PC(ref mut pc_sys) = sys {
-        // BIOS: Load from --bios first, then fall back to --slot1
-        let bios_source = cli_args.bios_path.as_ref().or(cli_args.slot1.as_ref());
-        if let Some(bios_path) = bios_source {
-            match fs::read(bios_path) {
-                Ok(data) => {
-                    if let Err(e) = pc_sys.mount("BIOS", &data) {
-                        eprintln!("Failed to mount BIOS: {}", e);
-                    } else {
-                        runtime_state.set_mount("BIOS".to_string(), bios_path.clone());
-                        println!("Loaded BIOS from: {}", bios_path);
-                    }
+    if let EmulatorSystem::PC(_) = sys {
+        let bios = cli_args.bios_path.as_ref().or(cli_args.slot1.as_ref());
+        for (id, file) in [
+            ("BIOS", bios),
+            ("FloppyA", cli_args.slot2.as_ref()),
+            ("FloppyB", cli_args.slot3.as_ref()),
+            ("HardDrive", cli_args.slot4.as_ref()),
+        ] {
+            let Some(file) = file else { continue };
+            let mounted = fs::read(file).map_err(Into::into);
+            match mounted.and_then(|data| sys.mount(id, &data)) {
+                Ok(()) => {
+                    runtime_state.set_mount(id.to_string(), file.clone());
+                    println!("Loaded {id} from: {file}");
                 }
-                Err(e) => eprintln!("Failed to read BIOS file: {}", e),
-            }
-        }
-
-        // Slot 2: Floppy A
-        if let Some(ref slot2_path) = cli_args.slot2 {
-            match fs::read(slot2_path) {
-                Ok(data) => {
-                    if let Err(e) = pc_sys.mount("FloppyA", &data) {
-                        eprintln!("Failed to mount Floppy A from slot 2: {}", e);
-                    } else {
-                        runtime_state.set_mount("FloppyA".to_string(), slot2_path.clone());
-                        println!("Loaded Floppy A from slot 2: {}", slot2_path);
-                    }
-                }
-                Err(e) => eprintln!("Failed to read slot 2 file: {}", e),
-            }
-        }
-
-        // Slot 3: Floppy B
-        if let Some(ref slot3_path) = cli_args.slot3 {
-            match fs::read(slot3_path) {
-                Ok(data) => {
-                    if let Err(e) = pc_sys.mount("FloppyB", &data) {
-                        eprintln!("Failed to mount Floppy B from slot 3: {}", e);
-                    } else {
-                        runtime_state.set_mount("FloppyB".to_string(), slot3_path.clone());
-                        println!("Loaded Floppy B from slot 3: {}", slot3_path);
-                    }
-                }
-                Err(e) => eprintln!("Failed to read slot 3 file: {}", e),
-            }
-        }
-
-        // Slot 4: Hard Drive
-        if let Some(ref slot4_path) = cli_args.slot4 {
-            match fs::read(slot4_path) {
-                Ok(data) => {
-                    if let Err(e) = pc_sys.mount("HardDrive", &data) {
-                        eprintln!("Failed to mount Hard Drive from slot 4: {}", e);
-                    } else {
-                        runtime_state.set_mount("HardDrive".to_string(), slot4_path.clone());
-                        println!("Loaded Hard Drive from slot 4: {}", slot4_path);
-                    }
-                }
-                Err(e) => eprintln!("Failed to read slot 4 file: {}", e),
+                Err(e) => eprintln!("Failed to load {id} from {file}: {e}"),
             }
         }
 
@@ -4821,7 +3667,7 @@ fn main() {
 
     // Initialize egui app
     let mut egui_app = EguiApp::new();
-    egui_app.property_pane.system_name = sys.system_name().to_string();
+    egui_app.property_pane.system_name = sys.display_name().to_string();
     egui_app.set_system_loaded(rom_loaded, sys.display_name()); // Initialize menu state based on whether system is loaded
 
     // Upgrade renderer to OpenGL if settings request it and system was loaded
@@ -4959,48 +3805,6 @@ fn main() {
 
     // Main event loop with egui
     loop {
-        // Handle deferred N64 creation (needs GL context from event loop)
-        if let Some((rom_data, rom_path_str)) = pending_n64_rom.take() {
-            let gl_ctx = egui_backend.gl_context();
-            match create_n64_system(gl_ctx, &settings) {
-                Ok(mut n64_sys) => {
-                    if !rom_data.is_empty() {
-                        rom_hash = Some(GameSaves::rom_hash(&rom_data));
-                        if let Err(e) = n64_sys.mount("Cartridge", &rom_data) {
-                            eprintln!("Failed to load N64 ROM: {}", e);
-                            status_message = format!("Error: {}", e);
-                            rom_hash = None;
-                        } else {
-                            rom_loaded = true;
-                            runtime_state.set_mount("Cartridge".to_string(), rom_path_str.clone());
-                            settings.add_recent_file(rom_path_str);
-                            if let Err(e) = settings.save() {
-                                eprintln!("Warning: Failed to save settings: {}", e);
-                            }
-                            egui_app.update_recent_files(settings.get_recent_files().to_vec());
-                            status_message = "N64 ROM loaded".to_string();
-                            println!("N64 system created with GL context, ROM loaded");
-                        }
-                    } else {
-                        rom_loaded = true;
-                        status_message = "Clean N64 system started".to_string();
-                        println!("N64 system created with GL context");
-                    }
-                    sys = EmulatorSystem::N64(Box::new(n64_sys));
-                    egui_app.property_pane.system_name = "N64".to_string();
-                    egui_app.property_pane.rendering_backend = sys.get_current_renderer_name();
-                    egui_app.property_pane.available_renderers = sys.get_available_renderers();
-                    egui_app.status_bar.set_message(status_message.clone());
-                }
-                Err(e) => {
-                    eprintln!("Failed to create N64 system: {}", e);
-                    egui_app
-                        .status_bar
-                        .set_error(format!("Failed to create N64 system: {}", e));
-                }
-            }
-        }
-
         // PS1: attach the shared memory card and persist card writes
         for line in sync_ps1_memory_card(&mut sys, &mut runtime_state) {
             egui_app.tab_manager.add_log(line);
@@ -5245,9 +4049,9 @@ fn main() {
                 }
                 EmulatorSystem::SG1000(s) => {
                     if let Some(debugger) = s.debugger() {
-                        SystemDebugInfo::from_debugger(sg1000_name(s.model()), debugger)
+                        SystemDebugInfo::from_debugger(sys.display_name(), debugger)
                     } else {
-                        SystemDebugInfo::new(sg1000_name(s.model()).to_string())
+                        SystemDebugInfo::new(sys.display_name().to_string())
                     }
                 }
                 EmulatorSystem::PS1(s) => {
@@ -5328,7 +4132,7 @@ fn main() {
                 EmulatorSystem::SG1000(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
                     Some(create_enhanced_debug_state(
-                        sg1000_name(s.model()),
+                        sys.display_name(),
                         debugger,
                         &sys,
                     ))
@@ -5868,6 +4672,7 @@ fn main() {
 
         // Handle menu actions
         let mut project_to_open = None;
+        let mut game_to_open = None;
         if let Some(action) = egui_app.menu_bar.take_action() {
             use egui_ui::menu_bar::MenuAction;
             // Actions that replace the running system: save disk writes first.
@@ -5885,33 +4690,35 @@ fn main() {
             }
             match action {
                 MenuAction::NewProjectSystem(system_name) => {
-                    match create_system(&system_name, &settings, egui_backend.gl_context()) {
-                        Ok(new) => {
-                            sys = new;
+                    match SystemType::from_name(&system_name) {
+                        Some(system) => {
+                            sys = create_system(system, &settings, egui_backend.gl_context());
                             rom_hash = None;
                             runtime_state.clear_mounts();
                             egui_app.tab_manager.clear_debug_state();
-                            let message = match &sys {
-                                EmulatorSystem::C64(_) => {
+                            let message = match system {
+                                SystemType::C64 => {
                                     "New C64: mount the KERNAL, BASIC and character ROM".to_string()
                                 }
-                                _ => format!("Created new {} system", sys.display_name()),
+                                _ => format!("Created new {} system", system.name()),
                             };
                             configure_system_ui(
                                 &mut egui_app,
                                 &sys,
-                                sys.display_name(),
+                                system.name(),
                                 &mut rom_loaded,
                                 &message,
                                 &runtime_state,
                             );
                         }
-                        Err(e) => egui_app.status_bar.set_error(e),
+                        None => egui_app
+                            .status_bar
+                            .set_error(format!("Unknown system: {system_name}")),
                     }
                 }
                 MenuAction::NewProjectAutoDetect => {
                     // Open ROM file dialog with comprehensive extension support
-                    if let Some(path) = rfd::FileDialog::new()
+                    let file = rfd::FileDialog::new()
                         .add_filter(
                             "All ROM Files",
                             &[
@@ -5941,1498 +4748,20 @@ fn main() {
                         .add_filter("Game & Watch ROMs", &["zip", "gw", "mgw"])
                         .add_filter("PC Executables", &["com", "exe", "bin"])
                         .add_filter("All Files", &["*"])
-                        .pick_file()
-                    {
-                        let path_str = path.to_string_lossy().to_string();
-                        match std::fs::read(&path) {
-                            Ok(data) => {
-                                // Get file extension for extension-aware detection
-                                let extension = path.extension().and_then(|e| e.to_str());
-
-                                // Use current system as hint for ambiguous formats
-                                let preferred_system = if rom_loaded {
-                                    Some(sys.system_type())
-                                } else {
-                                    None
-                                };
-
-                                // Clear debug and inspector state when loading a new ROM
-                                // This handles both system switches and ROM changes within the same system
-                                egui_app.tab_manager.clear_debug_state();
-
-                                match detect_rom_type_with_extension(
-                                    &data,
-                                    extension,
-                                    preferred_system,
-                                ) {
-                                    Ok(SystemType::NES) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let gl_ctx = egui_backend.gl_context();
-                                        let mut nes_sys =
-                                            create_nes_system(&settings.video_backend, gl_ctx);
-                                        if let Err(e) = nes_sys.mount("Cartridge", &data) {
-                                            egui_app.status_bar.set_error(format!(
-                                                "Failed to load NES ROM: {}",
-                                                e
-                                            ));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::NES(Box::new(nes_sys));
-                                            egui_app.property_pane.system_name = "NES".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                path_str.clone(),
-                                            );
-                                            // Add to recent files
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app.status_bar.set_success(
-                                                "NES ROM loaded successfully".to_string(),
-                                            );
-                                            // Update resolution
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::GameBoy) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut gb_sys = emu_gb::GbSystem::new();
-                                        if let Err(e) = gb_sys.mount("Cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::GameBoy(Box::new(gb_sys));
-                                            egui_app.property_pane.system_name =
-                                                "Game Boy".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                path_str.clone(),
-                                            );
-                                            // Add to recent files
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("Game Boy ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::GBA) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut gba_sys = hemu_gba::GbaSystem::new();
-                                        if let Err(e) = gba_sys.mount("Cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::GBA(Box::new(gba_sys));
-                                            egui_app.property_pane.system_name = "GBA".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                path_str.clone(),
-                                            );
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("GBA ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::Atari2600) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut a2600_sys = create_atari2600_system(&settings);
-                                        if let Err(e) = a2600_sys.mount("Cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::Atari2600(Box::new(a2600_sys));
-                                            egui_app.property_pane.system_name =
-                                                "Atari 2600".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                path_str.clone(),
-                                            );
-                                            // Add to recent files
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("Atari 2600 ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::Atari5200) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut a5200_sys = create_atari5200_system(&settings);
-
-                                        // Atari 5200 BIOS - optional auto-search
-                                        let bios_candidates = [
-                                            "5200.rom",
-                                            "5200.bin",
-                                            "ataribas.rom",
-                                            "bios.rom",
-                                            "bios.bin",
-                                        ];
-                                        let bios_result = load_bios(
-                                            None,
-                                            Some(&path_str),
-                                            &bios_candidates,
-                                            None,
-                                        );
-                                        let bios_path = bios_result.and_then(|(data, path)| {
-                                            a5200_sys.mount("BIOS", &data).is_ok().then_some(path)
-                                        });
-
-                                        if let Err(e) = a5200_sys.mount("Cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            if let Some(bios_path) = bios_path {
-                                                runtime_state
-                                                    .set_mount("BIOS".to_string(), bios_path);
-                                            }
-                                            sys = EmulatorSystem::Atari5200(Box::new(a5200_sys));
-                                            egui_app.property_pane.system_name =
-                                                "Atari 5200".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                path_str.clone(),
-                                            );
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("Atari 5200 ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::MegaDrive) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut md_sys = create_megadrive_system(&settings);
-                                        if let Err(e) = md_sys.mount("cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::MegaDrive(Box::new(md_sys));
-                                            egui_app.property_pane.system_name =
-                                                "Mega Drive".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "cartridge".to_string(),
-                                                path_str.clone(),
-                                            );
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("Mega Drive ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::C64) => {
-                                        let current = match &mut sys {
-                                            EmulatorSystem::C64(s) => Some(s.as_mut()),
-                                            _ => None,
-                                        };
-                                        let bios = cli_args.bios_path.as_deref();
-                                        match c64::load(&data, &path_str, bios, current) {
-                                            Ok(loaded) => {
-                                                rom_hash = Some(GameSaves::rom_hash(&data));
-                                                sys = EmulatorSystem::C64(Box::new(loaded.system));
-                                                runtime_state.leave_project();
-                                                // The ROMs of the machine stay.
-                                                runtime_state.drop_unmounted(&sys);
-                                                for (id, path) in loaded.mounts {
-                                                    runtime_state.set_mount(id, path);
-                                                }
-                                                settings.add_recent_file(path_str.clone());
-                                                if let Err(e) = settings.save() {
-                                                    eprintln!(
-                                                        "Warning: Failed to save settings: {}",
-                                                        e
-                                                    );
-                                                }
-                                                egui_app.update_recent_files(
-                                                    settings.get_recent_files().to_vec(),
-                                                );
-                                                configure_system_ui(
-                                                    &mut egui_app,
-                                                    &sys,
-                                                    "C64",
-                                                    &mut rom_loaded,
-                                                    &loaded.message,
-                                                    &runtime_state,
-                                                );
-                                            }
-                                            Err(e) => {
-                                                egui_app
-                                                    .status_bar
-                                                    .set_message(format!("Error: {}", e));
-                                            }
-                                        }
-                                    }
-                                    Ok(SystemType::PC) => {
-                                        rom_hash = None; // PC systems don't use ROM hash
-                                        let mut pc_sys = emu_pc::PcSystem::new();
-
-                                        // Determine correct mount point from extension / size
-                                        let ext_str =
-                                            extension.map(|e| e.to_lowercase()).unwrap_or_default();
-                                        let (mount_id, msg) =
-                                            pc_disk_mount_target(&ext_str, data.len());
-
-                                        if mount_id.is_empty() {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::PC(Box::new(pc_sys));
-                                            egui_app.property_pane.system_name = "PC".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app.status_bar.set_message(msg.to_string());
-                                            let _ = sys.resolution();
-                                        } else if let Err(e) = pc_sys.mount(mount_id, &data) {
-                                            egui_app.status_bar.set_error(format!("Error: {}", e));
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::PC(Box::new(pc_sys));
-                                            egui_app.property_pane.system_name = "PC".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state
-                                                .set_mount(mount_id.to_string(), path_str.clone());
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app.status_bar.set_message(msg.to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::SNES) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut snes_sys = emu_snes::SnesSystem::new();
-                                        if let Err(e) = snes_sys.mount("Cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::SNES(Box::new(snes_sys));
-                                            egui_app.property_pane.system_name = "SNES".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                path_str.clone(),
-                                            );
-                                            // Add to recent files
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("SNES ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::N64) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let gl_ctx = egui_backend.gl_context();
-                                        match create_n64_system(gl_ctx, &settings) {
-                                            Ok(mut n64_sys) => {
-                                                if let Err(e) = n64_sys.mount("Cartridge", &data) {
-                                                    egui_app
-                                                        .status_bar
-                                                        .set_message(format!("Error: {}", e));
-                                                    rom_hash = None;
-                                                } else {
-                                                    rom_loaded = true;
-                                                    runtime_state.clear_mounts();
-                                                    sys = EmulatorSystem::N64(Box::new(n64_sys));
-
-                                                    // Enable OpenGL renderer for N64
-                                                    if let Some(renderer_name) =
-                                                        enable_n64_opengl_renderer(
-                                                            &mut sys,
-                                                            &egui_backend,
-                                                        )
-                                                    {
-                                                        egui_app.property_pane.rendering_backend =
-                                                            renderer_name;
-                                                    } else {
-                                                        egui_app.property_pane.rendering_backend =
-                                                            sys.get_current_renderer_name();
-                                                    }
-
-                                                    egui_app.property_pane.system_name =
-                                                        "N64".to_string();
-                                                    // Set renderer display based on settings preference
-                                                    egui_app.property_pane.rendering_backend =
-                                                        if settings.video_backend == "opengl" {
-                                                            "Hardware".to_string()
-                                                        } else {
-                                                            "Software".to_string()
-                                                        };
-                                                    egui_app.property_pane.available_renderers =
-                                                        sys.get_available_renderers();
-                                                    runtime_state.set_mount(
-                                                        "Cartridge".to_string(),
-                                                        path_str.clone(),
-                                                    );
-                                                    // Add to recent files
-                                                    settings.add_recent_file(path_str.clone());
-                                                    if let Err(e) = settings.save() {
-                                                        eprintln!(
-                                                            "Warning: Failed to save settings: {}",
-                                                            e
-                                                        );
-                                                    }
-                                                    egui_app.update_recent_files(
-                                                        settings.get_recent_files().to_vec(),
-                                                    );
-                                                    egui_app
-                                                        .status_bar
-                                                        .set_message("N64 ROM loaded".to_string());
-                                                    let _ = sys.resolution();
-                                                }
-                                            }
-                                            Err(e) => {
-                                                egui_app.status_bar.set_message(format!(
-                                                    "Failed to create N64 system: {}",
-                                                    e
-                                                ));
-                                                rom_hash = None;
-                                            }
-                                        }
-                                    }
-                                    Ok(SystemType::SMS) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut sms_sys = emu_sms::SmsSystem::new();
-                                        if let Err(e) = sms_sys.mount("cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::SMS(Box::new(sms_sys));
-                                            egui_app.property_pane.system_name = "SMS".to_string();
-                                            runtime_state.set_mount(
-                                                "cartridge".to_string(),
-                                                path_str.clone(),
-                                            );
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app
-                                                .status_bar
-                                                .set_message("SMS ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::GameGear) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut gg_sys = emu_sms::SmsSystem::new_game_gear();
-                                        if let Err(e) = gg_sys.mount("cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::SMS(Box::new(gg_sys));
-                                            egui_app.property_pane.system_name =
-                                                "Game Gear".to_string();
-                                            runtime_state.set_mount(
-                                                "cartridge".to_string(),
-                                                path_str.clone(),
-                                            );
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("Game Gear ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::Chip8) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut chip8_sys = emu_chip8::Chip8System::new();
-                                        if let Err(e) = chip8_sys.mount("Program", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::Chip8(Box::new(chip8_sys));
-                                            egui_app.property_pane.system_name =
-                                                "CHIP-8".to_string();
-                                            runtime_state
-                                                .set_mount("Program".to_string(), path_str.clone());
-                                            // Add to recent files
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("CHIP-8 program loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::ColecoVision) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut coleco_sys =
-                                            emu_colecovision::ColecoVisionSystem::new();
-                                        if let Err(e) = coleco_sys.mount("Cartridge", &data) {
-                                            egui_app.status_bar.set_message(format!(
-                                                "Error: {} (Note: ColecoVision requires BIOS)",
-                                                e
-                                            ));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys =
-                                                EmulatorSystem::ColecoVision(Box::new(coleco_sys));
-                                            egui_app.property_pane.system_name =
-                                                "ColecoVision".to_string();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                path_str.clone(),
-                                            );
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app.status_bar.set_message(
-                                                "ColecoVision cartridge loaded (BIOS required)"
-                                                    .to_string(),
-                                            );
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(kind @ (SystemType::SG1000 | SystemType::SC3000)) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let (model, name) = sg1000_model(kind);
-                                        let mut sg1000_sys =
-                                            emu_sg1000::Sg1000System::with_model(model);
-                                        if let Err(e) = sg1000_sys.mount("Cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::SG1000(Box::new(sg1000_sys));
-                                            egui_app.property_pane.system_name = name.to_string();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                path_str.clone(),
-                                            );
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("{} cartridge loaded", name));
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::PS1) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let (ps1_sys, bios_path, ps1_status) = build_ps1_system(
-                                            &data,
-                                            &path_str,
-                                            cli_args.bios_path.as_ref(),
-                                        );
-                                        runtime_state.clear_mounts();
-                                        if let Some(bios_path) = bios_path {
-                                            runtime_state.set_mount("bios".to_string(), bios_path);
-                                        }
-                                        sys = EmulatorSystem::PS1(Box::new(ps1_sys));
-                                        rom_loaded = true;
-                                        egui_app.property_pane.system_name = "PS1".to_string();
-                                        runtime_state
-                                            .set_mount("disc".to_string(), path_str.clone());
-                                        settings.add_recent_file(path_str.clone());
-                                        if let Err(e) = settings.save() {
-                                            eprintln!("Warning: Failed to save settings: {}", e);
-                                        }
-                                        egui_app.update_recent_files(
-                                            settings.get_recent_files().to_vec(),
-                                        );
-                                        egui_app.status_bar.set_message(ps1_status);
-                                        let _ = sys.resolution();
-                                    }
-                                    Ok(SystemType::GameAndWatch) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut gw_sys =
-                                            emu_gameandwatch::GameAndWatchSystem::new();
-                                        if let Err(e) = gw_sys.mount("Program", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::GameAndWatch(Box::new(gw_sys));
-                                            egui_app.property_pane.system_name =
-                                                "Game & Watch".to_string();
-                                            runtime_state
-                                                .set_mount("Program".to_string(), path_str.clone());
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app.status_bar.set_message(
-                                                "Game & Watch program loaded".to_string(),
-                                            );
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Err(e) => {
-                                        egui_app
-                                            .status_bar
-                                            .set_error(format!("Failed to detect ROM type: {}", e));
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                egui_app
-                                    .status_bar
-                                    .set_error(format!("Failed to read file: {}", e));
-                            }
+                        .pick_file();
+                    match file {
+                        Some(file) if hemu_project::is_project(&file) => {
+                            project_to_open = Some(file);
                         }
+                        file => game_to_open = file,
                     }
                 }
-                MenuAction::OpenRecentFile(file_path) => {
-                    // Determine if this is a .hemu project or a ROM file
-                    let path = PathBuf::from(&file_path);
-
-                    if file_path.to_lowercase().ends_with(".hemu") {
-                        project_to_open = Some(path);
+                MenuAction::OpenRecentFile(file) => {
+                    let file = PathBuf::from(file);
+                    if hemu_project::is_project(&file) {
+                        project_to_open = Some(file);
                     } else {
-                        // Load as a ROM file
-                        match fs::read(&path) {
-                            Ok(data) => {
-                                // Get file extension for extension-aware detection
-                                let extension = path.extension().and_then(|e| e.to_str());
-
-                                // Use current system as hint for ambiguous formats
-                                let preferred_system = if rom_loaded {
-                                    Some(sys.system_type())
-                                } else {
-                                    None
-                                };
-
-                                // Clear debug and inspector state when loading a new ROM
-                                egui_app.tab_manager.clear_debug_state();
-
-                                match detect_rom_type_with_extension(
-                                    &data,
-                                    extension,
-                                    preferred_system,
-                                ) {
-                                    Ok(SystemType::NES) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut nes_sys = emu_nes::NesSystem::default();
-                                        if let Err(e) = nes_sys.mount("Cartridge", &data) {
-                                            egui_app.status_bar.set_error(format!(
-                                                "Failed to load NES ROM: {}",
-                                                e
-                                            ));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-
-                                            // Apply renderer preference if OpenGL is requested
-                                            #[cfg(feature = "opengl")]
-                                            if settings.video_backend == "opengl" {
-                                                if let Some(gl) = egui_backend.gl_context() {
-                                                    if let Err(e) =
-                                                        nes_sys.enable_opengl_renderer(gl)
-                                                    {
-                                                        eprintln!(
-                                                            "Failed to enable OpenGL renderer: {}",
-                                                            e
-                                                        );
-                                                        egui_app.tab_manager.add_log(format!(
-                                                        "Failed to enable OpenGL renderer, using Software: {}",
-                                                        e
-                                                    ));
-                                                    }
-                                                }
-                                            }
-
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::NES(Box::new(nes_sys));
-                                            egui_app.property_pane.system_name = "NES".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                file_path.clone(),
-                                            );
-                                            // Add to recent files (already in list since it was clicked from recent files)
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app.status_bar.set_success(
-                                                "NES ROM loaded successfully".to_string(),
-                                            );
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::GameBoy) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut gb_sys = emu_gb::GbSystem::new();
-                                        if let Err(e) = gb_sys.mount("Cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::GameBoy(Box::new(gb_sys));
-                                            egui_app.property_pane.system_name =
-                                                "Game Boy".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                file_path.clone(),
-                                            );
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("Game Boy ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::GBA) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut gba_sys = hemu_gba::GbaSystem::new();
-                                        if let Err(e) = gba_sys.mount("Cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::GBA(Box::new(gba_sys));
-                                            egui_app.property_pane.system_name = "GBA".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                file_path.clone(),
-                                            );
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("GBA ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::Atari2600) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut a2600_sys = create_atari2600_system(&settings);
-                                        if let Err(e) = a2600_sys.mount("Cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::Atari2600(Box::new(a2600_sys));
-                                            egui_app.property_pane.system_name =
-                                                "Atari 2600".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                file_path.clone(),
-                                            );
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("Atari 2600 ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::Atari5200) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut a5200_sys = create_atari5200_system(&settings);
-
-                                        // Atari 5200 BIOS - optional auto-search
-                                        let bios_candidates = [
-                                            "5200.rom",
-                                            "5200.bin",
-                                            "ataribas.rom",
-                                            "bios.rom",
-                                            "bios.bin",
-                                        ];
-                                        let bios_result = load_bios(
-                                            None,
-                                            Some(&file_path),
-                                            &bios_candidates,
-                                            None,
-                                        );
-                                        let bios_path = bios_result.and_then(|(data, path)| {
-                                            a5200_sys.mount("BIOS", &data).is_ok().then_some(path)
-                                        });
-
-                                        if let Err(e) = a5200_sys.mount("Cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            if let Some(bios_path) = bios_path {
-                                                runtime_state
-                                                    .set_mount("BIOS".to_string(), bios_path);
-                                            }
-                                            sys = EmulatorSystem::Atari5200(Box::new(a5200_sys));
-                                            egui_app.property_pane.system_name =
-                                                "Atari 5200".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                file_path.clone(),
-                                            );
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("Atari 5200 ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::MegaDrive) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut md_sys = create_megadrive_system(&settings);
-                                        if let Err(e) = md_sys.mount("cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::MegaDrive(Box::new(md_sys));
-                                            egui_app.property_pane.system_name =
-                                                "Mega Drive".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "cartridge".to_string(),
-                                                file_path.clone(),
-                                            );
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("Mega Drive ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::C64) => {
-                                        let current = match &mut sys {
-                                            EmulatorSystem::C64(s) => Some(s.as_mut()),
-                                            _ => None,
-                                        };
-                                        let bios = cli_args.bios_path.as_deref();
-                                        match c64::load(&data, &file_path, bios, current) {
-                                            Ok(loaded) => {
-                                                rom_hash = Some(GameSaves::rom_hash(&data));
-                                                sys = EmulatorSystem::C64(Box::new(loaded.system));
-                                                runtime_state.leave_project();
-                                                // The ROMs of the machine stay.
-                                                runtime_state.drop_unmounted(&sys);
-                                                for (id, path) in loaded.mounts {
-                                                    runtime_state.set_mount(id, path);
-                                                }
-                                                settings.add_recent_file(file_path.clone());
-                                                if let Err(e) = settings.save() {
-                                                    eprintln!(
-                                                        "Warning: Failed to save settings: {}",
-                                                        e
-                                                    );
-                                                }
-                                                egui_app.update_recent_files(
-                                                    settings.get_recent_files().to_vec(),
-                                                );
-                                                configure_system_ui(
-                                                    &mut egui_app,
-                                                    &sys,
-                                                    "C64",
-                                                    &mut rom_loaded,
-                                                    &loaded.message,
-                                                    &runtime_state,
-                                                );
-                                            }
-                                            Err(e) => {
-                                                egui_app
-                                                    .status_bar
-                                                    .set_message(format!("Error: {}", e));
-                                            }
-                                        }
-                                    }
-                                    Ok(SystemType::PC) => {
-                                        rom_hash = None; // PC systems don't use ROM hash
-                                        let mut pc_sys = emu_pc::PcSystem::new();
-
-                                        // Determine correct mount point from extension / size
-                                        let ext_str =
-                                            extension.map(|e| e.to_lowercase()).unwrap_or_default();
-                                        let (mount_id, msg) =
-                                            pc_disk_mount_target(&ext_str, data.len());
-
-                                        if mount_id.is_empty() {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::PC(Box::new(pc_sys));
-                                            egui_app.property_pane.system_name = "PC".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app.status_bar.set_message(msg.to_string());
-                                            let _ = sys.resolution();
-                                        } else if let Err(e) = pc_sys.mount(mount_id, &data) {
-                                            egui_app.status_bar.set_error(format!("Error: {}", e));
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::PC(Box::new(pc_sys));
-                                            egui_app.property_pane.system_name = "PC".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state
-                                                .set_mount(mount_id.to_string(), file_path.clone());
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app.status_bar.set_message(msg.to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::SNES) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut snes_sys = emu_snes::SnesSystem::new();
-                                        if let Err(e) = snes_sys.mount("Cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::SNES(Box::new(snes_sys));
-                                            egui_app.property_pane.system_name = "SNES".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                file_path.clone(),
-                                            );
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("SNES ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::N64) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let gl_ctx = egui_backend.gl_context();
-
-                                        match create_n64_system(gl_ctx, &settings) {
-                                            Ok(mut n64_sys) => {
-                                                if let Err(e) = n64_sys.mount("Cartridge", &data) {
-                                                    egui_app
-                                                        .status_bar
-                                                        .set_message(format!("Error: {}", e));
-                                                    rom_hash = None;
-                                                } else {
-                                                    rom_loaded = true;
-                                                    runtime_state.clear_mounts();
-                                                    sys = EmulatorSystem::N64(Box::new(n64_sys));
-                                                    egui_app.property_pane.system_name =
-                                                        "N64".to_string();
-                                                    egui_app.property_pane.rendering_backend =
-                                                        sys.get_current_renderer_name();
-                                                    egui_app.property_pane.available_renderers =
-                                                        sys.get_available_renderers();
-                                                    runtime_state.set_mount(
-                                                        "Cartridge".to_string(),
-                                                        file_path.clone(),
-                                                    );
-                                                    settings.add_recent_file(file_path.clone());
-                                                    if let Err(e) = settings.save() {
-                                                        eprintln!(
-                                                            "Warning: Failed to save settings: {}",
-                                                            e
-                                                        );
-                                                    }
-                                                    egui_app.update_recent_files(
-                                                        settings.get_recent_files().to_vec(),
-                                                    );
-                                                    egui_app
-                                                        .status_bar
-                                                        .set_message("N64 ROM loaded".to_string());
-                                                    let _ = sys.resolution();
-                                                }
-                                            }
-                                            Err(e) => {
-                                                egui_app.status_bar.set_message(format!(
-                                                    "Failed to create N64 system: {}",
-                                                    e
-                                                ));
-                                            }
-                                        }
-                                    }
-                                    Ok(SystemType::SMS) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut sms_sys = emu_sms::SmsSystem::new();
-                                        if let Err(e) = sms_sys.mount("cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::SMS(Box::new(sms_sys));
-                                            egui_app.property_pane.system_name = "SMS".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "cartridge".to_string(),
-                                                file_path.clone(),
-                                            );
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("SMS ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::GameGear) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut gg_sys = emu_sms::SmsSystem::new_game_gear();
-                                        if let Err(e) = gg_sys.mount("cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::SMS(Box::new(gg_sys));
-                                            egui_app.property_pane.system_name =
-                                                "Game Gear".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "cartridge".to_string(),
-                                                file_path.clone(),
-                                            );
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("Game Gear ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::Chip8) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut chip8_sys = emu_chip8::Chip8System::new();
-                                        if let Err(e) = chip8_sys.mount("Program", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::Chip8(Box::new(chip8_sys));
-                                            egui_app.property_pane.system_name =
-                                                "CHIP-8".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Program".to_string(),
-                                                file_path.clone(),
-                                            );
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("CHIP-8 program loaded".to_string());
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::ColecoVision) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut coleco_sys =
-                                            emu_colecovision::ColecoVisionSystem::new();
-                                        if let Err(e) = coleco_sys.mount("Cartridge", &data) {
-                                            egui_app.status_bar.set_message(format!(
-                                                "Error: {} (Note: ColecoVision requires BIOS)",
-                                                e
-                                            ));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys =
-                                                EmulatorSystem::ColecoVision(Box::new(coleco_sys));
-                                            egui_app.property_pane.system_name =
-                                                "ColecoVision".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                file_path.clone(),
-                                            );
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app.status_bar.set_message(
-                                                "ColecoVision cartridge loaded (BIOS required)"
-                                                    .to_string(),
-                                            );
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(kind @ (SystemType::SG1000 | SystemType::SC3000)) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let (model, name) = sg1000_model(kind);
-                                        let mut sg1000_sys =
-                                            emu_sg1000::Sg1000System::with_model(model);
-                                        if let Err(e) = sg1000_sys.mount("Cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::SG1000(Box::new(sg1000_sys));
-                                            egui_app.property_pane.system_name = name.to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Cartridge".to_string(),
-                                                file_path.clone(),
-                                            );
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("{} cartridge loaded", name));
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Ok(SystemType::PS1) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let (ps1_sys, bios_path, ps1_status) = build_ps1_system(
-                                            &data,
-                                            &file_path,
-                                            cli_args.bios_path.as_ref(),
-                                        );
-                                        runtime_state.clear_mounts();
-                                        if let Some(bios_path) = bios_path {
-                                            runtime_state.set_mount("bios".to_string(), bios_path);
-                                        }
-                                        sys = EmulatorSystem::PS1(Box::new(ps1_sys));
-                                        rom_loaded = true;
-                                        egui_app.property_pane.system_name = "PS1".to_string();
-                                        egui_app.property_pane.rendering_backend =
-                                            sys.get_current_renderer_name();
-                                        egui_app.property_pane.available_renderers =
-                                            sys.get_available_renderers();
-                                        runtime_state
-                                            .set_mount("disc".to_string(), file_path.clone());
-                                        settings.add_recent_file(file_path.clone());
-                                        if let Err(e) = settings.save() {
-                                            eprintln!("Warning: Failed to save settings: {}", e);
-                                        }
-                                        egui_app.update_recent_files(
-                                            settings.get_recent_files().to_vec(),
-                                        );
-                                        egui_app.status_bar.set_message(ps1_status);
-                                        let _ = sys.resolution();
-                                    }
-                                    Ok(SystemType::GameAndWatch) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut gw_sys =
-                                            emu_gameandwatch::GameAndWatchSystem::new();
-                                        if let Err(e) = gw_sys.mount("Program", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            runtime_state.clear_mounts();
-                                            sys = EmulatorSystem::GameAndWatch(Box::new(gw_sys));
-                                            egui_app.property_pane.system_name =
-                                                "Game & Watch".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Program".to_string(),
-                                                file_path.clone(),
-                                            );
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app.status_bar.set_message(
-                                                "Game & Watch program loaded".to_string(),
-                                            );
-                                            let _ = sys.resolution();
-                                        }
-                                    }
-                                    Err(e) => {
-                                        egui_app
-                                            .status_bar
-                                            .set_error(format!("Unknown ROM format: {}", e));
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                egui_app
-                                    .status_bar
-                                    .set_error(format!("Failed to read file: {}", e));
-                            }
-                        }
+                        game_to_open = Some(file);
                     }
                 }
                 MenuAction::ClearRecentFiles => {
@@ -7725,6 +5054,35 @@ fn main() {
                     // Exit the application by breaking out of the main loop
                     break;
                 }
+            }
+        }
+
+        if let Some(path) = game_to_open {
+            let request = loader::Request {
+                path: &path,
+                system: None,
+                current: rom_loaded.then_some((&mut sys, &runtime_state)),
+                bios: cli_args.bios_path.as_deref().map(Path::new),
+            };
+            match loader::load(request, &settings, egui_backend.gl_context()) {
+                Ok(game) => {
+                    settings.add_recent_file(game.path.to_string_lossy().into_owned());
+                    if let Err(e) = settings.save() {
+                        eprintln!("Warning: Failed to save settings: {}", e);
+                    }
+                    egui_app.update_recent_files(settings.get_recent_files().to_vec());
+                    let message = game.start(&mut sys, &mut runtime_state, &mut rom_hash);
+                    egui_app.tab_manager.clear_debug_state();
+                    configure_system_ui(
+                        &mut egui_app,
+                        &sys,
+                        sys.display_name(),
+                        &mut rom_loaded,
+                        &message,
+                        &runtime_state,
+                    );
+                }
+                Err(e) => egui_app.status_bar.set_error(e),
             }
         }
 

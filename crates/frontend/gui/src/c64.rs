@@ -121,6 +121,10 @@ pub fn load(
     };
     match current {
         Some(current) if current.has_system_roms() => {
+            // The current machine keeps its ROMs if the file is refused.
+            C64System::new()
+                .mount(point, data)
+                .map_err(|e| e.to_string())?;
             loaded.system = C64System::with_model(current.model());
             loaded.system.take_roms(current);
         }
