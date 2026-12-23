@@ -38,10 +38,7 @@ const GATE: u8 = 0x01;
 const SYNC: u8 = 0x02;
 const RING: u8 = 0x04;
 const TEST: u8 = 0x08;
-const TRIANGLE: u8 = 0x10;
 const SAWTOOTH: u8 = 0x20;
-const PULSE: u8 = 0x40;
-const NOISE: u8 = 0x80;
 
 const MSB: u32 = 0x80_0000;
 const NOISE_MASK: u32 = 0x7F_FFFF;
@@ -49,10 +46,10 @@ const NOISE_MASK: u32 = 0x7F_FFFF;
 /// 11 to 4
 const NOISE_TAPS: [u8; 8] = [20, 18, 14, 11, 9, 5, 2, 0];
 
-/// Cycles between envelope steps for the sixteen attack rates. Decay and
-/// release use the same counter and are three times slower.
+/// Cycles between envelope steps for the sixteen rates, less one. Decay and
+/// release use the same counter and are divided further as the level falls.
 const RATE_PERIODS: [u16; 16] = [
-    9, 32, 63, 95, 149, 220, 267, 313, 392, 977, 1954, 3126, 3907, 11720, 19532, 31251,
+    8, 31, 62, 94, 148, 219, 266, 312, 391, 976, 1953, 3125, 3906, 11719, 19531, 31250,
 ];
 
 /// Oscillator and waveform generator
@@ -66,7 +63,7 @@ struct Oscillator {
     /// Noise shift register, and the clock pulse on its way to it
     noise: u32,
     noise_pipe: u8,
-    /// Cycles until the register is filled with ones while TEST is set
+    /// Cycles until ones spread in the register while TEST is set
     noise_reset: u32,
     /// Output of the pulse comparator, one cycle late
     pulse: u16,
@@ -103,9 +100,9 @@ struct Envelope {
     rate_reset: bool,
     exponential_counter: u8,
     exponential_period: u8,
-    new_period: u8,
     /// Cycles until the counter steps
     exponential_pipe: u8,
+    exponential_match: bool,
     envelope_pipe: u8,
     hold_zero: bool,
     counter: u8,
@@ -121,7 +118,8 @@ impl Oscillator {
             pulse_width: 0,
             control: 0,
             msb_rising: false,
-            noise: NOISE_MASK,
+            // The register shifts once when the reset ends
+            noise: NOISE_MASK - 1,
             noise_pipe: 0,
             noise_reset: 0,
             pulse: 0xFFF,
@@ -133,12 +131,18 @@ impl Oscillator {
     }
 
     #[inline]
-    fn clock(&mut self) {
+    fn clock(&mut self, model: Model) {
         if self.control & TEST != 0 {
             if self.noise_reset > 0 {
                 self.noise_reset -= 1;
                 if self.noise_reset == 0 {
-                    self.noise = NOISE_MASK;
+                    self.noise |= self.noise << 1 & NOISE_MASK | 1;
+                    if self.noise != NOISE_MASK {
+                        self.noise_reset = match model {
+                            Model::Mos6581 => 1_000,
+                            Model::Mos8580 => 315_000,
+                        };
+                    }
                 }
             }
             self.pulse = 0xFFF;
@@ -161,40 +165,54 @@ impl Oscillator {
     }
 
     fn shift_noise(&mut self) {
-        let bit = (self.noise >> 22 | (self.control & TEST != 0) as u32) ^ self.noise >> 17;
+        let bit = self.noise >> 22 ^ self.noise >> 17;
         self.noise = (self.noise << 1 | bit & 1) & NOISE_MASK;
     }
 
-    fn write_control(&mut self, val: u8, model: Model) {
+    fn write_control(&mut self, val: u8, ring: bool, model: Model, mixes: &Mixes) {
         let before = self.control;
         self.control = val;
         if val & TEST != 0 && before & TEST == 0 {
             self.accumulator = 0;
             self.noise_pipe = 0;
             self.noise_reset = match model {
-                Model::Mos6581 => 50_000,
-                Model::Mos8580 => 986_000,
+                Model::Mos6581 => 35_000,
+                Model::Mos8580 => 2_520_000,
             };
         } else if val & TEST == 0 && before & TEST != 0 {
             // Releasing TEST completes a shift, with an inverted bit 17
-            self.write_back(before, model);
+            if Self::writes_back_on_release(before >> 4, val >> 4, model) {
+                self.write_back();
+            }
             let bit = !self.noise >> 17 & 1;
             self.noise = (self.noise << 1 | bit) & NOISE_MASK;
         }
-        if val & 0xF0 == 0 && before & 0xF0 != 0 {
+        if val & 0xF0 != 0 {
+            self.update_output(ring, model, mixes);
+        } else if before & 0xF0 != 0 {
             self.fade = match model {
-                Model::Mos6581 => 54_000,
-                Model::Mos8580 => 800_000,
+                Model::Mos6581 => 182_000,
+                Model::Mos8580 => 4_400_000,
             };
         }
     }
 
-    /// Noise combined with other waveforms: the output pulls bits of the
-    /// register low while it shifts.
-    fn write_back(&mut self, control: u8, _model: Model) {
-        if control & 0xF0 <= NOISE {
-            return;
+    /// Whether the shift that ends with TEST takes over the output of the
+    /// waveforms selected before. Observed on chips for each combination.
+    fn writes_back_on_release(before: u8, after: u8, model: Model) -> bool {
+        if before <= 8 {
+            return false;
         }
+        let swapped = matches!((before & 3, after & 3), (1, 2) | (2, 1));
+        match model {
+            Model::Mos6581 => before != 0xC && !swapped,
+            Model::Mos8580 => before != 0xC || matches!(after, 0x9 | 0xE),
+        }
+    }
+
+    /// Noise combined with other waveforms: the output pulls bits of the
+    /// register low.
+    fn write_back(&mut self) {
         for (i, &tap) in NOISE_TAPS.iter().enumerate() {
             if self.output >> (11 - i) & 1 == 0 {
                 self.noise &= !(1 << tap);
@@ -212,7 +230,7 @@ impl Oscillator {
     /// Compute the waveform output. `ring` is the MSB of the voice that
     /// modulates this one.
     #[inline]
-    fn update_output(&mut self, ring: bool, model: Model) {
+    fn update_output(&mut self, ring: bool, model: Model, mixes: &Mixes) {
         let selected = self.control >> 4;
         if selected == 0 {
             if self.fade > 0 {
@@ -221,69 +239,64 @@ impl Oscillator {
                     // The bits leak away one after another
                     self.output &= self.output >> 1;
                     if self.output != 0 {
-                        self.fade = 1500;
+                        self.fade = match model {
+                            Model::Mos6581 => 1_500,
+                            Model::Mos8580 => 50_000,
+                        };
                     }
                 }
             }
             self.osc3 = self.output;
             return;
         }
-        let saw = (self.accumulator >> 12) as u16;
-        let invert = (self.accumulator & MSB != 0)
-            ^ (self.control & (RING | SAWTOOTH) == RING && ring);
-        let triangle = ((if invert {
-            !self.accumulator
-        } else {
-            self.accumulator
-        }) >> 11) as u16
-            & 0xFFF;
-
-        let shaped = match selected & 3 {
-            0 => 0xFFF,
-            1 => triangle,
-            2 => saw,
-            _ => combine(saw, Mix::TriangleSaw, model),
-        };
-        let shaped = if selected & 4 != 0 {
-            let mixed = match selected & 3 {
-                0 => 0xFFF,
-                1 => combine(triangle, Mix::PulseTriangle, model),
-                2 => combine(saw, Mix::PulseSaw, model),
-                _ => combine(saw, Mix::PulseTriangleSaw, model),
-            };
-            mixed & self.pulse
-        } else {
-            shaped
-        };
-        let digital = if selected & 8 != 0 {
-            let noise = self.noise_output();
-            if selected == 8 {
-                noise
-            } else {
-                shaped & noise
-            }
-        } else {
-            shaped
-        };
-
-        if selected & 3 != 0 && model == Model::Mos8580 {
-            self.osc3 = self.latched & if selected & 4 != 0 { self.pulse } else { 0xFFF };
-            self.latched = digital;
-        } else {
-            self.osc3 = digital;
+        let mut position = (self.accumulator >> 12) as u16;
+        if self.control & (RING | SAWTOOTH) == RING && !ring {
+            position ^= 0x800;
         }
-        self.output = digital;
+        let pulse = if selected & 4 != 0 { self.pulse } else { 0xFFF };
+        let noise = if selected & 8 != 0 {
+            self.noise_output()
+        } else {
+            0xFFF
+        };
+        let shaped = match selected & 7 {
+            0 | 4 => 0xFFF,
+            1 => triangle(position),
+            2 => position,
+            _ => mixes.output(selected & 7, position),
+        };
+        let mut output = shaped & pulse & noise;
+        if selected & 0xC == 0xC {
+            // The pulse line pulls the noise bits down
+            output = match model {
+                Model::Mos6581 if output < 0xF00 => 0,
+                Model::Mos6581 => output & output << 1 & output << 2,
+                Model::Mos8580 if output < 0xFC0 => output & output << 1,
+                Model::Mos8580 => 0xFC0,
+            };
+        }
+        self.output = output;
+        if selected & 3 != 0 && model == Model::Mos8580 {
+            self.osc3 = self.latched & pulse & noise;
+            self.latched = shaped;
+        } else {
+            self.osc3 = output;
+        }
         // In the 6581 the output can pull the oscillator's top bit low
-        if model == Model::Mos6581 && selected & 2 != 0 && selected & !2 != 0 && digital & 0x800 == 0
+        if model == Model::Mos6581 && selected & 2 != 0 && selected != 2 && output & 0x800 == 0
         {
             self.accumulator &= !MSB;
         }
         if selected > 8 && self.control & TEST == 0 && self.noise_pipe != 1 {
-            self.write_back(self.control, model);
+            self.write_back();
         }
-        self.pulse = if self.control & TEST != 0
-            || (self.accumulator >> 12) as u16 >= self.pulse_width
-        {
+        self.compare_pulse();
+    }
+
+    /// The comparator's result reaches the output one cycle later.
+    #[inline]
+    fn compare_pulse(&mut self) {
+        self.pulse = if (self.accumulator >> 12) as u16 >= self.pulse_width {
             0xFFF
         } else {
             0
@@ -291,21 +304,133 @@ impl Oscillator {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mix {
-    TriangleSaw,
-    PulseTriangle,
-    PulseSaw,
-    PulseTriangleSaw,
+/// Triangle for the upper 12 bits of the accumulator
+#[inline]
+fn triangle(position: u16) -> u16 {
+    let folded = if position & 0x800 != 0 {
+        !position
+    } else {
+        position
+    };
+    folded << 1 & 0xFFF
 }
 
-/// Several waveforms selected at once are connected to the same wires, and
-/// bits that are low pull their neighbours down.
-fn combine(wave: u16, mix: Mix, model: Model) -> u16 {
-    let _ = (mix, model);
-    match mix {
-        Mix::TriangleSaw => wave & wave << 1,
-        _ => wave & wave << 1 & wave >> 1,
+/// Output of several waveforms that are selected at once, for each position of
+/// the accumulator.
+///
+/// The waveform switches connect the selected generators to the same twelve
+/// wires. A generator pulls a wire low more strongly than high, and the wires
+/// are linked with their neighbours: triangle and sawtooth share the bits of
+/// the accumulator with an offset of one, and the pulse is a single line across
+/// all of them. A bit is high if the average over the wires around it, weighted
+/// by distance, passes a threshold.
+///
+/// The parameters were fitted to recordings of OSC3 (`resid-test` in the VICE
+/// project's test programs). The model gives 97 to 99.9 % of the recorded bits;
+/// two chips of the same type differ as well.
+#[derive(Debug, Clone, Default)]
+struct Mixes {
+    /// Triangle and sawtooth, pulse and triangle, pulse and sawtooth, all
+    tables: [Vec<u16>; 4],
+}
+
+struct MixParameters {
+    threshold: f32,
+    /// How fast the influence of lower and higher bits falls with distance
+    lower: f32,
+    higher: f32,
+    /// Pull of the pulse line
+    pulse: f32,
+    /// Strength of the top bit
+    top: f32,
+    /// Share of the triangle where the sawtooth is selected as well
+    triangle: f32,
+}
+
+impl MixParameters {
+    const fn new(p: [f32; 6]) -> Self {
+        Self {
+            threshold: p[0],
+            lower: p[1],
+            higher: p[2],
+            pulse: p[3],
+            top: p[4],
+            triangle: p[5],
+        }
+    }
+
+    fn output(&self, position: u16, waveform: u8) -> u16 {
+        let bit = |value: u16, n: usize| (value >> n & 1) as f32;
+        let value = if waveform & 2 != 0 {
+            position
+        } else {
+            triangle(position)
+        };
+        let share = if waveform & 3 == 3 { self.triangle } else { 0.0 };
+        let mut wires: [f32; 12] = std::array::from_fn(|n| {
+            bit(value, n) * (1.0 - share) + bit(value << 1, n) * share
+        });
+        wires[11] *= self.top;
+        let mut output = 0;
+        for n in 0..12 {
+            let (mut sum, mut weights) = (self.pulse, 0.0);
+            for (other, wire) in wires.iter().enumerate() {
+                let distance = other as f32 - n as f32;
+                let falloff = if distance < 0.0 {
+                    self.lower
+                } else {
+                    self.higher
+                };
+                let weight = 1.0 / (1.0 + distance * distance * falloff);
+                sum += wire * weight;
+                weights += weight;
+            }
+            if value >> n & 1 != 0 && sum / weights > self.threshold {
+                output |= 1 << n;
+            }
+        }
+        output
+    }
+}
+
+impl Mixes {
+    const MOS_6581: [MixParameters; 4] = [
+        MixParameters::new([0.8647, 0.9427, 0.507, 0.0, 0.2134, 0.8611]),
+        MixParameters::new([0.6318, 0.0023, 0.018, -1.2592, 1.8569, 0.0]),
+        MixParameters::new([0.5417, 0.0018, 0.0149, -2.0857, -0.2443, 0.0]),
+        MixParameters::new([0.517, 0.0068, 0.4095, -4.2634, -0.0044, -0.9792]),
+    ];
+    const MOS_8580: [MixParameters; 4] = [
+        MixParameters::new([0.9047, 3.265, 0.2437, 0.0, 0.9933, 0.5783]),
+        MixParameters::new([0.7124, 0.2369, 0.0848, -0.5895, 2.144, 0.0]),
+        MixParameters::new([0.6072, 0.1894, 0.1469, -1.0459, 2.1611, 0.0]),
+        MixParameters::new([0.6238, 0.7669, 0.1213, -1.6979, 2.2628, 0.6901]),
+    ];
+
+    fn new(model: Model) -> Self {
+        let parameters = match model {
+            Model::Mos6581 => &Self::MOS_6581,
+            Model::Mos8580 => &Self::MOS_8580,
+        };
+        Self {
+            tables: std::array::from_fn(|i| {
+                let waveform = [3, 5, 6, 7][i];
+                (0..0x1000)
+                    .map(|position| parameters[i].output(position, waveform))
+                    .collect()
+            }),
+        }
+    }
+
+    #[inline]
+    fn output(&self, waveform: u8, position: u16) -> u16 {
+        let table = match waveform {
+            3 => 0,
+            5 => 1,
+            6 => 2,
+            _ => 3,
+        };
+        self.tables[table][position as usize & 0xFFF]
     }
 }
 
@@ -323,11 +448,11 @@ impl Envelope {
             rate_reset: false,
             exponential_counter: 0,
             exponential_period: 1,
-            new_period: 0,
             exponential_pipe: 0,
+            exponential_match: false,
             envelope_pipe: 0,
-            hold_zero: true,
-            counter: 0,
+            hold_zero: false,
+            counter: 0xAA,
             env3: 0,
         }
     }
@@ -372,10 +497,6 @@ impl Envelope {
     fn clock(&mut self) {
         self.env3 = self.counter;
 
-        if self.new_period != 0 {
-            self.exponential_period = self.new_period;
-            self.new_period = 0;
-        }
         if self.phase_pipe > 0 {
             self.change_phase();
         }
@@ -383,33 +504,20 @@ impl Envelope {
         if self.envelope_pipe > 0 {
             self.envelope_pipe -= 1;
             if self.envelope_pipe == 0 && !self.hold_zero {
-                match self.phase {
-                    Phase::Attack => {
-                        self.counter = self.counter.wrapping_add(1);
-                        if self.counter == 0xFF {
-                            self.next_phase = Phase::DecaySustain;
-                            self.phase_pipe = 3;
-                        }
-                    }
-                    Phase::DecaySustain | Phase::Release => {
-                        self.counter = self.counter.wrapping_sub(1);
-                        if self.counter == 0 {
-                            self.hold_zero = true;
-                        }
-                    }
-                }
-                self.set_exponential_period();
+                self.step();
             }
-        } else if self.exponential_pipe > 0 {
+        }
+        if self.exponential_pipe > 0 {
             self.exponential_pipe -= 1;
-            if self.exponential_pipe == 0 {
-                self.exponential_counter = 0;
-                let sustain = (self.sustain_release >> 4) * 0x11;
-                if self.phase == Phase::DecaySustain && self.counter != sustain
-                    || self.phase == Phase::Release
-                {
-                    self.envelope_pipe = 1;
-                }
+        }
+        if self.exponential_pipe == 0 && self.exponential_match {
+            self.exponential_match = false;
+            self.exponential_counter = 0;
+            let sustain = (self.sustain_release >> 4) * 0x11;
+            if self.phase == Phase::DecaySustain && self.counter != sustain
+                || self.phase == Phase::Release
+            {
+                self.envelope_pipe = 1;
             }
         } else if self.rate_reset {
             self.rate_counter = 0;
@@ -418,8 +526,9 @@ impl Envelope {
                 self.exponential_counter = 0;
                 self.envelope_pipe = 2;
             } else if !self.hold_zero {
-                self.exponential_counter += 1;
+                self.exponential_counter = self.exponential_counter.wrapping_add(1);
                 if self.exponential_counter == self.exponential_period {
+                    self.exponential_match = true;
                     self.exponential_pipe = if self.exponential_period != 1 { 2 } else { 1 };
                 }
             }
@@ -437,45 +546,50 @@ impl Envelope {
         }
     }
 
+    /// The counter counts up or down.
+    fn step(&mut self) {
+        if self.phase == Phase::Attack {
+            self.counter = self.counter.wrapping_add(1);
+            if self.counter == 0xFF {
+                self.phase = Phase::DecaySustain;
+                self.update_rate();
+            }
+        } else {
+            self.counter = self.counter.wrapping_sub(1);
+        }
+        self.set_exponential_period();
+    }
+
     fn change_phase(&mut self) {
         self.phase_pipe -= 1;
-        match self.next_phase {
-            Phase::Attack => {
-                if self.phase_pipe == 1 {
-                    self.rate_period = RATE_PERIODS[(self.attack_decay & 0x0F) as usize];
-                } else if self.phase_pipe == 0 {
-                    self.phase = Phase::Attack;
-                    self.update_rate();
-                    self.hold_zero = false;
-                }
-            }
-            Phase::DecaySustain => {
-                if self.phase_pipe == 0 {
-                    self.phase = Phase::DecaySustain;
-                    self.update_rate();
-                }
-            }
-            Phase::Release => {
-                if (self.phase == Phase::Attack && self.phase_pipe == 0)
-                    || (self.phase == Phase::DecaySustain && self.phase_pipe == 1)
-                {
-                    self.phase = Phase::Release;
-                    self.update_rate();
-                }
+        let ready = match (self.next_phase, self.phase) {
+            (Phase::Attack, _) | (Phase::Release, Phase::Attack) => self.phase_pipe == 0,
+            (Phase::Release, Phase::DecaySustain) => self.phase_pipe == 1,
+            _ => false,
+        };
+        if ready {
+            self.phase = self.next_phase;
+            self.update_rate();
+            if self.phase == Phase::Attack {
+                self.hold_zero = false;
             }
         }
     }
 
     /// Decay and release slow down as the level falls.
     fn set_exponential_period(&mut self) {
-        self.new_period = match self.counter {
+        self.exponential_period = match self.counter {
             0xFF => 1,
             0x5D => 2,
             0x36 => 4,
             0x1A => 8,
             0x0E => 16,
             0x06 => 30,
-            0x00 => 1,
+            0x00 => {
+                // The counter stops until the next attack
+                self.hold_zero = true;
+                1
+            }
             _ => return,
         };
     }
@@ -521,9 +635,10 @@ fn ladder(bits: u32, ratio: f64, terminated: bool) -> Vec<f32> {
     (0..1u32 << bits).map(|v| (level(v) / full) as f32).collect()
 }
 
-/// Tables that depend on the chip model only
+/// Tables that depend on the chip model and clock only
 #[derive(Debug, Clone, Default)]
-struct Analog {
+struct Tables {
+    mixes: Mixes,
     wave: Vec<f32>,
     envelope: Vec<f32>,
     /// Filter coefficient for every cutoff value
@@ -532,7 +647,7 @@ struct Analog {
     kernel: Vec<f32>,
 }
 
-impl Analog {
+impl Tables {
     fn new(model: Model, clock: f64) -> Self {
         let (ratio, terminated) = match model {
             Model::Mos6581 => (2.2, false),
@@ -556,6 +671,7 @@ impl Analog {
                 .collect(),
         };
         Self {
+            mixes: Mixes::new(model),
             wave: ladder(12, ratio, terminated),
             envelope: ladder(8, ratio, terminated),
             cutoff,
@@ -618,7 +734,7 @@ pub struct Sid {
     ext_high: f32,
 
     #[serde(skip)]
-    analog: Analog,
+    tables: Tables,
     #[serde(skip)]
     history: Vec<f32>,
     #[serde(skip)]
@@ -646,7 +762,7 @@ impl Sid {
             band: 0.0,
             ext_low: 0.0,
             ext_high: 0.0,
-            analog: Analog::default(),
+            tables: Tables::default(),
             history: Vec::new(),
             position: 0,
             sample_phase: 0,
@@ -658,7 +774,7 @@ impl Sid {
 
     /// Rebuild what save states leave out.
     pub fn restore(&mut self) {
-        self.analog = Analog::new(self.model, self.clock as f64);
+        self.tables = Tables::new(self.model, self.clock as f64);
         self.history = vec![0.0; 2 * KERNEL];
         self.position = 0;
     }
@@ -692,12 +808,12 @@ impl Sid {
             envelope.clock();
         }
         for oscillator in &mut self.oscillators {
-            oscillator.clock();
+            oscillator.clock(self.model);
         }
         self.synchronize();
         for n in 0..3 {
-            let ring = self.oscillators[(n + 2) % 3].accumulator & MSB != 0;
-            self.oscillators[n].update_output(ring, self.model);
+            let ring = self.ring_source(n);
+            self.oscillators[n].update_output(ring, self.model, &self.tables.mixes);
         }
 
         if self.bus_ttl > 0 {
@@ -714,6 +830,12 @@ impl Sid {
 
         let level = self.mix();
         self.output(level);
+    }
+
+    /// Top bit of the voice that modulates voice `n`
+    #[inline]
+    fn ring_source(&self, n: usize) -> bool {
+        self.oscillators[(n + 2) % 3].accumulator & MSB != 0
     }
 
     /// Hard sync: a voice restarts when the one before it wraps around, unless
@@ -745,8 +867,8 @@ impl Sid {
         };
         let (mut filtered, mut direct) = (0.0f32, 0.0f32);
         for n in 0..3 {
-            let wave = self.analog.wave[self.oscillators[n].output as usize];
-            let envelope = self.analog.envelope[self.envelopes[n].counter as usize];
+            let wave = self.tables.wave[self.oscillators[n].output as usize];
+            let envelope = self.tables.envelope[self.envelopes[n].counter as usize];
             let level = (wave - wave_zero) * envelope + voice_offset * 0.2;
             if routing >> n & 1 != 0 {
                 filtered += level;
@@ -756,7 +878,7 @@ impl Sid {
         }
 
         let cutoff = (self.regs[0x15] as usize & 7) | (self.regs[0x16] as usize) << 3;
-        let w = self.analog.cutoff[cutoff];
+        let w = self.tables.cutoff[cutoff];
         let resonance = (routing >> 4) as f32;
         let damping = match self.model {
             Model::Mos6581 => 1.41 - 0.85 * resonance / 15.0,
@@ -802,7 +924,7 @@ impl Sid {
             let window = &self.history[self.position..self.position + KERNEL];
             let sum: f32 = window
                 .iter()
-                .zip(&self.analog.kernel)
+                .zip(&self.tables.kernel)
                 .map(|(a, b)| a * b)
                 .sum();
             if self.samples.len() < MAX_SAMPLES {
@@ -859,18 +981,23 @@ impl Sid {
             return;
         }
         let (voice, offset) = (reg as usize / 7, reg % 7);
+        let ring = self.ring_source(voice);
         let oscillator = &mut self.oscillators[voice];
         let envelope = &mut self.envelopes[voice];
         match offset {
             0 => oscillator.frequency = oscillator.frequency & 0xFF00 | val as u16,
             1 => oscillator.frequency = oscillator.frequency & 0x00FF | (val as u16) << 8,
-            2 => oscillator.pulse_width = oscillator.pulse_width & 0x0F00 | val as u16,
+            2 => {
+                oscillator.pulse_width = oscillator.pulse_width & 0x0F00 | val as u16;
+                oscillator.compare_pulse();
+            }
             3 => {
                 oscillator.pulse_width =
-                    oscillator.pulse_width & 0x00FF | (val as u16 & 0x0F) << 8
+                    oscillator.pulse_width & 0x00FF | (val as u16 & 0x0F) << 8;
+                oscillator.compare_pulse();
             }
             4 => {
-                oscillator.write_control(val, self.model);
+                oscillator.write_control(val, ring, self.model, &self.tables.mixes);
                 envelope.write_gate(val & GATE != 0);
             }
             5 => {
