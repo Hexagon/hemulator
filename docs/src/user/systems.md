@@ -8,7 +8,7 @@ nav_order: 5
 
 # Supported Systems
 
-This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; Game Boy Color, GBA, SNES, ColecoVision, C64, Mega Drive, PS1, Game & Watch and PC/DOS are functional. The N64 is in development.
+This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; Game Boy Color, GBA, SNES, ColecoVision, C64, Mega Drive, N64, PS1, Game & Watch and PC/DOS are functional.
 
 *Status last reviewed: December 23, 2026.*
 
@@ -29,7 +29,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves), save states; picture and sound checked against MAME | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
 | **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG on one master clock, compared with BlastEm and Genesis Plus GX on demos incl. Overdrive 1 and 2; pads with 3 and 6 buttons, save RAM on disk, bank switching, NTSC and PAL, save states | Commercial games not yet tested; EEPROM saves, multitap, light guns, Master System mode, Mega-CD and 32X | Playing Mega Drive games and demos |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
-| **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), cartridge and Controller Pak saves on disk, save states; CPU/RSP JIT; n64-systemtest 3721/3721; Donkey Kong 64 intro, menus, opening story and first playable area | Full speed in heavy scenes, games other than Donkey Kong 64 not yet tested, Rumble/Transfer Pak | Development/testing |
+| **N64** | ✅ Functional | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), cartridge and Controller Pak saves on disk, save states; CPU/RSP JIT; n64-systemtest 3721/3721; Donkey Kong 64 plays from boot into the first playable area, 31 of 32 homebrew demos run | Full speed in heavy scenes on slower computers, few commercial games tested, VI filters, Rumble/Transfer Pak | Trying your games, homebrew and demos |
 | **PS1** | ✅ Functional | MIPS R3000A CPU, GTE and GPU checked with Amidog's and krom's test programs, picture drawn line by line, DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading; about 35 demos run | Few commercial games tested; no multitap, mouse or light guns, XA emphasis, rumble | Games, demos and homebrew |
 | **PC/DOS** | ✅ Functional | 8086–80386 CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, PC speaker tones, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound cards, ATA controller | Running DOS, Windows 3.1, Windows 95, early Linux |
 
@@ -554,8 +554,8 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 
 <a id="n64-nintendo-64"></a>
 
-**Status**: 🚧 In Development (CPU, RSP and RDP low-level emulated; Donkey Kong 64 starts a new game with working controls, playing through a level not yet verified)  
-**Coverage**: Passes n64-systemtest completely (3721/3721). Donkey Kong 64 plays its intro with picture and sound, runs its 3D level demos and responds to the controller: Start skips the intro, and the title screen leads to the main menu, file select and a new game, whose opening story leads to the first playable area. No other commercial game has been tested
+**Status**: ✅ Functional (playable; few commercial games tested, heavy 3D scenes need a fast computer)  
+**Coverage**: Passes n64-systemtest completely (3721/3721). Donkey Kong 64 plays from boot through the menus and the complete opening story into the first playable area, where walking, jumping, leaving the house and dialogues work; a whole level has not been played yet. Of 32 homebrew demos and intros, 31 run. Three of them have a wrong checksum in the file and start only when it is corrected, as on a real console; the remaining one reports "FAIL" because it checks for emulators (it reads the ROM faster than a real cartridge can answer)
 
 **ROM Format**: Z64/N64/V64 (.z64, .n64, .v64 files) - automatically detected with byte-order conversion
 

@@ -236,15 +236,8 @@ pub fn detect_rom_type_with_extension(
                         }
                         SystemType::N64 => {
                             // N64 has magic bytes, check those
-                            if data.len() >= 4 {
-                                match &data[0..4] {
-                                    [0x80, 0x37, 0x12, 0x40]
-                                    | [0x40, 0x12, 0x37, 0x80]
-                                    | [0x37, 0x80, 0x40, 0x12] => {
-                                        return Ok(SystemType::N64);
-                                    }
-                                    _ => {}
-                                }
+                            if emu_n64::is_n64_rom(data) {
+                                return Ok(SystemType::N64);
                             }
                         }
                         _ => {
@@ -303,15 +296,8 @@ pub fn detect_rom_type_with_extension(
                             }
                         }
                         SystemType::N64 => {
-                            if data.len() >= 4 {
-                                match &data[0..4] {
-                                    [0x80, 0x37, 0x12, 0x40]
-                                    | [0x40, 0x12, 0x37, 0x80]
-                                    | [0x37, 0x80, 0x40, 0x12] => {
-                                        return Ok(SystemType::N64);
-                                    }
-                                    _ => {}
-                                }
+                            if emu_n64::is_n64_rom(data) {
+                                return Ok(SystemType::N64);
                             }
                         }
                         // For other preferred systems, just return them
@@ -341,16 +327,8 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
     }
 
     // Check for N64 (magic bytes)
-    if data.len() >= 4 {
-        match &data[0..4] {
-            [0x80, 0x37, 0x12, 0x40] | // .z64
-            [0x40, 0x12, 0x37, 0x80] | // .n64
-            [0x37, 0x80, 0x40, 0x12]   // .v64
-            => {
-                return Ok(SystemType::N64);
-            }
-            _ => {}
-        }
+    if emu_n64::is_n64_rom(data) {
+        return Ok(SystemType::N64);
     }
 
     // Check for Game Boy (check BEFORE SNES due to overlapping size ranges)
