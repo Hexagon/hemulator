@@ -1,6 +1,7 @@
 //! Top menu bar
 
 use crate::display_filter::DisplayFilter;
+use crate::shortcuts::{self, Command};
 use egui::Ui;
 
 /// Actions that can be triggered from the menu
@@ -45,6 +46,31 @@ pub enum MenuAction {
     About,
 }
 
+/// Systems of the New Project menu: name and description
+const SYSTEMS: [(&str, &str); 18] = [
+    ("NES", "Nintendo Entertainment System"),
+    ("Game Boy", "Game Boy / Game Boy Color"),
+    ("GBA", "Game Boy Advance"),
+    ("Atari 2600", "Atari 2600"),
+    ("Atari 5200", "Atari 5200 SuperSystem"),
+    ("SMS", "Sega Master System"),
+    ("Game Gear", "Sega Game Gear"),
+    ("Mega Drive", "Sega Mega Drive / Genesis"),
+    ("C64", "Commodore 64"),
+    ("ColecoVision", "ColecoVision"),
+    ("SG-1000", "Sega SG-1000"),
+    ("SC-3000", "Sega SC-3000 home computer"),
+    ("CHIP-8", "CHIP-8 / Super-CHIP / XO-CHIP"),
+    (
+        "Game & Watch",
+        "Nintendo Game & Watch and other LCD handhelds (Sharp SM5xx)",
+    ),
+    ("SNES", "Super Nintendo Entertainment System"),
+    ("N64", "Nintendo 64"),
+    ("PS1", "Sony PlayStation"),
+    ("PC", "IBM PC/XT Compatible"),
+];
+
 pub struct MenuBar {
     pub pending_action: Option<MenuAction>,
     pub recent_files: Vec<String>, // List of recent files to display
@@ -57,6 +83,8 @@ pub struct MenuBar {
     pub controller_visible: bool,  // Controller section visibility
     pub mounts_visible: bool,      // Mount points section visibility
     pub single_mount_system: bool, // Whether system has only one mount point
+    /// Name of the key that has to be held for shortcuts, on systems with a keyboard
+    pub shortcut_host_key: Option<String>,
 }
 
 impl MenuBar {
@@ -73,6 +101,7 @@ impl MenuBar {
             controller_visible: false,
             mounts_visible: false,
             single_mount_system: false,
+            shortcut_host_key: None,
         }
     }
 
@@ -96,12 +125,46 @@ impl MenuBar {
         self.single_mount_system = single;
     }
 
+    /// Menu entry that shows the shortcut of its command
+    fn item(&self, text: impl Into<String>, command: Command) -> egui::Button<'static> {
+        let shortcut = shortcuts::label(command, self.shortcut_host_key.as_deref());
+        egui::Button::new(text.into()).shortcut_text(shortcut)
+    }
+
+    /// Do what the menu entry of `command` does, if it is enabled
+    pub fn run(&mut self, command: Command) {
+        let enabled = match command {
+            Command::SaveState(_) | Command::LoadState(_) => self.rom_loaded,
+            Command::SaveProject | Command::Reset | Command::PauseResume | Command::Screenshot => {
+                self.system_loaded
+            }
+            Command::OpenGame | Command::OpenProject | Command::Help | Command::NextFilter => true,
+        };
+        if !enabled {
+            return;
+        }
+        self.pending_action = Some(match command {
+            Command::OpenGame => MenuAction::NewProjectAutoDetect,
+            Command::OpenProject => MenuAction::OpenProject,
+            Command::SaveProject => MenuAction::SaveProject,
+            Command::Reset => MenuAction::Reset,
+            Command::PauseResume if self.current_speed == 0 => MenuAction::Resume,
+            Command::PauseResume => MenuAction::Pause,
+            Command::SaveState(slot) => MenuAction::SaveState(slot),
+            Command::LoadState(slot) => MenuAction::LoadState(slot),
+            Command::Help => MenuAction::ShowHelp,
+            Command::Screenshot => MenuAction::Screenshot,
+            Command::NextFilter => MenuAction::SetDisplayFilter(self.current_filter.next()),
+        });
+    }
+
     pub fn ui(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             // File menu
             ui.menu_button("File", |ui| {
                 // New Project submenu with system choices
                 ui.menu_button("New Project", |ui| {
+                    ui.set_max_width(230.0); // the columns below fill what they get
                     ui.label(
                         egui::RichText::new("Select System Type")
                             .strong()
@@ -111,7 +174,7 @@ impl MenuBar {
 
                     // Auto-detect from ROM option
                     if ui
-                        .button("Auto Detect from ROM...")
+                        .add(self.item("Auto Detect from ROM...", Command::OpenGame))
                         .on_hover_text("Load a ROM and automatically detect the system type")
                         .clicked()
                     {
@@ -121,161 +184,17 @@ impl MenuBar {
 
                     ui.separator();
 
-                    // Individual system options
-                    if ui
-                        .button("NES")
-                        .on_hover_text("Nintendo Entertainment System")
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::NewProjectSystem("NES".to_string()));
-                        ui.close();
-                    }
-
-                    if ui
-                        .button("Game Boy")
-                        .on_hover_text("Game Boy / Game Boy Color")
-                        .clicked()
-                    {
-                        self.pending_action =
-                            Some(MenuAction::NewProjectSystem("Game Boy".to_string()));
-                        ui.close();
-                    }
-
-                    if ui.button("GBA").on_hover_text("Game Boy Advance").clicked() {
-                        self.pending_action = Some(MenuAction::NewProjectSystem("GBA".to_string()));
-                        ui.close();
-                    }
-
-                    if ui
-                        .button("Atari 2600")
-                        .on_hover_text("Atari 2600")
-                        .clicked()
-                    {
-                        self.pending_action =
-                            Some(MenuAction::NewProjectSystem("Atari 2600".to_string()));
-                        ui.close();
-                    }
-
-                    if ui
-                        .button("Atari 5200")
-                        .on_hover_text("Atari 5200 SuperSystem")
-                        .clicked()
-                    {
-                        self.pending_action =
-                            Some(MenuAction::NewProjectSystem("Atari 5200".to_string()));
-                        ui.close();
-                    }
-
-                    if ui
-                        .button("SMS")
-                        .on_hover_text("Sega Master System")
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::NewProjectSystem("SMS".to_string()));
-                        ui.close();
-                    }
-
-                    if ui
-                        .button("Game Gear")
-                        .on_hover_text("Sega Game Gear")
-                        .clicked()
-                    {
-                        self.pending_action =
-                            Some(MenuAction::NewProjectSystem("Game Gear".to_string()));
-                        ui.close();
-                    }
-
-                    if ui
-                        .button("Mega Drive")
-                        .on_hover_text("Sega Mega Drive / Genesis")
-                        .clicked()
-                    {
-                        self.pending_action =
-                            Some(MenuAction::NewProjectSystem("Mega Drive".to_string()));
-                        ui.close();
-                    }
-
-                    if ui.button("C64").on_hover_text("Commodore 64").clicked() {
-                        self.pending_action = Some(MenuAction::NewProjectSystem("C64".to_string()));
-                        ui.close();
-                    }
-
-                    if ui
-                        .button("ColecoVision")
-                        .on_hover_text("ColecoVision")
-                        .clicked()
-                    {
-                        self.pending_action =
-                            Some(MenuAction::NewProjectSystem("ColecoVision".to_string()));
-                        ui.close();
-                    }
-
-                    if ui.button("SG-1000").on_hover_text("Sega SG-1000").clicked() {
-                        self.pending_action =
-                            Some(MenuAction::NewProjectSystem("SG-1000".to_string()));
-                        ui.close();
-                    }
-
-                    if ui
-                        .button("SC-3000")
-                        .on_hover_text("Sega SC-3000 home computer")
-                        .clicked()
-                    {
-                        self.pending_action =
-                            Some(MenuAction::NewProjectSystem("SC-3000".to_string()));
-                        ui.close();
-                    }
-
-                    if ui
-                        .button("CHIP-8")
-                        .on_hover_text("CHIP-8 / Super-CHIP / XO-CHIP")
-                        .clicked()
-                    {
-                        self.pending_action =
-                            Some(MenuAction::NewProjectSystem("CHIP-8".to_string()));
-                        ui.close();
-                    }
-
-                    if ui
-                        .button("Game & Watch")
-                        .on_hover_text(
-                            "Nintendo Game & Watch and other LCD handhelds (Sharp SM5xx)",
-                        )
-                        .clicked()
-                    {
-                        self.pending_action =
-                            Some(MenuAction::NewProjectSystem("Game & Watch".to_string()));
-                        ui.close();
-                    }
-
-                    if ui
-                        .button("SNES")
-                        .on_hover_text("Super Nintendo Entertainment System")
-                        .clicked()
-                    {
-                        self.pending_action =
-                            Some(MenuAction::NewProjectSystem("SNES".to_string()));
-                        ui.close();
-                    }
-
-                    if ui.button("N64").on_hover_text("Nintendo 64").clicked() {
-                        self.pending_action = Some(MenuAction::NewProjectSystem("N64".to_string()));
-                        ui.close();
-                    }
-
-                    if ui.button("PS1").on_hover_text("Sony PlayStation").clicked() {
-                        self.pending_action = Some(MenuAction::NewProjectSystem("PS1".to_string()));
-                        ui.close();
-                    }
-
-                    if ui
-                        .button("PC")
-                        .on_hover_text("IBM PC/XT Compatible")
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::NewProjectSystem("PC".to_string()));
-                        ui.close();
-                    }
+                    // Two columns, so that the list fits in a small window
+                    ui.columns_const(|columns: &mut [Ui; 2]| {
+                        for (i, (name, description)) in SYSTEMS.iter().enumerate() {
+                            let ui = &mut columns[i * 2 / SYSTEMS.len()];
+                            if ui.button(*name).on_hover_text(*description).clicked() {
+                                self.pending_action =
+                                    Some(MenuAction::NewProjectSystem(name.to_string()));
+                                ui.close();
+                            }
+                        }
+                    });
                 });
 
                 ui.separator();
@@ -312,7 +231,7 @@ impl MenuBar {
 
                 ui.separator();
                 if ui
-                    .button("Open Project...")
+                    .add(self.item("Open Project...", Command::OpenProject))
                     .on_hover_text("Load a saved .hemu project file")
                     .clicked()
                 {
@@ -322,7 +241,7 @@ impl MenuBar {
 
                 ui.add_enabled_ui(self.system_loaded, |ui| {
                     if ui
-                        .button("Save Project...")
+                        .add(self.item("Save Project...", Command::SaveProject))
                         .on_hover_text(if self.system_loaded {
                             "Save current system configuration to a .hemu project file"
                         } else {
@@ -350,7 +269,7 @@ impl MenuBar {
             ui.add_enabled_ui(self.system_loaded, |ui| {
                 ui.menu_button("Emulation", |ui| {
                     if ui
-                        .button("🔄 Reset")
+                        .add(self.item("🔄 Reset", Command::Reset))
                         .on_hover_text("Reset the emulated system")
                         .clicked()
                     {
@@ -358,7 +277,7 @@ impl MenuBar {
                         ui.close();
                     }
                     if ui
-                        .button("⏸️ Pause")
+                        .add(self.item("⏸️ Pause", Command::PauseResume))
                         .on_hover_text("Pause emulation")
                         .clicked()
                     {
@@ -366,7 +285,7 @@ impl MenuBar {
                         ui.close();
                     }
                     if ui
-                        .button("▶️ Resume")
+                        .add(self.item("▶️ Resume", Command::PauseResume))
                         .on_hover_text("Resume emulation")
                         .clicked()
                     {
@@ -420,7 +339,9 @@ impl MenuBar {
                         ui.menu_button("Save State", |ui| {
                             for slot in 1..=5 {
                                 if ui
-                                    .button(format!("Slot {} (F{})", slot, slot + 4))
+                                    .add(
+                                        self.item(format!("Slot {slot}"), Command::SaveState(slot)),
+                                    )
                                     .clicked()
                                 {
                                     self.pending_action = Some(MenuAction::SaveState(slot));
@@ -435,7 +356,9 @@ impl MenuBar {
                         ui.menu_button("Load State", |ui| {
                             for slot in 1..=5 {
                                 if ui
-                                    .button(format!("Slot {} (Shift+F{})", slot, slot + 4))
+                                    .add(
+                                        self.item(format!("Slot {slot}"), Command::LoadState(slot)),
+                                    )
                                     .clicked()
                                 {
                                     self.pending_action = Some(MenuAction::LoadState(slot));
@@ -509,6 +432,14 @@ impl MenuBar {
                             self.pending_action = Some(MenuAction::SetDisplayFilter(filter));
                             ui.close();
                         }
+                    }
+                    ui.separator();
+                    if ui
+                        .add(self.item("Next Filter", Command::NextFilter))
+                        .clicked()
+                    {
+                        self.run(Command::NextFilter);
+                        ui.close();
                     }
                 });
 
@@ -617,7 +548,7 @@ impl MenuBar {
                 // Screenshot only enabled when system is loaded
                 ui.add_enabled_ui(self.system_loaded, |ui| {
                     if ui
-                        .button("Screenshot")
+                        .add(self.item("Screenshot", Command::Screenshot))
                         .on_hover_text(if self.system_loaded {
                             "Save a screenshot of the current frame"
                         } else {
@@ -634,7 +565,7 @@ impl MenuBar {
             // Help menu
             ui.menu_button("Help", |ui| {
                 if ui
-                    .button("User Manual (browser)")
+                    .add(self.item("User Manual (browser)", Command::Help))
                     .on_hover_text("View keyboard controls and usage instructions")
                     .clicked()
                 {

@@ -128,8 +128,6 @@ pub struct PropertyPane {
 
     // Input configuration
     pub input_config_source: InputConfigSource,
-    pub player1_enabled: bool,
-    pub player2_enabled: bool,
     pub mouse_enabled: bool,
     pub mouse_sensitivity: f32,
     pub num_gamepads_detected: usize,
@@ -296,8 +294,6 @@ impl PropertyPane {
             pc_bda_values: None,
             emulation_speed_percent: 100,
             input_config_source: InputConfigSource::Global,
-            player1_enabled: true,
-            player2_enabled: false,
             mouse_enabled: true,
             mouse_sensitivity: 1.0,
             num_gamepads_detected: 0,
@@ -702,11 +698,6 @@ impl PropertyPane {
                 ui.label(format!("{} detected", self.num_joysticks_detected));
                 ui.end_row();
             });
-
-        // Player configuration
-        ui.add_space(8.0);
-        ui.checkbox(&mut self.player1_enabled, "Player 1 Enabled");
-        ui.checkbox(&mut self.player2_enabled, "Player 2 Enabled");
 
         // Mouse configuration
         ui.add_space(8.0);

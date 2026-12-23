@@ -597,9 +597,9 @@ pub fn write_post_screen_to_vram(
 
     // Instructions at bottom
     let help_attr = 0x0B; // Bright cyan on black
-    write_line(20, 2, "Press F3 to mount disks", help_attr);
+    write_line(20, 2, "Mount disks: View > Mount Points", help_attr);
     write_line(21, 2, "Press ESC to abort boot countdown", help_attr);
-    write_line(22, 2, "Press F8 to save virtual machine", help_attr);
+    write_line(22, 2, "Save the machine: File > Save Project", help_attr);
 
     // Bottom line (white on blue)
     write_line(24, 0, &" ".repeat(80), header_attr);
@@ -701,14 +701,14 @@ pub fn update_post_screen_mounts(
         write_line(13, 4, "CD-ROM: Not present        ", absent_attr);
     }
 
-    // Update boot priority (moved down one line)
+    // Update boot priority
     let boot_text = match boot_priority {
         BootPriority::FloppyFirst => "Floppy First   ",
         BootPriority::HardDriveFirst => "Hard Drive First",
         BootPriority::FloppyOnly => "Floppy Only    ",
         BootPriority::HardDriveOnly => "Hard Drive Only",
     };
-    write_line(15, 18, boot_text, 0x0E);
+    write_line(14, 18, boot_text, 0x0E);
 
     // Update bottom message based on disk availability
     let header_attr = 0x1F;

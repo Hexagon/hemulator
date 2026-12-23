@@ -11,8 +11,8 @@ nav_order: 1
 ## First Run
 
 1. **Launch the emulator**: Double-click `hemu` (or `hemu.exe` on Windows)
-2. **The splash screen appears** with instructions
-3. **Load a ROM**: Click **File > Open ROM** or press **Ctrl+O** to open the file browser
+2. **The start page appears** with buttons to open a game or a project, and the files you used last
+3. **Load a game**: Click **Open Game...** or press **Ctrl+O** to open the file browser
 4. **Select your game file**:
    - `.nes` for NES
    - `.smc`/`.sfc` for SNES
@@ -36,7 +36,7 @@ Alternatively, you can provide a ROM path as an argument:
 ./hemu path/to/your/game.nes
 ```
 
-The emulator will remember your last ROM and automatically load it next time you start.
+The emulator remembers the last files. They are on the start page and under **File > Recent Files**.
 
 ## Advanced Command-Line Options
 

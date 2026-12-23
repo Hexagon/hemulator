@@ -387,11 +387,8 @@ FreeDOS: `KEYB SV`), or pick the layout in Windows Setup. Without KEYB,
 the Swedish å/ä/ö keys type `[` `'` `;` as on a US keyboard.
 
 **Host Modifier** (Right Ctrl by default):
-- Hold Right Ctrl + F3 to open file dialog
-- Hold Right Ctrl + F4 to take screenshot
-- Hold Right Ctrl + F5/F6 for save states
-
-Without modifier, function keys go to DOS program.
+Hold it for the keyboard shortcuts of the emulator, e.g. Right Ctrl + F4 for a
+screenshot. Without it every key goes to the guest.
 
 ## Known Limitations
 

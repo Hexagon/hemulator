@@ -11,9 +11,9 @@ mod project;
 pub mod rom_detect; // Made public so egui_ui can use rom_detect::SystemType (ROM type metadata for the UI)
 mod save_state;
 mod settings;
+pub mod shortcuts;
 mod storage;
 mod system_adapter;
-mod ui_render;
 pub mod video_processor;
 pub mod window_backend;
 
@@ -1252,10 +1252,14 @@ impl EmulatorSystem {
         }
     }
 
-    /// Check if this system requires the host key to be held for function keys
-    /// Only PC system requires this to allow ESC and function keys to pass through to the emulated system
-    fn requires_host_key_for_function_keys(&self) -> bool {
-        matches!(self, EmulatorSystem::PC(_))
+    /// Whether the system has a keyboard that gets every key press. Shortcuts of the
+    /// emulator then need the host key.
+    fn has_keyboard(&self) -> bool {
+        match self {
+            EmulatorSystem::PC(_) | EmulatorSystem::C64(_) => true,
+            EmulatorSystem::SG1000(sys) => sys.model() == emu_sg1000::Model::Sc3000,
+            _ => false,
+        }
     }
 
     /// Get the name of the currently active renderer
@@ -1726,7 +1730,9 @@ fn save_screenshot(
     let filename = format!("{}{:03}.png", now.format("%Y%m%d%H%M%S"), random);
 
     // Create screenshots directory structure
-    let screenshots_dir = PathBuf::from("screenshots").join(system_name);
+    let screenshots_dir = Settings::config_path()
+        .with_file_name("screenshots")
+        .join(system_name);
     fs::create_dir_all(&screenshots_dir)?;
 
     let filepath = screenshots_dir.join(&filename);
@@ -4816,7 +4822,7 @@ fn main() {
     // Initialize egui app
     let mut egui_app = EguiApp::new();
     egui_app.property_pane.system_name = sys.system_name().to_string();
-    egui_app.set_system_loaded(rom_loaded, sys.system_name()); // Initialize menu state based on whether system is loaded
+    egui_app.set_system_loaded(rom_loaded, sys.display_name()); // Initialize menu state based on whether system is loaded
 
     // Upgrade renderer to OpenGL if settings request it and system was loaded
     // Note: OpenGL renderer upgrade temporarily disabled due to GL context refactoring
@@ -4949,6 +4955,7 @@ fn main() {
     const INSPECTOR_REFRESH_INTERVAL: Duration = Duration::from_millis(33);
     let mut last_inspector_refresh: Option<Instant> = None;
     let mut last_media_save = Instant::now();
+    let mut last_window_size = egui_backend.get_size();
 
     // Main event loop with egui
     loop {
@@ -5012,6 +5019,18 @@ fn main() {
         // After the files of a new game are attached above
         if last_media_save.elapsed() >= MEDIA_SAVE_INTERVAL {
             last_media_save = Instant::now();
+            // The window comes back in the size the user gave it. That of an open
+            // project belongs to the project.
+            let window_size = egui_backend.get_size();
+            if window_size != last_window_size && !egui_backend.is_window_enlarged() {
+                last_window_size = window_size;
+                if runtime_state.current_project_path.is_none() {
+                    (settings.window_width, settings.window_height) = window_size;
+                    if let Err(e) = settings.save() {
+                        eprintln!("Warning: Failed to save settings: {e}");
+                    }
+                }
+            }
             for error in autosave_media(&mut sys, &mut runtime_state) {
                 egui_app.tab_manager.add_log(error.clone());
                 egui_app.status_bar.set_error(error);
@@ -5799,7 +5818,7 @@ fn main() {
         }
 
         // Update menu bar system loaded state before rendering UI
-        egui_app.set_system_loaded(rom_loaded, sys.system_name());
+        egui_app.set_system_loaded(rom_loaded, sys.display_name());
 
         // Render egui UI
         egui_app.ui(egui_backend.egui_ctx(), settings.scaling_mode);
@@ -5824,6 +5843,26 @@ fn main() {
                 if let Err(e) = settings.save() {
                     eprintln!("Failed to save input config: {}", e);
                 }
+            }
+        }
+
+        // Keyboard shortcuts do the same as the menus. While a text is edited or a
+        // binding is captured the keys belong to the GUI.
+        let host_key = &runtime_state.input(&settings).host_modifier;
+        let needs_host_key = rom_loaded && sys.has_keyboard();
+        egui_app.menu_bar.shortcut_host_key = needs_host_key.then(|| host_key.clone());
+        let shortcut = shortcuts::pressed(
+            |key| egui_backend.is_key_down(key),
+            |key| egui_backend.is_key_pressed(key, false),
+            string_to_key(host_key),
+            needs_host_key,
+        );
+        if let Some((key, command)) = shortcut {
+            if !egui_backend.egui_ctx().egui_wants_keyboard_input()
+                && !egui_app.input_dialog.is_capturing()
+            {
+                egui_backend.consume_key(key);
+                egui_app.menu_bar.run(command);
             }
         }
 
@@ -8361,6 +8400,7 @@ fn main() {
         // Handle host key + fullscreen toggle (switch between Fullscreen and Fullscreen with GUI)
         if let Some(host_key) = string_to_key(&runtime_state.input(&settings).host_modifier) {
             if egui_backend.is_key_down(host_key) && egui_backend.is_key_pressed(Key::F11, false) {
+                egui_backend.consume_key(Key::F11);
                 // Toggle between fullscreen modes
                 if !settings.fullscreen {
                     // Currently windowed, enable fullscreen with GUI

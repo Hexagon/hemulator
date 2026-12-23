@@ -1,6 +1,8 @@
 //! Tab manager for left panel
 
+use super::menu_bar::MenuAction;
 use super::pixel_canvas::PixelCanvas;
+use super::start_page;
 use crate::settings::ScalingMode;
 use crate::system_adapter::{EnhancedDebugState, SystemDebugInfo};
 use egui::{ScrollArea, TextureHandle, Ui};
@@ -495,6 +497,10 @@ pub struct TabManager {
     pub system_loaded: bool,
     pub system_name: String,
     pub pending_action: Option<TabAction>,
+    /// Something picked on the start page that the menus do too
+    pub pending_menu_action: Option<MenuAction>,
+    /// Shown on the start page
+    pub recent_files: Vec<String>,
     pub pending_debug_action: Option<DebugAction>,
     pub selected_memory_region_index: usize,
     pub memory_view_address: u32,
@@ -550,6 +556,8 @@ impl TabManager {
             system_loaded: false,
             system_name: String::new(),
             pending_action: None,
+            pending_menu_action: None,
+            recent_files: Vec::new(),
             pending_debug_action: None,
             selected_memory_region_index: 0,
             memory_view_address: 0,
@@ -726,151 +734,60 @@ impl TabManager {
 
         // Show emulator view only if we have a texture AND don't need a cartridge
         // Otherwise show welcome/ready screen
-        let should_show_emulator = emulator_texture.is_some() && !needs_cartridge;
+        let texture = match emulator_texture {
+            Some(texture) if !needs_cartridge => texture,
+            _ if needs_cartridge => {
+                if start_page::cartridge_page(ui, &self.system_name) {
+                    self.pending_action = Some(TabAction::SelectCartridge);
+                }
+                return;
+            }
+            _ => {
+                if let Some(action) = start_page::start_page(ui, &self.recent_files) {
+                    self.pending_menu_action = Some(action);
+                }
+                return;
+            }
+        };
 
         ui.centered_and_justified(|ui| {
-            if should_show_emulator {
-                let texture = emulator_texture.as_ref().unwrap();
-                let available_size = ui.available_size();
-                let texture_size = texture.resolution_vec2();
-                let aspect_ratio = texture_size.x / texture_size.y;
+            let available_size = ui.available_size();
+            let texture_size = texture.resolution_vec2();
+            let aspect_ratio = texture_size.x / texture_size.y;
 
-                let (display_width, display_height) = match scaling_mode {
-                    ScalingMode::Original => {
-                        // 1:1 pixel mapping - use original texture size
-                        (texture_size.x, texture_size.y)
-                    }
-                    ScalingMode::Fit => {
-                        // Fit to window while maintaining aspect ratio
-                        let display_width = available_size.x.min(available_size.y * aspect_ratio);
-                        let display_height = display_width / aspect_ratio;
-                        (display_width, display_height)
-                    }
-                    ScalingMode::Stretch => {
-                        // Fill entire window, ignoring aspect ratio
-                        (available_size.x, available_size.y)
-                    }
-                };
-
-                let image = egui::Image::from_texture(texture)
-                    .fit_to_exact_size(egui::vec2(display_width, display_height))
-                    .sense(egui::Sense::click());
-                let response = ui.add(image);
-                if response.clicked() {
-                    self.emulator_clicked = true;
+            let (display_width, display_height) = match scaling_mode {
+                ScalingMode::Original => {
+                    // 1:1 pixel mapping - use original texture size
+                    (texture_size.x, texture_size.y)
                 }
-                // The widget may be larger than the picture, which is centered
-                let picture = egui::Rect::from_center_size(
-                    response.rect.center(),
-                    egui::vec2(display_width, display_height),
-                );
-                self.emulator_pointer = response
-                    .hover_pos()
-                    .and_then(|pos| position_in(picture, pos))
-                    .map(|pos| (pos, response.is_pointer_button_down_on()));
-            } else if needs_cartridge {
-                // System is loaded but needs a cartridge - show system-specific header
-                ui.vertical_centered(|ui| {
-                    ui.add_space(60.0);
+                ScalingMode::Fit => {
+                    // Fit to window while maintaining aspect ratio
+                    let display_width = available_size.x.min(available_size.y * aspect_ratio);
+                    let display_height = display_width / aspect_ratio;
+                    (display_width, display_height)
+                }
+                ScalingMode::Stretch => {
+                    // Fill entire window, ignoring aspect ratio
+                    (available_size.x, available_size.y)
+                }
+            };
 
-                    let system_icon = match self.system_name.as_str() {
-                        "NES" => "🎮",
-                        "SNES" => "🎮",
-                        "Game Boy" => "🎮",
-                        "GBA" => "🎮",
-                        "SMS" => "🎮",
-                        "Atari 2600" => "🕹️",
-                        "N64" => "🎮",
-                        "CHIP-8" => "💻",
-                        "ColecoVision" => "🕹️",
-                        "SG-1000" => "🎮",
-                        "SC-3000" => "🖥",
-                        _ => "🎮",
-                    };
-                    ui.heading(
-                        egui::RichText::new(format!(
-                            "{} {} Emulator Ready",
-                            system_icon, self.system_name
-                        ))
-                        .size(32.0)
-                        .strong(),
-                    );
-                    ui.add_space(15.0);
-                    ui.label(
-                        egui::RichText::new("Load a cartridge to start emulation")
-                            .size(18.0)
-                            .weak(),
-                    );
-                    ui.add_space(50.0);
-
-                    egui::Frame::new()
-                        .fill(egui::Color32::from_rgb(30, 30, 30))
-                        .corner_radius(8.0)
-                        .inner_margin(20.0)
-                        .show(ui, |ui| {
-                            ui.vertical_centered(|ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new("📁 Select Cartridge...")
-                                                .size(18.0),
-                                        )
-                                        .min_size(egui::vec2(200.0, 40.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    self.pending_action = Some(TabAction::SelectCartridge);
-                                }
-                            });
-                        });
-                });
-            } else {
-                // No system loaded - show welcome screen with project creation instructions
-                ui.vertical_centered(|ui| {
-                    ui.add_space(60.0);
-
-                    ui.add(
-                        egui::Image::new(egui::include_image!(
-                            "../../../../../assets/icon_256.png"
-                        ))
-                        .max_width(200.0)
-                        .corner_radius(10.0),
-                    );
-                    ui.add_space(15.0);
-                    ui.label(
-                        egui::RichText::new("Multi-System Console Emulator")
-                            .size(18.0)
-                            .weak(),
-                    );
-                    ui.add_space(50.0);
-
-                    ui.label(egui::RichText::new("Get Started").size(22.0).strong());
-                    ui.add_space(20.0);
-
-                    egui::Frame::new()
-                        .fill(egui::Color32::from_rgb(30, 30, 30))
-                        .corner_radius(8.0)
-                        .inner_margin(20.0)
-                        .show(ui, |ui| {
-                            ui.vertical_centered(|ui| {
-                                ui.label(
-                                    egui::RichText::new(
-                                        "File -> New Project -> Auto Detect from ROM...",
-                                    )
-                                    .size(16.0),
-                                );
-                                ui.add_space(5.0);
-                                ui.label(
-                                    egui::RichText::new("Load a ROM to start emulating").weak(),
-                                );
-                                ui.add_space(15.0);
-                                ui.label(egui::RichText::new("File -> Open Project").size(16.0));
-                                ui.add_space(5.0);
-                                ui.label(egui::RichText::new("Load a saved .hemu project").weak());
-                            });
-                        });
-                });
+            let image = egui::Image::from_texture(texture)
+                .fit_to_exact_size(egui::vec2(display_width, display_height))
+                .sense(egui::Sense::click());
+            let response = ui.add(image);
+            if response.clicked() {
+                self.emulator_clicked = true;
             }
+            // The widget may be larger than the picture, which is centered
+            let picture = egui::Rect::from_center_size(
+                response.rect.center(),
+                egui::vec2(display_width, display_height),
+            );
+            self.emulator_pointer = response
+                .hover_pos()
+                .and_then(|pos| position_in(picture, pos))
+                .map(|pos| (pos, response.is_pointer_button_down_on()));
         });
     }
 

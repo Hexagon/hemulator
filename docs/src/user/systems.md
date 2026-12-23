@@ -860,7 +860,7 @@ There are two ways to mount disk images and BIOS:
 **Keyboard Input**:
 - All keyboard keys are passed through to the emulated PC by physical position
 - National layouts (Swedish å/ä/ö etc.) come from the guest: load `KEYB SV` (or your layout) in DOS, see "National Keyboard Layouts" in the controls guide
-- Use **Right Ctrl** as host modifier to access emulator function keys (F1-F12)
+- Use **Right Ctrl** as host modifier for the keyboard shortcuts of the emulator
 - See "PC/DOS Keyboard Input" section for details
 
 **Known Limitations**:

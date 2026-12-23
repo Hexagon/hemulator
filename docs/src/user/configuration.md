@@ -28,7 +28,7 @@ The Inspector helps with troubleshooting compatibility issues, understanding ROM
 
 ### Settings File (`config.json`)
 
-Located in the same directory as the executable, this file stores your preferences:
+This file stores your preferences. It is in the same directory as the executable, like `saves/` and `screenshots/`. If that directory cannot be written to, the file is in the directory the emulator was started from. Version 0.0.40-2 and older always used the latter; its settings are taken over the first time.
 
 ```json
 {
@@ -87,7 +87,7 @@ Located in the same directory as the executable, this file stores your preferenc
 - Set `mouse_enabled` to `true` to enable mouse input (for compatible systems)
 - Adjust `mouse_sensitivity` to control mouse movement speed (default: 1.0)
 - Change `video_backend` to `"opengl"` for hardware-accelerated rendering
-- Set `display_filter` to `"Scanlines"`, `"Phosphor"`, or `"CRTMonitor"` for visual effects
+- Set `display_filter` to `"SonyTrinitron"` or another of the values below for visual effects
 
 **Default Button Mappings**:
 
@@ -141,12 +141,10 @@ The easiest way to change bindings is **View → Input Configuration...** in the
 
 - Empty strings ("") mean that button is unmapped
 - The `x`, `y`, `l`, and `r` buttons are used for SNES controllers and may also be reused by other systems
-- The `host_modifier` key (default: "RightCtrl") controls when function keys are passed to the emulator vs the PC system
-- The window size is automatically saved when you resize the window
-- CRT filter preference is saved automatically when you cycle filters with F11
-- Emulation speed is saved automatically when you change it with F2
-- Valid `crt_filter` values: "None", "Scanlines", "Phosphor", "CrtMonitor"
-- Valid `emulation_speed` values: 0.0 (pause), 0.25, 0.5, 1.0, 2.0, 10.0 (or any positive number)
+- The `host_modifier` key (default: "RightCtrl") is held for keyboard shortcuts on systems with a keyboard: PC, C64 and SC-3000
+- The window size is automatically saved when you resize the window, unless a project is open
+- The display filter is saved automatically when you change it
+- Valid `display_filter` values: "None", "PhosphorPersistence", "SonyTrinitron", "Ibm5151", "Commodore1702", "SharpLcd", "RcaVictor"
 
 **Valid Key Names**: 
 A-Z, Space, Enter, LeftShift, RightShift, LeftCtrl, RightCtrl, Up, Down, Left, Right, LeftBracket, RightBracket
@@ -157,15 +155,12 @@ A-Z, Space, Enter, LeftShift, RightShift, LeftCtrl, RightCtrl, Up, Down, Left, R
 
 **Mount Points**: The emulator supports multiple media slots per system. Each system defines mount points (e.g., NES has "Cartridge", PC has "BIOS", "FloppyA", "FloppyB", "HardDrive"). 
 
-When you use **File → Mount Points**:
-- A mount point selector always appears showing all available slots for the current system
-- Select a slot (1-9) to open a file browser for that mount point
-- Even single-mount systems (NES, Game Boy) show the selector for consistency
+**View → Mount Points** shows the slots of the running system, with buttons to mount, create and eject files.
 
 **Project Files (.hemu)**: A project file holds a complete setup, for every system:
 - The system and the files in its mount points. Paths are relative to the project file, so a folder with the project and its files can be moved. Files elsewhere on the disk, with no folder in common, are written with their full path
 - The machine: CPU, memory, video and boot order of the PC; controllers, TV standard and switches of the Atari 2600; model of the Game Boy; model, expansion and joysticks of the C64
-- Window size and CRT filter. While a project is open, **View → CRT Filter** changes the filter of the project and not the one in `config.json`
+- Window size and display filter. While a project is open, **View → Filters** changes the filter of the project and not the one in `config.json`
 - Input settings, if the project has its own
 
 Open a project with **File → Open Project**, from the recent files, or with `hemu game.hemu`. **File → Save Project** saves the running system; changes are not saved by themselves. Save states and battery saves belong to the game and are not in the project.
