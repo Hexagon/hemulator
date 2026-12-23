@@ -59,6 +59,55 @@ const LAYER_BG4: u8 = 3;
 const LAYER_OBJ: u8 = 4;
 const LAYER_BACKDROP: u8 = 5;
 
+/// Window registers ($2123-$212B, $212E-$212F) as they were on one scanline.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct WindowRegs {
+    /// Window 1 left/right ($2126/$2127) and window 2 left/right ($2128/$2129).
+    wh: [u8; 4],
+    w12sel: u8,
+    w34sel: u8,
+    wobjsel: u8,
+    wbglog: u8,
+    wobjlog: u8,
+    /// Layers masked by their windows on the main screen ($212E).
+    tmw: u8,
+    /// Layers masked by their windows on the sub screen ($212F).
+    tsw: u8,
+}
+
+impl WindowRegs {
+    /// Whether `x` lies inside window `n` (0 or 1). A window whose left edge
+    /// is to the right of its right edge is empty.
+    #[inline]
+    fn inside(&self, n: usize, x: usize) -> bool {
+        let (left, right) = (self.wh[n * 2] as usize, self.wh[n * 2 + 1] as usize);
+        left <= x && x <= right
+    }
+
+    /// Combine both windows for one layer.
+    ///
+    /// `select` holds the layer's four bits (bit 0 = window 1 invert, bit 1 =
+    /// window 1 enable, bit 2 = window 2 invert, bit 3 = window 2 enable) and
+    /// `logic` its two-bit combination mode (OR, AND, XOR, XNOR), which only
+    /// applies when both windows are enabled.
+    #[inline]
+    fn combined(&self, select: u8, logic: u8, x: usize) -> bool {
+        let w1 = self.inside(0, x) ^ (select & 0x01 != 0);
+        let w2 = self.inside(1, x) ^ (select & 0x04 != 0);
+        match (select & 0x02 != 0, select & 0x08 != 0) {
+            (false, false) => false,
+            (true, false) => w1,
+            (false, true) => w2,
+            (true, true) => match logic & 0x03 {
+                0 => w1 || w2,
+                1 => w1 && w2,
+                2 => w1 ^ w2,
+                _ => !(w1 ^ w2),
+            },
+        }
+    }
+}
+
 /// Per-scanline PPU state snapshot for HDMA-driven effects.
 /// Captured at the start of each visible scanline before CPU/HDMA processing.
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -75,6 +124,14 @@ struct ScanlineState {
     bgmode: u8,
     bg_hofs: [u16; 4],
     bg_vofs: [u16; 4],
+    /// BGnSC ($2107-$210A): tilemap base and size.
+    #[serde(default)]
+    bg_sc: [u8; 4],
+    /// BG12NBA/BG34NBA ($210B/$210C): character data bases.
+    #[serde(default)]
+    bg_nba: [u8; 2],
+    #[serde(default)]
+    windows: WindowRegs,
 }
 
 impl Default for ScanlineState {
@@ -91,6 +148,9 @@ impl Default for ScanlineState {
             bgmode: 0,
             bg_hofs: [0; 4],
             bg_vofs: [0; 4],
+            bg_sc: [0; 4],
+            bg_nba: [0; 2],
+            windows: WindowRegs::default(),
         }
     }
 }
@@ -137,11 +197,14 @@ pub struct Ppu {
     cgram_write_latch: bool,
     /// CGRAM read latch (separate from write latch, toggles on read)
     cgram_read_latch: Cell<bool>,
-    /// OAM address register ($2102/$2103)
+    /// OAM reload address ($2102/$2103): a 9-bit word address
+    #[serde(default)]
+    oam_base: u16,
+    /// Internal 10-bit OAM byte address. Loaded with `oam_base << 1` when
+    /// $2102/$2103 is written and at the start of vblank, and advanced by
+    /// every $2104 write and $2138 read.
     /// Uses Cell for interior mutability as reads auto-increment
     oam_addr: Cell<u16>,
-    /// OAM write latch toggle (false=first/low byte, true=second/high byte)
-    oam_write_latch: bool,
     /// OAM write latch buffer (stores low byte until high byte is written)
     oam_latch_byte: u8,
     /// Sprite priority rotation enable (bit 7 of $2103)
@@ -565,6 +628,13 @@ pub struct Ppu {
     /// Renderers check this to skip scanlines where their layer is disabled.
     #[serde(with = "emu_core::serde_state::big_array")]
     render_scanline_enables: [u8; 224],
+    /// True while a frame is rendered from captured per-scanline state, so
+    /// window lookups use that scanline's registers instead of the live ones.
+    #[serde(default)]
+    render_from_scanline_state: bool,
+    /// True while the sub screen is being rendered (selects TSW over TMW).
+    #[serde(default)]
+    render_sub_screen: bool,
 
     /// Whether snapshot_scanline_state was called at least once this frame.
     /// Used to detect unit test mode where no per-scanline state was captured.
@@ -596,8 +666,8 @@ impl Ppu {
             cgram_addr: Cell::new(0),
             cgram_write_latch: false,
             cgram_read_latch: Cell::new(false),
+            oam_base: 0,
             oam_addr: Cell::new(0),
-            oam_write_latch: false,
             oam_latch_byte: 0,
             oam_priority_rotation: false,
             ppu1_open_bus: 0,
@@ -671,6 +741,8 @@ impl Ppu {
             counter_latch_flag: Cell::new(false),
             scanline_state: [ScanlineState::default(); 224],
             render_scanline_enables: [0u8; 224],
+            render_from_scanline_state: false,
+            render_sub_screen: false,
             scanline_state_captured: false,
         }
     }
@@ -709,49 +781,36 @@ impl Ppu {
 
             // $2102 - OAMADDL - OAM Address (low byte)
             0x2102 => {
-                let current = self.oam_addr.get();
-                self.oam_addr.set((current & 0xFF00) | val as u16);
-                self.oam_write_latch = false;
+                self.oam_base = (self.oam_base & 0x100) | val as u16;
+                self.oam_addr.set(self.oam_base << 1);
             }
 
-            // $2103 - OAMADDH - OAM Address (high byte) and priority rotation
+            // $2103 - OAMADDH - OAM Address (bit 8) and priority rotation
             0x2103 => {
-                let current = self.oam_addr.get();
-                self.oam_addr
-                    .set((current & 0x00FF) | ((val as u16 & 0x01) << 8));
-                self.oam_write_latch = false;
+                self.oam_base = (self.oam_base & 0x0FF) | ((val as u16 & 0x01) << 8);
+                self.oam_addr.set(self.oam_base << 1);
                 // Bit 7 enables sprite priority rotation
                 self.oam_priority_rotation = (val & 0x80) != 0;
             }
 
             // $2104 - OAMDATA - OAM Data Write
-            // Hardware behavior: For addresses 0-511 (main table), even-address writes
-            // are buffered in a latch and only written to OAM when the odd address is
-            // written. For addresses 512-543 (high table), writes go directly.
+            // The internal address counts bytes. In the low table a write to an
+            // even address only fills the latch; the write to the following odd
+            // address stores the latch and the new byte as one word. The high
+            // table (address bit 9 set, mirrored every 32 bytes) is written
+            // directly.
             0x2104 => {
                 let addr = self.oam_addr.get() as usize;
-                if addr >= 512 {
-                    // High table: write directly
-                    if addr < OAM_SIZE {
-                        self.oam[addr] = val;
-                    }
-                    self.oam_addr.set(((addr as u16) + 1) % (OAM_SIZE as u16));
-                } else if !self.oam_write_latch {
-                    // First write (even byte): buffer in latch
+                if addr & 1 == 0 {
                     self.oam_latch_byte = val;
-                    self.oam_write_latch = true;
-                } else {
-                    // Second write (odd byte): write both latch and val to OAM
-                    let current = self.oam_addr.get();
-                    let even_addr = (current & !1) as usize;
-                    if even_addr < 512 {
-                        self.oam[even_addr] = self.oam_latch_byte;
-                        self.oam[even_addr + 1] = val;
-                    }
-                    self.oam_write_latch = false;
-                    // Increment word address (advance by 2 bytes)
-                    self.oam_addr.set(((current & !1) + 2) % (OAM_SIZE as u16));
                 }
+                if addr & 0x200 != 0 {
+                    self.oam[0x200 | (addr & 0x1F)] = val;
+                } else if addr & 1 != 0 {
+                    self.oam[addr - 1] = self.oam_latch_byte;
+                    self.oam[addr] = val;
+                }
+                self.oam_addr.set((addr as u16 + 1) & 0x3FF);
             }
 
             // $2105 - BGMODE - BG Mode and Character Size
@@ -1364,22 +1423,29 @@ impl Ppu {
             // $2138 - OAMDATAREAD - OAM Data Read
             0x2138 => {
                 let addr = self.oam_addr.get() as usize;
-                let result = if addr < OAM_SIZE { self.oam[addr] } else { 0 };
-                // Auto-increment address after read
-                self.oam_addr.set(((addr as u16) + 1) % (OAM_SIZE as u16));
-                result
+                // The high table is mirrored through the upper half
+                let index = if addr & 0x200 != 0 {
+                    0x200 | (addr & 0x1F)
+                } else {
+                    addr
+                };
+                self.oam_addr.set((addr as u16 + 1) & 0x3FF);
+                self.oam[index]
             }
 
             // $2139 - VMDATALREAD - VRAM Data Read (low byte)
             0x2139 => {
                 // Return buffered low byte (hardware prefetch behavior)
                 let result = (self.vram_read_buffer.get() & 0xFF) as u8;
-                // Auto-increment if increment mode is 0 (increment on low byte)
+                // Increment mode 0 (after low byte): the buffer is reloaded
+                // from the current address *before* it is incremented, so the
+                // first word after setting VMADD is returned twice (hence the
+                // customary dummy read).
                 if self.vmain & 0x80 == 0 {
+                    self.prefetch_vram();
                     let current = self.vram_addr.get();
                     self.vram_addr
                         .set(current.wrapping_add(self.get_vram_increment()));
-                    self.prefetch_vram();
                 }
                 result
             }
@@ -1388,12 +1454,13 @@ impl Ppu {
             0x213A => {
                 // Return buffered high byte
                 let result = (self.vram_read_buffer.get() >> 8) as u8;
-                // Auto-increment if increment mode is 1 (increment on high byte)
+                // Increment mode 1 (after high byte): reload the buffer from
+                // the current address, then increment (see $2139).
                 if self.vmain & 0x80 != 0 {
+                    self.prefetch_vram();
                     let current = self.vram_addr.get();
                     self.vram_addr
                         .set(current.wrapping_add(self.get_vram_increment()));
-                    self.prefetch_vram();
                 }
                 result
             }
@@ -1543,9 +1610,8 @@ impl Ppu {
         let mut sub_priority_buffer = vec![0u8; frame_width as usize * 224];
         let mut sub_layer_buffer = vec![LAYER_BACKDROP; frame_width as usize * 224];
 
-        // NOTE: We render even when screen is blanked (bit 7 set)
-        // This is not hardware-accurate but allows commercial ROMs to display
-        // something during boot sequences before they unblank the screen
+        // Layers are rendered regardless of forced blank; blanked scanlines
+        // are turned black afterwards from the per-scanline state.
 
         // Get BG mode (bits 0-2 of BGMODE register)
         let bg_mode = self.bgmode & 0x07;
@@ -1559,6 +1625,8 @@ impl Ppu {
             // No per-scanline state captured (e.g., unit tests) - use current values
             self.render_scanline_enables = [self.tm; 224];
         }
+        self.render_from_scanline_state = scanline_state_was_captured;
+        self.render_sub_screen = false;
         // Render main screen (layers enabled in TM register $212C, per-scanline)
         self.render_screen_layers(bg_mode, &mut frame, &mut priority_buffer, &mut layer_buffer);
 
@@ -1570,6 +1638,7 @@ impl Ppu {
         } else {
             self.render_scanline_enables = [self.ts; 224];
         }
+        self.render_sub_screen = true;
         // Render sub-screen (layers enabled in TS register $212D, per-scanline)
         self.render_screen_layers(
             bg_mode,
@@ -1577,6 +1646,7 @@ impl Ppu {
             &mut sub_priority_buffer,
             &mut sub_layer_buffer,
         );
+        self.render_sub_screen = false;
 
         // Fill backdrop color for all pixels that weren't rendered
         // SNES backdrop is CGRAM color 0 (not transparent)
@@ -1609,9 +1679,11 @@ impl Ppu {
             if color_clip_mode != 0 {
                 let start = scanline * fw;
                 for x in 0..fw {
+                    // Windows are positioned in 256-pixel coordinates.
+                    let window_x = x * 256 / fw;
                     let should_clip = match color_clip_mode {
-                        1 => !self.is_inside_color_window(x),
-                        2 => self.is_inside_color_window(x),
+                        1 => !self.is_inside_color_window(window_x, scanline),
+                        2 => self.is_inside_color_window(window_x, scanline),
                         3 => true,
                         _ => false,
                     };
@@ -1636,9 +1708,14 @@ impl Ppu {
             let force_blank = (sd & 0x80) != 0;
             let brightness = (sd & 0x0F) as u32;
 
-            if !force_blank && brightness != 15 {
+            // A scanline output while forced blank is black. This needs the
+            // per-scanline state (games blank individual lines through HDMA
+            // or IRQs); without it there is no telling when in the frame
+            // the register was written.
+            let blanked = force_blank && scanline_state_was_captured;
+            if blanked || (!force_blank && brightness != 15) {
                 let start = scanline * fw;
-                if brightness == 0 {
+                if blanked || brightness == 0 {
                     for pixel in &mut frame.pixels[start..start + fw] {
                         *pixel = 0xFF000000;
                     }
@@ -1694,6 +1771,9 @@ impl Ppu {
                 bgmode: self.bgmode,
                 bg_hofs: [self.bg1_hofs, self.bg2_hofs, self.bg3_hofs, self.bg4_hofs],
                 bg_vofs: [self.bg1_vofs, self.bg2_vofs, self.bg3_vofs, self.bg4_vofs],
+                bg_sc: [self.bg1sc, self.bg2sc, self.bg3sc, self.bg4sc],
+                bg_nba: [self.bg12nba, self.bg34nba],
+                windows: self.current_window_regs(),
             };
         }
     }
@@ -2280,6 +2360,11 @@ impl Ppu {
     /// Set V-blank flag (called by system during vertical blanking)
     pub fn set_vblank(&mut self, vblank: bool) {
         if vblank {
+            // The OAM address is reloaded at the start of vblank unless the
+            // screen is in forced blank
+            if self.screen_display & 0x80 == 0 {
+                self.oam_addr.set(self.oam_base << 1);
+            }
             self.nmi_flag.set(true);
             self.hvbjoy |= 0x80; // Set V-blank bit
                                  // Trigger NMI if enabled
@@ -2404,23 +2489,41 @@ impl Ppu {
             .set((low_byte as u16) | ((high_byte as u16) << 8));
     }
 
-    /// Get tilemap and CHR base addresses for a BG layer
-    fn get_bg_addresses(&self, bg_index: usize) -> (usize, usize) {
-        let (sc_reg, nba_reg) = match bg_index {
-            0 => (self.bg1sc, self.bg12nba & 0x0F),
-            1 => (self.bg2sc, (self.bg12nba >> 4) & 0x0F),
-            2 => (self.bg3sc, self.bg34nba & 0x0F),
-            3 => (self.bg4sc, (self.bg34nba >> 4) & 0x0F),
-            _ => (0, 0),
-        };
+    /// BGnSC and BGnNBA registers in effect on scanline `y`: the values
+    /// captured when the scanline started while a frame is being rendered
+    /// (games switch tile sets mid-frame through HDMA), otherwise the live
+    /// registers.
+    #[inline]
+    fn bg_base_regs(&self, y: usize) -> ([u8; 4], [u8; 2]) {
+        if self.render_from_scanline_state && y < self.scanline_state.len() {
+            let state = &self.scanline_state[y];
+            (state.bg_sc, state.bg_nba)
+        } else {
+            (
+                [self.bg1sc, self.bg2sc, self.bg3sc, self.bg4sc],
+                [self.bg12nba, self.bg34nba],
+            )
+        }
+    }
 
-        // Tilemap base address: bits 2-7 of SC register, shifted left by 11 (multiply by 2048)
-        let tilemap_base = ((sc_reg as usize >> 2) & 0x3F) << 11;
+    /// Tilemap and CHR base addresses of a BG layer on scanline `y`.
+    #[inline]
+    fn bg_addresses_at(&self, bg_index: usize, y: usize) -> (usize, usize) {
+        let (sc, nba) = self.bg_base_regs(y);
+        let nba_reg = (nba[(bg_index >> 1) & 1] >> ((bg_index & 1) * 4)) & 0x0F;
+        let tilemap_base = ((sc[bg_index & 3] as usize >> 2) & 0x3F) << 11;
+        (tilemap_base, (nba_reg as usize) << 13)
+    }
 
-        // CHR base address: NBA bits shifted left by 13 (multiply by 8192)
-        let chr_base = (nba_reg as usize) << 13;
-
-        (tilemap_base, chr_base)
+    /// Tilemap size in tiles (width, height) of a BG layer on scanline `y`.
+    #[inline]
+    fn tilemap_size_at(&self, bg_index: usize, y: usize) -> (usize, usize) {
+        match self.bg_base_regs(y).0[bg_index & 3] & 0x03 {
+            0 => (32, 32),
+            1 => (64, 32),
+            2 => (32, 64),
+            _ => (64, 64),
+        }
     }
 
     /// Get tilemap size in tiles for a BG layer
@@ -2819,18 +2922,8 @@ impl Ppu {
         bg_index: usize,
         filter_priority: u8,
     ) {
-        // Get tilemap and CHR base addresses for this BG
-        let (tilemap_base, chr_base) = self.get_bg_addresses(bg_index);
-
-        // Get tilemap size for this layer
-        let (tilemap_width, tilemap_height) = self.get_tilemap_size(bg_index);
-
         // Get character size for this layer (8 or 16)
         let char_size = self.get_bg_char_size(bg_index);
-
-        // Calculate tilemap pixel dimensions based on character size
-        let tilemap_pixel_width = tilemap_width * char_size;
-        let tilemap_pixel_height = tilemap_height * char_size;
 
         // Determine layer ID for tracking
         let layer_id = match bg_index {
@@ -2855,6 +2948,11 @@ impl Ppu {
             if self.render_scanline_enables[screen_y] & (1 << bg_index) == 0 {
                 continue;
             }
+            // Tilemap/character bases and tilemap size as of this scanline
+            let (tilemap_base, chr_base) = self.bg_addresses_at(bg_index, screen_y);
+            let (tilemap_width, tilemap_height) = self.tilemap_size_at(bg_index, screen_y);
+            let tilemap_pixel_width = tilemap_width * char_size;
+            let tilemap_pixel_height = tilemap_height * char_size;
             // Use per-scanline scroll offsets from HDMA snapshot
             let (hofs, vofs) = (
                 self.scanline_state[screen_y].bg_hofs[bg_index],
@@ -2959,7 +3057,7 @@ impl Ppu {
                 let render_priority: u8 = 1;
 
                 // Check window masking for this layer
-                if self.is_pixel_masked_by_window(screen_x, bg_index) {
+                if self.is_pixel_masked_by_window(screen_x, screen_y, bg_index) {
                     continue;
                 }
 
@@ -2983,18 +3081,8 @@ impl Ppu {
         bg_index: usize,
         filter_priority: u8,
     ) {
-        // Get tilemap and CHR base addresses for this BG
-        let (tilemap_base, chr_base) = self.get_bg_addresses(bg_index);
-
-        // Get tilemap size for this layer
-        let (tilemap_width, tilemap_height) = self.get_tilemap_size(bg_index);
-
         // Get character size for this layer (8 or 16)
         let char_size = self.get_bg_char_size(bg_index);
-
-        // Calculate tilemap pixel dimensions based on character size
-        let tilemap_pixel_width = tilemap_width * char_size;
-        let tilemap_pixel_height = tilemap_height * char_size;
 
         // Determine layer ID for tracking
         let layer_id = bg_index as u8;
@@ -3013,6 +3101,11 @@ impl Ppu {
             if self.render_scanline_enables[screen_y] & (1 << bg_index) == 0 {
                 continue;
             }
+            // Tilemap/character bases and tilemap size as of this scanline
+            let (tilemap_base, chr_base) = self.bg_addresses_at(bg_index, screen_y);
+            let (tilemap_width, tilemap_height) = self.tilemap_size_at(bg_index, screen_y);
+            let tilemap_pixel_width = tilemap_width * char_size;
+            let tilemap_pixel_height = tilemap_height * char_size;
             // Use per-scanline scroll offsets from HDMA snapshot
             let (hofs, vofs) = (
                 self.scanline_state[screen_y].bg_hofs[bg_index],
@@ -3121,7 +3214,7 @@ impl Ppu {
                 let render_priority: u8 = 1;
 
                 // Check window masking for this layer
-                if self.is_pixel_masked_by_window(screen_x, bg_index) {
+                if self.is_pixel_masked_by_window(screen_x, screen_y, bg_index) {
                     continue;
                 }
 
@@ -3146,18 +3239,8 @@ impl Ppu {
         filter_priority: u8,
     ) {
         let layer_id = bg_index as u8;
-        // Get tilemap and CHR base addresses for this BG
-        let (tilemap_base, chr_base) = self.get_bg_addresses(bg_index);
-
-        // Get tilemap size for this layer
-        let (tilemap_width, tilemap_height) = self.get_tilemap_size(bg_index);
-
         // Get character size for this layer (8 or 16)
         let char_size = self.get_bg_char_size(bg_index);
-
-        // Calculate tilemap pixel dimensions based on character size
-        let tilemap_pixel_width = tilemap_width * char_size;
-        let tilemap_pixel_height = tilemap_height * char_size;
 
         // Check if mosaic is enabled for this layer
         let mosaic_enabled = self.is_mosaic_enabled(bg_index);
@@ -3173,6 +3256,11 @@ impl Ppu {
             if self.render_scanline_enables[screen_y] & (1 << bg_index) == 0 {
                 continue;
             }
+            // Tilemap/character bases and tilemap size as of this scanline
+            let (tilemap_base, chr_base) = self.bg_addresses_at(bg_index, screen_y);
+            let (tilemap_width, tilemap_height) = self.tilemap_size_at(bg_index, screen_y);
+            let tilemap_pixel_width = tilemap_width * char_size;
+            let tilemap_pixel_height = tilemap_height * char_size;
             // Use per-scanline scroll offsets from HDMA snapshot
             let (hofs, vofs) = (
                 self.scanline_state[screen_y].bg_hofs[bg_index],
@@ -3272,7 +3360,7 @@ impl Ppu {
                 let render_priority: u8 = 1;
 
                 // Check window masking for this layer
-                if self.is_pixel_masked_by_window(screen_x, bg_index) {
+                if self.is_pixel_masked_by_window(screen_x, screen_y, bg_index) {
                     continue;
                 }
 
@@ -3593,20 +3681,9 @@ impl Ppu {
         filter_priority: u8,
     ) {
         let layer_id = bg_index as u8;
-        // Get tilemap and CHR base addresses for this BG
-        let (tilemap_base, chr_base) = self.get_bg_addresses(bg_index);
-
-        // Get tilemap size for this layer
-        let (tilemap_width, tilemap_height) = self.get_tilemap_size(bg_index);
-
         // Get character size for this layer (8 or 16)
         // This must be done before calculating pixel dimensions
         let char_size = self.get_bg_char_size(bg_index);
-
-        // Calculate tilemap pixel dimensions based on character size
-        // For 16x16 tiles, each tilemap entry covers 16 pixels, not 8
-        let tilemap_pixel_width = tilemap_width * char_size;
-        let tilemap_pixel_height = tilemap_height * char_size;
 
         // Get scroll offsets for this layer
         let (hofs, vofs) = match bg_index {
@@ -3630,6 +3707,11 @@ impl Ppu {
             if self.render_scanline_enables[screen_y] & (1 << bg_index) == 0 {
                 continue;
             }
+            // Tilemap/character bases and tilemap size as of this scanline
+            let (tilemap_base, chr_base) = self.bg_addresses_at(bg_index, screen_y);
+            let (tilemap_width, tilemap_height) = self.tilemap_size_at(bg_index, screen_y);
+            let tilemap_pixel_width = tilemap_width * char_size;
+            let tilemap_pixel_height = tilemap_height * char_size;
             for screen_x in 0..512 {
                 // Apply mosaic effect to screen coordinates if enabled
                 let (render_x, render_y) = if mosaic_enabled {
@@ -3726,7 +3808,7 @@ impl Ppu {
                 let render_priority: u8 = 1;
 
                 // Check window masking for this layer (use x/2 for 512px mode)
-                if self.is_pixel_masked_by_window(screen_x / 2, bg_index) {
+                if self.is_pixel_masked_by_window(screen_x / 2, screen_y, bg_index) {
                     continue;
                 }
 
@@ -3752,20 +3834,9 @@ impl Ppu {
         filter_priority: u8,
     ) {
         let layer_id = bg_index as u8;
-        // Get tilemap and CHR base addresses for this BG
-        let (tilemap_base, chr_base) = self.get_bg_addresses(bg_index);
-
-        // Get tilemap size for this layer
-        let (tilemap_width, tilemap_height) = self.get_tilemap_size(bg_index);
-
         // Get character size for this layer (8 or 16)
         // This must be done before calculating pixel dimensions
         let char_size = self.get_bg_char_size(bg_index);
-
-        // Calculate tilemap pixel dimensions based on character size
-        // For 16x16 tiles, each tilemap entry covers 16 pixels, not 8
-        let tilemap_pixel_width = tilemap_width * char_size;
-        let tilemap_pixel_height = tilemap_height * char_size;
 
         // Get scroll offsets for this layer
         let (hofs, vofs) = match bg_index {
@@ -3788,6 +3859,11 @@ impl Ppu {
             if self.render_scanline_enables[screen_y] & (1 << bg_index) == 0 {
                 continue;
             }
+            // Tilemap/character bases and tilemap size as of this scanline
+            let (tilemap_base, chr_base) = self.bg_addresses_at(bg_index, screen_y);
+            let (tilemap_width, tilemap_height) = self.tilemap_size_at(bg_index, screen_y);
+            let tilemap_pixel_width = tilemap_width * char_size;
+            let tilemap_pixel_height = tilemap_height * char_size;
             for screen_x in 0..512 {
                 // Apply mosaic effect to screen coordinates if enabled
                 let (render_x, render_y) = if mosaic_enabled {
@@ -3877,7 +3953,7 @@ impl Ppu {
                 let render_priority: u8 = 1;
 
                 // Check window masking for this layer (use x/2 for 512px mode)
-                if self.is_pixel_masked_by_window(screen_x / 2, bg_index) {
+                if self.is_pixel_masked_by_window(screen_x / 2, screen_y, bg_index) {
                     continue;
                 }
 
@@ -3927,7 +4003,7 @@ impl Ppu {
         // If priority rotation is enabled (bit 7 of $2103), the sprite at (OAMAddr & 0xFE) >> 1
         // gets priority. Otherwise, sprite 0 has priority.
         let first_sprite = if self.oam_priority_rotation {
-            ((self.oam_addr.get() & 0x1FE) >> 1) as usize
+            ((self.oam_addr.get() >> 2) & 0x7F) as usize
         } else {
             0
         };
@@ -4243,7 +4319,7 @@ impl Ppu {
                         }
 
                         // Check window masking for sprites (layer 4)
-                        if self.is_pixel_masked_by_window(screen_x, 4) {
+                        if self.is_pixel_masked_by_window(screen_x, screen_y, 4) {
                             continue;
                         }
 
@@ -4266,96 +4342,68 @@ impl Ppu {
         }
     }
 
-    /// Check if a pixel at the given x coordinate is masked by windows for a given layer
+    /// The window registers as written right now.
+    fn current_window_regs(&self) -> WindowRegs {
+        WindowRegs {
+            wh: [self.wh0, self.wh1, self.wh2, self.wh3],
+            w12sel: self.w12sel,
+            w34sel: self.w34sel,
+            wobjsel: self.wobjsel,
+            wbglog: self.wbglog,
+            wobjlog: self.wobjlog,
+            tmw: self.tmw,
+            tsw: self.tsw,
+        }
+    }
+
+    /// Window registers in effect on scanline `y`: the values captured when
+    /// that scanline started while a frame is being rendered (games change
+    /// them mid-frame through HDMA or IRQs), otherwise the live registers.
+    #[inline]
+    fn window_regs(&self, y: usize) -> WindowRegs {
+        if self.render_from_scanline_state && y < self.scanline_state.len() {
+            self.scanline_state[y].windows
+        } else {
+            self.current_window_regs()
+        }
+    }
+
+    /// Check if a pixel is masked by the windows of a layer on the screen
+    /// (main or sub) being rendered.
     /// layer: 0=BG1, 1=BG2, 2=BG3, 3=BG4, 4=OBJ
     /// Returns true if the pixel should be masked (not drawn)
     ///
+    /// A layer is only masked on a screen when its bit in TMW ($212E, main
+    /// screen) or TSW ($212F, sub screen) is set.
+    ///
     /// Reference: <https://wiki.superfamicom.org/windows>
-    fn is_pixel_masked_by_window(&self, x: usize, layer: usize) -> bool {
-        // Window masking only applies to main screen layers
-
-        // Get window settings for this layer
-        let w_sel = match layer {
-            0 | 1 => self.w12sel, // BG1/BG2
-            2 | 3 => self.w34sel, // BG3/BG4
-            4 => self.wobjsel,    // OBJ
-            _ => return false,    // Invalid layer
-        };
-
-        // Extract window enable bits for this layer
-        // BG1 (layer 0) uses bits 0-3 of W12SEL
-        // BG2 (layer 1) uses bits 4-7 of W12SEL
-        // BG3 (layer 2) uses bits 0-3 of W34SEL
-        // BG4 (layer 3) uses bits 4-7 of W34SEL
-        // OBJ (layer 4) uses bits 0-3 of WOBJSEL
-        let layer_shift = if layer == 1 || layer == 3 {
-            4 // BG2 and BG4 use upper nibble
-        } else {
-            0 // BG1, BG3, and OBJ use lower nibble
-        };
-        let w1_enable = (w_sel >> layer_shift) & 0x03; // Bits 0-1: Window 1 enable and invert
-        let w2_enable = (w_sel >> (layer_shift + 2)) & 0x03; // Bits 2-3: Window 2 enable and invert
-
-        // If no windows are enabled for this layer, no masking
-        if w1_enable == 0 && w2_enable == 0 {
+    fn is_pixel_masked_by_window(&self, x: usize, y: usize, layer: usize) -> bool {
+        if layer > 4 {
             return false;
         }
-
-        // Check if pixel is inside window 1
-        // Windows are inclusive on both ends: [left, right]
-        // If left > right, the window is empty (not wraparound)
-        let in_w1 = if self.wh0 <= self.wh1 {
-            x >= self.wh0 as usize && x <= self.wh1 as usize
+        let regs = self.window_regs(y);
+        let screen_enable = if self.render_sub_screen {
+            regs.tsw
         } else {
-            false // Empty window when left > right
+            regs.tmw
         };
-
-        // Check if pixel is inside window 2
-        // Windows are inclusive on both ends: [left, right]
-        // If left > right, the window is empty (not wraparound)
-        let in_w2 = if self.wh2 <= self.wh3 {
-            x >= self.wh2 as usize && x <= self.wh3 as usize
-        } else {
-            false // Empty window when left > right
-        };
-
-        // Apply window inversion based on enable bits
-        // Per hardware: bit 1 = enable, bit 0 = invert
-        let w1_masked = if w1_enable & 0x02 != 0 {
-            // Window 1 enabled
-            if w1_enable & 0x01 != 0 {
-                !in_w1 // Inverted
-            } else {
-                in_w1 // Not inverted
-            }
-        } else {
-            false // Window 1 disabled
-        };
-
-        let w2_masked = if w2_enable & 0x02 != 0 {
-            // Window 2 enabled
-            if w2_enable & 0x01 != 0 {
-                !in_w2 // Inverted
-            } else {
-                in_w2 // Not inverted
-            }
-        } else {
-            false // Window 2 disabled
-        };
-
-        // Get window logic for this layer
-        let logic_reg = if layer < 4 { self.wbglog } else { self.wobjlog };
-        let logic_shift = (layer % 4) * 2;
-        let logic = (logic_reg >> logic_shift) & 0x03;
-
-        // Apply logic: 00=OR, 01=AND, 10=XOR, 11=XNOR
-        match logic {
-            0 => w1_masked || w2_masked,   // OR
-            1 => w1_masked && w2_masked,   // AND
-            2 => w1_masked ^ w2_masked,    // XOR
-            3 => !(w1_masked ^ w2_masked), // XNOR
-            _ => unreachable!(),
+        if screen_enable & (1 << layer) == 0 {
+            return false;
         }
+        // BG1/BG3/OBJ use the low nibble of their register, BG2/BG4 the high.
+        let select = match layer {
+            0 => regs.w12sel,
+            1 => regs.w12sel >> 4,
+            2 => regs.w34sel,
+            3 => regs.w34sel >> 4,
+            _ => regs.wobjsel,
+        };
+        let logic = if layer < 4 {
+            regs.wbglog >> (layer * 2)
+        } else {
+            regs.wobjlog
+        };
+        regs.combined(select, logic, x)
     }
 
     /// Get RGB color from CGRAM
@@ -4433,10 +4481,10 @@ impl Ppu {
         let width = frame.width as usize;
         let black = 0xFF000000u32;
         for (i, pixel) in frame.pixels.iter_mut().enumerate() {
-            let x = i % width;
+            let (x, y) = (i % width, i / width);
             let should_clip = match clip_mode {
-                1 => !self.is_inside_color_window(x),
-                2 => self.is_inside_color_window(x),
+                1 => !self.is_inside_color_window(x, y),
+                2 => self.is_inside_color_window(x, y),
                 3 => true,
                 _ => false,
             };
@@ -4481,6 +4529,9 @@ impl Ppu {
                     bgmode: self.bgmode,
                     bg_hofs: [self.bg1_hofs, self.bg2_hofs, self.bg3_hofs, self.bg4_hofs],
                     bg_vofs: [self.bg1_vofs, self.bg2_vofs, self.bg3_vofs, self.bg4_vofs],
+                    bg_sc: [self.bg1sc, self.bg2sc, self.bg3sc, self.bg4sc],
+                    bg_nba: [self.bg12nba, self.bg34nba],
+                    windows: self.current_window_regs(),
                 }
             };
 
@@ -4522,7 +4573,7 @@ impl Ppu {
                 let layer_bit = 1u8 << layer;
 
                 if (cgadsub & layer_bit) != 0
-                    && self.is_color_math_enabled_at_position(x, clip_mode)
+                    && self.is_color_math_enabled_at_position(x * 256 / width, scanline, clip_mode)
                 {
                     let main_pixel = frame.pixels[i];
 
@@ -4558,89 +4609,24 @@ impl Ppu {
         }
     }
 
-    /// Check if color math is enabled at a specific X position based on window clipping
-    fn is_color_math_enabled_at_position(&self, x: usize, clip_mode: u8) -> bool {
+    /// Check if color math is enabled at a pixel (CGWSEL bits 4-5: always,
+    /// inside the colour window, outside it, never). `x` is in 256-pixel
+    /// window coordinates.
+    fn is_color_math_enabled_at_position(&self, x: usize, y: usize, clip_mode: u8) -> bool {
         match clip_mode {
-            0 => true, // Always enabled
-            1 => {
-                // Enable inside color window
-                self.is_inside_color_window(x)
-            }
-            2 => {
-                // Enable outside color window
-                !self.is_inside_color_window(x)
-            }
-            3 => false, // Always disabled
-            _ => true,
+            0 => true,
+            1 => self.is_inside_color_window(x, y),
+            2 => !self.is_inside_color_window(x, y),
+            _ => false,
         }
     }
 
-    /// Check if a pixel is inside the color window
-    /// Color window is defined by wobjlog ($212B) similar to layer windows
-    ///
-    /// Reference: <https://wiki.superfamicom.org/windows>
-    fn is_inside_color_window(&self, x: usize) -> bool {
-        // Window enable bits for color math are in wobjsel ($2125) bits 4-7
-        // Bit 4-5: Window 1 enable and inversion
-        // Bit 6-7: Window 2 enable and inversion
-        let win1_enable = (self.wobjsel & 0x10) != 0;
-        let win1_invert = (self.wobjsel & 0x20) != 0;
-        let win2_enable = (self.wobjsel & 0x40) != 0;
-        let win2_invert = (self.wobjsel & 0x80) != 0;
-
-        if !win1_enable && !win2_enable {
-            return false; // No windows enabled for color math
-        }
-
-        // Check if x is inside window 1
-        // Windows are inclusive on both ends: [left, right]
-        // If left > right, the window is empty (not wraparound)
-        let in_win1 = if win1_enable {
-            let left = self.wh0 as usize;
-            let right = self.wh1 as usize;
-            let inside = if self.wh0 <= self.wh1 {
-                x >= left && x <= right
-            } else {
-                false // Empty window when left > right
-            };
-            if win1_invert {
-                !inside
-            } else {
-                inside
-            }
-        } else {
-            false
-        };
-
-        // Check if x is inside window 2
-        // Windows are inclusive on both ends: [left, right]
-        // If left > right, the window is empty (not wraparound)
-        let in_win2 = if win2_enable {
-            let left = self.wh2 as usize;
-            let right = self.wh3 as usize;
-            let inside = if self.wh2 <= self.wh3 {
-                x >= left && x <= right
-            } else {
-                false // Empty window when left > right
-            };
-            if win2_invert {
-                !inside
-            } else {
-                inside
-            }
-        } else {
-            false
-        };
-
-        // Apply window logic from wobjlog register bits 2-3 (for color window)
-        let logic = (self.wobjlog >> 2) & 0x03;
-        match logic {
-            0 => in_win1 || in_win2,   // OR
-            1 => in_win1 && in_win2,   // AND
-            2 => in_win1 ^ in_win2,    // XOR
-            3 => !(in_win1 ^ in_win2), // XNOR
-            _ => false,
-        }
+    /// Check if `x` on scanline `y` is inside the colour window (WOBJSEL
+    /// $2125 bits 4-7: window 1 invert/enable, window 2 invert/enable,
+    /// combined by WOBJLOG $212B bits 2-3).
+    fn is_inside_color_window(&self, x: usize, y: usize) -> bool {
+        let regs = self.window_regs(y);
+        regs.combined(regs.wobjsel >> 4, regs.wobjlog >> 2, x)
     }
 
     /// Add two colors with clamping (for color math)
@@ -5039,19 +5025,36 @@ mod tests {
         // Test OAM address registers
         ppu.write_register(0x2102, 0x40); // Low byte
         ppu.write_register(0x2103, 0x01); // High byte (only bit 0 used)
-        assert_eq!(ppu.oam_addr.get(), 0x0140);
-
-        // Test OAM data write (address 0x140 = 320, in main table)
-        // Main table uses write-pair latch: first write buffers, second writes both
-        // But addr 320 is in the main table (< 512), so latching applies
-        // Write low byte (buffered)
+                                          // $2102/$2103 hold a word address: word $140 is byte $280, which
+                                          // lies in the high table (mirrored every 32 bytes)
+        assert_eq!(ppu.oam_base, 0x0140);
+        assert_eq!(ppu.oam_addr.get(), 0x0280);
         ppu.write_register(0x2104, 0xAA);
-        // Write high byte (both are written)
         ppu.write_register(0x2104, 0xBB);
-        assert_eq!(ppu.oam[0x0140], 0xAA);
-        assert_eq!(ppu.oam[0x0141], 0xBB);
-        // After a word write, address advances by 2
-        assert_eq!(ppu.oam_addr.get(), 0x0142);
+        assert_eq!(ppu.oam[0x0200], 0xAA);
+        assert_eq!(ppu.oam[0x0201], 0xBB);
+        assert_eq!(ppu.oam_addr.get(), 0x0282);
+
+        // Low table: word $17 is byte $2E. The first write only fills the
+        // latch, the second stores both bytes.
+        ppu.write_register(0x2102, 0x17);
+        ppu.write_register(0x2103, 0x00);
+        ppu.write_register(0x2104, 0x12);
+        assert_eq!(ppu.oam[0x2E], 0x00);
+        ppu.write_register(0x2104, 0x34);
+        assert_eq!(ppu.oam[0x2E], 0x12);
+        assert_eq!(ppu.oam[0x2F], 0x34);
+        assert_eq!(ppu.oam_addr.get(), 0x30);
+
+        // The address is reloaded at the start of vblank, but not in forced blank
+        ppu.write_register(0x2100, 0x0F);
+        ppu.set_vblank(true);
+        assert_eq!(ppu.oam_addr.get(), 0x2E);
+        ppu.write_register(0x2104, 0x56);
+        ppu.write_register(0x2100, 0x8F);
+        ppu.set_vblank(false);
+        ppu.set_vblank(true);
+        assert_eq!(ppu.oam_addr.get(), 0x2F);
     }
 
     #[test]
@@ -5337,8 +5340,12 @@ mod tests {
         assert_eq!(low1, 0x11);
         assert_eq!(high1, 0x22);
 
-        // After reading high byte, address increments to $2001 and prefetches
-        // Next read should return prefetched data from $2001
+        // The read reloaded the buffer from $2000 before incrementing, so the
+        // first word comes back twice (the reason for the usual dummy read).
+        assert_eq!(ppu.read_register(0x2139), 0x11);
+        assert_eq!(ppu.read_register(0x213A), 0x22);
+
+        // Then the word at $2001 follows.
         let low2 = ppu.read_register(0x2139);
         let high2 = ppu.read_register(0x213A);
         assert_eq!(low2, 0x33);
@@ -5370,11 +5377,15 @@ mod tests {
         ppu.write_register(0x2116, 0x00);
         ppu.write_register(0x2117, 0x30);
 
-        // Read first word
+        // Dummy read: returns the word prefetched when the address was set
         assert_eq!(ppu.read_register(0x2139), 0x12);
         assert_eq!(ppu.read_register(0x213A), 0x34);
 
-        // Read second word (auto-incremented and prefetched)
+        // First word again (buffer reloaded before the increment)
+        assert_eq!(ppu.read_register(0x2139), 0x12);
+        assert_eq!(ppu.read_register(0x213A), 0x34);
+
+        // Second word
         assert_eq!(ppu.read_register(0x2139), 0x56);
         assert_eq!(ppu.read_register(0x213A), 0x78);
     }
@@ -6126,38 +6137,78 @@ mod tests {
         // W12SEL: bit 0 = invert, bit 1 = enable
         ppu.write_register(0x2123, 0x02); // W12SEL: enable W1, no invert
 
+        // The window only masks BG1 on a screen where TMW/TSW selects it
+        assert!(!ppu.is_pixel_masked_by_window(75, 0, 0));
+        ppu.write_register(0x212E, 0x01); // TMW: mask BG1 on the main screen
+
         // Set window logic to OR (default)
         ppu.write_register(0x212A, 0x00); // WBGLOG
 
         // Test pixels inside window (should be masked)
-        assert!(ppu.is_pixel_masked_by_window(50, 0)); // Left edge
-        assert!(ppu.is_pixel_masked_by_window(75, 0)); // Middle
-        assert!(ppu.is_pixel_masked_by_window(100, 0)); // Right edge
+        assert!(ppu.is_pixel_masked_by_window(50, 0, 0)); // Left edge
+        assert!(ppu.is_pixel_masked_by_window(75, 0, 0)); // Middle
+        assert!(ppu.is_pixel_masked_by_window(100, 0, 0)); // Right edge
 
         // Test pixels outside window (should not be masked)
-        assert!(!ppu.is_pixel_masked_by_window(49, 0)); // Just before left
-        assert!(!ppu.is_pixel_masked_by_window(101, 0)); // Just after right
-        assert!(!ppu.is_pixel_masked_by_window(0, 0)); // Far left
-        assert!(!ppu.is_pixel_masked_by_window(255, 0)); // Far right
+        assert!(!ppu.is_pixel_masked_by_window(49, 0, 0)); // Just before left
+        assert!(!ppu.is_pixel_masked_by_window(101, 0, 0)); // Just after right
+        assert!(!ppu.is_pixel_masked_by_window(0, 0, 0)); // Far left
+        assert!(!ppu.is_pixel_masked_by_window(255, 0, 0)); // Far right
 
         // Test window inversion
         // W12SEL: bit 0 = invert, bit 1 = enable
         ppu.write_register(0x2123, 0x03); // Enable + invert
 
         // Now pixels inside window should NOT be masked
-        assert!(!ppu.is_pixel_masked_by_window(50, 0)); // Left edge
-        assert!(!ppu.is_pixel_masked_by_window(75, 0)); // Middle
-        assert!(!ppu.is_pixel_masked_by_window(100, 0)); // Right edge
+        assert!(!ppu.is_pixel_masked_by_window(50, 0, 0)); // Left edge
+        assert!(!ppu.is_pixel_masked_by_window(75, 0, 0)); // Middle
+        assert!(!ppu.is_pixel_masked_by_window(100, 0, 0)); // Right edge
 
         // Pixels outside window should be masked
-        assert!(ppu.is_pixel_masked_by_window(49, 0)); // Just before left
-        assert!(ppu.is_pixel_masked_by_window(101, 0)); // Just after right
+        assert!(ppu.is_pixel_masked_by_window(49, 0, 0)); // Just before left
+        assert!(ppu.is_pixel_masked_by_window(101, 0, 0)); // Just after right
 
         // Test with no window enabled (no masking)
         ppu.write_register(0x2123, 0x00); // Disable windows
-        assert!(!ppu.is_pixel_masked_by_window(50, 0));
-        assert!(!ppu.is_pixel_masked_by_window(75, 0));
-        assert!(!ppu.is_pixel_masked_by_window(100, 0));
+        assert!(!ppu.is_pixel_masked_by_window(50, 0, 0));
+        assert!(!ppu.is_pixel_masked_by_window(75, 0, 0));
+        assert!(!ppu.is_pixel_masked_by_window(100, 0, 0));
+    }
+
+    #[test]
+    fn test_window_single_window_ignores_logic() {
+        let mut ppu = Ppu::new();
+        ppu.write_register(0x2126, 50);
+        ppu.write_register(0x2127, 100);
+        ppu.write_register(0x2123, 0x02); // BG1: window 1 only
+        ppu.write_register(0x212E, 0x01);
+        // AND with a disabled window 2 must not hide window 1
+        ppu.write_register(0x212A, 0x01);
+        assert!(ppu.is_pixel_masked_by_window(75, 0, 0));
+        assert!(!ppu.is_pixel_masked_by_window(10, 0, 0));
+    }
+
+    #[test]
+    fn test_window_per_scanline_and_sub_screen() {
+        let mut ppu = Ppu::new();
+        ppu.write_register(0x2123, 0x02); // BG1: window 1
+        ppu.write_register(0x212E, 0x01); // masked on main screen only
+        ppu.write_register(0x2126, 0);
+        ppu.write_register(0x2127, 99);
+        ppu.snapshot_scanline_state(10);
+        ppu.write_register(0x2126, 100);
+        ppu.write_register(0x2127, 255);
+        ppu.snapshot_scanline_state(11);
+
+        // While rendering, each scanline uses the registers it started with
+        ppu.render_from_scanline_state = true;
+        assert!(ppu.is_pixel_masked_by_window(50, 10, 0));
+        assert!(!ppu.is_pixel_masked_by_window(50, 11, 0));
+        assert!(ppu.is_pixel_masked_by_window(200, 11, 0));
+
+        // TSW is clear, so the sub screen is not masked
+        ppu.render_sub_screen = true;
+        assert!(!ppu.is_pixel_masked_by_window(50, 10, 0));
     }
 
     #[test]
@@ -6175,38 +6226,39 @@ mod tests {
         // Enable both windows for BG1 (no inversion)
         // Bits: bit 0 = W1 invert, bit 1 = W1 enable, bit 2 = W2 invert, bit 3 = W2 enable
         ppu.write_register(0x2123, 0x0A); // Enable W1 (bit 1) and W2 (bit 3), no inversion
+        ppu.write_register(0x212E, 0x01); // TMW: mask BG1 on the main screen
 
         // Test OR logic (default) - masked if in either window
         ppu.write_register(0x212A, 0x00); // WBGLOG OR
 
-        assert!(ppu.is_pixel_masked_by_window(40, 0)); // In W1 only
-        assert!(ppu.is_pixel_masked_by_window(70, 0)); // In both W1 and W2
-        assert!(ppu.is_pixel_masked_by_window(100, 0)); // In W2 only
-        assert!(!ppu.is_pixel_masked_by_window(20, 0)); // In neither
+        assert!(ppu.is_pixel_masked_by_window(40, 0, 0)); // In W1 only
+        assert!(ppu.is_pixel_masked_by_window(70, 0, 0)); // In both W1 and W2
+        assert!(ppu.is_pixel_masked_by_window(100, 0, 0)); // In W2 only
+        assert!(!ppu.is_pixel_masked_by_window(20, 0, 0)); // In neither
 
         // Test AND logic - masked only if in both windows
         ppu.write_register(0x212A, 0x01); // WBGLOG AND
 
-        assert!(!ppu.is_pixel_masked_by_window(40, 0)); // In W1 only
-        assert!(ppu.is_pixel_masked_by_window(70, 0)); // In both W1 and W2
-        assert!(!ppu.is_pixel_masked_by_window(100, 0)); // In W2 only
-        assert!(!ppu.is_pixel_masked_by_window(20, 0)); // In neither
+        assert!(!ppu.is_pixel_masked_by_window(40, 0, 0)); // In W1 only
+        assert!(ppu.is_pixel_masked_by_window(70, 0, 0)); // In both W1 and W2
+        assert!(!ppu.is_pixel_masked_by_window(100, 0, 0)); // In W2 only
+        assert!(!ppu.is_pixel_masked_by_window(20, 0, 0)); // In neither
 
         // Test XOR logic - masked if in exactly one window
         ppu.write_register(0x212A, 0x02); // WBGLOG XOR
 
-        assert!(ppu.is_pixel_masked_by_window(40, 0)); // In W1 only
-        assert!(!ppu.is_pixel_masked_by_window(70, 0)); // In both (XOR = false)
-        assert!(ppu.is_pixel_masked_by_window(100, 0)); // In W2 only
-        assert!(!ppu.is_pixel_masked_by_window(20, 0)); // In neither
+        assert!(ppu.is_pixel_masked_by_window(40, 0, 0)); // In W1 only
+        assert!(!ppu.is_pixel_masked_by_window(70, 0, 0)); // In both (XOR = false)
+        assert!(ppu.is_pixel_masked_by_window(100, 0, 0)); // In W2 only
+        assert!(!ppu.is_pixel_masked_by_window(20, 0, 0)); // In neither
 
         // Test XNOR logic - masked if in both or neither
         ppu.write_register(0x212A, 0x03); // WBGLOG XNOR
 
-        assert!(!ppu.is_pixel_masked_by_window(40, 0)); // In W1 only
-        assert!(ppu.is_pixel_masked_by_window(70, 0)); // In both (XNOR = true)
-        assert!(!ppu.is_pixel_masked_by_window(100, 0)); // In W2 only
-        assert!(ppu.is_pixel_masked_by_window(20, 0)); // In neither (XNOR = true)
+        assert!(!ppu.is_pixel_masked_by_window(40, 0, 0)); // In W1 only
+        assert!(ppu.is_pixel_masked_by_window(70, 0, 0)); // In both (XNOR = true)
+        assert!(!ppu.is_pixel_masked_by_window(100, 0, 0)); // In W2 only
+        assert!(ppu.is_pixel_masked_by_window(20, 0, 0)); // In neither (XNOR = true)
     }
 
     #[test]
@@ -6224,7 +6276,7 @@ mod tests {
 
         // Enable color window 1 (no inversion)
         // WOBJSEL bits 4-5: Color Window 1 enable/invert
-        ppu.write_register(0x2125, 0x10); // Enable color window 1
+        ppu.write_register(0x2125, 0x20); // Enable color window 1 (bit 5; bit 4 inverts)
 
         // Test mode 0: Never clip (default)
         ppu.write_register(0x2130, 0x00); // CGWSEL - no clipping
@@ -6468,27 +6520,27 @@ mod tests {
         // Test default: priority rotation disabled
         assert!(!ppu.oam_priority_rotation);
 
-        // Set OAM address to byte 0x28 (sprite 10 starts at byte 40)
+        // Set OAM address to word 0x28 (sprite 20)
         ppu.write_register(0x2102, 0x28); // Low byte
         ppu.write_register(0x2103, 0x00); // High byte, bit 7 = 0 (rotation off)
-        assert_eq!(ppu.oam_addr.get(), 0x28);
+        assert_eq!(ppu.oam_addr.get(), 0x50);
         assert!(!ppu.oam_priority_rotation);
 
         // Enable priority rotation (bit 7 of $2103)
         ppu.write_register(0x2103, 0x80); // Bit 7 = 1 (rotation on)
         assert!(ppu.oam_priority_rotation);
         // Address should be preserved (bit 0 of value is for bit 8 of address)
-        assert_eq!(ppu.oam_addr.get(), 0x28);
+        assert_eq!(ppu.oam_addr.get(), 0x50);
 
         // Test that address bit 8 works independently
         ppu.write_register(0x2102, 0x00);
         ppu.write_register(0x2103, 0x81); // Bit 7 = 1 (rotation), bit 0 = 1 (addr bit 8)
-        assert_eq!(ppu.oam_addr.get(), 0x100);
+        assert_eq!(ppu.oam_addr.get(), 0x200);
         assert!(ppu.oam_priority_rotation);
 
         // Disable priority rotation again
         ppu.write_register(0x2103, 0x01); // Bit 7 = 0 (rotation off), bit 0 = 1
-        assert_eq!(ppu.oam_addr.get(), 0x100);
+        assert_eq!(ppu.oam_addr.get(), 0x200);
         assert!(!ppu.oam_priority_rotation);
     }
 
@@ -6587,46 +6639,23 @@ mod tests {
     fn test_oam_address_wraparound() {
         let mut ppu = Ppu::new();
 
-        // Set OAM address to 543 (last valid address before wrap)
-        // 543 = 0x21F, so low byte = 0x1F (31), high byte bit 0 = 1 (for 256+)
-        ppu.write_register(0x2102, 0x1F); // Low byte: 0x1F = 31
-        ppu.write_register(0x2103, 0x01); // High byte bit 0 = 1, so addr = 256 + 31 = 287
-                                          // Actually, OAM addr register only stores 9 bits (0-511), but OAM is 544 bytes
-                                          // Bit 0 of $2103 is bit 8 of the address, so max is 511
-                                          // Let me correct: OAM is 544 bytes but address register is only 9 bits (0-511)
-                                          // Actual wraparound happens at write time using % OAM_SIZE
+        // Word $1FF is byte $3FE: the last word of the (mirrored) high table
+        ppu.write_register(0x2102, 0xFF);
+        ppu.write_register(0x2103, 0x01);
+        assert_eq!(ppu.oam_addr.get(), 0x3FE);
 
-        // Set to 511 (max 9-bit value)
-        ppu.write_register(0x2102, 0xFF); // Low byte = 255
-        ppu.write_register(0x2103, 0x01); // High byte bit 0 = 1
-        assert_eq!(ppu.oam_addr.get(), 511);
+        ppu.write_register(0x2104, 0x11);
+        ppu.write_register(0x2104, 0x22);
+        assert_eq!(ppu.oam[0x21E], 0x11);
+        assert_eq!(ppu.oam[0x21F], 0x22);
+        assert_eq!(ppu.oam_addr.get(), 0, "the 10-bit address wraps to 0");
 
-        // Write bytes until we exceed OAM_SIZE (544)
-        // From 511 (main table), first 2 writes form a latch pair → advances to 512
-        // Then 32 direct writes (high table 512-543) → wraps to 0
-        // Total: 2 + 32 = 34 writes
-        for _ in 0..34 {
-            ppu.write_register(0x2104, 0xFF);
-        }
-        // After 34 writes from 511, we're at 544, which wraps to 0
-        assert_eq!(
-            ppu.oam_addr.get(),
-            0,
-            "OAM address should wrap to 0 after reaching 544"
-        );
-
-        // Test direct wrap by setting to 543
-        ppu.write_register(0x2102, 0x1F); // Low 8 bits
-        ppu.write_register(0x2103, 0x01); // Bit 8 set
-        assert_eq!(ppu.oam_addr.get(), 287); // 256 + 31 = 287
-                                             // We need to manually set to 543 using direct field access for this test
-        ppu.oam_addr.set(543);
-        ppu.write_register(0x2104, 0xFF);
-        assert_eq!(
-            ppu.oam_addr.get(),
-            0,
-            "OAM address should wrap to 0 after 543"
-        );
+        // Reads advance the same address and mirror the high table
+        ppu.write_register(0x2102, 0x0F);
+        ppu.write_register(0x2103, 0x01);
+        assert_eq!(ppu.read_register(0x2138), 0x11);
+        assert_eq!(ppu.read_register(0x2138), 0x22);
+        assert_eq!(ppu.oam_addr.get(), 0x220);
     }
 
     #[test]
@@ -6916,37 +6945,20 @@ mod tests {
     fn test_sprite_priority_rotation_calculation() {
         let mut ppu = Ppu::new();
 
-        // Enable priority rotation
         ppu.write_register(0x2103, 0x80);
         assert!(ppu.oam_priority_rotation);
 
-        // Set OAM address to 0x28 (decimal 40)
-        // OAM address register is 9 bits (0-511)
-        ppu.write_register(0x2102, 0x28); // Low byte = 40
-        ppu.write_register(0x2103, 0x80); // High bit 0 = 0, rotation bit = 1
-        assert_eq!(ppu.oam_addr.get(), 0x28);
+        // With rotation enabled the sprite the OAM address points at is drawn
+        // first: word $28 is byte $50, i.e. sprite 20
+        ppu.write_register(0x2102, 0x28);
+        ppu.write_register(0x2103, 0x80);
+        assert_eq!(ppu.oam_addr.get(), 0x50);
+        assert_eq!((ppu.oam_addr.get() >> 2) & 0x7F, 20);
 
-        // First sprite calculation: (oam_addr & 0x1FE) >> 1
-        // 0x28 = 40, 0x1FE = 510
-        // 40 & 510 = 40, 40 >> 1 = 20
-        // So first sprite index should be 20
-
-        // Test with odd address
-        ppu.write_register(0x2102, 0x29); // Byte 41
-        ppu.write_register(0x2103, 0x80); // Rotation enabled
-        assert_eq!(ppu.oam_addr.get(), 0x29);
-        // First sprite: (0x29 & 0x1FE) >> 1 = (0x28) >> 1 = 20 (mask makes it even)
-
-        // Test with address in upper range (bit 8 set)
-        ppu.write_register(0x2102, 0x00); // Low byte = 0
-        ppu.write_register(0x2103, 0x81); // Bit 8 = 1, rotation bit = 1
-        assert_eq!(ppu.oam_addr.get(), 0x100); // 256
-                                               // First sprite: (0x100 & 0x1FE) >> 1 = (0x100) >> 1 = 128
-                                               // But there are only 128 sprites (0-127), so rendering code wraps with % 128
-
-        // The OAM address register can store values up to 511 (9 bits)
-        // But sprite indices are derived from even addresses (2 bytes per sprite main entry)
-        // The formula ensures we get a sprite index from 0-127
+        // An odd word address points into the same sprite
+        ppu.write_register(0x2102, 0x29);
+        ppu.write_register(0x2103, 0x80);
+        assert_eq!((ppu.oam_addr.get() >> 2) & 0x7F, 20);
     }
 
     #[test]

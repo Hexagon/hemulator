@@ -79,7 +79,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 
 ### High
 - [ ] **Super FX: verify with commercial games**: GSU core passes all krom GSU tests, but Star Fox, Stunt Race FX, Yoshi's Island and Doom have not been run yet. — `crates/systems/snes/src/coprocessors/superfx/`
-- [ ] **Super FX: RON/RAN bus wait**: when the SNES CPU holds the ROM/RAM bus (SCMR.RON/RAN = 0) the GSU should stall on access; it currently proceeds. Needs mid-instruction suspension of the GSU. — `crates/systems/snes/src/coprocessors/superfx/memory.rs`
 - [ ] **Forced blank per scanline**: lines rendered while INIDISP bit 7 is set (e.g. via HDMA) are not output black, and VRAM DMA under such an HDMA table loses writes (krom GSU 8bpp demos show a split image although GSU RAM is correct). — `crates/systems/snes/src/ppu.rs`
 
 ### Medium

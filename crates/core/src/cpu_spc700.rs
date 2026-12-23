@@ -203,19 +203,55 @@ impl<M: MemorySpc700> CpuSpc700<M> {
         self.set_flag(psw_flags::CARRY, carry);
     }
 
+    /// Read a direct page byte.
+    #[inline]
+    fn read_dp(&self, offset: u8) -> u8 {
+        self.read(self.direct_page() | offset as u16)
+    }
+
+    /// Read a 16-bit word from the direct page; the high byte wraps within
+    /// the page.
+    #[inline]
+    fn read_dp_word(&self, offset: u8) -> u16 {
+        let lo = self.read_dp(offset) as u16;
+        let hi = self.read_dp(offset.wrapping_add(1)) as u16;
+        (hi << 8) | lo
+    }
+
+    /// Write a 16-bit word to the direct page; the high byte wraps within
+    /// the page.
+    #[inline]
+    fn write_dp_word(&mut self, offset: u8, val: u16) {
+        let page = self.direct_page();
+        self.write(page | offset as u16, val as u8);
+        self.write(page | offset.wrapping_add(1) as u16, (val >> 8) as u8);
+    }
+
+    /// Add with carry, setting N, V, H, Z and C.
+    #[inline]
+    fn adc(&mut self, x: u8, y: u8) -> u8 {
+        let sum = x as u16 + y as u16 + self.get_flag(psw_flags::CARRY) as u16;
+        let result = sum as u8;
+        self.set_flag(psw_flags::CARRY, sum > 0xFF);
+        self.set_flag(psw_flags::HALF_CARRY, (x ^ y ^ result) & 0x10 != 0);
+        self.set_flag(psw_flags::OVERFLOW, !(x ^ y) & (x ^ result) & 0x80 != 0);
+        self.update_nz(result);
+        result
+    }
+
+    /// Subtract with borrow (x - y - !C): an addition of the complement, so
+    /// H is the carry out of bit 3 of that addition.
+    #[inline]
+    fn sbc(&mut self, x: u8, y: u8) -> u8 {
+        self.adc(x, !y)
+    }
+
     /// Read a 16-bit word from memory (little-endian)
     #[inline]
     fn read_word(&self, addr: u16) -> u16 {
         let lo = self.read(addr) as u16;
         let hi = self.read(addr.wrapping_add(1)) as u16;
         (hi << 8) | lo
-    }
-
-    /// Write a 16-bit word to memory (little-endian)
-    #[inline]
-    fn write_word(&mut self, addr: u16, val: u16) {
-        self.write(addr, (val & 0xFF) as u8);
-        self.write(addr.wrapping_add(1), (val >> 8) as u8);
     }
 
     /// Execute a single opcode and return cycles taken
@@ -561,15 +597,15 @@ impl<M: MemorySpc700> CpuSpc700<M> {
                 4
             }
 
-            // CMP $F4, #imm - Compare direct page with immediate
+            // CMP dp, #imm
             0x78 => {
                 let imm = self.fetch_byte();
-                let addr = self.direct_page() | (self.fetch_byte() as u16);
-                let val = self.read(addr);
+                let src = self.fetch_byte();
+                let val = self.read_dp(src);
                 let result = val.wrapping_sub(imm);
                 self.update_nz(result);
                 self.set_carry(val >= imm);
-                4
+                5
             }
 
             // CMP Y, $F4 - Compare Y with direct page
@@ -725,24 +761,21 @@ impl<M: MemorySpc700> CpuSpc700<M> {
                 4
             }
 
-            // POP A
+            // POP A (flags unaffected)
             0xAE => {
                 self.a = self.pop();
-                self.update_nz(self.a);
                 4
             }
 
-            // POP X
+            // POP X (flags unaffected)
             0xCE => {
                 self.x = self.pop();
-                self.update_nz(self.x);
                 4
             }
 
-            // POP Y
+            // POP Y (flags unaffected)
             0xEE => {
                 self.y = self.pop();
-                self.update_nz(self.y);
                 4
             }
 
@@ -991,23 +1024,8 @@ impl<M: MemorySpc700> CpuSpc700<M> {
             // SBC A, #imm
             0xA8 => {
                 let val = self.fetch_byte();
-                let carry = if self.get_flag(psw_flags::CARRY) {
-                    0
-                } else {
-                    1
-                };
-                let result = self.a as i16 - val as i16 - carry as i16;
-                self.set_flag(psw_flags::CARRY, result >= 0);
-                self.set_flag(
-                    psw_flags::OVERFLOW,
-                    ((self.a ^ val) & (self.a ^ result as u8) & 0x80) != 0,
-                );
-                self.set_flag(
-                    psw_flags::HALF_CARRY,
-                    ((self.a & 0x0F) as i16 - (val & 0x0F) as i16 - carry as i16) < 0,
-                );
-                self.a = result as u8;
-                self.update_nz(self.a);
+                let result = self.sbc(self.a, val);
+                self.a = result;
                 2
             }
 
@@ -1015,23 +1033,8 @@ impl<M: MemorySpc700> CpuSpc700<M> {
             0xA4 => {
                 let addr = self.direct_page() | (self.fetch_byte() as u16);
                 let val = self.read(addr);
-                let carry = if self.get_flag(psw_flags::CARRY) {
-                    0
-                } else {
-                    1
-                };
-                let result = self.a as i16 - val as i16 - carry as i16;
-                self.set_flag(psw_flags::CARRY, result >= 0);
-                self.set_flag(
-                    psw_flags::OVERFLOW,
-                    ((self.a ^ val) & (self.a ^ result as u8) & 0x80) != 0,
-                );
-                self.set_flag(
-                    psw_flags::HALF_CARRY,
-                    ((self.a & 0x0F) as i16 - (val & 0x0F) as i16 - carry as i16) < 0,
-                );
-                self.a = result as u8;
-                self.update_nz(self.a);
+                let result = self.sbc(self.a, val);
+                self.a = result;
                 3
             }
 
@@ -1039,23 +1042,8 @@ impl<M: MemorySpc700> CpuSpc700<M> {
             0xA5 => {
                 let addr = self.fetch_word();
                 let val = self.read(addr);
-                let carry = if self.get_flag(psw_flags::CARRY) {
-                    0
-                } else {
-                    1
-                };
-                let result = self.a as i16 - val as i16 - carry as i16;
-                self.set_flag(psw_flags::CARRY, result >= 0);
-                self.set_flag(
-                    psw_flags::OVERFLOW,
-                    ((self.a ^ val) & (self.a ^ result as u8) & 0x80) != 0,
-                );
-                self.set_flag(
-                    psw_flags::HALF_CARRY,
-                    ((self.a & 0x0F) as i16 - (val & 0x0F) as i16 - carry as i16) < 0,
-                );
-                self.a = result as u8;
-                self.update_nz(self.a);
+                let result = self.sbc(self.a, val);
+                self.a = result;
                 4
             }
 
@@ -1213,11 +1201,10 @@ impl<M: MemorySpc700> CpuSpc700<M> {
 
             // MOVW YA, dp - Move 16-bit word from memory to YA
             0xBA => {
-                let addr = self.direct_page() | (self.fetch_byte() as u16);
-                self.a = self.read(addr);
-                self.y = self.read(addr.wrapping_add(1));
-                // N flag from bit 15 (Y bit 7), Z flag from full 16-bit YA
-                let ya = ((self.y as u16) << 8) | (self.a as u16);
+                let dp = self.fetch_byte();
+                let ya = self.read_dp_word(dp);
+                self.a = ya as u8;
+                self.y = (ya >> 8) as u8;
                 self.set_flag(psw_flags::NEGATIVE, ya & 0x8000 != 0);
                 self.set_flag(psw_flags::ZERO, ya == 0);
                 5
@@ -1225,18 +1212,16 @@ impl<M: MemorySpc700> CpuSpc700<M> {
 
             // MOVW dp, YA - Move 16-bit word from YA to memory
             0xDA => {
-                let addr = self.direct_page() | (self.fetch_byte() as u16);
-                self.write(addr, self.a);
-                self.write(addr.wrapping_add(1), self.y);
+                let dp = self.fetch_byte();
+                self.write_dp_word(dp, ((self.y as u16) << 8) | self.a as u16);
                 5
             }
 
             // INCW dp - Increment 16-bit word
             0x3A => {
-                let addr = self.direct_page() | (self.fetch_byte() as u16);
-                let val = self.read_word(addr);
-                let result = val.wrapping_add(1);
-                self.write_word(addr, result);
+                let dp = self.fetch_byte();
+                let result = self.read_dp_word(dp).wrapping_add(1);
+                self.write_dp_word(dp, result);
                 self.set_flag(psw_flags::ZERO, result == 0);
                 self.set_flag(psw_flags::NEGATIVE, (result & 0x8000) != 0);
                 6
@@ -1244,62 +1229,44 @@ impl<M: MemorySpc700> CpuSpc700<M> {
 
             // DECW dp - Decrement 16-bit word
             0x1A => {
-                let addr = self.direct_page() | (self.fetch_byte() as u16);
-                let val = self.read_word(addr);
-                let result = val.wrapping_sub(1);
-                self.write_word(addr, result);
+                let dp = self.fetch_byte();
+                let result = self.read_dp_word(dp).wrapping_sub(1);
+                self.write_dp_word(dp, result);
                 self.set_flag(psw_flags::ZERO, result == 0);
                 self.set_flag(psw_flags::NEGATIVE, (result & 0x8000) != 0);
                 6
             }
 
             // ADDW YA, dp - Add 16-bit word to YA
+            // Two chained 8-bit operations: H, V, N and C come from the high byte,
+            // Z from the whole 16-bit result.
             0x7A => {
-                let addr = self.direct_page() | (self.fetch_byte() as u16);
-                let val = self.read_word(addr);
-                let ya = ((self.y as u16) << 8) | (self.a as u16);
-                let result = ya.wrapping_add(val);
-                self.a = (result & 0xFF) as u8;
-                self.y = (result >> 8) as u8;
-                // Carry is set if there's overflow in 16-bit addition
-                let (_, overflow) = ya.overflowing_add(val);
-                self.set_flag(psw_flags::CARRY, overflow);
-                self.set_flag(psw_flags::ZERO, result == 0);
-                self.set_flag(psw_flags::NEGATIVE, (result & 0x8000) != 0);
-                self.set_flag(
-                    psw_flags::HALF_CARRY,
-                    ((ya & 0x0FFF) + (val & 0x0FFF)) > 0x0FFF,
-                );
-                self.set_flag(
-                    psw_flags::OVERFLOW,
-                    (!(ya ^ val) & (ya ^ result) & 0x8000) != 0,
-                );
+                let dp = self.fetch_byte();
+                let val = self.read_dp_word(dp);
+                self.set_carry(false);
+                self.a = self.adc(self.a, val as u8);
+                self.y = self.adc(self.y, (val >> 8) as u8);
+                self.set_flag(psw_flags::ZERO, self.a == 0 && self.y == 0);
                 5
             }
 
             // SUBW YA, dp - Subtract 16-bit word from YA
+            // Two chained 8-bit operations: H, V, N and C come from the high byte,
+            // Z from the whole 16-bit result.
             0x9A => {
-                let addr = self.direct_page() | (self.fetch_byte() as u16);
-                let val = self.read_word(addr);
-                let ya = ((self.y as u16) << 8) | (self.a as u16);
-                let result = ya.wrapping_sub(val);
-                self.a = (result & 0xFF) as u8;
-                self.y = (result >> 8) as u8;
-                self.set_flag(psw_flags::CARRY, ya >= val);
-                self.set_flag(psw_flags::ZERO, result == 0);
-                self.set_flag(psw_flags::NEGATIVE, (result & 0x8000) != 0);
-                self.set_flag(psw_flags::HALF_CARRY, (ya & 0x0FFF) < (val & 0x0FFF));
-                self.set_flag(
-                    psw_flags::OVERFLOW,
-                    ((ya ^ val) & (ya ^ result) & 0x8000) != 0,
-                );
+                let dp = self.fetch_byte();
+                let val = self.read_dp_word(dp);
+                self.set_carry(true);
+                self.a = self.sbc(self.a, val as u8);
+                self.y = self.sbc(self.y, (val >> 8) as u8);
+                self.set_flag(psw_flags::ZERO, self.a == 0 && self.y == 0);
                 5
             }
 
             // CMPW YA, dp - Compare 16-bit word with YA
             0x5A => {
-                let addr = self.direct_page() | (self.fetch_byte() as u16);
-                let val = self.read_word(addr);
+                let dp = self.fetch_byte();
+                let val = self.read_dp_word(dp);
                 let ya = ((self.y as u16) << 8) | (self.a as u16);
                 let result = ya.wrapping_sub(val);
                 self.set_flag(psw_flags::ZERO, result == 0);
@@ -1317,22 +1284,23 @@ impl<M: MemorySpc700> CpuSpc700<M> {
                 9
             }
 
-            // DIV YA, X - Divide YA by X
+            // DIV YA, X - Divide YA by X (quotient in A, remainder in Y)
             0x9E => {
-                let ya = ((self.y as u16) << 8) | (self.a as u16);
-                if self.x == 0 {
-                    // Division by zero
-                    self.a = 0xFF;
-                    self.y = 0xFF;
-                    self.set_flag(psw_flags::OVERFLOW, true);
-                    self.set_flag(psw_flags::HALF_CARRY, true);
+                let ya = (((self.y as u16) << 8) | (self.a as u16)) as u32;
+                let x = self.x as u32;
+                let y = self.y as u32;
+                self.set_flag(psw_flags::HALF_CARRY, (self.y & 0x0F) >= (self.x & 0x0F));
+                // V is set when the quotient does not fit in 8 bits.
+                self.set_flag(psw_flags::OVERFLOW, self.y >= self.x);
+                if y < (x << 1) {
+                    // Quotient fits in 9 bits (V + A).
+                    self.a = (ya / x) as u8;
+                    self.y = (ya % x) as u8;
                 } else {
-                    let quotient = ya / (self.x as u16);
-                    let remainder = ya % (self.x as u16);
-                    self.a = (quotient & 0xFF) as u8;
-                    self.y = (remainder & 0xFF) as u8;
-                    self.set_flag(psw_flags::OVERFLOW, quotient > 0xFF);
-                    self.set_flag(psw_flags::HALF_CARRY, (self.y & 0x0F) >= (self.x & 0x0F));
+                    // Otherwise the S-SMP's divider produces this (also for X = 0).
+                    let rest = ya.wrapping_sub(x << 9);
+                    self.a = (255u32.wrapping_sub(rest / (256 - x))) as u8;
+                    self.y = (x.wrapping_add(rest % (256 - x))) as u8;
                 }
                 self.update_nz(self.a);
                 12
@@ -2073,173 +2041,62 @@ impl<M: MemorySpc700> CpuSpc700<M> {
                 5
             }
 
-            // SBC A, (X) - Subtract with borrow: A = A - (X) - !C
+            // SBC A, (X)
             0xA6 => {
                 let val = self.read(self.direct_page() | (self.x as u16));
-                let carry = if self.get_flag(psw_flags::CARRY) {
-                    0i16
-                } else {
-                    1
-                };
-                let result = self.a as i16 - val as i16 - carry;
-                self.set_flag(psw_flags::CARRY, result >= 0);
-                self.set_flag(
-                    psw_flags::OVERFLOW,
-                    ((self.a ^ val) & (self.a ^ result as u8) & 0x80) != 0,
-                );
-                self.set_flag(
-                    psw_flags::HALF_CARRY,
-                    ((self.a & 0x0F) as i16 - (val & 0x0F) as i16 - carry) < 0,
-                );
-                self.a = result as u8;
-                self.update_nz(self.a);
+                let result = self.sbc(self.a, val);
+                self.a = result;
                 3
             }
-            // SBC A, (dp+X) - Subtract with borrow indirect indexed
+            // SBC A, [dp+X]
             0xA7 => {
-                let dp = self.fetch_byte();
-                let ptr_index = dp.wrapping_add(self.x);
-                let addr_lo = self.read(self.direct_page() | (ptr_index as u16));
-                let addr_hi = self.read(self.direct_page() | (ptr_index.wrapping_add(1) as u16));
-                let addr = ((addr_hi as u16) << 8) | (addr_lo as u16);
+                let dp = self.fetch_byte().wrapping_add(self.x);
+                let addr = self.read_dp_word(dp);
                 let val = self.read(addr);
-                let carry = if self.get_flag(psw_flags::CARRY) {
-                    0i16
-                } else {
-                    1
-                };
-                let result = self.a as i16 - val as i16 - carry;
-                self.set_flag(psw_flags::CARRY, result >= 0);
-                self.set_flag(
-                    psw_flags::OVERFLOW,
-                    ((self.a ^ val) & (self.a ^ result as u8) & 0x80) != 0,
-                );
-                self.set_flag(
-                    psw_flags::HALF_CARRY,
-                    ((self.a & 0x0F) as i16 - (val & 0x0F) as i16 - carry) < 0,
-                );
-                self.a = result as u8;
-                self.update_nz(self.a);
+                let result = self.sbc(self.a, val);
+                self.a = result;
                 6
             }
-            // SBC A, dp+X - Subtract with borrow direct page indexed
+            // SBC A, dp+X
             0xB4 => {
-                let dp = self.fetch_byte();
-                let val = self.read(self.direct_page() | (dp.wrapping_add(self.x) as u16));
-                let carry = if self.get_flag(psw_flags::CARRY) {
-                    0i16
-                } else {
-                    1
-                };
-                let result = self.a as i16 - val as i16 - carry;
-                self.set_flag(psw_flags::CARRY, result >= 0);
-                self.set_flag(
-                    psw_flags::OVERFLOW,
-                    ((self.a ^ val) & (self.a ^ result as u8) & 0x80) != 0,
-                );
-                self.set_flag(
-                    psw_flags::HALF_CARRY,
-                    ((self.a & 0x0F) as i16 - (val & 0x0F) as i16 - carry) < 0,
-                );
-                self.a = result as u8;
-                self.update_nz(self.a);
+                let dp = self.fetch_byte().wrapping_add(self.x);
+                let val = self.read(self.direct_page() | dp as u16);
+                let result = self.sbc(self.a, val);
+                self.a = result;
                 4
             }
-            // SBC A, !abs+X - Subtract with borrow absolute indexed X
+            // SBC A, !abs+X
             0xB5 => {
                 let addr = self.fetch_word().wrapping_add(self.x as u16);
                 let val = self.read(addr);
-                let carry = if self.get_flag(psw_flags::CARRY) {
-                    0i16
-                } else {
-                    1
-                };
-                let result = self.a as i16 - val as i16 - carry;
-                self.set_flag(psw_flags::CARRY, result >= 0);
-                self.set_flag(
-                    psw_flags::OVERFLOW,
-                    ((self.a ^ val) & (self.a ^ result as u8) & 0x80) != 0,
-                );
-                self.set_flag(
-                    psw_flags::HALF_CARRY,
-                    ((self.a & 0x0F) as i16 - (val & 0x0F) as i16 - carry) < 0,
-                );
-                self.a = result as u8;
-                self.update_nz(self.a);
+                let result = self.sbc(self.a, val);
+                self.a = result;
                 5
             }
-            // SBC A, !abs+Y - Subtract with borrow absolute indexed Y
+            // SBC A, !abs+Y
             0xB6 => {
                 let addr = self.fetch_word().wrapping_add(self.y as u16);
                 let val = self.read(addr);
-                let carry = if self.get_flag(psw_flags::CARRY) {
-                    0i16
-                } else {
-                    1
-                };
-                let result = self.a as i16 - val as i16 - carry;
-                self.set_flag(psw_flags::CARRY, result >= 0);
-                self.set_flag(
-                    psw_flags::OVERFLOW,
-                    ((self.a ^ val) & (self.a ^ result as u8) & 0x80) != 0,
-                );
-                self.set_flag(
-                    psw_flags::HALF_CARRY,
-                    ((self.a & 0x0F) as i16 - (val & 0x0F) as i16 - carry) < 0,
-                );
-                self.a = result as u8;
-                self.update_nz(self.a);
+                let result = self.sbc(self.a, val);
+                self.a = result;
                 5
             }
-            // SBC A, (dp)+Y - Subtract with borrow indirect indexed Y
+            // SBC A, [dp]+Y
             0xB7 => {
-                let dp = self.fetch_byte() as u16;
-                let dp_addr = self.direct_page() | dp;
-                let addr_lo = self.read(dp_addr);
-                let addr_hi = self.read(self.direct_page() | (dp.wrapping_add(1) & 0xFF));
-                let base = ((addr_hi as u16) << 8) | (addr_lo as u16);
-                let addr = base.wrapping_add(self.y as u16);
+                let dp = self.fetch_byte();
+                let addr = self.read_dp_word(dp).wrapping_add(self.y as u16);
                 let val = self.read(addr);
-                let carry = if self.get_flag(psw_flags::CARRY) {
-                    0i16
-                } else {
-                    1
-                };
-                let result = self.a as i16 - val as i16 - carry;
-                self.set_flag(psw_flags::CARRY, result >= 0);
-                self.set_flag(
-                    psw_flags::OVERFLOW,
-                    ((self.a ^ val) & (self.a ^ result as u8) & 0x80) != 0,
-                );
-                self.set_flag(
-                    psw_flags::HALF_CARRY,
-                    ((self.a & 0x0F) as i16 - (val & 0x0F) as i16 - carry) < 0,
-                );
-                self.a = result as u8;
-                self.update_nz(self.a);
+                let result = self.sbc(self.a, val);
+                self.a = result;
                 6
             }
-            // SBC (X), (Y) - Subtract with borrow: (X) = (X) - (Y) - !C
+            // SBC (X), (Y)
             0xB9 => {
-                let x_val = self.read(self.direct_page() | (self.x as u16));
-                let y_val = self.read(self.direct_page() | (self.y as u16));
-                let carry = if self.get_flag(psw_flags::CARRY) {
-                    0i16
-                } else {
-                    1
-                };
-                let result = x_val as i16 - y_val as i16 - carry;
-                self.set_flag(psw_flags::CARRY, result >= 0);
-                self.set_flag(
-                    psw_flags::OVERFLOW,
-                    ((x_val ^ y_val) & (x_val ^ result as u8) & 0x80) != 0,
-                );
-                self.set_flag(
-                    psw_flags::HALF_CARRY,
-                    ((x_val & 0x0F) as i16 - (y_val & 0x0F) as i16 - carry) < 0,
-                );
-                self.write(self.direct_page() | (self.x as u16), result as u8);
-                self.update_nz(result as u8);
+                let val = self.read_dp(self.y);
+                let dst = self.direct_page() | (self.x as u16);
+                let lhs = self.read(dst);
+                let result = self.sbc(lhs, val);
+                self.write(dst, result);
                 5
             }
 
@@ -2287,11 +2144,10 @@ impl<M: MemorySpc700> CpuSpc700<M> {
                 self.write(addr, val | self.a);
                 6
             }
-            // BRK - Software interrupt
+            // BRK - Software interrupt through the vector at $FFDE
             0x0F => {
-                let ret = self.pc.wrapping_add(1);
-                self.push((ret >> 8) as u8);
-                self.push((ret & 0xFF) as u8);
+                self.push((self.pc >> 8) as u8);
+                self.push((self.pc & 0xFF) as u8);
                 self.push(self.psw);
                 self.psw |= psw_flags::BREAK;
                 self.psw &= !psw_flags::INTERRUPT;
@@ -2353,17 +2209,16 @@ impl<M: MemorySpc700> CpuSpc700<M> {
                 self.update_nz(self.a);
                 6
             }
-            // AND1 C, mem.bit
+            // OR1 C, /mem.bit - OR carry with inverted bit
             0x2A => {
                 let addr_low = self.fetch_byte();
                 let addr_high_and_bit = self.fetch_byte();
                 let addr = ((addr_high_and_bit as u16 & 0x1F) << 8) | addr_low as u16;
                 let bit = (addr_high_and_bit >> 5) & 0x07;
-                let val = self.read(addr);
-                let bit_val = ((val >> bit) & 1) != 0;
+                let bit_val = ((self.read(addr) >> bit) & 1) != 0;
                 let carry = self.get_flag(psw_flags::CARRY);
-                self.set_carry(carry & bit_val);
-                4
+                self.set_carry(carry | !bit_val);
+                5
             }
             // ROL !abs
             0x2C => {
@@ -2456,14 +2311,13 @@ impl<M: MemorySpc700> CpuSpc700<M> {
                 self.update_nz(result);
                 6
             }
-            // AND1 C, /mem.bit - AND carry with inverted bit
+            // AND1 C, mem.bit
             0x4A => {
                 let addr_low = self.fetch_byte();
                 let addr_high_and_bit = self.fetch_byte();
                 let addr = ((addr_high_and_bit as u16 & 0x1F) << 8) | addr_low as u16;
                 let bit = (addr_high_and_bit >> 5) & 0x07;
-                let val = self.read(addr);
-                let bit_val = ((val >> bit) & 1) == 0;
+                let bit_val = ((self.read(addr) >> bit) & 1) != 0;
                 let carry = self.get_flag(psw_flags::CARRY);
                 self.set_carry(carry & bit_val);
                 4
@@ -2542,28 +2396,23 @@ impl<M: MemorySpc700> CpuSpc700<M> {
                 self.update_nz(result);
                 5
             }
-            // LSR X
+            // CMP Y, !abs
             0x5E => {
-                // CMP Y, !abs (3 bytes, 5 cycles)
                 let addr = self.fetch_word();
                 let val = self.read(addr);
                 let result = self.y.wrapping_sub(val);
                 self.update_nz(result);
-                self.set_flag(psw_flags::CARRY, self.y >= val);
-                5
+                self.set_carry(self.y >= val);
+                4
             }
 
-            // CMP A, (dp)
+            // CMP A, !abs
             0x65 => {
-                let dp = self.fetch_byte() as u16;
-                let dp_addr = self.direct_page() | dp;
-                let addr_lo = self.read(dp_addr);
-                let addr_hi = self.read(self.direct_page() | (dp.wrapping_add(1) & 0xFF));
-                let addr = ((addr_hi as u16) << 8) | (addr_lo as u16);
+                let addr = self.fetch_word();
                 let val = self.read(addr);
                 let result = self.a.wrapping_sub(val);
                 self.update_nz(result);
-                self.set_flag(psw_flags::CARRY, self.a >= val);
+                self.set_carry(self.a >= val);
                 4
             }
             // CMP A, (X)
@@ -2598,16 +2447,15 @@ impl<M: MemorySpc700> CpuSpc700<M> {
                 self.set_flag(psw_flags::CARRY, dst_val >= src_val);
                 6
             }
-            // AND1 C, /mem.bit (variant)
+            // AND1 C, /mem.bit - AND carry with inverted bit
             0x6A => {
                 let addr_low = self.fetch_byte();
                 let addr_high_and_bit = self.fetch_byte();
                 let addr = ((addr_high_and_bit as u16 & 0x1F) << 8) | addr_low as u16;
                 let bit = (addr_high_and_bit >> 5) & 0x07;
-                let val = self.read(addr);
-                let bit_val = ((val >> bit) & 1) == 0;
+                let bit_val = ((self.read(addr) >> bit) & 1) != 0;
                 let carry = self.get_flag(psw_flags::CARRY);
-                self.set_carry(carry & bit_val);
+                self.set_carry(carry & !bit_val);
                 4
             }
             // ROR !abs
@@ -2641,15 +2489,14 @@ impl<M: MemorySpc700> CpuSpc700<M> {
                 }
             }
 
-            // MOV (dp), A
+            // CMP A, dp+X
             0x74 => {
-                let dp = self.fetch_byte() as u16;
-                let dp_addr = self.direct_page() | dp;
-                let addr_lo = self.read(dp_addr);
-                let addr_hi = self.read(self.direct_page() | (dp.wrapping_add(1) & 0xFF));
-                let addr = ((addr_hi as u16) << 8) | (addr_lo as u16);
-                self.write(addr, self.a);
-                5
+                let dp = self.fetch_byte().wrapping_add(self.x);
+                let val = self.read_dp(dp);
+                let result = self.a.wrapping_sub(val);
+                self.update_nz(result);
+                self.set_carry(self.a >= val);
+                4
             }
             // CMP A, (dp)+Y
             0x77 => {
@@ -2772,69 +2619,34 @@ impl<M: MemorySpc700> CpuSpc700<M> {
                 self.update_nz(result);
                 5
             }
-            // SBC dp, #imm - Subtract with borrow: dp = dp - imm - !C
+            // SBC dp, #imm
             0xB8 => {
-                let imm = self.fetch_byte();
-                let dp = self.fetch_byte();
-                let dp_addr = self.direct_page() | (dp as u16);
-                let val = self.read(dp_addr);
-                let carry = if self.get_flag(psw_flags::CARRY) {
-                    0i16
-                } else {
-                    1
-                };
-                let result = val as i16 - imm as i16 - carry;
-                self.set_flag(psw_flags::CARRY, result >= 0);
-                self.set_flag(
-                    psw_flags::OVERFLOW,
-                    ((val ^ imm) & (val ^ result as u8) & 0x80) != 0,
-                );
-                self.set_flag(
-                    psw_flags::HALF_CARRY,
-                    ((val & 0x0F) as i16 - (imm & 0x0F) as i16 - carry) < 0,
-                );
-                self.write(dp_addr, result as u8);
-                self.update_nz(result as u8);
+                let val = self.fetch_byte();
+                let dst = self.direct_page() | (self.fetch_byte() as u16);
+                let lhs = self.read(dst);
+                let result = self.sbc(lhs, val);
+                self.write(dst, result);
                 5
             }
 
-            // SBC dd, ds - Subtract with borrow: dp(dd) = dp(dd) - dp(ds) - !C
+            // SBC dd, ds
             0xA9 => {
                 let src = self.fetch_byte();
-                let dst = self.fetch_byte();
-                let src_val = self.read(self.direct_page() | (src as u16));
-                let dst_val = self.read(self.direct_page() | (dst as u16));
-                let carry = if self.get_flag(psw_flags::CARRY) {
-                    0i16
-                } else {
-                    1
-                };
-                let result = dst_val as i16 - src_val as i16 - carry;
-                self.set_flag(psw_flags::CARRY, result >= 0);
-                self.set_flag(
-                    psw_flags::OVERFLOW,
-                    ((dst_val ^ src_val) & (dst_val ^ result as u8) & 0x80) != 0,
-                );
-                self.set_flag(
-                    psw_flags::HALF_CARRY,
-                    ((dst_val & 0x0F) as i16 - (src_val & 0x0F) as i16 - carry) < 0,
-                );
-                self.write(self.direct_page() | (dst as u16), result as u8);
-                self.update_nz(result as u8);
+                let val = self.read_dp(src);
+                let dst = self.direct_page() | (self.fetch_byte() as u16);
+                let lhs = self.read(dst);
+                let result = self.sbc(lhs, val);
+                self.write(dst, result);
                 6
             }
 
             // DAS - Decimal adjust for subtraction
-            // Hardware-accurate order: high nibble first, then low nibble
-            // (Matches bsnes/higan S-SMP implementation)
             0xBE => {
-                // Adjust high nibble first if carry is clear
-                if !self.get_flag(psw_flags::CARRY) {
+                if !self.get_flag(psw_flags::CARRY) || self.a > 0x99 {
                     self.a = self.a.wrapping_sub(0x60);
                     self.set_carry(false);
                 }
-                // Then adjust low nibble if half-carry is clear
-                if !self.get_flag(psw_flags::HALF_CARRY) {
+                if !self.get_flag(psw_flags::HALF_CARRY) || (self.a & 0x0F) > 0x09 {
                     self.a = self.a.wrapping_sub(0x06);
                 }
                 self.update_nz(self.a);

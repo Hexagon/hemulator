@@ -499,7 +499,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 <a id="snes-super-nintendo-entertainment-system"></a>
 
 **Status**: ✅ Functional  
-**Coverage**: Complete CPU, comprehensive PPU with all modes 0-7, full DMA/HDMA, SPC700+DSP audio, complete Super FX (GSU) coprocessor (krom GSU test suite: 31/31 instruction tests and 27/27 plot demos pixel-exact)
+**Coverage**: Complete CPU, comprehensive PPU with all modes 0-7, full DMA/HDMA, SPC700+DSP audio, complete Super FX (GSU) coprocessor (krom GSU test suite: 31/31 instruction tests pixel-exact, plot/line/polygon demos match; Doom runs in-game)
 
 **ROM Format**: SMC/SFC (.smc, .sfc files) - automatically detected
 
@@ -537,7 +537,6 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 - **Audio**: S-DSP reworked to be clock-accurate (December 2026)
 - **Enhancement Chips**: 
   - DSP-1 partially implemented (missing some math operations)
-  - Super FX: the GSU does not stall when the CPU holds the bus
   - SA-1, S-DD1, CX4, and others not yet implemented
 - **Forced blank via HDMA**: scanlines are not output black and VRAM DMA under such a table loses writes
 - **Graphics Edge Cases**:

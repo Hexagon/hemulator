@@ -351,13 +351,16 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
   - STOP raises a level IRQ on the SNES CPU (CFGR mask, acknowledged by reading $3031)
   - While the GSU owns the ROM bus the SNES CPU sees interrupt vectors pointing to WRAM
     ($0104/$0108/$010C); game pak RAM reads return open bus while it owns RAM
+  - The GSU waits when it needs a bus the SNES CPU holds (SCMR RON/RAN clear) and
+    resumes the same instruction once the bus is handed back
   - SNES map: registers $00-3F/$80-BF:3000-34FF, RAM $70-71 (+ 8 KB window at $6000),
     ROM LoROM at $8000 and linear at $40-5F; backup RAM at $78-79 when present
   - RAM size from the extended header ($FFBD), ROM > 1 MB selects GSU-2
-  - Verified: all 31 krom GSU instruction tests pixel-exact; the GSU RAM output of
-    all 27 krom plot/line/polygon demos matches the reference images
-  - **Known limitations**: GSU does not stall when the CPU holds the bus (RON/RAN = 0);
-    not yet run with commercial games
+  - Verified: all 31 krom GSU instruction tests pixel-exact; 24 of the 27 krom
+    plot/line/polygon demos pixel-exact on screen (the other three differ only in two
+    blanked lines against their reference image); Doom boots, shows its menu and plays
+  - **Known limitations**: Star Fox, Stunt Race FX and Yoshi's Island have not
+    been run yet
   - Reference: [fullsnes GSU](https://problemkaputt.de/fullsnes.htm#snescartgsun), [SuperFX](https://snes.nesdev.org/wiki/Super_FX)
 
 - ❌ **Not Yet Implemented**
@@ -375,13 +378,13 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
 
 **Current Status**
 - ⚠️ **DSP-1** - Partially implemented (missing Attitude/Target/Rotate)
-- ✅ **Super FX (GSU)** - Complete core, passes the krom GSU test suite
+- ✅ **Super FX (GSU)** - Complete core, passes the krom GSU test suite, runs Doom
 
 **Priority 1 - Complete Existing Chips**
 1. **DSP-1 Completion** - Finish Attitude, Target, and Rotate commands
    - Requires proper 3x3 rotation matrix implementation for Attitude
    - Reference bsnes implementation for accuracy
-2. **Super FX** - Test with commercial games (Star Fox, Yoshi's Island, Doom)
+2. **Super FX** - Test with more commercial games (Star Fox, Yoshi's Island)
 
 **Priority 2 - Most Common Chips (High Impact)**
 3. **SA-1** - CPU coprocessor, ~30 games including Super Mario RPG
@@ -531,7 +534,7 @@ Games known to work:
 - ✅ **Super Mario Kart** - Should work with DSP-1 support (not tested)
 - 🔧 **Star Fox** - Super FX implemented, not yet tested with the game
 - 🔧 **Yoshi's Island** - Super FX (GSU-2) implemented, not yet tested with the game
-- 🔧 **Doom** - Super FX (GSU-2) implemented, not yet tested with the game
+- ✅ **Doom** - Super FX (GSU-2); title, menu and gameplay verified
 - ❌ **Super Mario RPG** - Requires SA-1 chip (not yet implemented)
 - ❌ **Star Ocean** - Requires S-DD1 chip (not yet implemented)
 - ❌ **Mega Man X2/X3** - Requires CX4 chip (not yet implemented)

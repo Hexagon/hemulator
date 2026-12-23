@@ -10,16 +10,29 @@ impl SuperFx {
         if self.regs.romcl > 0 {
             self.regs.romcl -= clocks.min(self.regs.romcl);
             if self.regs.romcl == 0 {
-                self.regs.set_flag(sfr::R, false);
-                let addr = ((self.regs.rombr as u32) << 16) + self.regs.r[14] as u32;
-                self.regs.romdr = self.bus_read(addr);
+                if self.regs.scmr.ron {
+                    self.regs.set_flag(sfr::R, false);
+                    let addr = ((self.regs.rombr as u32) << 16) + self.regs.r[14] as u32;
+                    self.regs.romdr = self.bus_read(addr);
+                } else {
+                    // The fetch stays pending until the GSU owns the ROM bus
+                    self.regs.romcl = 1;
+                    self.bus_denied.set(true);
+                }
             }
         }
         if self.regs.ramcl > 0 {
             self.regs.ramcl -= clocks.min(self.regs.ramcl);
             if self.regs.ramcl == 0 {
-                let addr = 0x70_0000 + ((self.regs.rambr as u32) << 16) + self.regs.ramar as u32;
-                self.bus_write(addr, self.regs.ramdr);
+                if self.regs.scmr.ran {
+                    let addr =
+                        0x70_0000 + ((self.regs.rambr as u32) << 16) + self.regs.ramar as u32;
+                    self.bus_write(addr, self.regs.ramdr);
+                } else {
+                    // The write stays pending until the GSU owns the RAM bus
+                    self.regs.ramcl = 1;
+                    self.bus_denied.set(true);
+                }
             }
         }
         self.budget -= clocks as i64;
@@ -31,16 +44,28 @@ impl SuperFx {
     /// - `$40-5F:0000-FFFF`: ROM, linear
     /// - `$70-71:0000-FFFF`: game pak RAM
     ///
-    /// On hardware the GSU waits while SCMR.RON/RAN hand the bus to the SNES
-    /// CPU. The GSU here runs in slices between CPU instructions, so the CPU
-    /// cannot return the bus inside a slice; accesses proceed instead (games
-    /// only clear RON/RAN while the GSU works from its cache).
+    /// The GSU only owns the ROM bus while SCMR.RON is set and the RAM bus
+    /// while SCMR.RAN is set. An access to a bus that belongs to the SNES CPU
+    /// does not take place: it raises `bus_denied`, and [`SuperFx::run`] then
+    /// rewinds the instruction and waits for the CPU to hand the bus back.
     pub(super) fn bus_read(&self, addr: u32) -> u8 {
         if addr & 0xC0_0000 == 0 {
+            if !self.regs.scmr.ron {
+                self.bus_denied.set(true);
+                return 0;
+            }
             self.rom_byte((((addr & 0x3F_0000) >> 1) | (addr & 0x7FFF)) as usize)
         } else if addr & 0xE0_0000 == 0x40_0000 {
+            if !self.regs.scmr.ron {
+                self.bus_denied.set(true);
+                return 0;
+            }
             self.rom_byte((addr & 0x1F_FFFF) as usize)
         } else if addr & 0xFE_0000 == 0x70_0000 {
+            if !self.regs.scmr.ran {
+                self.bus_denied.set(true);
+                return 0;
+            }
             self.ram_byte((addr & 0x1_FFFF) as usize)
         } else {
             0
@@ -48,7 +73,12 @@ impl SuperFx {
     }
 
     /// Write to the game pak bus as seen by the GSU (only RAM is writable).
+    /// Subject to the same bus ownership as [`SuperFx::bus_read`].
     pub(super) fn bus_write(&mut self, addr: u32, data: u8) {
+        if addr & 0xFE_0000 == 0x70_0000 && !self.regs.scmr.ran {
+            self.bus_denied.set(true);
+            return;
+        }
         if addr & 0xFE_0000 == 0x70_0000 && !self.ram.is_empty() {
             let mask = self.ram.len() - 1;
             self.ram[(addr as usize) & mask] = data;
