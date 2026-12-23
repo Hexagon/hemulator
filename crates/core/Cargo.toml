@@ -13,7 +13,7 @@ flate2 = "1"
 # VR4300 recompiler (cpu_vr4300/jit.rs), enabled by the N64 crate. Other
 # hosts, or builds without the feature, use the block interpreter.
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
-cranelift-codegen = { version = "0.138", optional = true }
+cranelift-codegen = { version = "0.139", optional = true }
 cranelift-frontend = { version = "0.138", optional = true }
 cranelift-jit = { version = "0.138", optional = true }
 cranelift-module = { version = "0.138", optional = true }
