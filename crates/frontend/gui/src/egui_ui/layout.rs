@@ -6,6 +6,7 @@ use super::menu_bar::MenuBar;
 use super::property_pane::PropertyPane;
 use super::status_bar::StatusBarWidget;
 use super::tabs::TabManager;
+use crate::screen::Screen;
 use crate::settings::ScalingMode;
 use egui::{CentralPanel, Context, Panel};
 use egui_dock::{DockArea, Style};
@@ -19,8 +20,8 @@ pub struct EguiApp {
     pub dock_layout: DockLayout,
     pub input_dialog: InputDialog,
 
-    /// Frame texture for emulator display
-    pub emulator_texture: Option<egui::TextureHandle>,
+    /// Picture of the emulated system
+    pub screen: Screen,
 }
 
 impl EguiApp {
@@ -32,47 +33,7 @@ impl EguiApp {
             status_bar: StatusBarWidget::new(),
             dock_layout: DockLayout::new(),
             input_dialog: InputDialog::default(),
-            emulator_texture: None,
-        }
-    }
-
-    /// Update the emulator display texture
-    pub fn update_emulator_texture(
-        &mut self,
-        ctx: &Context,
-        pixels: &[u32],
-        width: usize,
-        height: usize,
-    ) {
-        // Convert ARGB to egui colors in a single pass/allocation.
-        // The egui_glow shader handles sRGB round-trip correctly:
-        // texture sRGB → linear_from_srgba → linear → GL_FRAMEBUFFER_SRGB → sRGB
-        // So we just upload the raw sRGB values directly
-        let rgba_pixels: Vec<egui::Color32> = pixels
-            .iter()
-            .map(|&pixel| {
-                let a = (pixel >> 24) as u8;
-                let r = (pixel >> 16) as u8;
-                let g = (pixel >> 8) as u8;
-                let b = pixel as u8;
-                if a == 0xFF {
-                    egui::Color32::from_rgb(r, g, b)
-                } else {
-                    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
-                }
-            })
-            .collect();
-
-        let color_image = egui::ColorImage::new([width, height], rgba_pixels);
-
-        if let Some(texture) = &mut self.emulator_texture {
-            texture.set(color_image, egui::TextureOptions::NEAREST);
-        } else {
-            self.emulator_texture = Some(ctx.load_texture(
-                "emulator_frame",
-                color_image,
-                egui::TextureOptions::NEAREST,
-            ));
+            screen: Screen::default(),
         }
     }
 
@@ -180,8 +141,7 @@ impl EguiApp {
             CentralPanel::default()
                 .frame(egui::Frame::new().fill(main_bg_color))
                 .show(ui, |ui| {
-                    self.tab_manager
-                        .ui(ui, &self.emulator_texture, scaling_mode);
+                    self.tab_manager.ui(ui, &self.screen, scaling_mode);
                     if let Some(action) = self.tab_manager.pending_menu_action.take() {
                         self.menu_bar.pending_action = Some(action);
                     }

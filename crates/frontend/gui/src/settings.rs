@@ -327,8 +327,6 @@ pub struct Settings {
     pub display_filter: DisplayFilter,
     #[serde(default = "default_emulation_speed", skip_serializing)] // Runtime only, not saved
     pub emulation_speed: f64, // Speed multiplier: 0.0 (pause), 0.25, 0.5, 1.0, 2.0, 10.0
-    #[serde(default = "default_video_backend")]
-    pub video_backend: String, // "software" or "opengl"
     #[serde(default)]
     pub scaling_mode: ScalingMode, // How to scale emulator display
     #[serde(default, skip_serializing)] // Runtime only, not saved
@@ -357,10 +355,6 @@ fn default_emulation_speed() -> f64 {
     1.0 // Normal speed
 }
 
-fn default_video_backend() -> String {
-    "software".to_string()
-}
-
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -370,7 +364,6 @@ impl Default for Settings {
             recent_files: Vec::new(),
             display_filter: DisplayFilter::default(),
             emulation_speed: 1.0,
-            video_backend: "software".to_string(),
             scaling_mode: ScalingMode::default(),
             fullscreen: false,
             fullscreen_with_gui: false,
@@ -743,10 +736,6 @@ fn test_settings_empty_json_deserialize() {
                 "window_height should default to 480"
             );
             assert_eq!(
-                settings.video_backend, "software",
-                "video_backend should default to 'software'"
-            );
-            assert_eq!(
                 settings.input.player1.a, "Z",
                 "player1.a should default to 'Z'"
             );
@@ -822,7 +811,6 @@ fn test_settings_roundtrip_with_saved_config() {
         settings2.window_height, 480,
         "Loaded window_height should match saved value"
     );
-    assert_eq!(settings2.video_backend, "software");
     assert_eq!(settings2.input.player1.a, "Z");
 
     // Step 4: Simulate an old or partial config.json (manually edit it)
@@ -936,7 +924,6 @@ fn test_actual_problematic_config() {
             println!("window_width: {}", settings.window_width);
             println!("window_height: {}", settings.window_height);
             println!("display_filter: {:?}", settings.display_filter);
-            println!("video_backend: {}", settings.video_backend);
             println!("player1.a: {}", settings.input.player1.a);
             println!("player1.x: '{}'", settings.input.player1.x);
         }

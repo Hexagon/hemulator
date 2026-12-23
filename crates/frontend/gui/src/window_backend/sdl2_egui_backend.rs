@@ -563,23 +563,15 @@ impl Sdl2EguiBackend {
         })
     }
 
-    /// Get an OpenGL context backed by the same SDL2 GL entry points as the
-    /// painter.  Each call creates a new `glow::Context` value from the SDL2
-    /// GL proc-address loader; the underlying function pointers are shared with
-    /// the painter's context, so the returned context is usable for rendering
-    /// into the same window.
-    pub fn gl_context(&self) -> Option<glow::Context> {
-        // Create a new context sharing the same SDL2 GL entry points.
-        // glow::Context is Send+Sync, so cloning via the loader is safe here.
-        unsafe {
-            let gl = glow::Context::from_loader_function(|s| {
-                self.sdl_context
-                    .video()
-                    .expect("Video subsystem should be available")
-                    .gl_get_proc_address(s) as *const _
-            });
-            Some(gl)
-        }
+    /// OpenGL of the window. It is current as long as the window exists.
+    pub fn gl(&self) -> &glow::Context {
+        self.painter.gl()
+    }
+
+    /// Name of the GPU, or of the program that replaces it
+    pub fn gpu_name(&self) -> String {
+        use glow::HasContext;
+        unsafe { self.gl().get_parameter_string(glow::RENDERER) }
     }
 
     /// Get the egui context for rendering UI

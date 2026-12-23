@@ -869,7 +869,6 @@ name = "emu_colecovision"
 version = "0.1.0"
 dependencies = [
  "emu_core",
- "glow",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
@@ -945,7 +944,6 @@ dependencies = [
  "emu_sg1000",
  "emu_sms",
  "emu_snes",
- "glow",
  "hemu_gba",
  "image",
  "log",
@@ -994,7 +992,6 @@ dependencies = [
  "crc32fast",
  "criterion",
  "emu_core",
- "glow",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
@@ -1035,7 +1032,6 @@ name = "emu_sms"
 version = "0.1.0"
 dependencies = [
  "emu_core",
- "glow",
  "serde",
  "serde_json",
  "thiserror 1.0.69",

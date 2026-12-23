@@ -9,7 +9,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 - 🕹️ **Gamepads**: Xbox, PlayStation, Switch and other SDL GameController pads for up to 4 players, analog sticks included; remap keys and buttons per system in View → Input Configuration
 - ⚙️ **Persistent Settings**: Customizable controls, window scaling, and project files
 - 🖥️ **Cross-Platform GUI**: Built with SDL2 for Windows, Linux, and macOS
-- 🎨 **CRT Filters**: Software and OpenGL-accelerated shader-based effects (scanlines, phosphor, full CRT)
+- 🎨 **CRT Filters**: GPU shaders at the resolution of the window (scan lines, phosphor, afterglow, LCD)
 - 🎵 **Audio Support**: Integrated audio playback via rodio
 - 📁 **ROM Auto-Detection**: Automatically detects ROM formats and system types
 - 🖱️ **Modern Interface**: Menu bar, status bar, Inspector panel for debugging

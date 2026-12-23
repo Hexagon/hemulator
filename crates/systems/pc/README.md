@@ -49,7 +49,7 @@ All adapters follow the modular `VideoAdapter` trait:
   - Graphics modes can use 8x8 font for character display
   - 256-color palette (18-bit RGB)
 
-Each adapter has software (CPU) and hardware (OpenGL stub) implementations.
+The adapters draw on the CPU. The frontend scales and filters the picture on the GPU.
 
 ### Font Support
 
@@ -172,7 +172,7 @@ PcSystem
 Follows modular renderer pattern:
 
 ```
-PcSystem (state) → VideoAdapter trait → {Software, Hardware} implementations
+PcSystem (state) → VideoAdapter trait → one implementation per adapter
 ```
 
 **Benefits**:
