@@ -496,7 +496,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 <a id="snes-super-nintendo-entertainment-system"></a>
 
 **Status**: ✅ Functional  
-**Coverage**: Complete CPU, comprehensive PPU with all modes 0-7, full DMA/HDMA, SPC700+DSP audio, complete Super FX (GSU) coprocessor (krom GSU test suite: 31/31 instruction tests and 27/27 plot demos pixel-exact)
+**Coverage**: Complete CPU, comprehensive PPU with all modes 0-7, full DMA/HDMA, SPC700+DSP audio, complete Super FX (GSU) coprocessor (krom GSU test suite: 31/31 instruction tests pixel-exact, plot/line/polygon demos match; Doom runs in-game)
 
 **ROM Format**: SMC/SFC (.smc, .sfc files) - automatically detected
 

@@ -315,3 +315,53 @@ fn save_state_round_trip_keeps_rom() {
     sfx.reset();
     assert_eq!(r(&sfx, 0), 0);
 }
+
+#[test]
+fn gsu_waits_for_rom_bus_until_ron_is_set() {
+    // ibt r0,#7 ; stop
+    let mut sfx = SuperFx::new(
+        GsuRevision::Gsu1,
+        rom_with(&[0xA0, 0x07, STOP, NOP]),
+        0x10000,
+    );
+    sfx.write(0x3039, 1);
+    sfx.write(0x3037, 0x80);
+    sfx.write(0x303A, 0x08); // RAN only: the SNES CPU keeps the ROM bus
+    sfx.write(0x301E, 0x00);
+    sfx.write(0x301F, 0x80);
+
+    for _ in 0..100 {
+        sfx.run(100);
+    }
+    assert!(sfx.running(), "the GSU must wait for the ROM bus");
+    assert_eq!(r(&sfx, 0), 0);
+
+    sfx.write(0x303A, 0x18); // hand the ROM bus over
+    run_to_stop(&mut sfx);
+    assert_eq!(r(&sfx, 0), 7);
+}
+
+#[test]
+fn gsu_waits_for_ram_bus_until_ran_is_set() {
+    // iwt r1,#$1234 ; iwt r0,#$BEEF ; stw (r1) ; stop
+    let program = [0xF1, 0x34, 0x12, 0xF0, 0xEF, 0xBE, 0x31, STOP, NOP];
+    let mut sfx = SuperFx::new(GsuRevision::Gsu1, rom_with(&program), 0x10000);
+    sfx.write(0x3039, 1);
+    sfx.write(0x3037, 0x80);
+    sfx.write(0x303A, 0x10); // RON only: the SNES CPU keeps the RAM bus
+    sfx.write(0x301E, 0x00);
+    sfx.write(0x301F, 0x80);
+
+    for _ in 0..100 {
+        sfx.run(100);
+    }
+    assert!(sfx.running(), "the GSU must wait for the RAM bus");
+    assert_eq!(sfx.ram()[0x1234], 0x00);
+    // The CPU owns the RAM meanwhile and reads it normally
+    assert_eq!(sfx.read(0x70_1234), 0x00);
+    assert_eq!(r(&sfx, 0), 0xBEEF);
+
+    sfx.write(0x303A, 0x18); // hand the RAM bus over
+    run_to_stop(&mut sfx);
+    assert_eq!(&sfx.ram()[0x1234..0x1236], &[0xEF, 0xBE]);
+}
