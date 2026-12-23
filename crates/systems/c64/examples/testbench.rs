@@ -111,6 +111,22 @@ fn parts(test: &Test) -> Parts {
     parts
 }
 
+/// Put a machine into the state after switching it on, with BASIC ready.
+/// Every variant is started only once.
+fn boot(system: &mut C64System, parts: Parts) {
+    static STATES: Mutex<Vec<(Parts, serde_json::Value)>> = Mutex::new(Vec::new());
+    let mut states = STATES.lock().unwrap();
+    system.set_parts(parts);
+    if let Some((_, state)) = states.iter().find(|(p, _)| *p == parts) {
+        system.load_state(state).unwrap();
+        return;
+    }
+    for _ in 0..150 {
+        system.run_frame();
+    }
+    states.push((parts, system.save_state()));
+}
+
 fn reference(test: &Test, name: &str) -> Option<PathBuf> {
     let mut suffixes = Vec::new();
     if has(test, "vicii-ntscold") {
@@ -182,7 +198,7 @@ fn run(test: &Test, roms: &Roms, images: Option<&Path>) -> Outcome {
     for (id, data) in roms {
         system.mount(id, data).unwrap();
     }
-    system.set_parts(parts(test));
+    boot(&mut system, parts(test));
     let mut name = test.program.clone();
     for option in &test.options {
         let (kind, value) = option.split_once(':').unwrap_or((option, ""));
@@ -200,7 +216,7 @@ fn run(test: &Test, roms: &Roms, images: Option<&Path>) -> Outcome {
         let Ok(program) = std::fs::read(test.dir.join(&test.program)) else {
             return Outcome::Skipped("file missing".into());
         };
-        system.mount("Program", &program).unwrap();
+        system.run_program(&program).unwrap();
     }
     system.enable_debug_register();
     let start = system.get_total_cycles();
@@ -286,7 +302,8 @@ fn main() {
     let label = |t: &Test| {
         let dir = t.dir.to_string_lossy().replace("//", "/");
         let dir = dir.rsplit("../").next().unwrap_or("").to_string();
-        format!("{dir}{} {}", t.program, t.options.join(","))
+        let dir = dir.rsplit("/./").next().unwrap_or("").to_string();
+        format!("{}/{} {}", dir.trim_end_matches('/'), t.program, t.options.join(","))
     };
     let tests: Vec<Test> = parse(Path::new(&list.expect("test list")))
         .into_iter()
@@ -295,37 +312,33 @@ fn main() {
         .collect();
 
     let next = AtomicUsize::new(0);
-    let results = Mutex::new(vec![None; tests.len()]);
+    let counts = Mutex::new([0; 3]);
     std::thread::scope(|scope| {
         for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(test) = tests.get(i) else { break };
                 let outcome = run(test, &roms, images.as_deref());
-                results.lock().unwrap()[i] = Some(outcome);
+                let mut counts = counts.lock().unwrap();
+                match outcome {
+                    Outcome::Pass => {
+                        counts[0] += 1;
+                        if all {
+                            println!("pass {}", label(test));
+                        }
+                    }
+                    Outcome::Fail(why) => {
+                        counts[1] += 1;
+                        println!("FAIL {} ({why})", label(test));
+                    }
+                    Outcome::Skipped(why) => {
+                        counts[2] += 1;
+                        println!("skip {} ({why})", label(test));
+                    }
+                }
             });
         }
     });
-
-    let (mut passed, mut failed, mut skipped) = (0, 0, 0);
-    for (test, outcome) in tests.iter().zip(results.into_inner().unwrap()) {
-        match outcome {
-            Some(Outcome::Pass) => {
-                passed += 1;
-                if all {
-                    println!("pass {}", label(test));
-                }
-            }
-            Some(Outcome::Fail(why)) => {
-                failed += 1;
-                println!("FAIL {} ({why})", label(test));
-            }
-            Some(Outcome::Skipped(why)) => {
-                skipped += 1;
-                println!("skip {} ({why})", label(test));
-            }
-            None => println!("lost {}", label(test)),
-        }
-    }
+    let [passed, failed, skipped] = counts.into_inner().unwrap();
     println!("{passed} passed, {failed} failed, {skipped} skipped");
 }

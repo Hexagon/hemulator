@@ -248,6 +248,19 @@ impl C64System {
             .then_some(pc)
     }
 
+    /// Put a PRG or P00 file into memory as soon as BASIC is ready, and run
+    /// it. The machine is not reset.
+    pub fn run_program(&mut self, data: &[u8]) -> Result<(), C64Error> {
+        // P00 files wrap a PRG with a 26-byte header
+        let data = match data.strip_prefix(b"C64File\0") {
+            Some(rest) => rest.get(18..).unwrap_or(&[]),
+            None => data,
+        };
+        self.autostart = Autostart::program(data).ok_or(C64Error::InvalidProgram)?;
+        self.program_loaded = true;
+        Ok(())
+    }
+
     /// Execute one instruction. At the start of a frame this also types what
     /// an automatic start needs. Returns whether a frame has ended.
     pub fn step_program(&mut self) -> bool {
@@ -403,13 +416,7 @@ impl System for C64System {
     fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Self::Error> {
         match mount_point_id {
             "Program" => {
-                // P00 files wrap a PRG with a 26-byte header
-                let data = match data.strip_prefix(b"C64File\0") {
-                    Some(rest) => rest.get(18..).unwrap_or(&[]),
-                    None => data,
-                };
-                self.autostart = Autostart::program(data).ok_or(C64Error::InvalidProgram)?;
-                self.program_loaded = true;
+                self.run_program(data)?;
             }
             "KERNAL" => self.hardware_mut().roms.kernal = check_rom(data, 0x2000)?,
             "BASIC" => self.hardware_mut().roms.basic = check_rom(data, 0x2000)?,
