@@ -585,8 +585,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
   - Runs game microcode directly; passes the RSP/SP part of n64-systemtest
   - Single-step mode not implemented
 - **Audio**: Audio Interface modelled after hardware (DMA FIFO, DAC timing); audio microcode runs on the RSP (verified with Donkey Kong 64)
-- **Save states**: Not working yet. Only the CPU registers are stored, so loading a state does not restore the game
-- **Save System**: EEPROM, SRAM, Flash RAM and Controller Pak (controller 1) are emulated. Only the Controller Pak is written to disk: saves on the cartridge (EEPROM/SRAM/Flash RAM) are lost when the game is closed. Controller Pak saves are stored per game in `saves/<rom hash>/controller_pak1.mpk`; a `.mpk` file can also be mounted in the Controller Pak slot. No Rumble Pak or Transfer Pak
+- **Save System**: EEPROM, SRAM, Flash RAM and Controller Pak (controller 1) are emulated. Saves are stored per game: the cartridge in `saves/<rom hash>/saveram.srm`, the Controller Pak in `saves/<rom hash>/controller_pak1.mpk`. Save files from other emulators can be mounted as Cartridge Save (512 bytes to 128 KB, big-endian) and `.mpk` files as Controller Pak. Which kind of save chip a cartridge has is found out from how the game uses it. No Rumble Pak or Transfer Pak
 - **Input**: Standard controller with all buttons and analog stick; Rumble Pak and Transfer Pak not emulated
 - **Timing**: The CPU runs the full 1,562,500 cycles per frame, but is stepped per video line; the RCP is not cycle-accurate
 - **CPU**: Overflow, alignment and TLB exceptions behave like hardware; cache miss penalties are not counted, and the separate timing builds of n64-systemtest still fail a few tests

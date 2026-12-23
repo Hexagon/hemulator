@@ -23,6 +23,8 @@
 //!   behaviour and transfer timing, verified by n64-systemtest
 //!   (`cart_memory`, `cart-writing` tests).
 
+use serde::{Deserialize, Serialize};
+
 /// Devices on the PI bus and RDRAM, as seen by the PI.
 pub trait PiHost {
     /// Put `address` on the bus. Returns true if a device claimed it; the
@@ -39,7 +41,7 @@ pub trait PiHost {
 }
 
 /// BSD domain timing.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Bsd {
     pub latency: u8,
     pub pulse_width: u8,
@@ -51,7 +53,7 @@ pub struct Bsd {
 const IO_WRITE_BUSY_PCLOCKS: u32 = 200;
 
 /// Peripheral Interface state.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PeripheralInterface {
     pub dram_address: u32,
     pub pbus_address: u32,

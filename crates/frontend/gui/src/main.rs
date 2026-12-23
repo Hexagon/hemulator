@@ -2678,6 +2678,7 @@ fn sync_save_ram(
     let (id, can_save) = match sys {
         EmulatorSystem::MegaDrive(sys) => (emu_megadrive::SAVE_RAM, sys.can_save()),
         EmulatorSystem::GameBoy(sys) => (emu_gb::SAVE_RAM, sys.can_save()),
+        EmulatorSystem::N64(sys) => (emu_n64::SAVE_RAM, sys.can_save()),
         _ => return log,
     };
     let Some(hash) = rom_hash else {
@@ -2685,26 +2686,28 @@ fn sync_save_ram(
     };
     if can_save && !sys.is_mounted(id) {
         let path = GameSaves::saves_dir().join(hash).join("saveram.srm");
-        let data = match fs::read(&path) {
-            Ok(data) => {
+        // No data leaves the RAM as it is.
+        let loaded = match fs::read(&path) {
+            Ok(data) => sys.mount(id, &data).map(|_| {
                 log.push(format!("Save RAM: {}", path.display()));
-                data
-            }
-            // No data leaves the RAM as it is.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => {
-                // Without a mount nothing overwrites the file.
-                if runtime_state.current_mounts.remove(id).is_some() {
-                    log.push(format!("Failed to read {}: {}", path.display(), e));
-                }
-                return log;
-            }
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => sys.mount(id, &[]),
+            Err(e) => Err(e.into()),
         };
-        if let Err(e) = sys.mount(id, &data) {
-            log.push(format!("Failed to load the save RAM: {}", e));
-            return log;
+        match loaded {
+            Ok(()) => runtime_state.set_mount(id.to_string(), path.to_string_lossy().into_owned()),
+            Err(e) => {
+                log.push(format!(
+                    "Failed to load {}: {}. This game will not be saved",
+                    path.display(),
+                    e
+                ));
+                // Without a path nothing overwrites the file, and with a
+                // mount it is not tried again.
+                runtime_state.current_mounts.remove(id);
+                let _ = sys.mount(id, &[]);
+            }
         }
-        runtime_state.set_mount(id.to_string(), path.to_string_lossy().into_owned());
         *last_flush = Instant::now();
     }
     if last_flush.elapsed() >= N64_PAK_FLUSH_INTERVAL {
@@ -4944,6 +4947,7 @@ fn main() {
     const INSPECTOR_REFRESH_INTERVAL: Duration = Duration::from_millis(33);
     let mut last_inspector_refresh: Option<Instant> = None;
     let mut last_pak_flush = Instant::now();
+    let mut last_save_flush = Instant::now();
 
     // Main event loop with egui
     loop {
@@ -4999,7 +5003,7 @@ fn main() {
             &mut sys,
             rom_hash.as_deref(),
             &mut runtime_state,
-            &mut last_pak_flush,
+            &mut last_save_flush,
         ) {
             egui_app.tab_manager.add_log(line);
         }

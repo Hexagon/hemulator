@@ -18,6 +18,8 @@
 //!
 //! Behaviour follows ares (`n64/controller/gamepad`).
 
+use serde::{Deserialize, Serialize};
+
 /// Size of one Controller Pak bank (the standard Nintendo pak has one bank).
 pub const CONTROLLER_PAK_SIZE: usize = 32 * 1024;
 
@@ -57,7 +59,7 @@ pub fn data_crc(data: &[u8]) -> u8 {
 }
 
 /// A device plugged into a controller's accessory slot.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Accessory {
     /// Controller Pak (memory card, 32 KB battery-backed SRAM).
     ControllerPak(ControllerPak),
@@ -88,8 +90,9 @@ impl Accessory {
 }
 
 /// Controller Pak: 32 KB SRAM organised as 128 pages of 256 bytes.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ControllerPak {
+    #[serde(with = "emu_core::serde_state::blob")]
     data: Vec<u8>,
     /// Set when the game wrote to the pak since the last [`Self::mark_saved`].
     dirty: bool,
@@ -142,6 +145,17 @@ impl ControllerPak {
     /// Clear the dirty flag after the image was persisted.
     pub fn mark_saved(&mut self) {
         self.dirty = false;
+    }
+
+    /// The contents were replaced and are not saved yet.
+    pub fn mark_changed(&mut self) {
+        self.dirty = true;
+    }
+
+    /// This pak takes the place of `old`: it is unsaved if that one was, or
+    /// if the contents differ.
+    pub fn replaces(&mut self, old: &Self) {
+        self.dirty = old.dirty || self.data != old.data;
     }
 
     fn read(&self, address: u16, out: &mut [u8]) {

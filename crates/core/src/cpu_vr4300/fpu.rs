@@ -7,6 +7,7 @@
 //! rounding mode without changing the host FPU state.
 
 use super::{exc, Vr4300, Vr4300Bus};
+use serde::{Deserialize, Serialize};
 
 // FCR31 bits
 const FLAG_SHIFT: u32 = 2;
@@ -25,7 +26,7 @@ pub(crate) const X_Z: u32 = 1 << 3; // division by zero
 pub(crate) const X_V: u32 = 1 << 4; // invalid operation
 
 /// FPU register file and control/status register.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Fpu {
     /// Floating point registers, always stored in the FR=1 (32 x 64-bit) layout.
     pub fpr: [u64; 32],

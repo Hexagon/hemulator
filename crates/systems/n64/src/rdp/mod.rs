@@ -29,6 +29,7 @@ mod raster;
 mod texture;
 pub(crate) mod worker;
 
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use emu_core::logging::{log, LogCategory, LogLevel};
@@ -84,7 +85,7 @@ const TRI_INTERLACE_FIELD: u8 = 1 << 3;
 const TRI_INTERLACE_KEEP_ODD: u8 = 1 << 4;
 
 /// Framebuffer pixel formats.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub(crate) enum FbFormat {
     I4,
     I8,
@@ -94,7 +95,7 @@ pub(crate) enum FbFormat {
 }
 
 /// SET_TEXTURE_IMAGE state.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct TextureImage {
     pub addr: u32,
     pub width: u32,
@@ -136,13 +137,13 @@ pub(crate) struct AttributeSetup {
 }
 
 /// One colour-combiner cycle: (muladd, mulsub, mul, add) selectors.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct CombinerInputs {
     pub rgb: [u8; 4],
     pub alpha: [u8; 4],
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Scissor {
     pub xlo: i32,
     pub ylo: i32,
@@ -151,7 +152,7 @@ pub(crate) struct Scissor {
 }
 
 /// Constant colours and parameters set by SET_* commands.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Constants {
     pub blend_color: u32,
     pub fog_color: u32,
@@ -197,10 +198,14 @@ pub struct RdpInspectorData {
 /// Maximum command size in 32-bit words (shade+texture+Z triangle).
 pub(crate) const MAX_CMD_WORDS: usize = 44;
 
+/// One byte per 16-bit word of the largest RDRAM (8 MiB with Expansion Pak).
+const HIDDEN_RAM_SIZE: usize = 4 * 1024 * 1024;
+
 /// What a [`Renderer`] executes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) enum Role {
     /// Everything (single-threaded RDP).
+    #[default]
     Full,
     /// RDP front end of the threaded RDP: state and TMEM loads, no drawing.
     Front,
@@ -218,6 +223,12 @@ pub(crate) struct Rows {
     /// Lines `y` with `y % stride == phase`.
     pub stride: i32,
     pub phase: i32,
+}
+
+impl Default for Rows {
+    fn default() -> Self {
+        Self::ALL
+    }
 }
 
 impl Rows {
@@ -263,7 +274,7 @@ struct HiddenAlloc {
 
 impl Drop for HiddenAlloc {
     fn drop(&mut self) {
-        // SAFETY: allocated in `HiddenRam::new` as a boxed slice.
+        // SAFETY: allocated in `HiddenRam::from_bytes` as a boxed slice.
         drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.ptr, self.len)) });
     }
 }
@@ -276,13 +287,48 @@ unsafe impl Send for HiddenRam {}
 
 impl HiddenRam {
     fn new(len: usize) -> Self {
-        let b: Box<[u8]> = vec![0; len].into_boxed_slice();
+        Self::from_bytes(vec![0; len].into_boxed_slice())
+    }
+
+    /// The contents. The RDP must be idle.
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: valid for `len` bytes, and no worker writes them while the
+        // RDP is idle.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
+    /// Separate storage with the same contents. The RDP must be idle.
+    fn copy(&self) -> Self {
+        Self::from_bytes(self.bytes().into())
+    }
+
+    fn from_bytes(b: Box<[u8]>) -> Self {
+        let len = b.len();
         let ptr = Box::into_raw(b) as *mut u8;
         Self {
             ptr,
             len,
             _owner: std::sync::Arc::new(HiddenAlloc { ptr, len }),
         }
+    }
+}
+
+impl Serialize for HiddenRam {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        emu_core::serde_state::blob::serialize(self.bytes(), s)
+    }
+}
+
+impl<'de> Deserialize<'de> for HiddenRam {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let bytes: Vec<u8> = emu_core::serde_state::blob::deserialize(d)?;
+        if bytes.len() != HIDDEN_RAM_SIZE {
+            return Err(serde::de::Error::invalid_length(
+                bytes.len(),
+                &"RDRAM's 9th bits",
+            ));
+        }
+        Ok(Self::from_bytes(bytes.into_boxed_slice()))
     }
 }
 
@@ -317,9 +363,11 @@ impl std::ops::IndexMut<usize> for HiddenRam {
 }
 
 /// RDP pipeline state and rasterizer (one per thread in the threaded RDP).
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Renderer {
+    #[serde(skip)]
     role: Role,
+    #[serde(skip)]
     pub(crate) rows: Rows,
 
     // Framebuffer configuration.
@@ -380,8 +428,7 @@ impl Renderer {
             z_mode: 0,
             blend_modes: [[0; 4]; 2],
             constants: Constants::default(),
-            // Sized for the largest RDRAM (8 MiB with Expansion Pak).
-            hidden_rdram: HiddenRam::new(4 * 1024 * 1024),
+            hidden_rdram: HiddenRam::new(HIDDEN_RAM_SIZE),
             primitive_count: 0,
         }
     }
@@ -868,6 +915,13 @@ impl Renderer {
     }
 }
 
+/// State of the [`Rdp`] in a save state.
+#[derive(Serialize, Deserialize)]
+pub struct RdpState {
+    cmd: CommandInterface,
+    renderer: Renderer,
+}
+
 /// The Reality Display Processor: the DPC command interface, the RDP
 /// front end and, when threaded, the rasterizer workers.
 ///
@@ -945,6 +999,26 @@ impl Rdp {
         self.drain();
         self.cmd = CommandInterface::new();
         self.front = Renderer::new();
+        self.set_threads(threads);
+    }
+
+    /// Everything the RDP remembers, after all queued drawing has finished.
+    pub fn save_state(&self) -> RdpState {
+        self.progress.wait_idle();
+        let mut renderer = self.front.clone();
+        renderer.hidden_rdram = renderer.hidden_rdram.copy();
+        RdpState {
+            cmd: self.cmd.clone(),
+            renderer,
+        }
+    }
+
+    /// Continue from a saved state, with the current number of threads.
+    pub fn load_state(&mut self, state: RdpState) {
+        let threads = self.threads;
+        self.drain();
+        self.cmd = state.cmd;
+        self.front = state.renderer;
         self.set_threads(threads);
     }
 

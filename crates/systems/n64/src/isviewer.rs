@@ -5,6 +5,8 @@
 //! n64-systemtest, ...) write text into the buffer at `0x13FF_0020` and then
 //! write the byte count to `0x13FF_0014`, which "prints" the buffer.
 
+use serde::{Deserialize, Serialize};
+
 /// Physical base of the IS-Viewer register window.
 pub const ISV_BASE: u32 = 0x13FF_0000;
 /// Physical end (inclusive) of the IS-Viewer window.
@@ -21,7 +23,9 @@ const ISV_BUF_OFFSET: usize = 0x20;
 /// 0x14 prints the buffer from the read pointer (halfword at 0x04) up to the
 /// written length and resets the pointer, which works for both libdragon
 /// (byte count) and libultra (end pointer) conventions.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct IsViewer {
+    #[serde(with = "emu_core::serde_state::blob")]
     mem: Vec<u8>,
     /// PI cursor within the window.
     cursor: usize,
@@ -42,6 +46,11 @@ impl IsViewer {
             cursor: 0,
             output: String::new(),
         }
+    }
+
+    /// Whether the parts of a loaded state fit together.
+    pub fn is_consistent(&self) -> bool {
+        self.mem.len() == ISV_SIZE
     }
 
     /// True when the physical address lies in the IS-Viewer window.

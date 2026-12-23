@@ -11,6 +11,7 @@
 //! the address arithmetic below stay identical to the reference.
 
 use super::{sext, TextureImage};
+use serde::{Deserialize, Serialize};
 
 pub const FMT_RGBA: u8 = 0;
 pub const FMT_YUV: u8 = 1;
@@ -24,7 +25,7 @@ pub const TILE_CLAMP_T: u8 = 1 << 2;
 pub const TILE_MIRROR_T: u8 = 1 << 3;
 
 /// Tile descriptor (SET_TILE + SET_TILE_SIZE / load coordinates).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct TileInfo {
     pub slo: u32,
     pub shi: u32,
@@ -45,8 +46,9 @@ pub struct TileInfo {
 }
 
 /// Texture memory (4 KiB).
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Tmem {
+    #[serde(with = "emu_core::serde_state::blob_array")]
     pub(crate) words: Box<[u16; 2048]>,
 }
 

@@ -4,8 +4,10 @@
 //! Register semantics follow ares (ISC licence) `n64/rdp/io.cpp` and
 //! n64brew "Reality Display Processor/Interface".
 
+use serde::{Deserialize, Serialize};
+
 /// DPC command interface state.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommandInterface {
     pub start: u32,
     pub end: u32,

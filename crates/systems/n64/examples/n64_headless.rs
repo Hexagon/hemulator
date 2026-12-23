@@ -35,7 +35,26 @@ fn main() {
                 .collect()
         })
         .unwrap_or_default();
+    // N64_STATE=<n>[,<n>...]: before these frames, save the state, start a new
+    // machine and load it there. Nothing in the output may change.
+    let reload: Vec<u32> = std::env::var("N64_STATE")
+        .map(|v| v.split(',').filter_map(|n| n.parse().ok()).collect())
+        .unwrap_or_default();
     for i in 0..frames {
+        if reload.contains(&i) {
+            let t = std::time::Instant::now();
+            let text = sys.save_state().to_string();
+            sys = N64System::new_for_test();
+            sys.mount("Cartridge", &rom).expect("mount");
+            let state = serde_json::from_str(&text).expect("state text");
+            sys.load_state(&state).expect("load state");
+            eprintln!(
+                "frame {}: state of {} KB saved and loaded in {:.0?}",
+                i,
+                text.len() / 1024,
+                t.elapsed()
+            );
+        }
         let mut st = emu_n64::ControllerState::default();
         for (a, b, btns) in &input {
             if (*a..=*b).contains(&i) {
@@ -102,6 +121,10 @@ fn main() {
             (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
         });
         eprintln!("rdram hash {:016x} (rdp threads {})", h, sys.rdp_threads());
+        let h = audio.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &s| {
+            (h ^ s as u16 as u64).wrapping_mul(0x100_0000_01b3)
+        });
+        eprintln!("audio hash {:016x} ({} samples)", h, audio.len());
     }
     if std::env::var("N64_VI").is_ok() {
         let vi = sys.get_vi_inspector_data();

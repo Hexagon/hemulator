@@ -34,6 +34,7 @@ mod jit;
 pub mod vu;
 
 use decoder::{decode, OpInfo, BRANCH, BYPASS, LOAD, STORE, VNOP_GROUP};
+use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use vu::VectorUnit;
 
@@ -49,7 +50,7 @@ pub trait RspHost {
     fn dpc_write(&mut self, reg: u32, val: u32, dmem: &[u8; 4096]);
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize)]
 struct DmaRegs {
     /// IMEM (true) or DMEM.
     imem: bool,
@@ -60,7 +61,7 @@ struct DmaRegs {
     count: u32,
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize)]
 struct Dma {
     pending: DmaRegs,
     current: DmaRegs,
@@ -83,7 +84,7 @@ impl Dma {
 
 const DELAY_SLOT: u32 = 1 << 1;
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize)]
 struct Branch {
     pc: u32,
     next_pc: u32,
@@ -115,14 +116,14 @@ impl Branch {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Stage {
     load: bool,
     r_write: u32,
     v_write: u32,
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Current {
     stage: Stage,
     store: bool,
@@ -132,7 +133,7 @@ struct Current {
 }
 
 /// RSP pipeline model (ares `RSP::Pipeline`).
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Pipeline {
     clocks: u32,
     single_issue: bool,
@@ -214,7 +215,7 @@ fn can_dual_issue(op0: &OpInfo, op1: &OpInfo) -> bool {
 }
 
 /// SP status flags.
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
 struct Status {
     halted: bool,
     broken: bool,
@@ -223,6 +224,24 @@ struct Status {
     interrupt_on_break: bool,
     signal: u8,
     semaphore: Cell<bool>,
+}
+
+/// State of the [`Rsp`] in a save state. Translated blocks and decoded
+/// instructions are not part of it.
+#[derive(Serialize, Deserialize)]
+pub struct RspState {
+    #[serde(with = "emu_core::serde_state::blob_array")]
+    dmem: Box<[u8; 4096]>,
+    #[serde(with = "emu_core::serde_state::blob_array")]
+    imem: Box<[u8; 4096]>,
+    r: [u32; 32],
+    pc: u32,
+    branch: Branch,
+    vu: VectorUnit,
+    pipeline: Pipeline,
+    dma: Dma,
+    status: Status,
+    clock: i64,
 }
 
 /// The RSP: memories, scalar unit, vector unit, DMA engine and status.
@@ -317,6 +336,36 @@ impl Rsp {
             ..Status::default()
         };
         self.clock = 0;
+    }
+
+    pub fn save_state(&self) -> RspState {
+        RspState {
+            dmem: self.dmem.clone(),
+            imem: self.imem.clone(),
+            r: self.r,
+            pc: self.pc,
+            branch: self.branch,
+            vu: self.vu.clone(),
+            pipeline: self.pipeline,
+            dma: self.dma,
+            status: self.status.clone(),
+            clock: self.clock,
+        }
+    }
+
+    pub fn load_state(&mut self, state: RspState) {
+        self.dmem = state.dmem;
+        self.imem = state.imem;
+        self.imem_gen += 1;
+        self.blocks.clear();
+        self.r = state.r;
+        self.pc = state.pc & 0xFFC;
+        self.branch = state.branch;
+        self.vu = state.vu;
+        self.pipeline = state.pipeline;
+        self.dma = state.dma;
+        self.status = state.status;
+        self.clock = state.clock;
     }
 
     // ------------------------------------------------------------------

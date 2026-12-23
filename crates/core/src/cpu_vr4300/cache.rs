@@ -9,6 +9,8 @@
 //! uncached writes) and the CACHE instruction, but games rely on the
 //! write-back behaviour, so they are modelled exactly.
 
+use serde::{Deserialize, Serialize};
+
 /// Tag of a physical address (bits 31..12).
 #[inline]
 pub(crate) fn tag_of(paddr: u32) -> u32 {
@@ -16,7 +18,7 @@ pub(crate) fn tag_of(paddr: u32) -> u32 {
 }
 
 /// One instruction cache line.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub struct ILine {
     pub tag: u32,
     pub valid: bool,
@@ -31,7 +33,7 @@ impl ILine {
 }
 
 /// One data cache line (bytes in big-endian memory order).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub struct DLine {
     pub tag: u32,
     pub valid: bool,
