@@ -14,6 +14,7 @@ mod layout;
 pub mod menu_bar;
 mod pixel_canvas;
 pub mod property_pane;
+mod start_page;
 mod status_bar;
 mod tabs;
 

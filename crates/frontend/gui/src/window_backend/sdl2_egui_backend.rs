@@ -380,6 +380,10 @@ pub struct Sdl2EguiBackend {
     /// SDL2 key events of this frame in order (scan code, pressed); key
     /// repeats are presses
     sdl2_key_events: Vec<(sdl2::keyboard::Scancode, bool)>,
+    /// Scan code that each key was pressed with
+    key_scancodes: std::collections::HashMap<Key, sdl2::keyboard::Scancode>,
+    /// Keys that are hidden from the emulated system until they are released
+    consumed_keys: std::collections::HashSet<sdl2::keyboard::Scancode>,
     /// The window lost keyboard focus this frame (key releases may be lost)
     keyboard_focus_lost: bool,
 
@@ -542,6 +546,8 @@ impl Sdl2EguiBackend {
             keys_down: std::collections::HashSet::new(),
             keys_pressed: std::collections::HashSet::new(),
             sdl2_key_events: Vec::new(),
+            key_scancodes: std::collections::HashMap::new(),
+            consumed_keys: std::collections::HashSet::new(),
             keyboard_focus_lost: false,
             mouse_captured: false,
             mouse_motion: (0, 0),
@@ -668,12 +674,24 @@ impl Sdl2EguiBackend {
                     self.keyboard_focus_lost = true;
                 }
                 sdl2::event::Event::KeyDown {
-                    keycode, scancode, ..
+                    keycode,
+                    scancode,
+                    repeat,
+                    ..
                 } => {
-                    if let Some(keycode) = keycode {
-                        if let Some(key) = sdl_keycode_to_key(keycode) {
-                            self.keys_down.insert(key);
+                    if let Some(scancode) = scancode {
+                        if repeat && self.consumed_keys.contains(&scancode) {
+                            continue;
+                        }
+                        self.consumed_keys.remove(&scancode);
+                    }
+                    if let Some(key) = keycode.and_then(sdl_keycode_to_key) {
+                        self.keys_down.insert(key);
+                        if !repeat {
                             self.keys_pressed.insert(key);
+                        }
+                        if let Some(scancode) = scancode {
+                            self.key_scancodes.insert(key, scancode);
                         }
                     }
                     if let Some(scancode) = scancode {
@@ -689,6 +707,9 @@ impl Sdl2EguiBackend {
                         }
                     }
                     if let Some(scancode) = scancode {
+                        if self.consumed_keys.remove(&scancode) {
+                            continue;
+                        }
                         self.sdl2_key_events.push((scancode, false));
                     }
                 }
@@ -907,6 +928,18 @@ impl Sdl2EguiBackend {
     /// True once after the user released the capture (Ctrl+F10, focus loss)
     pub fn take_mouse_release_request(&mut self) -> bool {
         std::mem::take(&mut self.mouse_release_requested)
+    }
+
+    /// Hide a key that was just pressed from the emulated system, until it is
+    /// released
+    pub fn consume_key(&mut self, key: Key) {
+        self.keys_down.remove(&key);
+        self.keys_pressed.remove(&key);
+        if let Some(&scancode) = self.key_scancodes.get(&key) {
+            self.sdl2_key_events
+                .retain(|event| *event != (scancode, true));
+            self.consumed_keys.insert(scancode);
+        }
     }
 
     /// SDL2 key events of this frame in the order they happened

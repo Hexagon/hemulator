@@ -363,10 +363,14 @@ The GUI frontend includes a comprehensive settings system stored in `config.json
   - Default: Z (A), X (B), LeftShift (Select), Enter (Start), Arrow keys (D-pad)
   - Settings automatically persist to disk on any change
 - **Window size**: Actual window dimensions (width and height in pixels)
-  - Automatically saved when window is resized
+  - Automatically saved when window is resized, unless a project is open (it has its own size)
   - Default: 512x480 (2x scale of native 256x240 resolution)
-- **Last ROM path**: Automatically remembered for quick restarts
-- **Location**: `./config.json` (relative to executable, not working directory)
+- **Recent files**: Shown on the start page and in the File menu
+- **Location**: `config.json` next to the executable, or in the working directory if the former is not writable (`Settings::config_path`)
+
+### Keyboard Shortcuts
+
+All shortcuts are in one table, `crates/frontend/gui/src/shortcuts.rs`. The main loop and the menu labels both use it. Never write a key into a menu text. Systems whose keyboard gets every key (`EmulatorSystem::has_keyboard`) need the host modifier. Update docs/src/user/controls.md when the table changes.
 
 ### ROM Loading
 
@@ -378,11 +382,11 @@ ROMs are auto-detected based on their format:
 - Unsupported formats show clear error messages
 
 ROM loading workflow:
-1. User opens ROM via F3 key or command-line argument
+1. User opens ROM via the start page, Ctrl+O, the File menu or a command-line argument
 2. System detects ROM format automatically
 3. Appropriate emulator core is selected
 4. ROM hash is calculated for save state management
-5. Last ROM path is saved to settings for auto-load on next start
+5. Path is added to the recent files in the settings
 
 ### BIOS Support
 
@@ -418,7 +422,7 @@ hemu --slot1 custom.bin --slot2 boot.img # Using --slot1 (equivalent)
 ### Save States
 
 Save states are stored in `/saves/<rom_hash>/states.json` relative to the executable:
-- **5 slots per game**: F5-F9 to save, Shift+F5-F9 to load
+- **5 slots per game**: Ctrl+1-5 to save, Ctrl+Shift+1-5 to load
 - **ROM hash-based organization**: Each ROM's states are in a separate directory
 - **Base64 encoding**: State data is base64-encoded JSON
 - **Automatic directory creation**: Save directories are created as needed

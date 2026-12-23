@@ -457,7 +457,7 @@ System (state management) → Renderer trait → {Software, Hardware} implementa
 ### Save States
 
 ```
-1. User presses F5 (save) or F6 (load)
+1. User presses Ctrl+1-5 (save) or Ctrl+Shift+1-5 (load)
 2. Frontend calculates ROM hash
 3. System serializes/deserializes state
 4. State saved to saves/<rom_hash>/states.json

@@ -123,25 +123,18 @@ In the input configuration dialog the face buttons use SNES names: B = Cross, A 
 
 When running PC/DOS programs, the emulator provides full keyboard passthrough by default. This means all keyboard keys are sent directly to the emulated PC, allowing you to type and use DOS programs naturally.
 
-#### Host Modifier Key (PC System Only)
+#### Host Modifier Key (PC, C64 and SC-3000)
 
 <a id="host-modifier-key-pc-system-only"></a>
 
-To access emulator controls while running a PC program, hold the **Right Ctrl** key (the host modifier) while pressing function keys or using shortcuts. For example:
-- **Right Ctrl + F4**: Take screenshot
-- **Right Ctrl + Ctrl+P**: Pause/Resume
-- **Right Ctrl + Esc**: Exit the emulator
+Computers with a keyboard get every key press. To use a [keyboard shortcut](#keyboard-shortcuts) while one is running, hold **Right Ctrl** (the host modifier) in place of **Ctrl**. For example:
+- **Right Ctrl + F4**: Take a screenshot
+- **Right Ctrl + P**: Pause or resume
+- **Right Ctrl + S**: Save the project
 
-You can also click on the menu bar to access all emulator functions without using the host key.
+The menus show the keys that work for the running system, and everything can be reached from the menus as well.
 
-The host modifier key can be customized in `config.json` by changing the `host_modifier` field (default: `RightCtrl`).
-
-**Without the host modifier**: Function keys are sent to the DOS program
-**With the host modifier**: Function keys control the emulator
-
-**Note**: ESC requires the host modifier (Right Ctrl + ESC) to exit the emulator in PC mode.
-
-**Other Systems**: NES, Game Boy, Atari 2600, SNES, and N64 do NOT require the host modifier key for function keys. Press function keys directly to control the emulator.
+The host modifier key can be changed in `config.json` with the `host_modifier` field (default: `RightCtrl`).
 
 **Known Limitation**: Some host key + key combinations may be intercepted by your operating system before reaching the emulator. For example, on Windows, Left Ctrl + ESC opens the Start menu and cannot be captured. If you experience issues with your chosen host modifier key:
 - Try using `RightCtrl` instead of `LeftCtrl` (default setting)
@@ -262,57 +255,59 @@ Up to four controllers are supported. The keypads of players 2-4 have no keyboar
 
 The emulator features a menu bar at the top and a status bar at the bottom of the window:
 
-- **Menu Bar** (top, 24px): Access all emulator functions via clickable menus (File, Emulation, State, View, Help)
+- **Menu Bar** (top, 24px): Access all emulator functions via clickable menus (File, Emulation, View, Help)
 - **Status Bar** (bottom, 20px): Displays system name, pause/speed state, status messages, FPS, instruction pointer (IP), and CPU cycles
 
 #### Menus
 
 **File Menu:**
-- Open ROM... (Ctrl+O) - Load a ROM file
+- New Project - Start a system, or **Auto Detect from ROM...** (Ctrl+O) to open a game file
+- Recent Files - Games and projects opened before
 - Open Project... (Ctrl+Shift+O) - Load a .hemu project file
-- Save Project... (Ctrl+S) - Save current configuration as .hemu project
-- Mount Points... - Manage disk/cartridge mounts (PC system)
-- Exit (Esc) - Exit the emulator
+- Save Project... (Ctrl+S) - Save the current configuration as a .hemu project
+- Exit - Exit the emulator
 
 **Emulation Menu:**
 - Reset (Ctrl+R) - Reset the emulated system
-- Pause (Ctrl+P) - Pause emulation
-- Resume (Ctrl+P) - Resume emulation
-- Speed options: 25%, 50%, 100%, 200%, 400%
-
-**State Menu:**
-- Save State Slot 1-5 (Ctrl+1-5) - Save state to slots
-- Load State Slot 1-5 (Ctrl+Shift+1-5) - Load state from slots
+- Pause / Resume (Ctrl+P)
+- Step - Run one frame while paused
+- Eject Cartridge - For systems with a single slot
+- Speed - 25%, 50%, 100%, 200% or 400%
+- Save State - Slot 1-5 (Ctrl+1 to Ctrl+5)
+- Load State - Slot 1-5 (Ctrl+Shift+1 to Ctrl+Shift+5)
 
 **View Menu:**
-- Take Screenshot (F4) - Capture current frame to PNG
-- Inspector - Toggle Inspector panel with debugging tools
-- CRT Filter (F11) - Cycle through CRT filter options
-- Start/Stop Logging - Enable/disable debug logging to log.txt
+- Scaling - Original, Fit or Stretch
+- Filters - Look of an old screen (F11 for the next one)
+- Fullscreen, with or without the menus
+- Inspector - Panel with debugging tools
+- Property panels - Metrics, Machine, Controller Settings and Mount Points
+- Input Configuration... - Keys and gamepad buttons
+- Screenshot (F4) - Save the picture as PNG
 
 **Help Menu:**
-- Help (F1) - Show help overlay
-- About - Display version info
+- User Manual (F1) - Open this manual in the browser
+- About - Version information
 
 #### Keyboard Shortcuts
 
-Modern keyboard shortcuts for common actions:
+<a id="keyboard-shortcuts"></a>
 
 | Shortcut | Action |
 |----------|--------|
-| Ctrl+O | Open ROM |
-| Ctrl+Shift+O | Open Project |
-| Ctrl+S | Save Project |
-| Ctrl+R | Reset System |
-| Ctrl+P | Pause/Resume (toggle) |
-| Ctrl+1-5 | Save State (slots 1-5) |
-| Ctrl+Shift+1-5 | Load State (slots 1-5) |
-| F1 | Help Overlay |
+| Ctrl+O | Open a game |
+| Ctrl+Shift+O | Open a project |
+| Ctrl+S | Save the project |
+| Ctrl+R | Reset |
+| Ctrl+P | Pause or resume |
+| Ctrl+1 to Ctrl+5 | Save state in slot 1-5 |
+| Ctrl+Shift+1 to Ctrl+Shift+5 | Load state from slot 1-5 |
+| F1 | User manual |
 | F4 | Screenshot |
-| F11 | CRT Filter |
-| Esc | Exit/Close |
+| F11 | Next filter |
+| Right Ctrl+F11 | Fullscreen with menus, without menus, off |
 
-**Note on Host Key (PC System Only)**: When running PC/DOS programs, you must hold **Right Ctrl** (or your configured host modifier key) while pressing function keys. This allows function keys to pass through to the DOS program when the host key is not held. Other systems (NES, Game Boy, etc.) do not require the host key for function keys.
+On the PC, C64 and SC-3000 hold **Right Ctrl** (the host modifier) instead of Ctrl, also for F1 and F4. There F11 goes to the emulated computer; pick filters in the View menu.
 
 ### Emulation Speed Control
 
@@ -325,81 +320,23 @@ Available speed options in the Emulation menu:
 - **200%**: Double speed for skipping slow parts
 - **400%**: Ultra fast for grinding or replaying sections quickly
 
-The selected speed is automatically saved and restored when you restart the emulator.
+The emulator always starts at 100%.
 
-### CRT Filters (F11)
+### Display Filters (F11)
 
 <a id="crt-filters-f11"></a>
 
-Press **F11** to cycle through different CRT (Cathode Ray Tube) display filters that simulate the appearance of classic CRT monitors and TVs. These filters add visual effects to make the emulator output look more authentic to the original hardware experience.
+Press **F11** for the next filter, or pick one under **View → Filters**. The filters imitate old screens:
 
-#### Available Filters
-
-**1. None (Default)**
-- **Description**: Raw pixel output with no processing
-- **Use Case**: When you want sharp, unfiltered pixels
-- **Performance**: No overhead
-
-**2. Scanlines**
-- **Description**: Simulates the horizontal raster scan lines visible on CRT displays
-- **Implementation**: 
-  - Darkens every other horizontal line (odd rows)
-  - Reduces brightness to 60% on affected rows
-  - Even rows remain at full brightness
-- **Visual Effect**: Creates horizontal dark lines across the screen
-- **Use Case**: For a classic CRT TV look
-- **Example**:
-  ```
-  Row 0: ████████████████ (Full brightness)
-  Row 1: ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ (60% brightness - scanline)
-  Row 2: ████████████████ (Full brightness)
-  Row 3: ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ (60% brightness - scanline)
-  ```
-
-**3. Phosphor**
-- **Description**: Simulates the phosphor glow and color bleeding of CRT screens
-- **Implementation**:
-  - Blends each pixel with its horizontal neighbors
-  - 15% blend ratio with left neighbor (if exists)
-  - 15% blend ratio with right neighbor (if exists)
-  - Creates soft horizontal glow
-- **Visual Effect**: Softens edges and creates a subtle glow between pixels
-- **Use Case**: For a softer, more authentic CRT appearance without harsh scanlines
-- **Example**: Sharp edges become blurred horizontally, colors bleed slightly into adjacent pixels
-
-**4. CRT Monitor (Full Effect)**
-- **Description**: Combines multiple CRT characteristics for the most authentic look
-- **Implementation**:
-  1. First applies phosphor effect (horizontal color bleeding)
-  2. Then applies scanlines with 70% darkness (less aggressive than scanlines-only)
-  3. Boosts brightness on non-scanline rows by 5% for contrast
-- **Visual Effect**: 
-  - Horizontal color bleeding from phosphor
-  - Visible but not harsh scanlines
-  - Enhanced contrast between scanlines and active rows
-- **Use Case**: For the most authentic CRT monitor simulation
-- **Performance**: Most intensive filter (processes buffer twice)
-
-#### Technical Details
-
-**Color Processing**:
-- All filters work in RGB color space (0xRRGGBB format)
-- Filters use floating-point math for blending, then convert back to u8
-- Uses `saturating_add` for brightness adjustments to prevent overflow
-
-**Performance Characteristics**:
-- **None**: Zero overhead (no processing)
-- **Scanlines**: O(n) single pass, simple arithmetic
-- **Phosphor**: O(n) single pass, with neighbor lookups and blending
-- **CRT Monitor**: O(2n) two passes (phosphor + enhanced scanlines)
-
-Where n = width × height (typically 256 × 240 = 61,440 pixels for NES)
-
-**Filter Application**:
-- Filters are applied after frame rendering but before display
-- Filters do NOT affect overlays (help, debug, slot selector)
-- Filters modify the buffer in-place for efficiency
-- Selected filter persists across sessions via config.json
+| Filter | Look |
+|--------|------|
+| None (default) | Raw pixels |
+| Phosphor Persistence | Blends each frame with the one before. Reduces flicker of sprites that are drawn every other frame |
+| Sony Trinitron | Color CRT with aperture grille and vivid colors |
+| IBM 5151 | Green monochrome PC monitor |
+| Commodore 1702 | Color CRT monitor with shadow mask and moderate scanlines |
+| Sharp LCD | Early black and white LCD with blur and low contrast |
+| RCA Victor | Black and white TV with heavy scanlines and dark corners |
 
 The selected filter is automatically saved and restored when you restart the emulator.
 
@@ -425,7 +362,7 @@ Hemulator supports two video processing backends that can be selected based on y
 - **CRT Filters**: Implemented as GLSL shaders, executed on GPU
 - **Performance**: Better performance on systems with capable GPUs, especially for high-resolution displays
 - **Shader Effects**:
-  - All CRT filters (None, Scanlines, Phosphor, CRT Monitor) implemented as fragment shaders
+  - Display filters implemented as fragment shaders
   - Dynamic shader compilation based on selected filter
   - Real-time switching without restart
 - **Configuration**: Set `"video_backend": "opengl"` in `config.json`
@@ -461,7 +398,7 @@ The video backend setting is independent of the CRT filter selection - all filte
 
 <a id="screenshots-f4"></a>
 
-Press **F4** at any time to capture the current frame and save it as a PNG image.
+Press **F4** (**Right Ctrl + F4** on the PC, C64 and SC-3000) to capture the current frame and save it as a PNG image.
 
 Screenshots are automatically saved to:
 ```
@@ -481,5 +418,5 @@ The `screenshots` directory will be created automatically in the same folder as 
 
 ### Window Management
 
-The emulator window can be resized freely by dragging the window edges or maximizing the window. The window maintains the correct aspect ratio while stretching to fill the available space. The window size is automatically remembered between sessions.
+The emulator window can be resized freely by dragging the window edges or maximizing the window. The window maintains the correct aspect ratio while stretching to fill the available space. The window size is remembered between sessions. An open project has a window size of its own, which **File → Save Project** saves.
 

@@ -13,8 +13,9 @@ nav_order: 4
 Save states are stored in `saves/<rom_hash>/states.json`:
 - Each game gets its own directory based on ROM hash
 - 5 slots available per game
-- **Save**: **State → Save State**, or **Ctrl+1** to **Ctrl+5**
-- **Load**: **State → Load State**, or **Ctrl+Shift+1** to **Ctrl+Shift+5**. The menu shows which slots have saves
+- **Save**: **Emulation → Save State**, or **Ctrl+1** to **Ctrl+5**
+- **Load**: **Emulation → Load State**, or **Ctrl+Shift+1** to **Ctrl+Shift+5**
+- On the C64 and SC-3000 hold **Right Ctrl** instead of Ctrl
 - States are portable and can be backed up or transferred between systems
 - **Important**: Save states do NOT include ROM/cartridge data - they only save emulator state
 - The emulator verifies that the correct ROM is loaded before allowing state load

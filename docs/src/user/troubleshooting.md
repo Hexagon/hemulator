@@ -43,7 +43,7 @@ nav_order: 7
 ### Settings not saving
 - Verify you have write permissions in the emulator directory
 - Check that `config.json` isn't marked as read-only
-- Settings save automatically when changed (e.g., View → CRT Filter, File → Open ROM)
+- Settings save automatically when changed (e.g., View → Filters, or the window size)
 
 ### Save states not working
 - Ensure you've loaded a ROM first
@@ -51,7 +51,7 @@ nav_order: 7
 - Check file system permissions in the emulator directory
 
 ### Performance issues
-- Try disabling CRT filters (View → CRT Filter to cycle to "None")
+- Turn off the display filter (View → Filters → None)
 - Close other resource-intensive applications
 - Ensure your graphics drivers are up to date
 

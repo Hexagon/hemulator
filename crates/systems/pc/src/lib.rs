@@ -2065,15 +2065,15 @@ mod tests {
             "Should show Floppy First as default"
         );
 
-        // Check instructions mention F3, ESC, F8
+        // Check the instructions
         let help1 = read_text(20, 0, 80);
-        assert!(help1.contains("F3"), "Should mention F3 key");
+        assert!(help1.contains("Mount Points"), "Should tell how to mount");
 
         let help2 = read_text(21, 0, 80);
         assert!(help2.contains("ESC"), "Should mention ESC key");
 
         let help3 = read_text(22, 0, 80);
-        assert!(help3.contains("F8"), "Should mention F8 key");
+        assert!(help3.contains("Save Project"), "Should tell how to save");
 
         // Check bottom message
         let bottom = read_text(24, 0, 80);

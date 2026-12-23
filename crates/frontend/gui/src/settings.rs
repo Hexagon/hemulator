@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Scaling mode for emulator display
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -380,17 +381,48 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Get the config file path relative to the current working directory
-    pub fn config_path() -> PathBuf {
-        let mut path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        path.push("config.json");
-        path
+    /// config.json next to the executable, like the saves. Where that folder cannot
+    /// be written to, the one in the current directory.
+    pub fn config_path() -> &'static Path {
+        static PATH: OnceLock<PathBuf> = OnceLock::new();
+        PATH.get_or_init(|| {
+            Self::exe_dir()
+                .filter(|dir| storage::is_writable(dir))
+                .unwrap_or_else(Self::working_dir)
+                .join("config.json")
+        })
+    }
+
+    fn exe_dir() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        exe.parent().map(Path::to_path_buf)
+    }
+
+    fn working_dir() -> PathBuf {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
     }
 
     /// Load settings from config.json. Without a file they are the defaults. If the
     /// file cannot be used, it is kept as config.json.broken and the message says so.
     pub fn load() -> (Self, Option<String>) {
-        Self::load_from(&Self::config_path())
+        let path = Self::config_path();
+        // Older versions kept the file in the current directory.
+        let old = Self::working_dir().join("config.json");
+        match Self::import(path, &old) {
+            Some(settings) => (settings, None),
+            None => Self::load_from(path),
+        }
+    }
+
+    /// Settings of `old` if there is no file at `path` yet. The file at `old` may
+    /// belong to another program, so it is left alone.
+    fn import(path: &Path, old: &Path) -> Option<Self> {
+        if path.exists() {
+            return None;
+        }
+        let json: Value = serde_json::from_slice(&fs::read(old).ok()?).ok()?;
+        json.get("input")?.get("player1")?;
+        serde_json::from_value(json).ok()
     }
 
     fn load_from(path: &Path) -> (Self, Option<String>) {
@@ -412,8 +444,12 @@ impl Settings {
 
     /// Save settings to config.json immediately
     pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
+        self.save_to(Self::config_path())
+    }
+
+    fn save_to(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let contents = serde_json::to_string_pretty(self)?;
-        storage::write_atomic(&Self::config_path(), contents.as_bytes())?;
+        storage::write_atomic(path, contents.as_bytes())?;
         Ok(())
     }
 
@@ -727,6 +763,29 @@ fn test_settings_empty_json_deserialize() {
 }
 
 #[test]
+fn settings_of_older_versions_are_imported_once() {
+    let dir = storage::test_dir("import");
+    let (path, old) = (dir.join("config.json"), dir.join("old.json"));
+    assert!(Settings::import(&path, &old).is_none());
+
+    // The config.json of some other program
+    fs::write(&old, r#"{"input": "src"}"#).unwrap();
+    assert!(Settings::import(&path, &old).is_none());
+
+    let settings = Settings {
+        window_width: 900,
+        ..Default::default()
+    };
+    settings.save_to(&old).unwrap();
+    assert_eq!(Settings::import(&path, &old).unwrap().window_width, 900);
+    assert!(old.exists());
+
+    Settings::default().save_to(&path).unwrap();
+    assert!(Settings::import(&path, &old).is_none());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn test_settings_roundtrip_with_saved_config() {
     use std::fs;
 
@@ -740,23 +799,21 @@ fn test_settings_roundtrip_with_saved_config() {
     let _ = fs::remove_dir_all(&test_dir); // Clean up from previous runs
     fs::create_dir_all(&test_dir).unwrap();
 
-    // Change to test directory
-    let original_dir = std::env::current_dir().unwrap();
-    std::env::set_current_dir(&test_dir).unwrap();
+    let path = test_dir.join("config.json");
 
     // Step 1: First launch - no config.json exists
-    let settings1 = Settings::load().0;
+    let settings1 = Settings::load_from(&path).0;
     assert_eq!(settings1.window_width, 512);
     assert_eq!(settings1.window_height, 480);
 
     // Step 2: Save settings (creates config.json)
-    settings1.save().unwrap();
+    settings1.save_to(&path).unwrap();
 
     // Verify config.json was created
     assert!(test_dir.join("config.json").exists());
 
     // Step 3: Second launch - load from config.json
-    let settings2 = Settings::load().0;
+    let settings2 = Settings::load_from(&path).0;
     assert_eq!(
         settings2.window_width, 512,
         "Loaded window_width should match saved value"
@@ -786,7 +843,7 @@ fn test_settings_roundtrip_with_saved_config() {
     .unwrap();
 
     // Step 5: Third launch - should still work with missing fields
-    let settings3 = Settings::load().0;
+    let settings3 = Settings::load_from(&path).0;
     assert_eq!(
         settings3.window_width, 512,
         "Missing window_width should use default"
@@ -797,7 +854,6 @@ fn test_settings_roundtrip_with_saved_config() {
     );
 
     // Cleanup
-    std::env::set_current_dir(&original_dir).unwrap();
     fs::remove_dir_all(&test_dir).unwrap();
 
     println!("Roundtrip test passed!");

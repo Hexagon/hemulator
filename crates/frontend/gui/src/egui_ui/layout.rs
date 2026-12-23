@@ -78,6 +78,7 @@ impl EguiApp {
 
     /// Update recent files list for the menu
     pub fn update_recent_files(&mut self, recent_files: Vec<String>) {
+        self.tab_manager.recent_files.clone_from(&recent_files);
         self.menu_bar.set_recent_files(recent_files);
     }
 
@@ -181,6 +182,9 @@ impl EguiApp {
                 .show(ui, |ui| {
                     self.tab_manager
                         .ui(ui, &self.emulator_texture, scaling_mode);
+                    if let Some(action) = self.tab_manager.pending_menu_action.take() {
+                        self.menu_bar.pending_action = Some(action);
+                    }
                 });
         });
     }

@@ -55,6 +55,14 @@ pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
     Ok(target)
 }
 
+/// Whether files can be created in `dir`
+pub fn is_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".hemu-probe-{}", std::process::id()));
+    let writable = fs::write(&probe, []).is_ok();
+    let _ = fs::remove_file(&probe);
+    writable
+}
+
 #[cfg(test)]
 pub(crate) fn test_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("hemu-{name}-{}", std::process::id()));
