@@ -86,7 +86,7 @@ impl FilterFloat for f64 {}
 /// let out64 = filter64.process(1024.0_f64);
 /// assert!(out64.abs() <= 1024.0 + f64::EPSILON);
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DcBlockFilter<F: FilterFloat = f32> {
     alpha: F,
     prev_in: F,
@@ -178,7 +178,7 @@ impl Default for DcBlockFilter<f64> {
 /// let out = filter.process(32767.0_f32);
 /// assert!(out >= 0.0 && out <= 32767.0);
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LowPassFilter<F: FilterFloat = f32> {
     coefficient: F,
     prev: F,

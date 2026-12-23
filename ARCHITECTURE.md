@@ -462,6 +462,19 @@ System (state management) → Renderer trait → {Software, Hardware} implementa
 5. 5 slots available per game
 ```
 
+A state must hold the whole machine except ROMs, so that the game goes on
+exactly as if nothing had happened:
+
+- Components derive `Serialize`/`Deserialize`; `emu_core::serde_state` has
+  adapters for large arrays and memories. ROMs, callbacks and user settings are
+  `#[serde(skip)]` and moved over from the running machine when loading.
+- `load_state` decodes and checks everything before it changes the machine.
+- States have a version number; raise it when the format changes.
+- Test with `emu_core::state_check::check_save_state`, which compares picture,
+  sound and state of a machine with those of another one that loaded its state.
+  NES, SNES and GBA have an ignored test, `states_of_roms`, that does this for
+  any list of ROMs.
+
 ## Memory Management
 
 Each system implements its own memory bus with the appropriate Memory trait:

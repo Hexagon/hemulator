@@ -26,10 +26,12 @@ use emu_core::apu::TimingMode;
 /// - Typically smaller ROM sizes
 ///
 /// Used in games like Dragon Spirit, Famista, etc.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Namco118 {
-    prg_rom: Vec<u8>,
-    chr_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) prg_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) chr_rom: Vec<u8>,
     bank_select: u8,
     bank_regs: [u8; 8],
     prg_banks: [usize; 4], // four 8KB banks mapped to $8000/$A000/$C000/$E000
@@ -98,7 +100,7 @@ impl Namco118 {
         self.update_chr_mapping(ppu);
     }
 
-    fn update_chr_mapping(&self, ppu: &mut Ppu) {
+    pub(super) fn update_chr_mapping(&self, ppu: &mut Ppu) {
         if ppu.chr.len() < 0x2000 {
             ppu.chr.resize(0x2000, 0);
         }

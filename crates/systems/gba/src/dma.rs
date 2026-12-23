@@ -114,7 +114,7 @@ const SRC_ADDR_MASK: [u32; NUM_CHANNELS] = [0x07FF_FFFF, 0x0FFF_FFFF, 0x0FFF_FFF
 const DST_ADDR_MASK: [u32; NUM_CHANNELS] = [0x07FF_FFFF, 0x07FF_FFFF, 0x07FF_FFFF, 0x0FFF_FFFF];
 
 /// A single DMA channel's state
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DmaChannel {
     /// Latched source address (internal, changes during transfer)
     src_addr: u32,
@@ -198,7 +198,7 @@ impl DmaChannel {
 }
 
 /// DMA controller managing all 4 channels.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Dma {
     channels: [DmaChannel; NUM_CHANNELS],
 }

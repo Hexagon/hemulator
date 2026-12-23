@@ -8,10 +8,12 @@ use emu_core::apu::TimingMode;
 /// Used primarily in unlicensed Color Dreams and Wisdom Tree games.
 /// Supports up to 4 PRG banks (32KB each) and 16 CHR banks (8KB each).
 /// Bank selection is via writes to $8000-$FFFF.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ColorDreams {
-    prg_rom: Vec<u8>,
-    chr_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) prg_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) chr_rom: Vec<u8>,
     prg_bank: u8,
     chr_bank: u8,
 }
@@ -37,7 +39,7 @@ impl ColorDreams {
         std::cmp::max(1, self.chr_rom.len() / 0x2000)
     }
 
-    fn update_chr_mapping(&self, ppu: &mut Ppu) {
+    pub(super) fn update_chr_mapping(&self, ppu: &mut Ppu) {
         if ppu.chr.len() < 0x2000 {
             ppu.chr.resize(0x2000, 0);
         }

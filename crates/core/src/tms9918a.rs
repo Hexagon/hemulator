@@ -305,6 +305,7 @@ impl Tms9918a {
             "sprite_collision": self.sprite_collision,
             "fifth_sprite_number": self.fifth_sprite_number,
             "scanline": self.scanline,
+            "frame": self.frame,
         })
     }
 
@@ -332,6 +333,16 @@ impl Tms9918a {
                     $target = val;
                 }
             };
+        }
+
+        // The lines drawn so far (states from before December 2026 lack them)
+        if let Some(frame) = state.get("frame") {
+            use serde::de::{Deserialize, Error};
+            let frame = Frame::deserialize(frame)?;
+            if (frame.width, frame.height) != (256, 192) || frame.pixels.len() != 256 * 192 {
+                return Err(serde_json::Error::custom("the picture has the wrong size"));
+            }
+            self.frame = frame;
         }
 
         // Load VRAM

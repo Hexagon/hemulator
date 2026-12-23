@@ -4,9 +4,10 @@ use crate::ppu::Ppu;
 use emu_core::apu::TimingMode;
 
 /// UxROM (Mapper 2) - Switchable 16KB PRG banks with fixed last bank
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Uxrom {
-    prg_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) prg_rom: Vec<u8>,
     bank_select: u8,
 }
 

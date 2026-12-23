@@ -1,7 +1,7 @@
 //! APU timing configuration for different console regions.
 
 /// Console region timing configuration
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum TimingMode {
     /// NTSC (North America, Japan) - 1.789773 MHz CPU clock
     #[default]

@@ -51,6 +51,7 @@ pub mod renderer;
 pub mod rtc_mc146818;
 pub mod serde_state;
 pub mod serial_mouse;
+pub mod state_check;
 pub mod tms9918a;
 pub mod uart_8250;
 pub mod vga;
@@ -61,6 +62,7 @@ pub mod types {
     pub struct Frame {
         pub width: u32,
         pub height: u32,
+        #[serde(with = "crate::serde_state::blob")]
         pub pixels: Vec<u32>,
     }
 

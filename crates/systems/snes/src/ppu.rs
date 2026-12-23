@@ -61,7 +61,7 @@ const LAYER_BACKDROP: u8 = 5;
 
 /// Per-scanline PPU state snapshot for HDMA-driven effects.
 /// Captured at the start of each visible scanline before CPU/HDMA processing.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct ScanlineState {
     fixed_color_r: u8,
     fixed_color_g: u8,
@@ -107,12 +107,16 @@ struct TileRenderParams {
 }
 
 /// Minimal SNES PPU implementation
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Ppu {
     /// VRAM (64KB for tiles and tilemaps)
+    #[serde(with = "emu_core::serde_state::blob")]
     vram: Vec<u8>,
     /// CGRAM (Color Generator RAM - 512 bytes for 256 colors)
+    #[serde(with = "emu_core::serde_state::blob")]
     cgram: Vec<u8>,
     /// OAM (Object Attribute Memory - 512 bytes main + 32 bytes high table)
+    #[serde(with = "emu_core::serde_state::blob")]
     oam: Vec<u8>,
 
     /// VRAM address register ($2116/$2117)
@@ -553,11 +557,13 @@ pub struct Ppu {
     /// HDMA can write different register values each scanline (e.g., SMW sky gradient,
     /// status bar layer enables, brightness fades). Since we render the full frame
     /// at once, we capture critical register state at the start of each visible scanline.
+    #[serde(with = "emu_core::serde_state::big_array")]
     scanline_state: [ScanlineState; 224],
 
     /// Temporary per-scanline layer enables used during frame rendering.
     /// Set from scanline_state[].tm or .ts before each render_screen_layers call.
     /// Renderers check this to skip scanlines where their layer is disabled.
+    #[serde(with = "emu_core::serde_state::big_array")]
     render_scanline_enables: [u8; 224],
 
     /// Whether snapshot_scanline_state was called at least once this frame.
@@ -566,6 +572,19 @@ pub struct Ppu {
 }
 
 impl Ppu {
+    /// Whether the memories read from a save state have the right sizes.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let new = Self::new();
+        if self.vram.len() == new.vram.len()
+            && self.cgram.len() == new.cgram.len()
+            && self.oam.len() == new.oam.len()
+        {
+            Ok(())
+        } else {
+            Err("the picture memory has the wrong size".to_string())
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             vram: vec![0; VRAM_SIZE],

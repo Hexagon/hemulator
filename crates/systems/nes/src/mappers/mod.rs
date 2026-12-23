@@ -39,7 +39,7 @@ use crate::cartridge::Cartridge;
 use crate::ppu::Ppu;
 
 /// Unified mapper enum that dispatches to specific implementations
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum Mapper {
     Nrom(Nrom),
     Mmc1(Mmc1),
@@ -77,6 +77,53 @@ impl Mapper {
             79 => Mapper::Nina(Nina::new(cart, ppu)),
             206 => Mapper::Namco118(Namco118::new(cart, ppu)),
             _ => Mapper::Nrom(Nrom::new(cart)),
+        }
+    }
+
+    /// Move the ROM from `old` into this mapper, which came from a save state.
+    /// Returns false, and changes nothing, when they are of different kinds.
+    pub fn adopt_rom(&mut self, old: &mut Mapper) -> bool {
+        use std::mem::take;
+        macro_rules! adopt {
+            (prg: $($prg:ident),*; prg_chr: $($both:ident),*) => {
+                match (self, old) {
+                    $((Mapper::$prg(new), Mapper::$prg(old)) => {
+                        new.prg_rom = take(&mut old.prg_rom);
+                    })*
+                    $((Mapper::$both(new), Mapper::$both(old)) => {
+                        new.prg_rom = take(&mut old.prg_rom);
+                        new.chr_rom = take(&mut old.chr_rom);
+                    })*
+                    _ => return false,
+                }
+            };
+        }
+        adopt!(
+            prg: Nrom, Uxrom, Axrom, Camerica, Bnrom;
+            prg_chr: Mmc1, Cnrom, Mmc3, Mmc5, Mmc2, Mmc4, ColorDreams, Gxrom, Namco118, Nina
+        );
+        true
+    }
+
+    /// Copy the selected CHR ROM banks into the PPU again (no-op for CHR RAM
+    /// and for boards without CHR banks).
+    pub fn refresh_chr(&self, ppu: &mut Ppu) {
+        match self {
+            Mapper::Mmc1(m) => m.update_chr_mapping(ppu),
+            Mapper::Cnrom(m) => m.update_chr_mapping(ppu),
+            Mapper::Mmc3(m) => m.update_chr_mapping(ppu),
+            Mapper::Mmc5(m) => m.update_chr_banks(ppu),
+            Mapper::Mmc2(m) => m.update_chr_mapping(ppu),
+            Mapper::Mmc4(m) => m.update_chr_mapping(ppu),
+            Mapper::ColorDreams(m) => m.update_chr_mapping(ppu),
+            Mapper::Gxrom(m) => m.update_chr_mapping(ppu),
+            Mapper::Namco118(m) => m.update_chr_mapping(ppu),
+            Mapper::Nina(m) => m.update_chr_mapping(ppu),
+            Mapper::Nrom(_)
+            | Mapper::Uxrom(_)
+            | Mapper::Axrom(_)
+            | Mapper::Camerica(_)
+            | Mapper::Bnrom(_) => {}
         }
     }
 

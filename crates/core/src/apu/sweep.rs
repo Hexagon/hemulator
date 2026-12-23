@@ -11,7 +11,7 @@
 /// - Configurable shift amount (0-7)
 /// - Configurable sweep period (0-7)
 /// - Overflow detection (frequency too high)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SweepUnit {
     /// Whether sweep is enabled
     pub enabled: bool,

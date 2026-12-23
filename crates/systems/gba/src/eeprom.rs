@@ -46,7 +46,7 @@ const ADDR_BITS_LARGE: u32 = 14;
 const BLOCK_BITS: u32 = 64;
 
 /// EEPROM protocol state machine
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum EepromState {
     /// Waiting for command bits
     Idle,
@@ -69,9 +69,10 @@ enum EepromState {
 /// GBA EEPROM controller.
 ///
 /// Emulates serial EEPROM with 512B or 8KB capacity.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Eeprom {
     /// EEPROM data storage
+    #[serde(with = "emu_core::serde_state::blob")]
     data: Vec<u8>,
     /// Number of address bits (6 for 512B, 14 for 8KB)
     addr_bits: u32,

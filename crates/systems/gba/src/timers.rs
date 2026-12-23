@@ -50,7 +50,7 @@ const TIMER_IRQ_BITS: [u16; NUM_TIMERS] = [
 ];
 
 /// State of a single GBA timer
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Timer {
     /// Current 16-bit counter value
     counter: u16,
@@ -103,7 +103,7 @@ impl Timer {
 }
 
 /// GBA timer subsystem managing all 4 hardware timers
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Timers {
     timers: [Timer; NUM_TIMERS],
     /// Overflow counts from the most recent `tick()` call.
