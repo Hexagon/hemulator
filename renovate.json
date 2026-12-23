@@ -5,5 +5,13 @@
   ],
   "labels": [
     "dependencies"
+  ],
+  "packageRules": [
+    {
+      "description": "The cranelift crates share types and only build when they are on the same version",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["cranelift-*"],
+      "groupName": "cranelift"
+    }
   ]
 }
