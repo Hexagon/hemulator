@@ -76,6 +76,8 @@ struct Timer {
     count: u8,
     /// Reload on its way: bit 0 next cycle, bit 1 now
     load: u8,
+    /// The counter was reloaded in this cycle
+    loaded: bool,
     /// Control register one cycle ago, for the one shot bit
     one_shot: bool,
     /// Port B output: level in toggle mode, and one cycle pulse
@@ -91,6 +93,7 @@ impl Timer {
             control: 0,
             count: 0,
             load: 0,
+            loaded: false,
             one_shot: false,
             toggle: false,
             pulse: false,
@@ -114,7 +117,8 @@ impl Timer {
             }
             self.load |= 2;
         }
-        if self.load & 2 != 0 {
+        self.loaded = self.load & 2 != 0;
+        if self.loaded {
             self.counter = self.latch;
             self.count &= !COUNT_NEXT;
         }
@@ -142,7 +146,7 @@ impl Timer {
 
     /// A write in the cycle of a reload reaches the counter as well.
     fn latch_changed(&mut self) {
-        if self.load & 2 != 0 {
+        if self.loaded {
             self.counter = self.latch;
         }
     }
@@ -315,25 +319,221 @@ impl TimeOfDay {
 }
 
 /// Serial port
+///
+/// The byte leaves on SP with the falling edges of CNT, which the chip
+/// toggles when timer A runs out. Events are on their way for a few cycles;
+/// their bit 0 stands for the current one.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Serial {
     data: u8,
-    shift: u8,
+    /// Shift register. While sending, bit 8 is the level on SP.
+    shift: u16,
     /// A byte waits in the data register
-    loaded: bool,
+    waiting: bool,
     /// CNT edges left of the byte being sent
     edges: u8,
     /// Bits received
     received: u8,
-    /// Level the chip drives on CNT, and on its way there
-    cnt_out: bool,
-    cnt_pipe: u8,
+    /// Data register moves to the shift register
+    load: u8,
+    /// CNT toggles
+    toggle: u8,
+    /// Timer A ran out too soon after a toggle to have an effect
+    missed: u8,
+    irq: u8,
+    /// Level the chip drives on CNT, in the last cycles
+    cnt_out: u8,
     sp_out: bool,
+    /// The byte counts as sent once the port is an output again
+    finish: bool,
     /// Pins
     cnt_in: bool,
     sp_in: bool,
-    /// Interrupt on its way
-    irq: u8,
+}
+
+impl Serial {
+    fn is_busy(&self) -> bool {
+        self.load | self.toggle | self.missed | self.irq != 0 || self.cnt_out != 0xFF
+    }
+
+    /// Timer A ran out while the port is an output.
+    fn clock(&mut self) {
+        if self.edges == 0 && !self.waiting {
+            return;
+        }
+        if (self.toggle | self.missed) & 1 != 0 {
+            self.missed |= 2;
+        } else {
+            self.toggle |= 2;
+        }
+    }
+
+    fn load(&mut self) {
+        match self.edges {
+            0 => {
+                self.edges = 16;
+                self.shift = (self.data as u16) << 1;
+            }
+            1 => {
+                self.edges = 17;
+                self.shift |= self.data as u16;
+            }
+            _ => self.waiting = true,
+        }
+    }
+
+    /// An edge on CNT. Returns the new level.
+    fn toggle(&mut self) -> bool {
+        self.edges = self.edges.saturating_sub(1);
+        if self.edges & 1 == 0 {
+            self.shift <<= 1;
+            return true;
+        }
+        self.sp_out = self.shift & 0x100 != 0;
+        if self.edges == 1 {
+            self.irq |= 0b100;
+            if self.waiting {
+                self.waiting = false;
+                self.shift |= self.data as u16;
+                self.edges = 17;
+            }
+        }
+        false
+    }
+
+    /// The direction changes, which aborts a transfer.
+    fn turn(&mut self, output: bool) {
+        if output {
+            if self.finish {
+                self.irq |= 0b100;
+            }
+            self.finish = false;
+        } else {
+            // An edge that is just taking place still counts for the byte
+            self.finish = self.cnt_out & 0b110 != 0b110 || self.edges != 2 && self.toggle & 3 == 1;
+        }
+        self.edges = 0;
+        self.received = 0;
+        self.waiting = false;
+        self.toggle = 0;
+        self.missed = 0;
+        self.cnt_out |= 1;
+    }
+}
+
+/// Interrupt control: flags, mask and the line to the CPU
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Interrupts {
+    /// Bit 7 follows the line
+    flags: u8,
+    mask: u8,
+    line: bool,
+    /// Flags set in this cycle
+    new: u8,
+    /// The line falls, and flag 7 is set. Bit 0 stands for the next cycle.
+    raise: u8,
+    raise_flag: u8,
+    /// Flags that a read clears two cycles later
+    cleared: u8,
+    clear: u8,
+    /// The register was read in the last cycle (bit 0), and so on
+    read: u8,
+    /// The flag of timer B gets lost
+    lost_timer_b: bool,
+}
+
+impl Interrupts {
+    fn set(&mut self, source: u8) {
+        self.flags |= source;
+        self.new |= source;
+        self.cleared &= !source;
+    }
+
+    /// Work of a cycle, before the CPU's access
+    #[inline]
+    fn tick(&mut self, revision: Revision) {
+        if self.new | self.raise | self.raise_flag | self.clear | self.read == 0 {
+            return;
+        }
+        if self.clear & 1 != 0 {
+            self.flags &= !self.cleared;
+            self.cleared = 0;
+            if revision == Revision::Mos6526 {
+                self.flags &= !ICR_IRQ;
+            }
+        }
+        self.clear >>= 1;
+        if self.new & self.mask != 0 {
+            // The new chips delay it only after a read in the last cycle
+            let delay = revision == Revision::Mos6526 || self.read & 1 != 0;
+            self.request(delay as u8);
+        }
+        self.new = 0;
+        if self.raise_flag & 1 != 0 {
+            self.flags |= ICR_IRQ;
+        }
+        if self.raise & 1 != 0 {
+            self.line = true;
+        }
+        self.raise >>= 1;
+        self.raise_flag >>= 1;
+        self.read = self.read << 1 & 0b111;
+    }
+
+    fn request(&mut self, delay: u8) {
+        self.raise |= 1 << delay;
+        self.raise_flag |= 1 << delay;
+    }
+
+    fn read(&mut self, revision: Revision) -> u8 {
+        if self.lost_timer_b {
+            self.lost_timer_b = false;
+            self.flags &= !ICR_TIMER_B;
+        }
+        let val;
+        match revision {
+            Revision::Mos6526 => {
+                val = self.flags;
+                self.flags &= ICR_IRQ;
+                self.new = 0;
+            }
+            Revision::Mos6526A => {
+                if self.raise & 1 != 0 && self.flags & 0x1F != 0 {
+                    self.flags |= ICR_IRQ;
+                }
+                val = self.flags;
+                if val != 0 {
+                    self.cleared |= val | ICR_IRQ;
+                }
+                self.raise_flag &= !1;
+            }
+        }
+        self.raise &= !1;
+        self.clear |= 0b10;
+        self.read |= 1;
+        self.line = false;
+        val
+    }
+
+    fn write_mask(&mut self, val: u8, revision: Revision) {
+        if val & 0x80 != 0 {
+            self.mask |= val & 0x1F;
+        } else {
+            self.mask &= !val;
+        }
+        if self.flags & self.mask != 0 {
+            if !self.line {
+                match revision {
+                    Revision::Mos6526 => self.request(1),
+                    Revision::Mos6526A if self.read & 0b10 == 0 => self.request(0),
+                    Revision::Mos6526A => {}
+                }
+            }
+        } else if revision == Revision::Mos6526 && self.read & 0b100 != 0 {
+            self.raise &= !1;
+            self.raise_flag &= !1;
+        }
+    }
 }
 
 /// MOS 6526 chip
@@ -351,14 +551,7 @@ pub struct Mos6526 {
     tod: TimeOfDay,
     serial: Serial,
 
-    /// Interrupt flags, mask and line
-    flags: u8,
-    mask: u8,
-    irq: bool,
-    /// Interrupt on its way to the line: bit 0 in the next cycle
-    irq_pipe: u8,
-    /// Set in the cycle of an interrupt register read
-    icr_read: bool,
+    interrupts: Interrupts,
     flag_pin: bool,
 }
 
@@ -373,16 +566,12 @@ impl Mos6526 {
             timer_b: Timer::new(),
             tod: TimeOfDay::new(),
             serial: Serial {
-                cnt_out: true,
+                cnt_out: 0xFF,
                 cnt_in: true,
                 sp_in: true,
                 ..Default::default()
             },
-            flags: 0,
-            mask: 0,
-            irq: false,
-            irq_pipe: 0,
-            icr_read: false,
+            interrupts: Interrupts::default(),
             flag_pin: true,
         }
     }
@@ -401,16 +590,16 @@ impl Mos6526 {
     /// One clock cycle.
     #[inline]
     pub fn tick(&mut self) {
-        self.icr_read = false;
-        if self.irq_pipe & 1 != 0 {
-            self.irq = true;
+        if self.serial.is_busy() {
+            self.serial_tick();
         }
-        self.irq_pipe >>= 1;
 
         let expired_a = self.timer_a.tick(self.timer_a.control & CRA_CNT == 0);
         if expired_a {
-            self.raise(ICR_TIMER_A);
-            self.serial_clock();
+            self.interrupts.set(ICR_TIMER_A);
+            if self.timer_a.control & CRA_SERIAL_OUT != 0 {
+                self.serial.clock();
+            }
             let mode = self.timer_b.control & 0x60;
             if (mode == 0x40 || mode == 0x60 && self.cnt())
                 && self.timer_b.control & CR_START != 0
@@ -419,30 +608,18 @@ impl Mos6526 {
             }
         }
         if self.timer_b.tick(self.timer_b.control & 0x60 == 0) {
-            self.raise(ICR_TIMER_B);
+            self.interrupts.set(ICR_TIMER_B);
+            // A bug of the first chips
+            self.interrupts.lost_timer_b =
+                self.revision == Revision::Mos6526 && self.interrupts.read & 1 != 0;
         }
-        self.serial_tick();
-    }
-
-    /// Set an interrupt flag, and the line if the source is enabled.
-    fn raise(&mut self, source: u8) {
-        self.flags |= source;
-        if self.mask & source != 0 {
-            self.request();
-        }
-    }
-
-    fn request(&mut self) {
-        match self.revision {
-            Revision::Mos6526 => self.irq_pipe |= 1,
-            Revision::Mos6526A => self.irq = true,
-        }
+        self.interrupts.tick(self.revision);
     }
 
     /// Whether the chip pulls its interrupt pin low
     #[inline]
     pub fn irq_line(&self) -> bool {
-        self.irq
+        self.interrupts.line
     }
 
     // --- Ports ---
@@ -477,12 +654,12 @@ impl Mos6526 {
 
     /// Level of the CNT line
     fn cnt(&self) -> bool {
-        self.serial.cnt_in && self.serial.cnt_out
+        self.serial.cnt_in && self.cnt_out()
     }
 
     /// Level the chip drives on CNT
     pub fn cnt_out(&self) -> bool {
-        self.serial.cnt_out
+        self.serial.cnt_out & 1 != 0
     }
 
     /// Level the chip drives on SP
@@ -515,61 +692,44 @@ impl Mos6526 {
         }
         if self.timer_a.control & CRA_SERIAL_OUT == 0 {
             let serial = &mut self.serial;
-            serial.shift = serial.shift << 1 | serial.sp_in as u8;
+            serial.shift = serial.shift << 1 | serial.sp_in as u16;
             serial.received += 1;
             if serial.received == 8 {
                 serial.received = 0;
-                serial.data = serial.shift;
+                serial.data = serial.shift as u8;
                 serial.irq |= 0b100;
             }
         }
     }
 
-    /// Timer A ran out: half a bit of the byte being sent
-    fn serial_clock(&mut self) {
-        if self.timer_a.control & CRA_SERIAL_OUT == 0 {
-            return;
-        }
-        let serial = &mut self.serial;
-        if serial.edges == 0 && serial.loaded {
-            serial.loaded = false;
-            serial.shift = serial.data;
-            serial.edges = 16;
-        }
-        if serial.edges > 0 {
-            serial.cnt_pipe |= 0b100;
-        }
-    }
-
+    /// The serial port's share of the last cycle, after the CPU's access
     fn serial_tick(&mut self) {
-        if self.serial.cnt_pipe & 1 != 0 && self.serial.edges > 0 {
-            let serial = &mut self.serial;
-            serial.edges -= 1;
-            let before = serial.cnt_out;
-            serial.cnt_out = serial.edges & 1 == 0;
-            if serial.cnt_out {
-                if serial.edges == 0 {
-                    serial.irq |= 0b100;
-                }
-            } else {
-                serial.sp_out = serial.shift & 0x80 != 0;
-                serial.shift <<= 1;
-            }
-            if !before && self.cnt() {
-                self.cnt_rising();
-            }
+        let before = self.cnt();
+        let serial = &mut self.serial;
+        if serial.load & 1 != 0 {
+            serial.load();
         }
-        self.serial.cnt_pipe >>= 1;
-        if self.serial.irq & 1 != 0 {
-            self.raise(ICR_SERIAL);
+        let mut level = serial.cnt_out & 1 != 0;
+        if serial.toggle & 1 != 0 {
+            level = serial.toggle();
         }
-        self.serial.irq >>= 1;
+        if serial.irq & 1 != 0 {
+            self.interrupts.set(ICR_SERIAL);
+        }
+        serial.load >>= 1;
+        serial.toggle >>= 1;
+        serial.missed >>= 1;
+        serial.irq >>= 1;
+        serial.cnt_out = serial.cnt_out << 1 | level as u8;
+        if !before && self.cnt() {
+            self.cnt_rising();
+        }
     }
 
     /// Level of the FLAG pin; a falling edge is an interrupt source.
     pub fn set_flag(&mut self, level: bool) {
         if self.flag_pin && !level {
-            self.raise(ICR_FLAG);
+            self.interrupts.set(ICR_FLAG);
         }
         self.flag_pin = level;
     }
@@ -589,7 +749,7 @@ impl Mos6526 {
 
     fn check_alarm(&mut self) {
         if self.tod.check_alarm() {
-            self.raise(ICR_ALARM);
+            self.interrupts.set(ICR_ALARM);
         }
     }
 
@@ -598,14 +758,7 @@ impl Mos6526 {
     pub fn read(&mut self, reg: u8) -> u8 {
         match reg & 0x0F {
             reg @ 0x08..=0x0B => self.tod.read(reg as usize - 8),
-            0x0D => {
-                let val = self.peek(0x0D);
-                self.flags = 0;
-                self.irq = false;
-                self.irq_pipe = 0;
-                self.icr_read = true;
-                val
-            }
+            0x0D => self.interrupts.read(self.revision),
             reg => self.peek(reg),
         }
     }
@@ -625,7 +778,7 @@ impl Mos6526 {
             0x07 => (self.timer_b.counter >> 8) as u8,
             reg @ 0x08..=0x0B => self.tod.latch.unwrap_or(self.tod.time)[reg as usize - 8],
             0x0C => self.serial.data,
-            0x0D => self.flags | if self.irq { ICR_IRQ } else { 0 },
+            0x0D => self.interrupts.flags,
             0x0E => self.timer_a.control,
             _ => self.timer_b.control,
         }
@@ -646,27 +799,18 @@ impl Mos6526 {
             }
             0x0C => {
                 self.serial.data = val;
-                self.serial.loaded = true;
-            }
-            0x0D => {
-                if val & 0x80 != 0 {
-                    self.mask |= val & 0x1F;
-                } else {
-                    self.mask &= !val;
-                }
-                if self.flags & self.mask != 0 && !self.irq {
-                    self.request();
+                if self.timer_a.control & CRA_SERIAL_OUT != 0 {
+                    self.serial.load |= 0b10;
                 }
             }
+            0x0D => self.interrupts.write_mask(val, self.revision),
             0x0E => {
                 if (val ^ self.timer_a.control) & CRA_SERIAL_OUT != 0 {
-                    // Changing the direction aborts the transfer
-                    let serial = &mut self.serial;
-                    serial.edges = 0;
-                    serial.received = 0;
-                    serial.loaded = false;
-                    serial.cnt_pipe = 0;
-                    serial.cnt_out = true;
+                    let before = self.cnt();
+                    self.serial.turn(val & CRA_SERIAL_OUT != 0);
+                    if !before && self.cnt() {
+                        self.cnt_rising();
+                    }
                 }
                 self.timer_a.write_control(val, val & CRA_CNT == 0);
             }
