@@ -2,6 +2,16 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.39-23](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-23) - 2026-12-23
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-23 -->
+
+### What's Changed
+#### Bug fixes
+* PS1: Symphony of the Night and Tetris Plus no longer hang, PAL frames show all lines by @Oliodh in https://github.com/Hexagon/hemulator/pull/801
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-22...v0.0.39-23
+
 ## [v0.0.39-22](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-22) - 2026-12-22
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.39-22 -->
