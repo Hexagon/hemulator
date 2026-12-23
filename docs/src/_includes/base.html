@@ -1,24 +1,3 @@
-<!doctype html>
-<html lang="{{ lang or site.language }}">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ seo_title or title }} | {{ site.title }}</title>
-  <link rel="canonical" href="{{ url | url(true) }}">
-  <link rel="icon" href="{{ favicon or '/favicon.svg' }}">
-  <link rel="stylesheet" href="/theme/docs.css" inline>
-  <link rel="stylesheet" href="/css/highlight.css">
-  {% if site.search_index %}<script src="/theme/search.js" data-index="{{ site.search_index }}" defer></script>{% endif %}
-  {% include "head.html" ignore missing %}
-</head>
-<body>
-  <header class="top">
-    <a class="brand" href="/">{{ site.title }}</a>
-    {% if site.search_index %}<input id="search" type="search" placeholder="Search (press /)" aria-label="Search" autocomplete="off">{% endif %}
-    <nav>{% for link in top_links %}<a href="{{ link.url }}">{{ link.title }}</a>{% endfor %}</nav>
-  </header>
-  <div id="results" hidden></div>
-  {{ content }}
-  <footer>{% include "footer.html" ignore missing %}{% if not footer_hide_generator %}<span>Built with <a href="https://ombryt.56k.guru">ombryt</a>.</span>{% endif %}</footer>
-</body>
-</html>
+{% extends "theme/base.html" %}
+{#- The home page's seo_title has the name in it already. -#}
+{% block title %}{{ seo_title or title }}{% if url != "/" %} | {{ site.title }}{% endif %}{% endblock %}

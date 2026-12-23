@@ -50,7 +50,7 @@ Gamepads work too. Cartridges with extra RAM, games on the Taiwanese MSX adapter
 
 ## Accuracy
 
-About 100 homebrew games, Monaco GP, Choplifter and BASIC Level III were compared with MAME, both picture and sound. The CPU core is checked instruction by instruction with the SingleStepTests suite for the Z80.
+Cartridge games, homebrew and BASIC run with picture and sound. The CPU core passes the SingleStepTests suite for the Z80, instruction by instruction.
 
 **Not emulated**: the SF-7000 disk station, the printer, and moving the pen of the Terebi Oekaki graphic board. The machine always runs at 60 Hz.
 
