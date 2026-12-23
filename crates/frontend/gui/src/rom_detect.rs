@@ -707,7 +707,7 @@ mod tests {
     #[test]
     fn atari_2600_cartridges_with_a_driver() {
         let mut data = vec![0xEA; 0x20000];
-        data[0x400..0x409].copy_from_slice(b"PLUSCDFJ\x01");
+        data[0x400..0x40C].copy_from_slice(b"PLUSCDFJ\x01\0\0\0");
         assert_eq!(detect_rom_type(&data).unwrap(), SystemType::Atari2600);
         for preferred in [None, Some(SystemType::Atari5200)] {
             assert_eq!(
