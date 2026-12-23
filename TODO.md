@@ -188,6 +188,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## Frontend input
 
 ### Medium
+- [ ] **Keyboard shortcuts do nothing**: the menu shows F5-F9 / Shift+F5-F9 for save states, the help screen and the manual say Ctrl+1-5 / Ctrl+Shift+1-5 (and Ctrl+O, Ctrl+S, Ctrl+R, Ctrl+P); only the menus work. Pick one set, connect it to `MenuAction` and correct the texts. — `crates/frontend/gui/src/main.rs`, `egui_ui/menu_bar.rs`, `ui_render.rs`
 - [ ] **Manual gamepad-to-player assignment**: Gamepads go to players in connection order; there is no setting to pin a specific controller to a player. — `crates/frontend/gui/src/main.rs` (`apply_controller_input`)
 - [ ] **Raw joysticks without a GameController mapping**: Devices SDL does not recognise as gamepads are opened but cannot be bound (only GameController buttons/axes are bindable). — `crates/frontend/gui/src/input_mapper.rs`
 
