@@ -31,7 +31,8 @@
 - [ ] **Games with a cartridge clock** (Animal Forest): the real-time clock on the joybus is not emulated. — `crates/systems/n64/src/pif.rs`
 - [ ] **RDP thread count in the GUI**: the threaded RDP's worker count is only set by `HEMU_N64_RDP_THREADS` or `N64System::set_rdp_threads`; add a setting to `config.json`/the GUI. — `crates/systems/n64/src/bus.rs` (`default_rdp_threads`)
 - [ ] **RDP front-end cost**: in threaded mode the emulation thread still spends ~8 % of its time parsing commands and running TMEM loads (gather over all 2048 TMEM words per load); a direct-copy fast path for simple loads would cut it. — `crates/systems/n64/src/rdp/texture.rs`
-- [ ] **Cache miss penalties / uncached bus latency**: Cache behaviour is modelled but cycle costs for misses, write-backs and uncached accesses are not. — `crates/core/src/cpu_vr4300/mod.rs`
+- [ ] **Memory and RDP timing are estimates**: cache fills, write-backs, uncached reads, waiting for the RDP's memory traffic and the RDP's own drawing time use typical values; load interlocks, a full CPU write buffer and DMA traffic are not counted. Measure on a console if possible. — `crates/core/src/cpu_vr4300/mod.rs`, `crates/systems/n64/src/rdp/timing.rs`, `crates/systems/n64/src/bus.rs` (`RDP_MEMORY_WAIT`)
+- [ ] **CIC-6105 challenge**: the PIF answers the challenge (command bit 1), but no game here has asked for it yet, so the answers are unverified; it also answers when the cartridge has another CIC. — `crates/systems/n64/src/pif.rs`
 
 ## Game & Watch
 

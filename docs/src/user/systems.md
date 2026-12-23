@@ -29,7 +29,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves); picture and sound checked against MAME | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
 | **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG on one master clock, compared with BlastEm and Genesis Plus GX on demos incl. Overdrive 1 and 2; pads with 3 and 6 buttons, save RAM on disk, bank switching, NTSC and PAL, save states | Commercial games not yet tested; EEPROM saves, multitap, light guns, Master System mode, Mega-CD and 32X | Playing Mega Drive games and demos |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
-| **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; CPU/RSP JIT; n64-systemtest 3721/3721; Donkey Kong 64 intro, level demos, menus and opening story | Save states, cartridge saves on disk, full speed in heavy scenes, game compatibility, Rumble/Transfer Pak | Development/testing |
+| **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; CPU/RSP JIT; n64-systemtest 3721/3721; Donkey Kong 64 intro, menus, opening story and first playable area | Save states, cartridge saves on disk, full speed in heavy scenes, game compatibility, Rumble/Transfer Pak | Development/testing |
 | **PS1** | ✅ Functional | MIPS R3000A CPU, GTE and GPU checked with Amidog's and krom's test programs, picture drawn line by line, DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading; about 35 demos run | Few commercial games tested; no multitap, mouse or light guns, XA emphasis, rumble | Games, demos and homebrew |
 | **PC/DOS** | ✅ Functional | 8086–80386 CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, PC speaker tones, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound cards, ATA controller | Running DOS, Windows 3.1, Windows 95, early Linux |
 
@@ -555,7 +555,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 <a id="n64-nintendo-64"></a>
 
 **Status**: 🚧 In Development (CPU, RSP and RDP low-level emulated; Donkey Kong 64 starts a new game with working controls, playing through a level not yet verified)  
-**Coverage**: Passes n64-systemtest completely (3721/3721). Donkey Kong 64 plays its intro with picture and sound, runs its 3D level demos and responds to the controller: Start skips the intro, and the title screen leads to the main menu, file select and a new game, whose opening story plays. No other commercial game has been tested
+**Coverage**: Passes n64-systemtest completely (3721/3721). Donkey Kong 64 plays its intro with picture and sound, runs its 3D level demos and responds to the controller: Start skips the intro, and the title screen leads to the main menu, file select and a new game, whose opening story leads to the first playable area. No other commercial game has been tested
 
 **ROM Format**: Z64/N64/V64 (.z64, .n64, .v64 files) - automatically detected with byte-order conversion
 
@@ -588,7 +588,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 - **Save System**: EEPROM, SRAM, Flash RAM and Controller Pak (controller 1) are emulated. Saves are stored per game: the cartridge in `saves/<rom hash>/saveram.srm`, the Controller Pak in `saves/<rom hash>/controller_pak1.mpk`. Save files from other emulators can be mounted as Cartridge Save (512 bytes to 128 KB, big-endian) and `.mpk` files as Controller Pak. Which kind of save chip a cartridge has is found out from how the game uses it. No Rumble Pak or Transfer Pak
 - **Input**: Standard controller with all buttons and analog stick; Rumble Pak and Transfer Pak not emulated
 - **Timing**: The CPU runs the full 1,562,500 cycles per frame, but is stepped per video line; the RCP is not cycle-accurate
-- **CPU**: Overflow, alignment and TLB exceptions behave like hardware; cache miss penalties are not counted, and the separate timing builds of n64-systemtest still fail a few tests
+- **CPU**: Overflow, alignment and TLB exceptions behave like hardware; stalls for cache misses and memory are estimates, and the separate timing builds of n64-systemtest still fail a few tests
 
 ### PS1 (Sony PlayStation)
 

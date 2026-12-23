@@ -23,8 +23,11 @@
 //!   instruction (index/hit invalidate, write back, load/store tag, fill,
 //!   create dirty exclusive).
 //!
-//! Not modelled (see TODO.md): exact pipeline stalls beyond the documented
-//! multi-cycle latencies and cache miss penalties, and uncached bus latency.
+//! - Stalls for multi-cycle instructions, cache misses, write-backs and
+//!   uncached reads (typical lengths, not measured per access).
+//!
+//! Not modelled (see TODO.md): load interlocks, a full write buffer and the
+//! bus being busy with DMA.
 //!
 //! References:
 //! - NEC VR4300 User's Manual (U10504EJ7V0UM00)
@@ -53,6 +56,19 @@ pub use fpu::Fpu;
 pub use tlb::{Tlb, TlbEntry};
 
 use serde::{Deserialize, Serialize};
+
+// Pipeline stalls for memory outside the caches, in PClocks, while nothing
+// else uses the memory (see [`Vr4300Bus::memory_wait`]). The usual figure for
+// a miss on the Nintendo 64 is 640 ns until the value is in the cache; the
+// others are estimates based on it.
+/// Reading a 32-byte instruction cache line.
+const ICACHE_FILL_PCLOCKS: u64 = 66;
+/// Reading a 16-byte data cache line (640 ns at 93.75 MHz).
+const DCACHE_FILL_PCLOCKS: u64 = 60;
+/// Writing back a 16-byte data cache line.
+const DCACHE_WRITEBACK_PCLOCKS: u64 = 40;
+/// An uncached read. Uncached writes go to the write buffer and do not stall.
+const UNCACHED_READ_PCLOCKS: u64 = 32;
 
 /// Physical memory interface of the VR4300 (the SysAD bus).
 ///
@@ -86,6 +102,12 @@ pub trait Vr4300Bus {
     /// every access as with single steps; the caller then does whatever it
     /// normally does per step (device sync, interrupt lines).
     fn advance(&mut self, _cycles: u32) {}
+
+    /// PClocks a memory access now waits for other users of the memory, on
+    /// top of its own duration.
+    fn memory_wait(&self) -> u32 {
+        0
+    }
 
     /// Counter the bus increments on every access that can change device
     /// state visible to the CPU (interrupt lines). [`Vr4300::run_block`]
@@ -389,6 +411,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
                 let instr = if self.cached {
                     self.icache_fetch(self.cur_pc, paddr)
                 } else {
+                    self.stall_memory(UNCACHED_READ_PCLOCKS);
                     self.bus.read_u32(paddr)
                 };
                 self.execute(instr);
@@ -479,6 +502,13 @@ impl<B: Vr4300Bus> Vr4300<B> {
     #[inline]
     pub(crate) fn stall(&mut self, pclocks: u64) {
         self.cycles += pclocks;
+    }
+
+    /// Stall for a memory access of `pclocks` outside the caches.
+    #[inline]
+    fn stall_memory(&mut self, pclocks: u64) {
+        let wait = self.bus.memory_wait();
+        self.stall(pclocks + u64::from(wait));
     }
 
     // ------------------------------------------------------------------
@@ -756,6 +786,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
             let o = (p & 15) as usize;
             u8::from_be_bytes(self.dcache.lines[l].bytes[o..o + 1].try_into().unwrap())
         } else {
+            self.stall_memory(UNCACHED_READ_PCLOCKS);
             self.bus.read_u8(p)
         })
     }
@@ -773,6 +804,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
             let o = (p & 15) as usize;
             u16::from_be_bytes(self.dcache.lines[l].bytes[o..o + 2].try_into().unwrap())
         } else {
+            self.stall_memory(UNCACHED_READ_PCLOCKS);
             self.bus.read_u16(p)
         })
     }
@@ -790,6 +822,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
             let o = (p & 15) as usize;
             u32::from_be_bytes(self.dcache.lines[l].bytes[o..o + 4].try_into().unwrap())
         } else {
+            self.stall_memory(UNCACHED_READ_PCLOCKS);
             self.bus.read_u32(p)
         })
     }
@@ -807,6 +840,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
             let o = (p & 15) as usize;
             u64::from_be_bytes(self.dcache.lines[l].bytes[o..o + 8].try_into().unwrap())
         } else {
+            self.stall_memory(UNCACHED_READ_PCLOCKS);
             self.bus.read_u64(p)
         })
     }
@@ -929,7 +963,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
     }
 
     fn icache_fill(&mut self, idx: usize, paddr: u32) {
-        // TODO: Model the exact miss penalty (ares uses ~48 PClocks).
+        self.stall_memory(ICACHE_FILL_PCLOCKS);
         let tag = cache::tag_of(paddr);
         let base = ICache::line_addr(idx, tag);
         let mut words = [0u32; 8];
@@ -965,6 +999,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
     }
 
     fn dcache_fill(&mut self, idx: usize, paddr: u32) {
+        self.stall_memory(DCACHE_FILL_PCLOCKS);
         let tag = cache::tag_of(paddr);
         let base = DCache::line_addr(idx, tag);
         let mut bytes = [0u8; 16];
@@ -980,6 +1015,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
     }
 
     fn dcache_writeback(&mut self, idx: usize) {
+        self.stall_memory(DCACHE_WRITEBACK_PCLOCKS);
         let line = self.dcache.lines[idx];
         let base = DCache::line_addr(idx, line.tag);
         for n in 0..4 {
