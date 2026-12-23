@@ -15,7 +15,7 @@ cranelift-codegen = "0.138"
 cranelift-frontend = "0.138"
 cranelift-jit = "0.138"
 cranelift-module = "0.138"
-cranelift-native = "0.138"
+cranelift-native = "0.139"
 
 [features]
 default = []
