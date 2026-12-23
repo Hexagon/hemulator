@@ -240,6 +240,34 @@ pub struct Pif {
     joy_reset: [bool; 5],
 }
 
+/// Replace the challenge (30 values of 4 bits) with the answer of a CIC-6105.
+///
+/// Each answer depends on the challenge value and a key. The next key comes
+/// from the answer through one of two tables; the answer and the table in use
+/// also decide which table is next. Games with this chip stop working when
+/// the answer is wrong.
+fn cic_6105_response(data: &mut [u8]) {
+    const KEYS: [[u8; 16]; 2] = [
+        [4, 7, 10, 7, 14, 5, 14, 1, 12, 15, 8, 15, 6, 3, 6, 9],
+        [4, 1, 10, 7, 14, 5, 14, 1, 12, 9, 8, 5, 6, 3, 12, 9],
+    ];
+    let mut key = 11u8;
+    let mut table = 0;
+    for value in data {
+        let answer = (key + 5 * *value) & 0xF;
+        *value = answer;
+        key = KEYS[table][answer as usize];
+        let sign = answer >> 3;
+        let magnitude = if sign == 1 { !answer } else { answer } & 7;
+        table = match (table, answer) {
+            (1, 1 | 9) => 1,
+            (1, 11 | 14) => 0,
+            _ if magnitude % 3 == 1 => sign as usize,
+            _ => 1 - sign as usize,
+        };
+    }
+}
+
 impl Pif {
     /// Create new PIF with default state
     pub fn new() -> Self {
@@ -881,6 +909,18 @@ impl Pif {
         if self.ram[0x7FF] & 0x01 != 0 {
             self.ram[0x7FF] &= !0x01;
             self.joy_parse();
+        }
+        // Bit 1: the CIC answers the challenge in bytes 0x30-0x3E.
+        if self.ram[0x7FF] & 0x02 != 0 {
+            self.ram[0x7FF] &= !0x02;
+            const DATA: usize = 0x7F0;
+            let mut nibbles: [u8; 30] =
+                std::array::from_fn(|i| self.ram[DATA + i / 2] >> (4 * (1 - i % 2)) & 0xF);
+            cic_6105_response(&mut nibbles);
+            self.ram[DATA - 2..DATA].fill(0);
+            for (i, n) in nibbles.as_chunks::<2>().0.iter().enumerate() {
+                self.ram[DATA + i] = n[0] << 4 | n[1];
+            }
         }
     }
 

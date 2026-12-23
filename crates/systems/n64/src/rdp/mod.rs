@@ -27,6 +27,7 @@
 
 mod raster;
 mod texture;
+mod timing;
 pub(crate) mod worker;
 
 use serde::{Deserialize, Serialize};
@@ -820,12 +821,12 @@ impl Renderer {
         texture::load_tile(&mut self.tmem, &mut self.tiles, tile, &info, rdram);
     }
 
-    fn op_triangle(&mut self, cmd_id: u32, w: &[u32], rdram: &mut [u8]) {
+    fn triangle_edges(&self, w: &[u32]) -> TriangleSetup {
         let copy = self.static_flags & RAST_COPY != 0;
         let flip = w[0] & 0x80_0000 != 0;
         let sign_dxhdy = w[5] & 0x8000_0000 != 0;
         let do_offset = flip == sign_dxhdy;
-        let mut setup = TriangleSetup {
+        TriangleSetup {
             flags: if flip { TRI_FLIP } else { 0 }
                 | if do_offset { TRI_DO_OFFSET } else { 0 }
                 | if copy { TRI_SKIP_XFRAC } else { 0 },
@@ -840,8 +841,11 @@ impl Renderer {
             dxldy: sext((w[3] >> 2) as i32, 28) >> 1,
             dxhdy: sext((w[5] >> 2) as i32, 28) >> 1,
             dxmdy: sext((w[7] >> 2) as i32, 28) >> 1,
-        };
+        }
+    }
 
+    fn op_triangle(&mut self, cmd_id: u32, w: &[u32], rdram: &mut [u8]) {
+        let mut setup = self.triangle_edges(w);
         let shade = cmd_id & 4 != 0;
         let texture = cmd_id & 2 != 0;
         let zbuf = cmd_id & 1 != 0;
@@ -920,20 +924,22 @@ impl Renderer {
 pub struct RdpState {
     cmd: CommandInterface,
     renderer: Renderer,
+    #[serde(default)]
+    busy: timing::Busy,
 }
 
 /// The Reality Display Processor: the DPC command interface, the RDP
 /// front end and, when threaded, the rasterizer workers.
 ///
-/// Commands execute "instantly" when `DPC_END` is written, as before: the
-/// front end parses them at once (registers, `SYNC_FULL` and the DP
-/// interrupt behave as if every command had completed), executes state
-/// changes and TMEM loads on the calling thread and hands the draws to
-/// [`worker`] threads. Main memory is fenced per page ([`Rdram`]) so that
+/// Commands take effect when `DPC_END` is written: the front end parses them
+/// at once, executes state changes and TMEM loads on the calling thread and
+/// hands the draws to [`worker`] threads. [`timing`] decides when the machine
+/// sees them finished (`SYNC_FULL` and the DP interrupt). Main memory is fenced per page ([`Rdram`]) so that
 /// the emulation can never observe that drawing is still in progress.
 pub struct Rdp {
     /// DP command interface (DPC registers).
     pub cmd: CommandInterface,
+    busy: timing::Busy,
     /// Front-end state (also the whole RDP when not threaded).
     front: Renderer,
     pool: Option<worker::Pool>,
@@ -952,6 +958,7 @@ impl Rdp {
     pub fn new() -> Self {
         Self {
             cmd: CommandInterface::new(),
+            busy: timing::Busy::default(),
             front: Renderer::new(),
             pool: None,
             threads: 0,
@@ -998,6 +1005,7 @@ impl Rdp {
         let threads = self.threads;
         self.drain();
         self.cmd = CommandInterface::new();
+        self.busy = timing::Busy::default();
         self.front = Renderer::new();
         self.set_threads(threads);
     }
@@ -1009,6 +1017,7 @@ impl Rdp {
         renderer.hidden_rdram = renderer.hidden_rdram.copy();
         RdpState {
             cmd: self.cmd.clone(),
+            busy: self.busy.clone(),
             renderer,
         }
     }
@@ -1018,6 +1027,7 @@ impl Rdp {
         let threads = self.threads;
         self.drain();
         self.cmd = state.cmd;
+        self.busy = state.busy;
         self.front = state.renderer;
         self.set_threads(threads);
     }
@@ -1064,14 +1074,13 @@ impl Rdp {
 
     /// Run queued commands from RDRAM or, in XBUS mode, from RSP DMEM.
     /// A command that is not completely inside [current, end) waits for
-    /// more data. Returns true when a SYNC_FULL was executed (DP interrupt).
-    pub fn process_commands(&mut self, rdram: &mut Rdram, dmem: &[u8; 4096]) -> bool {
+    /// more data. [`Self::tick`] reports when a SYNC_FULL is reached.
+    pub fn process_commands(&mut self, rdram: &mut Rdram, dmem: &[u8; 4096]) {
         if !self.cmd.pending() {
-            return false;
+            return;
         }
         self.cmd.begin();
         let xbus = self.cmd.xbus;
-        let mut sync_full = false;
         let mut batch = Batch::new(&self.progress);
         let mut words = [0u32; MAX_CMD_WORDS];
         while self.cmd.current < self.cmd.end && !self.cmd.freeze {
@@ -1108,6 +1117,8 @@ impl Rdp {
                     cmd_id, addr, words[0], words[1]
                 )
             });
+            self.busy
+                .add_clocks(self.front.command_clocks(cmd_id, &words[..n]));
             if self.pool.is_some() {
                 self.queue(&mut batch, cmd_id, &words[..n], rdram);
             } else {
@@ -1115,12 +1126,26 @@ impl Rdp {
             }
             self.cmd.current = addr + size;
             if cmd_id == 0x29 {
-                self.cmd.sync_full();
-                sync_full = true;
+                self.busy.add_sync();
             }
         }
         self.submit(batch, rdram);
         self.cmd.finish();
+    }
+
+    /// The RDP has accepted work it has not finished yet.
+    pub fn drawing(&self) -> bool {
+        !self.busy.idle()
+    }
+
+    /// Advance the RDP by `units` (3 per RCP clock). Returns true when it
+    /// reached a SYNC_FULL (DP interrupt).
+    pub fn tick(&mut self, units: u32) -> bool {
+        self.cmd.tick(units);
+        let sync_full = self.busy.tick(units);
+        if sync_full && self.busy.idle() {
+            self.cmd.sync_full();
+        }
         sync_full
     }
 

@@ -187,10 +187,41 @@ fn interrupt_taken_when_enabled() {
 #[test]
 fn count_runs_at_half_rate_and_compare_fires() {
     let mut cpu = cpu_with(&[NOP; 16]);
-    cpu.cop0.compare = 4;
-    run(&mut cpu, 8);
-    assert_eq!(cpu.cop0.count, 4);
+    run(&mut cpu, 1); // fills the cache line
+    let (cycles, count) = (cpu.cycles, cpu.cop0.count);
+    assert_eq!(u64::from(count), cycles / 2);
+    cpu.cop0.compare = count + 3;
+    run(&mut cpu, 6);
+    assert_eq!(cpu.cycles, cycles + 6);
+    assert_eq!(cpu.cop0.count, count + 3);
     assert_ne!(cpu.cop0.cause & (1 << 15), 0);
+}
+
+#[test]
+fn cache_misses_stall() {
+    let mut cpu = cpu_with(&[
+        i_type(0x0F, 0, 8, 0x8010), // lui r8, 0x8010
+        i_type(0x23, 8, 9, 0),      // lw r9, 0(r8): miss
+        i_type(0x2B, 8, 9, 4),      // sw r9, 4(r8): hit
+        i_type(0x0F, 0, 8, 0x8010), // lui r8, 0x8010
+        i_type(0x23, 8, 9, 0x2000), // lw r9, 0x2000(r8): dirty victim
+        i_type(0x0F, 0, 8, 0xA010), // lui r8, 0xA010
+        i_type(0x23, 8, 9, 0),      // lw r9, 0(r8): uncached
+    ]);
+    let clocks: Vec<u32> = (0..7).map(|_| cpu.step()).collect();
+    let fill = 1 + DCACHE_FILL_PCLOCKS as u32;
+    assert_eq!(
+        clocks,
+        [
+            1 + ICACHE_FILL_PCLOCKS as u32,
+            fill,
+            1,
+            1,
+            fill + DCACHE_WRITEBACK_PCLOCKS as u32,
+            1,
+            1 + UNCACHED_READ_PCLOCKS as u32
+        ]
+    );
 }
 
 #[test]
@@ -335,6 +366,9 @@ fn idle_skip_matches_executing_the_loop() {
             let mut b = cpu_with(&code);
             a.cop0.wired = wired;
             b.cop0.wired = wired;
+            // Once through the loop, so it is in the cache.
+            run(&mut a, 2);
+            run(&mut b, 2);
             assert!(b.at_idle_loop());
             let start = a.cycles;
             while a.cycles - start < n {
@@ -410,7 +444,7 @@ fn blocks_match_single_steps() {
     let mut budget = 1;
     #[allow(unused_mut, unused_variables)]
     let mut waited = false;
-    while b.cycles < 150_000 {
+    while b.cycles < 500_000 {
         if !waited && b.cycles > 20_000 {
             // Install what the compiler thread has been asked for, so the
             // rest runs native code.

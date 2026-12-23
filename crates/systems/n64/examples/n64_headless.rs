@@ -40,7 +40,39 @@ fn main() {
     let reload: Vec<u32> = std::env::var("N64_STATE")
         .map(|v| v.split(',').filter_map(|n| n.parse().ok()).collect())
         .unwrap_or_default();
+    // N64_STATE_OUT=<n>:<path>: write the state before frame n to a file.
+    // N64_STATE_IN=<path>: start from such a file instead of a cold start.
+    let state_out = std::env::var("N64_STATE_OUT").ok().and_then(|v| {
+        let (n, path) = v.split_once(':')?;
+        Some((n.parse::<u32>().ok()?, path.to_string()))
+    });
+    if let Ok(path) = std::env::var("N64_STATE_IN") {
+        let text = std::fs::read_to_string(path).expect("read state");
+        let state = serde_json::from_str(&text).expect("state text");
+        sys.load_state(&state).expect("load state");
+    }
+    // N64_PEEK=<hex address>[,...]: print these RDRAM words before each frame.
+    let peek: Vec<usize> = std::env::var("N64_PEEK")
+        .map(|v| {
+            v.split(',')
+                .filter_map(|a| usize::from_str_radix(a, 16).ok())
+                .map(|a| a & 0x7F_FFFC)
+                .collect()
+        })
+        .unwrap_or_default();
     for i in 0..frames {
+        if !peek.is_empty() {
+            let ram = sys.rdram();
+            let words: Vec<String> = peek
+                .iter()
+                .filter_map(|&a| ram.get(a..a + 4))
+                .map(|w| format!("{:02X}{:02X}{:02X}{:02X}", w[0], w[1], w[2], w[3]))
+                .collect();
+            eprintln!("frame {i} {}", words.join(" "));
+        }
+        if let Some((_, path)) = state_out.as_ref().filter(|(n, _)| *n == i) {
+            std::fs::write(path, sys.save_state().to_string()).expect("write state");
+        }
         if reload.contains(&i) {
             let t = std::time::Instant::now();
             let text = sys.save_state().to_string();

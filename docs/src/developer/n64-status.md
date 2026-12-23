@@ -9,7 +9,7 @@ nav_order: 3
 
 **Last Updated**: December 22, 2026  
 **Status**: CPU, RSP and RDP low-level emulated; n64-systemtest passes 3721/3721  
-**ROM Tested**: n64-systemtest (all pass), krom RDP test ROMs (match reference captures in shape), Donkey Kong 64 (intro, level demos, menus, new game with opening story; playing through a level not verified)
+**ROM Tested**: n64-systemtest (all pass), krom RDP test ROMs (match reference captures in shape), Donkey Kong 64 (intro, level demos, menus, new game with the complete opening story, first steps in DK's treehouse; levels not verified)
 
 ## Overview
 
@@ -65,7 +65,7 @@ For detailed implementation information, see:
 
 ### ⏳ Known Gaps
 
-- ⚠️ **Timing** - CPU stepped per VI line; RCP components are not cycle-accurate; n64-systemtest timing/cycle/CP0-hazard builds fail a few tests
+- ⚠️ **Timing** - CPU stalls for cache misses and uncached reads, and the time the RDP needs per command, are estimates (`cpu_vr4300/mod.rs`, `rdp/timing.rs`): Donkey Kong 64 divides by zero when a picture takes less than one video frame; n64-systemtest timing/cycle/CP0-hazard builds fail a few tests
 - ⚠️ **VI filters** - anti-alias/divot/dither filters and gamma are not applied at scanout
 - ⚠️ **Speed** - CPU and RSP use recompilers on x86-64/AArch64; the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 30 fps (measured December 22, 2026 on a 4-core cloud VM). FPU, vector unit and multiply/divide still go through the interpreter. On hosts that emulate below real time, the GUI drops the backlog and presents every frame
 
@@ -87,6 +87,9 @@ cargo run --release -p emu_n64 --example n64_headless -- rom.z64 600 out.ppm
 # N64_PC=50          print PC/VI/RSP state every 50 frames
 # N64_WAV=out.wav    record the audio output
 # N64_STATE=300,900  save, start a new machine and load before these frames
+# N64_STATE_OUT=300:a.json  write the state before that frame to a file
+# N64_STATE_IN=a.json       start from such a file
+# N64_PEEK=80744478  print these RDRAM words before each frame
 ```
 
 ## Development Priorities

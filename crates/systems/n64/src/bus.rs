@@ -39,6 +39,10 @@ enum PiTarget {
     IsViewer,
 }
 
+/// PClocks the CPU waits for RDRAM while the RDP draws: on average half of
+/// one full RDP transfer (128 bytes, about 24 RCP clocks).
+const RDP_MEMORY_WAIT: u32 = 18;
+
 /// CPU cycles between RCP catch-ups when the CPU does no I/O.
 pub const SYNC_BATCH: u32 = 32;
 
@@ -600,7 +604,9 @@ impl N64Bus {
     /// CPU cycles. Called after every CPU instruction.
     pub fn tick_rsp(&mut self, cycles: u32) {
         let units = cycles * 2;
-        self.rdp.cmd.tick(units);
+        if self.rdp.tick(units) {
+            self.mi.set_interrupt(super::mi::MI_INTR_DP);
+        }
         let mut host = RspBusHost {
             rdram: &mut self.rdram,
             mi: &mut self.mi,
@@ -611,9 +617,7 @@ impl N64Bus {
 
     /// Run queued DP commands (after a DPC write from the CPU).
     fn run_rdp(&mut self) {
-        if self.rdp.process_commands(&mut self.rdram, self.rsp.dmem()) {
-            self.mi.set_interrupt(super::mi::MI_INTR_DP);
-        }
+        self.rdp.process_commands(&mut self.rdram, self.rsp.dmem());
     }
 
     /// Scan out the current VI picture (640x480) from RDRAM.
@@ -1334,6 +1338,13 @@ impl emu_core::cpu_vr4300::Vr4300Bus for N64Bus {
     fn advance(&mut self, cycles: u32) {
         self.pending_cycles += cycles;
     }
+    fn memory_wait(&self) -> u32 {
+        if self.rdp.drawing() {
+            RDP_MEMORY_WAIT
+        } else {
+            0
+        }
+    }
     #[inline]
     fn io_counter(&self) -> u32 {
         self.io_count
@@ -1457,8 +1468,8 @@ impl RspHost for RspBusHost<'_> {
     }
 
     fn dpc_write(&mut self, reg: u32, val: u32, dmem: &[u8; 4096]) {
-        if self.rdp.write_register(reg << 2, val) && self.rdp.process_commands(self.rdram, dmem) {
-            self.mi.set_interrupt(crate::mi::MI_INTR_DP);
+        if self.rdp.write_register(reg << 2, val) {
+            self.rdp.process_commands(self.rdram, dmem);
         }
     }
 }

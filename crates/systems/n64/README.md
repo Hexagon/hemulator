@@ -34,7 +34,7 @@ The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completel
 - ⏳ **RDP edge cases** - see TODO.md: 1-cycle LOD_FRAC (taken from the 2-cycle path), unsupported TMEM load size combinations (hardware gives garbage), chroma key not applied
 - ⏳ **VI filters** - VI anti-alias/divot/dither filters and gamma are not applied at scanout
 - ✅ **Save System** - EEPROM, SRAM (32 and 96 KB), FlashRAM and Controller Pak (controller 1), stored per game by the GUI (`saves/<rom hash>/saveram.srm` and `controller_pak1.mpk`). The kind of chip shows in how the game uses it; only cartridges with a 16 Kbit EEPROM are listed (`cartridge.rs`), because games ask for the size. Homebrew ROMs can name it in the header
-- ⏳ **CPU timing** - cache miss penalties and uncached latency not cycle-counted
+- ⚠️ **Timing** - cache misses, uncached reads and RDP drawing take estimated, not measured, times
 
 ## Renderer Architecture
 
@@ -202,7 +202,7 @@ With 2+ workers the emulation thread waits for the RDP only ~2 % of the time; th
 See [User Manual](https://hemulator.56k.guru/user/systems/#n64-nintendo-64) for the complete list of user-facing limitations.
 
 **Main limitations preventing full game compatibility**:
-1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); RCP components are not cycle-accurate
+1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); memory stalls and RDP drawing times are estimates
 2. **Accessories** - only the Controller Pak; no Rumble Pak / Transfer Pak, and only controller 1 has a pak
 3. **Speed** - CPU and RSP recompilers still call the interpreter for FPU, vector unit and multiply/divide; Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 30 fps (the GUI then runs slower than real time but presents every frame)
 
