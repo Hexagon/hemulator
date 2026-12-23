@@ -274,7 +274,7 @@ mod tests {
         assert!(read_track(&[]).is_empty());
         assert!(read_track(&[0xFF; 100]).is_empty());
         assert!(read_track(&[0x55; 100]).is_empty());
-        let noise: Vec<u8> = (0..7000u32).map(|i| (i * i >> 5) as u8).collect();
+        let noise: Vec<u8> = (0..7000u32).map(|i| ((i * i) >> 5) as u8).collect();
         read_track(&noise);
     }
 }

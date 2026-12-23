@@ -33,7 +33,7 @@ impl EasyFlash {
 
     #[inline]
     fn location(&self, addr: u16) -> usize {
-        self.bank as usize * BANK_SIZE | addr as usize & (BANK_SIZE - 1)
+        (self.bank as usize * BANK_SIZE) | (addr as usize & (BANK_SIZE - 1))
     }
 }
 
@@ -141,7 +141,7 @@ impl Pagefox {
     fn write(&mut self, high: usize, addr: u16, val: u8) {
         if self.chip() == 2 {
             let bank = (self.register as usize >> 1 & 1) * 2 + high;
-            self.ram[bank * BANK_SIZE | addr as usize & (BANK_SIZE - 1)] = val;
+            self.ram[(bank * BANK_SIZE) | (addr as usize & (BANK_SIZE - 1))] = val;
         }
     }
 }

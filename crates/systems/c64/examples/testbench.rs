@@ -227,7 +227,9 @@ fn run(test: &Test, roms: &Roms, images: Option<&Path>) -> Outcome {
         system.mount(id, data).unwrap();
     }
     let uses_drive = test.options.iter().any(|o| o.starts_with("mount"))
-        || test.dir.to_string_lossy().contains("/drive");
+        || ["/drive", "/fuxxortest", "/autostart"]
+            .iter()
+            .any(|name| test.dir.to_string_lossy().contains(name));
     if !uses_drive {
         system.unmount("Drive").unwrap();
     }

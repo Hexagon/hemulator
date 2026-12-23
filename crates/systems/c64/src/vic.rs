@@ -681,7 +681,7 @@ impl Vic {
                 self.display = self.bad_line;
             }
             if self.display {
-                self.rc = self.rc + 1 & 7;
+                self.rc = (self.rc + 1) & 7;
             }
         }
     }
@@ -717,12 +717,12 @@ impl Vic {
             let sprite = &mut self.sprites[n as usize];
             sprite.data = sprite.data & 0xFF00FF | (data as u32) << 8;
             if sprite.dma {
-                sprite.mc = sprite.mc + 1 & 0x3F;
+                sprite.mc = (sprite.mc + 1) & 0x3F;
             }
         } else if (16..=55).contains(&self.cycle) {
             self.graphics_data = data;
             if self.display {
-                self.vc = self.vc + 1 & 0x3FF;
+                self.vc = (self.vc + 1) & 0x3FF;
                 self.vmli += 1;
             }
         }
@@ -804,7 +804,7 @@ impl Vic {
             if owner {
                 data = memory.read(sprite.address()) as u32;
             }
-            sprite.mc = sprite.mc + 1 & 0x3F;
+            sprite.mc = (sprite.mc + 1) & 0x3F;
         }
         sprite.data = if slot.pointer.is_some() {
             sprite.data & 0x00FFFF | data << 16

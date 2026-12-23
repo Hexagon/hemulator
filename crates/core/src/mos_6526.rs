@@ -261,10 +261,10 @@ impl TimeOfDay {
                     high = 0;
                     carry = true;
                 } else {
-                    high = high + 1 & 7;
+                    high = (high + 1) & 7;
                 }
             } else {
-                low = low + 1 & 0x0F;
+                low = (low + 1) & 0x0F;
             }
             *value = high << 4 | low;
             carry
@@ -272,7 +272,7 @@ impl TimeOfDay {
 
         let [tenths, seconds, minutes, hours] = &mut self.time;
         if *tenths != 9 {
-            *tenths = *tenths + 1 & 0x0F;
+            *tenths = (*tenths + 1) & 0x0F;
             return;
         }
         *tenths = 0;
@@ -290,13 +290,13 @@ impl TimeOfDay {
                     low = 1;
                     high = 0;
                 }
-                _ => low = low + 1 & 0x0F,
+                _ => low = (low + 1) & 0x0F,
             }
         } else if low == 9 {
             low = 0;
             high = 0x10;
         } else {
-            low = low + 1 & 0x0F;
+            low = (low + 1) & 0x0F;
         }
         *hours = pm | high | low;
     }
@@ -843,5 +843,98 @@ impl Mos6526 {
             }
             _ => self.timer_b.write_control(val, val & 0x60 == 0),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ticks(cia: &mut Mos6526, count: usize) {
+        for _ in 0..count {
+            cia.tick();
+        }
+    }
+
+    #[test]
+    fn timer_counts_and_interrupts() {
+        let mut cia = Mos6526::new(Revision::default());
+        cia.write(4, 10);
+        cia.write(5, 0);
+        cia.write(0x0D, 0x81);
+        cia.write(0x0E, 0x01);
+        let first = (1..100).find(|_| {
+            cia.tick();
+            cia.irq_line()
+        });
+        assert!((11..=15).contains(&first.unwrap()), "{first:?}");
+        assert_eq!(cia.read(0x0D) & 0x81, 0x81);
+        // It repeats every latch + 1 cycles
+        let period = (1..100).find(|_| {
+            cia.tick();
+            cia.irq_line()
+        });
+        assert_eq!(cia.read(0x0D) & 0x81, 0x81);
+        let next = (1..100).find(|_| {
+            cia.tick();
+            cia.irq_line()
+        });
+        assert_eq!((period, next), (Some(11), Some(11)));
+    }
+
+    #[test]
+    fn one_shot_timer_stops() {
+        let mut cia = Mos6526::new(Revision::default());
+        cia.write(6, 5);
+        cia.write(7, 0);
+        cia.write(0x0F, 0x19);
+        ticks(&mut cia, 20);
+        assert_eq!(cia.read(0x0F) & 1, 0);
+        assert_eq!((cia.read(6), cia.read(7)), (5, 0));
+        assert_eq!(cia.read(0x0D), 0x02); // flagged, but masked
+        assert!(!cia.irq_line());
+    }
+
+    #[test]
+    fn time_of_day_carries_and_latches() {
+        let mut cia = Mos6526::new(Revision::default());
+        cia.write(0x0E, 0x80); // 50 Hz
+        for (reg, val) in [(0x0B, 0x11), (0x0A, 0x59), (0x09, 0x59), (0x08, 0x09)] {
+            cia.write(reg, val);
+        }
+        // Reading the hours freezes the other registers until the tenths
+        for _ in 0..5 {
+            cia.tod_pulse();
+            ticks(&mut cia, 10);
+        }
+        assert_eq!(cia.read(0x0B), 0x92); // 12 PM
+        for _ in 0..50 {
+            cia.tod_pulse();
+            ticks(&mut cia, 10);
+        }
+        assert_eq!([cia.read(0x0A), cia.read(9), cia.read(8)], [0, 0, 0]);
+        assert_eq!(cia.read(9), 0x01);
+    }
+
+    #[test]
+    fn ports_combine_both_sides() {
+        let mut cia = Mos6526::new(Revision::default());
+        cia.write(2, 0x0F);
+        cia.write(0, 0x05);
+        cia.set_port_a(0xEF);
+        assert_eq!(cia.read(0), 0xE5);
+    }
+
+    #[test]
+    fn flag_pin_interrupts_on_its_falling_edge() {
+        let mut cia = Mos6526::new(Revision::default());
+        cia.write(0x0D, 0x90);
+        cia.set_flag(true);
+        ticks(&mut cia, 3);
+        assert!(!cia.irq_line());
+        cia.set_flag(false);
+        ticks(&mut cia, 3);
+        assert!(cia.irq_line());
+        assert_eq!(cia.read(0x0D), 0x90);
     }
 }

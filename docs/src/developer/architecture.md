@@ -52,7 +52,13 @@ Hemulator is built on a modular architecture that separates reusable emulation c
 **Audio Components**: Shared audio processing
 - APU channels (pulse, triangle, noise, DMC)
 - Envelopes and mixers
+- SID, POKEY
 - AudioChip trait
+
+**I/O Chips and Storage**: Used by several machines or ready for them
+- MOS 6522 VIA, 6526 CIA and 6532 RIOT
+- Commodore 1541 disk drive and its disk images
+- Cassette tapes (WAV, TAP)
 
 **Graphics**: Common graphics utilities
 - Renderer trait for software/hardware rendering

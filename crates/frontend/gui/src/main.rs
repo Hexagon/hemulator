@@ -2447,9 +2447,16 @@ fn create_disk_image(
             "tape.wav".to_string(),
             Ok(emu_core::cassette::Cassette::default().to_wav()),
         ),
+        NewDiskKind::Commodore => {
+            // The two characters tell disks apart, as with NEW in DOS
+            let id = [serial, serial >> 8].map(|n| b'A' + (n & 0xFF) as u8 % 26);
+            let disk = emu_core::commodore::disk::Disk::formatted("HEMULATOR", id);
+            ("disk.d64".to_string(), Ok(disk.to_bytes()))
+        }
     };
     let (kind_name, extension) = match request.kind {
         NewDiskKind::Cassette => ("Cassette tape", "wav"),
+        NewDiskKind::Commodore => ("Disk image", "d64"),
         _ => ("Disk image", "img"),
     };
     let image = match image {
@@ -5857,7 +5864,7 @@ fn main() {
                                 &sys,
                                 "C64",
                                 &mut rom_loaded,
-                                "Created new C64 system",
+                                "New C64: mount the KERNAL, BASIC and character ROM",
                                 &runtime_state,
                             );
                         }
@@ -8743,9 +8750,9 @@ fn main() {
                                 sys.get_current_renderer_name();
                             egui_app.property_pane.available_renderers =
                                 sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new C64 system".to_string());
+                            egui_app.status_bar.set_message(
+                                "New C64: mount the KERNAL, BASIC and character ROM".to_string(),
+                            );
                         }
                         "CHIP-8" => {
                             sys = EmulatorSystem::Chip8(Box::new(emu_chip8::Chip8System::new()));

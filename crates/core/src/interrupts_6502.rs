@@ -148,3 +148,127 @@ impl<M: InterruptBus> Cpu6502<M> {
         cycles + 7
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    const HANDLER: u16 = 0x3000;
+    const NMI_HANDLER: u16 = 0x4000;
+
+    /// RAM with interrupt lines and stalls at chosen cycles
+    struct Bus {
+        ram: Vec<u8>,
+        inputs: RefCell<InterruptInputs>,
+        cycle: Cell<u32>,
+        irq_from: u32,
+        nmi_from: u32,
+        /// Cycles in which RDY is low
+        stall: std::ops::Range<u32>,
+    }
+
+    impl Bus {
+        fn clock(&self, write: bool) {
+            let mut inputs = self.inputs.borrow_mut();
+            loop {
+                let cycle = self.cycle.get() + 1;
+                self.cycle.set(cycle);
+                let (nmi, irq) = (cycle >= self.nmi_from, cycle >= self.irq_from);
+                if write || !self.stall.contains(&cycle) {
+                    return inputs.cycle(nmi, irq);
+                }
+                inputs.stalled_cycle(nmi, irq);
+            }
+        }
+    }
+
+    impl Memory6502 for Bus {
+        const CYCLE_EXACT: bool = true;
+
+        fn read(&self, addr: u16) -> u8 {
+            let addr = self.inputs.borrow_mut().vector_address(addr);
+            self.clock(false);
+            self.ram[addr as usize]
+        }
+
+        fn write(&mut self, addr: u16, val: u8) {
+            self.clock(true);
+            self.ram[addr as usize] = val;
+        }
+
+        fn peek(&self, addr: u16) -> u8 {
+            self.ram[addr as usize]
+        }
+    }
+
+    impl InterruptBus for Bus {
+        fn interrupt_inputs(&mut self) -> &mut InterruptInputs {
+            self.inputs.get_mut()
+        }
+    }
+
+    /// Run a program from $0200 until a handler starts. Returns the address
+    /// that it returns to and the handler's.
+    fn interrupted(
+        program: &[u8],
+        irq_from: u32,
+        nmi_from: u32,
+        stall: std::ops::Range<u32>,
+    ) -> (u16, u16) {
+        let mut ram = vec![0xEA; 0x10000];
+        ram[0x200..][..program.len()].copy_from_slice(program);
+        for (vector, target) in [(0xFFFAusize, NMI_HANDLER), (0xFFFE, HANDLER)] {
+            ram[vector..vector + 2].copy_from_slice(&target.to_le_bytes());
+        }
+        let mut cpu = Cpu6502::new(Bus {
+            ram,
+            inputs: RefCell::default(),
+            cycle: Cell::new(0),
+            irq_from,
+            nmi_from,
+            stall,
+        });
+        cpu.pc = 0x200;
+        cpu.sp = 0xFF;
+        cpu.status = 0x20;
+        while cpu.pc < HANDLER {
+            cpu.step_with_interrupts();
+        }
+        let ram = &cpu.memory.ram;
+        (u16::from_le_bytes([ram[0x1FE], ram[0x1FF]]), cpu.pc)
+    }
+
+    const NEVER: u32 = u32::MAX;
+    const SEI: u8 = 0x78;
+    const CLI: u8 = 0x58;
+
+    #[test]
+    fn line_is_looked_at_before_the_last_cycle() {
+        // NOPs: cycles 1-2, 3-4, ...
+        assert_eq!(interrupted(&[], 3, NEVER, 0..0), (0x202, HANDLER));
+        assert_eq!(interrupted(&[], 4, NEVER, 0..0), (0x203, HANDLER));
+        assert_eq!(interrupted(&[], NEVER, 3, 0..0), (0x202, NMI_HANDLER));
+    }
+
+    #[test]
+    fn flag_changes_after_the_look() {
+        // SEI, CLI, NOP with the line active all the time
+        assert_eq!(interrupted(&[SEI, CLI], 2, NEVER, 0..0), (0x203, HANDLER));
+        // RDY holds up the last cycle of CLI: no other instruction runs
+        assert_eq!(interrupted(&[SEI, CLI], 2, NEVER, 4..6), (0x202, HANDLER));
+        // The line becomes active while RDY holds up SEI, which sets the flag
+        assert_eq!(interrupted(&[SEI, CLI], 3, NEVER, 2..5), (0x203, HANDLER));
+    }
+
+    #[test]
+    fn nmi_takes_over_an_irq() {
+        // The IRQ sequence is cycles 3-9
+        for nmi in 3..=6 {
+            assert_eq!(interrupted(&[], 1, nmi, 0..0).1, NMI_HANDLER, "{nmi}");
+        }
+        for nmi in 7..=9 {
+            assert_eq!(interrupted(&[], 1, nmi, 0..0).1, HANDLER, "{nmi}");
+        }
+    }
+}

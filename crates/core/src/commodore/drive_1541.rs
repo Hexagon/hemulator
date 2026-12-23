@@ -133,8 +133,8 @@ impl Mechanism {
         let recorded = self.disk.as_ref().map_or(0, |d| d.cells(self.head));
         // Without a recording the cells only keep the time
         let cells = if recorded > 0 { recorded } else { 50_000 };
-        if self.cells != 0 {
-            self.cell = (self.cell * cells / self.cells).min(cells - 1);
+        if let Some(cell) = (self.cell * cells).checked_div(self.cells) {
+            self.cell = cell.min(cells - 1);
         }
         self.cells = cells;
         self.cell_time = (REVOLUTION / cells as u64) as u32;

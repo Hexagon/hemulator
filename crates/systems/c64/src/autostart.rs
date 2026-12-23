@@ -116,4 +116,10 @@ fn load(hardware: &mut Hardware, start: u16, data: &[u8], is_basic: bool) {
         hardware.ram[pointer] = low;
         hardware.ram[pointer + 1] = high;
     }
+    // Programs load their other files from the device they came from: what
+    // LOAD"name",8,1 leaves in the status, the file number, the secondary
+    // address and the device
+    for (addr, value) in [(0x90, 0x40), (0xB8, 1), (0xB9, 1), (0xBA, 8)] {
+        hardware.ram[addr] = value;
+    }
 }

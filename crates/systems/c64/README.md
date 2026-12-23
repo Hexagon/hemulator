@@ -1,19 +1,49 @@
 # Commodore 64 Implementation
 
-The Commodore 64 (1982) is one of the best-selling home computers of all time, with an estimated
-17 million units sold. Its custom chips — the VIC-II for graphics, SID for audio, and dual CIAs
-for I/O — made it a powerhouse for games and demos.
+The Commodore 64 (1982) is one of the best-selling home computers of all time. All its chips are emulated
+in step with the clock cycle.
 
-## Hardware Overview
+## Current Status
 
-| Component | Details |
-|-----------|---------|
-| **CPU** | MOS 6510 (6502 + built-in I/O port) @ 0.985 MHz (PAL) / 1.023 MHz (NTSC) |
-| **Video** | MOS 6569 VIC-II (PAL) / MOS 6567 (NTSC) — 320×200, 16 colors |
-| **Audio** | MOS 6581 SID — 3 voices, ADSR, multimode filter |
-| **I/O** | 2× MOS 6526 CIA — Timers, keyboard, joystick, serial |
-| **RAM** | 64KB main + 1KB color RAM |
-| **ROM** | 8KB KERNAL + 8KB BASIC + 4KB character generator |
+✅ Functional: every part of the machine works, but no commercial games have been tested yet. It needs the
+KERNAL, BASIC and character ROMs, and for disks the ROM of the 1541. None of them are included.
+
+Verified with the automatic test programs of the VICE project
+(<https://svn.code.sf.net/p/vice-emu/code/testprogs>), whose expected results come from real machines:
+
+| Part | Passed | What fails |
+|------|--------|------------|
+| CPU | 115 of 115 | |
+| CIA | 184 of 188 | One serial port test, on both chips and both revisions |
+| VIC-II | 246 of 289 | Mostly mode changes within a character (`videomode`, `modesplit`); VSP memory corruption, a few sprite and register corner cases |
+| SID | 145 of 167 | Noise written back by combined waveforms |
+| General (Lorenz suite and others) | 324 of 324 | |
+| Interrupts, incl. during DMA | 40 of 40 | |
+| Cartridges and autostart (`C64/`) | 67 of 71 | EAPI flasher, one mixed Ultimax picture, `defaults` (needs the program loaded by name) |
+| 1541 | all but one of `drive/` | `inertia`: the drive head has no mass here |
+
+`cargo run --release -p emu_c64 --example testbench` runs them; see the comment at its top. A cartridge written for this
+repository, `test_roms/c64/test.crt`, is the smoke test in `cargo test`, and needs no ROMs.
+
+## Architecture
+
+| Part | Where | Notes |
+|------|-------|-------|
+| CPU, 6510 | `emu_core::cpu_6502`, `interrupts_6502` | `CYCLE_EXACT` memory: every bus cycle goes through the bus, and interrupts are sampled in it |
+| VIC-II | `vic.rs` | 6567, 6569, 8562, 8565; one step per cycle, eight pixels each |
+| SID | `emu_core::apu::mos_6581` | 6581 and 8580, reusable |
+| CIA | `emu_core::mos_6526` | 6526 and 8521, reusable |
+| Memory map | `memory.rs` | The PLA |
+| Bus | `hardware.rs` | The clock: a CPU access advances all chips by one cycle, or more while the VIC has the bus |
+| Cartridges | `cartridge/` | CRT files; banked ROMs, freezers, Final Cartridge III, EasyFlash, Pagefox |
+| Expansions | `expansion.rs` | REU with its DMA controller, GeoRAM |
+| Tape | `datasette.rs`, `emu_core::cassette` | TAP and WAV, playing and recording |
+| Disk drive | `emu_core::commodore` | 1541 with a 6502, two 6522 (`emu_core::mos_6522`) and a surface of flux changes (`gcr`, `disk`), reusable |
+| Keyboard, joysticks | `keyboard.rs` | Matrix with ghosting, keys by USB HID usage |
+| Automatic start | `autostart.rs`, `media.rs` | Types the commands, recognises ROMs and file kinds |
+| Debugger | `debugger.rs` | Disassembly, memory regions, registers |
+
+The drive has its own clock and runs when the computer looks at the serial bus, and at the end of every frame.
 
 ## Memory Map
 
@@ -32,9 +62,9 @@ $E000-$FFFF  KERNAL ROM / RAM (controlled by HIRAM bit)
 $D000-$D3FF  VIC-II registers (mirrored every 64 bytes)
 $D400-$D7FF  SID registers (mirrored every 32 bytes)
 $D800-$DBFF  Color RAM (1024 nybbles)
-$DC00-$DCFF  CIA 1 (keyboard matrix, joystick port 2, IRQ)
-$DD00-$DDFF  CIA 2 (VIC bank select, serial bus, joystick port 1, NMI)
-$DE00-$DFFF  I/O expansion area
+$DC00-$DCFF  CIA 1 (keyboard matrix, both joysticks, IRQ)
+$DD00-$DDFF  CIA 2 (VIC bank select, serial bus, user port, NMI)
+$DE00-$DFFF  Cartridges and memory expansions
 ```
 
 ### PLA Banking
@@ -45,96 +75,30 @@ The 6510 CPU's built-in I/O port at $0001 (bits 0–2) controls which ROM/IO reg
 |-------|-------|--------|-------|-------|-------|
 | 1 | 1 | 1 | BASIC ROM | I/O | KERNAL ROM |
 | 1 | 1 | 0 | BASIC ROM | Char ROM | KERNAL ROM |
-| 1 | 0 | x | RAM | I/O* | KERNAL ROM |
-| 0 | x | x | RAM | RAM | RAM |
+| 1 | 0 | 1 | RAM | I/O | KERNAL ROM |
+| 1 | 0 | 0 | RAM | Char ROM | KERNAL ROM |
+| 0 | 1 | 1 | RAM | I/O | RAM |
+| 0 | 1 | 0 | RAM | Char ROM | RAM |
+| 0 | 0 | x | RAM | RAM | RAM |
 
-## Implementation Status
+The cartridge lines GAME and EXROM change the map further; `memory.rs` has all 32 combinations.
 
-### ✅ Implemented
+## Files
 
-- **CPU**: MOS 6510 via `emu_core::cpu_6502` with I/O port banking
-- **VIC-II (MOS 6569 PAL)**:
-  - Standard character mode (40×25)
-  - Multicolor character mode
-  - Standard bitmap mode (320×200)
-  - Multicolor bitmap mode (160×200)
-  - Extended color mode (ECM)
-  - 8 hardware sprites with X/Y expansion and multicolor
-  - Raster interrupt generation
-  - Bad line detection and cycle stealing
-  - VIC bank selection via CIA2 PA
-  - Character ROM substitution in banks 0/2
-  - Smooth scrolling (XSCROLL/YSCROLL via $D011/$D016)
-  - Sprite-sprite and sprite-background collision detection ($D01E/$D01F)
-  - Sprite-to-background priority ($D01B)
-- **SID (MOS 6581)**:
-  - 3 independent voices with 16-bit frequency
-  - Waveforms: triangle, sawtooth, pulse (variable duty), noise
-  - Full ADSR envelope generator per voice
-  - Ring modulation (voice N with voice N-1)
-  - Hard synchronization
-  - 23-bit Galois LFSR noise generator
-  - Multimode filter (LP/BP/HP) via state-variable filter
-  - Master volume control
-  - Voice 3 oscillator/envelope readback registers
-  - 44.1 kHz stereo audio output
-- **CIA 6526 × 2**:
-  - 16-bit countdown timers A and B (one-shot / continuous)
-  - Timer B counting Timer A underflows
-  - 8×8 keyboard matrix scanning
-  - Joystick port reading
-  - Interrupt control/status register
-  - CIA1 → IRQ, CIA2 → NMI (edge-triggered)
-  - Time-of-Day clock registers
-  - Serial shift register
-- **Memory bus**:
-  - Full PLA banking via $0001 (LORAM/HIRAM/CHAREN)
-  - Write-through to underlying RAM
-  - Color RAM (4-bit nybbles at $D800)
-- **System features**:
-  - PRG file loading (2-byte load address header)
-  - Save states (CPU + I/O port state)
-  - Instruction tracing and breakpoints
-  - Debugger trait (`Debugger`) for GUI Inspector (disassembly, memory view, CPU state)
-  - Stub KERNAL/BASIC/CHAR ROMs for testing without real ROMs
+| Mount point | Files |
+|-------------|-------|
+| Program | `.prg`, `.p00`, `.t64` (first program) |
+| Disk | `.d64` (35 or 40 tracks, with or without error codes), `.g64` |
+| Tape | `.tap` (versions 0 to 2), `.wav` |
+| Cartridge | `.crt`, `.bin` (4, 8 or 16 KB from $8000) |
+| KERNAL, BASIC, Characters, Drive | ROM images. A 16 KB KERNAL holds BASIC as well |
 
-### 🚧 Not Yet Implemented
+Without a 1541 ROM, the first program of a disk is put into memory directly.
 
-- **SID filter accuracy**: Basic LP/BP/HP filter is implemented via a state-variable filter, but the MOS 6581 non-linearity and distortion are not modelled
-- **Border rendering**: 38/40 column and 24/25 row border modes not fully implemented
-- **Light pen**: Light pen registers return fixed values
-- **Datasette**: Cassette port not emulated
-- **Disk drive**: 1541 drive emulation not implemented (.d64 files)
-- **Cartridge formats**: .crt cartridge bank switching not implemented
-- **Real ROM loading**: Requires stub ROMs; real KERNAL/BASIC/CHAR ROMs can be loaded via mount points
-- **NTSC mode**: Only PAL timing implemented
+## Known Limitations
 
-## Architecture
-
-The C64 uses the reusable 6502 CPU from `emu_core` and implements system-specific chips:
-
-```
-emu_core::cpu_6502::Cpu6502<C64Bus>
-     │
-     └─→ C64Bus (Memory6502 trait)
-           ├─→ Vic (VIC-II, Rc<RefCell<>>)
-           ├─→ Sid (SID, Rc<RefCell<>>)
-           ├─→ Cia (CIA 1, Rc<RefCell<>>) → IRQ
-           ├─→ Cia (CIA 2, Rc<RefCell<>>) → NMI
-           ├─→ RAM [64KB]
-           ├─→ Color RAM [1KB]
-           └─→ ROM (KERNAL/BASIC/CHAR)
-```
-
-The SID, VIC-II, and CIA chips are C64-specific (not shared with other systems in this emulator)
-and are implemented directly in the system crate.
-
-## ROM Formats
-
-| Extension | Format | Description |
-|-----------|--------|-------------|
-| `.prg` | PRG | 2-byte load address + data |
-| `.crt` | CRT | Cartridge image (bank switching not yet supported) |
+See `TODO.md` for the list. In short: one disk drive, no mouse or paddles, no user port, some cartridge
+types missing.
 
 ## References
 
@@ -145,3 +109,6 @@ and are implemented directly in the system crate.
 - [MOS 6526 CIA datasheet](http://www.6502.org/documents/datasheets/mos/mos_6526_cia.pdf)
 - [The MOS 6567/6569 video controller (VIC-II) and its application in the Commodore 64 (Christian Bauer)](http://www.zimmers.net/cbmpics/cbm/c64/vic-ii.txt)
 - [The Commodore 64 PLA (Thomas 'skoe' Giesel)](https://skoe.de/docs/c64-dissected/pla/c64_pla_active_active.html)
+- [VICE test programs](https://sourceforge.net/p/vice-emu/code/HEAD/tree/testprogs/)
+- [CRT file format](https://vice-emu.sourceforge.io/vice_17.html)
+- [Inside Commodore DOS (Immers, Neufeld)](https://archive.org/details/Inside_Commodore_DOS_1985_Datamost)

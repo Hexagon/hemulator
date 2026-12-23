@@ -388,7 +388,7 @@ fn read_bank(rom: &[u8], bank: usize, addr: u16) -> u8 {
     }
     let banks = rom.len() / BANK_SIZE;
     let bank = if bank < banks { bank } else { bank % banks };
-    rom[bank * BANK_SIZE | addr as usize & (BANK_SIZE - 1)]
+    rom[(bank * BANK_SIZE) | (addr as usize & (BANK_SIZE - 1))]
 }
 
 fn put(target: &mut Vec<u8>, at: usize, data: &[u8]) {

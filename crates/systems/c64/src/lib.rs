@@ -7,7 +7,6 @@
 //! - **SID**: 6581 or 8580 sound ([`emu_core::apu::mos_6581`])
 //! - **CIA 1 and 2**: 6526 or 8521 ([`emu_core::mos_6526`])
 //! - **[`memory`]**: the PLA's memory map
-//!
 //! - **[`datasette`]**: tapes (TAP, WAV)
 //! - **1541 disk drive** with its own processor
 //!   ([`emu_core::commodore::drive_1541`])
@@ -511,14 +510,11 @@ impl System for C64System {
                 },
             ),
             C::lle("I/O, timers", "CIA 6526 x2"),
-            C::lle(
-                "Disk drive",
-                if hardware.drive.is_some() {
-                    "1541 (own 6502)"
-                } else {
-                    "1541 (ROM missing, only starts the first program)"
-                },
-            ),
+            match hardware.drive {
+                Some(_) => C::lle("Disk drive", "1541"),
+                None => C::hle("Disk drive", "1541")
+                    .with_note("ROM missing, only starts the first program of a disk"),
+            },
             C::firmware("KERNAL", "KERNAL ROM", !hardware.roms.kernal.is_empty()),
             C::firmware("BASIC", "BASIC ROM", !hardware.roms.basic.is_empty()),
         ])
@@ -716,3 +712,6 @@ impl System for C64System {
         self.cpu.memory.hardware().cycles
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -165,15 +165,19 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## Commodore 64
 
 ### Medium
-- [ ] **.d64 disk image support**: 1541 floppy drive emulation not implemented. Only .prg files can be loaded. — `crates/systems/c64/src/bus.rs`
+- [ ] **Commercial games not tested**: Verified with the VICE project's test programs only. — `crates/systems/c64/src`
+- [ ] **Mouse and paddles**: The SID reads its two potentiometers, but nothing sets them. — `crates/systems/c64/src/hardware.rs`
+- [ ] **More cartridge types**: Super Snapshot 5, GMOD2, Comal 80, Westermann, Rex, Final Cartridge I, KCS Power, Mach 5, MMC Replay and the clock port are missing. — `crates/systems/c64/src/cartridge/mod.rs`
 
 ### Low
-- [ ] **NTSC timing mode**: Only PAL timing (63 cycles/line × 312 lines) is implemented. NTSC (65 cycles/line × 263 lines) constants exist but are not selectable. — `crates/systems/c64/src/vic.rs`
-- [ ] **.crt cartridge bank switching**: CRT format files are detected but cartridge banking hardware is not emulated. — `crates/systems/c64/src/bus.rs`
-- [ ] **Border 38/40 column mode**: $D016 CSEL bit for 38-column border not applied. — `crates/systems/c64/src/vic.rs`
-- [ ] **Light pen**: Light pen registers return fixed values; actual pen input not supported. — `crates/systems/c64/src/vic.rs`
-- [ ] **Paddle inputs**: SID paddle registers ($D419/$D41A) return 0. — `crates/systems/c64/src/sid.rs`
-- [ ] **SID filter accuracy**: Basic state-variable filter implemented but not fully hardware-accurate (no MOS 6581 non-linearity / distortion model). — `crates/systems/c64/src/sid.rs`
+- [ ] **Mode changes within a character**: Changes of the graphics mode in $D011/$D016 differ from the real chip by a few pixels (VICII/videomode, modesplit). — `crates/systems/c64/src/vic.rs`
+- [ ] **VSP bug**: Memory is not corrupted as on some machines when a program scrolls with DMA delay (VICII/vsp-tester). — `crates/systems/c64/src/vic.rs`
+- [ ] **SID noise written back by combined waveforms**: Differs from the chips in some transitions (SID/wb_testsuite). — `crates/core/src/apu/mos_6581.rs`
+- [ ] **CIA serial port corner cases**: The interrupt flag is off by a cycle in one test (cia-sdr-icr test 2). — `crates/core/src/mos_6526.rs`
+- [ ] **Second drive, 1571 and 1581**: Only a 1541 as device 8. — `crates/core/src/commodore/drive_1541.rs`
+- [ ] **P64 and NIB images**: Only D64 and G64. — `crates/core/src/commodore/disk.rs`
+- [ ] **Head inertia of the 1541**: Steps take effect at once (drive/inertia). — `crates/core/src/commodore/drive_1541.rs`
+- [ ] **Typing by character**: Keys are mapped by position only. — `crates/systems/c64/src/keyboard.rs`
 
 ## PC
 

@@ -302,7 +302,7 @@ impl Board for Freezer {
 }
 
 fn write_location(size: usize, bank: usize, addr: u16) -> usize {
-    (bank * BANK_SIZE | addr as usize & (BANK_SIZE - 1)) & (size - 1)
+    ((bank * BANK_SIZE) | (addr as usize & (BANK_SIZE - 1))) & (size - 1)
 }
 
 /// The Final Cartridge III: 64 KB of ROM (256 KB in the "III+") and no RAM

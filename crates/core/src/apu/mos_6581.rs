@@ -1069,3 +1069,80 @@ impl Sid {
 fn soft_clip(x: f32) -> f32 {
     x / (1.0 + x.abs() * 0.15)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CLOCK: u32 = 985_248;
+
+    fn ticks(sid: &mut Sid, count: u32) {
+        for _ in 0..count {
+            sid.tick();
+        }
+    }
+
+    /// Cycles until ENV3 has a value
+    fn cycles_until(sid: &mut Sid, value: u8) -> u32 {
+        (1..2_000_000)
+            .find(|_| {
+                sid.tick();
+                sid.peek(0x1C) == value
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn envelope_has_the_times_of_the_data_sheet() {
+        for model in [Model::Mos6581, Model::Mos8580] {
+            let mut sid = Sid::new(model, CLOCK);
+            ticks(&mut sid, 50_000); // the envelopes power up at $AA
+            sid.write(0x13, 0x80); // attack 100 ms, decay 6 ms
+            sid.write(0x14, 0x80); // sustain level 8, release 6 ms
+            sid.write(0x12, 0x01);
+            let attack = cycles_until(&mut sid, 0xFF) as f32 / CLOCK as f32;
+            assert!((0.09..0.11).contains(&attack), "{attack} s");
+            cycles_until(&mut sid, 0x88);
+            ticks(&mut sid, 100_000);
+            assert_eq!(sid.peek(0x1C), 0x88);
+            sid.write(0x12, 0x00);
+            let release = cycles_until(&mut sid, 0) as f32 / CLOCK as f32;
+            assert!((0.004..0.008).contains(&release), "{release} s");
+        }
+    }
+
+    #[test]
+    fn oscillator_3_can_be_read() {
+        let mut sid = Sid::new(Model::Mos8580, CLOCK);
+        sid.write(0x0F, 0x10); // 4096 per cycle: the top byte moves every 16
+        sid.write(0x12, 0x20);
+        ticks(&mut sid, 100);
+        let start = sid.peek(0x1B);
+        ticks(&mut sid, 160);
+        assert_eq!(sid.peek(0x1B).wrapping_sub(start), 10);
+        // The test bit holds it at zero
+        sid.write(0x12, 0x28);
+        ticks(&mut sid, 10);
+        assert_eq!(sid.peek(0x1B), 0);
+    }
+
+    #[test]
+    fn filter_removes_what_it_should() {
+        let level = |mode: u8| {
+            let mut sid = Sid::new(Model::Mos8580, CLOCK);
+            sid.write(0x01, 0x80); // about 1.9 kHz
+            sid.write(0x06, 0xF0);
+            sid.write(0x04, 0x11);
+            sid.write(0x16, 0x04); // a low cutoff frequency
+            sid.write(0x17, 0x01);
+            sid.write(0x18, mode | 0x0F);
+            ticks(&mut sid, CLOCK / 5);
+            sid.take_samples(usize::MAX);
+            ticks(&mut sid, CLOCK / 10);
+            let samples = sid.take_samples(usize::MAX);
+            samples.iter().max().unwrap() - samples.iter().min().unwrap()
+        };
+        let (low_pass, high_pass) = (level(0x10), level(0x40));
+        assert!(low_pass * 5 < high_pass, "{low_pass}, {high_pass}");
+    }
+}
