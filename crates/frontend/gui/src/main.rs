@@ -10,6 +10,7 @@ pub mod input_mapper;
 pub mod rom_detect; // Made public so egui_ui can use rom_detect::SystemType (ROM type metadata for the UI)
 mod save_state;
 mod settings;
+mod storage;
 mod system_adapter;
 mod ui_render;
 pub mod video_processor;
@@ -24,7 +25,8 @@ use rom_detect::{
 };
 use save_state::GameSaves;
 use settings::Settings;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -43,6 +45,8 @@ struct RuntimeState {
     input_override: Option<settings::InputConfig>,
     /// How keyboard and controllers are connected to a C64
     c64_input: c64::InputConfig,
+    /// Files that could not be saved while running
+    failed_saves: HashSet<String>,
 }
 
 impl RuntimeState {
@@ -53,12 +57,19 @@ impl RuntimeState {
             current_mounts: HashMap::new(),
             input_override: None,
             c64_input: c64::InputConfig::default(),
+            failed_saves: HashSet::new(),
         }
     }
 
     #[allow(dead_code)]
     fn set_mount(&mut self, mount_id: String, path: String) {
+        self.failed_saves.remove(&path);
         self.current_mounts.insert(mount_id, path);
+    }
+
+    /// Forget the files of media that are no longer in the system.
+    fn drop_unmounted(&mut self, sys: &EmulatorSystem) {
+        self.current_mounts.retain(|id, _| sys.is_mounted(id));
     }
 
     #[allow(dead_code)]
@@ -1121,7 +1132,7 @@ impl EmulatorSystem {
     }
 
     /// Writable media the guest has modified since mount/last save
-    fn modified_media(&self, mount_id: &str) -> Option<&[u8]> {
+    fn modified_media(&self, mount_id: &str) -> Option<Cow<'_, [u8]>> {
         match self {
             EmulatorSystem::NES(sys) => sys.modified_media(mount_id),
             EmulatorSystem::GameBoy(sys) => sys.modified_media(mount_id),
@@ -1139,6 +1150,50 @@ impl EmulatorSystem {
             EmulatorSystem::Atari5200(sys) => sys.modified_media(mount_id),
             EmulatorSystem::MegaDrive(sys) => sys.modified_media(mount_id),
             EmulatorSystem::C64(sys) => sys.modified_media(mount_id),
+        }
+    }
+
+    /// Mount point for the save file of the game, if it can save
+    fn save_ram_mount(&self) -> Option<&'static str> {
+        match self {
+            EmulatorSystem::NES(sys) => sys.save_ram_mount(),
+            EmulatorSystem::GameBoy(sys) => sys.save_ram_mount(),
+            EmulatorSystem::GBA(sys) => sys.save_ram_mount(),
+            EmulatorSystem::Atari2600(sys) => sys.save_ram_mount(),
+            EmulatorSystem::PC(sys) => sys.save_ram_mount(),
+            EmulatorSystem::SNES(sys) => sys.save_ram_mount(),
+            EmulatorSystem::N64(sys) => sys.save_ram_mount(),
+            EmulatorSystem::SMS(sys) => sys.save_ram_mount(),
+            EmulatorSystem::Chip8(sys) => sys.save_ram_mount(),
+            EmulatorSystem::ColecoVision(sys) => sys.save_ram_mount(),
+            EmulatorSystem::SG1000(sys) => sys.save_ram_mount(),
+            EmulatorSystem::PS1(sys) => sys.save_ram_mount(),
+            EmulatorSystem::GameAndWatch(sys) => sys.save_ram_mount(),
+            EmulatorSystem::Atari5200(sys) => sys.save_ram_mount(),
+            EmulatorSystem::MegaDrive(sys) => sys.save_ram_mount(),
+            EmulatorSystem::C64(sys) => sys.save_ram_mount(),
+        }
+    }
+
+    /// Changed parts of the modified media, if the system knows them
+    fn modified_ranges(&self, mount_id: &str) -> Option<Vec<std::ops::Range<usize>>> {
+        match self {
+            EmulatorSystem::NES(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::GameBoy(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::GBA(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::Atari2600(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::PC(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::SNES(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::N64(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::SMS(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::Chip8(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::ColecoVision(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::SG1000(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::PS1(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::GameAndWatch(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::Atari5200(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::MegaDrive(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::C64(sys) => sys.modified_ranges(mount_id),
         }
     }
 
@@ -1650,6 +1705,53 @@ fn save_project(
         }
     }
     None
+}
+
+/// Insert the media of a project. Returns a message for each that is missing.
+fn mount_project_files(
+    project: &HemuProject,
+    project_dir: &Path,
+    pc_sys: &mut emu_pc::PcSystem,
+    runtime_state: &mut RuntimeState,
+) -> Vec<String> {
+    runtime_state.clear_mounts();
+    let mut problems = Vec::new();
+    for (mount_id, file) in &project.mounts {
+        let path = project_dir.join(file);
+        let mounted = fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|data| pc_sys.mount(mount_id, &data).map_err(|e| e.to_string()));
+        match mounted {
+            Ok(()) => runtime_state.set_mount(mount_id.clone(), path.to_string_lossy().into()),
+            Err(e) => problems.push(format!(
+                "{} not mounted: {} ({})",
+                mount_id,
+                path.display(),
+                e
+            )),
+        }
+    }
+    problems.sort();
+    for problem in &problems {
+        eprintln!("{problem}");
+    }
+    problems
+}
+
+fn report_project_loaded(egui_app: &mut EguiApp, path: &Path, problems: &[String]) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if problems.is_empty() {
+        egui_app
+            .status_bar
+            .set_message(format!("Project loaded: {name}"));
+        return;
+    }
+    for problem in problems {
+        egui_app.tab_manager.add_log(problem.clone());
+    }
+    egui_app
+        .status_bar
+        .set_warning(format!("{name}: {}", problems.join(". ")));
 }
 
 /// Save a screenshot to the screenshots directory
@@ -2546,7 +2648,6 @@ fn sync_n64_controller_pak(
     sys: &mut EmulatorSystem,
     rom_hash: Option<&str>,
     runtime_state: &mut RuntimeState,
-    last_flush: &mut Instant,
 ) -> Vec<String> {
     use emu_n64::CONTROLLER_PAK1_MOUNT as PAK;
     let mut log = Vec::new();
@@ -2599,11 +2700,6 @@ fn sync_n64_controller_pak(
         n64.set_controller_pak_tag(Some(hash.to_string()));
         runtime_state.set_mount(PAK.to_string(), path.to_string_lossy().into_owned());
         log.push(format!("Controller Pak: {}", path.display()));
-        *last_flush = Instant::now();
-    }
-    if last_flush.elapsed() >= N64_PAK_FLUSH_INTERVAL {
-        *last_flush = Instant::now();
-        log.extend(flush_disk_images(sys, runtime_state, Some(PAK)));
     }
     log
 }
@@ -2613,11 +2709,7 @@ fn sync_n64_controller_pak(
 /// card writes every [`N64_PAK_FLUSH_INTERVAL`] while running. Like a real
 /// card it is shared by all games. Writes are also saved by
 /// [`flush_disk_images`] on exit and before the system is replaced.
-fn sync_ps1_memory_card(
-    sys: &mut EmulatorSystem,
-    runtime_state: &mut RuntimeState,
-    last_flush: &mut Instant,
-) -> Vec<String> {
+fn sync_ps1_memory_card(sys: &mut EmulatorSystem, runtime_state: &mut RuntimeState) -> Vec<String> {
     const CARD: &str = "memcard1";
     let mut log = Vec::new();
     let EmulatorSystem::PS1(ps1) = sys else {
@@ -2653,13 +2745,6 @@ fn sync_ps1_memory_card(
         }
         runtime_state.set_mount(CARD.to_string(), path.to_string_lossy().into_owned());
         log.push(format!("Memory card 1: {}", path.display()));
-        *last_flush = Instant::now();
-    }
-    if last_flush.elapsed() >= N64_PAK_FLUSH_INTERVAL {
-        *last_flush = Instant::now();
-        for id in ["memcard1", "memcard2"] {
-            log.extend(flush_disk_images(sys, runtime_state, Some(id)));
-        }
     }
     log
 }
@@ -2672,19 +2757,15 @@ fn sync_save_ram(
     sys: &mut EmulatorSystem,
     rom_hash: Option<&str>,
     runtime_state: &mut RuntimeState,
-    last_flush: &mut Instant,
 ) -> Vec<String> {
     let mut log = Vec::new();
-    let (id, can_save) = match sys {
-        EmulatorSystem::MegaDrive(sys) => (emu_megadrive::SAVE_RAM, sys.can_save()),
-        EmulatorSystem::GameBoy(sys) => (emu_gb::SAVE_RAM, sys.can_save()),
-        EmulatorSystem::N64(sys) => (emu_n64::SAVE_RAM, sys.can_save()),
-        _ => return log,
+    let Some(id) = sys.save_ram_mount() else {
+        return log;
     };
     let Some(hash) = rom_hash else {
         return log;
     };
-    if can_save && !sys.is_mounted(id) {
+    if !sys.is_mounted(id) {
         let path = GameSaves::saves_dir().join(hash).join("saveram.srm");
         // No data leaves the RAM as it is.
         let loaded = match fs::read(&path) {
@@ -2708,17 +2789,9 @@ fn sync_save_ram(
                 let _ = sys.mount(id, &[]);
             }
         }
-        *last_flush = Instant::now();
-    }
-    if last_flush.elapsed() >= N64_PAK_FLUSH_INTERVAL {
-        *last_flush = Instant::now();
-        log.extend(flush_disk_images(sys, runtime_state, Some(id)));
     }
     log
 }
-
-/// How often a running game's Controller Pak / memory card writes are saved to disk.
-const N64_PAK_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 
 fn flush_disk_images(
     sys: &mut EmulatorSystem,
@@ -2727,38 +2800,102 @@ fn flush_disk_images(
 ) -> Vec<String> {
     let mut log = Vec::new();
     for mp in sys.mount_points() {
-        let id = mp.id.as_str();
-        if only.is_some_and(|o| o != id) {
+        if only.is_some_and(|o| o != mp.id) {
             continue;
         }
-        let (Some(image), Some(path)) = (sys.modified_media(id), runtime_state.get_mount(id))
-        else {
-            continue;
-        };
-        let path = Path::new(path);
-        let tmp = path.with_extension("hemu-tmp");
-        let written = path
-            .parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|_| fs::write(&tmp, image))
-            .and_then(|_| fs::rename(&tmp, path));
-        match written {
-            Ok(()) => {
-                log.push(format!("Saved {} to {}", mp.name, path.display()));
-                sys.mark_media_saved(id);
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&tmp);
-                log.push(format!(
-                    "Failed to save {} to {}: {}",
-                    mp.name,
-                    path.display(),
-                    e
-                ));
+        if let Some(path) = runtime_state.get_mount(&mp.id) {
+            if let Some(Ok(message) | Err(message)) = save_medium(sys, &mp, Path::new(path)) {
+                log.push(message);
             }
         }
     }
     log
+}
+
+/// Write one medium to its file if the guest has changed it.
+fn save_medium(
+    sys: &mut EmulatorSystem,
+    mount: &emu_core::MountPointInfo,
+    path: &Path,
+) -> Option<Result<String, String>> {
+    let image = sys.modified_media(&mount.id)?;
+    let written = match sys.modified_ranges(&mount.id) {
+        Some(ranges) => storage::write_ranges(path, &image, &ranges),
+        None => storage::write_atomic(path, &image),
+    };
+    Some(match written {
+        Ok(()) => {
+            sys.mark_media_saved(&mount.id);
+            Ok(format!("Saved {} to {}", mount.name, path.display()))
+        }
+        Err(e) => Err(format!(
+            "Failed to save {} to {}: {}",
+            mount.name,
+            path.display(),
+            e
+        )),
+    })
+}
+
+/// How often changed media are saved while a system runs
+const MEDIA_SAVE_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Save what the guest has written to disks, memory cards and battery RAM, so
+/// that it is not lost if the emulator does not exit normally. Returns new
+/// errors. A file that could not be written is tried again by
+/// [`flush_disk_images`] only.
+fn autosave_media(sys: &mut EmulatorSystem, runtime_state: &mut RuntimeState) -> Vec<String> {
+    let mut errors = Vec::new();
+    for mp in sys.mount_points() {
+        let Some(path) = runtime_state.get_mount(&mp.id).cloned() else {
+            continue;
+        };
+        if runtime_state.failed_saves.contains(&path) {
+            continue;
+        }
+        if let Some(Err(e)) = save_medium(sys, &mp, Path::new(&path)) {
+            errors.push(e);
+            runtime_state.failed_saves.insert(path);
+        }
+    }
+    errors
+}
+
+fn save_state_to_slot(
+    sys: &EmulatorSystem,
+    rom_hash: Option<&str>,
+    slot: u8,
+) -> Result<String, String> {
+    let hash = state_owner(sys, rom_hash)?;
+    let state = serde_json::to_vec(&sys.save_state()).map_err(|e| e.to_string())?;
+    // The file is read each time, so the other slots are always those of this game.
+    GameSaves::load_for_saving(hash)
+        .map_err(Into::into)
+        .and_then(|mut saves| saves.save_slot(slot, &state, hash))
+        .map_err(|e| format!("Error saving state: {e}"))?;
+    Ok(format!("Saved to slot {slot}"))
+}
+
+fn load_state_from_slot(
+    sys: &mut EmulatorSystem,
+    rom_hash: Option<&str>,
+    slot: u8,
+) -> Result<String, String> {
+    let hash = state_owner(sys, rom_hash)?;
+    let error = |e: &dyn std::fmt::Display| format!("Error loading state: {e}");
+    let saves = GameSaves::load(hash).map_err(|e| error(&e))?;
+    let data = saves.load_slot(slot, hash).map_err(|e| error(&e))?;
+    let state = serde_json::from_slice(&data).map_err(|e| error(&e))?;
+    sys.load_state(&state).map_err(|e| error(&e))?;
+    Ok(format!("Loaded from slot {slot}"))
+}
+
+/// Hash of the game whose save states can be used now
+fn state_owner<'a>(sys: &EmulatorSystem, rom_hash: Option<&'a str>) -> Result<&'a str, String> {
+    if !sys.supports_save_states() {
+        return Err("Save states are not supported for this system".to_string());
+    }
+    rom_hash.ok_or_else(|| "Load a game to use save states".to_string())
 }
 
 fn update_tab_mount_info(
@@ -3317,7 +3454,10 @@ fn main() {
     }
 
     // Load settings
-    let mut settings = Settings::load();
+    let (mut settings, config_problem) = Settings::load();
+    if let Some(problem) = &config_problem {
+        eprintln!("Warning: {problem}");
+    }
 
     // Save settings immediately to ensure config.json exists
     // (if it didn't exist, Settings::load() created defaults)
@@ -3915,32 +4055,23 @@ fn main() {
                         let project_dir = std::path::Path::new(p)
                             .parent()
                             .unwrap_or(std::path::Path::new("."));
-                        for (mount_id, relative_path) in &project.mounts {
-                            let full_path = project_dir.join(relative_path);
-                            match fs::read(&full_path) {
-                                Ok(data) => {
-                                    if let Err(e) = pc_sys.mount(mount_id, &data) {
-                                        eprintln!("Failed to mount {}: {}", mount_id, e);
-                                    } else {
-                                        runtime_state.set_mount(
-                                            mount_id.clone(),
-                                            full_path.to_string_lossy().to_string(),
-                                        );
-                                        println!("Mounted {}: {}", mount_id, relative_path);
-                                    }
-                                }
-                                Err(e) => {
-                                    eprintln!("Failed to read {}: {}", relative_path, e);
-                                }
-                            }
-                        }
+                        let problems = mount_project_files(
+                            &project,
+                            project_dir,
+                            &mut pc_sys,
+                            &mut runtime_state,
+                        );
 
                         // Update POST screen with mount status
                         pc_sys.update_post_screen();
 
                         sys = EmulatorSystem::PC(Box::new(pc_sys));
                         rom_loaded = true; // Allow POST screen to be displayed
-                        status_message = "PC virtual machine loaded".to_string();
+                        status_message = if problems.is_empty() {
+                            "PC virtual machine loaded".to_string()
+                        } else {
+                            problems.join(". ")
+                        };
                         println!("Switched to PC system");
 
                         // Load project-specific input override if it exists
@@ -4834,6 +4965,10 @@ fn main() {
     egui_app.status_bar.set_message(status_message.clone());
     // Initialize recent files menu
     egui_app.update_recent_files(settings.get_recent_files().to_vec());
+    if let Some(problem) = config_problem {
+        egui_app.tab_manager.add_log(problem.clone());
+        egui_app.status_bar.set_warning(problem);
+    }
 
     // Enable OpenGL rendering for N64 if the system is N64
     if let Some(renderer_name) = enable_n64_opengl_renderer(&mut sys, &egui_backend) {
@@ -4893,13 +5028,6 @@ fn main() {
     const SAMPLE_RATE: usize = audio_out::SAMPLE_RATE as usize;
     let mut audio_sample_remainder: f64 = 0.0;
 
-    // Load saves for current ROM if available
-    let mut _game_saves = if let Some(ref hash) = rom_hash {
-        GameSaves::load(hash)
-    } else {
-        GameSaves::default()
-    };
-
     // Store latest frame buffer for screenshots
     let mut latest_frame_buffer: Option<(Vec<u32>, usize, usize)> = None;
 
@@ -4946,8 +5074,7 @@ fn main() {
     // so cap it to ~30 Hz.
     const INSPECTOR_REFRESH_INTERVAL: Duration = Duration::from_millis(33);
     let mut last_inspector_refresh: Option<Instant> = None;
-    let mut last_pak_flush = Instant::now();
-    let mut last_save_flush = Instant::now();
+    let mut last_media_save = Instant::now();
 
     // Main event loop with egui
     loop {
@@ -4994,28 +5121,27 @@ fn main() {
         }
 
         // PS1: attach the shared memory card and persist card writes
-        for line in sync_ps1_memory_card(&mut sys, &mut runtime_state, &mut last_pak_flush) {
+        for line in sync_ps1_memory_card(&mut sys, &mut runtime_state) {
             egui_app.tab_manager.add_log(line);
         }
 
         // Attach the save file of a cartridge with a battery and persist its writes
-        for line in sync_save_ram(
-            &mut sys,
-            rom_hash.as_deref(),
-            &mut runtime_state,
-            &mut last_save_flush,
-        ) {
+        for line in sync_save_ram(&mut sys, rom_hash.as_deref(), &mut runtime_state) {
             egui_app.tab_manager.add_log(line);
         }
 
         // N64: attach the game's Controller Pak and persist pak writes
-        for line in sync_n64_controller_pak(
-            &mut sys,
-            rom_hash.as_deref(),
-            &mut runtime_state,
-            &mut last_pak_flush,
-        ) {
+        for line in sync_n64_controller_pak(&mut sys, rom_hash.as_deref(), &mut runtime_state) {
             egui_app.tab_manager.add_log(line);
+        }
+
+        // After the files of a new game are attached above
+        if last_media_save.elapsed() >= MEDIA_SAVE_INTERVAL {
+            last_media_save = Instant::now();
+            for error in autosave_media(&mut sys, &mut runtime_state) {
+                egui_app.tab_manager.add_log(error.clone());
+                egui_app.status_bar.set_error(error);
+            }
         }
 
         // Detect transition: ROM has just been loaded or unloaded this frame
@@ -5835,6 +5961,7 @@ fn main() {
                     | MenuAction::NewProjectAutoDetect
                     | MenuAction::OpenRecentFile(_)
                     | MenuAction::OpenProject
+                    | MenuAction::EjectCartridge
             ) {
                 for line in flush_disk_images(&mut sys, &runtime_state, None) {
                     egui_app.tab_manager.add_log(line);
@@ -5847,7 +5974,6 @@ fn main() {
                     rom_loaded = false;
                     rom_hash = None;
                     runtime_state.clear_mounts();
-                    _game_saves = GameSaves::default();
 
                     // Clear debug and inspector state when switching systems
                     egui_app.tab_manager.clear_debug_state();
@@ -6141,6 +6267,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::NES(Box::new(nes_sys));
                                             egui_app.property_pane.system_name = "NES".to_string();
                                             egui_app.property_pane.rendering_backend =
@@ -6167,10 +6294,6 @@ fn main() {
                                             );
                                             // Update resolution
                                             let _ = sys.resolution();
-                                            // Load save states for this ROM
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::GameBoy) => {
@@ -6183,6 +6306,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::GameBoy(Box::new(gb_sys));
                                             egui_app.property_pane.system_name =
                                                 "Game Boy".to_string();
@@ -6209,10 +6333,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("Game Boy ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            // Load save states for this ROM
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::GBA) => {
@@ -6225,6 +6345,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::GBA(Box::new(gba_sys));
                                             egui_app.property_pane.system_name = "GBA".to_string();
                                             egui_app.property_pane.rendering_backend =
@@ -6249,9 +6370,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("GBA ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::Atari2600) => {
@@ -6264,6 +6382,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::Atari2600(Box::new(a2600_sys));
                                             egui_app.property_pane.system_name =
                                                 "Atari 2600".to_string();
@@ -6290,10 +6409,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("Atari 2600 ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            // Load save states for this ROM
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::Atari5200) => {
@@ -6314,12 +6429,9 @@ fn main() {
                                             &bios_candidates,
                                             None,
                                         );
-                                        if let Some((bios_data, bios_path)) = bios_result {
-                                            if a5200_sys.mount("BIOS", &bios_data).is_ok() {
-                                                runtime_state
-                                                    .set_mount("BIOS".to_string(), bios_path);
-                                            }
-                                        }
+                                        let bios_path = bios_result.and_then(|(data, path)| {
+                                            a5200_sys.mount("BIOS", &data).is_ok().then_some(path)
+                                        });
 
                                         if let Err(e) = a5200_sys.mount("Cartridge", &data) {
                                             egui_app
@@ -6328,6 +6440,11 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
+                                            if let Some(bios_path) = bios_path {
+                                                runtime_state
+                                                    .set_mount("BIOS".to_string(), bios_path);
+                                            }
                                             sys = EmulatorSystem::Atari5200(Box::new(a5200_sys));
                                             egui_app.property_pane.system_name =
                                                 "Atari 5200".to_string();
@@ -6353,9 +6470,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("Atari 5200 ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::MegaDrive) => {
@@ -6368,6 +6482,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::MegaDrive(Box::new(md_sys));
                                             egui_app.property_pane.system_name =
                                                 "Mega Drive".to_string();
@@ -6393,9 +6508,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("Mega Drive ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::C64) => {
@@ -6408,9 +6520,8 @@ fn main() {
                                             Ok(loaded) => {
                                                 rom_hash = Some(GameSaves::rom_hash(&data));
                                                 sys = EmulatorSystem::C64(Box::new(loaded.system));
-                                                for id in ["Program", "Disk", "Tape", "Cartridge"] {
-                                                    runtime_state.current_mounts.remove(id);
-                                                }
+                                                // The ROMs of the machine stay.
+                                                runtime_state.drop_unmounted(&sys);
                                                 for (id, path) in loaded.mounts {
                                                     runtime_state.set_mount(id, path);
                                                 }
@@ -6432,9 +6543,6 @@ fn main() {
                                                     &loaded.message,
                                                     &runtime_state,
                                                 );
-                                                if let Some(ref hash) = rom_hash {
-                                                    _game_saves = GameSaves::load(hash);
-                                                }
                                             }
                                             Err(e) => {
                                                 egui_app
@@ -6455,6 +6563,7 @@ fn main() {
 
                                         if mount_id.is_empty() {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::PC(Box::new(pc_sys));
                                             egui_app.property_pane.system_name = "PC".to_string();
                                             egui_app.property_pane.rendering_backend =
@@ -6477,6 +6586,7 @@ fn main() {
                                             egui_app.status_bar.set_error(format!("Error: {}", e));
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::PC(Box::new(pc_sys));
                                             egui_app.property_pane.system_name = "PC".to_string();
                                             egui_app.property_pane.rendering_backend =
@@ -6509,6 +6619,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::SNES(Box::new(snes_sys));
                                             egui_app.property_pane.system_name = "SNES".to_string();
                                             egui_app.property_pane.rendering_backend =
@@ -6534,10 +6645,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("SNES ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            // Load save states for this ROM
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::N64) => {
@@ -6552,6 +6659,7 @@ fn main() {
                                                     rom_hash = None;
                                                 } else {
                                                     rom_loaded = true;
+                                                    runtime_state.clear_mounts();
                                                     sys = EmulatorSystem::N64(Box::new(n64_sys));
 
                                                     // Enable OpenGL renderer for N64
@@ -6598,10 +6706,6 @@ fn main() {
                                                         .status_bar
                                                         .set_message("N64 ROM loaded".to_string());
                                                     let _ = sys.resolution();
-                                                    // Load save states for this ROM
-                                                    if let Some(ref hash) = rom_hash {
-                                                        _game_saves = GameSaves::load(hash);
-                                                    }
                                                 }
                                             }
                                             Err(e) => {
@@ -6623,6 +6727,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::SMS(Box::new(sms_sys));
                                             egui_app.property_pane.system_name = "SMS".to_string();
                                             runtime_state.set_mount(
@@ -6639,10 +6744,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("SMS ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            // Load save states for this ROM
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::GameGear) => {
@@ -6655,6 +6756,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::SMS(Box::new(gg_sys));
                                             egui_app.property_pane.system_name =
                                                 "Game Gear".to_string();
@@ -6676,9 +6778,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("Game Gear ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::Chip8) => {
@@ -6691,6 +6790,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::Chip8(Box::new(chip8_sys));
                                             egui_app.property_pane.system_name =
                                                 "CHIP-8".to_string();
@@ -6711,10 +6811,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("CHIP-8 program loaded".to_string());
                                             let _ = sys.resolution();
-                                            // Load save states for this ROM
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::ColecoVision) => {
@@ -6729,6 +6825,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys =
                                                 EmulatorSystem::ColecoVision(Box::new(coleco_sys));
                                             egui_app.property_pane.system_name =
@@ -6752,9 +6849,6 @@ fn main() {
                                                     .to_string(),
                                             );
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(kind @ (SystemType::SG1000 | SystemType::SC3000)) => {
@@ -6769,6 +6863,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::SG1000(Box::new(sg1000_sys));
                                             egui_app.property_pane.system_name = name.to_string();
                                             runtime_state.set_mount(
@@ -6789,9 +6884,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message(format!("{} cartridge loaded", name));
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::PS1) => {
@@ -6801,6 +6893,7 @@ fn main() {
                                             &path_str,
                                             cli_args.bios_path.as_ref(),
                                         );
+                                        runtime_state.clear_mounts();
                                         if let Some(bios_path) = bios_path {
                                             runtime_state.set_mount("bios".to_string(), bios_path);
                                         }
@@ -6818,9 +6911,6 @@ fn main() {
                                         );
                                         egui_app.status_bar.set_message(ps1_status);
                                         let _ = sys.resolution();
-                                        if let Some(ref hash) = rom_hash {
-                                            _game_saves = GameSaves::load(hash);
-                                        }
                                     }
                                     Ok(SystemType::GameAndWatch) => {
                                         rom_hash = Some(GameSaves::rom_hash(&data));
@@ -6833,6 +6923,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::GameAndWatch(Box::new(gw_sys));
                                             egui_app.property_pane.system_name =
                                                 "Game & Watch".to_string();
@@ -6852,9 +6943,6 @@ fn main() {
                                                 "Game & Watch program loaded".to_string(),
                                             );
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Err(e) => {
@@ -6978,30 +7066,12 @@ fn main() {
                                     // Resolve paths relative to the .hemu file's directory
                                     let project_dir =
                                         path.parent().unwrap_or_else(|| std::path::Path::new("."));
-                                    for (mount_id, relative_path) in &project.mounts {
-                                        let full_path = project_dir.join(relative_path);
-                                        match fs::read(&full_path) {
-                                            Ok(data) => {
-                                                if let Err(e) = pc_sys.mount(mount_id, &data) {
-                                                    eprintln!(
-                                                        "Failed to mount {}: {}",
-                                                        mount_id, e
-                                                    );
-                                                } else {
-                                                    runtime_state.set_mount(
-                                                        mount_id.clone(),
-                                                        full_path.to_string_lossy().to_string(),
-                                                    );
-                                                }
-                                            }
-                                            Err(e) => {
-                                                eprintln!(
-                                                    "Failed to read {}: {}",
-                                                    relative_path, e
-                                                );
-                                            }
-                                        }
-                                    }
+                                    let problems = mount_project_files(
+                                        &project,
+                                        project_dir,
+                                        &mut pc_sys,
+                                        &mut runtime_state,
+                                    );
 
                                     // Update POST screen with mount status
                                     pc_sys.update_post_screen();
@@ -7024,10 +7094,7 @@ fn main() {
                                     egui_app
                                         .update_recent_files(settings.get_recent_files().to_vec());
 
-                                    egui_app.status_bar.set_message(format!(
-                                        "Project loaded: {}",
-                                        path.file_name().unwrap_or_default().to_string_lossy()
-                                    ));
+                                    report_project_loaded(&mut egui_app, &path, &problems);
                                 }
                             }
                             Err(e) => {
@@ -7089,6 +7156,7 @@ fn main() {
                                                 }
                                             }
 
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::NES(Box::new(nes_sys));
                                             egui_app.property_pane.system_name = "NES".to_string();
                                             egui_app.property_pane.rendering_backend =
@@ -7114,9 +7182,6 @@ fn main() {
                                                 "NES ROM loaded successfully".to_string(),
                                             );
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::GameBoy) => {
@@ -7129,6 +7194,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::GameBoy(Box::new(gb_sys));
                                             egui_app.property_pane.system_name =
                                                 "Game Boy".to_string();
@@ -7154,9 +7220,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("Game Boy ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::GBA) => {
@@ -7169,6 +7232,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::GBA(Box::new(gba_sys));
                                             egui_app.property_pane.system_name = "GBA".to_string();
                                             egui_app.property_pane.rendering_backend =
@@ -7193,9 +7257,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("GBA ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::Atari2600) => {
@@ -7208,6 +7269,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::Atari2600(Box::new(a2600_sys));
                                             egui_app.property_pane.system_name =
                                                 "Atari 2600".to_string();
@@ -7233,9 +7295,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("Atari 2600 ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::Atari5200) => {
@@ -7256,12 +7315,9 @@ fn main() {
                                             &bios_candidates,
                                             None,
                                         );
-                                        if let Some((bios_data, bios_path)) = bios_result {
-                                            if a5200_sys.mount("BIOS", &bios_data).is_ok() {
-                                                runtime_state
-                                                    .set_mount("BIOS".to_string(), bios_path);
-                                            }
-                                        }
+                                        let bios_path = bios_result.and_then(|(data, path)| {
+                                            a5200_sys.mount("BIOS", &data).is_ok().then_some(path)
+                                        });
 
                                         if let Err(e) = a5200_sys.mount("Cartridge", &data) {
                                             egui_app
@@ -7270,6 +7326,11 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
+                                            if let Some(bios_path) = bios_path {
+                                                runtime_state
+                                                    .set_mount("BIOS".to_string(), bios_path);
+                                            }
                                             sys = EmulatorSystem::Atari5200(Box::new(a5200_sys));
                                             egui_app.property_pane.system_name =
                                                 "Atari 5200".to_string();
@@ -7295,9 +7356,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("Atari 5200 ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::MegaDrive) => {
@@ -7310,6 +7368,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::MegaDrive(Box::new(md_sys));
                                             egui_app.property_pane.system_name =
                                                 "Mega Drive".to_string();
@@ -7335,9 +7394,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("Mega Drive ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::C64) => {
@@ -7350,9 +7406,8 @@ fn main() {
                                             Ok(loaded) => {
                                                 rom_hash = Some(GameSaves::rom_hash(&data));
                                                 sys = EmulatorSystem::C64(Box::new(loaded.system));
-                                                for id in ["Program", "Disk", "Tape", "Cartridge"] {
-                                                    runtime_state.current_mounts.remove(id);
-                                                }
+                                                // The ROMs of the machine stay.
+                                                runtime_state.drop_unmounted(&sys);
                                                 for (id, path) in loaded.mounts {
                                                     runtime_state.set_mount(id, path);
                                                 }
@@ -7374,9 +7429,6 @@ fn main() {
                                                     &loaded.message,
                                                     &runtime_state,
                                                 );
-                                                if let Some(ref hash) = rom_hash {
-                                                    _game_saves = GameSaves::load(hash);
-                                                }
                                             }
                                             Err(e) => {
                                                 egui_app
@@ -7397,6 +7449,7 @@ fn main() {
 
                                         if mount_id.is_empty() {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::PC(Box::new(pc_sys));
                                             egui_app.property_pane.system_name = "PC".to_string();
                                             egui_app.property_pane.rendering_backend =
@@ -7419,6 +7472,7 @@ fn main() {
                                             egui_app.status_bar.set_error(format!("Error: {}", e));
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::PC(Box::new(pc_sys));
                                             egui_app.property_pane.system_name = "PC".to_string();
                                             egui_app.property_pane.rendering_backend =
@@ -7451,6 +7505,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::SNES(Box::new(snes_sys));
                                             egui_app.property_pane.system_name = "SNES".to_string();
                                             egui_app.property_pane.rendering_backend =
@@ -7475,9 +7530,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("SNES ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::N64) => {
@@ -7493,6 +7545,7 @@ fn main() {
                                                     rom_hash = None;
                                                 } else {
                                                     rom_loaded = true;
+                                                    runtime_state.clear_mounts();
                                                     sys = EmulatorSystem::N64(Box::new(n64_sys));
                                                     egui_app.property_pane.system_name =
                                                         "N64".to_string();
@@ -7518,9 +7571,6 @@ fn main() {
                                                         .status_bar
                                                         .set_message("N64 ROM loaded".to_string());
                                                     let _ = sys.resolution();
-                                                    if let Some(ref hash) = rom_hash {
-                                                        _game_saves = GameSaves::load(hash);
-                                                    }
                                                 }
                                             }
                                             Err(e) => {
@@ -7541,6 +7591,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::SMS(Box::new(sms_sys));
                                             egui_app.property_pane.system_name = "SMS".to_string();
                                             egui_app.property_pane.rendering_backend =
@@ -7565,9 +7616,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("SMS ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::GameGear) => {
@@ -7580,6 +7628,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::SMS(Box::new(gg_sys));
                                             egui_app.property_pane.system_name =
                                                 "Game Gear".to_string();
@@ -7605,9 +7654,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("Game Gear ROM loaded".to_string());
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::Chip8) => {
@@ -7620,6 +7666,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::Chip8(Box::new(chip8_sys));
                                             egui_app.property_pane.system_name =
                                                 "CHIP-8".to_string();
@@ -7645,9 +7692,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message("CHIP-8 program loaded".to_string());
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::ColecoVision) => {
@@ -7662,6 +7706,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys =
                                                 EmulatorSystem::ColecoVision(Box::new(coleco_sys));
                                             egui_app.property_pane.system_name =
@@ -7689,9 +7734,6 @@ fn main() {
                                                     .to_string(),
                                             );
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(kind @ (SystemType::SG1000 | SystemType::SC3000)) => {
@@ -7706,6 +7748,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::SG1000(Box::new(sg1000_sys));
                                             egui_app.property_pane.system_name = name.to_string();
                                             egui_app.property_pane.rendering_backend =
@@ -7730,9 +7773,6 @@ fn main() {
                                                 .status_bar
                                                 .set_message(format!("{} cartridge loaded", name));
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Ok(SystemType::PS1) => {
@@ -7742,6 +7782,7 @@ fn main() {
                                             &file_path,
                                             cli_args.bios_path.as_ref(),
                                         );
+                                        runtime_state.clear_mounts();
                                         if let Some(bios_path) = bios_path {
                                             runtime_state.set_mount("bios".to_string(), bios_path);
                                         }
@@ -7763,9 +7804,6 @@ fn main() {
                                         );
                                         egui_app.status_bar.set_message(ps1_status);
                                         let _ = sys.resolution();
-                                        if let Some(ref hash) = rom_hash {
-                                            _game_saves = GameSaves::load(hash);
-                                        }
                                     }
                                     Ok(SystemType::GameAndWatch) => {
                                         rom_hash = Some(GameSaves::rom_hash(&data));
@@ -7778,6 +7816,7 @@ fn main() {
                                             rom_hash = None;
                                         } else {
                                             rom_loaded = true;
+                                            runtime_state.clear_mounts();
                                             sys = EmulatorSystem::GameAndWatch(Box::new(gw_sys));
                                             egui_app.property_pane.system_name =
                                                 "Game & Watch".to_string();
@@ -7803,9 +7842,6 @@ fn main() {
                                                 "Game & Watch program loaded".to_string(),
                                             );
                                             let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Err(e) => {
@@ -7880,83 +7916,21 @@ fn main() {
                     }
                 }
                 MenuAction::SaveState(slot) => {
-                    if rom_loaded {
-                        if let Some(ref hash) = rom_hash {
-                            if sys.supports_save_states() {
-                                let state = sys.save_state();
-                                let state_json = serde_json::to_string(&state).unwrap_or_default();
-                                if let Err(e) =
-                                    _game_saves.save_slot(slot, state_json.as_bytes(), hash)
-                                {
-                                    egui_app
-                                        .status_bar
-                                        .set_message(format!("Error saving state: {}", e));
-                                } else {
-                                    egui_app
-                                        .status_bar
-                                        .set_message(format!("Saved to slot {}", slot));
-                                    egui_app
-                                        .tab_manager
-                                        .add_log(format!("State saved to slot {}", slot));
-                                }
-                            } else {
-                                egui_app.status_bar.set_message(
-                                    "Save states not supported for this system".to_string(),
-                                );
-                            }
+                    match save_state_to_slot(&sys, rom_hash.as_deref(), slot) {
+                        Ok(message) => {
+                            egui_app.tab_manager.add_log(message.clone());
+                            egui_app.status_bar.set_message(message);
                         }
-                    } else {
-                        egui_app.status_bar.set_message("No ROM loaded".to_string());
+                        Err(e) => egui_app.status_bar.set_error(e),
                     }
                 }
                 MenuAction::LoadState(slot) => {
-                    if rom_loaded {
-                        if let Some(ref hash) = rom_hash {
-                            if sys.supports_save_states() {
-                                match _game_saves.load_slot(slot, hash) {
-                                    Ok(data) => {
-                                        if let Ok(state_str) = String::from_utf8(data) {
-                                            if let Ok(state) = serde_json::from_str(&state_str) {
-                                                if let Err(e) = sys.load_state(&state) {
-                                                    egui_app.status_bar.set_message(format!(
-                                                        "Error loading state: {}",
-                                                        e
-                                                    ));
-                                                } else {
-                                                    egui_app.status_bar.set_message(format!(
-                                                        "Loaded from slot {}",
-                                                        slot
-                                                    ));
-                                                    egui_app.tab_manager.add_log(format!(
-                                                        "State loaded from slot {}",
-                                                        slot
-                                                    ));
-                                                }
-                                            } else {
-                                                egui_app
-                                                    .status_bar
-                                                    .set_message("Invalid state data".to_string());
-                                            }
-                                        } else {
-                                            egui_app
-                                                .status_bar
-                                                .set_message("Invalid state encoding".to_string());
-                                        }
-                                    }
-                                    Err(e) => {
-                                        egui_app
-                                            .status_bar
-                                            .set_message(format!("Error loading state: {}", e));
-                                    }
-                                }
-                            } else {
-                                egui_app.status_bar.set_message(
-                                    "Save states not supported for this system".to_string(),
-                                );
-                            }
+                    match load_state_from_slot(&mut sys, rom_hash.as_deref(), slot) {
+                        Ok(message) => {
+                            egui_app.tab_manager.add_log(message.clone());
+                            egui_app.status_bar.set_message(message);
                         }
-                    } else {
-                        egui_app.status_bar.set_message("No ROM loaded".to_string());
+                        Err(e) => egui_app.status_bar.set_error(e),
                     }
                 }
                 MenuAction::SetSpeed(speed) => {
@@ -7976,7 +7950,7 @@ fn main() {
                                 .status_bar
                                 .set_message(format!("Error ejecting: {}", e));
                         } else {
-                            runtime_state.current_mounts.remove(&mp.id);
+                            runtime_state.drop_unmounted(&sys);
                             rom_hash = None;
                             egui_app
                                 .status_bar
@@ -8235,30 +8209,12 @@ fn main() {
                                     let project_dir = std::path::Path::new(&path_str)
                                         .parent()
                                         .unwrap_or(std::path::Path::new("."));
-                                    for (mount_id, relative_path) in &project.mounts {
-                                        let full_path = project_dir.join(relative_path);
-                                        match fs::read(&full_path) {
-                                            Ok(data) => {
-                                                if let Err(e) = pc_sys.mount(mount_id, &data) {
-                                                    eprintln!(
-                                                        "Failed to mount {}: {}",
-                                                        mount_id, e
-                                                    );
-                                                } else {
-                                                    runtime_state.set_mount(
-                                                        mount_id.clone(),
-                                                        full_path.to_string_lossy().to_string(),
-                                                    );
-                                                }
-                                            }
-                                            Err(e) => {
-                                                eprintln!(
-                                                    "Failed to read {}: {}",
-                                                    relative_path, e
-                                                );
-                                            }
-                                        }
-                                    }
+                                    let problems = mount_project_files(
+                                        &project,
+                                        project_dir,
+                                        &mut pc_sys,
+                                        &mut runtime_state,
+                                    );
 
                                     // Update POST screen with mount status
                                     pc_sys.update_post_screen();
@@ -8284,10 +8240,7 @@ fn main() {
                                     // Track current project path
                                     runtime_state.set_project_path(path.clone());
 
-                                    egui_app.status_bar.set_message(format!(
-                                        "Project loaded: {}",
-                                        path.file_name().unwrap_or_default().to_string_lossy()
-                                    ));
+                                    report_project_loaded(&mut egui_app, &path, &problems);
                                 }
                             }
                             Err(e) => {
@@ -8359,9 +8312,12 @@ fn main() {
                                             .set_message(format!("Error mounting: {}", e));
                                     } else {
                                         // The game's saves belong to its hash.
-                                        if mount_id.eq_ignore_ascii_case("cartridge") {
+                                        if ["cartridge", "program", "disc"]
+                                            .contains(&mount_id.to_lowercase().as_str())
+                                        {
                                             rom_hash = Some(GameSaves::rom_hash(&data));
                                         }
+                                        runtime_state.drop_unmounted(&sys);
                                         let path_str = path.to_string_lossy().to_string();
                                         runtime_state.set_mount(mount_id.clone(), path_str.clone());
                                         egui_app.status_bar.set_message(format!(
@@ -8400,6 +8356,7 @@ fn main() {
                             .set_message(format!("Error ejecting: {}", e));
                     } else {
                         runtime_state.current_mounts.remove(&mount_id);
+                        runtime_state.drop_unmounted(&sys);
                         egui_app.status_bar.set_message("Ejected".to_string());
                         egui_app
                             .tab_manager
@@ -9610,6 +9567,72 @@ mod disk_flush_tests {
         assert!(flush_disk_images(&mut sys, &state, None).is_empty());
         assert_eq!(fs::read(&path).unwrap(), original);
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Boots a disk whose boot sector writes "SAVED" to the second sector.
+    #[test]
+    fn autosave_writes_what_the_guest_changed() {
+        #[rustfmt::skip]
+        let code = [
+            0x31, 0xC0, 0x8E, 0xC0,       // ES = 0
+            0xBB, 0x20, 0x7C,             // BX = text
+            0xB8, 0x01, 0x03,             // write one sector
+            0xB9, 0x02, 0x00, 0x31, 0xD2, // C/H/S 0/0/2 on A:
+            0xCD, 0x13, 0xEB, 0xFE,
+        ];
+        let mut image = vec![0u8; 1_474_560];
+        image[..code.len()].copy_from_slice(&code);
+        image[0x20..0x25].copy_from_slice(b"SAVED");
+        image[510..512].copy_from_slice(&[0x55, 0xAA]);
+
+        let dir = storage::test_dir("autosave");
+        let path = dir.join("a.img");
+        fs::write(&path, &image).unwrap();
+        let mut sys = EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new()));
+        let mut state = RuntimeState::new();
+        sys.mount("FloppyA", &image).unwrap();
+        state.set_mount("FloppyA".into(), path.to_string_lossy().into_owned());
+        for _ in 0..600 {
+            sys.step_frame().unwrap();
+            if sys.modified_media("FloppyA").is_some() {
+                break;
+            }
+        }
+        assert_eq!(
+            sys.modified_ranges("FloppyA").unwrap().first(),
+            Some(&(0..0x1_0000))
+        );
+
+        // A file that cannot be written gives one message, not one every time.
+        state.set_mount("FloppyA".into(), dir.to_string_lossy().into_owned());
+        assert_eq!(autosave_media(&mut sys, &mut state).len(), 1);
+        assert!(autosave_media(&mut sys, &mut state).is_empty());
+
+        state.set_mount("FloppyA".into(), path.to_string_lossy().into_owned());
+        assert!(autosave_media(&mut sys, &mut state).is_empty());
+        assert_eq!(&fs::read(&path).unwrap()[512..517], b"SAVED");
+        assert!(sys.modified_media("FloppyA").is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn opening_a_project_forgets_the_media_of_the_last_one() {
+        let dir = storage::test_dir("project");
+        fs::write(dir.join("b.img"), vec![0u8; 1_474_560]).unwrap();
+        let mut project = HemuProject::new("pc".into());
+        project.set_mount("FloppyB".into(), "b.img".into());
+        project.set_mount("HardDrive".into(), "missing.img".into());
+
+        let mut pc = emu_pc::PcSystem::new();
+        let mut state = RuntimeState::new();
+        state.set_mount("FloppyA".into(), "other project.img".into());
+        state.set_mount("HardDrive".into(), "other disk.img".into());
+        let problems = mount_project_files(&project, &dir, &mut pc, &mut state);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains("missing.img"));
+        assert_eq!(state.current_mounts.len(), 1);
+        assert!(state.get_mount("FloppyB").is_some());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -6,10 +6,12 @@ use crate::vdp::Vdp;
 use emu_core::cpu_z80::{CpuZ80, MemoryZ80};
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::media::SaveFile;
 use emu_core::renderer::Renderer;
 use emu_core::types::Frame;
 use emu_core::{MountPointInfo, System};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 use thiserror::Error;
@@ -19,6 +21,8 @@ use thiserror::Error;
 pub enum SmsError {
     #[error("Invalid mount point")]
     InvalidMountPoint,
+    #[error("No cartridge")]
+    NoCartridge,
 }
 
 /// Data for the tile viewer tab (SMS)
@@ -34,8 +38,12 @@ pub struct TileViewerData {
     pub registers: Vec<u8>,
 }
 
+/// Mount point of the save file of a cartridge with a battery
+pub const SAVE_RAM: &str = "SaveRam";
+
 /// Sega Master System emulator
 pub struct SmsSystem {
+    save_file: SaveFile,
     // CPU
     pub(crate) cpu: CpuZ80<SmsMemory>,
 
@@ -89,6 +97,7 @@ impl SmsSystem {
             timing_mode: emu_core::apu::TimingMode::Ntsc,
             cartridge_loaded: false,
             bios_loaded: false,
+            save_file: SaveFile::default(),
             is_game_gear: false,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
@@ -113,6 +122,7 @@ impl SmsSystem {
             timing_mode: emu_core::apu::TimingMode::Ntsc, // GG is always NTSC
             cartridge_loaded: false,
             bios_loaded: false,
+            save_file: SaveFile::default(),
             is_game_gear: true,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
@@ -422,6 +432,12 @@ impl System for SmsSystem {
                 extensions: cart_extensions,
                 required: true,
             },
+            MountPointInfo {
+                id: SAVE_RAM.to_string(),
+                name: "Save RAM".to_string(),
+                extensions: vec!["sav".to_string(), "srm".to_string()],
+                required: false,
+            },
         ]
     }
 
@@ -444,6 +460,17 @@ impl System for SmsSystem {
             "cartridge" => {
                 self.load_rom(data.to_vec());
                 self.cartridge_loaded = true;
+                self.save_file.detach();
+                Ok(())
+            }
+            SAVE_RAM if !self.cartridge_loaded => Err(SmsError::NoCartridge),
+            SAVE_RAM => {
+                // The RAM takes part once it has something in it.
+                if data.is_empty() {
+                    self.save_file.attach(&mut [], &[]);
+                } else {
+                    self.save_file.attach(self.cpu.memory.cart_ram_mut(), data);
+                }
                 Ok(())
             }
             _ => Err(SmsError::InvalidMountPoint),
@@ -465,6 +492,11 @@ impl System for SmsSystem {
             "cartridge" => {
                 self.load_rom(vec![0; 0x8000]);
                 self.cartridge_loaded = false;
+                self.save_file.detach();
+                Ok(())
+            }
+            SAVE_RAM => {
+                self.save_file.detach();
                 Ok(())
             }
             _ => Err(SmsError::InvalidMountPoint),
@@ -475,7 +507,27 @@ impl System for SmsSystem {
         match mount_point_id {
             "bios" => self.bios_loaded,
             "cartridge" => self.cartridge_loaded,
+            SAVE_RAM => self.save_file.is_attached(),
             _ => false,
+        }
+    }
+
+    /// The header does not tell which cartridges have a battery, so any may save.
+    /// Nothing is written unless the game uses the RAM.
+    fn save_ram_mount(&self) -> Option<&'static str> {
+        self.cartridge_loaded.then_some(SAVE_RAM)
+    }
+
+    fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
+        let ram = self.cpu.memory.cart_ram();
+        let outdated =
+            mount_point_id == SAVE_RAM && !ram.is_empty() && self.save_file.is_outdated(ram);
+        outdated.then_some(Cow::Borrowed(ram))
+    }
+
+    fn mark_media_saved(&mut self, mount_point_id: &str) {
+        if mount_point_id == SAVE_RAM {
+            self.save_file.mark_saved(self.cpu.memory.cart_ram());
         }
     }
 
@@ -552,13 +604,41 @@ impl SmsSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cartridge_ram_is_saved() {
+        use emu_core::cpu_z80::MemoryZ80;
+        let machine = || {
+            let mut sys = SmsSystem::new();
+            sys.mount("cartridge", &[0; 0x20000]).unwrap();
+            sys
+        };
+        let write = |sys: &mut SmsSystem, val| {
+            sys.cpu.memory.write(0xFFFC, 0x08);
+            sys.cpu.memory.write(0x8123, val);
+        };
+        emu_core::state_check::check_save_file(machine, write).unwrap();
+
+        // A state from before the game used the RAM can still be loaded.
+        let mut sys = machine();
+        let state = sys.save_state();
+        write(&mut sys, 1);
+        sys.load_state(&state).unwrap();
+
+        // Another game does not get the RAM of the last one.
+        write(&mut sys, 1);
+        sys.mount("cartridge", &[0; 0x20000]).unwrap();
+        assert!(sys.cpu.memory.cart_ram().is_empty());
+    }
     use emu_core::cpu_z80::MemoryZ80;
 
     #[test]
     fn test_system_creation() {
         let system = SmsSystem::new();
         let mount_points = system.mount_points();
-        assert_eq!(mount_points.len(), 2);
+        assert_eq!(mount_points.len(), 3);
+        assert_eq!(mount_points[2].id, SAVE_RAM);
+        assert!(!mount_points[2].required);
         assert_eq!(mount_points[0].name, "BIOS ROM");
         assert!(!mount_points[0].required);
         assert_eq!(mount_points[1].name, "Cartridge");

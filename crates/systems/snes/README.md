@@ -41,7 +41,7 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
   - ExHiROM: Extended HiROM for larger ROMs (up to 8MB, e.g., Tales of Phantasia)
   - Header detection via map mode bytes ($20/$30=LoROM, $21/$31=HiROM, $25/$35=ExHiROM)
   - SMC header detection and removal
-  - SRAM support for all mapping modes
+  - SRAM support for all mapping modes, kept by a battery as the `SaveRam` mount point (also the RAM of Super FX and SA-1)
   - Reference: [ROM File Formats](https://snes.nesdev.org/wiki/ROM_file_formats)
 
 #### PPU (Picture Processing Unit)
@@ -357,7 +357,7 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
   - Verified: all 31 krom GSU instruction tests pixel-exact; the GSU RAM output of
     all 27 krom plot/line/polygon demos matches the reference images
   - **Known limitations**: GSU does not stall when the CPU holds the bus (RON/RAN = 0);
-    game pak RAM is not persisted as a battery save; not yet run with commercial games
+    not yet run with commercial games
   - Reference: [fullsnes GSU](https://problemkaputt.de/fullsnes.htm#snescartgsun), [SuperFX](https://snes.nesdev.org/wiki/Super_FX)
 
 - ❌ **Not Yet Implemented**

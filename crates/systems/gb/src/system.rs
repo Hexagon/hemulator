@@ -10,6 +10,7 @@ use emu_core::types::Frame;
 use emu_core::{MountPointInfo, System};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 
 /// Mount points
 const CARTRIDGE: &str = "Cartridge";
@@ -452,11 +453,16 @@ impl System for GbSystem {
         }
     }
 
-    fn modified_media(&self, mount_point_id: &str) -> Option<&[u8]> {
+    fn save_ram_mount(&self) -> Option<&'static str> {
+        self.can_save().then_some(SAVE_RAM)
+    }
+
+    fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
         let cartridge = self.cartridge()?;
         (mount_point_id == SAVE_RAM)
             .then(|| cartridge.modified_save())
             .flatten()
+            .map(Cow::Borrowed)
     }
 
     fn mark_media_saved(&mut self, mount_point_id: &str) {

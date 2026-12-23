@@ -299,6 +299,10 @@ impl Flash {
         &self.data
     }
 
+    pub fn data_mut(&mut self) -> &mut [u8] {
+        &mut self.data
+    }
+
     /// Load Flash data from a save state
     pub fn load_data(&mut self, data: &[u8]) {
         let len = data.len().min(self.data.len());

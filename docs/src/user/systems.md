@@ -84,6 +84,7 @@ The emulator supports the following NES mappers:
 **Features**:
 - Full PPU (video) and APU (audio) emulation
 - Save states (**State** menu)
+- Battery saves for cartridges whose header has the battery flag, kept in `saves/<rom_hash>/saveram.srm`
 - NTSC and PAL timing modes (auto-detected)
 - Controller support with customizable key mappings
 
@@ -259,6 +260,7 @@ For more technical information, see [crates/systems/chip8/README.md](https://git
   - Layer compositing with priority system
   - Window system (WIN0, WIN1, OBJ window)
   - Color effects (alpha blending, brightness increase/decrease)
+- **Battery saves**: EEPROM, SRAM and Flash, kept in `saves/<rom_hash>/saveram.srm`
 - **Cartridge Identification**: Full ROM header parsing
   - Game title, game code, maker code with publisher lookup
   - Region detection (Japan, USA, Europe, etc.)
@@ -318,6 +320,7 @@ For detailed technical information, see [crates/systems/gba/README.md](https://g
   - ROM banking for cartridges >48KB
   - 8KB work RAM (mirrored in upper address space)
   - Banking registers at 0xFFFC-0xFFFE
+  - Cartridge RAM, kept in `saves/<rom_hash>/saveram.srm`
   - I/O port mapping (VDP, PSG, controllers)
 - **Controller Support**: 2 controller ports
   - I/O ports: 0xDC (port A/B), 0xDD (port B/misc)
@@ -522,7 +525,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
   - Audio output working — games play sound!
 - ✅ **Cartridge Support**:
   - LoROM, HiROM, and ExHiROM auto-detection
-  - SRAM save support
+  - Battery saves (also Super FX and SA-1 boards), kept in `saves/<rom_hash>/saveram.srm`
   - Enhancement chips: DSP-1 (partial), Super FX (Mario Chip 1, GSU-1, GSU-2: complete, cycle-driven, with instruction cache, pixel caches and IRQ)
 - ✅ **Controller** - Full 12-button support with auto-joypad read
 - ✅ **Save States** - through the **State** menu
@@ -531,7 +534,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 - **Audio**: S-DSP reworked to be clock-accurate (December 2026); verified with test ROMs, not yet broadly with commercial games
 - **Enhancement Chips**: 
   - DSP-1 partially implemented (missing some math operations)
-  - Super FX complete and verified with krom's GSU tests, but not yet run with commercial games (Star Fox, Yoshi's Island, Doom); the GSU does not stall when the CPU holds the bus, and game pak RAM is not saved as a battery save
+  - Super FX complete and verified with krom's GSU tests, but not yet run with commercial games (Star Fox, Yoshi's Island, Doom); the GSU does not stall when the CPU holds the bus
   - SA-1, S-DD1, CX4, and others not yet implemented
 - **Forced blank via HDMA**: scanlines are not output black and VRAM DMA under such a table loses writes
 - **Graphics Edge Cases**:
@@ -727,7 +730,7 @@ For more technical information, see [crates/systems/ps1/](https://github.com/Hex
 - **Disk controller** with INT 13h support (fully implemented)
   - Floppy geometry from the boot sector: 360 KB, 720 KB, 1.2 MB, 1.44 MB and 2.88 MB
   - Hard drive geometry from the image (boot sector or partition table); new disks up to 2 GB
-  - Guest writes are saved back to the image file on eject, remount, system/project switch and exit
+  - Guest writes are saved to the image file within 2 seconds, and on eject, remount, system/project switch and exit
   - Diskette change line (INT 13h AH=15h/16h), so DOS notices swapped floppies
   - LBA (Logical Block Address) calculation
   - Read/write operations to disk images (fully functional)
@@ -1067,7 +1070,7 @@ Points. Cartridges for the Ultimax memory map run without ROMs.
 | Files | Kind | Start |
 |-------|------|-------|
 | `.prg`, `.p00`, `.t64` | Program | Loaded and run |
-| `.d64`, `.g64` | Disk for the 1541 | `LOAD"*",8,1` and `RUN` are typed. Changes are written back to the file |
+| `.d64`, `.g64` | Disk for the 1541 | `LOAD"*",8,1` and `RUN` are typed. Changes are written to the file within 2 seconds |
 | `.tap`, `.wav` | Tape | `LOAD` and `RUN` are typed. Programs can also be saved on a tape |
 | `.crt`, `.bin` | Cartridge | At power on |
 

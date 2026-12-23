@@ -48,6 +48,7 @@ use emu_core::types::Frame;
 use emu_core::{MountPointInfo, System};
 use serde::Deserialize;
 use serde_json::Value;
+use std::borrow::Cow;
 use thiserror::Error;
 
 pub use bus::Ps1Bus;
@@ -622,7 +623,7 @@ impl System for Ps1System {
         }
     }
 
-    fn modified_media(&self, mount_point_id: &str) -> Option<&[u8]> {
+    fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
         let slot = match mount_point_id {
             "memcard1" => 0,
             "memcard2" => 1,
@@ -630,7 +631,7 @@ impl System for Ps1System {
         };
         self.memory_card(slot)
             .filter(|c| c.dirty)
-            .map(|c| c.image())
+            .map(|c| Cow::Borrowed(c.image()))
     }
 
     fn mark_media_saved(&mut self, mount_point_id: &str) {

@@ -1,6 +1,6 @@
 ---
 title: "Save States"
-seo_title: "Save States"
+seo_title: "Save States and Game Saves"
 description: "How to save and load states in Hemulator, which systems support it, and where the files are stored."
 parent: "User Manual"
 nav_order: 4
@@ -31,10 +31,26 @@ Save states are stored in `saves/<rom_hash>/states.json`:
   - Disk state is preserved in the disk image files themselves (as in a real PC)
   - This approach matches how real PCs work - state persists on disks, not in memory snapshots
 
+If `states.json` cannot be read, the next save starts a new file and the old one is kept as `states.json.broken`.
+
+### Game Saves and Disks
+
+What a game saves by itself is kept without save states, as on the real machine:
+
+| System | Kept in |
+|--------|---------|
+| NES, SNES, GBA, SMS/Game Gear, Game Boy, Mega Drive, N64 | `saves/<rom_hash>/saveram.srm`, for cartridges that can save. Another file (`.sav`, `.srm`) can be mounted as **Save RAM** |
+| N64 Controller Pak | `saves/<rom_hash>/controller_pak1.mpk` |
+| PS1 memory card | `saves/ps1/memcard1.mcr`, shared by all games |
+| PC and C64 disks | The mounted image file itself |
+
+Changes are written within 2 seconds, and when you eject the medium, open something else or exit. If a file cannot be written, the status bar says so.
+
 Example structure:
 ```
 saves/
   ├── a1b2c3d4.../  (ROM hash)
+  │   ├── saveram.srm
   │   └── states.json
   └── e5f6g7h8.../
       └── states.json

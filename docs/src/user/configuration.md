@@ -179,6 +179,8 @@ When you use **File → Mount Points**:
 - `.hemu` files: Per-project settings (mounts, display overrides, system-specific config)
 - Runtime settings (emulation speed) are not persisted to any file
 
+If `config.json` cannot be read, Hemulator starts with the default settings and keeps the old file as `config.json.broken`. If a file in a project is missing, the project still opens and the status bar names the file.
+
 ### Save States
 
 See [Save States](save-states.md) for the slots, the shortcuts and which systems support them.

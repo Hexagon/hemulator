@@ -46,6 +46,9 @@ pub struct NesBus {
     /// Saved separately: it is wired to the PPU and holds the cartridge ROM.
     #[serde(skip)]
     mapper: Option<Rc<RefCell<Mapper>>>,
+    /// The cartridge has RAM at $6000-$7FFF. Follows from the cartridge.
+    #[serde(skip)]
+    has_wram: bool,
     // Simple controller state: each u8 is 8-button shift register (bit0 first)
     pub controller_state: [u8; 2],
     controller_shift: [Cell<u8>; 2],
@@ -103,6 +106,7 @@ impl NesBus {
             apu: RefCell::new(APU::new()),
             apu_cycles_done: Cell::new(0),
             mapper: None,
+            has_wram: false,
             controller_state: [0; 2],
             controller_shift: [Cell::new(0), Cell::new(0)],
             controller_read_count: [Cell::new(0), Cell::new(0)],
@@ -123,7 +127,11 @@ impl NesBus {
     }
 
     pub fn install_cart(&mut self, cart: Cartridge) {
+        // A battery means RAM also on boards that usually have none, such as
+        // MMC4 and NROM (Family BASIC).
+        let has_battery = cart.has_battery;
         let mapper = Mapper::from_cart(cart, &mut self.ppu);
+        self.has_wram = has_battery || mapper.has_wram();
         self.connect_mapper(mapper);
     }
 
@@ -171,6 +179,7 @@ impl NesBus {
         state.ppu.adopt(&mut self.ppu, chr_ram);
         mapper.refresh_chr(&mut state.ppu);
         state.connect_mapper(mapper);
+        state.has_wram = self.has_wram;
         *self = state;
         Ok(())
     }
@@ -495,16 +504,11 @@ impl Bus for NesBus {
                 self.open_bus.get()
             }
             0x6000..=0x7FFF => {
-                // Only return WRAM data if the mapper has WRAM
+                // Only return WRAM data if the cartridge has WRAM
                 // Otherwise return open bus (last value read from data bus)
                 // This is critical for games like Battletoads that rely on open bus behavior
                 // Reference: https://www.nesdev.org/wiki/Open_bus_behavior
-                if self
-                    .mapper
-                    .as_ref()
-                    .map(|m| m.borrow().has_wram())
-                    .unwrap_or(false)
-                {
+                if self.has_wram {
                     let off = (addr - 0x6000) as usize;
                     self.wram[off]
                 } else {
@@ -589,13 +593,8 @@ impl Bus for NesBus {
                 }
             }
             0x6000..=0x7FFF => {
-                // Only write to WRAM if the mapper has WRAM
-                if self
-                    .mapper
-                    .as_ref()
-                    .map(|m| m.borrow().has_wram())
-                    .unwrap_or(false)
-                {
+                // Only write to WRAM if the cartridge has WRAM
+                if self.has_wram {
                     let off = (addr - 0x6000) as usize;
                     self.wram[off] = val;
                 } else if cfg!(test) {

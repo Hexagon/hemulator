@@ -1,11 +1,12 @@
 use crate::display_filter::DisplayFilter;
 use crate::input::{builtin_system_bindings, default_pad_bindings, PlayerBindings, VirtualButton};
+use crate::storage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Scaling mode for emulator display
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -386,32 +387,33 @@ impl Settings {
         path
     }
 
-    /// Load settings from config.json, falling back to defaults on error
-    pub fn load() -> Self {
-        let path = Self::config_path();
-        match fs::read_to_string(&path) {
-            Ok(contents) => match serde_json::from_str::<Settings>(&contents) {
-                Ok(settings) => settings,
-                Err(e) => {
-                    eprintln!(
-                        "Warning: Failed to parse config.json: {}. Using defaults.",
-                        e
-                    );
-                    Self::default()
-                }
+    /// Load settings from config.json. Without a file they are the defaults. If the
+    /// file cannot be used, it is kept as config.json.broken and the message says so.
+    pub fn load() -> (Self, Option<String>) {
+        Self::load_from(&Self::config_path())
+    }
+
+    fn load_from(path: &Path) -> (Self, Option<String>) {
+        let problem = match fs::read(path) {
+            Ok(contents) => match serde_json::from_slice(&contents) {
+                Ok(settings) => return (settings, None),
+                Err(e) => e.to_string(),
             },
-            Err(_) => {
-                // File doesn't exist or can't be read, use defaults
-                Self::default()
-            }
-        }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
+            Err(e) => e.to_string(),
+        };
+        let kept = match storage::set_aside(path) {
+            Ok(kept) => format!("The old file is {}", kept.display()),
+            Err(e) => format!("The old file could not be kept: {e}"),
+        };
+        let message = format!("config.json cannot be read ({problem}). Using defaults. {kept}");
+        (Self::default(), Some(message))
     }
 
     /// Save settings to config.json immediately
     pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
-        let path = Self::config_path();
         let contents = serde_json::to_string_pretty(self)?;
-        fs::write(&path, contents)?;
+        storage::write_atomic(&Self::config_path(), contents.as_bytes())?;
         Ok(())
     }
 
@@ -545,6 +547,20 @@ mod tests {
         assert_eq!(deserialized.input.player1.a, settings.input.player1.a);
         assert_eq!(deserialized.input.player2.a, settings.input.player2.a);
         assert_eq!(deserialized.window_width, settings.window_width);
+    }
+
+    #[test]
+    fn broken_config_is_kept() {
+        let dir = storage::test_dir("config");
+        let path = dir.join("config.json");
+        assert!(Settings::load_from(&path).1.is_none());
+        fs::write(&path, "{ broken").unwrap();
+        assert!(Settings::load_from(&path).1.is_some());
+        assert_eq!(
+            fs::read(dir.join("config.json.broken")).unwrap(),
+            b"{ broken"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -729,7 +745,7 @@ fn test_settings_roundtrip_with_saved_config() {
     std::env::set_current_dir(&test_dir).unwrap();
 
     // Step 1: First launch - no config.json exists
-    let settings1 = Settings::load();
+    let settings1 = Settings::load().0;
     assert_eq!(settings1.window_width, 512);
     assert_eq!(settings1.window_height, 480);
 
@@ -740,7 +756,7 @@ fn test_settings_roundtrip_with_saved_config() {
     assert!(test_dir.join("config.json").exists());
 
     // Step 3: Second launch - load from config.json
-    let settings2 = Settings::load();
+    let settings2 = Settings::load().0;
     assert_eq!(
         settings2.window_width, 512,
         "Loaded window_width should match saved value"
@@ -770,7 +786,7 @@ fn test_settings_roundtrip_with_saved_config() {
     .unwrap();
 
     // Step 5: Third launch - should still work with missing fields
-    let settings3 = Settings::load();
+    let settings3 = Settings::load().0;
     assert_eq!(
         settings3.window_width, 512,
         "Missing window_width should use default"

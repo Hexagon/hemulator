@@ -261,7 +261,8 @@ impl Mapper {
         }
     }
 
-    /// Check if this mapper has WRAM at $6000-$7FFF
+    /// Check if boards with this mapper have WRAM at $6000-$7FFF even when the
+    /// header does not say so. A cartridge with a battery always has it.
     ///
     /// Most mappers don't have PRG RAM. Those that do include:
     /// - MMC1 (mapper 1): Optional 8KB PRG RAM

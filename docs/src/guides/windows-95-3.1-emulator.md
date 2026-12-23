@@ -85,7 +85,7 @@ Setup runs from the hard disk, because DOS in the emulator has no driver for a C
 - **Mouse**: click the screen to capture the mouse, and press **Ctrl+F10** to release it. It is a Microsoft serial mouse on COM1, which both versions of Windows find by themselves.
 - **Function keys** go to the emulated PC. Hold **Right Ctrl** to use Hemulator's own shortcuts.
 - **Keyboard layout**: choose it in Windows Setup. In DOS, load `KEYB`, for example `KEYB SV`. See [National Keyboard Layouts](../user/controls.md#national-keyboard-layouts-pc).
-- **Your changes** are written to `hdd.img` when you eject the disk, open another project or exit. Keep a copy of the file after a successful installation.
+- **Your changes** are written to `hdd.img` within 2 seconds. Shut Windows down before you exit, as on a real PC. Keep a copy of the file after a successful installation.
 
 ## If Something Goes Wrong
 

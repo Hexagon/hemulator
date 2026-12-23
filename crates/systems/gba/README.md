@@ -40,6 +40,7 @@ a full PPU rendering pipeline, DMA controller, hardware timers, cartridge identi
   - DMA completion IRQ generation
   - Priority-ordered execution (DMA0 > DMA1 > DMA2 > DMA3)
   - Sound FIFO (DMA1/2 special mode) and video capture (DMA3 special mode) timing support
+- **Battery saves**: EEPROM, SRAM and Flash as the `SaveRam` mount point; the GUI keeps them in `saves/<rom hash>/saveram.srm`
 - **Save States**: the whole machine except the BIOS and the ROM. Each component derives its own encoding (`src/save_state.rs`); 88 test ROMs (jsmolka, krom) go on identically after loading
 
 ## Known Limitations

@@ -38,6 +38,7 @@ pub mod instruction_tracer;
 pub mod interrupts_6502;
 pub mod kbc_8042;
 pub mod logging;
+pub mod media;
 pub mod mos_6522;
 pub mod mos_6526;
 pub mod mos_6532;
@@ -80,6 +81,7 @@ pub mod types {
 }
 
 use serde_json::Value;
+use std::borrow::Cow;
 
 /// A CPU-like component that can be stepped; returns cycles consumed.
 pub trait Cpu {
@@ -139,7 +141,20 @@ pub trait System {
     /// Contents of writable media (e.g. a disk image) that the guest has written
     /// to since it was mounted or last saved, so the frontend can persist it.
     /// Default: `None` (no writable media).
-    fn modified_media(&self, _mount_point_id: &str) -> Option<&[u8]> {
+    fn modified_media(&self, _mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
+        None
+    }
+
+    /// Mount point for the save file of the inserted game, if it can save to RAM
+    /// that a battery keeps. The frontend should mount the file before the game
+    /// runs, with no data when there is none yet.
+    fn save_ram_mount(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The parts of [`Self::modified_media`] that have changed. `None` when that is
+    /// not known, so the frontend saves all of it.
+    fn modified_ranges(&self, _mount_point_id: &str) -> Option<Vec<std::ops::Range<usize>>> {
         None
     }
 

@@ -1,9 +1,11 @@
+use crate::storage;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 /// Maximum number of save slots per game
 pub const MAX_SAVE_SLOTS: u8 = 5;
@@ -19,6 +21,15 @@ pub struct SaveSlot {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct GameSaves {
     pub slots: HashMap<u8, SaveSlot>, // Slots 1-5
+}
+
+/// Why save states could not be read
+#[derive(Debug, thiserror::Error)]
+pub enum LoadError {
+    #[error("the save states of this game are damaged: {0}")]
+    Damaged(serde_json::Error),
+    #[error("cannot read the save states of this game: {0}")]
+    Unreadable(std::io::Error),
 }
 
 impl GameSaves {
@@ -51,38 +62,41 @@ impl GameSaves {
         path
     }
 
-    /// Load saves for a specific game
-    pub fn load(rom_hash: &str) -> Self {
-        let path = Self::game_save_path(rom_hash);
-        match fs::read_to_string(&path) {
-            Ok(contents) => match serde_json::from_str(&contents) {
-                Ok(saves) => saves,
-                Err(e) => {
-                    eprintln!(
-                        "Warning: Failed to parse save file: {}. Using empty saves.",
-                        e
-                    );
-                    Self::default()
-                }
-            },
-            Err(_) => {
-                // File doesn't exist or can't be read
-                Self::default()
+    /// Load the saves of a game from disk. Without a file it has none yet.
+    pub fn load(rom_hash: &str) -> Result<Self, LoadError> {
+        Self::load_file(&Self::game_save_path(rom_hash))
+    }
+
+    fn load_file(path: &Path) -> Result<Self, LoadError> {
+        match fs::read(path) {
+            Ok(contents) => serde_json::from_slice(&contents).map_err(LoadError::Damaged),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(LoadError::Unreadable(e)),
+        }
+    }
+
+    /// Like [`Self::load`], to add a state to the file. A damaged file is kept
+    /// under another name.
+    pub fn load_for_saving(rom_hash: &str) -> std::io::Result<Self> {
+        Self::load_file_for_saving(&Self::game_save_path(rom_hash))
+    }
+
+    fn load_file_for_saving(path: &Path) -> std::io::Result<Self> {
+        match Self::load_file(path) {
+            Ok(saves) => Ok(saves),
+            Err(LoadError::Damaged(e)) => {
+                let kept = storage::set_aside(path)?;
+                eprintln!("Damaged save states ({e}) moved to {}", kept.display());
+                Ok(Self::default())
             }
+            Err(LoadError::Unreadable(e)) => Err(e),
         }
     }
 
     /// Save the game saves to disk
     pub fn save(&self, rom_hash: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let path = Self::game_save_path(rom_hash);
-
-        // Create parent directories if they don't exist
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
         let contents = serde_json::to_string_pretty(self)?;
-        fs::write(&path, contents)?;
+        storage::write_atomic(&Self::game_save_path(rom_hash), contents.as_bytes())?;
         Ok(())
     }
 
@@ -182,7 +196,7 @@ mod tests {
             .expect("Failed to save");
 
         // Load from the same hash
-        let loaded = GameSaves::load(rom_hash);
+        let loaded = GameSaves::load(rom_hash).unwrap();
         let decoded = loaded.load_slot(1, rom_hash).expect("Failed to load slot");
 
         assert_eq!(decoded, test_data);
@@ -215,7 +229,7 @@ mod tests {
         let rom_hash = "test_binary_hash";
 
         saves.save_slot(2, test_data, rom_hash).unwrap();
-        let loaded = GameSaves::load(rom_hash);
+        let loaded = GameSaves::load(rom_hash).unwrap();
         let decoded = loaded.load_slot(2, rom_hash).unwrap();
 
         assert_eq!(decoded, test_data);
@@ -238,7 +252,7 @@ mod tests {
         saves.save_slot(1, test_data, rom_hash1).unwrap();
 
         // Try to load with different ROM hash - should fail
-        let loaded = GameSaves::load(rom_hash1);
+        let loaded = GameSaves::load(rom_hash1).unwrap();
         let result = loaded.load_slot(1, rom_hash2);
         assert!(result.is_err());
         assert!(result
@@ -256,5 +270,24 @@ mod tests {
         if test_dir.exists() {
             fs::remove_dir_all(&test_dir).unwrap();
         }
+    }
+
+    #[test]
+    fn damaged_file_is_kept_when_saving() {
+        let dir = storage::test_dir("states");
+        let path = dir.join("states.json");
+        assert!(GameSaves::load_file(&path).unwrap().slots.is_empty());
+        fs::write(&path, "{ damaged").unwrap();
+        assert!(matches!(
+            GameSaves::load_file(&path),
+            Err(LoadError::Damaged(_))
+        ));
+        let saves = GameSaves::load_file_for_saving(&path).unwrap();
+        assert!(saves.slots.is_empty());
+        assert_eq!(
+            fs::read(dir.join("states.json.broken")).unwrap(),
+            b"{ damaged"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }
