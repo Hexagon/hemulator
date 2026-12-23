@@ -54,6 +54,7 @@ pub mod sweep;
 pub mod timing;
 pub mod triangle;
 pub mod wave;
+pub mod ym2612;
 
 pub use audio_chip::AudioChip;
 pub use dmc::DmcChannel;

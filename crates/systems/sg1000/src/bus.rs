@@ -222,8 +222,9 @@ impl Sg1000Memory {
     }
 }
 
-impl MemoryZ80 for Sg1000Memory {
-    fn read(&self, addr: u16) -> u8 {
+impl Sg1000Memory {
+    /// What the CPU would read at an address
+    pub fn peek(&self, addr: u16) -> u8 {
         if let Some(value) = self.cartridge.as_ref().and_then(|c| c.read(addr)) {
             value
         } else if addr >= 0xC000 {
@@ -231,6 +232,12 @@ impl MemoryZ80 for Sg1000Memory {
         } else {
             0xFF
         }
+    }
+}
+
+impl MemoryZ80 for Sg1000Memory {
+    fn read(&mut self, addr: u16) -> u8 {
+        self.peek(addr)
     }
 
     fn write(&mut self, addr: u16, value: u8) {

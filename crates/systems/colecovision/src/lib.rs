@@ -802,7 +802,7 @@ mod tests {
         }
         let mut system = ColecoVisionSystem::new();
         system.load_cartridge(rom);
-        let mem = &system.cpu.memory;
+        let mem = &mut system.cpu.memory;
         assert_eq!(mem.read(0x8000), 7, "last bank fixed at $8000");
         assert_eq!(mem.read(0xC000), 0);
         mem.read(0xFFC3);

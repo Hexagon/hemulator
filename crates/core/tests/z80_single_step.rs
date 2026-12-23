@@ -16,7 +16,7 @@ struct TestMemory {
 }
 
 impl MemoryZ80 for TestMemory {
-    fn read(&self, addr: u16) -> u8 {
+    fn read(&mut self, addr: u16) -> u8 {
         self.ram[addr as usize]
     }
     fn write(&mut self, addr: u16, value: u8) {

@@ -1,27 +1,23 @@
-//! Sega Mega Drive / Genesis emulator implementation
+//! Sega Mega Drive / Genesis emulator
 //!
-//! # Architecture
+//! - **Processor**: Motorola 68000 at 7.67 MHz ([`emu_core::cpu_68000`])
+//! - **Sound processor**: Zilog Z80 at 3.58 MHz ([`emu_core::cpu_z80`])
+//! - **Video**: VDP 315-5313 with 64 KB of VRAM (`vdp`), emulated access by access
+//! - **Sound**: YM2612 ([`emu_core::apu::ym2612`]) and the SN76489 in the VDP
+//! - **Memory**: 64 KB for the 68000 and 8 KB for the Z80
 //!
-//! - **Main CPU**: Motorola 68000 @ 7.67 MHz (NTSC) / 7.60 MHz (PAL)
-//! - **Sound CPU**: Zilog Z80 @ 3.58 MHz (NTSC) / 3.55 MHz (PAL)
-//! - **VDP**: Yamaha YM7101 (315-5313) — 64KB VRAM, 128B CRAM, 80B VSRAM
-//! - **FM Synth**: Yamaha YM2612 (6 FM channels)
-//! - **PSG**: Texas Instruments SN76489 (4 channels, integrated in VDP)
-//! - **RAM**: 64KB main (68K), 8KB sound (Z80)
-//!
-//! # References
-//!
-//! - Sega Mega Drive / Genesis Technical Reference (Charles MacDonald)
-//! - 68000 Programmer's Reference Manual (Motorola M68000PM/AD)
-//! - YM2612 Application Manual (Yamaha)
+//! `bus` connects them, in steps of the master clock of 53.7 MHz.
 
-#![allow(dead_code)]
-
+mod audio;
 mod bus;
-mod m68k;
-mod psg;
+mod cartridge;
+mod debugger;
+mod pad;
 mod system;
+#[cfg(test)]
+mod tests;
 mod vdp;
-mod ym2612;
 
-pub use system::MegaDriveSystem;
+pub use cartridge::Region;
+pub use pad::{buttons, PadKind};
+pub use system::{MegaDriveError, MegaDriveSystem, TileViewerData, SAVE_RAM};

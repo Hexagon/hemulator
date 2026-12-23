@@ -1083,8 +1083,9 @@ impl SmsMemory {
 // MemoryZ80 trait implementation
 // ---------------------------------------------------------------------------
 
-impl MemoryZ80 for SmsMemory {
-    fn read(&self, addr: u16) -> u8 {
+impl SmsMemory {
+    /// What the CPU would read at an address
+    pub fn peek(&self, addr: u16) -> u8 {
         // When the BIOS is enabled, it overlays the cartridge ROM for all
         // addresses within the BIOS ROM's range (0x0000..bios.len()-1). Real
         // SMS BIOS ROMs are typically 8 KB or larger, so the overlay must not
@@ -1105,6 +1106,12 @@ impl MemoryZ80 for SmsMemory {
             MapperType::FourPak => self.read_fourpak(addr),
             MapperType::Janggun => self.read_janggun(addr),
         }
+    }
+}
+
+impl MemoryZ80 for SmsMemory {
+    fn read(&mut self, addr: u16) -> u8 {
+        self.peek(addr)
     }
 
     fn write(&mut self, addr: u16, val: u8) {
@@ -1275,7 +1282,7 @@ mod tests {
     fn test_rom_read() {
         let mut rom = vec![0; 0x8000];
         rom[0x100] = 0xAB;
-        let mem = make_mem(rom);
+        let mut mem = make_mem(rom);
         assert_eq!(mem.read(0x100), 0xAB);
     }
 
