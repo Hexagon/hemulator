@@ -1,1297 +1,643 @@
-//! Sharp LR35902 CPU core (Game Boy CPU)
+//! Sharp LR35902 CPU core (SM83), the CPU of the Game Boy and Game Boy Color
 //!
-//! This is a Z80-like CPU used in Game Boy and Game Boy Color.
-//! It's similar to Z80 but with some instructions removed and others modified.
+//! Every machine cycle is one call to the bus: a read, a write or an idle
+//! cycle. The bus advances the other hardware in it, so each access sees the
+//! hardware at the right time.
 //!
-//! For detailed CPU reference documentation, see: `docs/references/cpu_lr35902.md`
+//! For detailed CPU reference documentation, see `docs/src/references/lr35902.md`.
 
-use crate::cpu_8080_common;
+use serde::{Deserialize, Serialize};
 
-/// Memory interface trait for the LR35902 CPU
+/// What the CPU is connected to. Each access takes one machine cycle.
 pub trait MemoryLr35902 {
-    /// Read a byte from memory
-    fn read(&self, addr: u16) -> u8;
+    fn read(&mut self, addr: u16) -> u8;
 
-    /// Write a byte to memory
     fn write(&mut self, addr: u16, val: u8);
 
-    /// Check if system is in Game Boy Color mode
-    /// Returns true for CGB mode, false for DMG (original Game Boy) mode
-    fn is_cgb_mode(&self) -> bool {
-        false // Default: DMG mode
+    /// A machine cycle without an access
+    fn idle(&mut self);
+
+    /// A machine cycle in which the CPU counts a 16-bit register up or down. The
+    /// register is on the address bus then, which disturbs the sprite memory of
+    /// the first Game Boy.
+    fn count(&mut self, _addr: u16) {
+        self.idle();
     }
 
-    /// Perform CGB speed switch (called by STOP instruction)
-    /// Returns true if speed switch was performed, false otherwise
-    fn perform_speed_switch(&mut self) -> bool {
-        false // Default: no speed switching (DMG mode or not implemented)
+    /// A read in which the CPU counts the address too
+    fn read_counting(&mut self, addr: u16) -> u8 {
+        self.read(addr)
+    }
+
+    /// The enabled interrupts, bit 0 being the most urgent. Takes no time.
+    fn enabled_interrupts(&self) -> u8;
+
+    /// The requested interrupts, whether enabled or not. Takes no time.
+    fn requested_interrupts(&self) -> u8;
+
+    fn pending_interrupts(&self) -> u8 {
+        self.enabled_interrupts() & self.requested_interrupts()
+    }
+
+    /// The CPU starts to serve the interrupt with this bit number.
+    fn acknowledge_interrupt(&mut self, number: u8);
+
+    /// STOP was executed. True if it changed the speed and the CPU goes on.
+    fn stop(&mut self) -> bool {
+        false
+    }
+
+    /// Wait for a machine cycle while the CPU is stopped. True if it wakes up.
+    fn wait_stopped(&mut self) -> bool {
+        self.idle();
+        self.pending_interrupts() != 0
+    }
+
+    /// Read in a machine cycle while the CPU is halted. It reads the next
+    /// instruction all the time.
+    fn read_halted(&mut self, addr: u16) -> u8 {
+        self.read(addr)
     }
 }
 
-/// Sharp LR35902 CPU state
-#[derive(Debug)]
-pub struct CpuLr35902<M: MemoryLr35902> {
-    /// Accumulator & Flags (combined as AF)
+/// Bits of F
+pub mod flags {
+    /// Zero
+    pub const Z: u8 = 0x80;
+    /// The last operation was a subtraction (for DAA)
+    pub const N: u8 = 0x40;
+    /// Carry from bit 3 (for DAA)
+    pub const H: u8 = 0x20;
+    /// Carry
+    pub const C: u8 = 0x10;
+}
+use flags::{C, H, N, Z};
+
+/// Why the CPU does not execute instructions
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Mode {
+    #[default]
+    Running,
+    /// Until an interrupt is requested
+    Halted,
+    /// Until the hardware wakes it up
+    Stopped,
+    /// Forever, after an opcode that does not exist
+    Locked,
+}
+
+/// Registers and internal state
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Registers {
     pub a: u8,
     pub f: u8,
-    /// BC register pair
     pub b: u8,
     pub c: u8,
-    /// DE register pair
     pub d: u8,
     pub e: u8,
-    /// HL register pair
     pub h: u8,
     pub l: u8,
-    /// Stack pointer
     pub sp: u16,
-    /// Program counter
     pub pc: u16,
-    /// Interrupt Master Enable flag
+    /// Interrupts are served
     pub ime: bool,
-    /// IME enable delay counter.  EI sets this to 2; it is decremented at the
-    /// end of every step.  When it reaches 0, IME becomes true.  This ensures
-    /// the instruction immediately following EI still executes with IME == false.
-    ime_enable_delay: u8,
-    /// Halted state
-    pub halted: bool,
-    /// HALT bug flag (next opcode fetch does not increment PC)
-    halt_bug: bool,
-    /// Stopped state (for STOP instruction)
-    pub stopped: bool,
-    /// Total cycles executed
-    pub cycles: u64,
-    /// Memory interface
+    /// EI takes effect after the next instruction
+    pub is_ime_next: bool,
+    pub mode: Mode,
+    /// The next fetch does not count PC up, a bug of HALT
+    pub is_pc_stuck: bool,
+}
+
+impl Registers {
+    pub fn af(&self) -> u16 {
+        u16::from_be_bytes([self.a, self.f])
+    }
+
+    pub fn bc(&self) -> u16 {
+        u16::from_be_bytes([self.b, self.c])
+    }
+
+    pub fn de(&self) -> u16 {
+        u16::from_be_bytes([self.d, self.e])
+    }
+
+    pub fn hl(&self) -> u16 {
+        u16::from_be_bytes([self.h, self.l])
+    }
+
+    pub fn set_af(&mut self, val: u16) {
+        self.a = (val >> 8) as u8;
+        // The lower bits do not exist.
+        self.f = val as u8 & 0xF0;
+    }
+
+    pub fn set_bc(&mut self, val: u16) {
+        [self.b, self.c] = val.to_be_bytes();
+    }
+
+    pub fn set_de(&mut self, val: u16) {
+        [self.d, self.e] = val.to_be_bytes();
+    }
+
+    pub fn set_hl(&mut self, val: u16) {
+        [self.h, self.l] = val.to_be_bytes();
+    }
+}
+
+/// The CPU
+#[derive(Debug)]
+pub struct CpuLr35902<M: MemoryLr35902> {
+    pub regs: Registers,
     pub memory: M,
 }
 
-// Flag bit positions (in F register)
-const FLAG_Z: u8 = 0b10000000; // Zero
-const FLAG_N: u8 = 0b01000000; // Subtract (BCD)
-const FLAG_H: u8 = 0b00100000; // Half Carry (BCD)
-const FLAG_C: u8 = 0b00010000; // Carry
-
 impl<M: MemoryLr35902> CpuLr35902<M> {
-    /// Create a new LR35902 CPU
+    /// All registers are zero, as when the power comes on.
     pub fn new(memory: M) -> Self {
         Self {
-            a: 0,
-            f: 0,
-            b: 0,
-            c: 0,
-            d: 0,
-            e: 0,
-            h: 0,
-            l: 0,
-            sp: 0,
-            pc: 0,
-            ime: false,
-            ime_enable_delay: 0,
-            halted: false,
-            halt_bug: false,
-            stopped: false,
-            cycles: 0,
+            regs: Registers::default(),
             memory,
         }
     }
 
-    /// Reset the CPU to post-boot-ROM state
-    /// These are the register values after the Game Boy boot ROM completes
-    pub fn reset(&mut self) {
-        // Post-boot ROM register values
-        // A register indicates system type: 0x01=DMG, 0x11=CGB, 0xFF=MGB (Game Boy Pocket)
-        self.a = if self.memory.is_cgb_mode() {
-            0x11 // Game Boy Color
-        } else {
-            0x01 // Original Game Boy (DMG)
-        };
-        self.f = 0xB0; // Flags: Z=1, N=0, H=1, C=1
-        self.b = 0x00;
-        self.c = 0x13;
-        self.d = 0x00;
-        self.e = 0xD8;
-        self.h = 0x01;
-        self.l = 0x4D;
-        self.sp = 0xFFFE;
-        self.pc = 0x100; // Game Boy entry point after boot ROM
-        self.ime = false;
-        self.ime_enable_delay = 0;
-        self.halted = false;
-        self.halt_bug = false;
-        self.stopped = false;
-        self.cycles = 0;
-    }
-
-    /// Execute one instruction
-    pub fn step(&mut self) -> u32 {
-        // Check and handle interrupts first
-        let interrupt_cycles = self.check_and_handle_interrupts();
-        if interrupt_cycles > 0 {
-            return interrupt_cycles;
-        }
-
-        if self.halted || self.stopped {
-            return 4;
-        }
-
-        let opcode = self.read_pc();
-        let cycles = self.execute(opcode);
-
-        // EI sets ime_enable_delay to 2.  Decrement each step; when it reaches
-        // 0, enable IME.  This ensures the instruction immediately after EI
-        // still executes with IME == false (correct hardware behavior).
-        if self.ime_enable_delay > 0 {
-            self.ime_enable_delay -= 1;
-            if self.ime_enable_delay == 0 {
-                self.ime = true;
+    /// Execute an instruction, begin to serve an interrupt, or wait for one
+    /// machine cycle.
+    pub fn step(&mut self) {
+        let opcode = match self.regs.mode {
+            Mode::Running => self.memory.read(self.regs.pc),
+            Mode::Halted => {
+                let opcode = self.memory.read_halted(self.regs.pc);
+                if self.memory.pending_interrupts() == 0 {
+                    return;
+                }
+                self.regs.mode = Mode::Running;
+                opcode
             }
-        }
-
-        cycles
-    }
-
-    /// Check for pending interrupts and handle them if enabled
-    /// Returns the number of cycles consumed (20 if an interrupt was handled, 0 otherwise)
-    fn check_and_handle_interrupts(&mut self) -> u32 {
-        // Read interrupt enable (IE) and interrupt flag (IF) registers
-        let ie = self.memory.read(0xFFFF);
-        let if_reg = self.memory.read(0xFF0F);
-
-        // Check if any enabled interrupts are pending
-        let pending = ie & if_reg;
-
-        // If there are pending interrupts, wake from HALT even if IME is false
-        if pending != 0 && self.halted {
-            self.halted = false;
-        }
-
-        // Wake from STOP mode on any enabled interrupt (VBlank, LCD, Timer, Serial, or Joypad)
-        if pending != 0 && self.stopped {
-            self.stopped = false;
-        }
-
-        // Only service interrupts if IME is enabled
-        if !self.ime || pending == 0 {
-            return 0;
-        }
-
-        // Determine which interrupt to handle (priority order: VBlank > LCD > Timer > Serial > Joypad)
-        // Interrupt vectors:
-        // Bit 0: VBlank   -> 0x0040
-        // Bit 1: LCD STAT -> 0x0048
-        // Bit 2: Timer    -> 0x0050
-        // Bit 3: Serial   -> 0x0058
-        // Bit 4: Joypad   -> 0x0060
-
-        let (interrupt_bit, vector) = if pending & 0x01 != 0 {
-            (0x01, 0x0040) // VBlank
-        } else if pending & 0x02 != 0 {
-            (0x02, 0x0048) // LCD STAT
-        } else if pending & 0x04 != 0 {
-            (0x04, 0x0050) // Timer
-        } else if pending & 0x08 != 0 {
-            (0x08, 0x0058) // Serial
-        } else if pending & 0x10 != 0 {
-            (0x10, 0x0060) // Joypad
-        } else {
-            return 0;
+            Mode::Stopped => {
+                if self.memory.wait_stopped() {
+                    self.regs.mode = Mode::Running;
+                }
+                return;
+            }
+            Mode::Locked => {
+                self.memory.idle();
+                return;
+            }
         };
-
-        // Service the interrupt:
-        // 1. Clear IME flag (disable interrupts)
-        self.ime = false;
-
-        // 2. Clear the interrupt flag bit
-        self.memory.write(0xFF0F, if_reg & !interrupt_bit);
-
-        // 3. Push PC onto stack
-        self.push_u16(self.pc);
-
-        // 4. Jump to interrupt vector
-        self.pc = vector;
-
-        // Interrupt handling takes 20 cycles (5 machine cycles)
-        20
+        // An interrupt that comes in time for the fetch still replaces the
+        // instruction.
+        if self.regs.ime && self.memory.pending_interrupts() != 0 {
+            self.serve_interrupt();
+            return;
+        }
+        if std::mem::take(&mut self.regs.is_ime_next) {
+            self.regs.ime = true;
+        }
+        if !std::mem::take(&mut self.regs.is_pc_stuck) {
+            self.regs.pc = self.regs.pc.wrapping_add(1);
+        }
+        self.execute(opcode);
     }
 
-    fn read_pc(&mut self) -> u8 {
-        if self.halt_bug {
-            self.halt_bug = false;
-            return self.memory.read(self.pc);
-        }
+    fn serve_interrupt(&mut self) {
+        self.regs.ime = false;
+        self.regs.is_ime_next = false;
+        self.memory.count(self.regs.pc);
+        // The upper half can end up in the register for enabled interrupts,
+        // and that still changes which one is served.
+        let [upper, lower] = self.regs.pc.to_be_bytes();
+        self.push(upper);
+        let enabled = self.memory.enabled_interrupts();
+        self.push(lower);
+        let number = (self.memory.requested_interrupts() & enabled).trailing_zeros() as u8;
+        self.regs.pc = if number < 8 {
+            self.memory.acknowledge_interrupt(number);
+            0x40 + number as u16 * 8
+        } else {
+            0
+        };
+        self.memory.idle();
+    }
 
-        let val = self.memory.read(self.pc);
-        self.pc = self.pc.wrapping_add(1);
+    // --- Accesses ---
+
+    fn fetch(&mut self) -> u8 {
+        let val = self.memory.read(self.regs.pc);
+        self.regs.pc = self.regs.pc.wrapping_add(1);
         val
     }
 
-    fn read_pc_u16(&mut self) -> u16 {
-        cpu_8080_common::read_pc_u16_le(|| self.read_pc())
+    fn fetch_16(&mut self) -> u16 {
+        let lower = self.fetch();
+        u16::from_le_bytes([lower, self.fetch()])
     }
 
-    fn push_u16(&mut self, val: u16) {
-        cpu_8080_common::push_u16_le(&mut self.sp, val, |addr, v| self.memory.write(addr, v));
+    fn push(&mut self, val: u8) {
+        self.regs.sp = self.regs.sp.wrapping_sub(1);
+        self.memory.write(self.regs.sp, val);
     }
 
-    fn pop_u16(&mut self) -> u16 {
-        cpu_8080_common::pop_u16_le(&mut self.sp, |addr| self.memory.read(addr))
+    /// The stack pointer counts down in an idle cycle first.
+    fn push_16(&mut self, val: u16) {
+        self.memory.count(self.regs.sp);
+        let [upper, lower] = val.to_be_bytes();
+        self.push(upper);
+        self.push(lower);
     }
 
-    // Register pair accessors
-    fn bc(&self) -> u16 {
-        cpu_8080_common::get_reg_pair(self.b, self.c)
+    fn pop_16(&mut self) -> u16 {
+        let sp = self.regs.sp;
+        self.regs.sp = sp.wrapping_add(2);
+        let lower = self.memory.read_counting(sp);
+        u16::from_le_bytes([lower, self.memory.read(sp.wrapping_add(1))])
     }
 
-    fn set_bc(&mut self, val: u16) {
-        (self.b, self.c) = cpu_8080_common::set_reg_pair(val);
-    }
-
-    fn de(&self) -> u16 {
-        cpu_8080_common::get_reg_pair(self.d, self.e)
-    }
-
-    fn set_de(&mut self, val: u16) {
-        (self.d, self.e) = cpu_8080_common::set_reg_pair(val);
-    }
-
-    fn hl(&self) -> u16 {
-        cpu_8080_common::get_reg_pair(self.h, self.l)
-    }
-
-    fn set_hl(&mut self, val: u16) {
-        (self.h, self.l) = cpu_8080_common::set_reg_pair(val);
-    }
-
-    fn af(&self) -> u16 {
-        cpu_8080_common::get_reg_pair(self.a, self.f)
-    }
-
-    fn set_af(&mut self, val: u16) {
-        (self.a, self.f) = cpu_8080_common::set_reg_pair(val);
-        // LR35902-specific: Flag register lower 4 bits are always 0
-        // This is different from Z80 where all 8 bits are used
-        self.f &= 0xF0;
-    }
-
-    // Flag operations
-    fn set_flag(&mut self, flag: u8, val: bool) {
-        if val {
-            self.f |= flag;
-        } else {
-            self.f &= !flag;
+    /// Operand by its number in the opcode: B, C, D, E, H, L, (HL), A
+    fn operand(&mut self, number: u8) -> u8 {
+        match number {
+            0 => self.regs.b,
+            1 => self.regs.c,
+            2 => self.regs.d,
+            3 => self.regs.e,
+            4 => self.regs.h,
+            5 => self.regs.l,
+            6 => self.memory.read(self.regs.hl()),
+            _ => self.regs.a,
         }
     }
 
-    fn get_flag(&self, flag: u8) -> bool {
-        (self.f & flag) != 0
-    }
-
-    fn update_flags_zn(&mut self, val: u8, subtract: bool) {
-        self.set_flag(FLAG_Z, val == 0);
-        self.set_flag(FLAG_N, subtract);
-    }
-
-    // Arithmetic operations
-    fn add(&mut self, val: u8, carry: bool) {
-        let c = if carry && self.get_flag(FLAG_C) { 1 } else { 0 };
-        let result = self.a as u16 + val as u16 + c as u16;
-
-        self.set_flag(FLAG_H, ((self.a & 0x0F) + (val & 0x0F) + c) > 0x0F);
-        self.set_flag(FLAG_C, result > 0xFF);
-        self.a = result as u8;
-        self.update_flags_zn(self.a, false);
-    }
-
-    fn sub(&mut self, val: u8, carry: bool) {
-        let c = if carry && self.get_flag(FLAG_C) { 1 } else { 0 };
-        let result = self.a as i16 - val as i16 - c as i16;
-
-        self.set_flag(FLAG_H, (self.a & 0x0F) < ((val & 0x0F) + c));
-        self.set_flag(FLAG_C, result < 0);
-        self.a = result as u8;
-        self.update_flags_zn(self.a, true);
-    }
-
-    fn and(&mut self, val: u8) {
-        self.a &= val;
-        self.set_flag(FLAG_H, true);
-        self.set_flag(FLAG_C, false);
-        self.update_flags_zn(self.a, false);
-    }
-
-    fn xor(&mut self, val: u8) {
-        self.a ^= val;
-        self.f = 0;
-        self.update_flags_zn(self.a, false);
-    }
-
-    fn or(&mut self, val: u8) {
-        self.a |= val;
-        self.f = 0;
-        self.update_flags_zn(self.a, false);
-    }
-
-    fn cp(&mut self, val: u8) {
-        let result = self.a as i16 - val as i16;
-        self.set_flag(FLAG_H, (self.a & 0x0F) < (val & 0x0F));
-        self.set_flag(FLAG_C, result < 0);
-        self.update_flags_zn(result as u8, true);
-    }
-
-    fn inc(&mut self, val: u8) -> u8 {
-        let result = val.wrapping_add(1);
-        self.set_flag(FLAG_H, (val & 0x0F) == 0x0F);
-        self.update_flags_zn(result, false);
-        result
-    }
-
-    fn dec(&mut self, val: u8) -> u8 {
-        let result = val.wrapping_sub(1);
-        self.set_flag(FLAG_H, (val & 0x0F) == 0);
-        self.update_flags_zn(result, true);
-        result
-    }
-
-    fn add_hl(&mut self, val: u16) {
-        let hl = self.hl();
-        let result = hl.wrapping_add(val);
-        self.set_flag(FLAG_N, false);
-        self.set_flag(FLAG_H, ((hl & 0x0FFF) + (val & 0x0FFF)) > 0x0FFF);
-        self.set_flag(FLAG_C, result < hl);
-        self.set_hl(result);
-    }
-
-    fn rlc(&mut self, val: u8) -> u8 {
-        let carry = (val & 0x80) != 0;
-        let result = (val << 1) | if carry { 1 } else { 0 };
-        self.f = 0;
-        self.set_flag(FLAG_C, carry);
-        self.set_flag(FLAG_Z, result == 0);
-        result
-    }
-
-    fn rrc(&mut self, val: u8) -> u8 {
-        let carry = (val & 0x01) != 0;
-        let result = (val >> 1) | if carry { 0x80 } else { 0 };
-        self.f = 0;
-        self.set_flag(FLAG_C, carry);
-        self.set_flag(FLAG_Z, result == 0);
-        result
-    }
-
-    fn rl(&mut self, val: u8) -> u8 {
-        let old_carry = if self.get_flag(FLAG_C) { 1 } else { 0 };
-        let new_carry = (val & 0x80) != 0;
-        let result = (val << 1) | old_carry;
-        self.f = 0;
-        self.set_flag(FLAG_C, new_carry);
-        self.set_flag(FLAG_Z, result == 0);
-        result
-    }
-
-    fn rr(&mut self, val: u8) -> u8 {
-        let old_carry = if self.get_flag(FLAG_C) { 0x80 } else { 0 };
-        let new_carry = (val & 0x01) != 0;
-        let result = (val >> 1) | old_carry;
-        self.f = 0;
-        self.set_flag(FLAG_C, new_carry);
-        self.set_flag(FLAG_Z, result == 0);
-        result
-    }
-
-    fn sla(&mut self, val: u8) -> u8 {
-        let carry = (val & 0x80) != 0;
-        let result = val << 1;
-        self.f = 0;
-        self.set_flag(FLAG_C, carry);
-        self.set_flag(FLAG_Z, result == 0);
-        result
-    }
-
-    fn sra(&mut self, val: u8) -> u8 {
-        let carry = (val & 0x01) != 0;
-        let result = (val >> 1) | (val & 0x80);
-        self.f = 0;
-        self.set_flag(FLAG_C, carry);
-        self.set_flag(FLAG_Z, result == 0);
-        result
-    }
-
-    fn swap(&mut self, val: u8) -> u8 {
-        let result = ((val & 0x0F) << 4) | ((val & 0xF0) >> 4);
-        self.f = 0;
-        self.set_flag(FLAG_Z, result == 0);
-        result
-    }
-
-    fn srl(&mut self, val: u8) -> u8 {
-        let carry = (val & 0x01) != 0;
-        let result = val >> 1;
-        self.f = 0;
-        self.set_flag(FLAG_C, carry);
-        self.set_flag(FLAG_Z, result == 0);
-        result
-    }
-
-    fn bit(&mut self, bit: u8, val: u8) {
-        self.set_flag(FLAG_Z, (val & (1 << bit)) == 0);
-        self.set_flag(FLAG_N, false);
-        self.set_flag(FLAG_H, true);
-    }
-
-    fn execute(&mut self, opcode: u8) -> u32 {
-        match opcode {
-            // NOP
-            0x00 => 4,
-
-            // LD BC,d16 / LD DE,d16 / LD HL,d16 / LD SP,d16
-            0x01 => {
-                let val = self.read_pc_u16();
-                self.set_bc(val);
-                12
-            }
-            0x11 => {
-                let val = self.read_pc_u16();
-                self.set_de(val);
-                12
-            }
-            0x21 => {
-                let val = self.read_pc_u16();
-                self.set_hl(val);
-                12
-            }
-            0x31 => {
-                self.sp = self.read_pc_u16();
-                12
-            }
-
-            // LD (BC),A / LD (DE),A / LD (HL+),A / LD (HL-),A
-            0x02 => {
-                self.memory.write(self.bc(), self.a);
-                8
-            }
-            0x12 => {
-                self.memory.write(self.de(), self.a);
-                8
-            }
-            0x22 => {
-                let addr = self.hl();
-                self.memory.write(addr, self.a);
-                self.set_hl(addr.wrapping_add(1));
-                8
-            }
-            0x32 => {
-                let addr = self.hl();
-                self.memory.write(addr, self.a);
-                self.set_hl(addr.wrapping_sub(1));
-                8
-            }
-
-            // INC BC / INC DE / INC HL / INC SP
-            0x03 => {
-                self.set_bc(self.bc().wrapping_add(1));
-                8
-            }
-            0x13 => {
-                self.set_de(self.de().wrapping_add(1));
-                8
-            }
-            0x23 => {
-                self.set_hl(self.hl().wrapping_add(1));
-                8
-            }
-            0x33 => {
-                self.sp = self.sp.wrapping_add(1);
-                8
-            }
-
-            // INC r
-            0x04 => {
-                self.b = self.inc(self.b);
-                4
-            }
-            0x0C => {
-                self.c = self.inc(self.c);
-                4
-            }
-            0x14 => {
-                self.d = self.inc(self.d);
-                4
-            }
-            0x1C => {
-                self.e = self.inc(self.e);
-                4
-            }
-            0x24 => {
-                self.h = self.inc(self.h);
-                4
-            }
-            0x2C => {
-                self.l = self.inc(self.l);
-                4
-            }
-            0x34 => {
-                let addr = self.hl();
-                let val = self.memory.read(addr);
-                let result = self.inc(val);
-                self.memory.write(addr, result);
-                12
-            }
-            0x3C => {
-                self.a = self.inc(self.a);
-                4
-            }
-
-            // DEC r
-            0x05 => {
-                self.b = self.dec(self.b);
-                4
-            }
-            0x0D => {
-                self.c = self.dec(self.c);
-                4
-            }
-            0x15 => {
-                self.d = self.dec(self.d);
-                4
-            }
-            0x1D => {
-                self.e = self.dec(self.e);
-                4
-            }
-            0x25 => {
-                self.h = self.dec(self.h);
-                4
-            }
-            0x2D => {
-                self.l = self.dec(self.l);
-                4
-            }
-            0x35 => {
-                let addr = self.hl();
-                let val = self.memory.read(addr);
-                let result = self.dec(val);
-                self.memory.write(addr, result);
-                12
-            }
-            0x3D => {
-                self.a = self.dec(self.a);
-                4
-            }
-
-            // LD r,d8
-            0x06 => {
-                self.b = self.read_pc();
-                8
-            }
-            0x0E => {
-                self.c = self.read_pc();
-                8
-            }
-            0x16 => {
-                self.d = self.read_pc();
-                8
-            }
-            0x1E => {
-                self.e = self.read_pc();
-                8
-            }
-            0x26 => {
-                self.h = self.read_pc();
-                8
-            }
-            0x2E => {
-                self.l = self.read_pc();
-                8
-            }
-            0x36 => {
-                let val = self.read_pc();
-                self.memory.write(self.hl(), val);
-                12
-            }
-            0x3E => {
-                self.a = self.read_pc();
-                8
-            }
-
-            // RLCA / RRCA / RLA / RRA
-            0x07 => {
-                self.a = self.rlc(self.a);
-                self.set_flag(FLAG_Z, false);
-                4
-            }
-            0x0F => {
-                self.a = self.rrc(self.a);
-                self.set_flag(FLAG_Z, false);
-                4
-            }
-            0x17 => {
-                self.a = self.rl(self.a);
-                self.set_flag(FLAG_Z, false);
-                4
-            }
-            0x1F => {
-                self.a = self.rr(self.a);
-                self.set_flag(FLAG_Z, false);
-                4
-            }
-
-            // LD (a16),SP
-            0x08 => {
-                let addr = self.read_pc_u16();
-                self.memory.write(addr, self.sp as u8);
-                self.memory
-                    .write(addr.wrapping_add(1), (self.sp >> 8) as u8);
-                20
-            }
-
-            // ADD HL,r16
-            0x09 => {
-                self.add_hl(self.bc());
-                8
-            }
-            0x19 => {
-                self.add_hl(self.de());
-                8
-            }
-            0x29 => {
-                self.add_hl(self.hl());
-                8
-            }
-            0x39 => {
-                self.add_hl(self.sp);
-                8
-            }
-
-            // LD A,(BC) / LD A,(DE) / LD A,(HL+) / LD A,(HL-)
-            0x0A => {
-                self.a = self.memory.read(self.bc());
-                8
-            }
-            0x1A => {
-                self.a = self.memory.read(self.de());
-                8
-            }
-            0x2A => {
-                let addr = self.hl();
-                self.a = self.memory.read(addr);
-                self.set_hl(addr.wrapping_add(1));
-                8
-            }
-            0x3A => {
-                let addr = self.hl();
-                self.a = self.memory.read(addr);
-                self.set_hl(addr.wrapping_sub(1));
-                8
-            }
-
-            // DEC BC / DEC DE / DEC HL / DEC SP
-            0x0B => {
-                self.set_bc(self.bc().wrapping_sub(1));
-                8
-            }
-            0x1B => {
-                self.set_de(self.de().wrapping_sub(1));
-                8
-            }
-            0x2B => {
-                self.set_hl(self.hl().wrapping_sub(1));
-                8
-            }
-            0x3B => {
-                self.sp = self.sp.wrapping_sub(1);
-                8
-            }
-
-            // JR r8 / JR cc,r8
-            0x18 => {
-                let offset = self.read_pc() as i8;
-                self.pc = self.pc.wrapping_add(offset as u16);
-                12
-            }
-            0x20 => {
-                let offset = self.read_pc() as i8;
-                if !self.get_flag(FLAG_Z) {
-                    self.pc = self.pc.wrapping_add(offset as u16);
-                    12
-                } else {
-                    8
-                }
-            }
-            0x28 => {
-                let offset = self.read_pc() as i8;
-                if self.get_flag(FLAG_Z) {
-                    self.pc = self.pc.wrapping_add(offset as u16);
-                    12
-                } else {
-                    8
-                }
-            }
-            0x30 => {
-                let offset = self.read_pc() as i8;
-                if !self.get_flag(FLAG_C) {
-                    self.pc = self.pc.wrapping_add(offset as u16);
-                    12
-                } else {
-                    8
-                }
-            }
-            0x38 => {
-                let offset = self.read_pc() as i8;
-                if self.get_flag(FLAG_C) {
-                    self.pc = self.pc.wrapping_add(offset as u16);
-                    12
-                } else {
-                    8
-                }
-            }
-
-            // DAA / CPL / SCF / CCF
-            0x27 => {
-                let mut adjust = 0u8;
-                let mut carry = false;
-
-                if self.get_flag(FLAG_H) || (!self.get_flag(FLAG_N) && (self.a & 0x0F) > 9) {
-                    adjust |= 0x06;
-                }
-
-                if self.get_flag(FLAG_C) || (!self.get_flag(FLAG_N) && self.a > 0x99) {
-                    adjust |= 0x60;
-                    carry = true;
-                }
-
-                if self.get_flag(FLAG_N) {
-                    self.a = self.a.wrapping_sub(adjust);
-                } else {
-                    self.a = self.a.wrapping_add(adjust);
-                }
-
-                self.set_flag(FLAG_Z, self.a == 0);
-                self.set_flag(FLAG_H, false);
-                self.set_flag(FLAG_C, carry);
-                4
-            }
-            0x2F => {
-                self.a = !self.a;
-                self.set_flag(FLAG_N, true);
-                self.set_flag(FLAG_H, true);
-                4
-            }
-            0x37 => {
-                self.set_flag(FLAG_N, false);
-                self.set_flag(FLAG_H, false);
-                self.set_flag(FLAG_C, true);
-                4
-            }
-            0x3F => {
-                self.set_flag(FLAG_N, false);
-                self.set_flag(FLAG_H, false);
-                self.set_flag(FLAG_C, !self.get_flag(FLAG_C));
-                4
-            }
-
-            // STOP / HALT
-            0x10 => {
-                // STOP instruction
-                // Read the immediate byte (always 0x00 for STOP)
-                self.read_pc();
-
-                // Check if this is a speed switch (CGB only)
-                if self.memory.perform_speed_switch() {
-                    // Speed switch performed, continue execution
-                    // The actual speed change doesn't affect emulation timing
-                    // since we're not cycle-accurate
-                    4
-                } else {
-                    // True STOP - enter low power mode
-                    // Can be woken up by button press (joypad interrupt)
-                    self.stopped = true;
-                    4
-                }
-            }
-            0x76 => {
-                let ie = self.memory.read(0xFFFF);
-                let if_reg = self.memory.read(0xFF0F);
-                let pending = ie & if_reg;
-
-                if !self.ime && pending != 0 {
-                    // HALT bug: CPU doesn't halt, and next opcode fetch doesn't increment PC.
-                    self.halt_bug = true;
-                    self.halted = false;
-                } else {
-                    self.halted = true;
-                }
-                4
-            }
-
-            // LD r,r (0x40-0x7F except 0x76 which is HALT)
-            0x40..=0x7F if opcode != 0x76 => {
-                let dst = (opcode >> 3) & 0x07;
-                let src = opcode & 0x07;
-
-                let val = match src {
-                    0 => self.b,
-                    1 => self.c,
-                    2 => self.d,
-                    3 => self.e,
-                    4 => self.h,
-                    5 => self.l,
-                    6 => self.memory.read(self.hl()),
-                    7 => self.a,
-                    _ => unreachable!(),
-                };
-
-                match dst {
-                    0 => self.b = val,
-                    1 => self.c = val,
-                    2 => self.d = val,
-                    3 => self.e = val,
-                    4 => self.h = val,
-                    5 => self.l = val,
-                    6 => self.memory.write(self.hl(), val),
-                    7 => self.a = val,
-                    _ => unreachable!(),
-                }
-
-                if src == 6 || dst == 6 {
-                    8
-                } else {
-                    4
-                }
-            }
-
-            // ADD/ADC/SUB/SBC/AND/XOR/OR/CP r (0x80-0xBF)
-            0x80..=0xBF => {
-                let op = (opcode >> 3) & 0x07;
-                let reg = opcode & 0x07;
-
-                let val = match reg {
-                    0 => self.b,
-                    1 => self.c,
-                    2 => self.d,
-                    3 => self.e,
-                    4 => self.h,
-                    5 => self.l,
-                    6 => self.memory.read(self.hl()),
-                    7 => self.a,
-                    _ => unreachable!(),
-                };
-
-                match op {
-                    0 => self.add(val, false),
-                    1 => self.add(val, true),
-                    2 => self.sub(val, false),
-                    3 => self.sub(val, true),
-                    4 => self.and(val),
-                    5 => self.xor(val),
-                    6 => self.or(val),
-                    7 => self.cp(val),
-                    _ => unreachable!(),
-                }
-
-                if reg == 6 {
-                    8
-                } else {
-                    4
-                }
-            }
-
-            // RET cc
-            0xC0 => {
-                if !self.get_flag(FLAG_Z) {
-                    self.pc = self.pop_u16();
-                    20
-                } else {
-                    8
-                }
-            }
-            0xC8 => {
-                if self.get_flag(FLAG_Z) {
-                    self.pc = self.pop_u16();
-                    20
-                } else {
-                    8
-                }
-            }
-            0xD0 => {
-                if !self.get_flag(FLAG_C) {
-                    self.pc = self.pop_u16();
-                    20
-                } else {
-                    8
-                }
-            }
-            0xD8 => {
-                if self.get_flag(FLAG_C) {
-                    self.pc = self.pop_u16();
-                    20
-                } else {
-                    8
-                }
-            }
-
-            // POP BC/DE/HL/AF
-            0xC1 => {
-                let val = self.pop_u16();
-                self.set_bc(val);
-                12
-            }
-            0xD1 => {
-                let val = self.pop_u16();
-                self.set_de(val);
-                12
-            }
-            0xE1 => {
-                let val = self.pop_u16();
-                self.set_hl(val);
-                12
-            }
-            0xF1 => {
-                let val = self.pop_u16();
-                self.set_af(val);
-                12
-            }
-
-            // JP cc,a16
-            0xC2 => {
-                let addr = self.read_pc_u16();
-                if !self.get_flag(FLAG_Z) {
-                    self.pc = addr;
-                    16
-                } else {
-                    12
-                }
-            }
-            0xCA => {
-                let addr = self.read_pc_u16();
-                if self.get_flag(FLAG_Z) {
-                    self.pc = addr;
-                    16
-                } else {
-                    12
-                }
-            }
-            0xD2 => {
-                let addr = self.read_pc_u16();
-                if !self.get_flag(FLAG_C) {
-                    self.pc = addr;
-                    16
-                } else {
-                    12
-                }
-            }
-            0xDA => {
-                let addr = self.read_pc_u16();
-                if self.get_flag(FLAG_C) {
-                    self.pc = addr;
-                    16
-                } else {
-                    12
-                }
-            }
-
-            // JP a16
-            0xC3 => {
-                self.pc = self.read_pc_u16();
-                16
-            }
-
-            // CALL cc,a16
-            0xC4 => {
-                let addr = self.read_pc_u16();
-                if !self.get_flag(FLAG_Z) {
-                    self.push_u16(self.pc);
-                    self.pc = addr;
-                    24
-                } else {
-                    12
-                }
-            }
-            0xCC => {
-                let addr = self.read_pc_u16();
-                if self.get_flag(FLAG_Z) {
-                    self.push_u16(self.pc);
-                    self.pc = addr;
-                    24
-                } else {
-                    12
-                }
-            }
-            0xD4 => {
-                let addr = self.read_pc_u16();
-                if !self.get_flag(FLAG_C) {
-                    self.push_u16(self.pc);
-                    self.pc = addr;
-                    24
-                } else {
-                    12
-                }
-            }
-            0xDC => {
-                let addr = self.read_pc_u16();
-                if self.get_flag(FLAG_C) {
-                    self.push_u16(self.pc);
-                    self.pc = addr;
-                    24
-                } else {
-                    12
-                }
-            }
-
-            // PUSH BC/DE/HL/AF
-            0xC5 => {
-                self.push_u16(self.bc());
-                16
-            }
-            0xD5 => {
-                self.push_u16(self.de());
-                16
-            }
-            0xE5 => {
-                self.push_u16(self.hl());
-                16
-            }
-            0xF5 => {
-                self.push_u16(self.af());
-                16
-            }
-
-            // ADD/ADC/SUB/SBC/AND/XOR/OR/CP d8
-            0xC6 => {
-                let val = self.read_pc();
-                self.add(val, false);
-                8
-            }
-            0xCE => {
-                let val = self.read_pc();
-                self.add(val, true);
-                8
-            }
-            0xD6 => {
-                let val = self.read_pc();
-                self.sub(val, false);
-                8
-            }
-            0xDE => {
-                let val = self.read_pc();
-                self.sub(val, true);
-                8
-            }
-            0xE6 => {
-                let val = self.read_pc();
-                self.and(val);
-                8
-            }
-            0xEE => {
-                let val = self.read_pc();
-                self.xor(val);
-                8
-            }
-            0xF6 => {
-                let val = self.read_pc();
-                self.or(val);
-                8
-            }
-            0xFE => {
-                let val = self.read_pc();
-                self.cp(val);
-                8
-            }
-
-            // RST n
-            0xC7 | 0xCF | 0xD7 | 0xDF | 0xE7 | 0xEF | 0xF7 | 0xFF => {
-                let addr = (opcode & 0x38) as u16;
-                self.push_u16(self.pc);
-                self.pc = addr;
-                16
-            }
-
-            // RET
-            0xC9 => {
-                self.pc = self.pop_u16();
-                16
-            }
-
-            // RETI
-            0xD9 => {
-                self.pc = self.pop_u16();
-                self.ime = true;
-                16
-            }
-
-            // JP (HL)
-            0xE9 => {
-                self.pc = self.hl();
-                4
-            }
-
-            // LD SP,HL
-            0xF9 => {
-                self.sp = self.hl();
-                8
-            }
-
-            // CALL a16
-            0xCD => {
-                let addr = self.read_pc_u16();
-                self.push_u16(self.pc);
-                self.pc = addr;
-                24
-            }
-
-            // CB prefix
-            0xCB => {
-                let cb_op = self.read_pc();
-                self.execute_cb(cb_op)
-            }
-
-            // LDH (a8),A / LDH A,(a8)
-            0xE0 => {
-                let offset = self.read_pc() as u16;
-                self.memory.write(0xFF00 + offset, self.a);
-                12
-            }
-            0xF0 => {
-                let offset = self.read_pc() as u16;
-                self.a = self.memory.read(0xFF00 + offset);
-                12
-            }
-
-            // LD (C),A / LD A,(C)
-            0xE2 => {
-                self.memory.write(0xFF00 + self.c as u16, self.a);
-                8
-            }
-            0xF2 => {
-                self.a = self.memory.read(0xFF00 + self.c as u16);
-                8
-            }
-
-            // LD (a16),A / LD A,(a16)
-            0xEA => {
-                let addr = self.read_pc_u16();
-                self.memory.write(addr, self.a);
-                16
-            }
-            0xFA => {
-                let addr = self.read_pc_u16();
-                self.a = self.memory.read(addr);
-                16
-            }
-
-            // DI / EI
-            0xF3 => {
-                self.ime = false;
-                self.ime_enable_delay = 0;
-                4
-            }
-            0xFB => {
-                self.ime_enable_delay = 2;
-                4
-            }
-
-            // ADD SP,r8
-            0xE8 => {
-                let offset = self.read_pc() as i8 as i16 as u16;
-                let result = self.sp.wrapping_add(offset);
-                self.set_flag(FLAG_Z, false);
-                self.set_flag(FLAG_N, false);
-                self.set_flag(FLAG_H, ((self.sp & 0x000F) + (offset & 0x000F)) > 0x000F);
-                self.set_flag(FLAG_C, ((self.sp & 0x00FF) + (offset & 0x00FF)) > 0x00FF);
-                self.sp = result;
-                16
-            }
-
-            // LD HL,SP+r8
-            0xF8 => {
-                let offset = self.read_pc() as i8 as i16 as u16;
-                let result = self.sp.wrapping_add(offset);
-                self.set_flag(FLAG_Z, false);
-                self.set_flag(FLAG_N, false);
-                self.set_flag(FLAG_H, ((self.sp & 0x000F) + (offset & 0x000F)) > 0x000F);
-                self.set_flag(FLAG_C, ((self.sp & 0x00FF) + (offset & 0x00FF)) > 0x00FF);
-                self.set_hl(result);
-                12
-            }
-
-            _ => {
-                // Unknown opcode
-                4
-            }
+    fn set_operand(&mut self, number: u8, val: u8) {
+        match number {
+            0 => self.regs.b = val,
+            1 => self.regs.c = val,
+            2 => self.regs.d = val,
+            3 => self.regs.e = val,
+            4 => self.regs.h = val,
+            5 => self.regs.l = val,
+            6 => self.memory.write(self.regs.hl(), val),
+            _ => self.regs.a = val,
         }
     }
 
-    fn execute_cb(&mut self, opcode: u8) -> u32 {
-        let reg = opcode & 0x07;
-        let op = (opcode >> 3) & 0x07;
-        let bit = (opcode >> 3) & 0x07;
+    /// Register pair by its number in the opcode: BC, DE, HL, SP
+    fn pair(&self, number: u8) -> u16 {
+        match number {
+            0 => self.regs.bc(),
+            1 => self.regs.de(),
+            2 => self.regs.hl(),
+            _ => self.regs.sp,
+        }
+    }
 
-        // Get value
-        let val = match reg {
-            0 => self.b,
-            1 => self.c,
-            2 => self.d,
-            3 => self.e,
-            4 => self.h,
-            5 => self.l,
-            6 => self.memory.read(self.hl()),
-            7 => self.a,
-            _ => unreachable!(),
-        };
+    fn set_pair(&mut self, number: u8, val: u16) {
+        match number {
+            0 => self.regs.set_bc(val),
+            1 => self.regs.set_de(val),
+            2 => self.regs.set_hl(val),
+            _ => self.regs.sp = val,
+        }
+    }
 
-        let result = match opcode >> 6 {
-            0 => {
-                // Rotates and shifts
-                match op {
-                    0 => self.rlc(val),
-                    1 => self.rrc(val),
-                    2 => self.rl(val),
-                    3 => self.rr(val),
-                    4 => self.sla(val),
-                    5 => self.sra(val),
-                    6 => self.swap(val),
-                    7 => self.srl(val),
-                    _ => unreachable!(),
-                }
-            }
+    /// Address of the loads between A and memory: (BC), (DE), (HL+), (HL-)
+    fn indirect(&mut self, number: u8) -> u16 {
+        if number < 2 {
+            return self.pair(number);
+        }
+        let addr = self.regs.hl();
+        let step = if number == 2 { 1 } else { 0xFFFF };
+        self.regs.set_hl(addr.wrapping_add(step));
+        addr
+    }
+
+    // --- Flags ---
+
+    fn flag(&self, flag: u8) -> bool {
+        self.regs.f & flag != 0
+    }
+
+    fn set_flags(&mut self, zero: bool, subtract: bool, half: bool, carry: bool) {
+        self.regs.f =
+            (zero as u8) << 7 | (subtract as u8) << 6 | (half as u8) << 5 | (carry as u8) << 4;
+    }
+
+    /// Condition by its number in the opcode: NZ, Z, NC, C
+    fn condition(&self, number: u8) -> bool {
+        let flag = if number & 2 == 0 { Z } else { C };
+        self.flag(flag) == (number & 1 != 0)
+    }
+
+    // --- Execution ---
+
+    fn execute(&mut self, opcode: u8) {
+        let (y, z) = (opcode >> 3 & 7, opcode & 7);
+        match opcode >> 6 {
+            0 => self.execute_first_quarter(y, z),
+            1 if opcode == 0x76 => self.halt(),
             1 => {
-                // BIT
-                self.bit(bit, val);
-                return if reg == 6 { 12 } else { 8 };
+                let val = self.operand(z);
+                self.set_operand(y, val);
             }
-            2 => val & !(1 << bit), // RES
-            3 => val | (1 << bit),  // SET
-            _ => unreachable!(),
+            2 => {
+                let val = self.operand(z);
+                self.calculate(y, val);
+            }
+            _ => self.execute_last_quarter(y, z),
+        }
+    }
+
+    fn execute_first_quarter(&mut self, y: u8, z: u8) {
+        let pair = y >> 1;
+        match (z, y & 1) {
+            (0, _) => match y {
+                0 => {}
+                1 => {
+                    let addr = self.fetch_16();
+                    let [upper, lower] = self.regs.sp.to_be_bytes();
+                    self.memory.write(addr, lower);
+                    self.memory.write(addr.wrapping_add(1), upper);
+                }
+                2 => self.stop(),
+                _ => {
+                    let offset = self.fetch() as i8;
+                    if y == 3 || self.condition(y - 4) {
+                        self.memory.idle();
+                        self.regs.pc = self.regs.pc.wrapping_add_signed(offset as i16);
+                    }
+                }
+            },
+            (1, 0) => {
+                let val = self.fetch_16();
+                self.set_pair(pair, val);
+            }
+            (1, _) => {
+                let (hl, val) = (self.regs.hl(), self.pair(pair));
+                let (sum, carry) = hl.overflowing_add(val);
+                let half = (hl & 0xFFF) + (val & 0xFFF) > 0xFFF;
+                self.set_flags(self.flag(Z), false, half, carry);
+                self.regs.set_hl(sum);
+                self.memory.idle();
+            }
+            (2, 0) => {
+                let addr = self.indirect(pair);
+                self.memory.write(addr, self.regs.a);
+            }
+            (2, _) => {
+                let addr = self.indirect(pair);
+                self.regs.a = if pair < 2 {
+                    self.memory.read(addr)
+                } else {
+                    self.memory.read_counting(addr)
+                };
+            }
+            (3, is_down) => {
+                let val = self.pair(pair);
+                self.memory.count(val);
+                let step = if is_down == 0 { 1 } else { 0xFFFF };
+                self.set_pair(pair, val.wrapping_add(step));
+            }
+            (4, _) => {
+                let val = self.operand(y).wrapping_add(1);
+                self.set_flags(val == 0, false, val & 15 == 0, self.flag(C));
+                self.set_operand(y, val);
+            }
+            (5, _) => {
+                let val = self.operand(y).wrapping_sub(1);
+                self.set_flags(val == 0, true, val & 15 == 15, self.flag(C));
+                self.set_operand(y, val);
+            }
+            (6, _) => {
+                let val = self.fetch();
+                self.set_operand(y, val);
+            }
+            _ => match y {
+                0..=3 => {
+                    self.regs.a = self.shift(y, self.regs.a);
+                    self.regs.f &= !Z;
+                }
+                4 => self.adjust(),
+                5 => {
+                    self.regs.a = !self.regs.a;
+                    self.regs.f |= N | H;
+                }
+                6 => self.set_flags(self.flag(Z), false, false, true),
+                _ => self.set_flags(self.flag(Z), false, false, !self.flag(C)),
+            },
+        }
+    }
+
+    fn execute_last_quarter(&mut self, y: u8, z: u8) {
+        match (z, y) {
+            (0, 0..=3) => {
+                self.memory.idle();
+                if self.condition(y) {
+                    self.regs.pc = self.pop_16();
+                    self.memory.idle();
+                }
+            }
+            (0, 4) => {
+                let addr = 0xFF00 | self.fetch() as u16;
+                self.memory.write(addr, self.regs.a);
+            }
+            (0, 5) => {
+                let sum = self.add_to_sp();
+                self.memory.idle();
+                self.memory.idle();
+                self.regs.sp = sum;
+            }
+            (0, 6) => {
+                let addr = 0xFF00 | self.fetch() as u16;
+                self.regs.a = self.memory.read(addr);
+            }
+            (0, _) => {
+                let sum = self.add_to_sp();
+                self.memory.idle();
+                self.regs.set_hl(sum);
+            }
+            (1, 1 | 3) => {
+                self.regs.pc = self.pop_16();
+                self.memory.idle();
+                self.regs.ime |= y == 3;
+            }
+            (1, 5) => self.regs.pc = self.regs.hl(),
+            (1, 7) => {
+                self.memory.count(self.regs.hl());
+                self.regs.sp = self.regs.hl();
+            }
+            (1, _) => {
+                let val = self.pop_16();
+                match y {
+                    6 => self.regs.set_af(val),
+                    _ => self.set_pair(y >> 1, val),
+                }
+            }
+            (2, 0..=3) => {
+                let addr = self.fetch_16();
+                if self.condition(y) {
+                    self.memory.idle();
+                    self.regs.pc = addr;
+                }
+            }
+            (2, _) => {
+                let addr = if y & 1 == 0 {
+                    0xFF00 | self.regs.c as u16
+                } else {
+                    self.fetch_16()
+                };
+                if y < 6 {
+                    self.memory.write(addr, self.regs.a);
+                } else {
+                    self.regs.a = self.memory.read(addr);
+                }
+            }
+            (3, 0) => {
+                let addr = self.fetch_16();
+                self.memory.idle();
+                self.regs.pc = addr;
+            }
+            (3, 1) => {
+                let opcode = self.fetch();
+                self.execute_bits(opcode);
+            }
+            (3, 6) => {
+                self.regs.ime = false;
+                self.regs.is_ime_next = false;
+            }
+            (3, 7) => self.regs.is_ime_next = !self.regs.ime,
+            (4, 0..=3) | (5, 1) => {
+                let addr = self.fetch_16();
+                if z == 5 || self.condition(y) {
+                    self.push_16(self.regs.pc);
+                    self.regs.pc = addr;
+                }
+            }
+            (5, 0 | 2 | 4) => self.push_16(self.pair(y >> 1)),
+            (5, 6) => self.push_16(self.regs.af()),
+            (6, _) => {
+                let val = self.fetch();
+                self.calculate(y, val);
+            }
+            (7, _) => {
+                self.push_16(self.regs.pc);
+                self.regs.pc = y as u16 * 8;
+            }
+            _ => self.regs.mode = Mode::Locked,
+        }
+    }
+
+    /// Opcodes after the prefix $CB
+    fn execute_bits(&mut self, opcode: u8) {
+        let (y, z) = (opcode >> 3 & 7, opcode & 7);
+        let val = self.operand(z);
+        let result = match opcode >> 6 {
+            0 => self.shift(y, val),
+            1 => {
+                self.set_flags(val >> y & 1 == 0, false, true, self.flag(C));
+                return;
+            }
+            2 => val & !(1 << y),
+            _ => val | 1 << y,
         };
+        self.set_operand(z, result);
+    }
 
-        // Store result
-        match reg {
-            0 => self.b = result,
-            1 => self.c = result,
-            2 => self.d = result,
-            3 => self.e = result,
-            4 => self.h = result,
-            5 => self.l = result,
-            6 => self.memory.write(self.hl(), result),
-            7 => self.a = result,
-            _ => unreachable!(),
+    /// Arithmetic with A by its number in the opcode: ADD, ADC, SUB, SBC, AND,
+    /// XOR, OR, CP
+    fn calculate(&mut self, operation: u8, val: u8) {
+        let a = self.regs.a;
+        let carry = (operation & 5 == 1 && self.flag(C)) as u8;
+        let result = match operation {
+            0 | 1 => {
+                let sum = a as u16 + val as u16 + carry as u16;
+                let half = (a & 15) + (val & 15) + carry > 15;
+                self.set_flags(sum as u8 == 0, false, half, sum > 0xFF);
+                sum as u8
+            }
+            4 => a & val,
+            5 => a ^ val,
+            6 => a | val,
+            _ => {
+                let difference = a.wrapping_sub(val).wrapping_sub(carry);
+                let half = (a & 15) < (val & 15) + carry;
+                let is_borrowed = (a as u16) < val as u16 + carry as u16;
+                self.set_flags(difference == 0, true, half, is_borrowed);
+                difference
+            }
+        };
+        if (4..7).contains(&operation) {
+            self.set_flags(result == 0, false, operation == 4, false);
         }
+        if operation != 7 {
+            self.regs.a = result;
+        }
+    }
 
-        if reg == 6 {
-            16
+    /// Shift by its number in the opcode: RLC, RRC, RL, RR, SLA, SRA, SWAP, SRL
+    fn shift(&mut self, operation: u8, val: u8) -> u8 {
+        let carry = self.flag(C) as u8;
+        let (result, shifted_out) = match operation {
+            0 => (val.rotate_left(1), val >> 7),
+            1 => (val.rotate_right(1), val & 1),
+            2 => (val << 1 | carry, val >> 7),
+            3 => (val >> 1 | carry << 7, val & 1),
+            4 => (val << 1, val >> 7),
+            5 => (val >> 1 | val & 0x80, val & 1),
+            6 => (val.rotate_left(4), 0),
+            _ => (val >> 1, val & 1),
+        };
+        self.set_flags(result == 0, false, false, shifted_out != 0);
+        result
+    }
+
+    /// DAA
+    fn adjust(&mut self) {
+        let a = self.regs.a;
+        let is_subtraction = self.flag(N);
+        let mut carry = self.flag(C);
+        let mut correction = 0;
+        if self.flag(H) || !is_subtraction && a & 15 > 9 {
+            correction |= 0x06;
+        }
+        if carry || !is_subtraction && a > 0x99 {
+            correction |= 0x60;
+            carry = true;
+        }
+        self.regs.a = if is_subtraction {
+            a.wrapping_sub(correction)
         } else {
-            8
+            a.wrapping_add(correction)
+        };
+        self.set_flags(self.regs.a == 0, is_subtraction, false, carry);
+    }
+
+    /// SP plus a signed operand. The flags are those of the lower bytes.
+    fn add_to_sp(&mut self) -> u16 {
+        let offset = self.fetch();
+        let sp = self.regs.sp;
+        let half = (sp & 0x0F) + (offset & 0x0F) as u16 > 0x0F;
+        let carry = (sp & 0xFF) + offset as u16 > 0xFF;
+        self.set_flags(false, false, half, carry);
+        sp.wrapping_add_signed(offset as i8 as i16)
+    }
+
+    fn halt(&mut self) {
+        if self.memory.pending_interrupts() == 0 {
+            self.regs.mode = Mode::Halted;
+        } else if self.regs.ime {
+            // The interrupt returns to HALT.
+            self.regs.pc = self.regs.pc.wrapping_sub(1);
+        } else {
+            self.regs.is_pc_stuck = true;
         }
     }
-}
 
-impl<M: MemoryLr35902> crate::Cpu for CpuLr35902<M> {
-    fn reset(&mut self) {
-        self.reset();
-    }
-
-    fn step(&mut self) -> u32 {
-        self.step()
+    fn stop(&mut self) {
+        // The byte after it is skipped, unless an interrupt waits.
+        if self.memory.pending_interrupts() == 0 {
+            self.fetch();
+        }
+        if !self.memory.stop() {
+            self.regs.mode = Mode::Stopped;
+        }
     }
 }
 
@@ -1299,445 +645,207 @@ impl<M: MemoryLr35902> crate::Cpu for CpuLr35902<M> {
 mod tests {
     use super::*;
 
-    struct ArrayMemory([u8; 65536]);
+    /// 64 KB of RAM that notes the accesses
+    struct Ram {
+        bytes: Vec<u8>,
+        cycles: usize,
+        enabled: u8,
+        requested: u8,
+    }
 
-    impl MemoryLr35902 for ArrayMemory {
-        fn read(&self, addr: u16) -> u8 {
-            self.0[addr as usize]
+    impl MemoryLr35902 for Ram {
+        fn read(&mut self, addr: u16) -> u8 {
+            self.cycles += 1;
+            self.bytes[addr as usize]
         }
 
         fn write(&mut self, addr: u16, val: u8) {
-            self.0[addr as usize] = val;
+            self.cycles += 1;
+            self.bytes[addr as usize] = val;
+        }
+
+        fn idle(&mut self) {
+            self.cycles += 1;
+        }
+
+        fn enabled_interrupts(&self) -> u8 {
+            self.enabled
+        }
+
+        fn requested_interrupts(&self) -> u8 {
+            self.requested
+        }
+
+        fn acknowledge_interrupt(&mut self, number: u8) {
+            self.requested &= !(1 << number);
         }
     }
 
-    fn make_cpu() -> CpuLr35902<ArrayMemory> {
-        CpuLr35902::new(ArrayMemory([0; 65536]))
+    fn cpu(program: &[u8]) -> CpuLr35902<Ram> {
+        let mut bytes = vec![0; 0x10000];
+        bytes[0x100..][..program.len()].copy_from_slice(program);
+        let mut cpu = CpuLr35902::new(Ram {
+            bytes,
+            cycles: 0,
+            enabled: 0,
+            requested: 0,
+        });
+        cpu.regs.pc = 0x100;
+        cpu.regs.sp = 0xD000;
+        cpu.regs.set_hl(0xC000);
+        cpu
+    }
+
+    fn cycles(cpu: &mut CpuLr35902<Ram>) -> usize {
+        let before = cpu.memory.cycles;
+        cpu.step();
+        cpu.memory.cycles - before
     }
 
     #[test]
-    fn test_nop() {
-        let mut cpu = make_cpu();
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x00; // NOP
-        let cycles = cpu.step();
-        assert_eq!(cycles, 4);
-        assert_eq!(cpu.pc, 1);
+    fn length_of_every_instruction() {
+        // Machine cycles with conditions that fail. 0: does not exist, stops
+        // or waits
+        #[rustfmt::skip]
+        const CYCLES: [u8; 256] = [
+            1,3,2,2,1,1,2,1, 5,2,2,2,1,1,2,1,
+            0,3,2,2,1,1,2,1, 3,2,2,2,1,1,2,1,
+            3,3,2,2,1,1,2,1, 2,2,2,2,1,1,2,1,
+            3,3,2,2,3,3,3,1, 2,2,2,2,1,1,2,1,
+            1,1,1,1,1,1,2,1, 1,1,1,1,1,1,2,1,
+            1,1,1,1,1,1,2,1, 1,1,1,1,1,1,2,1,
+            1,1,1,1,1,1,2,1, 1,1,1,1,1,1,2,1,
+            2,2,2,2,2,2,0,2, 1,1,1,1,1,1,2,1,
+            1,1,1,1,1,1,2,1, 1,1,1,1,1,1,2,1,
+            1,1,1,1,1,1,2,1, 1,1,1,1,1,1,2,1,
+            1,1,1,1,1,1,2,1, 1,1,1,1,1,1,2,1,
+            1,1,1,1,1,1,2,1, 1,1,1,1,1,1,2,1,
+            5,3,4,4,6,4,2,4, 2,4,3,0,3,6,2,4,
+            5,3,4,0,6,4,2,4, 2,4,3,0,3,0,2,4,
+            3,3,2,0,0,4,2,4, 4,1,4,0,0,0,2,4,
+            3,3,2,1,0,4,2,4, 3,2,4,1,0,0,2,4,
+        ];
+        // The flags are clear, so NZ and NC are true.
+        for opcode in 0..=255u8 {
+            let expected = CYCLES[opcode as usize];
+            if expected != 0 {
+                let mut cpu = cpu(&[opcode]);
+                assert_eq!(cycles(&mut cpu), expected as usize, "{opcode:02X}");
+            }
+        }
+        for opcode in 0..=255u8 {
+            let expected = match (opcode & 7, opcode >> 6) {
+                (6, 1) => 3,
+                (6, _) => 4,
+                _ => 2,
+            };
+            let mut cpu = cpu(&[0xCB, opcode]);
+            assert_eq!(cycles(&mut cpu), expected, "CB {opcode:02X}");
+        }
     }
 
     #[test]
-    fn test_ld_bc_d16() {
-        let mut cpu = make_cpu();
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x01; // LD BC,0x1234
-        cpu.memory.0[1] = 0x34;
-        cpu.memory.0[2] = 0x12;
-        cpu.step();
-        assert_eq!(cpu.bc(), 0x1234);
+    fn arithmetic_flags() {
+        // (operation, A, operand, carry, result, flags)
+        for (opcode, a, val, carry, result, f) in [
+            (0xC6, 0x3A, 0xC6, false, 0x00, Z | H | C),
+            (0xCE, 0xE1, 0x0F, true, 0xF1, H),
+            (0xD6, 0x3E, 0x3E, true, 0x00, Z | N),
+            (0xDE, 0x3B, 0x4F, true, 0xEB, N | H | C),
+            (0xE6, 0x5A, 0x38, true, 0x18, H),
+            (0xEE, 0xFF, 0xFF, true, 0x00, Z),
+            (0xF6, 0x5A, 0x03, true, 0x5B, 0),
+            (0xFE, 0x3C, 0x40, false, 0x3C, N | C),
+        ] {
+            let mut cpu = cpu(&[opcode, val]);
+            cpu.regs.a = a;
+            cpu.regs.f = if carry { C } else { 0 };
+            cpu.step();
+            assert_eq!((cpu.regs.a, cpu.regs.f), (result, f), "{opcode:02X}");
+        }
     }
 
     #[test]
-    fn test_inc_dec() {
-        let mut cpu = make_cpu();
-        cpu.pc = 0;
-        cpu.b = 0xFF;
-        cpu.memory.0[0] = 0x04; // INC B
+    fn decimal_adjustment() {
+        // 45 + 38 = 83, 83 - 38 = 45
+        let mut cpu = cpu(&[0xC6, 0x38, 0x27, 0xD6, 0x38, 0x27]);
+        cpu.regs.a = 0x45;
         cpu.step();
-        assert_eq!(cpu.b, 0x00);
-        assert!(cpu.get_flag(FLAG_Z));
-
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x05; // DEC B
         cpu.step();
-        assert_eq!(cpu.b, 0xFF);
+        assert_eq!(cpu.regs.a, 0x83);
+        cpu.step();
+        cpu.step();
+        assert_eq!(cpu.regs.a, 0x45);
     }
 
     #[test]
-    fn test_ld_imm() {
-        let mut cpu = make_cpu();
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x3E; // LD A,0x42
-        cpu.memory.0[1] = 0x42;
+    fn stack_and_calls() {
+        // CALL $0110 ... PUSH HL, POP AF, RET
+        let mut cpu = cpu(&[0xCD, 0x10, 0x01]);
+        cpu.memory.bytes[0x110..0x113].copy_from_slice(&[0xE5, 0xF1, 0xC9]);
+        cpu.regs.set_hl(0x12FF);
         cpu.step();
-        assert_eq!(cpu.a, 0x42);
+        assert_eq!(cpu.memory.bytes[0xCFFE..0xD000], [0x03, 0x01]);
+        cpu.step();
+        cpu.step();
+        assert_eq!(cpu.regs.af(), 0x12F0);
+        cpu.step();
+        assert_eq!((cpu.regs.pc, cpu.regs.sp), (0x103, 0xD000));
     }
 
     #[test]
-    fn test_add() {
-        let mut cpu = make_cpu();
-        cpu.a = 0x10;
-        cpu.b = 0x20;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x80; // ADD A,B
+    fn interrupt_comes_after_the_instruction_that_follows_ei() {
+        let mut cpu = cpu(&[0xFB, 0x00, 0x00]);
+        cpu.memory.enabled = 0x14;
+        cpu.memory.requested = 0x1C;
         cpu.step();
-        assert_eq!(cpu.a, 0x30);
-        assert!(!cpu.get_flag(FLAG_C));
+        cpu.step();
+        assert_eq!(cpu.regs.pc, 0x102);
+        assert_eq!(cycles(&mut cpu), 5);
+        assert_eq!(cpu.regs.pc, 0x50);
+        assert_eq!(cpu.memory.requested, 0x18);
+        assert!(!cpu.regs.ime);
     }
 
     #[test]
-    fn test_add_carry() {
-        let mut cpu = make_cpu();
-        cpu.a = 0xFF;
-        cpu.b = 0x01;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x80; // ADD A,B
-        cpu.step();
-        assert_eq!(cpu.a, 0x00);
-        assert!(cpu.get_flag(FLAG_C));
-        assert!(cpu.get_flag(FLAG_Z));
+    fn ei_and_di_in_a_row_do_nothing() {
+        let mut cpu = cpu(&[0xFB, 0xF3, 0x00]);
+        cpu.memory.enabled = 1;
+        cpu.memory.requested = 1;
+        for _ in 0..3 {
+            cpu.step();
+        }
+        assert_eq!(cpu.regs.pc, 0x103);
     }
 
     #[test]
-    fn test_sub() {
-        let mut cpu = make_cpu();
-        cpu.a = 0x30;
-        cpu.b = 0x10;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x90; // SUB B
+    fn halt_waits_and_has_a_bug() {
+        let mut cpu = cpu(&[0x76, 0x3C, 0x00]);
+        cpu.memory.enabled = 1;
         cpu.step();
-        assert_eq!(cpu.a, 0x20);
+        cpu.step();
+        assert_eq!(cpu.regs.mode, Mode::Halted);
+        cpu.memory.requested = 1;
+        cpu.step();
+        assert_eq!((cpu.regs.a, cpu.regs.pc), (1, 0x102));
+
+        // With an interrupt that waits already, INC A is executed twice.
+        cpu.regs = Registers {
+            pc: 0x100,
+            ..Registers::default()
+        };
+        for _ in 0..3 {
+            cpu.step();
+        }
+        assert_eq!((cpu.regs.a, cpu.regs.pc), (2, 0x102));
     }
 
     #[test]
-    fn test_and() {
-        let mut cpu = make_cpu();
-        cpu.a = 0xF0;
-        cpu.b = 0x0F;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0xA0; // AND B
-        cpu.step();
-        assert_eq!(cpu.a, 0x00);
-        assert!(cpu.get_flag(FLAG_Z));
-    }
-
-    #[test]
-    fn test_xor() {
-        let mut cpu = make_cpu();
-        cpu.a = 0xFF;
-        cpu.b = 0xFF;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0xA8; // XOR B
-        cpu.step();
-        assert_eq!(cpu.a, 0x00);
-        assert!(cpu.get_flag(FLAG_Z));
-    }
-
-    #[test]
-    fn test_or() {
-        let mut cpu = make_cpu();
-        cpu.a = 0xF0;
-        cpu.b = 0x0F;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0xB0; // OR B
-        cpu.step();
-        assert_eq!(cpu.a, 0xFF);
-    }
-
-    #[test]
-    fn test_cp() {
-        let mut cpu = make_cpu();
-        cpu.a = 0x10;
-        cpu.b = 0x10;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0xB8; // CP B
-        cpu.step();
-        assert!(cpu.get_flag(FLAG_Z));
-    }
-
-    #[test]
-    fn test_jp() {
-        let mut cpu = make_cpu();
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0xC3; // JP 0x1234
-        cpu.memory.0[1] = 0x34;
-        cpu.memory.0[2] = 0x12;
-        cpu.step();
-        assert_eq!(cpu.pc, 0x1234);
-    }
-
-    #[test]
-    fn test_jr() {
-        let mut cpu = make_cpu();
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x18; // JR 0x10
-        cpu.memory.0[1] = 0x10;
-        cpu.step();
-        assert_eq!(cpu.pc, 0x12); // 2 (after reading opcode+offset) + 0x10
-    }
-
-    #[test]
-    fn test_call_ret() {
-        let mut cpu = make_cpu();
-        cpu.sp = 0x8000;
-        cpu.pc = 0x100;
-        cpu.memory.0[0x100] = 0xCD; // CALL 0x200
-        cpu.memory.0[0x101] = 0x00;
-        cpu.memory.0[0x102] = 0x02;
-        cpu.step();
-        assert_eq!(cpu.pc, 0x200);
-        assert_eq!(cpu.sp, 0x7FFE);
-
-        cpu.memory.0[0x200] = 0xC9; // RET
-        cpu.step();
-        assert_eq!(cpu.pc, 0x103);
-        assert_eq!(cpu.sp, 0x8000);
-    }
-
-    #[test]
-    fn test_push_pop() {
-        let mut cpu = make_cpu();
-        cpu.sp = 0x8000;
-        cpu.set_bc(0x1234);
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0xC5; // PUSH BC
-        cpu.step();
-        assert_eq!(cpu.sp, 0x7FFE);
-
-        cpu.set_bc(0x0000);
-        cpu.memory.0[1] = 0xC1; // POP BC
-        cpu.step();
-        assert_eq!(cpu.bc(), 0x1234);
-        assert_eq!(cpu.sp, 0x8000);
-    }
-
-    #[test]
-    fn test_inc_dec_16bit() {
-        let mut cpu = make_cpu();
-        cpu.set_bc(0xFFFF);
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x03; // INC BC
-        cpu.step();
-        assert_eq!(cpu.bc(), 0x0000);
-
-        cpu.memory.0[1] = 0x0B; // DEC BC
-        cpu.step();
-        assert_eq!(cpu.bc(), 0xFFFF);
-    }
-
-    #[test]
-    fn test_add_hl() {
-        let mut cpu = make_cpu();
-        cpu.set_hl(0x1000);
-        cpu.set_bc(0x0100);
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x09; // ADD HL,BC
-        cpu.step();
-        assert_eq!(cpu.hl(), 0x1100);
-    }
-
-    #[test]
-    fn test_rlc() {
-        let mut cpu = make_cpu();
-        cpu.a = 0b10000001;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x07; // RLCA
-        cpu.step();
-        assert_eq!(cpu.a, 0b00000011);
-        assert!(cpu.get_flag(FLAG_C));
-    }
-
-    #[test]
-    fn test_rrc() {
-        let mut cpu = make_cpu();
-        cpu.a = 0b10000001;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x0F; // RRCA
-        cpu.step();
-        assert_eq!(cpu.a, 0b11000000);
-        assert!(cpu.get_flag(FLAG_C));
-    }
-
-    #[test]
-    fn test_halt() {
-        let mut cpu = make_cpu();
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x76; // HALT
-        cpu.step();
-        assert!(cpu.halted);
-    }
-
-    #[test]
-    fn test_di_ei() {
-        let mut cpu = make_cpu();
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0xFB; // EI
-        cpu.step();
-        assert!(!cpu.ime);
-
-        cpu.memory.0[1] = 0x00; // NOP
-        cpu.step();
-        assert!(cpu.ime);
-
-        cpu.memory.0[2] = 0xF3; // DI
-        cpu.step();
-        assert!(!cpu.ime);
-    }
-
-    #[test]
-    fn test_ld_indirect() {
-        let mut cpu = make_cpu();
-        cpu.a = 0x42;
-        cpu.set_bc(0x1234);
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x02; // LD (BC),A
-        cpu.step();
-        assert_eq!(cpu.memory.0[0x1234], 0x42);
-
-        cpu.a = 0x00;
-        cpu.memory.0[1] = 0x0A; // LD A,(BC)
-        cpu.step();
-        assert_eq!(cpu.a, 0x42);
-    }
-
-    #[test]
-    fn test_ld_hl_inc() {
-        let mut cpu = make_cpu();
-        cpu.a = 0x42;
-        cpu.set_hl(0x1000);
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x22; // LD (HL+),A
-        cpu.step();
-        assert_eq!(cpu.memory.0[0x1000], 0x42);
-        assert_eq!(cpu.hl(), 0x1001);
-    }
-
-    #[test]
-    fn test_ld_hl_dec() {
-        let mut cpu = make_cpu();
-        cpu.a = 0x42;
-        cpu.set_hl(0x1000);
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x32; // LD (HL-),A
-        cpu.step();
-        assert_eq!(cpu.memory.0[0x1000], 0x42);
-        assert_eq!(cpu.hl(), 0x0FFF);
-    }
-
-    #[test]
-    fn test_cb_rlc() {
-        let mut cpu = make_cpu();
-        cpu.b = 0b10000001;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0xCB; // CB prefix
-        cpu.memory.0[1] = 0x00; // RLC B
-        cpu.step();
-        assert_eq!(cpu.b, 0b00000011);
-        assert!(cpu.get_flag(FLAG_C));
-    }
-
-    #[test]
-    fn test_cb_bit() {
-        let mut cpu = make_cpu();
-        cpu.b = 0b10000000;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0xCB; // CB prefix
-        cpu.memory.0[1] = 0x47; // BIT 0,A
-        cpu.a = 0b00000001;
-        cpu.step();
-        assert!(!cpu.get_flag(FLAG_Z)); // Bit 0 is set
-
-        cpu.pc = 0;
-        cpu.a = 0b00000000;
-        cpu.step();
-        assert!(cpu.get_flag(FLAG_Z)); // Bit 0 is not set
-    }
-
-    #[test]
-    fn test_cb_res() {
-        let mut cpu = make_cpu();
-        cpu.b = 0xFF;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0xCB; // CB prefix
-        cpu.memory.0[1] = 0x80; // RES 0,B
-        cpu.step();
-        assert_eq!(cpu.b, 0xFE);
-    }
-
-    #[test]
-    fn test_cb_set() {
-        let mut cpu = make_cpu();
-        cpu.b = 0x00;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0xCB; // CB prefix
-        cpu.memory.0[1] = 0xC0; // SET 0,B
-        cpu.step();
-        assert_eq!(cpu.b, 0x01);
-    }
-
-    #[test]
-    fn test_ldh() {
-        let mut cpu = make_cpu();
-        cpu.a = 0x42;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0xE0; // LDH (0xFF00+a8),A
-        cpu.memory.0[1] = 0x50;
-        cpu.step();
-        assert_eq!(cpu.memory.0[0xFF50], 0x42);
-
-        cpu.a = 0x00;
-        cpu.memory.0[2] = 0xF0; // LDH A,(0xFF00+a8)
-        cpu.memory.0[3] = 0x50;
-        cpu.step();
-        assert_eq!(cpu.a, 0x42);
-    }
-
-    #[test]
-    fn test_conditional_jr() {
-        let mut cpu = make_cpu();
-        cpu.set_flag(FLAG_Z, false);
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0x20; // JR NZ,r8
-        cpu.memory.0[1] = 0x10;
-        cpu.step();
-        assert_eq!(cpu.pc, 0x12); // Jump taken
-
-        cpu.set_flag(FLAG_Z, true);
-        cpu.pc = 0;
-        cpu.step();
-        assert_eq!(cpu.pc, 2); // Jump not taken
-    }
-
-    #[test]
-    fn test_rst() {
-        let mut cpu = make_cpu();
-        cpu.sp = 0x8000;
-        cpu.pc = 0x100;
-        cpu.memory.0[0x100] = 0xC7; // RST 0x00
-        cpu.step();
-        assert_eq!(cpu.pc, 0x00);
-        assert_eq!(cpu.sp, 0x7FFE);
-    }
-
-    #[test]
-    fn test_swap() {
-        let mut cpu = make_cpu();
-        cpu.b = 0x12;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0xCB; // CB prefix
-        cpu.memory.0[1] = 0x30; // SWAP B
-        cpu.step();
-        assert_eq!(cpu.b, 0x21);
-    }
-
-    #[test]
-    fn test_add_sp_r8() {
-        let mut cpu = make_cpu();
-        cpu.sp = 0x1000;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0xE8; // ADD SP,r8
-        cpu.memory.0[1] = 0x10;
-        cpu.step();
-        assert_eq!(cpu.sp, 0x1010);
-    }
-
-    #[test]
-    fn test_ld_hl_sp_r8() {
-        let mut cpu = make_cpu();
-        cpu.sp = 0x1000;
-        cpu.pc = 0;
-        cpu.memory.0[0] = 0xF8; // LD HL,SP+r8
-        cpu.memory.0[1] = 0x10;
-        cpu.step();
-        assert_eq!(cpu.hl(), 0x1010);
+    fn opcode_that_does_not_exist_locks_up() {
+        let mut cpu = cpu(&[0xD3]);
+        for _ in 0..3 {
+            cpu.step();
+        }
+        assert_eq!((cpu.regs.mode, cpu.regs.pc), (Mode::Locked, 0x101));
     }
 }
