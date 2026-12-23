@@ -395,7 +395,7 @@ Without modifier, function keys go to DOS program.
 
 ## Known Limitations
 
-See [User Manual](https://hemulator.56k.guru/user/systems/#pcdos-ibm-pcxt) for user-facing limitations.
+See [User Manual](https://hemulator.56k.guru/user/systems/#pc-dos-ibm-pc-xt) for user-facing limitations.
 
 **Technical Limitations**:
 - **No save states**: PC systems don't use save states like ROM-based consoles
@@ -450,7 +450,7 @@ When adding PC features:
 ## References
 
 - **Architecture**: [ARCHITECTURE.md](../../../ARCHITECTURE.md)
-- **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems/#pcdos-ibm-pcxt)
+- **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems/#pc-dos-ibm-pc-xt)
 - **Contributing**: [Contributing Guide](https://hemulator.56k.guru/developer/contributing/)
 - **CPU Reference**: [8086 CPU Reference](https://hemulator.56k.guru/references/8086/)
 - **SingleStepTests 80386**: per-instruction tests captured from a real 386EX (https://github.com/SingleStepTests/80386), MOO format (https://github.com/dbalsom/moo). Run with `SST386_DIR=... cargo test -p emu_core --release sst386 -- --ignored` (see `crates/core/src/cpu_8086/tests/tests_sst386.rs`)
