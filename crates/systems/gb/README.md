@@ -6,7 +6,7 @@ Emulates the first Game Boy (DMG) and the Game Boy Color (CGB, at normal and dou
 
 ## Current Status
 
-Game Boy: **fully working**. Game Boy Color: **functional**. Both run on the same code, which is compared with test ROMs and the emulator Gambatte. This version has not been tried with commercial games.
+Game Boy: **fully working**. Game Boy Color: **functional**. Both run on the same code, which is compared with test ROMs and the emulator Gambatte. Few commercial games have been tried: 9,400 frames of Tomb Raider (Game Boy Color), from the start into the first level, match Gambatte except for two while the display is off.
 
 | Test | Result |
 |------|--------|

@@ -1,7 +1,7 @@
 # TODO
 
 ## Game Boy
-- [ ] **Commercial games**: the rewritten core has only been checked with test ROMs, random programs and against Gambatte. — `crates/systems/gb/`
+- [ ] **Commercial games**: the rewritten core has been checked with test ROMs, random programs and against Gambatte, but Tomb Raider (Game Boy Color) is the only commercial game compared so far. — `crates/systems/gb/`
 - [ ] **Link cable**: the serial port behaves as if nothing is connected; connect two instances. The infrared port could use the same connection. — `crates/systems/gb/src/serial.rs`
 - [ ] **MBC6 and TAMA5**: controllers of a few Japanese games. — `crates/systems/gb/src/cartridge/mod.rs`
 - [ ] **Rumble**: `GbSystem::is_rumbling()` is not sent to the gamepad. — `crates/frontend/gui/src/main.rs`
