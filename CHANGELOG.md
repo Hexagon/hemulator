@@ -2,6 +2,35 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.40-3](https://github.com/Hexagon/hemulator/releases/tag/v0.0.40-3) - 2026-12-23
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.40-3 -->
+
+### What's Changed
+#### New features
+* N64: working save states, and games keep their saves by @Hexagon in https://github.com/Hexagon/hemulator/pull/814
+* N64: Donkey Kong 64 continues past its opening story by @Hexagon in https://github.com/Hexagon/hemulator/pull/816
+* N64: faster in heavy 3D scenes by @Hexagon in https://github.com/Hexagon/hemulator/pull/820
+* N64: now Functional; more ROM headers recognised by @Hexagon in https://github.com/Hexagon/hemulator/pull/822
+* Atari 2600: DPC+ and CDF homebrew cartridges, light gun, trackball and mouse by @Hexagon in https://github.com/Hexagon/hemulator/pull/826
+* Open .hemu projects for every system, with all of their settings by @Hexagon in https://github.com/Hexagon/hemulator/pull/827
+* Connect the keyboard shortcuts, remember the window size, add a start page by @Hexagon in https://github.com/Hexagon/hemulator/pull/828
+#### Bug fixes
+* Complete save states for NES, SNES, GBA, SMS, Game Gear and CHIP-8. Older save states for NES, SNES, CHIP-8 and Game Boy (Color) can no longer be loaded by @Hexagon in https://github.com/Hexagon/hemulator/pull/821
+* Battery saves for NES, SNES, GBA and SMS/Game Gear, and no more lost save states or disk writes by @Hexagon in https://github.com/Hexagon/hemulator/pull/825
+* Open games the same way from the command line, file dialog and recent files by @Hexagon in https://github.com/Hexagon/hemulator/pull/830
+#### Documentation
+* C64: more options in the development tool, and first commercial game tested by @Hexagon in https://github.com/Hexagon/hemulator/pull/815
+* Documentation site: build with ombryt 0.2.2 by @Hexagon in https://github.com/Hexagon/hemulator/pull/817
+* Documentation: correct N64, save state and file type information by @Hexagon in https://github.com/Hexagon/hemulator/pull/819
+* Documentation: clearer status for each system, site built with ombryt 0.3.0 by @Hexagon in https://github.com/Hexagon/hemulator/pull/823
+#### Other changes
+* Docs: Tomb Raider on Game Boy Color matches Gambatte by @Hexagon in https://github.com/Hexagon/hemulator/pull/818
+* SNES: Doom runs (Super FX bus wait, SPC700 and PPU/DMA accuracy fixes) by @Hexagon in https://github.com/Hexagon/hemulator/pull/824
+* docs(n64): test results after the memory and RDP timing change by @Hexagon in https://github.com/Hexagon/hemulator/pull/831
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.40-2...v0.0.40-3
+
 ## [v0.0.40-2](https://github.com/Hexagon/hemulator/releases/tag/v0.0.40-2) - 2026-12-23
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.40-2 -->

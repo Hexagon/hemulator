@@ -21,7 +21,6 @@ pub enum PropertyAction {
     EjectFile(String),                 // Mount point ID
     ConfigureInput,                    // Open input configuration dialog
     SetInputSource(InputConfigSource), // Switch between global/project input config
-    SetRenderer(String),               // Switch to specified renderer
     CreateDisk(NewDiskRequest),        // Create a disk image file and mount it
     SetPcConfig {
         // Rebuild the PC with this CPU and memory (restarts it)
@@ -111,8 +110,8 @@ pub struct PropertyPane {
     pub speed: f32,
     pub cpu_freq_target: Option<f64>,
     pub cpu_freq_actual: Option<f64>,
-    pub rendering_backend: String,
-    pub available_renderers: Vec<String>,
+    /// GPU that scales and filters the picture
+    pub gpu_name: String,
 
     // FPS sparkline data (last 60 frames)
     fps_history: Vec<f32>,
@@ -287,8 +286,7 @@ impl PropertyPane {
             speed: 1.0,
             cpu_freq_target: None,
             cpu_freq_actual: None,
-            rendering_backend: "Software".to_string(),
-            available_renderers: vec!["Software".to_string()],
+            gpu_name: String::new(),
             fps_history: Vec::with_capacity(60),
             target_fps: 60.0,
             pc_bda_values: None,
@@ -504,25 +502,11 @@ impl PropertyPane {
             });
         }
 
-        // Renderer selection
-        ui.add_space(5.0);
-        ui.horizontal(|ui| {
-            ui.label("Renderer:");
+        ui.add_space(3.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Display:");
+            ui.label(&self.gpu_name);
         });
-        let current_renderer = self.rendering_backend.clone();
-        egui::ComboBox::from_id_salt("renderer_select")
-            .selected_text(&self.rendering_backend)
-            .show_ui(ui, |ui| {
-                for renderer in &self.available_renderers {
-                    if ui
-                        .selectable_value(&mut self.rendering_backend, renderer.clone(), renderer)
-                        .clicked()
-                        && renderer != &current_renderer
-                    {
-                        self.pending_action = Some(PropertyAction::SetRenderer(renderer.clone()));
-                    }
-                }
-            });
 
         // PC-specific BDA values
         if let Some(ref bda) = self.pc_bda_values {

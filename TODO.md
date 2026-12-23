@@ -183,6 +183,11 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **UART parity/framing errors**: The emulated wire never corrupts data, so LSR parity/framing error bits are never set. — `crates/core/src/uart_8250.rs`
 - [ ] **8042 translation off**: Host keys are always delivered as scan code set 1; with translation disabled the CPU should see set 2. — `crates/core/src/kbc_8042.rs`
 
+## Frontend screen
+
+### Medium
+- [ ] **Shape of the pixels**: every system is shown with square pixels, but on a TV or monitor many had others (NES 8:7, a PC at 320x200 fills a 4:3 screen). Let the systems report their pixel aspect ratio and add a choice next to the scaling modes. — `crates/frontend/gui/src/egui_ui/tabs.rs` (`render_emulator_tab`)
+
 ## Frontend input
 
 ### Medium

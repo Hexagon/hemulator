@@ -30,7 +30,7 @@ pub struct Opened {
 /// Build the system of a project and insert its media. Missing files and
 /// unknown settings are reported in [`Opened::problems`]; the project opens
 /// without them.
-pub fn open(path: &Path, settings: &Settings, gl: Option<glow::Context>) -> Result<Opened, String> {
+pub fn open(path: &Path, settings: &Settings) -> Result<Opened, String> {
     let path = absolute(path);
     let project = HemuProject::load(&path).map_err(|e| e.to_string())?;
     let mut problems = Vec::new();
@@ -43,7 +43,7 @@ pub fn open(path: &Path, settings: &Settings, gl: Option<glow::Context>) -> Resu
         .ok_or_else(|| format!("Unknown system: {}", project.system))?;
     let mut sys = match system {
         SystemType::PC => EmulatorSystem::PC(Box::new(create_pc(&project, &mut problems))),
-        _ => create_system(system, settings, gl),
+        _ => create_system(system, settings),
     };
     if let Some(machine) = &project.machine {
         let result = apply_machine(machine, &mut sys, &mut runtime_state.c64_input);
@@ -306,7 +306,7 @@ mod tests {
         let file = dir.join("p.hemu");
         let project = capture(sys, state, &Settings::default(), (800, 600), dir);
         project.save(&file).unwrap();
-        open(&file, &Settings::default(), None).unwrap()
+        open(&file, &Settings::default()).unwrap()
     }
 
     #[test]
@@ -315,7 +315,7 @@ mod tests {
         for system in SystemType::ALL {
             assert_eq!(SystemType::from_name(system.name()), Some(system));
             assert_eq!(SystemType::from_name(system.id()), Some(system));
-            let sys = create_system(system, &Settings::default(), None);
+            let sys = create_system(system, &Settings::default());
             assert_eq!(sys.system_type(), system);
             let opened = reopen(&sys, &RuntimeState::new(), &dir);
             assert_eq!(opened.sys.system_type(), system);
@@ -334,7 +334,7 @@ mod tests {
         fs::write(dir.join("roms/a.nes"), &rom).unwrap();
         fs::write(dir.join("mine.sav"), [0x77; 0x2000]).unwrap();
 
-        let sys = create_system(SystemType::NES, &Settings::default(), None);
+        let sys = create_system(SystemType::NES, &Settings::default());
         let mut state = RuntimeState::new();
         for (id, file) in [("Cartridge", "roms/a.nes"), ("SaveRam", "mine.sav")] {
             state.set_mount(id.into(), dir.join(file).to_string_lossy().into());
@@ -347,7 +347,7 @@ mod tests {
         project.save(&dir.join("p.hemu")).unwrap();
         let moved = dir.with_extension("moved");
         fs::rename(&dir, &moved).unwrap();
-        let opened = open(&moved.join("p.hemu"), &Settings::default(), None).unwrap();
+        let opened = open(&moved.join("p.hemu"), &Settings::default()).unwrap();
         assert!(opened.problems.is_empty(), "{:?}", opened.problems);
         assert!(opened.sys.is_mounted("Cartridge") && opened.sys.is_mounted("SaveRam"));
         assert!(opened.sys.modified_media("SaveRam").is_none());
@@ -374,7 +374,7 @@ mod tests {
                 "mounts": {"FloppyB": "b.img", "HardDrive": "missing.img"}}"#,
         )
         .unwrap();
-        let opened = open(&file, &Settings::default(), None).unwrap();
+        let opened = open(&file, &Settings::default()).unwrap();
         for text in ["newer", "Intel80586", "XGA", "missing.img"] {
             let found = opened.problems.iter().any(|p| p.contains(text));
             assert!(found, "{text}: {:?}", opened.problems);
@@ -402,7 +402,7 @@ mod tests {
         let settings = Settings::default();
         let mut state = RuntimeState::new();
 
-        let mut sys = create_system(SystemType::Atari2600, &settings, None);
+        let mut sys = create_system(SystemType::Atari2600, &settings);
         if let EmulatorSystem::Atari2600(s) = &mut sys {
             s.choose_controller(1, Some(emu_atari2600::controller::ControllerKind::Paddles));
             s.set_standard(Some(emu_atari2600::television::Standard::Pal));
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(machine(&opened.sys, state.c64_input), Some(saved));
         state.clear_mounts();
 
-        let mut sys = create_system(SystemType::GameBoy, &settings, None);
+        let mut sys = create_system(SystemType::GameBoy, &settings);
         if let EmulatorSystem::GameBoy(s) = &mut sys {
             s.set_model(Some(emu_gb::Model::Cgb));
         }
@@ -428,7 +428,7 @@ mod tests {
         let opened = reopen(&sys, &state, &dir);
         assert_eq!(machine(&opened.sys, state.c64_input), Some(saved));
 
-        let mut sys = create_system(SystemType::C64, &settings, None);
+        let mut sys = create_system(SystemType::C64, &settings);
         if let EmulatorSystem::C64(s) = &mut sys {
             s.set_model(emu_c64::Model::C64cNtsc);
             s.set_expansion(emu_c64::ExpansionKind::Reu(512));
@@ -447,9 +447,9 @@ mod tests {
     fn what_is_no_project_is_refused() {
         let dir = test_dir("project-bad");
         let file = dir.join("p.hemu");
-        assert!(open(&file, &Settings::default(), None).is_err());
+        assert!(open(&file, &Settings::default()).is_err());
         fs::write(&file, r#"{"version": 1, "system": "amiga"}"#).unwrap();
-        let error = open(&file, &Settings::default(), None).err().unwrap();
+        let error = open(&file, &Settings::default()).err().unwrap();
         assert!(error.contains("amiga"));
         fs::remove_dir_all(dir).unwrap();
     }

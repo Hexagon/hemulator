@@ -1,31 +1,18 @@
-//! SDL2 window backend supporting both software and OpenGL rendering
+//! Plain SDL2 window for `--no-gui`: the picture without filters, scaled by SDL
+//! (on the GPU if there is one)
 
 use super::{Key, WindowBackend};
-use crate::display_filter::DisplayFilter;
-use crate::video_processor::{OpenGLProcessor, SoftwareProcessor, VideoProcessor};
 use sdl2::controller::GameController;
 use sdl2::event::Event;
 use sdl2::joystick::Joystick;
 use sdl2::keyboard::{Keycode, Scancode};
 use sdl2::pixels::PixelFormatEnum;
 use sdl2::render::Canvas;
-use sdl2::video::{GLProfile, Window};
+use sdl2::video::Window;
 use sdl2::{EventPump, GameControllerSubsystem, JoystickSubsystem, Sdl, VideoSubsystem};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::error::Error;
-
-pub enum RenderMode {
-    Software {
-        canvas: Canvas<Window>,
-        processor: SoftwareProcessor,
-    },
-    OpenGL {
-        window: Window,
-        _gl_context: sdl2::video::GLContext,
-        processor: Box<OpenGLProcessor>,
-    },
-}
 
 // TODO: capture the mouse for the emulated PC mouse (the egui backend does)
 pub struct Sdl2Backend {
@@ -33,7 +20,7 @@ pub struct Sdl2Backend {
     _video_subsystem: VideoSubsystem,
     _game_controller_subsystem: GameControllerSubsystem,
     _joystick_subsystem: JoystickSubsystem,
-    render_mode: RenderMode,
+    canvas: Canvas<Window>,
     event_pump: EventPump,
     pressed_keys: HashSet<Key>,
     key_pressed_once: HashSet<Key>,
@@ -41,7 +28,6 @@ pub struct Sdl2Backend {
     /// PC's physical key mapping. Key repeats are presses.
     sdl2_key_events: Vec<(u32, bool)>,
     is_open: bool,
-    current_filter: DisplayFilter,
     /// Mouse button clicks this frame (x, y) coordinates
     mouse_clicks: Vec<(i32, i32)>,
     /// Current mouse position
@@ -63,59 +49,17 @@ pub struct Sdl2Backend {
 }
 
 impl Sdl2Backend {
-    pub fn new(
-        title: &str,
-        width: usize,
-        height: usize,
-        use_opengl: bool,
-    ) -> Result<Self, Box<dyn Error>> {
+    pub fn new(title: &str, width: usize, height: usize) -> Result<Self, Box<dyn Error>> {
         let sdl_context = sdl2::init()?;
         let video_subsystem = sdl_context.video()?;
         let game_controller_subsystem = sdl_context.game_controller()?;
         let joystick_subsystem = sdl_context.joystick()?;
 
-        let render_mode = if use_opengl {
-            // Configure OpenGL
-            let gl_attr = video_subsystem.gl_attr();
-            gl_attr.set_context_profile(GLProfile::Core);
-            gl_attr.set_context_version(3, 3);
-
-            let window = video_subsystem
-                .window(title, width as u32, height as u32)
-                .opengl()
-                .resizable()
-                .build()?;
-
-            let gl_context = window.gl_create_context()?;
-            window.gl_make_current(&gl_context)?;
-
-            // Load GL functions
-            let gl = unsafe {
-                glow::Context::from_loader_function(|s| {
-                    video_subsystem.gl_get_proc_address(s) as *const _
-                })
-            };
-
-            let mut gl_processor = OpenGLProcessor::new(gl)?;
-            gl_processor.init(width, height)?;
-
-            RenderMode::OpenGL {
-                window,
-                _gl_context: gl_context,
-                processor: Box::new(gl_processor),
-            }
-        } else {
-            // Software rendering
-            let window = video_subsystem
-                .window(title, width as u32, height as u32)
-                .resizable()
-                .build()?;
-
-            let canvas = window.into_canvas().build()?;
-            let processor = SoftwareProcessor::new();
-
-            RenderMode::Software { canvas, processor }
-        };
+        let window = video_subsystem
+            .window(title, width as u32, height as u32)
+            .resizable()
+            .build()?;
+        let canvas = window.into_canvas().build()?;
 
         let event_pump = sdl_context.event_pump()?;
 
@@ -180,13 +124,12 @@ impl Sdl2Backend {
             _video_subsystem: video_subsystem,
             _game_controller_subsystem: game_controller_subsystem,
             _joystick_subsystem: joystick_subsystem,
-            render_mode,
+            canvas,
             event_pump,
             pressed_keys: HashSet::new(),
             key_pressed_once: HashSet::new(),
             sdl2_key_events: Vec::new(),
             is_open: true,
-            current_filter: DisplayFilter::None,
             mouse_clicks: Vec::new(),
             mouse_position: (0, 0),
             game_controllers,
@@ -363,10 +306,6 @@ impl Sdl2Backend {
         }
     }
 
-    pub fn set_filter(&mut self, filter: DisplayFilter) {
-        self.current_filter = filter;
-    }
-
     /// SDL2 key events of this frame in order (scan code, pressed)
     pub fn get_sdl2_key_events(&self) -> &[(u32, bool)] {
         &self.sdl2_key_events
@@ -384,14 +323,7 @@ impl Sdl2Backend {
 
     /// Set window title
     pub fn set_title(&mut self, title: &str) -> Result<(), Box<dyn Error>> {
-        match &mut self.render_mode {
-            RenderMode::OpenGL { window, .. } => {
-                window.set_title(title)?;
-            }
-            RenderMode::Software { canvas, .. } => {
-                canvas.window_mut().set_title(title)?;
-            }
-        }
+        self.canvas.window_mut().set_title(title)?;
         Ok(())
     }
 
@@ -477,54 +409,23 @@ impl WindowBackend for Sdl2Backend {
         width: usize,
         height: usize,
     ) -> Result<(), Box<dyn Error>> {
-        match &mut self.render_mode {
-            RenderMode::OpenGL {
-                window, processor, ..
-            } => {
-                // Render using OpenGL processor
-                let _processed =
-                    processor.process_frame(buffer, width, height, self.current_filter)?;
+        let texture_creator = self.canvas.texture_creator();
+        let mut texture = texture_creator.create_texture_streaming(
+            PixelFormatEnum::ARGB8888,
+            width as u32,
+            height as u32,
+        )?;
+        texture.update(None, bytemuck::cast_slice(buffer), width * 4)?;
 
-                // Swap buffers
-                window.gl_swap_window();
-            }
-            RenderMode::Software { canvas, processor } => {
-                // Process frame with software processor
-                let processed =
-                    processor.process_frame(buffer, width, height, self.current_filter)?;
-
-                // Create texture for this frame
-                let texture_creator = canvas.texture_creator();
-                let mut texture = texture_creator.create_texture_streaming(
-                    PixelFormatEnum::ARGB8888,
-                    width as u32,
-                    height as u32,
-                )?;
-
-                // Update texture with processed buffer
-                texture.update(None, bytemuck::cast_slice(&processed), width * 4)?;
-
-                // Clear and render
-                canvas.clear();
-                canvas.copy(&texture, None, None)?;
-                canvas.present();
-            }
-        }
-
+        self.canvas.clear();
+        self.canvas.copy(&texture, None, None)?;
+        self.canvas.present();
         Ok(())
     }
 
     fn get_size(&self) -> (usize, usize) {
-        match &self.render_mode {
-            RenderMode::OpenGL { window, .. } => {
-                let size = window.size();
-                (size.0 as usize, size.1 as usize)
-            }
-            RenderMode::Software { canvas, .. } => {
-                let size = canvas.window().size();
-                (size.0 as usize, size.1 as usize)
-            }
-        }
+        let (width, height) = self.canvas.window().size();
+        (width as usize, height as usize)
     }
 
     fn poll_events(&mut self) {
@@ -538,30 +439,6 @@ impl WindowBackend for Sdl2Backend {
             match event {
                 Event::Quit { .. } => {
                     self.is_open = false;
-                }
-                Event::Window { win_event, .. } => {
-                    use sdl2::event::WindowEvent;
-                    match win_event {
-                        // Handle both Resized and SizeChanged for cross-platform compatibility
-                        // Resized: fires during resize; SizeChanged: fires after resize completes
-                        WindowEvent::Resized(width, height)
-                        | WindowEvent::SizeChanged(width, height) => {
-                            // Update video processor viewport for the new window size
-                            let result = match &mut self.render_mode {
-                                RenderMode::OpenGL { processor, .. } => {
-                                    processor.resize(width as usize, height as usize)
-                                }
-                                RenderMode::Software { processor, .. } => {
-                                    processor.resize(width as usize, height as usize)
-                                }
-                            };
-
-                            if let Err(e) = result {
-                                eprintln!("Failed to resize video processor: {}", e);
-                            }
-                        }
-                        _ => {}
-                    }
                 }
                 Event::MouseButtonDown { x, y, .. } => {
                     self.mouse_clicks.push((x, y));
@@ -761,10 +638,7 @@ impl WindowBackend for Sdl2Backend {
     }
 
     fn name(&self) -> &str {
-        match &self.render_mode {
-            RenderMode::OpenGL { .. } => "SDL2 (OpenGL)",
-            RenderMode::Software { .. } => "SDL2 (Software)",
-        }
+        "SDL2"
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {

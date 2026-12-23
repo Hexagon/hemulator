@@ -77,8 +77,7 @@ This file stores your preferences. It is in the same directory as the executable
   },
   "window_width": 512,
   "window_height": 480,
-  "display_filter": "None",
-  "video_backend": "software"
+  "display_filter": "None"
 }
 ```
 
@@ -86,7 +85,6 @@ This file stores your preferences. It is in the same directory as the executable
 - Edit this file to change key bindings for any player
 - Set `mouse_enabled` to `true` to enable mouse input (for compatible systems)
 - Adjust `mouse_sensitivity` to control mouse movement speed (default: 1.0)
-- Change `video_backend` to `"opengl"` for hardware-accelerated rendering
 - Set `display_filter` to `"SonyTrinitron"` or another of the values below for visual effects
 
 **Default Button Mappings**:
@@ -168,7 +166,7 @@ Open a project with **File → Open Project**, from the recent files, or with `h
 The status bar names what could not be restored, for example a missing file or an unknown CPU. Missing files stay in the project when you save it.
 
 **Configuration Files**:
-- `config.json`: Global settings (window size, input mappings, video backend) - mount points no longer saved here
+- `config.json`: Global settings (window size, input mappings, display filter) - mount points no longer saved here
 - `.hemu` files: Per-project settings (mounts, display overrides, system-specific config)
 - Runtime settings (emulation speed) are not persisted to any file
 

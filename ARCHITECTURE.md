@@ -46,7 +46,7 @@ Hemulator is built on a modular architecture that separates reusable emulation c
 │  │  • Audio Playback (rodio)                                │  │
 │  │  • Input Handling (keyboard, future gamepad support)     │  │
 │  │  • Settings Management (config.json)                     │  │
-│  │  • Video Processing (CRT filters, scaling)               │  │
+│  │  • Screen (scaling and filters on the GPU)               │  │
 │  │  • Save State Management                                 │  │
 │  └──────────────────────────────────────────────────────────┘  │
 └────────────────────┬───────────────────────────────────────────┘
@@ -394,32 +394,36 @@ The GUI frontend provides a unified interface to all systems.
 - **Input**: Keyboard (with configurable mappings)
 - **Settings**: Persistent configuration (config.json)
 - **Save States**: Per-ROM state management
-- **Video Processing**: CRT filters and scaling
+- **Screen**: Scaling and display filters on the GPU
 
-### Video Processing Pipeline
+### Screen
 
 ```
-System Renderer → Frame → VideoProcessor → Post-Processed Frame → Display
+System → Frame → Screen → texture → persistence → filter → window
 ```
 
-The frontend supports two video processing backends:
+`crates/frontend/gui/src/screen/` draws the picture with OpenGL 3.2, in an egui paint callback:
 
-- **SoftwareProcessor**: CPU-based CRT filters (default)
-- **OpenGLProcessor**: GPU-accelerated shader-based filters (optional)
+- **`Screen`** takes every emulated frame and is what the UI holds. Only the latest frame is uploaded, or all of them if the filter has afterglow
+- **Persistence** mixes a frame with the ones before at the resolution of the system
+- **The filter** is a fragment shader that runs at the resolution of the window. `shaders/common.glsl` has the parts: `picture` (scaling), `crt` (electron beam), `phosphor`, `vignette`
+
+A filter is one GLSL function, `vec3 effect(vec2 p)`, and an entry in `DisplayFilter` (`display_filter.rs`). The menu, the shortcut and the settings follow from that. If a filter does not compile on a GPU, the picture is shown without it.
+
+The systems themselves draw on the CPU. Their video chips depend on timing within a frame, which the CPU emulates exactly, and the picture is small. `--no-gui` has no filters; SDL scales the picture there.
 
 ## Renderer Architecture
 
 All graphics-capable systems follow a unified renderer pattern:
 
 ```
-System (state management) → Renderer trait → {Software, Hardware} implementations
+System (state management) → Renderer trait → implementations
 ```
 
 ### Benefits
 
 - **Consistency**: Same interface across all systems
 - **Flexibility**: Easy to add new rendering backends (Vulkan, Metal, DirectX)
-- **Performance**: Optional GPU acceleration without modifying core emulation
 - **Testability**: Renderers can be tested independently
 
 ### Current Implementations
@@ -431,12 +435,7 @@ System (state management) → Renderer trait → {Software, Hardware} implementa
   - `CgaGraphicsAdapter`: CGA graphics modes
   - `SoftwareEgaAdapter`: EGA modes
   - `SoftwareVgaAdapter`: VGA modes
-  - Hardware adapters: OpenGL stubs
   
-- **Frontend**: `VideoProcessor` trait (post-processing)
-  - `SoftwareProcessor`: CPU-based filters
-  - `OpenGLProcessor`: GPU-accelerated shaders
-
 ## Data Flow
 
 ### Frame Execution
@@ -450,8 +449,7 @@ System (state management) → Renderer trait → {Software, Hardware} implementa
    - Audio hardware updates (APU)
    - Input polling
 4. System generates Frame (video) and AudioSamples (audio)
-5. Frontend applies video processing (CRT filters)
-6. Frontend displays frame and plays audio
+5. Frontend scales and filters the frame on the GPU and plays audio
 ```
 
 ### Save States
@@ -506,7 +504,6 @@ Test ROMs are located in `test_roms/<system>/` and built from assembly source.
 
 - **Workspace**: Cargo workspace with multiple crates
 - **Binary**: GUI crate builds as `hemu` (not `emu_gui`)
-- **Features**: Optional features for OpenGL support (`--features opengl`)
 - **Pre-commit Checks**: fmt, clippy, build, test (required before commits)
 
 ## GUI Frontend
@@ -609,7 +606,6 @@ For user-facing controls and features, see the [User Manual](https://hemulator.5
 
 ## Future Architecture Improvements
 
-- **Hardware Acceleration**: Complete OpenGL renderer integration
 - **Pluggable Renderers**: Adopt renderer pattern for PPU-based systems (NES, GB, SNES)
 - **Audio Mixing**: Unified audio mixing architecture
 - **Input Abstraction**: Generic input system with gamepad support
