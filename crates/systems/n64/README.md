@@ -83,7 +83,11 @@ cargo build --package emu_n64
 cargo test --package emu_n64
 ```
 
-Verification ROMs (not in the repo): n64-systemtest passes 3721/3721; krom's RDP test ROMs
+Verification ROMs (not in the repo): n64-systemtest passes 3721/3721, with and without the recompilers.
+Its successor [nemu64-test](https://github.com/thelemmy/nemu64-test) has more tests and does not run to the end yet (see `TODO.md`).
+krom's `EMU/GameBoy/PPU/2BPPTile8x8` starts the RDP without waiting for the RSP, so half of its letters are missing
+when the VI happens to be a few lines from vertical blank at that point; that depends on boot timing and is not an RSP or RDP fault.
+krom's RDP test ROMs
 (PeterLemon/N64 `RDP/`) match the reference captures in shape (the captures include VI filtering,
 so exact colours differ slightly). The headless runner can dump the VI framebuffer straight from RDRAM:
 `N64_FB=out.ppm:240 n64_headless rom.z64 60 /dev/null`; `N64_SNAP=100` writes every 100th frame; `N64_WAV=out.wav` records the audio.
