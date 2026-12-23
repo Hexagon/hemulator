@@ -2,7 +2,7 @@
 
 use crate::cdrom::CdRom;
 use crate::dma::{Dma, DmaChannel, CHCR_MASK, CHCR_MASK_OTC};
-use crate::gpu::Gpu;
+use crate::gpu::{Gpu, VideoClock};
 use crate::irq::*;
 use crate::mdec::Mdec;
 use crate::sio::Sio0;
@@ -101,6 +101,22 @@ impl Default for Ps1Bus {
     }
 }
 
+/// The console's video crystal, from the region letter that ends the BIOS
+/// version text ("System ROM Version 2.2 12/04/95 E" is a European console).
+/// The first Japanese models have no letter.
+fn bios_video_clock(bios: &[u8]) -> VideoClock {
+    const VERSION: &[u8] = b"System ROM Version";
+    let version = bios
+        .windows(VERSION.len())
+        .rposition(|text| text == VERSION)
+        .map(|start| &bios[start..])
+        .and_then(|text| text.split(|&c| c == 0).next());
+    match version.and_then(|text| text.trim_ascii_end().last()) {
+        Some(b'E') => VideoClock::Pal,
+        _ => VideoClock::Ntsc,
+    }
+}
+
 impl Ps1Bus {
     /// Replace this bus with `state` (deserialized from a save state),
     /// keeping what save states do not contain: the BIOS, the disc and the
@@ -180,6 +196,7 @@ impl Ps1Bus {
         }
         self.bios[..BIOS_SIZE].copy_from_slice(data);
         self.bios_loaded = true;
+        self.gpu.set_video_clock(bios_video_clock(data));
         Ok(())
     }
 
@@ -224,6 +241,9 @@ impl Ps1Bus {
             }
         }
 
+        if self.gpu.take_irq() {
+            self.irq.raise(IRQ_GPU);
+        }
         if video.vblank_started {
             self.timers.vblank(true);
             self.irq.raise(IRQ_VBLANK);
@@ -519,7 +539,7 @@ impl Ps1Bus {
             }
 
             // Cache control (FFFE0130)
-            0x1FFE_0130 => self.cache_ctrl = val,
+            0xFFFE_0130 => self.cache_ctrl = val,
 
             _ => {}
         }
@@ -940,9 +960,21 @@ impl MemoryR3000A for Ps1Bus {
         STORE_LATENCY
     }
 
-    fn icache_enabled(&self) -> bool {
-        // Cache control register (FFFE0130h) bit 11: code cache enable
-        self.cache_ctrl & (1 << 11) != 0
+    fn cache_control(&self) -> u32 {
+        self.cache_ctrl
+    }
+
+    fn is_bus_error(&self, phys: u32, is_fetch: bool) -> bool {
+        match phys {
+            ..0x0080_0000 => false,
+            // The scratchpad is part of the CPU's data side: no code runs there.
+            0x1F80_0000..0x1F80_0400 => is_fetch,
+            0x1F80_0400..0x1F80_1000 => true,
+            // The last range is the BIOS chip select.
+            0x1F00_0000..0x1FA0_0004 | 0x1FC0_0000..0x1FC8_0000 => false,
+            0xFFFE_0000..0xFFFE_0200 => is_fetch,
+            _ => true,
+        }
     }
 
     fn peek_byte(&self, addr: u32) -> u8 {
@@ -1032,7 +1064,7 @@ impl MemoryR3000A for Ps1Bus {
                     | (self.bios[a + 2] as u32) << 16
                     | (self.bios[a + 3] as u32) << 24
             }
-            0x1FFE_0130 => self.cache_ctrl,
+            0xFFFE_0130 => self.cache_ctrl,
             0x1F00_0000..=0x1F7F_FFFF => 0xFFFF_FFFF,
             _ => 0,
         }
@@ -1090,7 +1122,7 @@ impl MemoryR3000A for Ps1Bus {
                 self.sync();
                 self.io_write_word(addr, val)
             }
-            0x1FFE_0130 => self.cache_ctrl = val,
+            0xFFFE_0130 => self.cache_ctrl = val,
             _ => {}
         }
     }

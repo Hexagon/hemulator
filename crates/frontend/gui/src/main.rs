@@ -966,7 +966,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::ColecoVision(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::SG1000(sys) => sys.timing(),
-            EmulatorSystem::PS1(_) => emu_core::apu::TimingMode::Ntsc,
+            EmulatorSystem::PS1(sys) => sys.timing(),
             EmulatorSystem::GameAndWatch(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::Atari5200(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::MegaDrive(sys) => sys.timing(),

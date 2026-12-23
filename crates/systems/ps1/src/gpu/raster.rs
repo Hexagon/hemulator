@@ -59,51 +59,6 @@ impl Gpu {
     // Pixel pipeline
     // ------------------------------------------------------------------
 
-    /// Fetch a texel (16-bit VRAM value, CLUT resolved) after the texture
-    /// window.
-    pub(super) fn fetch_texel(&self, u: i32, v: i32, tex: &TexSource) -> u16 {
-        let u = u as u8;
-        let v = v as u8;
-        let u = (u & !(self.tex_window_mask_x * 8))
-            | ((self.tex_window_offset_x & self.tex_window_mask_x) * 8);
-        let v = (v & !(self.tex_window_mask_y * 8))
-            | ((self.tex_window_offset_y & self.tex_window_mask_y) * 8);
-        let (u, v) = (u as u32, v as u32);
-        let row = ((tex.page_y + v) & 0x1FF) as usize * VRAM_WIDTH;
-        // Palette entries come from the CLUT cache (see `load_clut`).
-        let clut =
-            |index: u32| -> u16 { self.clut_cache.get(index as usize).copied().unwrap_or(0) };
-        match tex.depth {
-            TextureDepth::T4Bit => {
-                let w = self.vram[row + ((tex.page_x + u / 4) & 0x3FF) as usize];
-                clut(((w >> ((u & 3) * 4)) & 0xF) as u32)
-            }
-            TextureDepth::T8Bit => {
-                let w = self.vram[row + ((tex.page_x + u / 2) & 0x3FF) as usize];
-                clut(((w >> ((u & 1) * 8)) & 0xFF) as u32)
-            }
-            TextureDepth::T15Bit => self.vram[row + ((tex.page_x + u) & 0x3FF) as usize],
-        }
-    }
-
-    /// Fill the CLUT cache for a 4/8-bit textured primitive: reload when
-    /// the CLUT position differs or more entries are needed than cached.
-    pub(super) fn load_clut(&mut self, tex: &TexSource) {
-        let needed = match tex.depth {
-            TextureDepth::T4Bit => 16,
-            TextureDepth::T8Bit => 256,
-            TextureDepth::T15Bit => return,
-        };
-        if self.clut_cache.len() >= needed && self.clut_cache_tag == tex.clut_attr {
-            return;
-        }
-        let row = (tex.clut_y & 0x1FF) as usize * VRAM_WIDTH;
-        self.clut_cache = (0..needed as u32)
-            .map(|i| self.vram[row + ((tex.clut_x + i) & 0x3FF) as usize])
-            .collect();
-        self.clut_cache_tag = tex.clut_attr;
-    }
-
     /// Shade and write one pixel. `color` is the 8-bit primitive colour;
     /// `texel` the fetched texel for textured primitives (`None` otherwise).
     pub(super) fn plot(
@@ -335,28 +290,31 @@ impl Gpu {
         let top = min_y.max(self.draw_area_top as i32);
         let bottom = max_y.min(self.draw_area_bottom as i32);
         for y in top..=bottom {
-            let yl = y as i64;
-            for x in left..=right {
-                let xl = x as i64;
-                let inside = e.iter().all(|&(dx, dy, c, inc)| {
-                    let w = dx * yl - dy * xl + c;
-                    w > 0 || (w == 0 && inc)
-                });
-                if !inside {
-                    continue;
+            // Every edge bounds the row on one side.
+            let (mut first, mut last) = (i64::from(left), i64::from(right));
+            for &(dx, dy, c, include_zero) in &e {
+                let w = dx * i64::from(y) + c - i64::from(!include_zero);
+                match dy.signum() {
+                    0 if w < 0 => last = first - 1,
+                    1 => last = last.min(w.div_euclid(dy)),
+                    -1 => first = first.max(-w.div_euclid(-dy)),
+                    _ => {}
                 }
-                let val = |i: usize| -> i32 {
-                    (((a0[i] << 12) + gx[i] * (xl - x0) + gy[i] * (yl - y0) + 0x800) >> 12) as i32
-                };
-                let color = if gouraud {
-                    [val(0), val(1), val(2)]
-                } else {
-                    v[0].color
-                };
-                self.draw_px += 1;
+            }
+            let mut value: [i64; 5] = std::array::from_fn(|i| {
+                let step = gx[i] * (first - x0) + gy[i] * (i64::from(y) - y0);
+                (a0[i] << 12) + step + 0x800
+            });
+            self.draw_px += (last + 1 - first).max(0) as u32;
+            for x in first..=last {
+                let [r, g, b, u, v_] = value.map(|value| (value >> 12) as i32);
+                for (value, step) in value.iter_mut().zip(gx) {
+                    *value += step;
+                }
+                let color = if gouraud { [r, g, b] } else { v[0].color };
                 let texel = match &tex {
                     Some(t) => {
-                        let texel = self.fetch_texel(val(3), val(4), t);
+                        let texel = self.fetch_texel(u, v_, t);
                         if texel == 0 {
                             continue;
                         }
@@ -364,7 +322,7 @@ impl Gpu {
                     }
                     None => None,
                 };
-                self.plot(x, y, color, texel, mode);
+                self.plot(x as i32, y, color, texel, mode);
             }
         }
     }

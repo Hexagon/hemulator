@@ -24,6 +24,8 @@
 //! - IDT R30xx Family Software Reference Manual
 //! - nocash PSX specifications (https://problemkaputt.de/psx-spx.htm)
 
+use crate::gte::Gte;
+
 /// Memory interface for the R3000A CPU.
 ///
 /// Reads take `&mut self` because many devices have read side effects
@@ -62,11 +64,18 @@ pub trait MemoryR3000A {
         0
     }
 
-    /// Whether the instruction cache is enabled (PS1: cache control register
-    /// bit 11). Default: false (every fetch goes to memory).
-    fn icache_enabled(&self) -> bool {
+    /// The register that controls the caches (`FFFE0130h` on the PS1, see
+    /// [`cache_control`]). Default: caches off, every fetch goes to memory.
+    fn cache_control(&self) -> u32 {
+        0
+    }
+
+    /// Whether nothing answers at this address, so that the access ends in a bus
+    /// error exception. Default: every address answers.
+    fn is_bus_error(&self, _phys: u32, _is_fetch: bool) -> bool {
         false
     }
+
     fn write_byte(&mut self, addr: u32, val: u8);
     fn write_halfword(&mut self, addr: u32, val: u16);
     fn write_word(&mut self, addr: u32, val: u32);
@@ -111,7 +120,6 @@ pub const COP0_PRID: usize = 15;
 /// IEc — Current interrupt enable
 const SR_IEC: u32 = 1 << 0;
 /// KUc — Current kernel/user mode (0=kernel)
-#[allow(dead_code)]
 const SR_KUC: u32 = 1 << 1;
 /// IEp — Previous interrupt enable
 #[allow(dead_code)]
@@ -142,6 +150,42 @@ const CAUSE_EXCODE_MASK: u32 = 0x1F << 2;
 const CAUSE_IP_MASK: u32 = 0xFF << 8;
 /// Branch delay flag (bit 31)
 const CAUSE_BD: u32 = 1 << 31;
+/// Cause: the branch before the delay slot is taken.
+const CAUSE_BT: u32 = 1 << 30;
+/// Cause: number of the coprocessor that is not usable
+const CAUSE_CE_SHIFT: u32 = 28;
+/// SR: coprocessor 2 (GTE) is usable.
+const SR_CU2: u32 = 1 << 30;
+/// SR: coprocessor 0 is usable in user mode too.
+const SR_CU0: u32 = 1 << 28;
+
+/// Bits of the debug control register
+mod dcic {
+    pub const HIT: u32 = 1 << 0;
+    pub const HIT_PC: u32 = 1 << 1;
+    pub const HIT_DATA: u32 = 1 << 2;
+    pub const HIT_READ: u32 = 1 << 3;
+    pub const HIT_WRITE: u32 = 1 << 4;
+    pub const ENABLE: u32 = 1 << 23;
+    pub const ENABLE_PC: u32 = 1 << 24;
+    pub const ENABLE_DATA: u32 = 1 << 25;
+    pub const ON_READ: u32 = 1 << 26;
+    pub const ON_WRITE: u32 = 1 << 27;
+    /// Match addresses from 80000000h.
+    pub const IN_KERNEL: u32 = 1 << 29;
+    /// Match addresses below 80000000h.
+    pub const IN_USER: u32 = 1 << 30;
+    /// A hit raises an exception.
+    pub const TRAP: u32 = 1 << 31;
+}
+
+/// Bits of the register in [`MemoryR3000A::cache_control`]
+pub mod cache_control {
+    /// Stores with the cache isolated go to the tags, not to the words.
+    pub const TAG_TEST: u32 = 1 << 2;
+    /// The instruction cache is on.
+    pub const INSTRUCTION_CACHE: u32 = 1 << 11;
+}
 
 // ============================================================================
 // Exception codes
@@ -150,6 +194,10 @@ const CAUSE_BD: u32 = 1 << 31;
 const EXCODE_INT: u32 = 0x00; // Interrupt
 const EXCODE_ADEL: u32 = 0x04; // Address error (load/fetch)
 const EXCODE_ADES: u32 = 0x05; // Address error (store)
+const EXCODE_IBE: u32 = 0x06; // Bus error (fetch)
+const EXCODE_DBE: u32 = 0x07; // Bus error (load)
+/// A breakpoint in the debug registers: code 9 like BREAK, with its own vector
+const EXCODE_DEBUG: u32 = 0x29;
 const EXCODE_SYS: u32 = 0x08; // Syscall
 const EXCODE_BP: u32 = 0x09; // Breakpoint
 const EXCODE_RI: u32 = 0x0A; // Reserved instruction
@@ -192,6 +240,10 @@ const OP_SH: u32 = 0x29;
 const OP_SWL: u32 = 0x2A;
 const OP_SW: u32 = 0x2B;
 const OP_SWR: u32 = 0x2E;
+/// Upper seven bits of a GTE command
+const GTE_COMMAND: u32 = 0x25;
+/// First of the load and store instructions of the coprocessors
+const OP_LWC0: u32 = 0x30;
 const OP_LWC2: u32 = 0x32; // Load word to GTE
 const OP_SWC2: u32 = 0x3A; // Store word from GTE
 
@@ -226,848 +278,73 @@ const FUNCT_SLT: u32 = 0x2A;
 const FUNCT_SLTU: u32 = 0x2B;
 
 // ============================================================================
-// GTE (Geometry Transform Engine) — COP2
-// ============================================================================
-
-/// UNR reciprocal approximation table (257 bytes).
-/// Kept for future hardware-accurate perspective divide implementation.
-/// The hardware uses this table for Newton-Raphson 1/D approximation;
-/// `unr_divide` currently uses exact integer division instead.
-/// Reference: nocash PSX-SPX "GTE Division Inaccuracy"
-#[allow(dead_code)]
-const UNR_TABLE: [u8; 257] = [
-    0xFF, 0xFD, 0xFB, 0xF9, 0xF7, 0xF5, 0xF3, 0xF1, 0xEF, 0xEE, 0xEC, 0xEA, 0xE8, 0xE6, 0xE4, 0xE3,
-    0xE1, 0xDF, 0xDD, 0xDC, 0xDA, 0xD8, 0xD6, 0xD5, 0xD3, 0xD1, 0xD0, 0xCE, 0xCC, 0xCB, 0xC9, 0xC7,
-    0xC6, 0xC4, 0xC3, 0xC1, 0xBF, 0xBE, 0xBC, 0xBB, 0xB9, 0xB8, 0xB6, 0xB4, 0xB3, 0xB1, 0xB0, 0xAE,
-    0xAD, 0xAB, 0xAA, 0xA8, 0xA7, 0xA5, 0xA4, 0xA2, 0xA1, 0x9F, 0x9E, 0x9C, 0x9B, 0x99, 0x98, 0x97,
-    0x95, 0x94, 0x92, 0x91, 0x90, 0x8E, 0x8D, 0x8C, 0x8A, 0x89, 0x87, 0x86, 0x85, 0x83, 0x82, 0x81,
-    0x7F, 0x7E, 0x7D, 0x7B, 0x7A, 0x79, 0x77, 0x76, 0x75, 0x74, 0x72, 0x71, 0x70, 0x6E, 0x6D, 0x6C,
-    0x6B, 0x69, 0x68, 0x67, 0x66, 0x64, 0x63, 0x62, 0x61, 0x5F, 0x5E, 0x5D, 0x5C, 0x5A, 0x59, 0x58,
-    0x57, 0x56, 0x54, 0x53, 0x52, 0x51, 0x50, 0x4E, 0x4D, 0x4C, 0x4B, 0x4A, 0x48, 0x47, 0x46, 0x45,
-    0x44, 0x43, 0x41, 0x40, 0x3F, 0x3E, 0x3D, 0x3C, 0x3A, 0x39, 0x38, 0x37, 0x36, 0x35, 0x34, 0x32,
-    0x31, 0x30, 0x2F, 0x2E, 0x2D, 0x2C, 0x2B, 0x29, 0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21,
-    0x20, 0x1F, 0x1E, 0x1D, 0x1C, 0x1B, 0x1A, 0x19, 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11,
-    0x10, 0x0F, 0x0E, 0x0D, 0x0C, 0x0B, 0x0A, 0x09, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
-    0x00, // index 192
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-];
-
-/// GTE data registers (32 × 32-bit)
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct GteRegisters {
-    /// Data registers (COP2 data, accessed via MFC2/MTC2/LWC2/SWC2)
-    pub data: [u32; 32],
-    /// Control registers (COP2 control, accessed via CFC2/CTC2)
-    pub control: [u32; 32],
-}
-
-impl GteRegisters {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    // ========================================================================
-    // Helper: perspective divide H/SZ3 → quotient in [0, 0x1FFFF]
-    // Sets FLAG bit 17 (divide overflow) when SZ3*2 ≤ H.
-    // Uses exact integer division (mathematically equivalent to the hardware
-    // UNR approximation for correctly-set-up geometry).
-    // ========================================================================
-    fn unr_divide(&mut self, lhs: u32, rhs: u32) -> u32 {
-        // Use saturating_mul to avoid u32 overflow in the 2× comparison
-        if rhs.saturating_mul(2) <= lhs {
-            self.control[31] |= 1 << 17;
-            return 0x1FFFF;
-        }
-        let result = ((lhs as u64) << 16) / (rhs as u64);
-        result.min(0x1FFFF) as u32
-    }
-
-    // ========================================================================
-    // Helper: set MAC1/MAC2/MAC3 (44-bit arithmetic)
-    //   i   = 1, 2, or 3
-    //   val = raw 44-bit signed accumulator value (i64)
-    //   sf  = shift amount: 0 or 12  (extracted from command as sf_bit * 12)
-    // Sets overflow flags in FLAG (control[31]) and stores the shifted i32.
-    // ========================================================================
-    fn set_mac(&mut self, i: usize, val: i64, sf: u32) {
-        const MAC_MAX: i64 = (1i64 << 43) - 1;
-        const MAC_MIN: i64 = -(1i64 << 43);
-        if val > MAC_MAX {
-            self.control[31] |= 1 << (31 - i); // bits 30/29/28 for MAC1/2/3
-        }
-        if val < MAC_MIN {
-            self.control[31] |= 1 << (28 - i); // bits 27/26/25
-        }
-        self.data[24 + i] = (val >> sf) as i32 as u32;
-    }
-
-    // ========================================================================
-    // Helper: set MAC0 (32-bit accumulator for MAC0-specific ops)
-    // MAC0 has no dedicated FLAG overflow bits on the PS1 GTE; the value is
-    // simply truncated to 32 bits.  Overflow detection for SZ3/OTZ saturation
-    // (FLAG bit 16) and divide overflow (FLAG bit 17) is handled separately
-    // by push_sz, cmd_avsz3/4, and unr_divide respectively.
-    // ========================================================================
-    fn set_mac0(&mut self, val: i64) {
-        self.data[24] = val as i32 as u32;
-    }
-
-    // ========================================================================
-    // Helper: set IR1/IR2/IR3 with saturation
-    //   i   = 1, 2, or 3  →  stored in data[8+i]
-    //   lm  = 1 → clamp to [0, 0x7FFF];  0 → clamp to [-0x8000, 0x7FFF]
-    // Sets FLAG bit 24/23/22 for IR1/2/3.
-    // ========================================================================
-    fn set_ir(&mut self, i: usize, val: i32, lm: u32) {
-        let (lo, hi) = if lm != 0 {
-            (0i32, 0x7FFF)
-        } else {
-            (-0x8000i32, 0x7FFF)
-        };
-        let clamped = val.clamp(lo, hi);
-        if clamped != val {
-            self.control[31] |= 1 << (25 - i); // bits 24/23/22 for IR1/2/3
-        }
-        // Store only the lower 16 bits; upper bits are zero per register spec
-        self.data[8 + i] = (clamped as u16) as u32;
-    }
-
-    // ========================================================================
-    // Helper: set IR0 (depth-cue factor), clamped to [0, 0x1000]
-    // Sets FLAG bit 18 (IR0 saturated) and bit 13 (copy of bit 18) on saturation.
-    // ========================================================================
-    fn set_ir0(&mut self, val: i32) {
-        let clamped = val.clamp(0, 0x1000);
-        if clamped != val {
-            self.control[31] |= (1 << 18) | (1 << 13);
-        }
-        self.data[8] = clamped as u32;
-    }
-
-    // ========================================================================
-    // Helper: push to the SZ (screen Z) FIFO: [SZ0,SZ1,SZ2,SZ3] ← [SZ1,SZ2,SZ3,new]
-    // New value is clamped to [0, 0xFFFF]; sets FLAG bit 16 (SZ3 saturated) if clamped.
-    // ========================================================================
-    fn push_sz(&mut self, val: i32) {
-        self.data[16] = self.data[17];
-        self.data[17] = self.data[18];
-        self.data[18] = self.data[19];
-        let clamped = val.clamp(0, 0xFFFF);
-        if clamped != val {
-            self.control[31] |= 1 << 16; // SZ3 saturated
-        }
-        self.data[19] = clamped as u32;
-    }
-
-    // ========================================================================
-    // Helper: push to the SXY (screen XY) FIFO: [SXY0,SXY1,SXY2] ← [SXY1,SXY2,new]
-    // x and y are saturated to [-0x400, 0x3FF]; flags bits 15 (SX2) / 14 (SY2).
-    // ========================================================================
-    fn push_sxy(&mut self, x: i64, y: i64) {
-        let sx = if !(-0x400..=0x3FF).contains(&x) {
-            self.control[31] |= 1 << 15;
-            x.clamp(-0x400, 0x3FF) as i32
-        } else {
-            x as i32
-        };
-        let sy = if !(-0x400..=0x3FF).contains(&y) {
-            self.control[31] |= 1 << 14;
-            y.clamp(-0x400, 0x3FF) as i32
-        } else {
-            y as i32
-        };
-        self.data[12] = self.data[13];
-        self.data[13] = self.data[14];
-        // Pack: SY in upper 16 bits, SX in lower 16 bits (each treated as i16)
-        self.data[14] = ((sy as u16 as u32) << 16) | (sx as u16 as u32);
-    }
-
-    // ========================================================================
-    // Helper: push to the RGB FIFO: [RGB0,RGB1,RGB2] ← [RGB1,RGB2,new]
-    // R/G/B are saturated to [0, 255]; flag bits 21/20/19.
-    // ========================================================================
-    fn push_rgb(&mut self, r: i32, g: i32, b: i32, code: u32) {
-        let mut sat = |v: i32, bit: u32| -> u32 {
-            if !(0..=0xFF).contains(&v) {
-                self.control[31] |= 1 << bit;
-                v.clamp(0, 0xFF) as u32
-            } else {
-                v as u32
-            }
-        };
-        let r = sat(r, 21);
-        let g = sat(g, 20);
-        let b = sat(b, 19);
-        self.data[20] = self.data[21];
-        self.data[21] = self.data[22];
-        self.data[22] = ((code & 0xFF) << 24) | (b << 16) | (g << 8) | r;
-    }
-
-    // ========================================================================
-    // Execute a GTE command.
-    // `command` is bits 0–24 of the COP2 instruction word.
-    // ========================================================================
-    pub fn execute(&mut self, command: u32) {
-        let opcode = command & 0x3F;
-
-        // Clear all FLAG error bits before each new command (bits 31..12 reset to 0).
-        // Bits 11..0 are always zero (reserved) so a full reset to 0 is correct.
-        self.control[31] = 0;
-
-        match opcode {
-            0x01 => self.cmd_rtps(command),
-            0x06 => self.cmd_nclip(),
-            0x0C => self.cmd_op(command),
-            0x10 => self.cmd_dpcs(command),
-            0x11 => self.cmd_intpl(command),
-            0x12 => self.cmd_mvmva(command),
-            0x13 => self.cmd_ncds(command),
-            0x14 => self.cmd_cdp(command),
-            0x16 => self.cmd_ncdt(command),
-            0x1B => self.cmd_nccs(command),
-            0x1C => self.cmd_cc(command),
-            0x1E => self.cmd_ncs(command),
-            0x20 => self.cmd_nct(command),
-            0x28 => self.cmd_sqr(command),
-            0x29 => self.cmd_dcpl(command),
-            0x2A => self.cmd_dpct(command),
-            0x2D => self.cmd_avsz3(),
-            0x2E => self.cmd_avsz4(),
-            0x30 => self.cmd_rtpt(command),
-            0x3D => self.cmd_gpf(command),
-            0x3E => self.cmd_gpl(command),
-            0x3F => self.cmd_ncct(command),
-            _ => {}
-        }
-
-        // Update FLAG bit 31: error summary (OR of bits 30..13)
-        let flag = self.control[31];
-        if flag & 0x7F87E000 != 0 {
-            self.control[31] = flag | (1 << 31);
-        }
-    }
-
-    // ========================================================================
-    // Internal helpers shared by multiple commands
-    // ========================================================================
-
-    /// Extract sf shift amount (0 or 12) and lm flag from command word.
-    #[inline(always)]
-    fn sf_lm(command: u32) -> (u32, u32) {
-        (((command >> 19) & 1) * 12, (command >> 10) & 1)
-    }
-
-    /// Read vertex n (0/1/2): returns (vx, vy, vz) as i64.
-    fn read_vertex(&self, n: usize) -> (i64, i64, i64) {
-        let vxy = self.data[n * 2];
-        let vx = vxy as i16 as i64;
-        let vy = (vxy >> 16) as i16 as i64;
-        let vz = self.data[n * 2 + 1] as i16 as i64;
-        (vx, vy, vz)
-    }
-
-    /// Apply the rotation matrix to vertex n and store MAC1/2/3 + IR1/2/3.
-    /// Returns the raw (pre-sf) MAC3 value for the SZ push.
-    fn rtps_vertex(&mut self, command: u32, n: usize) {
-        let (sf, lm) = Self::sf_lm(command);
-        let (vx, vy, vz) = self.read_vertex(n);
-
-        let rt11 = self.control[0] as i16 as i64;
-        let rt12 = (self.control[0] >> 16) as i16 as i64;
-        let rt13 = self.control[1] as i16 as i64;
-        let rt21 = (self.control[1] >> 16) as i16 as i64;
-        let rt22 = self.control[2] as i16 as i64;
-        let rt23 = (self.control[2] >> 16) as i16 as i64;
-        let rt31 = self.control[3] as i16 as i64;
-        let rt32 = (self.control[3] >> 16) as i16 as i64;
-        let rt33 = self.control[4] as i16 as i64;
-
-        let trx = self.control[5] as i32 as i64;
-        let try_ = self.control[6] as i32 as i64;
-        let trz = self.control[7] as i32 as i64;
-
-        // Multiply translation by 0x1000 to align with the 12-bit fractional format
-        let mac1 = trx * 0x1000 + rt11 * vx + rt12 * vy + rt13 * vz;
-        let mac2 = try_ * 0x1000 + rt21 * vx + rt22 * vy + rt23 * vz;
-        let mac3 = trz * 0x1000 + rt31 * vx + rt32 * vy + rt33 * vz;
-
-        self.set_mac(1, mac1, sf);
-        self.set_mac(2, mac2, sf);
-        self.set_mac(3, mac3, sf);
-
-        self.set_ir(1, self.data[25] as i32, lm);
-        self.set_ir(2, self.data[26] as i32, lm);
-        self.set_ir(3, self.data[27] as i32, lm);
-
-        // SZ FIFO uses MAC3 >> 12 (always 12, independent of sf)
-        let sz = (mac3 >> 12) as i32;
-        self.push_sz(sz);
-
-        // Perspective divide
-        let h = self.control[26] & 0xFFFF;
-        let sz3 = self.data[19] & 0xFFFF;
-        let div = self.unr_divide(h, sz3);
-
-        let ofx = self.control[24] as i32 as i64;
-        let ofy = self.control[25] as i32 as i64;
-        let ir1 = self.data[9] as i16 as i64;
-        let ir2 = self.data[10] as i16 as i64;
-
-        let sx = ofx + ir1 * div as i64;
-        let sy = ofy + ir2 * div as i64;
-        self.push_sxy(sx >> 16, sy >> 16);
-
-        // Depth cueing: MAC0 = DQB + DQA * div
-        let dqa = self.control[27] as i16 as i64;
-        let dqb = self.control[28] as i32 as i64;
-        let mac0 = dqb + dqa * div as i64;
-        self.set_mac0(mac0);
-        let ir0 = self.data[24] as i32 >> 12;
-        self.set_ir0(ir0);
-    }
-
-    /// Apply light matrix (LLM) to vertex n → MAC1/2/3 + IR1/2/3.
-    fn apply_llm(&mut self, n: usize, sf: u32, lm: u32) {
-        let (vx, vy, vz) = self.read_vertex(n);
-
-        let l11 = self.control[8] as i16 as i64;
-        let l12 = (self.control[8] >> 16) as i16 as i64;
-        let l13 = self.control[9] as i16 as i64;
-        let l21 = (self.control[9] >> 16) as i16 as i64;
-        let l22 = self.control[10] as i16 as i64;
-        let l23 = (self.control[10] >> 16) as i16 as i64;
-        let l31 = self.control[11] as i16 as i64;
-        let l32 = (self.control[11] >> 16) as i16 as i64;
-        let l33 = self.control[12] as i16 as i64;
-
-        let mac1 = l11 * vx + l12 * vy + l13 * vz;
-        let mac2 = l21 * vx + l22 * vy + l23 * vz;
-        let mac3 = l31 * vx + l32 * vy + l33 * vz;
-
-        self.set_mac(1, mac1, sf);
-        self.set_mac(2, mac2, sf);
-        self.set_mac(3, mac3, sf);
-        self.set_ir(1, self.data[25] as i32, lm);
-        self.set_ir(2, self.data[26] as i32, lm);
-        self.set_ir(3, self.data[27] as i32, lm);
-    }
-
-    /// Apply color matrix (LCM) with background color → MAC1/2/3 + IR1/2/3.
-    fn apply_lcm(&mut self, sf: u32, lm: u32) {
-        let lr1 = self.control[16] as i16 as i64;
-        let lr2 = (self.control[16] >> 16) as i16 as i64;
-        let lr3 = self.control[17] as i16 as i64;
-        let lg1 = (self.control[17] >> 16) as i16 as i64;
-        let lg2 = self.control[18] as i16 as i64;
-        let lg3 = (self.control[18] >> 16) as i16 as i64;
-        let lb1 = self.control[19] as i16 as i64;
-        let lb2 = (self.control[19] >> 16) as i16 as i64;
-        let lb3 = self.control[20] as i16 as i64;
-
-        let rbk = self.control[13] as i32 as i64;
-        let gbk = self.control[14] as i32 as i64;
-        let bbk = self.control[15] as i32 as i64;
-
-        let ir1 = self.data[9] as i16 as i64;
-        let ir2 = self.data[10] as i16 as i64;
-        let ir3 = self.data[11] as i16 as i64;
-
-        let mac1 = rbk * 0x1000 + lr1 * ir1 + lr2 * ir2 + lr3 * ir3;
-        let mac2 = gbk * 0x1000 + lg1 * ir1 + lg2 * ir2 + lg3 * ir3;
-        let mac3 = bbk * 0x1000 + lb1 * ir1 + lb2 * ir2 + lb3 * ir3;
-
-        self.set_mac(1, mac1, sf);
-        self.set_mac(2, mac2, sf);
-        self.set_mac(3, mac3, sf);
-        self.set_ir(1, self.data[25] as i32, lm);
-        self.set_ir(2, self.data[26] as i32, lm);
-        self.set_ir(3, self.data[27] as i32, lm);
-    }
-
-    /// Multiply RGBC color by current IR1/2/3 and accumulate into MAC1/2/3.
-    /// Per nocash: [MAC] = [R,G,B]*256 * [IR1,IR2,IR3]  SAR (sf*12).
-    /// Returns raw (pre-sf) MAC values for optional subsequent depth-cue use.
-    fn color_multiply(&mut self, sf: u32, lm: u32) -> (i64, i64, i64) {
-        let r = (self.data[6] & 0xFF) as i64;
-        let g = ((self.data[6] >> 8) & 0xFF) as i64;
-        let b = ((self.data[6] >> 16) & 0xFF) as i64;
-        let ir1 = self.data[9] as i16 as i64;
-        let ir2 = self.data[10] as i16 as i64;
-        let ir3 = self.data[11] as i16 as i64;
-        let mac1 = (r << 8) * ir1;
-        let mac2 = (g << 8) * ir2;
-        let mac3 = (b << 8) * ir3;
-        self.set_mac(1, mac1, sf);
-        self.set_mac(2, mac2, sf);
-        self.set_mac(3, mac3, sf);
-        self.set_ir(1, self.data[25] as i32, lm);
-        self.set_ir(2, self.data[26] as i32, lm);
-        self.set_ir(3, self.data[27] as i32, lm);
-        (mac1, mac2, mac3)
-    }
-
-    /// Depth-cue interpolation: MAC += IR0 * (FC − IR)
-    /// Adds far-color contribution to existing raw MAC values (mac1/2/3).
-    fn depth_cue_mac(&mut self, mac1: i64, mac2: i64, mac3: i64, sf: u32, lm: u32) {
-        let ir0 = self.data[8] as i16 as i64;
-        let rfc = self.control[21] as i32 as i64;
-        let gfc = self.control[22] as i32 as i64;
-        let bfc = self.control[23] as i32 as i64;
-        // IR1/2/3 were set by the preceding color_multiply / set_ir call
-        let ir1 = self.data[9] as i16 as i64;
-        let ir2 = self.data[10] as i16 as i64;
-        let ir3 = self.data[11] as i16 as i64;
-        let m1 = mac1 + ir0 * (rfc - ir1);
-        let m2 = mac2 + ir0 * (gfc - ir2);
-        let m3 = mac3 + ir0 * (bfc - ir3);
-        self.set_mac(1, m1, sf);
-        self.set_mac(2, m2, sf);
-        self.set_mac(3, m3, sf);
-        self.set_ir(1, self.data[25] as i32, lm);
-        self.set_ir(2, self.data[26] as i32, lm);
-        self.set_ir(3, self.data[27] as i32, lm);
-    }
-
-    /// Push current MAC1/2/3 (data[25-27]) to the RGB FIFO.
-    /// Output color = MAC >> 4, clamped to [0, 255].
-    fn push_color_from_mac(&mut self) {
-        let code = (self.data[6] >> 24) & 0xFF;
-        let r = self.data[25] as i32 >> 4;
-        let g = self.data[26] as i32 >> 4;
-        let b = self.data[27] as i32 >> 4;
-        self.push_rgb(r, g, b, code);
-    }
-
-    // ========================================================================
-    // DPCS helper: single depth-cue-from-RGBC operation (used by DPCS & DPCT)
-    // ========================================================================
-    fn dpcs_color(&mut self, r_in: i64, g_in: i64, b_in: i64, sf: u32, lm: u32) {
-        let ir0 = self.data[8] as i16 as i64;
-        let rfc = self.control[21] as i32 as i64;
-        let gfc = self.control[22] as i32 as i64;
-        let bfc = self.control[23] as i32 as i64;
-        // Formula (nocash): MAC = (FC − R×16) × IR0 + R × 65536
-        let mac1 = (rfc - r_in * 0x10) * ir0 + r_in * 0x10000;
-        let mac2 = (gfc - g_in * 0x10) * ir0 + g_in * 0x10000;
-        let mac3 = (bfc - b_in * 0x10) * ir0 + b_in * 0x10000;
-        self.set_mac(1, mac1, sf);
-        self.set_mac(2, mac2, sf);
-        self.set_mac(3, mac3, sf);
-        self.set_ir(1, self.data[25] as i32, lm);
-        self.set_ir(2, self.data[26] as i32, lm);
-        self.set_ir(3, self.data[27] as i32, lm);
-        self.push_color_from_mac();
-    }
-
-    // ========================================================================
-    // GTE commands
-    // ========================================================================
-
-    /// RTPS (0x01): Rotate, Translate, Perspective-transform — single vertex V0.
-    fn cmd_rtps(&mut self, command: u32) {
-        self.rtps_vertex(command, 0);
-    }
-
-    /// RTPT (0x30): Rotate/Translate/Perspective — all three vertices V0/V1/V2.
-    fn cmd_rtpt(&mut self, command: u32) {
-        self.rtps_vertex(command, 0);
-        self.rtps_vertex(command, 1);
-        self.rtps_vertex(command, 2);
-    }
-
-    /// NCLIP (0x06): Normal clipping — 2D cross product to detect face orientation.
-    /// MAC0 = SX0*(SY1−SY2) + SX1*(SY2−SY0) + SX2*(SY0−SY1)
-    /// No FLAG bits are set for MAC0 overflow (MAC0 has no dedicated overflow flags).
-    fn cmd_nclip(&mut self) {
-        let sx0 = self.data[12] as i16 as i64;
-        let sy0 = (self.data[12] >> 16) as i16 as i64;
-        let sx1 = self.data[13] as i16 as i64;
-        let sy1 = (self.data[13] >> 16) as i16 as i64;
-        let sx2 = self.data[14] as i16 as i64;
-        let sy2 = (self.data[14] >> 16) as i16 as i64;
-        let mac0 = sx0 * (sy1 - sy2) + sx1 * (sy2 - sy0) + sx2 * (sy0 - sy1);
-        self.set_mac0(mac0);
-    }
-
-    /// OP (0x0C): Outer product of IR vectors vs rotation matrix diagonal.
-    /// [MAC1,MAC2,MAC3] = [IR3×D2 − IR2×D3,  IR1×D3 − IR3×D1,  IR2×D1 − IR1×D2]
-    fn cmd_op(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        let d1 = self.control[0] as i16 as i64; // RT11
-        let d2 = self.control[2] as i16 as i64; // RT22
-        let d3 = self.control[4] as i16 as i64; // RT33
-        let ir1 = self.data[9] as i16 as i64;
-        let ir2 = self.data[10] as i16 as i64;
-        let ir3 = self.data[11] as i16 as i64;
-        self.set_mac(1, ir3 * d2 - ir2 * d3, sf);
-        self.set_mac(2, ir1 * d3 - ir3 * d1, sf);
-        self.set_mac(3, ir2 * d1 - ir1 * d2, sf);
-        self.set_ir(1, self.data[25] as i32, lm);
-        self.set_ir(2, self.data[26] as i32, lm);
-        self.set_ir(3, self.data[27] as i32, lm);
-    }
-
-    /// DPCS (0x10): Depth Cue Single — interpolate RGBC toward far color via IR0.
-    fn cmd_dpcs(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        let r = (self.data[6] & 0xFF) as i64;
-        let g = ((self.data[6] >> 8) & 0xFF) as i64;
-        let b = ((self.data[6] >> 16) & 0xFF) as i64;
-        self.dpcs_color(r, g, b, sf, lm);
-    }
-
-    /// INTPL (0x11): Interpolate IR1/2/3 toward far color via IR0.
-    fn cmd_intpl(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        let ir0 = self.data[8] as i16 as i64;
-        let rfc = self.control[21] as i32 as i64;
-        let gfc = self.control[22] as i32 as i64;
-        let bfc = self.control[23] as i32 as i64;
-        let ir1 = self.data[9] as i16 as i64;
-        let ir2 = self.data[10] as i16 as i64;
-        let ir3 = self.data[11] as i16 as i64;
-        // MAC = IR * 0x1000 + IR0 * (FC − IR)
-        let mac1 = ir1 * 0x1000 + ir0 * (rfc - ir1);
-        let mac2 = ir2 * 0x1000 + ir0 * (gfc - ir2);
-        let mac3 = ir3 * 0x1000 + ir0 * (bfc - ir3);
-        self.set_mac(1, mac1, sf);
-        self.set_mac(2, mac2, sf);
-        self.set_mac(3, mac3, sf);
-        self.set_ir(1, self.data[25] as i32, lm);
-        self.set_ir(2, self.data[26] as i32, lm);
-        self.set_ir(3, self.data[27] as i32, lm);
-        self.push_color_from_mac();
-    }
-
-    /// MVMVA (0x12): Multiply Vector by Matrix and Vector Add.
-    /// Selects matrix (mx), input vector (v), and translation (cv) from command.
-    fn cmd_mvmva(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        let mx = (command >> 17) & 3;
-        let v = (command >> 15) & 3;
-        let cv = (command >> 13) & 3;
-
-        // Select matrix elements
-        let (m11, m12, m13, m21, m22, m23, m31, m32, m33) = match mx {
-            0 => (
-                self.control[0] as i16 as i64,
-                (self.control[0] >> 16) as i16 as i64,
-                self.control[1] as i16 as i64,
-                (self.control[1] >> 16) as i16 as i64,
-                self.control[2] as i16 as i64,
-                (self.control[2] >> 16) as i16 as i64,
-                self.control[3] as i16 as i64,
-                (self.control[3] >> 16) as i16 as i64,
-                self.control[4] as i16 as i64,
-            ),
-            1 => (
-                self.control[8] as i16 as i64,
-                (self.control[8] >> 16) as i16 as i64,
-                self.control[9] as i16 as i64,
-                (self.control[9] >> 16) as i16 as i64,
-                self.control[10] as i16 as i64,
-                (self.control[10] >> 16) as i16 as i64,
-                self.control[11] as i16 as i64,
-                (self.control[11] >> 16) as i16 as i64,
-                self.control[12] as i16 as i64,
-            ),
-            2 => (
-                self.control[16] as i16 as i64,
-                (self.control[16] >> 16) as i16 as i64,
-                self.control[17] as i16 as i64,
-                (self.control[17] >> 16) as i16 as i64,
-                self.control[18] as i16 as i64,
-                (self.control[18] >> 16) as i16 as i64,
-                self.control[19] as i16 as i64,
-                (self.control[19] >> 16) as i16 as i64,
-                self.control[20] as i16 as i64,
-            ),
-            _ => (0i64, 0, 0, 0, 0, 0, 0, 0, 0), // reserved / garbage
-        };
-
-        // Select input vector
-        let (v1, v2, v3) = match v {
-            0 => self.read_vertex(0),
-            1 => self.read_vertex(1),
-            2 => self.read_vertex(2),
-            _ => (
-                self.data[9] as i16 as i64,
-                self.data[10] as i16 as i64,
-                self.data[11] as i16 as i64,
-            ),
-        };
-
-        // Select translation vector
-        let (cv1, cv2, cv3) = match cv {
-            0 => (
-                self.control[5] as i32 as i64,
-                self.control[6] as i32 as i64,
-                self.control[7] as i32 as i64,
-            ),
-            1 => (
-                self.control[13] as i32 as i64,
-                self.control[14] as i32 as i64,
-                self.control[15] as i32 as i64,
-            ),
-            2 => (
-                self.control[21] as i32 as i64,
-                self.control[22] as i32 as i64,
-                self.control[23] as i32 as i64,
-            ),
-            _ => (0i64, 0, 0),
-        };
-
-        let mac1 = cv1 * 0x1000 + m11 * v1 + m12 * v2 + m13 * v3;
-        let mac2 = cv2 * 0x1000 + m21 * v1 + m22 * v2 + m23 * v3;
-        let mac3 = cv3 * 0x1000 + m31 * v1 + m32 * v2 + m33 * v3;
-        self.set_mac(1, mac1, sf);
-        self.set_mac(2, mac2, sf);
-        self.set_mac(3, mac3, sf);
-        self.set_ir(1, self.data[25] as i32, lm);
-        self.set_ir(2, self.data[26] as i32, lm);
-        self.set_ir(3, self.data[27] as i32, lm);
-    }
-
-    /// NCS (0x1E): Normal Color Single — light + color matrices, V0.
-    fn cmd_ncs(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        self.apply_llm(0, sf, lm);
-        self.apply_lcm(sf, lm);
-        self.push_color_from_mac();
-    }
-
-    /// NCT (0x20): Normal Color Triple — NCS applied to V0, V1, V2.
-    fn cmd_nct(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        for v in 0..3 {
-            self.apply_llm(v, sf, lm);
-            self.apply_lcm(sf, lm);
-            self.push_color_from_mac();
-        }
-    }
-
-    /// NCCS (0x1B): Normal Color Color Single — light + color matrices + RGBC multiply, V0.
-    fn cmd_nccs(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        self.apply_llm(0, sf, lm);
-        self.apply_lcm(sf, lm);
-        self.color_multiply(sf, lm);
-        self.push_color_from_mac();
-    }
-
-    /// NCCT (0x3F): Normal Color Color Triple — NCCS applied to V0, V1, V2.
-    fn cmd_ncct(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        for v in 0..3 {
-            self.apply_llm(v, sf, lm);
-            self.apply_lcm(sf, lm);
-            self.color_multiply(sf, lm);
-            self.push_color_from_mac();
-        }
-    }
-
-    /// NCDS (0x13): Normal Color Depth Single — NCCS + far-color depth cue, V0.
-    fn cmd_ncds(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        self.apply_llm(0, sf, lm);
-        self.apply_lcm(sf, lm);
-        let (mac1, mac2, mac3) = self.color_multiply(sf, lm);
-        self.depth_cue_mac(mac1, mac2, mac3, sf, lm);
-        self.push_color_from_mac();
-    }
-
-    /// NCDT (0x16): Normal Color Depth Triple — NCDS applied to V0, V1, V2.
-    fn cmd_ncdt(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        for v in 0..3 {
-            self.apply_llm(v, sf, lm);
-            self.apply_lcm(sf, lm);
-            let (mac1, mac2, mac3) = self.color_multiply(sf, lm);
-            self.depth_cue_mac(mac1, mac2, mac3, sf, lm);
-            self.push_color_from_mac();
-        }
-    }
-
-    /// CDP (0x14): Color Depth cue Primitive — LCM on current IR + RGBC multiply + depth cue.
-    fn cmd_cdp(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        self.apply_lcm(sf, lm);
-        let (mac1, mac2, mac3) = self.color_multiply(sf, lm);
-        self.depth_cue_mac(mac1, mac2, mac3, sf, lm);
-        self.push_color_from_mac();
-    }
-
-    /// CC (0x1C): Color Color — apply LCM to current IR, then RGBC multiply.
-    fn cmd_cc(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        self.apply_lcm(sf, lm);
-        self.color_multiply(sf, lm);
-        self.push_color_from_mac();
-    }
-
-    /// DCPL (0x29): Depth Cue Color Light — RGBC×IR depth-cued toward far color.
-    fn cmd_dcpl(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        let (mac1, mac2, mac3) = self.color_multiply(sf, lm);
-        self.depth_cue_mac(mac1, mac2, mac3, sf, lm);
-        self.push_color_from_mac();
-    }
-
-    /// DPCT (0x2A): Depth Cue Triple — DPCS applied to RGB0, RGB1, RGB2 in the FIFO.
-    fn cmd_dpct(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        for i in 0..3 {
-            let rgb = self.data[20 + i];
-            let r = (rgb & 0xFF) as i64;
-            let g = ((rgb >> 8) & 0xFF) as i64;
-            let b = ((rgb >> 16) & 0xFF) as i64;
-            self.dpcs_color(r, g, b, sf, lm);
-        }
-    }
-
-    /// SQR (0x28): Square of IR vector — [MAC1,MAC2,MAC3] = [IR1²,IR2²,IR3²].
-    fn cmd_sqr(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        let ir1 = self.data[9] as i16 as i64;
-        let ir2 = self.data[10] as i16 as i64;
-        let ir3 = self.data[11] as i16 as i64;
-        self.set_mac(1, ir1 * ir1, sf);
-        self.set_mac(2, ir2 * ir2, sf);
-        self.set_mac(3, ir3 * ir3, sf);
-        self.set_ir(1, self.data[25] as i32, lm);
-        self.set_ir(2, self.data[26] as i32, lm);
-        self.set_ir(3, self.data[27] as i32, lm);
-    }
-
-    /// GPF (0x3D): General Purpose interpolation — [MAC] = IR0 × [IR1,IR2,IR3].
-    fn cmd_gpf(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        let ir0 = self.data[8] as i16 as i64;
-        let ir1 = self.data[9] as i16 as i64;
-        let ir2 = self.data[10] as i16 as i64;
-        let ir3 = self.data[11] as i16 as i64;
-        self.set_mac(1, ir0 * ir1, sf);
-        self.set_mac(2, ir0 * ir2, sf);
-        self.set_mac(3, ir0 * ir3, sf);
-        self.set_ir(1, self.data[25] as i32, lm);
-        self.set_ir(2, self.data[26] as i32, lm);
-        self.set_ir(3, self.data[27] as i32, lm);
-        self.push_color_from_mac();
-    }
-
-    /// GPL (0x3E): General Purpose interpolation with base — [MAC] += IR0 × [IR1,IR2,IR3].
-    fn cmd_gpl(&mut self, command: u32) {
-        let (sf, lm) = Self::sf_lm(command);
-        let ir0 = self.data[8] as i16 as i64;
-        let ir1 = self.data[9] as i16 as i64;
-        let ir2 = self.data[10] as i16 as i64;
-        let ir3 = self.data[11] as i16 as i64;
-        // Use existing MAC values as base (shift back up by sf to get raw, then add)
-        let mac1_base = (self.data[25] as i32 as i64) << sf;
-        let mac2_base = (self.data[26] as i32 as i64) << sf;
-        let mac3_base = (self.data[27] as i32 as i64) << sf;
-        self.set_mac(1, mac1_base + ir0 * ir1, sf);
-        self.set_mac(2, mac2_base + ir0 * ir2, sf);
-        self.set_mac(3, mac3_base + ir0 * ir3, sf);
-        self.set_ir(1, self.data[25] as i32, lm);
-        self.set_ir(2, self.data[26] as i32, lm);
-        self.set_ir(3, self.data[27] as i32, lm);
-        self.push_color_from_mac();
-    }
-
-    /// AVSZ3 (0x2D): Average of SZ1, SZ2, SZ3 → OTZ.
-    fn cmd_avsz3(&mut self) {
-        let zsf3 = self.control[29] as i16 as i64;
-        let sz1 = (self.data[17] & 0xFFFF) as i64;
-        let sz2 = (self.data[18] & 0xFFFF) as i64;
-        let sz3 = (self.data[19] & 0xFFFF) as i64;
-        let mac0 = zsf3 * (sz1 + sz2 + sz3);
-        self.set_mac0(mac0);
-        let otz = mac0 >> 12;
-        let otz_clamped = otz.clamp(0, 0xFFFF);
-        if otz_clamped != otz {
-            self.control[31] |= 1 << 16; // OTZ saturated
-        }
-        self.data[7] = otz_clamped as u32;
-    }
-
-    /// AVSZ4 (0x2E): Average of SZ0, SZ1, SZ2, SZ3 → OTZ.
-    fn cmd_avsz4(&mut self) {
-        let zsf4 = self.control[30] as i16 as i64;
-        let sz0 = (self.data[16] & 0xFFFF) as i64;
-        let sz1 = (self.data[17] & 0xFFFF) as i64;
-        let sz2 = (self.data[18] & 0xFFFF) as i64;
-        let sz3 = (self.data[19] & 0xFFFF) as i64;
-        let mac0 = zsf4 * (sz0 + sz1 + sz2 + sz3);
-        self.set_mac0(mac0);
-        let otz = mac0 >> 12;
-        let otz_clamped = otz.clamp(0, 0xFFFF);
-        if otz_clamped != otz {
-            self.control[31] |= 1 << 16; // OTZ saturated
-        }
-        self.data[7] = otz_clamped as u32;
-    }
-}
-
-// ============================================================================
 // MIPS R3000A CPU
 // ============================================================================
 
+/// Words in a line of the instruction cache
+const LINE_WORDS: usize = 4;
+const CACHE_LINES: usize = 256;
+
 /// R3000A instruction cache: 4 KB direct mapped, 256 lines of four words.
 ///
-/// Only tags and valid bits are kept (the data always comes from memory);
-/// the cache decides how long a fetch takes. A miss fills the line from the
-/// requested word to the end of the line. Stores with SR.IsC set go to the
-/// cache instead of memory and invalidate the addressed line (this is how
-/// the BIOS flushes the cache).
+/// A miss fills the line from the requested word to its end. The cache does not
+/// notice writes to memory: programs clear it with stores while SR.IsC is set.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ICache {
-    /// Per line: tag (physical address bits 31..12) or `u32::MAX` if never filled.
+    /// Per line: physical address bits 31 to 12
     #[serde(with = "crate::serde_state::big_array")]
-    tags: [u32; 256],
-    /// Per line: valid bit for each of the four words.
+    tags: [u32; CACHE_LINES],
+    /// Per line: valid bit for each of the four words
     #[serde(with = "crate::serde_state::big_array")]
-    valid: [u8; 256],
+    valid: [u8; CACHE_LINES],
+    #[serde(with = "crate::serde_state::big_array")]
+    words: [u32; CACHE_LINES * LINE_WORDS],
 }
 
 impl Default for ICache {
     fn default() -> Self {
         Self {
-            tags: [u32::MAX; 256],
-            valid: [0; 256],
+            tags: [0; CACHE_LINES],
+            valid: [0; CACHE_LINES],
+            words: [0; CACHE_LINES * LINE_WORDS],
         }
     }
 }
 
 impl ICache {
-    fn line(addr: u32) -> usize {
-        ((addr >> 4) & 0xFF) as usize
+    /// Index of the word that an address goes to
+    fn place(addr: u32) -> usize {
+        (addr >> 2) as usize % (CACHE_LINES * LINE_WORDS)
     }
 
-    /// Look up `phys`; on a miss the line is filled. Returns the number of
-    /// words fetched from memory (0 on a hit).
-    fn access(&mut self, phys: u32) -> u32 {
-        let line = Self::line(phys);
-        let tag = phys >> 12;
-        let word = (phys >> 2) & 3;
-        if self.tags[line] == tag && self.valid[line] & (1 << word) != 0 {
-            return 0;
-        }
-        if self.tags[line] != tag {
-            self.tags[line] = tag;
+    /// The word at this address, if it is in the cache
+    #[inline]
+    fn lookup(&self, phys: u32) -> Option<u32> {
+        let place = Self::place(phys);
+        let line = place / LINE_WORDS;
+        let is_hit = self.tags[line] == phys >> 12 && self.valid[line] >> (place % 4) & 1 != 0;
+        is_hit.then(|| self.words[place])
+    }
+
+    /// Fill the line from this address to its end. Returns the number of words.
+    fn fill(&mut self, phys: u32, mut read: impl FnMut(u32) -> u32) -> u32 {
+        let place = Self::place(phys);
+        let line = place / LINE_WORDS;
+        if self.tags[line] != phys >> 12 {
+            self.tags[line] = phys >> 12;
             self.valid[line] = 0;
         }
-        // Fill from the requested word to the end of the line
-        self.valid[line] |= 0xF & !((1u8 << word) - 1);
-        4 - word
+        let first = place % LINE_WORDS;
+        for n in 0..LINE_WORDS - first {
+            self.words[place + n] = read((phys & !3) + 4 * n as u32);
+            self.valid[line] |= 1 << (first + n);
+        }
+        (LINE_WORDS - first) as u32
     }
 
-    /// Invalidate the line holding `addr` (isolated-cache store).
+    /// Invalidate the line holding `addr`.
     fn invalidate(&mut self, addr: u32) {
-        self.valid[Self::line(addr)] = 0;
+        self.valid[Self::place(addr) / LINE_WORDS] = 0;
     }
 
     pub fn reset(&mut self) {
@@ -1092,7 +369,7 @@ pub struct CpuR3000A<M: MemoryR3000A> {
     /// COP0 system control registers (32 × 32-bit)
     pub cop0: [u32; 32],
     /// GTE (COP2) registers
-    pub gte: GteRegisters,
+    pub gte: Gte,
     /// Cycle counter
     pub cycles: u64,
     /// Memory bus
@@ -1109,6 +386,14 @@ pub struct CpuR3000A<M: MemoryR3000A> {
     stall: u32,
     /// Cycle count at which a running MULT/DIV result becomes available
     muldiv_ready: u64,
+    /// Cycle count at which a running GTE command is finished
+    gte_ready: u64,
+    /// SR when the last instruction began
+    previous_sr: u32,
+    /// The last instruction was a branch that is taken.
+    is_branch_taken: bool,
+    /// The same for the instruction before the current one
+    is_delay_slot_of_taken: bool,
     /// Write queue (bus timing of buffered stores)
     write_queue: WriteQueue,
 }
@@ -1190,7 +475,7 @@ pub struct R3000AState {
     pub hi: u32,
     pub lo: u32,
     pub cop0: [u32; 32],
-    pub gte: GteRegisters,
+    pub gte: Gte,
     pub cycles: u64,
     pub load_delay: (usize, u32),
     pub pending_load: (usize, u32),
@@ -1198,6 +483,9 @@ pub struct R3000AState {
     pub icache: ICache,
     pub stall: u32,
     pub muldiv_ready: u64,
+    pub gte_ready: u64,
+    pub is_branch_taken: bool,
+    pub previous_sr: u32,
     #[serde(default)]
     pub write_queue: WriteQueue,
 }
@@ -1221,6 +509,9 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             icache: self.icache.clone(),
             stall: self.stall,
             muldiv_ready: self.muldiv_ready,
+            gte_ready: self.gte_ready,
+            is_branch_taken: self.is_branch_taken,
+            previous_sr: self.previous_sr,
             write_queue: self.write_queue.clone(),
         }
     }
@@ -1242,6 +533,9 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
         self.icache = st.icache;
         self.stall = st.stall;
         self.muldiv_ready = st.muldiv_ready;
+        self.gte_ready = st.gte_ready;
+        self.is_branch_taken = st.is_branch_taken;
+        self.previous_sr = st.previous_sr;
         self.write_queue = st.write_queue;
     }
 
@@ -1255,7 +549,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             hi: 0,
             lo: 0,
             cop0: [0; 32],
-            gte: GteRegisters::new(),
+            gte: Gte::new(),
             cycles: 0,
             memory,
             load_delay: (0, 0), // No pending load (reg 0 = zero, discarded)
@@ -1264,6 +558,10 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             icache: ICache::default(),
             stall: 0,
             muldiv_ready: 0,
+            gte_ready: 0,
+            is_branch_taken: false,
+            previous_sr: 0,
+            is_delay_slot_of_taken: false,
             write_queue: WriteQueue::default(),
         };
 
@@ -1294,6 +592,8 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
         self.icache.reset();
         self.stall = 0;
         self.muldiv_ready = 0;
+        self.gte_ready = 0;
+        self.is_branch_taken = false;
         self.write_queue = WriteQueue::default();
     }
 
@@ -1302,8 +602,10 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
         self.pc = addr;
         self.next_pc = addr.wrapping_add(4);
         self.in_delay_slot = false;
+        self.is_branch_taken = false;
         self.load_delay = (0, 0);
         self.pending_load = (0, 0);
+        self.icache.reset();
     }
 
     /// Get current PC.
@@ -1376,11 +678,10 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
     fn translate_addr(&self, vaddr: u32) -> u32 {
         // KSEG0 (0x80000000-0x9FFFFFFF) and KSEG1 (0xA0000000-0xBFFFFFFF)
         // both map to physical 0x00000000-0x1FFFFFFF
-        // KSEG2 (0xC0000000-0xFFFFFFFF): On PS1, only 0xFFFE0130 is used
+        // KUSEG and KSEG2 (from 0xC0000000) come out unchanged
         match vaddr >> 29 {
             0b100 | 0b101 => vaddr & 0x1FFF_FFFF, // KSEG0 / KSEG1
-            0b110 | 0b111 => vaddr & 0x1FFF_FFFF, // KSEG2 (cache control region)
-            _ => vaddr,                           // KUSEG
+            _ => vaddr,                           // KUSEG / KSEG2
         }
     }
 
@@ -1433,22 +734,202 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
     }
 
     /// Fetch the instruction word at `pc`, charging cache/memory time.
-    fn fetch(&mut self, pc: u32) -> u32 {
+    /// `None` is a bus error.
+    fn fetch(&mut self, pc: u32) -> Option<u32> {
         let phys = self.translate_addr(pc);
         // KUSEG and KSEG0 are cached, KSEG1 is not
-        let cached = pc < 0xA000_0000 && self.memory.icache_enabled();
-        if cached {
-            let words = self.icache.access(phys);
-            if words > 0 {
-                self.fetch_drain();
-                // Line fill: first word at memory speed, the rest one cycle each
-                self.stall += self.memory.fetch_cycles(phys) + words - 1;
+        let is_cached =
+            pc < 0xA000_0000 && self.memory.cache_control() & cache_control::INSTRUCTION_CACHE != 0;
+        if is_cached {
+            if let Some(word) = self.icache.lookup(phys) {
+                return Some(word);
             }
-        } else {
-            self.fetch_drain();
-            self.stall += self.memory.fetch_cycles(phys).saturating_sub(1);
         }
-        self.memory.read_word(phys)
+        if self.memory.is_bus_error(phys, true) {
+            return None;
+        }
+        self.fetch_drain();
+        if !is_cached {
+            self.stall += self.memory.fetch_cycles(phys).saturating_sub(1);
+            return Some(self.memory.read_word(phys));
+        }
+        let memory = &mut self.memory;
+        let words = self.icache.fill(phys, |addr| memory.read_word(addr));
+        // First word at memory speed, the rest one cycle each
+        self.stall += self.memory.fetch_cycles(phys) + words - 1;
+        Some(self.icache.words[ICache::place(phys)])
+    }
+
+    fn is_user_mode(&self) -> bool {
+        self.cop0[COP0_SR] & SR_KUC != 0
+    }
+
+    /// Compare an address with a breakpoint. `kind` holds the enable bits that all
+    /// must be set.
+    fn is_breakpoint(&self, addr: u32, at: u32, mask: u32, kind: u32) -> bool {
+        let segment = if addr >> 31 == 0 {
+            dcic::IN_USER
+        } else {
+            dcic::IN_KERNEL
+        };
+        let needed = dcic::ENABLE | kind | segment;
+        self.cop0[COP0_DCIC] & needed == needed && (addr ^ at) & mask == 0
+    }
+
+    /// Note a breakpoint in the status bits `hit`, and trap if that is enabled.
+    fn hit_breakpoint(&mut self, hit: u32) -> Result<(), u32> {
+        self.cop0[COP0_DCIC] |= dcic::HIT | hit;
+        if self.cop0[COP0_DCIC] & dcic::TRAP != 0 {
+            return Err(EXCODE_DEBUG);
+        }
+        Ok(())
+    }
+
+    /// Check a data access. `at` is the address that breakpoints see. Returns the
+    /// exception that the access ends in.
+    fn check_data(&mut self, addr: u32, at: u32, align: u32, is_store: bool) -> Result<(), u32> {
+        let (kind, hit) = if is_store {
+            (dcic::ON_WRITE, dcic::HIT_WRITE)
+        } else {
+            (dcic::ON_READ, dcic::HIT_READ)
+        };
+        let hit = hit | dcic::HIT_DATA;
+        let is_hit = self.cop0[COP0_DCIC] & dcic::ENABLE != 0
+            && self.is_breakpoint(
+                at,
+                self.cop0[COP0_BDA],
+                self.cop0[COP0_BDAM],
+                kind | dcic::ENABLE_DATA,
+            );
+
+        if addr & align != 0 || (addr >> 31 != 0 && self.is_user_mode()) {
+            if is_hit {
+                // The address error comes before the trap.
+                let _ = self.hit_breakpoint(hit);
+            }
+            self.cop0[COP0_BADVADDR] = addr;
+            return Err(if is_store { EXCODE_ADES } else { EXCODE_ADEL });
+        }
+        if is_hit {
+            self.hit_breakpoint(hit)?;
+        }
+        let is_isolated = is_store && self.cop0[COP0_SR] & SR_ISC != 0;
+        if !is_isolated && self.memory.is_bus_error(self.translate_addr(addr), false) {
+            return Err(EXCODE_DBE);
+        }
+        Ok(())
+    }
+
+    /// Whether a coprocessor can be used. The system control coprocessor always
+    /// can in kernel mode.
+    fn is_usable(&self, coprocessor: u32) -> bool {
+        self.cop0[COP0_SR] & SR_CU0 << coprocessor != 0 || coprocessor == 0 && !self.is_user_mode()
+    }
+
+    /// Run a load or store instruction. Returns the exception that it ends in.
+    fn load_store(&mut self, opcode: u32, rt: u32, addr: u32) -> Result<(), u32> {
+        if opcode >= OP_LWC0 && !self.is_usable(opcode & 3) {
+            return Err(EXCODE_CPU);
+        }
+        let align = match opcode {
+            OP_LH | OP_LHU | OP_SH => 1,
+            OP_LW | OP_SW | OP_LWC0.. => 3,
+            _ => 0,
+        };
+        let aligned = addr & !3;
+        let at = match opcode {
+            OP_LWL | OP_SWL => aligned,
+            _ => addr,
+        };
+        self.check_data(addr, at, align, opcode & 8 != 0)?;
+
+        let shift = (addr & 3) * 8;
+        match opcode {
+            OP_LB => {
+                let val = self.load8(addr) as i8 as i32 as u32;
+                self.set_load(rt, val);
+            }
+            OP_LBU => {
+                let val = self.load8(addr).into();
+                self.set_load(rt, val);
+            }
+            OP_LH => {
+                let val = self.load16(addr) as i16 as i32 as u32;
+                self.set_load(rt, val);
+            }
+            OP_LHU => {
+                let val = self.load16(addr).into();
+                self.set_load(rt, val);
+            }
+            OP_LW => {
+                let val = self.load32(addr);
+                self.set_load(rt, val);
+            }
+            OP_LWL => {
+                let mem = self.load32(aligned) << (24 - shift);
+                let kept = !(u32::MAX << (24 - shift));
+                self.set_load(rt, self.reg_for_merge(rt) & kept | mem);
+            }
+            OP_LWR => {
+                let mem = self.load32(aligned) >> shift;
+                let kept = !(u32::MAX >> shift);
+                self.set_load(rt, self.reg_for_merge(rt) & kept | mem);
+            }
+            OP_SB => self.store8(addr, self.reg(rt) as u8),
+            OP_SH => self.store16(addr, self.reg(rt) as u16),
+            OP_SW => self.store32(addr, self.reg(rt)),
+            // The bytes from the start of the word up to the address
+            OP_SWL => {
+                let val = self.reg(rt) >> (24 - shift);
+                self.store_part(aligned, val, 0..=addr & 3);
+            }
+            // The bytes from the address to the end of the word
+            OP_SWR => {
+                let val = self.reg(rt) << shift;
+                self.store_part(aligned, val, addr & 3..=3);
+            }
+            OP_LWC2 => {
+                let val = self.load32(addr);
+                self.wait_gte();
+                self.gte.write_data(rt as usize, val);
+            }
+            OP_SWC2 => {
+                self.wait_gte();
+                let val = self.gte.read_data(rt as usize);
+                self.store32(addr, val);
+            }
+            // Coprocessors 0, 1 and 3 take part in the bus access only.
+            OP_LWC0.. if opcode & 8 == 0 => {
+                self.load32(addr);
+            }
+            _ => self.store32(addr, 0),
+        }
+        Ok(())
+    }
+
+    /// Store some of the bytes of a word in one bus access.
+    fn store_part(&mut self, addr: u32, val: u32, bytes: std::ops::RangeInclusive<u32>) {
+        if self.isolated_store(addr, val) {
+            return;
+        }
+        let phys = self.translate_addr(addr);
+        self.store_timing(phys, 4);
+        let part = |n: u32| val >> (8 * n);
+        match (*bytes.start(), *bytes.end()) {
+            (0, 3) => self.memory.write_word(phys, val),
+            (0, 2) => {
+                self.memory.write_halfword(phys, val as u16);
+                self.memory.write_byte(phys + 2, part(2) as u8);
+            }
+            (1, 3) => {
+                self.memory.write_byte(phys + 1, part(1) as u8);
+                self.memory.write_halfword(phys + 2, part(2) as u16);
+            }
+            (first, last) if last > first => {
+                self.memory.write_halfword(phys + first, part(first) as u16);
+            }
+            (byte, _) => self.memory.write_byte(phys + byte, part(byte) as u8),
+        }
     }
 
     /// Stall until a running MULT/DIV has finished.
@@ -1476,17 +957,36 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
         }
     }
 
-    /// A store with the cache isolated goes to the instruction cache only.
-    fn isolated_store(&mut self, addr: u32) -> bool {
-        if self.cop0[COP0_SR] & SR_ISC != 0 {
-            self.icache.invalidate(self.translate_addr(addr));
-            return true;
+    /// Wait for the GTE. Every access to it waits until its command is finished,
+    /// unless only a single cycle is missing.
+    fn wait_gte(&mut self) {
+        let missing = self.gte_ready.saturating_sub(self.now());
+        if missing > 1 {
+            self.stall += missing as u32;
         }
-        false
+    }
+
+    fn run_gte(&mut self, instruction: u32) {
+        self.wait_gte();
+        let cycles = self.gte.execute(instruction & 0x01FF_FFFF);
+        self.gte_ready = self.now() + 1 + u64::from(cycles);
+    }
+
+    /// A store with the cache isolated goes to the instruction cache only.
+    fn isolated_store(&mut self, addr: u32, val: u32) -> bool {
+        if self.cop0[COP0_SR] & SR_ISC == 0 {
+            return false;
+        }
+        if self.memory.cache_control() & cache_control::TAG_TEST != 0 {
+            self.icache.invalidate(addr);
+        } else {
+            self.icache.words[ICache::place(addr)] = val;
+        }
+        true
     }
 
     fn store8(&mut self, addr: u32, val: u8) {
-        if self.isolated_store(addr) {
+        if self.isolated_store(addr, val.into()) {
             return;
         }
         let phys = self.translate_addr(addr);
@@ -1495,7 +995,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
     }
 
     fn store16(&mut self, addr: u32, val: u16) {
-        if self.isolated_store(addr) {
+        if self.isolated_store(addr, val.into()) {
             return;
         }
         let phys = self.translate_addr(addr);
@@ -1504,7 +1004,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
     }
 
     fn store32(&mut self, addr: u32, val: u32) {
-        if self.isolated_store(addr) {
+        if self.isolated_store(addr, val) {
             return;
         }
         let phys = self.translate_addr(addr);
@@ -1519,6 +1019,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
     fn branch(&mut self, offset: u32) {
         let offset = (offset as i16 as i32 as u32) << 2;
         self.next_pc = self.pc.wrapping_add(offset);
+        self.is_branch_taken = true;
         // Note: self.pc already advanced past the branch instruction
         // so offset is relative to (branch instruction address + 4)
     }
@@ -1527,30 +1028,45 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
     // Exception handling
     // ========================================================================
 
+    /// The current instruction, at `pc`, ends in an exception.
+    fn fault(&mut self, pc: u32, in_delay_slot: bool, opcode: u32, excode: u32) {
+        self.next_pc = self.pc;
+        self.pc = pc;
+        self.in_delay_slot = in_delay_slot;
+        self.exception(excode);
+        if !matches!(excode, EXCODE_DBE | EXCODE_DEBUG) {
+            // These bits hold the coprocessor number of any instruction.
+            self.cop0[COP0_CAUSE] |= (opcode & 3) << CAUSE_CE_SHIFT;
+        }
+    }
+
+    /// Enter the exception handler instead of the instruction at `pc`.
     fn exception(&mut self, excode: u32) {
         // Push the KU/IE stack (fields 0-5 of SR shifted left by 2)
         let sr = self.cop0[COP0_SR];
         self.cop0[COP0_SR] = (sr & !0x3F) | ((sr & 0x0F) << 2);
 
-        // Set exception code in Cause register
-        self.cop0[COP0_CAUSE] =
-            (self.cop0[COP0_CAUSE] & !CAUSE_EXCODE_MASK) | ((excode << 2) & CAUSE_EXCODE_MASK);
-
-        // Set BD bit if we're in a delay slot
+        let mut cause = self.cop0[COP0_CAUSE] & CAUSE_IP_MASK | (excode << 2) & CAUSE_EXCODE_MASK;
         if self.in_delay_slot {
-            self.cop0[COP0_CAUSE] |= CAUSE_BD;
             // EPC points to the branch instruction, not the delay slot
+            cause |= CAUSE_BD;
+            if self.is_delay_slot_of_taken {
+                cause |= CAUSE_BT;
+            }
             self.cop0[COP0_EPC] = self.pc.wrapping_sub(4);
+            self.cop0[COP0_JUMPDEST] = self.next_pc;
         } else {
-            self.cop0[COP0_CAUSE] &= !CAUSE_BD;
             self.cop0[COP0_EPC] = self.pc;
         }
+        self.cop0[COP0_CAUSE] = cause;
 
         // Jump to exception vector
-        let vector = if sr & SR_BEV != 0 {
-            0xBFC0_0180 // ROM exception vector
-        } else {
-            0x8000_0080 // RAM exception vector
+        let is_debug = excode == EXCODE_DEBUG;
+        let vector = match (sr & SR_BEV != 0, is_debug) {
+            (false, false) => 0x8000_0080,
+            (false, true) => 0x8000_0040,
+            (true, false) => 0xBFC0_0180,
+            (true, true) => 0xBFC0_0140,
         };
 
         self.pc = vector;
@@ -1564,39 +1080,48 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
 
     /// Execute one instruction. Returns the number of cycles consumed.
     pub fn step(&mut self) -> u32 {
-        // Check for pending interrupts
-        let sr = self.cop0[COP0_SR];
-        let _cause = self.cop0[COP0_CAUSE];
+        self.stall = 0;
+        self.is_delay_slot_of_taken = std::mem::take(&mut self.is_branch_taken);
 
-        // Set hardware IRQ bit in Cause if bus signals an interrupt
+        // The hardware interrupt comes in as IP2.
         if self.memory.irq_pending() {
-            self.cop0[COP0_CAUSE] |= 1 << 10; // IP2 (hardware IRQ)
+            self.cop0[COP0_CAUSE] |= 1 << 10;
         } else {
             self.cop0[COP0_CAUSE] &= !(1 << 10);
         }
+        let sr = self.cop0[COP0_SR];
+        // One more instruction runs after interrupts are enabled in SR.
+        let enabled = sr & std::mem::replace(&mut self.previous_sr, sr);
+        if enabled & SR_IEC != 0 && self.cop0[COP0_CAUSE] & enabled & SR_IM_MASK != 0 {
+            if self.pc & 3 == 0 {
+                // A GTE command still runs. Handlers know that and skip it.
+                if let Some(instruction) = self.fetch(self.pc) {
+                    if instruction >> 25 == GTE_COMMAND && sr & SR_CU2 != 0 {
+                        self.run_gte(instruction);
+                    }
+                }
+            }
+            return self.exception_before(EXCODE_INT);
+        }
 
-        // Fire interrupt if enabled and pending
-        if sr & SR_IEC != 0 {
-            let pending = self.cop0[COP0_CAUSE] & CAUSE_IP_MASK;
-            let enabled = sr & SR_IM_MASK;
-            if pending & enabled != 0 {
-                self.flush_loads();
-                self.exception(EXCODE_INT);
-                return 1;
+        let mut breakpoint = Ok(());
+        if self.cop0[COP0_DCIC] & dcic::ENABLE != 0 {
+            let (at, mask) = (self.cop0[COP0_BPC], self.cop0[COP0_BPCM]);
+            if self.is_breakpoint(self.pc, at, mask, dcic::ENABLE_PC) {
+                breakpoint = self.hit_breakpoint(dcic::HIT_PC);
             }
         }
-
-        // Instruction fetch from a misaligned address raises AdEL.
-        if self.pc & 3 != 0 {
-            self.flush_loads();
+        // Fetching from a misaligned address, or as a user from the kernel's
+        if self.pc & 3 != 0 || (self.pc >> 31 != 0 && sr & SR_KUC != 0) {
             self.cop0[COP0_BADVADDR] = self.pc;
-            self.exception(EXCODE_ADEL);
-            return 1;
+            return self.exception_before(EXCODE_ADEL);
         }
-
-        // Fetch instruction
-        self.stall = 0;
-        let instruction = self.fetch(self.pc);
+        if let Err(excode) = breakpoint {
+            return self.exception_before(excode);
+        }
+        let Some(instruction) = self.fetch(self.pc) else {
+            return self.exception_before(EXCODE_IBE);
+        };
 
         // Advance PC (delay slot handling)
         let current_pc = self.pc;
@@ -1650,23 +1175,21 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
                 }
                 FUNCT_JR => {
                     self.next_pc = self.reg(rs);
+                    self.is_branch_taken = true;
                     self.in_delay_slot = true;
                 }
                 FUNCT_JALR => {
                     let return_addr = self.next_pc; // Address after delay slot
                     self.next_pc = self.reg(rs);
                     self.set_reg(rd, return_addr);
+                    self.is_branch_taken = true;
                     self.in_delay_slot = true;
                 }
                 FUNCT_SYSCALL => {
-                    self.pc = current_pc; // Exception at current instruction
-                    self.in_delay_slot = was_in_delay;
-                    self.exception(EXCODE_SYS);
+                    self.fault(current_pc, was_in_delay, opcode, EXCODE_SYS);
                 }
                 FUNCT_BREAK => {
-                    self.pc = current_pc;
-                    self.in_delay_slot = was_in_delay;
-                    self.exception(EXCODE_BP);
+                    self.fault(current_pc, was_in_delay, opcode, EXCODE_BP);
                 }
                 FUNCT_MFHI => {
                     self.wait_muldiv();
@@ -1729,9 +1252,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
                     match a.checked_add(b) {
                         Some(result) => self.set_reg(rd, result as u32),
                         None => {
-                            self.pc = current_pc;
-                            self.in_delay_slot = was_in_delay;
-                            self.exception(EXCODE_OVF);
+                            self.fault(current_pc, was_in_delay, opcode, EXCODE_OVF);
                         }
                     }
                 }
@@ -1745,9 +1266,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
                     match a.checked_sub(b) {
                         Some(result) => self.set_reg(rd, result as u32),
                         None => {
-                            self.pc = current_pc;
-                            self.in_delay_slot = was_in_delay;
-                            self.exception(EXCODE_OVF);
+                            self.fault(current_pc, was_in_delay, opcode, EXCODE_OVF);
                         }
                     }
                 }
@@ -1781,9 +1300,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
                 }
                 _ => {
                     // Reserved instruction
-                    self.pc = current_pc;
-                    self.in_delay_slot = was_in_delay;
-                    self.exception(EXCODE_RI);
+                    self.fault(current_pc, was_in_delay, opcode, EXCODE_RI);
                 }
             },
 
@@ -1809,11 +1326,13 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
 
             OP_J => {
                 self.next_pc = (self.pc & 0xF000_0000) | (target << 2);
+                self.is_branch_taken = true;
                 self.in_delay_slot = true;
             }
             OP_JAL => {
                 self.set_reg(31, self.next_pc);
                 self.next_pc = (self.pc & 0xF000_0000) | (target << 2);
+                self.is_branch_taken = true;
                 self.in_delay_slot = true;
             }
             OP_BEQ => {
@@ -1847,9 +1366,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
                 match a.checked_add(b) {
                     Some(result) => self.set_reg(rt, result as u32),
                     None => {
-                        self.pc = current_pc;
-                        self.in_delay_slot = was_in_delay;
-                        self.exception(EXCODE_OVF);
+                        self.fault(current_pc, was_in_delay, opcode, EXCODE_OVF);
                     }
                 }
             }
@@ -1886,10 +1403,17 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             // ================================================================
             OP_COP0 => {
                 match rs {
+                    _ if !self.is_usable(0) => {
+                        self.fault(current_pc, was_in_delay, opcode, EXCODE_CPU);
+                    }
                     0x00 => {
                         // MFC0 rt, rd — Move from COP0
-                        let val = self.cop0[rd as usize];
-                        self.set_load(rt, val);
+                        if matches!(rd, 0..=2 | 4 | 10) {
+                            self.fault(current_pc, was_in_delay, opcode, EXCODE_RI);
+                        } else {
+                            let val = self.cop0[rd as usize];
+                            self.set_load(rt, val);
+                        }
                     }
                     0x04 => {
                         // MTC0 rt, rd — Move to COP0
@@ -1901,7 +1425,7 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
                                     (self.cop0[COP0_CAUSE] & !0x300) | (val & 0x300);
                             }
                             // Read-only: BadVaddr, PRId, EPC
-                            COP0_BADVADDR | COP0_PRID | COP0_EPC => {}
+                            COP0_BADVADDR | COP0_PRID | COP0_EPC | COP0_JUMPDEST => {}
                             r => self.cop0[r] = val,
                         }
                     }
@@ -1921,40 +1445,40 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             // COP1 / COP3 — Not present on PS1 (trigger CopUnusable)
             // ================================================================
             OP_COP1 | OP_COP3 => {
-                self.pc = current_pc;
-                self.in_delay_slot = was_in_delay;
-                self.exception(EXCODE_CPU);
+                if !self.is_usable(opcode & 3) {
+                    self.fault(current_pc, was_in_delay, opcode, EXCODE_CPU);
+                }
             }
 
             // ================================================================
             // COP2 — GTE (Geometry Transform Engine)
             // ================================================================
             OP_COP2 => {
-                // Check if COP2 is accessible (CU2 bit in SR, bit 30)
-                // PS1 BIOS usually sets this early. Some games access without it.
-                // For compatibility, allow access regardless.
-                if rs & 0x10 != 0 {
+                if self.cop0[COP0_SR] & SR_CU2 == 0 {
+                    self.fault(current_pc, was_in_delay, opcode, EXCODE_CPU);
+                } else if rs & 0x10 != 0 {
                     // COP2 command (bit 25 set): execute GTE operation
-                    self.gte.execute(instruction & 0x01FF_FFFF);
+                    self.run_gte(instruction);
                 } else {
+                    self.wait_gte();
                     match rs {
                         0x00 => {
                             // MFC2 rt, rd — Move from GTE data register
-                            let val = self.gte.data[rd as usize];
+                            let val = self.gte.read_data(rd as usize);
                             self.set_load(rt, val);
                         }
                         0x02 => {
                             // CFC2 rt, rd — Move from GTE control register
-                            let val = self.gte.control[rd as usize];
+                            let val = self.gte.read_control(rd as usize);
                             self.set_load(rt, val);
                         }
                         0x04 => {
                             // MTC2 rt, rd — Move to GTE data register
-                            self.gte.data[rd as usize] = self.reg(rt);
+                            self.gte.write_data(rd as usize, self.reg(rt));
                         }
                         0x06 => {
                             // CTC2 rt, rd — Move to GTE control register
-                            self.gte.control[rd as usize] = self.reg(rt);
+                            self.gte.write_control(rd as usize, self.reg(rt));
                         }
                         _ => {}
                     }
@@ -1964,186 +1488,35 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             // ================================================================
             // Load instructions
             // ================================================================
-            OP_LB => {
+            // Loads and stores: 20h to 2Eh for the CPU, 30h and 38h on for coprocessors
+            0x20..=0x26 | 0x28..=0x2B | 0x2E | 0x30..=0x33 | 0x38..=0x3B => {
                 let addr = self.reg(rs).wrapping_add(imm_se);
-                let val = self.load8(addr) as i8 as i32 as u32;
-                self.set_load(rt, val);
-            }
-            OP_LH => {
-                let addr = self.reg(rs).wrapping_add(imm_se);
-                if addr & 1 != 0 {
-                    self.cop0[COP0_BADVADDR] = addr;
-                    self.pc = current_pc;
-                    self.in_delay_slot = was_in_delay;
-                    self.exception(EXCODE_ADEL);
-                } else {
-                    let val = self.load16(addr) as i16 as i32 as u32;
-                    self.set_load(rt, val);
+                if let Err(excode) = self.load_store(opcode, rt, addr) {
+                    self.fault(current_pc, was_in_delay, opcode, excode);
                 }
-            }
-            OP_LW => {
-                let addr = self.reg(rs).wrapping_add(imm_se);
-                if addr & 3 != 0 {
-                    self.cop0[COP0_BADVADDR] = addr;
-                    self.pc = current_pc;
-                    self.in_delay_slot = was_in_delay;
-                    self.exception(EXCODE_ADEL);
-                } else {
-                    let val = self.load32(addr);
-                    self.set_load(rt, val);
-                }
-            }
-            OP_LBU => {
-                let addr = self.reg(rs).wrapping_add(imm_se);
-                let val = self.load8(addr) as u32;
-                self.set_load(rt, val);
-            }
-            OP_LHU => {
-                let addr = self.reg(rs).wrapping_add(imm_se);
-                if addr & 1 != 0 {
-                    self.cop0[COP0_BADVADDR] = addr;
-                    self.pc = current_pc;
-                    self.in_delay_slot = was_in_delay;
-                    self.exception(EXCODE_ADEL);
-                } else {
-                    let val = self.load16(addr) as u32;
-                    self.set_load(rt, val);
-                }
-            }
-            OP_LWL => {
-                // Load word left (unaligned load helper)
-                let addr = self.reg(rs).wrapping_add(imm_se);
-                let aligned = addr & !3;
-                let mem = self.load32(aligned);
-                let cur = self.reg_for_merge(rt);
-                let val = match addr & 3 {
-                    0 => (cur & 0x00FF_FFFF) | (mem << 24),
-                    1 => (cur & 0x0000_FFFF) | (mem << 16),
-                    2 => (cur & 0x0000_00FF) | (mem << 8),
-                    3 => mem,
-                    _ => unreachable!(),
-                };
-                self.set_load(rt, val);
-            }
-            OP_LWR => {
-                // Load word right (unaligned load helper)
-                let addr = self.reg(rs).wrapping_add(imm_se);
-                let aligned = addr & !3;
-                let mem = self.load32(aligned);
-                let cur = self.reg_for_merge(rt);
-                let val = match addr & 3 {
-                    0 => mem,
-                    1 => (cur & 0xFF00_0000) | (mem >> 8),
-                    2 => (cur & 0xFFFF_0000) | (mem >> 16),
-                    3 => (cur & 0xFFFF_FF00) | (mem >> 24),
-                    _ => unreachable!(),
-                };
-                self.set_load(rt, val);
-            }
-            OP_LWC2 => {
-                // Load word to GTE data register
-                let addr = self.reg(rs).wrapping_add(imm_se);
-                if addr & 3 != 0 {
-                    self.cop0[COP0_BADVADDR] = addr;
-                    self.pc = current_pc;
-                    self.in_delay_slot = was_in_delay;
-                    self.exception(EXCODE_ADEL);
-                } else {
-                    let val = self.load32(addr);
-                    self.gte.data[rt as usize] = val;
-                }
-            }
-
-            // ================================================================
-            // Store instructions
-            // ================================================================
-            OP_SB => {
-                let addr = self.reg(rs).wrapping_add(imm_se);
-                self.store8(addr, self.reg(rt) as u8);
-            }
-            OP_SH => {
-                let addr = self.reg(rs).wrapping_add(imm_se);
-                if addr & 1 != 0 {
-                    self.cop0[COP0_BADVADDR] = addr;
-                    self.pc = current_pc;
-                    self.in_delay_slot = was_in_delay;
-                    self.exception(EXCODE_ADES);
-                } else {
-                    self.store16(addr, self.reg(rt) as u16);
-                }
-            }
-            OP_SW => {
-                let addr = self.reg(rs).wrapping_add(imm_se);
-                if addr & 3 != 0 {
-                    self.cop0[COP0_BADVADDR] = addr;
-                    self.pc = current_pc;
-                    self.in_delay_slot = was_in_delay;
-                    self.exception(EXCODE_ADES);
-                } else {
-                    self.store32(addr, self.reg(rt));
-                }
-            }
-            OP_SWL => {
-                let addr = self.reg(rs).wrapping_add(imm_se);
-                let aligned = addr & !3;
-                let mem = self.load32(aligned);
-                let val = match addr & 3 {
-                    0 => (mem & 0xFFFF_FF00) | (self.reg(rt) >> 24),
-                    1 => (mem & 0xFFFF_0000) | (self.reg(rt) >> 16),
-                    2 => (mem & 0xFF00_0000) | (self.reg(rt) >> 8),
-                    3 => self.reg(rt),
-                    _ => unreachable!(),
-                };
-                self.store32(aligned, val);
-            }
-            OP_SWR => {
-                let addr = self.reg(rs).wrapping_add(imm_se);
-                let aligned = addr & !3;
-                let mem = self.load32(aligned);
-                let val = match addr & 3 {
-                    0 => self.reg(rt),
-                    1 => (mem & 0x0000_00FF) | (self.reg(rt) << 8),
-                    2 => (mem & 0x0000_FFFF) | (self.reg(rt) << 16),
-                    3 => (mem & 0x00FF_FFFF) | (self.reg(rt) << 24),
-                    _ => unreachable!(),
-                };
-                self.store32(aligned, val);
-            }
-            OP_SWC2 => {
-                // Store word from GTE data register
-                let addr = self.reg(rs).wrapping_add(imm_se);
-                if addr & 3 != 0 {
-                    self.cop0[COP0_BADVADDR] = addr;
-                    self.pc = current_pc;
-                    self.in_delay_slot = was_in_delay;
-                    self.exception(EXCODE_ADES);
-                } else {
-                    let val = self.gte.data[rt as usize];
-                    self.store32(addr, val);
-                }
-            }
-
-            // LWC0/SWC0/LWC1/SWC1/LWC3/SWC3 — coprocessor not present
-            0x30 | 0x31 | 0x33 | 0x38 | 0x39 | 0x3B => {
-                self.pc = current_pc;
-                self.in_delay_slot = was_in_delay;
-                self.exception(EXCODE_CPU);
             }
 
             _ => {
                 // Reserved / unimplemented opcode
-                self.pc = current_pc;
-                self.in_delay_slot = was_in_delay;
-                self.exception(EXCODE_RI);
+                self.fault(current_pc, was_in_delay, opcode, EXCODE_RI);
             }
         }
 
         self.retire_pending_load();
 
-        // TODO: Model GTE command latency and
-        // load-use interlocks; memory delays come from MemoryR3000A.
+        self.finish_step()
+    }
+
+    /// End the step in an exception instead of an instruction.
+    fn exception_before(&mut self, excode: u32) -> u32 {
+        self.flush_loads();
+        self.exception(excode);
+        self.finish_step()
+    }
+
+    fn finish_step(&mut self) -> u32 {
         let cycles = 1 + self.stall;
-        self.cycles += cycles as u64;
+        self.cycles += u64::from(cycles);
         cycles
     }
 }
@@ -2159,17 +1532,27 @@ mod tests {
     /// Simple test memory: 4MB flat address space.
     struct TestMemory {
         data: Vec<u8>,
+        is_irq: bool,
     }
 
     impl TestMemory {
         fn new() -> Self {
             Self {
                 data: vec![0; 4 * 1024 * 1024],
+                is_irq: false,
             }
         }
     }
 
     impl MemoryR3000A for TestMemory {
+        fn irq_pending(&self) -> bool {
+            self.is_irq
+        }
+
+        fn is_bus_error(&self, phys: u32, _is_fetch: bool) -> bool {
+            (0x1000_0000..0x1100_0000).contains(&phys)
+        }
+
         fn read_byte(&mut self, addr: u32) -> u8 {
             let addr = (addr & 0x1FFF_FFFF) as usize % self.data.len();
             self.data.get(addr).copied().unwrap_or(0)
@@ -2514,199 +1897,6 @@ mod tests {
     // GTE FLAG register tests
     // ========================================================================
 
-    /// FLAG is fully cleared at the start of each GTE command.
-    /// Previously the mask `0x7FFFF000` kept bits 30..12, causing error flags
-    /// to accumulate across commands.
-    #[test]
-    fn test_gte_flag_cleared_between_commands() {
-        let mut gte = GteRegisters::new();
-
-        // Set up a rotation that produces MAC overflow: set rotation matrix to
-        // large values so the product exceeds the 44-bit MAC range.
-        // RT11..RT33 = 0x7FFF (max positive i16), TR = 0.
-        gte.control[..5].fill(0x7FFF_7FFF);
-        // Vertex V0 = (0x7FFF, 0x7FFF, 0x7FFF)
-        gte.data[0] = 0x7FFF_7FFF;
-        gte.data[1] = 0x7FFF;
-        // H = 0x1000, OFX/OFY = 0
-        gte.control[26] = 0x1000;
-
-        // RTPS — should set MAC overflow bits (30, 29, 28 or 27, 26, 25)
-        gte.execute(0x01); // RTPS
-        let flag_after_rtps = gte.control[31];
-        assert_ne!(
-            flag_after_rtps & 0x7F87E000,
-            0,
-            "RTPS should set error bits"
-        );
-        assert_ne!(
-            flag_after_rtps & (1 << 31),
-            0,
-            "Error summary bit 31 should be set"
-        );
-
-        // Running a clean NCLIP (SXY inputs = 0) should clear ALL error bits.
-        gte.execute(0x06); // NCLIP with SXY = 0
-        let flag_after_nclip = gte.control[31];
-        assert_eq!(
-            flag_after_nclip, 0,
-            "FLAG should be fully zero after NCLIP with no overflow (was 0x{:08X})",
-            flag_after_nclip
-        );
-    }
-
-    /// MAC0 overflow from NCLIP must NOT set FLAG bits 17 or 16.
-    /// Those bits belong to "divide overflow" and "SZ3/OTZ saturated" respectively.
-    #[test]
-    fn test_gte_nclip_mac0_overflow_no_flag() {
-        let mut gte = GteRegisters::new();
-
-        // Set up SXY FIFO with large signed values so the NCLIP cross product
-        // overflows the 32-bit range (but remains within the 44-bit MAC0 range).
-        // SX0=0x7FFF, SY0=-0x8000, SX1=-0x8000, SY1=0x7FFF, SX2=0x7FFF, SY2=0x7FFF
-        gte.data[12] = 0x8000_7FFF_u32; // SXY0: SX0=0x7FFF, SY0=-0x8000
-        gte.data[13] = 0x7FFF_8000_u32; // SXY1: SX1=-0x8000, SY1=0x7FFF
-        gte.data[14] = 0x7FFF_7FFF_u32; // SXY2: SX2=0x7FFF, SY2=0x7FFF
-
-        gte.execute(0x06); // NCLIP
-
-        let flag = gte.control[31];
-        // Bits 17 (divide overflow) and 16 (SZ3 saturation) must stay clear.
-        assert_eq!(
-            flag & (1 << 17),
-            0,
-            "NCLIP must not set divide-overflow bit 17"
-        );
-        assert_eq!(
-            flag & (1 << 16),
-            0,
-            "NCLIP must not set SZ3-saturation bit 16"
-        );
-        // Error summary (bit 31) must also be clear since no real GTE error occurred.
-        assert_eq!(
-            flag & (1 << 31),
-            0,
-            "NCLIP must not set error-summary bit 31"
-        );
-    }
-
-    /// Perspective divide overflow (H >= SZ3*2) must set FLAG bit 17 only.
-    #[test]
-    fn test_gte_divide_overflow_sets_bit17() {
-        let mut gte = GteRegisters::new();
-
-        // SZ3 = 1, H = 4 → H >= SZ3*2 → divide overflow
-        gte.data[16] = 0; // SZ0
-        gte.data[17] = 0; // SZ1
-        gte.data[18] = 0; // SZ2
-        gte.data[19] = 1; // SZ3 = 1
-        gte.control[26] = 4; // H = 4
-
-        // Use UNR divide directly through RTPS with zeroed rotation matrix:
-        // TR = (0,0,1) so MAC3 → SZ push = 1, then divide H/SZ3 = 4/1 ≥ 2 → overflow.
-        gte.control[7] = 1 << 12; // TRZ = 1 (fixed-point: value >> 12 = 0, but as raw i32)
-                                  // Actually set TRZ so that MAC3>>12 = 1 after RTPS. TRZ is in control[7] as i32.
-                                  // MAC3 = TRZ*0x1000 + 0 = TRZ*4096. With sf=1 (bit 19 of command), MAC3>>12 = TRZ.
-                                  // Set command sf=1: bit 19 set.
-        gte.control[7] = 1; // TRZ = 1 → MAC3 = 4096, with sf=12: MAC3>>12 = 1 → SZ3=1
-                            // Set H=4 so H >= SZ3*2 = 2.
-        gte.control[26] = 4;
-        // sf=1 (bit 19), lm=0: command = 0x0008_0001
-        gte.execute(0x0008_0001); // RTPS with sf=1
-
-        let flag = gte.control[31];
-        assert_ne!(
-            flag & (1 << 17),
-            0,
-            "Divide overflow should set FLAG bit 17"
-        );
-    }
-
-    /// SZ3 saturation (push_sz clamping) must set FLAG bit 16.
-    #[test]
-    fn test_gte_sz3_saturation_sets_bit16() {
-        let mut gte = GteRegisters::new();
-
-        // Use RTPS with TRZ < 0 so that MAC3>>12 is negative → push_sz clamps to 0.
-        gte.control[7] = (-1i32) as u32; // TRZ = -1
-        gte.control[26] = 0x1000; // H = 0x1000
-                                  // sf=1 (bit 19), so MAC3 = TRZ*4096 = -4096, MAC3>>12 = -1 → push_sz(-1) → clamp to 0.
-        gte.execute(0x0008_0001); // RTPS with sf=1
-
-        let flag = gte.control[31];
-        assert_ne!(
-            flag & (1 << 16),
-            0,
-            "SZ3 negative value should set FLAG bit 16"
-        );
-    }
-
-    /// OTZ saturation (cmd_avsz3 clamp) must set FLAG bit 16.
-    #[test]
-    fn test_gte_otz_saturation_sets_bit16() {
-        let mut gte = GteRegisters::new();
-
-        // AVSZ3: OTZ = (ZSF3 * (SZ1+SZ2+SZ3)) >> 12
-        // Set ZSF3 = -1 and SZ1..SZ3 = 1 → mac0 = -3, mac0>>12 < 0 → clamp to 0.
-        gte.control[29] = (-1i32) as u32; // ZSF3 = -1
-        gte.data[17] = 1; // SZ1 = 1
-        gte.data[18] = 1; // SZ2 = 1
-        gte.data[19] = 1; // SZ3 = 1
-
-        gte.execute(0x2D); // AVSZ3
-
-        let flag = gte.control[31];
-        assert_ne!(flag & (1 << 16), 0, "Negative OTZ should set FLAG bit 16");
-        assert_eq!(gte.data[7], 0, "OTZ should be clamped to 0");
-    }
-
-    /// AVSZ4 OTZ saturation (overflow above 0xFFFF) must set FLAG bit 16.
-    #[test]
-    fn test_gte_avsz4_otz_overflow_sets_bit16() {
-        let mut gte = GteRegisters::new();
-
-        // ZSF4=0x4000, SZ0..SZ3=0xFFFF → mac0 = 0x4000*(4*0xFFFF) = very large → >>12 > 0xFFFF
-        gte.control[30] = 0x4000; // ZSF4 = 0x4000
-        gte.data[16] = 0xFFFF; // SZ0
-        gte.data[17] = 0xFFFF; // SZ1
-        gte.data[18] = 0xFFFF; // SZ2
-        gte.data[19] = 0xFFFF; // SZ3
-
-        gte.execute(0x2E); // AVSZ4
-
-        let flag = gte.control[31];
-        assert_ne!(
-            flag & (1 << 16),
-            0,
-            "OTZ overflow above 0xFFFF should set FLAG bit 16"
-        );
-        assert_eq!(gte.data[7], 0xFFFF, "OTZ should be clamped to 0xFFFF");
-    }
-
-    /// IR0 saturation must set both FLAG bit 18 and its copy in bit 13.
-    #[test]
-    fn test_gte_ir0_saturation_sets_bits_18_and_13() {
-        let mut gte = GteRegisters::new();
-
-        // RTPS depth-cue: MAC0 = DQB + DQA * (H / SZ3).
-        // Choose H=1, SZ3=1 so that the depth-cue term is effectively DQB + DQA.
-        // With TRZ=1, DQA=0x3FFF and DQB=0x0100_0000, MAC0 is large enough that
-        // the IR0 result saturates at its upper limit, setting the IR0 saturation flags.
-        gte.control[7] = 1; // TRZ=1 → push_sz(1)
-        gte.control[26] = 1; // H=1
-        gte.control[27] = 0x3FFF; // DQA
-        gte.control[28] = 0x0100_0000; // DQB: large positive → causes IR0 saturation
-        gte.execute(0x0008_0001); // RTPS sf=1
-
-        let flag = gte.control[31];
-        assert_ne!(flag & (1 << 18), 0, "IR0 saturation should set FLAG bit 18");
-        assert_ne!(
-            flag & (1 << 13),
-            0,
-            "IR0 saturation should set FLAG bit 13 (copy)"
-        );
-    }
-
     /// Run a short program placed at 0x1000 and return the CPU.
     fn run_program(prog: &[u32], data: &[(u32, u32)], steps: usize) -> CpuR3000A<TestMemory> {
         let mut cpu = make_cpu();
@@ -2832,17 +2022,20 @@ mod tests {
 
     #[test]
     fn icache_line_fill_and_hits() {
-        let mut c = ICache::default();
-        assert_eq!(c.access(0x1004), 3, "miss at word 1 fills words 1-3");
-        assert_eq!(c.access(0x1008), 0);
+        let mut cache = ICache::default();
+        let read = |addr| addr + 0x100;
+        assert_eq!(cache.fill(0x1004, read), 3);
+        let words = [0x1000, 0x1004, 0x1008, 0x100C, 0x1010].map(|a| cache.lookup(a));
         assert_eq!(
-            c.access(0x1000),
-            4,
-            "word 0 was not filled: refill from word 0"
+            words,
+            [None, Some(0x1104), Some(0x1108), Some(0x110C), None]
         );
-        assert_eq!(c.access(0x2000), 4, "same line, different tag");
-        c.invalidate(0x2000);
-        assert_eq!(c.access(0x2004), 3);
+        assert_eq!(cache.fill(0x1000, read), 4);
+        assert_eq!(cache.lookup(0x1000), Some(0x1100));
+        assert_eq!(cache.lookup(0x2004), None, "same line, different tag");
+        assert_eq!(cache.fill(0x2000, read), 4);
+        cache.invalidate(0x2000);
+        assert_eq!(cache.lookup(0x2004), None);
     }
 
     #[test]
@@ -2856,5 +2049,59 @@ mod tests {
         let total: u32 = (0..4).map(|_| cpu.step()).sum();
         assert_eq!(cpu.gpr[3], 14);
         assert!(total >= 36, "DIV latency must stall MFLO (took {total})");
+    }
+
+    fn exception_code(cpu: &CpuR3000A<TestMemory>) -> u32 {
+        (cpu.cop0[COP0_CAUSE] & CAUSE_EXCODE_MASK) >> 2
+    }
+
+    #[test]
+    fn unmapped_addresses_raise_bus_errors() {
+        // LUI r1, 0x1000; LW r2, 0(r1)
+        let program = [encode_i(0x0F, 0, 1, 0x1000), encode_i(LW, 1, 2, 0)];
+        let cpu = run_program(&program, &[], 2);
+        assert_eq!(exception_code(&cpu), EXCODE_DBE);
+        assert_eq!(cpu.cop0[COP0_EPC], 0x1004);
+
+        let mut cpu = make_cpu();
+        cpu.jump_to(0x1000_0000);
+        cpu.step();
+        assert_eq!(exception_code(&cpu), EXCODE_IBE);
+    }
+
+    #[test]
+    fn an_interrupt_waits_one_instruction_after_mtc0_enables_it() {
+        let mut cpu = make_cpu();
+        write_instr(&mut cpu.memory, 0x1000, encode_i(ADDIU, 0, 1, 0x0401));
+        write_instr(&mut cpu.memory, 0x1004, 0x4081_6000); // mtc0 r1, sr
+        write_instr(&mut cpu.memory, 0x1008, encode_i(ADDIU, 0, 2, 1));
+        write_instr(&mut cpu.memory, 0x100C, encode_i(ADDIU, 0, 3, 1));
+        cpu.cop0[COP0_SR] = 0;
+        cpu.memory.is_irq = true;
+        cpu.jump_to(0x1000);
+        for _ in 0..4 {
+            cpu.step();
+        }
+        assert_eq!((cpu.gpr[2], cpu.gpr[3]), (1, 0));
+        assert_eq!(cpu.cop0[COP0_EPC], 0x100C);
+        assert_eq!(exception_code(&cpu), EXCODE_INT);
+        assert_eq!(cpu.pc, 0x8000_0080);
+    }
+
+    #[test]
+    fn a_pc_breakpoint_uses_the_debug_vector() {
+        let mut cpu = make_cpu();
+        cpu.cop0[COP0_SR] = 0;
+        cpu.cop0[COP0_BPC] = 0x1004;
+        cpu.cop0[COP0_BPCM] = 0xFFFF_FFFF;
+        cpu.cop0[COP0_DCIC] = dcic::TRAP | dcic::IN_USER | dcic::ENABLE | dcic::ENABLE_PC;
+        cpu.jump_to(0x1000);
+        cpu.step();
+        assert_eq!(cpu.pc, 0x1004);
+        cpu.step();
+        assert_eq!(cpu.pc, 0x8000_0040);
+        assert_eq!(cpu.cop0[COP0_EPC], 0x1004);
+        assert_eq!(exception_code(&cpu), EXCODE_BP);
+        assert_eq!(cpu.cop0[COP0_DCIC] & 3, dcic::HIT | dcic::HIT_PC);
     }
 }

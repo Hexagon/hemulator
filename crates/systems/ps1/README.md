@@ -4,15 +4,23 @@ This document describes the PS1 (Sony PlayStation) implementation in Hemulator.
 
 ## Current Status
 
-**🚧 In Development** — Basic hardware emulation is functional. The BIOS boots discs
-(CUE/BIN/ISO), PS-X EXEs can be side-loaded, controllers and memory cards work, and commercial
-discs boot (see Verified).
+**✅ Functional** — Test programs, demos and the commercial discs tried so far run, with the
+gaps listed below. Few commercial games have been available for testing.
 
-**Verified**: krom (PeterLemon) `CPUTest` suite 31/31 (all CPU and GTE tests), the in-repo
-smoke test `test_roms/ps1/test.exe`. The SCPH-1001 BIOS boots homebrew test discs (ISO 9660 with
-`SYSTEM.CNF`) and runs their program. JaCzekanski's `cdrom/timing` test shows command, seek
-and sector timings close to the real-hardware log. JaCzekanski's `timers` test reports delays within a
-few cycles of the real-hardware log.
+**Verified**:
+
+- Amidog `psxtest_cpu` and `psxtest_cpx` (exceptions, breakpoints, bus errors): no errors.
+  `psxtest_gte`: all registers and timings correct; the opcode part was run up to RTPS without
+  errors (it takes hours). `irq`, `no_code` and `where_am_i` show the expected picture.
+- Amidog's demo Tajmiing measures the frame time and accepts it as that of an NTSC console.
+- krom (PeterLemon) `CPUTest` 31/31, the in-repo smoke test `test_roms/ps1/test.exe`.
+- JaCzekanski's `cdrom/timing` shows command, seek and sector timings close to the
+  real-hardware log; `timers` reports delays within a few cycles of it.
+- About 35 demos (discs and executables) were run and, where Mednafen starts them, compared
+  with it. SPU envelopes and volume sweeps match Mednafen sample by sample.
+
+`cargo run --release -p emu_ps1 --example run -- FILE OUT FRAMES EVERY --bios BIOS` runs a disc or
+an executable without a window and saves pictures, sound, RAM and VRAM.
 
 Commercial discs (SCPH-1001 BIOS, headless `disc_boot` harness): Castlevania: Symphony of the
 Night (USA) plays its intro FMV and reaches the title screen; Rally Cross (Europe) reaches its
@@ -32,8 +40,9 @@ handler.
     quads split as (v0,v1,v2)+(v1,v2,v3)
   - Textured primitives with 4-bit, 8-bit, and 15-bit texture modes, texture window,
     raw/modulated texturing
+  - 2 KB texture cache (`gpu/texture.rs`), cleared by GP0(01h) and by VRAM transfers
   - CLUT cache: palettes are cached between primitives and reloaded only for a new CLUT
-    position or when more entries are needed; GP0(01h) and GP1(00h/01h) clear it
+    position or when more entries are needed; GP0(01h) clears it
   - Semi-transparency blending (4 modes); texel STP bit controls per-pixel transparency
   - Rectangles with texture flip (GP0(E1h) bits 12/13)
   - Lines and polylines (flat and Gouraud) with the hardware step algorithm
@@ -42,6 +51,8 @@ handler.
   - Render timing: 16-word GP0 FIFO; each command keeps the GPU busy for a per-pixel time
     fitted to JaCzekanski's gpu/bandwidth (within 5 %), later drawing commands wait in the
     FIFO, GPUSTAT bits 25/26/28 follow it
+  - Line-by-line display (`gpu/display.rs`): register changes in the middle of a frame show
+  - GPU interrupt (GP0(1Fh))
   - Display resolutions up to 640×480 with correct 5→8-bit color expansion
   - GP0 rendering commands and GP1 display-control commands
   - VRAM-to-VRAM copies (line-buffered, mask bits) and CPU→VRAM transfers (mask bits)
@@ -58,8 +69,8 @@ handler.
 - ✅ **Root counters** (`timers.rs`) — All clock sources (system clock, dot clock, HBlank,
   system clock/8), sync modes 0-3 for HBlank/VBlank, reset at target or 0xFFFF, one-shot/repeat,
   pulse/toggle IRQ line, reached flags cleared on read
-- ✅ **Video timing** (`Gpu::advance`) — 11/7 video clock, 3413/3406 clocks per line, 263/314
-  lines, HBlank at the end of the horizontal display range, VBlank outside the vertical range,
+- ✅ **Video timing** (`Gpu::advance`) — 53.693 MHz (NTSC consoles) or 53.203 MHz (PAL
+  consoles, by the BIOS region) video clock, 3412.5/3405 clocks per line, 263/314 lines, HBlank at the end of the horizontal display range, VBlank outside the vertical range,
   GPUSTAT bit 31 (even/odd line or interlace field), bit 13
 - ✅ **CPU timing** — 4 KB instruction cache (tags/valid bits, line fill from the missed word,
   isolated-cache stores invalidate), RAM/BIOS/I/O load and fetch delays, 4-entry write queue
@@ -91,7 +102,7 @@ handler.
   - MVMVA (general matrix×vector), OP (outer product), SQR (square)
   - NCS/NCT, NCDS/NCDT, NCCS/NCCT (normal-color lighting pipelines)
   - CC, CDP, DCPL (color operations), DPCS/DPCT (depth cue), INTPL, GPF, GPL
-  - Full FLAG register overflow/saturation tracking
+  - FLAG register, the hardware's division and the execution time of every command
 - ✅ **SPU** — 24 ADPCM voices, Gaussian interpolation, ADSR and volume sweeps, pitch
   modulation, noise, reverb, capture buffers, IRQ, FIFO/DMA transfers, CD audio input
 - ✅ **MDEC** — macroblock decoder (`mdec.rs`): RLE, quant/scale tables, IDCT, 4/8/15/24-bit
@@ -121,8 +132,9 @@ handler.
 
 ### What's Missing
 
-- ⏳ **GPU texture cache** — the 2 KB texture cache is not modelled (the CLUT cache is)
-- ⏳ **Game Compatibility** — A few commercial discs reach their menus; Gran Turismo stops after its notice screens
+- ⏳ **Game Compatibility** — Few commercial discs were tested; Gran Turismo stopped after its notice screens when last tried
+- ⏳ **Controllers** — No multitap, mouse, light guns or rumble
+- ⏳ **CD audio** — No XA emphasis and no sound map (ADPCM from RAM)
 
 ## Hardware Overview
 

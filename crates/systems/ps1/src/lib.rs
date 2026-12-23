@@ -163,6 +163,15 @@ impl Ps1System {
         self.bus().gpu.get_inspector_data()
     }
 
+    /// Frame rate of the current display mode, for pacing.
+    pub fn timing(&self) -> emu_core::apu::TimingMode {
+        if self.bus().gpu.is_pal() {
+            emu_core::apu::TimingMode::Pal
+        } else {
+            emu_core::apu::TimingMode::Ntsc
+        }
+    }
+
     /// Number of stereo frames the SPU has produced and not yet handed out.
     pub fn audio_buffered_frames(&self) -> usize {
         self.bus().spu.get_audio_buffer().len() / 2
@@ -461,7 +470,6 @@ impl System for Ps1System {
         self.frame_index += 1;
 
         // Render frame from VRAM
-        self.cpu.memory.gpu.render_frame();
         let frame = self.cpu.memory.gpu.get_frame().clone();
         Ok(frame)
     }
@@ -976,19 +984,37 @@ mod tests {
     }
 
     #[test]
-    fn test_dicr_master_flag_needs_enabled_channel() {
+    fn test_dicr_master_flag_counts_leftover_flags() {
         let mut sys = Ps1System::new();
         let bus = sys.bus_mut();
-        // Flags of channels 2/3 left set after their enables were cleared;
-        // only channel 4 enabled: bit 31 must stay low (psx-spx formula).
-        bus.dma.interrupt = (0b0000_1100 << 24) | (1 << 23) | (1 << 20);
-        assert!(!bus.dma.irq_active());
-        assert_eq!(bus.io_read_word(0x1F80_10F4) >> 31, 0);
-        // A write that enables channel 3 while its flag is set raises IRQ3.
+        // Flags of channels 2/3 left set by the BIOS, everything disabled.
+        bus.dma.interrupt = 0b0000_1100 << 24;
+        assert_eq!(bus.io_read_word(0x1F80_10F4), 0x0C00_0000);
+        // Setting the master enable raises IRQ3, whichever channel is enabled.
+        bus.irq.status = 0;
+        bus.io_write_word(0x1F80_10F4, (1 << 23) | (1 << 20));
+        assert_eq!(bus.io_read_word(0x1F80_10F4), 0x8C90_0000);
+        assert_ne!(bus.irq.status & crate::irq::IRQ_DMA, 0);
+        // Enabling channel 3 as well is no new edge.
         bus.irq.status = 0;
         bus.io_write_word(0x1F80_10F4, (1 << 23) | (1 << 20) | (1 << 19));
-        assert!(bus.dma.irq_active());
-        assert_ne!(bus.irq.status & crate::irq::IRQ_DMA, 0);
+        assert_eq!(bus.irq.status & crate::irq::IRQ_DMA, 0);
+        // Acknowledging the flags brings bit 31 down again.
+        bus.io_write_word(0x1F80_10F4, (0x0C << 24) | (1 << 23) | (1 << 20));
+        assert_eq!(bus.io_read_word(0x1F80_10F4), 0x0090_0000);
+    }
+
+    #[test]
+    fn test_gp0_interrupt_request() {
+        let mut sys = Ps1System::new();
+        let bus = sys.bus_mut();
+        bus.io_write_word(0x1F80_1810, 0x1F00_0000);
+        bus.add_cycles(1000);
+        assert_ne!(bus.io_read_word(0x1F80_1814) & (1 << 24), 0);
+        assert_ne!(bus.irq.status & crate::irq::IRQ_GPU, 0);
+        // GP1(02h) acknowledges it in the GPU.
+        bus.io_write_word(0x1F80_1814, 0x0200_0000);
+        assert_eq!(bus.io_read_word(0x1F80_1814) & (1 << 24), 0);
     }
 
     #[test]
@@ -1004,24 +1030,10 @@ mod tests {
     }
 
     #[test]
-    fn test_pal_frame_shows_vertical_display_range() {
-        let mut sys = Ps1System::new();
-        let gpu = &mut sys.bus_mut().gpu;
-        gpu.gp1_write(0x0800_0009); // 320 wide, PAL
-        gpu.gp1_write(0x0700_0000 | (0x123 << 10) | 0x23); // 256 lines
-        let f = gpu.render_frame();
-        assert_eq!((f.width, f.height), (320, 256));
-        gpu.gp1_write(0x0800_0001); // NTSC
-        gpu.gp1_write(0x0700_0000 | (0x100 << 10) | 0x10); // 240 lines
-        let f = gpu.render_frame();
-        assert_eq!((f.width, f.height), (320, 240));
-    }
-
-    #[test]
     fn test_ps1_frame_timing_ntsc() {
         // BIOS: infinite loop. One step_frame ends at VBlank start; the
-        // distance between two VBlanks is one NTSC field: 263 lines of 3413
-        // video clocks at 11/7 of the CPU clock.
+        // distance between two VBlanks is one NTSC field: 263 lines of 3412.5
+        // video clocks at 53.693175 MHz.
         let mut bios = vec![0u8; 512 * 1024];
         write_le32(&mut bios, 0, encode_j(2, 0xBFC00000 >> 2));
         let mut sys = Ps1System::new();
@@ -1030,12 +1042,35 @@ mod tests {
         let start = sys.get_total_cycles();
         sys.step_frame().unwrap();
         let frame = sys.get_total_cycles() - start;
-        let expected = 263 * 3413 * 7 / 11;
+        let expected = 263 * 6825 * 451_584 / (2 * 715_909);
         assert!(
             frame.abs_diff(expected) <= bus::SYNC_INTERVAL as u64 + 4,
             "frame = {frame} cycles, expected about {expected}"
         );
         assert_ne!(sys.bus().irq.status & crate::irq::IRQ_VBLANK, 0);
+    }
+
+    #[test]
+    fn test_video_clock_follows_the_bios_region() {
+        let frame_cycles = |version: &[u8]| {
+            let mut bios = vec![0u8; 512 * 1024];
+            write_le32(&mut bios, 0, encode_j(2, 0xBFC00000 >> 2));
+            bios[0x7FF32..0x7FF32 + version.len()].copy_from_slice(version);
+            let mut sys = Ps1System::new();
+            sys.bus_mut().load_bios(&bios).unwrap();
+            System::reset(&mut sys);
+            sys.step_frame().unwrap();
+            let start = sys.get_total_cycles();
+            sys.step_frame().unwrap();
+            sys.get_total_cycles() - start
+        };
+        let near = |cycles: u64, expected: u64| {
+            cycles.abs_diff(expected) <= 2 * u64::from(bus::SYNC_INTERVAL)
+        };
+        let american = frame_cycles(b"System ROM Version 2.2 12/04/95 A");
+        assert!(near(american, 566_116), "{american}");
+        let european = frame_cycles(b"System ROM Version 2.2 12/04/95 E");
+        assert!(near(european, 571_328), "{european}");
     }
 
     #[test]

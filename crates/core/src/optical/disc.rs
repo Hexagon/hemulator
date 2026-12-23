@@ -389,13 +389,16 @@ impl Disc {
             (_, RAW_SECTOR_SIZE) => {
                 let mut s = RawSector::default();
                 src.read_at(offset, &mut s.0)?;
+                // Some images leave out sync and header. A burner writes them.
+                if track.kind.is_data() && !s.has_sync() {
+                    let mode = if track.kind == TrackKind::Mode2 { 2 } else { 1 };
+                    s.set_header(msf, mode);
+                }
                 s
             }
             (TrackKind::Mode2, 2336) => {
                 let mut s = RawSector::default();
-                s.0[..12].copy_from_slice(&SYNC);
-                let [m, sec, f] = msf.to_bcd();
-                s.0[12..16].copy_from_slice(&[m, sec, f, 2]);
+                s.set_header(msf, 2);
                 src.read_at(offset, &mut s.0[16..])?;
                 s
             }
@@ -543,5 +546,19 @@ mod tests {
         // Generated pregap sector is silent, file data starts at INDEX 01
         assert_eq!(disc.read_sector(5).unwrap().0[100], 0);
         assert_eq!(disc.read_sector(7).unwrap().0[100], 0x22);
+    }
+
+    #[test]
+    fn raw_data_sector_without_header_gets_one() {
+        // A burner writes the sync pattern and header itself, so some images
+        // leave them empty.
+        let mut bin = raw_image(20, true);
+        bin[16 * 2352..16 * 2352 + 16].fill(0);
+        let cue = "FILE x.bin BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\n";
+        let disc = Disc::from_cue(cue, |_| Ok(Box::new(bin.clone()))).unwrap();
+        let s = disc.read_sector(16).unwrap();
+        assert_eq!(s.kind(), SectorKind::Mode2Form1);
+        assert_eq!(s.header_msf(), Some(Msf::new(0, 2, 16)));
+        assert_eq!(disc.read_data(16).unwrap()[0], 16);
     }
 }

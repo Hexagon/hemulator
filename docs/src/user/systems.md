@@ -8,7 +8,7 @@ nav_order: 5
 
 # Supported Systems
 
-This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; Game Boy Color, GBA, SNES, ColecoVision, C64, Mega Drive, Game & Watch and PC/DOS are functional. Other systems are in various stages of development.
+This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; Game Boy Color, GBA, SNES, ColecoVision, C64, Mega Drive, PS1, Game & Watch and PC/DOS are functional. The N64 is in development.
 
 *Status last reviewed: December 23, 2026.*
 
@@ -30,7 +30,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG on one master clock, compared with BlastEm and Genesis Plus GX on demos incl. Overdrive 1 and 2; pads with 3 and 6 buttons, save RAM on disk, bank switching, NTSC and PAL, save states | Commercial games not yet tested; EEPROM saves, multitap, light guns, Master System mode, Mega-CD and 32X | Playing Mega Drive games and demos |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
 | **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; CPU/RSP JIT; n64-systemtest 3721/3721; Donkey Kong 64 intro, level demos, menus and opening story | Save states, cartridge saves on disk, full speed in heavy scenes, game compatibility, Rumble/Transfer Pak | Development/testing |
-| **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D, hardware-exact rasterization), DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading; Castlevania SotN and Rally Cross reach their title screen/menu | Game compatibility | Development/testing |
+| **PS1** | ✅ Functional | MIPS R3000A CPU, GTE and GPU checked with Amidog's and krom's test programs, picture drawn line by line, DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading; about 35 demos run | Few commercial games tested; no multitap, mouse or light guns, XA emphasis, rumble | Games, demos and homebrew |
 | **PC/DOS** | ✅ Functional | 8086–80386 CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, PC speaker tones, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound cards, ATA controller | Running DOS, Windows 3.1, Windows 95, early Linux |
 
 ## Emulation Methods
@@ -595,8 +595,8 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 
 <a id="ps1-sony-playstation"></a>
 
-**Status**: 🚧 In Development  
-**Coverage**: Early development - the SCPH-1001 BIOS boots discs: homebrew test discs (CUE/BIN built from JaCzekanski's ps1-tests) start their program from the disc, and PS-X EXEs can be side-loaded. JaCzekanski's `cdrom/timing` test reports command, seek and sector timings close to the real-hardware log. krom's (PeterLemon) CPUTest suite passes 31/31 (CPU and GTE) and the in-repo smoke test (`test_roms/ps1`) passes. JaCzekanski's ps1-tests timer test output is within a few cycles of real hardware. JaCzekanski's `input/pad` test reads every button, and the BIOS memory card manager reads, write-tests and formats cards. Commercial discs boot through the BIOS: Castlevania: Symphony of the Night (USA) plays its intro FMV and reaches the title screen, Rally Cross (Europe) reaches its main menu, Tetris Plus (Europe) plays its intro sequence; Gran Turismo (Europe) shows its notice screens and then stays black.
+**Status**: ✅ Functional (test programs and demos run; few commercial games tested)  
+**Coverage**: Amidog's CPU, exception and GTE register and timing tests and krom's CPUTest (31/31) report no errors, and the rasterizer matches VRAM dumps from real hardware (JaCzekanski's ps1-tests). About 35 demos from discs and PS-X EXEs were run and, where possible, compared with the Mednafen emulator. The SCPH-1001 BIOS boots discs. Commercial games tried so far: Castlevania: Symphony of the Night plays its intro and reaches the title screen, Rally Cross reaches its menu, Tetris Plus plays its intro, Gran Turismo (Europe) stopped after its notice screens when last tried.
 
 **File Formats**:
 - PS-X Executables: .exe, .psexe files (auto-detected by "PS-X EXE" header)
@@ -604,19 +604,20 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 - BIOS: .bin, .rom files (512KB, required)
 
 **Features**:
-- **MIPS R3000A CPU** (33.8688 MHz) with full MIPS I instruction set
+- **MIPS R3000A CPU** (33.8688 MHz) with full MIPS I instruction set; Amidog's `psxtest_cpu` and `psxtest_cpx` report no errors
   - 32-bit registers, HI/LO multiply/divide registers
   - Branch delay slots and load delay slots (old value visible in the delay slot, a write in the slot wins over the load, LWL/LWR merge with a load in flight)
-  - COP0 system control processor (exception handling, status register)
-  - COP2 GTE (Geometry Transformation Engine) with all commands
+  - COP0 system control processor (exceptions incl. bus errors, coprocessor and user-mode checks, hardware breakpoints)
+  - COP2 GTE (Geometry Transformation Engine) with all commands and their execution times (all timings in Amidog's `psxtest_gte` pass)
   - Address translation (KUSEG/KSEG0/KSEG1 segments)
   - Cache isolation support
   - Unaligned memory access (LWL/LWR/SWL/SWR)
 - **GPU** with 1MB VRAM (1024×512, 16-bit pixels)
   - Software rasterizer that matches real-hardware VRAM dumps pixel for pixel (JaCzekanski gpu tests): flat/Gouraud/textured triangles and quads with the hardware fill rule and fixed-point interpolation, rectangles with texture flip, lines and polylines with the hardware stepping
-  - Textures: 4/8/15-bit, CLUTs with the CLUT cache, texture window, raw and modulated texturing, texel STP bit
+  - Textures: 4/8/15-bit, CLUTs with the CLUT cache, the 2 KB texture cache, texture window, raw and modulated texturing, texel STP bit
   - Dithering as on hardware (Gouraud and texture-blended polygons, all lines; never rectangles)
   - VRAM transfers: CPU↔VRAM (honours mask bits), VRAM↔VRAM (line-buffered like hardware)
+  - The picture is drawn line by line, so changes of the display registers in the middle of a frame are visible
   - GP1 display control: resolution (256-640), interlace, PAL/NTSC, 24-bit color
   - Texture window, draw area, mask bit settings
   - Semi-transparency modes (average, add, subtract, add quarter)
@@ -627,18 +628,18 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
   - Interrupt handling (DICR register, per-block interrupts)
 - **GPU timing**: 16-word command FIFO, per-pixel render time (fill, flat, semi-transparent, textured, VRAM copy) and GPUSTAT busy/FIFO/DMA-request bits; within 5 % of hardware in JaCzekanski's gpu/bandwidth test
 - **3 Root counters** with all clock sources (system clock, dot clock, HBlank, system clock/8), sync modes, target/overflow IRQs, one-shot/repeat and pulse/toggle modes
-- **Video timing**: 3413 (NTSC) / 3406 (PAL) video clocks per line, 263/314 lines, HBlank and VBlank from the programmed display ranges, GPUSTAT even/odd line bit
+- **Video timing**: 3412.5 (NTSC) / 3405 (PAL) video clocks per line, 263/314 lines (59.83 / 49.76 frames per second); the video crystal follows the region of the BIOS; Amidog's Tajmiing accepts the timing of an NTSC console, HBlank and VBlank from the programmed display ranges, GPUSTAT even/odd line bit
 - **CPU timing**: 4 KB instruction cache, RAM/BIOS/I/O access delays, 4-entry write queue, MULT/DIV latency
-- **Interrupt Controller** (I_STAT/I_MASK) with VBlank, timer, DMA, CD-ROM IRQs
+- **Interrupt Controller** (I_STAT/I_MASK) with VBlank, GPU, timer, DMA, CD-ROM IRQs
 - **SPU**: 24 ADPCM voices with Gaussian interpolation, ADSR envelopes, volume sweeps, pitch modulation, noise, reverb (22.05 kHz with the hardware FIR resampler), capture buffers, IRQ address, manual/DMA transfers and the CD audio input
 - **MDEC** movie decoder: run-length decoding, quant/scale tables, IDCT, 4/8-bit mono and 15/24-bit colour output, input/output FIFOs and decode time, DMA0/DMA1 paced by the MDEC's data requests (either order), 16x16 macroblock re-ordering on DMA1; output matches real-hardware dumps (4-bit exact, 8/15-bit within one step)
 - **CD audio**: CD-DA playback and XA-ADPCM (4/8-bit, mono/stereo, 37.8/18.9 kHz, zigzag resampling to 44.1 kHz) through the CD volume matrix, Mute/Demute and ADPCM mute
 - **Controllers and memory cards** (SIO0): digital pad and DualShock (digital and analog mode, configuration commands, Analog button), two memory card slots with Read/Write/Get ID, byte timing from the baud rate and /ACK interrupts
-- **CD-ROM** controller: all retail commands (Setloc, ReadN/ReadS, SeekL/P, Play with reports and auto-pause, Pause/Stop/Init, GetlocL/P, GetTN/TD, GetID with region, Test, ReadTOC...), INT1-INT5 sequencing with an interrupt queue, single/double speed (75/150 sectors/s), 2048/2340-byte sector modes, XA filter; disc images are read lazily through the shared `emu_core::optical` module (also usable by the PC CD-ROM)
+- **CD-ROM** controller: all retail commands (Setloc, ReadN/ReadS, SeekL/P, Play with reports (position and peak level) and auto-pause, Pause/Stop/Init, GetlocL/P, GetTN/TD, GetID with region, Test, ReadTOC...), INT1-INT5 sequencing with an interrupt queue, single/double speed (75/150 sectors/s), 2048/2340-byte sector modes, XA filter; disc images are read lazily through the shared `emu_core::optical` module (also usable by the PC CD-ROM)
 - **Memory Map**: 2MB RAM, 512KB BIOS ROM, 1KB scratchpad, I/O registers
 - **PS-X EXE side-loading**: with a BIOS, the executable is injected when the BIOS starts its shell (kernel initialised); without a BIOS it starts directly (bare-metal test programs only). BSS is cleared and `$gp`/`$sp` set from the header
 - **Debug TTY**: BIOS putchar and the expansion-2 DUART are captured (used by test programs)
-- 320×240 default resolution (NTSC); the frame height follows the vertical display range (256 lines in PAL games)
+- The frame shows the part of the picture a television shows, at the resolution of the display mode
 
 - **Save states**: the whole machine (CPU, GTE, caches, RAM, VRAM, SPU RAM and every chip's internal state); about 0.7 MB per state. The BIOS, the disc image and memory card contents are not stored, so loading a state never rolls back memory card saves
 
@@ -666,7 +667,7 @@ hemu test_roms/ps1/test.exe
 - **CD-ROM**: seek time is approximate; no multi-session or subchannel data beyond Q
 - **Timing**: DMA and GPU timings are fitted averages; the CPU is fully stalled during DMA bursts (hardware keeps running from cache); memory delays are fixed defaults, not taken from the memory control registers
 - **Controllers**: no multitap, mouse or light guns; DualShock rumble is not passed to the gamepad
-- **GPU**: the texture cache is not modelled (the CLUT cache is)
+- **GPU**: a command starts only when the one before it is done (Amidog's `pipe_line` needs a fill and a rectangle at the same time)
 - **MDEC**: decode time per block is an estimate; IDCT rounding differs from hardware by one step for some samples
 
 For more technical information, see [crates/systems/ps1/](https://github.com/Hexagon/hemulator/tree/main/crates/systems/ps1/).

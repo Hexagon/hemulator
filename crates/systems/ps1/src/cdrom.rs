@@ -165,6 +165,9 @@ pub struct CdRom {
     last_header: Option<[u8; 8]>,
     /// CD-DA fast forward (+1) / rewind (-1) while playing.
     scan: i8,
+    /// Channel whose peak level the last CD-DA sector was measured on.
+    #[serde(default)]
+    is_right_peak: bool,
 
     /// Command being transmitted (BUSYSTS) and its remaining delay.
     command: Option<(u8, Vec<u8>)>,
@@ -197,6 +200,9 @@ impl Default for CdRom {
     }
 }
 
+/// Sectors in one turn of the disc near its centre
+const SECTORS_PER_TURN: u32 = 9;
+
 impl CdRom {
     pub fn new() -> Self {
         Self {
@@ -224,6 +230,7 @@ impl CdRom {
             position: 0,
             last_header: None,
             scan: 0,
+            is_right_peak: false,
             command: None,
             command_timer: 0,
             second: None,
@@ -530,7 +537,13 @@ impl CdRom {
         }
     }
 
-    fn seek_time(&self, target: u32) -> i64 {
+    fn seek_time(&self, target: u32, then: AfterSeek) -> i64 {
+        // A paused drive stays on its track. To go on reading there it waits
+        // for the sector to come round, half a revolution on average.
+        let is_near = target.abs_diff(self.position) <= SECTORS_PER_TURN;
+        if self.motor_on && is_near && then == AfterSeek::Read {
+            return self.sector_period() * i64::from(SECTORS_PER_TURN) / 2;
+        }
         // TODO: Seek time is a linear approximation (about 1 s across the
         // whole disc); real seeks depend on sled/track jumps.
         let diff = (target as i64 - self.position as i64).unsigned_abs() as i64;
@@ -591,7 +604,7 @@ impl CdRom {
 
     fn start_seek(&mut self, then: AfterSeek) {
         let target = self.setloc.take().unwrap_or(self.position);
-        self.drive_timer = self.seek_time(target);
+        self.drive_timer = self.seek_time(target, then);
         self.motor_on = true;
         self.drive = Drive::Seeking { target, then };
         // A seek starts a new stream: drop buffered CD audio and the XA
@@ -1105,15 +1118,21 @@ impl CdRom {
             return;
         }
         let track = disc.track_at(lba).map(|t| (t.number, t.end));
-        if self.scan == 0 {
-            if let Ok(raw) = disc.read_sector(lba) {
-                for f in raw.0.as_chunks::<4>().0 {
-                    let l = i16::from_le_bytes([f[0], f[1]]);
-                    let r = i16::from_le_bytes([f[2], f[3]]);
+        // The signal processor measures one channel per sector, in turn.
+        self.is_right_peak = !self.is_right_peak;
+        let mut peak = 0;
+        if let Ok(raw) = disc.read_sector(lba) {
+            for f in raw.0.as_chunks::<4>().0 {
+                let l = i16::from_le_bytes([f[0], f[1]]);
+                let r = i16::from_le_bytes([f[2], f[3]]);
+                let measured = if self.is_right_peak { r } else { l };
+                peak = peak.max(measured.unsigned_abs().min(0x7FFF));
+                if self.scan == 0 {
                     self.push_audio(l, r, false);
                 }
             }
         }
+        let peak = (peak | (self.is_right_peak as u16) << 15).to_le_bytes();
         let step: i64 = match self.scan {
             0 => 1,
             s => s as i64 * 8,
@@ -1145,8 +1164,8 @@ impl CdRom {
                         m[0],
                         m[1] | sec_flag,
                         m[2],
-                        0,
-                        0,
+                        peak[0],
+                        peak[1],
                     ];
                     if !self.queue.iter().any(|q| q.irq == INT1_DATA_READY) {
                         self.queue.push_back(Response::new(INT1_DATA_READY, &r));
@@ -1479,5 +1498,49 @@ mod tests {
         command(&mut cd, 0x0B, &[]); // Mute
         wait_irq(&mut cd);
         assert_eq!(cd.audio_sample(), (0, 0));
+    }
+
+    #[test]
+    fn play_reports_carry_position_and_peak_level() {
+        let cue = "FILE \"d.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n";
+        let mut img = Vec::new();
+        for _ in 0..60 * 588 {
+            img.extend_from_slice(&1000i16.to_le_bytes());
+            img.extend_from_slice(&(-2000i16).to_le_bytes());
+        }
+        let disc = Disc::from_cue(cue, |_| Ok(Box::new(img.clone()))).unwrap();
+        let mut cd = CdRom::new();
+        cd.insert_disc(disc);
+        cd.reset();
+        cd.irq_enable = 0x1F;
+        command(&mut cd, 0x0E, &[MODE_CDDA | MODE_REPORT]);
+        wait_irq(&mut cd);
+        command(&mut cd, 0x03, &[]);
+        assert_eq!(wait_irq(&mut cd).0, INT3_ACK);
+        let peak = |r: &[u8]| match u16::from_le_bytes([r[6], r[7]]) {
+            v if v & 0x8000 != 0 => assert_eq!(v & 0x7FFF, 2000),
+            v => assert_eq!(v, 1000),
+        };
+        // Absolute time at frame 0, time within the track at frame 10.
+        let (irq, r) = wait_irq(&mut cd);
+        assert_eq!(irq, INT1_DATA_READY);
+        assert_eq!(r[1..6], [0x01, 0x01, 0x00, 0x02, 0x00]);
+        peak(&r);
+        let (_, r) = wait_irq(&mut cd);
+        assert_eq!(r[1..6], [0x01, 0x01, 0x00, 0x80, 0x10]);
+        peak(&r);
+    }
+
+    #[test]
+    fn a_paused_drive_reads_on_without_a_full_seek() {
+        let mut cd = CdRom::new();
+        cd.insert_disc(test_disc(600));
+        cd.position = 100;
+        cd.motor_on = true;
+        let near = cd.seek_time(101, AfterSeek::Read);
+        assert!(near < cd.sector_period() * i64::from(SECTORS_PER_TURN));
+        assert!(near < cd.seek_time(500, AfterSeek::Read));
+        cd.motor_on = false;
+        assert!(cd.seek_time(101, AfterSeek::Read) >= SPIN_UP_DELAY);
     }
 }

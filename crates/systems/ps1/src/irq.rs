@@ -31,7 +31,6 @@ impl InterruptController {
 
 // Interrupt bits
 pub(crate) const IRQ_VBLANK: u16 = 1 << 0;
-#[allow(dead_code)]
 pub(crate) const IRQ_GPU: u16 = 1 << 1;
 pub(crate) const IRQ_CDROM: u16 = 1 << 2;
 pub(crate) const IRQ_DMA: u16 = 1 << 3;

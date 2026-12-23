@@ -61,7 +61,8 @@ fn envelope_tick(level: i16, p: EnvParams, counter: &mut u32) -> i16 {
             inc >>= 1;
         }
     } else if p.exponential && p.decreasing {
-        step = step * level32 / 0x8000;
+        // Rounded down, so that the level still falls when it is low.
+        step = (step * level32) >> 15;
     }
     let rate = p.step as u32 | (p.shift as u32) << 2;
     if rate != 0x7F {
@@ -139,6 +140,10 @@ struct Voice {
     adsr2: u16,
     envx: i16,
     repeat_addr: u16,
+    /// The program wrote the repeat address after key on: loop start flags
+    /// in the sample data no longer change it.
+    #[serde(default)]
+    is_repeat_fixed: bool,
     /// Current block address in bytes.
     cur_addr: u32,
     /// Pitch counter: bits 12+ = sample in block, bits 4-11 = interpolation.
@@ -486,7 +491,10 @@ impl Spu {
                     0x8 => v.adsr1 = val,
                     0xA => v.adsr2 = val,
                     0xC => v.envx = val as i16,
-                    0xE => v.repeat_addr = val,
+                    0xE => {
+                        v.repeat_addr = val;
+                        v.is_repeat_fixed = true;
+                    }
                     _ => {}
                 }
             }
@@ -586,6 +594,7 @@ impl Spu {
             v.phase = AdsrPhase::Attack;
             v.envx = 0;
             v.env_counter = 0;
+            v.is_repeat_fixed = false;
             self.endx &= !(1 << i);
             self.load_block(i);
         }
@@ -607,7 +616,7 @@ impl Spu {
         let mut block = [0u8; 16];
         block.copy_from_slice(&self.ram[addr as usize..addr as usize + 16]);
         let v = &mut self.voices[i];
-        if block[1] & 4 != 0 {
+        if block[1] & 4 != 0 && !v.is_repeat_fixed {
             v.repeat_addr = (addr / 8) as u16;
         }
         v.decode_block(&block);
@@ -989,6 +998,41 @@ mod tests {
             v.tick_adsr();
         }
         assert_eq!(v.envx, 0);
+    }
+
+    #[test]
+    fn a_repeat_address_written_after_key_on_wins_over_loop_flags() {
+        let mut spu = spu_with_block(0x1000, block(0, 0, 0, &[1; 28]));
+        // The second block has the loop start, repeat and end flags.
+        let end = block(0, 0, 7, &[1; 28]);
+        spu.ram[0x1010..0x1020].copy_from_slice(&end);
+        spu.write_register(0x06, 0x1000 / 8);
+        spu.write_register(0x0E, 0x3000 / 8);
+        spu.key_on(1);
+        spu.next_block(0);
+        assert_eq!(spu.voices[0].repeat_addr, 0x1010 / 8);
+        spu.key_on(1);
+        spu.write_register(0x0E, 0x3000 / 8);
+        spu.next_block(0);
+        assert_eq!(spu.voices[0].repeat_addr, 0x3000 / 8);
+        spu.next_block(0);
+        assert_eq!(spu.voices[0].cur_addr, 0x3000);
+    }
+
+    #[test]
+    fn exponential_release_reaches_silence() {
+        let release = EnvParams {
+            shift: 11,
+            exponential: true,
+            decreasing: true,
+            ..Default::default()
+        };
+        let mut level = 0x7FFF;
+        let mut counter = 0;
+        for _ in 0..40_000 {
+            level = envelope_tick(level, release, &mut counter);
+        }
+        assert_eq!(level, 0);
     }
 
     #[test]
