@@ -506,27 +506,8 @@ impl EmulatorSystem {
     fn set_controller(&mut self, port: usize, state: u8) {
         match self {
             EmulatorSystem::NES(sys) => sys.set_controller(port, state),
-            EmulatorSystem::GameBoy(sys) => {
-                // Game Boy only has one controller (port)
-                // We'll map the standard button IDs to Game Boy buttons
-                // Game Boy buttons: Right, Left, Up, Down, A, B, Select, Start (bits 0-7)
-                if port == 0 {
-                    // Convert from standard mapping (A, B, Select, Start, Up, Down, Left, Right)
-                    // to Game Boy mapping (Right, Left, Up, Down, A, B, Select, Start)
-                    // Note: Game Boy uses active-low logic (0 = pressed, 1 = released)
-                    let gb_state = ((state & 0x80) >> 7)  // Right (bit 7 -> bit 0)
-                        | ((state & 0x40) >> 5)           // Left (bit 6 -> bit 1)
-                        | ((state & 0x10) >> 2)           // Up (bit 4 -> bit 2)
-                        | ((state & 0x20) >> 2)           // Down (bit 5 -> bit 3)
-                        | ((state & 0x01) << 4)           // A (bit 0 -> bit 4)
-                        | ((state & 0x02) << 4)           // B (bit 1 -> bit 5)
-                        | ((state & 0x04) << 4)           // Select (bit 2 -> bit 6)
-                        | ((state & 0x08) << 4); // Start (bit 3 -> bit 7)
-                                                 // Invert for Game Boy's active-low logic (0 = pressed)
-                    sys.set_controller(!gb_state);
-                }
-            }
-            // GBA, SNES and N64 have wider controllers: see `set_pad`
+            // These have other controllers: see `set_pad`
+            EmulatorSystem::GameBoy(_) => {}
             EmulatorSystem::GBA(_) | EmulatorSystem::SNES(_) | EmulatorSystem::N64(_) => {}
             EmulatorSystem::Atari2600(_) => {} // uses set_pad
             EmulatorSystem::PC(_) => {}        // PC doesn't use controller input
@@ -624,6 +605,29 @@ impl EmulatorSystem {
             EmulatorSystem::GBA(sys) => {
                 if port == 0 {
                     sys.set_controller(pad.gba_u16());
+                }
+            }
+            EmulatorSystem::GameBoy(sys) => {
+                use emu_gb::buttons as gb;
+                if port == 0 {
+                    let map = [
+                        (V::Right, gb::RIGHT),
+                        (V::Left, gb::LEFT),
+                        (V::Up, gb::UP),
+                        (V::Down, gb::DOWN),
+                        (V::A, gb::A),
+                        (V::B, gb::B),
+                        (V::Select, gb::SELECT),
+                        (V::Start, gb::START),
+                    ];
+                    let pressed = map
+                        .iter()
+                        .filter(|(button, _)| pad.pressed(*button))
+                        .fold(0, |all, (_, bit)| all | bit);
+                    sys.set_buttons(pressed);
+                    // The stick tilts cartridges with a sensor.
+                    let (x, y) = pad.stick();
+                    sys.set_tilt([x, -y]);
                 }
             }
             EmulatorSystem::N64(sys) => {
@@ -2660,25 +2664,26 @@ fn sync_ps1_memory_card(
     log
 }
 
-/// Give the Mega Drive cartridge its save file `saves/<ROM hash>/saveram.srm`
+/// Give a cartridge with a battery its save file `saves/<ROM hash>/saveram.srm`
 /// unless the user mounted another one, and save its writes every
 /// [`N64_PAK_FLUSH_INTERVAL`] while running. The file is created when the game
 /// first writes to its RAM.
-fn sync_megadrive_save_ram(
+fn sync_save_ram(
     sys: &mut EmulatorSystem,
     rom_hash: Option<&str>,
     runtime_state: &mut RuntimeState,
     last_flush: &mut Instant,
 ) -> Vec<String> {
-    use emu_megadrive::SAVE_RAM;
     let mut log = Vec::new();
-    let EmulatorSystem::MegaDrive(megadrive) = sys else {
-        return log;
+    let (id, can_save) = match sys {
+        EmulatorSystem::MegaDrive(sys) => (emu_megadrive::SAVE_RAM, sys.can_save()),
+        EmulatorSystem::GameBoy(sys) => (emu_gb::SAVE_RAM, sys.can_save()),
+        _ => return log,
     };
     let Some(hash) = rom_hash else {
         return log;
     };
-    if megadrive.can_save() && !megadrive.is_mounted(SAVE_RAM) {
+    if can_save && !sys.is_mounted(id) {
         let path = GameSaves::saves_dir().join(hash).join("saveram.srm");
         let data = match fs::read(&path) {
             Ok(data) => {
@@ -2689,22 +2694,22 @@ fn sync_megadrive_save_ram(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => {
                 // Without a mount nothing overwrites the file.
-                if runtime_state.current_mounts.remove(SAVE_RAM).is_some() {
+                if runtime_state.current_mounts.remove(id).is_some() {
                     log.push(format!("Failed to read {}: {}", path.display(), e));
                 }
                 return log;
             }
         };
-        if let Err(e) = megadrive.mount(SAVE_RAM, &data) {
+        if let Err(e) = sys.mount(id, &data) {
             log.push(format!("Failed to load the save RAM: {}", e));
             return log;
         }
-        runtime_state.set_mount(SAVE_RAM.to_string(), path.to_string_lossy().into_owned());
+        runtime_state.set_mount(id.to_string(), path.to_string_lossy().into_owned());
         *last_flush = Instant::now();
     }
     if last_flush.elapsed() >= N64_PAK_FLUSH_INTERVAL {
         *last_flush = Instant::now();
-        log.extend(flush_disk_images(sys, runtime_state, Some(SAVE_RAM)));
+        log.extend(flush_disk_images(sys, runtime_state, Some(id)));
     }
     log
 }
@@ -4989,8 +4994,8 @@ fn main() {
             egui_app.tab_manager.add_log(line);
         }
 
-        // Mega Drive: attach the game's save file and persist its writes
-        for line in sync_megadrive_save_ram(
+        // Attach the save file of a cartridge with a battery and persist its writes
+        for line in sync_save_ram(
             &mut sys,
             rom_hash.as_deref(),
             &mut runtime_state,
@@ -5142,6 +5147,14 @@ fn main() {
                     detected: [0, 1].map(|port| s.controller_kind(port)),
                     standard: s.chosen_standard(),
                     switches: s.switches(),
+                }),
+                _ => None,
+            };
+
+            egui_app.property_pane.gameboy = match &sys {
+                EmulatorSystem::GameBoy(s) => Some(egui_ui::property_pane::GameBoyConfig {
+                    model: s.chosen_model(),
+                    current: s.model(),
                 }),
                 _ => None,
             };
@@ -8424,6 +8437,11 @@ fn main() {
                         }
                         s.set_standard(config.standard);
                         s.set_switches(config.switches);
+                    }
+                }
+                PropertyAction::SetGameBoyConfig(config) => {
+                    if let EmulatorSystem::GameBoy(s) = &mut sys {
+                        s.set_model(config.model);
                     }
                 }
                 PropertyAction::SetC64Config(config) => {

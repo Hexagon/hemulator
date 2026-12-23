@@ -14,7 +14,9 @@ const OUTPUT_HZ: f64 = 44_100.0;
 /// Longest time of audio kept while nobody asks for samples
 const MAX_BUFFERED: usize = 32_768;
 /// Level of the mix in the output
-const GAIN: f32 = 28_000.0;
+const GAIN: f32 = 22_000.0;
+/// What the capacitors at the output keep in the time of a sample
+const CAPACITOR_DECAY: f32 = 0.998_66;
 
 /// Counts a channel out.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -345,7 +347,7 @@ impl Wave {
     fn trigger(&mut self, model: Model) {
         // A trigger at the moment of a read damages the first bytes.
         if self.is_active && model != Model::Cgb && self.timer == 2 {
-            let index = (self.position as usize + 1) / 2 & 15;
+            let index = (self.position as usize).div_ceil(2) & 15;
             if index < 4 {
                 self.ram[0] = self.ram[index];
             } else {
@@ -543,12 +545,6 @@ impl Apu {
             self.wave.is_dac_on,
             self.noise.envelope.is_dac_on(),
         ];
-        // What the capacitors keep in the time of a sample
-        let decay = if self.model == Model::Cgb {
-            0.9667
-        } else {
-            0.998_66
-        };
         let mut output = [0.0; 2];
         if converters.contains(&true) {
             for (side, output) in output.iter_mut().enumerate() {
@@ -563,7 +559,7 @@ impl Apu {
                 let volume = (self.volume >> shift & 7) + 1;
                 let input = sum * volume as f32 / 32.0;
                 *output = input - self.charge[side];
-                self.charge[side] = input - *output * decay;
+                self.charge[side] = input - *output * CAPACITOR_DECAY;
             }
         }
         if self.samples.len() >= MAX_BUFFERED {
@@ -793,8 +789,7 @@ mod tests {
         // 131072 / 256 Hz
         let mut apu = playing();
         apu.tick(1 << 22);
-        apu.catch_up();
-        apu.samples.drain(..apu.samples.len() - 1000);
+        apu.take_samples(1);
         apu.tick(1 << 19);
         let samples = apu.take_samples(5512);
         let left: Vec<i16> = samples.iter().step_by(2).copied().collect();

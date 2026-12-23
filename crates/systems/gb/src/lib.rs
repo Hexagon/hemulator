@@ -29,6 +29,17 @@ pub enum Model {
     Cgb,
 }
 
+impl Model {
+    pub const ALL: [Model; 2] = [Model::Dmg, Model::Cgb];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Model::Dmg => "Game Boy",
+            Model::Cgb => "Game Boy Color",
+        }
+    }
+}
+
 /// Bits of the buttons for [`GbSystem::set_buttons`]
 pub mod buttons {
     pub const RIGHT: u8 = 0x01;

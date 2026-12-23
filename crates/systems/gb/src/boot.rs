@@ -97,7 +97,9 @@ pub fn start(bus: &mut Bus) -> Registers {
 fn draw_logo(bus: &mut Bus, logo: &[u8]) {
     let nibbles = logo.iter().flat_map(|byte| [byte >> 4, byte & 15]);
     for (n, nibble) in nibbles.enumerate() {
-        let line = (0..4).fold(0, |line, bit| line | (nibble >> bit & 1) * (3 << (2 * bit)));
+        let line = (0..4).fold(0, |line, bit| {
+            line | ((nibble >> bit & 1) * (3 << (2 * bit)))
+        });
         let place = 0x10 + n * 4;
         bus.ppu.vram[place] = line;
         bus.ppu.vram[place + 2] = line;

@@ -100,9 +100,22 @@ Start:
     dec c
     jr nz, .row
     
-    ; Set palette (DMG-compatible mode - works on both DMG and CGB)
+    ; Set palette for DMG mode
     ld a, %11100100        ; 3=black, 2=dark gray, 1=light gray, 0=white
     ldh [$FF47], a         ; BGP
+
+    ; Colors of background palette 0 (ignored in DMG mode)
+    ld a, $80              ; Color 0, count up after each write
+    ldh [$FF68], a         ; BCPS
+    ld a, $FF              ; White
+    ldh [$FF69], a         ; BCPD
+    ldh [$FF69], a
+    ld a, $86              ; Color 3
+    ldh [$FF68], a
+    xor a                  ; Blue
+    ldh [$FF69], a
+    ld a, $7C
+    ldh [$FF69], a
     
     ; Set scroll to 0
     xor a
@@ -110,7 +123,7 @@ Start:
     ldh [$FF43], a         ; SCX
     
     ; Enable LCD with background
-    ld a, %10000001        ; LCD on, BG on, use tilemap $9800
+    ld a, %10010001        ; LCD on, BG on, tiles at $8000, tilemap at $9800
     ldh [$FF40], a
     
 .forever:

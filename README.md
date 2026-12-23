@@ -19,7 +19,8 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | System | Status | Coverage/Notes |
 |--------|--------|----------------|
 | **NES** | ✅ Fully Working | ~90% of games via 14 mappers; cycle-accurate CPU/PPU/APU, 84/92 accuracy test ROMs pass |
-| **Game Boy** | ✅ Fully Functional | ~99% of games; MBC0/1/2/3/5, HuC1 |
+| **Game Boy** | ✅ Fully Working | CPU, picture and sound emulated cycle by cycle; passes the Mooneye and blargg tests for this model; nearly all cartridge types, saves and clock on disk |
+| **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA and colours; compared dot by dot with the emulator Gambatte. Commercial games not yet tested; no link cable |
 | **GBA** | ✅ Functional | Most games working; ARM7TDMI CPU, PPU, Flash/EEPROM/SRAM saves |
 | **CHIP-8** | ✅ Fully Working | CHIP-8/Hires/Super-CHIP/XO-CHIP/Mega-CHIP |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking; ~90% game compatibility |
@@ -49,7 +50,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | System | CPU execution | Emulated at low level | High level / not yet emulated |
 |--------|---------------|-----------------------|-------------------------------|
 | **NES** | Interpreter | 2A03 CPU (cycle-accurate), PPU, APU, mappers | – |
-| **Game Boy** | Interpreter | LR35902, PPU, APU, MBCs | HLE boot ROM (post-boot state, no logo) |
+| **Game Boy / Game Boy Color** | Interpreter | LR35902, PPU (dot by dot), APU, timer, DMA, bank controllers | HLE boot ROM (sets the state after it, no logo) unless a real one is mounted |
 | **GBA** | Interpreter | ARM7TDMI, PPU, APU, DMA | HLE BIOS (SWI calls implemented by the emulator) |
 | **CHIP-8** | Interpreter | CHIP-8 VM (no real hardware) | – |
 | **SMS / Game Gear** | Interpreter | Z80, VDP, SN76489 | Real BIOS optional; built-in HLE BIOS otherwise |

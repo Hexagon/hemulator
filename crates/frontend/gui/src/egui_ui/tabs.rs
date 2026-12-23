@@ -517,6 +517,11 @@ pub struct TabManager {
     pub nes_sprite0_config: emu_nes::Sprite0Config,
 }
 
+fn gb_color(color: Option<&u32>) -> egui::Color32 {
+    let [_, r, g, b] = color.copied().unwrap_or(0).to_be_bytes();
+    egui::Color32::from_rgb(r, g, b)
+}
+
 impl TabManager {
     pub fn new() -> Self {
         Self {
@@ -1870,11 +1875,8 @@ impl TabManager {
                             ));
                             ui.label(format!("VRAM: {} KB", gb_data.vram_bank0.len() / 1024));
                             ui.label(format!("OAM: {} bytes (40 sprites)", gb_data.oam.len()));
-                            ui.label(format!("BG Palettes: {} colors", gb_data.bg_palettes.len()));
-                            ui.label(format!(
-                                "OBJ Palettes: {} colors",
-                                gb_data.obj_palettes.len()
-                            ));
+                            ui.add_space(5.0);
+                            self.render_gb_tiles(ui, gb_data);
                         }
                         SystemTileData::GBA(gba_data) => {
                             ui.heading("🎮 GBA Tile Viewer");
@@ -4275,6 +4277,76 @@ impl TabManager {
             });
     }
 
+    /// The 384 tiles of each bank of video RAM, with the first background palette
+    fn render_gb_tiles(&self, ui: &mut Ui, data: &GbTileData) {
+        const COLUMNS: usize = 16;
+        const ROWS: usize = 24;
+        const SCALE: f32 = 2.0;
+        let mut banks = vec![&data.vram_bank0];
+        if data.is_cgb_mode {
+            banks.push(&data.vram_bank1);
+        }
+        ui.horizontal(|ui| {
+            for (number, bank) in banks.into_iter().enumerate() {
+                let mut canvas = PixelCanvas::new(COLUMNS * 8, ROWS * 8, egui::Color32::BLACK);
+                for (row, bytes) in bank
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .take(COLUMNS * ROWS * 8)
+                    .enumerate()
+                {
+                    let tile = row / 8;
+                    for x in 0..8 {
+                        let color = (bytes[0] << x >> 7) | (bytes[1] << x >> 7 << 1);
+                        canvas.set(
+                            tile % COLUMNS * 8 + x,
+                            tile / COLUMNS * 8 + row % 8,
+                            gb_color(data.bg_palettes.get(color as usize)),
+                        );
+                    }
+                }
+                ui.vertical(|ui| {
+                    ui.label(format!("Bank {number} ($8000-$97FF)"));
+                    let size = egui::vec2(COLUMNS as f32, ROWS as f32) * 8.0 * SCALE;
+                    let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
+                    let id = response.id.with("gb_tiles");
+                    canvas.paint(ui.ctx(), &painter, id, response.rect);
+                    if let Some(position) = response.hover_pos() {
+                        let place = (position - response.rect.min) / (8.0 * SCALE);
+                        let tile = place.y as usize * COLUMNS + place.x as usize;
+                        response.on_hover_text(format!(
+                            "Tile ${tile:03X} at ${:04X}",
+                            0x8000 + tile * 16
+                        ));
+                    }
+                });
+            }
+        });
+    }
+
+    pub fn render_gb_palettes(&self, ui: &mut Ui, data: &GbTileData) {
+        for (name, colors) in [
+            ("Background", &data.bg_palettes),
+            ("Objects", &data.obj_palettes),
+        ] {
+            ui.label(egui::RichText::new(name).strong());
+            for (number, palette) in colors.chunks(4).enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("Palette {number}:")).monospace());
+                    for (index, color) in palette.iter().enumerate() {
+                        let (rect, response) =
+                            ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 0.0, gb_color(Some(color)));
+                        response
+                            .on_hover_text(format!("Color {index}: #{:06X}", color & 0xFF_FFFF));
+                    }
+                });
+            }
+            ui.add_space(10.0);
+        }
+    }
+
     fn render_gb_tilemaps(&self, ui: &mut Ui, data: &GbTileData) {
         // Game Boy has two 32x32 tilemaps (Background and Window)
         // Each tilemap is 32x32 tiles = 256x256 pixels
@@ -4450,20 +4522,11 @@ impl TabManager {
                         let bit = 7 - actual_px;
                         let color_index = (((byte2 >> bit) & 1) << 1) | ((byte1 >> bit) & 1);
 
-                        // Get color from palette
-                        let color = if data.is_cgb_mode {
-                            let pal_index = (palette_num * 4 + color_index as usize).min(31);
-                            data.bg_palettes[pal_index]
-                        } else {
-                            // DMG mode: use simple grayscale
-                            match color_index {
-                                0 => 0xFFFFFFFF,
-                                1 => 0xFFAAAAAA,
-                                2 => 0xFF555555,
-                                3 => 0xFF000000,
-                                _ => 0xFF000000,
-                            }
-                        };
+                        let color = data
+                            .bg_palettes
+                            .get(palette_num * 4 + color_index as usize)
+                            .copied()
+                            .unwrap_or(0);
 
                         canvas.set(
                             tile_x * 8 + px,
@@ -5478,5 +5541,7 @@ mod render_perf_tests {
         let (verts, time) = measure(|ui| tm.render_gb_tilemaps(ui, &gb));
         println!("GB tilemaps: {verts} vertices, {time:?}");
         assert!(verts < 5_000, "GB tilemaps: {verts} vertices");
+        let (verts, _) = measure(|ui| tm.render_gb_tiles(ui, &gb));
+        assert!(verts < 5_000, "GB tiles: {verts} vertices");
     }
 }

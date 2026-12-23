@@ -16,7 +16,7 @@ These test ROMs are designed to:
 - **NES** - Full implementation with smoke test
 - **SNES** - Minimal implementation with smoke test
 - **Game Boy** - Implementation with smoke test and visible output validation
-- **Game Boy Color** - DMG-compatible mode with smoke test
+- **Game Boy Color** - Smoke test and visible output validation
 - **Atari 2600** - Full implementation with smoke test
 - **Atari 5200** - Text, color bars, player graphics and collision test, plus the Acid5200 suite (MIT license), which must pass completely
 - **SMS** - Sega Master System with checkerboard pattern smoke test
@@ -123,8 +123,8 @@ cd rgbds && make && sudo make install
 - Format: GBC ROM (CGB flag = 0x80, DMG compatible)
 - Size: 32KB
 - Cartridge type: ROM only (no MBC)
-- Behavior: Same as GB test ROM, runs in DMG mode
-- Expected output: Visible checkerboard pattern on screen
+- Behavior: Same as GB test ROM, with colors for a Game Boy Color
+- Expected output: Visible checkerboard pattern on screen, blue and white (black and white in DMG mode)
 
 ### Atari 2600 (test.bin)
 - Format: Raw binary
@@ -216,7 +216,7 @@ cd rgbds && make && sudo make install
 These ROMs are included in the smoke tests for each system crate:
 - `crates/systems/nes/src/lib.rs` - NES smoke test
 - `crates/systems/snes/src/lib.rs` - SNES smoke test
-- `crates/systems/gb/src/lib.rs` - Game Boy and Game Boy Color smoke tests
+- `crates/systems/gb/src/system/tests.rs` - Game Boy and Game Boy Color smoke tests
 - `crates/systems/atari2600/src/lib.rs` - Atari 2600 smoke test
 - `crates/systems/sms/src/system.rs` - SMS smoke test
 - `crates/systems/sg1000/src/lib.rs` - SG-1000 smoke test

@@ -160,6 +160,11 @@ impl GbSystem {
         }
     }
 
+    /// The model that was chosen with [`Self::set_model`]
+    pub fn chosen_model(&self) -> Option<Model> {
+        self.model
+    }
+
     /// The emulated model
     pub fn model(&self) -> Model {
         self.cpu.memory.model
@@ -285,13 +290,13 @@ impl System for GbSystem {
 
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
-        let (model, boot_rom) = match self.model() {
-            Model::Dmg => ("Game Boy", "DMG boot ROM"),
-            Model::Cgb => ("Game Boy Color", "CGB boot ROM"),
+        let boot_rom = match self.model() {
+            Model::Dmg => "DMG boot ROM",
+            Model::Cgb => "CGB boot ROM",
         };
         EmulationInfo::new(vec![
             C::processor("CPU", "Sharp LR35902", Interpreter),
-            C::lle("Video", "PPU").with_note(model),
+            C::lle("Video", "PPU").with_note(self.model().name()),
             C::lle("Audio", "APU"),
             C::lle("Cartridge", "Bank controller"),
             if self.cpu.memory.boot_rom.is_empty() {

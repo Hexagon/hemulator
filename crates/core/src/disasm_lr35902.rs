@@ -1,193 +1,106 @@
 //! LR35902 (Game Boy CPU) disassembler
-//!
-//! Provides instruction disassembly for the Sharp LR35902 CPU used in Game Boy.
-//! This is a Z80-like CPU with some instructions removed and modified.
 
 use crate::debug::DisassembledInstruction;
 
-/// Disassemble a single LR35902 instruction from memory
-pub fn disassemble_lr35902(memory: &[u8], address: u32) -> Option<DisassembledInstruction> {
-    if memory.is_empty() {
-        return None;
+const REGISTERS: [&str; 8] = ["B", "C", "D", "E", "H", "L", "(HL)", "A"];
+const PAIRS: [&str; 4] = ["BC", "DE", "HL", "SP"];
+const STACK_PAIRS: [&str; 4] = ["BC", "DE", "HL", "AF"];
+const POINTERS: [&str; 4] = ["(BC)", "(DE)", "(HL+)", "(HL-)"];
+const CONDITIONS: [&str; 4] = ["NZ", "Z", "NC", "C"];
+const ARITHMETIC: [&str; 8] = [
+    "ADD A,", "ADC A,", "SUB", "SBC A,", "AND", "XOR", "OR", "CP",
+];
+const SHIFTS: [&str; 8] = ["RLC", "RRC", "RL", "RR", "SLA", "SRA", "SWAP", "SRL"];
+const ACCUMULATOR: [&str; 8] = ["RLCA", "RRCA", "RLA", "RRA", "DAA", "CPL", "SCF", "CCF"];
+
+/// Number of bytes of the instruction with this opcode
+fn length(opcode: u8) -> usize {
+    match opcode {
+        0x01 | 0x11 | 0x21 | 0x31 | 0x08 => 3,
+        0xC2 | 0xC3 | 0xCA | 0xD2 | 0xDA | 0xC4 | 0xCC | 0xCD | 0xD4 | 0xDC | 0xEA | 0xFA => 3,
+        0x10 | 0x18 | 0x20 | 0x28 | 0x30 | 0x38 | 0xCB | 0xE0 | 0xF0 | 0xE8 | 0xF8 => 2,
+        0x00..=0x3F if opcode & 7 == 6 => 2,
+        0xC0..=0xFF if opcode & 7 == 6 => 2,
+        _ => 1,
     }
-
-    let opcode = memory[0];
-
-    // Handle CB-prefixed instructions (bit operations)
-    if opcode == 0xCB {
-        if memory.len() < 2 {
-            return None;
-        }
-        return disassemble_cb_instruction(memory, address);
-    }
-
-    let (mnemonic, len) = match opcode {
-        // 8-bit loads
-        0x06 => ("LD B, d8".to_string(), 2),
-        0x0E => ("LD C, d8".to_string(), 2),
-        0x16 => ("LD D, d8".to_string(), 2),
-        0x1E => ("LD E, d8".to_string(), 2),
-        0x26 => ("LD H, d8".to_string(), 2),
-        0x2E => ("LD L, d8".to_string(), 2),
-        0x3E => ("LD A, d8".to_string(), 2),
-
-        // 16-bit loads
-        0x01 => ("LD BC, d16".to_string(), 3),
-        0x11 => ("LD DE, d16".to_string(), 3),
-        0x21 => ("LD HL, d16".to_string(), 3),
-        0x31 => ("LD SP, d16".to_string(), 3),
-
-        // Memory operations
-        0x02 => ("LD (BC), A".to_string(), 1),
-        0x12 => ("LD (DE), A".to_string(), 1),
-        0x22 => ("LD (HL+), A".to_string(), 1),
-        0x32 => ("LD (HL-), A".to_string(), 1),
-        0x0A => ("LD A, (BC)".to_string(), 1),
-        0x1A => ("LD A, (DE)".to_string(), 1),
-        0x2A => ("LD A, (HL+)".to_string(), 1),
-        0x3A => ("LD A, (HL-)".to_string(), 1),
-
-        // Arithmetic
-        0x04 => ("INC B".to_string(), 1),
-        0x0C => ("INC C".to_string(), 1),
-        0x14 => ("INC D".to_string(), 1),
-        0x1C => ("INC E".to_string(), 1),
-        0x24 => ("INC H".to_string(), 1),
-        0x2C => ("INC L".to_string(), 1),
-        0x34 => ("INC (HL)".to_string(), 1),
-        0x3C => ("INC A".to_string(), 1),
-
-        0x05 => ("DEC B".to_string(), 1),
-        0x0D => ("DEC C".to_string(), 1),
-        0x15 => ("DEC D".to_string(), 1),
-        0x1D => ("DEC E".to_string(), 1),
-        0x25 => ("DEC H".to_string(), 1),
-        0x2D => ("DEC L".to_string(), 1),
-        0x35 => ("DEC (HL)".to_string(), 1),
-        0x3D => ("DEC A".to_string(), 1),
-
-        // Control flow
-        0x00 => ("NOP".to_string(), 1),
-        0x76 => ("HALT".to_string(), 1),
-        0x10 => ("STOP".to_string(), 2),
-
-        0xC3 => ("JP a16".to_string(), 3),
-        0xCD => ("CALL a16".to_string(), 3),
-        0xC9 => ("RET".to_string(), 1),
-
-        0xC0 => ("RET NZ".to_string(), 1),
-        0xC8 => ("RET Z".to_string(), 1),
-        0xD0 => ("RET NC".to_string(), 1),
-        0xD8 => ("RET C".to_string(), 1),
-
-        0xC2 => ("JP NZ, a16".to_string(), 3),
-        0xCA => ("JP Z, a16".to_string(), 3),
-        0xD2 => ("JP NC, a16".to_string(), 3),
-        0xDA => ("JP C, a16".to_string(), 3),
-
-        0x20 => ("JR NZ, r8".to_string(), 2),
-        0x28 => ("JR Z, r8".to_string(), 2),
-        0x30 => ("JR NC, r8".to_string(), 2),
-        0x38 => ("JR C, r8".to_string(), 2),
-        0x18 => ("JR r8".to_string(), 2),
-
-        // Stack operations
-        0xC5 => ("PUSH BC".to_string(), 1),
-        0xD5 => ("PUSH DE".to_string(), 1),
-        0xE5 => ("PUSH HL".to_string(), 1),
-        0xF5 => ("PUSH AF".to_string(), 1),
-
-        0xC1 => ("POP BC".to_string(), 1),
-        0xD1 => ("POP DE".to_string(), 1),
-        0xE1 => ("POP HL".to_string(), 1),
-        0xF1 => ("POP AF".to_string(), 1),
-
-        // I/O
-        0xE0 => ("LDH (a8), A".to_string(), 2),
-        0xF0 => ("LDH A, (a8)".to_string(), 2),
-        0xE2 => ("LD (C), A".to_string(), 1),
-        0xF2 => ("LD A, (C)".to_string(), 1),
-
-        0xEA => ("LD (a16), A".to_string(), 3),
-        0xFA => ("LD A, (a16)".to_string(), 3),
-
-        // Misc
-        0x27 => ("DAA".to_string(), 1),
-        0x2F => ("CPL".to_string(), 1),
-        0x37 => ("SCF".to_string(), 1),
-        0x3F => ("CCF".to_string(), 1),
-        0xF3 => ("DI".to_string(), 1),
-        0xFB => ("EI".to_string(), 1),
-
-        // ADD/ADC/SUB/SBC with immediate
-        0xC6 => ("ADD A, d8".to_string(), 2),
-        0xCE => ("ADC A, d8".to_string(), 2),
-        0xD6 => ("SUB d8".to_string(), 2),
-        0xDE => ("SBC A, d8".to_string(), 2),
-        0xE6 => ("AND d8".to_string(), 2),
-        0xEE => ("XOR d8".to_string(), 2),
-        0xF6 => ("OR d8".to_string(), 2),
-        0xFE => ("CP d8".to_string(), 2),
-
-        // RST instructions
-        0xC7 => ("RST 00H".to_string(), 1),
-        0xCF => ("RST 08H".to_string(), 1),
-        0xD7 => ("RST 10H".to_string(), 1),
-        0xDF => ("RST 18H".to_string(), 1),
-        0xE7 => ("RST 20H".to_string(), 1),
-        0xEF => ("RST 28H".to_string(), 1),
-        0xF7 => ("RST 30H".to_string(), 1),
-        0xFF => ("RST 38H".to_string(), 1),
-
-        // For opcodes not explicitly listed, use a simple format
-        _ => (format!("DB ${:02X}", opcode), 1),
-    };
-
-    let bytes: Vec<u8> = memory.iter().take(len).copied().collect();
-    Some(DisassembledInstruction::new(address, bytes, mnemonic))
 }
 
-fn disassemble_cb_instruction(memory: &[u8], address: u32) -> Option<DisassembledInstruction> {
-    let cb_opcode = memory[1];
-    let bit = (cb_opcode >> 3) & 0x07;
-    let reg = cb_opcode & 0x07;
+/// Disassemble a single LR35902 instruction from memory
+pub fn disassemble_lr35902(memory: &[u8], address: u32) -> Option<DisassembledInstruction> {
+    let opcode = *memory.first()?;
+    let bytes = memory.get(..length(opcode))?;
+    let byte = bytes.get(1).copied().unwrap_or(0);
+    let word = u16::from_le_bytes([byte, bytes.get(2).copied().unwrap_or(0)]);
+    let target = (address as u16)
+        .wrapping_add(2)
+        .wrapping_add_signed(i16::from(byte as i8));
 
-    let reg_name = match reg {
-        0 => "B",
-        1 => "C",
-        2 => "D",
-        3 => "E",
-        4 => "H",
-        5 => "L",
-        6 => "(HL)",
-        7 => "A",
-        _ => "?",
-    };
+    // The opcode in octal: two bits, three bits and three bits
+    let middle = usize::from(opcode >> 3 & 7);
+    let low = usize::from(opcode & 7);
+    let pair = middle >> 1;
+    let condition = CONDITIONS[middle & 3];
 
-    let mnemonic = match cb_opcode & 0xC0 {
-        0x00 => {
-            // Rotates and shifts
-            match (cb_opcode >> 3) & 0x07 {
-                0 => format!("RLC {}", reg_name),
-                1 => format!("RRC {}", reg_name),
-                2 => format!("RL {}", reg_name),
-                3 => format!("RR {}", reg_name),
-                4 => format!("SLA {}", reg_name),
-                5 => format!("SRA {}", reg_name),
-                6 => format!("SWAP {}", reg_name),
-                7 => format!("SRL {}", reg_name),
-                _ => format!("CB {:02X}", cb_opcode),
+    let mnemonic = match opcode {
+        0x00 => "NOP".to_string(),
+        0x08 => format!("LD (${word:04X}), SP"),
+        0x10 => "STOP".to_string(),
+        0x18 => format!("JR ${target:04X}"),
+        0x20 | 0x28 | 0x30 | 0x38 => format!("JR {condition}, ${target:04X}"),
+        0x76 => "HALT".to_string(),
+        0x01..=0x3F => match (low, middle & 1) {
+            (1, 0) => format!("LD {}, ${word:04X}", PAIRS[pair]),
+            (1, _) => format!("ADD HL, {}", PAIRS[pair]),
+            (2, 0) => format!("LD {}, A", POINTERS[pair]),
+            (2, _) => format!("LD A, {}", POINTERS[pair]),
+            (3, 0) => format!("INC {}", PAIRS[pair]),
+            (3, _) => format!("DEC {}", PAIRS[pair]),
+            (4, _) => format!("INC {}", REGISTERS[middle]),
+            (5, _) => format!("DEC {}", REGISTERS[middle]),
+            (6, _) => format!("LD {}, ${byte:02X}", REGISTERS[middle]),
+            _ => ACCUMULATOR[middle].to_string(),
+        },
+        0x40..=0x7F => format!("LD {}, {}", REGISTERS[middle], REGISTERS[low]),
+        0x80..=0xBF => format!("{} {}", ARITHMETIC[middle], REGISTERS[low]),
+        0xC0 | 0xC8 | 0xD0 | 0xD8 => format!("RET {condition}"),
+        0xC2 | 0xCA | 0xD2 | 0xDA => format!("JP {condition}, ${word:04X}"),
+        0xC4 | 0xCC | 0xD4 | 0xDC => format!("CALL {condition}, ${word:04X}"),
+        0xC1 | 0xD1 | 0xE1 | 0xF1 => format!("POP {}", STACK_PAIRS[pair]),
+        0xC5 | 0xD5 | 0xE5 | 0xF5 => format!("PUSH {}", STACK_PAIRS[pair]),
+        0xC3 => format!("JP ${word:04X}"),
+        0xC9 => "RET".to_string(),
+        0xCB => {
+            let (operation, register) = (usize::from(byte >> 3 & 7), usize::from(byte & 7));
+            let register = REGISTERS[register];
+            match byte >> 6 {
+                0 => format!("{} {register}", SHIFTS[operation]),
+                1 => format!("BIT {operation}, {register}"),
+                2 => format!("RES {operation}, {register}"),
+                _ => format!("SET {operation}, {register}"),
             }
         }
-        0x40 => format!("BIT {}, {}", bit, reg_name),
-        0x80 => format!("RES {}, {}", bit, reg_name),
-        0xC0 => format!("SET {}, {}", bit, reg_name),
-        _ => format!("CB {:02X}", cb_opcode),
+        0xCD => format!("CALL ${word:04X}"),
+        0xD9 => "RETI".to_string(),
+        0xE0 => format!("LDH ($FF{byte:02X}), A"),
+        0xF0 => format!("LDH A, ($FF{byte:02X})"),
+        0xE2 => "LD (C), A".to_string(),
+        0xF2 => "LD A, (C)".to_string(),
+        0xE8 => format!("ADD SP, {}", byte as i8),
+        0xF8 => format!("LD HL, SP{:+}", byte as i8),
+        0xE9 => "JP HL".to_string(),
+        0xF9 => "LD SP, HL".to_string(),
+        0xEA => format!("LD (${word:04X}), A"),
+        0xFA => format!("LD A, (${word:04X})"),
+        0xF3 => "DI".to_string(),
+        0xFB => "EI".to_string(),
+        _ if low == 6 => format!("{} ${byte:02X}", ARITHMETIC[middle]),
+        _ if low == 7 => format!("RST ${:02X}", opcode & 0x38),
+        // These stop the CPU for good.
+        _ => format!("DB ${opcode:02X}"),
     };
-
     Some(DisassembledInstruction::new(
         address,
-        vec![0xCB, cb_opcode],
+        bytes.to_vec(),
         mnemonic,
     ))
 }
@@ -196,55 +109,61 @@ fn disassemble_cb_instruction(memory: &[u8], address: u32) -> Option<Disassemble
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_disassemble_nop() {
-        let memory = [0x00];
-        let instr = disassemble_lr35902(&memory, 0x0000).unwrap();
-        assert_eq!(instr.mnemonic, "NOP");
-        assert_eq!(instr.len(), 1);
+    fn text(memory: &[u8]) -> String {
+        let instruction = disassemble_lr35902(memory, 0x0150).unwrap();
+        assert_eq!(instruction.bytes, memory);
+        instruction.mnemonic
     }
 
     #[test]
-    fn test_disassemble_ld_immediate() {
-        let memory = [0x3E, 0x42];
-        let instr = disassemble_lr35902(&memory, 0x0000).unwrap();
-        assert_eq!(instr.mnemonic, "LD A, d8");
-        assert_eq!(instr.len(), 2);
+    fn instructions_have_their_operands() {
+        for (memory, expected) in [
+            (&[0x00][..], "NOP"),
+            (&[0x3E, 0x42], "LD A, $42"),
+            (&[0x31, 0xFE, 0xFF], "LD SP, $FFFE"),
+            (&[0x08, 0x00, 0xC0], "LD ($C000), SP"),
+            (&[0x3A], "LD A, (HL-)"),
+            (&[0x39], "ADD HL, SP"),
+            (&[0x2B], "DEC HL"),
+            (&[0x34], "INC (HL)"),
+            (&[0x17], "RLA"),
+            (&[0x47], "LD B, A"),
+            (&[0x8E], "ADC A, (HL)"),
+            (&[0xFE, 0x90], "CP $90"),
+            (&[0x20, 0xFC], "JR NZ, $014E"),
+            (&[0xC3, 0x00, 0x01], "JP $0100"),
+            (&[0xDC, 0x34, 0x12], "CALL C, $1234"),
+            (&[0xF5], "PUSH AF"),
+            (&[0xEF], "RST $28"),
+            (&[0xE0, 0x40], "LDH ($FF40), A"),
+            (&[0xF8, 0xFE], "LD HL, SP-2"),
+            (&[0xCB, 0x47], "BIT 0, A"),
+            (&[0xCB, 0xCE], "SET 1, (HL)"),
+            (&[0xCB, 0x37], "SWAP A"),
+            (&[0xD3], "DB $D3"),
+        ] {
+            assert_eq!(text(memory), expected);
+        }
     }
 
     #[test]
-    fn test_disassemble_jp() {
-        let memory = [0xC3, 0x00, 0x01];
-        let instr = disassemble_lr35902(&memory, 0x0000).unwrap();
-        assert_eq!(instr.mnemonic, "JP a16");
-        assert_eq!(instr.len(), 3);
+    fn only_the_opcodes_without_instruction_are_data() {
+        let is_data = |opcode: &u8| text_of(*opcode).starts_with("DB");
+        let unused: Vec<u8> = (0..=0xFF).filter(is_data).collect();
+        assert_eq!(
+            unused,
+            [0xD3, 0xDB, 0xDD, 0xE3, 0xE4, 0xEB, 0xEC, 0xED, 0xF4, 0xFC, 0xFD]
+        );
+    }
+
+    fn text_of(opcode: u8) -> String {
+        disassemble_lr35902(&[opcode, 0, 0], 0).unwrap().mnemonic
     }
 
     #[test]
-    fn test_disassemble_cb_bit() {
-        let memory = [0xCB, 0x47]; // BIT 0, A
-        let instr = disassemble_lr35902(&memory, 0x0000).unwrap();
-        assert_eq!(instr.mnemonic, "BIT 0, A");
-        assert_eq!(instr.len(), 2);
-    }
-
-    #[test]
-    fn test_disassemble_cb_set() {
-        let memory = [0xCB, 0xCF]; // SET 1, A
-        let instr = disassemble_lr35902(&memory, 0x0000).unwrap();
-        assert_eq!(instr.mnemonic, "SET 1, A");
-        assert_eq!(instr.len(), 2);
-    }
-
-    #[test]
-    fn test_disassemble_short_memory() {
-        let memory = [];
-        assert!(disassemble_lr35902(&memory, 0x0000).is_none());
-    }
-
-    #[test]
-    fn test_disassemble_cb_short_memory() {
-        let memory = [0xCB]; // CB prefix but no second byte
-        assert!(disassemble_lr35902(&memory, 0x0000).is_none());
+    fn an_instruction_that_is_cut_off_is_none() {
+        assert!(disassemble_lr35902(&[], 0).is_none());
+        assert!(disassemble_lr35902(&[0xCB], 0).is_none());
+        assert!(disassemble_lr35902(&[0xC3, 0x00], 0).is_none());
     }
 }

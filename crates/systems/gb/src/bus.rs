@@ -553,7 +553,7 @@ impl Bus {
             0xFF70 if self.is_color => 0xF8 | self.wram_bank,
             0xFF80..=0xFFFE => self.hram[address as usize - 0xFF80],
             0xFFFF => self.interrupt_enable,
-            0xFF00.. => 0xFF,
+            0xFF03..=0xFFFE => 0xFF,
             _ => self.read_memory(address),
         }
     }

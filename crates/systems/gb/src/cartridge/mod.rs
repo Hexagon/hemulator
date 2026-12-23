@@ -345,7 +345,7 @@ impl Cartridge {
             Mapper::Huc3(huc3) => huc3.bank as usize,
             Mapper::Camera(camera) => camera.bank as usize,
         };
-        let index = bank * ROM_BANK | address as usize & (ROM_BANK - 1);
+        let index = (bank * ROM_BANK) | (address as usize & (ROM_BANK - 1));
         self.rom[index & (self.rom.len() - 1)]
     }
 
@@ -509,7 +509,7 @@ impl Cartridge {
             Mapper::Huc3(huc3) => huc3.ram_bank,
             Mapper::Camera(camera) => camera.ram_bank & 15,
         };
-        let index = bank as usize * RAM_BANK | address as usize & (RAM_BANK - 1);
+        let index = (bank as usize * RAM_BANK) | (address as usize & (RAM_BANK - 1));
         (self.ram_size > 0).then(|| index & (self.ram_size - 1))
     }
 
