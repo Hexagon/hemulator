@@ -24,7 +24,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **CHIP-8** | ✅ Fully Working | CHIP-8/Hires/Super-CHIP/XO-CHIP/Mega-CHIP |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking; ~90% game compatibility |
 | **Game Gear** | ✅ Fully Working | SMS-compatible; 160×144 viewport, 12-bit CRAM, GG I/O ports |
-| **Game & Watch** | 🚧 In Development | SM510 CPU, LCD artwork rendering, .mgw container support |
+| **Game & Watch** | ✅ Functional | 79 Nintendo and Elektronika handhelds from MAME ROM sets, and `.gw` files; CPUs match MAME instruction by instruction, but only Popeye has been tested with its real ROM |
 | **ColecoVision** | ✅ Functional | Games run with the real BIOS (Donkey Kong, Space Fury); no Player 2 keypad or expansion modules |
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves); picture and sound checked against MAME |
 | **Atari 2600** | ✅ Fully Working | TIA emulated clock by clock; 765 images compared with the Stella emulator; nearly all cartridge types, incl. Pitfall II (DPC) and Supercharger; joysticks, paddles (mouse), keypads; NTSC and PAL. No ARM-based homebrew cartridges |
@@ -53,7 +53,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **GBA** | Interpreter | ARM7TDMI, PPU, APU, DMA | HLE BIOS (SWI calls implemented by the emulator) |
 | **CHIP-8** | Interpreter | CHIP-8 VM (no real hardware) | – |
 | **SMS / Game Gear** | Interpreter | Z80, VDP, SN76489 | Real BIOS optional; built-in HLE BIOS otherwise |
-| **Game & Watch** | Interpreter | SM510, LCD segments | – |
+| **Game & Watch** | Interpreter | SM500, SM5A, SM510, SM511 or SM512 with divider, buzzer or melody generator; LCD segments | – |
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
 | **SG-1000 / SC-3000** | Interpreter | Z80, TMS9918A, SN76489AN, 8255 PPI (SC-3000) | – |
 | **Atari 2600** | Interpreter | 6507, TIA, RIOT (cycle-accurate), cartridge hardware incl. DPC | HLE Supercharger BIOS (loads are instant) |
@@ -152,7 +152,7 @@ hemulator/
 │   │   ├── sg1000/        # Sega SG-1000
 │   │   ├── atari2600/     # Atari 2600
 │   │   ├── atari5200/     # Atari 5200
-│   │   ├── gameandwatch/  # Game & Watch (SM510)
+│   │   ├── gameandwatch/  # Game & Watch (Sharp SM5xx)
 │   │   ├── megadrive/     # Sega Mega Drive / Genesis
 │   │   ├── snes/          # Super Nintendo
 │   │   ├── n64/           # Nintendo 64

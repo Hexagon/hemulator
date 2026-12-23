@@ -246,12 +246,34 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
         "colecovision" => v.extend([
             A, B, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, NumStar, Num0, NumPound,
         ]),
+        "gameandwatch" => v.extend([
+            StickUp, StickDown, RStickUp, RStickDown, A, B, X, Start, Select, L, R, L3,
+        ]),
         _ => v.extend([
             A, B, X, Y, Select, Start, L, R, Z, CUp, CDown, CLeft, CRight, StickUp, StickDown,
             StickLeft, StickRight,
         ]),
     }
     v
+}
+
+/// Display name of a button on the controller of `system`, for systems whose
+/// buttons are nothing like those of a gamepad.
+pub fn button_label(system: &str, button: VirtualButton) -> &'static str {
+    use VirtualButton::*;
+    match (system, button) {
+        ("gameandwatch", X) => "C",
+        ("gameandwatch", StickUp) => "Left hand up",
+        ("gameandwatch", StickDown) => "Left hand down",
+        ("gameandwatch", RStickUp) => "Right hand up",
+        ("gameandwatch", RStickDown) => "Right hand down",
+        ("gameandwatch", Start) => "Game A",
+        ("gameandwatch", Select) => "Game B",
+        ("gameandwatch", L) => "Time",
+        ("gameandwatch", R) => "Alarm",
+        ("gameandwatch", L3) => "ACL (reset)",
+        _ => button.label(),
+    }
 }
 
 /// A gamepad input, named after SDL's GameController layout
@@ -495,6 +517,43 @@ pub fn builtin_system_bindings(system: &str, player: usize) -> PlayerBindings {
             .pad(A, vec![PadInput::button("x")])
             .pad(B, vec![PadInput::button("a")])
             .pad(Select, vec![PadInput::button("b")]),
+        // Game & Watch: models with four corner buttons have an up/down pair
+        // under each thumb. The left one is on the d-pad and the left stick,
+        // the right one on Y/A and the right stick. ACL is unbound.
+        "gameandwatch" => {
+            let b = PlayerBindings::default()
+                .pad(
+                    StickUp,
+                    vec![PadInput::button("dpup"), PadInput::axis("lefty", false)],
+                )
+                .pad(
+                    StickDown,
+                    vec![PadInput::button("dpdown"), PadInput::axis("lefty", true)],
+                )
+                .pad(
+                    RStickUp,
+                    vec![PadInput::button("y"), PadInput::axis("righty", false)],
+                )
+                .pad(
+                    RStickDown,
+                    vec![PadInput::button("a"), PadInput::axis("righty", true)],
+                )
+                .pad(A, vec![PadInput::button("a"), PadInput::button("b")])
+                .pad(B, vec![PadInput::button("x")]);
+            if player == 0 {
+                b.key(StickUp, "W")
+                    .key(StickDown, "S")
+                    .key(RStickUp, "Up")
+                    .key(RStickDown, "Down")
+                    .key(X, "C")
+                    .key(Start, "1")
+                    .key(Select, "2")
+                    .key(L, "3")
+                    .key(R, "4")
+            } else {
+                b
+            }
+        }
         "colecovision" if player == 0 => keypad_on_number_row(PlayerBindings::default()),
         // Atari 2600: fire on the bottom button, keypad on the number row
         "atari2600" => {

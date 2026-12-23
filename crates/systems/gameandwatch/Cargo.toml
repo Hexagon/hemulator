@@ -8,10 +8,12 @@ emu_core = { path = "../../core" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "1.0"
-base64 = "0.23"
 lz4_flex = "0.14"
+lzma-rs = "0.3"
 miniz_oxide = "0.9"
-bzip2 = "0.6"
+resvg = { version = "0.51", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+zune-jpeg = "0.5"
 
 [lints]
 workspace = true
