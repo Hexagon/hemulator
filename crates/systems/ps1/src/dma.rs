@@ -102,17 +102,15 @@ impl Dma {
         self.control & (1 << (ch * 4 + 3)) != 0
     }
 
-    /// DICR bit 31 (psx-spx): force bit 15, or master enable bit 23 with a
-    /// channel whose flag (bits 24-30) *and* enable (bits 16-22) are set.
-    /// A flag left over from a channel whose enable was cleared afterwards
-    /// does not count; otherwise bit 31 stays high and later completions
-    /// never produce the rising edge that raises IRQ3 (Tetris Plus and
-    /// Castlevania SotN hang waiting for an SPU DMA event).
+    /// DICR bit 31: force bit 15, or master enable bit 23 with any channel
+    /// flag (bits 24-30) set. The channel enables (bits 16-22) decide which
+    /// completions set a flag, not which flags count: a flag left over from a
+    /// channel whose enable was cleared keeps bit 31 high until it is
+    /// acknowledged. The BIOS shell leaves such flags behind, so a program
+    /// that sets bit 23 gets IRQ3 at once and its handler acknowledges them.
     pub(crate) fn irq_active(&self) -> bool {
         let force = self.interrupt & (1 << 15) != 0;
         let master = self.interrupt & (1 << 23) != 0;
-        let flags = (self.interrupt >> 24) & 0x7F;
-        let enables = (self.interrupt >> 16) & 0x7F;
-        force || (master && flags & enables != 0)
+        force || (master && self.interrupt & 0x7F00_0000 != 0)
     }
 }

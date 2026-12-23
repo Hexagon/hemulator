@@ -23,7 +23,9 @@ use emu_core::types::Frame;
 use std::cell::Cell;
 use std::collections::VecDeque;
 
+mod display;
 mod raster;
+mod texture;
 
 /// VRAM dimensions
 /// GP0 command FIFO depth in words.
@@ -44,14 +46,38 @@ enum Gp0Mode {
     Polyline,
 }
 
-/// Video clocks per scanline (NTSC).
-pub const VIDEO_CLOCKS_PER_LINE_NTSC: u32 = 3413;
-/// Video clocks per scanline (PAL).
-pub const VIDEO_CLOCKS_PER_LINE_PAL: u32 = 3406;
+/// Video clocks in a short scanline (NTSC). A line lasts 227.5 periods of
+/// the colour carrier, which is 3412.5 video clocks: every other line is one
+/// clock longer.
+pub const VIDEO_CLOCKS_PER_LINE_NTSC: u32 = 3412;
+/// Video clocks per scanline (PAL): 283.75 periods of the colour carrier.
+pub const VIDEO_CLOCKS_PER_LINE_PAL: u32 = 3405;
 /// Scanlines per frame (NTSC).
 pub const SCANLINES_NTSC: u32 = 263;
 /// Scanlines per frame (PAL).
 pub const SCANLINES_PAL: u32 = 314;
+
+/// The crystal behind the video clock. It follows the region the console was
+/// built for, not the video mode: a PAL game on an NTSC console draws PAL
+/// lines at the NTSC clock.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum VideoClock {
+    /// 53.693175 MHz (15 times the NTSC colour carrier).
+    #[default]
+    Ntsc,
+    /// 53.203425 MHz (12 times the PAL colour carrier).
+    Pal,
+}
+
+impl VideoClock {
+    /// Video clocks per CPU clock (33.8688 MHz), as a fraction.
+    const fn ratio(self) -> (u64, u64) {
+        match self {
+            Self::Ntsc => (715_909, 451_584),
+            Self::Pal => (709_379, 451_584),
+        }
+    }
+}
 
 /// Video timing events produced by [`Gpu::advance`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -75,18 +101,6 @@ enum HRes {
     H368,
     H512,
     H640,
-}
-
-impl HRes {
-    fn pixels(&self) -> u32 {
-        match self {
-            HRes::H256 => 256,
-            HRes::H320 => 320,
-            HRes::H368 => 368,
-            HRes::H512 => 512,
-            HRes::H640 => 640,
-        }
-    }
 }
 
 /// Display area vertical resolution
@@ -140,6 +154,8 @@ pub struct Gpu {
     /// Rebuilt from VRAM every frame, so not part of save states.
     #[serde(skip, default = "empty_frame")]
     frame: Frame,
+    #[serde(default)]
+    window: display::Window,
 
     // ========================================================================
     // GP1 display control state
@@ -220,6 +236,7 @@ pub struct Gpu {
     /// CLUT attribute (bits 0-14 of the texcoord word) of the cached entries.
     #[serde(default)]
     clut_cache_tag: u32,
+    texture_cache: texture::TextureCache,
     /// GP1(09h): texture disable bit in GP0(E1h) is honoured.
     texture_disable_allowed: bool,
     /// GP0(E1h) bits 12-13: textured rectangle X/Y flip.
@@ -280,14 +297,22 @@ pub struct Gpu {
     /// GPUREAD latch (Cell for interior mutability during DMA/CPU reads)
     gpu_read_latch: Cell<u32>,
 
-    /// Interrupt request flag
+    /// Interrupt request flag, set by GP0(1Fh) and cleared by GP1(02h)
     pub irq: bool,
+    /// The flag was set since the last `take_irq`.
+    is_irq_raised: bool,
 
     /// Current scanline
     scanline: u32,
     /// Position within the scanline in video clocks
     line_pos: u32,
-    /// Fractional video clocks (CPU cycles * 11 / 7)
+    /// Crystal of the video clock
+    #[serde(default)]
+    video_clock: VideoClock,
+    /// This NTSC line is one video clock longer than the one before
+    #[serde(default)]
+    is_long_line: bool,
+    /// Fraction of a video clock left over, see [`VideoClock::ratio`]
     video_frac: u32,
     /// Fractional dot clocks
     dot_frac: u32,
@@ -310,6 +335,7 @@ impl Gpu {
         Self {
             vram: vec![0; VRAM_WIDTH * VRAM_HEIGHT],
             frame: Frame::new(320, 240),
+            window: display::Window::default(),
             display_vram_x: 0,
             display_vram_y: 0,
             display_horiz_start: 0x200,
@@ -344,6 +370,7 @@ impl Gpu {
             texture_disable: false,
             clut_cache: Vec::new(),
             clut_cache_tag: 0,
+            texture_cache: Default::default(),
             texture_disable_allowed: false,
             rect_flip_x: false,
             rect_flip_y: false,
@@ -375,8 +402,11 @@ impl Gpu {
             vram_read_pending: Cell::new(false),
             gpu_read_latch: Cell::new(0),
             irq: false,
+            is_irq_raised: false,
             scanline: 0,
             line_pos: 0,
+            video_clock: VideoClock::default(),
+            is_long_line: false,
             video_frac: 0,
             dot_frac: 0,
             in_hblank: false,
@@ -386,7 +416,21 @@ impl Gpu {
     }
 
     pub fn reset(&mut self) {
-        *self = Self::new();
+        *self = Self {
+            video_clock: self.video_clock,
+            ..Self::new()
+        };
+    }
+
+    /// Choose the crystal of the video clock.
+    pub fn set_video_clock(&mut self, clock: VideoClock) {
+        self.video_clock = clock;
+        self.video_frac = 0;
+    }
+
+    /// Whether the display mode is PAL (GP1(08h) bit 3).
+    pub fn is_pal(&self) -> bool {
+        self.is_pal
     }
 
     // ========================================================================
@@ -568,12 +612,11 @@ impl Gpu {
         }
     }
 
-    /// Clear the command FIFO and abort drawing (GP1(00h)/GP1(01h)); this
-    /// also resets the CLUT cache.
+    /// Clear the command FIFO and abort drawing (GP1(00h)/GP1(01h)). The
+    /// texture and CLUT caches keep their contents.
     fn reset_fifo(&mut self) {
         self.fifo.clear();
         self.busy = 0;
-        self.clut_cache.clear();
     }
 
     fn gp0_process(&mut self, val: u32) {
@@ -716,10 +759,14 @@ impl Gpu {
         match cmd {
             0x00 => {} // NOP
             0x01 => {
-                // Clear cache (texture cache is not modelled; CLUT cache)
                 self.clut_cache.clear();
+                self.texture_cache.clear();
             }
             0x02 => self.gp0_fill_rect(),
+            0x1F => {
+                self.is_irq_raised |= !self.irq;
+                self.irq = true;
+            }
             0x20..=0x3F => self.gp0_polygon(),
             0x40..=0x5F => self.gp0_line(),
             0x60..=0x7F => self.gp0_rectangle(),
@@ -836,6 +883,7 @@ impl Gpu {
     // ========================================================================
 
     fn gp0_vram_to_vram(&mut self) {
+        self.texture_cache.clear();
         let src_x = self.gp0_buffer[1] & 0x3FF;
         let src_y = (self.gp0_buffer[1] >> 16) & 0x1FF;
         let dst_x = self.gp0_buffer[2] & 0x3FF;
@@ -868,6 +916,7 @@ impl Gpu {
     }
 
     fn gp0_cpu_to_vram(&mut self) {
+        self.texture_cache.clear();
         // Set up transfer parameters and switch to VramWrite mode
         self.vram_transfer_x = self.gp0_buffer[1] & 0x3FF;
         self.vram_transfer_y = (self.gp0_buffer[1] >> 16) & 0x1FF;
@@ -879,6 +928,7 @@ impl Gpu {
     }
 
     fn gp0_vram_to_cpu(&mut self) {
+        self.texture_cache.clear();
         // Set up VRAM→CPU read transfer
         self.vram_read_x = self.gp0_buffer[1] & 0x3FF;
         self.vram_read_y = (self.gp0_buffer[1] >> 16) & 0x1FF;
@@ -935,6 +985,11 @@ impl Gpu {
     // ========================================================================
     // GP1 — Display control commands
     // ========================================================================
+
+    /// Whether the GPU has requested an interrupt since the last call
+    pub(crate) fn take_irq(&mut self) -> bool {
+        std::mem::take(&mut self.is_irq_raised)
+    }
 
     /// Write a word to GP1 (display control port).
     pub fn gp1_write(&mut self, val: u32) {
@@ -1093,102 +1148,12 @@ impl Gpu {
         latch
     }
 
-    // ========================================================================
-    // Frame output
-    // ========================================================================
-
-    /// Build the output frame from VRAM display area.
-    pub fn render_frame(&mut self) -> &Frame {
-        let w = self.hres.pixels();
-        let h = self.display_height();
-
-        if self.frame.width != w || self.frame.height != h {
-            self.frame = Frame::new(w, h);
-        }
-
-        if self.display_disabled {
-            // Black screen
-            for pixel in self.frame.pixels.iter_mut() {
-                *pixel = 0xFF00_0000; // ARGB black
-            }
-            return &self.frame;
-        }
-
-        let vram_x = self.display_vram_x as usize;
-        let vram_y = self.display_vram_y as usize;
-
-        for y in 0..h as usize {
-            for x in 0..w as usize {
-                let argb = if self.display_24bit {
-                    // 24-bit mode: 3 consecutive bytes per pixel from VRAM (stored as 16-bit words)
-                    // Every 3 bytes = 2 words: RG | B_ (little-endian)
-                    // Pixel at screen X maps to byte offset = (vram_x*2 + x*3) in VRAM byte stream
-                    let byte_offset = (vram_x * 2 + x * 3) & (VRAM_WIDTH * 2 - 1);
-                    let vram_byte_y = (vram_y + y) & (VRAM_HEIGHT - 1);
-                    // Each VRAM word = 2 bytes; word index = byte_offset >> 1
-                    let word_idx0 = byte_offset >> 1;
-                    let word_idx1 = (byte_offset + 1) >> 1;
-                    let word_idx2 = (byte_offset + 2) >> 1;
-                    let w0 = self.vram[vram_byte_y * VRAM_WIDTH + (word_idx0 & (VRAM_WIDTH - 1))];
-                    let w1 = self.vram[vram_byte_y * VRAM_WIDTH + (word_idx1 & (VRAM_WIDTH - 1))];
-                    let w2 = self.vram[vram_byte_y * VRAM_WIDTH + (word_idx2 & (VRAM_WIDTH - 1))];
-                    // Even byte_offset = low byte of word, odd = high byte
-                    let r = if byte_offset & 1 == 0 {
-                        w0 as u8
-                    } else {
-                        (w0 >> 8) as u8
-                    };
-                    let g = if (byte_offset + 1) & 1 == 0 {
-                        w1 as u8
-                    } else {
-                        (w1 >> 8) as u8
-                    };
-                    let b = if (byte_offset + 2) & 1 == 0 {
-                        w2 as u8
-                    } else {
-                        (w2 >> 8) as u8
-                    };
-                    0xFF00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
-                } else {
-                    let vx = (vram_x + x) & (VRAM_WIDTH - 1);
-                    let vy = (vram_y + y) & (VRAM_HEIGHT - 1);
-                    pixel15_to_argb(self.vram[vy * VRAM_WIDTH + vx])
-                };
-
-                self.frame.pixels[y * w as usize + x] = argb;
-            }
-        }
-
-        &self.frame
-    }
-
-    /// Lines shown per frame: the vertical display range (GP1(07h)),
-    /// doubled in 480-line mode. PAL games show 256 lines (psx-spx default
-    /// Y1=23h, Y2=123h) and lost their bottom 16 lines with a fixed 240.
-    /// Ranges outside 16..=256 (NTSC) or 16..=288 (PAL) lines, as set
-    /// briefly during boot, fall back to 240.
-    fn display_height(&self) -> u32 {
-        let lines = self
-            .display_vert_end
-            .saturating_sub(self.display_vert_start);
-        let max = if self.is_pal { 288 } else { 256 };
-        let lines = if (16..=max).contains(&lines) {
-            lines
-        } else {
-            240
-        };
-        match self.vres {
-            VRes::V480 => lines * 2,
-            VRes::V240 => lines,
-        }
-    }
-
     /// Video clocks per scanline.
     fn line_length(&self) -> u32 {
         if self.is_pal {
             VIDEO_CLOCKS_PER_LINE_PAL
         } else {
-            VIDEO_CLOCKS_PER_LINE_NTSC
+            VIDEO_CLOCKS_PER_LINE_NTSC + u32::from(self.is_long_line)
         }
     }
 
@@ -1229,8 +1194,8 @@ impl Gpu {
 
     /// Advance the video timing generator by `cpu_cycles` system clocks.
     ///
-    /// The GPU video clock runs at 11/7 of the CPU clock (53.69 MHz NTSC).
-    /// A scanline is 3413 (NTSC) or 3406 (PAL) video clocks; a frame is
+    /// The video clock comes from its own crystal, see [`VideoClock`].
+    /// A scanline is 3412.5 (NTSC) or 3405 (PAL) video clocks; a frame is
     /// 263 or 314 lines. HBlank starts at the end of the horizontal display
     /// range (GP1(06h)), VBlank covers the lines outside the vertical display
     /// range (GP1(07h)).
@@ -1242,9 +1207,10 @@ impl Gpu {
             }
         }
         let mut ev = VideoEvents::default();
-        self.video_frac += cpu_cycles * 11;
-        let mut video = self.video_frac / 7;
-        self.video_frac %= 7;
+        let (numerator, denominator) = self.video_clock.ratio();
+        let video = u64::from(cpu_cycles) * numerator + u64::from(self.video_frac);
+        self.video_frac = (video % denominator) as u32;
+        let mut video = (video / denominator) as u32;
 
         // Dot clock for timer 0
         self.dot_frac += video;
@@ -1255,10 +1221,18 @@ impl Gpu {
         while video > 0 {
             let line_len = self.line_length();
             let hb = self.hblank_start();
-            let next_boundary = if self.line_pos < hb { hb } else { line_len };
+            let left = self.display_horiz_start.min(hb - 1).max(1);
+            let next_boundary = match self.line_pos {
+                position if position < left => left,
+                position if position < hb => hb,
+                _ => line_len,
+            };
             let step = video.min(next_boundary - self.line_pos);
             self.line_pos += step;
             video -= step;
+            if self.line_pos == left && step > 0 {
+                self.show_line();
+            }
             if self.line_pos == hb && step > 0 {
                 ev.hblanks += 1;
                 ev.hblank_started = true;
@@ -1266,6 +1240,7 @@ impl Gpu {
             }
             if self.line_pos >= line_len {
                 self.line_pos = 0;
+                self.is_long_line = !self.is_long_line;
                 self.in_hblank = false;
                 ev.hblank_ended = true;
                 self.next_scanline(&mut ev);
@@ -1288,6 +1263,7 @@ impl Gpu {
         if self.scanline == self.vblank_start_line() {
             self.in_vblank = true;
             ev.vblank_started = true;
+            self.close_window();
         } else if self.scanline == self.vblank_end_line() && self.in_vblank {
             self.in_vblank = false;
             ev.vblank_ended = true;
@@ -1302,9 +1278,10 @@ impl Gpu {
     /// Advance GPU timing by one scanline.
     pub fn step_scanline(&mut self) -> VideoEvents {
         // Enough CPU cycles to cover one line, rounding up.
-        let line = self.line_length();
-        let cycles = (line * 7 - self.video_frac).div_ceil(11);
-        self.advance(cycles)
+        let (numerator, denominator) = self.video_clock.ratio();
+        let line = u64::from(self.line_length()) * denominator;
+        let cycles = (line - u64::from(self.video_frac)).div_ceil(numerator);
+        self.advance(cycles as u32)
     }
 }
 

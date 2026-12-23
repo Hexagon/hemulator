@@ -72,6 +72,13 @@ impl RawSector {
         self.0[15]
     }
 
+    /// Write the sync pattern, the address and the mode.
+    pub(super) fn set_header(&mut self, msf: Msf, mode: u8) {
+        self.0[..12].copy_from_slice(&SYNC);
+        let [minute, second, frame] = msf.to_bcd();
+        self.0[12..16].copy_from_slice(&[minute, second, frame, mode]);
+    }
+
     /// Mode 2 subheader: file, channel, submode, coding info.
     pub fn subheader(&self) -> [u8; 4] {
         [self.0[16], self.0[17], self.0[18], self.0[19]]
