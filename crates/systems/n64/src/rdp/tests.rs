@@ -380,3 +380,39 @@ fn thread_count_can_change_between_batches() {
     rdp.process_commands(&mut ram, &dmem);
     assert_eq!(ram.read_u16(FB as usize + (31 * 32 + 31) * 2), 0xF801);
 }
+
+/// In 1-cycle mode COMBINED is the output of the pixel before. krom's Devo
+/// video multiplies its texture with COMBINED_ALPHA that way.
+#[test]
+fn combined_is_previous_pixel_in_1cycle_mode() {
+    let (mut r, mut ram) = rdp();
+    // RGB = (PRIMITIVE - 0) * COMBINED_ALPHA + 0, alpha = PRIMITIVE.
+    let combine = (0x3C << 56)
+        | (3 << 37)
+        | (7 << 32)
+        | (15 << 24)
+        | (7 << 6)
+        | (7 << 21)
+        | (7 << 18)
+        | (7 << 3)
+        | 3;
+    run(
+        &mut r,
+        &mut ram,
+        &[
+            set_color_image(3, 32),
+            scissor(32, 32),
+            other_modes(0, 0),
+            combine,
+            (0x3A << 56) | 0x80FF_40FF,
+            (0x36 << 56) | ((8 << 2) << 44) | ((2 << 2) << 32) | ((2 << 2) << 12) | (1 << 2),
+        ],
+    );
+    let px = |x: usize| rd32(&ram, FB as usize + (32 + x) * 4) >> 8;
+    assert_eq!(px(2), 0, "nothing before the first pixel");
+    for x in 3..8 {
+        let got = px(x);
+        assert!(got >> 8 & 0xFF >= 0xFC, "{x}: {got:06X}");
+        assert_eq!(got >> 16, 0x80, "{x}: {got:06X}");
+    }
+}
