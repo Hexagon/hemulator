@@ -275,6 +275,14 @@ impl EmulatorSystem {
                     .map_err(|e| Box::new(e) as Box<dyn std::error::Error>);
             }
         }
+        if let EmulatorSystem::Atari7800(sys) = self {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if mount_point_id == "Cartridge" && loader::is_european(&name) {
+                return sys
+                    .mount_european_cartridge(data)
+                    .map_err(|e| Box::new(e) as Box<dyn std::error::Error>);
+            }
+        }
         self.mount(mount_point_id, data)
     }
 

@@ -68,6 +68,9 @@ fn decode(addr: u16) -> Device {
     }
 }
 
+/// Size of the NTSC BIOS; the PAL one is 16 KB
+const NTSC_BIOS_SIZE: usize = 0x1000;
+
 /// Memory that MARIA can read as well
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Memory {
@@ -143,7 +146,6 @@ impl Hardware {
 
     fn power_on(mut memory: Memory, controllers: [Controller; 2], switches: Switches) -> Self {
         memory.ram.fill(0);
-        memory.bios_mapped = memory.bios.is_some();
         let mut standard = Standard::Ntsc;
         let mut pokey = None;
         if let Some(cartridge) = &mut memory.cartridge {
@@ -152,6 +154,12 @@ impl Hardware {
             let clock = standard.clock() / FAST_CYCLE as f64;
             pokey = cartridge.pokey().map(|_| Pokey::new(clock, SAMPLE_RATE));
         }
+        // The 4 KB BIOS is the NTSC one, and stops at its logo with a PAL
+        // game: PAL games start as if there were no BIOS
+        memory.bios_mapped = memory
+            .bios
+            .as_ref()
+            .is_some_and(|bios| standard == Standard::Ntsc || bios.len() != NTSC_BIOS_SIZE);
         let mut hardware = Self {
             maria: Maria::new(standard),
             riot: Mos6532::new(),
@@ -552,6 +560,21 @@ mod tests {
         b.write(0x01, 0);
         assert_eq!(b.read(0xFFFC), 0xCA);
         assert!(!b.hardware().maria_enabled());
+        b.hardware_mut().reset();
+        assert_eq!(b.read(0xFFFC), 0xB1);
+    }
+
+    #[test]
+    fn ntsc_bios_does_not_start_a_pal_game() {
+        let mut b = Atari7800Bus::new();
+        let h = b.hardware_mut();
+        h.memory.cartridge = Some(Cartridge::new_european(&[0xCA; 0x8000]).unwrap());
+        h.memory.bios = Some(vec![0xB1; 0x1000]);
+        h.reset();
+        assert_eq!(b.read(0xFFFC), 0xCA);
+        assert!(b.hardware().maria_enabled());
+        // The PAL BIOS does
+        b.hardware_mut().memory.bios = Some(vec![0xB1; 0x4000]);
         b.hardware_mut().reset();
         assert_eq!(b.read(0xFFFC), 0xB1);
     }

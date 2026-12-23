@@ -120,6 +120,14 @@ impl Atari7800System {
         self.cpu.memory.hardware().switches()
     }
 
+    /// Insert a cartridge known to be European (see
+    /// [`Cartridge::new_european`]): raw European dumps are PAL games.
+    pub fn mount_european_cartridge(&mut self, data: &[u8]) -> Result<(), Atari7800Error> {
+        self.hardware_mut().memory.cartridge = Some(Cartridge::new_european(data)?);
+        self.reset();
+        Ok(())
+    }
+
     /// Television standard, chosen by the cartridge
     pub fn standard(&self) -> Standard {
         self.cpu.memory.hardware().maria.standard()

@@ -200,12 +200,16 @@ fn load_c64(data: &[u8], path: &Path, request: Request) -> Result<Loaded, String
 /// NES 2.0 headers state the region themselves and are left alone.
 fn mark_european_nes(data: &mut [u8], name: &str) {
     let is_ines1 = data.len() > 16 && data[..4] == *b"NES\x1A" && data[7] & 0x0C != 0x08;
-    let european = ["(E)", "(Europe", "(PAL)", "(EU)"]
-        .iter()
-        .any(|tag| name.contains(tag));
-    if is_ines1 && european {
+    if is_ines1 && is_european(name) {
         data[9] |= 1;
     }
+}
+
+/// Whether a file name has a European region tag: "(E)", "(Europe)", "(PAL)"
+pub(crate) fn is_european(name: &str) -> bool {
+    ["(E)", "(Europe", "(PAL)", "(EU)"]
+        .iter()
+        .any(|tag| name.contains(tag))
 }
 
 fn text(path: &Path) -> String {

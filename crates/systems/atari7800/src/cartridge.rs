@@ -10,8 +10,11 @@
 //! Flat and SuperGame boards can have more at $4000-$7FFF: RAM, a POKEY or
 //! another ROM bank. A POKEY can also be at $0440, $0450 or $0800.
 //!
-//! `.a78` images have a 128-byte header that names the board. Raw images are
-//! judged by their size.
+//! `.a78` images have a 128-byte header that names the board and the TV
+//! standard. Raw images are judged by their size; a raw SuperGame image that
+//! writes to $4000-$7FFF gets 16 KB of RAM there from that write on (Epyx's
+//! games need it). Raw images are NTSC unless known to be European
+//! ([`Cartridge::new_european`]).
 
 use crate::maria::Standard;
 use emu_core::serde_state::blob;
@@ -91,6 +94,11 @@ pub struct Cartridge {
     ram_bank: usize,
     #[serde(with = "blob")]
     ram: Vec<u8>,
+    /// Raw image whose $4000-$7FFF was guessed (a ROM bank nobody reads):
+    /// the first write there shows the board has 16 KB of RAM instead, as
+    /// Epyx's Summer Games, Winter Games and Impossible Mission do.
+    #[serde(default)]
+    ram_if_written: bool,
 }
 
 impl Cartridge {
@@ -102,7 +110,11 @@ impl Cartridge {
                 len if len == 64 * KB => flag::ABSOLUTE,
                 _ => flag::SUPERGAME,
             };
-            return Self::build(image, kind, Standard::Ntsc);
+            let mut cart = Self::build(image, kind, Standard::Ntsc)?;
+            let banks = cart.rom.len() / BANK;
+            cart.ram_if_written =
+                cart.board == Board::SuperGame && cart.lower == Lower::Bank(banks - 2);
+            return Ok(cart);
         }
         let (header, rom) = image.split_at(HEADER_SIZE);
         let size = u32::from_be_bytes([header[49], header[50], header[51], header[52]]) as usize;
@@ -115,6 +127,16 @@ impl Cartridge {
             Standard::Ntsc
         };
         Self::build(rom, kind, standard)
+    }
+
+    /// Create a cartridge from an image known to be European. A raw image
+    /// has no header to say so and runs as PAL; a header still decides.
+    pub fn new_european(image: &[u8]) -> Result<Self, CartridgeError> {
+        let mut cart = Self::new(image)?;
+        if !has_header(image) {
+            cart.standard = Standard::Pal;
+        }
+        Ok(cart)
     }
 
     fn build(rom: &[u8], kind: u16, standard: Standard) -> Result<Self, CartridgeError> {
@@ -193,6 +215,7 @@ impl Cartridge {
             bank: 0,
             ram_bank: 0,
             ram: vec![0; ram],
+            ram_if_written: false,
         })
     }
 
@@ -209,10 +232,12 @@ impl Cartridge {
 
     /// Whether a saved cartridge can continue with this one's ROM
     pub fn fits(&self, saved: &Cartridge) -> bool {
+        // A guessed board may have found its RAM since
+        let found_ram = self.ram_if_written && saved.lower == Lower::Ram;
         self.board == saved.board
-            && self.lower == saved.lower
+            && (self.lower == saved.lower || found_ram)
             && self.pokey == saved.pokey
-            && self.ram.len() == saved.ram.len()
+            && (self.ram.len() == saved.ram.len() || found_ram && saved.ram.len() == BANK)
             && saved.bank < self.rom.len().div_ceil(BANK)
             && saved.ram_bank < 2
     }
@@ -292,6 +317,11 @@ impl Cartridge {
 
     pub fn write(&mut self, addr: u16, val: u8) {
         let a = addr as usize;
+        if self.ram_if_written && (0x4000..0x8000).contains(&a) {
+            self.ram_if_written = false;
+            self.lower = Lower::Ram;
+            self.ram = vec![0; BANK];
+        }
         if let Some(offset) = self.ram_offset(a) {
             self.ram[offset] = val;
             return;
@@ -348,6 +378,29 @@ mod tests {
 
     fn blocks(list: [u8; 6]) -> Vec<Option<u8>> {
         list.map(|b| (b != 255).then_some(b)).to_vec()
+    }
+
+    #[test]
+    fn raw_supergame_finds_ram_at_4000_when_written() {
+        // Winter Games: a raw 128 KB image that keeps data in RAM at $4000
+        let mut c = Cartridge::new(&rom(128)).unwrap();
+        assert_eq!(c.ram_size(), 0);
+        assert_eq!(c.read(0x4000), Some(12), "bank 6 until written");
+        c.write(0x4123, 0xAB);
+        assert_eq!(c.ram_size(), BANK);
+        assert_eq!(c.read(0x4123), Some(0xAB));
+        assert_eq!(c.read(0x4000), Some(0));
+        // A saved state from after the switch fits a freshly loaded cartridge
+        let fresh = Cartridge::new(&rom(128)).unwrap();
+        assert!(fresh.fits(&c));
+
+        // A header says what is there; an odd bank count is real ROM there
+        let mut c = Cartridge::new(&a78(128, flag::SUPERGAME | flag::BANK_6_4000)).unwrap();
+        c.write(0x4123, 0xAB);
+        assert_eq!((c.ram_size(), c.read(0x4123)), (0, Some(12)));
+        let mut c = Cartridge::new(&rom(144)).unwrap();
+        c.write(0x4123, 0xAB);
+        assert_eq!((c.ram_size(), c.read(0x4123)), (0, Some(0)));
     }
 
     #[test]
@@ -452,5 +505,19 @@ mod tests {
         let mut image = a78(32, 0);
         image[57] = 1;
         assert_eq!(Cartridge::new(&image).unwrap().standard(), Standard::Pal);
+    }
+
+    #[test]
+    fn european_raw_image_is_pal_unless_the_header_says_otherwise() {
+        let raw = vec![0u8; 128 * KB];
+        assert_eq!(Cartridge::new(&raw).unwrap().standard(), Standard::Ntsc);
+        let cart = Cartridge::new_european(&raw).unwrap();
+        assert_eq!(cart.standard(), Standard::Pal);
+        assert_eq!(cart.board(), Cartridge::new(&raw).unwrap().board());
+        let ntsc = a78(32, 0);
+        assert_eq!(
+            Cartridge::new_european(&ntsc).unwrap().standard(),
+            Standard::Ntsc
+        );
     }
 }
