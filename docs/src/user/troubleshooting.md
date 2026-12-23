@@ -17,6 +17,9 @@ nav_order: 7
   - Atari 5200: Raw dump (.a52, .bin) or CART image (.car) - no BIOS needed
   - Game Boy: GB/GBC format (.gb, .gbc files)
   - SMS: SMS format (.sms files)
+  - Game Gear: .gg files
+  - Mega Drive: .md, .gen or .smd files
+  - C64: disks (.d64, .g64), tapes (.t64, .tap), programs (.prg, .p00) and cartridges (.crt) - needs the KERNAL, BASIC and character ROMs
   - ColecoVision: Cartridge format (.col files)
   - GBA: .gba files
   - PS1: .cue with its .bin files, or .iso - needs a PlayStation BIOS
