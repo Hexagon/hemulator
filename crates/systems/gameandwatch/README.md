@@ -1,99 +1,70 @@
 # Game & Watch Emulation
 
-Nintendo's Game & Watch handheld series (1980–1991), based on the Sharp SM510 4-bit microcontroller family.
+Nintendo's Game & Watch handhelds (1980–1991) and compatible LCD games, built around the Sharp SM5xx microcontrollers.
 
-## Architecture
+## Current Status
 
-### SM510 CPU
+✅ Functional. 79 games are known (59 Nintendo, 20 Elektronika).
 
-The SM510 is a 4-bit microcontroller running at 32.768 kHz (watch crystal):
+- [x] SM500, SM5A, SM510, SM511 and SM512
+- [x] Buzzer and melody generator
+- [x] LCD persistence, one or two screens
+- [x] MAME ROM sets (`.zip`) and LCD-Game-Shrinker files (`.gw`)
+- [x] Save states and debugger
+- [ ] MAME artwork archives (backdrop and case)
+- [ ] Tiger, Konami and other makers from MAME sets (they work as `.gw`)
 
-- **ACC**: 4-bit accumulator
-- **C**: 1-bit carry flag
-- **PC**: 12-bit program counter (page:offset, 6-bit pages of 64 bytes)
-- **Stack**: Single-level return address stack
-- **BL**: 4-bit RAM address low register
-- **BM**: 2-bit RAM address high register (extended by SBM flag)
-- **ROM**: Up to 4 KB program memory
-- **RAM**: 128 × 4-bit nibbles (512 bits total)
-- **Divider**: 15-bit frequency divider chain from 32.768 kHz crystal
+### Verification
 
-### LCD Display
+| What | How | Result |
+|------|-----|--------|
+| SM5A, SM510, SM511, SM512 | 280 random programs, registers compared with a MAME 0.264 trace after every instruction | 12.2 million instructions, no difference |
+| Popeye (SM5A) | Trace, picture and sound compared with MAME | 313,222 instructions identical; same picture and game state after 1, 5 and 10 seconds with a key press; same pitch and length of the sounds |
+| SM500 | Shares its code with the SM5A | Not compared: no game in the table uses it |
+| Other games | | Not run with real ROMs yet |
 
-- Segment-based LCD driven from display RAM
-- Up to 16 segment lines × 4 common lines = 64 segments per group
-- 8 RAM groups × 16 columns × 4 bits = 512 individual segments
-- **With .mgw ROMs**: 320×240 artwork with per-segment composited overlays
-- **Without artwork** (raw ROMs): segments shown as a diagnostic grid
+## Structure
+
+| Module | Contents |
+|--------|----------|
+| `cpu` | The chip family. Knows nothing about handhelds: input pins come through the `Pins` trait |
+| `input` | Buttons and the key matrix |
+| `lcd` | Response time of the glass |
+| `artwork` | Background and segment images, drawing |
+| `audio` | Resampling of the buzzer pin |
+| `games` | Table of known games: chip, files, wiring |
+| `mame`, `gw` | File loaders. Both produce a `handheld::Handheld` |
+
+To add a game, add an entry to `games.rs`. No game has code of its own.
+
+### CPU
+
+All chips have a 4-bit accumulator, RAM addressed by BM and BL, a 15-bit divider that ticks at 32.768 kHz and a one second signal. The low six bits of the program counter are a shift register, so instructions that follow each other are spread over a 64-byte page. A halted chip wakes on the second signal or a key.
+
+| Chip | ROM | Stack | LCD | Sound |
+|------|-----|-------|-----|-------|
+| SM500 | 1.2 KB | 1 | shift registers | R1 pin |
+| SM5A | 1.8 KB | 1 | shift registers | R1 pin |
+| SM510 | 2.7 KB | 2 | display RAM | divider gated by R |
+| SM511, SM512 | 4 KB | 2 | display RAM | melody ROM |
 
 ### Input
 
-- **K port**: 4-bit multiplexed input (buttons depend on S output state)
-- **BA/B**: Additional single-bit inputs
-- **ACL**: All Clear (reset) button
-- Input matrix: S output selects which button row is read on K port
-- **With .mgw ROMs**: Per-game keyboard mapping extracted from ROM container
+The program drives select lines (S pins, or R2-R4 on the SM5A) and reads four K pins. BA and B are two extra pins. `Matrix` describes the wiring.
 
-### Audio
+Buttons are passed to `set_buttons` as a combination of the constants in `input::buttons`. See the [controls](../../../docs/src/user/controls.md#game--watch-input) for the default keys.
 
-- Piezo buzzer controlled by melody generator
-- Simple square-wave output when melody is enabled
+## File Formats
 
-## Supported ROM Formats
+**MAME ROM set (`.zip`)**: program, melody ROM (SM511/SM512) and one SVG per screen. Files are recognised by name or CRC-32. Segments are the SVG elements with a title such as `2.0.3` (group, segment, common).
 
-### .mgw (preferred)
+**`.gw`**: chip name, flags, ROMs, key matrix and artwork scaled to 320x240. Compressed with LZ4, ZLIB, LZMA or not at all. The background is RGB565, or a JPEG after the compressed data. The layout is described in `gw.rs`.
 
-Compressed container format from LCD-Game-Shrinker / gw-libretro. Contains:
-- CPU program ROM (1–4 KB)
-- Background image (320×240 RGB565)
-- LCD segment artwork (grayscale pixel masks, up to 256 segments)
-- Keyboard input mapping (per-game S/K matrix wiring)
-- Melody data
-
-Supports LZ4, ZLIB, and uncompressed containers. Typical file sizes: 50 KB – 2.3 MB.
-
-### Raw ROM (.gw, .gnw, .bin)
-
-Raw SM510 program ROM binary files. Typical sizes: 1–4 KB.
-Without artwork, segments are shown as a diagnostic grid. Input uses a hardcoded
-button-to-matrix mapping.
-
-## Controller Mapping
-
-| Button | Keyboard | Function |
-|--------|----------|----------|
-| Left   | ←        | Direction |
-| Right  | →        | Direction |
-| Up     | ↑        | Direction |
-| Down   | ↓        | Direction |
-| A      | Z        | Game A / Primary action |
-| B      | X        | Game B / Secondary action |
-| Time   | T        | Time display |
-| Game   | G        | Game select / Alarm |
-
-## Implementation Status
-
-- [x] SM510 CPU core (all 49 instruction types)
-- [x] RAM / ROM memory system
-- [x] .mgw container parsing (LZ4/ZLIB decompression)
-- [x] LCD artwork rendering with segment compositing
-- [x] Per-game keyboard mapping from .mgw ROMs
-- [x] Fallback LCD segment grid visualization (raw ROMs)
-- [x] Input matrix with multiplexed K port
-- [x] Frequency divider chain
-- [x] Single-level subroutine stack
-- [x] Basic melody/buzzer state
-- [x] Debugger interface
-- [ ] SM511/SM5A CPU variants (planned)
-- [ ] Accurate melody ROM playback (planned)
-- [ ] JPEG background support in .mgw (planned)
-- [ ] LCD deflicker filtering (planned)
+**`.mgw`**: archives of gw-libretro hold compiled scripts that imitate a game. They have no chip program, so they are rejected with an explanation.
 
 ## References
 
-- Sharp SM510 Technical Manual
-- MAME SM510 emulation: `src/devices/cpu/sm510/`
+- MAME: `src/devices/cpu/sm510/` and `src/mame/handheld/hh_sm510.cpp` (BSD-3-Clause)
+- Sharp data sheets for the SM500, SM5A, SM510 and SM511
 - [Game & Watch technical info](https://www.seanriddle.com/gnw.html)
-- [SM510 instruction set reference](https://tama.dev/sm510/)
-- [LCD-Game-Shrinker](https://github.com/bzhxx/LCD-Game-Shrinker) — .mgw ROM builder
-- [LCD-Game-Emulator (gw-libretro)](https://github.com/bzhxx/LCD-Game-Emulator) — Reference implementation
+- [LCD-Game-Shrinker](https://github.com/bzhxx/LCD-Game-Shrinker), which makes `.gw` files

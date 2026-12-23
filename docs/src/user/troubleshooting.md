@@ -21,6 +21,7 @@ nav_order: 7
   - GBA: .gba files
   - PS1: .cue with its .bin files, or .iso - needs a PlayStation BIOS
   - SG-1000: Cartridge format (.sg, .sc files)
+  - Game & Watch: MAME ROM set (.zip) with program and artwork, or .gw - .mgw scripts from gw-libretro do not work
   - PC/DOS: COM/EXE format (.com, .exe files)
   - CHIP-8: CH8/C8 format (.ch8, .c8 files)
 - Check that the file isn't corrupted

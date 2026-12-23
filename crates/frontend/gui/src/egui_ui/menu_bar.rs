@@ -238,7 +238,9 @@ impl MenuBar {
 
                     if ui
                         .button("Game & Watch")
-                        .on_hover_text("Nintendo Game & Watch (SM510)")
+                        .on_hover_text(
+                            "Nintendo Game & Watch and other LCD handhelds (Sharp SM5xx)",
+                        )
                         .clicked()
                     {
                         self.pending_action =

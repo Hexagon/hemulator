@@ -74,14 +74,12 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 ## Game & Watch
 
 ### Medium
-- [ ] **SM511/SM5A CPU variants**: Some .mgw ROMs use SM511 or SM5A CPUs which have different instruction sets and display mappings. Currently only SM510 is supported. — `crates/systems/gameandwatch/src/sm510.rs`
-- [ ] **JPEG background support**: .mgw files with FLAG_BACKGROUND_JPEG (bit 5) have the background as a JPEG appended after the compressed data. Currently not parsed. — `crates/systems/gameandwatch/src/mgw.rs`
-- [ ] **LZMA compression**: .mgw files compressed with LZMA are not supported (only LZ4 and ZLIB). — `crates/systems/gameandwatch/src/mgw.rs`
-- [ ] **Accurate melody ROM playback**: Melody section data from .mgw is parsed but not used for audio generation. Current buzzer is a simple square wave. — `crates/systems/gameandwatch/src/lib.rs`
+- [ ] **Test more games with real ROMs**: Only Popeye (SM5A) has been compared with MAME in full. The SM510, SM511 and SM512 are checked with generated programs, but no game for them has been run. — `crates/systems/gameandwatch/src/games.rs`
 
 ### Low
-- [ ] **LCD deflicker filtering**: .mgw flag bits 6-7 specify deflicker mode for smoother segment transitions. Not implemented. — `crates/systems/gameandwatch/src/lib.rs`
-- [ ] **Segment pixel compositing accuracy**: Current rendering uses grayscale as alpha mask. Verify this matches gw-libretro's actual rendering pipeline. — `crates/systems/gameandwatch/src/lib.rs`
+- [ ] **Case artwork**: MAME's optional artwork archives (backdrop and case) are not used; panorama and tabletop games lack their colors. — `crates/systems/gameandwatch/src/mame.rs`
+- [ ] **Other LCD handhelds**: The chips also cover Tiger, Konami and Gakken games. They need entries in the game table. — `crates/systems/gameandwatch/src/games.rs`
+- [ ] **Two special Elektronika models**: `elbaskb` (LED display) and `uchitari` (calculator keypad) are not in the game table. — `crates/systems/gameandwatch/src/games.rs`
 
 ## GBA
 
@@ -227,7 +225,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Raw joysticks without a GameController mapping**: Devices SDL does not recognise as gamepads are opened but cannot be bound (only GameController buttons/axes are bindable). — `crates/frontend/gui/src/input_mapper.rs`
 
 ### Low
-- [ ] **CHIP-8 / Game & Watch bindings**: These still read fixed keyboard layouts instead of the generic bindings. — `crates/frontend/gui/src/main.rs`
+- [ ] **CHIP-8 bindings**: It still reads a fixed keyboard layout instead of the generic bindings. — `crates/frontend/gui/src/main.rs`
 
 ## Reusable crates
 
