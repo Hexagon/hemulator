@@ -46,6 +46,7 @@ use super::{ChipType, EnhancementChip};
 use registers::{sfr, Cfgr, PixelCache, Registers, Scmr};
 use serde::{Deserialize, Serialize};
 use serde_big_array::BigArray;
+use std::cell::Cell;
 
 /// GSU chip revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +87,10 @@ pub struct SuperFx {
     irq_line: bool,
     /// Clocks the GSU may still run (negative = ran ahead).
     budget: i64,
+    /// Raised when the instruction in progress touched a bus that the SNES
+    /// CPU currently owns (SCMR.RON/RAN clear).
+    #[serde(skip)]
+    bus_denied: Cell<bool>,
 }
 
 impl SuperFx {
@@ -105,6 +110,7 @@ impl SuperFx {
             revision,
             irq_line: false,
             budget: 0,
+            bus_denied: Cell::new(false),
         };
         sfx.power();
         sfx
@@ -158,8 +164,37 @@ impl SuperFx {
         self.budget = 0;
     }
 
-    /// Run one GSU instruction.
-    fn execute(&mut self) {
+    /// Run one GSU instruction. Returns false when the instruction needed a
+    /// bus that the SNES CPU owns: the GSU is then left exactly as it was
+    /// before the instruction, to retry once the bus is handed back.
+    fn execute(&mut self) -> bool {
+        // With both buses granted no access can be refused, so the state
+        // only has to be kept for a rewind while one is withheld.
+        let rewind = (!self.regs.scmr.ron || !self.regs.scmr.ran).then(|| {
+            (
+                self.regs.clone(),
+                self.pixelcache,
+                self.cache,
+                self.cache_valid,
+                self.irq_line,
+            )
+        });
+        self.bus_denied.set(false);
+        self.execute_instruction();
+        if !self.bus_denied.get() {
+            return true;
+        }
+        if let Some((regs, pixelcache, cache, cache_valid, irq_line)) = rewind {
+            self.regs = regs;
+            self.pixelcache = pixelcache;
+            self.cache = cache;
+            self.cache_valid = cache_valid;
+            self.irq_line = irq_line;
+        }
+        false
+    }
+
+    fn execute_instruction(&mut self) {
         let opcode = self.peekpipe();
         self.instruction(opcode);
         if self.regs.r14_modified {
@@ -185,7 +220,11 @@ impl SuperFx {
                 self.budget = 0;
                 break;
             }
-            self.execute();
+            if !self.execute() {
+                // Waiting for the bus: the time passes without progress
+                self.budget = 0;
+                break;
+            }
         }
     }
 

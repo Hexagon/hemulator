@@ -176,6 +176,8 @@ pub struct SnesBus {
 
     /// IRQ flag (set when H/V timer matches)
     irq_flag: Cell<bool>,
+    /// Beam position (scanline * 340 + dot) at the last H/V timer check.
+    hv_irq_last_pos: Cell<u32>,
 
     /// H/V timer IRQ enable mode from $4200 bits 4-5
     /// 00 = disabled, 01 = H only, 10 = V only, 11 = HV
@@ -278,6 +280,7 @@ impl SnesBus {
             htime: 0,
             vtime: 0,
             irq_flag: Cell::new(false),
+            hv_irq_last_pos: Cell::new(u32::MAX),
             hv_irq_mode: 0,
             memsel: 0,
 
@@ -489,6 +492,11 @@ impl SnesBus {
         }
 
         self.auto_joypad_latch = self.controller_state;
+        // The automatic read latches the pads and clocks out all 16 bits, so
+        // a manual read of $4016/$4017 afterwards sees the bits that follow.
+        for shift in &self.controller_shift {
+            shift.set(0xFFFF);
+        }
         // Auto-joypad read takes ~4224 master cycles
         self.auto_joypad_busy_cycles = 4224;
     }
@@ -606,37 +614,41 @@ impl SnesBus {
         self.last_cached_cycle.set(self.frame_cycle);
     }
 
-    /// Check if H/V timer IRQ should trigger
+    /// Check whether the H/V timer reached its target since the last check.
     ///
     /// Hardware behavior (https://sneslab.net/wiki/H/V_Count_Timer):
     /// - Mode 00 (hv_irq_mode=0): Timer off, never triggers
     /// - Mode 01 (hv_irq_mode=1): H-IRQ only - triggers every scanline at H = HTIME
-    /// - Mode 10 (hv_irq_mode=2): V-IRQ only - triggers at V = VTIME, H ≈ dot 2-4
+    /// - Mode 10 (hv_irq_mode=2): V-IRQ only - triggers at V = VTIME, H ≈ dot 2
     /// - Mode 11 (hv_irq_mode=3): HV-IRQ - triggers at V=VTIME and H=HTIME
     ///
-    /// `h_dot` is the current dot position (0-339) within the scanline.
-    /// Returns true if IRQ should be triggered.
+    /// `h_dot` is the current dot position (0-339) within the scanline. The
+    /// caller samples the beam position once per CPU instruction (or DMA
+    /// burst), which advances it by several dots, so the target matches when
+    /// it lies anywhere in the span covered since the previous call, not only
+    /// on the exact dot. Returns true if the IRQ should be raised.
     /// Only fires when TIMEUP ($4211 bit 7) is not already set, preventing
     /// duplicate IRQ triggers for the same timer event.
     pub fn check_hv_timer_irq(&self, scanline: u32, h_dot: u32) -> bool {
-        // Don't re-trigger if TIMEUP flag is already set (prevents duplicate IRQs)
-        if self.irq_flag.get() {
+        const DOTS_PER_LINE: u32 = 340;
+        let now = scanline * DOTS_PER_LINE + h_dot;
+        let previous = self.hv_irq_last_pos.replace(now);
+        if self.irq_flag.get() || previous == now {
             return false;
         }
+        // Span (previous, now]; a new frame starts over from dot 0.
+        let start = if previous < now { previous + 1 } else { 0 };
+        let reached = |target: u32| (start..=now).contains(&target);
+        let htime = self.htime as u32;
+        let vtime = self.vtime as u32;
         match self.hv_irq_mode {
-            0 => false, // Timer off
             1 => {
-                // H-timer only: trigger every scanline when dot matches HTIME
-                h_dot as u16 == self.htime
+                htime < DOTS_PER_LINE
+                    && (start / DOTS_PER_LINE..=scanline)
+                        .any(|line| reached(line * DOTS_PER_LINE + htime))
             }
-            2 => {
-                // V-timer only: trigger on specific scanline at ~dot 2-4
-                scanline as u16 == self.vtime && (2..5).contains(&h_dot)
-            }
-            3 => {
-                // HV-timer: trigger on specific scanline AND dot position
-                scanline as u16 == self.vtime && h_dot as u16 == self.htime
-            }
+            2 => reached(vtime * DOTS_PER_LINE + 2),
+            3 => htime < DOTS_PER_LINE && reached(vtime * DOTS_PER_LINE + htime),
             _ => false,
         }
     }
@@ -691,6 +703,12 @@ impl SnesBus {
         self.cartridge.as_ref().is_some_and(|cart| cart.chip_irq())
     }
 
+    /// Level of the CPU's /IRQ input: the H/V timer flag (TIMEUP, held until
+    /// $4211 is read or the timer is disabled) or a cartridge chip's IRQ.
+    pub fn irq_line(&self) -> bool {
+        self.irq_flag.get() || self.cartridge_irq()
+    }
+
     pub fn get_chip_type(&self) -> String {
         if let Some(ref cart) = self.cartridge {
             cart.chip_type().name().to_string()
@@ -742,6 +760,29 @@ impl SnesBus {
     ///   - 01: Fixed (no change)
     ///   - 10/11: Decrement A-bus address after each byte
     pub fn do_dma(&mut self, channels: u8) -> u32 {
+        // The transfer's own bus accesses are timed by the DMA (8 master
+        // cycles per byte, returned below), not by the CPU instruction that
+        // started it.
+        let cpu_access_timing = self.save_access_timing();
+        let cycles = self.do_dma_transfer(channels);
+        self.restore_access_timing(cpu_access_timing);
+        cycles
+    }
+
+    /// CPU bus-access timing accumulated for the instruction in progress.
+    fn save_access_timing(&self) -> (u32, u32) {
+        (
+            self.master_cycles_accumulated.get(),
+            self.bus_access_count.get(),
+        )
+    }
+
+    fn restore_access_timing(&self, saved: (u32, u32)) {
+        self.master_cycles_accumulated.set(saved.0);
+        self.bus_access_count.set(saved.1);
+    }
+
+    fn do_dma_transfer(&mut self, channels: u8) -> u32 {
         let mut cycles = 0u32;
 
         // Process each enabled channel
@@ -774,9 +815,21 @@ impl SnesBus {
                     increment_mode
                 )
             });
-
             // 8 cycles overhead per channel
             cycles += 8;
+
+            // HDMA takes its channel over: a general-purpose transfer on a
+            // channel that is also enabled for HDMA ends at the next HDMA
+            // event (the per-line transfer, or the setup at the top of the
+            // frame), leaving the rest of its byte count untransferred.
+            let mut remaining = 0;
+            if (self.hdma_enable & (1 << ch)) != 0 {
+                let allowed = (self.cycles_until_hdma_event(cycles) / 8) as usize;
+                if size > allowed {
+                    remaining = size - allowed;
+                    size = allowed;
+                }
+            }
 
             // Pre-compute transfer parameters outside the loop for performance
             let bytes_per_transfer = match transfer_mode {
@@ -840,9 +893,41 @@ impl SnesBus {
                     cycles += 8; // 8 master cycles per byte
                 }
             }
+
+            // The channel's registers count along with the transfer: the
+            // A-bus address ends just past the last byte and the byte
+            // counter at zero, so a game can continue from there by only
+            // reloading the counter.
+            self.dma_channels[ch].a_addr = a_addr;
+            self.dma_channels[ch].size = remaining as u16;
         }
 
         cycles
+    }
+
+    /// Master cycles from `elapsed` cycles past the current frame position
+    /// until HDMA next services its channels: at the start of horizontal
+    /// blanking on scanlines 0-224 and at the top of the following frame.
+    fn cycles_until_hdma_event(&self, elapsed: u32) -> u32 {
+        const HDMA_LINES: u32 = 225;
+        const LINES_PER_FRAME: u32 = 262;
+        let line_len = Self::MASTER_CYCLES_PER_SCANLINE;
+        let hblank_start = line_len - Self::HBLANK_MASTER_CYCLES;
+        let frame_len = LINES_PER_FRAME * line_len;
+        let now = self.frame_cycle + elapsed;
+        if now >= frame_len {
+            // The transfer has run past the top of the frame already
+            return 0;
+        }
+        let line = now / line_len;
+        let in_line = now % line_len;
+        if line < HDMA_LINES && in_line < hblank_start {
+            hblank_start - in_line
+        } else if line + 1 < HDMA_LINES {
+            line_len - in_line + hblank_start
+        } else {
+            frame_len - now
+        }
     }
 
     /// Initialize HDMA channels at start of frame (V=0, H≈6)
@@ -910,6 +995,15 @@ impl SnesBus {
     ///
     /// Maximum: 466 master cycles per scanline (all 8 channels active with indirect addressing)
     pub fn do_hdma(&mut self) -> u32 {
+        // HDMA accesses are timed by the returned cycle count, not charged
+        // to the next CPU instruction.
+        let cpu_access_timing = self.save_access_timing();
+        let cycles = self.do_hdma_transfer();
+        self.restore_access_timing(cpu_access_timing);
+        cycles
+    }
+
+    fn do_hdma_transfer(&mut self) -> u32 {
         let mut cycles = 0u32;
 
         for ch in 0..8 {
@@ -1250,9 +1344,11 @@ impl Memory65c816 for SnesBus {
                             ((self.controller_state[0] >> 15) & 1) as u8
                         } else {
                             // Shift out the latched state, MSB first
+                            // A connected pad shifts in 1s behind its 16 bits;
+                            // games read the 17th bit to detect a controller.
                             let cur = self.controller_shift[0].get();
                             let bit = ((cur >> 15) & 1) as u8;
-                            self.controller_shift[0].set(cur << 1);
+                            self.controller_shift[0].set((cur << 1) | 1);
                             bit
                         };
                         self.open_bus.set(v);
@@ -1266,9 +1362,11 @@ impl Memory65c816 for SnesBus {
                         let v = if self.controller_strobe {
                             ((self.controller_state[1] >> 15) & 1) as u8
                         } else {
+                            // A connected pad shifts in 1s behind its 16 bits;
+                            // games read the 17th bit to detect a controller.
                             let cur = self.controller_shift[1].get();
                             let bit = ((cur >> 15) & 1) as u8;
-                            self.controller_shift[1].set(cur << 1);
+                            self.controller_shift[1].set((cur << 1) | 1);
                             bit
                         };
                         self.open_bus.set(v);
@@ -1645,6 +1743,10 @@ impl Memory65c816 for SnesBus {
                                 format!("SNES Bus: H/V timer IRQ mode = {}", mode_str)
                             });
                         }
+                        // Disabling the timer releases the IRQ line (TIMEUP).
+                        if self.hv_irq_mode == 0 {
+                            self.irq_flag.set(false);
+                        }
 
                         if old_nmi_enable != self.ppu.nmi_enable {
                             log(LogCategory::Interrupts, LogLevel::Debug, || {
@@ -1908,6 +2010,48 @@ mod tests {
         }
 
         assert_eq!(bits_read, 0x0080); // Should match the A button state
+    }
+
+    #[test]
+    fn test_controller_reads_ones_after_sixteen_bits() {
+        let mut bus = SnesBus::new();
+        bus.set_controller(0, 0x0000);
+        bus.write(0x4016, 1);
+        bus.write(0x4016, 0);
+        for _ in 0..16 {
+            assert_eq!(bus.read(0x4016) & 1, 0);
+        }
+        // Games detect a connected pad by the 17th bit reading 1
+        assert_eq!(bus.read(0x4016) & 1, 1);
+        assert_eq!(bus.read(0x4016) & 1, 1);
+    }
+
+    #[test]
+    fn test_hv_timer_matches_within_sampled_span() {
+        let mut bus = SnesBus::new();
+        bus.write(0x4207, 100); // HTIME = 100
+        bus.write(0x4208, 0);
+        bus.write(0x4209, 10); // VTIME = 10
+        bus.write(0x420A, 0);
+        bus.write(0x4200, 0x30); // H+V timer
+
+        // The beam is sampled every few dots: the target is hit when it
+        // lies between two samples, and only once.
+        assert!(!bus.check_hv_timer_irq(10, 95));
+        assert!(bus.check_hv_timer_irq(10, 103));
+        assert!(!bus.check_hv_timer_irq(10, 110));
+
+        // TIMEUP holds the IRQ line until $4211 is read
+        bus.trigger_hv_irq();
+        assert!(bus.irq_line());
+        assert!(bus.irq_line());
+        assert_eq!(bus.read(0x4211) & 0x80, 0x80);
+        assert!(!bus.irq_line());
+
+        // Disabling the timer releases the line as well
+        bus.trigger_hv_irq();
+        bus.write(0x4200, 0x00);
+        assert!(!bus.irq_line());
     }
 
     #[test]
@@ -2239,6 +2383,62 @@ mod tests {
 
         // Verify timing: 8 cycles overhead + 2 bytes * 8 cycles = 24 cycles
         assert_eq!(cycles, 24, "Mode 2 should transfer 2 bytes");
+    }
+
+    #[test]
+    fn test_dma_registers_count_with_transfer() {
+        let mut bus = SnesBus::new();
+        bus.write(0x4300, 0x00); // Mode 0, increment
+        bus.write(0x4301, 0x80); // B-bus: $2180 (WRAM data port)
+        bus.write(0x4302, 0x00); // A-bus: $7E1000
+        bus.write(0x4303, 0x10);
+        bus.write(0x4304, 0x7E);
+        bus.write(0x4305, 0x10); // Size: 16 bytes
+        bus.write(0x4306, 0x00);
+        bus.do_dma(0x01);
+
+        // The address has moved past the data and the counter reads zero
+        assert_eq!(bus.read(0x4302), 0x10);
+        assert_eq!(bus.read(0x4303), 0x10);
+        assert_eq!(bus.read(0x4305), 0x00);
+        assert_eq!(bus.read(0x4306), 0x00);
+    }
+
+    #[test]
+    fn test_dma_on_hdma_channel_ends_at_hdma_event() {
+        let mut bus = SnesBus::new();
+        for ch in 0..2u32 {
+            let base = 0x4300 + ch * 0x10;
+            bus.write(base, 0x00); // Mode 0, increment
+            bus.write(base + 1, 0x80); // B-bus: $2180
+            bus.write(base + 2, 0x00); // A-bus: $7E1000
+            bus.write(base + 3, 0x10);
+            bus.write(base + 4, 0x7E);
+            bus.write(base + 5, 0x00); // Size: $200 bytes
+            bus.write(base + 6, 0x02);
+        }
+        bus.write(0x420C, 0x02); // Channel 1 is an HDMA channel
+
+        // At the top of line 0 the next HDMA transfer is 1096 master cycles
+        // away: after the 8-cycle channel overhead, 136 bytes fit.
+        bus.frame_cycle = 0;
+        let cycles = bus.do_dma(0x02);
+        assert_eq!(cycles, 8 + 136 * 8);
+        assert_eq!(bus.read(0x4312), 136);
+        assert_eq!(bus.read(0x4315), ((0x200 - 136) & 0xFF) as u8);
+        assert_eq!(bus.read(0x4316), 0x01);
+
+        // An ordinary channel is not cut short, even late in vblank; the
+        // HDMA channel queued behind it has lost its turn by the time the
+        // frame wraps.
+        bus.write(0x4315, 0x00);
+        bus.write(0x4316, 0x02);
+        bus.frame_cycle = 261 * 1364;
+        let cycles = bus.do_dma(0x03);
+        assert_eq!(cycles, 8 + 0x200 * 8 + 8);
+        assert_eq!(bus.read(0x4305), 0x00);
+        assert_eq!(bus.read(0x4306), 0x00);
+        assert_eq!(bus.read(0x4316), 0x02);
     }
 
     #[test]
