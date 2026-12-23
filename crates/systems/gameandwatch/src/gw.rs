@@ -114,8 +114,10 @@ fn read_u32(data: &[u8], offset: usize) -> Result<u32, LoadError> {
 }
 
 fn read_u16s(data: &[u8]) -> Vec<usize> {
-    data.chunks_exact(2)
-        .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
+    data.as_chunks()
+        .0
+        .iter()
+        .map(|b| usize::from(u16::from_le_bytes(*b)))
         .collect()
 }
 
@@ -156,8 +158,10 @@ pub fn load(file: &[u8]) -> Result<Handheld, LoadError> {
     };
     let pixels = unpack_pixels(section(1)?, flags);
     let first: Vec<usize> = section(2)?
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        .as_chunks()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b) as usize)
         .collect();
     let [x, y, height, width] = [
         read_u16s(section(3)?),
@@ -335,9 +339,11 @@ fn sound(model: Model, wiring: u32) -> (BuzzerSource, Piezo) {
 /// lines, then the BA and B pins.
 fn matrix(data: &[u8]) -> Matrix {
     let mut rows: Vec<[Key; 4]> = data
-        .chunks_exact(4)
+        .as_chunks()
+        .0
+        .iter()
         .take(8)
-        .map(|row| std::array::from_fn(|k| key(buttons(row[k]))))
+        .map(|row: &[u8; 4]| row.map(|mask| key(buttons(mask))))
         .collect();
     while rows.last() == Some(&[NC; 4]) {
         rows.pop();
