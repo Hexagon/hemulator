@@ -96,6 +96,9 @@ pub struct N64System {
     controller_pak_tag: Option<String>,
     /// The frontend mounted a file for the cartridge's save storage.
     has_save_file: bool,
+    /// Fast-forward idle loops (`HEMU_N64_IDLE_SKIP=0` turns it off, to
+    /// check that skipping changes nothing).
+    idle_skip: bool,
 }
 
 // Re-export controller types for convenience
@@ -125,6 +128,7 @@ impl N64System {
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
             controller_pak_tag: None,
             has_save_file: false,
+            idle_skip: std::env::var("HEMU_N64_IDLE_SKIP").map_or(true, |v| v.trim() != "0"),
         }
     }
 
@@ -487,7 +491,7 @@ impl System for N64System {
                         let cpu_state = self.get_cpu_state();
                         self.instruction_tracer.trace(instruction, cpu_state);
                     }
-                } else if self.cpu.cpu.in_idle_loop() {
+                } else if self.idle_skip && self.cpu.cpu.in_idle_loop() {
                     // libultra idle loop (`b .`): fast-forward it in small
                     // chunks, keeping the RCP in step, until an interrupt is
                     // due or the scanline ends.

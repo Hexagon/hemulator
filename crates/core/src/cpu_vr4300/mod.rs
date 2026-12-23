@@ -432,8 +432,10 @@ impl<B: Vr4300Bus> Vr4300<B> {
         elapsed as u32
     }
 
-    /// True when the CPU sits at the top of a `b .` (0x1000FFFF) loop with a
-    /// NOP delay slot in RDRAM via KSEG0/KSEG1 (libultra's idle thread).
+    /// True when the CPU sits at the top of a `b .` (0x1000FFFF) or `j .`
+    /// loop with a NOP delay slot in RDRAM, via KSEG0/KSEG1 or a cached
+    /// TLB-mapped page (libultra's idle thread; games such as South Park
+    /// run theirs mapped, as a jump).
     /// Such a loop has no side effects, so the caller may fast-forward it
     /// with [`Self::skip_idle`] until an interrupt is due. The loop is
     /// recognised once it has run one iteration (see [`Self::just_looped_back`]).
@@ -457,14 +459,25 @@ impl<B: Vr4300Bus> Vr4300<B> {
         if self.next_in_delay || self.next_pc != self.pc.wrapping_add(4) {
             return false;
         }
-        if !(0xFFFF_FFFF_8000_0000..=0xFFFF_FFFF_BFFF_FFF8).contains(&self.pc) {
+        let pc = self.pc;
+        let paddr = if (0xFFFF_FFFF_8000_0000..=0xFFFF_FFFF_BFFF_FFF8).contains(&pc) {
+            pc as u32 & 0x1FFF_FFFF
+        } else if self.mode == Mode::Kernel && pc & 0xFFF <= 0xFF8 {
+            // Both instructions in one cached page: fetches hit the cache.
+            match self.mapped_code(pc) {
+                Some(paddr) => paddr,
+                None => return false,
+            }
+        } else {
             return false;
-        }
-        let paddr = self.pc as u32 & 0x1FFF_FFFF;
+        };
         if paddr >= 0x0080_0000 || self.reverse_endian {
             return false;
         }
-        self.bus.read_u32(paddr) == 0x1000_FFFF && self.bus.read_u32(paddr + 4) == 0
+        let w = self.bus.read_u32(paddr);
+        let jump_self = w >> 26 == 2
+            && (pc.wrapping_add(4) & !0x0FFF_FFFF) | (((w & 0x03FF_FFFF) as u64) << 2) == pc;
+        (w == 0x1000_FFFF || jump_self) && self.bus.read_u32(paddr + 4) == 0
     }
 
     /// Fast-forward an idle loop by `pclocks` pipeline clocks (one

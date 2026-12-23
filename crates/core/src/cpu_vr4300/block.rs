@@ -1,8 +1,11 @@
-//! Block engine: runs straight-line runs of cached KSEG0 code without the
+//! Block engine: runs straight-line runs of cached code without the
 //! per-instruction overhead of [`Vr4300::step`].
 //!
 //! A block is a run of up to [`MAX_WORDS`] instruction words read from the
-//! instruction cache, starting at a kernel-mode KSEG0 address. It ends after
+//! instruction cache, starting at a kernel-mode KSEG0 address or at a
+//! TLB-mapped address in a cached page (many games run their code mapped).
+//! A mapped block is translated once on entry, checked against the physical
+//! address it was built from, and stays within one 4 KB page. It ends after
 //! the delay slot of the first branch or jump, after any COP0 or CACHE
 //! instruction (they can change the mode, the caches or the interrupt
 //! state), or where the next cache line is not resident.
@@ -50,6 +53,9 @@ const TABLE_BITS: u32 = 14;
 pub(crate) struct Block {
     /// Low 32 bits of the start address (0: empty slot).
     key: u32,
+    /// Physical address of the first word. TLB-mapped code is checked
+    /// against it on entry, so a changed mapping rebuilds the block.
+    phys: u32,
     len: u8,
     nlines: u8,
     /// Times run since it was built (compiled once it gets hot).
@@ -68,6 +74,7 @@ pub(crate) struct Block {
 impl Block {
     const EMPTY: Block = Block {
         key: 0,
+        phys: 0,
         len: 0,
         nlines: 0,
         #[cfg(vr4300_jit)]
@@ -274,20 +281,50 @@ impl<B: Vr4300Bus> Vr4300<B> {
             return None;
         }
         let pc = self.pc;
-        if !(0xFFFF_FFFF_8000_0000..=0xFFFF_FFFF_9FFF_FFFC).contains(&pc)
-            || pc & 3 != 0
-            || !self.kseg0_cached()
-        {
+        if pc & 3 != 0 || self.reverse_endian {
             return None;
         }
+        let paddr = if (0xFFFF_FFFF_8000_0000..=0xFFFF_FFFF_9FFF_FFFC).contains(&pc) {
+            if !self.kseg0_cached() {
+                return None;
+            }
+            pc as u32 & 0x1FFF_FFFF
+        } else {
+            self.mapped_code(pc)?
+        };
         debug_assert_eq!(self.next_pc, pc.wrapping_add(4));
         let key = pc as u32;
+        if key == 0 {
+            return None;
+        }
         let slot = Blocks::slot(key);
         let b = &self.blocks.table[slot];
-        if b.key != key || !b.valid(&self.icache) {
-            self.build_block(pc, slot)?;
+        if b.key != key || b.phys != paddr || !b.valid(&self.icache) {
+            self.build_block(pc, paddr, slot)?;
         }
         Some(slot)
+    }
+
+    /// Physical address of TLB-mapped code at `pc` (kernel mode, 32-bit
+    /// addressing) in a cached page, as instruction fetch would translate
+    /// it; `None` for anything else (unmapped, uncached, a TLB miss: the
+    /// interpreter takes those, with their exceptions).
+    #[inline]
+    pub(super) fn mapped_code(&mut self, pc: u64) -> Option<u32> {
+        if self.addr64 || pc as i32 as i64 as u64 != pc {
+            return None;
+        }
+        if (0x8000_0000..=0xBFFF_FFFF).contains(&(pc as u32)) {
+            return None;
+        }
+        match self.tlb.lookup_mut(pc, self.cop0.entryhi as u8) {
+            super::tlb::Lookup::Hit {
+                paddr,
+                cached: true,
+                ..
+            } => Some(paddr),
+            _ => None,
+        }
     }
 
     /// Run the block in `slot` until `end` and bring Random, Count and the
@@ -470,20 +507,26 @@ impl<B: Vr4300Bus> Vr4300<B> {
         self.advance_count(pclocks);
     }
 
-    /// Translate the block at `pc` (KSEG0, kernel mode) from the
-    /// instruction cache into `slot`. `None` when its first line is not
-    /// resident.
-    fn build_block(&mut self, pc: u64, slot: usize) -> Option<()> {
+    /// Translate the block at `pc` (kernel mode: KSEG0, or TLB-mapped at
+    /// physical address `phys`) from the instruction cache into `slot`.
+    /// `None` when its first line is not resident.
+    fn build_block(&mut self, pc: u64, phys: u32, slot: usize) -> Option<()> {
         let mut b = Block::EMPTY;
         let mut words = [0u32; MAX_WORDS];
         let mut addr = pc;
         let mut delay_slot = false;
         let mut continues = false;
+        let kseg0 = (0xFFFF_FFFF_8000_0000..=0xFFFF_FFFF_9FFF_FFFF).contains(&pc);
         while (b.len as usize) < MAX_WORDS {
-            if addr > 0xFFFF_FFFF_9FFF_FFFC {
+            if kseg0 && addr > 0xFFFF_FFFF_9FFF_FFFC {
                 break;
             }
-            let paddr = addr as u32 & 0x1FFF_FFFF;
+            // Mapped code stays within its (smallest, 4 KB) page, where the
+            // physical addresses follow the virtual ones.
+            if !kseg0 && addr != pc && addr & 0xFFF == 0 {
+                break;
+            }
+            let paddr = phys.wrapping_add(addr.wrapping_sub(pc) as u32);
             let idx = ICache::index(addr);
             let line = &self.icache.lines[idx];
             if !line.hit(paddr) {
@@ -513,13 +556,15 @@ impl<B: Vr4300Bus> Vr4300<B> {
             return None;
         }
         b.key = pc as u32;
+        b.phys = phys;
         let old = &mut self.blocks.table[slot];
         if old.key == b.key
             && old.len == b.len
             && self.blocks.words[slot][..b.len as usize] == words[..b.len as usize]
         {
-            // Same code refilled into the cache: keep what was learned
-            // about the block (and its native code).
+            // Same code refilled into the cache (or mapped elsewhere): keep
+            // what was learned about the block (and its native code).
+            old.phys = b.phys;
             old.nlines = b.nlines;
             old.line_idx = b.line_idx;
             old.line_stamp = b.line_stamp;
