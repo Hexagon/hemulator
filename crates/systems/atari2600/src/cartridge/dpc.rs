@@ -8,16 +8,13 @@
 //! Reads are at $1000-$103F, writes at $1040-$107F: bits 3-5 select the
 //! function, bits 0-2 the fetcher.
 
+use super::harmony::Oscillator;
 use serde::{Deserialize, Serialize};
 
 /// Offset of the display data in the image, and size of image without the
 /// table of random numbers that some dumps add
 pub const DISPLAY_DATA: usize = 0x2000;
 pub const IMAGE_SIZE: usize = 0x2800;
-
-/// The oscillator is an RC circuit of about 20 kHz
-const OSCILLATOR: u32 = 20_000;
-const CPU_CLOCK: u32 = 1_193_182;
 
 /// Volume for the combinations of the three music voices
 const MUSIC_LEVELS: [u8; 8] = [0, 4, 5, 9, 6, 10, 11, 15];
@@ -61,7 +58,8 @@ impl Fetcher {
 pub struct Dpc {
     fetchers: [Fetcher; 8],
     random: u8,
-    oscillator: u32,
+    /// An RC circuit of about 20 kHz
+    oscillator: Oscillator,
 }
 
 impl Dpc {
@@ -71,9 +69,7 @@ impl Dpc {
 
     /// One CPU cycle
     pub fn tick(&mut self) {
-        self.oscillator += OSCILLATOR;
-        if self.oscillator >= CPU_CLOCK {
-            self.oscillator -= CPU_CLOCK;
+        if self.oscillator.tick() {
             for fetcher in self.fetchers[5..].iter_mut().filter(|f| f.music) {
                 fetcher.clock_music();
             }
@@ -160,6 +156,7 @@ impl Dpc {
 mod tests {
     use super::*;
 
+    const CPU_CLOCK: u32 = 1_193_182;
     const READ: u8 = 1 << 3;
     const READ_MASKED: u8 = 2 << 3;
     const TOP: u8 = 0x40;

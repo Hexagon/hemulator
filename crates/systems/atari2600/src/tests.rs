@@ -270,6 +270,107 @@ fn keypad_can_be_chosen() {
     assert_eq!(ram(&s) & 0x80, 0x80);
 }
 
+/// Bytes of RAM from $80
+fn ram<const N: usize>(s: &Atari2600System) -> [u8; N] {
+    let ram = s.debugger().unwrap().read_memory(0x80, N).unwrap();
+    ram.try_into().unwrap()
+}
+
+#[test]
+fn light_gun_is_recognized_and_sees_its_target() {
+    // Count in $80 how often the light comes
+    let mut code = frame_program(262);
+    let gun = [
+        0xA2, 0x00, // LDX #0
+        0x24, 0x0C, 0x10, 0x08, 0x24, 0x0C, 0x10, 0x04, // BIT INPT4, BPL seen
+        0x24, 0x0C, 0x10, 0x00, 0x24, 0x0C, 0x10, 0x00, //
+        0xA5, 0x0C, 0x30, 0xFC, // LDA INPT4, BMI
+        0xE6, 0x80, // INC $80
+        0x4C, 0x02, 0xF1,
+    ];
+    code[0x100..][..gun.len()].copy_from_slice(&gun);
+    code[0xFFC..0xFFE].copy_from_slice(&[0x00, 0xF1]);
+    let mut s = system(&code);
+    assert_eq!(s.controller_kind(0), ControllerKind::LightGun);
+    assert_eq!(s.controller_kind(1), ControllerKind::Joystick);
+    run(&mut s, 5);
+    assert_eq!(ram(&s), [0]);
+    let aim = Some([0.5, 0.5]);
+    s.set_controller(
+        0,
+        Controller {
+            aim,
+            ..Default::default()
+        },
+    );
+    run(&mut s, 5);
+    assert_ne!(ram(&s), [0]);
+}
+
+#[test]
+fn trackball_steps_reach_the_program() {
+    // Count in $80 how often the horizontal line changes, keep the port in $81
+    let mut s = system(&program(&[
+        0xAD, 0x80, 0x02, 0x85, 0x82, // LDA SWCHA, STA $82
+        0x45, 0x81, 0x29, 0x20, 0xF0, 0xF5, // EOR $81, AND #$20, BEQ
+        0xE6, 0x80, 0xA5, 0x82, 0x85, 0x81, // INC $80, LDA $82, STA $81
+        0x4C, 0x00, 0xF0,
+    ]));
+    s.choose_controller(0, Some(ControllerKind::TrakBall));
+    run(&mut s, 2);
+    let [before] = ram(&s);
+    let mut c = Controller::default();
+    for (steps, direction) in [(30.0, 0x10), (-12.0, 0x00)] {
+        c.roll([steps, 0.0]);
+        s.set_controller(0, c);
+        run(&mut s, 3);
+        let [_, port] = ram(&s);
+        assert_eq!(port & 0x10, direction);
+    }
+    assert_eq!(ram(&s), [before + 42]);
+}
+
+/// A DPC+ image that plays a square wave of 100 Hz and counts its edges in
+/// $80, one look per line
+fn dpc_plus_music() -> Vec<u8> {
+    let mut rom = vec![0; 0x8000];
+    rom[0x100..0x108].copy_from_slice(b"DPC+DPC+");
+    let bank = &mut rom[0x5C00..0x6C00];
+    let code = [
+        0xA9, 0x01, 0x8D, 0x5D, 0xF0, 0x8D, 0x75, 0xF0, // waveform 1, note 1
+        0x85, 0x02, 0xAD, 0x05, 0xF0, // STA WSYNC, LDA amplitude
+        0xC5, 0x81, 0xF0, 0xF7, 0x85, 0x81, 0xE6, 0x80, // CMP, BEQ, STA $81, INC $80
+        0x4C, 0x88, 0xF0,
+    ];
+    bank[0x80..][..code.len()].copy_from_slice(&code);
+    bank[0xFFC..].copy_from_slice(&[0x80, 0xF0, 0x80, 0xF0]);
+    rom[0x6C00 + 48..][..16].fill(5);
+    rom[0x7C00 + 4..][..4].copy_from_slice(&(u32::MAX / 200).to_le_bytes());
+    rom
+}
+
+#[test]
+fn cartridge_oscillator_runs_while_wsync_stops_the_cpu() {
+    let mut s = system(&dpc_plus_music());
+    assert_eq!(s.debug_info().cartridge.unwrap().scheme, "DPC+");
+    while s.get_total_cycles() < 1_193_182 {
+        s.cpu.step();
+    }
+    let [edges] = ram(&s);
+    assert!((198..=202).contains(&edges), "{edges}");
+}
+
+#[test]
+fn save_states_hold_the_cartridge_hardware() {
+    let mut a = system(&dpc_plus_music());
+    run(&mut a, 7);
+    let mut b = system(&dpc_plus_music());
+    b.load_state(&a.save_state()).unwrap();
+    run(&mut a, 20);
+    run(&mut b, 20);
+    assert_eq!(a.save_state(), b.save_state());
+}
+
 #[test]
 fn save_states_continue_identically() {
     let mut a = system(test_rom!("game_test"));

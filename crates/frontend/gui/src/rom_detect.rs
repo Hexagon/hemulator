@@ -191,6 +191,9 @@ pub fn detect_rom_type_with_extension(
                 if ext_lower == "iso" && data.len() >= 32 * 1024 {
                     return Ok(SystemType::PC);
                 }
+                if emu_atari2600::cartridge::has_signature(data) {
+                    return Ok(SystemType::Atari2600);
+                }
                 if is_atari_5200_rom(data) {
                     return Ok(SystemType::Atari5200);
                 }
@@ -356,6 +359,11 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
                 return Ok(SystemType::SMS);
             }
         }
+    }
+
+    // Some Atari 2600 cartridges have a driver with a name
+    if emu_atari2600::cartridge::has_signature(data) {
+        return Ok(SystemType::Atari2600);
     }
 
     // Check for Atari 5200 (before SNES and Atari 2600, which go by size alone)
@@ -694,6 +702,19 @@ mod tests {
             detect_rom_type_with_extension(&large, Some("bin"), preferred).unwrap(),
             SystemType::Atari2600
         );
+    }
+
+    #[test]
+    fn atari_2600_cartridges_with_a_driver() {
+        let mut data = vec![0xEA; 0x20000];
+        data[0x400..0x40C].copy_from_slice(b"PLUSCDFJ\x01\0\0\0");
+        assert_eq!(detect_rom_type(&data).unwrap(), SystemType::Atari2600);
+        for preferred in [None, Some(SystemType::Atari5200)] {
+            assert_eq!(
+                detect_rom_type_with_extension(&data, Some("bin"), preferred).unwrap(),
+                SystemType::Atari2600
+            );
+        }
     }
 
     #[test]

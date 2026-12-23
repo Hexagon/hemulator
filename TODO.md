@@ -88,9 +88,10 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## Atari 2600
 
 ### Medium
-- [ ] **ARM based cartridges (DPC+, CDF/CDFJ/CDFJ+)**: used by newer homebrew games. Need an ARM7TDMI (`emu_core::cpu_arm7tdmi`) with the Harmony/Melody memory map and driver functions. The images are treated as another type and do not start. — `crates/systems/atari2600/src/cartridge/`
+- [ ] **Time that ARM programs take**: in DPC+ and CDF cartridges the 6507 waits while the ARM works, but here the call takes no time. A game that uses more time than a real console has runs fine here. Needs the ARM's cycles with the flash accelerator of the LPC2103. — `crates/systems/atari2600/src/cartridge/harmony.rs`
 - [ ] **Paddles that the detection misses**: Canyon Bomber and Tacscan look at a paddle once per frame, and some games read them only after a menu, so they must be chosen in the GUI. — `crates/systems/atari2600/src/controller.rs`
-- [ ] **More controllers**: light gun, trackball, SaveKey/AtariVox, QuadTari, MindLink, KidVid, CompuMate. — `crates/systems/atari2600/src/controller.rs`
+- [ ] **Light gun and what it sees**: the sensor reacts to the beam wherever it is, also where the picture is black. — `crates/systems/atari2600/src/controller.rs`
+- [ ] **More controllers**: SaveKey/AtariVox, QuadTari, MindLink, KidVid, CompuMate. — `crates/systems/atari2600/src/controller.rs`
 
 ### Low
 - [ ] **Rare boards**: 4A50, CTY, TVBoy, ELF, BUS and MovieCart. — `crates/systems/atari2600/src/cartridge/mod.rs`
@@ -101,7 +102,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## SG-1000 / SC-3000
 
 ### Low
-- [ ] **Graphic board pen in the GUI**: `Sg1000System::set_pen` takes the pen position, but the frontend does not send the mouse position on the display. — `crates/frontend/gui/src/main.rs`
+- [ ] **Graphic board pen in the GUI**: `Sg1000System::set_pen` takes the pen position, but the frontend does not send the mouse position. `TabManager::emulator_pointer` has it. — `crates/frontend/gui/src/main.rs`
 - [ ] **PAL in the GUI**: `Sg1000System::set_timing` supports PAL machines, but there is no region setting. — `crates/frontend/gui/src/main.rs`
 - [ ] **SF-7000 disk station**: 64 KB RAM, a 765 floppy controller, a second 8255 in strobed mode and an 8251 UART. — `crates/systems/sg1000/src/bus.rs`
 - [ ] **8255 modes 1 and 2**: only plain input and output (mode 0) is implemented. — `crates/core/src/ppi_8255.rs`
