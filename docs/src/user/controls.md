@@ -1,5 +1,7 @@
 ---
 title: "Controls"
+seo_title: "Controls, Gamepads and Keyboard Mapping"
+description: "Default keyboard and gamepad controls for every system in Hemulator, how to remap them, and how to use national keyboard layouts in DOS."
 parent: "User Manual"
 nav_order: 2
 ---
@@ -11,6 +13,8 @@ nav_order: 2
 Hemulator supports up to 4 players for systems that support multiple controllers. By default, Player 1 and Player 2 are mapped to the keyboard.
 
 #### Player 1 Controller (Default Mapping)
+
+<a id="player-1-controller-default-mapping"></a>
 
 | Key | Action | Notes |
 |-----|--------|-------|
@@ -25,6 +29,8 @@ Hemulator supports up to 4 players for systems that support multiple controllers
 | Left Shift | Select | Menu navigation |
 
 #### Player 2 Controller (Default Mapping)
+
+<a id="player-2-controller-default-mapping"></a>
 
 | Key | Action | Notes |
 |-----|--------|-------|
@@ -43,6 +49,8 @@ All mappings can be changed in **View → Input Configuration...** (see below) o
 **Note**: All Player 1 keys are on the left side of the keyboard, and all Player 2 keys are on the right side for comfortable simultaneous play. Players 3 and 4 have no keyboard keys by default; use gamepads or bind keys in the Input Configuration dialog.
 
 ### Gamepads (Xbox, PlayStation, Switch, ...)
+
+<a id="gamepads-xbox-playstation-switch-"></a>
 
 Gamepads work through SDL's GameController database, so Xbox, PlayStation, Switch Pro and most other USB/Bluetooth controllers use the same standard layout. Controllers are detected when plugged in (also while the emulator runs). Gamepads are assigned to players in connection order: the first gamepad is Player 1, the second Player 2, and so on. Keyboard and gamepad work at the same time.
 
@@ -111,9 +119,13 @@ In the input configuration dialog the face buttons use SNES names: B = Cross, A 
 
 ### PC/DOS Keyboard Input
 
+<a id="pcdos-keyboard-input"></a>
+
 When running PC/DOS programs, the emulator provides full keyboard passthrough by default. This means all keyboard keys are sent directly to the emulated PC, allowing you to type and use DOS programs naturally.
 
 #### Host Modifier Key (PC System Only)
+
+<a id="host-modifier-key-pc-system-only"></a>
 
 To access emulator controls while running a PC program, hold the **Right Ctrl** key (the host modifier) while pressing function keys or using shortcuts. For example:
 - **Right Ctrl + F4**: Take screenshot
@@ -137,6 +149,8 @@ The host modifier key can be customized in `config.json` by changing the `host_m
 - Some OS-level keyboard shortcuts cannot be overridden by applications
 
 #### National Keyboard Layouts (PC)
+
+<a id="national-keyboard-layouts-pc"></a>
 
 Keys reach the emulated PC by their physical position, like a real keyboard. The layout is chosen inside the emulated PC, exactly as on real hardware:
 
@@ -274,6 +288,8 @@ The selected speed is automatically saved and restored when you restart the emul
 
 ### CRT Filters (F11)
 
+<a id="crt-filters-f11"></a>
+
 Press **F11** to cycle through different CRT (Cathode Ray Tube) display filters that simulate the appearance of classic CRT monitors and TVs. These filters add visual effects to make the emulator output look more authentic to the original hardware experience.
 
 #### Available Filters
@@ -351,6 +367,8 @@ The selected filter is automatically saved and restored when you restart the emu
 Hemulator supports two video processing backends that can be selected based on your system capabilities:
 
 #### Software Renderer (Default)
+
+<a id="software-renderer-default"></a>
 - **Description**: CPU-based rendering using traditional software algorithms
 - **Availability**: Always available, no GPU required
 - **CRT Filters**: Implemented in software, applied to frame buffer in memory
@@ -359,6 +377,8 @@ Hemulator supports two video processing backends that can be selected based on y
 - **Configuration**: Set `"video_backend": "software"` in `config.json`
 
 #### OpenGL Renderer (Optional)
+
+<a id="opengl-renderer-optional"></a>
 - **Description**: GPU-accelerated rendering using OpenGL and GLSL shaders
 - **Availability**: Only available in builds compiled with `--features opengl`
 - **CRT Filters**: Implemented as GLSL shaders, executed on GPU
@@ -397,6 +417,8 @@ Hemulator supports two video processing backends that can be selected based on y
 The video backend setting is independent of the CRT filter selection - all filters work with both backends, though the OpenGL backend implements them as shaders for better performance.
 
 ### Screenshots (F4)
+
+<a id="screenshots-f4"></a>
 
 Press **F4** at any time to capture the current frame and save it as a PNG image.
 

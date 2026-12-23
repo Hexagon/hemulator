@@ -70,7 +70,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 - 📚 **[Complete Documentation Site](https://hemulator.56k.guru)** - User guides, developer references, system details
 - 📖 **[User Manual](https://hemulator.56k.guru/user/)** - Controls, configuration, and usage
 - 🏗️ **[Architecture Guide](ARCHITECTURE.md)** - System architecture and design patterns
-- 🤝 **[Contributing Guide](https://hemulator.56k.guru/developer/contributing.html)** - Development workflow
+- 🤝 **[Contributing Guide](https://hemulator.56k.guru/developer/contributing/)** - Development workflow
 - 🤖 **[Agent Guidelines](AGENTS.md)** - CI requirements and implementation guidelines
 
 ## Quick Start
@@ -169,7 +169,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for detailed architecture information and
 ## Contributing
 
 Contributions are welcome! Please see:
-- **[Contributing Guide](https://hemulator.56k.guru/developer/contributing.html)** - Development workflow, coding standards, debug tools
+- **[Contributing Guide](https://hemulator.56k.guru/developer/contributing/)** - Development workflow, coding standards, debug tools
 - **[AGENTS.md](AGENTS.md)** - CI requirements and agent guidelines
 - **[System READMEs](crates/systems/)** - Implementation details for each system
 

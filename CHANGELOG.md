@@ -2,6 +2,36 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.39](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39) - 2026-12-23
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.39 -->
+
+### What's Changed
+#### New features
+* Show how each system is emulated (LLE/HLE, interpreter/JIT) in the GUI by @Hexagon in https://github.com/Hexagon/hemulator/pull/786
+* Atari 5200: cycle-accurate emulation, no BIOS needed by @Hexagon in https://github.com/Hexagon/hemulator/pull/796
+* Atari 5200: more games start, .bin files are recognized by @Hexagon in https://github.com/Hexagon/hemulator/pull/797
+* SG-1000: complete emulation, and the SC-3000 with keyboard and tape by @Hexagon in https://github.com/Hexagon/hemulator/pull/800
+#### Bug fixes
+* Smooth audio when emulation runs slower than real time by @Hexagon in https://github.com/Hexagon/hemulator/pull/787
+* PS1: Symphony of the Night and Tetris Plus no longer hang, PAL frames show all lines by @Oliodh in https://github.com/Hexagon/hemulator/pull/801
+#### Documentation
+* Documentation site: new guides, corrected references and better search results by @Hexagon in https://github.com/Hexagon/hemulator/pull/802
+#### Other changes
+* docs: update PC/DOS and N64 status by @Hexagon in https://github.com/Hexagon/hemulator/pull/799
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39.19...v0.0.39
+
+## [v0.0.39-23](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-23) - 2026-12-23
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-23 -->
+
+### What's Changed
+#### Bug fixes
+* PS1: Symphony of the Night and Tetris Plus no longer hang, PAL frames show all lines by @Oliodh in https://github.com/Hexagon/hemulator/pull/801
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-22...v0.0.39-23
+
 ## [v0.0.39-22](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-22) - 2026-12-22
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.39-22 -->

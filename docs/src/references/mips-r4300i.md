@@ -1,7 +1,7 @@
 ---
 title: "MIPS R4300i / NEC VR4300"
-description: "NEC VR4300 (MIPS R4300i) CPU reference - Nintendo 64 processor core in Hemulator."
-keywords: "MIPS R4300i, VR4300, N64 CPU, Nintendo 64, MIPS III"
+seo_title: "NEC VR4300 (MIPS R4300i) N64 CPU Reference"
+description: "Reference for the Nintendo 64 CPU, the NEC VR4300 (MIPS R4300i), and how it is emulated."
 parent: "CPU & Hardware References"
 ---
 

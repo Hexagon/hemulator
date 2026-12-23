@@ -9,9 +9,9 @@
 - **[TODO.md](TODO.md)**: Project todo list with prioritized tasks
 
 **Documentation Site Structure**:
-- **User Manual** (`docs/src/user/`): [Getting Started](https://hemulator.56k.guru/user/getting-started.html), [Controls](https://hemulator.56k.guru/user/controls.html), [Configuration](https://hemulator.56k.guru/user/configuration.html), [Save States](https://hemulator.56k.guru/user/save-states.html), [Supported Systems](https://hemulator.56k.guru/user/systems.html), [Advanced Features](https://hemulator.56k.guru/user/advanced.html), [Troubleshooting](https://hemulator.56k.guru/user/troubleshooting.html)
-- **Developer Guides** (`docs/src/developer/`): [Architecture Overview](https://hemulator.56k.guru/developer/architecture.html), [Contributing Guide](https://hemulator.56k.guru/developer/contributing.html), [N64 Status](https://hemulator.56k.guru/developer/n64-status.html)
-- **CPU/Hardware References** (`docs/src/references/`): [6502](https://hemulator.56k.guru/references/6502.html), [65C816](https://hemulator.56k.guru/references/65c816.html), [8080](https://hemulator.56k.guru/references/8080.html), [8086](https://hemulator.56k.guru/references/8086.html), [LR35902](https://hemulator.56k.guru/references/lr35902.html), [Z80](https://hemulator.56k.guru/references/z80.html), [MIPS R4300i](https://hemulator.56k.guru/references/mips-r4300i.html), [SPC700](https://hemulator.56k.guru/references/spc700.html), [TIA](https://hemulator.56k.guru/references/tia.html), [PC Interrupts](https://hemulator.56k.guru/references/pc-interrupts.html)
+- **User Manual** (`docs/src/user/`): [Getting Started](https://hemulator.56k.guru/user/getting-started/), [Controls](https://hemulator.56k.guru/user/controls/), [Configuration](https://hemulator.56k.guru/user/configuration/), [Save States](https://hemulator.56k.guru/user/save-states/), [Supported Systems](https://hemulator.56k.guru/user/systems/), [Advanced Features](https://hemulator.56k.guru/user/advanced/), [Troubleshooting](https://hemulator.56k.guru/user/troubleshooting/)
+- **Developer Guides** (`docs/src/developer/`): [Architecture Overview](https://hemulator.56k.guru/developer/architecture/), [Contributing Guide](https://hemulator.56k.guru/developer/contributing/), [N64 Status](https://hemulator.56k.guru/developer/n64-status/)
+- **CPU/Hardware References** (`docs/src/references/`): [6502](https://hemulator.56k.guru/references/6502/), [65C816](https://hemulator.56k.guru/references/65c816/), [8080](https://hemulator.56k.guru/references/8080/), [8086](https://hemulator.56k.guru/references/8086/), [LR35902](https://hemulator.56k.guru/references/lr35902/), [Z80](https://hemulator.56k.guru/references/z80/), [MIPS R4300i](https://hemulator.56k.guru/references/mips-r4300i/), [SPC700](https://hemulator.56k.guru/references/spc700/), [TIA](https://hemulator.56k.guru/references/tia/), [PC Interrupts](https://hemulator.56k.guru/references/pc-interrupts/)
 
 **System-Specific Implementation Details**:
 - **[NES](crates/systems/nes/README.md)**: Nintendo Entertainment System
@@ -88,7 +88,8 @@ Organize TODOs by priority level in TODO.md:
 The project uses a **Lumocs-based documentation site** hosted at https://hemulator.56k.guru
 
 **Documentation Organization**:
-- **User Documentation**: `docs/src/user/` - End-user guides and manuals
+- **User Documentation**: `docs/src/user/` - End-user manuals
+- **Guides**: `docs/src/guides/` - One page per task people search for (e.g. running Windows 95), linked from the home page and the system's section in `systems.md`
 - **Developer Documentation**: `docs/src/developer/` - Architecture, contributing, implementation guides
 - **System Documentation**: `docs/src/systems/` - Overview with links to system-specific READMEs
 - **Reference Documentation**: `docs/src/references/` - CPU and hardware technical references
@@ -101,9 +102,11 @@ The project uses a **Lumocs-based documentation site** hosted at https://hemulat
 1. **User-facing content**: Update `docs/src/user/` - [See user manual structure](https://hemulator.56k.guru/user/)
 2. **Developer content**: Update `docs/src/developer/` - [See developer guides](https://hemulator.56k.guru/developer/)
 3. **System-specific implementation**: Update `crates/systems/*/README.md` - Keep repository-specific technical details here
-4. **System overview**: Update `docs/src/user/systems.md` - [User-facing system information](https://hemulator.56k.guru/user/systems.html)
+4. **System overview**: Update `docs/src/user/systems.md` - [User-facing system information](https://hemulator.56k.guru/user/systems/)
 5. **CPU/Hardware references**: Add to `docs/src/references/` with proper frontmatter - [See references index](https://hemulator.56k.guru/references/)
 6. **Always include sources**: Reference datasheets, wikis, and documentation in implementation docs
+
+**Page metadata**: every page needs `title` (short, shown in the menu), `seo_title` (shown in search results, at most about 60 characters) and a unique `description` (at most 155 characters). Link to other pages with relative `.md` links, and to files elsewhere in the repository with full GitHub URLs.
 
 **Documentation Workflow**:
 - Site automatically deploys via GitHub Actions on push to master/main
@@ -129,6 +132,7 @@ The project uses a **Lumocs-based documentation site** hosted at https://hemulat
   - **Binary**: The GUI crate builds as `hemu` (not `emu_gui`)
   - **CLI removed**: There is no CLI frontend, only the GUI
   - **Core architecture**: Reusable CPU implementations in `crates/core/` (e.g., `cpu_6502`)
+  - **Keep crates and chips generic**: Make them as reusable as possible without costing performance, especially when you are already changing the code. Reach the system through traits or callbacks (static dispatch in hot paths), keep system- and game-specific behaviour in the system crate, and avoid new dependencies on `emu_core` internals such as `logging`. Benchmark changes to hot paths. The plan for publishing chips as separate crates is in `TODO.md`.
   - **GUI Framework**: egui-based immediate-mode UI with system-aware Inspector dock
 
 - **GUI Inspector System**:
@@ -424,7 +428,7 @@ Save states are stored in `/saves/<rom_hash>/states.json` relative to the execut
 
 The emulator uses a centralized logging system with command-line configuration.
 
-For comprehensive logging documentation, see the **[Contributing Guide](https://hemulator.56k.guru/developer/contributing.html#debug-logging)**.
+For comprehensive logging documentation, see the **[Contributing Guide](https://hemulator.56k.guru/developer/contributing/#debug-logging)**.
 
 **Quick Reference**:
 - Use `--log-level <LEVEL>` to set global log level
@@ -432,7 +436,7 @@ For comprehensive logging documentation, see the **[Contributing Guide](https://
 - Log levels: `off`, `error`, `warn`, `info`, `debug`, `trace`
 - Example: `cargo run --release -- --log-cpu debug game.nes`
 
-**For agents**: When adding logging to new code, use appropriate categories and levels. See the [Contributing Guide](https://hemulator.56k.guru/developer/contributing.html) for implementation details.
+**For agents**: When adding logging to new code, use appropriate categories and levels. See the [Contributing Guide](https://hemulator.56k.guru/developer/contributing/) for implementation details.
 ## PC/DOS Testing Workbench
 
 For rapid iteration when developing or debugging PC system code, use the workbench environment:

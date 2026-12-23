@@ -1,5 +1,7 @@
 ---
 title: "N64 Status"
+seo_title: "N64 Emulator Status: RSP, RDP and Recompiler"
+description: "What works in Hemulator's low-level N64 emulation: VR4300 and RSP recompilers, pixel-accurate RDP, audio, test ROM results and known gaps."
 parent: "Developer Manual"
 nav_order: 3
 ---
@@ -12,9 +14,9 @@ nav_order: 3
 ## Overview
 
 For detailed implementation information, see:
-- **[N64 System README](../../../crates/systems/n64/README.md)** - Complete implementation details
+- **[N64 System README](https://github.com/Hexagon/hemulator/blob/main/crates/systems/n64/README.md)** - Complete implementation details
 - **[Architecture Documentation](architecture.md)** - Overall emulator architecture
-- **[User Manual](../user/)** - End-user features and limitations
+- **[User Manual](../user/index.md)** - End-user features and limitations
 
 ## Current Implementation Status
 
@@ -94,7 +96,7 @@ cargo run --release -p emu_n64 --example n64_headless -- rom.z64 600 out.ppm
 
 ## References
 
-- **[N64 System README](../../../crates/systems/n64/README.md)**
+- **[N64 System README](https://github.com/Hexagon/hemulator/blob/main/crates/systems/n64/README.md)**
 - **[VR4300 CPU Reference](../references/mips-r4300i.md)**
 - [parallel-rdp](https://github.com/Themaister/parallel-rdp) (MIT) - RDP reference
 - ares N64 core (ISC) - behavioural reference for RSP, DPC, PI, RDRAM/RI, VI

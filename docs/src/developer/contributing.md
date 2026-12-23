@@ -1,7 +1,7 @@
 ---
 title: "Contributing"
-description: "Contributing guide for Hemulator - Learn how to contribute code, report bugs, and help improve this multi-system emulator project."
-keywords: "hemulator contributing, open source contribution, emulator development, pull requests, code review"
+seo_title: "Contributing"
+description: "How to build Hemulator from source, run its checks, debug emulated systems and send a pull request."
 parent: "Developer Manual"
 nav_order: 2
 ---
@@ -18,7 +18,7 @@ nav_order: 2
 - **Code Contributions**: Add new features, fix bugs, improve performance
 - **Documentation**: Help users understand and use Hemulator better
 - **Testing**: Ensure compatibility across different systems and games
-- **Community Support**: Help other users in discussions and issues
+- **Community Support**: Help other users in issues
 
 **No contribution is too small** - fixing a typo, reporting a bug, or suggesting an improvement all make a real difference.
 
@@ -26,7 +26,7 @@ nav_order: 2
 
 Contributions are welcome! Please follow these guidelines.
 
-**For Users**: See [User Manual](../user/) for usage instructions.
+**For Users**: See [User Manual](../user/index.md) for usage instructions.
 
 **For Architecture Details**: See [Architecture Overview](architecture.md) for high-level architecture, or [ARCHITECTURE.md](https://github.com/Hexagon/hemulator/blob/main/ARCHITECTURE.md) in the repository for complete details.
 
@@ -169,7 +169,7 @@ The `--no-gui` mode supports full audio, controller input, and most systems — 
 ## Additional Guidelines
 
 - **Documentation**: 
-  - Update the [User Manual](../user/) for user-facing changes (controls, features, system limitations)
+  - Update the [User Manual](../user/index.md) for user-facing changes (controls, features, system limitations)
   - Update [README.md](https://github.com/Hexagon/hemulator/blob/main/README.md) for developer setup info and project overview
   - Update [AGENTS.md](https://github.com/Hexagon/hemulator/blob/main/AGENTS.md) for architecture changes and implementation guidelines
   - **Update system README.md references**: When implementing or debugging system features, add all technical references (datasheets, wikis, development docs, technical manuals) to the system's README.md "References" section. This creates a valuable resource for future developers and documents the authoritative sources used for implementation decisions. See `crates/systems/pc/README.md` and `crates/systems/sms/README.md` for examples of comprehensive reference sections.

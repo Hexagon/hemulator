@@ -1,5 +1,7 @@
 ---
 title: "Getting Started"
+seo_title: "Getting Started: Load Your First Game"
+description: "Start Hemulator, open a ROM, and see which file types work for NES, SNES, N64, Game Boy, PS1, Atari, Sega and PC, plus the command-line options."
 parent: "User Manual"
 nav_order: 1
 ---
@@ -18,7 +20,8 @@ nav_order: 1
    - `.sms` for Sega Master System
    - `.a26`/`.bin` for Atari 2600
    - `.a52`/`.car` for Atari 5200
-   - `.gb`/`.gbc` for Game Boy
+   - `.gb`/`.gbc` for Game Boy and `.gba` for Game Boy Advance
+   - `.cue`/`.iso` for PlayStation (needs a BIOS)
    - `.ch8`/`.c8` for CHIP-8/Super-CHIP/XO-CHIP
    - `.col` for ColecoVision
    - `.sg` for SG-1000 and `.sc` for SC-3000

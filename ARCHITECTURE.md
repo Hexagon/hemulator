@@ -5,7 +5,7 @@ This document describes the overall architecture of the Hemulator multi-system c
 **Related Documentation**:
 - **[README](README.md)**: Developer quick start, build instructions, project overview
 - **[User Manual](https://hemulator.56k.guru/user/)**: End-user manual with controls, features, and system-specific information
-- **[Contributing](https://hemulator.56k.guru/developer/contributing.html)**: Contribution workflow, pre-commit checks, coding standards
+- **[Contributing](https://hemulator.56k.guru/developer/contributing/)**: Contribution workflow, pre-commit checks, coding standards
 - **[Agent Guidelines](AGENTS.md)**: Implementation guidelines for automated agents and CI
 
 **System-Specific Details**:
@@ -598,4 +598,4 @@ For user-facing controls and features, see the [User Manual](https://hemulator.5
 - **Implementation Guidelines**: See [AGENTS.md](AGENTS.md) for detailed implementation patterns
 - **System Details**: See individual system README files for implementation specifics
 - **User Guide**: See the [User Manual](https://hemulator.56k.guru/user/) for user-facing features and limitations
-- **Contributing**: See the [Contributing Guide](https://hemulator.56k.guru/developer/contributing.html) for development workflow
+- **Contributing**: See the [Contributing Guide](https://hemulator.56k.guru/developer/contributing/) for development workflow

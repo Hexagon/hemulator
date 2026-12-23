@@ -1,5 +1,7 @@
 ---
 title: "Supported Systems"
+seo_title: "Supported Systems and Compatibility"
+description: "Status, file formats and known limitations of all 17 systems in Hemulator, from NES, SNES and N64 to PS1, Atari 5200, SC-3000 and PC/DOS."
 parent: "User Manual"
 nav_order: 5
 ---
@@ -17,7 +19,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47), all common cartridge types, analog sticks, keypads, 4 players, save states; no BIOS needed; 69 commercial games checked | Trackball | Playing Atari 5200 games |
 | **CHIP-8** | ✅ Fully Working | Complete CHIP-8/Super-CHIP/XO-CHIP | - | Playing CHIP-8 programs |
 | **Game Boy** | ✅ Fully Functional (GB) / 🚧 GBC WIP | Core features, MBC0/1/2/3/5 | Some edge cases, GBC features incomplete | Playing GB games |
-| **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), DMA, timers, sprites, blending | APU, save states | Most games playable |
+| **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), sound, DMA, timers, sprites, blending | Save states, link cable | Most games playable |
 | **Game & Watch** | 🚧 In Development | SM510 CPU, LCD artwork rendering, .mgw container | SM511/SM5A variants, melody playback | Playing .mgw games |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking | Some edge cases | Playing SMS games |
 | **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, GG I/O ports | Some edge cases | Playing Game Gear games |
@@ -55,6 +57,8 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 
 ### NES (Nintendo Entertainment System)
 
+<a id="nes-nintendo-entertainment-system"></a>
+
 **Status**: ✅ Fully Working  
 **Coverage**: ~90% of all NES games (14 mappers supported); 84 of 92 text-reporting test ROMs from nes-test-roms pass
 
@@ -78,7 +82,7 @@ The emulator supports the following NES mappers:
 
 **Features**:
 - Full PPU (video) and APU (audio) emulation
-- Save states (F5/F6)
+- Save states (**State** menu)
 - NTSC and PAL timing modes (auto-detected)
 - Controller support with customizable key mappings
 
@@ -100,7 +104,7 @@ The emulator supports the following NES mappers:
 - Cartridges: 2-4 KB, F8/F6/F4 with and without RAM, FA, FA2, FE, E0, E7, F0, EF, DF, BF, 3F, 3E, 3E+, CommaVid, DPC (Pitfall II), Supercharger tape images, multicarts and several rare boards
 - Joystick, paddles, keypad, driving controller, Booster Grip and Genesis pad
 - NTSC and PAL, chosen by the number of lines the game draws
-- Save states
+- Save states (**State** menu)
 
 **Settings**: The Machine section of the property pane (View menu) has the controllers, the television standard, the difficulty switches and the black and white switch. Paddles and keypads are recognized automatically in almost all games; choose them there if a game does not react. Reset and Select are buttons, see [Controls](controls.md#atari-2600-controller-input).
 
@@ -196,9 +200,11 @@ A 0 B F            Z X C V
 - Mega-CHIP homebrew with advanced graphics
 - Homebrew programs and test ROMs
 
-For more technical information, see [crates/systems/chip8/README.md](../../../crates/systems/chip8/README.md).
+For more technical information, see [crates/systems/chip8/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/chip8/README.md).
 
 ### Game Boy / Game Boy Color
+
+<a id="game-boy--game-boy-color"></a>
 
 **Status**: ✅ Fully Functional  
 **Coverage**: ~99% of Game Boy games supported (MBC0, MBC1, MBC2, MBC3, MBC5, HuC1 implemented)
@@ -248,8 +254,10 @@ For more technical information, see [crates/systems/chip8/README.md](../../../cr
 
 ### GBA (Game Boy Advance)
 
+<a id="gba-game-boy-advance"></a>
+
 **Status**: ✅ Functional  
-**Coverage**: Most games working; CPU, PPU, DMA, timers, cartridge ID, and debugger implemented; no audio
+**Coverage**: Most games working; CPU, PPU, DMA, timers, sound, cartridge ID, and debugger implemented
 
 **ROM Format**: GBA (.gba files) - extension-based detection with full header parsing
 
@@ -291,13 +299,14 @@ For more technical information, see [crates/systems/chip8/README.md](../../../cr
   - Hardware priority ordering (DMA0 highest)
 
 **Known Limitations**:
-- **APU**: Audio not implemented
 - **Save States**: Not supported
 - **Serial**: Link cable / serial not implemented
 
-For detailed technical information, see [crates/systems/gba/README.md](../../../crates/systems/gba/README.md).
+For detailed technical information, see [crates/systems/gba/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/gba/README.md).
 
 ### SMS (Sega Master System)
+
+<a id="sms-sega-master-system"></a>
 
 **Status**: ✅ Fully Working  
 **Coverage**: ~90% game compatibility — Z80 CPU, VDP, PSG, and ROM banking fully implemented
@@ -331,11 +340,6 @@ For detailed technical information, see [crates/systems/gba/README.md](../../../
 - **Controller Support**: 2 controller ports
   - I/O ports: 0xDC (port A/B), 0xDD (port B/misc)
   - Full button mapping (Up, Down, Left, Right, Button 1, Button 2)
-- **Save States** (F5/F6): Complete state serialization
-  - CPU state (all Z80 registers and flags)
-  - VDP state (VRAM, CRAM, registers)
-  - PSG audio state (all channels)
-  - Memory state (RAM, ROM banking)
 - **PAL/NTSC Support**: Automatic timing detection
   - Detects region from ROM header (TMR SEGA)
   - NTSC: 60 Hz, 3.579545 MHz, 262 scanlines
@@ -344,6 +348,7 @@ For detailed technical information, see [crates/systems/gba/README.md](../../../
 
 **Known Limitations**:
 - **Timing Model**: Frame-based rendering (not cycle-accurate) - suitable for most games
+- **Save States**: Not available yet
 - **Special Peripherals**: Light Phaser and paddle controllers not supported
 
 **Controls**: SMS controller mapped to same keyboard layout as NES:
@@ -412,14 +417,10 @@ For detailed technical information, see [crates/systems/gba/README.md](../../../
 - **Controller Support**: 2 controller ports
   - Standard joystick with fire buttons
   - Full button mapping (Up, Down, Left, Right, Fire 1, Fire 2)
-- **Save States** (F5/F6): Complete state serialization
-  - CPU state (all Z80 registers and flags)
-  - VDP state (VRAM, registers, internal state)
-  - PSG audio state (all channels)
-  - Memory state (RAM, BIOS, cartridge)
 
 **Known Limitations**:
 - **BIOS Required**: Must provide 8 KB BIOS ROM separately (not included)
+- **Save States**: Not available yet
 - **Player 2 keypad**: Not mapped in the frontend yet (Player 2 joystick and fire buttons work)
 - **Timing Model**: Frame-based rendering (not cycle-accurate) - suitable for most games
 - **No Expansion Modules**: Super Game Module and other expansions not supported
@@ -439,7 +440,7 @@ For detailed technical information, see [crates/systems/gba/README.md](../../../
 - P = Fire Button B (right side)
 - Numeric keypad: not mapped yet
 
-See the [Controls](controls.html#colecovision-controller-input) page for detailed keypad layout.
+See the [Controls](controls.md#colecovision-controller-input) page for detailed keypad layout.
 
 **ROM Loading**: 
 - ROMs with .col extension are auto-detected as ColecoVision
@@ -461,9 +462,11 @@ See the [Controls](controls.html#colecovision-controller-input) page for detaile
 - PSG state now properly resets on system reset
 - Fixed sprite enable logic
 
-For detailed technical information, see [crates/systems/colecovision/README.md](../../../crates/systems/colecovision/README.md).
+For detailed technical information, see [crates/systems/colecovision/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/colecovision/README.md).
 
 ### SG-1000 and SC-3000
+
+> Guide: [SC-3000 BASIC, tapes and SG-1000 cartridges](../guides/sega-sc-3000-emulator.md)
 
 **Status**: ✅ Fully Working  
 **Coverage**: The SG-1000 console and the SC-3000 home computer: Z80 CPU, TMS9918A video, SN76489AN sound, joysticks, keyboard and cassette tape. About 100 homebrew games, Monaco GP, Choplifter and BASIC Level III were compared with MAME.
@@ -503,9 +506,11 @@ The arrow keys and buttons for the joystick work at the same time.
 - No SF-7000 disk station or printer, and no menus of multi-game cartridges
 - The machine always runs as NTSC (60 Hz) in the program
 
-For detailed technical information, see [crates/systems/sg1000/README.md](../../../crates/systems/sg1000/README.md).
+For detailed technical information, see [crates/systems/sg1000/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/sg1000/README.md).
 
 ### SNES (Super Nintendo Entertainment System)
+
+<a id="snes-super-nintendo-entertainment-system"></a>
 
 **Status**: ✅ Functional  
 **Coverage**: Complete CPU, comprehensive PPU with all modes 0-7, full DMA/HDMA, SPC700+DSP audio, complete Super FX (GSU) coprocessor (krom GSU test suite: 31/31 instruction tests and 27/27 plot demos pixel-exact)
@@ -540,7 +545,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
   - SRAM save support
   - Enhancement chips: DSP-1 (partial), Super FX (Mario Chip 1, GSU-1, GSU-2: complete, cycle-driven, with instruction cache, pixel caches and IRQ)
 - ✅ **Controller** - Full 12-button support with auto-joypad read
-- ✅ **Save States** - F5-F9 for save, Shift+F5-F9 for load
+- ✅ **Save States** - through the **State** menu
 
 **Known Limitations**:
 - **Audio**: S-DSP reworked to be clock-accurate (December 2026); verified with test ROMs, not yet broadly with commercial games
@@ -560,9 +565,11 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - Games using Modes 0-1 (vast majority of commercial titles)
 - Testing enhancement chip games (DSP-1, Super FX)
 
-**See Also**: [SNES Implementation README](../../../crates/systems/snes/README.md) for technical details
+**See Also**: [SNES Implementation README](https://github.com/Hexagon/hemulator/blob/main/crates/systems/snes/README.md) for technical details
 
 ### N64 (Nintendo 64)
+
+<a id="n64-nintendo-64"></a>
 
 **Status**: 🚧 In Development (CPU, RSP and RDP low-level emulated; Donkey Kong 64 starts a new game with working controls, playing through a level not yet verified)  
 **Coverage**: Passes n64-systemtest completely (3721/3721). Donkey Kong 64 plays its intro with picture and sound, runs its 3D level demos and responds to the controller: Start skips the intro, and the title screen leads to the main menu, file select and a new game, whose opening story plays. No other commercial game has been tested
@@ -602,6 +609,8 @@ For detailed technical information, see [crates/systems/sg1000/README.md](../../
 - **CPU**: Overflow, alignment and TLB exceptions behave like hardware; cache miss penalties are not counted, and the separate timing builds of n64-systemtest still fail a few tests
 
 ### PS1 (Sony PlayStation)
+
+<a id="ps1-sony-playstation"></a>
 
 **Status**: 🚧 In Development  
 **Coverage**: Early development - the SCPH-1001 BIOS boots discs: homebrew test discs (CUE/BIN built from JaCzekanski's ps1-tests) start their program from the disc, and PS-X EXEs can be side-loaded. JaCzekanski's `cdrom/timing` test reports command, seek and sector timings close to the real-hardware log. krom's (PeterLemon) CPUTest suite passes 31/31 (CPU and GTE) and the in-repo smoke test (`test_roms/ps1`) passes. JaCzekanski's ps1-tests timer test output is within a few cycles of real hardware. JaCzekanski's `input/pad` test reads every button, and the BIOS memory card manager reads, write-tests and formats cards. Commercial discs boot through the BIOS: Castlevania: Symphony of the Night (USA) plays its intro FMV and reaches the title screen, Rally Cross (Europe) reaches its main menu, Tetris Plus (Europe) plays its intro sequence; Gran Turismo (Europe) shows its notice screens and then stays black.
@@ -677,9 +686,13 @@ hemu test_roms/ps1/test.exe
 - **GPU**: the texture cache is not modelled (the CLUT cache is)
 - **MDEC**: decode time per block is an estimate; IDCT rounding differs from hardware by one step for some samples
 
-For more technical information, see [crates/systems/ps1/](../../../crates/systems/ps1/).
+For more technical information, see [crates/systems/ps1/](https://github.com/Hexagon/hemulator/tree/main/crates/systems/ps1/).
 
 ### PC/DOS (IBM PC/XT)
+
+<a id="pcdos-ibm-pcxt"></a>
+
+> Guide: [Run Windows 95 and Windows 3.1](../guides/windows-95-3.1-emulator.md)
 
 **Status**: ✅ Functional (DOS and Windows run; no FPU or sound card)  
 **Coverage**: MS-DOS 6.22 (installs and boots from hard disk), FreeDOS, EMM386 (EMS and upper memory), Windows 3.1 in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, Program Manager and full-screen MS-DOS Prompt), Small Linux 0.8.1 (boots to a shell) and Windows 95 OSR2 (Setup from a hard-disk copy of the WIN95 folder, first-run configuration and the desktop). Swedish å/ä/ö verified with FreeDOS KEYB. Not yet: x87 FPU, sound cards, ATA/IDE controller. DOS games have not been tested systematically
@@ -714,7 +727,6 @@ For more technical information, see [crates/systems/ps1/](../../../crates/system
   - 64KB BIOS ROM with traditional PC BIOS POST (Power-On Self-Test) screen
   - Displays on boot: BIOS version, CPU type, memory test, disk drives, boot priority
   - Updates dynamically when disks are mounted/unmounted
-  - Shows helpful instructions: F3 to mount disks, F12 to reset, F8 to save VM
   - INT 13h disk services (FULLY IMPLEMENTED - all standard and extended functions including FAT32 support)
     - Standard functions: Reset (00h), Get Status (01h), Read (02h), Write (03h), Verify (04h), Format (05h), Get Drive Parameters (08h)
     - Extended functions: Get Disk Type (15h), Disk Change Status (16h), Check Extensions (41h)
@@ -914,7 +926,7 @@ There are two ways to mount disk images and BIOS:
   - **Supports large drives**: LBA addressing allows drives up to 2TB (limited by 32-bit LBA)
   - **How to use**:
     1. Create or download a DOS boot disk image with FAT32 support (FreeDOS 1.2+, MS-DOS 7.1+, Windows 98 DOS)
-    2. Mount it via `--slot2 dos_boot.img` or press F3 to mount to FloppyA
+    2. Mount it via `--slot2 dos_boot.img` or under View → Mount Points
     3. Mount data disks (including large FAT32 drives) to FloppyB or HardDrive as needed
     4. Boot the system - DOS will load from the boot disk
     5. Use DOS commands (DIR, COPY, etc.) to access files on all mounted disks
@@ -956,6 +968,8 @@ There are two ways to mount disk images and BIOS:
 
 ### Atari 5200
 
+> Guide: [Play Atari 5200 games without a BIOS file](../guides/atari-5200-emulator.md)
+
 **Status**: ✅ Fully Working  
 **Coverage**: 69 commercial cartridges, 29 prototypes and 117 homebrew games and hacks were run for 47 seconds each with scripted input. All of them start, and the commercial games look the same as in the atari800 emulator apart from random events. All 47 tests of the Acid5200 hardware test suite pass.
 
@@ -984,6 +998,8 @@ The Atari 5200 (1982) is a console built from the chips of the Atari 400/800 hom
 ---
 
 ### Game & Watch
+
+<a id="game--watch"></a>
 
 **Status**: 🚧 In Development
 
@@ -1034,6 +1050,8 @@ Sega Mega Drive / Genesis (1988) — one of the defining 16-bit home consoles.
 - Audio mixing and Z80 sub-CPU integration in progress
 
 ### C64 (Commodore 64)
+
+<a id="c64-commodore-64"></a>
 
 **Status**: 🚧 In Development
 

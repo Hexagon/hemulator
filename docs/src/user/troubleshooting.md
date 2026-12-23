@@ -1,5 +1,7 @@
 ---
 title: "Troubleshooting"
+seo_title: "Troubleshooting"
+description: "Fixes for common problems in Hemulator: ROMs that do not load, sound problems, save states, settings and slow emulation."
 parent: "User Manual"
 nav_order: 7
 ---
@@ -16,6 +18,8 @@ nav_order: 7
   - Game Boy: GB/GBC format (.gb, .gbc files)
   - SMS: SMS format (.sms files)
   - ColecoVision: Cartridge format (.col files)
+  - GBA: .gba files
+  - PS1: .cue with its .bin files, or .iso - needs a PlayStation BIOS
   - SG-1000: Cartridge format (.sg, .sc files)
   - PC/DOS: COM/EXE format (.com, .exe files)
   - CHIP-8: CH8/C8 format (.ch8, .c8 files)
@@ -23,7 +27,7 @@ nav_order: 7
 - Try a different ROM to verify the emulator works
 - Check the console output (if running from terminal) for specific error messages
 - For Atari 2600: Some ROM dumps may have headers that need to be removed - use headerless ROMs
-- For ColecoVision: BIOS is required for full compatibility (some games may work without it)
+- For ColecoVision: the 8 KB BIOS is required and must be mounted under **View > Mount Points**
 - For SG-1000: `.sg` files start the console and `.sc` files the SC-3000 computer. If a program does not react to the controls, try the other machine with **File > New Project**
 
 ### Audio issues
@@ -31,7 +35,6 @@ nav_order: 7
 - On Linux, ensure ALSA is properly configured
 - Check your system's audio settings
 - When a system runs slower than real time on your computer (the FPS counter shows less than 60/50), the sound plays slower at the same pitch instead of breaking up. It returns to normal speed once the emulation keeps up. Sound is about 0.1 s behind the picture.
-- Game Boy audio is not yet connected to the frontend
 
 ### Settings not saving
 - Verify you have write permissions in the emulator directory
@@ -48,5 +51,5 @@ nav_order: 7
 - Close other resource-intensive applications
 - Ensure your graphics drivers are up to date
 
-For system requirements, see the [Download & Install](../download.html#system-requirements) page.
+For system requirements, see the [Download & Install](../download.md#system-requirements) page.
 

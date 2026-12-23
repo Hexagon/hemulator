@@ -198,7 +198,7 @@ With 2+ workers the emulation thread waits for the RDP only ~2 % of the time; th
 
 ## Known Limitations
 
-See [User Manual](https://hemulator.56k.guru/user/systems.html#n64-nintendo-64) for the complete list of user-facing limitations.
+See [User Manual](https://hemulator.56k.guru/user/systems/#n64-nintendo-64) for the complete list of user-facing limitations.
 
 **Main limitations preventing full game compatibility**:
 1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); RCP components are not cycle-accurate
@@ -300,7 +300,7 @@ fn test_sign_extension_lw() {
 
 ## References
 
-- **Project Documentation**: See [README.md](../../../README.md), [User Manual](https://hemulator.56k.guru/user/systems.html), and [AGENTS.md](../../../AGENTS.md)
+- **Project Documentation**: See [README.md](../../../README.md), [User Manual](https://hemulator.56k.guru/user/systems/), and [AGENTS.md](../../../AGENTS.md)
 - **Controller Pak**: ares `ares/n64/controller/gamepad/gamepad.cpp` (pak read/write, detect latch, `formatControllerPak`) and `ares/n64/pif/hle.cpp` (`addressCRC`, `dataCRC`); [n64brew: Controller Pak](https://n64brew.dev/wiki/Controller_Pak)
 - **PIF / joybus**: ares `ares/n64/pif/hle.cpp` (`intA`, `joyParse`, `joyRun`) and [n64brew: PIF-NUS](https://n64brew.dev/wiki/PIF-NUS) / [Joybus Protocol](https://n64brew.dev/wiki/Joybus_Protocol); stick range from [n64brew: Controller](https://n64brew.dev/wiki/Nintendo_64_Controller)
 - **RDP**: [parallel-rdp](https://github.com/Themaister/parallel-rdp) (MIT, Hans-Kristian Arntzen) - the software RDP is a sequential Rust port of its shader logic, and `rdp/blender_lut.dat` comes from its `luts.hpp`. angrylion/MAME RDP code was deliberately not used (non-MIT licences).

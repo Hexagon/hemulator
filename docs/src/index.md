@@ -1,55 +1,55 @@
 ---
-title: "Introduction"
-description: "Complete documentation for Hemulator - a cross-platform multi-system console emulator written in Rust. Supports NES, Game Boy, SNES, N64, Atari 2600, SMS, CHIP-8, and PC/DOS emulation."
-keywords: "hemulator, emulator, NES, Game Boy, SNES, N64, Atari 2600, retro gaming, Rust, cross-platform, documentation"
+title: "Home"
+seo_title: "Free Multi-System Emulator for Windows and Linux"
+description: "Free, open source emulator for 17 systems in one program: NES, SNES, Game Boy, GBA, Atari 5200, SC-3000, a PC that runs Windows 95, and more."
 nav_order: 1
 ---
 
 <p align="center">
-<img src="https://raw.githubusercontent.com/Hexagon/hemulator/refs/heads/main/assets/icon_256.png" alt="Hemulator" width="150" height="150">
+<img src="/img/icon.png" alt="" width="120" height="120">
 </p>
 
-Hemulator is a modern, modular emulator supporting multiple classic gaming systems including NES, Game Boy, Atari 2600, SNES, N64, Sega Master System, CHIP-8, and PC/DOS.
+# Hemulator: One Emulator for 17 Systems
 
-**[📦 Download Latest Release](https://github.com/Hexagon/hemulator/releases/latest)** | **[📖 Installation Guide](download.md)**
+Hemulator is a free, open source emulator for Windows and Linux. One program covers Nintendo, Sega and Atari consoles, home computers, and a PC that runs DOS, Windows 3.1 and Windows 95. Emulation of the N64 and PlayStation is under development.
 
-## Documentation Sections
+**[📦 Download](download.md)** | **[🎮 Getting Started](user/getting-started.md)** | **[📋 Supported Systems](user/systems.md)**
 
-### For Users
+![The Windows 95 desktop running in Hemulator](/img/windows-95-desktop.png)
 
-- **[Download & Install](download.md)** - Get the latest release for Windows or Linux
-- **[User Manual](user/index.md)** - Getting started, controls, features, and system-specific information
+## What Runs Today
 
-**Get Help & Contribute**:
-- **[🐛 Report a Bug](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml)** - Found a problem? Let us know!
-- **[🚀 Request a Feature](https://github.com/Hexagon/hemulator/issues/new?template=feature_request.yml)** - Have an idea for a new feature?
-- **[💬 Discussions](https://github.com/Hexagon/hemulator/discussions)** - Ask questions and share ideas
+| Status | Systems |
+|--------|---------|
+| ✅ Fully working | NES, Game Boy, Atari 2600, Atari 5200, Master System, Game Gear, SG-1000 / SC-3000, CHIP-8 |
+| ✅ Functional, with known gaps | SNES, Game Boy Advance, ColecoVision, PC (DOS, Windows 3.1, Windows 95) |
+| 🚧 In development | N64, PlayStation, Mega Drive, C64, Game & Watch |
 
-### For Developers
+The [system list](user/systems.md) has the details: what was tested, which files work and what is missing.
 
-- **[Architecture Overview](developer/architecture.md)** - High-level system architecture and design patterns
-  - Full details: [ARCHITECTURE.md](https://github.com/Hexagon/hemulator/blob/main/ARCHITECTURE.md) in repository
-- **[Contributing](developer/contributing.md)** - Development workflow and contribution guidelines
-- **[CPU References](references/index.md)** - Technical reference documentation for CPU implementations
+## Guides
 
-**Development Support**:
-- **[🔧 Technical Issue](https://github.com/Hexagon/hemulator/issues/new?template=developer_issue.yml)** - Report build issues, implementation problems, or ask technical questions
-
-## Quick Links
-
-- [GitHub Repository](https://github.com/Hexagon/hemulator)
-- [Latest Releases](https://github.com/Hexagon/hemulator/releases)
-- [Issue Tracker](https://github.com/Hexagon/hemulator/issues)
+- **[Run Windows 95 and Windows 3.1](guides/windows-95-3.1-emulator.md)** without looking for BIOS files
+- **[Play Atari 5200 games](guides/atari-5200-emulator.md)** without a BIOS, with analog sticks and keypad
+- **[Use the Sega SC-3000 and SG-1000](guides/sega-sc-3000-emulator.md)** with BASIC and cassette tapes
 
 ## Features
 
-- 🎮 **Multiple Systems**: 17 platforms, among them NES, Game Boy, GBA, SNES, N64, SMS, Mega Drive, ColecoVision, CHIP-8 and PC (DOS, Windows 3.1, Windows 95) - [See all systems](user/systems.md)
-- 💾 **Save States**: 5 slots per game with instant save/load
-- 🕹️ **Gamepads**: Xbox, PlayStation, Switch and other pads for up to 4 players, remappable per system in View → Input Configuration ([Controls](user/controls.md))
-- ⚙️ **Persistent Settings**: Customizable controls and window scaling
-- 🖥️ **Cross-Platform**: Windows, Linux, and macOS support
-- 🎨 **CRT Filters**: Hardware-accelerated shader-based effects
-- 🎵 **Audio Support**: Integrated audio playback for supported systems
+- **Save states**: 5 slots per game on [most systems](user/save-states.md)
+- **Gamepads**: Xbox, PlayStation, Switch and other pads for up to 4 players, [remappable per system](user/controls.md)
+- **CRT filters**: scanlines, phosphor and full CRT
+- **Disk images**: create floppies and hard disks for the PC, and save changes back to them
+- **Debugging tools**: disassembly, memory, tile and palette viewers, breakpoints and [instruction traces](user/advanced.md)
+- **Openness about accuracy**: the status bar shows whether each part is emulated at low or high level
+
+## For Emulator Developers
+
+Hemulator is written in Rust, with CPUs and chips as reusable parts.
+
+- **[CPU and hardware references](references/index.md)**: 6502, Z80, 65C816, LR35902 (SM83), SPC700, VR4300, x86, TIA and more
+- **[SPC700 boot ROM and upload protocol](references/spc700-ipl-protocol.md)**, **[PC interrupt list](references/pc-interrupts.md)**, **[TIA registers](references/tia.md)**
+- **[Architecture](developer/architecture.md)** and **[how to contribute](developer/contributing.md)**
+- [Source code on GitHub](https://github.com/Hexagon/hemulator), [bug reports](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml) and [feature requests](https://github.com/Hexagon/hemulator/issues/new?template=feature_request.yml)
 
 ## Open Source Community Project
 
@@ -95,7 +95,7 @@ Hemulator's development relies on excellent documentation and resources from the
 - Test ROMs and validation suites
 - Open source emulator projects for reference
 
-We are grateful to all these communities and resources that make emulation development possible. See our [CPU & Hardware References](references/) section for detailed source attribution.
+We are grateful to all these communities and resources that make emulation development possible. See our [CPU & Hardware References](references/index.md) section for detailed source attribution.
 
 ## License
 
