@@ -25,7 +25,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking | Some edge cases | Playing SMS games |
 | **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, GG I/O ports | Some edge cases | Playing Game Gear games |
 | **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
-| **C64** | ✅ Functional | Cycle-accurate CPU, VIC-II, SID (6581/8580) and CIAs, checked with the test programs of the VICE project; 1541 disk drive (D64, G64), tapes (TAP, WAV), cartridges incl. freezers and EasyFlash, REU, GeoRAM, keyboard, 2 joysticks, five PAL/NTSC models, save states | C64 ROMs required; second drive, mouse and paddles, some cartridge types; commercial games not yet tested | Playing C64 software |
+| **C64** | ✅ Functional | Cycle-accurate CPU, VIC-II, SID (6581/8580) and CIAs, checked with the test programs of the VICE project; 1541 disk drive (D64, G64), tapes (TAP, WAV), cartridges incl. freezers and EasyFlash, REU, GeoRAM, keyboard, 2 joysticks, five PAL/NTSC models, save states | C64 ROMs required; second drive, mouse and paddles, some cartridge types; few commercial games tested | Playing C64 software |
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves); picture and sound checked against MAME | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
 | **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG on one master clock, compared with BlastEm and Genesis Plus GX on demos incl. Overdrive 1 and 2; pads with 3 and 6 buttons, save RAM on disk, bank switching, NTSC and PAL, save states | Commercial games not yet tested; EEPROM saves, multitap, light guns, Master System mode, Mega-CD and 32X | Playing Mega Drive games and demos |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
@@ -1045,7 +1045,7 @@ Sega Mega Drive / Genesis (1988) — one of the defining 16-bit home consoles.
 (Titan's Overdrive 1 and 2), and sound by its spectrum.
 
 **Known Limitations**:
-- Commercial games have not been tested yet
+- Few commercial games have been tested yet (Street Fighter from tape works)
 - No saves on serial EEPROM, no multitap, light guns or mouse
 - No Master System mode, Mega-CD or 32X
 
@@ -1107,10 +1107,11 @@ joystick keys do, and the freeze button of the cartridge.
 
 **Joysticks**: the first player is in port 2, which most games use. The keys bound to it (arrows and Z)
 type while a program waits for text, and are the joystick otherwise. **Machine → Keys bound to the joystick**
-changes that. The second button (X) is the space bar.
+changes that. The second button (X) is the space bar. Some games, such as Street Fighter, read port 1:
+swap the ports with **Machine → First joystick in**.
 
 **Known Limitations**:
-- Commercial games have not been tested yet
+- Few commercial games have been tested yet (Street Fighter from tape works)
 - One disk drive. No 1571 or 1581, and no NIB or P64 images
 - No mouse, paddles, printer or user port
 - Not all cartridge types: Super Snapshot, GMOD2, Final Cartridge I, KCS Power, Comal 80 and others are refused with a message

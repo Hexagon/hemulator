@@ -3,12 +3,16 @@
 //! ```text
 //! cargo run --release -p emu_c64 --example run -- --roms <dir> \
 //!     [--model <number>] [--frames <count>] [--type <text>]... \
-//!     [--picture <png>] [--save <file>] [file]...
+//!     [--key <usage>] [--joystick1|2 <bits>] [--picture <png>] \
+//!     [--sound <wav>] [--save <file>] [file]...
 //! ```
 //!
 //! Files are mounted by their extension. `--type` types at the end of the
-//! frames so far, and the count starts again: `\n` is the RETURN key. `--save`
-//! writes a changed disk or tape.
+//! frames so far, and the count starts again: `\n` is the RETURN key. `--key`
+//! presses a key by its USB HID usage (F1 is 58). `--joystick1` and
+//! `--joystick2` hold directions and fire on a control port from then on:
+//! 1 up, 2 down, 4 left, 8 right, 16 fire. `--sound` runs 50 frames and saves
+//! their sound as a WAV file. `--save` writes a changed disk or tape.
 
 use emu_c64::{keyboard, C64System, Model};
 use emu_core::System;
@@ -49,6 +53,28 @@ fn save_picture(system: &C64System, path: &str) {
     writer.write_image_data(&data).unwrap();
 }
 
+/// Runs 50 frames and saves their sound.
+fn save_sound(system: &mut C64System, path: &str) {
+    system.get_audio_samples(usize::MAX / 2);
+    let mut data = Vec::new();
+    for _ in 0..50 {
+        system.run_frame();
+        for sample in system.get_audio_samples(882) {
+            data.extend(sample.to_le_bytes());
+        }
+    }
+    let size = data.len() as u32;
+    let mut file = b"RIFF".to_vec();
+    file.extend((36 + size).to_le_bytes());
+    file.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    file.extend(44_100u32.to_le_bytes());
+    file.extend(88_200u32.to_le_bytes());
+    file.extend(b"\x02\0\x10\0data");
+    file.extend(size.to_le_bytes());
+    file.extend(data);
+    std::fs::write(path, file).unwrap();
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut system = C64System::new();
@@ -82,8 +108,20 @@ fn main() {
                 }
                 frames += count;
             }
+            "--joystick1" => system.set_controller(1, value().parse().unwrap()),
+            "--joystick2" => system.set_controller(0, value().parse().unwrap()),
+            "--key" => {
+                let usage = value().parse().unwrap();
+                for pressed in [true, false] {
+                    system.key_event(usage, pressed);
+                    for _ in 0..5 {
+                        system.run_frame();
+                    }
+                }
+            }
             "--type" => type_text(&mut system, &value()),
             "--picture" => save_picture(&system, &value()),
+            "--sound" => save_sound(&mut system, &value()),
             "--save" => {
                 let path = value();
                 let changed = ["Disk", "Tape"].map(|id| system.modified_media(id));
