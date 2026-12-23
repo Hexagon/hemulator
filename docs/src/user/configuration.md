@@ -162,24 +162,22 @@ When you use **File → Mount Points**:
 - Select a slot (1-9) to open a file browser for that mount point
 - Even single-mount systems (NES, Game Boy) show the selector for consistency
 
-**Project Files (.hemu)**: Project files save your complete setup including mounts, display settings, and input configuration:
-- **File → Open Project**: Load a `.hemu` project file
-  - Restores all mount points
-  - Applies display settings (window size, CRT filter)
-  - Can override input key mappings per-project
-  - Works for all systems (NES, PC, Game Boy, etc.)
-- **File → Save Project**: Save current configuration to `.hemu` file
-  - Saves only relevant mount points for the system
-  - Saves current window size and CRT filter settings
-  - Can be used by all systems, not just PC
-  - File paths in project are relative to the `.hemu` file location
+**Project Files (.hemu)**: A project file holds a complete setup, for every system:
+- The system and the files in its mount points. Paths are relative to the project file, so a folder with the project and its files can be moved. Files elsewhere on the disk, with no folder in common, are written with their full path
+- The machine: CPU, memory, video and boot order of the PC; controllers, TV standard and switches of the Atari 2600; model of the Game Boy; model, expansion and joysticks of the C64
+- Window size and CRT filter. While a project is open, **View → CRT Filter** changes the filter of the project and not the one in `config.json`
+- Input settings, if the project has its own
+
+Open a project with **File → Open Project**, from the recent files, or with `hemu game.hemu`. **File → Save Project** saves the running system; changes are not saved by themselves. Save states and battery saves belong to the game and are not in the project.
+
+The status bar names what could not be restored, for example a missing file or an unknown CPU. Missing files stay in the project when you save it.
 
 **Configuration Files**:
 - `config.json`: Global settings (window size, input mappings, video backend) - mount points no longer saved here
 - `.hemu` files: Per-project settings (mounts, display overrides, system-specific config)
 - Runtime settings (emulation speed) are not persisted to any file
 
-If `config.json` cannot be read, Hemulator starts with the default settings and keeps the old file as `config.json.broken`. If a file in a project is missing, the project still opens and the status bar names the file.
+If `config.json` cannot be read, Hemulator starts with the default settings and keeps the old file as `config.json.broken`.
 
 ### Save States
 

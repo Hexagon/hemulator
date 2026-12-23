@@ -7,6 +7,7 @@ mod frame_pacing;
 mod hemu_project;
 pub mod input;
 pub mod input_mapper;
+mod project;
 pub mod rom_detect; // Made public so egui_ui can use rom_detect::SystemType (ROM type metadata for the UI)
 mod save_state;
 mod settings;
@@ -18,7 +19,6 @@ pub mod window_backend;
 
 use egui_ui::EguiApp;
 use emu_core::{types::Frame, System};
-use hemu_project::HemuProject;
 use rodio::DeviceSinkBuilder;
 use rom_detect::{
     detect_rom_type_with_extension, is_ps1_bios_file, pc_disk_mount_target, SystemType,
@@ -26,7 +26,7 @@ use rom_detect::{
 use save_state::GameSaves;
 use settings::Settings;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -45,6 +45,11 @@ struct RuntimeState {
     input_override: Option<settings::InputConfig>,
     /// How keyboard and controllers are connected to a C64
     c64_input: c64::InputConfig,
+    /// Filter of the open project, instead of the one in config.json
+    display_filter: Option<display_filter::DisplayFilter>,
+    /// Files of the open project that could not be mounted. They are kept when
+    /// it is saved.
+    missing_mounts: BTreeMap<String, String>,
     /// Files that could not be saved while running
     failed_saves: HashSet<String>,
 }
@@ -57,6 +62,8 @@ impl RuntimeState {
             current_mounts: HashMap::new(),
             input_override: None,
             c64_input: c64::InputConfig::default(),
+            display_filter: None,
+            missing_mounts: BTreeMap::new(),
             failed_saves: HashSet::new(),
         }
     }
@@ -64,6 +71,9 @@ impl RuntimeState {
     #[allow(dead_code)]
     fn set_mount(&mut self, mount_id: String, path: String) {
         self.failed_saves.remove(&path);
+        if !project::is_own_save(&path) {
+            self.missing_mounts.remove(&mount_id);
+        }
         self.current_mounts.insert(mount_id, path);
     }
 
@@ -77,28 +87,28 @@ impl RuntimeState {
         self.current_mounts.get(mount_id)
     }
 
-    #[allow(dead_code)]
+    /// Forget the media and the project of the last system.
     fn clear_mounts(&mut self) {
         self.current_mounts.clear();
+        self.leave_project();
     }
 
-    #[allow(dead_code)]
-    fn set_project_path(&mut self, path: PathBuf) {
-        self.current_project_path = Some(path);
-    }
-
-    #[allow(dead_code)]
-    fn clear_project_path(&mut self) {
+    /// What runs from now on does not belong to the open project.
+    fn leave_project(&mut self) {
         self.current_project_path = None;
+        self.input_override = None;
+        self.display_filter = None;
+        self.missing_mounts.clear();
     }
 
-    #[allow(dead_code)]
-    fn get_project_filename(&self) -> Option<String> {
-        self.current_project_path.as_ref().and_then(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .map(|s| s.to_string())
-        })
+    /// Input settings in use
+    fn input<'a>(&'a self, settings: &'a Settings) -> &'a settings::InputConfig {
+        self.input_override.as_ref().unwrap_or(&settings.input)
+    }
+
+    /// Display filter in use
+    fn display_filter(&self, settings: &Settings) -> display_filter::DisplayFilter {
+        self.display_filter.unwrap_or(settings.display_filter)
     }
 }
 
@@ -1093,6 +1103,29 @@ impl EmulatorSystem {
         }
     }
 
+    /// Name for the user, one of [`SYSTEM_NAMES`]
+    fn display_name(&self) -> &'static str {
+        match self {
+            EmulatorSystem::NES(_) => "NES",
+            EmulatorSystem::GameBoy(_) => "Game Boy",
+            EmulatorSystem::GBA(_) => "GBA",
+            EmulatorSystem::Atari2600(_) => "Atari 2600",
+            EmulatorSystem::PC(_) => "PC",
+            EmulatorSystem::SNES(_) => "SNES",
+            EmulatorSystem::N64(_) => "N64",
+            EmulatorSystem::SMS(sys) if sys.is_game_gear() => "Game Gear",
+            EmulatorSystem::SMS(_) => "SMS",
+            EmulatorSystem::Chip8(_) => "CHIP-8",
+            EmulatorSystem::ColecoVision(_) => "ColecoVision",
+            EmulatorSystem::SG1000(sys) => sg1000_name(sys.model()),
+            EmulatorSystem::PS1(_) => "PS1",
+            EmulatorSystem::GameAndWatch(_) => "Game & Watch",
+            EmulatorSystem::Atari5200(_) => "Atari 5200",
+            EmulatorSystem::MegaDrive(_) => "Mega Drive",
+            EmulatorSystem::C64(_) => "C64",
+        }
+    }
+
     /// Get the SystemType for ROM detection hints
     fn system_type(&self) -> SystemType {
         match self {
@@ -1481,16 +1514,6 @@ fn sg1000_name(model: emu_sg1000::Model) -> &'static str {
     }
 }
 
-/// Create the machine with the given name (see [`sg1000_name`])
-fn create_sg1000_system(name: &str) -> emu_sg1000::Sg1000System {
-    use emu_sg1000::Model;
-    let model = [Model::Sg1000, Model::Sc3000]
-        .into_iter()
-        .find(|&model| sg1000_name(model) == name)
-        .unwrap_or_default();
-    emu_sg1000::Sg1000System::with_model(model)
-}
-
 /// Get CHIP-8 controller state from current keyboard state (16-bit for 16-key hexadecimal keypad)
 ///
 /// CHIP-8 has a 16-key hexadecimal keypad (0x0-0xF):
@@ -1570,172 +1593,100 @@ fn get_chip8_controller_state(window: &dyn WindowBackend) -> u16 {
     state
 }
 
-/// Save current emulation state to a .hemu project file
-/// Works for all systems, not just PC
-#[allow(dead_code)]
+/// Every system by [`EmulatorSystem::display_name`]
+#[cfg(test)]
+const SYSTEM_NAMES: [&str; 18] = [
+    "NES",
+    "Game Boy",
+    "GBA",
+    "Atari 2600",
+    "PC",
+    "SNES",
+    "N64",
+    "SMS",
+    "Game Gear",
+    "CHIP-8",
+    "ColecoVision",
+    "SG-1000",
+    "SC-3000",
+    "PS1",
+    "Game & Watch",
+    "Atari 5200",
+    "Mega Drive",
+    "C64",
+];
+
+/// Create a system without media. `name` is its name in the menus or in a
+/// project file, in any case and with or without spaces.
+fn create_system(
+    name: &str,
+    settings: &Settings,
+    gl: Option<glow::Context>,
+) -> Result<EmulatorSystem, String> {
+    let id: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    Ok(match id.as_str() {
+        "nes" => EmulatorSystem::NES(Box::new(create_nes_system(&settings.video_backend, gl))),
+        "gameboy" | "gb" => EmulatorSystem::GameBoy(Box::new(emu_gb::GbSystem::new())),
+        "gba" => EmulatorSystem::GBA(Box::new(hemu_gba::GbaSystem::new())),
+        "atari2600" => EmulatorSystem::Atari2600(Box::new(create_atari2600_system(settings))),
+        "pc" => EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new())),
+        "snes" => EmulatorSystem::SNES(Box::new(emu_snes::SnesSystem::new())),
+        "n64" => EmulatorSystem::N64(Box::new(
+            create_n64_system(gl, settings)
+                .map_err(|e| format!("Failed to create N64 system: {e}"))?,
+        )),
+        "sms" => EmulatorSystem::SMS(Box::new(emu_sms::SmsSystem::new())),
+        "gamegear" | "gg" => EmulatorSystem::SMS(Box::new(emu_sms::SmsSystem::new_game_gear())),
+        "chip8" => EmulatorSystem::Chip8(Box::new(emu_chip8::Chip8System::new())),
+        "colecovision" => {
+            EmulatorSystem::ColecoVision(Box::new(emu_colecovision::ColecoVisionSystem::new()))
+        }
+        "sg1000" | "sc3000" => {
+            let model = match id.as_str() {
+                "sc3000" => emu_sg1000::Model::Sc3000,
+                _ => emu_sg1000::Model::Sg1000,
+            };
+            EmulatorSystem::SG1000(Box::new(emu_sg1000::Sg1000System::with_model(model)))
+        }
+        "ps1" => EmulatorSystem::PS1(Box::new(emu_ps1::Ps1System::new())),
+        "gameandwatch" | "gamewatch" => {
+            EmulatorSystem::GameAndWatch(Box::new(emu_gameandwatch::GameAndWatchSystem::new()))
+        }
+        "atari5200" => EmulatorSystem::Atari5200(Box::new(create_atari5200_system(settings))),
+        "megadrive" => EmulatorSystem::MegaDrive(Box::new(create_megadrive_system(settings))),
+        "c64" => EmulatorSystem::C64(Box::new(create_c64_system(settings))),
+        _ => return Err(format!("Unknown system: {name}")),
+    })
+}
+
+/// Ask for a file and save the running system as a project. `window` is the
+/// size of the window. Returns nothing if the user cancels.
 fn save_project(
     sys: &EmulatorSystem,
     runtime_state: &RuntimeState,
     settings: &Settings,
-    status_message: &mut String,
-    current_project_path: Option<&PathBuf>,
-) -> Option<String> {
-    // Show file save dialog with default path if available
-    let default_name = format!("{}_project.hemu", sys.system_name());
+    window: (usize, usize),
+) -> Option<Result<PathBuf, String>> {
     let mut dialog = rfd::FileDialog::new().add_filter("Hemulator Project", &["hemu"]);
-
-    // If there's a current project path, use it as the default location
-    if let Some(current_path) = current_project_path {
-        if let Some(dir) = current_path.parent() {
-            dialog = dialog.set_directory(dir);
-        }
-        if let Some(file_name) = current_path.file_name() {
-            dialog = dialog.set_file_name(file_name.to_string_lossy().as_ref());
-        }
-    } else {
-        dialog = dialog.set_file_name(&default_name);
+    let default_name = format!("{}_project.hemu", sys.system_name());
+    let current = runtime_state.current_project_path.as_deref();
+    if let Some(dir) = current.and_then(Path::parent) {
+        dialog = dialog.set_directory(dir);
     }
+    let name = current.and_then(Path::file_name);
+    let name = name.map_or(default_name.into(), |name| name.to_string_lossy());
+    let path = dialog.set_file_name(name).save_file()?;
 
-    if let Some(path) = dialog.save_file() {
-        let mut project = HemuProject::new(sys.system_name().to_string());
-
-        // Copy current mount points from runtime state
-        // Filter to only include mounts relevant to this system
-        // Get system name first to avoid borrowing issue
-        let system_name = sys.system_name();
-        let relevant_mounts: Vec<&str> = match system_name {
-            "pc" => vec!["BIOS", "FloppyA", "FloppyB", "HardDrive", "CDROM"],
-            "atari5200" => vec!["BIOS", "Cartridge"],
-            "c64" => vec![
-                "Program",
-                "Disk",
-                "Tape",
-                "Cartridge",
-                "KERNAL",
-                "BASIC",
-                "Characters",
-                "Drive",
-            ],
-            "nes" | "gameboy" | "gba" | "atari2600" | "snes" | "n64" => {
-                vec!["Cartridge"]
-            }
-            "megadrive" => vec!["cartridge"],
-            _ => vec![],
-        };
-
-        for (mount_id, mount_path) in &runtime_state.current_mounts {
-            if relevant_mounts.contains(&mount_id.as_str()) {
-                project.set_mount(mount_id.clone(), mount_path.clone());
-            }
-        }
-
-        // Set display settings from current window state
-        project.set_display_settings(
-            settings.window_width,
-            settings.window_height,
-            settings.display_filter,
-        );
-
-        // Save project-specific input override if it exists
-        if let Some(ref input_override) = runtime_state.input_override {
-            project.set_input_override(input_override.clone());
-        }
-
-        // For PC system, also save PC-specific configuration
-        if let EmulatorSystem::PC(pc_sys) = sys {
-            // Get boot priority from PC system
-            let priority = pc_sys.boot_priority();
-            let priority_str = match priority {
-                emu_pc::BootPriority::FloppyFirst => "FloppyFirst",
-                emu_pc::BootPriority::HardDriveFirst => "HardDriveFirst",
-                emu_pc::BootPriority::FloppyOnly => "FloppyOnly",
-                emu_pc::BootPriority::HardDriveOnly => "HardDriveOnly",
-            };
-            project.set_boot_priority(priority_str.to_string());
-
-            // Get CPU model from PC system
-            let cpu_model = pc_sys.cpu_model();
-            let cpu_str = match cpu_model {
-                emu_core::cpu_8086::CpuModel::Intel8086 => "Intel8086",
-                emu_core::cpu_8086::CpuModel::Intel8088 => "Intel8088",
-                emu_core::cpu_8086::CpuModel::Intel80186 => "Intel80186",
-                emu_core::cpu_8086::CpuModel::Intel80188 => "Intel80188",
-                emu_core::cpu_8086::CpuModel::Intel80286 => "Intel80286",
-                emu_core::cpu_8086::CpuModel::Intel80386 => "Intel80386",
-                emu_core::cpu_8086::CpuModel::Intel80486 => "Intel80486",
-                emu_core::cpu_8086::CpuModel::Intel80486SX => "Intel80486SX",
-                emu_core::cpu_8086::CpuModel::Intel80486DX2 => "Intel80486DX2",
-                emu_core::cpu_8086::CpuModel::Intel80486SX2 => "Intel80486SX2",
-                emu_core::cpu_8086::CpuModel::Intel80486DX4 => "Intel80486DX4",
-                emu_core::cpu_8086::CpuModel::IntelPentium => "IntelPentium",
-                emu_core::cpu_8086::CpuModel::IntelPentiumMMX => "IntelPentiumMMX",
-            };
-            project.set_cpu_model(cpu_str.to_string());
-
-            // Get memory size from PC system
-            let memory_kb = pc_sys.memory_kb();
-            project.set_memory_kb(memory_kb);
-
-            // Get video mode from PC system
-            let video_name = pc_sys.video_adapter_name();
-            let video_mode = if video_name.contains("VGA") {
-                "VGA"
-            } else if video_name.contains("EGA") {
-                "EGA"
-            } else {
-                "CGA"
-            };
-            project.set_video_mode(video_mode.to_string());
-        }
-
-        match project.save(&path) {
-            Ok(_) => {
-                let path_str = path.to_string_lossy().to_string();
-                println!("Project saved to: {}", path.display());
-                *status_message = format!(
-                    "Project saved: {}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                );
-                return Some(path_str);
-            }
-            Err(e) => {
-                eprintln!("Failed to save project: {}", e);
-                *status_message = format!("Failed to save project: {}", e);
-            }
-        }
-    }
-    None
-}
-
-/// Insert the media of a project. Returns a message for each that is missing.
-fn mount_project_files(
-    project: &HemuProject,
-    project_dir: &Path,
-    pc_sys: &mut emu_pc::PcSystem,
-    runtime_state: &mut RuntimeState,
-) -> Vec<String> {
-    runtime_state.clear_mounts();
-    let mut problems = Vec::new();
-    for (mount_id, file) in &project.mounts {
-        let path = project_dir.join(file);
-        let mounted = fs::read(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|data| pc_sys.mount(mount_id, &data).map_err(|e| e.to_string()));
-        match mounted {
-            Ok(()) => runtime_state.set_mount(mount_id.clone(), path.to_string_lossy().into()),
-            Err(e) => problems.push(format!(
-                "{} not mounted: {} ({})",
-                mount_id,
-                path.display(),
-                e
-            )),
-        }
-    }
-    problems.sort();
-    for problem in &problems {
-        eprintln!("{problem}");
-    }
-    problems
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let project = project::capture(sys, runtime_state, settings, window, dir);
+    Some(match project.save(&path) {
+        Ok(()) => Ok(path),
+        Err(e) => Err(format!("Failed to save project: {e}")),
+    })
 }
 
 fn report_project_loaded(egui_app: &mut EguiApp, path: &Path, problems: &[String]) {
@@ -2931,6 +2882,7 @@ fn configure_system_ui(
     runtime_state: &RuntimeState,
 ) {
     *rom_loaded = true;
+    egui_app.property_pane.reset_choices();
     egui_app.property_pane.system_name = system_name.to_string();
     egui_app.property_pane.rendering_backend = sys.get_current_renderer_name();
     egui_app.property_pane.available_renderers = sys.get_available_renderers();
@@ -3962,6 +3914,9 @@ fn main() {
         sys = EmulatorSystem::NES(Box::default());
     }
 
+    let mut project_display = None;
+    let mut project_problems = Vec::new();
+
     // Try to load ROM/project file if path is available
     // Check if it's a .hemu project file first (before reading as ROM)
     // Skip if already loaded via --system
@@ -3969,124 +3924,29 @@ fn main() {
         if rom_loaded {
             // Already loaded via --system, skip auto-detection
         } else if p.to_lowercase().ends_with(".hemu") {
-            println!("Detected .hemu project file: {}", p);
-            match HemuProject::load(p) {
-                Ok(project) => {
-                    if project.system != "pc" {
-                        eprintln!("Currently only PC system .hemu projects are supported");
-                        eprintln!("Project is for: {}", project.system);
-                    } else {
-                        // Parse configuration from project
-                        let cpu_model = if let Some(cpu_str) = project.get_cpu_model() {
-                            match cpu_str.as_str() {
-                                "Intel8086" => emu_core::cpu_8086::CpuModel::Intel8086,
-                                "Intel8088" => emu_core::cpu_8086::CpuModel::Intel8088,
-                                "Intel80186" => emu_core::cpu_8086::CpuModel::Intel80186,
-                                "Intel80188" => emu_core::cpu_8086::CpuModel::Intel80188,
-                                "Intel80286" => emu_core::cpu_8086::CpuModel::Intel80286,
-                                "Intel80386" => emu_core::cpu_8086::CpuModel::Intel80386,
-                                "Intel80486" => emu_core::cpu_8086::CpuModel::Intel80486,
-                                "Intel80486SX" => emu_core::cpu_8086::CpuModel::Intel80486SX,
-                                "Intel80486DX2" => emu_core::cpu_8086::CpuModel::Intel80486DX2,
-                                "Intel80486SX2" => emu_core::cpu_8086::CpuModel::Intel80486SX2,
-                                "Intel80486DX4" => emu_core::cpu_8086::CpuModel::Intel80486DX4,
-                                "IntelPentium" => emu_core::cpu_8086::CpuModel::IntelPentium,
-                                "IntelPentiumMMX" => emu_core::cpu_8086::CpuModel::IntelPentiumMMX,
-                                _ => {
-                                    eprintln!(
-                                        "Unknown CPU model: {}, using default Intel8086",
-                                        cpu_str
-                                    );
-                                    emu_core::cpu_8086::CpuModel::Intel8086
-                                }
-                            }
-                        } else {
-                            emu_core::cpu_8086::CpuModel::Intel8086
-                        };
-                        println!("CPU model: {:?}", cpu_model);
-
-                        let memory_kb = project.get_memory_kb().unwrap_or(640);
-                        println!("Memory: {}KB", memory_kb);
-
-                        // Create video adapter based on project configuration
-                        let video_adapter: Box<dyn emu_pc::VideoAdapter> =
-                            if let Some(video_str) = project.get_video_mode() {
-                                match video_str.as_str() {
-                                    "EGA" => {
-                                        println!("Video mode: EGA");
-                                        Box::new(emu_pc::SoftwareEgaAdapter::new())
-                                    }
-                                    "VGA" => {
-                                        println!("Video mode: VGA");
-                                        Box::new(emu_pc::SoftwareVgaAdapter::new())
-                                    }
-                                    "CGA" => {
-                                        println!("Video mode: CGA");
-                                        Box::new(emu_pc::SoftwareCgaAdapter::new())
-                                    }
-                                    _ => {
-                                        println!("Video mode: CGA (unknown mode, defaulting)");
-                                        Box::new(emu_pc::SoftwareCgaAdapter::new())
-                                    }
-                                }
-                            } else {
-                                println!("Video mode: CGA (default)");
-                                Box::new(emu_pc::SoftwareCgaAdapter::new())
-                            };
-
-                        // Create PC system with configuration
-                        let mut pc_sys =
-                            emu_pc::PcSystem::with_config(cpu_model, memory_kb, video_adapter);
-
-                        // Load boot priority if specified
-                        if let Some(priority_str) = project.boot_priority.as_ref() {
-                            let priority = match priority_str.as_str() {
-                                "FloppyFirst" => emu_pc::BootPriority::FloppyFirst,
-                                "HardDriveFirst" => emu_pc::BootPriority::HardDriveFirst,
-                                "FloppyOnly" => emu_pc::BootPriority::FloppyOnly,
-                                "HardDriveOnly" => emu_pc::BootPriority::HardDriveOnly,
-                                _ => emu_pc::BootPriority::FloppyFirst,
-                            };
-                            pc_sys.set_boot_priority(priority);
-                            println!("Set boot priority: {:?}", priority);
-                        }
-
-                        // Mount all files from the project
-                        let project_dir = std::path::Path::new(p)
-                            .parent()
-                            .unwrap_or(std::path::Path::new("."));
-                        let problems = mount_project_files(
-                            &project,
-                            project_dir,
-                            &mut pc_sys,
-                            &mut runtime_state,
-                        );
-
-                        // Update POST screen with mount status
-                        pc_sys.update_post_screen();
-
-                        sys = EmulatorSystem::PC(Box::new(pc_sys));
-                        rom_loaded = true; // Allow POST screen to be displayed
-                        status_message = if problems.is_empty() {
-                            "PC virtual machine loaded".to_string()
-                        } else {
-                            problems.join(". ")
-                        };
-                        println!("Switched to PC system");
-
-                        // Load project-specific input override if it exists
-                        if let Some(input_override) = project.get_input_override() {
-                            runtime_state.input_override = Some(input_override.clone());
-                            println!("Loaded project-specific input configuration");
-                        }
-
-                        if let Err(e) = settings.save() {
-                            eprintln!("Warning: Failed to save settings: {}", e);
-                        }
+            match project::open(Path::new(p), &settings, None) {
+                Ok(opened) => {
+                    for problem in &opened.problems {
+                        eprintln!("{problem}");
+                    }
+                    println!("Loaded project: {p}");
+                    sys = opened.sys;
+                    runtime_state = opened.runtime_state;
+                    rom_hash = opened.rom_hash;
+                    rom_loaded = true;
+                    project_display = opened.display;
+                    project_problems = opened.problems;
+                    status_message = "Project loaded".to_string();
+                    if let Some(path) = &runtime_state.current_project_path {
+                        settings.add_recent_file(path.to_string_lossy().into_owned());
+                    }
+                    if let Err(e) = settings.save() {
+                        eprintln!("Warning: Failed to save settings: {}", e);
                     }
                 }
                 Err(e) => {
-                    eprintln!("Failed to load .hemu project: {}", e);
+                    status_message = format!("Failed to load project: {e}");
+                    eprintln!("{status_message}");
                 }
             }
         } else {
@@ -4649,8 +4509,12 @@ fn main() {
     let (width, height) = sys.resolution();
 
     // Window size is user-resizable and persisted; buffer size stays at native resolution.
-    let window_width = settings.window_width.max(width);
-    let window_height = settings.window_height.max(height);
+    let (window_width, window_height) = match &project_display {
+        Some(display) => (display.window_width, display.window_height),
+        None => (settings.window_width, settings.window_height),
+    };
+    let window_width = window_width.max(width);
+    let window_height = window_height.max(height);
 
     // ===== HEADLESS MODE FOR DEBUG DUMP =====
     // If debug dump is requested or breakpoints are set, run without GUI for faster execution
@@ -4895,13 +4759,20 @@ fn main() {
                     })
                     .collect();
                 let config = runtime_state.c64_input;
-                apply_c64_input(c64_sys, &window, &settings.input, config, &keys, true);
+                apply_c64_input(
+                    c64_sys,
+                    &window,
+                    runtime_state.input(&settings),
+                    config,
+                    &keys,
+                    true,
+                );
             } else if !matches!(&sys, EmulatorSystem::PC(_)) {
                 match &mut sys {
                     EmulatorSystem::Chip8(s) => {
                         s.set_controller(get_chip8_controller_state(&window))
                     }
-                    _ => apply_controller_input(&mut sys, &window, &settings.input),
+                    _ => apply_controller_input(&mut sys, &window, runtime_state.input(&settings)),
                 }
             } else {
                 if let EmulatorSystem::PC(pc_sys) = &mut sys {
@@ -4961,8 +4832,11 @@ fn main() {
     };
     egui_app.property_pane.available_renderers = sys.get_available_renderers();
     // Initialize menu bar display filter state from settings
-    egui_app.menu_bar.current_filter = settings.display_filter;
+    egui_app.menu_bar.current_filter = runtime_state.display_filter(&settings);
     egui_app.status_bar.set_message(status_message.clone());
+    if let Some(path) = &runtime_state.current_project_path {
+        report_project_loaded(&mut egui_app, path, &project_problems);
+    }
     // Initialize recent files menu
     egui_app.update_recent_files(settings.get_recent_files().to_vec());
     if let Some(problem) = config_problem {
@@ -5200,8 +5074,10 @@ fn main() {
             egui_app.property_pane.num_joysticks_detected = egui_backend.num_joysticks();
 
             // Update input configuration from settings
-            egui_app.property_pane.mouse_enabled = settings.input.mouse_enabled;
-            egui_app.property_pane.mouse_sensitivity = settings.input.mouse_sensitivity;
+            let input = runtime_state.input(&settings);
+            egui_app.property_pane.mouse_enabled = input.mouse_enabled;
+            egui_app.property_pane.mouse_sensitivity = input.mouse_sensitivity;
+            egui_app.menu_bar.current_filter = runtime_state.display_filter(&settings);
 
             // Determine input config source
             if runtime_state.input_override.is_some() {
@@ -5952,6 +5828,7 @@ fn main() {
         }
 
         // Handle menu actions
+        let mut project_to_open = None;
         if let Some(action) = egui_app.menu_bar.take_action() {
             use egui_ui::menu_bar::MenuAction;
             // Actions that replace the running system: save disk writes first.
@@ -5969,233 +5846,28 @@ fn main() {
             }
             match action {
                 MenuAction::NewProjectSystem(system_name) => {
-                    // Create a new system based on the selected type
-                    // Clear any existing system state
-                    rom_loaded = false;
-                    rom_hash = None;
-                    runtime_state.clear_mounts();
-
-                    // Clear debug and inspector state when switching systems
-                    egui_app.tab_manager.clear_debug_state();
-
-                    match system_name.as_str() {
-                        "NES" => {
-                            let gl_ctx = egui_backend.gl_context();
-                            let nes_sys = create_nes_system(&settings.video_backend, gl_ctx);
-                            sys = EmulatorSystem::NES(Box::new(nes_sys));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                "NES",
-                                &mut rom_loaded,
-                                "Created new NES system",
-                                &runtime_state,
-                            );
-                        }
-                        "Game Boy" => {
-                            sys = EmulatorSystem::GameBoy(Box::new(emu_gb::GbSystem::new()));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                "Game Boy",
-                                &mut rom_loaded,
-                                "Created new Game Boy system",
-                                &runtime_state,
-                            );
-                        }
-                        "GBA" => {
-                            sys = EmulatorSystem::GBA(Box::new(hemu_gba::GbaSystem::new()));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                "GBA",
-                                &mut rom_loaded,
-                                "Created new GBA system",
-                                &runtime_state,
-                            );
-                        }
-                        "Atari 2600" => {
-                            sys = EmulatorSystem::Atari2600(Box::new(create_atari2600_system(
-                                &settings,
-                            )));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                "Atari 2600",
-                                &mut rom_loaded,
-                                "Created new Atari 2600 system",
-                                &runtime_state,
-                            );
-                        }
-                        "Atari 5200" => {
-                            sys = EmulatorSystem::Atari5200(Box::new(create_atari5200_system(
-                                &settings,
-                            )));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                "Atari 5200",
-                                &mut rom_loaded,
-                                "Created new Atari 5200 system",
-                                &runtime_state,
-                            );
-                        }
-                        "Mega Drive" => {
-                            sys = EmulatorSystem::MegaDrive(Box::new(create_megadrive_system(
-                                &settings,
-                            )));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                "Mega Drive",
-                                &mut rom_loaded,
-                                "Created new Mega Drive system",
-                                &runtime_state,
-                            );
-                        }
-                        "C64" => {
-                            sys = EmulatorSystem::C64(Box::new(create_c64_system(&settings)));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                "C64",
-                                &mut rom_loaded,
-                                "New C64: mount the KERNAL, BASIC and character ROM",
-                                &runtime_state,
-                            );
-                        }
-                        "SMS" => {
-                            sys = EmulatorSystem::SMS(Box::new(emu_sms::SmsSystem::new()));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                "SMS",
-                                &mut rom_loaded,
-                                "Created new SMS system",
-                                &runtime_state,
-                            );
-                        }
-                        "Game Gear" => {
-                            sys =
-                                EmulatorSystem::SMS(Box::new(emu_sms::SmsSystem::new_game_gear()));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                "Game Gear",
-                                &mut rom_loaded,
-                                "Created new Game Gear system",
-                                &runtime_state,
-                            );
-                        }
-                        "ColecoVision" => {
-                            sys = EmulatorSystem::ColecoVision(Box::new(
-                                emu_colecovision::ColecoVisionSystem::new(),
-                            ));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                "ColecoVision",
-                                &mut rom_loaded,
-                                "Created new ColecoVision system",
-                                &runtime_state,
-                            );
-                        }
-                        name @ ("SG-1000" | "SC-3000") => {
-                            sys = EmulatorSystem::SG1000(Box::new(create_sg1000_system(name)));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                name,
-                                &mut rom_loaded,
-                                &format!("Created new {} system", name),
-                                &runtime_state,
-                            );
-                        }
-                        "PS1" => {
-                            sys = EmulatorSystem::PS1(Box::new(emu_ps1::Ps1System::new()));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                "PS1",
-                                &mut rom_loaded,
-                                "Created new PS1 system",
-                                &runtime_state,
-                            );
-                        }
-                        "CHIP-8" => {
-                            sys = EmulatorSystem::Chip8(Box::new(emu_chip8::Chip8System::new()));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                "CHIP-8",
-                                &mut rom_loaded,
-                                "Created new CHIP-8 system",
-                                &runtime_state,
-                            );
-                        }
-                        "SNES" => {
-                            sys = EmulatorSystem::SNES(Box::new(emu_snes::SnesSystem::new()));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                "SNES",
-                                &mut rom_loaded,
-                                "Created new SNES system",
-                                &runtime_state,
-                            );
-                        }
-                        "N64" => {
-                            let gl_ctx = egui_backend.gl_context();
-                            match create_n64_system(gl_ctx, &settings) {
-                                Ok(n64_sys) => {
-                                    sys = EmulatorSystem::N64(Box::new(n64_sys));
-                                    configure_system_ui(
-                                        &mut egui_app,
-                                        &sys,
-                                        "N64",
-                                        &mut rom_loaded,
-                                        "Created new N64 system",
-                                        &runtime_state,
-                                    );
+                    match create_system(&system_name, &settings, egui_backend.gl_context()) {
+                        Ok(new) => {
+                            sys = new;
+                            rom_hash = None;
+                            runtime_state.clear_mounts();
+                            egui_app.tab_manager.clear_debug_state();
+                            let message = match &sys {
+                                EmulatorSystem::C64(_) => {
+                                    "New C64: mount the KERNAL, BASIC and character ROM".to_string()
                                 }
-                                Err(e) => {
-                                    egui_app
-                                        .status_bar
-                                        .set_error(format!("Failed to create N64 system: {}", e));
-                                    // Ensure rom_loaded stays false on error
-                                }
-                            }
-                        }
-                        "PC" => {
-                            sys = EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new()));
+                                _ => format!("Created new {} system", sys.display_name()),
+                            };
                             configure_system_ui(
                                 &mut egui_app,
                                 &sys,
-                                "PC",
+                                sys.display_name(),
                                 &mut rom_loaded,
-                                "Created new PC system",
+                                &message,
                                 &runtime_state,
                             );
                         }
-                        "Game & Watch" => {
-                            sys = EmulatorSystem::GameAndWatch(Box::new(
-                                emu_gameandwatch::GameAndWatchSystem::new(),
-                            ));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                "Game & Watch",
-                                &mut rom_loaded,
-                                "Created new Game & Watch system",
-                                &runtime_state,
-                            );
-                        }
-                        _ => {
-                            egui_app
-                                .status_bar
-                                .set_error(format!("Unknown system: {}", system_name));
-                            // Ensure rom_loaded stays false for unknown systems
-                        }
+                        Err(e) => egui_app.status_bar.set_error(e),
                     }
                 }
                 MenuAction::NewProjectAutoDetect => {
@@ -6520,6 +6192,7 @@ fn main() {
                                             Ok(loaded) => {
                                                 rom_hash = Some(GameSaves::rom_hash(&data));
                                                 sys = EmulatorSystem::C64(Box::new(loaded.system));
+                                                runtime_state.leave_project();
                                                 // The ROMs of the machine stay.
                                                 runtime_state.drop_unmounted(&sys);
                                                 for (id, path) in loaded.mounts {
@@ -6964,145 +6637,8 @@ fn main() {
                     // Determine if this is a .hemu project or a ROM file
                     let path = PathBuf::from(&file_path);
 
-                    if file_path.ends_with(".hemu") {
-                        // Load as a project file
-                        match HemuProject::load(&file_path) {
-                            Ok(project) => {
-                                if project.system != "pc" {
-                                    egui_app.status_bar.set_message(format!(
-                                        "Currently only PC system .hemu projects are supported. Project is for: {}",
-                                        project.system
-                                    ));
-                                } else {
-                                    // Parse configuration from project
-                                    let cpu_model = if let Some(cpu_str) = project.get_cpu_model() {
-                                        match cpu_str.as_str() {
-                                            "Intel8086" => emu_core::cpu_8086::CpuModel::Intel8086,
-                                            "Intel8088" => emu_core::cpu_8086::CpuModel::Intel8088,
-                                            "Intel80186" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80186
-                                            }
-                                            "Intel80188" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80188
-                                            }
-                                            "Intel80286" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80286
-                                            }
-                                            "Intel80386" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80386
-                                            }
-                                            "Intel80486" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80486
-                                            }
-                                            "Intel80486SX" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80486SX
-                                            }
-                                            "Intel80486DX2" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80486DX2
-                                            }
-                                            "Intel80486SX2" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80486SX2
-                                            }
-                                            "Intel80486DX4" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80486DX4
-                                            }
-                                            "IntelPentium" => {
-                                                emu_core::cpu_8086::CpuModel::IntelPentium
-                                            }
-                                            "IntelPentiumMMX" => {
-                                                emu_core::cpu_8086::CpuModel::IntelPentiumMMX
-                                            }
-                                            _ => {
-                                                eprintln!("Unknown CPU model: {}, using default Intel8086", cpu_str);
-                                                emu_core::cpu_8086::CpuModel::Intel8086
-                                            }
-                                        }
-                                    } else {
-                                        emu_core::cpu_8086::CpuModel::Intel8086 // Default
-                                    };
-
-                                    let memory_kb = project.get_memory_kb().unwrap_or(640);
-
-                                    // Create video adapter based on project configuration
-                                    let video_adapter: Box<dyn emu_pc::VideoAdapter> =
-                                        if let Some(video_str) = project.get_video_mode() {
-                                            match video_str.as_str() {
-                                                "EGA" => {
-                                                    Box::new(emu_pc::SoftwareEgaAdapter::new())
-                                                }
-                                                "VGA" => {
-                                                    Box::new(emu_pc::SoftwareVgaAdapter::new())
-                                                }
-                                                "CGA" => {
-                                                    Box::new(emu_pc::SoftwareCgaAdapter::new())
-                                                }
-                                                _ => Box::new(emu_pc::SoftwareCgaAdapter::new()),
-                                            }
-                                        } else {
-                                            Box::new(emu_pc::SoftwareCgaAdapter::new())
-                                        };
-
-                                    // Create PC system with configuration
-                                    let mut pc_sys = emu_pc::PcSystem::with_config(
-                                        cpu_model,
-                                        memory_kb,
-                                        video_adapter,
-                                    );
-
-                                    // Set boot priority
-                                    let boot_priority = project
-                                        .get_boot_priority()
-                                        .map(|s| s.as_str())
-                                        .unwrap_or("FloppyFirst");
-                                    let priority = match boot_priority {
-                                        "HardDriveFirst" => emu_pc::BootPriority::HardDriveFirst,
-                                        "FloppyOnly" => emu_pc::BootPriority::FloppyOnly,
-                                        "HardDriveOnly" => emu_pc::BootPriority::HardDriveOnly,
-                                        _ => emu_pc::BootPriority::FloppyFirst,
-                                    };
-                                    pc_sys.set_boot_priority(priority);
-
-                                    // Mount files from project
-                                    // Resolve paths relative to the .hemu file's directory
-                                    let project_dir =
-                                        path.parent().unwrap_or_else(|| std::path::Path::new("."));
-                                    let problems = mount_project_files(
-                                        &project,
-                                        project_dir,
-                                        &mut pc_sys,
-                                        &mut runtime_state,
-                                    );
-
-                                    // Update POST screen with mount status
-                                    pc_sys.update_post_screen();
-                                    // Clear debug and inspector state when loading a project
-                                    egui_app.tab_manager.clear_debug_state();
-
-                                    sys = EmulatorSystem::PC(Box::new(pc_sys));
-                                    rom_loaded = true;
-                                    egui_app.property_pane.system_name = "PC".to_string();
-                                    egui_app.property_pane.rendering_backend =
-                                        sys.get_current_renderer_name();
-                                    egui_app.property_pane.available_renderers =
-                                        sys.get_available_renderers();
-
-                                    // Add project to recent files
-                                    settings.add_recent_file(file_path.clone());
-                                    if let Err(e) = settings.save() {
-                                        eprintln!("Warning: Failed to save settings: {}", e);
-                                    }
-                                    egui_app
-                                        .update_recent_files(settings.get_recent_files().to_vec());
-
-                                    report_project_loaded(&mut egui_app, &path, &problems);
-                                }
-                            }
-                            Err(e) => {
-                                egui_app
-                                    .status_bar
-                                    .set_message(format!("Failed to load project: {}", e));
-                            }
-                        }
+                    if file_path.to_lowercase().ends_with(".hemu") {
+                        project_to_open = Some(path);
                     } else {
                         // Load as a ROM file
                         match fs::read(&path) {
@@ -7406,6 +6942,7 @@ fn main() {
                                             Ok(loaded) => {
                                                 rom_hash = Some(GameSaves::rom_hash(&data));
                                                 sys = EmulatorSystem::C64(Box::new(loaded.system));
+                                                runtime_state.leave_project();
                                                 // The ROMs of the machine stay.
                                                 runtime_state.drop_unmounted(&sys);
                                                 for (id, path) in loaded.mounts {
@@ -7961,7 +7498,14 @@ fn main() {
                     }
                 }
                 MenuAction::SetDisplayFilter(filter) => {
-                    settings.display_filter = filter;
+                    if runtime_state.display_filter.is_some() {
+                        runtime_state.display_filter = Some(filter);
+                    } else {
+                        settings.display_filter = filter;
+                        if let Err(e) = settings.save() {
+                            eprintln!("Warning: Failed to save settings: {}", e);
+                        }
+                    }
                     egui_app.menu_bar.current_filter = filter;
                     egui_app
                         .status_bar
@@ -8101,187 +7645,79 @@ fn main() {
                     egui_app.status_bar.set_message(msg.to_string());
                 }
                 MenuAction::OpenProject => {
-                    // Open .hemu project file dialog
-                    if let Some(path) = rfd::FileDialog::new()
+                    project_to_open = rfd::FileDialog::new()
                         .add_filter("Hemulator Project", &["hemu"])
                         .add_filter("All Files", &["*"])
-                        .pick_file()
-                    {
-                        let path_str = path.to_string_lossy().to_string();
-                        match HemuProject::load(&path_str) {
-                            Ok(project) => {
-                                if project.system != "pc" {
-                                    egui_app.status_bar.set_message(format!(
-                                        "Currently only PC system .hemu projects are supported. Project is for: {}",
-                                        project.system
-                                    ));
-                                } else {
-                                    // Parse configuration from project
-                                    let cpu_model = if let Some(cpu_str) = project.get_cpu_model() {
-                                        match cpu_str.as_str() {
-                                            "Intel8086" => emu_core::cpu_8086::CpuModel::Intel8086,
-                                            "Intel8088" => emu_core::cpu_8086::CpuModel::Intel8088,
-                                            "Intel80186" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80186
-                                            }
-                                            "Intel80188" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80188
-                                            }
-                                            "Intel80286" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80286
-                                            }
-                                            "Intel80386" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80386
-                                            }
-                                            "Intel80486" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80486
-                                            }
-                                            "Intel80486SX" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80486SX
-                                            }
-                                            "Intel80486DX2" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80486DX2
-                                            }
-                                            "Intel80486SX2" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80486SX2
-                                            }
-                                            "Intel80486DX4" => {
-                                                emu_core::cpu_8086::CpuModel::Intel80486DX4
-                                            }
-                                            "IntelPentium" => {
-                                                emu_core::cpu_8086::CpuModel::IntelPentium
-                                            }
-                                            "IntelPentiumMMX" => {
-                                                emu_core::cpu_8086::CpuModel::IntelPentiumMMX
-                                            }
-                                            _ => {
-                                                eprintln!("Unknown CPU model: {}, using default Intel8086", cpu_str);
-                                                emu_core::cpu_8086::CpuModel::Intel8086
-                                            }
-                                        }
-                                    } else {
-                                        emu_core::cpu_8086::CpuModel::Intel8086
-                                    };
-
-                                    let memory_kb = project.get_memory_kb().unwrap_or(640);
-
-                                    // Create video adapter based on project configuration
-                                    let video_adapter: Box<dyn emu_pc::VideoAdapter> =
-                                        if let Some(video_str) = project.get_video_mode() {
-                                            match video_str.as_str() {
-                                                "EGA" => {
-                                                    Box::new(emu_pc::SoftwareEgaAdapter::new())
-                                                }
-                                                "VGA" => {
-                                                    Box::new(emu_pc::SoftwareVgaAdapter::new())
-                                                }
-                                                "CGA" => {
-                                                    Box::new(emu_pc::SoftwareCgaAdapter::new())
-                                                }
-                                                _ => Box::new(emu_pc::SoftwareCgaAdapter::new()),
-                                            }
-                                        } else {
-                                            Box::new(emu_pc::SoftwareCgaAdapter::new())
-                                        };
-
-                                    // Create PC system with configuration
-                                    let mut pc_sys = emu_pc::PcSystem::with_config(
-                                        cpu_model,
-                                        memory_kb,
-                                        video_adapter,
-                                    );
-
-                                    // Load boot priority if specified
-                                    if let Some(priority_str) = project.boot_priority.as_ref() {
-                                        let priority = match priority_str.as_str() {
-                                            "FloppyFirst" => emu_pc::BootPriority::FloppyFirst,
-                                            "HardDriveFirst" => {
-                                                emu_pc::BootPriority::HardDriveFirst
-                                            }
-                                            "FloppyOnly" => emu_pc::BootPriority::FloppyOnly,
-                                            "HardDriveOnly" => emu_pc::BootPriority::HardDriveOnly,
-                                            _ => emu_pc::BootPriority::FloppyFirst,
-                                        };
-                                        pc_sys.set_boot_priority(priority);
-                                    }
-
-                                    // Mount all files from the project
-                                    let project_dir = std::path::Path::new(&path_str)
-                                        .parent()
-                                        .unwrap_or(std::path::Path::new("."));
-                                    let problems = mount_project_files(
-                                        &project,
-                                        project_dir,
-                                        &mut pc_sys,
-                                        &mut runtime_state,
-                                    );
-
-                                    // Update POST screen with mount status
-                                    pc_sys.update_post_screen();
-                                    // Clear debug and inspector state when loading a project
-                                    egui_app.tab_manager.clear_debug_state();
-
-                                    sys = EmulatorSystem::PC(Box::new(pc_sys));
-                                    rom_loaded = true;
-                                    egui_app.property_pane.system_name = "PC".to_string();
-                                    egui_app.property_pane.rendering_backend =
-                                        sys.get_current_renderer_name();
-                                    egui_app.property_pane.available_renderers =
-                                        sys.get_available_renderers();
-
-                                    // Add project to recent files
-                                    settings.add_recent_file(path_str.clone());
-                                    if let Err(e) = settings.save() {
-                                        eprintln!("Warning: Failed to save settings: {}", e);
-                                    }
-                                    egui_app
-                                        .update_recent_files(settings.get_recent_files().to_vec());
-
-                                    // Track current project path
-                                    runtime_state.set_project_path(path.clone());
-
-                                    report_project_loaded(&mut egui_app, &path, &problems);
-                                }
-                            }
-                            Err(e) => {
-                                egui_app
-                                    .status_bar
-                                    .set_message(format!("Failed to load project: {}", e));
-                            }
-                        }
-                    }
+                        .pick_file();
+                }
+                MenuAction::SaveProject if !rom_loaded => {
+                    egui_app
+                        .status_bar
+                        .set_message("No system loaded to save".to_string());
                 }
                 MenuAction::SaveProject => {
-                    // Save current emulation state to a .hemu project file
-                    if rom_loaded {
-                        if let Some(saved_path) = save_project(
-                            &sys,
-                            &runtime_state,
-                            &settings,
-                            &mut status_message,
-                            runtime_state.current_project_path.as_ref(),
-                        ) {
-                            // Add saved project to recent files
-                            settings.add_recent_file(saved_path.clone());
+                    // The size to come back to is that of the normal window.
+                    let window = if egui_backend.is_window_enlarged() {
+                        (settings.window_width, settings.window_height)
+                    } else {
+                        egui_backend.get_size()
+                    };
+                    match save_project(&sys, &runtime_state, &settings, window) {
+                        Some(Ok(path)) => {
+                            settings.add_recent_file(path.to_string_lossy().into_owned());
                             if let Err(e) = settings.save() {
                                 eprintln!("Warning: Failed to save settings: {}", e);
                             }
                             egui_app.update_recent_files(settings.get_recent_files().to_vec());
-
-                            // Track current project path
-                            runtime_state.set_project_path(PathBuf::from(&saved_path));
+                            let name = path.file_name().unwrap_or_default().to_string_lossy();
+                            egui_app
+                                .status_bar
+                                .set_success(format!("Project saved: {name}"));
+                            // From now on the filter is the project's own.
+                            runtime_state.display_filter =
+                                Some(runtime_state.display_filter(&settings));
+                            runtime_state.current_project_path = Some(path);
                         }
-                        egui_app.status_bar.set_message(status_message.clone());
-                    } else {
-                        egui_app
-                            .status_bar
-                            .set_message("No system loaded to save".to_string());
+                        Some(Err(e)) => egui_app.status_bar.set_error(e),
+                        None => {}
                     }
                 }
                 MenuAction::Exit => {
                     // Exit the application by breaking out of the main loop
                     break;
                 }
+            }
+        }
+
+        if let Some(path) = project_to_open {
+            match project::open(&path, &settings, egui_backend.gl_context()) {
+                Ok(opened) => {
+                    sys = opened.sys;
+                    runtime_state = opened.runtime_state;
+                    rom_hash = opened.rom_hash;
+                    egui_app.tab_manager.clear_debug_state();
+                    configure_system_ui(
+                        &mut egui_app,
+                        &sys,
+                        sys.display_name(),
+                        &mut rom_loaded,
+                        "",
+                        &runtime_state,
+                    );
+                    let display = opened.display.as_ref();
+                    if let Some(display) = display.filter(|_| !egui_backend.is_window_enlarged()) {
+                        egui_backend.set_size(display.window_width, display.window_height);
+                    }
+                    settings.add_recent_file(path.to_string_lossy().into_owned());
+                    if let Err(e) = settings.save() {
+                        eprintln!("Warning: Failed to save settings: {}", e);
+                    }
+                    egui_app.update_recent_files(settings.get_recent_files().to_vec());
+                    report_project_loaded(&mut egui_app, &path, &opened.problems);
+                }
+                Err(e) => egui_app
+                    .status_bar
+                    .set_error(format!("Failed to load project: {e}")),
             }
         }
 
@@ -8356,6 +7792,7 @@ fn main() {
                             .set_message(format!("Error ejecting: {}", e));
                     } else {
                         runtime_state.current_mounts.remove(&mount_id);
+                        runtime_state.missing_mounts.remove(&mount_id);
                         runtime_state.drop_unmounted(&sys);
                         egui_app.status_bar.set_message("Ejected".to_string());
                         egui_app
@@ -8572,10 +8009,9 @@ fn main() {
 
         // Handle input configuration changes from property pane
         // Sync mouse settings back to the appropriate config (global or project-specific)
-        let input_config_changed = settings.input.mouse_enabled
-            != egui_app.property_pane.mouse_enabled
-            || (settings.input.mouse_sensitivity - egui_app.property_pane.mouse_sensitivity).abs()
-                > 0.01;
+        let input = runtime_state.input(&settings);
+        let input_config_changed = input.mouse_enabled != egui_app.property_pane.mouse_enabled
+            || (input.mouse_sensitivity - egui_app.property_pane.mouse_sensitivity).abs() > 0.01;
 
         if input_config_changed {
             match egui_app.property_pane.input_config_source {
@@ -8612,265 +8048,7 @@ fn main() {
         // Handle tab actions (e.g., create new project)
         if let Some(action) = egui_app.tab_manager.take_action() {
             use egui_ui::TabAction;
-            if matches!(action, TabAction::CreateNewProject(_)) {
-                for line in flush_disk_images(&mut sys, &runtime_state, None) {
-                    egui_app.tab_manager.add_log(line);
-                }
-            }
             match action {
-                TabAction::CreateNewProject(system_name) => {
-                    // Create a new system based on the selected type
-                    match system_name.as_str() {
-                        "NES" => {
-                            sys = EmulatorSystem::NES(Box::default());
-                            rom_loaded = true; // Mark system as created even without ROM
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "NES".to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new NES system".to_string());
-                        }
-                        "Game Boy" => {
-                            sys = EmulatorSystem::GameBoy(Box::new(emu_gb::GbSystem::new()));
-                            rom_loaded = true; // Mark system as created even without ROM
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "Game Boy".to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new Game Boy system".to_string());
-                        }
-                        "GBA" => {
-                            sys = EmulatorSystem::GBA(Box::new(hemu_gba::GbaSystem::new()));
-                            rom_loaded = true; // Mark system as created even without ROM
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "GBA".to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new GBA system".to_string());
-                        }
-                        "Atari 2600" => {
-                            sys = EmulatorSystem::Atari2600(Box::new(create_atari2600_system(
-                                &settings,
-                            )));
-                            rom_loaded = true; // Mark system as created even without ROM
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "Atari 2600".to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new Atari 2600 system".to_string());
-                        }
-                        "PC" => {
-                            sys = EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new()));
-                            rom_loaded = true; // Mark system as created even without ROM
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "PC".to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new PC system".to_string());
-                        }
-                        "SNES" => {
-                            sys = EmulatorSystem::SNES(Box::new(emu_snes::SnesSystem::new()));
-                            rom_loaded = true; // Mark system as created even without ROM
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "SNES".to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new SNES system".to_string());
-                        }
-                        "N64" => {
-                            let gl_ctx = egui_backend.gl_context();
-                            match create_n64_system(gl_ctx, &settings) {
-                                Ok(n64_sys) => {
-                                    sys = EmulatorSystem::N64(Box::new(n64_sys));
-                                    rom_loaded = true; // Mark system as created even without ROM
-                                    rom_hash = None;
-                                    runtime_state.clear_mounts();
-                                    egui_app.property_pane.system_name = "N64".to_string();
-                                    egui_app.property_pane.rendering_backend =
-                                        sys.get_current_renderer_name();
-                                    egui_app.property_pane.available_renderers =
-                                        sys.get_available_renderers();
-                                    egui_app
-                                        .status_bar
-                                        .set_message("Created new N64 system".to_string());
-                                }
-                                Err(e) => {
-                                    egui_app
-                                        .status_bar
-                                        .set_message(format!("Failed to create N64 system: {}", e));
-                                }
-                            }
-                        }
-                        "SMS" => {
-                            sys = EmulatorSystem::SMS(Box::new(emu_sms::SmsSystem::new()));
-                            rom_loaded = true; // Mark system as created even without ROM
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "SMS".to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new SMS system".to_string());
-                        }
-                        "Game Gear" => {
-                            sys =
-                                EmulatorSystem::SMS(Box::new(emu_sms::SmsSystem::new_game_gear()));
-                            rom_loaded = true;
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "Game Gear".to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new Game Gear system".to_string());
-                        }
-                        "Mega Drive" => {
-                            sys = EmulatorSystem::MegaDrive(Box::new(create_megadrive_system(
-                                &settings,
-                            )));
-                            rom_loaded = true;
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "Mega Drive".to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new Mega Drive system".to_string());
-                        }
-                        "C64" => {
-                            sys = EmulatorSystem::C64(Box::new(create_c64_system(&settings)));
-                            rom_loaded = true;
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "C64".to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app.status_bar.set_message(
-                                "New C64: mount the KERNAL, BASIC and character ROM".to_string(),
-                            );
-                        }
-                        "CHIP-8" => {
-                            sys = EmulatorSystem::Chip8(Box::new(emu_chip8::Chip8System::new()));
-                            rom_loaded = true; // Mark system as created even without ROM
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "CHIP-8".to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new CHIP-8 system".to_string());
-                        }
-                        "ColecoVision" => {
-                            sys = EmulatorSystem::ColecoVision(Box::new(
-                                emu_colecovision::ColecoVisionSystem::new(),
-                            ));
-                            rom_loaded = true; // Mark system as created even without ROM
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "ColecoVision".to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new ColecoVision system".to_string());
-                        }
-                        name @ ("SG-1000" | "SC-3000") => {
-                            sys = EmulatorSystem::SG1000(Box::new(create_sg1000_system(name)));
-                            rom_loaded = true; // Mark system as created even without ROM
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = name.to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message(format!("Created new {} system", name));
-                        }
-                        "PS1" => {
-                            sys = EmulatorSystem::PS1(Box::new(emu_ps1::Ps1System::new()));
-                            rom_loaded = true; // Mark system as created even without ROM
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "PS1".to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new PS1 system".to_string());
-                        }
-                        "Game & Watch" => {
-                            sys = EmulatorSystem::GameAndWatch(Box::new(
-                                emu_gameandwatch::GameAndWatchSystem::new(),
-                            ));
-                            rom_loaded = true;
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "Game & Watch".to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new Game & Watch system".to_string());
-                        }
-                        _ => {
-                            egui_app
-                                .status_bar
-                                .set_message(format!("Unknown system: {}", system_name));
-                        }
-                    }
-                }
                 TabAction::SelectCartridge => {
                     // Find the first required mount point that's not mounted (cartridge/rom)
                     let mount_points = sys.mount_points();
@@ -9181,7 +8359,7 @@ fn main() {
         }
 
         // Handle host key + fullscreen toggle (switch between Fullscreen and Fullscreen with GUI)
-        if let Some(host_key) = string_to_key(&settings.input.host_modifier) {
+        if let Some(host_key) = string_to_key(&runtime_state.input(&settings).host_modifier) {
             if egui_backend.is_key_down(host_key) && egui_backend.is_key_pressed(Key::F11, false) {
                 // Toggle between fullscreen modes
                 if !settings.fullscreen {
@@ -9335,12 +8513,13 @@ fn main() {
             if let Some(mut frame) = last_frame_opt {
                 // Apply display filter to the frame
                 // For phosphor persistence filter, use previous frame for temporal blending
-                if settings.display_filter.requires_frame_history() {
+                let filter = runtime_state.display_filter(&settings);
+                if filter.requires_frame_history() {
                     // Extract previous frame pixels if available
                     let prev_pixels = latest_frame_buffer
                         .as_ref()
                         .map(|(pixels, _, _)| pixels.as_slice());
-                    settings.display_filter.apply_with_history(
+                    filter.apply_with_history(
                         &mut frame.pixels,
                         prev_pixels,
                         frame.width as usize,
@@ -9348,7 +8527,7 @@ fn main() {
                     );
                 } else {
                     // For non-temporal filters, use regular apply
-                    settings.display_filter.apply(
+                    filter.apply(
                         &mut frame.pixels,
                         frame.width as usize,
                         frame.height as usize,
@@ -9386,10 +8565,7 @@ fn main() {
                 }
             }
             if let EmulatorSystem::C64(c64_sys) = &mut sys {
-                let input_cfg = runtime_state
-                    .input_override
-                    .as_ref()
-                    .unwrap_or(&settings.input);
+                let input_cfg = runtime_state.input(&settings);
                 let keys = egui_backend.get_sdl2_key_events().to_vec();
                 let typing = !egui_wants_input && !egui_app.input_dialog.is_capturing();
                 let config = runtime_state.c64_input;
@@ -9399,10 +8575,7 @@ fn main() {
                 }
             } else if !matches!(&sys, EmulatorSystem::PC(_)) {
                 // For non-PC systems, use standard controller mapping (always update, even if egui has focus)
-                let input_cfg = runtime_state
-                    .input_override
-                    .as_ref()
-                    .unwrap_or(&settings.input);
+                let input_cfg = runtime_state.input(&settings);
                 match &mut sys {
                     EmulatorSystem::Chip8(s) => {
                         s.set_controller(get_chip8_controller_state(&egui_backend))
@@ -9613,26 +8786,6 @@ mod disk_flush_tests {
         assert!(autosave_media(&mut sys, &mut state).is_empty());
         assert_eq!(&fs::read(&path).unwrap()[512..517], b"SAVED");
         assert!(sys.modified_media("FloppyA").is_none());
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn opening_a_project_forgets_the_media_of_the_last_one() {
-        let dir = storage::test_dir("project");
-        fs::write(dir.join("b.img"), vec![0u8; 1_474_560]).unwrap();
-        let mut project = HemuProject::new("pc".into());
-        project.set_mount("FloppyB".into(), "b.img".into());
-        project.set_mount("HardDrive".into(), "missing.img".into());
-
-        let mut pc = emu_pc::PcSystem::new();
-        let mut state = RuntimeState::new();
-        state.set_mount("FloppyA".into(), "other project.img".into());
-        state.set_mount("HardDrive".into(), "other disk.img".into());
-        let problems = mount_project_files(&project, &dir, &mut pc, &mut state);
-        assert_eq!(problems.len(), 1);
-        assert!(problems[0].contains("missing.img"));
-        assert_eq!(state.current_mounts.len(), 1);
-        assert!(state.get_mount("FloppyB").is_some());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

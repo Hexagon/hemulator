@@ -572,6 +572,12 @@ impl PropertyPane {
         }
     }
 
+    /// Forget what was picked but not applied, when another system starts.
+    pub fn reset_choices(&mut self) {
+        self.pc_cpu_choice = None;
+        self.pc_memory_choice = None;
+    }
+
     /// CPU and memory: pick, then apply (the PC restarts, like a real one
     /// after a hardware change; disks stay inserted)
     fn render_machine(&mut self, ui: &mut Ui) {

@@ -189,6 +189,11 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Manual gamepad-to-player assignment**: Gamepads go to players in connection order; there is no setting to pin a specific controller to a player. — `crates/frontend/gui/src/main.rs` (`apply_controller_input`)
 - [ ] **Raw joysticks without a GameController mapping**: Devices SDL does not recognise as gamepads are opened but cannot be bound (only GameController buttons/axes are bindable). — `crates/frontend/gui/src/input_mapper.rs`
 
+- [ ] **ROM loading exists three times**: the command line, Auto Detect and recent files each have their own copy for every system. Projects already share one path (`project.rs`); build on `create_system` and `mount_file`. — `crates/frontend/gui/src/main.rs`
+- [ ] **Window size is not remembered** outside projects, and `config.json` is read from the current directory while `saves/` is next to the program. — `crates/frontend/gui/src/settings.rs`, `main.rs`
+- [ ] **Player 1/2 Enabled does nothing**: the check boxes in the input section are not connected. — `crates/frontend/gui/src/egui_ui/property_pane.rs`
+- [ ] **Start page without buttons**: it only describes the menus; add open game, open project and recent files. Text is cut off in the default window. — `crates/frontend/gui/src/egui_ui/tabs.rs`
+
 ### Low
 - [ ] **CHIP-8 bindings**: It still reads a fixed keyboard layout instead of the generic bindings. — `crates/frontend/gui/src/main.rs`
 

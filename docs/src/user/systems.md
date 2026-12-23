@@ -829,6 +829,8 @@ Example configuration file:
 3. All disks will be mounted and configuration will be applied
 4. System will reset and boot with the configured settings
 
+An unknown value is replaced by the default, and the status bar says so. Other systems have project files too, see [Configuration](configuration.md#mount-points-and-project-files).
+
 
 **Mount Point Usage**:
 

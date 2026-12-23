@@ -578,6 +578,10 @@ The GUI frontend (`crates/frontend/gui/`) provides a modern cross-platform inter
   - Help tab (keyboard controls)
   - About tab (version info)
 
+- **Projects** (`src/project.rs`, `src/hemu_project.rs`): `hemu_project` is the format of a `.hemu` file, `project` turns it into a running system (`open`) and back (`capture`). The menu, recent files and the command line all use `open`. A system with hardware settings adds them to `machine()` and `apply_machine()`
+
+- **Files** (`src/storage.rs`): atomic writes, writes of changed parts, and setting a damaged file aside
+
 - **Window Backend** (`src/window_backend/`): SDL2 + egui abstraction
   - Event handling (keyboard, mouse, gamepad)
   - Frame presentation with egui overlay

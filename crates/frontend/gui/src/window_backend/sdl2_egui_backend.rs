@@ -937,6 +937,27 @@ impl Sdl2EguiBackend {
         self.window.fullscreen_state() != sdl2::video::FullscreenType::Off
     }
 
+    /// Whether the window is maximized or fullscreen
+    pub fn is_window_enlarged(&self) -> bool {
+        self.is_fullscreen() || self.window.is_maximized()
+    }
+
+    /// Resize the window, within what the screen has room for.
+    pub fn set_size(&mut self, width: usize, height: usize) {
+        let (mut width, mut height) = (width as u32, height as u32);
+        if let Ok(area) = self
+            .window
+            .display_index()
+            .and_then(|display| self.window.subsystem().display_usable_bounds(display))
+        {
+            width = width.min(area.width());
+            height = height.min(area.height());
+        }
+        if let Err(e) = self.window.set_size(width.max(320), height.max(240)) {
+            eprintln!("Failed to resize the window: {e}");
+        }
+    }
+
     /// Check if a gamepad button is pressed
     /// instance_id: SDL2 controller instance ID (usually 0 for first controller)
     /// button: SDL2 GameController button ID
