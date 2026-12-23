@@ -633,6 +633,8 @@ fn combiner_cycle0(
     combined
 }
 
+/// `raw` receives the result before clamping, which the next pixel can read.
+#[allow(clippy::too_many_arguments)]
 fn combiner_cycle1(
     i: &CombIn,
     c: &CombinerInputs,
@@ -640,9 +642,11 @@ fn combiner_cycle1(
     coverage: &mut i32,
     cvg_times_alpha: bool,
     alpha_cvg_select: bool,
+    raw: &mut [i32; 4],
 ) -> [i32; 4] {
     let [a, b, cc, d] = combiner_inputs(i, c.rgb, c.alpha);
-    let mut combined = combiner_equation(a, b, cc, d).map(clamp_9bit);
+    *raw = combiner_equation(a, b, cc, d);
+    let mut combined = raw.map(clamp_9bit);
     let mut expanded = combined[3] + ((combined[3] + 1) >> 8);
     let modulated = if cvg_times_alpha {
         let m = (expanded * *coverage + 4) >> 3;
@@ -1161,10 +1165,26 @@ impl Renderer {
             if y >= 0 && span.valid_line {
                 let x0 = span.start_x.max(0);
                 let x1 = span.end_x.min(width - 1);
-                for x in x0..=x1 {
-                    if let Some(kind) =
-                        self.shade_pixel(x, y, setup, &attr, &prim, &span, &next, &fb, &mut noise)
-                    {
+                let mut previous = [0; 4];
+                for i in x0..=x1 {
+                    // The hardware draws away from the major edge.
+                    let x = if setup.flags & TRI_FLIP != 0 {
+                        i
+                    } else {
+                        x0 + x1 - i
+                    };
+                    if let Some(kind) = self.shade_pixel(
+                        x,
+                        y,
+                        setup,
+                        &attr,
+                        &prim,
+                        &span,
+                        &next,
+                        &fb,
+                        &mut noise,
+                        &mut previous,
+                    ) {
                         self.write_pixel(x, y, kind, &prim, &fb, rdram);
                     }
                 }
@@ -1174,6 +1194,8 @@ impl Renderer {
         }
     }
 
+    /// `previous` is the combiner's output for the pixel before this one in
+    /// the span: the first (or only) cycle reads that as COMBINED.
     #[allow(clippy::too_many_arguments)]
     fn shade_pixel(
         &self,
@@ -1186,6 +1208,7 @@ impl Renderer {
         next_span: &SpanSetup,
         fb: &Fb,
         noise: &mut Noise,
+        previous: &mut [i32; 4],
     ) -> Option<PixelKind> {
         let f = prim.flags;
         let flag = |b: u32| f & b != 0;
@@ -1381,7 +1404,7 @@ impl Renderer {
             let mut inputs = CombIn {
                 k: prim.constants[0],
                 shade,
-                combined: [0; 4],
+                combined: *previous,
                 texel0,
                 texel1,
                 lod_frac,
@@ -1412,12 +1435,13 @@ impl Renderer {
                 &mut coverage_count,
                 cvg_times_alpha,
                 alpha_cvg_select,
+                previous,
             );
         } else {
             let inputs = CombIn {
                 k: prim.constants[1],
                 shade,
-                combined: [0; 4],
+                combined: *previous,
                 texel0,
                 texel1,
                 lod_frac,
@@ -1430,6 +1454,7 @@ impl Renderer {
                 &mut coverage_count,
                 cvg_times_alpha,
                 alpha_cvg_select,
+                previous,
             );
             alpha_reference = combined[3];
         }

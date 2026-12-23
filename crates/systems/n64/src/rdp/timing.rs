@@ -1,7 +1,9 @@
 //! How long the RDP is busy.
 //!
-//! Commands take effect as soon as they arrive, but `SYNC_FULL` (and the DP
-//! interrupt it raises) waits until the RDP would have finished. Games time
+//! Commands are read and take effect at most [`LOOKAHEAD_CLOCKS`] before the
+//! RDP would get to them, so programs may still write what later commands
+//! read. `SYNC_FULL` (and the DP interrupt it raises) waits until the RDP
+//! would have finished. Games time
 //! their main loop by that: with an RDP that needs no time, Donkey Kong 64
 //! completes two pictures within one video frame and divides by zero.
 //!
@@ -33,6 +35,10 @@ const TRANSFER_START_CLOCKS: u32 = 8;
 fn transfer_clocks(bytes: u32) -> u32 {
     bytes.div_ceil(8) + bytes.div_ceil(TRANSFER_BYTES) * TRANSFER_START_CLOCKS
 }
+
+/// How far ahead commands are read. Taking them in groups keeps the cost of
+/// handing work to the drawing threads low.
+const LOOKAHEAD_CLOCKS: u32 = 2048;
 
 /// Work the RDP has accepted but not finished.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -68,6 +74,16 @@ impl Busy {
             self.syncs.pop_front();
         }
         self.syncs.len() != waiting
+    }
+
+    /// There is enough accepted work to read no more commands for now.
+    pub fn full(&self) -> bool {
+        self.remaining >= u64::from(LOOKAHEAD_CLOCKS * UNITS_PER_CLOCK)
+    }
+
+    /// Accepted work is running low: time to read more commands.
+    pub fn low(&self) -> bool {
+        self.remaining < u64::from(LOOKAHEAD_CLOCKS * UNITS_PER_CLOCK / 2)
     }
 
     pub fn idle(&self) -> bool {

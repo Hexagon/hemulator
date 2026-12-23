@@ -540,11 +540,6 @@ impl<B: Vr4300Bus> Vr4300<B> {
     /// Store `bytes` (big-endian lanes) starting `offset` bytes into the
     /// `width`-byte aligned unit containing `vaddr`.
     fn store_partial(&mut self, vaddr: u64, offset: u64, bytes: &[u8], width: u64) {
-        if !self.addr64 && vaddr as i32 as i64 as u64 != vaddr {
-            self.set_bad_vaddr(vaddr);
-            self.raise(exc::ADES);
-            return;
-        }
         let Some(paddr) = self.translate(vaddr, Access::Store) else {
             return;
         };
@@ -600,7 +595,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
     fn op_ll(&mut self, i: u32, double: bool) {
         let vaddr = self.addr(i);
         let size = if double { 8 } else { 4 };
-        if vaddr & (size - 1) != 0 || (!self.addr64 && vaddr as i32 as i64 as u64 != vaddr) {
+        if vaddr & (size - 1) != 0 {
             self.set_bad_vaddr(vaddr);
             self.raise(exc::ADEL);
             return;
@@ -652,7 +647,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
             return;
         }
         let vaddr = self.addr(i);
-        let Some(paddr) = self.translate(vaddr, Access::Load) else {
+        let Some(paddr) = self.data_paddr(vaddr, 4, Access::Load) else {
             return;
         };
         self.cache_op(rt(i) as u32, vaddr, paddr);

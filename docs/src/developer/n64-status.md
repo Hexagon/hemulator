@@ -78,7 +78,7 @@ cargo test --package emu_n64
 
 External verification (ROMs are not part of the repository):
 - **n64-systemtest** (https://github.com/lemmy-64/n64-systemtest): 3721/3721
-- **nemu64-test** (https://github.com/thelemmy/nemu64-test), its successor with more tests: does not run to the end yet (see `TODO.md`)
+- **nemu64-test** (https://github.com/thelemmy/nemu64-test), its successor with more tests (3.0.0): 4689/4689
 - **krom RDP tests** (https://github.com/PeterLemon/N64, `RDP/`): shapes match the reference captures; colours differ slightly because the captures include VI filtering
 
 Headless runner:

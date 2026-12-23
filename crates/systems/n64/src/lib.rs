@@ -520,10 +520,11 @@ impl System for N64System {
                     });
                 }
             }
+            bus.scan_out_line(scanline);
         }
 
         self.cpu.bus_mut().sync();
-        let frame = self.cpu.bus_mut().render_vi();
+        let frame = self.cpu.bus_mut().finish_field(scanlines_per_frame);
         Ok(frame)
     }
 

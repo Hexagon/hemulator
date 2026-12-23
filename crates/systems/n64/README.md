@@ -84,9 +84,9 @@ cargo test --package emu_n64
 ```
 
 Verification ROMs (not in the repo): n64-systemtest passes 3721/3721, with and without the recompilers.
-Its successor [nemu64-test](https://github.com/thelemmy/nemu64-test) has more tests and does not run to the end yet (see `TODO.md`).
-krom's `EMU/GameBoy/PPU/2BPPTile8x8` starts the RDP without waiting for the RSP, so half of its letters are missing
-when the VI happens to be a few lines from vertical blank at that point; that depends on boot timing and is not an RSP or RDP fault.
+Its successor [nemu64-test](https://github.com/thelemmy/nemu64-test) (3.0.0) passes 4689/4689.
+krom's `HelloWorld/*/HelloWorldRDP320x240` shows only the last letter: it rewrites one command buffer for each letter
+without waiting, while the RDP is still filling the screen. That is a race in the ROM, not an RDP fault.
 krom's RDP test ROMs
 (PeterLemon/N64 `RDP/`) match the reference captures in shape (the captures include VI filtering,
 so exact colours differ slightly). The headless runner can dump the VI framebuffer straight from RDRAM:

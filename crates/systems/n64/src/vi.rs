@@ -108,6 +108,9 @@ pub struct VideoInterface {
 /// Output picture size: the full NTSC active area in half-pixels/half-lines.
 pub const SCREEN_W: usize = 640;
 pub const SCREEN_H: usize = 480;
+/// Half-pixel and half-line where the output picture starts.
+const HSCAN_START: i32 = 108;
+const VSCAN_START: i32 = 34;
 
 impl VideoInterface {
     /// Whether the parts of a loaded state fit together.
@@ -250,92 +253,104 @@ impl VideoInterface {
             || (self.field == 0 && half == self.v_sync && intr == 0)
     }
 
-    /// Scan out the framebuffer into the 640x480 output picture, honouring
-    /// H/V start/end, X/Y scale and subpixel offsets and interlaced fields
+    /// Scan out line `scanline` of the current field, with the registers and
+    /// the memory as they are now. The hardware reads the picture line by
+    /// line too, so software may draw the next picture into the same buffer
+    /// during vertical blank.
+    pub fn scan_out(&mut self, scanline: u32, rdram: &Rdram) {
+        let row = scanline as i32 * 2 - VSCAN_START;
+        if (0..SCREEN_H as i32).contains(&row) {
+            self.scan_rows(row as usize..row as usize + 2, rdram);
+        }
+    }
+
+    /// The picture at the end of a field of `scanlines` lines. A field too
+    /// short for the whole picture shows the rest as it is now.
+    pub fn finish_field(&mut self, scanlines: u32, rdram: &Rdram) -> emu_core::types::Frame {
+        let row = (scanlines as i32 * 2 - VSCAN_START).max(0) as usize;
+        if row < SCREEN_H {
+            self.scan_rows(row..SCREEN_H, rdram);
+        }
+        let mut frame = emu_core::types::Frame::new(SCREEN_W as u32, SCREEN_H as u32);
+        frame.pixels.copy_from_slice(&self.screen);
+        frame
+    }
+
+    /// Scan out `rows` of the 640x480 output picture, honouring H/V
+    /// start/end, X/Y scale and subpixel offsets and interlaced fields
     /// (port of the ares software VI, without the VI filters).
     ///
     /// TODO: VI anti-aliasing / divot / dither filter and gamma (VI_STATUS
     /// bits 2..9) are not applied. The AA filter needs the coverage bits,
     /// which live in the RDP (`rdp::HiddenRam`) and are written by the RDP
     /// workers: read them only after `Rdram::wait_read` on the same lines.
-    pub fn render(&mut self, rdram: &Rdram) -> emu_core::types::Frame {
-        const HSCAN_START: i32 = 108;
-        const VSCAN_START: i32 = 34;
+    fn scan_rows(&mut self, rows: std::ops::Range<usize>, rdram: &Rdram) {
+        let depth = self.status & 3;
+        if depth < 2 {
+            self.screen[rows.start * SCREEN_W..rows.end * SCREEN_W].fill(0xFF00_0000);
+            return;
+        }
         let hscan_stop = HSCAN_START + SCREEN_W as i32;
         let vscan_stop = VSCAN_START + SCREEN_H as i32;
-        let depth = self.status & 3;
         let serrate = self.status & 0x40 != 0;
-        if depth < 2 {
-            self.screen.fill(0xFF00_0000);
-        } else {
-            let vstart = ((self.v_start >> 16) & 0x3FF) as i32;
-            let vend = (self.v_start & 0x3FF) as i32;
-            let hstart = ((self.h_start >> 16) & 0x3FF) as i32;
-            let hend = (self.h_start & 0x3FF) as i32;
-            let mut dy0 = vstart;
-            let mut dy1 = if vend < vstart { vscan_stop } else { vend };
-            let mut dx0 = hstart;
-            let mut dx1 = hend;
-            dy0 = dy0.max(VSCAN_START);
-            dy1 = dy1.min(vscan_stop);
-            dx0 = dx0.max(HSCAN_START);
-            dx1 = dx1.min(hscan_stop);
-            // Undocumented guard band (matches parallel-RDP and ares).
-            if dx0 >= HSCAN_START {
-                dx0 += 8;
-            }
-            if dx1 < hscan_stop {
-                dx1 -= 7;
-            }
-            let xscale = self.x_scale & 0xFFF;
-            let xsub = (self.x_scale >> 16) & 0xFFF;
-            let yscale = self.y_scale & 0xFFF;
-            let ysub = (self.y_scale >> 16) & 0xFFF;
-            let pitch = self.width & 0xFFF;
-            let bpp = if depth == 2 { 2 } else { 4 };
-            let origin = self.origin & 0x00FF_FFFF;
-            let mut y0 = ysub.wrapping_add(yscale.wrapping_mul((dy0 - vstart).max(0) as u32));
-            // Lines outside the active window are black.
-            for (row, line) in self.screen.chunks_mut(SCREEN_W).enumerate() {
-                let dy = row as i32 + VSCAN_START;
-                if (dy < dy0 || dy >= dy1) && (!serrate || (dy & 1) == (self.field ^ 1) as i32) {
-                    line.fill(0xFF00_0000);
-                }
-            }
-            let left = ((dx0 - HSCAN_START) as usize).min(SCREEN_W);
-            let right = (dx1 - HSCAN_START).max(left as i32) as usize;
-            // The output line made last, and the memory it shows.
-            let mut previous: Option<(usize, u32)> = None;
-            for dy in dy0..dy1 {
-                if !serrate || (dy & 1) == (self.field ^ 1) as i32 {
-                    let row = (dy - VSCAN_START) as usize * SCREEN_W;
-                    let line_addr = origin.wrapping_add((y0 >> 11) * pitch * bpp);
-                    match previous {
-                        Some((from, addr)) if addr == line_addr => {
-                            self.screen.copy_within(from..from + SCREEN_W, row);
-                        }
-                        _ => {
-                            let line = &mut self.screen[row..row + SCREEN_W];
-                            line[..left].fill(0xFF00_0000);
-                            line[right..].fill(0xFF00_0000);
-                            let x0 = xsub
-                                .wrapping_add(xscale.wrapping_mul((dx0 - hstart).max(0) as u32));
-                            let line = &mut line[left..right];
-                            if bpp == 2 {
-                                scan_line::<2>(line, rdram, line_addr, x0, xscale);
-                            } else {
-                                scan_line::<4>(line, rdram, line_addr, x0, xscale);
-                            }
-                        }
-                    }
-                    previous = Some((row, line_addr));
-                }
-                y0 = y0.wrapping_add(yscale);
-            }
+        let vstart = ((self.v_start >> 16) & 0x3FF) as i32;
+        let vend = (self.v_start & 0x3FF) as i32;
+        let hstart = ((self.h_start >> 16) & 0x3FF) as i32;
+        let hend = (self.h_start & 0x3FF) as i32;
+        let dy0 = vstart.max(VSCAN_START);
+        let dy1 = if vend < vstart { vscan_stop } else { vend }.min(vscan_stop);
+        let mut dx0 = hstart.max(HSCAN_START);
+        let mut dx1 = hend.min(hscan_stop);
+        // Undocumented guard band (matches parallel-RDP and ares).
+        if dx0 >= HSCAN_START {
+            dx0 += 8;
         }
-        let mut frame = emu_core::types::Frame::new(SCREEN_W as u32, SCREEN_H as u32);
-        frame.pixels.copy_from_slice(&self.screen);
-        frame
+        if dx1 < hscan_stop {
+            dx1 -= 7;
+        }
+        let xscale = self.x_scale & 0xFFF;
+        let xsub = (self.x_scale >> 16) & 0xFFF;
+        let yscale = self.y_scale & 0xFFF;
+        let ysub = (self.y_scale >> 16) & 0xFFF;
+        let pitch = self.width & 0xFFF;
+        let bpp = if depth == 2 { 2 } else { 4 };
+        let origin = self.origin & 0x00FF_FFFF;
+        let left = ((dx0 - HSCAN_START) as usize).min(SCREEN_W);
+        let right = (dx1 - HSCAN_START).max(left as i32) as usize;
+        // The output line made last, and the memory it shows.
+        let mut previous: Option<(usize, u32)> = None;
+        for row in rows {
+            let dy = row as i32 + VSCAN_START;
+            if serrate && (dy & 1) != (self.field ^ 1) as i32 {
+                continue;
+            }
+            let start = row * SCREEN_W;
+            // Lines outside the active window are black.
+            if dy < dy0 || dy >= dy1 {
+                self.screen[start..start + SCREEN_W].fill(0xFF00_0000);
+                continue;
+            }
+            let y = ysub.wrapping_add(yscale.wrapping_mul((dy - vstart) as u32));
+            let line_addr = origin.wrapping_add((y >> 11) * pitch * bpp);
+            match previous {
+                Some((from, addr)) if addr == line_addr => {
+                    self.screen.copy_within(from..from + SCREEN_W, start);
+                }
+                _ => {
+                    let line = &mut self.screen[start..start + SCREEN_W];
+                    line[..left].fill(0xFF00_0000);
+                    line[right..].fill(0xFF00_0000);
+                    let x0 = xsub.wrapping_add(xscale.wrapping_mul((dx0 - hstart).max(0) as u32));
+                    let line = &mut line[left..right];
+                    if bpp == 2 {
+                        scan_line::<2>(line, rdram, line_addr, x0, xscale);
+                    } else {
+                        scan_line::<4>(line, rdram, line_addr, x0, xscale);
+                    }
+                }
+            }
+            previous = Some((start, line_addr));
+        }
     }
 
     /// Get the framebuffer origin address
@@ -657,7 +672,7 @@ mod tests {
             vi.write_register(VI_V_START, 34 << 16 | 514);
             vi.write_register(VI_X_SCALE, 0x200);
             vi.write_register(VI_Y_SCALE, 0x400);
-            let frame = vi.render(&rdram);
+            let frame = vi.finish_field(0, &rdram);
             for (i, &px) in frame.pixels.iter().enumerate() {
                 let (x, y) = (i % SCREEN_W, i / SCREEN_W);
                 // The first 8 columns are blanked (guard band).
@@ -671,5 +686,31 @@ mod tests {
                 assert_eq!(px, 0xFF00_0000 | want, "{bytes} bytes, {x},{y}");
             }
         }
+    }
+
+    /// Lines already scanned out keep their picture when software draws into
+    /// the same buffer during vertical blank; the next field shows it.
+    #[test]
+    fn drawing_in_vertical_blank() {
+        let mut rdram = Rdram::new(0x10_0000, crate::memory::Progress::new());
+        let mut vi = VideoInterface::new();
+        vi.write_register(VI_STATUS, 2);
+        vi.write_register(VI_WIDTH, 320);
+        vi.write_register(VI_H_START, 108 << 16 | 748);
+        vi.write_register(VI_V_START, 34 << 16 | 514);
+        vi.write_register(VI_X_SCALE, 0x200);
+        vi.write_register(VI_Y_SCALE, 0x400);
+        let mut shown = Vec::new();
+        for _ in 0..2 {
+            for line in 0..263 {
+                vi.update_scanline(line);
+                vi.scan_out(line, &rdram);
+                if line == 257 {
+                    rdram.write_u16(2 * (100 * 320 + 100), 0xF801);
+                }
+            }
+            shown.push(vi.finish_field(263, &rdram).pixels[200 * SCREEN_W + 200]);
+        }
+        assert_eq!(shown, [0xFF00_0000, 0xFFFF_0000]);
     }
 }

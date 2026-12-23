@@ -605,7 +605,7 @@ impl N64Bus {
     /// CPU cycles. Called after every CPU instruction.
     pub fn tick_rsp(&mut self, cycles: u32) {
         let units = cycles * 2;
-        if self.rdp.tick(units) {
+        if self.rdp.tick(units, &mut self.rdram, self.rsp.dmem()) {
             self.mi.set_interrupt(super::mi::MI_INTR_DP);
         }
         let mut host = RspBusHost {
@@ -621,9 +621,14 @@ impl N64Bus {
         self.rdp.process_commands(&mut self.rdram, self.rsp.dmem());
     }
 
-    /// Scan out the current VI picture (640x480) from RDRAM.
-    pub fn render_vi(&mut self) -> Frame {
-        self.vi.render(&self.rdram)
+    /// Scan out one line of the VI picture from RDRAM.
+    pub fn scan_out_line(&mut self, scanline: u32) {
+        self.vi.scan_out(scanline, &self.rdram);
+    }
+
+    /// The VI picture (640x480) at the end of a field of `scanlines` lines.
+    pub fn finish_field(&mut self, scanlines: u32) -> Frame {
+        self.vi.finish_field(scanlines, &self.rdram)
     }
 
     /// RDRAM word read through the RI chip mapping (used until boot code has
@@ -895,6 +900,10 @@ impl N64Bus {
                 let offset = phys_addr & 0x7FF;
                 self.pif.read_ram(offset)
             }
+            // Registers put the whole word on the bus; the CPU takes its byte.
+            0x03F0_0000..=0x03FF_FFFF | 0x0404_0000..=0x04FF_FFFF => {
+                (self.read_word(addr & !3) >> (24 - 8 * (phys_addr & 3))) as u8
+            }
             _ => 0,
         }
     }
@@ -911,6 +920,9 @@ impl N64Bus {
         if phys_addr <= 0x007F_FFFE {
             let offset = (phys_addr & 0x007F_FFFF) as usize;
             return self.rdram.read_u16(offset);
+        }
+        if matches!(phys_addr, 0x03F0_0000..=0x03FF_FFFF | 0x0404_0000..=0x04FF_FFFF) {
+            return (self.read_word(addr & !3) >> (16 - 8 * (phys_addr & 2))) as u16;
         }
         let b0 = self.read_byte(addr);
         let b1 = self.read_byte(addr + 1);

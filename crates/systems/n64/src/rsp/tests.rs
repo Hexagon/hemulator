@@ -237,3 +237,23 @@ fn load_use_stall_costs_cycles() {
     let cb = b.instruction(&mut host) + b.instruction(&mut host);
     assert!(ca > cb, "stall {} vs {}", ca, cb);
 }
+
+/// Microcode starts on the first part of a DMA while the rest arrives, by
+/// polling SP_MEM_ADDR.
+#[test]
+fn dma_progress_is_visible() {
+    let mut rsp = Rsp::new();
+    let mut host = TestHost::new();
+    host.ram[0x1000..0x2000].fill(0xAB);
+    rsp.write_register(0x00, 0);
+    rsp.write_register(0x04, 0x1000);
+    rsp.write_register(0x08, 0xFFF);
+    rsp.run(256 * 3, &mut host); // 256 of 512 clocks
+    assert_eq!(rsp.read_register(0x18), 1, "DMA busy");
+    assert_eq!(rsp.read_register(0x00), 0x800);
+    assert_eq!(rsp.read_dmem_word(0x7FC), 0xABAB_ABAB);
+    assert_eq!(rsp.read_dmem_word(0x800), 0);
+    rsp.run(256 * 3, &mut host);
+    assert_eq!(rsp.read_register(0x18), 0);
+    assert_eq!(rsp.read_dmem_word(0xFFC), 0xABAB_ABAB);
+}

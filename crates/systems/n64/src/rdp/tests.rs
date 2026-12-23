@@ -305,11 +305,12 @@ fn run_threaded(threads: usize, chunk: usize) -> (Vec<u8>, Vec<u8>) {
         if rdp.write_register(0x04, end as u32) {
             rdp.process_commands(&mut ram, &dmem);
         }
-        assert!(!rdp.tick(1), "drawing takes time");
+        assert!(!rdp.tick(1, &mut ram, &dmem), "drawing takes time");
         // The emulation reads back RDP output between batches.
         let _ = ram.read_u32(FB as usize + 64 * 2 * 10);
     }
-    assert!(rdp.tick(1 << 24), "SYNC_FULL raises the DP interrupt");
+    let done = (0..100_000).any(|_| rdp.tick(300, &mut ram, &dmem));
+    assert!(done, "SYNC_FULL raises the DP interrupt");
     let out = ram.all().to_vec();
     let hidden = (0..RDRAM / 2).map(|i| rdp.front.hidden_rdram[i]).collect();
     (out, hidden)
@@ -378,4 +379,40 @@ fn thread_count_can_change_between_batches() {
     rdp.write_register(0x04, (at + 8) as u32);
     rdp.process_commands(&mut ram, &dmem);
     assert_eq!(ram.read_u16(FB as usize + (31 * 32 + 31) * 2), 0xF801);
+}
+
+/// In 1-cycle mode COMBINED is the output of the pixel before. krom's Devo
+/// video multiplies its texture with COMBINED_ALPHA that way.
+#[test]
+fn combined_is_previous_pixel_in_1cycle_mode() {
+    let (mut r, mut ram) = rdp();
+    // RGB = (PRIMITIVE - 0) * COMBINED_ALPHA + 0, alpha = PRIMITIVE.
+    let combine = (0x3C << 56)
+        | (3 << 37)
+        | (7 << 32)
+        | (15 << 24)
+        | (7 << 6)
+        | (7 << 21)
+        | (7 << 18)
+        | (7 << 3)
+        | 3;
+    run(
+        &mut r,
+        &mut ram,
+        &[
+            set_color_image(3, 32),
+            scissor(32, 32),
+            other_modes(0, 0),
+            combine,
+            (0x3A << 56) | 0x80FF_40FF,
+            (0x36 << 56) | ((8 << 2) << 44) | ((2 << 2) << 32) | ((2 << 2) << 12) | (1 << 2),
+        ],
+    );
+    let px = |x: usize| rd32(&ram, FB as usize + (32 + x) * 4) >> 8;
+    assert_eq!(px(2), 0, "nothing before the first pixel");
+    for x in 3..8 {
+        let got = px(x);
+        assert!(got >> 8 & 0xFF >= 0xFC, "{x}: {got:06X}");
+        assert_eq!(got >> 16, 0x80, "{x}: {got:06X}");
+    }
 }
