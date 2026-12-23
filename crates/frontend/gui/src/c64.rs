@@ -9,6 +9,7 @@ use crate::window_backend::{string_to_key, Key};
 use emu_c64::keyboard::SPACE_BUTTON;
 use emu_c64::{media, C64System, ExpansionKind, Model};
 use emu_core::System;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 const ROMS: [&str; 4] = ["KERNAL", "BASIC", "Characters", "Drive"];
@@ -18,7 +19,7 @@ const ROM_FOLDERS: [&str; 5] = ["", "roms", "bios", "C64", "DRIVES"];
 const MAX_ROM_SIZE: u64 = 0x4000;
 
 /// What the keys that are bound to the first joystick do
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum JoystickKeys {
     /// They type while a program waits for a line of text, and are a joystick
     /// otherwise

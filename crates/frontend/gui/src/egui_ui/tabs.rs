@@ -456,8 +456,7 @@ pub struct MountInfo {
 /// Actions that can be triggered from tabs
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TabAction {
-    CreateNewProject(String), // String is the system name
-    SelectCartridge,          // Open file dialog to select cartridge
+    SelectCartridge, // Open file dialog to select cartridge
 }
 
 /// Debug actions that can be triggered from the debug tab
