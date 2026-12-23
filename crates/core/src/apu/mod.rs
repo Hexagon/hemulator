@@ -42,6 +42,7 @@ pub mod envelope;
 pub mod filters;
 pub mod frame_counter;
 pub mod length_counter;
+pub mod mos_6581;
 pub mod noise;
 pub mod pokey;
 pub mod pulse;

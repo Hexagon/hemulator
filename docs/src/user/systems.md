@@ -8,7 +8,7 @@ nav_order: 5
 
 # Supported Systems
 
-This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; GBA, SNES, ColecoVision, Game & Watch and PC/DOS are functional. Other systems are in various stages of development.
+This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; GBA, SNES, ColecoVision, C64, Game & Watch and PC/DOS are functional. Other systems are in various stages of development.
 
 *Status last reviewed: December 23, 2026.*
 
@@ -24,7 +24,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking | Some edge cases | Playing SMS games |
 | **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, GG I/O ports | Some edge cases | Playing Game Gear games |
 | **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
-| **C64** | 🚧 In Development | 6510 CPU, VIC-II, SID 3-voice audio, CIA timers | SID filter, sprite collision, disk drive | Development/testing |
+| **C64** | ✅ Functional | Cycle-accurate CPU, VIC-II, SID (6581/8580) and CIAs, checked with the test programs of the VICE project; 1541 disk drive (D64, G64), tapes (TAP, WAV), cartridges incl. freezers and EasyFlash, REU, GeoRAM, keyboard, 2 joysticks, five PAL/NTSC models, save states | C64 ROMs required; second drive, mouse and paddles, some cartridge types; commercial games not yet tested | Playing C64 software |
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves); picture and sound checked against MAME | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
@@ -48,7 +48,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **SG-1000 / SC-3000** | Interpreter | Z80, TMS9918A, SN76489AN, 8255 PPI (SC-3000) | – |
 | **Atari 2600** | Interpreter | 6507, TIA, RIOT (cycle-accurate), cartridge hardware incl. DPC | HLE Supercharger BIOS (loads are instant) |
 | **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
-| **C64** | Interpreter | 6510, VIC-II, SID, CIAs | Real KERNAL/BASIC/character ROMs optional; built-in stubs otherwise |
+| **C64** | Interpreter | 6510, VIC-II, SID, CIAs (cycle-accurate), 1541 with its own 6502, real KERNAL, BASIC and character ROMs (required) | HLE disk loading (first program only) without a 1541 ROM |
 | **Mega Drive** | Interpreter | 68000, VDP, YM2612, SN76489 | Stub: Z80 sound CPU |
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
@@ -1058,32 +1058,63 @@ Sega Mega Drive / Genesis (1988) — one of the defining 16-bit home consoles.
 
 <a id="c64-commodore-64"></a>
 
-**Status**: 🚧 In Development
+**Status**: ✅ Functional
 
-The Commodore 64 (1982) — one of the best-selling home computers of all time, renowned for its
-custom VIC-II graphics and SID audio chips.
+The Commodore 64 (1982) is one of the best-selling home computers of all time, known for its
+VIC-II graphics and SID sound.
 
-**Hardware**:
-- **CPU**: MOS 6510 (6502 + I/O port) @ 0.985 MHz (PAL)
-- **Video**: MOS 6569 VIC-II — 320×200, 16 colors, 8 sprites
-- **Audio**: MOS 6581 SID — 3 voices, ADSR envelopes, multimode filter
-- **I/O**: 2× MOS 6526 CIA — Timers, keyboard matrix, joystick
+**ROMs (required)**: KERNAL (8 KB), BASIC (8 KB) and character ROM (4 KB), and for disks the ROM of
+the 1541 drive (16 KB). Put them next to the program, or in a folder `roms` or `bios` there: they are
+found by their contents, whatever their names are. They can also be mounted one by one under Mount
+Points. Cartridges for the Ultimax memory map run without ROMs.
+
+**File formats**:
+
+| Files | Kind | Start |
+|-------|------|-------|
+| `.prg`, `.p00`, `.t64` | Program | Loaded and run |
+| `.d64`, `.g64` | Disk for the 1541 | `LOAD"*",8,1` and `RUN` are typed. Changes are written back to the file |
+| `.tap`, `.wav` | Tape | `LOAD` and `RUN` are typed. Programs can also be saved on a tape |
+| `.crt`, `.bin` | Cartridge | At power on |
+
+New, empty disks and tapes are made with **New...** under Mount Points. A disk is swapped by ejecting it and
+mounting the next one, without a reset.
 
 **What Works**:
-- 6510 CPU with I/O port memory banking (LORAM/HIRAM/CHAREN)
-- VIC-II: Standard/multicolor text, standard/multicolor bitmap, ECM modes
-- VIC-II: 8 hardware sprites with expansion and multicolor
-- VIC-II: Raster interrupt, bad line detection
-- SID: 3 voices with triangle/sawtooth/pulse/noise waveforms
-- SID: Full ADSR envelope, ring modulation, hard sync
-- CIA: Timers, keyboard matrix, joystick, IRQ/NMI
-- PRG file loading
+- Five models: C64 and C64C, each in PAL and NTSC, and the early NTSC machine with 64 cycles per line
+- VIC-II with all graphics modes and the effects that depend on exact timing: open borders, FLD, FLI, line crunch, sprite multiplexing and stretching, light pen
+- SID 6581 and 8580 with combined waveforms and filters
+- 1541 with its own processor and a magnetic disk surface, so that fast loaders work
+- Cartridges: standard and Ultimax, Ocean, Magic Desk, Simons' BASIC, Epyx FastLoad, Warp Speed, Zaxxon, Dinamic, Fun Play, Super Games, C64 Game System, RGCD, Pagefox, Final Cartridge III, Action Replay, Atomic Power, Retro Replay, Nordic Replay and EasyFlash
+- Memory expansions: REU (128 KB to 16 MB) and GeoRAM
 
-**ROM Format**: `.prg` (2-byte load address + data)
+**Machine settings** (**View → Machine**): model, memory expansion, the port of the first joystick, what the
+joystick keys do, and the freeze button of the cartridge.
+
+**Keyboard**: keys are where they are on the C64, whatever is printed on yours.
+
+| C64 | Your keyboard |
+|-----|---------------|
+| RUN/STOP | Esc |
+| RESTORE | Page Up |
+| Commodore key | Left Ctrl |
+| CTRL | Tab |
+| CLR/HOME, INST/DEL | Home, Backspace |
+| Arrow left | Key left of 1 |
+| Arrow up | Delete |
+| £ | Insert |
+| + - | The two keys to the right of 0 |
+| @ * | The two keys to the right of P |
+| : ; | The two keys to the right of L |
+| = | End, or the key next to Enter |
+
+**Joysticks**: the first player is in port 2, which most games use. The keys bound to it (arrows and Z)
+type while a program waits for text, and are the joystick otherwise. **Machine → Keys bound to the joystick**
+changes that. The second button (X) is the space bar.
 
 **Known Limitations**:
-- SID multimode filter not yet applied to audio
-- Sprite collision detection not populated
-- Smooth scrolling not applied
-- No .d64 disk drive emulation
-- Requires stub ROMs (real KERNAL/BASIC/CHAR ROMs can be loaded separately)
+- Commercial games have not been tested yet
+- One disk drive. No 1571 or 1581, and no NIB or P64 images
+- No mouse, paddles, printer or user port
+- Not all cartridge types: Super Snapshot, GMOD2, Final Cartridge I, KCS Power, Comal 80 and others are refused with a message
+

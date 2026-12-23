@@ -2,8 +2,9 @@
 //!
 //! Home computers read and write tapes through a comparator, so a tape is
 //! modelled as a list of pulses: the time in microseconds between two level
-//! changes. The list can be loaded from and saved to WAV recordings, and from
-//! bit streams in the Kansas City style (`.bit`: one character per bit cell).
+//! changes. The list can be loaded from and saved to WAV recordings and
+//! Commodore's TAP files, and loaded from bit streams in the Kansas City style
+//! (`.bit`: one character per bit cell).
 //!
 //! [`Cassette`] has no notion of what the computer stores on it, so any system
 //! with a cassette port can use it.
@@ -15,6 +16,16 @@ const PAUSE_US: u32 = 5_000;
 /// Longest pause in a saved recording
 const MAX_PULSE_US: u32 = 2_000_000;
 
+/// Signatures of TAP files for the C64 (also VIC-20) and the C16
+const TAP_SIGNATURES: [&[u8]; 2] = [b"C64-TAPE-RAW", b"C16-TAPE-RAW"];
+const TAP_HEADER: usize = 20;
+/// Clocks that TAP files count in: PAL and NTSC of the C64, VIC-20 and C16
+const TAP_CLOCKS: [[u64; 2]; 3] = [
+    [985_248, 1_022_727],
+    [1_108_405, 1_022_727],
+    [886_724, 894_886],
+];
+
 /// Error when loading a tape image
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CassetteError {
@@ -22,13 +33,16 @@ pub enum CassetteError {
     UnknownFormat,
     /// Not 8 or 16-bit PCM, or a damaged header
     UnsupportedWav,
+    /// Unknown version of a TAP file, or a damaged header
+    UnsupportedTap,
 }
 
 impl std::fmt::Display for CassetteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::UnknownFormat => "not a WAV recording or a .bit stream",
+            Self::UnknownFormat => "not a WAV recording, TAP file or .bit stream",
             Self::UnsupportedWav => "unsupported WAV encoding (only 8 and 16-bit PCM)",
+            Self::UnsupportedTap => "unsupported or damaged TAP file",
         })
     }
 }
@@ -55,6 +69,8 @@ impl Cassette {
             Vec::new()
         } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WAVE" {
             wav_pulses(data)?
+        } else if TAP_SIGNATURES.iter().any(|s| data.starts_with(s)) {
+            tap_pulses(data)?
         } else if data
             .iter()
             .all(|c| matches!(c, b'0' | b'1' | b' ' | b'\r' | b'\n'))
@@ -128,6 +144,30 @@ impl Cassette {
         self.length_us = total(&self.pulses);
     }
 
+    /// The tape as a TAP file for a PAL C64. It has the falling edges only.
+    pub fn to_tap(&self) -> Vec<u8> {
+        let mut data = TAP_SIGNATURES[0].to_vec();
+        data.extend([1, 0, 0, 0]);
+        data.extend([0; 4]);
+        let (mut time_us, mut last) = (0u64, 0u64);
+        for wave in self.pulses.chunks(2) {
+            time_us += total(wave);
+            let now = time_us * TAP_CLOCKS[0][0] / 1_000_000;
+            let cycles = now - last;
+            last = now;
+            match (cycles + 4) / 8 {
+                units @ 1..=255 => data.push(units as u8),
+                _ => {
+                    data.push(0);
+                    data.extend(&(cycles.min(0xFF_FFFF) as u32).to_le_bytes()[..3]);
+                }
+            }
+        }
+        let size = (data.len() - TAP_HEADER) as u32;
+        data[16..20].copy_from_slice(&size.to_le_bytes());
+        data
+    }
+
     /// The tape as a WAV recording (8-bit mono)
     pub fn to_wav(&self) -> Vec<u8> {
         let mut samples = Vec::new();
@@ -163,6 +203,42 @@ impl Cassette {
 
 fn total(pulses: &[u32]) -> u64 {
     pulses.iter().map(|&p| p as u64).sum()
+}
+
+/// Pulses of a TAP file, each of which is a full wave from one falling edge to
+/// the next (half a wave in version 2)
+fn tap_pulses(data: &[u8]) -> Result<Vec<u32>, CassetteError> {
+    if data.len() < TAP_HEADER || data[12] > 2 {
+        return Err(CassetteError::UnsupportedTap);
+    }
+    let (version, platform, video) = (data[12], data[13], data[14]);
+    let clocks = TAP_CLOCKS[(platform as usize).min(2)];
+    let clock = clocks[video as usize & 1];
+    let mut pulses = Vec::new();
+    let (mut cycles, mut last_us) = (0u64, 0u64);
+    let mut until = |cycles: u64| {
+        let now_us = cycles * 1_000_000 / clock;
+        let pulse = (now_us - last_us) as u32;
+        last_us = now_us;
+        pulse
+    };
+    let mut bytes = data[TAP_HEADER..].iter().map(|&b| b as u64);
+    while let Some(byte) = bytes.next() {
+        let length = match byte {
+            0 if version == 0 => 256 * 8,
+            0 => {
+                let mut next = || bytes.next().unwrap_or(0);
+                next() | next() << 8 | next() << 16
+            }
+            _ => byte * 8,
+        };
+        if version < 2 {
+            pulses.push(until(cycles + length / 2));
+        }
+        cycles += length;
+        pulses.push(until(cycles));
+    }
+    Ok(pulses)
 }
 
 /// Bit stream: '1' is two cycles of 2400 Hz, '0' one cycle of 1200 Hz and a
@@ -302,6 +378,22 @@ mod tests {
         for (a, b) in loaded.iter().zip(&recording[1..]) {
             assert!(a.abs_diff(*b) <= 24, "{a} != {b}");
         }
+    }
+
+    #[test]
+    fn tap_files() {
+        let mut data = b"C64-TAPE-RAW\x01\0\0\0".to_vec();
+        data.extend(6u32.to_le_bytes());
+        // Two short pulses, and one of 10000 cycles
+        data.extend([0x30, 0x42, 0, 0x10, 0x27, 0]);
+        let tape = Cassette::load(&data).unwrap();
+        assert_eq!(tape.pulses, [194, 195, 268, 268, 5075, 5075]);
+        assert_eq!(tape.to_tap(), data);
+        for length in 12..data.len() {
+            assert_eq!(Cassette::load(&data[..length]).is_ok(), length >= 20);
+        }
+        data[12] = 9;
+        assert_eq!(Cassette::load(&data), Err(CassetteError::UnsupportedTap));
     }
 
     #[test]

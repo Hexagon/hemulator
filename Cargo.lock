@@ -847,6 +847,7 @@ name = "emu_c64"
 version = "0.1.0"
 dependencies = [
  "emu_core",
+ "png",
  "serde",
  "serde_json",
  "thiserror 1.0.69",

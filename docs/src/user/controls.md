@@ -183,6 +183,16 @@ The Player 2 keypad is not mapped yet.
 
 The SC-3000 also has its [keyboard](systems.md#sg-1000-and-sc-3000), which works at the same time as the joystick keys.
 
+### C64 Input
+
+| Key | Action | Notes |
+|-----|--------|-------|
+| Player 1 directions / A | Joystick in port 2 | Default: arrows and Z. They type instead while a program waits for text |
+| Player 1 B | Space bar | Default: X |
+| Player 2 directions / A | Joystick in port 1 | Default: I/J/K/L and U |
+
+All other keys are the [keyboard of the C64](systems.md#c64-commodore-64). **View → Machine** swaps the ports.
+
 ### Game & Watch Input
 
 | Game & Watch | Keyboard | Gamepad |

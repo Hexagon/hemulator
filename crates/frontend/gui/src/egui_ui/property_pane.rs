@@ -28,6 +28,7 @@ pub enum PropertyAction {
         memory_kb: u32,
     },
     SetAtari2600Config(Atari2600Config),
+    SetC64Config(crate::c64::Config),
 }
 
 /// Hardware of the Atari 2600 that the user can change. `None` = automatic.
@@ -49,6 +50,8 @@ pub enum NewDiskKind {
     Floppy(FloppyFormat),
     /// Blank cassette tape, which has nothing to choose in the dialog
     Cassette,
+    /// Formatted 1541 disk, which has nothing to choose either
+    Commodore,
 }
 
 /// A disk image the user asked for in the "New disk" dialog
@@ -82,6 +85,7 @@ fn creatable_disk(mount_id: &str) -> Option<NewDiskKind> {
         "HardDrive" => Some(NewDiskKind::HardDisk { size_mb: 504 }),
         "FloppyA" | "FloppyB" => Some(NewDiskKind::Floppy(FloppyFormat::Floppy1_44M)),
         "Tape" => Some(NewDiskKind::Cassette),
+        "Disk" => Some(NewDiskKind::Commodore),
         _ => None,
     }
 }
@@ -128,6 +132,7 @@ pub struct PropertyPane {
     pc_memory_choice: Option<u32>,
 
     pub atari2600: Option<Atari2600Config>,
+    pub c64: Option<crate::c64::Config>,
 
     // Mount points
     pub mount_points: Vec<MountPoint>,
@@ -165,6 +170,50 @@ pub struct MountPoint {
 }
 
 /// Switches on the console and what is plugged into it
+fn render_c64(ui: &mut Ui, config: &mut crate::c64::Config) {
+    use crate::c64::JoystickKeys;
+    ui.label("Model:");
+    egui::ComboBox::from_id_salt("c64_model")
+        .selected_text(config.model.name())
+        .show_ui(ui, |ui| {
+            for model in emu_c64::Model::ALL {
+                ui.selectable_value(&mut config.model, model, model.name());
+            }
+        })
+        .response
+        .on_hover_text("Changing this restarts the machine");
+    ui.label("Memory expansion:");
+    egui::ComboBox::from_id_salt("c64_expansion")
+        .selected_text(config.expansion.name())
+        .show_ui(ui, |ui| {
+            for kind in emu_c64::ExpansionKind::ALL {
+                ui.selectable_value(&mut config.expansion, kind, kind.name());
+            }
+        })
+        .response
+        .on_hover_text("Changing this restarts the machine");
+
+    ui.label("First joystick in:");
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut config.input.swapped, false, "Port 2");
+        ui.selectable_value(&mut config.input.swapped, true, "Port 1");
+    });
+    ui.label("Keys bound to the joystick:");
+    ui.horizontal(|ui| {
+        for keys in JoystickKeys::ALL {
+            ui.selectable_value(&mut config.input.keys, keys, keys.name());
+        }
+    })
+    .response
+    .on_hover_text("Automatic: they type while BASIC waits for a line, and steer otherwise");
+    if config.has_freeze_button {
+        config.freeze = ui
+            .button("Freeze")
+            .on_hover_text("The button on the cartridge")
+            .clicked();
+    }
+}
+
 fn render_atari2600(ui: &mut Ui, config: &mut Atari2600Config) {
     for (port, name) in ["Left controller:", "Right controller:"].iter().enumerate() {
         let automatic = format!("Automatic ({})", config.detected[port].name());
@@ -231,6 +280,7 @@ impl PropertyPane {
             pc_cpu_choice: None,
             pc_memory_choice: None,
             atari2600: None,
+            c64: None,
             mount_points: Vec::new(),
             metrics_visible: false,
             machine_visible: false,
@@ -553,6 +603,12 @@ impl PropertyPane {
                 if changed != config {
                     self.pending_action = Some(PropertyAction::SetAtari2600Config(changed));
                 }
+            } else if let Some(config) = self.c64 {
+                let mut changed = config;
+                render_c64(ui, &mut changed);
+                if changed != config {
+                    self.pending_action = Some(PropertyAction::SetC64Config(changed));
+                }
             } else {
                 ui.label(egui::RichText::new("No configurable hardware for this system").italics());
             }
@@ -689,7 +745,7 @@ impl PropertyPane {
                                     kind,
                                     formatted: true,
                                 };
-                                if kind == NewDiskKind::Cassette {
+                                if matches!(kind, NewDiskKind::Cassette | NewDiskKind::Commodore) {
                                     self.pending_action = Some(PropertyAction::CreateDisk(request));
                                 } else {
                                     self.new_disk = Some(NewDiskDialog {
@@ -752,7 +808,7 @@ impl PropertyPane {
                             });
                         ui.checkbox(&mut req.formatted, "Format (FAT12)");
                     }
-                    NewDiskKind::Cassette => {}
+                    NewDiskKind::Cassette | NewDiskKind::Commodore => {}
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {

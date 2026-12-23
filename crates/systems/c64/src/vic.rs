@@ -1,917 +1,1187 @@
-//! VIC-II (MOS 6569 PAL / MOS 6567 NTSC) Video Interface Chip
+//! VIC-II video chip (6567/8562 NTSC, 6569/8565 PAL), cycle by cycle
 //!
-//! ## Features
-//! - 320×200 standard character mode
-//! - 160×200 multicolor character mode
-//! - 320×200 standard bitmap mode
-//! - 160×200 multicolor bitmap mode
-//! - Extended background color mode
-//! - 8 hardware sprites (24×21 standard, 24×21 multicolor, expandable)
-//! - Sprite-sprite and sprite-background collision detection
-//! - Raster interrupt generation
-//! - Smooth scrolling (3-bit X/Y)
-//! - Border control (38/40 columns, 24/25 rows)
+//! Every clock cycle has two halves. In the first the VIC always owns the
+//! bus: it reads graphics data, sprite pointers and data, or refreshes the
+//! RAM. The second half belongs to the CPU unless the VIC needs it for
+//! character pointers ("bad lines") or sprite data. Three cycles before such
+//! an access the BA line falls, which stops the CPU at its next read.
 //!
-//! ## PAL Timing
-//! - 63 cycles per raster line
-//! - 312 raster lines per frame (0–311)
-//! - Visible area: lines 51–250 (200 lines), columns ~24–343 (320 pixels)
-//! - Frame rate: ~50.125 Hz
+//! [`Vic::cycle`] does the work of one cycle and returns the state of the bus.
+//! Pixels are produced eight at a time, but registers that change within a
+//! cycle take effect at the pixel where they do on the real chip.
 //!
-//! ## NTSC Timing
-//! - 65 cycles per raster line
-//! - 263 raster lines per frame
-//! - Frame rate: ~59.826 Hz
+//! # References
+//!
+//! - Christian Bauer, "The MOS 6567/6569 video controller (VIC-II) and its
+//!   application in the Commodore 64"
+//! - Test programs of the VICE project (`testprogs/VICII`)
 
-use emu_core::types::Frame;
+use emu_core::serde_state::{big_array, blob};
+use serde::{Deserialize, Serialize};
 
-// PAL timing
-pub const PAL_CYCLES_PER_LINE: u32 = 63;
-pub const PAL_LINES_PER_FRAME: u32 = 312;
-pub const PAL_CYCLES_PER_FRAME: u32 = PAL_CYCLES_PER_LINE * PAL_LINES_PER_FRAME;
+pub const FRAME_WIDTH: usize = 384;
 
-// NTSC timing
-pub const NTSC_CYCLES_PER_LINE: u32 = 65;
-pub const NTSC_LINES_PER_FRAME: u32 = 263;
-pub const NTSC_CYCLES_PER_FRAME: u32 = NTSC_CYCLES_PER_LINE * NTSC_LINES_PER_FRAME;
-
-// Display constants
-const VISIBLE_WIDTH: u32 = 320;
-const VISIBLE_HEIGHT: u32 = 200;
-const FIRST_VISIBLE_LINE: u32 = 51; // PAL first visible raster line
-const LAST_VISIBLE_LINE: u32 = FIRST_VISIBLE_LINE + VISIBLE_HEIGHT - 1;
-
-// Border area constants
-const FIRST_DISPLAY_COL: u32 = 24; // First pixel of display window
-
-/// C64 color palette (VICE-style colors)
-/// 16 colors indexed 0–15
-const PALETTE: [u32; 16] = [
-    0x00_0000, // 0: Black
-    0xFF_FFFF, // 1: White
-    0x88_0000, // 2: Red
-    0xAA_FFEE, // 3: Cyan
-    0xCC_44CC, // 4: Purple
-    0x00_CC55, // 5: Green
-    0x00_00AA, // 6: Blue
-    0xEE_EE77, // 7: Yellow
-    0xDD_8855, // 8: Orange
-    0x66_4400, // 9: Brown
-    0xFF_7777, // 10: Light Red
-    0x33_3333, // 11: Dark Grey
-    0x77_7777, // 12: Medium Grey
-    0xAA_FF66, // 13: Light Green
-    0x00_88FF, // 14: Light Blue
-    0xBB_BBBB, // 15: Light Grey
+/// The sixteen colors as measured by Philip "Pepto" Timmermann
+pub const PALETTE: [u32; 16] = [
+    0xFF000000, 0xFFFFFFFF, 0xFF68372B, 0xFF70A4B2, 0xFF6F3D86, 0xFF588D43, 0xFF352879, 0xFFB8C76F,
+    0xFF6F4F25, 0xFF433900, 0xFF9A6759, 0xFF444444, 0xFF6C6C6C, 0xFF9AD284, 0xFF6C5EB5, 0xFF959595,
 ];
 
+/// Chip variant
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Chip {
+    /// PAL, NMOS
+    #[default]
+    Mos6569,
+    /// PAL, HMOS-II
+    Mos8565,
+    /// NTSC, NMOS
+    Mos6567,
+    /// NTSC, HMOS-II
+    Mos8562,
+    /// NTSC, first revision with 64 cycles per line
+    Mos6567R56A,
+}
+
+impl Chip {
+    pub fn cycles_per_line(self) -> u8 {
+        match self {
+            Self::Mos6569 | Self::Mos8565 => 63,
+            Self::Mos6567 | Self::Mos8562 => 65,
+            Self::Mos6567R56A => 64,
+        }
+    }
+
+    pub fn lines(self) -> u16 {
+        match self {
+            Self::Mos6569 | Self::Mos8565 => 312,
+            Self::Mos6567 | Self::Mos8562 => 263,
+            Self::Mos6567R56A => 262,
+        }
+    }
+
+    pub fn is_pal(self) -> bool {
+        matches!(self, Self::Mos6569 | Self::Mos8565)
+    }
+
+    /// The later chips are made in HMOS-II technology.
+    pub fn is_hmos(self) -> bool {
+        matches!(self, Self::Mos8562 | Self::Mos8565)
+    }
+
+    /// First visible raster line and number of visible lines
+    pub fn visible_lines(self) -> (u16, usize) {
+        if self.is_pal() {
+            (16, 272)
+        } else {
+            (28, 247)
+        }
+    }
+}
+
+/// The VIC's view of the memory
+pub trait VicMemory {
+    /// Read from the 16 KB bank selected by CIA 2.
+    fn read(&self, addr: u16) -> u8;
+    /// Whether the character ROM answers at an address
+    fn is_character_rom(&self, addr: u16) -> bool;
+    /// Color RAM (4 bits)
+    fn color(&self, index: u16) -> u8;
+    /// What the CPU's data bus holds while the VIC does not own the bus yet
+    fn open_bus(&self) -> u8;
+}
+
+impl Sprite {
+    fn address(&self) -> u16 {
+        (self.pointer as u16) << 6 | self.mc as u16
+    }
+}
+
+/// State of the bus in the current cycle
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BusState {
+    /// BA is low: the CPU has to stop at its next read
+    pub ba_low: bool,
+    /// BA has fallen so late in this cycle that other devices in the
+    /// expansion port miss it. That happens when a sprite is switched on in
+    /// the cycle that is the first to take the bus for it.
+    pub ba_late: bool,
+    /// Last byte the VIC read, which open addresses return
+    pub data: u8,
+}
+
+const IRQ_RASTER: u8 = 0x01;
+const IRQ_SPRITE_BACKGROUND: u8 = 0x02;
+const IRQ_SPRITE_SPRITE: u8 = 0x04;
+const IRQ_LIGHT_PEN: u8 = 0x08;
+
+const CTRL1: usize = 0x11;
+const RASTER: usize = 0x12;
+const SPRITE_ENABLE: usize = 0x15;
+const CTRL2: usize = 0x16;
+const SPRITE_Y_EXPAND: usize = 0x17;
+const MEMORY: usize = 0x18;
+const IRQ_FLAGS: usize = 0x19;
+const IRQ_MASK: usize = 0x1A;
+const SPRITE_PRIORITY: usize = 0x1B;
+const SPRITE_MULTICOLOR: usize = 0x1C;
+const SPRITE_X_EXPAND: usize = 0x1D;
+const SPRITE_SPRITE: usize = 0x1E;
+const SPRITE_BACKGROUND: usize = 0x1F;
+const BORDER_COLOR: usize = 0x20;
+const BACKGROUND: usize = 0x21;
+const SPRITE_MULTI0: usize = 0x25;
+const SPRITE_MULTI1: usize = 0x26;
+const SPRITE_COLOR: usize = 0x27;
+
+const DEN: u8 = 0x10;
+const BMM: u8 = 0x20;
+const ECM: u8 = 0x40;
+const RSEL: u8 = 0x08;
+const MCM: u8 = 0x10;
+const CSEL: u8 = 0x08;
+
+/// Marks a pixel source as the number of a color register. Other sources are
+/// colors.
+const FROM_REGISTER: u8 = 0x80;
+
+/// One sprite's data counters and pixels
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Sprite {
+    pointer: u8,
+    /// Data counter, and its value at the start of the line
+    mc: u8,
+    mc_base: u8,
+    /// Vertical expansion flip-flop
+    advance: bool,
+    dma: bool,
+    display: bool,
+    /// 24 pixels read for the next display
+    data: u32,
+    /// Pixel sequencer, and the two bits it shows
+    shift: u32,
+    pixel: u8,
+}
+
+/// Flip-flops of the sprite sequencers and the registers they work with, one
+/// bit for each sprite
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct SpriteSequencers {
+    /// Shown in this line once the X coordinate matches
+    pending: u8,
+    active: u8,
+    /// Stopped while new data is read
+    halted: u8,
+    /// Set when the sequencer moves on with the next pixel
+    expand_flop: u8,
+    multicolor_flop: u8,
+    priority: u8,
+    expand: u8,
+    multicolor: u8,
+}
+
+/// The pixel sequencer of the background graphics
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Graphics {
+    /// Data, matrix and color on their way to the sequencer
+    pipeline: [(u8, u8, u8); 2],
+    scroll: u8,
+    column: u8,
+
+    shift: u8,
+    matrix: u8,
+    color: u8,
+    multicolor_flop: bool,
+    pixel: u8,
+
+    /// Mode bits of $D011 as the sequencer sees them
+    mode: u8,
+    /// Multicolor mode where colors are selected, and where bits are shifted
+    multicolor: bool,
+    multicolor_shift: bool,
+}
+
+impl Graphics {
+    /// Take the next character.
+    fn load(&mut self) {
+        (self.shift, self.matrix, self.color) = self.pipeline[1];
+        self.multicolor_flop = true;
+    }
+
+    /// Sources of the colors for the four values of a pixel. Without
+    /// multicolor 0 and 1 are the same.
+    #[inline]
+    fn palette(&self) -> [u8; 4] {
+        const COLOR: u8 = FROM_REGISTER | BACKGROUND as u8;
+        let (high, low) = (self.matrix >> 4, self.matrix & 0x0F);
+        let extended = self.mode & ECM != 0;
+        match (extended, self.mode & BMM != 0, self.multicolor) {
+            (true, false, false) => {
+                let background = COLOR + (self.matrix >> 6);
+                [background, background, self.color, self.color]
+            }
+            (true, ..) => [0; 4],
+            (_, true, false) => [low, low, high, high],
+            (_, false, false) => [COLOR, COLOR, self.color, self.color],
+            (_, true, true) => [COLOR, high, low, self.color],
+            (_, false, true) => [COLOR, COLOR + 1, COLOR + 2, self.color & 7],
+        }
+    }
+
+    /// Produce the next pixels without a change of mode. Returns the
+    /// foreground pixels, first in bit 0.
+    #[inline]
+    fn draw(&mut self, pixels: &mut [u8]) -> u8 {
+        let palette = self.palette();
+        if self.shift == 0 && self.pixel == 0 {
+            pixels.fill(palette[0]);
+            self.multicolor_flop ^= pixels.len() & 1 != 0;
+            return 0;
+        }
+        let pairs = self.mode & BMM != 0 || self.color & 8 != 0;
+        let mut foreground = 0;
+        for (i, pixel) in pixels.iter_mut().enumerate() {
+            if !(pairs && self.multicolor_shift) {
+                self.pixel = (self.shift >> 7) * (3 - pairs as u8);
+            } else if self.multicolor_flop {
+                self.pixel = self.shift >> 6;
+            }
+            self.multicolor_flop = !self.multicolor_flop;
+            self.shift <<= 1;
+            foreground |= (self.pixel >> 1) << i;
+            *pixel = palette[self.pixel as usize & 3];
+        }
+        foreground
+    }
+}
+
+/// Work of a cycle, derived from the chip's line length
+#[derive(Debug, Clone, Copy, Default)]
+struct Slot {
+    /// Sprite whose pointer (and first data byte) is read in this cycle
+    pointer: Option<u8>,
+    /// Sprite whose second and third data bytes are read
+    data: Option<u8>,
+    /// Sprites that need BA low in this cycle
+    ba: u8,
+}
+
 /// VIC-II state
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Vic {
-    /// VIC-II registers ($D000–$D03F, 64 bytes; only 47 used)
-    pub regs: [u8; 64],
+    chip: Chip,
+    #[serde(with = "big_array")]
+    regs: [u8; 64],
+    /// Registers one cycle ago, for changes within a cycle
+    #[serde(with = "big_array")]
+    old: [u8; 64],
 
-    /// Current raster line (0–311 PAL, 0–262 NTSC)
-    raster_line: u32,
-    /// Cycle within current raster line (0–62 PAL)
-    cycle_in_line: u32,
+    /// Cycle within the line, from 1
+    cycle: u8,
+    raster: u16,
+    #[serde(skip)]
+    slots: Vec<Slot>,
 
-    /// Frame buffer (320×200)
-    frame: Frame,
+    /// The last line of the frame is over; line 0 starts in the next cycle
+    last_line_done: bool,
 
-    /// IRQ line active (directly drives CPU IRQ pin)
-    pub irq_line: bool,
+    /// Raster compare result, whose rising edge is the interrupt
+    raster_match: bool,
+    irq_flags: u8,
 
-    /// Sprite-sprite collision register (latched, cleared on read)
-    sprite_sprite_collision: u8,
-    /// Sprite-background collision register (latched, cleared on read)
-    sprite_bg_collision: u8,
+    /// DEN was set in line $30
+    bad_lines_enabled: bool,
+    bad_line: bool,
+    /// Cycles for which BA has been low
+    ba_count: u8,
 
-    /// Whether this is a PAL or NTSC VIC-II
-    is_pal: bool,
+    /// Display state (as opposed to idle state)
+    display: bool,
+    /// Video counter and its value at the start of the row, row counter,
+    /// column in the line buffer
+    vc: u16,
+    vc_base: u16,
+    rc: u8,
+    vmli: u8,
+    refresh: u8,
 
-    /// Light pen X/Y (latched)
-    light_pen_x: u8,
-    light_pen_y: u8,
+    /// Character pointers and colors of the current row
+    #[serde(with = "big_array")]
+    matrix: [u8; 40],
+    #[serde(with = "big_array")]
+    colors: [u8; 40],
 
-    /// Bad line state: true when VIC-II steals cycles from CPU
-    pub is_bad_line: bool,
+    graphics: Graphics,
+    /// Data of the last graphics access
+    graphics_data: u8,
 
-    /// VRAM: 16KB bank visible to VIC-II (synced from main RAM by system)
-    pub vram: Vec<u8>,
-    /// Color RAM: 1KB (synced from bus)
-    pub color_ram: Vec<u8>,
+    /// Pixels on their way to the color registers
+    pixels: [u8; 8],
+
+    main_border: bool,
+    vertical_border: bool,
+    /// Vertical border from the next line on
+    next_vertical_border: bool,
+    /// Main border at the end of the last eight pixels
+    border: bool,
+
+    sprites: [Sprite; 8],
+    sequencers: SpriteSequencers,
+    sprite_sprite: u8,
+    sprite_background: u8,
+    /// Collision register that was read in the last cycle, and clears now
+    clear_collision: u8,
+
+    light_pen: (u8, u8),
+    light_pen_line: bool,
+    light_pen_triggered: bool,
+    /// The input went low in the last cycle
+    light_pen_pending: bool,
+
+    /// Last byte on the VIC's half of the bus
+    phi1_data: u8,
+    /// Color register written in the last cycle
+    color_written: u8,
+    /// Color register that changes at the start of the next pixels
+    color_changed: u8,
+    /// Value of the CPU's register access in this cycle
+    register_bus: u8,
+
+    frames: u64,
+    #[serde(with = "blob")]
+    frame: Vec<u8>,
 }
 
 impl Vic {
-    pub fn new() -> Self {
+    pub fn new(chip: Chip) -> Self {
         let mut vic = Self {
-            regs: [0u8; 64],
-            raster_line: 0,
-            cycle_in_line: 0,
-            frame: Frame::new(VISIBLE_WIDTH, VISIBLE_HEIGHT),
-            irq_line: false,
-            sprite_sprite_collision: 0,
-            sprite_bg_collision: 0,
-            is_pal: true,
-            light_pen_x: 0,
-            light_pen_y: 0,
-            is_bad_line: false,
-            vram: vec![0u8; 0x4000],
-            color_ram: vec![0u8; 0x0400],
+            chip,
+            regs: [0; 64],
+            old: [0; 64],
+            cycle: chip.cycles_per_line(),
+            raster: chip.lines() - 1,
+            slots: Vec::new(),
+            last_line_done: false,
+            raster_match: false,
+            irq_flags: 0,
+            bad_lines_enabled: false,
+            bad_line: false,
+            ba_count: 0,
+            display: false,
+            vc: 0,
+            vc_base: 0,
+            rc: 0,
+            vmli: 0,
+            refresh: 0xFF,
+            matrix: [0; 40],
+            colors: [0; 40],
+            graphics: Graphics::default(),
+            graphics_data: 0,
+            pixels: [0; 8],
+            main_border: true,
+            vertical_border: true,
+            next_vertical_border: true,
+            border: true,
+            sprites: [Sprite {
+                advance: true,
+                ..Default::default()
+            }; 8],
+            sequencers: SpriteSequencers::default(),
+            sprite_sprite: 0,
+            sprite_background: 0,
+            clear_collision: 0,
+            light_pen: (0, 0),
+            light_pen_line: false,
+            light_pen_triggered: false,
+            light_pen_pending: false,
+            phi1_data: 0xFF,
+            color_written: 0,
+            color_changed: 0,
+            register_bus: 0xFF,
+            frames: 0,
+            frame: vec![0; FRAME_WIDTH * chip.visible_lines().1],
         };
-        // Default register values matching power-on state
-        vic.regs[0x11] = 0x1B; // DEN=1, RSEL=1, YSCROLL=3
-        vic.regs[0x16] = 0xC8; // MCM=0, CSEL=1, XSCROLL=0
-        vic.regs[0x18] = 0x15; // Screen at $0400, chars at $1000
-        vic.regs[0x19] = 0x00; // No IRQ pending
-        vic.regs[0x1A] = 0x00; // No IRQ enabled
-        vic.regs[0x20] = 0x0E; // Border = light blue
-        vic.regs[0x21] = 0x06; // Background = blue
+        vic.build_slots();
         vic
     }
 
-    pub fn reset(&mut self) {
-        let new = Self::new();
-        self.regs = new.regs;
-        self.raster_line = 0;
-        self.cycle_in_line = 0;
-        self.irq_line = false;
-        self.sprite_sprite_collision = 0;
-        self.sprite_bg_collision = 0;
-        self.is_bad_line = false;
-        self.frame = Frame::new(VISIBLE_WIDTH, VISIBLE_HEIGHT);
+    /// Rebuild what save states leave out.
+    pub fn restore(&mut self) {
+        self.build_slots();
+        self.frame
+            .resize(FRAME_WIDTH * self.chip.visible_lines().1, 0);
     }
 
-    /// Get cycles per line based on timing mode
-    pub fn cycles_per_line(&self) -> u32 {
-        if self.is_pal {
-            PAL_CYCLES_PER_LINE
-        } else {
-            NTSC_CYCLES_PER_LINE
-        }
-    }
-
-    /// Get lines per frame based on timing mode
-    pub fn lines_per_frame(&self) -> u32 {
-        if self.is_pal {
-            PAL_LINES_PER_FRAME
-        } else {
-            NTSC_LINES_PER_FRAME
-        }
-    }
-
-    /// Tick VIC-II by one CPU cycle. Returns true when a full frame is complete.
-    pub fn tick(&mut self) -> bool {
-        let mut frame_complete = false;
-        let cpl = self.cycles_per_line();
-        let lpf = self.lines_per_frame();
-
-        self.cycle_in_line += 1;
-        if self.cycle_in_line >= cpl {
-            self.cycle_in_line = 0;
-            self.raster_line += 1;
-
-            if self.raster_line >= lpf {
-                self.raster_line = 0;
-                frame_complete = true;
-            }
-
-            // Update raster counter registers
-            self.regs[0x12] = (self.raster_line & 0xFF) as u8;
-            self.regs[0x11] = (self.regs[0x11] & 0x7F) | (((self.raster_line >> 8) & 1) as u8) << 7;
-
-            // Check for raster IRQ
-            let irq_line = self.raster_irq_line();
-            if self.raster_line == irq_line {
-                // Set raster IRQ flag
-                self.regs[0x19] |= 0x01;
-                // If raster IRQ is enabled in mask
-                if self.regs[0x1A] & 0x01 != 0 {
-                    self.regs[0x19] |= 0x80; // Set IRQ flag
-                    self.irq_line = true;
-                }
-            }
-
-            // Detect bad lines: when DEN=1, YSCROLL matches raster[0:2], and in display area
-            let den = self.regs[0x11] & 0x10 != 0;
-            let yscroll = (self.regs[0x11] & 0x07) as u32;
-            self.is_bad_line = den
-                && self.raster_line >= 0x30
-                && self.raster_line <= 0xF7
-                && (self.raster_line & 7) == yscroll;
-        }
-
-        // Render visible lines at the end of the line
-        if self.cycle_in_line == 0 && self.raster_line > 0 {
-            let prev_line = self.raster_line - 1;
-            if (FIRST_VISIBLE_LINE..=LAST_VISIBLE_LINE).contains(&prev_line) {
-                self.render_line(prev_line - FIRST_VISIBLE_LINE);
-            }
-        }
-
-        frame_complete
-    }
-
-    /// Get the raster line for IRQ comparison
-    fn raster_irq_line(&self) -> u32 {
-        let lo = self.regs[0x12] as u32;
-        let hi = ((self.regs[0x11] >> 7) & 1) as u32;
-        lo | (hi << 8)
-    }
-
-    /// Render one visible line (0–199)
-    fn render_line(&mut self, visible_y: u32) {
-        let den = self.regs[0x11] & 0x10 != 0;
-        let border = PALETTE[(self.regs[0x20] & 0x0F) as usize];
-        let offset = (visible_y * VISIBLE_WIDTH) as usize;
-
-        if !den {
-            // Display not enabled - render border color
-            for x in 0..VISIBLE_WIDTH as usize {
-                if offset + x < self.frame.pixels.len() {
-                    self.frame.pixels[offset + x] = border;
-                }
-            }
-            return;
-        }
-
-        let bmm = self.regs[0x11] & 0x20 != 0; // Bitmap mode
-        let ecm = self.regs[0x11] & 0x40 != 0; // Extended color mode
-        let mcm = self.regs[0x16] & 0x10 != 0; // Multicolor mode
-
-        // XSCROLL ($D016 bits 0-2): shifts display right by 0–7 pixels.
-        // YSCROLL ($D011 bits 0-2): shifts the character row start (default 3).
-        let xscroll = (self.regs[0x16] & 0x07) as usize;
-        let yscroll = (self.regs[0x11] & 0x07) as i32;
-
-        // Effective Y for character row / pixel-row calculations.
-        // With YSCROLL=3 (default): effective_y = visible_y (no change).
-        let effective_y = ((visible_y as i32) + 3 - yscroll).max(0) as u32;
-
-        // Pre-fill the entire line with border color.
-        // This ensures the leftmost `xscroll` pixels (before the character display starts)
-        // and the rightmost `xscroll` pixels (where the shifted display exceeds VISIBLE_WIDTH)
-        // both show the border color without stale data from earlier frames.
-        for x in 0..VISIBLE_WIDTH as usize {
-            let idx = offset + x;
-            if idx < self.frame.pixels.len() {
-                self.frame.pixels[idx] = border;
-            }
-        }
-
-        // Foreground-pixel mask for the current line (used by sprite priority and
-        // sprite-background collision detection). A pixel is "foreground" when it is
-        // set by a character or bitmap waveform (not the background color).
-        let mut fg_mask = [false; VISIBLE_WIDTH as usize];
-
-        if bmm {
-            if mcm {
-                self.render_multicolor_bitmap(visible_y, effective_y, xscroll, &mut fg_mask);
-            } else {
-                self.render_standard_bitmap(visible_y, effective_y, xscroll, &mut fg_mask);
-            }
-        } else if ecm {
-            self.render_ecm(visible_y, effective_y, xscroll, &mut fg_mask);
-        } else if mcm {
-            self.render_multicolor_text(visible_y, effective_y, xscroll, &mut fg_mask);
-        } else {
-            self.render_standard_text(visible_y, effective_y, xscroll, &mut fg_mask);
-        }
-
-        // Render sprites on top (with priority and collision detection)
-        self.render_sprites(visible_y, &fg_mask);
-    }
-
-    /// Render standard text mode (40×25 characters, 8×8 pixels each)
-    fn render_standard_text(
-        &mut self,
-        visible_y: u32,
-        effective_y: u32,
-        xscroll: usize,
-        fg_mask: &mut [bool; VISIBLE_WIDTH as usize],
-    ) {
-        let bg_color = PALETTE[(self.regs[0x21] & 0x0F) as usize];
-        let char_row = (effective_y / 8) as usize;
-        let pixel_row = (effective_y % 8) as usize;
-        let offset = (visible_y * VISIBLE_WIDTH) as usize;
-
-        for col in 0..40usize {
-            let screen_code = self.read_screen_byte(char_row, col);
-            let color_idx = self.read_color_byte(char_row, col) & 0x0F;
-            let fg_color = PALETTE[color_idx as usize];
-            let char_pixels = self.read_char_byte(screen_code as usize, pixel_row);
-
-            for bit in 0..8usize {
-                let px = col * 8 + bit + xscroll;
-                if px >= VISIBLE_WIDTH as usize {
-                    continue;
-                }
-                let set = char_pixels & (0x80 >> bit) != 0;
-                let color = if set { fg_color } else { bg_color };
-                let idx = offset + px;
-                if idx < self.frame.pixels.len() {
-                    self.frame.pixels[idx] = color;
-                }
-                if set {
-                    fg_mask[px] = true;
-                }
+    fn build_slots(&mut self) {
+        let length = self.chip.cycles_per_line() as usize;
+        self.slots = vec![Slot::default(); length + 1];
+        for n in 0..8 {
+            // Sprite 0 is read in cycle 58 (PAL) or 59, and the others follow
+            let first = (if self.chip.is_pal() { 57 } else { 58 } + 2 * n) % length;
+            let slot = |offset: usize| (first + offset + length) % length + 1;
+            self.slots[slot(0)].pointer = Some(n as u8);
+            self.slots[slot(1)].data = Some(n as u8);
+            for i in 0..5 {
+                self.slots[(first + length + i - 3) % length + 1].ba |= 1 << n;
             }
         }
     }
 
-    /// Render multicolor text mode
-    fn render_multicolor_text(
-        &mut self,
-        visible_y: u32,
-        effective_y: u32,
-        xscroll: usize,
-        fg_mask: &mut [bool; VISIBLE_WIDTH as usize],
-    ) {
-        let bg0 = PALETTE[(self.regs[0x21] & 0x0F) as usize];
-        let bg1 = PALETTE[(self.regs[0x22] & 0x0F) as usize];
-        let bg2 = PALETTE[(self.regs[0x23] & 0x0F) as usize];
-        let char_row = (effective_y / 8) as usize;
-        let pixel_row = (effective_y % 8) as usize;
-        let offset = (visible_y * VISIBLE_WIDTH) as usize;
-
-        for col in 0..40usize {
-            let screen_code = self.read_screen_byte(char_row, col);
-            let color_byte = self.read_color_byte(char_row, col);
-            let is_multicolor = color_byte & 0x08 != 0;
-
-            if is_multicolor {
-                let fg_color = PALETTE[(color_byte & 0x07) as usize];
-                let char_pixels = self.read_char_byte(screen_code as usize, pixel_row);
-
-                for pair in 0..4usize {
-                    let bits = (char_pixels >> (6 - pair * 2)) & 0x03;
-                    let color = match bits {
-                        0 => bg0,
-                        1 => bg1,
-                        2 => bg2,
-                        3 => fg_color,
-                        _ => unreachable!(),
-                    };
-                    let is_fg = bits != 0;
-                    for sub in 0..2usize {
-                        let px = col * 8 + pair * 2 + sub + xscroll;
-                        if px >= VISIBLE_WIDTH as usize {
-                            continue;
-                        }
-                        let idx = offset + px;
-                        if idx < self.frame.pixels.len() {
-                            self.frame.pixels[idx] = color;
-                        }
-                        if is_fg {
-                            fg_mask[px] = true;
-                        }
-                    }
-                }
-            } else {
-                // Non-multicolor character rendered as standard
-                let fg_color = PALETTE[(color_byte & 0x0F) as usize];
-                let char_pixels = self.read_char_byte(screen_code as usize, pixel_row);
-                for bit in 0..8usize {
-                    let px = col * 8 + bit + xscroll;
-                    if px >= VISIBLE_WIDTH as usize {
-                        continue;
-                    }
-                    let set = char_pixels & (0x80 >> bit) != 0;
-                    let color = if set { fg_color } else { bg0 };
-                    let idx = offset + px;
-                    if idx < self.frame.pixels.len() {
-                        self.frame.pixels[idx] = color;
-                    }
-                    if set {
-                        fg_mask[px] = true;
-                    }
-                }
-            }
-        }
+    pub fn chip(&self) -> Chip {
+        self.chip
     }
 
-    /// Render standard bitmap mode (320×200, 2 colors per 8×8 cell)
-    fn render_standard_bitmap(
-        &mut self,
-        visible_y: u32,
-        effective_y: u32,
-        xscroll: usize,
-        fg_mask: &mut [bool; VISIBLE_WIDTH as usize],
-    ) {
-        let char_row = (effective_y / 8) as usize;
-        let pixel_row = (effective_y % 8) as usize;
-        let offset = (visible_y * VISIBLE_WIDTH) as usize;
-
-        for col in 0..40usize {
-            let screen_byte = self.read_screen_byte(char_row, col);
-            let fg_color = PALETTE[((screen_byte >> 4) & 0x0F) as usize];
-            let bg_color = PALETTE[(screen_byte & 0x0F) as usize];
-
-            let bitmap_addr = char_row * 40 * 8 + col * 8 + pixel_row;
-            let bitmap_byte = self.read_bitmap_byte(bitmap_addr);
-
-            for bit in 0..8usize {
-                let px = col * 8 + bit + xscroll;
-                if px >= VISIBLE_WIDTH as usize {
-                    continue;
-                }
-                let set = bitmap_byte & (0x80 >> bit) != 0;
-                let color = if set { fg_color } else { bg_color };
-                let idx = offset + px;
-                if idx < self.frame.pixels.len() {
-                    self.frame.pixels[idx] = color;
-                }
-                if set {
-                    fg_mask[px] = true;
-                }
-            }
-        }
+    /// Completed frames
+    pub fn frames(&self) -> u64 {
+        self.frames
     }
 
-    /// Render multicolor bitmap mode (160×200, 4 colors per 4×8 cell)
-    fn render_multicolor_bitmap(
-        &mut self,
-        visible_y: u32,
-        effective_y: u32,
-        xscroll: usize,
-        fg_mask: &mut [bool; VISIBLE_WIDTH as usize],
-    ) {
-        let bg0 = PALETTE[(self.regs[0x21] & 0x0F) as usize];
-        let char_row = (effective_y / 8) as usize;
-        let pixel_row = (effective_y % 8) as usize;
-        let offset = (visible_y * VISIBLE_WIDTH) as usize;
-
-        for col in 0..40usize {
-            let screen_byte = self.read_screen_byte(char_row, col);
-            let color_byte = self.read_color_byte(char_row, col);
-
-            let c1 = PALETTE[((screen_byte >> 4) & 0x0F) as usize];
-            let c2 = PALETTE[(screen_byte & 0x0F) as usize];
-            let c3 = PALETTE[(color_byte & 0x0F) as usize];
-
-            let bitmap_addr = char_row * 40 * 8 + col * 8 + pixel_row;
-            let bitmap_byte = self.read_bitmap_byte(bitmap_addr);
-
-            for pair in 0..4usize {
-                let bits = (bitmap_byte >> (6 - pair * 2)) & 0x03;
-                let color = match bits {
-                    0 => bg0,
-                    1 => c1,
-                    2 => c2,
-                    3 => c3,
-                    _ => unreachable!(),
-                };
-                let is_fg = bits != 0;
-                for sub in 0..2usize {
-                    let px = col * 8 + pair * 2 + sub + xscroll;
-                    if px >= VISIBLE_WIDTH as usize {
-                        continue;
-                    }
-                    let idx = offset + px;
-                    if idx < self.frame.pixels.len() {
-                        self.frame.pixels[idx] = color;
-                    }
-                    if is_fg {
-                        fg_mask[px] = true;
-                    }
-                }
-            }
-        }
-    }
-
-    /// Render Extended Color Mode (ECM)
-    fn render_ecm(
-        &mut self,
-        visible_y: u32,
-        effective_y: u32,
-        xscroll: usize,
-        fg_mask: &mut [bool; VISIBLE_WIDTH as usize],
-    ) {
-        let bg_colors = [
-            PALETTE[(self.regs[0x21] & 0x0F) as usize],
-            PALETTE[(self.regs[0x22] & 0x0F) as usize],
-            PALETTE[(self.regs[0x23] & 0x0F) as usize],
-            PALETTE[(self.regs[0x24] & 0x0F) as usize],
-        ];
-        let char_row = (effective_y / 8) as usize;
-        let pixel_row = (effective_y % 8) as usize;
-        let offset = (visible_y * VISIBLE_WIDTH) as usize;
-
-        for col in 0..40usize {
-            let screen_code = self.read_screen_byte(char_row, col);
-            let color_idx = self.read_color_byte(char_row, col) & 0x0F;
-            let fg_color = PALETTE[color_idx as usize];
-
-            // In ECM, bits 6-7 of screen code select background color
-            let bg_sel = (screen_code >> 6) & 0x03;
-            let bg_color = bg_colors[bg_sel as usize];
-            let char_code = screen_code & 0x3F; // Only lower 6 bits used for char
-
-            let char_pixels = self.read_char_byte(char_code as usize, pixel_row);
-
-            for bit in 0..8usize {
-                let px = col * 8 + bit + xscroll;
-                if px >= VISIBLE_WIDTH as usize {
-                    continue;
-                }
-                let set = char_pixels & (0x80 >> bit) != 0;
-                let color = if set { fg_color } else { bg_color };
-                let idx = offset + px;
-                if idx < self.frame.pixels.len() {
-                    self.frame.pixels[idx] = color;
-                }
-                if set {
-                    fg_mask[px] = true;
-                }
-            }
-        }
-    }
-
-    /// Render sprites for a visible line, detecting sprite-background and
-    /// sprite-sprite collisions and enforcing the per-sprite priority bit.
-    fn render_sprites(&mut self, visible_y: u32, fg_mask: &[bool; VISIBLE_WIDTH as usize]) {
-        let sprite_enable = self.regs[0x15];
-        if sprite_enable == 0 {
-            return;
-        }
-
-        let raster = visible_y + FIRST_VISIBLE_LINE;
-        let offset = (visible_y * VISIBLE_WIDTH) as usize;
-
-        // Per-pixel sprite presence bitmask for this line.
-        // Each byte stores a bitmask of which sprite numbers have a non-transparent pixel
-        // at that screen position.  When a second sprite writes to the same pixel, both
-        // the current sprite's bit AND the already-present sprite bits are latched into
-        // sprite_sprite_collision, matching real VIC-II behaviour.
-        let mut sprite_pixel_mask = [0u8; VISIBLE_WIDTH as usize];
-
-        // Save the pre-rendering collision state so we can detect 0→1 transitions.
-        let prev_bg_collision = self.sprite_bg_collision;
-        let prev_sprite_collision = self.sprite_sprite_collision;
-
-        // Priority register: bit N set means sprite N renders behind background.
-        let priority_reg = self.regs[0x1B];
-
-        // Sprites are drawn in reverse order (sprite 0 has highest priority / drawn last).
-        for sprite in (0..8usize).rev() {
-            if sprite_enable & (1 << sprite) == 0 {
-                continue;
-            }
-
-            let sprite_x =
-                self.regs[sprite * 2] as u32 | (((self.regs[0x10] >> sprite) & 1) as u32) << 8;
-            let sprite_y = self.regs[sprite * 2 + 1] as u32;
-            let y_expand = self.regs[0x17] & (1 << sprite) != 0;
-            let x_expand = self.regs[0x1D] & (1 << sprite) != 0;
-            let multicolor = self.regs[0x1C] & (1 << sprite) != 0;
-            let behind_bg = priority_reg & (1 << sprite) != 0;
-
-            let sprite_height: u32 = if y_expand { 42 } else { 21 };
-
-            // Check if this raster line intersects the sprite
-            if raster < sprite_y || raster >= sprite_y + sprite_height {
-                continue;
-            }
-
-            let line_in_sprite = if y_expand {
-                (raster - sprite_y) / 2
-            } else {
-                raster - sprite_y
-            } as usize;
-
-            let sprite_color = PALETTE[(self.regs[0x27 + sprite] & 0x0F) as usize];
-            let mc0 = PALETTE[(self.regs[0x25] & 0x0F) as usize]; // Sprite multicolor 0
-            let mc1 = PALETTE[(self.regs[0x26] & 0x0F) as usize]; // Sprite multicolor 1
-
-            // Sprite data is at pointer*64 + line*3
-            let sprite_ptr = self.read_sprite_pointer(sprite);
-            let data_base = sprite_ptr as usize * 64 + line_in_sprite * 3;
-
-            for byte_idx in 0..3usize {
-                let byte = self.read_sprite_data_byte(data_base + byte_idx);
-
-                if multicolor {
-                    // Multicolor sprite: 2 bits per pixel (12 pixels wide per byte)
-                    for pair in 0..4usize {
-                        let bits = (byte >> (6 - pair * 2)) & 0x03;
-                        if bits == 0 {
-                            continue; // Transparent
-                        }
-                        let color = match bits {
-                            1 => mc0,
-                            2 => sprite_color,
-                            3 => mc1,
-                            _ => continue,
-                        };
-
-                        for sub in 0..2usize {
-                            let pixel_offset = byte_idx * 8 + pair * 2 + sub;
-                            let px = if x_expand {
-                                sprite_x as usize + pixel_offset * 2
-                            } else {
-                                sprite_x as usize + pixel_offset
-                            };
-                            // Adjust for border offset
-                            if px >= FIRST_DISPLAY_COL as usize
-                                && px < (FIRST_DISPLAY_COL + VISIBLE_WIDTH) as usize
-                            {
-                                let screen_px = px - FIRST_DISPLAY_COL as usize;
-
-                                // Sprite-background collision
-                                if fg_mask[screen_px] {
-                                    self.sprite_bg_collision |= 1 << sprite;
-                                }
-
-                                // Sprite-sprite collision: latch bits for both sprites
-                                let present = sprite_pixel_mask[screen_px];
-                                if present != 0 {
-                                    self.sprite_sprite_collision |= (1 << sprite) | present;
-                                }
-                                sprite_pixel_mask[screen_px] |= 1 << sprite;
-
-                                // Sprite priority: skip if behind background fg pixel
-                                if behind_bg && fg_mask[screen_px] {
-                                    continue;
-                                }
-
-                                let idx = offset + screen_px;
-                                if idx < self.frame.pixels.len() {
-                                    self.frame.pixels[idx] = color;
-                                }
-                            }
-                            if x_expand {
-                                let px2 = px + 1;
-                                if px2 >= FIRST_DISPLAY_COL as usize
-                                    && px2 < (FIRST_DISPLAY_COL + VISIBLE_WIDTH) as usize
-                                {
-                                    let screen_px2 = px2 - FIRST_DISPLAY_COL as usize;
-
-                                    if fg_mask[screen_px2] {
-                                        self.sprite_bg_collision |= 1 << sprite;
-                                    }
-                                    let present2 = sprite_pixel_mask[screen_px2];
-                                    if present2 != 0 {
-                                        self.sprite_sprite_collision |= (1 << sprite) | present2;
-                                    }
-                                    sprite_pixel_mask[screen_px2] |= 1 << sprite;
-
-                                    if behind_bg && fg_mask[screen_px2] {
-                                        continue;
-                                    }
-
-                                    let idx = offset + screen_px2;
-                                    if idx < self.frame.pixels.len() {
-                                        self.frame.pixels[idx] = color;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // Standard sprite: 1 bit per pixel (24 pixels wide)
-                    for bit in 0..8usize {
-                        if byte & (0x80 >> bit) == 0 {
-                            continue;
-                        }
-                        let pixel_offset = byte_idx * 8 + bit;
-                        let px = if x_expand {
-                            sprite_x as usize + pixel_offset * 2
-                        } else {
-                            sprite_x as usize + pixel_offset
-                        };
-
-                        if px >= FIRST_DISPLAY_COL as usize
-                            && px < (FIRST_DISPLAY_COL + VISIBLE_WIDTH) as usize
-                        {
-                            let screen_px = px - FIRST_DISPLAY_COL as usize;
-
-                            // Sprite-background collision
-                            if fg_mask[screen_px] {
-                                self.sprite_bg_collision |= 1 << sprite;
-                            }
-
-                            // Sprite-sprite collision: latch bits for both sprites
-                            let present = sprite_pixel_mask[screen_px];
-                            if present != 0 {
-                                self.sprite_sprite_collision |= (1 << sprite) | present;
-                            }
-                            sprite_pixel_mask[screen_px] |= 1 << sprite;
-
-                            // Sprite priority: skip if behind background fg pixel
-                            if behind_bg && fg_mask[screen_px] {
-                                continue;
-                            }
-
-                            let idx = offset + screen_px;
-                            if idx < self.frame.pixels.len() {
-                                self.frame.pixels[idx] = sprite_color;
-                            }
-                        }
-                        if x_expand {
-                            let px2 = px + 1;
-                            if px2 >= FIRST_DISPLAY_COL as usize
-                                && px2 < (FIRST_DISPLAY_COL + VISIBLE_WIDTH) as usize
-                            {
-                                let screen_px2 = px2 - FIRST_DISPLAY_COL as usize;
-
-                                if fg_mask[screen_px2] {
-                                    self.sprite_bg_collision |= 1 << sprite;
-                                }
-                                let present2 = sprite_pixel_mask[screen_px2];
-                                if present2 != 0 {
-                                    self.sprite_sprite_collision |= (1 << sprite) | present2;
-                                }
-                                sprite_pixel_mask[screen_px2] |= 1 << sprite;
-
-                                if behind_bg && fg_mask[screen_px2] {
-                                    continue;
-                                }
-
-                                let idx = offset + screen_px2;
-                                if idx < self.frame.pixels.len() {
-                                    self.frame.pixels[idx] = sprite_color;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Trigger collision IRQs only for bits that are *newly* set this line (0→1
-        // transition), preventing an interrupt storm on subsequent lines once the
-        // CPU has acknowledged $D019 without yet reading $D01E/$D01F.
-        let new_bg = self.sprite_bg_collision & !prev_bg_collision;
-        if new_bg != 0 && self.regs[0x1A] & 0x02 != 0 {
-            self.regs[0x19] |= 0x02 | 0x80;
-            self.irq_line = true;
-        }
-        let new_ss = self.sprite_sprite_collision & !prev_sprite_collision;
-        if new_ss != 0 && self.regs[0x1A] & 0x04 != 0 {
-            self.regs[0x19] |= 0x04 | 0x80;
-            self.irq_line = true;
-        }
-    }
-
-    // ---- VIC-II memory access helpers ----
-    // These read from the VIC-II's view of memory, which depends on the VIC bank
-    // set by CIA2 Port A bits 0-1. The bus module syncs the relevant data.
-
-    /// Read screen byte at (char_row, col) from video matrix
-    fn read_screen_byte(&self, char_row: usize, col: usize) -> u8 {
-        let screen_base = ((self.regs[0x18] >> 4) & 0x0F) as usize * 0x0400;
-        let addr = screen_base + char_row * 40 + col;
-        self.read_vic_byte(addr)
-    }
-
-    /// Read color RAM byte at (char_row, col)
-    fn read_color_byte(&self, char_row: usize, col: usize) -> u8 {
-        let pos = char_row * 40 + col;
-        if pos < 1024 {
-            self.color_ram[pos] & 0x0F
-        } else {
-            0
-        }
-    }
-
-    /// Read character generator byte
-    fn read_char_byte(&self, char_code: usize, pixel_row: usize) -> u8 {
-        let char_base = ((self.regs[0x18] >> 1) & 0x07) as usize * 0x0800;
-        let addr = char_base + char_code * 8 + pixel_row;
-        self.read_vic_byte(addr)
-    }
-
-    /// Read bitmap byte
-    fn read_bitmap_byte(&self, offset: usize) -> u8 {
-        let bitmap_base = ((self.regs[0x18] >> 3) & 0x01) as usize * 0x2000;
-        self.read_vic_byte(bitmap_base + offset)
-    }
-
-    /// Read sprite pointer for sprite n
-    fn read_sprite_pointer(&self, sprite: usize) -> u8 {
-        let screen_base = ((self.regs[0x18] >> 4) & 0x0F) as usize * 0x0400;
-        let ptr_addr = screen_base + 0x03F8 + sprite;
-        self.read_vic_byte(ptr_addr)
-    }
-
-    /// Read sprite data byte at absolute offset
-    fn read_sprite_data_byte(&self, addr: usize) -> u8 {
-        self.read_vic_byte(addr)
-    }
-
-    /// Read a byte from VIC-II's view of memory (within current 16KB bank)
-    fn read_vic_byte(&self, addr: usize) -> u8 {
-        let bank_addr = addr & 0x3FFF;
-        if bank_addr < self.vram.len() {
-            self.vram[bank_addr]
-        } else {
-            0
-        }
-    }
-
-    // ---- Register access ----
-
-    /// Read VIC-II register
-    pub fn read_reg(&mut self, reg: u8) -> u8 {
-        let r = (reg & 0x3F) as usize;
-        match r {
-            0x11 => {
-                // Control register 1 - bit 7 is raster line bit 8
-                (self.regs[0x11] & 0x7F) | (((self.raster_line >> 8) & 1) as u8) << 7
-            }
-            0x12 => {
-                // Current raster line (low 8 bits)
-                (self.raster_line & 0xFF) as u8
-            }
-            0x13 => self.light_pen_x,
-            0x14 => self.light_pen_y,
-            0x19 => {
-                // Interrupt register - read and acknowledge
-                self.regs[0x19] | 0x70 // Bits 4-6 always 1
-            }
-            0x1E => {
-                // Sprite-sprite collision (cleared on read)
-                let val = self.sprite_sprite_collision;
-                self.sprite_sprite_collision = 0;
-                val
-            }
-            0x1F => {
-                // Sprite-background collision (cleared on read)
-                let val = self.sprite_bg_collision;
-                self.sprite_bg_collision = 0;
-                val
-            }
-            0x20..=0x2E => self.regs[r] | 0xF0, // Color regs: upper 4 bits always 1
-            0x2F..=0x3F => 0xFF,                // Unused registers read as $FF
-            _ => self.regs[r],
-        }
-    }
-
-    /// Write VIC-II register
-    pub fn write_reg(&mut self, reg: u8, val: u8) {
-        let r = (reg & 0x3F) as usize;
-        match r {
-            0x11 => {
-                self.regs[0x11] = val;
-                // Raster compare IRQ line may have changed - recheck
-                let irq_line = self.raster_irq_line();
-                if self.raster_line == irq_line {
-                    self.regs[0x19] |= 0x01;
-                    if self.regs[0x1A] & 0x01 != 0 {
-                        self.regs[0x19] |= 0x80;
-                        self.irq_line = true;
-                    }
-                }
-            }
-            0x12 => {
-                self.regs[0x12] = val;
-                // Raster compare line changed
-            }
-            0x19 => {
-                // Acknowledge IRQ: writing 1 clears the corresponding bit
-                self.regs[0x19] &= !val & 0x0F;
-                // If no more pending IRQs, clear the IRQ line
-                if self.regs[0x19] & self.regs[0x1A] & 0x0F == 0 {
-                    self.regs[0x19] &= 0x7F; // Clear bit 7
-                    self.irq_line = false;
-                }
-            }
-            0x1A => {
-                self.regs[0x1A] = val & 0x0F;
-                // Re-evaluate IRQ
-                if self.regs[0x19] & self.regs[0x1A] & 0x0F != 0 {
-                    self.regs[0x19] |= 0x80;
-                    self.irq_line = true;
-                } else {
-                    self.regs[0x19] &= 0x7F;
-                    self.irq_line = false;
-                }
-            }
-            0x1E | 0x1F => {
-                // Collision registers are read-only
-            }
-            0x2F..=0x3F => {
-                // Unused registers - ignore writes
-            }
-            _ => {
-                self.regs[r] = val;
-            }
-        }
-    }
-
-    /// Get the current frame buffer
-    pub fn get_frame(&self) -> &Frame {
+    /// Color index of every pixel
+    pub fn frame(&self) -> &[u8] {
         &self.frame
     }
 
-    /// Get current raster line
-    pub fn raster_line(&self) -> u32 {
-        self.raster_line
+    pub fn raster(&self) -> u16 {
+        self.raster
     }
-}
 
-impl Default for Vic {
-    fn default() -> Self {
-        Self::new()
+    pub fn line_cycle(&self) -> u8 {
+        self.cycle
+    }
+
+    #[inline]
+    pub fn irq_line(&self) -> bool {
+        self.irq_flags & self.regs[IRQ_MASK] & 0x0F != 0
+    }
+
+    // --- Registers ---
+
+    pub fn read(&mut self, reg: u8) -> u8 {
+        let reg = reg as usize & 0x3F;
+        let val = self.peek(reg as u8);
+        if reg == SPRITE_SPRITE || reg == SPRITE_BACKGROUND {
+            self.clear_collision = reg as u8;
+        }
+        self.register_bus = val;
+        val
+    }
+
+    /// Read a register without side effects.
+    pub fn peek(&self, reg: u8) -> u8 {
+        let reg = reg as usize & 0x3F;
+        match reg {
+            CTRL1 => self.regs[CTRL1] & 0x7F | (self.raster >> 1) as u8 & 0x80,
+            RASTER => self.raster as u8,
+            0x13 => self.light_pen.0,
+            0x14 => self.light_pen.1,
+            CTRL2 => self.regs[CTRL2] | 0xC0,
+            MEMORY => self.regs[MEMORY] | 0x01,
+            IRQ_FLAGS => self.irq_flags | 0x70 | (self.irq_line() as u8) << 7,
+            IRQ_MASK => self.regs[IRQ_MASK] | 0xF0,
+            SPRITE_SPRITE => self.sprite_sprite,
+            SPRITE_BACKGROUND => self.sprite_background,
+            BORDER_COLOR..=0x2E => self.regs[reg] | 0xF0,
+            0x2F.. => 0xFF,
+            _ => self.regs[reg],
+        }
+    }
+
+    pub fn write(&mut self, reg: u8, val: u8) {
+        let reg = reg as usize & 0x3F;
+        self.register_bus = val;
+        match reg {
+            IRQ_FLAGS => self.irq_flags &= !val,
+            0x13 | 0x14 | SPRITE_SPRITE | SPRITE_BACKGROUND | 0x2F.. => {}
+            BORDER_COLOR..=0x2E => {
+                self.regs[reg] = val & 0x0F;
+                self.color_written = reg as u8;
+            }
+            SPRITE_Y_EXPAND => {
+                for (n, sprite) in self.sprites.iter_mut().enumerate() {
+                    if val >> n & 1 == 0 && !sprite.advance {
+                        if self.cycle == 15 {
+                            // "Sprite crunch": the counter is being updated
+                            sprite.mc = 0x2A & (sprite.mc_base & sprite.mc)
+                                | 0x15 & (sprite.mc_base | sprite.mc);
+                        }
+                        sprite.advance = true;
+                    }
+                }
+                self.regs[reg] = val;
+            }
+            _ => self.regs[reg] = val,
+        }
+    }
+
+    /// Registers as written, for the inspector
+    pub fn registers(&self) -> [u8; 64] {
+        std::array::from_fn(|i| self.peek(i as u8))
+    }
+
+    /// Level of the light pen input (low is active)
+    pub fn set_light_pen(&mut self, low: bool) {
+        self.light_pen_pending |= low && !self.light_pen_line;
+        self.light_pen_line = low;
+    }
+
+    fn trigger_light_pen(&mut self, x: u8) {
+        if self.light_pen_triggered {
+            return;
+        }
+        self.light_pen_triggered = true;
+        // The last line does not count, except for its first cycle
+        if self.raster + 1 < self.chip.lines() || self.cycle == 1 {
+            self.light_pen = (x, self.raster as u8);
+            self.irq_flags |= IRQ_LIGHT_PEN;
+        }
+    }
+
+    // --- Timing ---
+
+    /// X coordinate at the start of a cycle, rounded down to a multiple of
+    /// eight. It stands still for a cycle near the end of the lines of the
+    /// 6567, which are longer than the counter's 512 values.
+    #[inline]
+    fn x_at(&self, cycle: u8) -> u16 {
+        let position = (cycle as u16 - 1) * 8;
+        match self.chip {
+            Chip::Mos6569 | Chip::Mos8565 => (400 + position) % 504,
+            Chip::Mos6567 | Chip::Mos8562 if cycle > 62 => 400 + position,
+            _ => (408 + position) % 512,
+        }
+    }
+
+    /// The cycle before this one. The sequencers are that much behind.
+    #[inline]
+    fn last_cycle(&self) -> u8 {
+        if self.cycle > 1 {
+            self.cycle - 1
+        } else {
+            self.chip.cycles_per_line()
+        }
+    }
+
+    fn compare_raster(&mut self) {
+        let line = self.regs[RASTER] as u16 | (self.regs[CTRL1] as u16 & 0x80) << 1;
+        let matched = line == self.raster;
+        if matched && !self.raster_match {
+            self.irq_flags |= IRQ_RASTER;
+        }
+        self.raster_match = matched;
+    }
+
+    fn update_bad_line(&mut self) {
+        if self.raster == 0x30 && self.regs[CTRL1] & DEN != 0 {
+            self.bad_lines_enabled = true;
+        }
+        self.bad_line = self.bad_lines_enabled
+            && (0x30..=0xF7).contains(&self.raster)
+            && self.raster as u8 & 7 == self.regs[CTRL1] & 7;
+        if self.bad_line {
+            self.display = true;
+        }
+    }
+
+    /// One clock cycle. The CPU's access follows after it.
+    #[inline]
+    pub fn cycle<M: VicMemory>(&mut self, memory: &M) -> BusState {
+        self.read_sprite_phi2(memory);
+
+        self.cycle += 1;
+        if self.cycle > self.chip.cycles_per_line() {
+            self.cycle = 1;
+        }
+        let slot = self.slots[self.cycle as usize];
+        self.phi1(memory, slot);
+        self.update_main_border();
+        self.draw_cycle();
+
+        self.advance_line();
+        self.compare_raster();
+        self.update_vertical_border();
+        let started = self.sprite_logic();
+        self.update_bad_line();
+        self.update_counters();
+
+        let sprite_ba = slot.ba != 0
+            && self
+                .sprites
+                .iter()
+                .enumerate()
+                .any(|(n, sprite)| slot.ba >> n & 1 != 0 && sprite.dma);
+        let matrix_ba = self.bad_line && (12..=54).contains(&self.cycle);
+        let ba_low = sprite_ba || matrix_ba;
+        self.ba_count = if ba_low {
+            self.ba_count.saturating_add(1)
+        } else {
+            0
+        };
+        self.read_matrix(memory);
+
+        if self.light_pen_pending {
+            self.light_pen_pending = false;
+            let delay = if self.chip.is_hmos() { 1 } else { 2 };
+            self.trigger_light_pen((self.x_at(self.cycle) >> 1) as u8 + delay);
+        }
+        self.old = self.regs;
+        self.color_changed = self.color_written;
+        self.color_written = 0;
+        self.register_bus = 0xFF;
+        BusState {
+            ba_low,
+            ba_late: ba_low && !matrix_ba && started & slot.ba != 0,
+            data: self.phi1_data,
+        }
+    }
+
+    /// Step the line counter. Line 0 starts one cycle late.
+    #[inline]
+    fn advance_line(&mut self) {
+        if self.cycle == 1 {
+            if self.raster == 0x30 && self.regs[CTRL1] & DEN != 0 {
+                self.bad_lines_enabled = true;
+            }
+            if self.raster + 1 < self.chip.lines() {
+                self.raster += 1;
+                let (first, lines) = self.chip.visible_lines();
+                if self.raster == (first + lines as u16) % self.chip.lines() {
+                    self.frames += 1;
+                }
+            } else {
+                self.last_line_done = true;
+            }
+        } else if self.last_line_done {
+            self.last_line_done = false;
+            self.raster = 0;
+            self.bad_lines_enabled = false;
+            self.vc_base = 0;
+            self.vc = 0;
+            self.refresh = 0xFF;
+            self.light_pen_triggered = false;
+            if self.light_pen_line {
+                let x = if self.chip.is_pal() { 0xD1 } else { 0xD5 };
+                self.trigger_light_pen(x);
+            }
+        }
+    }
+
+    /// Video counter and row counter
+    #[inline]
+    fn update_counters(&mut self) {
+        if self.cycle == 14 {
+            self.vc = self.vc_base;
+            self.vmli = 0;
+            if self.bad_line {
+                self.rc = 0;
+            }
+        }
+        if self.cycle == 58 {
+            if self.rc == 7 {
+                self.vc_base = self.vc;
+                self.display = self.bad_line;
+            }
+            if self.display {
+                self.rc = (self.rc + 1) & 7;
+            }
+        }
+    }
+
+    /// The VIC's half of the cycle
+    #[inline]
+    fn phi1<M: VicMemory>(&mut self, memory: &M, slot: Slot) {
+        const IDLE: u16 = 0x3FFF;
+        let addr = if let Some(n) = slot.pointer {
+            self.matrix_base() | 0x3F8 | n as u16
+        } else if let Some(n) = slot.data {
+            let sprite = &self.sprites[n as usize];
+            if sprite.dma {
+                sprite.address()
+            } else {
+                IDLE
+            }
+        } else if (11..=15).contains(&self.cycle) {
+            let addr = 0x3F00 | self.refresh as u16;
+            self.refresh = self.refresh.wrapping_sub(1);
+            addr
+        } else if (16..=55).contains(&self.cycle) {
+            self.graphics_address(memory)
+        } else {
+            IDLE
+        };
+        let data = memory.read(addr);
+        self.phi1_data = data;
+
+        if let Some(n) = slot.pointer {
+            self.sprites[n as usize].pointer = data;
+        } else if let Some(n) = slot.data {
+            let sprite = &mut self.sprites[n as usize];
+            sprite.data = sprite.data & 0xFF00FF | (data as u32) << 8;
+            if sprite.dma {
+                sprite.mc = (sprite.mc + 1) & 0x3F;
+            }
+        } else if (16..=55).contains(&self.cycle) {
+            self.graphics_data = data;
+            if self.display {
+                self.vc = (self.vc + 1) & 0x3FF;
+                self.vmli += 1;
+            }
+        }
+    }
+
+    fn matrix_base(&self) -> u16 {
+        (self.regs[MEMORY] as u16 & 0xF0) << 6
+    }
+
+    fn graphics_address<M: VicMemory>(&self, memory: &M) -> u16 {
+        // The later chips notice a new mode one cycle later
+        let (new, old) = (self.regs[CTRL1], self.old[CTRL1]);
+        if self.chip.is_hmos() {
+            return self.graphics_address_in_mode(old);
+        }
+        if self.display && (new ^ old) & BMM != 0 {
+            let from = self.graphics_address_in_mode(old);
+            let to = self.graphics_address_in_mode(new);
+            if !memory.is_character_rom(from) && memory.is_character_rom(to) {
+                // The RAM has latched the row address of the old mode, which
+                // the ROM then sees with the new column address.
+                return from & 0x00FF | to & 0x3F00;
+            }
+        }
+        self.graphics_address_in_mode(new | old & BMM)
+    }
+
+    fn graphics_address_in_mode(&self, ctrl: u8) -> u16 {
+        let base = (self.regs[MEMORY] as u16 & 0x0E) << 10;
+        let addr = if !self.display {
+            0x3FFF
+        } else if ctrl & BMM != 0 {
+            base & 0x2000 | self.vc << 3 | self.rc as u16
+        } else {
+            base | (self.matrix[self.vmli as usize] as u16) << 3 | self.rc as u16
+        };
+        if ctrl & ECM != 0 {
+            addr & 0x39FF
+        } else {
+            addr
+        }
+    }
+
+    /// Whether the CPU has left its half of the cycle to the VIC. It does so
+    /// three cycles after BA has fallen.
+    #[inline]
+    fn owns_phi2(&self) -> bool {
+        self.ba_count > 3
+    }
+
+    /// Character pointers and colors
+    #[inline]
+    fn read_matrix<M: VicMemory>(&mut self, memory: &M) {
+        if !self.bad_line || !(15..=54).contains(&self.cycle) {
+            return;
+        }
+        let column = self.vmli as usize;
+        if self.owns_phi2() {
+            self.matrix[column] = memory.read(self.matrix_base() | self.vc);
+            self.colors[column] = memory.color(self.vc) & 0x0F;
+        } else {
+            self.matrix[column] = 0xFF;
+            self.colors[column] = memory.open_bus() & 0x0F;
+        }
+    }
+
+    /// The sprite data that is read in the CPU's half of the cycle, after the
+    /// CPU's access if there was one
+    #[inline]
+    fn read_sprite_phi2<M: VicMemory>(&mut self, memory: &M) {
+        let slot = self.slots[self.cycle as usize];
+        let Some(n) = slot.pointer.or(slot.data) else {
+            return;
+        };
+        let owner = self.owns_phi2();
+        let sprite = &mut self.sprites[n as usize];
+        let mut data = self.register_bus as u32;
+        if sprite.dma {
+            if owner {
+                data = memory.read(sprite.address()) as u32;
+            }
+            sprite.mc = (sprite.mc + 1) & 0x3F;
+        }
+        sprite.data = if slot.pointer.is_some() {
+            sprite.data & 0x00FFFF | data << 16
+        } else {
+            sprite.data & 0xFFFF00 | data
+        };
+    }
+
+    /// Cycle in which the sprites' display is switched on and off
+    #[inline]
+    fn sprite_display_cycle(&self) -> u8 {
+        match self.chip {
+            Chip::Mos6567 | Chip::Mos8562 => 59,
+            _ => 58,
+        }
+    }
+
+    /// Sprite counters and flip-flops. Returns the sprites that are switched
+    /// on, one bit each.
+    #[inline]
+    fn sprite_logic(&mut self) -> u8 {
+        if self.cycle == 16 {
+            for sprite in &mut self.sprites {
+                if sprite.advance {
+                    sprite.mc_base = sprite.mc;
+                    if sprite.mc_base == 63 {
+                        sprite.dma = false;
+                    }
+                }
+            }
+            return 0;
+        }
+        if !(55..=59).contains(&self.cycle) {
+            return 0;
+        }
+        let mut started = 0;
+        let enable = self.regs[SPRITE_ENABLE];
+        let line = self.raster as u8;
+        // The first of two cycles
+        let dma_check = if self.chip.is_pal() { 55 } else { 56 };
+        let display_check = self.sprite_display_cycle();
+        for n in 0..8 {
+            let sprite = &mut self.sprites[n];
+            let matched = enable >> n & 1 != 0 && self.regs[2 * n + 1] == line;
+            if (dma_check..dma_check + 2).contains(&self.cycle) && matched && !sprite.dma {
+                sprite.dma = true;
+                started |= 1 << n;
+                sprite.mc_base = 0;
+                sprite.advance = true;
+            }
+            if self.cycle == 56 && sprite.dma && self.regs[SPRITE_Y_EXPAND] >> n & 1 != 0 {
+                sprite.advance = !sprite.advance;
+            }
+            if self.cycle == display_check {
+                sprite.mc = sprite.mc_base;
+                sprite.display = sprite.dma && (sprite.display || matched);
+            }
+        }
+        started
+    }
+
+    // --- Border ---
+
+    #[inline]
+    fn update_vertical_border(&mut self) {
+        let ctrl1 = self.regs[CTRL1];
+        let (top, bottom) = if ctrl1 & RSEL != 0 {
+            (51, 251)
+        } else {
+            (55, 247)
+        };
+        if self.raster == top && ctrl1 & DEN != 0 {
+            self.vertical_border = false;
+            self.next_vertical_border = false;
+        }
+        if self.raster == bottom {
+            self.next_vertical_border = true;
+        }
+        if self.cycle == 1 {
+            self.vertical_border = self.next_vertical_border;
+        }
+    }
+
+    #[inline]
+    fn update_main_border(&mut self) {
+        let wide = self.regs[CTRL2] & CSEL != 0;
+        let (left, right) = if wide { (17, 57) } else { (18, 56) };
+        if self.cycle == left {
+            let bottom = if self.regs[CTRL1] & RSEL != 0 {
+                251
+            } else {
+                247
+            };
+            self.next_vertical_border |= self.raster == bottom;
+            self.vertical_border = self.next_vertical_border;
+            self.main_border &= self.vertical_border;
+        } else if self.cycle == right {
+            self.main_border = true;
+        }
+    }
+
+    // --- Pixels ---
+
+    /// Produce the eight pixels of the cycle.
+    #[inline]
+    fn draw_cycle(&mut self) {
+        let mut pixels = [0u8; 8];
+        let foreground = self.draw_graphics(&mut pixels);
+        self.draw_sprites(&mut pixels, foreground);
+        self.draw_border(&mut pixels);
+        if !self.chip.is_hmos() {
+            // The first pixel is just too early for a new color
+            pixels[0] = self.resolve(pixels[0]);
+        }
+        let pixels = std::mem::replace(&mut self.pixels, pixels);
+
+        // X coordinate 24 leaves the color registers in cycle 19
+        let column = (self.cycle as usize * 8).wrapping_sub(15 * 8);
+        if column >= FRAME_WIDTH {
+            return;
+        }
+        let (first_line, lines) = self.chip.visible_lines();
+        // The visible part of an NTSC frame ends in the lines after line 0
+        let row = if self.raster >= first_line {
+            self.raster - first_line
+        } else {
+            self.raster + self.chip.lines() - first_line
+        } as usize;
+        if row >= lines {
+            return;
+        }
+        let start = row * FRAME_WIDTH + column;
+        let colors = pixels.map(|source| self.resolve(source));
+        self.frame[start..start + 8].copy_from_slice(&colors);
+        if self.chip.is_hmos() && pixels[0] == FROM_REGISTER | self.color_changed {
+            // These chips show a grey dot when a color changes
+            self.frame[start] = 15;
+        }
+    }
+
+    /// Turn the source of a pixel into a color. The color registers are the
+    /// last stage of the pixel pipeline.
+    #[inline]
+    fn resolve(&self, source: u8) -> u8 {
+        if source & FROM_REGISTER == 0 {
+            source
+        } else {
+            self.old[source as usize & 0x3F]
+        }
+    }
+
+    /// Graphics sequencer. Returns the foreground pixels, first in bit 0.
+    #[inline]
+    fn draw_graphics(&mut self, pixels: &mut [u8; 8]) -> u8 {
+        let g = &mut self.graphics;
+        let mode = self.regs[CTRL1] & (BMM | ECM);
+        let multicolor = self.regs[CTRL2] & MCM != 0;
+        let mut foreground;
+        if (g.mode, g.multicolor, g.multicolor_shift) == (mode, multicolor, multicolor) {
+            let scroll = g.scroll as usize & 7;
+            let (first, last) = pixels.split_at_mut(scroll);
+            foreground = g.draw(first);
+            g.load();
+            foreground |= g.draw(last) << scroll;
+        } else {
+            foreground = 0;
+            for (i, pixel) in pixels.chunks_mut(1).enumerate() {
+                // New modes arrive within the character
+                if i == 4 {
+                    g.multicolor = multicolor;
+                    if !self.chip.is_hmos() {
+                        g.mode |= mode;
+                    }
+                } else if i == 6 && !self.chip.is_hmos() {
+                    g.mode = mode;
+                } else if i == 7 && multicolor != g.multicolor_shift {
+                    g.multicolor_shift = multicolor;
+                    g.multicolor_flop &= !multicolor;
+                }
+                if i as u8 == g.scroll {
+                    g.load();
+                }
+                foreground |= g.draw(pixel) << i;
+            }
+        }
+        if self.chip.is_hmos() {
+            g.mode = mode;
+        }
+
+        let next = &mut g.pipeline;
+        next[1] = next[0];
+        next[0].0 = 0;
+        if (16..=55).contains(&self.cycle) && !self.vertical_border {
+            g.scroll = self.regs[CTRL2] & 7;
+            next[0] = if self.display {
+                let column = g.column as usize;
+                g.column = (g.column + 1).min(39);
+                (self.graphics_data, self.matrix[column], self.colors[column])
+            } else {
+                (self.graphics_data, 0, 0)
+            };
+        } else {
+            // Colors stay the same where no graphics are read
+            g.column = 0;
+        }
+        foreground
+    }
+
+    #[inline]
+    fn draw_border(&mut self, pixels: &mut [u8; 8]) {
+        const BORDER: u8 = FROM_REGISTER | BORDER_COLOR as u8;
+        if !self.border && !self.main_border {
+            return;
+        }
+        // The border of the narrow screen changes one pixel earlier
+        let (first, last) = pixels.split_at_mut(if self.regs[CTRL2] & CSEL != 0 { 8 } else { 7 });
+        if self.border {
+            first.fill(BORDER);
+        }
+        if self.main_border {
+            last.fill(BORDER);
+        }
+        self.border = self.main_border;
+    }
+
+    /// Sprite sequencers, priorities and collisions
+    #[inline]
+    fn draw_sprites(&mut self, pixels: &mut [u8; 8], foreground: u8) {
+        let last_cycle = self.last_cycle();
+        let slot = self.slots[last_cycle as usize];
+        let bit = |sprite: Option<u8>| sprite.map_or(0, |n| 1u8 << n);
+        let (pointer, data) = (bit(slot.pointer), bit(slot.data));
+        let x = self.x_at(last_cycle);
+        let display_cycle = self.sprite_display_cycle();
+        let s = &mut self.sequencers;
+
+        // Sprites that start in these eight pixels
+        let mut starting = 0u8;
+        if s.pending != 0 || last_cycle == display_cycle {
+            for n in 0..8 {
+                let low = self.old[2 * n] as u16;
+                let position = low | (self.old[0x10] as u16 >> n & 1) << 8;
+                starting |= ((position & !7 == x) as u8) << n;
+            }
+        }
+        let registers = (
+            self.regs[SPRITE_PRIORITY],
+            self.regs[SPRITE_X_EXPAND],
+            self.regs[SPRITE_MULTICOLOR],
+        );
+
+        if s.active | (starting & s.pending) | pointer | data == 0
+            && last_cycle != display_cycle
+            && registers == (s.priority, s.expand, s.multicolor)
+        {
+            self.update_collisions(0, 0);
+            return;
+        }
+
+        let (mut sprite_sprite, mut sprite_background) = (0u8, 0u8);
+        for (i, pixel) in pixels.iter_mut().enumerate() {
+            match i {
+                2 => s.active &= !data,
+                3 => s.halted |= pointer,
+                4 => {
+                    if last_cycle == display_cycle {
+                        s.pending = 0;
+                        for (n, sprite) in self.sprites.iter().enumerate() {
+                            s.pending |= (sprite.display as u8) << n;
+                        }
+                    }
+                    if let Some(n) = slot.data {
+                        let sprite = &mut self.sprites[n as usize];
+                        sprite.shift = sprite.data;
+                    }
+                }
+                6 => {
+                    (s.priority, s.expand, _) = registers;
+                    if self.chip.is_hmos() {
+                        let changed = registers.2 ^ s.multicolor;
+                        s.multicolor_flop ^= changed & !s.expand_flop;
+                        s.multicolor = registers.2;
+                    }
+                }
+                7 => {
+                    if !self.chip.is_hmos() {
+                        s.multicolor_flop &= !(registers.2 ^ s.multicolor);
+                        s.multicolor = registers.2;
+                    }
+                    s.halted &= !data;
+                }
+                _ => {}
+            }
+
+            let mut candidates = starting & s.pending & !s.active & !s.halted;
+            while candidates != 0 {
+                let n = candidates.trailing_zeros() as usize;
+                candidates &= candidates - 1;
+                if self.old[2 * n] as usize & 7 == i {
+                    s.active |= 1 << n;
+                    s.expand_flop |= 1 << n;
+                    s.multicolor_flop |= 1 << n;
+                }
+            }
+
+            let mut hits = 0u8;
+            let mut active = s.active;
+            while active != 0 {
+                let n = active.trailing_zeros() as usize;
+                active &= active - 1;
+                let mask = 1u8 << n;
+                let sprite = &mut self.sprites[n];
+                if sprite.shift == 0 && sprite.pixel == 0 {
+                    s.active &= !mask;
+                    continue;
+                }
+                if s.halted & mask == 0 {
+                    if s.expand_flop & mask != 0 {
+                        if s.multicolor & mask == 0 {
+                            sprite.pixel = (sprite.shift >> 22) as u8 & 2;
+                        } else {
+                            if s.multicolor_flop & mask != 0 {
+                                sprite.pixel = (sprite.shift >> 22) as u8 & 3;
+                            }
+                            s.multicolor_flop ^= mask;
+                        }
+                        sprite.shift = sprite.shift << 1 & 0xFF_FFFF;
+                    }
+                    s.expand_flop = s.expand_flop & !mask | !(s.expand_flop & s.expand) & mask;
+                }
+                if sprite.pixel != 0 {
+                    hits |= mask;
+                }
+            }
+            if hits == 0 {
+                continue;
+            }
+
+            let top = hits.trailing_zeros() as usize;
+            let covered = foreground >> i & 1 != 0;
+            if hits & (hits - 1) != 0 {
+                sprite_sprite |= hits;
+            }
+            if covered {
+                sprite_background |= hits;
+            }
+            if !covered || s.priority >> top & 1 == 0 {
+                *pixel = FROM_REGISTER
+                    | match self.sprites[top].pixel {
+                        1 => SPRITE_MULTI0 as u8,
+                        2 => (SPRITE_COLOR + top) as u8,
+                        _ => SPRITE_MULTI1 as u8,
+                    };
+            }
+        }
+        self.update_collisions(sprite_sprite, sprite_background);
+    }
+
+    #[inline]
+    fn update_collisions(&mut self, sprite_sprite: u8, sprite_background: u8) {
+        if sprite_sprite | sprite_background | self.clear_collision == 0 {
+            return;
+        }
+        let first = (self.sprite_sprite == 0, self.sprite_background == 0);
+        self.sprite_sprite |= sprite_sprite;
+        self.sprite_background |= sprite_background;
+        match self.clear_collision as usize {
+            SPRITE_SPRITE => self.sprite_sprite = 0,
+            SPRITE_BACKGROUND => self.sprite_background = 0,
+            _ => {}
+        }
+        self.clear_collision = 0;
+        if first.0 && self.sprite_sprite != 0 {
+            self.irq_flags |= IRQ_SPRITE_SPRITE;
+        }
+        if first.1 && self.sprite_background != 0 {
+            self.irq_flags |= IRQ_SPRITE_BACKGROUND;
+        }
     }
 }

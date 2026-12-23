@@ -271,6 +271,8 @@ pub fn button_label(system: &str, button: VirtualButton) -> &'static str {
         ("gameandwatch", Select) => "Game B",
         ("gameandwatch", L) => "Time",
         ("gameandwatch", R) => "Alarm",
+        ("c64", A) => "Fire",
+        ("c64", B) => "Space",
         ("gameandwatch", L3) => "ACL (reset)",
         _ => button.label(),
     }

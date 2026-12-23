@@ -1,5 +1,6 @@
 mod atari2600_input;
 mod audio_out;
+mod c64;
 pub mod display_filter;
 pub mod egui_ui;
 mod frame_pacing;
@@ -40,6 +41,8 @@ struct RuntimeState {
     /// Project-specific input override (when using per-project config)
     /// None means using global config.json settings
     input_override: Option<settings::InputConfig>,
+    /// How keyboard and controllers are connected to a C64
+    c64_input: c64::InputConfig,
 }
 
 impl RuntimeState {
@@ -49,6 +52,7 @@ impl RuntimeState {
             current_project_path: None,
             current_mounts: HashMap::new(),
             input_override: None,
+            c64_input: c64::InputConfig::default(),
         }
     }
 
@@ -618,28 +622,7 @@ impl EmulatorSystem {
                     sys.set_controller_2(md_state);
                 }
             }
-            EmulatorSystem::C64(sys) => {
-                // C64 joystick: GUI bits -> C64 joystick bits
-                // GUI: 0=A(fire), 1=B, 2=Select, 3=Start, 4=Up, 5=Down, 6=Left, 7=Right
-                // C64: 0=up, 1=down, 2=left, 3=right, 4=fire
-                let mut joy: u8 = 0;
-                if state & 0x10 != 0 {
-                    joy |= 0x01;
-                } // Up
-                if state & 0x20 != 0 {
-                    joy |= 0x02;
-                } // Down
-                if state & 0x40 != 0 {
-                    joy |= 0x04;
-                } // Left
-                if state & 0x80 != 0 {
-                    joy |= 0x08;
-                } // Right
-                if state & 0x01 != 0 {
-                    joy |= 0x10;
-                } // A -> Fire
-                sys.set_controller(port, joy);
-            }
+            EmulatorSystem::C64(_) => {} // see apply_c64_input
         }
     }
 
@@ -920,7 +903,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => Some(u32::from(sys.cpu().pc())),
             EmulatorSystem::Atari5200(_) => None,
             EmulatorSystem::MegaDrive(_) => None,
-            EmulatorSystem::C64(sys) => Some(sys.cpu.pc as u32),
+            EmulatorSystem::C64(sys) => sys.debugger().map(|d| d.get_cpu_state().pc),
         }
     }
 
@@ -995,7 +978,8 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::Atari5200(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::MegaDrive(_) => emu_core::apu::TimingMode::Ntsc,
-            EmulatorSystem::C64(_) => emu_core::apu::TimingMode::Pal,
+            EmulatorSystem::C64(sys) if sys.model().is_pal() => emu_core::apu::TimingMode::Pal,
+            EmulatorSystem::C64(_) => emu_core::apu::TimingMode::Ntsc,
         }
     }
 
@@ -1072,7 +1056,7 @@ impl EmulatorSystem {
             }
             EmulatorSystem::Atari5200(_) => (336, 240), // ANTIC with overscan
             EmulatorSystem::MegaDrive(_) => (320, 224), // Mega Drive standard resolution
-            EmulatorSystem::C64(_) => (320, 200),       // VIC-II standard resolution
+            EmulatorSystem::C64(sys) => sys.resolution(),
         }
     }
 
@@ -1393,6 +1377,47 @@ fn apply_controller_input(
     }
 }
 
+/// Feed keys and controllers to a C64. `keys` are the changes on the host's
+/// keyboard as scancodes; `typing` is off while they belong to a dialog.
+fn apply_c64_input(
+    sys: &mut emu_c64::C64System,
+    window: &dyn WindowBackend,
+    input: &settings::InputConfig,
+    config: c64::InputConfig,
+    keys: &[(sdl2::keyboard::Scancode, bool)],
+    typing: bool,
+) {
+    let is_joystick = config.is_joystick(sys);
+    let first = input.resolve(Some("c64"), 0);
+    let joystick_keys = if is_joystick {
+        c64::joystick_keys(&first)
+    } else {
+        Vec::new()
+    };
+    for &(scancode, pressed) in keys {
+        let steers = window_backend::key_of_scancode(scancode)
+            .is_some_and(|key| joystick_keys.contains(&key));
+        if !pressed || typing && !steers {
+            sys.key_event(scancode as u32, pressed);
+        }
+    }
+
+    let pads = if input.bindings.gamepad_enabled {
+        window.gamepads()
+    } else {
+        Vec::new()
+    };
+    for player in 0..2 {
+        let mut bindings = input.resolve(Some("c64"), player);
+        if !is_joystick || !typing {
+            bindings.keys.clear();
+        }
+        let pad = pads.get(player).map(|(id, _)| *id);
+        let state = input_mapper::read_pad_state(window, &bindings, pad, input.bindings.deadzone);
+        c64::apply(sys, player, &state, config);
+    }
+}
+
 /// Model and name for a detected SG-1000 or SC-3000 cartridge
 fn sg1000_model(kind: SystemType) -> (emu_sg1000::Model, &'static str) {
     let model = match kind {
@@ -1534,6 +1559,16 @@ fn save_project(
         let relevant_mounts: Vec<&str> = match system_name {
             "pc" => vec!["BIOS", "FloppyA", "FloppyB", "HardDrive", "CDROM"],
             "atari5200" => vec!["BIOS", "Cartridge"],
+            "c64" => vec![
+                "Program",
+                "Disk",
+                "Tape",
+                "Cartridge",
+                "KERNAL",
+                "BASIC",
+                "Characters",
+                "Drive",
+            ],
             "nes" | "gameboy" | "gba" | "atari2600" | "snes" | "n64" | "megadrive" => {
                 vec!["Cartridge"]
             }
@@ -2412,9 +2447,16 @@ fn create_disk_image(
             "tape.wav".to_string(),
             Ok(emu_core::cassette::Cassette::default().to_wav()),
         ),
+        NewDiskKind::Commodore => {
+            // The two characters tell disks apart, as with NEW in DOS
+            let id = [serial, serial >> 8].map(|n| b'A' + (n & 0xFF) as u8 % 26);
+            let disk = emu_core::commodore::disk::Disk::formatted("HEMULATOR", id);
+            ("disk.d64".to_string(), Ok(disk.to_bytes()))
+        }
     };
     let (kind_name, extension) = match request.kind {
         NewDiskKind::Cassette => ("Cassette tape", "wav"),
+        NewDiskKind::Commodore => ("Disk image", "d64"),
         _ => ("Disk image", "img"),
     };
     let image = match image {
@@ -3497,24 +3539,28 @@ fn main() {
                 status_message = "Clean C64 system started".to_string();
                 println!("Started clean C64 system");
 
-                if let Some(ref p) = rom_path {
-                    if !p.to_lowercase().ends_with(".hemu") {
-                        match std::fs::read(p) {
-                            Ok(data) => {
-                                rom_hash = Some(GameSaves::rom_hash(&data));
-                                if let EmulatorSystem::C64(c64_sys) = &mut sys {
-                                    if let Err(e) = c64_sys.mount("cartridge", &data) {
-                                        eprintln!("Failed to load C64 ROM: {}", e);
-                                        status_message = format!("Error: {}", e);
-                                        rom_hash = None;
-                                    } else {
-                                        status_message = "C64 ROM loaded".to_string();
-                                    }
-                                }
+                if let Some(p) = rom_path
+                    .as_ref()
+                    .filter(|p| !p.to_lowercase().ends_with(".hemu"))
+                {
+                    let bios = cli_args.bios_path.as_deref();
+                    let loaded = std::fs::read(p).map_err(|e| e.to_string());
+                    match loaded.and_then(|data| {
+                        rom_hash = Some(GameSaves::rom_hash(&data));
+                        c64::load(&data, p, bios, None)
+                    }) {
+                        Ok(loaded) => {
+                            for (id, path) in loaded.mounts {
+                                runtime_state.set_mount(id, path);
                             }
-                            Err(e) => {
-                                eprintln!("Failed to read file: {}", e);
-                            }
+                            println!("{}", loaded.message);
+                            status_message = loaded.message;
+                            sys = EmulatorSystem::C64(Box::new(loaded.system));
+                        }
+                        Err(e) => {
+                            eprintln!("Failed to load {}: {}", p, e);
+                            status_message = format!("Error: {}", e);
+                            rom_hash = None;
                         }
                     }
                 }
@@ -3981,18 +4027,25 @@ fn main() {
                             }
                         }
                         Ok(SystemType::C64) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut c64_sys = create_c64_system(&settings);
-                            if let Err(e) = c64_sys.mount("cartridge", &data) {
-                                eprintln!("Failed to load C64 ROM: {}", e);
-                                status_message = format!("Error: {}", e);
-                                rom_hash = None;
-                            } else {
-                                rom_loaded = true;
-                                sys = EmulatorSystem::C64(Box::new(c64_sys));
-                                runtime_state.set_mount("cartridge".to_string(), p.clone());
-                                if let Err(e) = settings.save() {
-                                    eprintln!("Warning: Failed to save settings: {}", e);
+                            let bios = cli_args.bios_path.as_deref();
+                            match c64::load(&data, p, bios, None) {
+                                Ok(loaded) => {
+                                    rom_hash = Some(GameSaves::rom_hash(&data));
+                                    rom_loaded = true;
+                                    for (id, path) in loaded.mounts {
+                                        runtime_state.set_mount(id, path);
+                                    }
+                                    println!("{}", loaded.message);
+                                    status_message = loaded.message;
+                                    sys = EmulatorSystem::C64(Box::new(loaded.system));
+                                    if let Err(e) = settings.save() {
+                                        eprintln!("Warning: Failed to save settings: {}", e);
+                                    }
+                                }
+                                Err(e) => {
+                                    eprintln!("Failed to load C64 file: {}", e);
+                                    status_message = format!("Error: {}", e);
+                                    rom_hash = None;
                                 }
                             }
                         }
@@ -4650,7 +4703,18 @@ fn main() {
                     sg1000_sys.key_event(scancode, pressed);
                 }
             }
-            if !matches!(&sys, EmulatorSystem::PC(_)) {
+            if let EmulatorSystem::C64(c64_sys) = &mut sys {
+                let keys: Vec<_> = window
+                    .get_sdl2_key_events()
+                    .iter()
+                    .filter_map(|&(code, pressed)| {
+                        let code = sdl2::keyboard::Scancode::from_i32(code as i32)?;
+                        Some((code, pressed))
+                    })
+                    .collect();
+                let config = runtime_state.c64_input;
+                apply_c64_input(c64_sys, &window, &settings.input, config, &keys, true);
+            } else if !matches!(&sys, EmulatorSystem::PC(_)) {
                 match &mut sys {
                     EmulatorSystem::Chip8(s) => {
                         s.set_controller(get_chip8_controller_state(&window))
@@ -5026,6 +5090,11 @@ fn main() {
                     standard: s.chosen_standard(),
                     switches: s.switches(),
                 }),
+                _ => None,
+            };
+
+            egui_app.property_pane.c64 = match &sys {
+                EmulatorSystem::C64(s) => Some(c64::Config::of(s, runtime_state.c64_input)),
                 _ => None,
             };
 
@@ -5562,10 +5631,11 @@ fn main() {
                     egui_app.tab_manager.update_system_tile_data(tile_data);
                 }
                 EmulatorSystem::C64(s) => {
+                    let info = s.debug_info();
                     let tile_data = egui_ui::SystemTileData::C64(egui_ui::C64InspectorData {
-                        vic_regs: s.get_vic_regs(),
-                        sid_regs: s.get_sid_regs(),
-                        raster_line: s.get_raster_line(),
+                        vic_regs: info.vic,
+                        sid_regs: info.sid,
+                        raster_line: info.raster as u32,
                         total_cycles: s.get_total_cycles(),
                     });
                     egui_app.tab_manager.update_system_tile_data(tile_data);
@@ -5794,7 +5864,7 @@ fn main() {
                                 &sys,
                                 "C64",
                                 &mut rom_loaded,
-                                "Created new C64 system",
+                                "New C64: mount the KERNAL, BASIC and character ROM",
                                 &runtime_state,
                             );
                         }
@@ -5941,7 +6011,7 @@ fn main() {
                                 "nes", "unf", "gb", "gbc", "gba", "bin", "a26", "a52", "car",
                                 "rom", "smc", "sfc", "z64", "n64", "v64", "com", "exe", "sms",
                                 "gg", "ch8", "c8", "col", "sg", "sc", "gw", "mgw", "zip", "md",
-                                "gen", "smd",
+                                "gen", "smd", "prg", "p00", "t64", "d64", "g64", "tap", "crt",
                             ],
                         )
                         .add_filter("NES ROMs", &["nes", "unf"])
@@ -5950,6 +6020,10 @@ fn main() {
                         .add_filter("Atari 2600 ROMs", &["a26", "bin"])
                         .add_filter("Atari 5200 ROMs", &["a52", "car", "bin", "rom"])
                         .add_filter("Mega Drive ROMs", &["md", "gen", "smd", "bin"])
+                        .add_filter(
+                            "C64 programs, disks, tapes and cartridges",
+                            &["prg", "p00", "t64", "d64", "g64", "tap", "crt"],
+                        )
                         .add_filter("SNES ROMs", &["smc", "sfc", "bin"])
                         .add_filter("N64 ROMs", &["z64", "n64", "v64", "bin"])
                         .add_filter("SMS ROMs", &["sms", "bin"])
@@ -6255,41 +6329,47 @@ fn main() {
                                         }
                                     }
                                     Ok(SystemType::C64) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut c64_sys = create_c64_system(&settings);
-                                        if let Err(e) = c64_sys.mount("cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            sys = EmulatorSystem::C64(Box::new(c64_sys));
-                                            egui_app.property_pane.system_name = "C64".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "cartridge".to_string(),
-                                                path_str.clone(),
-                                            );
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
+                                        let current = match &mut sys {
+                                            EmulatorSystem::C64(s) => Some(s.as_mut()),
+                                            _ => None,
+                                        };
+                                        let bios = cli_args.bios_path.as_deref();
+                                        match c64::load(&data, &path_str, bios, current) {
+                                            Ok(loaded) => {
+                                                rom_hash = Some(GameSaves::rom_hash(&data));
+                                                sys = EmulatorSystem::C64(Box::new(loaded.system));
+                                                for id in ["Program", "Disk", "Tape", "Cartridge"] {
+                                                    runtime_state.current_mounts.remove(id);
+                                                }
+                                                for (id, path) in loaded.mounts {
+                                                    runtime_state.set_mount(id, path);
+                                                }
+                                                settings.add_recent_file(path_str.clone());
+                                                if let Err(e) = settings.save() {
+                                                    eprintln!(
+                                                        "Warning: Failed to save settings: {}",
+                                                        e
+                                                    );
+                                                }
+                                                egui_app.update_recent_files(
+                                                    settings.get_recent_files().to_vec(),
                                                 );
+                                                configure_system_ui(
+                                                    &mut egui_app,
+                                                    &sys,
+                                                    "C64",
+                                                    &mut rom_loaded,
+                                                    &loaded.message,
+                                                    &runtime_state,
+                                                );
+                                                if let Some(ref hash) = rom_hash {
+                                                    _game_saves = GameSaves::load(hash);
+                                                }
                                             }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("C64 ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
+                                            Err(e) => {
+                                                egui_app
+                                                    .status_bar
+                                                    .set_message(format!("Error: {}", e));
                                             }
                                         }
                                     }
@@ -7191,41 +7271,47 @@ fn main() {
                                         }
                                     }
                                     Ok(SystemType::C64) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut c64_sys = create_c64_system(&settings);
-                                        if let Err(e) = c64_sys.mount("cartridge", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            sys = EmulatorSystem::C64(Box::new(c64_sys));
-                                            egui_app.property_pane.system_name = "C64".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "cartridge".to_string(),
-                                                file_path.clone(),
-                                            );
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
+                                        let current = match &mut sys {
+                                            EmulatorSystem::C64(s) => Some(s.as_mut()),
+                                            _ => None,
+                                        };
+                                        let bios = cli_args.bios_path.as_deref();
+                                        match c64::load(&data, &file_path, bios, current) {
+                                            Ok(loaded) => {
+                                                rom_hash = Some(GameSaves::rom_hash(&data));
+                                                sys = EmulatorSystem::C64(Box::new(loaded.system));
+                                                for id in ["Program", "Disk", "Tape", "Cartridge"] {
+                                                    runtime_state.current_mounts.remove(id);
+                                                }
+                                                for (id, path) in loaded.mounts {
+                                                    runtime_state.set_mount(id, path);
+                                                }
+                                                settings.add_recent_file(file_path.clone());
+                                                if let Err(e) = settings.save() {
+                                                    eprintln!(
+                                                        "Warning: Failed to save settings: {}",
+                                                        e
+                                                    );
+                                                }
+                                                egui_app.update_recent_files(
+                                                    settings.get_recent_files().to_vec(),
                                                 );
+                                                configure_system_ui(
+                                                    &mut egui_app,
+                                                    &sys,
+                                                    "C64",
+                                                    &mut rom_loaded,
+                                                    &loaded.message,
+                                                    &runtime_state,
+                                                );
+                                                if let Some(ref hash) = rom_hash {
+                                                    _game_saves = GameSaves::load(hash);
+                                                }
                                             }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app
-                                                .status_bar
-                                                .set_message("C64 ROM loaded".to_string());
-                                            let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
+                                            Err(e) => {
+                                                egui_app
+                                                    .status_bar
+                                                    .set_message(format!("Error: {}", e));
                                             }
                                         }
                                     }
@@ -8283,6 +8369,12 @@ fn main() {
                         s.set_switches(config.switches);
                     }
                 }
+                PropertyAction::SetC64Config(config) => {
+                    runtime_state.c64_input = config.input;
+                    if let EmulatorSystem::C64(s) = &mut sys {
+                        config.apply(s);
+                    }
+                }
                 PropertyAction::ConfigureInput => {
                     let id = sys.system_name().to_string();
                     egui_app
@@ -8658,9 +8750,9 @@ fn main() {
                                 sys.get_current_renderer_name();
                             egui_app.property_pane.available_renderers =
                                 sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new C64 system".to_string());
+                            egui_app.status_bar.set_message(
+                                "New C64: mount the KERNAL, BASIC and character ROM".to_string(),
+                            );
                         }
                         "CHIP-8" => {
                             sys = EmulatorSystem::Chip8(Box::new(emu_chip8::Chip8System::new()));
@@ -9257,7 +9349,19 @@ fn main() {
                     sg1000_sys.release_all_keys();
                 }
             }
-            if !matches!(&sys, EmulatorSystem::PC(_)) {
+            if let EmulatorSystem::C64(c64_sys) = &mut sys {
+                let input_cfg = runtime_state
+                    .input_override
+                    .as_ref()
+                    .unwrap_or(&settings.input);
+                let keys = egui_backend.get_sdl2_key_events().to_vec();
+                let typing = !egui_wants_input && !egui_app.input_dialog.is_capturing();
+                let config = runtime_state.c64_input;
+                apply_c64_input(c64_sys, &egui_backend, input_cfg, config, &keys, typing);
+                if egui_backend.take_keyboard_focus_lost() {
+                    c64_sys.release_all_keys();
+                }
+            } else if !matches!(&sys, EmulatorSystem::PC(_)) {
                 // For non-PC systems, use standard controller mapping (always update, even if egui has focus)
                 let input_cfg = runtime_state
                     .input_override

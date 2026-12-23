@@ -60,6 +60,9 @@ cd sms && ./build.sh
 # SG-1000
 cd sg1000 && ./build.sh
 
+# C64
+cd c64 && ./build.sh
+
 # ColecoVision
 cd colecovision && ./build.sh
 
@@ -213,6 +216,7 @@ These ROMs are included in the smoke tests for each system crate:
 - `crates/systems/atari2600/src/lib.rs` - Atari 2600 smoke test
 - `crates/systems/sms/src/system.rs` - SMS smoke test
 - `crates/systems/sg1000/src/lib.rs` - SG-1000 smoke test
+- `crates/systems/c64/src/tests.rs` - C64 smoke test
 - `crates/systems/colecovision/src/lib.rs` - ColecoVision smoke test (manual VDP initialization)
 
 **Note**: N64 smoke tests removed. The simple test ROMs don't work in known-good emulators. For N64 testing, use n64-systemtest manually: `cargo run --profile release-quick -- test_roms/n64/n64-systemtest.n64`

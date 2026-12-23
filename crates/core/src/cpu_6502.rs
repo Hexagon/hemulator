@@ -39,11 +39,40 @@ pub trait Memory6502 {
     /// Defaults to off.
     const DECIMAL_MODE: bool = false;
 
+    /// Whether the twelve KIL/JAM opcodes stop the CPU until the next reset, as
+    /// on the real chip. When off they are skipped as two-cycle NOPs.
+    /// Defaults to off.
+    const JAM: bool = false;
+
+    /// Value the accumulator floats to in the unstable ANE ($8B) and LXA ($AB)
+    /// opcodes. It depends on the chip and on what surrounds it.
+    const ANE_MAGIC: u8 = 0xEE;
+    const LXA_MAGIC: u8 = 0xFF;
+
+    /// Whether the RDY line held up the last read. The unofficial SHA, SHX,
+    /// SHY and TAS opcodes store a different value when that happens in the
+    /// cycle before their write. Defaults to never.
+    fn read_was_delayed(&self) -> bool {
+        false
+    }
+
     /// Side-effect-free read used for instruction pre-decoding (cycle
     /// penalty computation). Defaults to `read`.
     fn peek(&self, addr: u16) -> u8 {
         self.read(addr)
     }
+}
+
+/// Registers of a 6502, for save states
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Registers6502 {
+    pub a: u8,
+    pub x: u8,
+    pub y: u8,
+    pub sp: u8,
+    pub status: u8,
+    pub pc: u16,
+    pub jammed: bool,
 }
 
 /// MOS 6502 CPU state and execution engine
@@ -74,6 +103,10 @@ pub struct Cpu6502<M: Memory6502> {
     last_read: std::cell::Cell<u8>,
     /// Set while a read-modify-write instruction has yet to do its dummy write
     rmw_dummy_write: bool,
+    /// Bus accesses, which count the cycles when `M::CYCLE_EXACT` is set
+    accesses: std::cell::Cell<u32>,
+    /// A KIL/JAM opcode has stopped the CPU (see [`Memory6502::JAM`])
+    pub jammed: bool,
 }
 
 impl<M: Memory6502> Cpu6502<M> {
@@ -91,6 +124,8 @@ impl<M: Memory6502> Cpu6502<M> {
             in_nmi: false,
             last_read: std::cell::Cell::new(0),
             rmw_dummy_write: false,
+            accesses: std::cell::Cell::new(0),
+            jammed: false,
         }
     }
 
@@ -103,9 +138,44 @@ impl<M: Memory6502> Cpu6502<M> {
         self.status = 0x24;
         self.cycles = 0;
         self.in_nmi = false;
+        self.jammed = false;
 
         // On real hardware, RESET loads the vector at $FFFC-$FFFD.
         self.pc = self.read_u16(0xFFFC);
+    }
+
+    pub fn registers(&self) -> Registers6502 {
+        Registers6502 {
+            a: self.a,
+            x: self.x,
+            y: self.y,
+            sp: self.sp,
+            status: self.status,
+            pc: self.pc,
+            jammed: self.jammed,
+        }
+    }
+
+    pub fn set_registers(&mut self, registers: Registers6502) {
+        self.a = registers.a;
+        self.x = registers.x;
+        self.y = registers.y;
+        self.sp = registers.sp;
+        self.status = registers.status;
+        self.pc = registers.pc;
+        self.jammed = registers.jammed;
+    }
+
+    /// Cycles that the instruction at PC will take, without executing it. A
+    /// processor that runs alongside another one can use this to stay behind
+    /// it.
+    #[inline]
+    pub fn next_instruction_cycles(&self) -> u32 {
+        if self.jammed {
+            return 1;
+        }
+        let op = self.memory.peek(self.pc);
+        CYCLE_TABLE[op as usize] as u32 + self.penalty_cycles(op)
     }
 
     /// Replace the memory interface while preserving CPU state
@@ -122,6 +192,8 @@ impl<M: Memory6502> Cpu6502<M> {
             in_nmi: self.in_nmi,
             last_read: self.last_read,
             rmw_dummy_write: false,
+            accesses: self.accesses,
+            jammed: self.jammed,
         }
     }
 
@@ -134,6 +206,9 @@ impl<M: Memory6502> Cpu6502<M> {
     /// Read a byte from memory
     #[inline(always)]
     fn read(&self, addr: u16) -> u8 {
+        if M::CYCLE_EXACT {
+            self.accesses.set(self.accesses.get().wrapping_add(1));
+        }
         let v = self.memory.read(addr);
         if M::DUMMY_WRITES {
             self.last_read.set(v);
@@ -148,7 +223,13 @@ impl<M: Memory6502> Cpu6502<M> {
             // Read-modify-write instructions write the unmodified value back
             // one cycle before the result.
             self.rmw_dummy_write = false;
+            if M::CYCLE_EXACT {
+                self.accesses.set(self.accesses.get().wrapping_add(1));
+            }
             self.memory.write(addr, self.last_read.get());
+        }
+        if M::CYCLE_EXACT {
+            self.accesses.set(self.accesses.get().wrapping_add(1));
         }
         self.memory.write(addr, val);
     }
@@ -390,10 +471,15 @@ impl<M: Memory6502> Cpu6502<M> {
     fn sh_store(&mut self, base: u16, index: u8, v: u8) {
         let addr = base.wrapping_add(index as u16);
         let hi = (base >> 8) as u8;
-        let val = v & hi.wrapping_add(1);
         self.dummy_read_indexed(base, addr, true);
+        let page = v & hi.wrapping_add(1);
+        let val = if self.memory.read_was_delayed() {
+            v
+        } else {
+            page
+        };
         let target = if (base & 0xFF00) != (addr & 0xFF00) {
-            ((val as u16) << 8) | (addr & 0x00FF)
+            ((page as u16) << 8) | (addr & 0x00FF)
         } else {
             addr
         };
@@ -554,9 +640,19 @@ impl<M: Memory6502> Cpu6502<M> {
     /// Execute one instruction and return cycles used.
     ///
     /// Cycle counts come from the canonical NMOS 6502 table plus page-crossing
-    /// and branch penalties, independent of the per-opcode handlers below.
+    /// and branch penalties, independent of the per-opcode handlers below. A
+    /// `CYCLE_EXACT` system has one bus access per cycle, so there the accesses
+    /// are counted instead and nothing is read ahead of time.
     #[inline(always)]
     pub fn step(&mut self) -> u32 {
+        if M::CYCLE_EXACT {
+            let (first, start) = (self.accesses.get(), self.cycles);
+            self.execute_instruction();
+            self.rmw_dummy_write = false;
+            let cycles = self.accesses.get().wrapping_sub(first);
+            self.cycles = start.wrapping_add(cycles as u64);
+            return cycles;
+        }
         let op = self.memory.peek(self.pc);
         let cycles = CYCLE_TABLE[op as usize] as u32 + self.penalty_cycles(op);
         let start = self.cycles;
@@ -578,7 +674,14 @@ impl<M: Memory6502> Cpu6502<M> {
                 self.pc, op, self.a, self.x, self.y, self.sp, self.status
             )
         });
+        if M::JAM && self.jammed {
+            self.idle_read(0xFFFF);
+            return 1;
+        }
         let op = self.fetch_u8();
+        if M::CYCLE_EXACT && M::DUMMY_WRITES {
+            self.rmw_dummy_write = is_rmw_opcode(op);
+        }
         if M::CYCLE_EXACT && is_single_byte_opcode(op) {
             // The byte after a one-byte instruction (and BRK's padding byte)
             // is always fetched and discarded.
@@ -2567,15 +2670,15 @@ impl<M: Memory6502> Cpu6502<M> {
                 2
             }
             0x8B => {
-                // XAA/ANE #imm (unstable; common magic constant $EE)
+                // XAA/ANE #imm (unstable)
                 let m = self.fetch_u8();
-                self.a = (self.a | 0xEE) & self.x & m;
+                self.a = (self.a | M::ANE_MAGIC) & self.x & m;
                 self.set_zero_and_negative(self.a);
                 2
             }
             0xAB => {
-                // LXA/ATX #imm (unstable; magic constant $FF): A = X = imm
-                let m = self.fetch_u8();
+                // LXA/ATX #imm (unstable): A = X = (A | magic) & imm
+                let m = self.fetch_u8() & (self.a | M::LXA_MAGIC);
                 self.a = m;
                 self.x = m;
                 self.set_zero_and_negative(m);
@@ -2665,6 +2768,12 @@ impl<M: Memory6502> Cpu6502<M> {
                     let _ = self.fetch_u16();
                 }
                 4
+            }
+            0x02 | 0x12 | 0x22 | 0x32 | 0x42 | 0x52 | 0x62 | 0x72 | 0x92 | 0xB2 | 0xD2 | 0xF2
+                if M::JAM =>
+            {
+                self.jammed = true;
+                2
             }
             _ => {
                 // Unknown opcode: treat as NOP to keep forward progress

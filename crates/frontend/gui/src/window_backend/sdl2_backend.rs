@@ -451,6 +451,13 @@ impl Sdl2Backend {
     }
 }
 
+/// The key that the backends report for a scancode
+pub fn key_of_scancode(scancode: Scancode) -> Option<Key> {
+    Keycode::from_scancode(scancode)
+        .and_then(Sdl2Backend::from_sdl2_key)
+        .or_else(|| Sdl2Backend::from_sdl2_scancode(scancode))
+}
+
 impl WindowBackend for Sdl2Backend {
     fn is_open(&self) -> bool {
         self.is_open
