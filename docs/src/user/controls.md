@@ -331,74 +331,26 @@ Press **F11** for the next filter, or pick one under **View → Filters**. The f
 | Filter | Look |
 |--------|------|
 | None (default) | Raw pixels |
-| Phosphor Persistence | Blends each frame with the one before. Reduces flicker of sprites that are drawn every other frame |
-| Sony Trinitron | Color CRT with aperture grille and vivid colors |
-| IBM 5151 | Green monochrome PC monitor |
-| Commodore 1702 | Color CRT monitor with shadow mask and moderate scanlines |
-| Sharp LCD | Early black and white LCD with blur and low contrast |
-| RCA Victor | Black and white TV with heavy scanlines and dark corners |
+| Phosphor Persistence | Light fades out over a few frames like on a CRT. Reduces flicker of sprites that are drawn every other frame |
+| Sony Trinitron | Sharp color CRT with scan lines, vertical phosphor stripes and vivid colors |
+| IBM 5151 | Green monochrome PC monitor with a long afterglow |
+| Commodore 1702 | Softer color CRT monitor with scan lines and dots of phosphor |
+| Sharp LCD | Early black and white LCD: slow, with low contrast and gaps between the pixels |
+| RCA Victor | Blurred black and white TV with clear scan lines and dark corners |
 
 The selected filter is automatically saved and restored when you restart the emulator.
 
-### Video Processing Backends
+The GPU draws the filters at the resolution of the window. Scan lines and phosphor need room: they show best when each pixel of the game is at least three pixels of the window, so use a large window or fullscreen. In a small window they fade out.
 
-Hemulator supports two video processing backends that can be selected based on your system capabilities:
+Without a filter the picture has sharp pixels. In a window that is not a whole multiple of the picture, the edges between pixels are blended so that all pixels look equally large.
 
-#### Software Renderer (Default)
-
-<a id="software-renderer-default"></a>
-- **Description**: CPU-based rendering using traditional software algorithms
-- **Availability**: Always available, no GPU required
-- **CRT Filters**: Implemented in software, applied to frame buffer in memory
-- **Performance**: Suitable for all systems, including those without GPU acceleration
-- **Compatibility**: Maximum compatibility across all platforms
-- **Configuration**: Set `"video_backend": "software"` in `config.json`
-
-#### OpenGL Renderer (Optional)
-
-<a id="opengl-renderer-optional"></a>
-- **Description**: GPU-accelerated rendering using OpenGL and GLSL shaders
-- **Availability**: Only available in builds compiled with `--features opengl`
-- **CRT Filters**: Implemented as GLSL shaders, executed on GPU
-- **Performance**: Better performance on systems with capable GPUs, especially for high-resolution displays
-- **Shader Effects**:
-  - Display filters implemented as fragment shaders
-  - Dynamic shader compilation based on selected filter
-  - Real-time switching without restart
-- **Configuration**: Set `"video_backend": "opengl"` in `config.json`
-- **Requirements**: 
-  - OpenGL 3.3+ compatible GPU
-  - Proper graphics drivers installed
-  - Build compiled with OpenGL support
-
-#### Choosing a Backend
-
-**Use Software Renderer if:**
-- You want maximum compatibility
-- Your system doesn't have a GPU or has limited GPU support
-- You're running on older hardware
-- You're experiencing issues with OpenGL drivers
-
-**Use OpenGL Renderer if:**
-- Your system has a capable GPU
-- You want better performance, especially at higher resolutions
-- You're interested in future shader-based enhancements
-- Your build includes OpenGL support
-
-**Switching Backends:**
-1. Exit the emulator
-2. Open `config.json` in a text editor
-3. Change `"video_backend"` to either `"software"` or `"opengl"`
-4. Save the file
-5. Restart the emulator
-
-The video backend setting is independent of the CRT filter selection - all filters work with both backends, though the OpenGL backend implements them as shaders for better performance.
+**View → Property panels → Metrics** shows the GPU after **Display**. If it says `llvmpipe` or another program that draws on the CPU, install the driver of your graphics card.
 
 ### Screenshots (F4)
 
 <a id="screenshots-f4"></a>
 
-Press **F4** (**Right Ctrl + F4** on the PC, C64 and SC-3000) to capture the current frame and save it as a PNG image.
+Press **F4** (**Right Ctrl + F4** on the PC, C64 and SC-3000) to capture the current frame and save it as a PNG image. Without a filter the image has the resolution of the system. With a filter it looks as in the window and has the same size.
 
 Screenshots are automatically saved to:
 ```

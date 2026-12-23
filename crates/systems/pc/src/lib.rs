@@ -24,11 +24,8 @@ mod vga_int10; // INT 10h services for the VGA
 mod video;
 mod video_adapter;
 mod video_adapter_cga_graphics; // CGA graphics modes with mode switching
-mod video_adapter_ega_hardware; // EGA hardware renderer (OpenGL stub)
 mod video_adapter_ega_software; // EGA software renderer
-mod video_adapter_hardware; // Example stub for hardware-accelerated rendering
 mod video_adapter_software;
-mod video_adapter_vga_hardware; // VGA hardware renderer (OpenGL stub)
 mod video_adapter_vga_software; // VGA software renderer
 mod xms; // XMS (Extended Memory Specification) driver
 

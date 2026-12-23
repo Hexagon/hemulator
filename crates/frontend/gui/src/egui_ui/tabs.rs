@@ -3,9 +3,10 @@
 use super::menu_bar::MenuAction;
 use super::pixel_canvas::PixelCanvas;
 use super::start_page;
+use crate::screen::Screen;
 use crate::settings::ScalingMode;
 use crate::system_adapter::{EnhancedDebugState, SystemDebugInfo};
-use egui::{ScrollArea, TextureHandle, Ui};
+use egui::{ScrollArea, Ui};
 use emu_core::debug::MemoryRegion;
 use std::rc::Rc;
 
@@ -667,12 +668,7 @@ impl TabManager {
         self.memory_view_address = 0;
     }
 
-    pub fn ui(
-        &mut self,
-        ui: &mut Ui,
-        emulator_texture: &Option<TextureHandle>,
-        scaling_mode: ScalingMode,
-    ) {
+    pub fn ui(&mut self, ui: &mut Ui, screen: &Screen, scaling_mode: ScalingMode) {
         // Only show tab bar if there are multiple tabs visible (About)
         let has_extra_tabs = self.about_visible;
 
@@ -712,17 +708,12 @@ impl TabManager {
         // Tab content
         self.emulator_pointer = None;
         match self.active_tab {
-            Tab::Emulator => self.render_emulator_tab(ui, emulator_texture, scaling_mode),
+            Tab::Emulator => self.render_emulator_tab(ui, screen, scaling_mode),
             Tab::About => self.render_about_tab(ui),
         }
     }
 
-    fn render_emulator_tab(
-        &mut self,
-        ui: &mut Ui,
-        emulator_texture: &Option<TextureHandle>,
-        scaling_mode: ScalingMode,
-    ) {
+    fn render_emulator_tab(&mut self, ui: &mut Ui, screen: &Screen, scaling_mode: ScalingMode) {
         // Check if a system is loaded but needs a cartridge (required mount not satisfied)
         let needs_cartridge = self.system_loaded
             && self.mount_info.iter().any(|m| {
@@ -732,10 +723,10 @@ impl TabManager {
                         || m.id.to_lowercase().contains("rom"))
             });
 
-        // Show emulator view only if we have a texture AND don't need a cartridge
+        // Show emulator view only if there is a picture AND don't need a cartridge
         // Otherwise show welcome/ready screen
-        let texture = match emulator_texture {
-            Some(texture) if !needs_cartridge => texture,
+        let frame = match screen.frame() {
+            Some(frame) if !needs_cartridge => frame,
             _ if needs_cartridge => {
                 if start_page::cartridge_page(ui, &self.system_name) {
                     self.pending_action = Some(TabAction::SelectCartridge);
@@ -752,38 +743,35 @@ impl TabManager {
 
         ui.centered_and_justified(|ui| {
             let available_size = ui.available_size();
-            let texture_size = texture.resolution_vec2();
-            let aspect_ratio = texture_size.x / texture_size.y;
+            let frame_size = egui::vec2(frame.width as f32, frame.height as f32);
+            let aspect_ratio = frame_size.x / frame_size.y;
+            let pixels_per_point = ui.pixels_per_point();
 
-            let (display_width, display_height) = match scaling_mode {
-                ScalingMode::Original => {
-                    // 1:1 pixel mapping - use original texture size
-                    (texture_size.x, texture_size.y)
-                }
+            let display_size = match scaling_mode {
+                // 1:1 pixel mapping
+                ScalingMode::Original => frame_size / pixels_per_point,
                 ScalingMode::Fit => {
                     // Fit to window while maintaining aspect ratio
-                    let display_width = available_size.x.min(available_size.y * aspect_ratio);
-                    let display_height = display_width / aspect_ratio;
-                    (display_width, display_height)
+                    let width = available_size.x.min(available_size.y * aspect_ratio);
+                    egui::vec2(width, width / aspect_ratio)
                 }
-                ScalingMode::Stretch => {
-                    // Fill entire window, ignoring aspect ratio
-                    (available_size.x, available_size.y)
-                }
+                // Fill entire window, ignoring aspect ratio
+                ScalingMode::Stretch => available_size,
             };
 
-            let image = egui::Image::from_texture(texture)
-                .fit_to_exact_size(egui::vec2(display_width, display_height))
-                .sense(egui::Sense::click());
-            let response = ui.add(image);
+            let response = ui.allocate_response(display_size, egui::Sense::click());
             if response.clicked() {
                 self.emulator_clicked = true;
             }
-            // The widget may be larger than the picture, which is centered
-            let picture = egui::Rect::from_center_size(
-                response.rect.center(),
-                egui::vec2(display_width, display_height),
+            // The widget may be larger than the picture, which is centered. The
+            // picture starts and ends at whole pixels, or it gets blurred.
+            let to_pixels = |v: egui::Vec2| (v * pixels_per_point).round() / pixels_per_point;
+            let corner = response.rect.center() - display_size / 2.0;
+            let picture = egui::Rect::from_min_size(
+                to_pixels(corner.to_vec2()).to_pos2(),
+                to_pixels(display_size),
             );
+            screen.paint(ui.painter(), picture);
             self.emulator_pointer = response
                 .hover_pos()
                 .and_then(|pos| position_in(picture, pos))

@@ -61,11 +61,7 @@ impl Loaded {
 
 /// Build a system with a game in it. After an error the running system is as
 /// it was.
-pub fn load(
-    request: Request,
-    settings: &Settings,
-    gl: Option<glow::Context>,
-) -> Result<Loaded, String> {
+pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
     let path = absolute(request.path);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let failed = |e: &dyn std::fmt::Display| format!("Failed to load {name}: {e}");
@@ -82,7 +78,7 @@ pub fn load(
     match system {
         SystemType::C64 => load_c64(&data, &path, request),
         SystemType::PC => load_pc(&data, &path, request, settings),
-        _ => load_game(system, &data, &path, request, settings, gl),
+        _ => load_game(system, &data, &path, request, settings),
     }
     .map_err(|e| failed(&e))
 }
@@ -93,9 +89,8 @@ fn load_game(
     path: &Path,
     request: Request,
     settings: &Settings,
-    gl: Option<glow::Context>,
 ) -> Result<Loaded, String> {
-    let mut sys = create_system(system, settings, gl);
+    let mut sys = create_system(system, settings);
     let mut mounts = Vec::new();
     let points = sys.mount_points();
     let bios_point = points.iter().find(|p| p.id.eq_ignore_ascii_case("bios"));
@@ -148,7 +143,7 @@ fn load_pc(
     request: Request,
     settings: &Settings,
 ) -> Result<Loaded, String> {
-    let mut sys = create_system(SystemType::PC, settings, None);
+    let mut sys = create_system(SystemType::PC, settings);
     let (point, message) = match request.system {
         // A disk of any kind, next to the one to start from
         Some(_) => ("FloppyB", "PC floppy B: loaded"),
@@ -293,7 +288,7 @@ mod tests {
     }
 
     fn open(request: Request) -> Result<Loaded, String> {
-        load(request, &Settings::default(), None)
+        load(request, &Settings::default())
     }
 
     fn file_of<'a>(loaded: &'a Loaded, id: &str) -> Option<&'a Path> {
@@ -420,7 +415,7 @@ mod tests {
         let path = dir.join(name);
         fs::write(&path, &data).unwrap();
 
-        let mut sys = create_system(SystemType::PC, &Settings::default(), None);
+        let mut sys = create_system(SystemType::PC, &Settings::default());
         let mut hash = None;
         let mut state = RuntimeState::new();
         state.set_mount("FloppyA".into(), "a.img".into());
@@ -438,7 +433,7 @@ mod tests {
     #[test]
     fn a_c64_passes_its_roms_on_but_keeps_them_after_an_error() {
         let dir = test_dir("loader-c64");
-        let mut sys = create_system(SystemType::C64, &Settings::default(), None);
+        let mut sys = create_system(SystemType::C64, &Settings::default());
         let mut state = RuntimeState::new();
         for (id, size) in [
             ("KERNAL", 0x2000),

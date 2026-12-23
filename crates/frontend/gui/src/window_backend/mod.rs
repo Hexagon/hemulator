@@ -1,7 +1,8 @@
 //! Window backend abstraction
 //!
 //! This module provides an abstraction layer for window management and rendering,
-//! supporting both software rendering and OpenGL rendering via SDL2.
+//! via SDL2: a window with the whole user interface (OpenGL), and a plain one
+//! for `--no-gui`.
 
 use std::error::Error;
 
@@ -10,6 +11,21 @@ mod sdl2_egui_backend;
 
 pub use sdl2_backend::{key_of_scancode, Sdl2Backend};
 pub use sdl2_egui_backend::Sdl2EguiBackend;
+
+/// If an OpenGL renderer name belongs to a program that draws on the CPU
+pub fn is_software_gpu(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let programs = [
+        "llvmpipe",
+        "softpipe",
+        "swiftshader",
+        "swrast",
+        "software rasterizer",
+        "gdi generic",
+        "basic render",
+    ];
+    programs.iter().any(|program| name.contains(program))
+}
 
 /// Common key codes used across backends
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

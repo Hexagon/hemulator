@@ -67,7 +67,7 @@ NesSystem
 
 ### PPU Implementation
 
-**Location**: `src/ppu.rs`, `src/ppu_renderer.rs`, `src/ppu_renderer_opengl.rs`
+**Location**: `src/ppu.rs`, `src/ppu_renderer.rs`
 
 The 2C02 PPU implements:
 
@@ -90,8 +90,7 @@ The 2C02 PPU implements:
   - Sprite overflow detection (>8 sprites per scanline)
   - 8-sprite-per-scanline hardware limit
   - Correct sprite priority (front-to-back buffer fill)
-  - **Software Renderer**: CPU-based tile/sprite rendering (default)
-  - **OpenGL Renderer**: GPU-accelerated rendering (optional, via `opengl` feature)
+  - Drawn on the CPU line by line, so that changes in the middle of a frame work
   
 - **Memory**:
   - 2KB internal VRAM for nametables (4KB for four-screen)
@@ -180,17 +179,11 @@ The format is auto-detected from the header (byte 7, bits 2-3):
 ## Building
 
 ```bash
-# Build NES crate (software renderer only)
+# Build NES crate
 cargo build --package emu_nes
-
-# Build NES crate with OpenGL renderer support
-cargo build --package emu_nes --features opengl
 
 # Run tests
 cargo test --package emu_nes
-
-# Run tests with OpenGL feature
-cargo test --package emu_nes --features opengl
 
 # Run with specific ROM
 cargo run --release -p emu_gui -- path/to/game.nes

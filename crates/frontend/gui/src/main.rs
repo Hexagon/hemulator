@@ -11,11 +11,11 @@ mod loader;
 mod project;
 pub mod rom_detect; // Made public so egui_ui can use rom_detect::SystemType (ROM type metadata for the UI)
 mod save_state;
+pub mod screen;
 mod settings;
 pub mod shortcuts;
 mod storage;
 mod system_adapter;
-pub mod video_processor;
 pub mod window_backend;
 
 use egui_ui::EguiApp;
@@ -1217,87 +1217,6 @@ impl EmulatorSystem {
         }
     }
 
-    /// Get the name of the currently active renderer
-    fn get_current_renderer_name(&self) -> String {
-        match self {
-            EmulatorSystem::NES(nes_sys) => {
-                // Get actual renderer name from NES system
-                let name = nes_sys.renderer_name();
-                if name.contains("OpenGL") {
-                    "OpenGL".to_string()
-                } else {
-                    "Software".to_string()
-                }
-            }
-            EmulatorSystem::GameBoy(_) => "Software".to_string(),
-            EmulatorSystem::GBA(_) => "Software".to_string(),
-            EmulatorSystem::Atari2600(_) => "Software".to_string(),
-            EmulatorSystem::PC(sys) => {
-                // PC can use different video adapters
-                let adapter_name = sys.video_adapter_name();
-                if adapter_name.contains("Hardware") {
-                    "OpenGL".to_string()
-                } else {
-                    "Software".to_string()
-                }
-            }
-            EmulatorSystem::SNES(_) => "Software".to_string(),
-            EmulatorSystem::N64(_) => {
-                // N64 uses software renderer by default
-                // Note: OpenGL renderer would need to be exposed via debug info or separate method
-                "Software".to_string()
-            }
-            EmulatorSystem::SMS(_) => "Software".to_string(),
-            EmulatorSystem::Chip8(_) => "Software".to_string(),
-            EmulatorSystem::ColecoVision(_) => "Software".to_string(),
-            EmulatorSystem::SG1000(_) => "Software".to_string(),
-            EmulatorSystem::PS1(_) => "Software".to_string(),
-            EmulatorSystem::GameAndWatch(_) => "Software".to_string(),
-            EmulatorSystem::Atari5200(_) => "Software".to_string(),
-            EmulatorSystem::MegaDrive(_) => "Software".to_string(),
-            EmulatorSystem::C64(_) => "Software".to_string(),
-        }
-    }
-
-    /// Get the list of available renderers for this system
-    /// Returns a vector of renderer names that are available
-    fn get_available_renderers(&self) -> Vec<String> {
-        match self {
-            EmulatorSystem::NES(_) => {
-                // OpenGL renderer disabled for now
-                vec!["Software".to_string()]
-            }
-            EmulatorSystem::GameBoy(_) => vec!["Software".to_string()],
-            EmulatorSystem::GBA(_) => vec!["Software".to_string()],
-            EmulatorSystem::Atari2600(_) => vec!["Software".to_string()],
-            EmulatorSystem::PC(_) => {
-                // PC has both software and hardware video adapters available
-                vec!["Software".to_string(), "OpenGL".to_string()]
-            }
-            EmulatorSystem::SNES(_) => vec!["Software".to_string()],
-            EmulatorSystem::N64(_) => {
-                // OpenGL renderer is available when opengl feature is enabled
-                #[cfg(feature = "opengl")]
-                {
-                    vec!["Software".to_string(), "OpenGL".to_string()]
-                }
-                #[cfg(not(feature = "opengl"))]
-                {
-                    vec!["Software".to_string()]
-                }
-            }
-            EmulatorSystem::SMS(_) => vec!["Software".to_string()],
-            EmulatorSystem::Chip8(_) => vec!["Software".to_string()],
-            EmulatorSystem::ColecoVision(_) => vec!["Software".to_string()],
-            EmulatorSystem::SG1000(_) => vec!["Software".to_string()],
-            EmulatorSystem::PS1(_) => vec!["Software".to_string()],
-            EmulatorSystem::GameAndWatch(_) => vec!["Software".to_string()],
-            EmulatorSystem::Atari5200(_) => vec!["Software".to_string()],
-            EmulatorSystem::MegaDrive(_) => vec!["Software".to_string()],
-            EmulatorSystem::C64(_) => vec!["Software".to_string()],
-        }
-    }
-
     /// Check if the current PC is at a breakpoint
     /// Returns Some(pc) if a breakpoint is hit, None otherwise
     fn check_breakpoint(&self) -> Option<u32> {
@@ -1542,16 +1461,10 @@ fn system_ids() -> String {
 }
 
 /// Create a system without media.
-fn create_system(
-    system: SystemType,
-    settings: &Settings,
-    gl: Option<glow::Context>,
-) -> EmulatorSystem {
+fn create_system(system: SystemType, settings: &Settings) -> EmulatorSystem {
     use emu_sg1000::{Model, Sg1000System};
     match system {
-        SystemType::NES => {
-            EmulatorSystem::NES(Box::new(create_nes_system(&settings.video_backend, gl)))
-        }
+        SystemType::NES => EmulatorSystem::NES(Box::default()),
         SystemType::GameBoy => EmulatorSystem::GameBoy(Box::new(emu_gb::GbSystem::new())),
         SystemType::GBA => EmulatorSystem::GBA(Box::new(hemu_gba::GbaSystem::new())),
         SystemType::Atari2600 => {
@@ -1631,12 +1544,7 @@ fn report_project_loaded(egui_app: &mut EguiApp, path: &Path, problems: &[String
 /// Save a screenshot to the screenshots directory
 /// Format: screenshots/<system-name>/YYYYMMDDHHMMSSRRR.png
 /// where RRR is a random number between 000 and 999
-fn save_screenshot(
-    buffer: &[u32],
-    width: usize,
-    height: usize,
-    system_name: &str,
-) -> Result<String, Box<dyn std::error::Error>> {
+fn save_screenshot(frame: &Frame, system_name: &str) -> Result<String, Box<dyn std::error::Error>> {
     use chrono::Local;
     use png::Encoder;
     // Get current local time
@@ -1657,8 +1565,8 @@ fn save_screenshot(
     let filepath = screenshots_dir.join(&filename);
 
     // Convert RGBA buffer to RGB
-    let mut rgb_data = Vec::with_capacity(width * height * 3);
-    for pixel in buffer {
+    let mut rgb_data = Vec::with_capacity(frame.pixels.len() * 3);
+    for pixel in &frame.pixels {
         let r = ((pixel >> 16) & 0xFF) as u8;
         let g = ((pixel >> 8) & 0xFF) as u8;
         let b = (pixel & 0xFF) as u8;
@@ -1669,7 +1577,7 @@ fn save_screenshot(
 
     // Write PNG file
     let file = fs::File::create(&filepath)?;
-    let mut encoder = Encoder::new(file, width as u32, height as u32);
+    let mut encoder = Encoder::new(file, frame.width, frame.height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
 
@@ -1677,33 +1585,6 @@ fn save_screenshot(
     writer.write_image_data(&rgb_data)?;
 
     Ok(filepath.to_string_lossy().to_string())
-}
-
-/// Enable OpenGL renderer for N64 systems if the opengl feature is enabled
-/// This should be called after creating any new N64System instance
-/// NOTE: This function is now a stub since N64 systems are initialized with GL context
-/// at construction time. The renderer is determined during system creation.
-#[cfg(feature = "opengl")]
-fn enable_n64_opengl_renderer(
-    sys: &mut EmulatorSystem,
-    _backend: &Sdl2EguiBackend,
-) -> Option<String> {
-    if let EmulatorSystem::N64(n64_sys) = sys {
-        // N64 systems already have their renderer initialized at construction
-        // Just return the current renderer name
-        Some(n64_sys.renderer_name().to_string())
-    } else {
-        None
-    }
-}
-
-/// Stub for when opengl feature is not enabled
-#[cfg(not(feature = "opengl"))]
-fn enable_n64_opengl_renderer(
-    _sys: &mut EmulatorSystem,
-    _backend: &Sdl2EguiBackend,
-) -> Option<String> {
-    None
 }
 
 /// Create a file dialog with individual filters for each file type plus an "All Files" option
@@ -2182,43 +2063,6 @@ impl CliArgs {
     }
 }
 
-/// Create a NES system with the appropriate renderer based on settings
-fn create_nes_system(
-    video_backend: &str,
-    _gl_context: Option<glow::Context>,
-) -> emu_nes::NesSystem {
-    #[allow(unused_mut)] // mut needed when opengl feature is enabled
-    let mut nes_sys = emu_nes::NesSystem::default();
-
-    // Enable OpenGL renderer if requested and context is available
-    if video_backend == "opengl" {
-        #[cfg(feature = "opengl")]
-        if let Some(gl) = _gl_context {
-            match nes_sys.enable_opengl_renderer(gl) {
-                Ok(()) => {
-                    eprintln!("NES: Using OpenGL (hardware) renderer");
-                }
-                Err(e) => {
-                    eprintln!(
-                        "Failed to enable OpenGL NES renderer: {}, using software",
-                        e
-                    );
-                }
-            }
-        } else {
-            eprintln!(
-                "Warning: OpenGL renderer requested but GL context not available - using software"
-            );
-        }
-        #[cfg(not(feature = "opengl"))]
-        {
-            eprintln!("Warning: OpenGL feature not enabled - using software renderer");
-        }
-    }
-
-    nes_sys
-}
-
 /// Create an N64 system. The RDP is emulated in software and renders into
 /// RDRAM, so no GL context is needed.
 fn create_n64_system(settings: &Settings) -> emu_n64::N64System {
@@ -2680,11 +2524,9 @@ fn configure_system_ui(
 ) {
     *rom_loaded = true;
     // The last picture of the previous system
-    egui_app.emulator_texture = None;
+    egui_app.screen.clear();
     egui_app.property_pane.reset_choices();
     egui_app.property_pane.system_name = system_name.to_string();
-    egui_app.property_pane.rendering_backend = sys.get_current_renderer_name();
-    egui_app.property_pane.available_renderers = sys.get_available_renderers();
     egui_app.status_bar.set_message(status_message.to_string());
 
     // Update tab_manager state immediately so welcome screen shows correctly
@@ -2901,7 +2743,7 @@ fn generate_debug_dump(
     system_adapter: &EmulatorSystem,
     output_file: &str,
     cycle_count: u64,
-    frame_buffer: Option<&(Vec<u32>, usize, usize)>,
+    frame: Option<&Frame>,
 ) -> std::io::Result<()> {
     use std::fs::File;
     use std::io::Write;
@@ -2920,9 +2762,9 @@ fn generate_debug_dump(
     writeln!(file, "Cycle Count: {}", cycle_count)?;
 
     // Save screenshot if frame buffer is available
-    if let Some((buffer, width, height)) = frame_buffer {
+    if let Some(frame) = frame {
         let system_name = system_adapter.system_name();
-        match save_screenshot(buffer, *width, *height, system_name) {
+        match save_screenshot(frame, system_name) {
             Ok(path) => {
                 writeln!(file, "Screenshot: {}", path)?;
             }
@@ -3236,7 +3078,7 @@ fn main() {
         })
     });
     if let Some(system) = system {
-        sys = create_system(system, &settings, None);
+        sys = create_system(system, &settings);
         rom_loaded = true;
         status_message = format!("Clean {} system started", system.name());
         println!("{status_message}");
@@ -3247,7 +3089,7 @@ fn main() {
 
     if let Some(path) = cli_args.rom_path.as_ref().map(PathBuf::from) {
         if hemu_project::is_project(&path) {
-            match project::open(&path, &settings, None) {
+            match project::open(&path, &settings) {
                 Ok(opened) => {
                     for problem in &opened.problems {
                         eprintln!("{problem}");
@@ -3279,7 +3121,7 @@ fn main() {
                 current: None,
                 bios: cli_args.bios_path.as_deref().map(Path::new),
             };
-            match loader::load(request, &settings, None) {
+            match loader::load(request, &settings) {
                 Ok(game) => {
                     settings.add_recent_file(game.path.to_string_lossy().into_owned());
                     if let Err(e) = settings.save() {
@@ -3411,7 +3253,7 @@ fn main() {
         apply_debug_options(&mut sys, &cli_args);
 
         // Track the latest frame for screenshot on dump
-        let mut latest_frame_buffer: Option<(Vec<u32>, usize, usize)> = None;
+        let mut latest_frame: Option<Frame> = None;
 
         // Run emulation loop until trigger condition is met
         loop {
@@ -3419,8 +3261,7 @@ fn main() {
             match sys.step_frame() {
                 Ok(frame) => {
                     // Store the latest frame for screenshot (move pixels instead of cloning)
-                    latest_frame_buffer =
-                        Some((frame.pixels, frame.width as usize, frame.height as usize));
+                    latest_frame = Some(frame);
 
                     // Get actual CPU cycles from the system
                     total_cycles = sys.get_total_cycles();
@@ -3473,7 +3314,7 @@ fn main() {
                             &sys,
                             dump_file,
                             total_cycles,
-                            latest_frame_buffer.as_ref(),
+                            latest_frame.as_ref(),
                         ) {
                             Ok(()) => {
                                 eprintln!("✓ Debug dump written successfully to {}", dump_file);
@@ -3495,12 +3336,8 @@ fn main() {
                     eprintln!("\nEmulation error after {} cycles: {}", total_cycles, e);
                     eprintln!("Generating debug dump at error point...");
 
-                    match generate_debug_dump(
-                        &sys,
-                        dump_file,
-                        total_cycles,
-                        latest_frame_buffer.as_ref(),
-                    ) {
+                    match generate_debug_dump(&sys, dump_file, total_cycles, latest_frame.as_ref())
+                    {
                         Ok(()) => {
                             eprintln!("✓ Debug dump written to {}", dump_file);
                             std::process::exit(1);
@@ -3529,21 +3366,15 @@ fn main() {
     // ===== NO-GUI MODE =====
     // If --no-gui is requested, run in a plain SDL2 window without egui overhead
     if cli_args.no_gui {
-        // N64 requires an OpenGL context which --no-gui does not set up
-        if matches!(&sys, EmulatorSystem::N64(_)) {
-            eprintln!("Error: --no-gui does not support N64 (requires an OpenGL context). Use the full GUI instead.");
-            std::process::exit(1);
-        }
-
         let title = format!("Hemulator - {}", sys.system_name());
-        let mut window =
-            match window_backend::Sdl2Backend::new(&title, window_width, window_height, false) {
-                Ok(w) => w,
-                Err(e) => {
-                    eprintln!("Failed to create window: {}", e);
-                    return;
-                }
-            };
+        let mut window = match window_backend::Sdl2Backend::new(&title, window_width, window_height)
+        {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("Failed to create window: {}", e);
+                return;
+            }
+        };
 
         // Initialize audio output
         let _stream = match DeviceSinkBuilder::open_default_sink() {
@@ -3670,19 +3501,13 @@ fn main() {
     egui_app.property_pane.system_name = sys.display_name().to_string();
     egui_app.set_system_loaded(rom_loaded, sys.display_name()); // Initialize menu state based on whether system is loaded
 
-    // Upgrade renderer to OpenGL if settings request it and system was loaded
-    // Note: OpenGL renderer upgrade temporarily disabled due to GL context refactoring
-    // if rom_loaded && settings.video_backend == "opengl" {
-    //     // GL context handling needs to be restored
-    // }
-
-    // Set property pane renderer display based on settings preference, not current renderer
-    egui_app.property_pane.rendering_backend = if settings.video_backend == "opengl" {
-        "OpenGL".to_string()
-    } else {
-        "Software".to_string()
-    };
-    egui_app.property_pane.available_renderers = sys.get_available_renderers();
+    let gpu_name = egui_backend.gpu_name();
+    if window_backend::is_software_gpu(&gpu_name) {
+        egui_app.tab_manager.add_log(format!(
+            "The window is drawn by the CPU ({gpu_name}). Install a graphics driver if the picture is slow."
+        ));
+    }
+    egui_app.property_pane.gpu_name = gpu_name;
     // Initialize menu bar display filter state from settings
     egui_app.menu_bar.current_filter = runtime_state.display_filter(&settings);
     egui_app.status_bar.set_message(status_message.clone());
@@ -3694,11 +3519,6 @@ fn main() {
     if let Some(problem) = config_problem {
         egui_app.tab_manager.add_log(problem.clone());
         egui_app.status_bar.set_warning(problem);
-    }
-
-    // Enable OpenGL rendering for N64 if the system is N64
-    if let Some(renderer_name) = enable_n64_opengl_renderer(&mut sys, &egui_backend) {
-        egui_app.property_pane.rendering_backend = renderer_name;
     }
 
     // Initialize audio output
@@ -3755,7 +3575,6 @@ fn main() {
     let mut audio_sample_remainder: f64 = 0.0;
 
     // Store latest frame buffer for screenshots
-    let mut latest_frame_buffer: Option<(Vec<u32>, usize, usize)> = None;
 
     #[allow(dead_code)]
     fn blend_over(base: &[u32], overlay: &[u32]) -> Vec<u32> {
@@ -4692,7 +4511,7 @@ fn main() {
                 MenuAction::NewProjectSystem(system_name) => {
                     match SystemType::from_name(&system_name) {
                         Some(system) => {
-                            sys = create_system(system, &settings, egui_backend.gl_context());
+                            sys = create_system(system, &settings);
                             rom_hash = None;
                             runtime_state.clear_mounts();
                             egui_app.tab_manager.clear_debug_state();
@@ -4805,11 +4624,7 @@ fn main() {
                     if rom_loaded && settings.emulation_speed == 0.0 {
                         match sys.step_frame() {
                             Ok(frame) => {
-                                latest_frame_buffer = Some((
-                                    frame.pixels.clone(),
-                                    frame.width as usize,
-                                    frame.height as usize,
-                                ));
+                                egui_app.screen.show(frame);
                                 egui_app
                                     .status_bar
                                     .set_message("Stepped one frame".to_string());
@@ -4908,9 +4723,14 @@ fn main() {
                 MenuAction::Screenshot => {
                     // Take screenshot of current frame
                     if rom_loaded {
-                        if let Some((ref buffer, width, height)) = latest_frame_buffer {
+                        if egui_app.screen.frame().is_some() {
                             let system_name = egui_app.property_pane.system_name.replace(" ", "_");
-                            match save_screenshot(buffer, width, height, &system_name) {
+                            let pixels_per_point = egui_backend.egui_ctx().pixels_per_point();
+                            let picture = egui_app
+                                .screen
+                                .capture(egui_backend.gl(), pixels_per_point)
+                                .map_err(Into::into);
+                            match picture.and_then(|frame| save_screenshot(&frame, &system_name)) {
                                 Ok(filename) => {
                                     egui_app
                                         .status_bar
@@ -5064,7 +4884,7 @@ fn main() {
                 current: rom_loaded.then_some((&mut sys, &runtime_state)),
                 bios: cli_args.bios_path.as_deref().map(Path::new),
             };
-            match loader::load(request, &settings, egui_backend.gl_context()) {
+            match loader::load(request, &settings) {
                 Ok(game) => {
                     settings.add_recent_file(game.path.to_string_lossy().into_owned());
                     if let Err(e) = settings.save() {
@@ -5087,7 +4907,7 @@ fn main() {
         }
 
         if let Some(path) = project_to_open {
-            match project::open(&path, &settings, egui_backend.gl_context()) {
+            match project::open(&path, &settings) {
                 Ok(opened) => {
                     sys = opened.sys;
                     runtime_state = opened.runtime_state;
@@ -5291,101 +5111,6 @@ fn main() {
                         }
                     }
                 }
-                PropertyAction::SetRenderer(renderer_name) => {
-                    // Save renderer preference to settings
-                    let backend_name = if renderer_name == "OpenGL" {
-                        "opengl"
-                    } else {
-                        "software"
-                    };
-                    settings.video_backend = backend_name.to_string();
-
-                    // Save settings immediately
-                    if let Err(e) = settings.save() {
-                        eprintln!("Failed to save renderer preference: {}", e);
-                        egui_app
-                            .status_bar
-                            .set_error(format!("Failed to save renderer preference: {}", e));
-                    } else {
-                        // Try to switch renderer immediately
-                        let mut switched = false;
-                        match &mut sys {
-                            #[cfg(feature = "opengl")]
-                            EmulatorSystem::NES(nes_sys) => {
-                                if renderer_name == "OpenGL" {
-                                    // Get GL context from egui backend
-                                    if let Some(gl) = egui_backend.gl_context() {
-                                        match nes_sys.enable_opengl_renderer(gl) {
-                                            Ok(()) => {
-                                                switched = true;
-                                                egui_app.property_pane.rendering_backend =
-                                                    "OpenGL".to_string();
-                                                egui_app.status_bar.set_success(
-                                                    "Switched to OpenGL renderer".to_string(),
-                                                );
-                                                egui_app.tab_manager.add_log(
-                                                    "NES: Switched to OpenGL hardware renderer"
-                                                        .to_string(),
-                                                );
-                                            }
-                                            Err(e) => {
-                                                eprintln!(
-                                                    "Failed to enable OpenGL renderer: {}",
-                                                    e
-                                                );
-                                                egui_app.status_bar.set_error(format!(
-                                                    "Failed to enable OpenGL renderer: {}",
-                                                    e
-                                                ));
-                                            }
-                                        }
-                                    } else {
-                                        egui_app
-                                            .status_bar
-                                            .set_error("OpenGL context not available".to_string());
-                                    }
-                                } else {
-                                    // Cannot switch back to software without recreating system
-                                    egui_app.status_bar.set_message(
-                                        "Renderer preference saved. Reload ROM to switch to Software renderer.".to_string(),
-                                    );
-                                    egui_app.tab_manager.add_log(
-                                        "Renderer preference saved: Software (reload ROM to apply)"
-                                            .to_string(),
-                                    );
-                                }
-                            }
-                            #[cfg(feature = "opengl")]
-                            EmulatorSystem::N64(_n64_sys) => {
-                                // N64 renderer is set at system creation time and cannot be changed
-                                egui_app.status_bar.set_error(
-                                    "N64 renderer cannot be changed after system creation. Restart with a new system to change renderer.".to_string(),
-                                );
-                                egui_app.tab_manager.add_log(
-                                    "N64: Renderer is fixed at system creation time".to_string(),
-                                );
-                            }
-                            _ => {
-                                // System doesn't support renderer switching
-                                egui_app.status_bar.set_message(format!(
-                                    "Renderer preference saved to '{}'",
-                                    renderer_name
-                                ));
-                            }
-                        }
-
-                        if !switched
-                            && !matches!(sys, EmulatorSystem::NES(_) | EmulatorSystem::N64(_))
-                        {
-                            egui_app
-                                .status_bar
-                                .set_message(format!("Renderer set to '{}'", renderer_name));
-                            egui_app
-                                .tab_manager
-                                .add_log(format!("Renderer preference saved: {}", renderer_name));
-                        }
-                    }
-                }
             }
         }
 
@@ -5531,11 +5256,7 @@ fn main() {
                     if rom_loaded && settings.emulation_speed == 0.0 {
                         match sys.step_frame() {
                             Ok(frame) => {
-                                latest_frame_buffer = Some((
-                                    frame.pixels.clone(),
-                                    frame.width as usize,
-                                    frame.height as usize,
-                                ));
+                                egui_app.screen.show(frame);
                                 egui_app
                                     .status_bar
                                     .set_message("Stepped one frame".to_string());
@@ -5791,6 +5512,10 @@ fn main() {
             }
         }
 
+        egui_app
+            .screen
+            .set_filter(runtime_state.display_filter(&settings));
+
         // Step emulation frame if ROM is loaded, all required mounts are satisfied, and not paused
         if rom_loaded && sys.has_required_mounts() && settings.emulation_speed > 0.0 {
             // Reset timing when emulation becomes active or speed changes
@@ -5822,10 +5547,8 @@ fn main() {
 
             // Determine how many frames to step based on time difference
             // Calculate the actual number of frames we need to catch up
-            // We step all necessary frames but only render the last one for smooth visuals
+            // We step all necessary frames but only the last one gets drawn
             let frames_behind = (time_diff_secs / target_frame_duration.as_secs_f64()) as usize;
-
-            let mut last_frame_opt: Option<emu_core::types::Frame> = None;
 
             // Step due frames within the iteration's time budget, so a host
             // that cannot keep up still presents (nearly) every frame.
@@ -5836,7 +5559,7 @@ fn main() {
                 // Step the frame
                 match sys.step_frame() {
                     Ok(frame) => {
-                        last_frame_opt = Some(frame);
+                        egui_app.screen.show(frame);
 
                         // Track cycles (approximate - one frame worth)
                         total_cycles += 1; // This is a placeholder - actual cycle count would depend on system
@@ -5881,7 +5604,7 @@ fn main() {
                         &sys,
                         dump_file,
                         total_cycles,
-                        latest_frame_buffer.as_ref(),
+                        egui_app.screen.frame(),
                     ) {
                         Ok(()) => {
                             eprintln!("Debug dump written successfully to {}", dump_file);
@@ -5906,45 +5629,6 @@ fn main() {
                 total_emulated_time,
                 Duration::from_secs_f64(desired_emulated_time_secs),
             );
-
-            // Render only the last frame to the display (always update client screen - requirement 3.2)
-            if let Some(mut frame) = last_frame_opt {
-                // Apply display filter to the frame
-                // For phosphor persistence filter, use previous frame for temporal blending
-                let filter = runtime_state.display_filter(&settings);
-                if filter.requires_frame_history() {
-                    // Extract previous frame pixels if available
-                    let prev_pixels = latest_frame_buffer
-                        .as_ref()
-                        .map(|(pixels, _, _)| pixels.as_slice());
-                    filter.apply_with_history(
-                        &mut frame.pixels,
-                        prev_pixels,
-                        frame.width as usize,
-                        frame.height as usize,
-                    );
-                } else {
-                    // For non-temporal filters, use regular apply
-                    filter.apply(
-                        &mut frame.pixels,
-                        frame.width as usize,
-                        frame.height as usize,
-                    );
-                }
-
-                // Update emulator texture with filtered frame
-                egui_app.update_emulator_texture(
-                    egui_backend.egui_ctx(),
-                    &frame.pixels,
-                    frame.width as usize,
-                    frame.height as usize,
-                );
-
-                // Keep the frame buffer for screenshots / frame-history filters
-                // (moved, not cloned: the texture upload above only borrows it)
-                latest_frame_buffer =
-                    Some((frame.pixels, frame.width as usize, frame.height as usize));
-            }
 
             // Handle keyboard input for emulator
             // We check if egui wants input (e.g., text field focused) and only skip controller updates then.
@@ -6071,6 +5755,10 @@ fn main() {
 
         // End egui frame and render
         egui_backend.end_frame();
+        if let Some(problem) = egui_app.screen.take_problem() {
+            egui_app.tab_manager.add_log(problem.clone());
+            egui_app.status_bar.set_error(problem);
+        }
 
         // Presented-frame rate, measured over the full loop iteration
         // (including the pacing sleep). Used as the FPS while no emulation runs.
