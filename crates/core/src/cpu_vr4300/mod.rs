@@ -171,6 +171,10 @@ pub struct Vr4300<B: Vr4300Bus> {
     cur_pc: u64,
     /// The instruction currently executing is in a delay slot.
     cur_in_delay: bool,
+    /// Address of its branch, when it need not be the instruction before:
+    /// the delay slot of a branch that is itself in a delay slot runs at
+    /// the outer branch's target. Only set inside [`Self::step`].
+    delay_branch: Option<u64>,
     /// Set when an exception was raised by the current instruction.
     exception_raised: bool,
     pub cop0: Cop0,
@@ -287,6 +291,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
             next_in_delay: false,
             cur_pc: 0,
             cur_in_delay: false,
+            delay_branch: None,
             exception_raised: false,
             cop0: Cop0::new(),
             tlb: Tlb::new(),
@@ -386,6 +391,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
     pub fn step(&mut self) -> u32 {
         let start = self.cycles;
         self.exception_raised = false;
+        self.delay_branch = Some(self.cur_pc);
         self.cur_pc = self.pc;
         self.cur_in_delay = self.next_in_delay;
 
@@ -419,6 +425,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
             }
         }
 
+        self.delay_branch = None;
         self.cop0.tick_random();
         let elapsed = self.cycles - start;
         self.advance_count(elapsed);
@@ -515,10 +522,12 @@ impl<B: Vr4300Bus> Vr4300<B> {
     // Branch helpers (called while executing the branch instruction)
     // ------------------------------------------------------------------
 
-    /// Address of the delay slot of the executing instruction.
+    /// Address of the delay slot of the executing branch, which its target
+    /// is relative to. Like in [`Self::link_address`], this is the outer
+    /// branch target when the branch is in a delay slot itself.
     #[inline]
     pub(crate) fn delay_slot_pc(&self) -> u64 {
-        self.cur_pc.wrapping_add(4)
+        self.pc
     }
 
     /// Return address written by JAL/JALR/BxxAL: the address after the
@@ -583,7 +592,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
         if !exl {
             let bd = self.cur_in_delay;
             self.cop0.epc = if bd {
-                self.cur_pc.wrapping_sub(4)
+                self.delay_branch.unwrap_or(self.cur_pc.wrapping_sub(4))
             } else {
                 self.cur_pc
             };
@@ -605,7 +614,15 @@ impl<B: Vr4300Bus> Vr4300<B> {
 
     /// Record the faulting address of an address/TLB exception.
     pub(crate) fn set_bad_vaddr(&mut self, vaddr: u64) {
-        self.cop0.badvaddr = vaddr;
+        let canonical = self.translated_vaddr(vaddr);
+        // 32-bit user mode reports the ignored address bits only in part,
+        // unless bit 31 makes it an address error.
+        let (badvaddr, vaddr) = if canonical != vaddr && vaddr & 0x8000_0000 == 0 {
+            (vaddr & 0x3FFF_FF00_FFFF_FFFF, canonical)
+        } else {
+            (vaddr, vaddr)
+        };
+        self.cop0.badvaddr = badvaddr;
         self.cop0.set_entryhi_vpn(vaddr);
         self.cop0.set_context_badvpn(vaddr);
     }
@@ -613,6 +630,17 @@ impl<B: Vr4300Bus> Vr4300<B> {
     // ------------------------------------------------------------------
     // Address translation
     // ------------------------------------------------------------------
+
+    /// The address that takes part in translation: 32-bit user mode ignores
+    /// the upper half.
+    #[inline]
+    fn translated_vaddr(&self, vaddr: u64) -> u64 {
+        if self.mode == Mode::User && !self.addr64 {
+            vaddr as i32 as i64 as u64
+        } else {
+            vaddr
+        }
+    }
 
     /// Translate `vaddr` for `access`, raising the appropriate exception on
     /// failure. Alignment is checked by the callers.
@@ -631,7 +659,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
             }
             Segment::Mapped => {
                 let asid = self.cop0.entryhi as u8;
-                match self.tlb.lookup_mut(vaddr, asid) {
+                match self.tlb.lookup_mut(self.translated_vaddr(vaddr), asid) {
                     tlb::Lookup::Hit {
                         paddr,
                         dirty,
@@ -685,7 +713,10 @@ impl<B: Vr4300Bus> Vr4300<B> {
     pub fn translate_debug(&self, vaddr: u64) -> Option<u32> {
         match self.segment(vaddr) {
             Segment::Direct(p, _) => Some(p),
-            Segment::Mapped => match self.tlb.lookup(vaddr, self.cop0.entryhi as u8) {
+            Segment::Mapped => match self
+                .tlb
+                .lookup(self.translated_vaddr(vaddr), self.cop0.entryhi as u8)
+            {
                 tlb::Lookup::Hit { paddr, .. } => Some(paddr),
                 _ => None,
             },
@@ -695,11 +726,14 @@ impl<B: Vr4300Bus> Vr4300<B> {
 
     fn segment(&self, vaddr: u64) -> Segment {
         if !self.addr64 {
-            // 32-bit addressing: the address must be a sign-extended 32-bit value.
-            if vaddr as i32 as i64 as u64 != vaddr {
+            // 32-bit addressing: the low half selects the segment. Mapped
+            // addresses below 0x8000_0000 need not be sign-extended; the TLB
+            // compares the whole address (see `translated_vaddr` for user
+            // mode, where the upper half is ignored).
+            let v = vaddr as u32;
+            if v & 0x8000_0000 != 0 && vaddr as i32 as i64 as u64 != vaddr {
                 return Segment::Invalid;
             }
-            let v = vaddr as u32;
             return match self.mode {
                 Mode::Kernel => match v {
                     0x0000_0000..=0x7FFF_FFFF => Segment::Mapped,
@@ -760,8 +794,8 @@ impl<B: Vr4300Bus> Vr4300<B> {
     // ------------------------------------------------------------------
 
     /// Check alignment and translate a data address.
-    fn data_paddr(&mut self, vaddr: u64, size: u64, access: Access) -> Option<u32> {
-        if vaddr & (size - 1) != 0 || (!self.addr64 && vaddr as i32 as i64 as u64 != vaddr) {
+    pub(crate) fn data_paddr(&mut self, vaddr: u64, size: u64, access: Access) -> Option<u32> {
+        if vaddr & (size - 1) != 0 {
             self.set_bad_vaddr(vaddr);
             self.raise(if access == Access::Store {
                 exc::ADES
@@ -1097,8 +1131,9 @@ impl<B: Vr4300Bus> Vr4300<B> {
                 if l.valid {
                     l.tag = tag;
                 }
+                // The dirty flag stays set and counts again if INDEX_STORE_TAG
+                // makes the line valid.
                 l.valid = false;
-                l.dirty = false;
             }
             0x05 => {
                 // D: index load tag
@@ -1111,26 +1146,27 @@ impl<B: Vr4300Bus> Vr4300<B> {
                 let l = &mut self.dcache.lines[DCache::index(vaddr)];
                 l.tag = cache::tag_from_tag_lo(taglo);
                 l.valid = taglo & 0x80 != 0;
-                l.dirty = false;
             }
             0x0D => {
-                // D: create dirty exclusive (no fill)
+                // D: create dirty exclusive (no fill). Despite the name the
+                // line only becomes dirty with the first store.
                 let idx = DCache::index(vaddr);
                 let l = self.dcache.lines[idx];
-                if !l.hit(paddr) && l.valid && l.dirty {
-                    self.dcache_writeback(idx);
+                if !l.hit(paddr) {
+                    if l.valid && l.dirty {
+                        self.dcache_writeback(idx);
+                    }
+                    let l = &mut self.dcache.lines[idx];
+                    l.tag = tag;
+                    l.valid = true;
+                    l.dirty = false;
                 }
-                let l = &mut self.dcache.lines[idx];
-                l.tag = tag;
-                l.valid = true;
-                l.dirty = true;
             }
             0x11 => {
                 // D: hit invalidate
                 let l = &mut self.dcache.lines[DCache::index(vaddr)];
                 if l.hit(paddr) {
                     l.valid = false;
-                    l.dirty = false;
                 }
             }
             0x15 | 0x19 => {
@@ -1141,9 +1177,10 @@ impl<B: Vr4300Bus> Vr4300<B> {
                         self.dcache_writeback(idx);
                     }
                     let l = &mut self.dcache.lines[idx];
-                    l.dirty = false;
                     if op == 0x15 {
                         l.valid = false;
+                    } else {
+                        l.dirty = false;
                     }
                 }
             }

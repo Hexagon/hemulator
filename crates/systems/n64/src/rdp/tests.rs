@@ -305,11 +305,12 @@ fn run_threaded(threads: usize, chunk: usize) -> (Vec<u8>, Vec<u8>) {
         if rdp.write_register(0x04, end as u32) {
             rdp.process_commands(&mut ram, &dmem);
         }
-        assert!(!rdp.tick(1), "drawing takes time");
+        assert!(!rdp.tick(1, &mut ram, &dmem), "drawing takes time");
         // The emulation reads back RDP output between batches.
         let _ = ram.read_u32(FB as usize + 64 * 2 * 10);
     }
-    assert!(rdp.tick(1 << 24), "SYNC_FULL raises the DP interrupt");
+    let done = (0..100_000).any(|_| rdp.tick(300, &mut ram, &dmem));
+    assert!(done, "SYNC_FULL raises the DP interrupt");
     let out = ram.all().to_vec();
     let hidden = (0..RDRAM / 2).map(|i| rdp.front.hidden_rdram[i]).collect();
     (out, hidden)

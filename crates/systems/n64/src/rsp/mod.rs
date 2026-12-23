@@ -71,7 +71,13 @@ struct Dma {
     full_write: bool,
     /// Time until the current row completes (negative = remaining units).
     clock: i64,
+    /// Bytes of the current row already moved.
+    #[serde(default)]
+    row_done: u32,
 }
+
+/// Timing units per 8 bytes of DMA (one RCP clock).
+const DMA_UNITS_PER_DWORD: i64 = 3;
 
 impl Dma {
     fn busy(&self) -> bool {
@@ -79,6 +85,26 @@ impl Dma {
     }
     fn full(&self) -> bool {
         self.full_read || self.full_write
+    }
+    /// Bytes in a row.
+    fn row_bytes(&self) -> u32 {
+        self.current.length + 8
+    }
+    /// Bytes of the current row the time so far is enough for.
+    fn row_due(&self) -> u32 {
+        let row = i64::from(self.row_bytes());
+        let elapsed = row / 8 * DMA_UNITS_PER_DWORD + self.clock;
+        (elapsed / DMA_UNITS_PER_DWORD * 8).clamp(0, row) as u32
+    }
+    /// SP memory address the transfer has come to. Microcode polls it to
+    /// start on the first part of a row while the rest is on its way.
+    fn pbus_position(&self) -> u32 {
+        let ahead = if self.busy() {
+            self.row_due() - self.row_done
+        } else {
+            0
+        };
+        (self.current.pbus_address + ahead) & 0xFFF
     }
 }
 
@@ -449,7 +475,7 @@ impl Rsp {
     pub fn read_register(&self, offset: u32) -> u32 {
         let c = &self.dma.current;
         match (offset & 0x1F) >> 2 {
-            0 => c.pbus_address | (c.imem as u32) << 12,
+            0 => self.dma.pbus_position() | (c.imem as u32) << 12,
             1 => c.dram_address,
             2 | 3 => c.length | c.count << 12 | c.skip << 20,
             4 => self.status_word(),
@@ -547,7 +573,8 @@ impl Rsp {
     // DMA
 
     fn dma_queue(&mut self) {
-        self.dma.clock = -(((self.dma.current.length + 8) / 8 * 3) as i64);
+        self.dma.clock = -(i64::from(self.dma.row_bytes() / 8) * DMA_UNITS_PER_DWORD);
+        self.dma.row_done = 0;
     }
 
     fn dma_transfer_start(&mut self) {
@@ -567,16 +594,26 @@ impl Rsp {
             return;
         }
         self.dma.clock += clocks as i64;
-        while self.dma.busy() && self.dma.clock >= 0 {
+        while self.dma.busy() {
             let carry = self.dma.clock;
-            self.dma_transfer_step(host);
+            // Code arrives a row at a time: every change to IMEM makes the
+            // block engine check its blocks again.
+            let to_imem = self.dma.current.imem && self.dma.busy_read;
+            if carry >= 0 || !to_imem {
+                self.dma_move(self.dma.row_due(), host);
+            }
+            if carry < 0 {
+                break;
+            }
+            self.dma_row_end();
             if self.dma.busy() {
                 self.dma.clock += carry;
             }
         }
     }
 
-    fn dma_transfer_step(&mut self, host: &mut dyn RspHost) {
+    /// Move the current row up to its byte `end`.
+    fn dma_move(&mut self, end: u32, host: &mut dyn RspHost) {
         let c = &mut self.dma.current;
         let mem = if c.imem {
             &mut self.imem
@@ -586,8 +623,7 @@ impl Rsp {
         if c.imem && self.dma.busy_read {
             self.imem_gen += 1;
         }
-        let mut i = 0;
-        while i <= c.length {
+        while self.dma.row_done < end {
             for half in [0u32, 4] {
                 let dram = (c.dram_address + half) & 0xFF_FFFF;
                 let pbus = (c.pbus_address + half) & 0xFFF;
@@ -600,8 +636,13 @@ impl Rsp {
             }
             c.dram_address = (c.dram_address + 8) & 0xFF_FFFF;
             c.pbus_address = (c.pbus_address + 8) & 0xFFF;
-            i += 8;
+            self.dma.row_done += 8;
         }
+    }
+
+    /// The current row is complete: go on with the next row or transfer.
+    fn dma_row_end(&mut self) {
+        let c = &mut self.dma.current;
         if c.count > 0 {
             c.count -= 1;
             c.dram_address = (c.dram_address + c.skip) & 0xFF_FFFF;

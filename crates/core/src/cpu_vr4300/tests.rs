@@ -478,3 +478,52 @@ fn blocks_match_single_steps() {
     b.flush_dcache();
     assert!(a.bus.0 == b.bus.0, "memory");
 }
+
+/// A branch in the delay slot of a jump: its target is relative to the outer
+/// target, where its own delay slot runs, and an exception there reports the
+/// inner branch.
+#[test]
+fn branch_in_delay_slot() {
+    let mut cpu = cpu_with(&[
+        0x0800_0000 | 0x1010 >> 2, // j 0x10
+        i_type(0x04, 0, 0, 2),     // beq r0, r0, +2
+        0,
+        0,
+        i_type(0x09, 0, 8, 1), // 0x10: addiu r8, r0, 1
+        i_type(0x09, 0, 9, 1), // 0x14
+        i_type(0x09, 0, 9, 2), // 0x18: 0x10 + 2 * 4
+    ]);
+    let start = cpu.pc;
+    run(&mut cpu, 4);
+    assert_eq!((cpu.gpr[8], cpu.gpr[9]), (1, 2));
+
+    let mut cpu = cpu_with(&[
+        0x0800_0000 | 0x1010 >> 2,
+        i_type(0x04, 0, 0, 2),
+        0,
+        0,
+        0x0000_000C, // 0x10: syscall
+    ]);
+    run(&mut cpu, 3);
+    assert_eq!(cpu.cop0.epc, start + 4);
+    assert_ne!(cpu.cop0.cause & 1 << 31, 0, "BD");
+}
+
+/// Invalidating a data cache line keeps its dirty flag, and creating a dirty
+/// line does not set it.
+#[test]
+fn cache_ops_and_dirty_flag() {
+    let mut cpu = cpu_with(&[]);
+    let (vaddr, paddr) = (0xFFFF_FFFF_8010_0000, 0x10_0000);
+    let line = DCache::index(vaddr);
+    assert!(cpu.store_u32(vaddr, 5));
+    for op in [0x11, 0x15, 0x01] {
+        cpu.dcache.lines[line].valid = true;
+        cpu.cache_op(op, vaddr, paddr);
+        let l = cpu.dcache.lines[line];
+        assert_eq!((l.valid, l.dirty), (false, true), "op {op:#X}");
+    }
+    cpu.cache_op(0x0D, vaddr, paddr);
+    let l = cpu.dcache.lines[line];
+    assert_eq!((l.valid, l.dirty), (true, false));
+}

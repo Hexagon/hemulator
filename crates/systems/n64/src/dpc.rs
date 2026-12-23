@@ -27,6 +27,12 @@ pub struct CommandInterface {
     pub end_valid: bool,
     pub start_gclk: bool,
     pub ready: bool,
+    /// END of the buffer waiting its turn (while `end_valid`).
+    #[serde(default)]
+    next_end: u32,
+    /// The rest of the buffer is only part of a command.
+    #[serde(default)]
+    partial: bool,
 }
 
 impl Default for CommandInterface {
@@ -53,6 +59,8 @@ impl CommandInterface {
             end_valid: false,
             start_gclk: false,
             ready: true,
+            next_end: 0,
+            partial: false,
         }
     }
 
@@ -73,6 +81,7 @@ impl CommandInterface {
     pub fn read(&self, reg: u32) -> u32 {
         match reg & 7 {
             0 => self.start,
+            1 if self.end_valid => self.next_end,
             1 => self.end,
             2 => self.current,
             3 => self.status(),
@@ -95,7 +104,16 @@ impl CommandInterface {
                 false
             }
             1 => {
-                self.end = data & 0xFF_FFF8;
+                let end = data & 0xFF_FFF8;
+                if self.start_valid && self.end > self.current && !self.partial {
+                    // The current buffer is still being read: the new one
+                    // waits until it is done.
+                    self.next_end = end;
+                    self.end_valid = true;
+                    return false;
+                }
+                self.end = end;
+                self.partial = false;
                 if self.start_valid {
                     self.current = self.start;
                     self.start_valid = false;
@@ -159,7 +177,26 @@ impl CommandInterface {
 
     /// Whether commands are waiting and the interface may run.
     pub fn pending(&self) -> bool {
-        !self.freeze && self.end > self.current
+        !self.freeze && !self.partial && self.end > self.current
+    }
+
+    /// The buffer ends in the middle of a command: wait for more.
+    pub fn wait_for_rest(&mut self) {
+        self.partial = true;
+    }
+
+    /// Go on with the waiting buffer once the current one has been read.
+    /// Returns true when there was one.
+    pub fn next_buffer(&mut self) -> bool {
+        if !self.end_valid || self.freeze || self.pending() {
+            return false;
+        }
+        self.current = self.start;
+        self.end = self.next_end;
+        self.start_valid = false;
+        self.end_valid = false;
+        self.partial = false;
+        true
     }
 
     /// Size in bytes of the RDP command with id `cmd`.
@@ -218,6 +255,24 @@ mod tests {
         c.current = 0x1010;
         c.write(1, 0x1020);
         assert_eq!(c.current, 0x1010);
+    }
+
+    /// Writing START and END while a buffer is being read queues a second
+    /// one instead of dropping what is left of the first.
+    #[test]
+    fn second_buffer_waits() {
+        let mut c = CommandInterface::new();
+        c.write(0, 0x1000);
+        c.write(1, 0x1010);
+        c.write(0, 0x2000);
+        assert!(!c.write(1, 0x2008));
+        assert_eq!(c.status() >> 9 & 3, 3, "start and end valid");
+        assert_eq!((c.current, c.end, c.read(1)), (0x1000, 0x1010, 0x2008));
+        assert!(!c.next_buffer(), "first buffer not read yet");
+        c.current = 0x1010;
+        assert!(c.next_buffer());
+        assert_eq!((c.current, c.end), (0x2000, 0x2008));
+        assert_eq!(c.status() >> 9 & 3, 0);
     }
 
     #[test]
