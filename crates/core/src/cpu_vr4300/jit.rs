@@ -115,6 +115,15 @@ struct Compiled {
     bytes: usize,
 }
 
+/// What is known about the code of a block.
+#[derive(Clone, Copy)]
+pub(crate) enum Code {
+    /// Being compiled.
+    Requested,
+    /// Compiled (`None`: it cannot be).
+    Done(Option<JitFn>),
+}
+
 /// Recompiler client, owned by the block engine. Compilation runs on a
 /// background thread so the emulation never waits for it: a block runs in
 /// the block interpreter until its code arrives, which gives identical
@@ -126,8 +135,8 @@ pub(crate) struct Jit {
     gen: u32,
     /// Requests not answered yet.
     pending: usize,
-    /// Compiled code by block address and content.
-    code: HashMap<(u32, Box<[u32]>), Option<JitFn>>,
+    /// Code by block address and content.
+    code: HashMap<(u32, Box<[u32]>), Code>,
     /// Bytes of code generated in this generation.
     code_bytes: usize,
 }
@@ -155,8 +164,8 @@ impl Jit {
         })
     }
 
-    /// Compiled code for a block, if it is known already.
-    pub(crate) fn lookup(&self, addr: u32, words: &[u32]) -> Option<Option<JitFn>> {
+    /// Code of a block, if it has been requested before.
+    pub(crate) fn lookup(&self, addr: u32, words: &[u32]) -> Option<Code> {
         // TODO: Avoid the allocation (hash by borrowed key).
         self.code.get(&(addr, words.into())).copied()
     }
@@ -170,6 +179,7 @@ impl Jit {
         };
         if self.tx.send(r).is_ok() {
             self.pending += 1;
+            self.code.insert((addr, words.into()), Code::Requested);
         }
     }
 
@@ -205,7 +215,7 @@ impl Jit {
             self.pending -= 1;
             self.code_bytes += c.bytes;
             install(c.addr, &c.words, c.f);
-            self.code.insert((c.addr, c.words), c.f);
+            self.code.insert((c.addr, c.words), Code::Done(c.f));
         }
     }
 

@@ -175,7 +175,7 @@ Interpreter optimisations (no accuracy trade-off, n64-systemtest stays 3721/3721
 - **Batched RCP sync**: SI/RSP/AI time is accumulated and flushed every 32 CPU cycles, and always before the CPU touches any register or bus address at 0x0400_0000 or above, so the CPU never sees stale RCP state.
 - **RSP decode cache**: decoded IMEM instructions are cached per word and revalidated against the opcode.
 - **RSP block engine** (`rsp/block.rs`): straight-line runs of RSP code are cached per start PC *and* entry pipeline state, with the pipeline timing (stalls, dual issue, taken-branch penalty) worked out once when the block is built. A block can stop at any issue boundary (time budget, halt, DMA into IMEM) and resume there on the next RCP sync, leaving PC, branch unit and pipeline exactly as the interpreter would.
-- **RSP recompiler** (`rsp/jit.rs`, x86-64 and AArch64 hosts, Cranelift): blocks that run 8 times are compiled to native code. Scalar ALU, branches and DMEM loads/stores are native; COP0, COP2 (vector unit) and LWC2/SWC2 call the interpreter's implementation. Compiled code is cached by block content, so swapped microcode is compiled once. Other hosts (i686) use the block engine.
+- **RSP recompiler** (`rsp/jit.rs`, x86-64 and AArch64 hosts, Cranelift): blocks that run 8 times are compiled to native code on a background thread; until the code is ready the block engine runs them. Scalar ALU, branches and DMEM loads/stores are native; COP0, COP2 (vector unit) and LWC2/SWC2 call the interpreter's implementation. Compiled code is cached by block content, so swapped microcode is compiled once. Other hosts (i686) use the block engine.
   - Verified bit-identical against the interpreter: Donkey Kong 64 (1500 frames) and all 408 krom test ROMs (RDRAM hash after 120 frames).
   - `HEMU_N64_RSP_JIT=0` uses the block engine only, `HEMU_N64_RSP_INTERP=1` the plain interpreter (for comparisons).
 
@@ -204,7 +204,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems/#n64-nintendo-64) for 
 **Main limitations preventing full game compatibility**:
 1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); memory stalls and RDP drawing times are estimates
 2. **Accessories** - only the Controller Pak; no Rumble Pak / Transfer Pak, and only controller 1 has a pak
-3. **Speed** - CPU and RSP recompilers still call the interpreter for FPU, vector unit and multiply/divide; Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 30 fps (the GUI then runs slower than real time but presents every frame)
+3. **Speed** - CPU and RSP recompilers still call the interpreter for FPU, vector unit and multiply/divide; Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 35 fps (the GUI then runs slower than real time but presents every frame)
 
 ## Future Development
 

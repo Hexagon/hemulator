@@ -24,12 +24,12 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **Game & Watch** | ✅ Functional | 79 Nintendo and Elektronika handhelds from MAME ROM sets, `.gw` files, melodies, save states | Only Popeye tested with its real ROM; case artwork | Playing Game & Watch games |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking, save states | Some edge cases | Playing SMS games |
 | **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, GG I/O ports, save states | Some edge cases | Playing Game Gear games |
-| **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
+| **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart, save states; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
 | **C64** | ✅ Functional | Cycle-accurate CPU, VIC-II, SID (6581/8580) and CIAs, checked with the test programs of the VICE project; 1541 disk drive (D64, G64), tapes (TAP, WAV), cartridges incl. freezers and EasyFlash, REU, GeoRAM, keyboard, 2 joysticks, five PAL/NTSC models, save states | C64 ROMs required; second drive, mouse and paddles, some cartridge types; few commercial games tested | Playing C64 software |
-| **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves); picture and sound checked against MAME | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
+| **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves), save states; picture and sound checked against MAME | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
 | **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG on one master clock, compared with BlastEm and Genesis Plus GX on demos incl. Overdrive 1 and 2; pads with 3 and 6 buttons, save RAM on disk, bank switching, NTSC and PAL, save states | Commercial games not yet tested; EEPROM saves, multitap, light guns, Master System mode, Mega-CD and 32X | Playing Mega Drive games and demos |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
-| **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak and cartridge saves, save states; CPU/RSP JIT; n64-systemtest 3721/3721; Donkey Kong 64 intro, menus, opening story and first playable area | Full speed in heavy scenes, game compatibility, Rumble/Transfer Pak | Development/testing |
+| **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), cartridge and Controller Pak saves on disk, save states; CPU/RSP JIT; n64-systemtest 3721/3721; Donkey Kong 64 intro, menus, opening story and first playable area | Full speed in heavy scenes, games other than Donkey Kong 64 not yet tested, Rumble/Transfer Pak | Development/testing |
 | **PS1** | ✅ Functional | MIPS R3000A CPU, GTE and GPU checked with Amidog's and krom's test programs, picture drawn line by line, DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading; about 35 demos run | Few commercial games tested; no multitap, mouse or light guns, XA emphasis, rumble | Games, demos and homebrew |
 | **PC/DOS** | ✅ Functional | 8086–80386 CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, PC speaker tones, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound cards, ATA controller | Running DOS, Windows 3.1, Windows 95, early Linux |
 
@@ -577,7 +577,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 
 **Known Limitations**:
 - **Graphics**: The RDP is low-level and pixel-accurate; remaining gaps are minor (1-cycle LOD fraction, chroma key, unsupported TMEM load combinations). VI output filters (anti-alias, divot, dither, gamma) are not applied.
-- **Speed**: CPU and RSP are recompiled to native code on x86-64 and AArch64 (interpreters elsewhere), and the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 30 fps, so heavy scenes run below full speed
+- **Speed**: CPU and RSP are recompiled to native code on x86-64 and AArch64 (interpreters elsewhere), and the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 35 fps on a slow one (2.1 GHz), so heavy scenes run below full speed
 - **RSP**: Low-level emulation (scalar + vector unit, SP DMA, DPC command interface)
   - Runs game microcode directly; passes the RSP/SP part of n64-systemtest
   - Single-step mode not implemented
@@ -1042,7 +1042,7 @@ Sega Mega Drive / Genesis (1988) — one of the defining 16-bit home consoles.
 (Titan's Overdrive 1 and 2), and sound by its spectrum.
 
 **Known Limitations**:
-- Few commercial games have been tested yet (Street Fighter from tape works)
+- Commercial games have not been tested yet
 - No saves on serial EEPROM, no multitap, light guns or mouse
 - No Master System mode, Mega-CD or 32X
 

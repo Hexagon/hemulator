@@ -43,8 +43,9 @@ enum PiTarget {
 /// one full RDP transfer (128 bytes, about 24 RCP clocks).
 const RDP_MEMORY_WAIT: u32 = 18;
 
-/// CPU cycles between RCP catch-ups when the CPU does no I/O.
-pub const SYNC_BATCH: u32 = 32;
+/// CPU cycles between RCP catch-ups when the CPU does no I/O. An RCP interrupt
+/// can reach the CPU this much late (1.4 us).
+pub const SYNC_BATCH: u32 = 128;
 
 /// State of the [`N64Bus`] in a save state. The cartridge ROM is only
 /// identified, not stored.
