@@ -39,11 +39,15 @@ use crate::ppu::Ppu;
 /// - Split screen IRQ implemented
 /// - ExRAM modes 0-2 implemented
 /// - Advanced features like PCM audio not implemented
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Mmc5 {
-    prg_rom: Vec<u8>,
-    chr_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) prg_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) chr_rom: Vec<u8>,
+    #[serde(with = "emu_core::serde_state::blob")]
     prg_ram: Vec<u8>,
+    #[serde(with = "emu_core::serde_state::big_array")]
     exram: [u8; 1024],
 
     // PRG banking
@@ -118,7 +122,7 @@ impl Mmc5 {
         self.update_chr_banks(ppu);
     }
 
-    fn update_chr_banks(&self, ppu: &mut Ppu) {
+    pub(super) fn update_chr_banks(&self, ppu: &mut Ppu) {
         if ppu.chr.len() < 0x2000 {
             ppu.chr.resize(0x2000, 0);
         }
@@ -137,7 +141,7 @@ impl Mmc5 {
                 let src_start = bank * 0x2000;
                 let src_end = src_start + 0x2000;
                 if src_end <= self.chr_rom.len() {
-                    ppu.chr.copy_from_slice(&self.chr_rom[src_start..src_end]);
+                    ppu.chr[..0x2000].copy_from_slice(&self.chr_rom[src_start..src_end]);
                 }
             }
             1 => {

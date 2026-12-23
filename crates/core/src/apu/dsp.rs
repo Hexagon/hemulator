@@ -156,7 +156,7 @@ const GAUSSIAN_TABLE: [i16; 512] = [
     0x518, 0x518, 0x518, 0x519, 0x519,
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum EnvMode {
     Release,
     Attack,
@@ -165,7 +165,7 @@ enum EnvMode {
 }
 
 /// One of the eight DSP voices.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Voice {
     /// Decoded samples, doubled in size so 4-point reads never need to wrap.
     /// Values are stored the way the hardware keeps them: 15-bit samples
@@ -224,8 +224,10 @@ fn read_le16(ram: &[u8; 0x10000], addr: u16) -> u16 {
 /// the hardware does at that point (voice steps 1-9 staggered across the
 /// eight voices, echo steps 22-30 and global steps 27-30). This makes the
 /// exact moment a register write takes effect match the hardware.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Dsp {
     /// The 128 DSP registers as seen by the SPC700.
+    #[serde(with = "crate::serde_state::big_array")]
     regs: [u8; 128],
     voices: [Voice; 8],
     /// Clock within the current sample (0-31).

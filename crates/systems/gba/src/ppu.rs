@@ -241,6 +241,7 @@ impl LayerPixel {
 ///
 /// Renders the screen scanline-by-scanline using data from VRAM, palette RAM,
 /// OAM, and I/O registers provided by the memory bus.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Ppu {
     /// The current frame buffer
     frame: Frame,
@@ -254,11 +255,29 @@ pub struct Ppu {
 
     /// Scanline buffers for compositing
     /// Each BG layer's pixel output for current scanline
+    #[serde(skip, default = "transparent_lines")]
     bg_lines: [[LayerPixel; SCREEN_WIDTH]; 4],
     /// OBJ layer pixel output for current scanline
+    #[serde(skip, default = "transparent_line")]
     obj_line: [LayerPixel; SCREEN_WIDTH],
     /// OBJ window mask for current scanline (true = inside OBJ window)
+    #[serde(skip, default = "empty_window")]
     obj_window: [bool; SCREEN_WIDTH],
+}
+
+// The scanline buffers are filled anew on every line, so they are left out of
+// save states and start like this.
+
+fn transparent_line() -> [LayerPixel; SCREEN_WIDTH] {
+    [LayerPixel::transparent(); SCREEN_WIDTH]
+}
+
+fn transparent_lines() -> [[LayerPixel; SCREEN_WIDTH]; 4] {
+    [transparent_line(); 4]
+}
+
+fn empty_window() -> [bool; SCREEN_WIDTH] {
+    [false; SCREEN_WIDTH]
 }
 
 impl std::fmt::Debug for Ppu {
@@ -284,10 +303,17 @@ impl Ppu {
             bg2_ref_y: 0,
             bg3_ref_x: 0,
             bg3_ref_y: 0,
-            bg_lines: [[LayerPixel::transparent(); SCREEN_WIDTH]; 4],
-            obj_line: [LayerPixel::transparent(); SCREEN_WIDTH],
-            obj_window: [false; SCREEN_WIDTH],
+            bg_lines: transparent_lines(),
+            obj_line: transparent_line(),
+            obj_window: empty_window(),
         }
+    }
+
+    /// Whether the picture read from a save state has the right size.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.frame.pixels.len() == SCREEN_WIDTH * SCREEN_HEIGHT
+            && self.frame.width == SCREEN_WIDTH as u32
+            && self.frame.height == SCREEN_HEIGHT as u32
     }
 
     /// Reset PPU state

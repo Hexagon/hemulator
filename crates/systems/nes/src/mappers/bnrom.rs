@@ -23,9 +23,10 @@ use emu_core::apu::TimingMode;
 /// focuses on BNROM (NES 2.0 submapper 2), the more common variant.
 ///
 /// Used in games like Deadly Towers, some homebrew titles
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Bnrom {
-    prg_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) prg_rom: Vec<u8>,
     bank_select: u8,
 }
 

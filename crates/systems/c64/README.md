@@ -5,7 +5,7 @@ in step with the clock cycle.
 
 ## Current Status
 
-✅ Functional: every part of the machine works, but no commercial games have been tested yet. It needs the
+✅ Functional: every part of the machine works, but few commercial games have been tested. It needs the
 KERNAL, BASIC and character ROMs, and for disks the ROM of the 1541. None of them are included.
 
 Verified with the automatic test programs of the VICE project

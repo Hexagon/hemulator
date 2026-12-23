@@ -17,7 +17,9 @@ nav_order: 1
    - `.nes` for NES
    - `.smc`/`.sfc` for SNES
    - `.z64`/`.n64`/`.v64` for N64
-   - `.sms` for Sega Master System
+   - `.sms` for Sega Master System and `.gg` for Game Gear
+   - `.md`/`.gen`/`.smd` for Mega Drive
+   - `.d64`/`.g64`/`.t64`/`.tap`/`.prg`/`.crt` for C64 (needs the C64 ROMs)
    - `.a26`/`.bin` for Atari 2600
    - `.a52`/`.car` for Atari 5200
    - `.gb`/`.gbc` for Game Boy and `.gba` for Game Boy Advance

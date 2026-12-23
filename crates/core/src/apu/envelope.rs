@@ -6,7 +6,7 @@
 ///
 /// Provides automatic volume control with decay from 15 to 0.
 /// Can also be used for constant volume mode.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Envelope {
     /// Start flag (set when a note is triggered)
     start_flag: bool,

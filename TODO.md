@@ -1,7 +1,7 @@
 # TODO
 
 ## Game Boy
-- [ ] **Commercial games**: the rewritten core has only been checked with test ROMs, random programs and against Gambatte. — `crates/systems/gb/`
+- [ ] **Commercial games**: the rewritten core has been checked with test ROMs, random programs and against Gambatte, but Tomb Raider (Game Boy Color) is the only commercial game compared so far. — `crates/systems/gb/`
 - [ ] **Link cable**: the serial port behaves as if nothing is connected; connect two instances. The infrared port could use the same connection. — `crates/systems/gb/src/serial.rs`
 - [ ] **MBC6 and TAMA5**: controllers of a few Japanese games. — `crates/systems/gb/src/cartridge/mod.rs`
 - [ ] **Rumble**: `GbSystem::is_rumbling()` is not sent to the gamepad. — `crates/frontend/gui/src/main.rs`
@@ -15,11 +15,11 @@
 - [ ] **VR4300 timing/cycle tests**: n64-systemtest `timing`/`cycle`/`cop0hazard` builds fail 9 tests (COP0 Random decrement per instruction, branch-in-delay-slot cycle behaviour, CTC1 exception timing). — `crates/core/src/cpu_vr4300/`
 - [ ] **RSP recompiler: vector unit**: COP2 computational instructions and LWC2/SWC2 still call the interpreter's vector unit from compiled code (the multiply instructions are branchless and vectorized; ~10 % of the emulation thread left). Compiling them to Cranelift SIMD (i16x8) is the remaining step. — `crates/systems/n64/src/rsp/jit.rs`, `crates/systems/n64/src/rsp/vu.rs`
 - [ ] **VR4300 recompiler: remaining instructions**: the block engine and Cranelift recompiler (`block.rs`, `jit.rs`) compile integer ALU, branches and cached loads/stores; COP1 (FPU), multiply/divide, LWC1/SWC1 and unaligned loads/stores (LWL/LWR...) still call the interpreter. Registers live in memory (no register allocation across instructions) to keep compile time low. — `crates/core/src/cpu_vr4300/`
-- [ ] **Below full speed in heavy 3D scenes**: Donkey Kong 64's level demos (frames 1200-4200 after skipping the intro) run at about 30 fps headless on a 4-core host with both recompilers and the threaded RDP. Profile that part, not only the intro. — `crates/systems/n64/`
+- [ ] **Below full speed in heavy 3D scenes**: Donkey Kong 64's level demos (frames 1200-4200 after skipping the intro) run at about 35 fps headless on a slow 4-core cloud VM (2.1 GHz) with both recompilers and the threaded RDP. Of each frame the CPU takes about half and the RSP a third. Profile that part, not only the intro (`N64_STATE_IN` of `n64_headless` starts there). — `crates/systems/n64/`
 - [ ] **RSP single-step**: SP_STATUS single-step bit is stored but not executed. — `crates/systems/n64/src/rsp/mod.rs`
 
 ### Medium
-- [ ] **PI BSD domain timing**: PI DMA/IO busy durations follow ares (RCP clocks); per-domain latency/pulse/page/release timing from BSD registers is stored but not used. — `crates/systems/n64/src/pi.rs`
+- [ ] **PI BSD domain timing**: PI DMA/IO busy durations follow ares (RCP clocks); per-domain latency/pulse/page/release timing from BSD registers is stored but not used. Reads with timings too fast for a ROM (latency and pulse width 2) also succeed; the MGC 2011 demo expects them to fail and otherwise writes "FAIL". — `crates/systems/n64/src/pi.rs`
 - [ ] **RDP 1-cycle LOD_FRAC**: in 1-cycle mode the combiner's LOD_FRAC is computed with the 2-cycle LOD path (parallel-rdp leaves it undefined; krom captures show it is computed). Hardware value for non-trivial LODs unverified. — `crates/systems/n64/src/rdp/raster.rs`
 - [ ] **RDP unsupported TMEM loads**: LOAD_* with mismatched texture-image/tile sizes, 4bpp images or non-RGBA 32-bit tiles are ignored (hardware produces garbage). — `crates/systems/n64/src/rdp/texture.rs`
 - [ ] **RDP chroma key**: SET_KEY_R/GB are stored but the key test is not applied in the blender. — `crates/systems/n64/src/rdp/raster.rs`
@@ -49,9 +49,6 @@
 ### High
 - [ ] **Affine ref point writes via DMA**: Verify HBlank DMA correctly updates PPU affine reference points for Mode 7 games (F-Zero, Mario Kart)
 - [ ] **Medal of Honor white screen**: HBlank polling loop — verify HBlank timing fix resolves the issue
-
-### Medium
-- [ ] **Complete save states**: DMA, timer and APU state are not saved or restored — `crates/systems/gba/src/lib.rs`
 
 ## PS1
 

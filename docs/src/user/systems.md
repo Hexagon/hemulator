@@ -8,7 +8,7 @@ nav_order: 5
 
 # Supported Systems
 
-This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; Game Boy Color, GBA, SNES, ColecoVision, C64, Mega Drive, PS1, Game & Watch and PC/DOS are functional. The N64 is in development.
+This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; Game Boy Color, GBA, SNES, ColecoVision, C64, Mega Drive, N64, PS1, Game & Watch and PC/DOS are functional.
 
 *Status last reviewed: December 23, 2026.*
 
@@ -19,17 +19,17 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47), all common cartridge types, analog sticks, keypads, 4 players, save states; no BIOS needed; 69 commercial games checked | Trackball | Playing Atari 5200 games |
 | **CHIP-8** | ✅ Fully Working | Complete CHIP-8/Super-CHIP/XO-CHIP | - | Playing CHIP-8 programs |
 | **Game Boy** | ✅ Fully Working | Cycle-accurate CPU, PPU and APU (Mooneye and blargg tests for this model pass); MBC1/2/3/5/7, MMM01, HuC1, HuC3, camera cartridge; saves and clock on disk, save states | Link cable, MBC6, TAMA5, Super Game Boy | Playing GB games |
-| **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA, colour palettes for games of both kinds; picture compared dot by dot with Gambatte | Commercial games not yet tested; link cable, infrared port | Playing GBC games |
-| **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), sound, DMA, timers, sprites, blending | Save states, link cable | Most games playable |
+| **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA, colour palettes for games of both kinds; picture compared dot by dot with Gambatte | Few commercial games tested; link cable, infrared port | Playing GBC games |
+| **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), sound, DMA, timers, sprites, blending, save states | Link cable | Most games playable |
 | **Game & Watch** | ✅ Functional | 79 Nintendo and Elektronika handhelds from MAME ROM sets, `.gw` files, melodies, save states | Only Popeye tested with its real ROM; case artwork | Playing Game & Watch games |
-| **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking | Some edge cases | Playing SMS games |
-| **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, GG I/O ports | Some edge cases | Playing Game Gear games |
-| **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
+| **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking, save states | Some edge cases | Playing SMS games |
+| **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, GG I/O ports, save states | Some edge cases | Playing Game Gear games |
+| **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart, save states; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
 | **C64** | ✅ Functional | Cycle-accurate CPU, VIC-II, SID (6581/8580) and CIAs, checked with the test programs of the VICE project; 1541 disk drive (D64, G64), tapes (TAP, WAV), cartridges incl. freezers and EasyFlash, REU, GeoRAM, keyboard, 2 joysticks, five PAL/NTSC models, save states | C64 ROMs required; second drive, mouse and paddles, some cartridge types; few commercial games tested | Playing C64 software |
-| **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves); picture and sound checked against MAME | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
+| **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves), save states; picture and sound checked against MAME | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
 | **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG on one master clock, compared with BlastEm and Genesis Plus GX on demos incl. Overdrive 1 and 2; pads with 3 and 6 buttons, save RAM on disk, bank switching, NTSC and PAL, save states | Commercial games not yet tested; EEPROM saves, multitap, light guns, Master System mode, Mega-CD and 32X | Playing Mega Drive games and demos |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
-| **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; CPU/RSP JIT; n64-systemtest 3721/3721; Donkey Kong 64 intro, menus, opening story and first playable area | Save states, cartridge saves on disk, full speed in heavy scenes, game compatibility, Rumble/Transfer Pak | Development/testing |
+| **N64** | ✅ Functional | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), cartridge and Controller Pak saves on disk, save states; CPU/RSP JIT; n64-systemtest 3721/3721; Donkey Kong 64 plays from boot into the first playable area, 31 of 32 homebrew demos run | Full speed in heavy scenes on slower computers, few commercial games tested, VI filters, Rumble/Transfer Pak | Trying your games, homebrew and demos |
 | **PS1** | ✅ Functional | MIPS R3000A CPU, GTE and GPU checked with Amidog's and krom's test programs, picture drawn line by line, DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading; about 35 demos run | Few commercial games tested; no multitap, mouse or light guns, XA emphasis, rumble | Games, demos and homebrew |
 | **PC/DOS** | ✅ Functional | 8086–80386 CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, PC speaker tones, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound cards, ATA controller | Running DOS, Windows 3.1, Windows 95, early Linux |
 
@@ -131,7 +131,7 @@ The emulator supports the following NES mappers:
 - 16-key hexadecimal keypad
 - Sound and delay timers (60Hz)
 - 16-level stack for subroutines
-- Save states with mode and resolution preservation (State → Save State menu)
+- Save states of the whole machine, display included (State → Save State menu)
 - Runs at ~700 instructions per second (original CHIP-8 speed)
 
 **Keyboard Layout**: The 16-key CHIP-8 hex keypad is mapped to QWERTY:
@@ -208,7 +208,7 @@ For more technical information, see [crates/systems/chip8/README.md](https://git
 <a id="game-boy--game-boy-color"></a>
 
 **Status**: Game Boy ✅ Fully Working, Game Boy Color ✅ Functional  
-**Checked with**: the Mooneye and blargg test ROMs, and picture and sound compared with the emulator Gambatte. This version has not yet been tried with commercial games.
+**Checked with**: the Mooneye and blargg test ROMs, and picture and sound compared with the emulator Gambatte. Few commercial games have been tried: 9,400 frames of Tomb Raider (Game Boy Color), from the start into the first level, match Gambatte except for two while the display is off.
 
 **ROM Format**: GB/GBC (.gb, .gbc files) - automatically detected
 
@@ -282,7 +282,6 @@ For more technical information, see [crates/systems/chip8/README.md](https://git
   - Hardware priority ordering (DMA0 highest)
 
 **Known Limitations**:
-- **Save States**: Not supported
 - **Serial**: Link cable / serial not implemented
 
 For detailed technical information, see [crates/systems/gba/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/gba/README.md).
@@ -331,7 +330,6 @@ For detailed technical information, see [crates/systems/gba/README.md](https://g
 
 **Known Limitations**:
 - **Timing Model**: Frame-based rendering (not cycle-accurate) - suitable for most games
-- **Save States**: Not available yet
 - **Special Peripherals**: Light Phaser and paddle controllers not supported
 
 **Controls**: SMS controller mapped to same keyboard layout as NES:
@@ -403,7 +401,6 @@ For detailed technical information, see [crates/systems/gba/README.md](https://g
 
 **Known Limitations**:
 - **BIOS Required**: Must provide 8 KB BIOS ROM separately (not included)
-- **Save States**: Not available yet
 - **Player 2 keypad**: Not mapped in the frontend yet (Player 2 joystick and fire buttons work)
 - **Timing Model**: Frame-based rendering (not cycle-accurate) - suitable for most games
 - **No Expansion Modules**: Super Game Module and other expansions not supported
@@ -554,8 +551,8 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 
 <a id="n64-nintendo-64"></a>
 
-**Status**: 🚧 In Development (CPU, RSP and RDP low-level emulated; Donkey Kong 64 starts a new game with working controls, playing through a level not yet verified)  
-**Coverage**: Passes n64-systemtest completely (3721/3721). Donkey Kong 64 plays its intro with picture and sound, runs its 3D level demos and responds to the controller: Start skips the intro, and the title screen leads to the main menu, file select and a new game, whose opening story leads to the first playable area. No other commercial game has been tested
+**Status**: ✅ Functional (playable; few commercial games tested, heavy 3D scenes need a fast computer)  
+**Coverage**: Passes n64-systemtest completely (3721/3721). Donkey Kong 64 plays from boot through the menus and the complete opening story into the first playable area, where walking, jumping, leaving the house and dialogues work; a whole level has not been played yet. Of 32 homebrew demos and intros, 31 run. Three of them have a wrong checksum in the file and start only when it is corrected, as on a real console; the remaining one reports "FAIL" because it checks for emulators (it reads the ROM faster than a real cartridge can answer)
 
 **ROM Format**: Z64/N64/V64 (.z64, .n64, .v64 files) - automatically detected with byte-order conversion
 
@@ -580,7 +577,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 
 **Known Limitations**:
 - **Graphics**: The RDP is low-level and pixel-accurate; remaining gaps are minor (1-cycle LOD fraction, chroma key, unsupported TMEM load combinations). VI output filters (anti-alias, divot, dither, gamma) are not applied.
-- **Speed**: CPU and RSP are recompiled to native code on x86-64 and AArch64 (interpreters elsewhere), and the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 30 fps, so heavy scenes run below full speed
+- **Speed**: CPU and RSP are recompiled to native code on x86-64 and AArch64 (interpreters elsewhere), and the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 35 fps on a slow one (2.1 GHz), so heavy scenes run below full speed
 - **RSP**: Low-level emulation (scalar + vector unit, SP DMA, DPC command interface)
   - Runs game microcode directly; passes the RSP/SP part of n64-systemtest
   - Single-step mode not implemented
@@ -1045,7 +1042,7 @@ Sega Mega Drive / Genesis (1988) — one of the defining 16-bit home consoles.
 (Titan's Overdrive 1 and 2), and sound by its spectrum.
 
 **Known Limitations**:
-- Few commercial games have been tested yet (Street Fighter from tape works)
+- Commercial games have not been tested yet
 - No saves on serial EEPROM, no multitap, light guns or mouse
 - No Master System mode, Mega-CD or 32X
 

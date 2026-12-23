@@ -87,6 +87,11 @@ pub struct Cartridge {
     id: RomId,
 }
 
+/// Whether `data` starts like an N64 ROM image, in any byte order.
+pub fn is_n64_rom(data: &[u8]) -> bool {
+    Cartridge::byte_order(data).is_some()
+}
+
 impl Cartridge {
     pub fn load(data: &[u8]) -> Result<Self, N64Error> {
         if data.len() < 0x1000 {
@@ -109,20 +114,25 @@ impl Cartridge {
         Ok(Self { rom, id })
     }
 
+    /// Byte order of a ROM image, from its first word. The word sets up the
+    /// ROM's bus timing (0x80371240 for nearly every cartridge); its last
+    /// byte, the latency, may differ.
+    fn byte_order(data: &[u8]) -> Option<ByteOrder> {
+        match data.get(..4)? {
+            [0x80, 0x37, 0x12, _] => Some(ByteOrder::BigEndian), // .z64
+            [_, 0x12, 0x37, 0x80] => Some(ByteOrder::LittleEndian), // .n64
+            [0x37, 0x80, _, 0x12] => Some(ByteOrder::MiddleEndian), // .v64
+            _ => None,
+        }
+    }
+
     fn detect_byte_order(data: &[u8]) -> Result<ByteOrder, N64Error> {
         if data.len() < 4 {
             return Err(N64Error::InvalidRom("ROM too small".to_string()));
         }
-
-        // Check first 4 bytes for magic value
-        match &data[0..4] {
-            [0x80, 0x37, 0x12, 0x40] => Ok(ByteOrder::BigEndian), // .z64
-            [0x40, 0x12, 0x37, 0x80] => Ok(ByteOrder::LittleEndian), // .n64
-            [0x37, 0x80, 0x40, 0x12] => Ok(ByteOrder::MiddleEndian), // .v64
-            _ => Err(N64Error::InvalidRom(
-                "Unrecognized N64 ROM format (bad magic)".to_string(),
-            )),
-        }
+        Self::byte_order(data).ok_or_else(|| {
+            N64Error::InvalidRom("Unrecognized N64 ROM format (bad magic)".to_string())
+        })
     }
 
     fn convert_little_endian(data: &[u8]) -> Vec<u8> {
@@ -271,6 +281,24 @@ mod tests {
         let cart = Cartridge::load(&data).unwrap();
         // Should be converted to big-endian
         assert_eq!(cart.rom[0..4], N64_ROM_MAGIC);
+    }
+
+    /// A homebrew ROM with another bus latency in its first word.
+    #[test]
+    fn test_other_latency() {
+        for first in [
+            [0x80, 0x37, 0x12, 0x41],
+            [0x41, 0x12, 0x37, 0x80],
+            [0x37, 0x80, 0x41, 0x12],
+        ] {
+            let mut data = vec![0; 0x1000];
+            data[0..4].copy_from_slice(&first);
+            assert!(is_n64_rom(&data));
+            let cart = Cartridge::load(&data).unwrap();
+            assert_eq!(cart.rom[0..4], [0x80, 0x37, 0x12, 0x41]);
+        }
+        assert!(!is_n64_rom(&[0x80, 0x37, 0x13, 0x40]));
+        assert!(!is_n64_rom(&[0x80]));
     }
 
     #[test]

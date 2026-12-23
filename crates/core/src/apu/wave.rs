@@ -10,7 +10,7 @@
 /// - Timer-based frequency control
 /// - Volume shift control (0%, 25%, 50%, 100%)
 /// - No envelope generator (fixed volume)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WaveChannel {
     /// Wave RAM: 32 samples, each 4 bits (0-15)
     pub wave_ram: [u8; 32],

@@ -7,10 +7,20 @@
 
 use emu_core::logging::{LogCategory, LogConfig, LogLevel};
 use emu_core::System;
+use std::sync::{Mutex, MutexGuard};
+
+/// `LogConfig` is shared by the whole process and tests run in parallel: each test holds this while it uses it.
+static LOG_CONFIG: Mutex<()> = Mutex::new(());
+
+fn lock_log_config() -> MutexGuard<'static, ()> {
+    // A failed test poisons the lock; the others can still run.
+    LOG_CONFIG.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[test]
 fn test_logging_n64_rdp_unknown_command() {
     // Enable logging for this test
+    let _guard = lock_log_config();
     let config = LogConfig::global();
     config.set_level(LogCategory::Stubs, LogLevel::Warn);
 
@@ -36,6 +46,7 @@ fn test_logging_n64_rdp_unknown_command() {
 #[test]
 fn test_logging_snes_ppu_unhandled_register() {
     // Enable logging for this test
+    let _guard = lock_log_config();
     let config = LogConfig::global();
     config.set_level(LogCategory::PPU, LogLevel::Debug);
 
@@ -56,6 +67,7 @@ fn test_logging_snes_ppu_unhandled_register() {
 #[test]
 fn test_logging_snes_bus_stubbed_register() {
     // Enable logging for this test
+    let _guard = lock_log_config();
     let config = LogConfig::global();
     config.set_level(LogCategory::Bus, LogLevel::Debug);
 
@@ -76,6 +88,7 @@ fn test_logging_snes_bus_stubbed_register() {
 #[test]
 fn test_logging_gb_mbc3_rtc_operations() {
     // Enable logging for this test
+    let _guard = lock_log_config();
     let config = LogConfig::global();
     config.set_level(LogCategory::Stubs, LogLevel::Debug);
     config.set_level(LogCategory::Bus, LogLevel::Debug);
@@ -112,6 +125,7 @@ fn test_logging_gb_mbc3_rtc_operations() {
 #[test]
 fn test_logging_configuration() {
     // Test that logging can be configured per-category
+    let _guard = lock_log_config();
     let config = LogConfig::global();
 
     // Reset to clean state

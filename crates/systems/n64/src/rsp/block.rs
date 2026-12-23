@@ -95,6 +95,7 @@ pub(super) struct DelayEnd {
     pub(super) end: [Pipeline; 3],
 }
 
+#[derive(Clone)]
 pub(super) struct Block {
     pub(super) key: EntryKey,
     pub(super) start_pc: u32,
@@ -122,6 +123,9 @@ pub(super) struct Block {
     pub(super) entry_in_delay: bool,
     /// Runs from the start, until the recompiler was asked.
     runs: u32,
+    /// Its code is being compiled; ask again once `BlockCache::arrivals`
+    /// differs from this.
+    waiting: Option<u32>,
     /// Native code, once compiled.
     native: Option<JitFn>,
 }
@@ -130,6 +134,8 @@ pub(super) struct Block {
 pub(super) struct BlockCache {
     slots: Vec<Vec<Block>>,
     pub(super) resume: Option<Resume>,
+    /// Counts deliveries of compiled code.
+    arrivals: u32,
 }
 
 impl BlockCache {
@@ -137,6 +143,7 @@ impl BlockCache {
         Self {
             slots: (0..1024).map(|_| Vec::new()).collect(),
             resume: None,
+            arrivals: 0,
         }
     }
 
@@ -198,13 +205,8 @@ impl Rsp {
             match idx {
                 Some(i) => {
                     let b = &mut slot[i];
-                    if b.native.is_none() && b.runs < JIT_THRESHOLD {
-                        b.runs += 1;
-                        if b.runs == JIT_THRESHOLD && jit::supported(b) {
-                            if let Some(j) = &mut self.jit {
-                                b.native = j.get(b);
-                            }
-                        }
+                    if b.native.is_none() {
+                        self.request_native(b);
                     }
                     let b = &slot[i];
                     let native = b.native.is_some() && self.pc & 3 == 0;
@@ -229,6 +231,27 @@ impl Rsp {
                 }
             }
             self.blocks.slots[slot_idx] = slot;
+        }
+    }
+
+    /// Have a block that is run often compiled, and pick up its code.
+    fn request_native(&mut self, b: &mut Block) {
+        let Some(jit) = &mut self.jit else {
+            return;
+        };
+        if jit.collect() {
+            self.blocks.arrivals = self.blocks.arrivals.wrapping_add(1);
+        }
+        let ask = if b.runs < JIT_THRESHOLD {
+            b.runs += 1;
+            b.runs == JIT_THRESHOLD && jit::supported(b)
+        } else {
+            b.waiting.is_some_and(|a| a != self.blocks.arrivals)
+        };
+        if ask {
+            let code = jit.get(b);
+            b.native = code.flatten();
+            b.waiting = code.is_none().then_some(self.blocks.arrivals);
         }
     }
 
@@ -351,6 +374,7 @@ impl Rsp {
             delay_end,
             entry_in_delay,
             runs: 0,
+            waiting: None,
             native: None,
         })
     }

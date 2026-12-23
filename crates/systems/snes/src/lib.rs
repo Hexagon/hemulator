@@ -32,6 +32,7 @@ mod cpu;
 mod debugger;
 mod ppu;
 pub mod ppu_renderer;
+mod save_state;
 
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
@@ -728,39 +729,11 @@ impl System for SnesSystem {
     }
 
     fn save_state(&self) -> serde_json::Value {
-        serde_json::json!({
-            "version": 1,
-            "cpu": {
-                "c": self.cpu.cpu.c,
-                "x": self.cpu.cpu.x,
-                "y": self.cpu.cpu.y,
-                "s": self.cpu.cpu.s,
-                "d": self.cpu.cpu.d,
-                "dbr": self.cpu.cpu.dbr,
-                "pbr": self.cpu.cpu.pbr,
-                "pc": self.cpu.cpu.pc,
-                "status": self.cpu.cpu.status,
-                "emulation": self.cpu.cpu.emulation,
-                "cycles": self.cpu.cpu.cycles,
-            }
-        })
+        save_state::save(self).unwrap_or_default()
     }
 
     fn load_state(&mut self, v: &serde_json::Value) -> Result<(), serde_json::Error> {
-        if let Some(cpu_state) = v.get("cpu") {
-            self.cpu.cpu.c = cpu_state["c"].as_u64().unwrap_or(0) as u16;
-            self.cpu.cpu.x = cpu_state["x"].as_u64().unwrap_or(0) as u16;
-            self.cpu.cpu.y = cpu_state["y"].as_u64().unwrap_or(0) as u16;
-            self.cpu.cpu.s = cpu_state["s"].as_u64().unwrap_or(0) as u16;
-            self.cpu.cpu.d = cpu_state["d"].as_u64().unwrap_or(0) as u16;
-            self.cpu.cpu.dbr = cpu_state["dbr"].as_u64().unwrap_or(0) as u8;
-            self.cpu.cpu.pbr = cpu_state["pbr"].as_u64().unwrap_or(0) as u8;
-            self.cpu.cpu.pc = cpu_state["pc"].as_u64().unwrap_or(0) as u16;
-            self.cpu.cpu.status = cpu_state["status"].as_u64().unwrap_or(0) as u8;
-            self.cpu.cpu.emulation = cpu_state["emulation"].as_bool().unwrap_or(true);
-            self.cpu.cpu.cycles = cpu_state["cycles"].as_u64().unwrap_or(0);
-        }
-        Ok(())
+        save_state::load(self, v)
     }
 
     fn supports_save_states(&self) -> bool {

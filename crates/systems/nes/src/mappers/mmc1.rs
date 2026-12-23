@@ -4,10 +4,12 @@ use crate::ppu::Ppu;
 use emu_core::apu::TimingMode;
 
 /// MMC1 (Mapper 1/SxROM) - Switchable PRG and CHR banks with configurable mirroring
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Mmc1 {
-    prg_rom: Vec<u8>,
-    chr_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) prg_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) chr_rom: Vec<u8>,
     shift_reg: u8,
     write_count: u8,
     control: u8,
@@ -94,7 +96,7 @@ impl Mmc1 {
         self.update_chr_mapping(ppu);
     }
 
-    fn update_chr_mapping(&self, ppu: &mut Ppu) {
+    pub(super) fn update_chr_mapping(&self, ppu: &mut Ppu) {
         if ppu.chr.len() < 0x2000 {
             ppu.chr.resize(0x2000, 0);
         }

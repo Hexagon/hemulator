@@ -79,12 +79,9 @@ CHIP-8 is an interpreted programming language designed for 8-bit microcomputers 
 
 ### Save States
 
-Full save state support implemented:
-- CPU registers and state
-- All RAM (4KB)
-- Stack state
-- Timer values
-- Base64 encoding for memory in JSON
+A state holds the whole machine: registers, memory, stack, timers, both display
+planes, mode, flag registers, XO-CHIP sound and a pending wait for a key. The
+program goes on identically after loading.
 
 ### Input Mapping
 

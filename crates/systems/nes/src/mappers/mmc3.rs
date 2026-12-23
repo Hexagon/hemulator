@@ -39,10 +39,12 @@ use emu_core::apu::TimingMode;
 ///   * Submapper 3+: MC-ACC (treated as MMC3C)
 /// - Respects 4-screen VRAM from cartridge header, ignoring $A000 when present
 /// - This covers F1 Sensation (mapper-controlled H/V) and Rad Racer 2 (4-screen VRAM)
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Mmc3 {
-    prg_rom: Vec<u8>,
-    chr_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) prg_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) chr_rom: Vec<u8>,
     bank_select: u8,
     bank_regs: [u8; 8],
     prg_banks: [usize; 4], // four 8KB banks mapped to $8000/$A000/$C000/$E000
@@ -178,7 +180,7 @@ impl Mmc3 {
         self.update_chr_mapping(ppu);
     }
 
-    fn update_chr_mapping(&self, ppu: &mut Ppu) {
+    pub(super) fn update_chr_mapping(&self, ppu: &mut Ppu) {
         if ppu.chr.len() < 0x2000 {
             ppu.chr.resize(0x2000, 0);
         }

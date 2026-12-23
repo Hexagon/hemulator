@@ -21,6 +21,10 @@
 //! context and the block engine sets PC, branch unit and pipeline state from
 //! them when the function returns.
 //!
+//! Compilation runs on a background thread, so the emulation never waits for
+//! it: a block runs in the block interpreter until its code arrives, with the
+//! same results.
+//!
 //! Compiled code is cached by block content (start PC, entry pipeline state
 //! and the instruction words), so microcode that is swapped in and out of
 //! IMEM is compiled once.
@@ -36,6 +40,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
 use std::collections::HashMap;
 use std::mem::offset_of;
+use std::sync::mpsc::{channel, Receiver, Sender};
 
 /// Compiled block entry point.
 pub(super) type JitFn = unsafe extern "C" fn(*mut JitCtx, u32) -> u32;
@@ -145,31 +150,129 @@ struct CodeKey {
     words: Vec<u32>,
 }
 
+impl CodeKey {
+    fn of(b: &Block) -> Self {
+        Self {
+            start_pc: b.start_pc,
+            entry: b.key.0,
+            words: b.words.clone(),
+        }
+    }
+}
+
+/// Result from the compiler thread.
+struct Compiled {
+    key: CodeKey,
+    f: Option<JitFn>,
+}
+
+/// Recompiler client, owned by the RSP.
 pub(super) struct Jit {
+    tx: Sender<Box<Block>>,
+    rx: Receiver<Compiled>,
+    /// Requests not answered yet.
+    pending: usize,
+    /// Compiled code by content (outer `None`: requested).
+    cache: HashMap<CodeKey, Option<Option<JitFn>>>,
+}
+
+impl Jit {
+    /// Start the recompiler, or `None` when the host is not supported.
+    pub(super) fn new() -> Option<Self> {
+        // Check the host before starting a thread for it.
+        Compiler::new()?;
+        let (tx, requests) = channel();
+        let (done, rx) = channel();
+        std::thread::Builder::new()
+            .name("rsp-jit".into())
+            .spawn(move || compiler_thread(requests, done))
+            .ok()?;
+        Some(Self {
+            tx,
+            rx,
+            pending: 0,
+            cache: HashMap::new(),
+        })
+    }
+
+    /// Collect finished code. Returns true when there was any.
+    #[inline]
+    pub(super) fn collect(&mut self) -> bool {
+        self.pending != 0 && self.collect_pending()
+    }
+
+    fn collect_pending(&mut self) -> bool {
+        let before = self.pending;
+        while let Ok(c) = self.rx.try_recv() {
+            self.pending -= 1;
+            self.cache.insert(c.key, Some(c.f));
+        }
+        self.pending != before
+    }
+
+    /// Native code for `b`: `Some(None)` when it cannot be compiled, `None`
+    /// while it is being compiled (which the first call asks for).
+    pub(super) fn get(&mut self, b: &Block) -> Option<Option<JitFn>> {
+        let key = CodeKey::of(b);
+        if let Some(f) = self.cache.get(&key) {
+            return *f;
+        }
+        if self.tx.send(Box::new(b.clone())).is_err() {
+            return Some(None);
+        }
+        self.pending += 1;
+        // Tests run native code from the first chance on.
+        if cfg!(test) {
+            let c = self.rx.recv().ok()?;
+            self.pending -= 1;
+            self.cache.insert(c.key, Some(c.f));
+            return Some(c.f);
+        }
+        self.cache.insert(key, None);
+        None
+    }
+}
+
+/// Compiles requests until the client goes away.
+fn compiler_thread(rx: Receiver<Box<Block>>, tx: Sender<Compiled>) {
+    let Some(mut c) = Compiler::new() else {
+        return;
+    };
+    while let Ok(b) = rx.recv() {
+        let f = c.compile(&b);
+        let key = CodeKey::of(&b);
+        if tx.send(Compiled { key, f }).is_err() {
+            return;
+        }
+    }
+}
+
+/// Cranelift module and codegen state (compiler thread only).
+struct Compiler {
     module: Option<JITModule>,
     fctx: FunctionBuilderContext,
     helpers: [FuncId; 5],
-    cache: HashMap<CodeKey, Option<JitFn>>,
 }
 
-impl Drop for Jit {
+impl Drop for Compiler {
     fn drop(&mut self) {
         if let Some(m) = self.module.take() {
-            // SAFETY: the owning `Rsp` is being dropped; no compiled
+            // SAFETY: the owning `Rsp` is being dropped or gone; no compiled
             // function can be called any more.
             unsafe { m.free_memory() };
         }
     }
 }
 
-impl Jit {
+impl Compiler {
     /// Create the recompiler for the host, or `None` when the host is not
     /// supported.
-    pub(super) fn new() -> Option<Self> {
+    fn new() -> Option<Self> {
         let mut flags = settings::builder();
         flags.set("opt_level", "speed").ok()?;
         flags.set("use_colocated_libcalls", "false").ok()?;
         flags.set("is_pic", "false").ok()?;
+        flags.set("enable_verifier", "false").ok()?;
         let isa = cranelift_native::builder()
             .ok()?
             .finish(settings::Flags::new(flags))
@@ -208,24 +311,7 @@ impl Jit {
             module: Some(module),
             fctx: FunctionBuilderContext::new(),
             helpers,
-            cache: HashMap::new(),
         })
-    }
-
-    /// Native code for `b`, compiling it if needed. `None` when the block
-    /// cannot be compiled.
-    pub(super) fn get(&mut self, b: &Block) -> Option<JitFn> {
-        let key = CodeKey {
-            start_pc: b.start_pc,
-            entry: b.key.0,
-            words: b.words.clone(),
-        };
-        if let Some(f) = self.cache.get(&key) {
-            return *f;
-        }
-        let f = self.compile(b);
-        self.cache.insert(key, f);
-        f
     }
 
     fn compile(&mut self, b: &Block) -> Option<JitFn> {

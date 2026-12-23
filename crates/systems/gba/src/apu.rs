@@ -71,7 +71,7 @@ const FIFO_CAPACITY: usize = 32;
 // =============================================================================
 
 /// A 32-byte circular FIFO buffer for DMA sound channels.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SoundFifo {
     buffer: [i8; FIFO_CAPACITY],
     read_pos: usize,
@@ -136,7 +136,7 @@ impl SoundFifo {
 /// GBA Audio Processing Unit.
 ///
 /// Manages 4 PSG channels (inherited from Game Boy) plus 2 DMA sound FIFOs.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GbaApu {
     // ---- PSG Channel 1: Pulse with Sweep ----
     pulse1: PulseChannel,

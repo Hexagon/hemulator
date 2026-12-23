@@ -279,7 +279,12 @@ pub struct Sn76489Adapter {
     timing: TimingMode,
     cpu_hz_ntsc: f64,
     cpu_hz_pal: f64,
+    output: Output,
+}
 
+/// Conversion from the chip's level to samples
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Output {
     // Sample being produced: output level × cycles, and cycles so far
     level_sum: f32,
     level_cycles: u32,
@@ -311,11 +316,7 @@ impl Sn76489Adapter {
             timing,
             cpu_hz_ntsc,
             cpu_hz_pal,
-            level_sum: 0.0,
-            level_cycles: 0,
-            sample_remaining: 0.0,
-            dc: 0.0,
-            samples: VecDeque::new(),
+            output: Output::default(),
         }
     }
 
@@ -337,11 +338,7 @@ impl Sn76489Adapter {
     }
 
     fn clear_output(&mut self) {
-        self.level_sum = 0.0;
-        self.level_cycles = 0;
-        self.sample_remaining = 0.0;
-        self.dc = 0.0;
-        self.samples.clear();
+        self.output = Output::default();
     }
 
     fn cycles_per_sample(&self) -> f64 {
@@ -355,15 +352,15 @@ impl Sn76489Adapter {
     /// Advance the chip by a number of CPU cycles.
     pub fn run(&mut self, mut cycles: u32) {
         while cycles > 0 {
-            if self.sample_remaining < 1.0 {
+            if self.output.sample_remaining < 1.0 {
                 self.finish_sample();
             }
             let clocks = cycles
                 .min(self.psg.clocks_to_step())
-                .min(self.sample_remaining as u32);
-            self.level_sum += self.psg.level() * clocks as f32;
-            self.level_cycles += clocks;
-            self.sample_remaining -= clocks as f64;
+                .min(self.output.sample_remaining as u32);
+            self.output.level_sum += self.psg.level() * clocks as f32;
+            self.output.level_cycles += clocks;
+            self.output.sample_remaining -= clocks as f64;
             self.psg.advance(clocks);
             cycles -= clocks;
         }
@@ -371,20 +368,20 @@ impl Sn76489Adapter {
 
     /// Store the current sample, if any, and begin the next one
     fn finish_sample(&mut self) {
-        self.sample_remaining += self.cycles_per_sample();
-        if self.level_cycles == 0 {
+        self.output.sample_remaining += self.cycles_per_sample();
+        if self.output.level_cycles == 0 {
             return;
         }
-        let level = self.level_sum / self.level_cycles as f32;
-        self.level_sum = 0.0;
-        self.level_cycles = 0;
-        self.dc += (level - self.dc) * 0.002;
+        let level = self.output.level_sum / self.output.level_cycles as f32;
+        self.output.level_sum = 0.0;
+        self.output.level_cycles = 0;
+        self.output.dc += (level - self.output.dc) * 0.002;
         // Each channel swings over a quarter of the output range
-        let sample = (level - self.dc) * 0.5 * 32767.0;
-        if self.samples.len() >= MAX_BUFFERED {
-            self.samples.pop_front();
+        let sample = (level - self.output.dc) * 0.5 * 32767.0;
+        if self.output.samples.len() >= MAX_BUFFERED {
+            self.output.samples.pop_front();
         }
-        self.samples.push_back(sample as i16);
+        self.output.samples.push_back(sample as i16);
     }
 
     /// Take `count` samples of the audio produced by [`Self::run`].
@@ -393,28 +390,28 @@ impl Sn76489Adapter {
     /// A small surplus is evened out by resampling. If too little time has been
     /// emulated the chip is run for the rest.
     pub fn generate_samples(&mut self, count: usize) -> Vec<i16> {
-        while self.samples.len() < count {
-            let cycles = self.sample_remaining as u32 + 1;
+        while self.output.samples.len() < count {
+            let cycles = self.output.sample_remaining as u32 + 1;
             self.run(cycles);
         }
         // More than one eighth extra is not jitter: the caller skipped audio
-        let excess = self.samples.len().saturating_sub(count + count / 8);
-        self.samples.drain(..excess);
-        let available = self.samples.len();
+        let excess = self.output.samples.len().saturating_sub(count + count / 8);
+        self.output.samples.drain(..excess);
+        let available = self.output.samples.len();
         if available == count {
-            return self.samples.drain(..).collect();
+            return self.output.samples.drain(..).collect();
         }
         let step = available as f64 / count.max(1) as f64;
         let resampled = (0..count)
             .map(|i| {
                 let position = i as f64 * step;
                 let index = position as usize;
-                let a = self.samples[index] as f64;
-                let b = self.samples[(index + 1).min(available - 1)] as f64;
+                let a = self.output.samples[index] as f64;
+                let b = self.output.samples[(index + 1).min(available - 1)] as f64;
                 (a + (b - a) * position.fract()) as i16
             })
             .collect();
-        self.samples.clear();
+        self.output.samples.clear();
         resampled
     }
 
@@ -426,6 +423,7 @@ impl Sn76489Adapter {
                 TimingMode::Ntsc | TimingMode::Gba => "ntsc",
                 TimingMode::Pal => "pal",
             },
+            "output": self.output,
         })
     }
 
@@ -434,6 +432,11 @@ impl Sn76489Adapter {
     /// The chip variant and the CPU clock rates are constants of the system and
     /// keep their values.
     pub fn set_state(&mut self, state: &serde_json::Value) -> Result<(), serde_json::Error> {
+        // States from before December 2026 have no output
+        let output = match state.get("output") {
+            Some(output) => Output::deserialize(output)?,
+            None => Output::default(),
+        };
         if let Some(psg_state) = state.get("psg") {
             self.psg.set_state(psg_state)?;
         }
@@ -443,7 +446,7 @@ impl Sn76489Adapter {
                 _ => TimingMode::Ntsc,
             });
         }
-        self.clear_output();
+        self.output = output;
         Ok(())
     }
 }
@@ -669,7 +672,7 @@ mod tests {
         for _ in 0..100 {
             adapter.run(59_736); // 736 samples
             assert_eq!(adapter.generate_samples(733).len(), 733);
-            assert!(adapter.samples.len() < 2);
+            assert!(adapter.output.samples.len() < 2);
         }
         adapter.run(10_000_000);
         assert_eq!(adapter.generate_samples(735).len(), 735);

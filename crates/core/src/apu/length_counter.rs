@@ -15,7 +15,7 @@ pub const LENGTH_TABLE: [u8; 32] = [
 ///
 /// Automatically decrements and can be halted. When it reaches zero,
 /// the associated channel is silenced.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LengthCounter {
     /// Current counter value
     value: u8,

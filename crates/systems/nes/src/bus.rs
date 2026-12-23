@@ -35,12 +35,16 @@ impl Bus for SimpleBus {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct NesBus {
+    #[serde(with = "emu_core::serde_state::blob_inline")]
     pub ram: [u8; 0x800],
+    #[serde(with = "emu_core::serde_state::blob_inline")]
     pub wram: [u8; 0x2000],
     pub ppu: Ppu,
     pub apu: RefCell<APU>,
+    /// Saved separately: it is wired to the PPU and holds the cartridge ROM.
+    #[serde(skip)]
     mapper: Option<Rc<RefCell<Mapper>>>,
     // Simple controller state: each u8 is 8-button shift register (bit0 first)
     pub controller_state: [u8; 2],
@@ -120,6 +124,11 @@ impl NesBus {
 
     pub fn install_cart(&mut self, cart: Cartridge) {
         let mapper = Mapper::from_cart(cart, &mut self.ppu);
+        self.connect_mapper(mapper);
+    }
+
+    /// Put `mapper` on the bus and wire it to the PPU.
+    fn connect_mapper(&mut self, mapper: Mapper) {
         let rc = Rc::new(RefCell::new(mapper));
 
         // Wire PPU A12 transitions to the mapper for IRQ clocking (e.g., MMC3).
@@ -139,6 +148,31 @@ impl NesBus {
         })));
 
         self.mapper = Some(rc);
+    }
+
+    /// The mapper's registers and RAM (not its ROM) for a save state.
+    pub fn save_mapper(&self) -> Result<serde_json::Value, serde_json::Error> {
+        serde_json::to_value(self.mapper.as_deref())
+    }
+
+    /// Continue from `state` with the cartridge that is in this bus. Nothing
+    /// changes unless the state fits the cartridge.
+    pub fn restore(
+        &mut self,
+        mut state: NesBus,
+        mut mapper: Mapper,
+        chr_ram: Option<Vec<u8>>,
+    ) -> Result<(), &'static str> {
+        let current = self.mapper.as_ref().ok_or("no cartridge is loaded")?;
+        state.ppu.check_restore(&self.ppu, chr_ram.as_deref())?;
+        if !mapper.adopt_rom(&mut current.borrow_mut()) {
+            return Err("the state is from a different kind of cartridge");
+        }
+        state.ppu.adopt(&mut self.ppu, chr_ram);
+        mapper.refresh_chr(&mut state.ppu);
+        state.connect_mapper(mapper);
+        *self = state;
+        Ok(())
     }
 
     /// IRQ line as sampled by an instruction of `cycles` CPU cycles: an IRQ

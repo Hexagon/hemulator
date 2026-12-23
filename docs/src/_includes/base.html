@@ -8,13 +8,13 @@
   <link rel="icon" href="{{ favicon or '/favicon.svg' }}">
   <link rel="stylesheet" href="/theme/docs.css" inline>
   <link rel="stylesheet" href="/css/highlight.css">
-  <script src="/theme/search.js" defer></script>
+  {% if site.search_index %}<script src="/theme/search.js" data-index="{{ site.search_index }}" defer></script>{% endif %}
   {% include "head.html" ignore missing %}
 </head>
 <body>
   <header class="top">
     <a class="brand" href="/">{{ site.title }}</a>
-    <input id="search" type="search" placeholder="Search (press /)" aria-label="Search" autocomplete="off">
+    {% if site.search_index %}<input id="search" type="search" placeholder="Search (press /)" aria-label="Search" autocomplete="off">{% endif %}
     <nav>{% for link in top_links %}<a href="{{ link.url }}">{{ link.title }}</a>{% endfor %}</nav>
   </header>
   <div id="results" hidden></div>
