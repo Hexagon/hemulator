@@ -212,11 +212,16 @@ pub struct Sprite0Status {
 ///
 /// - `a12_callback`: Notifies mappers of A12 line changes (for IRQ timing)
 /// - `chr_read_callback`: Notifies mappers of CHR reads (for latch switching)
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Ppu {
+    /// Part of save states only when it is RAM (see [`crate::save_state`]).
+    #[serde(skip)]
     pub chr: Vec<u8>,
     chr_is_ram: bool,
+    #[serde(with = "emu_core::serde_state::blob")]
     pub vram: Vec<u8>, // 2KB or 4KB internal VRAM (nametables) - 4KB for FourScreen mirroring
     pub palette: [u8; 32],
+    #[serde(with = "emu_core::serde_state::big_array")]
     pub oam: [u8; 256],
     mirroring: Mirroring,
     ctrl: u8,
@@ -246,8 +251,10 @@ pub struct Ppu {
     fine_x: Cell<u8>,          // x register (fine X scroll, 3 bits)
     read_buffer: Cell<u8>,
     #[allow(clippy::type_complexity)]
+    #[serde(skip)]
     a12_callback: RefCell<Option<Box<dyn FnMut(bool)>>>,
     #[allow(clippy::type_complexity)]
+    #[serde(skip)]
     chr_read_callback: RefCell<Option<Box<dyn FnMut(u16)>>>,
     suppress_a12: Cell<bool>,
     oam_addr: Cell<u8>,
@@ -274,6 +281,8 @@ pub struct Ppu {
     /// when we reach the corresponding dot position (X + 2 to account for PPU pipeline).
     sprite_0_hit_pending: Cell<Option<(u16, u16)>>,
     /// Configurable sprite 0 hit behaviour — set via the inspector GUI.
+    /// A user setting, so not part of save states.
+    #[serde(skip)]
     pub sprite0_config: Sprite0Config,
     /// Scanline/dot on which sprite 0 hit last fired this frame (for the inspector).
     sprite_0_hit_fired_at: Cell<Option<(u16, u16)>>,
@@ -283,6 +292,7 @@ pub struct Ppu {
     /// Palette RAM index (0-31) of each pixel of the scanline being output.
     /// Resolved to a colour per dot in [`Ppu::output_pixel`], so mid-scanline
     /// palette writes and rendering toggles show up where they happen.
+    #[serde(with = "emu_core::serde_state::big_array_cell")]
     line_index: RefCell<[u8; 256]>,
     /// Dot on the current scanline at which sprite overflow will be set.
     sprite_overflow_pending: Cell<Option<u16>>,
@@ -359,6 +369,37 @@ impl Ppu {
             io_latch: Cell::new(0),
             io_latch_refresh: Cell::new([0; 8]),
         }
+    }
+
+    /// Whether this PPU, read from a save state, fits the cartridge that
+    /// `current` belongs to.
+    pub(crate) fn check_restore(
+        &self,
+        current: &Ppu,
+        chr_ram: Option<&[u8]>,
+    ) -> Result<(), &'static str> {
+        let vram = if self.mirroring == Mirroring::FourScreen {
+            0x1000
+        } else {
+            0x800
+        };
+        let fits = self.chr_is_ram == current.chr_is_ram
+            && chr_ram.map(<[u8]>::len) == current.chr_is_ram.then_some(current.chr.len())
+            && self.timing_mode == current.timing_mode
+            && self.vram.len() == vram
+            && self.scanline.get() < self.total_scanlines()
+            && self.dot.get() <= 340;
+        if fits {
+            Ok(())
+        } else {
+            Err("the picture chip state does not fit this cartridge")
+        }
+    }
+
+    /// Take over what a save state leaves out from the PPU it replaces.
+    pub(crate) fn adopt(&mut self, current: &mut Ppu, chr_ram: Option<Vec<u8>>) {
+        self.chr = chr_ram.unwrap_or_else(|| std::mem::take(&mut current.chr));
+        self.sprite0_config = current.sprite0_config.clone();
     }
 
     /// Get the total scanline count for the current timing mode

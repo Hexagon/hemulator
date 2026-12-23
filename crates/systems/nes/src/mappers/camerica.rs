@@ -27,9 +27,10 @@ use emu_core::apu::TimingMode;
 /// for bank switching without intending to change mirroring.
 ///
 /// Used in games like Fire Hawk, Micro Machines, Dizzy series, etc.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Camerica {
-    prg_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) prg_rom: Vec<u8>,
     bank_select: u8,
 }
 

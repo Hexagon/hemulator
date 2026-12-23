@@ -26,7 +26,7 @@
 /// empty and bytes remain, the memory reader fetches the next byte via DMA
 /// (stalling the CPU); fetching the last byte of a non-looping sample raises
 /// the DMC IRQ (if enabled).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DmcChannel {
     /// IRQ enable flag ($4010 bit 7)
     pub irq_enabled: bool,

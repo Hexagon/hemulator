@@ -63,6 +63,9 @@ pub struct SmsSystem {
     pub(crate) breakpoint_manager: emu_core::breakpoints::BreakpointManager,
 }
 
+/// Version 1 lacked the picture and was never offered to users.
+const SAVE_STATE_VERSION: u32 = 2;
+
 impl SmsSystem {
     /// Create a new SMS system
     pub fn new() -> Self {
@@ -350,122 +353,53 @@ impl System for SmsSystem {
     }
 
     fn save_state(&self) -> Value {
-        let vdp = self.vdp.borrow();
-        let psg = self.psg.borrow();
-
-        serde_json::json!({
-            "system": "sms",
-            "version": 1,
-            "is_game_gear": self.is_game_gear,
-            "cycles": self.cycles,
-            "timing_mode": match self.timing_mode {
-                emu_core::apu::TimingMode::Ntsc | emu_core::apu::TimingMode::Gba => "ntsc",
-                emu_core::apu::TimingMode::Pal => "pal",
-            },
-            "cpu": self.cpu.save_state(),
-            "memory": {
-                "ram": self.cpu.memory.get_ram(),
-                "rom_bank_0": self.cpu.memory.get_rom_bank_0(),
-                "rom_bank_1": self.cpu.memory.get_rom_bank_1(),
-                "rom_bank_2": self.cpu.memory.get_rom_bank_2(),
-                "controller_1": self.cpu.memory.get_controller_1(),
-                "controller_2": self.cpu.memory.get_controller_2(),
-                "memory_control": self.cpu.memory.get_memory_control(),
-                "io_control": self.cpu.memory.get_io_control(),
-                "mapper": self.cpu.memory.get_mapper_state(),
-            },
-            "vdp": vdp.get_state(),
-            "psg": psg.get_state(),
-        })
+        let state = || -> Result<Value, serde_json::Error> {
+            Ok(serde_json::json!({
+                "system": "sms",
+                "version": SAVE_STATE_VERSION,
+                "cycles": self.cycles,
+                "total_cycles": self.total_cycles,
+                "timing_mode": self.timing_mode,
+                "cpu": self.cpu.save_state(),
+                "memory": serde_json::to_value(&self.cpu.memory)?,
+                "vdp": serde_json::to_value(&*self.vdp.borrow())?,
+                "psg": self.psg.borrow().get_state(),
+            }))
+        };
+        state().unwrap_or_default()
     }
 
     fn load_state(&mut self, state: &Value) -> Result<(), serde_json::Error> {
-        // Validate system type
-        if let Some(system) = state.get("system").and_then(|s| s.as_str()) {
-            if system != "sms" {
-                // Create a proper error by trying to deserialize an incompatible value
-                let _: () = serde_json::from_value(serde_json::json!({
-                    "error": "Invalid system type"
-                }))?;
-            }
+        use serde::de::{Deserialize, Error};
+        if state["system"] != "sms" || state["version"] != SAVE_STATE_VERSION {
+            return Err(serde_json::Error::custom(format!(
+                "not an SMS save state of version {SAVE_STATE_VERSION}"
+            )));
         }
-
-        // Helper macros for loading values
-        // Load cycles
-        if let Some(cycles) = state.get("cycles").and_then(|v| v.as_u64()) {
-            self.cycles = cycles;
+        // Decode and check everything before touching the running machine, so
+        // a bad state leaves it unchanged.
+        let cycles = u64::deserialize(&state["cycles"])?;
+        let total_cycles = u64::deserialize(&state["total_cycles"])?;
+        let timing_mode = emu_core::apu::TimingMode::deserialize(&state["timing_mode"])?;
+        let memory = SmsMemory::deserialize(&state["memory"])?;
+        let vdp = Vdp::deserialize(&state["vdp"])?;
+        if !memory.fits(&self.cpu.memory) || !vdp.fits(&self.vdp.borrow()) {
+            return Err(serde_json::Error::custom(
+                "the save state is for another cartridge",
+            ));
         }
-
-        // Restore is_game_gear (backward-compatible: defaults to current value)
-        if let Some(gg) = state.get("is_game_gear").and_then(|v| v.as_bool()) {
-            self.is_game_gear = gg;
-        }
-
-        // Load timing mode
-        if let Some(timing_str) = state.get("timing_mode").and_then(|v| v.as_str()) {
-            self.timing_mode = match timing_str {
-                "pal" => emu_core::apu::TimingMode::Pal,
-                _ => emu_core::apu::TimingMode::Ntsc,
-            };
-            // Sync VDP timing so that old save states (without is_pal in VDP JSON)
-            // still produce correct V-counter reads after restore.
-            self.vdp
-                .borrow_mut()
-                .set_pal(matches!(self.timing_mode, emu_core::apu::TimingMode::Pal));
-        }
-
-        // Load CPU state
-        if let Some(cpu_state) = state.get("cpu") {
-            self.cpu.load_state(cpu_state);
-        }
-
-        // Load memory state
-        if let Some(mem_state) = state.get("memory") {
-            if let Some(ram) = mem_state.get("ram").and_then(|v| v.as_array()) {
-                self.cpu.memory.set_ram(
-                    &ram.iter()
-                        .filter_map(|v| v.as_u64().map(|n| n as u8))
-                        .collect::<Vec<u8>>(),
-                );
-            }
-            if let Some(bank) = mem_state.get("rom_bank_0").and_then(|v| v.as_u64()) {
-                self.cpu.memory.set_rom_bank_0(bank as usize);
-            }
-            if let Some(bank) = mem_state.get("rom_bank_1").and_then(|v| v.as_u64()) {
-                self.cpu.memory.set_rom_bank_1(bank as usize);
-            }
-            if let Some(bank) = mem_state.get("rom_bank_2").and_then(|v| v.as_u64()) {
-                self.cpu.memory.set_rom_bank_2(bank as usize);
-            }
-            if let Some(ctrl1) = mem_state.get("controller_1").and_then(|v| v.as_u64()) {
-                self.cpu.memory.set_controller_1(ctrl1 as u8);
-            }
-            if let Some(ctrl2) = mem_state.get("controller_2").and_then(|v| v.as_u64()) {
-                self.cpu.memory.set_controller_2(ctrl2 as u8);
-            }
-            if let Some(mem_ctrl) = mem_state.get("memory_control").and_then(|v| v.as_u64()) {
-                self.cpu.memory.set_memory_control(mem_ctrl as u8);
-            }
-            if let Some(io_ctrl) = mem_state.get("io_control").and_then(|v| v.as_u64()) {
-                self.cpu.memory.set_io_control(io_ctrl as u8);
-            }
-            // Restore full mapper state (new format, backward-compatible)
-            if let Some(mapper_state) = mem_state.get("mapper") {
-                self.cpu.memory.set_mapper_state(mapper_state);
-            }
-        }
-
-        // Load VDP state
-        if let Some(vdp_state) = state.get("vdp") {
-            self.vdp.borrow_mut().set_state(vdp_state)?;
-        }
-
-        // Load PSG state
-        if let Some(psg_state) = state.get("psg") {
-            self.psg.borrow_mut().set_state(psg_state)?;
-        }
-
+        self.psg.borrow_mut().set_state(&state["psg"])?;
+        self.cpu.load_state(&state["cpu"]);
+        self.cpu.memory.restore(memory);
+        *self.vdp.borrow_mut() = vdp;
+        self.cycles = cycles;
+        self.total_cycles = total_cycles;
+        self.timing_mode = timing_mode;
         Ok(())
+    }
+
+    fn supports_save_states(&self) -> bool {
+        self.cartridge_loaded
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
@@ -1178,6 +1112,63 @@ mod tests {
     }
 
     #[test]
+    fn save_state_continues_exactly() {
+        use emu_core::state_check::check_save_state;
+
+        for rom in [
+            &include_bytes!("../../../../test_roms/sms/test_enhanced.sms")[..],
+            &include_bytes!("../../../../test_roms/sms/SMSTestSuite.sms")[..],
+        ] {
+            for game_gear in [false, true] {
+                let machine = |frames| {
+                    let mut system = if game_gear {
+                        SmsSystem::new_game_gear()
+                    } else {
+                        SmsSystem::new()
+                    };
+                    system.mount("cartridge", rom).unwrap();
+                    system.reset();
+                    // A tone and noise, since the ROMs may be silent
+                    for data in [0x84, 0x1A, 0x92, 0xE5, 0xF4] {
+                        system.psg.borrow_mut().write(data);
+                    }
+                    for frame in 0..frames {
+                        step(&mut system, frame);
+                        system.step_frame().unwrap();
+                    }
+                    system
+                };
+                fn step(system: &mut SmsSystem, frame: usize) -> Vec<i16> {
+                    system.set_controller_1(if frame % 20 < 5 { 0x10 } else { 0 });
+                    system.get_audio_samples(735)
+                }
+                check_save_state(&mut machine(25), &mut machine(7), 25, step).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn wrong_save_states_change_nothing() {
+        let machine = |banks: usize| {
+            let mut system = SmsSystem::new();
+            system.mount("cartridge", &vec![0; banks * 0x4000]).unwrap();
+            system
+        };
+        let mut system = machine(4);
+        let before = system.save_state();
+        let mut old = before.clone();
+        old["version"] = 1.into();
+        let mut broken = before.clone();
+        broken["vdp"]["frame"]["pixels"] = "z:AwA=".into();
+        let mut no_psg = before.clone();
+        no_psg["psg"]["psg"] = 1.into();
+        for state in [old, broken, no_psg, machine(8).save_state()] {
+            assert!(system.load_state(&state).is_err());
+            assert_eq!(system.save_state(), before);
+        }
+    }
+
+    #[test]
     fn test_save_load_state_invalid_system() {
         let mut system = SmsSystem::new();
         system.load_rom(vec![0; 0x8000]);
@@ -1284,9 +1275,7 @@ mod tests {
         );
     }
 
-    /// Verifies that is_pal round-trips correctly through get_state()/set_state() and
-    /// that an old save state (without is_pal in VDP JSON) falls back correctly to the
-    /// system timing_mode when loading.
+    /// Verifies that the VDP follows the timing mode of the save state.
     #[test]
     fn test_save_load_state_vdp_is_pal_roundtrip() {
         use emu_core::apu::TimingMode;
@@ -1305,23 +1294,6 @@ mod tests {
         assert!(
             system.vdp.borrow().get_pal(),
             "VDP is_pal must be restored to true after load"
-        );
-
-        // Simulate an old save state that lacks is_pal in the vdp sub-object
-        let mut old_state = state.clone();
-        if let Some(vdp_obj) = old_state.get_mut("vdp") {
-            if let Some(obj) = vdp_obj.as_object_mut() {
-                obj.remove("is_pal");
-                obj.remove("in_vblank");
-            }
-        }
-        system.set_timing(TimingMode::Ntsc);
-        assert!(!system.vdp.borrow().get_pal());
-        system.load_state(&old_state).unwrap();
-        // timing_mode="pal" in the old state must still restore VDP is_pal correctly
-        assert!(
-            system.vdp.borrow().get_pal(),
-            "VDP is_pal must be derived from timing_mode when is_pal is absent from old save state"
         );
     }
 

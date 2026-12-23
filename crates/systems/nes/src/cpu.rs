@@ -1,7 +1,7 @@
 //! NES CPU wrapper around the reusable 6502 core
 
 use crate::bus::Bus;
-use emu_core::cpu_6502::{Cpu6502, Memory6502};
+use emu_core::cpu_6502::{Cpu6502, Memory6502, Registers6502};
 
 /// NES-specific memory implementation that uses NES bus or fallback array
 #[derive(Debug)]
@@ -135,6 +135,17 @@ impl NesCpu {
     }
     pub fn cycles(&self) -> u64 {
         self.cpu.cycles
+    }
+
+    /// Registers for a save state
+    pub fn registers(&self) -> Registers6502 {
+        self.cpu.registers()
+    }
+
+    /// Continue with the registers and cycle count of a save state
+    pub fn restore(&mut self, registers: Registers6502, cycles: u64) {
+        self.cpu.set_registers(registers);
+        self.cpu.cycles = cycles;
     }
 
     // Mutable accessors (used by NES system for initialization)

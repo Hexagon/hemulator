@@ -5,6 +5,8 @@
 //!
 //! - [`big_array`]: fixed arrays longer than 32 elements (`[T; N]`).
 //! - [`big_array2`]: two-dimensional fixed arrays (`[[T; M]; N]`).
+//! - [`big_array_cell`]: such an array in a `RefCell`.
+//! - [`blob_inline`]: large arrays held directly (`[u8; N]`), as [`blob`].
 //! - [`blob_array`]: large boxed arrays (`Box<[u16; N]>`), as [`blob`].
 //! - [`blob`]: large memories (`Vec<u8>`, `Vec<u16>`, ...) stored as one
 //!   string (`"z:"` + base64 of the deflate-compressed little-endian bytes)
@@ -43,6 +45,25 @@ pub mod big_array {
         let len = v.len();
         v.try_into()
             .map_err(|_| D::Error::invalid_length(len, &"fixed-size array"))
+    }
+}
+
+/// `RefCell<[T; N]>` for any `N`, encoded like [`big_array`].
+pub mod big_array_cell {
+    use super::*;
+    use std::cell::RefCell;
+
+    pub fn serialize<S: Serializer, T: Serialize, const N: usize>(
+        a: &RefCell<[T; N]>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        big_array::serialize(&a.borrow(), s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>, T: DeserializeOwned, const N: usize>(
+        d: D,
+    ) -> Result<RefCell<[T; N]>, D::Error> {
+        big_array::deserialize(d).map(RefCell::new)
     }
 }
 
@@ -165,6 +186,33 @@ pub mod blob_array {
     }
 }
 
+/// `[T; N]` of integers, encoded like [`blob`].
+pub mod blob_inline {
+    use super::*;
+
+    pub fn serialize<S: Serializer, T: BlobElem, const N: usize>(
+        a: &[T; N],
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        blob::serialize(a, s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>, T: BlobElem, const N: usize>(
+        d: D,
+    ) -> Result<[T; N], D::Error> {
+        let v: Vec<T> = blob::deserialize(d)?;
+        let len = v.len();
+        v.try_into()
+            .map_err(|_| D::Error::invalid_length(len, &"fixed-size array"))
+    }
+}
+
+/// An integer memory on its own, for state structs that borrow or optionally
+/// hold one. Encoded like [`blob`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent, bound = "")]
+pub struct Blob<T: BlobElem>(#[serde(with = "blob")] pub Vec<T>);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +225,11 @@ mod tests {
         b: [[i16; 33]; 2],
         #[serde(with = "blob")]
         c: Vec<u16>,
+        #[serde(with = "big_array_cell")]
+        d: std::cell::RefCell<[u8; 40]>,
+        #[serde(with = "blob_inline")]
+        e: [u8; 40],
+        f: Option<Blob<u8>>,
     }
 
     #[test]
@@ -185,6 +238,9 @@ mod tests {
             a: [0; 40],
             b: [[0; 33]; 2],
             c: vec![0x1234, 0xFFFF, 0],
+            d: [3; 40].into(),
+            e: [4; 40],
+            f: Some(Blob(vec![1, 2])),
         };
         s.a[39] = 7;
         s.b[1][32] = -5;
@@ -192,5 +248,23 @@ mod tests {
         assert!(v["c"].is_string());
         let back: S = serde_json::from_value(v).unwrap();
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn wrong_length_is_an_error() {
+        let mut v = serde_json::to_value(Blob(vec![0u8; 39])).unwrap();
+        assert!(blob_inline::deserialize::<_, u8, 40>(&v).is_err());
+        v = "z:not base64".into();
+        assert!(Blob::<u8>::deserialize(&v).is_err());
+    }
+
+    /// Save states go through text, which must not change filter values.
+    #[test]
+    fn floats_survive_text() {
+        for i in 1..2000 {
+            let x = (i as f64).sqrt() * 1e-3 / 7.0;
+            let text = serde_json::to_string(&x).unwrap();
+            assert_eq!(serde_json::from_str::<f64>(&text).unwrap(), x);
+        }
     }
 }

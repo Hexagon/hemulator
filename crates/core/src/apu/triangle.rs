@@ -9,7 +9,7 @@
 /// - Length counter for note duration
 /// - Linear counter for additional duration control
 /// - No envelope generator (unlike pulse/noise)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TriangleChannel {
     /// 11-bit timer reload value
     pub timer_reload: u16,

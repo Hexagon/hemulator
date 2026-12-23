@@ -50,9 +50,6 @@
 - [ ] **Affine ref point writes via DMA**: Verify HBlank DMA correctly updates PPU affine reference points for Mode 7 games (F-Zero, Mario Kart)
 - [ ] **Medal of Honor white screen**: HBlank polling loop — verify HBlank timing fix resolves the issue
 
-### Medium
-- [ ] **Complete save states**: DMA, timer and APU state are not saved or restored — `crates/systems/gba/src/lib.rs`
-
 ## PS1
 
 ### Medium

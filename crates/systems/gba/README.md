@@ -40,10 +40,10 @@ a full PPU rendering pipeline, DMA controller, hardware timers, cartridge identi
   - DMA completion IRQ generation
   - Priority-ordered execution (DMA0 > DMA1 > DMA2 > DMA3)
   - Sound FIFO (DMA1/2 special mode) and video capture (DMA3 special mode) timing support
+- **Save States**: the whole machine except the BIOS and the ROM. Each component derives its own encoding (`src/save_state.rs`); 88 test ROMs (jsmolka, krom) go on identically after loading
 
 ## Known Limitations
 
-- Save states do not include DMA, timer or APU state, so audio may glitch after loading
 - Stop mode behaves like Halt: the CPU waits for an enabled interrupt, but the screen and sound stay on
 - Serial/link cable not implemented
 

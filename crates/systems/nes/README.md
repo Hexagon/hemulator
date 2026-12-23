@@ -17,7 +17,7 @@ The NES emulator is **fully working** with ~90%+ game coverage through 14 mapper
 - ✅ **APU (RP2A03)** - Complete audio with all 5 channels
 - ✅ **Mappers** - 15 mappers including complex MMC5
 - ✅ **Controllers** - Full input support
-- ✅ **Save States** - Complete state serialization
+- ✅ **Save States** - The whole machine except the ROM, for all mappers (`src/save_state.rs`); 261 test ROMs go on identically after loading
 - ✅ **PAL/NTSC** - Auto-detection and timing support
 
 ### Supported Mappers

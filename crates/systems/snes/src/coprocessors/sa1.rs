@@ -25,6 +25,7 @@
 use crate::coprocessors::{ChipType, EnhancementChip};
 use emu_core::logging::{log, LogCategory, LogLevel};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// SA-1 Coprocessor state
 #[derive(Serialize, Deserialize)]
@@ -117,9 +118,11 @@ pub struct Sa1 {
     vdp: u16,
 
     // === Internal State ===
-    /// 2KB Internal I-RAM (serialized as Vec for compatibility)
+    /// 2KB Internal I-RAM
+    #[serde(with = "emu_core::serde_state::blob")]
     iram: Vec<u8>,
     /// BW-RAM (Battery-backed Work RAM) - typical sizes: 256KB or 1MB
+    #[serde(with = "emu_core::serde_state::blob")]
     bw_ram: Vec<u8>,
     /// Timer counter
     timer: u32,
@@ -774,13 +777,16 @@ impl EnhancementChip for Sa1 {
         ChipType::Sa1
     }
 
-    fn save_state(&self) -> Result<String, String> {
-        serde_json::to_string(self).map_err(|e| format!("Failed to serialize SA-1 state: {}", e))
+    fn save_state(&self) -> Result<Value, serde_json::Error> {
+        serde_json::to_value(self)
     }
 
-    fn load_state(&mut self, state: &str) -> Result<(), String> {
-        let loaded: Sa1 = serde_json::from_str(state)
+    fn load_state(&mut self, state: &Value) -> Result<(), String> {
+        let loaded: Sa1 = Sa1::deserialize(state)
             .map_err(|e| format!("Failed to deserialize SA-1 state: {}", e))?;
+        if loaded.iram.len() != self.iram.len() || loaded.bw_ram.len() != self.bw_ram.len() {
+            return Err("SA-1 state does not match this cartridge".to_string());
+        }
         *self = loaded;
         Ok(())
     }

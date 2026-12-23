@@ -21,11 +21,14 @@ const PRIORITY_BIT: u32 = 0x01000000; // Bit 24: Background tile has priority ov
 const RGB_MASK: u32 = 0x00FFFFFF; // Lower 24 bits: RGB color value (0xRRGGBB)
 
 /// VDP state and rendering
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Vdp {
     // Video RAM (16KB)
+    #[serde(with = "emu_core::serde_state::blob_inline")]
     vram: [u8; 0x4000],
 
     // Color RAM (64 bytes: 32 for SMS, 64 for Game Gear)
+    #[serde(with = "emu_core::serde_state::big_array")]
     cram: [u8; 0x40],
     /// Number of CRAM bytes used (32 for SMS, 64 for GG)
     cram_size: usize,
@@ -620,115 +623,18 @@ impl Vdp {
         }
     }
 
-    /// Get VDP state for save state
-    pub fn get_state(&self) -> serde_json::Value {
-        serde_json::json!({
-            "vram": self.vram.to_vec(),
-            "cram": self.cram[..self.cram_size].to_vec(),
-            "cram_size": self.cram_size,
-            "registers": self.registers.to_vec(),
-            "address_register": self.address_register,
-            "code_register": self.code_register,
-            "read_buffer": self.read_buffer,
-            "write_latch": self.write_latch,
-            "cram_latch": self.cram_latch,
-            "is_game_gear": self.is_game_gear,
-            "frame_interrupt_pending": self.frame_interrupt_pending,
-            "line_interrupt_pending": self.line_interrupt_pending,
-            "line_counter": self.line_counter,
-            "sprite_overflow": self.sprite_overflow,
-            "sprite_collision": self.sprite_collision,
-            "scanline": self.scanline,
-            "is_pal": self.is_pal,
-            "in_vblank": self.in_vblank,
-        })
-    }
-
-    /// Set VDP state from save state
-    pub fn set_state(&mut self, state: &serde_json::Value) -> Result<(), serde_json::Error> {
-        macro_rules! load_u8 {
-            ($state:expr, $field:literal, $target:expr) => {
-                if let Some(val) = $state.get($field).and_then(|v| v.as_u64()) {
-                    $target = val as u8;
-                }
-            };
-        }
-
-        macro_rules! load_u16 {
-            ($state:expr, $field:literal, $target:expr) => {
-                if let Some(val) = $state.get($field).and_then(|v| v.as_u64()) {
-                    $target = val as u16;
-                }
-            };
-        }
-
-        macro_rules! load_bool {
-            ($state:expr, $field:literal, $target:expr) => {
-                if let Some(val) = $state.get($field).and_then(|v| v.as_bool()) {
-                    $target = val;
-                }
-            };
-        }
-
-        // Load VRAM
-        if let Some(vram) = state.get("vram").and_then(|v| v.as_array()) {
-            for (i, val) in vram.iter().enumerate() {
-                if i >= self.vram.len() {
-                    break;
-                }
-                if let Some(byte) = val.as_u64() {
-                    self.vram[i] = byte as u8;
-                }
-            }
-        }
-
-        // Load CRAM
-        if let Some(cram) = state.get("cram").and_then(|v| v.as_array()) {
-            for (i, val) in cram.iter().enumerate() {
-                if i >= self.cram.len() {
-                    break;
-                }
-                if let Some(byte) = val.as_u64() {
-                    self.cram[i] = byte as u8;
-                }
-            }
-        }
-
-        // Load registers
-        if let Some(registers) = state.get("registers").and_then(|v| v.as_array()) {
-            for (i, val) in registers.iter().enumerate() {
-                if i >= self.registers.len() {
-                    break;
-                }
-                if let Some(byte) = val.as_u64() {
-                    self.registers[i] = byte as u8;
-                }
-            }
-        }
-
-        load_u16!(state, "address_register", self.address_register);
-        load_u8!(state, "code_register", self.code_register);
-        load_u8!(state, "read_buffer", self.read_buffer);
-        load_bool!(state, "write_latch", self.write_latch);
-        load_u8!(state, "cram_latch", self.cram_latch);
-        load_bool!(state, "is_game_gear", self.is_game_gear);
-        if let Some(cs) = state.get("cram_size").and_then(|v| v.as_u64()) {
-            self.cram_size = cs as usize;
-        }
-        load_bool!(
-            state,
-            "frame_interrupt_pending",
-            self.frame_interrupt_pending
-        );
-        load_bool!(state, "line_interrupt_pending", self.line_interrupt_pending);
-        load_u8!(state, "line_counter", self.line_counter);
-        load_bool!(state, "sprite_overflow", self.sprite_overflow);
-        load_bool!(state, "sprite_collision", self.sprite_collision);
-        load_u16!(state, "scanline", self.scanline);
-        load_bool!(state, "is_pal", self.is_pal);
-        load_bool!(state, "in_vblank", self.in_vblank);
-
-        Ok(())
+    /// Whether this VDP, read from a save state, can replace `current`.
+    pub fn fits(&self, current: &Vdp) -> bool {
+        let complete = |frame: &Frame, width| {
+            frame.width == width
+                && frame.pixels.len() == frame.width as usize * frame.height as usize
+        };
+        self.is_game_gear == current.is_game_gear
+            && self.cram_size == current.cram_size
+            && complete(&self.frame, 256)
+            && self.frame.height == self.get_display_height()
+            && complete(&self.gg_frame, 160)
+            && self.gg_frame.height == 144
     }
 
     /// Render a single scanline

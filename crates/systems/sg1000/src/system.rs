@@ -679,21 +679,27 @@ mod tests {
 
     #[test]
     fn save_state_continues_identically() {
+        use emu_core::state_check::check_save_state;
         for model in [Model::Sg1000, Model::Sc3000] {
-            let mut system = Sg1000System::with_model(model);
-            system.mount("Cartridge", &counter_program()).unwrap();
-            run(&mut system, 7);
-            let state = system.save_state();
-            run(&mut system, 20);
-            let expected = system.save_state();
-
-            let mut other = Sg1000System::with_model(model);
-            other.mount("Cartridge", &counter_program()).unwrap();
-            other.load_state(&state).unwrap();
-            run(&mut other, 20);
-            assert_eq!(other.save_state()["cpu"], expected["cpu"]);
-            assert_eq!(other.save_state()["memory"], expected["memory"]);
-            assert_eq!(other.cycles, system.cycles);
+            for rom in [
+                counter_program(),
+                include_bytes!("../../../../test_roms/sg1000/test.sg").to_vec(),
+            ] {
+                let machine = |frames| {
+                    let mut system = Sg1000System::with_model(model);
+                    system.mount("Cartridge", &rom).unwrap();
+                    for data in [0x84, 0x1A, 0x92, 0xE5, 0xF4] {
+                        system.psg.borrow_mut().write(data);
+                    }
+                    run(&mut system, frames);
+                    system
+                };
+                check_save_state(&mut machine(7), &mut machine(3), 20, |system, frame| {
+                    system.set_controller(0, frame as u8 & 0x41);
+                    system.get_audio_samples(735)
+                })
+                .unwrap();
+            }
         }
     }
 

@@ -8,9 +8,10 @@ use emu_core::apu::TimingMode;
 /// AxROM allows switching between multiple 32KB PRG-ROM banks.
 /// The entire CPU address space ($8000-$FFFF) is swapped at once.
 /// Supports configurable single-screen mirroring via bit 4 of the bank select.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Axrom {
-    prg_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) prg_rom: Vec<u8>,
     prg_bank: u8,
 }
 

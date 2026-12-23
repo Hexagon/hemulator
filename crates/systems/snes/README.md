@@ -225,7 +225,7 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
   - Reference: [NMI](https://snes.nesdev.org/wiki/NMI), [Timing](https://wiki.superfamicom.org/timing)
 
 #### Other Features
-- ✅ **Save States** - Full system state serialization
+- ✅ **Save States** - The whole machine except the ROM, incl. SPC700, S-DSP and enhancement chips (`src/save_state.rs`); 164 of krom's test ROMs go on identically after loading
 - ✅ **Logging** - Comprehensive debug logging for CPU, PPU, DMA, interrupts
 - ✅ **Enhancement Chips** - DSP-1 math coprocessor and SuperFX coprocessor implemented
   - Automatic detection from ROM header

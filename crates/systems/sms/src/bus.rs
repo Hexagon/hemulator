@@ -15,7 +15,6 @@ use crate::psg::SmsPsg;
 use crate::vdp::Vdp;
 use emu_core::cpu_z80::MemoryZ80;
 use emu_core::logging::{log, LogCategory, LogLevel};
-use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -24,7 +23,7 @@ use std::rc::Rc;
 // ---------------------------------------------------------------------------
 
 /// All recognised SMS/GG mapper types.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MapperType {
     /// No banking – ROM ≤ 48 KB.
     None,
@@ -59,36 +58,6 @@ impl MapperType {
             Self::Nemesis => "Nemesis",
             Self::FourPak => "4PAK All Action",
             Self::Janggun => "Janggun",
-        }
-    }
-
-    /// String key used for JSON serialisation.
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Sega => "sega",
-            Self::Codemasters => "codemasters",
-            Self::Korean => "korean",
-            Self::Korean8k => "korean8k",
-            Self::Msx => "msx",
-            Self::Nemesis => "nemesis",
-            Self::FourPak => "fourpak",
-            Self::Janggun => "janggun",
-        }
-    }
-
-    fn from_str(s: &str) -> Self {
-        match s {
-            "none" => Self::None,
-            "sega" => Self::Sega,
-            "codemasters" => Self::Codemasters,
-            "korean" => Self::Korean,
-            "korean8k" => Self::Korean8k,
-            "msx" => Self::Msx,
-            "nemesis" => Self::Nemesis,
-            "fourpak" => Self::FourPak,
-            "janggun" => Self::Janggun,
-            _ => Self::Sega, // safe default
         }
     }
 }
@@ -265,20 +234,26 @@ fn is_codemasters(rom: &[u8]) -> bool {
 /// - 0xBF: VDP control/status port
 /// - 0xDC/0xDD: Controller ports
 /// - 0x3E: Memory control (banking, BIOS enable)
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct SmsMemory {
     // ROM data
+    #[serde(skip)]
     rom: Vec<u8>,
 
     // BIOS ROM (1KB or 8KB, optional)
+    #[serde(skip)]
     bios: Vec<u8>,
 
     // RAM (8KB)
+    #[serde(with = "emu_core::serde_state::blob_inline")]
     ram: [u8; 0x2000],
 
     // Shared VDP reference
+    #[serde(skip)]
     vdp: Rc<RefCell<Vdp>>,
 
     // Shared PSG reference
+    #[serde(skip)]
     psg: Rc<RefCell<SmsPsg>>,
 
     // --------------- Mapper --------------------------------------------------
@@ -297,6 +272,7 @@ pub struct SmsMemory {
     sega_banks: [usize; 3],
 
     /// Sega mapper: cartridge RAM (up to 32 KB, battery-backed).
+    #[serde(with = "emu_core::serde_state::blob")]
     cart_ram: Vec<u8>,
 
     /// Sega mapper: cartridge RAM enabled (bit 3 of $FFFC).
@@ -515,25 +491,6 @@ impl SmsMemory {
     pub fn set_controller_2(&mut self, state: u8) {
         self.controller_2 = state;
     }
-    pub fn get_controller_1(&self) -> u8 {
-        self.controller_1
-    }
-    pub fn get_controller_2(&self) -> u8 {
-        self.controller_2
-    }
-    pub fn get_memory_control(&self) -> u8 {
-        self.memory_control
-    }
-    pub fn set_memory_control(&mut self, value: u8) {
-        self.memory_control = value;
-    }
-    pub fn get_io_control(&self) -> u8 {
-        self.io_control
-    }
-    pub fn set_io_control(&mut self, value: u8) {
-        self.io_control = value;
-    }
-
     /// Update the current cycle position within the scanline (called by system each step).
     pub fn set_cycle_in_scanline(&mut self, cycle: u32) {
         self.cycle_in_scanline = cycle;
@@ -569,133 +526,27 @@ impl SmsMemory {
     }
 
     // -----------------------------------------------------------------------
-    // Save-state helpers (backward-compatible API)
+    // Save states
     // -----------------------------------------------------------------------
 
-    pub fn get_ram(&self) -> Vec<u8> {
-        self.ram.to_vec()
-    }
-    pub fn set_ram(&mut self, data: &[u8]) {
-        let len = data.len().min(self.ram.len());
-        self.ram[..len].copy_from_slice(&data[..len]);
-    }
-
-    pub fn get_rom_bank_0(&self) -> usize {
-        match self.mapper_type {
-            MapperType::Codemasters => self.codemasters_banks[0],
-            _ => self.sega_banks[0],
-        }
-    }
-    pub fn get_rom_bank_1(&self) -> usize {
-        match self.mapper_type {
-            MapperType::Codemasters => self.codemasters_banks[1],
-            _ => self.sega_banks[1],
-        }
-    }
-    pub fn get_rom_bank_2(&self) -> usize {
-        match self.mapper_type {
-            MapperType::Codemasters => self.codemasters_banks[2],
-            _ => self.sega_banks[2],
-        }
+    /// Whether this memory, read from a save state, fits the cartridge in
+    /// `current`.
+    pub fn fits(&self, current: &SmsMemory) -> bool {
+        self.mapper_type == current.mapper_type
+            && self.num_banks == current.num_banks
+            && self.num_8k_banks == current.num_8k_banks
+            && self.cart_ram.len() == current.cart_ram.len()
+            && self.is_game_gear == current.is_game_gear
     }
 
-    pub fn set_rom_bank_0(&mut self, bank: usize) {
-        let b = bank % self.num_banks.max(1);
-        match self.mapper_type {
-            MapperType::Codemasters => self.codemasters_banks[0] = b,
-            _ => self.sega_banks[0] = b,
-        }
-    }
-    pub fn set_rom_bank_1(&mut self, bank: usize) {
-        let b = bank % self.num_banks.max(1);
-        match self.mapper_type {
-            MapperType::Codemasters => self.codemasters_banks[1] = b,
-            _ => self.sega_banks[1] = b,
-        }
-    }
-    pub fn set_rom_bank_2(&mut self, bank: usize) {
-        let b = bank % self.num_banks.max(1);
-        match self.mapper_type {
-            MapperType::Codemasters => self.codemasters_banks[2] = b,
-            _ => self.sega_banks[2] = b,
-        }
-    }
-
-    /// Serialise full mapper state to JSON (for save states).
-    pub fn get_mapper_state(&self) -> Value {
-        serde_json::json!({
-            "mapper_type": self.mapper_type.as_str(),
-            "sega_banks": self.sega_banks.to_vec(),
-            "cart_ram_enabled": self.cart_ram_enabled,
-            "cart_ram_bank": self.cart_ram_bank,
-            "cart_ram": self.cart_ram.clone(),
-            "codemasters_banks": self.codemasters_banks.to_vec(),
-            "korean_8k_banks": self.korean_8k_banks.to_vec(),
-            "msx_banks": self.msx_banks.to_vec(),
-            "nemesis_activated": self.nemesis_activated,
-            "janggun_banks": self.janggun_banks.to_vec(),
-            "janggun_control": self.janggun_control,
-        })
-    }
-
-    /// Restore full mapper state from JSON.
-    pub fn set_mapper_state(&mut self, state: &Value) {
-        if let Some(mt_str) = state.get("mapper_type").and_then(|v| v.as_str()) {
-            self.mapper_type = MapperType::from_str(mt_str);
-        }
-        if let Some(arr) = state.get("sega_banks").and_then(|v| v.as_array()) {
-            for (i, val) in arr.iter().enumerate().take(3) {
-                if let Some(b) = val.as_u64() {
-                    self.sega_banks[i] = b as usize;
-                }
-            }
-        }
-        if let Some(v) = state.get("cart_ram_enabled").and_then(|v| v.as_bool()) {
-            self.cart_ram_enabled = v;
-        }
-        if let Some(v) = state.get("cart_ram_bank").and_then(|v| v.as_u64()) {
-            self.cart_ram_bank = v as usize;
-        }
-        if let Some(arr) = state.get("cart_ram").and_then(|v| v.as_array()) {
-            self.cart_ram = arr
-                .iter()
-                .filter_map(|v| v.as_u64().map(|n| n as u8))
-                .collect();
-        }
-        if let Some(arr) = state.get("codemasters_banks").and_then(|v| v.as_array()) {
-            for (i, val) in arr.iter().enumerate().take(3) {
-                if let Some(b) = val.as_u64() {
-                    self.codemasters_banks[i] = b as usize;
-                }
-            }
-        }
-        if let Some(arr) = state.get("korean_8k_banks").and_then(|v| v.as_array()) {
-            for (i, val) in arr.iter().enumerate().take(4) {
-                if let Some(b) = val.as_u64() {
-                    self.korean_8k_banks[i] = b as usize;
-                }
-            }
-        }
-        if let Some(arr) = state.get("msx_banks").and_then(|v| v.as_array()) {
-            for (i, val) in arr.iter().enumerate().take(4) {
-                if let Some(b) = val.as_u64() {
-                    self.msx_banks[i] = b as usize;
-                }
-            }
-        }
-        if let Some(v) = state.get("nemesis_activated").and_then(|v| v.as_bool()) {
-            self.nemesis_activated = v;
-        }
-        if let Some(arr) = state.get("janggun_banks").and_then(|v| v.as_array()) {
-            for (i, val) in arr.iter().enumerate().take(6) {
-                if let Some(b) = val.as_u64() {
-                    self.janggun_banks[i] = b as usize;
-                }
-            }
-        }
-        if let Some(v) = state.get("janggun_control").and_then(|v| v.as_u64()) {
-            self.janggun_control = v as u8;
-        }
+    /// Continue from `state`, which [`Self::fits`], with the ROMs and chips
+    /// that are in this memory.
+    pub fn restore(&mut self, mut state: SmsMemory) {
+        state.rom = std::mem::take(&mut self.rom);
+        state.bios = std::mem::take(&mut self.bios);
+        state.vdp = Rc::clone(&self.vdp);
+        state.psg = Rc::clone(&self.psg);
+        *self = state;
     }
 
     // -----------------------------------------------------------------------
@@ -1567,21 +1418,6 @@ mod tests {
         mem.write(0xFFFC, 0x00);
         // Now reads come from ROM again, not cart RAM
         assert_ne!(mem.read(0x8000), 0x42);
-    }
-
-    #[test]
-    fn test_mapper_state_roundtrip() {
-        let rom = vec![0; 0x20000];
-        let mut mem = make_mem(rom.clone());
-        mem.set_mapper_type(MapperType::Sega);
-        mem.write(0xFFFF, 5); // bank 2 = 5
-
-        let state = mem.get_mapper_state();
-
-        let mut mem2 = make_mem(rom);
-        mem2.set_mapper_state(&state);
-        assert_eq!(mem2.mapper_type(), MapperType::Sega);
-        assert_eq!(mem2.get_rom_bank_2(), 5);
     }
 
     #[test]

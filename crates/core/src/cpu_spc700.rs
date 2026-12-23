@@ -53,7 +53,7 @@ mod psw_flags {
 ///
 /// This is a reusable SPC700 CPU implementation that works with any
 /// memory interface through the `MemorySpc700` trait.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct CpuSpc700<M: MemorySpc700> {
     /// Accumulator register
     pub a: u8,

@@ -21,6 +21,7 @@ pub mod sa1;
 pub mod superfx;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Type of enhancement chip detected from ROM header
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,13 +154,12 @@ pub trait EnhancementChip {
     /// Get the chip type
     fn chip_type(&self) -> ChipType;
 
-    /// Serialize chip state for save states
-    /// Returns a JSON string representation of the chip's state
-    fn save_state(&self) -> Result<String, String>;
+    /// The chip's state for a save state, without the ROM
+    fn save_state(&self) -> Result<Value, serde_json::Error>;
 
-    /// Deserialize chip state from save states
-    /// Restores the chip's state from a JSON string
-    fn load_state(&mut self, state: &str) -> Result<(), String>;
+    /// Continue from [`Self::save_state`]. On an error (a state from another
+    /// kind of chip or board) the chip is unchanged.
+    fn load_state(&mut self, state: &Value) -> Result<(), String>;
 
     /// Tick the chip for the given number of cycles (for coprocessors that run asynchronously)
     /// Default implementation does nothing (for chips that don't need continuous execution)

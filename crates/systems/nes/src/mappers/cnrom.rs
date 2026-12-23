@@ -8,10 +8,12 @@ use emu_core::apu::TimingMode;
 /// CNROM allows switching between multiple 8KB CHR-ROM banks.
 /// The entire CHR address space ($0000-$1FFF) is swapped at once.
 /// PRG-ROM uses NROM-style addressing (16KB or 32KB, mirrored as needed).
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Cnrom {
-    prg_rom: Vec<u8>,
-    chr_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) prg_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) chr_rom: Vec<u8>,
     chr_bank: u8,
 }
 
@@ -31,7 +33,7 @@ impl Cnrom {
         std::cmp::max(1, self.chr_rom.len() / 0x2000)
     }
 
-    fn update_chr_mapping(&self, ppu: &mut Ppu) {
+    pub(super) fn update_chr_mapping(&self, ppu: &mut Ppu) {
         if ppu.chr.len() < 0x2000 {
             ppu.chr.resize(0x2000, 0);
         }

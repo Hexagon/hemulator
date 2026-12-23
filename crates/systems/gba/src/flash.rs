@@ -38,7 +38,7 @@ const SECTOR_SIZE: usize = 4096;
 const BANK_SIZE: usize = 65536;
 
 /// Flash chip state machine
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum FlashState {
     /// Ready for commands
     Ready,
@@ -61,9 +61,10 @@ enum FlashState {
 }
 
 /// GBA Flash save storage
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Flash {
     /// Flash data (64KB or 128KB, initialized to 0xFF = erased)
+    #[serde(with = "emu_core::serde_state::blob")]
     data: Vec<u8>,
     /// Current state machine state
     state: FlashState,

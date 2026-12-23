@@ -10,7 +10,7 @@
 /// - Up to 12-bit timer for frequency control (NES uses 11-bit, GB/GBA use up to 12-bit)
 /// - Length counter for note duration
 /// - Envelope generator for volume control
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PulseChannel {
     /// Duty cycle (0-3): 12.5%, 25%, 50%, 75%
     pub duty: u8,

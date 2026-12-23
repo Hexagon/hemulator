@@ -10,7 +10,7 @@
 /// - 16 preset period values
 /// - Length counter
 /// - Envelope generator for volume control
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NoiseChannel {
     /// Whether the channel is enabled
     pub enabled: bool,
