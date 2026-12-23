@@ -213,3 +213,14 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 
 ### Low
 - [ ] **CHIP-8 bindings**: It still reads a fixed keyboard layout instead of the generic bindings. — `crates/frontend/gui/src/main.rs`
+
+## Reusable crates
+
+Goal: publish parts that are useful to other projects. On hold: do not split anything out until the maintainer asks for it. Until then, make the code more generic when working on it anyway (see "Keep crates and chips generic" in `AGENTS.md`). Take one crate at a time and publish it from this workspace.
+
+### Low
+- [ ] **1. PC support chips as one crate**: 8259 PIC, 8254 PIT, 8237 DMA, 82077 FDC, 8042 keyboard controller, 8250 UART, MC146818 RTC and 8255 PPI. They do not depend on the rest of `emu_core`. Before publishing: review the public API, put `serde` behind a feature. — `crates/core/src/`
+- [ ] **2. x86 CPU**: first fix the failing 80386 SingleStepTests (a sample of every 8th real-mode file on 2026-12-23: 18,736 of 221,800 failed), then remove the dependency on `emu_core::logging`. — `crates/core/src/cpu_8086.rs`, `crates/core/src/cpu_8086/`
+- [ ] **3. VR4300 CPU (maybe)**: small audience; keep the Cranelift recompiler optional. — `crates/core/src/cpu_vr4300/`
+
+Not planned for publishing, since crates.io already has several alternatives: Z80, 6502, 65C816, SPC700, SN76489, CD image reading.

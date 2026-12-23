@@ -132,6 +132,7 @@ The project uses a **Lumocs-based documentation site** hosted at https://hemulat
   - **Binary**: The GUI crate builds as `hemu` (not `emu_gui`)
   - **CLI removed**: There is no CLI frontend, only the GUI
   - **Core architecture**: Reusable CPU implementations in `crates/core/` (e.g., `cpu_6502`)
+  - **Keep crates and chips generic**: Make them as reusable as possible without costing performance, especially when you are already changing the code. Reach the system through traits or callbacks (static dispatch in hot paths), keep system- and game-specific behaviour in the system crate, and avoid new dependencies on `emu_core` internals such as `logging`. Benchmark changes to hot paths. The plan for publishing chips as separate crates is in `TODO.md`.
   - **GUI Framework**: egui-based immediate-mode UI with system-aware Inspector dock
 
 - **GUI Inspector System**:
