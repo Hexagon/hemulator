@@ -84,10 +84,21 @@ impl SystemDebugInfo {
 
     pub fn from_atari2600(info: &emu_atari2600::DebugInfo) -> Self {
         let mut debug_info = Self::new("Atari 2600".to_string());
-        debug_info.add_field("ROM Size".to_string(), format!("{} bytes", info.rom_size));
-        debug_info.add_field("Banking Scheme".to_string(), info.banking_scheme.clone());
-        debug_info.add_field("Current Bank".to_string(), format!("{}", info.current_bank));
-        debug_info.add_field("Scanline".to_string(), format!("{}", info.scanline));
+        let mut add = |name: &str, value: String| debug_info.add_field(name.to_string(), value);
+        match &info.cartridge {
+            Some(cart) => {
+                add("ROM Size", format!("{} bytes", cart.size));
+                add("Banking Scheme", cart.scheme.clone());
+                add("Current Bank", cart.bank.to_string());
+            }
+            None => add("Cartridge", "none".to_string()),
+        }
+        add("Standard", info.standard.to_string());
+        add("Lines per frame", info.scanlines.to_string());
+        add("Scanline", info.scanline.to_string());
+        add("Color clock", info.clock.to_string());
+        add("Left port", info.controllers[0].to_string());
+        add("Right port", info.controllers[1].to_string());
         debug_info
     }
 

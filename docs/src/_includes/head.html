@@ -6,7 +6,7 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Hemulator",
-  "description": "{{ description }}",
+  "description": {{ description | tojson }},
   "url": "https://hemulator.56k.guru/",
   "image": "https://hemulator.56k.guru/img/icon.png",
   "applicationCategory": "GameApplication",
@@ -17,3 +17,5 @@
 }
 </script>
 {% endif %}
+
+<style>article img { max-width: 100%; height: auto; }</style>

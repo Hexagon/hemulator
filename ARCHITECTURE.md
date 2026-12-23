@@ -128,7 +128,6 @@ Reusable audio building blocks:
   - `TriangleChannel`: Triangle wave (NES-style)
   - `WaveChannel`: Programmable waveform playback
   - `NoiseChannel`: Pseudo-random noise (LFSR-based)
-  - `PolynomialCounter`: TIA-style waveform generation
 
 - **Modulation Components**:
   - `Envelope`: Volume envelope with decay
@@ -472,7 +471,7 @@ Each system implements its own memory bus with the appropriate Memory trait:
   - WRAM, HRAM, I/O registers, PPU, cartridge ROM/RAM
   
 - **Atari 2600**: `Memory6502` trait
-  - 128 bytes RIOT RAM, TIA registers, cartridge
+  - 128 bytes RIOT RAM, TIA registers, cartridge; the RIOT is `emu_core::mos_6532`
   
 - **N64**: `MemoryMips` trait
   - 4MB RDRAM, PIF, SP memory, RDP registers, cartridge ROM

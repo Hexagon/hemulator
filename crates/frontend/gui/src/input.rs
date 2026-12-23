@@ -231,7 +231,13 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
         "megadrive" => v.extend([A, B, Select, Start]),
         // Start = Pause button on the SG-1000
         "sms" | "gamegear" | "sg1000" => v.extend([A, B, Start]),
-        "atari2600" | "c64" | "sc3000" => v.extend([A, B]),
+        "c64" | "sc3000" => v.extend([A, B]),
+        // Atari 2600: A = fire, B/X = extra buttons of the Booster Grip and
+        // Genesis pad, Select and Start = switches Select and Reset
+        "atari2600" => v.extend([
+            A, B, X, Select, Start, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, NumStar,
+            Num0, NumPound,
+        ]),
         // Atari 5200: A/B = bottom/top fire, Select = Pause, Y = Reset
         "atari5200" => v.extend([
             StickUp, StickDown, StickLeft, StickRight, A, B, Start, Select, Y, Num1, Num2, Num3,
@@ -549,6 +555,21 @@ pub fn builtin_system_bindings(system: &str, player: usize) -> PlayerBindings {
             }
         }
         "colecovision" if player == 0 => keypad_on_number_row(PlayerBindings::default()),
+        // Atari 2600: fire on the bottom button, keypad on the number row
+        "atari2600" => {
+            let b = PlayerBindings::default()
+                .pad(
+                    A,
+                    vec![PadInput::button("a"), PadInput::axis("righttrigger", true)],
+                )
+                .pad(B, vec![PadInput::button("b")])
+                .pad(X, vec![PadInput::button("x")]);
+            if player == 0 {
+                keypad_on_number_row(b)
+            } else {
+                b
+            }
+        }
         // Atari 5200: the analog stick is on the left stick and the d-pad
         // moves it all the way. The keypad keys games ask for most are on the
         // free buttons. Reset has no pad button, to avoid accidents.

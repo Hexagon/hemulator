@@ -1,3 +1,4 @@
+mod atari2600_input;
 mod audio_out;
 pub mod display_filter;
 pub mod egui_ui;
@@ -523,8 +524,8 @@ impl EmulatorSystem {
             }
             // GBA, SNES and N64 have wider controllers: see `set_pad`
             EmulatorSystem::GBA(_) | EmulatorSystem::SNES(_) | EmulatorSystem::N64(_) => {}
-            EmulatorSystem::Atari2600(sys) => sys.set_controller(port, state),
-            EmulatorSystem::PC(_) => {} // PC doesn't use controller input
+            EmulatorSystem::Atari2600(_) => {} // uses set_pad
+            EmulatorSystem::PC(_) => {}        // PC doesn't use controller input
             EmulatorSystem::SMS(sys) => {
                 // SMS has 2 controller ports
                 // Remap from NES-format (active-high) to SMS port $DC format (active-low)
@@ -648,12 +649,12 @@ impl EmulatorSystem {
             EmulatorSystem::N64(_) | EmulatorSystem::Atari5200(_) => 4,
             EmulatorSystem::NES(_)
             | EmulatorSystem::SNES(_)
-            | EmulatorSystem::Atari2600(_)
             | EmulatorSystem::SMS(_)
             | EmulatorSystem::ColecoVision(_)
             | EmulatorSystem::SG1000(_)
             | EmulatorSystem::MegaDrive(_)
             | EmulatorSystem::C64(_) => 2,
+            EmulatorSystem::Atari2600(sys) => atari2600_input::player_count(sys),
             EmulatorSystem::GameBoy(_) | EmulatorSystem::GBA(_) => 1,
             EmulatorSystem::PS1(_) => 2,
             // Port 2 is the second player of the Micro Vs. System
@@ -790,6 +791,7 @@ impl EmulatorSystem {
                     .fold(0, |all, (_, bit)| all | bit);
                 sys.set_buttons(sys.buttons() & !port_mask | pressed);
             }
+            EmulatorSystem::Atari2600(sys) => atari2600_input::apply(sys, port, pad),
             EmulatorSystem::Atari5200(sys) => {
                 use emu_atari5200::controller::{Controller, Key, KEYPAD};
                 let (x, y) = pad.stick();
@@ -838,7 +840,7 @@ impl EmulatorSystem {
 
     fn get_debug_info_atari2600(&self) -> Option<emu_atari2600::DebugInfo> {
         match self {
-            EmulatorSystem::Atari2600(sys) => sys.debug_info(),
+            EmulatorSystem::Atari2600(sys) => Some(sys.debug_info()),
             _ => None,
         }
     }
@@ -880,10 +882,7 @@ impl EmulatorSystem {
                 Some(debug.pc as u32)
             }
             EmulatorSystem::GBA(_) => None,
-            EmulatorSystem::Atari2600(_) => {
-                // Atari 2600 doesn't expose PC in a simple way
-                None
-            }
+            EmulatorSystem::Atari2600(sys) => sys.debugger().map(|d| d.get_cpu_state().pc),
             EmulatorSystem::PC(sys) => {
                 let debug = sys.debug_info();
                 // For x86, IP is 16-bit but we can show full linear address CS:IP
@@ -981,7 +980,10 @@ impl EmulatorSystem {
             EmulatorSystem::NES(sys) => sys.timing(),
             EmulatorSystem::GameBoy(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::GBA(_) => emu_core::apu::TimingMode::Gba,
-            EmulatorSystem::Atari2600(_) => emu_core::apu::TimingMode::Ntsc,
+            EmulatorSystem::Atari2600(sys) => match sys.standard() {
+                emu_atari2600::television::Standard::Ntsc => emu_core::apu::TimingMode::Ntsc,
+                _ => emu_core::apu::TimingMode::Pal,
+            },
             EmulatorSystem::PC(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::SNES(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::N64(_) => emu_core::apu::TimingMode::Ntsc,
@@ -1048,7 +1050,7 @@ impl EmulatorSystem {
             EmulatorSystem::NES(_) => (256, 240),
             EmulatorSystem::GameBoy(_) => (160, 144),
             EmulatorSystem::GBA(_) => (240, 160),
-            EmulatorSystem::Atari2600(_) => (160, 192),
+            EmulatorSystem::Atari2600(sys) => sys.display_size(),
             EmulatorSystem::PC(_) => (320, 200),
             EmulatorSystem::SNES(_) => (256, 224),
             EmulatorSystem::N64(_) => (320, 240),
@@ -5017,6 +5019,16 @@ fn main() {
                 }
             }
 
+            egui_app.property_pane.atari2600 = match &sys {
+                EmulatorSystem::Atari2600(s) => Some(egui_ui::property_pane::Atari2600Config {
+                    controllers: [0, 1].map(|port| s.chosen_controller(port)),
+                    detected: [0, 1].map(|port| s.controller_kind(port)),
+                    standard: s.chosen_standard(),
+                    switches: s.switches(),
+                }),
+                _ => None,
+            };
+
             // Update PC config tab if PC is loaded (deprecated, but keep for backward compat)
             if rom_loaded {
                 // PC Config tab is deprecated - removed
@@ -5052,13 +5064,7 @@ fn main() {
                         SystemDebugInfo::new("GBA".to_string())
                     }
                 }
-                EmulatorSystem::Atari2600(s) => {
-                    if let Some(info) = s.debug_info() {
-                        SystemDebugInfo::from_atari2600(&info)
-                    } else {
-                        SystemDebugInfo::new("Atari 2600".to_string())
-                    }
-                }
+                EmulatorSystem::Atari2600(s) => SystemDebugInfo::from_atari2600(&s.debug_info()),
                 EmulatorSystem::PC(s) => SystemDebugInfo::from_pc(&s.debug_info()),
                 EmulatorSystem::SNES(s) => SystemDebugInfo::from_snes(&s.get_debug_info()),
                 EmulatorSystem::N64(s) => SystemDebugInfo::from_n64(&s.get_debug_info()),
@@ -5415,48 +5421,47 @@ fn main() {
                     }
                 }
                 EmulatorSystem::Atari2600(s) => {
-                    if let Some(inspector_data) = s.get_inspector_data() {
-                        let tile_data =
-                            egui_ui::SystemTileData::Atari2600(egui_ui::Atari2600TileData {
-                                pf0: inspector_data.pf0,
-                                pf1: inspector_data.pf1,
-                                pf2: inspector_data.pf2,
-                                playfield_reflect: inspector_data.playfield_reflect,
-                                playfield_score_mode: inspector_data.playfield_score_mode,
-                                playfield_priority: inspector_data.playfield_priority,
-                                grp0: inspector_data.grp0,
-                                grp1: inspector_data.grp1,
-                                player0_x: inspector_data.player0_x,
-                                player1_x: inspector_data.player1_x,
-                                player0_reflect: inspector_data.player0_reflect,
-                                player1_reflect: inspector_data.player1_reflect,
-                                nusiz0: inspector_data.nusiz0,
-                                nusiz1: inspector_data.nusiz1,
-                                enam0: inspector_data.enam0,
-                                enam1: inspector_data.enam1,
-                                missile0_x: inspector_data.missile0_x,
-                                missile1_x: inspector_data.missile1_x,
-                                enabl: inspector_data.enabl,
-                                ball_x: inspector_data.ball_x,
-                                ball_size: inspector_data.ball_size,
-                                colubk: inspector_data.colubk,
-                                colupf: inspector_data.colupf,
-                                colup0: inspector_data.colup0,
-                                colup1: inspector_data.colup1,
-                                master_palette: emu_atari2600::tia::Tia::get_ntsc_palette(),
-                                cxm0p: inspector_data.cxm0p,
-                                cxm1p: inspector_data.cxm1p,
-                                cxp0fb: inspector_data.cxp0fb,
-                                cxp1fb: inspector_data.cxp1fb,
-                                cxm0fb: inspector_data.cxm0fb,
-                                cxm1fb: inspector_data.cxm1fb,
-                                cxblpf: inspector_data.cxblpf,
-                                cxppmm: inspector_data.cxppmm,
-                                vblank: inspector_data.vblank,
-                                vsync: inspector_data.vsync,
-                            });
-                        egui_app.tab_manager.update_system_tile_data(tile_data);
-                    }
+                    let inspector_data = s.get_inspector_data();
+                    let tile_data =
+                        egui_ui::SystemTileData::Atari2600(egui_ui::Atari2600TileData {
+                            pf0: inspector_data.pf0,
+                            pf1: inspector_data.pf1,
+                            pf2: inspector_data.pf2,
+                            playfield_reflect: inspector_data.playfield_reflect,
+                            playfield_score_mode: inspector_data.playfield_score_mode,
+                            playfield_priority: inspector_data.playfield_priority,
+                            grp0: inspector_data.grp0,
+                            grp1: inspector_data.grp1,
+                            player0_x: inspector_data.player0_x,
+                            player1_x: inspector_data.player1_x,
+                            player0_reflect: inspector_data.player0_reflect,
+                            player1_reflect: inspector_data.player1_reflect,
+                            nusiz0: inspector_data.nusiz0,
+                            nusiz1: inspector_data.nusiz1,
+                            enam0: inspector_data.enam0,
+                            enam1: inspector_data.enam1,
+                            missile0_x: inspector_data.missile0_x,
+                            missile1_x: inspector_data.missile1_x,
+                            enabl: inspector_data.enabl,
+                            ball_x: inspector_data.ball_x,
+                            ball_size: inspector_data.ball_size,
+                            colubk: inspector_data.colubk,
+                            colupf: inspector_data.colupf,
+                            colup0: inspector_data.colup0,
+                            colup1: inspector_data.colup1,
+                            master_palette: inspector_data.palette,
+                            cxm0p: inspector_data.cxm0p,
+                            cxm1p: inspector_data.cxm1p,
+                            cxp0fb: inspector_data.cxp0fb,
+                            cxp1fb: inspector_data.cxp1fb,
+                            cxm0fb: inspector_data.cxm0fb,
+                            cxm1fb: inspector_data.cxm1fb,
+                            cxblpf: inspector_data.cxblpf,
+                            cxppmm: inspector_data.cxppmm,
+                            vblank: inspector_data.vblank,
+                            vsync: inspector_data.vsync,
+                        });
+                    egui_app.tab_manager.update_system_tile_data(tile_data);
                 }
                 EmulatorSystem::PC(s) => {
                     // Update PC BDA data for inspector
@@ -8269,6 +8274,15 @@ fn main() {
                         update_tab_mount_info(&mut egui_app, &sys, &runtime_state);
                     }
                 }
+                PropertyAction::SetAtari2600Config(config) => {
+                    if let EmulatorSystem::Atari2600(s) = &mut sys {
+                        for (port, kind) in config.controllers.into_iter().enumerate() {
+                            s.choose_controller(port, kind);
+                        }
+                        s.set_standard(config.standard);
+                        s.set_switches(config.switches);
+                    }
+                }
                 PropertyAction::ConfigureInput => {
                     let id = sys.system_name().to_string();
                     egui_app
@@ -9276,18 +9290,23 @@ fn main() {
             was_emulation_active = false;
         }
 
-        // Mouse capture for the emulated PC mouse: click the display to
-        // capture, Ctrl+F10 to release
-        let pc_mouse_allowed = egui_app.property_pane.mouse_enabled
-            && matches!(&sys, EmulatorSystem::PC(_))
+        // Mouse capture for the emulated PC mouse and Atari 2600 paddles: click
+        // the display to capture, Ctrl+F10 to release
+        let has_mouse = match &sys {
+            EmulatorSystem::PC(_) => true,
+            EmulatorSystem::Atari2600(s) => atari2600_input::uses_mouse(s),
+            _ => false,
+        };
+        let mouse_allowed = egui_app.property_pane.mouse_enabled
+            && has_mouse
             && rom_loaded
             && sys.has_required_mounts()
             && settings.emulation_speed > 0.0;
         if std::mem::take(&mut egui_app.tab_manager.emulator_clicked)
-            && matches!(&sys, EmulatorSystem::PC(_))
+            && has_mouse
             && !egui_backend.is_mouse_captured()
         {
-            if pc_mouse_allowed {
+            if mouse_allowed {
                 egui_backend.set_mouse_captured(true);
                 egui_app
                     .status_bar
@@ -9304,7 +9323,7 @@ fn main() {
                 .set_message("Mouse released".to_string());
         }
         if egui_backend.is_mouse_captured() {
-            if !pc_mouse_allowed {
+            if !mouse_allowed {
                 egui_backend.set_mouse_captured(false);
             } else if let EmulatorSystem::PC(pc_sys) = &mut sys {
                 let (dx, dy) = egui_backend.take_mouse_motion();
@@ -9317,6 +9336,11 @@ fn main() {
                 }
                 let [left, right, middle] = egui_backend.mouse_buttons();
                 pc_sys.mouse_buttons(left, right, middle);
+            } else if let EmulatorSystem::Atari2600(atari_sys) = &mut sys {
+                let (dx, _) = egui_backend.take_mouse_motion();
+                let motion = dx as f32 * egui_app.property_pane.mouse_sensitivity;
+                let button = egui_backend.mouse_buttons()[0];
+                atari2600_input::apply_mouse(atari_sys, motion, button);
             }
         }
 

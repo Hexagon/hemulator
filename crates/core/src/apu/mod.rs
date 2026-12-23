@@ -11,7 +11,6 @@
 //! - **Wave Channel**: Programmable waveform playback (Game Boy, potentially other systems)
 //! - **Noise Channel**: Pseudo-random noise generator using LFSR (NES, Game Boy)
 //! - **DMC Channel**: Delta modulation channel for sample playback (NES)
-//! - **Polynomial Counter**: TIA-style waveform generation (Atari 2600)
 //! - **Length Counter**: Automatic note duration control
 //! - **Envelope**: Volume envelope generator with decay
 //! - **Sweep Unit**: Frequency sweep for pitch modulation (Game Boy)
@@ -33,7 +32,6 @@
 //! These components are designed for use in:
 //! - **NES (Famicom)**: Uses pulse, triangle, noise, DMC, envelope, length counter
 //! - **Game Boy**: Uses pulse (with sweep), wave, noise, envelope, length counter
-//! - **Atari 2600 (TIA)**: Uses polynomial counter for waveform generation
 //! - **Future systems**: C64 (SID), ColecoVision (SN76489), Atari 8-bit (POKEY)
 //! - Custom audio synthesizers using similar waveform generation
 
@@ -46,7 +44,6 @@ pub mod frame_counter;
 pub mod length_counter;
 pub mod noise;
 pub mod pokey;
-pub mod polynomial;
 pub mod pulse;
 pub mod rp2a03;
 pub mod rp2a07;
@@ -66,7 +63,6 @@ pub use frame_counter::FrameCounter;
 pub use length_counter::{LengthCounter, LENGTH_TABLE};
 pub use noise::NoiseChannel;
 pub use pokey::Pokey;
-pub use polynomial::PolynomialCounter;
 pub use pulse::PulseChannel;
 pub use rp2a03::Rp2a03Apu;
 pub use rp2a07::Rp2a07Apu;

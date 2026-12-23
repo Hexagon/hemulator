@@ -27,7 +27,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **Game & Watch** | ✅ Functional | 79 Nintendo and Elektronika handhelds from MAME ROM sets, and `.gw` files; CPUs match MAME instruction by instruction, but only Popeye has been tested with its real ROM |
 | **ColecoVision** | ✅ Functional | Games run with the real BIOS (Donkey Kong, Space Fury); no Player 2 keypad or expansion modules |
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves); picture and sound checked against MAME |
-| **Atari 2600** | 🚧 In Development | Most cartridge formats; rendering WIP |
+| **Atari 2600** | ✅ Fully Working | TIA emulated clock by clock; 765 images compared with the Stella emulator; nearly all cartridge types, incl. Pitfall II (DPC) and Supercharger; joysticks, paddles (mouse), keypads; NTSC and PAL. No ARM-based homebrew cartridges |
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47); 69 commercial games checked, all run; no BIOS needed; analog sticks, keypads, 4 players |
 | **C64** | 🚧 In Development | 6510 CPU, VIC-II, SID 3-voice audio, CIA timers; PRG loading |
 | **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612 FM audio, SN76489 PSG; early development |
@@ -56,7 +56,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **Game & Watch** | Interpreter | SM500, SM5A, SM510, SM511 or SM512 with divider, buzzer or melody generator; LCD segments | – |
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
 | **SG-1000 / SC-3000** | Interpreter | Z80, TMS9918A, SN76489AN, 8255 PPI (SC-3000) | – |
-| **Atari 2600** | Interpreter | 6507, TIA, RIOT | – |
+| **Atari 2600** | Interpreter | 6507, TIA, RIOT (cycle-accurate), cartridge hardware incl. DPC | HLE Supercharger BIOS (loads are instant) |
 | **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs | Real KERNAL/BASIC/character ROMs optional; built-in stubs otherwise |
 | **Mega Drive** | Interpreter | 68000, VDP, YM2612, SN76489 | Stub: Z80 sound CPU |
@@ -159,7 +159,7 @@ hemulator/
 │   │   ├── ps1/           # Sony PlayStation 1
 │   │   └── pc/            # IBM PC/XT
 │   └── frontend/gui/      # GUI frontend (SDL2 + egui) - builds as 'hemu'
-├── docs/                  # Documentation site source (Lumocs)
+├── docs/                  # Documentation site source (ombryt)
 ├── ARCHITECTURE.md        # Architecture documentation
 └── AGENTS.md              # Agent/CI guidelines
 ```

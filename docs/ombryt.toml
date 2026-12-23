@@ -1,0 +1,12 @@
+[site]
+url = "https://hemulator.56k.guru"
+title = "Hemulator"
+description = "Free, open source multi-system emulator for Windows and Linux."
+author = { name = "Hexagon", url = "https://github.com/Hexagon" }
+
+[build]
+theme = "docs"
+strict_links = true
+
+[metas]
+image = "/img/social-card.png"

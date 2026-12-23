@@ -1,4 +1,5 @@
 /// ROM detection and system selection
+use emu_atari2600::cartridge::is_common_size as is_atari_2600_size;
 use std::error::Error;
 use std::fmt;
 
@@ -160,12 +161,7 @@ pub fn detect_rom_type_with_extension(
             "sg" => return Ok(SystemType::SG1000),
             "sc" => return Ok(SystemType::SC3000),
             "a26" => {
-                // For .a26 extension, prefer Atari detection
-                // Check if size matches known Atari cartridge sizes
-                if matches!(data.len(), 2048 | 4096 | 8192 | 12288 | 16384 | 32768) {
-                    return Ok(SystemType::Atari2600);
-                }
-                // Fall through to content detection for other sizes
+                return Ok(SystemType::Atari2600);
             }
             "bin" | "iso" | "img" | "ima" | "vhd" => {
                 // Check for PS1 BIOS first (512KB .bin files)
@@ -212,7 +208,9 @@ pub fn detect_rom_type_with_extension(
                             }
                         }
                         SystemType::Atari2600 => {
-                            if matches!(data.len(), 2048 | 4096 | 8192 | 12288 | 16384 | 32768) {
+                            if is_atari_2600_size(data.len())
+                                || (data.len() <= 512 * 1024 && data.len().is_multiple_of(2048))
+                            {
                                 return Ok(SystemType::Atari2600);
                             }
                         }
@@ -255,7 +253,7 @@ pub fn detect_rom_type_with_extension(
                     }
                 }
                 // If no preferred system or validation failed, check Atari first (common .bin use)
-                if matches!(data.len(), 2048 | 4096 | 8192 | 12288 | 16384 | 32768) {
+                if is_atari_2600_size(data.len()) {
                     return Ok(SystemType::Atari2600);
                 }
                 // Fall through to content detection
@@ -433,11 +431,8 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
     }
 
     // Check for Atari 2600 FIRST (before CHIP-8 and COM files)
-    // Atari 2600 ROMs are typically 2K, 4K, 8K, 12K, 16K, or 32K
     // They have no header, so we detect by size and lack of other formats
-    if matches!(data.len(), 2048 | 4096 | 8192 | 12288 | 16384 | 32768) {
-        // If it's a power-of-2 size that matches Atari 2600 cartridge sizes
-        // and doesn't match other formats, assume it's Atari 2600
+    if is_atari_2600_size(data.len()) {
         return Ok(SystemType::Atari2600);
     }
 
@@ -700,6 +695,26 @@ mod tests {
         assert_eq!(
             detect_rom_type_with_extension(&data, Some("c8"), None).unwrap(),
             SystemType::Chip8
+        );
+    }
+
+    #[test]
+    fn atari_2600_cartridges_of_all_sizes() {
+        let detect = |len: usize, ext| {
+            detect_rom_type_with_extension(&vec![0xEA; len], Some(ext), None).unwrap()
+        };
+        // Up to 512 KB, Supercharger tapes and Pitfall II
+        for len in [2048, 6144, 8448, 3 * 8448, 10240, 10495, 65536, 524288] {
+            assert_eq!(detect(len, "a26"), SystemType::Atari2600);
+        }
+        for len in [6144, 8448, 3 * 8448, 10240, 10495] {
+            assert_eq!(detect(len, "bin"), SystemType::Atari2600);
+        }
+        let large = vec![0xEA; 65536];
+        let preferred = Some(SystemType::Atari2600);
+        assert_eq!(
+            detect_rom_type_with_extension(&large, Some("bin"), preferred).unwrap(),
+            SystemType::Atari2600
         );
     }
 
