@@ -181,7 +181,7 @@ let frame = gb.step_frame()?;
 
 ## Known Limitations
 
-See [User Manual](https://hemulator.56k.guru/user/systems.html#game-boy--game-boy-color) for user-facing limitations.
+See [User Manual](https://hemulator.56k.guru/user/systems/#game-boy--game-boy-color) for user-facing limitations.
 
 **Technical Limitations**:
 - **Frame-based timing**: Not cycle-accurate - renders full frames at once rather than scanline-by-scanline. Suitable for ~99% of games.
@@ -280,13 +280,13 @@ When adding Game Boy features:
 
 1. **Mappers**: Add to `src/mappers/`, implement `Mapper` trait
 2. **Tests**: Add unit tests for new functionality
-3. **Documentation**: Update this README and [User Manual](https://hemulator.56k.guru/user/systems.html)
+3. **Documentation**: Update this README and [User Manual](https://hemulator.56k.guru/user/systems/)
 
 ## References
 
 - **Architecture**: [ARCHITECTURE.md](../../../ARCHITECTURE.md)
-- **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems.html#game-boy--game-boy-color)
-- **Contributing**: [Contributing Guide](https://hemulator.56k.guru/developer/contributing.html)
+- **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems/#game-boy--game-boy-color)
+- **Contributing**: [Contributing Guide](https://hemulator.56k.guru/developer/contributing/)
 - **Pan Docs**: https://gbdev.io/pandocs/
 
 ## License

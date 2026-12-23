@@ -1,7 +1,9 @@
 ---
 title: "Developer Manual"
+seo_title: "Developer Manual"
+description: "Documentation for Hemulator developers: architecture, development workflow and hardware references."
 has_children: true
-nav_order: 5
+nav_order: 6
 ---
 
 # Developer Manual
@@ -26,4 +28,3 @@ For complete architecture documentation including detailed design patterns and i
 - [GitHub Repository](https://github.com/Hexagon/hemulator)
 - [Issue Tracker](https://github.com/Hexagon/hemulator/issues)
 - [Pull Requests](https://github.com/Hexagon/hemulator/pulls)
-- [Discussions](https://github.com/Hexagon/hemulator/discussions)

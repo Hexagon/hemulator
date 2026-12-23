@@ -1,118 +1,80 @@
 ---
 title: "Download & Install"
-description: "Download Hemulator - Multi-system console emulator for Windows and Linux. Get the latest release and start playing retro games."
-keywords: "download hemulator, install emulator, hemulator releases, windows emulator, linux emulator"
+seo_title: "Download for Windows, Linux and Raspberry Pi"
+description: "Download Hemulator for Windows (64/32-bit), Linux (x86-64, i686) and ARM64 such as Raspberry Pi 5. Free and open source, no installer needed."
 nav_order: 2
 ---
 
-# Download & Install
+# Download Hemulator
 
-Get the latest version of Hemulator for your platform.
+Hemulator is free and open source. There is no installer: unpack the file and start it.
 
----
+**[📦 Go to the downloads on GitHub](https://github.com/Hexagon/hemulator/releases)**
 
-## Latest Release
+Take the **topmost** version in the list. New versions are marked "Pre-release" while Hemulator is under development, and GitHub's "Latest" label can point to a much older one.
 
-**[📦 Download Latest Release](https://github.com/Hexagon/hemulator/releases/latest)**
+## Which File?
 
-Visit the [GitHub Releases page](https://github.com/Hexagon/hemulator/releases) to download the latest version of Hemulator.
+| Your computer | File |
+|---------------|------|
+| Windows, 64-bit | `hemu-{version}-windows-x86_64.zip` |
+| Windows, 32-bit | `hemu-{version}-windows-i686.zip` |
+| Debian, Ubuntu, Mint (64-bit) | `hemu_{version}_amd64.deb` |
+| Debian (32-bit) | `hemu_{version}_i386.deb` |
+| Other Linux, 64-bit | `hemu-{version}-linux-x86_64.tar.gz` |
+| Other Linux, 32-bit | `hemu-{version}-linux-i686.tar.gz` |
+| Raspberry Pi 5 and other ARM64, Debian-based | `hemu_{version}_arm64.deb` |
+| Raspberry Pi 5 and other ARM64 | `hemu-{version}-linux-aarch64.tar.gz` |
 
-## Platform-Specific Downloads
+There is no ready-made version for macOS. You can [build it from source](#build-from-source), but it is not tested regularly.
 
 ### Windows
 
-**64-bit (Recommended)**:
-- Download `hemu-{version}-windows-x86_64.zip`
-- Extract the archive
-- Run `hemu.exe`
-
-**32-bit**:
-- Download `hemu-{version}-windows-i686.zip`
-- Extract the archive
-- Run `hemu.exe`
-
-**Included Files**:
-- `hemu.exe` - Main emulator executable
-- `SDL2.dll` - Required SDL2 library
-- `LICENSE` - License information
-- `README.md` - Project overview and quick start
+1. Unpack the zip file. Keep `SDL2.dll` in the same folder as `hemu.exe`.
+2. Start `hemu.exe`.
 
 ### Linux
 
-**64-bit Binary (Recommended)**:
-- Download `hemu-{version}-linux-x86_64.tar.gz`
-- Extract: `tar -xzf hemu-{version}-linux-x86_64.tar.gz`
-- Run: `./hemu`
+```bash
+# Debian, Ubuntu, Raspberry Pi OS
+sudo apt install ./hemu_{version}_amd64.deb
+hemu
 
-**32-bit Binary**:
-- Download `hemu-{version}-linux-i686.tar.gz`
-- Extract: `tar -xzf hemu-{version}-linux-i686.tar.gz`
-- Run: `./hemu`
+# Other distributions
+tar -xzf hemu-{version}-linux-x86_64.tar.gz
+./hemu
+```
 
-**Debian Package (64-bit)**:
-- Download `hemu_{version}_amd64.deb`
-- Install: `sudo dpkg -i hemu_{version}_amd64.deb`
-- Run: `hemu`
-
-**Debian Package (32-bit)**:
-- Download `hemu_{version}_i386.deb`
-- Install: `sudo dpkg -i hemu_{version}_i386.deb`
-- Run: `hemu`
+The Linux files are built on a current Ubuntu. If you get an error about `GLIBC`, your distribution is older than that: build from source instead.
 
 ## System Requirements
 
-### Minimum Requirements
-- **OS**: Windows 7+ or Linux (kernel 3.2+)
-- **CPU**: Dual-core processor (2 GHz+)
-- **RAM**: 512 MB
-- **Graphics**: OpenGL 2.1+ support
-- **Storage**: 50 MB free space
+- **Windows** 10 or later, or a current **Linux** distribution
+- **Graphics** with OpenGL 3.3
+- **Processor**: any recent one for the 8- and 16-bit systems. N64 and PS1 need a fast one, and heavy N64 scenes are still below full speed
 
-### Recommended Requirements
-- **OS**: Windows 10/11 or modern Linux distribution
-- **CPU**: Quad-core processor (3 GHz+)
-- **RAM**: 2 GB
-- **Graphics**: OpenGL 3.3+ or modern GPU
-- **Storage**: 100 MB free space
+## Start Your First Game
 
-## Building from Source
+1. Start Hemulator.
+2. Press **Ctrl+O** and choose a game file. See [which file types work](user/getting-started.md).
+3. Play with the arrow keys, Z, X and Enter, or a gamepad. See [Controls](user/controls.md).
 
-For developers who want to build from source, see the [README](https://github.com/Hexagon/hemulator/blob/main/README.md) for build instructions.
+Hemulator comes without games. Use dumps of games that you own, or homebrew.
 
-### Quick Build Steps
+## Build from Source
+
+You need [Rust](https://rustup.rs/) and, on Linux, `libasound2-dev cmake pkg-config`.
 
 ```bash
-# Clone the repository
 git clone https://github.com/Hexagon/hemulator.git
 cd hemulator
-
-# Build with optimized profile
 cargo build --profile release-quick
-
-# Run
-cargo run --profile release-quick -- path/to/rom.nes
+cargo run --profile release-quick -p emu_gui -- path/to/game.nes
 ```
 
-For detailed build instructions, dependencies, and development setup, see:
-- **[README.md](https://github.com/Hexagon/hemulator/blob/main/README.md)** - Build instructions
-- **[Contributing Guide](developer/contributing.html)** - Development workflow
-
-## Getting Started
-
-After installation:
-
-1. **Launch Hemulator** - Double-click the executable
-2. **Load a ROM** - Press `Ctrl+O` or use **File > Open ROM**
-3. **Start Playing** - Use keyboard controls (see [User Manual](user/index.html))
+More in the [README](https://github.com/Hexagon/hemulator/blob/main/README.md) and the [Contributing Guide](developer/contributing.md).
 
 ## Need Help?
 
-- **📖 [User Manual](user/index.html)** - Complete usage guide
-- **🐛 [Report Issues](https://github.com/Hexagon/hemulator/issues)** - Bug reports and feature requests
-- **💬 [Discussions](https://github.com/Hexagon/hemulator/discussions)** - Community support
-
-## License
-
-Hemulator is free and open source software. See the [LICENSE](https://github.com/Hexagon/hemulator/blob/main/LICENSE) for details.
-
-**Educational Purpose**: This emulator is for educational purposes. Users must provide their own legally obtained ROM files.
+- [Troubleshooting](user/troubleshooting.md)
+- [Report a problem](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml)
