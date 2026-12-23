@@ -4,7 +4,7 @@ This crate implements Nintendo 64 emulation for the Hemulator project.
 
 ## Current Status
 
-The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completely (3721/3721) and commercial games run their own microcode and draw through the software RDP (Donkey Kong 64 plays its intro and 3D level demos, the title screen, main menu and file select respond to the controller, and a new game starts and plays the opening story). Speed and game compatibility are still being worked on.
+**Functional**: playable, with known gaps. The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completely (3721/3721) and commercial games run their own microcode and draw through the software RDP (Donkey Kong 64 plays its intro and 3D level demos, the title screen, main menu and file select respond to the controller, and a new game plays the opening story and continues into the first playable area). 31 of 32 homebrew demos run. Few commercial games have been tested, and heavy 3D scenes can run below full speed.
 
 ### What Works
 

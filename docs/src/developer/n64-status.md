@@ -8,8 +8,8 @@ nav_order: 3
 # N64 Emulator Development Status
 
 **Last Updated**: December 23, 2026  
-**Status**: CPU, RSP and RDP low-level emulated; n64-systemtest passes 3721/3721  
-**ROM Tested**: n64-systemtest (all pass), krom RDP test ROMs (match reference captures in shape), Donkey Kong 64 (intro, level demos, menus, new game with the complete opening story, first steps in DK's treehouse; levels not verified)
+**Status**: Functional. CPU, RSP and RDP low-level emulated; n64-systemtest passes 3721/3721 (last run before the memory and RDP timing of December 23, 2026)  
+**ROM Tested**: n64-systemtest (all pass), krom RDP test ROMs (match reference captures in shape), Donkey Kong 64 (intro, level demos, menus, new game with the complete opening story, first steps in DK's treehouse and outside it; a whole level not verified), 32 homebrew demos from scene.org and pouët.net (31 run; RDRAM and picture identical with recompilers and interpreter after 200 frames; the first text screens of the POM '99 TRSI intro stay black because it never sets the RDP's primitive color and relies on what was left there)
 
 ## Overview
 
@@ -66,6 +66,7 @@ For detailed implementation information, see:
 ### ⏳ Known Gaps
 
 - ⚠️ **Timing** - CPU stalls for cache misses and uncached reads, and the time the RDP needs per command, are estimates (`cpu_vr4300/mod.rs`, `rdp/timing.rs`): Donkey Kong 64 divides by zero when a picture takes less than one video frame; n64-systemtest timing/cycle/CP0-hazard builds fail a few tests
+- ⚠️ **PI bus timing** - reads always succeed, also with BSD timings that are too fast for a real ROM; the demo of MGC 2011 uses that to detect emulators
 - ⚠️ **VI filters** - anti-alias/divot/dither filters and gamma are not applied at scanout
 - ⚠️ **Speed** - CPU and RSP use recompilers on x86-64/AArch64; the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 35 fps (measured December 23, 2026 on a slow 4-core cloud VM, 2.1 GHz). FPU, vector unit and multiply/divide still go through the interpreter. On hosts that emulate below real time, the GUI drops the backlog and presents every frame
 
@@ -106,6 +107,7 @@ cargo run --release -p emu_n64 --example n64_headless -- rom.z64 600 out.ppm
 - ares N64 core (ISC) - behavioural reference for RSP, DPC, PI, RDRAM/RI, VI
 
 **Major Milestones**:
+- **December 2026**: Memory and RDP timing (Donkey Kong 64 playable after the opening story), background RSP recompiler, status Functional
 - **December 2026**: Complete save states, cartridge saves on disk
 - **December 2026**: Recompilers for the RSP and VR4300 (Cranelift), gamepads with analog stick, Controller Pak saved per game
 - **December 2026**: Threaded RDP (worker threads, line-interleaved bands, RDRAM page fence); bit-identical output, Donkey Kong 64 intro 66 → 83 fps headless

@@ -101,7 +101,7 @@ pub struct N64System {
 pub use accessory::{Accessory, ControllerPak, CONTROLLER_PAK_SIZE};
 pub use pif::{ControllerButtons, ControllerState};
 // Re-export save type for use by the frontend
-pub use cartridge::SaveType;
+pub use cartridge::{is_n64_rom, SaveType};
 
 /// CPU clocks fast-forwarded per step while the CPU idles (`b .` loop).
 const IDLE_SKIP_CHUNK: u32 = 64;
