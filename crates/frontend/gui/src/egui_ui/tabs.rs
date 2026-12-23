@@ -284,7 +284,7 @@ pub struct Atari2600TileData {
     pub colupf: u8, // Playfield
     pub colup0: u8, // Player 0
     pub colup1: u8, // Player 1
-    /// NTSC palette (128 colors) - static reference to avoid allocations
+    /// Palette of the television standard in use (128 colors)
     pub master_palette: &'static [u32; 128],
     /// Collision detection registers
     pub cxm0p: u8, // Missile 0 to Player
@@ -3739,8 +3739,8 @@ impl TabManager {
 
                     ui.add_space(15.0);
 
-                    // NTSC Master Palette (128 colors)
-                    ui.label(egui::RichText::new("NTSC Master Palette (128 colors)").strong());
+                    // Master palette (128 colors)
+                    ui.label(egui::RichText::new("Master Palette (128 colors)").strong());
                     ui.label("Bits 7-4 = Hue (0-15), Bits 3-1 = Luminance (0-7), Bit 0 = unused");
                     ui.add_space(5.0);
 

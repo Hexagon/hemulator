@@ -45,9 +45,11 @@ The TIA can render several graphics objects simultaneously:
 ### Color Palette
 
 The TIA uses a 128-color palette (NTSC):
-- **Upper 4 bits**: Hue (0-15, representing different colors)
-- **Lower 3 bits**: Luminance (0-7, controlling brightness)
-- **Bit 0**: Unused in color registers
+- **Bits 4-7**: Hue (0-15, 0 is gray)
+- **Bits 1-3**: Luminance (0-7)
+- **Bit 0**: Unused
+
+PAL has 104 colors, as hues 0, 1, 14 and 15 are gray. SECAM has 8 colors, chosen by the luminance.
 
 ## Register Map
 
@@ -143,17 +145,19 @@ These are **strobe registers**: writing any value triggers the reset. Position i
 **Audio Control (AUDC) Waveforms**:
 | Value | Waveform Type |
 |-------|---------------|
-| 0, 11 | Set to 1 (DC) |
+| 0, 11 | Set to 1 (the volume can be used for samples) |
 | 1 | 4-bit polynomial |
-| 2 | Division by 2 |
-| 3 | 4-bit AND 5-bit poly |
-| 4, 5 | Pure tone |
+| 2 | 4-bit polynomial, clocked at 1/15.5 |
+| 3 | 4-bit polynomial, clocked by the 5-bit polynomial |
+| 4, 5 | Pure tone (division by 2) |
 | 6, 10 | Division by 31 |
 | 7, 9 | 5-bit polynomial |
-| 8 | 5-bit polynomial (noise) |
-| 12, 13 | Pure tone with 4-bit poly |
-| 14 | 4-bit polynomial |
-| 15 | 4-bit XOR 5-bit poly |
+| 8 | 9-bit polynomial (noise) |
+| 12, 13 | Pure tone (division by 6) |
+| 14 | Division by 93 |
+| 15 | 5-bit polynomial, divided by 6 |
+
+The channels are clocked twice per scanline, at 31.4 kHz (NTSC).
 
 #### Graphics Registers
 
@@ -184,9 +188,9 @@ These are **strobe registers**: writing any value triggers the reset. Position i
 
 | Address | Name | Bits | Description |
 |---------|------|------|-------------|
-| $25 | VDELP0 | D0 | Delay Player 0 graphics by 1 scanline |
-| $26 | VDELP1 | D0 | Delay Player 1 graphics by 1 scanline |
-| $27 | VDELBL | D0 | Delay Ball enable by 1 scanline |
+| $25 | VDELP0 | D0 | Show the Player 0 graphics that were in place at the last write to GRP1 |
+| $26 | VDELP1 | D0 | Show the Player 1 graphics that were in place at the last write to GRP0 |
+| $27 | VDELBL | D0 | Show the Ball enable that was in place at the last write to GRP1 |
 
 #### Missile-to-Player Reset
 
@@ -195,7 +199,7 @@ These are **strobe registers**: writing any value triggers the reset. Position i
 | $28 | RESMP0 | D1 | Reset Missile 0 to Player 0 center |
 | $29 | RESMP1 | D1 | Reset Missile 1 to Player 1 center |
 
-When enabled, the missile is locked to the center of its associated player.
+While set, the missile is hidden and follows the center of its player.
 
 #### Motion and Collision Control
 
@@ -205,7 +209,7 @@ When enabled, the missile is locked to the center of its associated player.
 | $2B | HMCLR | Clear all horizontal motion registers |
 | $2C | CXCLR | Clear all collision latches |
 
-### Read Registers ($30-$3D)
+### Read Registers ($00-$0D, mirrored at $30-$3D)
 
 #### Collision Registers
 
@@ -226,7 +230,7 @@ Collision bits are **latched**: once set, they remain set until cleared with CXC
 
 | Address | Name | Bits | Description |
 |---------|------|------|-------------|
-| $38 | INPT0 | D7 | Paddle 0 capacitor (active-low when charged) |
+| $38 | INPT0 | D7 | Paddle 0 capacitor (1 = charged) |
 | $39 | INPT1 | D7 | Paddle 1 capacitor |
 | $3A | INPT2 | D7 | Paddle 2 capacitor |
 | $3B | INPT3 | D7 | Paddle 3 capacitor |
@@ -260,9 +264,10 @@ Writing to WSYNC ($02) halts the CPU until the end of the current scanline. This
 ### HMOVE Timing
 
 HMOVE ($2A) applies motion values to all objects. On real hardware:
-- Takes 6 color clocks to complete
-- Creates visible "HMOVE comb" artifacts if triggered outside HBLANK
-- Best triggered during HBLANK (first 22 CPU cycles of scanline)
+- Each object gets up to 15 extra clocks, one every 4 color clocks, until its motion value matches a counter
+- The horizontal blank becomes 8 color clocks longer, which moves everything 8 pixels to the right and leaves 8 black pixels at the left edge (the "comb")
+- It is meant to be written right after WSYNC. At other times the extra clocks fall together with the normal ones or outside of the blank, and the motion differs
+- The motion registers should not change for 24 CPU cycles after it
 
 ## Priority and Rendering
 
@@ -270,10 +275,9 @@ HMOVE ($2A) applies motion values to all objects. On real hardware:
 
 From front to back:
 1. Player 0 / Missile 0
-2. Player 1 / Missile 1  
-3. Ball
-4. Playfield
-5. Background
+2. Player 1 / Missile 1
+3. Playfield / Ball
+4. Background
 
 ### Playfield Priority (CTRLPF D2 = 1)
 
@@ -287,6 +291,8 @@ From front to back:
 
 - Left half of playfield uses COLUP0 (Player 0 color)
 - Right half of playfield uses COLUP1 (Player 1 color)
+- The ball keeps the color COLUPF
+- Has no effect together with playfield priority
 
 ## Playfield Encoding
 

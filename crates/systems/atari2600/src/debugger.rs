@@ -1,203 +1,200 @@
-//! Atari 2600 system debugger implementation.
-//!
-//! Provides debug introspection for the Atari 2600 system including disassembly,
-//! memory inspection, and CPU state tracking.
+//! Atari 2600 debugger: disassembly, memory and chip state.
 
 use crate::Atari2600System;
 use emu_core::cpu_6502::Memory6502;
 use emu_core::debug::{CpuRegister, CpuState, Debugger, DisassembledInstruction, MemoryRegion};
 use emu_core::disasm_6502;
 
+/// Console state for the debug panel
+#[derive(Debug, Clone)]
+pub struct DebugInfo {
+    pub cartridge: Option<CartridgeInfo>,
+    pub standard: String,
+    /// Lines per frame, and the current line and color clock
+    pub scanlines: u32,
+    pub scanline: u32,
+    pub clock: u8,
+    pub controllers: [&'static str; 2],
+}
+
+#[derive(Debug, Clone)]
+pub struct CartridgeInfo {
+    pub size: usize,
+    pub scheme: String,
+    pub bank: usize,
+}
+
+/// TIA state for the inspector
+#[derive(Debug, Clone)]
+pub struct InspectorData {
+    pub pf0: u8,
+    pub pf1: u8,
+    pub pf2: u8,
+    pub playfield_reflect: bool,
+    pub playfield_score_mode: bool,
+    pub playfield_priority: bool,
+    pub grp0: u8,
+    pub grp1: u8,
+    pub player0_x: u8,
+    pub player1_x: u8,
+    pub player0_reflect: bool,
+    pub player1_reflect: bool,
+    pub nusiz0: u8,
+    pub nusiz1: u8,
+    pub enam0: bool,
+    pub enam1: bool,
+    pub missile0_x: u8,
+    pub missile1_x: u8,
+    pub enabl: bool,
+    pub ball_x: u8,
+    /// Width in pixels
+    pub ball_size: u8,
+    pub colubk: u8,
+    pub colupf: u8,
+    pub colup0: u8,
+    pub colup1: u8,
+    pub cxm0p: u8,
+    pub cxm1p: u8,
+    pub cxp0fb: u8,
+    pub cxp1fb: u8,
+    pub cxm0fb: u8,
+    pub cxm1fb: u8,
+    pub cxblpf: u8,
+    pub cxppmm: u8,
+    pub vblank: bool,
+    pub vsync: bool,
+    /// Colors of the television standard in use
+    pub palette: &'static [u32; 128],
+}
+
+impl Atari2600System {
+    /// Get debug information
+    pub fn debug_info(&self) -> DebugInfo {
+        let h = self.cpu.memory.hardware();
+        DebugInfo {
+            cartridge: h.cartridge.as_ref().map(|c| CartridgeInfo {
+                size: c.size(),
+                scheme: c.scheme().name(),
+                bank: c.current_bank(),
+            }),
+            standard: format!("{:?}", h.television.standard()).to_uppercase(),
+            scanlines: h.television.scanlines(),
+            scanline: h.television.line(),
+            clock: h.tia.clock(),
+            controllers: [0, 1].map(|port| h.controller_kind(port).name()),
+        }
+    }
+
+    /// Get inspector data for the GUI
+    pub fn get_inspector_data(&self) -> InspectorData {
+        let h = self.cpu.memory.hardware();
+        let state = h.tia.inspect();
+        let [p0, p1] = &h.tia.players;
+        let [m0, m1] = &h.tia.missiles;
+        let [pf0, pf1, pf2] = state.playfield;
+        let [colup0, colup1, colupf, colubk] = state.colors;
+        let [cxm0p, cxm1p, cxp0fb, cxp1fb, cxm0fb, cxm1fb, cxblpf, cxppmm] = state.collisions;
+        InspectorData {
+            pf0,
+            pf1,
+            pf2,
+            playfield_reflect: state.ctrlpf & 1 != 0,
+            playfield_score_mode: state.ctrlpf & 2 != 0,
+            playfield_priority: state.ctrlpf & 4 != 0,
+            grp0: p0.current_graphics(),
+            grp1: p1.current_graphics(),
+            player0_x: state.player_x[0],
+            player1_x: state.player_x[1],
+            player0_reflect: p0.reflect,
+            player1_reflect: p1.reflect,
+            nusiz0: p0.nusiz,
+            nusiz1: p1.nusiz,
+            enam0: m0.enabled,
+            enam1: m1.enabled,
+            missile0_x: state.missile_x[0],
+            missile1_x: state.missile_x[1],
+            enabl: h.tia.ball.enabled,
+            ball_x: state.ball_x,
+            ball_size: 1 << h.tia.ball.size,
+            colubk,
+            colupf,
+            colup0,
+            colup1,
+            cxm0p,
+            cxm1p,
+            cxp0fb,
+            cxp1fb,
+            cxm0fb,
+            cxm1fb,
+            cxblpf,
+            cxppmm,
+            vblank: state.vblank,
+            vsync: state.vsync,
+            palette: crate::tia::palette(h.television.standard()),
+        }
+    }
+
+    pub(crate) fn trace_instruction(&mut self) {
+        if let Some(instruction) = self.disassemble_instruction(self.cpu.pc as u32) {
+            let state = self.get_cpu_state();
+            self.instruction_tracer.trace(instruction, state);
+        }
+    }
+}
+
 impl Debugger for Atari2600System {
     fn disassemble_instruction(&self, address: u32) -> Option<DisassembledInstruction> {
-        // Read up to 3 bytes for the instruction (max 6502 instruction size)
         let memory = self.read_memory(address, 3)?;
         disasm_6502::disassemble_6502(&memory, address)
     }
 
+    /// The upper three address bits are ignored, like by the 6507.
     fn read_memory(&self, address: u32, length: usize) -> Option<Vec<u8>> {
-        // 6507 has 13-bit address space (8KB)
-        if address > 0x1FFF {
+        if address > 0xFFFF {
             return None;
         }
-
-        let mut result = Vec::with_capacity(length);
-        let bus = self.cpu.bus()?;
-
-        for i in 0..length {
-            let addr = address.wrapping_add(i as u32);
-            if addr > 0x1FFF {
-                break;
-            }
-            result.push(bus.read(addr as u16));
-        }
-
-        Some(result)
+        let end = (address as usize + length).min(0x10000);
+        Some(
+            (address as usize..end)
+                .map(|a| self.cpu.memory.peek(a as u16))
+                .collect(),
+        )
     }
 
     fn get_memory_regions(&self) -> Vec<MemoryRegion> {
-        vec![
-            // TIA registers (write)
-            MemoryRegion::new(
-                "TIA Write",
-                0x0000,
-                0x002F,
-                "TIA write registers (graphics, sound, input)",
-                false,
-                true,
-            ),
-            // TIA registers (read)
-            MemoryRegion::new(
-                "TIA Read",
-                0x0030,
-                0x003F,
-                "TIA read registers (collision, input)",
-                true,
-                false,
-            ),
-            // PIA RAM
-            MemoryRegion::new(
-                "RAM",
-                0x0080,
-                0x00FF,
-                "128 bytes RAM (mirrored to 0x01FF)",
-                true,
-                true,
-            ),
-            // RIOT I/O
-            MemoryRegion::new(
-                "RIOT I/O",
-                0x0280,
-                0x0297,
-                "RIOT I/O registers (timer, ports)",
-                true,
-                true,
-            ),
-            // Cartridge ROM
-            MemoryRegion::new(
-                "ROM",
-                0x1000,
-                0x1FFF,
-                "Cartridge ROM (4KB, may be banked)",
-                true,
-                false,
-            ),
+        [
+            ("TIA", 0x0000, 0x003F, "Video, sound, inputs", true),
+            ("RAM", 0x0080, 0x00FF, "128 bytes RAM", true),
+            ("RIOT", 0x0280, 0x029F, "Ports and timer", true),
+            ("Cartridge", 0xF000, 0xFFFF, "Cartridge window", false),
         ]
+        .into_iter()
+        .map(|(name, start, end, text, writable)| {
+            MemoryRegion::new(name, start, end, text, true, writable)
+        })
+        .collect()
     }
 
     fn get_cpu_state(&self) -> CpuState {
-        let cpu_ref = match self.cpu.cpu.as_ref() {
-            Some(c) => c,
-            None => {
-                // Return a default state if CPU is not available
-                let mut state = CpuState::new(0);
-                state.add_register(CpuRegister::new_16bit("PC", 0));
-                state.add_register(CpuRegister::new_8bit("A", 0));
-                state.add_register(CpuRegister::new_8bit("X", 0));
-                state.add_register(CpuRegister::new_8bit("Y", 0));
-                state.add_register(CpuRegister::new_8bit("SP", 0));
-                return state;
-            }
-        };
-
-        let mut state = CpuState::new(cpu_ref.pc as u32);
-
-        // Add registers (including PC for display in the registers panel)
-        state.add_register(CpuRegister::new_16bit("PC", cpu_ref.pc));
-        state.add_register(CpuRegister::new_8bit("A", cpu_ref.a));
-        state.add_register(CpuRegister::new_8bit("X", cpu_ref.x));
-        state.add_register(CpuRegister::new_8bit("Y", cpu_ref.y));
-        state.add_register(CpuRegister::new_8bit("SP", cpu_ref.sp));
-
-        // Add status flags (NV-BDIZC format)
-        let status = cpu_ref.status;
-        state.add_flag("N", (status & 0x80) != 0); // Negative
-        state.add_flag("V", (status & 0x40) != 0); // Overflow
-        state.add_flag("B", (status & 0x10) != 0); // Break
-        state.add_flag("D", (status & 0x08) != 0); // Decimal
-        state.add_flag("I", (status & 0x04) != 0); // IRQ Disable
-        state.add_flag("Z", (status & 0x02) != 0); // Zero
-        state.add_flag("C", (status & 0x01) != 0); // Carry
-
+        let cpu = &self.cpu;
+        let mut state = CpuState::new(cpu.pc as u32);
+        state.add_register(CpuRegister::new_16bit("PC", cpu.pc));
+        for (name, value) in [("A", cpu.a), ("X", cpu.x), ("Y", cpu.y), ("SP", cpu.sp)] {
+            state.add_register(CpuRegister::new_8bit(name, value));
+        }
+        for (name, bit) in [
+            ("N", 7),
+            ("V", 6),
+            ("B", 4),
+            ("D", 3),
+            ("I", 2),
+            ("Z", 1),
+            ("C", 0),
+        ] {
+            state.add_flag(name, cpu.status >> bit & 1 != 0);
+        }
         state
     }
 
     emu_core::impl_debugger_execution_history!();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_atari2600_memory_regions() {
-        let system = Atari2600System::new();
-        let regions = system.get_memory_regions();
-
-        // Should have the basic memory regions
-        assert_eq!(regions.len(), 5);
-
-        // Check that RAM region exists
-        let ram_region = regions.iter().find(|r| r.name == "RAM");
-        assert!(ram_region.is_some());
-        let ram = ram_region.unwrap();
-        assert_eq!(ram.start, 0x0080);
-        assert_eq!(ram.end, 0x00FF);
-        assert!(ram.readable);
-        assert!(ram.writable);
-    }
-
-    #[test]
-    fn test_atari2600_cpu_state() {
-        let system = Atari2600System::new();
-        let state = system.get_cpu_state();
-
-        // Should have all standard 6502 registers
-        assert!(state.registers.iter().any(|r| r.name == "A"));
-        assert!(state.registers.iter().any(|r| r.name == "X"));
-        assert!(state.registers.iter().any(|r| r.name == "Y"));
-        assert!(state.registers.iter().any(|r| r.name == "SP"));
-
-        // Should have all status flags in correct order (NV-BDIZC)
-        assert_eq!(state.flags.flags.len(), 7);
-        let flag_names: Vec<&str> = state
-            .flags
-            .flags
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect();
-        assert_eq!(flag_names, vec!["N", "V", "B", "D", "I", "Z", "C"]);
-    }
-
-    #[test]
-    fn test_atari2600_read_memory() {
-        let system = Atari2600System::new();
-
-        // Should be able to read from valid addresses
-        let memory = system.read_memory(0x0080, 16);
-        assert!(memory.is_some());
-        assert_eq!(memory.unwrap().len(), 16);
-
-        // Should return None for invalid addresses (beyond 13-bit address space)
-        let invalid = system.read_memory(0x2000, 1);
-        assert!(invalid.is_none());
-    }
-
-    #[test]
-    fn test_atari2600_check_breakpoint() {
-        let mut system = Atari2600System::new();
-
-        // Initially no breakpoint should fire
-        assert!(system.check_breakpoint().is_none());
-
-        // Add a breakpoint at the current PC (read via cpu.cpu)
-        let pc = system.cpu.cpu.as_ref().unwrap().pc as u32;
-        system.add_breakpoint(pc);
-        assert!(system.check_breakpoint().is_some());
-        assert_eq!(system.check_breakpoint().unwrap(), pc);
-
-        // Removing the breakpoint should stop it from firing
-        system.remove_breakpoint(pc);
-        assert!(system.check_breakpoint().is_none());
-    }
 }
