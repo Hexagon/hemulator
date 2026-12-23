@@ -28,17 +28,19 @@ pub enum SystemType {
     PS1,
     GameAndWatch,
     Atari5200,
+    Atari7800,
     MegaDrive,
     C64,
 }
 
 impl SystemType {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::NES,
         Self::GameBoy,
         Self::GBA,
         Self::Atari2600,
         Self::Atari5200,
+        Self::Atari7800,
         Self::PC,
         Self::SNES,
         Self::N64,
@@ -62,6 +64,7 @@ impl SystemType {
             Self::GBA => "GBA",
             Self::Atari2600 => "Atari 2600",
             Self::Atari5200 => "Atari 5200",
+            Self::Atari7800 => "Atari 7800",
             Self::PC => "PC",
             Self::SNES => "SNES",
             Self::N64 => "N64",
@@ -86,6 +89,7 @@ impl SystemType {
             Self::GBA => "gba",
             Self::Atari2600 => "atari2600",
             Self::Atari5200 => "atari5200",
+            Self::Atari7800 => "atari7800",
             Self::PC => "pc",
             Self::SNES => "snes",
             Self::N64 => "n64",
@@ -115,6 +119,7 @@ impl SystemType {
             "gameboyadvance" => Self::GBA,
             "atari" => Self::Atari2600,
             "atari52" => Self::Atari5200,
+            "atari78" => Self::Atari7800,
             "gg" => Self::GameGear,
             "genesis" | "md" | "gen" => Self::MegaDrive,
             "commodore64" => Self::C64,
@@ -197,6 +202,10 @@ pub fn detect_rom_type_with_extension(
         };
     }
 
+    if emu_atari7800::cartridge::has_header(data) {
+        return Ok(SystemType::Atari7800);
+    }
+
     // Check file extension first for unambiguous cases
     // CHIP-8 files (.ch8, .c8) have no header and overlap in size with PC COM files
     if let Some(ext) = extension {
@@ -216,6 +225,7 @@ pub fn detect_rom_type_with_extension(
                 };
             }
             "a52" => return Ok(SystemType::Atari5200),
+            "a78" => return Ok(SystemType::Atari7800),
             "md" | "gen" | "smd" => return Ok(SystemType::MegaDrive),
             "prg" | "p00" | "crt" | "d64" | "g64" | "t64" | "tap" => return Ok(SystemType::C64),
             "nes" => {
@@ -416,6 +426,10 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
         return Ok(SystemType::MegaDrive);
     }
 
+    if emu_atari7800::cartridge::has_header(data) {
+        return Ok(SystemType::Atari7800);
+    }
+
     // Check for NES (iNES format)
     if data.len() >= 16 && &data[0..4] == b"NES\x1A" {
         return Ok(SystemType::NES);
@@ -533,12 +547,12 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
     // Check if it might be a raw binary
     if data.len().is_multiple_of(1024) {
         return Err(UnsupportedRomError {
-            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), PS1 (.exe/.psexe/.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
+            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), PS1 (.exe/.psexe/.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
         });
     }
 
     Err(UnsupportedRomError {
-        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), PS1 (.exe/.psexe/.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
+        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), PS1 (.exe/.psexe/.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
             .to_string(),
     })
 }
@@ -1125,6 +1139,19 @@ mod edge_case_tests {
         );
         // Type 1 is an 8 KB cartridge for the Atari 400/800
         assert!(detect_rom_type_with_extension(&image(1), Some("car"), None).is_err());
+    }
+
+    #[test]
+    fn test_atari_7800_detected_by_header_or_extension() {
+        let rom = include_bytes!("../../../../test_roms/atari7800/test.a78");
+        assert_eq!(detect_rom_type(rom).unwrap(), SystemType::Atari7800);
+        for (data, ext) in [(&rom[..], "bin"), (&rom[..], "a78"), (&rom[128..], "a78")] {
+            assert_eq!(
+                detect_rom_type_with_extension(data, Some(ext), Some(SystemType::Atari2600))
+                    .unwrap(),
+                SystemType::Atari7800
+            );
+        }
     }
 
     #[test]

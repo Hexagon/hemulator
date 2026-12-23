@@ -4,6 +4,10 @@
 //! 4-bit pulse counter whose feedback AUDC selects. The channels are clocked
 //! twice per scanline (about 31.4 kHz) by a two-phase clock: phase 1 looks at
 //! the state and prepares the next step, phase 2 takes it.
+//!
+//! This is the sound half of the chip, used by the Atari 2600 and 7800. Call
+//! [`Audio::tick`] for every color clock, and [`Audio::advance`] to produce
+//! samples for the clocks that have passed.
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -11,6 +15,9 @@ use std::collections::VecDeque;
 /// Color clocks of the line in which the phases occur
 const PHASE_1: [u8; 2] = [9, 81];
 const PHASE_2: [u8; 2] = [37, 149];
+
+/// Color clocks per scanline
+pub const LINE_CLOCKS: u8 = 228;
 
 /// Upper limit of buffered audio (about a quarter of a second)
 const MAX_SAMPLES: usize = 11025;

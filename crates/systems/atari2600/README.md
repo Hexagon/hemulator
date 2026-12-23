@@ -29,7 +29,7 @@ input in both:
 |------|-------|-------|
 | CPU, 6507 | `emu_core::cpu_6502` | Every bus cycle, dummy ones included, goes through the bus |
 | Bus | `bus.rs` | 13 address lines; three color clocks per CPU cycle, WSYNC stops the CPU |
-| TIA | `tia/` | Video (`mod.rs`, `objects.rs`), sound (`audio.rs`), input pins (`input.rs`), palettes |
+| TIA | `tia/` | Video (`mod.rs`, `objects.rs`), sound (`emu_core::apu::tia`), input pins (`input.rs`), palettes |
 | RIOT | `emu_core::mos_6532` | RAM, ports with direction registers, timer with interrupt flag, edge detection. Reusable |
 | Television | `television.rs` | Makes pictures of the lines between vertical syncs, chooses NTSC or PAL |
 | Cartridges | `cartridge/` | Banking, recognition (`detect.rs`), DPC, Supercharger, ARM based boards (`harmony.rs`, `dpc_plus.rs`, `cdf.rs`) |

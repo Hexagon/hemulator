@@ -137,6 +137,45 @@ impl SystemDebugInfo {
         debug_info
     }
 
+    pub fn from_atari7800(info: &emu_atari7800::DebugInfo) -> Self {
+        let mut debug_info = Self::new("Atari 7800".to_string());
+        let mut add = |name: &str, value: String| debug_info.add_field(name.to_string(), value);
+        match &info.cartridge {
+            Some(cart) => {
+                add("Cartridge", format!("{} KB", cart.size / 1024));
+                add("Board", format!("{:?}", cart.board));
+                add("Bank", cart.bank.to_string());
+                if cart.ram_size != 0 {
+                    add("Cartridge RAM", format!("{} KB", cart.ram_size / 1024));
+                }
+                if let Some(address) = cart.pokey {
+                    add("POKEY", format!("${address:04X}"));
+                }
+            }
+            None => add("Cartridge", "none".to_string()),
+        }
+        add("Standard", info.standard.to_string());
+        let blank = if info.in_vblank { " (blank)" } else { "" };
+        add("Scanline", format!("{}{}", info.scanline, blank));
+        add("Clock", info.clock.to_string());
+        let enabled = if info.maria_enabled { "on" } else { "off" };
+        add("MARIA", enabled.to_string());
+        add("CTRL", format!("${:02X}", info.control));
+        let [dpp, dll, list] = info.lists;
+        add("Display list list", format!("${dpp:04X}"));
+        add("DLL entry", format!("${dll:04X}"));
+        add("Display list", format!("${list:04X}"));
+        add("BACKGRND", format!("${:02X}", info.colors[0]));
+        for (i, palette) in info.colors.as_chunks::<4>().0.iter().enumerate() {
+            let [_, c1, c2, c3] = palette;
+            add(
+                &format!("Palette {i}"),
+                format!("{c1:02X} {c2:02X} {c3:02X}"),
+            );
+        }
+        debug_info
+    }
+
     pub fn from_pc(info: &emu_pc::DebugInfo) -> Self {
         let mut debug_info = Self::new("PC".to_string());
         debug_info.add_field(

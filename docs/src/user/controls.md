@@ -251,6 +251,19 @@ The controller has an analog stick, two fire buttons, a 12-key keypad and Start,
 
 Up to four controllers are supported. The keypads of players 2-4 have no keyboard keys by default; bind them in the Input Configuration dialog.
 
+### Atari 7800 Controller Input
+
+| Atari 7800 | Keyboard (Player 1) | Gamepad |
+|------------|---------------------|---------|
+| Joystick | Arrow keys | D-pad or left stick |
+| Left button (fire) | Z | A (bottom) |
+| Right button | X | B (right) |
+| Reset (starts most games) | Enter | Start |
+| Select | Left Shift | Back |
+| Pause | A | Y (top) |
+
+Two joysticks are supported. Reset, Select and Pause are on the console and belong to player 1.
+
 ### User Interface
 
 The emulator features a menu bar at the top and a status bar at the bottom of the window:
