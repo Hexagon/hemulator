@@ -122,7 +122,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 
   5. When a change alters *how* a component is emulated (interpreter → JIT, HLE → LLE, a stub replaced, firmware handling), update the system's `emulation_info()` (`System` trait, `emu_core::emulation`) and the **Emulation Methods** table in `README.md` and `docs/src/user/systems.md`. The GUI status bar shows `emulation_info()` for the running system.
 
-  Status levels: ✅ Fully Working (most games run correctly), ✅ Functional (playable, known gaps), 🚧 In Development (partial, runs some software), ⚠️ Experimental (early, little or nothing runs). Describe status as it is on `main`, back claims with what was verified (test ROM counts, named games/OSes), and never leave a system described as broken after it has been fixed.
+  Status levels: ✅ Fully Working (most games run correctly), ✅ Functional (playable, known gaps), 🚧 In Development (partial, runs some software), ⚠️ Experimental (early, little or nothing runs). Describe status as it is on `main`. In the README and on the site, say what works and what does not: known limitations that matter to the user, not which commercial games were tried in which system or which emulators the result was compared with. How it was verified belongs in the system's own README. Never leave a system described as broken after it has been fixed.
 
 - **Keep track of known limitations**: Document known limitations and missing features in the documentation site under each system's "Known Limitations" section. When making changes related to a system, review and update its limitations list if any are fixed.
 
