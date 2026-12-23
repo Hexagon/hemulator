@@ -1,0 +1,157 @@
+use super::*;
+use emu_core::debug::Debugger;
+
+/// 32 KB cartridge with `code` at $8000, and an RTI for interrupts
+fn cartridge(code: &[u8]) -> Vec<u8> {
+    let mut rom = vec![0xEA; 0x8000];
+    rom[..code.len()].copy_from_slice(code);
+    rom[0x7000] = 0x40;
+    rom[0x7FFA..].copy_from_slice(&[0x00, 0xF0, 0x00, 0x80, 0x00, 0xF0]);
+    rom
+}
+
+fn boot(code: &[u8]) -> Atari7800System {
+    let mut sys = Atari7800System::new();
+    sys.mount("Cartridge", &cartridge(code)).unwrap();
+    sys
+}
+
+const LOOP: [u8; 3] = [0x4C, 0x00, 0x80];
+
+const TEST_ROM: &[u8] = include_bytes!("../../../../test_roms/atari7800/test.a78");
+
+fn boot_test_rom() -> Atari7800System {
+    let mut sys = Atari7800System::new();
+    sys.mount("Cartridge", TEST_ROM).unwrap();
+    sys
+}
+
+fn run(sys: &mut Atari7800System, frames: usize) -> Frame {
+    for _ in 1..frames {
+        sys.step_frame().unwrap();
+    }
+    sys.step_frame().unwrap()
+}
+
+#[test]
+fn frame_takes_263_lines() {
+    let mut sys = boot(&LOOP);
+    let frame = run(&mut sys, 1);
+    assert_eq!((frame.width, frame.height), (320, 240));
+    assert_eq!(frame.pixels.len(), 320 * 240);
+    let start = sys.get_total_cycles();
+    run(&mut sys, 10);
+    let cycles = sys.get_total_cycles() - start;
+    assert!(cycles.abs_diff(10 * 263 * 227 / 2) < 8, "{cycles}");
+    sys.get_audio_samples(10_000);
+    run(&mut sys, 1);
+    assert_eq!(sys.get_audio_samples(735).len(), 735);
+}
+
+#[test]
+fn pal_cartridge() {
+    let mut image = TEST_ROM.to_vec();
+    image[57] = 1;
+    let mut sys = Atari7800System::new();
+    sys.mount("Cartridge", &image).unwrap();
+    let frame = run(&mut sys, 3);
+    assert_eq!((frame.width, frame.height), (320, 288));
+    assert_eq!(sys.display_size(), (320, 288));
+    let start = sys.get_total_cycles();
+    run(&mut sys, 2);
+    let cycles = sys.get_total_cycles() - start;
+    assert!(cycles.abs_diff(313 * 227) < 8, "{cycles}");
+}
+
+#[test]
+fn save_state_continues_identically() {
+    let mut sys = boot_test_rom();
+    run(&mut sys, 5);
+    let text = serde_json::to_string(&sys.save_state()).unwrap();
+    let finish = |sys: &mut Atari7800System| (run(sys, 4).pixels, sys.save_state());
+    let expected = finish(&mut sys);
+
+    let mut other = boot_test_rom();
+    other
+        .load_state(&serde_json::from_str(&text).unwrap())
+        .unwrap();
+    let actual = finish(&mut other);
+    assert!(actual.0 == expected.0);
+    assert!(actual.1 == expected.1);
+    // Not for another cartridge or version
+    let state = serde_json::from_str(&text).unwrap();
+    assert!(Atari7800System::new().load_state(&state).is_err());
+    assert!(sys.load_state(&serde_json::json!({"version": 9})).is_err());
+}
+
+#[test]
+fn mount_and_unmount() {
+    let mut sys = Atari7800System::new();
+    let ids: Vec<_> = sys.mount_points().into_iter().map(|m| m.id).collect();
+    assert_eq!(ids, ["BIOS", "Cartridge"]);
+    assert!(sys.mount("Cartridge", &[0; 100]).is_err());
+    assert!(sys.mount("BIOS", &[0; 100]).is_err());
+    assert!(sys.mount("Other", &[]).is_err());
+    sys.mount("Cartridge", &cartridge(&LOOP)).unwrap();
+    sys.mount("BIOS", &[0xEA; 0x1000]).unwrap();
+    assert!(sys.is_mounted("Cartridge") && sys.is_mounted("BIOS"));
+    run(&mut sys, 1);
+    sys.unmount("Cartridge").unwrap();
+    sys.unmount("BIOS").unwrap();
+    assert!(!sys.is_mounted("Cartridge") && !sys.is_mounted("BIOS"));
+    run(&mut sys, 1);
+}
+
+#[test]
+fn debugger_does_not_disturb_the_machine() {
+    let mut sys = boot(&LOOP);
+    run(&mut sys, 1);
+    let cycles = sys.get_total_cycles();
+    assert_eq!(sys.read_memory(0x8000, 3).unwrap(), LOOP);
+    assert_eq!(sys.read_memory(0xFFFE, 8).unwrap().len(), 2);
+    assert!(sys.read_memory(0x10000, 1).is_none());
+    let text = sys.disassemble_instruction(0x8000).unwrap();
+    assert!(text.mnemonic.contains("JMP"), "{}", text.mnemonic);
+    assert_eq!(sys.get_total_cycles(), cycles);
+    sys.add_breakpoint(sys.get_cpu_state().pc);
+    assert!(sys.check_breakpoint().is_some());
+}
+
+/// See `test_roms/atari7800/test.s` for the picture.
+#[test]
+fn smoke_test_rom() {
+    let mut sys = boot_test_rom();
+    let frame = run(&mut sys, 10);
+    let palette = maria::palette(Standard::Ntsc);
+    let at = |frame: &Frame, x: usize, y: usize| frame.pixels[y * DISPLAY_WIDTH + x];
+    // Line 0 of the active 192 lines
+    const TOP: usize = 24;
+    // Color bars from display list interrupts, one per zone of 16 lines
+    for bar in 0..12 {
+        let color = palette[bar * 16 + 0x14];
+        for y in [2, 14] {
+            assert_eq!(at(&frame, 0, TOP + bar * 16 + y), color, "bar {bar}");
+        }
+    }
+    assert_eq!(at(&frame, 0, TOP - 8), palette[0]);
+    assert_eq!(at(&frame, 0, TOP + 194), palette[0]);
+    // The box: 16 x 16 cells at x = 72 in the sixth zone, white with a border
+    assert_eq!(at(&frame, 2 * 72, TOP + 5 * 16), palette[0x46]);
+    assert_eq!(at(&frame, 2 * 80, TOP + 5 * 16 + 8), palette[0x0F]);
+    // Characters in the second zone
+    let text = |x: usize| (0..8).any(|y| at(&frame, x, TOP + 16 + y) == palette[0x0F]);
+    assert!((64..80).any(text));
+
+    // The joystick moves the box, and the TIA plays
+    let right = Controller {
+        right: true,
+        ..Default::default()
+    };
+    sys.set_controller(0, right);
+    sys.get_audio_samples(10_000);
+    let frame = run(&mut sys, 9);
+    assert_ne!(at(&frame, 2 * 72, TOP + 5 * 16), palette[0x46]);
+    let samples = sys.get_audio_samples(735);
+    let (min, max) = (samples.iter().min().unwrap(), samples.iter().max().unwrap());
+    assert!(max - min > 1000, "{min}..{max}");
+}

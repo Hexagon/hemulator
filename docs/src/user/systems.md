@@ -1,14 +1,14 @@
 ---
 title: "Supported Systems"
 seo_title: "Supported Systems and Compatibility"
-description: "Status, file formats and known limitations of all 17 systems in Hemulator, from NES, SNES and N64 to PS1, Atari 5200, SC-3000 and PC/DOS."
+description: "Status, file formats and known limitations of all 18 systems in Hemulator, from NES, SNES and N64 to PS1, Atari 5200, SC-3000 and PC/DOS."
 parent: "User Manual"
 nav_order: 5
 ---
 
 # Supported Systems
 
-This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; Game Boy Color, GBA, SNES, ColecoVision, C64, Mega Drive, N64, PS1, Game & Watch and PC/DOS are functional.
+This emulator supports 18 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; Game Boy Color, GBA, SNES, ColecoVision, C64, Mega Drive, N64, PS1, Game & Watch and PC/DOS are functional. The Atari 7800 is in development.
 
 If a game does not run as it should, please [report it](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml).
 
@@ -19,6 +19,7 @@ If a game does not run as it should, please [report it](https://github.com/Hexag
 | **NES** | ✅ Fully Working | Cycle-accurate CPU/PPU/APU, 14 mappers, 84/92 accuracy test ROMs | A few PPU/DMA edge cases | Playing NES games |
 | **Atari 2600** | ✅ Fully Working | Cycle-accurate CPU, TIA and RIOT, nearly all cartridge types incl. Pitfall II, Supercharger and ARM-based homebrew (DPC+, CDF), joysticks, paddles, keypads, driving controller, light gun, trackball, NTSC/PAL, save states | A few rare boards and controllers | Playing Atari 2600 games |
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47), all common cartridge types, analog sticks, keypads, 4 players, save states; no BIOS needed | Trackball | Playing Atari 5200 games |
+| **Atari 7800** | 🚧 In Development | 6502C, MARIA with all graphics modes, TIA and POKEY sound, common cartridge types, two-button joysticks, NTSC and PAL, save states; no BIOS needed | Not yet checked with games; High Score Cart, light gun and other controllers, boards of recent homebrew | Trying Atari 7800 games |
 | **CHIP-8** | ✅ Fully Working | Complete CHIP-8/Super-CHIP/XO-CHIP | - | Playing CHIP-8 programs |
 | **Game Boy** | ✅ Fully Working | Cycle-accurate CPU, PPU and APU (Mooneye and blargg tests for this model pass); MBC1/2/3/5/7, MMM01, HuC1, HuC3, camera cartridge; saves and clock on disk, save states | Link cable, MBC6, TAMA5, Super Game Boy | Playing GB games |
 | **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA, colour palettes for games of both kinds, saves and clock on disk, save states | Link cable, infrared port | Playing GBC games |
@@ -51,6 +52,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **SG-1000 / SC-3000** | Interpreter | Z80, TMS9918A, SN76489AN, 8255 PPI (SC-3000) | – |
 | **Atari 2600** | Interpreter | 6507, TIA, RIOT (cycle-accurate), cartridge hardware incl. DPC and the ARM7TDMI of DPC+/CDF | HLE Supercharger BIOS (loads are instant) and DPC+/CDF driver |
 | **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
+| **Atari 7800** | Interpreter | 6502C, MARIA, TIA sound, RIOT, POKEY on cartridges, real BIOS (optional) | Without a BIOS, cartridges start at once |
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs (cycle-accurate), 1541 with its own 6502, real KERNAL, BASIC and character ROMs (required) | HLE disk loading (first program only) without a 1541 ROM |
 | **Mega Drive** | Interpreter | 68000 (with prefetch), Z80, VDP (each memory access in its slot), YM2612, SN76489, pads with three and six buttons | – |
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
@@ -980,6 +982,38 @@ The Atari 5200 (1982) is a console built from the chips of the Atari 400/800 hom
 - The expansion port and light pen are not emulated (no released 5200 product used them)
 
 **Controls**: See [Atari 5200 Controller Input](controls.md#atari-5200-controller-input).
+
+---
+
+### Atari 7800
+
+**Status**: 🚧 In Development  
+**Coverage**: The hardware that games use is emulated, but it has only been checked with small test programs so far. Please [report](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml) how games run.
+
+The Atari 7800 ProSystem (1986) is a console with a video chip, MARIA, that draws large numbers of moving objects, and the sound chip of the Atari 2600.
+
+**ROM Format**: Images with a header (.a78). The header names the cartridge type and the television standard. Raw images work with the .a78 extension or `--system atari7800`; their cartridge type is guessed from the size.
+
+**BIOS**: Not needed. An original BIOS (4 KB NTSC or 16 KB PAL) can be mounted or chosen with `--bios`. It shows the logo and refuses cartridges without a valid signature, which includes some homebrew.
+
+**Features**:
+- **CPU**: 6502C @ 1.79 MHz with undocumented instructions, and slower access to the TIA and RIOT
+- **MARIA**: Display lists, 160A/B and 320A/B/C/D modes, indirect mode, holey DMA, kangaroo mode, display list interrupts, WSYNC, and the time that DMA takes from the CPU
+- **Sound**: TIA, and POKEY on cartridges
+- **Cartridges**: Up to 52 KB flat, SuperGame (with RAM or a ninth bank), Activision and Absolute boards
+- **Controllers**: Two joysticks with two buttons, and the console's Reset, Select and Pause
+- **NTSC and PAL**, chosen by the cartridge
+- **Debugger** and **save states**
+- 320×240 picture (PAL: 320×288)
+
+**Known Limitations**:
+- Atari 2600 cartridges do not run in this system; open them as Atari 2600 games instead
+- The High Score Cart and SaveKey are not emulated, so high scores are not kept
+- Light gun, paddles, trackball, keypad and driving controller are not emulated
+- The difficulty switches stay in position B
+- No YM2151 sound, and no Souper, Banksets or HALT-banked RAM cartridges (recent homebrew)
+
+**Controls**: See [Atari 7800 Controller Input](controls.md#atari-7800-controller-input).
 
 ---
 

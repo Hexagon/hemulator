@@ -4,7 +4,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 
 ## Features
 
-- 🎮 **Multiple Systems**: 17 emulated platforms — see [System Status](#system-status) for details
+- 🎮 **Multiple Systems**: 18 emulated platforms — see [System Status](#system-status) for details
 - 💾 **Save States**: 5 slots per game with menu-based save/load (Ctrl+1-5 / Ctrl+Shift+1-5)
 - 🕹️ **Gamepads**: Xbox, PlayStation, Switch and other SDL GameController pads for up to 4 players, analog sticks included; remap keys and buttons per system in View → Input Configuration
 - ⚙️ **Persistent Settings**: Customizable controls, window scaling, and project files
@@ -30,6 +30,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves). No disk station or printer |
 | **Atari 2600** | ✅ Fully Working | TIA emulated clock by clock; nearly all cartridge types, incl. Pitfall II (DPC), Supercharger and ARM-based homebrew (DPC+, CDF); joysticks, paddles and trackball (mouse), keypads, light gun; NTSC and PAL |
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47); all common cartridge types; no BIOS needed; analog sticks, keypads, 4 players |
+| **Atari 7800** | 🚧 In Development | CPU, MARIA (all graphics modes), TIA and POKEY sound, common cartridge types, NTSC and PAL, save states; no BIOS needed. Checked with our own test programs only, not yet with games |
 | **C64** | ✅ Functional | CPU, VIC-II, SID and CIAs emulated clock by clock; 1541 disk drive, tapes, cartridges with freezers and EasyFlash, REU and GeoRAM; PAL and NTSC. Needs the C64 ROMs. No second drive, mouse or paddles |
 | **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG run on one master clock; pads with six buttons, save RAM on disk, bank switching, NTSC and PAL. No EEPROM saves, light guns, Master System mode, Mega-CD or 32X |
 | **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio; Super FX (GSU). No SA-1 or other enhancement chips |
@@ -59,6 +60,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **SG-1000 / SC-3000** | Interpreter | Z80, TMS9918A, SN76489AN, 8255 PPI (SC-3000) | – |
 | **Atari 2600** | Interpreter | 6507, TIA, RIOT (cycle-accurate), cartridge hardware incl. DPC and the ARM7TDMI of DPC+/CDF | HLE Supercharger BIOS (loads are instant) and DPC+/CDF driver |
 | **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
+| **Atari 7800** | Interpreter | 6502C, MARIA, TIA sound, RIOT, POKEY on cartridges, real BIOS (optional) | Without a BIOS, cartridges start at once |
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs (cycle-accurate), 1541 with its own 6502, real KERNAL, BASIC and character ROMs (required) | HLE disk loading (first program only) without a 1541 ROM |
 | **Mega Drive** | Interpreter | 68000 (with prefetch), Z80, VDP (each memory access in its slot), YM2612, SN76489, pads with three and six buttons | – |
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
@@ -153,6 +155,7 @@ hemulator/
 │   │   ├── sg1000/        # Sega SG-1000
 │   │   ├── atari2600/     # Atari 2600
 │   │   ├── atari5200/     # Atari 5200
+│   │   ├── atari7800/     # Atari 7800
 │   │   ├── gameandwatch/  # Game & Watch (Sharp SM5xx)
 │   │   ├── megadrive/     # Sega Mega Drive / Genesis
 │   │   ├── snes/          # Super Nintendo

@@ -239,6 +239,8 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
             A, B, X, Select, Start, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, NumStar,
             Num0, NumPound,
         ]),
+        // Atari 7800: A/B = left/right button, Start = Reset, X = Pause
+        "atari7800" => v.extend([A, B, Select, Start, X]),
         // Atari 5200: A/B = bottom/top fire, Select = Pause, Y = Reset
         "atari5200" => v.extend([
             StickUp, StickDown, StickLeft, StickRight, A, B, Start, Select, Y, Num1, Num2, Num3,
@@ -274,6 +276,10 @@ pub fn button_label(system: &str, button: VirtualButton) -> &'static str {
         ("gameandwatch", R) => "Alarm",
         ("megadrive", Select) => "C",
         ("megadrive", L) => "Mode",
+        ("atari7800", A) => "Left button",
+        ("atari7800", B) => "Right button",
+        ("atari7800", Start) => "Reset",
+        ("atari7800", X) => "Pause",
         ("c64", A) => "Fire",
         ("c64", B) => "Space",
         ("gameandwatch", L3) => "ACL (reset)",
@@ -591,6 +597,11 @@ pub fn builtin_system_bindings(system: &str, player: usize) -> PlayerBindings {
                 b
             }
         }
+        // Atari 7800: the main fire button on the bottom button
+        "atari7800" => PlayerBindings::default()
+            .pad(A, vec![PadInput::button("a")])
+            .pad(B, vec![PadInput::button("b")])
+            .pad(X, vec![PadInput::button("y")]),
         // Atari 5200: the analog stick is on the left stick and the d-pad
         // moves it all the way. The keypad keys games ask for most are on the
         // free buttons. Reset has no pad button, to avoid accidents.

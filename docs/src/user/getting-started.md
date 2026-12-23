@@ -22,6 +22,7 @@ nav_order: 1
    - `.d64`/`.g64`/`.t64`/`.tap`/`.prg`/`.crt` for C64 (needs the C64 ROMs)
    - `.a26`/`.bin` for Atari 2600
    - `.a52`/`.car` for Atari 5200
+   - `.a78` for Atari 7800
    - `.gb`/`.gbc` for Game Boy and `.gba` for Game Boy Advance
    - `.cue`/`.iso` for PlayStation (needs a BIOS)
    - `.ch8`/`.c8` for CHIP-8/Super-CHIP/XO-CHIP

@@ -42,7 +42,7 @@ Hemulator is built on a modular architecture that separates reusable emulation c
 ## Core Components
 
 **CPU Implementations**: Reusable CPU cores shared across systems
-- 6502 (NES, Atari 2600, Atari 5200, C64)
+- 6502 (NES, Atari 2600, Atari 5200, Atari 7800, C64)
 - 65C816 (SNES)
 - LR35902 (Game Boy)
 - Z80 (SMS, SG-1000, ColecoVision, Mega Drive)
@@ -53,7 +53,7 @@ Hemulator is built on a modular architecture that separates reusable emulation c
 **Audio Components**: Shared audio processing
 - APU channels (pulse, triangle, noise, DMC)
 - Envelopes and mixers
-- SID, POKEY
+- SID, POKEY, TIA sound
 - AudioChip trait
 
 **I/O Chips and Storage**: Used by several machines or ready for them

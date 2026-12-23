@@ -30,12 +30,11 @@
 //!   (<https://alienbill.com/2600/101/docs/stella.html>)
 //! - <https://problemkaputt.de/2k6specs.htm>
 
-pub mod audio;
 pub mod input;
 pub mod objects;
 mod palette;
 
-use audio::Audio;
+use emu_core::apu::tia::Audio;
 use emu_core::serde_state::big_array;
 use input::InputPorts;
 use objects::{Ball, Missile, Player};

@@ -15,6 +15,7 @@ nav_order: 7
   - N64: Z64/N64/V64 format (.z64, .n64, .v64 files) - all byte orders supported
   - Atari 2600: Raw binary (.a26 or .bin files) up to 512K
   - Atari 5200: Raw dump (.a52, .bin) or CART image (.car) - no BIOS needed
+  - Atari 7800: Image with a header (.a78) - no BIOS needed
   - Game Boy: GB/GBC format (.gb, .gbc files)
   - SMS: SMS format (.sms files)
   - Game Gear: .gg files

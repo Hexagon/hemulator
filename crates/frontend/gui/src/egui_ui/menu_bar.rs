@@ -48,12 +48,13 @@ pub enum MenuAction {
 }
 
 /// Systems of the New Project menu: name and description
-const SYSTEMS: [(&str, &str); 18] = [
+const SYSTEMS: [(&str, &str); 19] = [
     ("NES", "Nintendo Entertainment System"),
     ("Game Boy", "Game Boy / Game Boy Color"),
     ("GBA", "Game Boy Advance"),
     ("Atari 2600", "Atari 2600"),
     ("Atari 5200", "Atari 5200 SuperSystem"),
+    ("Atari 7800", "Atari 7800 ProSystem"),
     ("SMS", "Sega Master System"),
     ("Game Gear", "Sega Game Gear"),
     ("Mega Drive", "Sega Mega Drive / Genesis"),

@@ -99,6 +99,21 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Supercharger tape as sound**: loads are instant from decoded images; WAV recordings and the original BIOS are not supported. — `crates/systems/atari2600/src/cartridge/supercharger.rs`
 - [ ] **Player 2 keypad keys**: a second keypad (Basic Programming, Brain Games) has no default keys. — `crates/frontend/gui/src/input.rs`
 
+## Atari 7800
+
+### High
+- [ ] **Check with games**: only our own test ROM and unit tests have been run. Compare homebrew and commercial games with another emulator or a console, above all the DMA timing. — `crates/systems/atari7800/src/maria.rs`
+
+### Medium
+- [ ] **High Score Cart and SaveKey**: high scores are not kept. The cart has 2 KB of battery RAM at $1000 and a ROM at $3000; the SaveKey is an I2C EEPROM on port 2. — `crates/systems/atari7800/src/cartridge.rs`
+- [ ] **Controllers**: light gun, paddles, trackball, keypad, driving controller. The header (bytes 55 and 56) names them; the Atari 2600 crate has most of them. — `crates/systems/atari7800/src/controller.rs`
+- [ ] **Boards of recent homebrew**: Souper, Banksets and HALT-banked RAM are refused, and the YM2151 is silent. — `crates/systems/atari7800/src/cartridge.rs`
+
+### Low
+- [ ] **Difficulty switches**: `Atari7800System::set_switches` has them, but the GUI has no setting. — `crates/frontend/gui/src/main.rs`
+- [ ] **Atari 2600 mode**: a real console also runs 2600 cartridges, when the BIOS finds no signature. — `crates/systems/atari7800/src/bus.rs`
+- [ ] **Inspector tabs**: palettes and display lists, as for the other systems. — `crates/frontend/gui/src/egui_ui/inspector_tabs.rs`
+
 ## SG-1000 / SC-3000
 
 ### Low

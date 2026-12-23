@@ -215,6 +215,9 @@ fn bios_files(system: SystemType) -> Option<BiosFiles> {
             ],
             0x800..=0x800,
         ),
+        // Only if chosen: it does nothing for the games, and does not start
+        // homebrew without a signature
+        SystemType::Atari7800 => (&[], 0x1000..=0x4000),
         SystemType::SMS => (
             &["bios.sms", "sms.rom", "sms.bin", "bios.rom", "bios.bin"],
             1..=0x4_0000,
@@ -315,6 +318,7 @@ mod tests {
                 "a.a26"
             }
             SystemType::Atari5200 => "a.a52",
+            SystemType::Atari7800 => "a.a78",
             SystemType::PC => {
                 data.resize(1_474_560, 0);
                 "a.img"
