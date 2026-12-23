@@ -37,10 +37,9 @@ Games read how far the stick is moved, so a gamepad with an analog stick is clos
 ## Accuracy
 
 - All 47 tests in the Acid5200 hardware test suite pass.
-- 69 commercial cartridges, 29 prototypes and 117 homebrew games and hacks were started and run with scripted input. All of them start, and the commercial games look the same as in the atari800 emulator apart from random events.
 - The CPU, ANTIC, GTIA and POKEY are emulated cycle by cycle, so effects that change colors or graphics in the middle of a line work.
 
-The games have not been played from start to finish. The trackball is not emulated; games that use it can be played with an analog stick.
+The trackball is not emulated; games that use it can be played with an analog stick.
 
 ## Questions
 

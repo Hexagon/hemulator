@@ -204,6 +204,7 @@ Test ROM and smoke tests are now implemented:
 **Smoke Tests** (`crates/systems/colecovision/src/lib.rs`):
 - `smoke_test_colecovision` - Manual VDP initialization test (passing)
 - `smoke_test_colecovision_manual` - Direct VDP rendering test (passing)
+- Donkey Kong and Space Fury run with the real BIOS
 - Unit tests for VDP address wrapping, save states, sprite transparency
 
 To build the test ROM:

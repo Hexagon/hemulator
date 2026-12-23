@@ -20,21 +20,21 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 |--------|--------|----------------|
 | **NES** | ✅ Fully Working | ~90% of games via 14 mappers; cycle-accurate CPU/PPU/APU, 84/92 accuracy test ROMs pass |
 | **Game Boy** | ✅ Fully Working | CPU, picture and sound emulated cycle by cycle; passes the Mooneye and blargg tests for this model; nearly all cartridge types, saves and clock on disk |
-| **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA and colours; compared dot by dot with the emulator Gambatte. Few commercial games tested (Tomb Raider matches Gambatte); no link cable |
+| **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA and colours; saves and clock on disk. No link cable or infrared port |
 | **GBA** | ✅ Functional | Most games working; ARM7TDMI CPU, PPU, Flash/EEPROM/SRAM saves, save states |
 | **CHIP-8** | ✅ Fully Working | CHIP-8/Hires/Super-CHIP/XO-CHIP/Mega-CHIP |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking; ~90% game compatibility |
 | **Game Gear** | ✅ Fully Working | SMS-compatible; 160×144 viewport, 12-bit CRAM, GG I/O ports |
-| **Game & Watch** | ✅ Functional | 79 Nintendo and Elektronika handhelds from MAME ROM sets, and `.gw` files; CPUs match MAME instruction by instruction, but only Popeye has been tested with its real ROM |
-| **ColecoVision** | ✅ Functional | Games run with the real BIOS (Donkey Kong, Space Fury); no Player 2 keypad or expansion modules |
-| **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves); picture and sound checked against MAME |
-| **Atari 2600** | ✅ Fully Working | TIA emulated clock by clock; 765 images compared with the Stella emulator; nearly all cartridge types, incl. Pitfall II (DPC) and Supercharger; joysticks, paddles (mouse), keypads; NTSC and PAL. No ARM-based homebrew cartridges |
-| **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47); 69 commercial games checked, all run; no BIOS needed; analog sticks, keypads, 4 players |
-| **C64** | ✅ Functional | CPU, VIC-II, SID and CIAs emulated clock by clock and checked with the test programs of the VICE project; 1541 disk drive, tapes, cartridges with freezers and EasyFlash, REU and GeoRAM; PAL and NTSC. Needs the C64 ROMs; few commercial games tested |
-| **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG run on one master clock; the demos Overdrive 1 and 2 match BlastEm nearly pixel for pixel; pads with six buttons, save RAM on disk, bank switching, NTSC and PAL. Commercial games not yet tested; no Master System mode |
-| **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio; Super FX (GSU) passes krom's GSU tests and runs Doom |
-| **N64** | ✅ Functional | LLE CPU/RSP/pixel-accurate RDP + audio with JIT for CPU and RSP, passes n64-systemtest 3721/3721; Donkey Kong 64 plays from boot through the opening story into the first playable area; 31 of 32 homebrew demos run; save states, cartridge and Controller Pak saves on disk; heavy 3D scenes can run below full speed, few commercial games tested |
-| **PS1** | ✅ Functional | CPU, GTE and GPU pass Amidog's and krom's test programs; about 35 demos run and were compared with the Mednafen emulator; discs (CUE/BIN/ISO) with CD audio and XA, FMV, pads incl. DualShock, memory cards, save states. Needs a BIOS; few commercial games tested (Castlevania SotN and Rally Cross reach their title screen or menu, Gran Turismo stopped after its notice screens when last tried) |
+| **Game & Watch** | ✅ Functional | 79 Nintendo and Elektronika handhelds from MAME ROM sets, and `.gw` files; picture, sound, melodies and save states. No case artwork |
+| **ColecoVision** | ✅ Functional | Games run with the real BIOS (required); keypad, MegaCart cartridges, save states. No Player 2 keypad or expansion modules |
+| **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves). No disk station or printer |
+| **Atari 2600** | ✅ Fully Working | TIA emulated clock by clock; nearly all cartridge types, incl. Pitfall II (DPC) and Supercharger; joysticks, paddles (mouse), keypads; NTSC and PAL. No ARM-based homebrew cartridges |
+| **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47); all common cartridge types; no BIOS needed; analog sticks, keypads, 4 players |
+| **C64** | ✅ Functional | CPU, VIC-II, SID and CIAs emulated clock by clock; 1541 disk drive, tapes, cartridges with freezers and EasyFlash, REU and GeoRAM; PAL and NTSC. Needs the C64 ROMs. No second drive, mouse or paddles |
+| **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG run on one master clock; pads with six buttons, save RAM on disk, bank switching, NTSC and PAL. No EEPROM saves, light guns, Master System mode, Mega-CD or 32X |
+| **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio; Super FX (GSU). No SA-1 or other enhancement chips |
+| **N64** | ✅ Functional | LLE CPU/RSP/pixel-accurate RDP + audio with JIT for CPU and RSP, passes n64-systemtest 3721/3721; save states, cartridge and Controller Pak saves on disk; heavy 3D scenes can run below full speed. No Rumble Pak or Transfer Pak |
+| **PS1** | ✅ Functional | CPU, GTE and GPU pass Amidog's and krom's test programs; discs (CUE/BIN/ISO) with CD audio and XA, FMV, pads incl. DualShock, memory cards, save states. Needs a BIOS. Not every game runs yet; no multitap, mouse, light guns or rumble |
 | **PC/DOS** | ✅ Functional | 8086–80386 CPU; MS-DOS 6.22 and FreeDOS boot, Windows 3.1 runs in standard and 386 enhanced mode (DOS prompt included), EMM386 works, Small Linux 0.8.1 boots to a shell, Windows 95 OSR2 installs and boots to the desktop; national keyboard layouts (å/ä/ö) via KEYB, serial mouse; no x87 FPU or sound card (PC speaker tones only) |
 
 **Legend:**
