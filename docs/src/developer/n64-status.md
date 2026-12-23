@@ -7,7 +7,7 @@ nav_order: 3
 ---
 # N64 Emulator Development Status
 
-**Last Updated**: December 22, 2026  
+**Last Updated**: December 23, 2026  
 **Status**: CPU, RSP and RDP low-level emulated; n64-systemtest passes 3721/3721  
 **ROM Tested**: n64-systemtest (all pass), krom RDP test ROMs (match reference captures in shape), Donkey Kong 64 (intro, level demos, menus, new game with the complete opening story, first steps in DK's treehouse; levels not verified)
 
