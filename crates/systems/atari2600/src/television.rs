@@ -6,7 +6,7 @@
 //! lines is up to the program too; it also tells whether a game was made for
 //! 60 Hz (NTSC) or 50 Hz (PAL, SECAM).
 
-use crate::tia::{BLACK, LINE_WIDTH};
+use crate::tia::{BLACK, LINE_CLOCKS, LINE_WIDTH};
 use serde::{Deserialize, Serialize};
 
 /// Television standard of the console
@@ -125,6 +125,18 @@ impl Television {
     /// Current line, counted from the end of vertical sync
     pub fn line(&self) -> u32 {
         self.line
+    }
+
+    /// Position of the beam in the picture, `clock` color clocks after the
+    /// first pixel of the current line. Before it, the position continues that
+    /// of the line before.
+    pub fn beam(&self, clock: f32) -> (f32, f32) {
+        let line = self.line as f32 - self.standard.window().1 as f32;
+        if clock < 0.0 {
+            (line - 1.0, clock + LINE_CLOCKS as f32)
+        } else {
+            (line, clock)
+        }
     }
 
     /// The last picture, one color register value per pixel

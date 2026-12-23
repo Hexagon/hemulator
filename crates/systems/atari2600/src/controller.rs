@@ -21,16 +21,28 @@ pub enum ControllerKind {
     BoosterGrip,
     /// Sega Genesis control pad: the C button is a second button
     Genesis,
+    /// Atari XG-1 light gun
+    LightGun,
+    /// Atari CX22 and CX80 Trak-Ball
+    TrakBall,
+    /// Mouse of the Atari ST
+    AtariMouse,
+    /// Mouse of the Commodore Amiga
+    AmigaMouse,
 }
 
 impl ControllerKind {
-    pub const ALL: [ControllerKind; 6] = [
+    pub const ALL: [ControllerKind; 10] = [
         ControllerKind::Joystick,
         ControllerKind::Paddles,
         ControllerKind::Keypad,
         ControllerKind::Driving,
         ControllerKind::BoosterGrip,
         ControllerKind::Genesis,
+        ControllerKind::LightGun,
+        ControllerKind::TrakBall,
+        ControllerKind::AtariMouse,
+        ControllerKind::AmigaMouse,
     ];
 
     pub fn name(self) -> &'static str {
@@ -41,7 +53,19 @@ impl ControllerKind {
             ControllerKind::Driving => "Driving controller",
             ControllerKind::BoosterGrip => "Booster Grip",
             ControllerKind::Genesis => "Genesis pad",
+            ControllerKind::LightGun => "Light gun",
+            ControllerKind::TrakBall => "Trak-Ball",
+            ControllerKind::AtariMouse => "Atari ST mouse",
+            ControllerKind::AmigaMouse => "Amiga mouse",
         }
+    }
+
+    /// Whether it has a [`RollingBall`]
+    pub fn has_ball(self) -> bool {
+        matches!(
+            self,
+            ControllerKind::TrakBall | ControllerKind::AtariMouse | ControllerKind::AmigaMouse
+        )
     }
 }
 
@@ -66,7 +90,17 @@ pub struct Controller {
     pub keys: u16,
     /// Position of the driving controller in steps, 16 per turn clockwise
     pub dial: f32,
+    /// Distance that the ball has rolled to the right and down, in steps.
+    /// Starts over at [`BALL_WRAP`], so that it stays exact.
+    pub ball: [f32; 2],
+    /// Where the light gun points: position in the picture from 0.0 to 1.0,
+    /// from the left and the top. `None` is beside the television.
+    pub aim: Option<[f32; 2]>,
 }
+
+/// The ball's position repeats after this many steps; a multiple of the
+/// patterns in the wheels.
+pub const BALL_WRAP: f32 = 1024.0;
 
 impl Default for Controller {
     /// Nothing pressed, and the paddles in the middle
@@ -82,6 +116,8 @@ impl Default for Controller {
             paddle_buttons: [false; 2],
             keys: 0,
             dial: 0.0,
+            ball: [0.0; 2],
+            aim: None,
         }
     }
 }
@@ -99,10 +135,114 @@ pub struct PortLines {
 /// Gray code of the driving controller, on the up and down lines
 const GRAY_CODE: [u8; 4] = [0b11, 0b01, 0b00, 0b10];
 
+/// The ball in a Trak-Ball or mouse. It turns two wheels with slots in front
+/// of light barriers.
+///
+/// Games look at the wheels many times per frame and miss a step if there is
+/// more than one in between. The player's input arrives once per frame, so the
+/// movement is spread over the frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RollingBall {
+    /// Position to the right and down, in steps
+    position: [f32; 2],
+    target: [f32; 2],
+    speed: [f32; 2],
+    /// Rolled right or down last
+    forward: [bool; 2],
+}
+
+impl RollingBall {
+    /// Roll to a position within a number of scanlines.
+    pub fn roll_to(&mut self, target: [f32; 2], lines: u32) {
+        self.target = target;
+        for axis in 0..2 {
+            // The short way around
+            let way = target[axis] - self.position[axis];
+            self.position[axis] += (way / BALL_WRAP).round() * BALL_WRAP;
+            self.speed[axis] = (target[axis] - self.position[axis]).abs() / lines.max(1) as f32;
+        }
+    }
+
+    /// Let a scanline pass. Returns `true` if the ball rolled.
+    pub fn roll(&mut self) -> bool {
+        if self.position == self.target {
+            return false;
+        }
+        for axis in 0..2 {
+            let left = self.target[axis] - self.position[axis];
+            if left == 0.0 {
+                continue;
+            }
+            self.forward[axis] = left > 0.0;
+            if left.abs() <= self.speed[axis] {
+                self.position[axis] = self.target[axis];
+            } else {
+                self.position[axis] += self.speed[axis].copysign(left);
+            }
+        }
+        true
+    }
+
+    /// Levels of the four data lines
+    pub fn lines(&self, kind: ControllerKind) -> u8 {
+        let [x, y] = self.position.map(|p| p.floor() as i64);
+        let [right, down] = self.forward.map(|f| f as u8);
+        // Two signals that change in turns; the first one leads to the left
+        // and up
+        let quadrature = |step: i64| {
+            let phase = step.rem_euclid(4) as u8;
+            [
+                (phase == 2 || phase == 3) as u8,
+                (phase == 1 || phase == 2) as u8,
+            ]
+        };
+        match kind {
+            // A direction and a line that changes with every step
+            ControllerKind::TrakBall => right | (x as u8 & 1) << 1 | down << 2 | (y as u8 & 1) << 3,
+            ControllerKind::AtariMouse => {
+                let ([xb, xa], [ya, yb]) = (quadrature(x), quadrature(y));
+                xb | xa << 1 | ya << 2 | yb << 3
+            }
+            ControllerKind::AmigaMouse => {
+                let ([x3, x1], [y2, y0]) = (quadrature(x), quadrature(y));
+                y0 | x1 << 1 | y2 << 2 | x3 << 3
+            }
+            _ => 0x0F,
+        }
+    }
+}
+
+/// The spot that a light gun sees, and its delay.
+///
+/// The lens shows the sensor a spot several lines high. It answers when the
+/// beam comes by, after a while that a game has to subtract. These are typical
+/// values; they differ between guns and televisions.
+///
+/// TODO: the sensor should not react where the picture is black.
+const SPOT_LINES: std::ops::Range<f32> = -1.0..15.0;
+const SENSOR_CLOCKS: std::ops::Range<f32> = 23.0..38.0;
+
+/// Whether a light gun sees the light of the beam. `clock` counts from the
+/// first pixel of picture line `line`.
+pub fn sees_beam(aim: Option<[f32; 2]>, line: f32, clock: f32, size: [f32; 2]) -> bool {
+    let Some([x, y]) = aim else {
+        return false;
+    };
+    SPOT_LINES.contains(&(line - y * size[1])) && SENSOR_CLOCKS.contains(&(clock - x * size[0]))
+}
+
 impl Controller {
+    /// Roll the ball by a number of steps to the right and down.
+    pub fn roll(&mut self, steps: [f32; 2]) {
+        for (position, steps) in self.ball.iter_mut().zip(steps) {
+            *position = (*position + steps).rem_euclid(BALL_WRAP);
+        }
+    }
+
     /// Connect the controller to a port whose data lines the console drives
-    /// with `driven` (pulled up where they are inputs).
-    pub fn lines(&self, kind: ControllerKind, driven: u8) -> PortLines {
+    /// with `driven` (pulled up where they are inputs). The light gun's sensor
+    /// is on the button line, but see [`sees_beam`].
+    pub fn lines(&self, kind: ControllerKind, driven: u8, ball: &RollingBall) -> PortLines {
         let directions = 0x0F
             & !(self.up as u8
                 | (self.down as u8) << 1
@@ -147,6 +287,11 @@ impl Controller {
                 lines.analog = [pressed(!column(0)), pressed(!column(1))];
                 lines.button = !column(2);
             }
+            ControllerKind::LightGun => lines.data = 0x0F & !(self.fire as u8),
+            ControllerKind::TrakBall | ControllerKind::AtariMouse | ControllerKind::AmigaMouse => {
+                lines.data = ball.lines(kind);
+                lines.button = !self.fire;
+            }
         }
         lines
     }
@@ -154,8 +299,9 @@ impl Controller {
 
 /// Finds out which controller a game wants from how it reads the ports.
 ///
-/// Only paddles and keypads can be recognized; the others look like a
-/// joystick to the console.
+/// Only paddles and keypads can be recognized; the others look like a joystick
+/// to the console. Light guns are recognized by the cartridge's code, as games
+/// do not look at them before the trigger is pulled.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ControllerDetector {
     /// Frames in which the port was read like a paddle, minus those in which
@@ -240,7 +386,7 @@ mod tests {
             fire: true,
             ..Default::default()
         };
-        let lines = c.lines(ControllerKind::Joystick, 0x0F);
+        let lines = c.lines(ControllerKind::Joystick, 0x0F, &RollingBall::default());
         assert_eq!((lines.data, lines.button), (0b0110, false));
         assert_eq!(lines.analog, [AnalogPin::Open; 2]);
     }
@@ -253,7 +399,7 @@ mod tests {
             ..Default::default()
         };
         let columns = |driven| {
-            let l = c.lines(ControllerKind::Keypad, driven);
+            let l = c.lines(ControllerKind::Keypad, driven, &RollingBall::default());
             (
                 l.analog[0] == AnalogPin::Low,
                 l.analog[1] == AnalogPin::Low,
@@ -273,7 +419,7 @@ mod tests {
                     dial: dial as f32 + 0.5,
                     ..Default::default()
                 }
-                .lines(ControllerKind::Driving, 0x0F)
+                .lines(ControllerKind::Driving, 0x0F, &RollingBall::default())
                 .data
             };
             assert_eq!((line(dial) ^ line(dial + 1)).count_ones(), 1);
@@ -342,5 +488,78 @@ mod tests {
         assert_eq!(detect(&mut d, Joystick, 1, keypad), Keypad);
         let button = |d: &mut ControllerDetector| d.button_read();
         assert_eq!(detect(&mut d, Keypad, 100, button), Keypad);
+    }
+
+    #[test]
+    fn light_gun_sees_the_beam_at_its_aim() {
+        let size = [160.0, 200.0];
+        let sees = |line, clock| sees_beam(Some([0.5, 0.25]), line, clock, size);
+        assert!(!sees(48.0, 110.0));
+        assert!(sees(50.0, 80.0 + 23.0) && sees(55.0, 80.0 + 37.0));
+        assert!(!sees(50.0, 80.0 + 22.0) && !sees(50.0, 80.0 + 38.0));
+        assert!(!sees_beam(None, 50.0, 110.0, size));
+    }
+
+    /// Lines for each step while the ball rolls `steps` along an axis
+    fn roll(kind: ControllerKind, axis: usize, steps: i32) -> Vec<u8> {
+        let mut ball = RollingBall::default();
+        let mut target = [0.5; 2];
+        ball.roll_to(target, 1);
+        ball.roll();
+        let mut seen = vec![ball.lines(kind)];
+        for _ in 0..steps.abs() {
+            target[axis] += steps.signum() as f32;
+            ball.roll_to(target, 1);
+            assert!(ball.roll() && !ball.roll());
+            seen.push(ball.lines(kind));
+        }
+        seen.remove(0);
+        seen
+    }
+
+    #[test]
+    fn trak_ball_has_direction_and_steps() {
+        for (axis, motion) in [(0, 1), (1, 3)] {
+            for steps in [5, -5] {
+                let seen = roll(ControllerKind::TrakBall, axis, steps);
+                let direction = 2 * axis;
+                assert!(seen.iter().all(|l| l >> direction & 1 == (steps > 0) as u8));
+                assert!(seen.windows(2).all(|l| (l[0] ^ l[1]) == 1 << motion));
+            }
+        }
+    }
+
+    #[test]
+    fn mice_change_one_line_per_step() {
+        for (kind, x_lines) in [
+            (ControllerKind::AtariMouse, 0b0011),
+            (ControllerKind::AmigaMouse, 0b1010),
+        ] {
+            for (axis, lines) in [(0, x_lines), (1, 0x0F & !x_lines)] {
+                let mut forward = roll(kind, axis, 8);
+                assert!(forward.windows(2).all(|l| {
+                    let changed = l[0] ^ l[1];
+                    changed.count_ones() == 1 && changed & lines != 0
+                }));
+                let backward = roll(kind, axis, -8);
+                forward.reverse();
+                assert_eq!(forward[1..], backward[..7]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_ball_rolls_during_the_frame() {
+        let mut ball = RollingBall::default();
+        ball.roll_to([10.0, -20.0], 100);
+        for _ in 0..50 {
+            ball.roll();
+        }
+        assert!((ball.position[0] - 5.0).abs() < 0.01 && (ball.position[1] + 10.0).abs() < 0.01);
+        for _ in 0..51 {
+            ball.roll();
+        }
+        assert_eq!(ball.position, [10.0, -20.0]);
+        assert!(!ball.roll());
     }
 }

@@ -5,7 +5,7 @@
 //! banks, so the instructions that refer to each scheme's addresses are
 //! counted.
 
-use super::{dpc, supercharger, Scheme};
+use super::{dpc, dpc_plus, supercharger, CdfVersion, Scheme};
 use std::ops::RangeInclusive;
 
 /// Instructions with an absolute address that are used to access hotspots:
@@ -106,7 +106,38 @@ impl Code<'_> {
     }
 }
 
+/// Boards whose ARM driver is part of the image and has its name in it
+pub fn detect_harmony(image: &[u8]) -> Option<Scheme> {
+    if image.len() < dpc_plus::IMAGE_SIZE {
+        return None;
+    }
+    if let Some(version) = CdfVersion::detect(image) {
+        return Some(Scheme::Cdf { version });
+    }
+    let named = image.len() == dpc_plus::IMAGE_SIZE && Code(image).count(b"DPC+") >= 2;
+    named.then_some(Scheme::DpcPlus)
+}
+
+/// Whether a program looks for a light gun in a port. To find the column it
+/// has to read the sensor (INPT4 or INPT5) all along the line, which is only
+/// fast enough with a series of BIT and BPL instructions.
+pub fn reads_light_gun(image: &[u8], port: usize) -> bool {
+    const BIT: u8 = 0x24;
+    const BPL: u8 = 0x10;
+    const SERIES: usize = 4;
+    let input = 0x0C + port as u8;
+    image.windows(4 * SERIES).any(|code| {
+        code.as_chunks::<4>()
+            .0
+            .iter()
+            .all(|op| op[0] == BIT && op[1] & 0x0F == input && op[1] < 0x40 && op[2] == BPL)
+    })
+}
+
 pub fn detect(image: &[u8]) -> Scheme {
+    if let Some(scheme) = detect_harmony(image) {
+        return scheme;
+    }
     let code = Code(image);
     let len = image.len();
     if len.is_multiple_of(supercharger::LOAD_SIZE) || len == 0x1800 {
@@ -129,6 +160,8 @@ pub fn detect(image: &[u8]) -> Scheme {
         }
         0x3001..=0x4000 => detect_16k(&code),
         0x4001..=0x7000 => Scheme::Fa2,
+        // Without the driver
+        0x7400 => Scheme::DpcPlus,
         0x7001..=0x8000 => match detect_tigervision(&code) {
             Some(scheme) => scheme,
             None if code.has_ram(0x80) => Scheme::F4Ram,

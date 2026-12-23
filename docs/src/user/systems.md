@@ -17,7 +17,7 @@ If a game does not run as it should, please [report it](https://github.com/Hexag
 | System | Status | What Works | What's Missing | Recommended For |
 |--------|--------|------------|----------------|-----------------|
 | **NES** | ✅ Fully Working | Cycle-accurate CPU/PPU/APU, 14 mappers, 84/92 accuracy test ROMs | A few PPU/DMA edge cases | Playing NES games |
-| **Atari 2600** | ✅ Fully Working | Cycle-accurate CPU, TIA and RIOT, nearly all cartridge types incl. Pitfall II and Supercharger, joysticks, paddles, keypads, driving controller, NTSC/PAL, save states | ARM-based homebrew cartridges, light gun, trackball | Playing Atari 2600 games |
+| **Atari 2600** | ✅ Fully Working | Cycle-accurate CPU, TIA and RIOT, nearly all cartridge types incl. Pitfall II, Supercharger and ARM-based homebrew (DPC+, CDF), joysticks, paddles, keypads, driving controller, light gun, trackball, NTSC/PAL, save states | A few rare boards and controllers | Playing Atari 2600 games |
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47), all common cartridge types, analog sticks, keypads, 4 players, save states; no BIOS needed | Trackball | Playing Atari 5200 games |
 | **CHIP-8** | ✅ Fully Working | Complete CHIP-8/Super-CHIP/XO-CHIP | - | Playing CHIP-8 programs |
 | **Game Boy** | ✅ Fully Working | Cycle-accurate CPU, PPU and APU (Mooneye and blargg tests for this model pass); MBC1/2/3/5/7, MMM01, HuC1, HuC3, camera cartridge; saves and clock on disk, save states | Link cable, MBC6, TAMA5, Super Game Boy | Playing GB games |
@@ -49,7 +49,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **Game & Watch** | Interpreter | SM500, SM5A, SM510, SM511 or SM512 with divider, buzzer or melody generator; LCD segments | – |
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
 | **SG-1000 / SC-3000** | Interpreter | Z80, TMS9918A, SN76489AN, 8255 PPI (SC-3000) | – |
-| **Atari 2600** | Interpreter | 6507, TIA, RIOT (cycle-accurate), cartridge hardware incl. DPC | HLE Supercharger BIOS (loads are instant) |
+| **Atari 2600** | Interpreter | 6507, TIA, RIOT (cycle-accurate), cartridge hardware incl. DPC and the ARM7TDMI of DPC+/CDF | HLE Supercharger BIOS (loads are instant) and DPC+/CDF driver |
 | **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs (cycle-accurate), 1541 with its own 6502, real KERNAL, BASIC and character ROMs (required) | HLE disk loading (first program only) without a 1541 ROM |
 | **Mega Drive** | Interpreter | 68000 (with prefetch), Z80, VDP (each memory access in its slot), YM2612, SN76489, pads with three and six buttons | – |
@@ -104,16 +104,18 @@ The emulator supports the following NES mappers:
 **Features**:
 - CPU, TIA and RIOT emulated clock by clock, so effects made while the line is drawn come out right
 - Sound with both channels
-- Cartridges: 2-4 KB, F8/F6/F4 with and without RAM, FA, FA2, FE, E0, E7, F0, EF, DF, BF, 3F, 3E, 3E+, CommaVid, DPC (Pitfall II), Supercharger tape images, multicarts and several rare boards
-- Joystick, paddles, keypad, driving controller, Booster Grip and Genesis pad
+- Cartridges: 2-4 KB, F8/F6/F4 with and without RAM, FA, FA2, FE, E0, E7, F0, EF, DF, BF, 3F, 3E, 3E+, CommaVid, DPC (Pitfall II), Supercharger tape images, multicarts, several rare boards, and the ARM-based DPC+, CDF, CDFJ and CDFJ+ of newer homebrew games
+- Joystick, paddles, keypad, driving controller, Booster Grip, Genesis pad, light gun, trackball, Atari ST and Amiga mouse
 - NTSC and PAL, chosen by the number of lines the game draws
 - Save states (**State** menu)
 
-**Settings**: The Machine section of the property pane (View menu) has the controllers, the television standard, the difficulty switches and the black and white switch. Paddles and keypads are recognized automatically in almost all games; choose them there if a game does not react. Reset and Select are buttons, see [Controls](controls.md#atari-2600-controller-input).
+**Settings**: The Machine section of the property pane (View menu) has the controllers, the television standard, the difficulty switches and the black and white switch. Paddles, keypads and light guns are recognized automatically in almost all games; choose them there if a game does not react. Trackballs and mice must always be chosen. Reset and Select are buttons, see [Controls](controls.md#atari-2600-controller-input).
 
 **Known Limitations**:
-- Cartridges with an ARM processor (DPC+, CDF), used by newer homebrew games, do not work
-- No light gun, trackball, SaveKey or voice units
+- A few rare boards (4A50, CTY, TVBoy, ELF, BUS, MovieCart) do not work
+- ARM code in DPC+ and CDF cartridges takes no time, so a game that slows down on the console runs at full speed
+- Light gun shots can land a few pixels beside the pointer
+- No SaveKey or voice units
 - Flickering objects are how the games work: the console can only show a few at a time. The **Phosphor Persistence** display filter blends the frames like an old television
 
 ### CHIP-8

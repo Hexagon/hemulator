@@ -19,9 +19,11 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 
 use crate::cartridge::Cartridge;
-use crate::controller::{Controller, ControllerDetector, ControllerKind, PortLines};
+use crate::controller::{
+    sees_beam, Controller, ControllerDetector, ControllerKind, PortLines, RollingBall,
+};
 use crate::television::{Standard, Television};
-use crate::tia::{reg, Tia};
+use crate::tia::{reg, Tia, HBLANK, LINE_WIDTH};
 
 /// Address space of the 6507
 const ADDRESS_MASK: u16 = 0x1FFF;
@@ -80,6 +82,8 @@ pub struct Hardware {
 
     #[serde(skip)]
     controllers: [Controller; 2],
+    #[serde(skip)]
+    balls: [RollingBall; 2],
     /// Kinds of controllers in use, and those chosen by the user
     kinds: [ControllerKind; 2],
     #[serde(skip)]
@@ -106,6 +110,7 @@ impl Hardware {
             cartridge: None,
             television: Television::new(None),
             controllers: Default::default(),
+            balls: Default::default(),
             kinds: Default::default(),
             chosen_kinds: [None; 2],
             detectors: Default::default(),
@@ -128,7 +133,7 @@ impl Hardware {
         if let Some(cartridge) = &mut self.cartridge {
             cartridge.power_cycle();
         }
-        self.kinds = self.chosen_kinds.map(Option::unwrap_or_default);
+        self.kinds = [0, 1].map(|port| self.initial_kind(port));
         self.detectors = Default::default();
         self.input_read = None;
         self.cycles = 0;
@@ -138,10 +143,25 @@ impl Hardware {
         self.update_ports();
     }
 
+    /// Insert a cartridge, or remove it, while the console is off.
+    pub fn insert(&mut self, cartridge: Option<Cartridge>) {
+        self.cartridge = cartridge;
+        self.kinds = [0, 1].map(|port| self.initial_kind(port));
+        self.update_ports();
+    }
+
+    /// Controller in a port when the console is turned on
+    fn initial_kind(&self, port: usize) -> ControllerKind {
+        let wanted = self.cartridge.as_ref().and_then(|c| c.controller(port));
+        self.chosen_kinds[port].or(wanted).unwrap_or_default()
+    }
+
     pub fn set_controller(&mut self, port: usize, controller: Controller) {
         if let Some(slot) = self.controllers.get_mut(port) {
             if *slot != controller {
                 *slot = controller;
+                let lines = self.television.standard().scanlines();
+                self.balls[port].roll_to(controller.ball, lines);
                 self.update_ports();
             }
         }
@@ -155,7 +175,7 @@ impl Hardware {
     pub fn choose_controller(&mut self, port: usize, kind: Option<ControllerKind>) {
         if port < 2 && self.chosen_kinds[port] != kind {
             self.chosen_kinds[port] = kind;
-            self.kinds[port] = kind.unwrap_or_default();
+            self.kinds[port] = self.initial_kind(port);
             self.detectors[port] = Default::default();
             self.update_ports();
         }
@@ -185,8 +205,11 @@ impl Hardware {
         let mut data = 0;
         for port in 0..2 {
             let shift = 4 * (1 - port);
-            let lines: PortLines =
-                self.controllers[port].lines(self.kinds[port], driven >> shift & 0x0F);
+            let lines: PortLines = self.controllers[port].lines(
+                self.kinds[port],
+                driven >> shift & 0x0F,
+                &self.balls[port],
+            );
             data |= lines.data << shift;
             self.tia.input.set_digital(port, lines.button);
             for (i, pin) in lines.analog.into_iter().enumerate() {
@@ -196,8 +219,37 @@ impl Hardware {
         self.riot.set_port_a(data);
     }
 
+    /// Turn the wheels of a Trak-Ball or mouse; once per scanline.
+    fn roll_balls(&mut self) {
+        for port in 0..2 {
+            if self.balls[port].roll() && self.kinds[port].has_ball() {
+                self.update_ports();
+            }
+        }
+    }
+
+    /// Let a light gun look at the beam.
+    #[inline]
+    fn point_light_guns(&mut self) {
+        for port in 0..2 {
+            if self.kinds[port] == ControllerKind::LightGun {
+                let clock = self.tia.clock() as f32 - HBLANK as f32;
+                let (line, clock) = self.television.beam(clock);
+                let size = [
+                    LINE_WIDTH as f32,
+                    self.television.standard().height() as f32,
+                ];
+                let seen = sees_beam(self.controllers[port].aim, line, clock, size);
+                self.tia.input.set_digital(port, !seen);
+            }
+        }
+    }
+
     fn end_frame(&mut self) {
         for port in 0..2 {
+            if self.kinds[port] == ControllerKind::LightGun {
+                continue;
+            }
             let wanted = self.detectors[port].end_frame(self.kinds[port]);
             if let (Some(kind), None) = (wanted, self.chosen_kinds[port]) {
                 self.kinds[port] = kind;
@@ -286,9 +338,16 @@ impl Hardware {
                 }
             }
         }
+        if line_ended {
+            self.roll_balls();
+        }
+        self.point_light_guns();
         self.tia.audio.advance(CLOCKS_PER_CYCLE);
         self.tia.input.advance(CLOCKS_PER_CYCLE as f32);
         self.riot.tick();
+        if let Some(cartridge) = &mut self.cartridge {
+            cartridge.tick();
+        }
         self.cycles += 1;
         line_ended
     }
@@ -340,6 +399,7 @@ impl Hardware {
     /// Take over what is not part of save states.
     fn restore_external(&mut self, old: &mut Hardware) {
         self.controllers = old.controllers;
+        self.balls = old.balls;
         self.chosen_kinds = old.chosen_kinds;
         self.switches = old.switches;
         if let (Some(new), Some(old)) = (&mut self.cartridge, &mut old.cartridge) {

@@ -115,7 +115,7 @@ PS1 uses a DualShock in port 1 (port 2 is connected when a gamepad is assigned t
 
 In the input configuration dialog the face buttons use SNES names: B = Cross, A = Circle, Y = Square, X = Triangle, L/R = L1/R1.
 
-**Mouse Support**: Mouse input is available for systems that support it (PC, and Atari 2600 games with paddles or a driving controller). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement.
+**Mouse Support**: Mouse input is available for systems that support it (PC, and Atari 2600 games with paddles, a driving controller, a trackball or a mouse). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement.
 
 ### PC/DOS Keyboard Input
 
@@ -226,7 +226,7 @@ A few old games do not work with six buttons; hold **Mode** while they start, as
 
 | Atari 2600 | Keyboard (Player 1) | Gamepad |
 |------------|---------------------|---------|
-| Joystick, paddle or dial | Arrow keys | D-pad or left stick |
+| Joystick, paddle, dial or trackball | Arrow keys | D-pad or left stick |
 | Fire | Z | A (bottom) or RT |
 | Second button (Booster Grip, Genesis C) | X | B (right) |
 | Third button (Booster Grip) | A | X (left) |
@@ -235,6 +235,8 @@ A few old games do not work with six buttons; hold **Mode** while they start, as
 | Keypad 0-9, `*`, `#` | 0-9, `-`, `=` | - |
 
 - **Paddles**: click the picture to turn the first paddle with the mouse, with the left button to fire. Ctrl+F10 releases the mouse. Keys and sticks turn it at a speed that depends on how far the stick is moved. A pair of paddles belongs to players 1 and 2.
+- **Trackball and mouse** (Trak-Ball, Atari ST mouse, Amiga mouse): choose it in the Machine section of the property pane, then click the picture to roll it with the mouse. The left button fires.
+- **Light gun**: point at the picture with the mouse and shoot with the left button. The mouse is not captured. Light gun games are recognized automatically. If shots land beside the pointer, use the game's own calibration, if it has one.
 - **Keypad**: in games with a joystick to the left and a keypad to the right (Star Raiders), both belong to player 1.
 - The difficulty and black and white switches, and the kind of controller, are in the Machine section of the property pane.
 

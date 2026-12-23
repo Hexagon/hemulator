@@ -9473,7 +9473,7 @@ fn main() {
             was_emulation_active = false;
         }
 
-        // Mouse capture for the emulated PC mouse and Atari 2600 paddles: click
+        // Mouse capture for the emulated PC mouse and Atari 2600 paddles and balls: click
         // the display to capture, Ctrl+F10 to release
         let has_mouse = match &sys {
             EmulatorSystem::PC(_) => true,
@@ -9520,11 +9520,25 @@ fn main() {
                 let [left, right, middle] = egui_backend.mouse_buttons();
                 pc_sys.mouse_buttons(left, right, middle);
             } else if let EmulatorSystem::Atari2600(atari_sys) = &mut sys {
-                let (dx, _) = egui_backend.take_mouse_motion();
-                let motion = dx as f32 * egui_app.property_pane.mouse_sensitivity;
+                let (dx, dy) = egui_backend.take_mouse_motion();
+                let scale = egui_app.property_pane.mouse_sensitivity;
+                let motion = [dx as f32 * scale, dy as f32 * scale];
                 let button = egui_backend.mouse_buttons()[0];
                 atari2600_input::apply_mouse(atari_sys, motion, button);
             }
+        }
+
+        // A light gun points at the pointer, so the mouse stays free
+        if let EmulatorSystem::Atari2600(atari_sys) = &mut sys {
+            let pointer = egui_app
+                .tab_manager
+                .emulator_pointer
+                .filter(|_| egui_app.property_pane.mouse_enabled);
+            atari2600_input::apply_pointer(
+                atari_sys,
+                pointer.map(|(position, _)| position),
+                pointer.is_some_and(|(_, button)| button),
+            );
         }
 
         // End egui frame and render

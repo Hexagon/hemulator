@@ -51,7 +51,7 @@ pub const LINE_WIDTH: usize = 160;
 pub const LINE_CLOCKS: u8 = 228;
 
 /// Horizontal blank, normally and after HMOVE
-const HBLANK: u8 = 68;
+pub const HBLANK: u8 = 68;
 const LATE_HBLANK: u8 = 76;
 /// The length of the horizontal blank is decided here
 const HBLANK_DECISION: u8 = 64;

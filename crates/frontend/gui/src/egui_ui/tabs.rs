@@ -479,6 +479,9 @@ pub struct TabManager {
     pub active_tab: Tab,
     /// The emulator display was clicked this frame (used to capture the mouse)
     pub emulator_clicked: bool,
+    /// The pointer on the emulated picture in this frame, for light guns and
+    /// pens: its position from 0.0 to 1.0, and whether the first button is down
+    pub emulator_pointer: Option<([f32; 2], bool)>,
     pub log_messages: Vec<String>,
     pub about_visible: bool,
     pub debug_info: Option<SystemDebugInfo>,
@@ -517,6 +520,12 @@ pub struct TabManager {
     pub nes_sprite0_config: emu_nes::Sprite0Config,
 }
 
+/// Position of a point in a rectangle, from 0.0 to 1.0
+fn position_in(rect: egui::Rect, point: egui::Pos2) -> Option<[f32; 2]> {
+    let position = (point - rect.min) / rect.size();
+    rect.contains(point).then_some([position.x, position.y])
+}
+
 fn gb_color(color: Option<&u32>) -> egui::Color32 {
     let [_, r, g, b] = color.copied().unwrap_or(0).to_be_bytes();
     egui::Color32::from_rgb(r, g, b)
@@ -527,6 +536,7 @@ impl TabManager {
         Self {
             active_tab: Tab::Emulator,
             emulator_clicked: false,
+            emulator_pointer: None,
             log_messages: Vec::new(),
             about_visible: false,
             debug_info: None,
@@ -693,6 +703,7 @@ impl TabManager {
         }
 
         // Tab content
+        self.emulator_pointer = None;
         match self.active_tab {
             Tab::Emulator => self.render_emulator_tab(ui, emulator_texture, scaling_mode),
             Tab::About => self.render_about_tab(ui),
@@ -745,9 +756,19 @@ impl TabManager {
                 let image = egui::Image::from_texture(texture)
                     .fit_to_exact_size(egui::vec2(display_width, display_height))
                     .sense(egui::Sense::click());
-                if ui.add(image).clicked() {
+                let response = ui.add(image);
+                if response.clicked() {
                     self.emulator_clicked = true;
                 }
+                // The widget may be larger than the picture, which is centered
+                let picture = egui::Rect::from_center_size(
+                    response.rect.center(),
+                    egui::vec2(display_width, display_height),
+                );
+                self.emulator_pointer = response
+                    .hover_pos()
+                    .and_then(|pos| position_in(picture, pos))
+                    .map(|pos| (pos, response.is_pointer_button_down_on()));
             } else if needs_cartridge {
                 // System is loaded but needs a cartridge - show system-specific header
                 ui.vertical_centered(|ui| {
@@ -5526,6 +5547,15 @@ mod render_perf_tests {
             })
             .sum();
         (verts, elapsed)
+    }
+
+    #[test]
+    fn position_in_the_picture() {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(200.0, 100.0));
+        let position = |x, y| position_in(rect, egui::pos2(x, y));
+        assert_eq!(position(60.0, 70.0), Some([0.25, 0.5]));
+        assert_eq!(position(9.0, 70.0), None);
+        assert_eq!(position(60.0, 121.0), None);
     }
 
     /// Pixel viewers must be drawn as textures, not one shape per emulated pixel.

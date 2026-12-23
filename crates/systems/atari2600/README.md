@@ -32,7 +32,7 @@ input in both:
 | TIA | `tia/` | Video (`mod.rs`, `objects.rs`), sound (`audio.rs`), input pins (`input.rs`), palettes |
 | RIOT | `emu_core::mos_6532` | RAM, ports with direction registers, timer with interrupt flag, edge detection. Reusable |
 | Television | `television.rs` | Makes pictures of the lines between vertical syncs, chooses NTSC or PAL |
-| Cartridges | `cartridge/` | Banking, recognition (`detect.rs`), DPC, Supercharger |
+| Cartridges | `cartridge/` | Banking, recognition (`detect.rs`), DPC, Supercharger, ARM based boards (`harmony.rs`, `dpc_plus.rs`, `cdf.rs`) |
 | Controllers | `controller.rs` | Electrical state of the ports, and finding out what a game wants |
 
 ### TIA
@@ -70,13 +70,32 @@ list of games is used.
 | N-in-1 | up to 512 KB | The next game each time the console is turned on |
 | DPC | 10 KB | Pitfall II, with sound and graphics data fetchers |
 | Supercharger | n × 8448 bytes | Loads are instant, also for games with several of them |
+| DPC+ | 32 KB | ARM, 8 data fetchers, 3 voices |
+| CDF, CDFJ, CDFJ+ | 32 KB, up to 512 KB | ARM, 32-35 data streams, fast jumps, 3 voices or samples |
+
+The last two are the boards of modern homebrew games, with an NXP LPC2103 on
+the cartridge. Its ARM7TDMI (`emu_core::cpu_arm7tdmi`) runs the game's own ARM
+code, with the chip's memory map and timers. The driver that comes with the
+image answers the 6507 on real boards. That part is done here in Rust
+instead, as it is a program that reacts to every bus cycle; the revision is
+found by the driver's identification. The 6507 stands still during a call, and
+the call takes no time.
 
 ### Controllers
 
-Joystick, paddles, keypad, driving controller, Booster Grip and Genesis pad.
-Paddles and keypads are recognized by how the game reads the port, within the
-first seconds. The others look like a joystick and must be chosen in the GUI,
-as must paddles in the few games that hide them well (Canyon Bomber, Tacscan).
+Joystick, paddles, keypad, driving controller, Booster Grip, Genesis pad, light
+gun (XG-1), Trak-Ball, and the mice of the Atari ST and Amiga. Paddles and
+keypads are recognized by how the game reads the port, within the first seconds,
+and light guns by the code that waits for the beam. The others look like a
+joystick and must be chosen in the GUI, as must paddles in the few games that
+hide them well (Canyon Bomber, Tacscan).
+
+- **Balls**: the slotted wheels turn evenly over the frame, as games miss steps
+  if several come between two looks.
+- **Light gun**: the sensor answers when the beam passes the spot, after a
+  delay. Both differ between guns and televisions, so games subtract a value
+  of their own. The model has typical values and shots can land a few pixels
+  beside the pointer.
 
 ### Television
 
@@ -105,10 +124,10 @@ rare and not known to matter in a game:
 
 ## Known Limitations
 
-- ARM based cartridges (DPC+, CDF) and a few rare boards (4A50, CTY, TVBoy, ELF,
-  BUS, MovieCart) are not emulated.
-- No light gun, trackball, CompuMate, SaveKey, AtariVox, QuadTari, MindLink or
-  KidVid.
+- A few rare boards (4A50, CTY, TVBoy, ELF, BUS, MovieCart) are not emulated.
+- Calls of ARM code take no time.
+- The light gun also sees black parts of the picture.
+- No CompuMate, SaveKey, AtariVox, QuadTari, MindLink or KidVid.
 - The flash memory of FA2 cartridges is not saved.
 
 See `TODO.md`.
@@ -123,5 +142,8 @@ See `TODO.md`.
 - Kevin Horton, "Mostly Inclusive Atari 2600 Mapper / Selected Hardware
   Document"
 - <https://problemkaputt.de/2k6specs.htm>
+- Darrell Spice Jr. et al., CDFJ and CDFJ+ driver documentation in the AtariAge
+  forums
+- NXP, "UM10161: LPC2101/02/03 User manual"
 - Stella, <https://stella-emu.github.io>, as the reference to compare with (no
   code from it is used)

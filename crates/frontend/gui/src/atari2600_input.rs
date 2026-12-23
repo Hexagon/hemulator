@@ -15,6 +15,12 @@ const PADDLE_MOUSE_SPEED: f32 = 1.0 / 600.0;
 /// Steps of the driving controller per frame, 16 of them per turn
 const DIAL_SPEED: f32 = 0.5;
 const DIAL_MOUSE_SPEED: f32 = 1.0 / 15.0;
+/// Steps of a ball per frame with the stick or key all the way
+const BALL_SPEED: f32 = 4.0;
+/// Steps of a ball per unit of mouse movement. A Trak-Ball has half as many
+/// slots in its wheels.
+const TRAKBALL_MOUSE_SPEED: f32 = 0.4;
+const MOUSE_SPEED: f32 = 0.8;
 
 /// Port and paddle of each player
 fn players(sys: &Atari2600System) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -31,13 +37,16 @@ pub fn player_count(sys: &Atari2600System) -> usize {
     players(sys).count()
 }
 
-/// Whether the mouse can turn something
+/// Whether the movement of the mouse turns or rolls something
 pub fn uses_mouse(sys: &Atari2600System) -> bool {
-    (0..2).any(|port| is_turned(sys.controller_kind(port)))
+    mouse_port(sys).is_some()
 }
 
-fn is_turned(kind: ControllerKind) -> bool {
-    matches!(kind, ControllerKind::Paddles | ControllerKind::Driving)
+fn mouse_port(sys: &Atari2600System) -> Option<usize> {
+    (0..2).find(|&port| {
+        let kind = sys.controller_kind(port);
+        kind.has_ball() || matches!(kind, ControllerKind::Paddles | ControllerKind::Driving)
+    })
 }
 
 /// Keypad keys as bits of [`Controller::keys`]
@@ -84,6 +93,8 @@ pub fn apply(sys: &mut Atari2600System, player: usize, pad: &PadState) {
         paddle_buttons: old.paddle_buttons,
         keys: keys(pad),
         dial: old.dial,
+        ball: old.ball,
+        aim: old.aim,
     };
     // With the stick in one direction, either input is at 1.0 at most
     let turn = (pad.value(V::Right).max(pad.value(V::StickRight))
@@ -95,6 +106,12 @@ pub fn apply(sys: &mut Atari2600System, player: usize, pad: &PadState) {
             c.paddle_buttons[paddle] = c.fire;
         }
         ControllerKind::Driving => turn_dial(&mut c, turn * DIAL_SPEED),
+        kind if kind.has_ball() => {
+            let down = (pad.value(V::Down).max(pad.value(V::StickDown))
+                - pad.value(V::Up).max(pad.value(V::StickUp)))
+            .clamp(-1.0, 1.0);
+            c.roll([turn, down].map(|v| v * BALL_SPEED));
+        }
         _ => {}
     }
     sys.set_controller(port, c);
@@ -113,20 +130,45 @@ pub fn apply(sys: &mut Atari2600System, player: usize, pad: &PadState) {
     }
 }
 
-/// Turn the first paddle or driving controller with the mouse. Called after
-/// [`apply`], as the button adds to that of the controller.
-pub fn apply_mouse(sys: &mut Atari2600System, motion: f32, button: bool) {
-    let Some(port) = (0..2).find(|&port| is_turned(sys.controller_kind(port))) else {
+/// Move the first paddle, driving controller or ball with the mouse. `motion`
+/// is to the right and down. Called after [`apply`], as the button adds to that
+/// of the controller.
+pub fn apply_mouse(sys: &mut Atari2600System, motion: [f32; 2], button: bool) {
+    let Some(port) = mouse_port(sys) else {
         return;
     };
     let mut c = sys.controller(port);
-    if sys.controller_kind(port) == ControllerKind::Paddles {
-        c.paddles[0] = (c.paddles[0] - motion * PADDLE_MOUSE_SPEED).clamp(0.0, 1.0);
-        c.paddle_buttons[0] |= button;
-    } else {
-        turn_dial(&mut c, motion * DIAL_MOUSE_SPEED);
-        c.fire |= button;
+    match sys.controller_kind(port) {
+        ControllerKind::Paddles => {
+            c.paddles[0] = (c.paddles[0] - motion[0] * PADDLE_MOUSE_SPEED).clamp(0.0, 1.0);
+            c.paddle_buttons[0] |= button;
+        }
+        ControllerKind::Driving => {
+            turn_dial(&mut c, motion[0] * DIAL_MOUSE_SPEED);
+            c.fire |= button;
+        }
+        kind => {
+            let speed = match kind {
+                ControllerKind::TrakBall => TRAKBALL_MOUSE_SPEED,
+                _ => MOUSE_SPEED,
+            };
+            c.roll(motion.map(|m| m * speed));
+            c.fire |= button;
+        }
     }
+    sys.set_controller(port, c);
+}
+
+/// Aim the first light gun at a position in the picture, from 0.0 to 1.0, or
+/// beside it. Called after [`apply`], like [`apply_mouse`].
+pub fn apply_pointer(sys: &mut Atari2600System, position: Option<[f32; 2]>, button: bool) {
+    let Some(port) = (0..2).find(|&port| sys.controller_kind(port) == ControllerKind::LightGun)
+    else {
+        return;
+    };
+    let mut c = sys.controller(port);
+    c.aim = position;
+    c.fire |= button;
     sys.set_controller(port, c);
 }
 
@@ -137,6 +179,7 @@ fn turn_dial(c: &mut Controller, steps: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use emu_atari2600::controller::BALL_WRAP;
 
     fn pad(buttons: &[V]) -> PadState {
         let mut pad = PadState::default();
@@ -182,11 +225,40 @@ mod tests {
         let mut sys = Atari2600System::new();
         sys.choose_controller(1, Some(ControllerKind::Paddles));
         assert!(uses_mouse(&sys));
-        apply_mouse(&mut sys, -150.0, true);
+        apply_mouse(&mut sys, [-150.0, 0.0], true);
         let c = sys.controller(1);
         assert!((c.paddles[0] - 0.75).abs() < 0.01 && c.paddle_buttons[0]);
         apply(&mut sys, 1, &pad(&[]));
         assert!(!sys.controller(1).paddle_buttons[0]);
+    }
+
+    #[test]
+    fn mouse_and_stick_roll_the_ball() {
+        let mut sys = Atari2600System::new();
+        sys.choose_controller(0, Some(ControllerKind::TrakBall));
+        assert!(uses_mouse(&sys));
+        apply(&mut sys, 0, &pad(&[V::Right, V::Up]));
+        assert_eq!(sys.controller(0).ball, [BALL_SPEED, BALL_WRAP - BALL_SPEED]);
+        apply(&mut sys, 0, &pad(&[]));
+        apply_mouse(&mut sys, [-10.0, 20.0], true);
+        let c = sys.controller(0);
+        assert_eq!(c.ball, [BALL_SPEED - 4.0, 8.0 - BALL_SPEED]);
+        assert!(c.fire);
+    }
+
+    #[test]
+    fn pointer_aims_the_light_gun() {
+        let mut sys = Atari2600System::new();
+        sys.choose_controller(0, Some(ControllerKind::LightGun));
+        // The gun points at the pointer, so the mouse is not captured
+        assert!(!uses_mouse(&sys));
+        apply_pointer(&mut sys, Some([0.25, 0.5]), true);
+        assert_eq!(sys.controller(0).aim, Some([0.25, 0.5]));
+        assert!(sys.controller(0).fire);
+        apply(&mut sys, 0, &pad(&[]));
+        apply_pointer(&mut sys, None, false);
+        assert_eq!(sys.controller(0).aim, None);
+        assert!(!sys.controller(0).fire);
     }
 
     #[test]

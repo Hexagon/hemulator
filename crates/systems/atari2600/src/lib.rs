@@ -141,7 +141,8 @@ impl Atari2600System {
     }
 
     /// Plug in a kind of controller, or `None` to find out what the game
-    /// wants: paddles and keypads are recognized, otherwise it is a joystick.
+    /// wants: paddles, keypads and light guns are recognized, otherwise it is
+    /// a joystick.
     pub fn choose_controller(&mut self, port: usize, kind: Option<ControllerKind>) {
         self.hardware_mut().choose_controller(port, kind);
     }
@@ -192,11 +193,17 @@ impl System for Atari2600System {
             C::lle("Video, audio", "TIA"),
             C::lle("RAM, I/O, timer", "MOS 6532 RIOT"),
         ];
+        let driver = "the driver's functions are built in, and calls take no CPU time";
         if let Some(cartridge) = &self.cpu.memory.hardware().cartridge {
             match cartridge.scheme() {
                 cartridge::Scheme::Dpc => components.push(C::lle("Cartridge", "DPC")),
                 cartridge::Scheme::Supercharger => components
                     .push(C::hle("BIOS", "Supercharger").with_note("tape loads are instant")),
+                scheme @ (cartridge::Scheme::DpcPlus | cartridge::Scheme::Cdf { .. }) => {
+                    components.push(C::processor("Cartridge CPU", "ARM7TDMI", Interpreter));
+                    let name = format!("{} driver", scheme.name());
+                    components.push(C::hle("Cartridge", name).with_note(driver));
+                }
                 _ => {}
             }
         }
@@ -298,7 +305,7 @@ impl System for Atari2600System {
         self.reset();
         // A new cartridge starts with its first game, so it is not power
         // cycled again
-        self.hardware_mut().cartridge = Some(cartridge);
+        self.hardware_mut().insert(Some(cartridge));
         self.cpu.reset();
         Ok(())
     }
@@ -309,7 +316,7 @@ impl System for Atari2600System {
                 mount_point_id.to_string(),
             ));
         }
-        self.hardware_mut().cartridge = None;
+        self.hardware_mut().insert(None);
         self.reset();
         Ok(())
     }

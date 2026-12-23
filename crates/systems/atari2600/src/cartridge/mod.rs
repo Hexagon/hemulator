@@ -19,14 +19,22 @@
 //! - <https://problemkaputt.de/2k6specs.htm>
 //! - US patent 4,644,495 (Pitfall II's display processor chip)
 
+mod cdf;
 mod detect;
 mod dpc;
+mod dpc_plus;
+mod harmony;
 mod supercharger;
 
+use crate::controller::ControllerKind;
+use cdf::Cdf;
 use dpc::Dpc;
+use dpc_plus::DpcPlus;
 use serde::{Deserialize, Serialize};
 use supercharger::Supercharger;
 use thiserror::Error;
+
+pub use cdf::Version as CdfVersion;
 
 /// Largest supported image: 512 KB
 const MAX_SIZE: usize = 0x80000;
@@ -114,6 +122,12 @@ pub enum Scheme {
     Dpc,
     /// Starpath Supercharger tape images
     Supercharger,
+    /// Harmony/Melody with ARM code: DPC extended for homebrew games
+    DpcPlus,
+    /// Harmony/Melody with ARM code: data streams
+    Cdf {
+        version: CdfVersion,
+    },
 }
 
 impl Scheme {
@@ -134,6 +148,8 @@ impl Scheme {
             Scheme::Econobanking => "0840 (Econobanking)".into(),
             Scheme::Multicart { games } => format!("{games}-in-1"),
             Scheme::Dpc => "DPC".into(),
+            Scheme::DpcPlus => "DPC+".into(),
+            Scheme::Cdf { version } => version.name().into(),
             other => format!("{other:?}").to_uppercase(),
         }
     }
@@ -212,6 +228,13 @@ pub struct Cartridge {
     delay: u8,
     dpc: Option<Dpc>,
     supercharger: Option<Supercharger>,
+    dpc_plus: Option<DpcPlus>,
+    cdf: Option<Cdf>,
+}
+
+/// Whether an image says that it is for a cartridge of this console
+pub fn has_signature(image: &[u8]) -> bool {
+    detect::detect_harmony(image).is_some()
 }
 
 /// Whether images of this console often have this size. That is about all
@@ -236,14 +259,10 @@ impl Cartridge {
 
     pub fn with_scheme(image: &[u8], scheme: Scheme) -> Self {
         let mut rom = image.to_vec();
-        let mut dpc = None;
-        let mut supercharger = None;
         match scheme {
-            Scheme::Supercharger => supercharger = Some(Supercharger::new()),
-            Scheme::Dpc => {
-                dpc = Some(Dpc::new());
-                rom.resize(dpc::IMAGE_SIZE, 0);
-            }
+            Scheme::Supercharger => {}
+            Scheme::Dpc => rom.resize(dpc::IMAGE_SIZE, 0),
+            Scheme::DpcPlus => dpc_plus::pad(&mut rom),
             _ => pad(&mut rom),
         }
         let mut cartridge = Self {
@@ -255,8 +274,10 @@ impl Cartridge {
             fe_armed: false,
             delayed_bank: 0,
             delay: 0,
-            dpc,
-            supercharger,
+            dpc: None,
+            supercharger: None,
+            dpc_plus: None,
+            cdf: None,
         };
         cartridge.power_on();
         cartridge
@@ -266,12 +287,23 @@ impl Cartridge {
         self.scheme
     }
 
+    /// Controller that the program needs in a port, as far as its code tells
+    pub fn controller(&self, port: usize) -> Option<ControllerKind> {
+        detect::reads_light_gun(&self.rom, port).then_some(ControllerKind::LightGun)
+    }
+
     pub fn size(&self) -> usize {
         self.rom.len()
     }
 
     /// The 4 KB bank at the end of the window
     pub fn current_bank(&self) -> usize {
+        if let Some(dpc_plus) = &self.dpc_plus {
+            return dpc_plus.bank();
+        }
+        if let Some(cdf) = &self.cdf {
+            return cdf.bank();
+        }
         match self.pages[PAGES - 1] {
             Page::Rom(offset) => offset as usize / 0x1000,
             _ => 0,
@@ -301,11 +333,12 @@ impl Cartridge {
         self.ram.fill(0);
         self.fe_armed = false;
         self.delay = 0;
-        if self.dpc.is_some() {
-            self.dpc = Some(Dpc::new());
-        }
-        if self.supercharger.is_some() {
-            self.supercharger = Some(Supercharger::new());
+        match self.scheme {
+            Scheme::Dpc => self.dpc = Some(Dpc::new()),
+            Scheme::Supercharger => self.supercharger = Some(Supercharger::new()),
+            Scheme::DpcPlus => self.dpc_plus = Some(DpcPlus::new(&self.rom)),
+            Scheme::Cdf { version } => self.cdf = Some(Cdf::new(version, &self.rom)),
+            _ => {}
         }
         let last = self.rom.len() / 0x1000;
         match self.scheme {
@@ -371,7 +404,8 @@ impl Cartridge {
                 }
             }
             Scheme::Wickstead => self.select_wickstead(0),
-            Scheme::Supercharger => {}
+            // These map their memory themselves
+            Scheme::Supercharger | Scheme::DpcPlus | Scheme::Cdf { .. } => {}
         }
     }
 
@@ -448,6 +482,12 @@ impl Cartridge {
         if let Some(supercharger) = &self.supercharger {
             return Some(supercharger.peek(addr));
         }
+        if let Some(dpc_plus) = &self.dpc_plus {
+            return Some(dpc_plus.peek(addr, &self.rom));
+        }
+        if let Some(cdf) = &self.cdf {
+            return Some(cdf.peek(addr, &self.rom));
+        }
         let offset = addr as usize & 0xFFF;
         if self.scheme == Scheme::Wickstead && offset < 0x80 {
             return (offset < 0x40).then(|| self.ram[offset]);
@@ -467,6 +507,20 @@ impl Cartridge {
         if let Some(supercharger) = &mut self.supercharger {
             return supercharger.access(addr, write.then_some(bus), &self.rom);
         }
+        if let Some(dpc_plus) = &mut self.dpc_plus {
+            if write {
+                dpc_plus.write(addr, bus, &self.rom);
+                return None;
+            }
+            return Some(dpc_plus.read(addr, &self.rom));
+        }
+        if let Some(cdf) = &mut self.cdf {
+            if write {
+                cdf.write(addr, bus, &self.rom);
+                return None;
+            }
+            return Some(cdf.read(addr, &self.rom));
+        }
         if let Some(dpc) = &mut self.dpc {
             if offset < 0x80 {
                 return dpc.access(offset as u8, bus, &self.rom[dpc::DISPLAY_DATA..]);
@@ -484,8 +538,20 @@ impl Cartridge {
         self.peek(addr)
     }
 
-    /// Called at the end of every CPU cycle, with the address and data bus:
-    /// switches banks.
+    /// Let the time of a CPU cycle pass, also while the CPU is stopped, for
+    /// the boards with a clock of their own.
+    #[inline]
+    pub fn tick(&mut self) {
+        match self.scheme {
+            Scheme::Dpc => self.dpc.iter_mut().for_each(Dpc::tick),
+            Scheme::DpcPlus => self.dpc_plus.iter_mut().for_each(DpcPlus::tick),
+            Scheme::Cdf { .. } => self.cdf.iter_mut().for_each(Cdf::tick),
+            _ => {}
+        }
+    }
+
+    /// Called at the end of every bus access of the CPU, with the address and
+    /// data bus: switches banks.
     #[inline]
     pub fn snoop(&mut self, addr: u16, data: u8, write: bool) {
         let addr = addr & 0x1FFF;
@@ -495,9 +561,6 @@ impl Cartridge {
                 if bank * 0x1000 < self.rom.len() {
                     self.select_bank(bank);
                 }
-            }
-            if let Some(dpc) = &mut self.dpc {
-                dpc.tick();
             }
             return;
         }

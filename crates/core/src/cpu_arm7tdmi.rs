@@ -138,6 +138,10 @@ const COND_AL: u32 = 0xE; // Always
 /// Systems using the ARM7TDMI must implement this trait to provide memory access.
 /// The GBA memory map is implemented in the system crate, not here.
 pub trait MemoryArm7 {
+    /// Whether software interrupts are calls to the GBA's BIOS, which the core
+    /// then carries out itself. Otherwise they go to the exception vector.
+    const GBA_BIOS_CALLS: bool = true;
+
     /// Read a byte from memory
     fn read_byte(&self, addr: u32) -> u8;
 
@@ -1936,7 +1940,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             (0b111, _) if bits_27_20 & 0x10 != 0 => {
                 // GBA convention: SWI number is in bits 23-16 of 24-bit comment field
                 let imm = (instr >> 16) & 0xFF;
-                if !self.handle_bios_swi(imm) {
+                if !M::GBA_BIOS_CALLS || !self.handle_bios_swi(imm) {
                     self.handle_swi();
                 }
                 self.cycles += 3;
@@ -2693,7 +2697,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
                 } else if bits_15_8 == 0b11011111 {
                     // Format 17: Software Interrupt
                     let imm = instr & 0xFF;
-                    if !self.handle_bios_swi(imm) {
+                    if !M::GBA_BIOS_CALLS || !self.handle_bios_swi(imm) {
                         self.handle_swi();
                     }
                     self.cycles += 3;
