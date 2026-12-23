@@ -258,6 +258,17 @@ impl C64System {
         }
     }
 
+    /// Press or release the key that belongs to a key of the host's keyboard,
+    /// given by its USB HID usage (the SDL scancode).
+    pub fn key_event(&mut self, usage: u32, pressed: bool) {
+        let hardware = self.hardware_mut();
+        hardware.inputs.key_event(usage, pressed);
+        hardware.update_inputs();
+        if pressed {
+            self.autostart.cancel_commands();
+        }
+    }
+
     pub fn release_all_keys(&mut self) {
         let hardware = self.hardware_mut();
         hardware.inputs.release_all_keys();

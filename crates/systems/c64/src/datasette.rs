@@ -42,8 +42,10 @@ pub struct Datasette {
 
     output: bool,
     last_change: u64,
-    /// Times between the changes of the output level, in cycles
+    /// Times between the changes of the output level, in cycles, and the level
+    /// after the first change
     recording: Vec<u64>,
+    first_level: bool,
 }
 
 impl Datasette {
@@ -140,6 +142,9 @@ impl Datasette {
         if output != self.output {
             self.output = output;
             if self.running {
+                if self.recording.is_empty() {
+                    self.first_level = output;
+                }
                 self.recording.push(now.saturating_sub(self.last_change));
             }
             self.last_change = now;
@@ -179,6 +184,10 @@ impl Datasette {
         // Round the times of the changes, not of the pulses, to avoid drift
         let (mut time, mut time_us) = (0, 0);
         let mut pulses = vec![500_000];
+        // The recorder inverts the signal: a rising output falls on the tape
+        if self.first_level {
+            pulses.push(500);
+        }
         for pulse in &recording[1..] {
             time += pulse;
             let end_us = (time as f64 * self.cycle_us).round() as u64;

@@ -348,16 +348,13 @@ impl Mos6522 {
 
     fn expire_timer1(&mut self) {
         self.reload1 = true;
-        let free_run = self.aux_control & FREE_RUN != 0;
-        if free_run {
-            self.pb7 = !self.pb7;
-        } else if self.armed1 {
-            self.pb7 = true;
-        }
-        if free_run || self.armed1 {
+        // After an interrupt in the one-shot mode only a new start helps, even
+        // if the mode is changed
+        if self.armed1 {
             self.flags |= TIMER1;
+            self.pb7 = !self.pb7;
+            self.armed1 = self.aux_control & FREE_RUN != 0;
         }
-        self.armed1 = free_run;
     }
 
     #[inline]
