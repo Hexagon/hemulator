@@ -142,6 +142,7 @@ The easiest way to change bindings is **View → Input Configuration...** in the
 - The `host_modifier` key (default: "RightCtrl") is held for keyboard shortcuts on systems with a keyboard: PC, C64 and SC-3000
 - The window size is automatically saved when you resize the window, unless a project is open
 - The display filter is saved automatically when you change it
+- `square_pixels`: `true` shows square pixels, `false` (default) the proportions of the TV or monitor of the system
 - Valid `display_filter` values: "None", "PhosphorPersistence", "SonyTrinitron", "Ibm5151", "Commodore1702", "SharpLcd", "RcaVictor"
 
 **Valid Key Names**: 

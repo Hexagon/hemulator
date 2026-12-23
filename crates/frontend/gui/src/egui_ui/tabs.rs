@@ -744,14 +744,14 @@ impl TabManager {
         ui.centered_and_justified(|ui| {
             let available_size = ui.available_size();
             let frame_size = egui::vec2(frame.width as f32, frame.height as f32);
-            let aspect_ratio = frame_size.x / frame_size.y;
+            let aspect_ratio = screen.aspect_ratio();
             let pixels_per_point = ui.pixels_per_point();
 
             let display_size = match scaling_mode {
                 // 1:1 pixel mapping
                 ScalingMode::Original => frame_size / pixels_per_point,
                 ScalingMode::Fit => {
-                    // Fit to window while maintaining aspect ratio
+                    // Fit to window with the proportions of the original screen
                     let width = available_size.x.min(available_size.y * aspect_ratio);
                     egui::vec2(width, width / aspect_ratio)
                 }

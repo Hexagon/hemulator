@@ -248,6 +248,18 @@ impl MegaDriveSystem {
 impl System for MegaDriveSystem {
     type Error = MegaDriveError;
 
+    fn pixel_aspect(&self, frame: &Frame) -> f64 {
+        let master_hz = match self.timing() {
+            TimingMode::Pal => 53_203_424.0,
+            _ => 53_693_175.0,
+        };
+        let clocks_per_pixel = if frame.width > 256 { 8.0 } else { 10.0 };
+        // Interlaced pictures have the lines of two fields
+        let fields = if frame.height > 240 { 2.0 } else { 1.0 };
+        let pixel_hz = master_hz / clocks_per_pixel;
+        emu_core::pixel_aspect::television(pixel_hz, self.timing()) * fields
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         EmulationInfo::new(vec![

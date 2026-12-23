@@ -458,6 +458,26 @@ impl EmulatorSystem {
             EmulatorSystem::C64(sys) => sys.emulation_info(),
         }
     }
+    fn pixel_aspect(&self, frame: &Frame) -> f64 {
+        match self {
+            EmulatorSystem::NES(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::GameBoy(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::GBA(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::Atari2600(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::PC(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::SNES(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::N64(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::SMS(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::Chip8(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::ColecoVision(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::SG1000(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::PS1(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::GameAndWatch(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::Atari5200(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::MegaDrive(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::C64(sys) => sys.pixel_aspect(frame),
+        }
+    }
 
     fn supports_save_states(&self) -> bool {
         match self {
@@ -3508,6 +3528,7 @@ fn main() {
         ));
     }
     egui_app.property_pane.gpu_name = gpu_name;
+    egui_app.menu_bar.square_pixels = settings.square_pixels;
     // Initialize menu bar display filter state from settings
     egui_app.menu_bar.current_filter = runtime_state.display_filter(&settings);
     egui_app.status_bar.set_message(status_message.clone());
@@ -4444,6 +4465,7 @@ fn main() {
         egui_app.set_system_loaded(rom_loaded, sys.display_name());
 
         // Render egui UI
+        egui_app.screen.square_pixels = settings.square_pixels;
         egui_app.ui(egui_backend.egui_ctx(), settings.scaling_mode);
 
         // Input configuration dialog (edits the active input config)
@@ -4624,7 +4646,8 @@ fn main() {
                     if rom_loaded && settings.emulation_speed == 0.0 {
                         match sys.step_frame() {
                             Ok(frame) => {
-                                egui_app.screen.show(frame);
+                                let pixel_aspect = sys.pixel_aspect(&frame);
+                                egui_app.screen.show(frame, pixel_aspect);
                                 egui_app
                                     .status_bar
                                     .set_message("Stepped one frame".to_string());
@@ -4787,6 +4810,19 @@ fn main() {
                     egui_app
                         .status_bar
                         .set_message("Scaling: Stretch".to_string());
+                }
+                MenuAction::ToggleSquarePixels => {
+                    settings.square_pixels = !settings.square_pixels;
+                    egui_app.menu_bar.square_pixels = settings.square_pixels;
+                    if let Err(e) = settings.save() {
+                        eprintln!("Warning: Failed to save settings: {}", e);
+                    }
+                    let shape = if settings.square_pixels {
+                        "Square pixels"
+                    } else {
+                        "Pixels as on the original screen"
+                    };
+                    egui_app.status_bar.set_message(shape.to_string());
                 }
                 MenuAction::Fullscreen => {
                     settings.fullscreen = !settings.fullscreen;
@@ -5256,7 +5292,8 @@ fn main() {
                     if rom_loaded && settings.emulation_speed == 0.0 {
                         match sys.step_frame() {
                             Ok(frame) => {
-                                egui_app.screen.show(frame);
+                                let pixel_aspect = sys.pixel_aspect(&frame);
+                                egui_app.screen.show(frame, pixel_aspect);
                                 egui_app
                                     .status_bar
                                     .set_message("Stepped one frame".to_string());
@@ -5559,7 +5596,8 @@ fn main() {
                 // Step the frame
                 match sys.step_frame() {
                     Ok(frame) => {
-                        egui_app.screen.show(frame);
+                        let pixel_aspect = sys.pixel_aspect(&frame);
+                        egui_app.screen.show(frame, pixel_aspect);
 
                         // Track cycles (approximate - one frame worth)
                         total_cycles += 1; // This is a placeholder - actual cycle count would depend on system
@@ -5887,5 +5925,49 @@ mod disk_flush_tests {
         assert_eq!(&fs::read(&path).unwrap()[512..517], b"SAVED");
         assert!(sys.modified_media("FloppyA").is_none());
         fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod pixel_aspect_tests {
+    use super::*;
+
+    /// Proportions of the whole picture, which is how one notices an error
+    #[test]
+    fn systems_have_the_pixels_of_their_screens() {
+        use SystemType as S;
+        for (system, width, height, expected) in [
+            (S::NES, 256, 240, 8.0 / 7.0),
+            (S::SNES, 256, 224, 8.0 / 7.0),
+            (S::SNES, 512, 224, 4.0 / 7.0),
+            (S::SMS, 256, 192, 8.0 / 7.0),
+            (S::ColecoVision, 256, 192, 8.0 / 7.0),
+            (S::SG1000, 256, 192, 8.0 / 7.0),
+            (S::MegaDrive, 320, 224, 32.0 / 35.0),
+            (S::MegaDrive, 256, 224, 8.0 / 7.0),
+            (S::MegaDrive, 320, 448, 64.0 / 35.0),
+            (S::Atari2600, 320, 228, 6.0 / 7.0),
+            (S::Atari5200, 336, 240, 6.0 / 7.0),
+            (S::PC, 320, 200, 5.0 / 6.0),
+            (S::PC, 720, 400, 20.0 / 27.0),
+            (S::PC, 640, 480, 1.0),
+            (S::GameBoy, 160, 144, 1.0),
+            (S::GBA, 240, 160, 1.0),
+            (S::N64, 640, 480, 1.0),
+        ] {
+            let sys = create_system(system, &Settings::default());
+            let aspect = sys.pixel_aspect(&Frame::new(width, height));
+            assert!(
+                (aspect - expected).abs() < 0.002,
+                "{} {width}x{height}: {aspect}, not {expected}",
+                system.name()
+            );
+        }
+        // Their first model or mode decides here
+        for system in [S::C64, S::PS1] {
+            let sys = create_system(system, &Settings::default());
+            let aspect = sys.pixel_aspect(&Frame::new(320, 240));
+            assert!((0.74..1.12).contains(&aspect), "{}", system.name());
+        }
     }
 }

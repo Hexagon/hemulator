@@ -714,6 +714,10 @@ pub struct DebugInfo {
 impl System for PcSystem {
     type Error = PcError;
 
+    fn pixel_aspect(&self, frame: &Frame) -> f64 {
+        emu_core::pixel_aspect::monitor(frame.width, frame.height)
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         EmulationInfo::new(vec![

@@ -253,6 +253,21 @@ impl Default for SmsSystem {
 impl System for SmsSystem {
     type Error = SmsError;
 
+    fn pixel_aspect(&self, _frame: &Frame) -> f64 {
+        use emu_core::apu::TimingMode;
+
+        if self.is_game_gear {
+            // 160x144 pixels on a 4:3 LCD
+            return emu_core::pixel_aspect::monitor(160, 144);
+        }
+        // The CPU runs at two thirds of the speed of the pixels
+        let pixel_hz = match self.timing_mode {
+            TimingMode::Pal => 3_546_894.0 * 1.5,
+            _ => 3_579_545.0 * 1.5,
+        };
+        emu_core::pixel_aspect::television(pixel_hz, self.timing_mode)
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         EmulationInfo::new(vec![

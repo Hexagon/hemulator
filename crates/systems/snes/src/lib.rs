@@ -312,6 +312,14 @@ impl Default for SnesSystem {
 impl System for SnesSystem {
     type Error = SnesError;
 
+    fn pixel_aspect(&self, frame: &Frame) -> f64 {
+        use emu_core::apu::TimingMode;
+
+        // The high resolution modes have two pixels in the place of one
+        let pixel_hz = 236.25e6 / 11.0 / 4.0 * (frame.width as f64 / 256.0);
+        emu_core::pixel_aspect::television(pixel_hz, TimingMode::Ntsc)
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         let mut components = vec![

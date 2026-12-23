@@ -400,6 +400,20 @@ impl Ps1System {
 impl System for Ps1System {
     type Error = Ps1Error;
 
+    fn pixel_aspect(&self, frame: &Frame) -> f64 {
+        use emu_core::apu::TimingMode;
+
+        let gpu = &self.bus().gpu;
+        let video_hz = match self.timing() {
+            TimingMode::Pal => 53_203_425.0,
+            _ => 53_693_175.0,
+        };
+        // Interlaced pictures have the lines of two fields
+        let fields = if frame.height > 288 { 2.0 } else { 1.0 };
+        let pixel_hz = video_hz / gpu.dot_clock_divider() as f64;
+        emu_core::pixel_aspect::television(pixel_hz, self.timing()) * fields
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         EmulationInfo::new(vec![
