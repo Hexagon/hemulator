@@ -2,6 +2,25 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.40-2](https://github.com/Hexagon/hemulator/releases/tag/v0.0.40-2) - 2026-12-23
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.40-2 -->
+
+### What's Changed
+#### New features
+* Game & Watch: rewrite the emulator and make it playable by @Hexagon in https://github.com/Hexagon/hemulator/pull/806
+* C64: cycle-accurate rewrite with 1541 drive, tapes, cartridges and memory expansions by @Hexagon in https://github.com/Hexagon/hemulator/pull/809
+* Mega Drive: rewrite with all chips on one clock, Z80, save RAM and six-button pads by @Hexagon in https://github.com/Hexagon/hemulator/pull/811
+* Game Boy and Game Boy Color: cycle-accurate rewrite with double speed, more cartridges and saves on disk by @Hexagon in https://github.com/Hexagon/hemulator/pull/812
+* PS1: now functional, with correct frame rate, complete GTE, line-by-line picture and sound fixes by @Hexagon in https://github.com/Hexagon/hemulator/pull/813
+#### Documentation
+* Documentation site: build with ombryt 0.1.5 by @Hexagon in https://github.com/Hexagon/hemulator/pull/807
+* Documentation site: fix the build and check it on pull requests by @Hexagon in https://github.com/Hexagon/hemulator/pull/810
+#### Dependency updates
+* fix(deps): update cranelift crates to 0.139 together by @Hexagon in https://github.com/Hexagon/hemulator/pull/808
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.40-1...v0.0.40-2
+
 ## [v0.0.40-1](https://github.com/Hexagon/hemulator/releases/tag/v0.0.40-1) - 2026-12-23
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.40-1 -->
