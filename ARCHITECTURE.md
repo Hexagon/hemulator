@@ -235,6 +235,7 @@ impl Debugger for MySystem {
 | **SNES** | ✅ Complete | M/X flag tracking for accurate disassembly, 24-bit addressing |
 | **Atari 2600** | ✅ Complete | TIA registers, 13-bit address space |
 | **C64** | ✅ Complete | Memory regions of the PLA, chip registers without side effects |
+| **Mega Drive** | ✅ Complete | 68000 with prefetch, memory of the Z80 and the VDP |
 | **CHIP-8** | ✅ Complete | Variable memory size, all variants |
 | **SMS** | ✅ Complete | Z80 shadow registers, interrupt modes |
 | **ColecoVision** | ✅ Complete | BIOS region, Z80 full state |

@@ -70,7 +70,7 @@ Gamepads work through SDL's GameController database, so Xbox, PlayStation, Switc
 | Back/View | Select | - |
 | Start/Menu | Start | Start |
 
-The Mega Drive uses A = X (left), B = A (bottom), C = B (right).
+Some systems have their own layout, see their sections below.
 
 ### Input Configuration Dialog
 
@@ -207,6 +207,20 @@ All other keys are the [keyboard of the C64](systems.md#c64-commodore-64). **Vie
 | ACL (restart the chip, keeps its memory) | - | - |
 
 A press on **Game A** or **Game B** starts a game. The right side of a Micro Vs. System is played by player 2.
+
+### Mega Drive Input
+
+Both ports have a pad with six buttons. Older games only see the first three.
+
+| Mega Drive | Keyboard (player 1) | Gamepad |
+|------------|---------------------|---------|
+| D-pad | Arrow keys | D-pad or left stick |
+| A / B / C | Z / X / C | X (left) / A (bottom) / B (right) |
+| X / Y / Z | A / S / D | LB / Y (top) / RB |
+| Start | Enter | Start/Menu |
+| Mode | Q | Back/View |
+
+A few old games do not work with six buttons; hold **Mode** while they start, as on the real pad.
 
 ### Atari 2600 Controller Input
 

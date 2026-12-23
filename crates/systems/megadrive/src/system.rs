@@ -64,6 +64,8 @@ pub struct MegaDriveSystem {
     /// Region that was asked for. Without one the cartridge decides.
     region: Option<Region>,
     pads: [PadKind; 2],
+    /// The cartridge has got its save file
+    has_save_file: bool,
 
     pub(crate) instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
     pub(crate) breakpoint_manager: emu_core::breakpoints::BreakpointManager,
@@ -81,6 +83,7 @@ impl MegaDriveSystem {
             cpu: Cpu68000::new(MainBus::new(Region::default())),
             region: None,
             pads: [PadKind::default(); 2],
+            has_save_file: false,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
         }
@@ -96,6 +99,7 @@ impl MegaDriveSystem {
 
     /// Insert a cartridge and turn the console on.
     pub fn load_rom(&mut self, data: &[u8]) {
+        self.has_save_file = false;
         self.power_on(Some(Cartridge::new(data)));
     }
 
@@ -191,6 +195,13 @@ impl MegaDriveSystem {
     pub fn has_save_ram(&self) -> bool {
         let cartridge = &self.hardware().cartridge;
         cartridge.as_ref().is_some_and(Cartridge::has_save_ram)
+    }
+
+    /// The cartridge may write to RAM that a battery keeps, even if it does not
+    /// say so. It should get its save file before it runs.
+    pub fn can_save(&self) -> bool {
+        let cartridge = &self.hardware().cartridge;
+        cartridge.as_ref().is_some_and(Cartridge::can_save)
     }
 
     // --- Debugging ---
@@ -355,6 +366,7 @@ impl System for MegaDriveSystem {
             SAVE_RAM => match &mut self.hardware_mut().cartridge {
                 Some(cartridge) => {
                     cartridge.load_save(data);
+                    self.has_save_file = true;
                     Ok(())
                 }
                 None => Err(MegaDriveError::NoSaveRam),
@@ -365,8 +377,11 @@ impl System for MegaDriveSystem {
 
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
         match mount_point_id {
-            CARTRIDGE => self.power_on(None),
-            SAVE_RAM => {}
+            CARTRIDGE => {
+                self.has_save_file = false;
+                self.power_on(None);
+            }
+            SAVE_RAM => self.has_save_file = false,
             _ => return Err(MegaDriveError::InvalidMountPoint),
         }
         Ok(())
@@ -375,7 +390,7 @@ impl System for MegaDriveSystem {
     fn is_mounted(&self, mount_point_id: &str) -> bool {
         match mount_point_id {
             CARTRIDGE => self.hardware().cartridge.is_some(),
-            SAVE_RAM => self.has_save_ram(),
+            SAVE_RAM => self.has_save_file,
             _ => false,
         }
     }

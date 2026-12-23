@@ -8,7 +8,7 @@ nav_order: 5
 
 # Supported Systems
 
-This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; GBA, SNES, ColecoVision, C64, Game & Watch and PC/DOS are functional. Other systems are in various stages of development.
+This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; GBA, SNES, ColecoVision, C64, Mega Drive, Game & Watch and PC/DOS are functional. Other systems are in various stages of development.
 
 *Status last reviewed: December 23, 2026.*
 
@@ -26,7 +26,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
 | **C64** | ✅ Functional | Cycle-accurate CPU, VIC-II, SID (6581/8580) and CIAs, checked with the test programs of the VICE project; 1541 disk drive (D64, G64), tapes (TAP, WAV), cartridges incl. freezers and EasyFlash, REU, GeoRAM, keyboard, 2 joysticks, five PAL/NTSC models, save states | C64 ROMs required; second drive, mouse and paddles, some cartridge types; commercial games not yet tested | Playing C64 software |
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves); picture and sound checked against MAME | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
-| **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612, SN76489 PSG | Full game support, audio mixing | Development/testing |
+| **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG on one master clock, compared with BlastEm and Genesis Plus GX on demos incl. Overdrive 1 and 2; pads with 3 and 6 buttons, save RAM on disk, bank switching, NTSC and PAL, save states | Commercial games not yet tested; EEPROM saves, multitap, light guns, Master System mode, Mega-CD and 32X | Playing Mega Drive games and demos |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
 | **N64** | 🚧 In Development | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), Controller Pak saves; CPU/RSP JIT; n64-systemtest 3721/3721; Donkey Kong 64 intro, level demos, menus and opening story | Save states, cartridge saves on disk, full speed in heavy scenes, game compatibility, Rumble/Transfer Pak | Development/testing |
 | **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D, hardware-exact rasterization), DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading; Castlevania SotN and Rally Cross reach their title screen/menu | Game compatibility | Development/testing |
@@ -49,7 +49,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **Atari 2600** | Interpreter | 6507, TIA, RIOT (cycle-accurate), cartridge hardware incl. DPC | HLE Supercharger BIOS (loads are instant) |
 | **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs (cycle-accurate), 1541 with its own 6502, real KERNAL, BASIC and character ROMs (required) | HLE disk loading (first program only) without a 1541 ROM |
-| **Mega Drive** | Interpreter | 68000, VDP, YM2612, SN76489 | Stub: Z80 sound CPU |
+| **Mega Drive** | Interpreter | 68000 (with prefetch), Z80, VDP (each memory access in its slot), YM2612, SN76489, pads with three and six buttons | – |
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
@@ -1034,25 +1034,39 @@ Nintendo's Game & Watch handhelds (1980–1991) and the Elektronika games made i
 
 ### Mega Drive
 
-**Status**: 🚧 In Development
+**Status**: ✅ Functional
 
 Sega Mega Drive / Genesis (1988) — one of the defining 16-bit home consoles.
+
+**Files**: `.md`, `.gen`, `.bin` and `.smd` (undone while loading). No BIOS is needed.
 
 **Hardware**:
 - **Main CPU**: Motorola 68000 @ 7.67 MHz (NTSC)
 - **Sound CPU**: Zilog Z80 @ 3.58 MHz (NTSC)
-- **VDP**: Yamaha YM7101 — 64KB VRAM, hardware sprites, scrolling planes
-- **FM Synth**: Yamaha YM2612 (6 FM channels)
+- **VDP**: 315-5313 — 64KB VRAM, two planes, window, 80 sprites
+- **FM Synth**: Yamaha YM2612 (6 FM channels, one of which can play samples)
 - **PSG**: SN76489 (4 channels, integrated in VDP)
 
 **What Works**:
-- M68000 CPU execution
-- Basic VDP, YM2612, and SN76489 PSG implementation
-- ROM loading
+- All chips run on one master clock. The VDP does each memory access in its slot, so effects in the
+  middle of a line, DMA speed and the FIFO behave as on the console
+- Shadow and highlight, interlace with double height, all scroll modes
+- YM2612 incl. LFO, SSG-EG, CSM and the converter of the first model
+- Pads with three and six buttons in both ports
+- Save RAM, kept in `saves/<rom_hash>/saveram.srm`. Another file (`.srm`, `.sav`) can be mounted
+- Bank switching (SSF2 mapper) for ROMs above 4 MB
+- NTSC and PAL; the ROM header decides
+- Save states, debugger, tile and palette viewer
+
+**Verified with**: demos compared with the BlastEm and Genesis Plus GX emulators, picture by picture
+(Titan's Overdrive 1 and 2), and sound by its spectrum.
 
 **Known Limitations**:
-- Full game compatibility is not yet achieved
-- Audio mixing and Z80 sub-CPU integration in progress
+- Commercial games have not been tested yet
+- No saves on serial EEPROM, no multitap, light guns or mouse
+- No Master System mode, Mega-CD or 32X
+
+**Controls**: See [Mega Drive Input](controls.md#mega-drive-input).
 
 ### C64 (Commodore 64)
 

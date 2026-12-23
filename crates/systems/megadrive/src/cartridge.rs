@@ -119,7 +119,7 @@ pub struct Cartridge {
 impl Cartridge {
     pub fn new(data: &[u8]) -> Self {
         let mut rom = deinterleave(data).unwrap_or_else(|| data.to_vec());
-        if rom.len() % 2 != 0 {
+        if !rom.len().is_multiple_of(2) {
             rom.push(0xFF);
         }
         let save_ram = SaveRam::detect(&rom);
@@ -249,6 +249,11 @@ impl Cartridge {
             .is_some_and(|ram| ram.is_declared || ram.is_modified)
     }
 
+    /// Save files are possible: some cartridges with RAM do not declare it.
+    pub fn can_save(&self) -> bool {
+        self.save_ram.is_some()
+    }
+
     /// Contents of the save RAM, if it has changed
     pub fn modified_save(&self) -> Option<&[u8]> {
         self.save_ram
@@ -263,9 +268,10 @@ impl Cartridge {
         }
     }
 
-    /// Fill the save RAM from a file.
+    /// Fill the save RAM from a file. An empty one stands for a new file and
+    /// changes nothing.
     pub fn load_save(&mut self, data: &[u8]) {
-        let Some(ram) = &mut self.save_ram else {
+        let Some(ram) = self.save_ram.as_mut().filter(|_| !data.is_empty()) else {
             return;
         };
         // Some emulators also store the bytes that do not exist.
@@ -323,9 +329,19 @@ fn deinterleave(data: &[u8]) -> Option<Vec<u8>> {
         return (blocks.get(0x100..0x104) == Some(b"SEGA".as_slice())).then(|| blocks.to_vec());
     }
     let mut rom = vec![0; blocks.len()];
-    for (source, target) in blocks.chunks_exact(BLOCK).zip(rom.chunks_exact_mut(BLOCK)) {
+    for (source, target) in blocks
+        .as_chunks::<BLOCK>()
+        .0
+        .iter()
+        .zip(rom.as_chunks_mut::<BLOCK>().0)
+    {
         let (odd, even) = source.split_at(BLOCK / 2);
-        for (pair, (&even, &odd)) in target.chunks_exact_mut(2).zip(even.iter().zip(odd)) {
+        for (pair, (&even, &odd)) in target
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(even.iter().zip(odd))
+        {
             pair.copy_from_slice(&[even, odd]);
         }
     }

@@ -27,20 +27,42 @@ $C00000-$C0001F: VDP ports
 $E00000-$FFFFFF: 64KB main RAM (mirrored)
 ```
 
-## Implementation Status
+The Z80 sees the YM2612 at `$4000`, the bank register at `$6000`, the VDP at `$7F00` and a
+bank of 32 KB of the 68000's memory at `$8000`.
 
-**Implemented:**
-- Motorola 68000 CPU execution
-- Basic VDP with tilemap and sprite rendering
-- YM2612 FM synthesizer (6 channels)
-- SN76489 PSG (4-channel audio)
-- ROM loading and cartridge detection
+## Current Status
 
-**Not Yet Implemented:**
-- Full game compatibility
-- Z80 sub-CPU integration and banked bus access
-- Complete audio mixing (FM + PSG)
-- Save RAM (SRAM/EEPROM) support
+✅ Functional: every chip works, but no commercial games have been tested yet.
+
+Verified against other emulators and test data:
+
+| Part | Checked with | Result |
+|------|--------------|--------|
+| 68000 | SingleStepTests, 317 500 cases with bus cycles | 316 877 pass; the rest are `TRAPV` cases that the suite marks as doubtful |
+| YM2612 | Nuked OPN2, sample by sample, random register writes | Equal in nearly all runs |
+| Picture | BlastEm, every 150th picture of 9000 | Overdrive 2: 5 of 60 differ, by 700 pixels at most. Overdrive 1: equal, one picture later than BlastEm from 7200 on (one picture differs, by 176 pixels) |
+| Picture | Genesis Plus GX | Five other demos equal |
+| Sound | Both | Spectrum within 2 dB of BlastEm |
+
+`cargo run --release -p emu_megadrive --example run` saves pictures and sound for such comparisons. The
+smoke test is `test_roms/megadrive/test.md`.
+
+Missing: serial EEPROM, Mode 4, other controllers than pads, lock-on and SVP cartridges, TMSS, Mega-CD, 32X.
+
+## Architecture
+
+| Part | Where | Notes |
+|------|-------|-------|
+| 68000 | `emu_core::cpu_68000` | Prefetch queue, bus cycle by bus cycle, reusable |
+| Z80 | `emu_core::cpu_z80` | |
+| YM2612, YM3438 | `emu_core::apu::ym2612` | Follows the chip's own order of steps, reusable |
+| PSG | `emu_core::apu::sn76489` | |
+| Bus | `bus.rs` | The clock: the 68000 leads, and the others catch up when it looks at them |
+| VDP | `vdp/` | `slots` has the schedule of a line, `render` what each access does for the picture, `ports` the FIFO, DMA and registers |
+| Sound output | `audio.rs` | Mix and the console's filters |
+| Cartridges | `cartridge.rs` | Region, save RAM, bank switching, SMD files |
+| Pads | `pad.rs` | Three and six buttons |
+| Debugger | `debugger.rs` | |
 
 ## References
 

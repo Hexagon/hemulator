@@ -193,7 +193,7 @@ impl Vdp {
             pixels.copy_within(16.., 0);
         }
         let target = &mut pixels[16 + cell * 8..][..8];
-        for (n, pair) in target.chunks_exact_mut(2).enumerate() {
+        for (n, pair) in target.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let byte = self.vram[addr + n];
             pair[0] = byte >> 4 | attributes;
             pair[1] = byte & 0x0F | attributes;
@@ -310,7 +310,7 @@ impl Vdp {
         let height = (sprite.height as u16) << (5 + self.is_double_height() as u16);
         let addr = sprite.pattern.wrapping_add(column as u16 * height);
         let mut pixels = [0; 8];
-        for (n, pair) in pixels.chunks_exact_mut(2).enumerate() {
+        for (n, pair) in pixels.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let byte = self.vram[addr.wrapping_add(n as u16) as usize];
             pair[0] = byte >> 4;
             pair[1] = byte & 0x0F;

@@ -151,16 +151,17 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## Mega Drive / Genesis
 
 ### Medium
-- [ ] **Z80 sound CPU**: Z80 sub-CPU is not emulated. FM/PSG playback relies on 68K writing to YM2612/PSG registers directly, but games that use the Z80 for sound driver won't have audio. — `crates/systems/megadrive/src/bus.rs`
-- [ ] **YM2612 FM synthesis accuracy**: Timer and envelope generator are simplified. LFO, SSG-EG, and DAC mixing not fully accurate. — `crates/systems/megadrive/src/ym2612.rs`
-- [ ] **H-interrupt timing**: HInt counter and timing may not be cycle-accurate for raster effect games. — `crates/systems/megadrive/src/vdp.rs`
-- [ ] **Window plane clipping**: Window plane rendering may have edge cases with complex window configurations. — `crates/systems/megadrive/src/vdp.rs`
-- [ ] **DMA timing**: DMA transfers are instant; real hardware transfers data across multiple scanlines, affecting CPU access timing. — `crates/systems/megadrive/src/vdp.rs`
+- [ ] **Commercial games not tested**: Verified with homebrew demos against BlastEm and Genesis Plus GX only. — `crates/systems/megadrive/src`
+- [ ] **EEPROM saves**: Cartridges with a serial EEPROM (type `$40` in the header, and those that do not declare it) cannot save. — `crates/systems/megadrive/src/cartridge.rs`
+- [ ] **Region and pad in the GUI**: `MegaDriveSystem::set_region` and `set_pad_kind` have no setting. — `crates/frontend/gui/src/main.rs`
 
 ### Low
-- [ ] **Interlace modes**: Interlaced display modes (reg $0C bits 1-2) not implemented. — `crates/systems/megadrive/src/vdp.rs`
-- [ ] **SRAM save/load persistence**: SRAM is detected but not persisted to disk between sessions. — `crates/systems/megadrive/src/bus.rs`
-- [ ] **Controller input 6-button support**: Only 3-button controller protocol emulated. — `crates/systems/megadrive/src/bus.rs`
+- [ ] **Mode 4**: The picture of the Master System mode is not drawn. — `crates/systems/megadrive/src/vdp/render.rs`
+- [ ] **Other controllers**: Multitap (Team Player, 4 Way Play), light guns, mouse. — `crates/systems/megadrive/src/pad.rs`
+- [ ] **Other cartridge hardware**: Sonic & Knuckles lock-on, the SVP chip, unlicensed mappers with protection. — `crates/systems/megadrive/src/cartridge.rs`
+- [ ] **Late Overdrive 2 scenes**: A few hundred pixels at the left border differ from BlastEm from frame 8250 on; which one is right is not known. — `crates/systems/megadrive/src/vdp`
+- [ ] **TMSS**: Consoles from 1990 on lock the VDP until the program writes "SEGA"; this one is the first model. — `crates/systems/megadrive/src/bus.rs`
+- [ ] **Mega-CD and 32X**
 
 ## Commodore 64
 

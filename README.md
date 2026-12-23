@@ -30,7 +30,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **Atari 2600** | ✅ Fully Working | TIA emulated clock by clock; 765 images compared with the Stella emulator; nearly all cartridge types, incl. Pitfall II (DPC) and Supercharger; joysticks, paddles (mouse), keypads; NTSC and PAL. No ARM-based homebrew cartridges |
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47); 69 commercial games checked, all run; no BIOS needed; analog sticks, keypads, 4 players |
 | **C64** | ✅ Functional | CPU, VIC-II, SID and CIAs emulated clock by clock and checked with the test programs of the VICE project; 1541 disk drive, tapes, cartridges with freezers and EasyFlash, REU and GeoRAM; PAL and NTSC. Needs the C64 ROMs; commercial games not yet tested |
-| **Mega Drive** | 🚧 In Development | M68000 CPU, VDP, YM2612 FM audio, SN76489 PSG; early development |
+| **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG run on one master clock; the demos Overdrive 1 and 2 match BlastEm nearly pixel for pixel; pads with six buttons, save RAM on disk, bank switching, NTSC and PAL. Commercial games not yet tested; no Master System mode |
 | **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio; Super FX (GSU) passes krom's GSU tests (not yet tried with commercial games) |
 | **N64** | 🚧 In Development | LLE CPU/RSP/pixel-accurate RDP + audio with JIT for CPU and RSP, passes n64-systemtest 3721/3721; Donkey Kong 64 runs its intro, level demos and menus with picture, sound and working controls, and a new game starts and plays the opening story; Controller Pak saves; heavy 3D scenes below full speed, save states and cartridge saves on disk missing |
 | **PS1** | 🚧 In Development | MIPS R3000A CPU (krom CPUTest 31/31), GTE, GPU (2D/3D, hardware-exact rasterization), DMA, timers, PS-X EXE side-loading, CD-ROM (CUE/BIN/ISO), digital pad/DualShock, memory cards; SPU audio (ADSR, reverb, noise, pitch modulation) with CD-DA and XA-ADPCM; MDEC video decoder; save states; commercial discs boot: Castlevania SotN and Rally Cross reach their title screen/menu, Tetris Plus plays its intro; Gran Turismo stops after its notice screen |
@@ -59,7 +59,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **Atari 2600** | Interpreter | 6507, TIA, RIOT (cycle-accurate), cartridge hardware incl. DPC | HLE Supercharger BIOS (loads are instant) |
 | **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs (cycle-accurate), 1541 with its own 6502, real KERNAL, BASIC and character ROMs (required) | HLE disk loading (first program only) without a 1541 ROM |
-| **Mega Drive** | Interpreter | 68000, VDP, YM2612, SN76489 | Stub: Z80 sound CPU |
+| **Mega Drive** | Interpreter | 68000 (with prefetch), Z80, VDP (each memory access in its slot), YM2612, SN76489, pads with three and six buttons | – |
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
