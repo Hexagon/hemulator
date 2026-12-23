@@ -111,7 +111,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 **Documentation Workflow**:
 - Site automatically deploys via GitHub Actions on push to master/main
 - Test locally: `ombryt -C docs serve` (install a [release](https://github.com/Hexagon/ombryt/releases) of the version in `.github/workflows/pages.yml`)
-- Build locally: `ombryt -C docs build --strict` (fails on broken internal links and `#fragments`)
+- Build locally: `ombryt -C docs build --strict` (fails on broken internal links and `#fragments`; runs on pull requests that change `docs/`). Heading ids have single hyphens: `## Game & Watch` is `#game-watch`, not `#game--watch` as on GitHub
 - View output in `docs/_site/` (excluded from git)
 
 - **Keep system status up to date (REQUIRED)**: Whenever a change alters what a system can do (games or OSes that now run, test-ROM pass counts, a status level change, a limitation fixed or found), update the status in **all** of these places in the same PR:

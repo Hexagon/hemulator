@@ -1028,7 +1028,7 @@ Nintendo's Game & Watch handhelds (1980–1991) and the Elektronika games made i
 - MAME's separate artwork archives with backdrops and cases are not used, so panorama and tabletop games lack their colors
 - Raw program dumps without artwork are not supported
 
-**Controls**: See [Game & Watch Input](controls.md#game--watch-input).
+**Controls**: See [Game & Watch Input](controls.md#game-watch-input).
 
 ---
 
