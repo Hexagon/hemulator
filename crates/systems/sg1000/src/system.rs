@@ -256,6 +256,11 @@ impl Sg1000System {
 impl System for Sg1000System {
     type Error = Sg1000Error;
 
+    fn pixel_aspect(&self, _frame: &Frame) -> f64 {
+        // The CPU runs at two thirds of the speed of the pixels
+        emu_core::pixel_aspect::television(3_579_545.0 * 1.5, self.timing)
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         EmulationInfo::new(vec![

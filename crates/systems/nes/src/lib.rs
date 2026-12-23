@@ -592,6 +592,14 @@ pub enum NesError {
 impl System for NesSystem {
     type Error = NesError;
 
+    fn pixel_aspect(&self, _frame: &Frame) -> f64 {
+        let pixel_hz = match self.timing {
+            TimingMode::Pal => 26_601_712.5 / 5.0,
+            _ => 236.25e6 / 11.0 / 4.0,
+        };
+        emu_core::pixel_aspect::television(pixel_hz, self.timing)
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         EmulationInfo::new(vec![

@@ -65,6 +65,10 @@ pub struct Screen {
     shared: Arc<Mutex<Shared>>,
     frame: Option<Arc<Frame>>,
     filter: DisplayFilter,
+    /// Width of a pixel of the frame divided by its height
+    pixel_aspect: f64,
+    /// Ignore `pixel_aspect`
+    pub square_pixels: bool,
 }
 
 impl Screen {
@@ -74,10 +78,12 @@ impl Screen {
 
     /// Show the next frame. Call it for every emulated frame, also for those
     /// that are never drawn, so that filters with afterglow see all of them.
-    pub fn show(&mut self, frame: Frame) {
+    /// `pixel_aspect` is what [`emu_core::System::pixel_aspect`] says.
+    pub fn show(&mut self, frame: Frame, pixel_aspect: f64) {
         if frame.width == 0 || frame.height == 0 {
             return;
         }
+        self.pixel_aspect = pixel_aspect;
         let frame = Arc::new(frame);
         self.frame = Some(Arc::clone(&frame));
         let mut shared = self.shared();
@@ -106,6 +112,19 @@ impl Screen {
     /// The last frame, as the system made it
     pub fn frame(&self) -> Option<&Frame> {
         self.frame.as_deref()
+    }
+
+    /// Width of the picture divided by its height
+    pub fn aspect_ratio(&self) -> f32 {
+        let frame = self
+            .frame()
+            .map_or([1.0; 2], |f| [f.width as f64, f.height as f64]);
+        let pixel = if self.square_pixels {
+            1.0
+        } else {
+            self.pixel_aspect
+        };
+        (frame[0] / frame[1] * pixel) as f32
     }
 
     /// Why the picture or the filter cannot be drawn, once for each problem
@@ -171,14 +190,14 @@ mod tests {
     #[test]
     fn only_filters_with_afterglow_need_every_frame() {
         let mut screen = Screen::default();
-        screen.show(frame(1));
-        screen.show(frame(2));
+        screen.show(frame(1), 1.0);
+        screen.show(frame(2), 1.0);
         assert_eq!(screen.shared().pending.len(), 1);
         assert_eq!(screen.shared().pending[0].pixels[0], 2);
 
         screen.set_filter(DisplayFilter::PhosphorPersistence);
         for color in 3..20 {
-            screen.show(frame(color));
+            screen.show(frame(color), 1.0);
         }
         assert_eq!(screen.shared().pending.len(), MAX_PENDING);
         assert_eq!(screen.shared().pending[MAX_PENDING - 1].pixels[0], 19);
@@ -188,11 +207,20 @@ mod tests {
     #[test]
     fn a_cleared_screen_has_no_picture() {
         let mut screen = Screen::default();
-        screen.show(frame(1));
+        screen.show(frame(1), 1.0);
         screen.clear();
         assert!(screen.frame().is_none());
         assert!(screen.shared().pending.is_empty());
-        screen.show(Frame::new(0, 0));
+        screen.show(Frame::new(0, 0), 1.0);
         assert!(screen.frame().is_none());
+    }
+
+    #[test]
+    fn pixels_have_the_shape_of_the_system() {
+        let mut screen = Screen::default();
+        screen.show(Frame::new(320, 200), 5.0 / 6.0);
+        assert!((screen.aspect_ratio() - 4.0 / 3.0).abs() < 1e-6);
+        screen.square_pixels = true;
+        assert!((screen.aspect_ratio() - 1.6).abs() < 1e-6);
     }
 }

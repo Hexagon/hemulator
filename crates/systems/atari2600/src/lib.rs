@@ -186,6 +186,18 @@ impl Atari2600System {
 impl System for Atari2600System {
     type Error = Atari2600Error;
 
+    fn pixel_aspect(&self, _frame: &Frame) -> f64 {
+        use emu_core::apu::TimingMode;
+
+        let standard = self.standard();
+        let timing = match standard {
+            Standard::Ntsc => TimingMode::Ntsc,
+            Standard::Pal | Standard::Secam => TimingMode::Pal,
+        };
+        // The frame has two pixels for each color clock
+        emu_core::pixel_aspect::television(2.0 * standard.color_clock(), timing)
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         let mut components = vec![

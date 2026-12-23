@@ -408,6 +408,8 @@ System → Frame → Screen → texture → persistence → filter → window
 - **Persistence** mixes a frame with the ones before at the resolution of the system
 - **The filter** is a fragment shader that runs at the resolution of the window. `shaders/common.glsl` has the parts: `picture` (scaling), `crt` (electron beam), `phosphor`, `vignette`
 
+`System::pixel_aspect` gives the width of a pixel relative to its height, since few old screens had square pixels. It gets the frame, as many systems change resolution. `emu_core::pixel_aspect` calculates it from the pixel clock (TV) or the resolution (4:3 monitor).
+
 A filter is one GLSL function, `vec3 effect(vec2 p)`, and an entry in `DisplayFilter` (`display_filter.rs`). The menu, the shortcut and the settings follow from that. If a filter does not compile on a GPU, the picture is shown without it.
 
 The systems themselves draw on the CPU. Their video chips depend on timing within a frame, which the CPU emulates exactly, and the picture is small. `--no-gui` has no filters; SDL scales the picture there.

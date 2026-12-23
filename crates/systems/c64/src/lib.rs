@@ -496,6 +496,18 @@ fn first_program(disk: &Disk) -> Option<Vec<u8>> {
 impl System for C64System {
     type Error = C64Error;
 
+    fn pixel_aspect(&self, _frame: &Frame) -> f64 {
+        use emu_core::apu::TimingMode;
+
+        // The VIC draws 8 pixels in a CPU cycle
+        let (cpu_hz, timing) = if self.model.is_pal() {
+            (985_248.0, TimingMode::Pal)
+        } else {
+            (1_022_727.0, TimingMode::Ntsc)
+        };
+        emu_core::pixel_aspect::television(cpu_hz * 8.0, timing)
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         let hardware = self.cpu.memory.hardware();

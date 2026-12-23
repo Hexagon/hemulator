@@ -329,6 +329,8 @@ pub struct Settings {
     pub emulation_speed: f64, // Speed multiplier: 0.0 (pause), 0.25, 0.5, 1.0, 2.0, 10.0
     #[serde(default)]
     pub scaling_mode: ScalingMode, // How to scale emulator display
+    #[serde(default)]
+    pub square_pixels: bool, // Ignore the shape of the pixels on the original screen
     #[serde(default, skip_serializing)] // Runtime only, not saved
     pub fullscreen: bool, // Fullscreen state
     #[serde(default, skip_serializing)] // Runtime only, not saved
@@ -365,6 +367,7 @@ impl Default for Settings {
             display_filter: DisplayFilter::default(),
             emulation_speed: 1.0,
             scaling_mode: ScalingMode::default(),
+            square_pixels: false,
             fullscreen: false,
             fullscreen_with_gui: false,
             log_rate_limit: 60, // Default: 60 logs per second

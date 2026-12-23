@@ -46,6 +46,7 @@ pub mod mos_8726;
 pub mod optical;
 pub mod pic_8259;
 pub mod pit_8254;
+pub mod pixel_aspect;
 pub mod ppi_8255;
 pub mod ppu;
 pub mod renderer;
@@ -111,6 +112,12 @@ pub trait System {
 
     /// Emulate until a frame is produced and return a framebuffer.
     fn step_frame(&mut self) -> Result<types::Frame, Self::Error>;
+
+    /// Width of a pixel of `frame` divided by its height, on the screen that
+    /// the system was made for. See [`pixel_aspect`].
+    fn pixel_aspect(&self, _frame: &types::Frame) -> f64 {
+        1.0
+    }
 
     /// Return a JSON-serializable save state for debugging.
     /// Note: Save states should NOT include ROM/cartridge data.

@@ -35,11 +35,12 @@ pub enum MenuAction {
     FullscreenWithGui,
     ShowInspector,                   // Toggle Inspector dock visibility
     SetDisplayFilter(DisplayFilter), // Set display filter
-    ToggleMetrics,                   // Toggle Metrics section visibility
-    ToggleMachine,                   // Toggle Machine (hardware configuration) section
-    ToggleControllerSettings,        // Toggle Controller Settings section visibility
-    ToggleMountPoints,               // Toggle Mount Points section visibility
-    ConfigureInput,                  // Open the input (keyboard/gamepad) configuration dialog
+    ToggleSquarePixels,
+    ToggleMetrics,            // Toggle Metrics section visibility
+    ToggleMachine,            // Toggle Machine (hardware configuration) section
+    ToggleControllerSettings, // Toggle Controller Settings section visibility
+    ToggleMountPoints,        // Toggle Mount Points section visibility
+    ConfigureInput,           // Open the input (keyboard/gamepad) configuration dialog
 
     // Help menu
     ShowHelp,
@@ -78,6 +79,7 @@ pub struct MenuBar {
     pub rom_loaded: bool,          // Whether a ROM is mounted
     pub current_speed: i32,        // Current emulation speed percentage
     pub current_filter: DisplayFilter, // Current display filter
+    pub square_pixels: bool,
     pub metrics_visible: bool,     // Metrics section visibility
     pub machine_visible: bool,     // Machine configuration section visibility
     pub controller_visible: bool,  // Controller section visibility
@@ -96,6 +98,7 @@ impl MenuBar {
             rom_loaded: false,
             current_speed: 100,
             current_filter: DisplayFilter::None,
+            square_pixels: false,
             metrics_visible: false,
             machine_visible: false,
             controller_visible: false,
@@ -395,6 +398,16 @@ impl MenuBar {
                         .clicked()
                     {
                         self.pending_action = Some(MenuAction::ScalingStretch);
+                        ui.close();
+                    }
+                    ui.separator();
+                    let mut square_pixels = self.square_pixels;
+                    if ui
+                        .checkbox(&mut square_pixels, "Square Pixels")
+                        .on_hover_text("Fit without the pixel shape of the original TV or monitor")
+                        .clicked()
+                    {
+                        self.pending_action = Some(MenuAction::ToggleSquarePixels);
                         ui.close();
                     }
                 });

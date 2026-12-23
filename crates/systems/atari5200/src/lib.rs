@@ -190,6 +190,13 @@ impl Atari5200System {
 impl System for Atari5200System {
     type Error = Atari5200Error;
 
+    fn pixel_aspect(&self, _frame: &Frame) -> f64 {
+        use emu_core::apu::TimingMode;
+
+        // Two pixels for each color clock
+        emu_core::pixel_aspect::television(2.0 * 3_579_545.0, TimingMode::Ntsc)
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         let bios = if self.bios_loaded {

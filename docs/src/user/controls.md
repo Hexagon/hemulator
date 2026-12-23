@@ -277,7 +277,7 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 - Load State - Slot 1-5 (Ctrl+Shift+1 to Ctrl+Shift+5)
 
 **View Menu:**
-- Scaling - Original, Fit or Stretch
+- Scaling - Original, Fit or Stretch. Fit gives the picture the proportions it had on a TV or monitor, unless Square Pixels is on
 - Filters - Look of an old screen (F11 for the next one)
 - Fullscreen, with or without the menus
 - Inspector - Panel with debugging tools
@@ -370,5 +370,5 @@ The `screenshots` directory will be created automatically in the same folder as 
 
 ### Window Management
 
-The emulator window can be resized freely by dragging the window edges or maximizing the window. The window maintains the correct aspect ratio while stretching to fill the available space. The window size is remembered between sessions. An open project has a window size of its own, which **File → Save Project** saves.
+The emulator window can be resized freely by dragging the window edges or maximizing the window. The picture fills the available space with the proportions it had on a TV or monitor. **View → Scaling** has other choices: Square Pixels, Original (one pixel of the window for each pixel of the system) and Stretch. The window size is remembered between sessions. An open project has a window size of its own, which **File → Save Project** saves.
 
