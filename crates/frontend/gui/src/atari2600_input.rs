@@ -182,9 +182,9 @@ mod tests {
         let mut sys = Atari2600System::new();
         sys.choose_controller(1, Some(ControllerKind::Paddles));
         assert!(uses_mouse(&sys));
-        apply_mouse(&mut sys, -300.0, true);
+        apply_mouse(&mut sys, -150.0, true);
         let c = sys.controller(1);
-        assert!((c.paddles[0] - 0.5).abs() < 0.01 && c.paddle_buttons[0]);
+        assert!((c.paddles[0] - 0.75).abs() < 0.01 && c.paddle_buttons[0]);
         apply(&mut sys, 1, &pad(&[]));
         assert!(!sys.controller(1).paddle_buttons[0]);
     }
