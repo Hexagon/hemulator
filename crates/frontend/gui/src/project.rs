@@ -386,7 +386,9 @@ mod tests {
 
         state.set_mount("HardDrive".into(), "/other/c.img".into());
         let project = capture(&opened.sys, &state, &Settings::default(), window, &dir);
-        assert!(project.mounts["HardDrive"].ends_with("other/c.img"));
+        // By components: Windows writes a full path with backslashes.
+        let hard_drive = Path::new(&project.mounts["HardDrive"]);
+        assert!(hard_drive.ends_with("other/c.img"));
         fs::remove_dir_all(dir).unwrap();
     }
 
