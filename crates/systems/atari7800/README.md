@@ -5,15 +5,16 @@ RAM with the sound, input and I/O chips of the Atari 2600.
 
 ## Current Status
 
-🚧 In development. The hardware is emulated at the register level, but **no games
-have been run yet**. Verified with:
+🚧 In development. The hardware is emulated at the register level. Played so far:
+Scrapyard Dog (Europe); Donkey Kong (Europe), Fatal Run (Europe) and Winter Games
+(USA) have been run headless and look right. Verified with:
 
 - **`cargo test -p emu_atari7800`**: tests of MARIA's graphics modes, zones, DMA
   time and interrupts, of the cartridge boards, the memory map and the inputs.
 - **`test_roms/atari7800/test.a78`**: smoke test for display list interrupts,
   WSYNC, direct and indirect graphics, joystick and sound.
 
-An original BIOS has not been tried either.
+The NTSC BIOS has been tried; the PAL BIOS has not.
 
 ## Architecture
 
@@ -73,14 +74,22 @@ $3000-$FFFF: Cartridge, BIOS at the end until INPTCTRL turns it off
 | Absolute, 64 KB | Two 16 KB banks at $4000 |
 
 A POKEY can also be at $0440, $0450 or $0800. Raw images without a header are
-taken as flat (up to 52 KB), Absolute (64 KB) or SuperGame boards.
+taken as flat (up to 52 KB), Absolute (64 KB) or SuperGame boards. A raw
+SuperGame image has the bank before the last at $4000 until the game writes
+there; from then on it is 16 KB of RAM, which Epyx's Summer Games, Winter Games
+and Impossible Mission need.
+
+Raw images run as NTSC, unless the file name has a European tag ("(Europe)",
+"(E)", "(PAL)", "(EU)"): European dumps are PAL games, and broke on every other
+frame at NTSC timing. A header's TV standard always wins.
 
 ## BIOS
 
 Not needed: without one the console starts as the BIOS leaves it, with MARIA and
 the cartridge turned on and INPTCTRL locked. A 4 KB (NTSC) or 16 KB (PAL) ROM can
 be mounted. It checks the cartridge's signature and locks the console in 2600
-mode if it is not valid, which leaves the screen blank here.
+mode if it is not valid, which leaves the screen blank here. The 4 KB NTSC BIOS
+stops at its logo with a PAL game, so PAL games start as if there were no BIOS.
 
 ## Known Limitations
 
