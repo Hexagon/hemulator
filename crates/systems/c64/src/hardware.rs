@@ -161,10 +161,15 @@ impl VicMemory for VicBus<'_> {
                     return 0xFF;
                 }
             }
-        } else if addr & 0x3000 == 0x1000 && self.bank & 0x4000 == 0 {
+        } else if self.is_character_rom(addr) {
             return self.characters[addr as usize & 0xFFF];
         }
         self.ram[(self.bank | addr) as usize]
+    }
+
+    #[inline]
+    fn is_character_rom(&self, addr: u16) -> bool {
+        !self.ultimax && addr & 0x3000 == 0x1000 && self.bank & 0x4000 == 0
     }
 
     fn color(&self, index: u16) -> u8 {
