@@ -2,6 +2,18 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.40-1](https://github.com/Hexagon/hemulator/releases/tag/v0.0.40-1) - 2026-12-23
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.40-1 -->
+
+### What's Changed
+#### New features
+* Atari 2600: complete, clock by clock emulation by @Hexagon in https://github.com/Hexagon/hemulator/pull/805
+#### Documentation
+* docs: plan for reusable crates and rule to keep chips generic by @Hexagon in https://github.com/Hexagon/hemulator/pull/804
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39...v0.0.40-1
+
 ## [v0.0.39](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39) - 2026-12-23
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.39 -->
