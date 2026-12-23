@@ -17,7 +17,7 @@
 //! - `DPCplus.h`, the register definitions for programmers (batari Basic)
 //! - Stella, for the behaviour of the drivers' versions
 
-use super::harmony::{word, Entry, Microcontroller, Oscillator, RAM_BASE};
+use super::harmony::{word, Entry, Microcontroller, RAM_BASE};
 use serde::{Deserialize, Serialize};
 
 const LDA_IMMEDIATE: u8 = 0xA9;
@@ -41,6 +41,10 @@ const ENTRY: Entry = Entry {
     stack: RAM_BASE + 0x1FFC,
     link: DRIVER_SIZE as u32,
 };
+
+/// ARM clocks per byte of the driver's functions to copy and to fill
+const COPY_CLOCKS: u32 = 9;
+const FILL_CLOCKS: u32 = 6;
 
 /// "DPC+"
 const RANDOM_SEED: u32 = 0x2B43_5044;
@@ -110,7 +114,6 @@ pub struct DpcPlus {
     fetchers: [Fetcher; 8],
     clears_fraction: bool,
     voices: [Voice; 3],
-    oscillator: Oscillator,
     random: u32,
     fast_fetch: bool,
     /// Address of the operand if the last byte read was an LDA #
@@ -140,7 +143,6 @@ impl DpcPlus {
             fetchers: Default::default(),
             clears_fraction: CLEARING_DRIVERS.contains(&driver),
             voices: Default::default(),
-            oscillator: Default::default(),
             random: RANDOM_SEED,
             fast_fetch: false,
             operand: None,
@@ -154,15 +156,22 @@ impl DpcPlus {
         self.bank
     }
 
-    /// One CPU cycle
+    /// One CPU cycle. During a call of ARM code, returns the volume that the
+    /// driver has the 6507 write to AUDV0, if it does.
     #[inline]
-    pub fn tick(&mut self) {
-        self.arm.tick();
-        if self.oscillator.tick() {
+    pub fn tick(&mut self, cpu_clock: u32) -> Option<u8> {
+        let tick = self.arm.tick(cpu_clock);
+        for _ in 0..tick.steps {
             for voice in &mut self.voices {
                 voice.counter = voice.counter.wrapping_add(voice.frequency);
             }
         }
+        tick.writes_volume.then(|| self.amplitude())
+    }
+
+    /// Whether the 6507 waits for ARM code
+    pub fn is_busy(&self) -> bool {
+        self.arm.is_busy()
     }
 
     pub fn peek(&self, addr: u16, rom: &[u8]) -> u8 {
@@ -295,7 +304,10 @@ impl DpcPlus {
         let start = self.fetchers[fetcher as usize & 7].pointer as usize;
         let source = u16::from_le_bytes([low, high]) as usize;
         match function {
-            0 => self.parameter_count = 0,
+            0 => {
+                self.parameter_count = 0;
+                self.arm.wait(0, false);
+            }
             // Copy from ROM, or fill, at the pointer of a fetcher
             1 | 2 => {
                 for i in 0..count as usize {
@@ -305,9 +317,14 @@ impl DpcPlus {
                     };
                 }
                 self.parameter_count = 0;
+                let clocks = [COPY_CLOCKS, FILL_CLOCKS][function as usize - 1];
+                self.arm.wait(count as u32 * clocks, false);
             }
             // ARM code; with 254 the music goes on during the call
-            254 | 255 => self.arm.call(rom, &mut self.ram, ENTRY, |_, _| false),
+            254 | 255 => {
+                let sound = function == 254;
+                self.arm.call(rom, &mut self.ram, ENTRY, sound, |_, _| None)
+            }
             _ => {}
         }
     }
@@ -450,7 +467,7 @@ mod tests {
         let mut edges = 0;
         let mut last = 0;
         for _ in 0..CYCLES_PER_SECOND / 10 {
-            dpc.tick();
+            dpc.tick(CYCLES_PER_SECOND);
             let level = dpc.read(AMPLITUDE, &rom);
             edges += (level != last) as u32;
             last = level;

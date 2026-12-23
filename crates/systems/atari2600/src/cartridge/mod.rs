@@ -23,6 +23,7 @@ mod cdf;
 mod detect;
 mod dpc;
 mod dpc_plus;
+mod flash;
 mod harmony;
 mod supercharger;
 
@@ -539,14 +540,28 @@ impl Cartridge {
     }
 
     /// Let the time of a CPU cycle pass, also while the CPU is stopped, for
-    /// the boards with a clock of their own.
+    /// the boards with a clock of their own. Returns a value that the
+    /// cartridge makes the CPU write to AUDV0 while it is [busy](Self::is_busy).
     #[inline]
-    pub fn tick(&mut self) {
+    pub fn tick(&mut self, cpu_clock: u32) -> Option<u8> {
         match self.scheme {
-            Scheme::Dpc => self.dpc.iter_mut().for_each(Dpc::tick),
-            Scheme::DpcPlus => self.dpc_plus.iter_mut().for_each(DpcPlus::tick),
-            Scheme::Cdf { .. } => self.cdf.iter_mut().for_each(Cdf::tick),
-            _ => {}
+            Scheme::Dpc => {
+                self.dpc.as_mut()?.tick(cpu_clock);
+                None
+            }
+            Scheme::DpcPlus => self.dpc_plus.as_mut()?.tick(cpu_clock),
+            Scheme::Cdf { .. } => self.cdf.as_mut()?.tick(cpu_clock, &self.rom),
+            _ => None,
+        }
+    }
+
+    /// Whether the cartridge keeps the CPU waiting
+    #[inline]
+    pub fn is_busy(&self) -> bool {
+        match self.scheme {
+            Scheme::DpcPlus => self.dpc_plus.as_ref().is_some_and(DpcPlus::is_busy),
+            Scheme::Cdf { .. } => self.cdf.as_ref().is_some_and(Cdf::is_busy),
+            _ => false,
         }
     }
 
