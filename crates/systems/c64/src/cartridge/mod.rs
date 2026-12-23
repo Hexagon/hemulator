@@ -1,0 +1,555 @@
+//! Cartridges in the expansion port, from CRT files
+//!
+//! A cartridge pulls the GAME and EXROM lines to place its ROM in the memory
+//! map (see [`crate::memory`]), and most have registers in the I/O areas
+//! $DE00-$DEFF and $DF00-$DFFF that select a bank. Every kind of board is a
+//! [`Board`]:
+//!
+//! - [`banked`]: ROM with a bank register
+//! - [`freezer`]: with a button that stops the running program
+//! - [`writable`]: flash memory or RAM
+//!
+//! # References
+//!
+//! - "CRT cartridge image format", VICE manual
+//! - Expansion port chapter of the Commodore 64 Programmer's Reference Guide
+
+mod banked;
+mod freezer;
+mod writable;
+
+use banked::{Banked, Kind};
+use freezer::{FinalCartridge, Freezer, Model};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use writable::{EasyFlash, Pagefox};
+
+const BANK_SIZE: usize = 0x2000;
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum CrtError {
+    #[error("Not a CRT file")]
+    NotCrt,
+    #[error("The CRT file is damaged")]
+    Damaged,
+    #[error("Unsupported cartridge type {0} ({1})")]
+    Unsupported(u16, String),
+}
+
+/// Levels on the GAME and EXROM lines, `true` is high (inactive)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mapping {
+    pub game: bool,
+    pub exrom: bool,
+}
+
+impl Mapping {
+    const OFF: Self = Self {
+        game: true,
+        exrom: true,
+    };
+    const ROM_8K: Self = Self {
+        game: true,
+        exrom: false,
+    };
+    const ROM_16K: Self = Self {
+        game: false,
+        exrom: false,
+    };
+    const ULTIMAX: Self = Self {
+        game: false,
+        exrom: true,
+    };
+}
+
+/// ROM banks of 8 KB from a file, for the address ranges ROML and ROMH
+#[derive(Debug, Clone, Default)]
+struct Images {
+    low: Vec<u8>,
+    high: Vec<u8>,
+}
+
+/// Hardware on the board
+///
+/// `now` is the current clock cycle. Reads are split into the value and the
+/// side effects, so that debuggers can look without disturbing anything.
+trait Board {
+    /// Lines that the cartridge drives now
+    fn mapping(&self) -> Mapping;
+
+    /// The reset line
+    fn reset(&mut self, now: u64);
+
+    /// Value of the ROM at $8000, if anything answers
+    fn low(&self, addr: u16) -> Option<u8>;
+
+    /// Value of the ROM at $A000 or $E000
+    fn high(&self, addr: u16) -> Option<u8>;
+
+    /// The computer's RAM answers together with the ROM at $8000.
+    fn conflicts_with_ram(&self) -> bool {
+        false
+    }
+
+    /// The VIC gets the ROM in Ultimax mode. Otherwise the board notices the
+    /// VIC's accesses and stays off the bus.
+    fn is_seen_by_vic(&self) -> bool {
+        true
+    }
+
+    fn low_accessed(&mut self, _addr: u16, _now: u64) {}
+    fn high_accessed(&mut self, _addr: u16, _now: u64) {}
+
+    /// A write where the ROM is. Returns whether the computer's RAM does not
+    /// receive it.
+    fn low_write(&mut self, _addr: u16, _val: u8, _now: u64) -> bool {
+        false
+    }
+    fn high_write(&mut self, _addr: u16, _val: u8, _now: u64) -> bool {
+        false
+    }
+
+    /// The board decodes the addresses of writes itself, so that it gets those
+    /// to $8000-$BFFF in every memory map.
+    fn sees_all_writes(&self) -> bool {
+        false
+    }
+
+    /// Value at $DE00-$DFFF, if the cartridge answers
+    fn io_peek(&self, _addr: u16) -> Option<u8> {
+        None
+    }
+
+    /// Side effects of a read at $DE00-$DFFF. `open_bus` is what the lines
+    /// carry if nothing drives them.
+    fn io_accessed(&mut self, _addr: u16, _open_bus: u8, _now: u64) {}
+
+    fn io_write(&mut self, _addr: u16, _val: u8, _now: u64) {}
+
+    /// Whether [`Board::tick`] has something to do
+    fn needs_ticks(&self) -> bool {
+        false
+    }
+
+    /// One clock cycle
+    fn tick(&mut self, _now: u64) {}
+
+    fn has_freeze_button(&self) -> bool {
+        false
+    }
+
+    /// The CPU has started to handle the NMI from the button.
+    fn freeze(&mut self) {}
+
+    fn nmi_line(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+enum AnyBoard {
+    Banked(Banked),
+    Freezer(Freezer),
+    FinalCartridge(FinalCartridge),
+    EasyFlash(Box<EasyFlash>),
+    Pagefox(Pagefox),
+}
+
+/// Call a method of whatever board there is.
+macro_rules! board {
+    ($cartridge:expr, $board:ident => $call:expr) => {
+        match $cartridge {
+            AnyBoard::Banked($board) => $call,
+            AnyBoard::Freezer($board) => $call,
+            AnyBoard::FinalCartridge($board) => $call,
+            AnyBoard::EasyFlash($board) => $call,
+            AnyBoard::Pagefox($board) => $call,
+        }
+    };
+}
+
+/// What happens after the freeze button was pressed
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Button {
+    Released,
+    /// NMI is low, and the cartridge counts consecutive writes. Three are the
+    /// CPU's sequence for an interrupt.
+    Pressed(u8),
+}
+
+/// A cartridge in the expansion port
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Cartridge {
+    name: String,
+    board: AnyBoard,
+    button: Button,
+}
+
+impl Cartridge {
+    /// Read a CRT file.
+    pub fn from_crt(data: &[u8]) -> Result<Self, CrtError> {
+        if !data.starts_with(b"C64 CARTRIDGE   ") || data.len() < 0x40 {
+            return Err(CrtError::NotCrt);
+        }
+        let word = |at: usize| u16::from_be_bytes([data[at], data[at + 1]]);
+        let long = |at: usize| (word(at) as usize) << 16 | word(at + 2) as usize;
+        let name = data[0x20..0x40]
+            .iter()
+            .take_while(|&&c| c != 0)
+            .map(|&c| c as char)
+            .collect::<String>();
+        let name = name.trim().to_string();
+
+        let mut images = Images::default();
+        let mut at = long(0x10);
+        while at + 0x10 <= data.len() {
+            if &data[at..at + 4] != b"CHIP" {
+                return Err(CrtError::Damaged);
+            }
+            let bank = word(at + 0x0A) as usize;
+            let address = word(at + 0x0C);
+            let size = word(at + 0x0E) as usize;
+            let rom = data
+                .get(at + 0x10..at + 0x10 + size)
+                .ok_or(CrtError::Damaged)?;
+            images.place(bank, address, rom)?;
+            // Some tools do not count the header
+            at += long(at + 4).max(size + 0x10);
+        }
+
+        let id = word(0x16);
+        let revision = data[0x1A];
+        let freezer = |model, images| AnyBoard::Freezer(Freezer::new(model, images));
+        let board = match id {
+            1 => freezer(Model::ActionReplay, images),
+            3 => AnyBoard::FinalCartridge(FinalCartridge::new(images)),
+            9 => freezer(Model::AtomicPower, images),
+            32 => AnyBoard::EasyFlash(Box::new(EasyFlash::new(images))),
+            36 if revision == 1 => freezer(Model::NordicReplay, images),
+            36 => freezer(Model::RetroReplay, images),
+            53 => AnyBoard::Pagefox(Pagefox::new(images)),
+            _ => {
+                let kind =
+                    Kind::from_id(id).ok_or_else(|| CrtError::Unsupported(id, name.clone()))?;
+                let lines = Mapping {
+                    exrom: data[0x18] != 0,
+                    game: data[0x19] != 0,
+                };
+                if images.low.is_empty() && images.high.is_empty() {
+                    return Err(CrtError::Damaged);
+                }
+                AnyBoard::Banked(Banked::new(kind, images, lines))
+            }
+        };
+        Ok(Self::new(name, board))
+    }
+
+    /// A plain ROM image: 4 or 8 KB at $8000, 16 KB from $8000 on.
+    pub fn from_rom(data: &[u8]) -> Result<Self, CrtError> {
+        let lines = match data.len() {
+            0x1000 | 0x2000 => Mapping::ROM_8K,
+            0x4000 => Mapping::ROM_16K,
+            _ => return Err(CrtError::NotCrt),
+        };
+        let mut images = Images::default();
+        images.place(0, 0x8000, data)?;
+        let board = AnyBoard::Banked(Banked::new(Kind::Normal, images, lines));
+        Ok(Self::new(String::new(), board))
+    }
+
+    fn new(name: String, board: AnyBoard) -> Self {
+        Self {
+            name,
+            board,
+            button: Button::Released,
+        }
+    }
+
+    /// Kind of the board
+    pub fn kind(&self) -> &'static str {
+        match &self.board {
+            AnyBoard::Banked(board) => board.name(),
+            AnyBoard::Freezer(board) => board.name(),
+            AnyBoard::FinalCartridge(_) => "Final Cartridge III",
+            AnyBoard::EasyFlash(_) => "EasyFlash",
+            AnyBoard::Pagefox(_) => "Pagefox",
+        }
+    }
+
+    /// Title from the file
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Lines that the cartridge drives now
+    pub fn mapping(&self) -> Mapping {
+        board!(&self.board, b => b.mapping())
+    }
+
+    pub fn reset(&mut self, now: u64) {
+        self.button = Button::Released;
+        board!(&mut self.board, b => b.reset(now))
+    }
+
+    #[inline]
+    pub fn low(&self, addr: u16) -> Option<u8> {
+        board!(&self.board, b => b.low(addr))
+    }
+
+    pub fn is_seen_by_vic(&self) -> bool {
+        board!(&self.board, b => b.is_seen_by_vic())
+    }
+
+    pub fn conflicts_with_ram(&self) -> bool {
+        board!(&self.board, b => b.conflicts_with_ram())
+    }
+
+    #[inline]
+    pub fn high(&self, addr: u16) -> Option<u8> {
+        board!(&self.board, b => b.high(addr))
+    }
+
+    #[inline]
+    pub fn low_accessed(&mut self, addr: u16, now: u64) {
+        board!(&mut self.board, b => b.low_accessed(addr, now))
+    }
+
+    #[inline]
+    pub fn high_accessed(&mut self, addr: u16, now: u64) {
+        board!(&mut self.board, b => b.high_accessed(addr, now))
+    }
+
+    pub fn low_write(&mut self, addr: u16, val: u8, now: u64) -> bool {
+        board!(&mut self.board, b => b.low_write(addr, val, now))
+    }
+
+    pub fn high_write(&mut self, addr: u16, val: u8, now: u64) -> bool {
+        board!(&mut self.board, b => b.high_write(addr, val, now))
+    }
+
+    pub fn sees_all_writes(&self) -> bool {
+        board!(&self.board, b => b.sees_all_writes())
+    }
+
+    pub fn io_peek(&self, addr: u16) -> Option<u8> {
+        board!(&self.board, b => b.io_peek(addr))
+    }
+
+    pub fn io_accessed(&mut self, addr: u16, open_bus: u8, now: u64) {
+        board!(&mut self.board, b => b.io_accessed(addr, open_bus, now))
+    }
+
+    pub fn io_write(&mut self, addr: u16, val: u8, now: u64) {
+        board!(&mut self.board, b => b.io_write(addr, val, now))
+    }
+
+    #[inline]
+    pub fn needs_ticks(&self) -> bool {
+        board!(&self.board, b => b.needs_ticks())
+    }
+
+    pub fn tick(&mut self, now: u64) {
+        board!(&mut self.board, b => b.tick(now))
+    }
+
+    pub fn has_freeze_button(&self) -> bool {
+        board!(&self.board, b => b.has_freeze_button())
+    }
+
+    /// Press the freeze button.
+    pub fn press_freeze(&mut self) {
+        if self.has_freeze_button() {
+            self.button = Button::Pressed(0);
+        }
+    }
+
+    /// Tell the freeze logic about an access of the CPU.
+    #[inline]
+    pub fn watch(&mut self, write: bool) {
+        if let Button::Pressed(writes) = &mut self.button {
+            *writes = if write { *writes + 1 } else { 0 };
+            if *writes == 3 {
+                self.button = Button::Released;
+                board!(&mut self.board, b => b.freeze());
+            }
+        }
+    }
+
+    pub fn nmi_line(&self) -> bool {
+        self.button != Button::Released || board!(&self.board, b => b.nmi_line())
+    }
+}
+
+/// Banks repeat if there are fewer than the register can select.
+#[inline]
+fn read_bank(rom: &[u8], bank: usize, addr: u16) -> u8 {
+    if rom.is_empty() {
+        return 0xFF;
+    }
+    let banks = rom.len() / BANK_SIZE;
+    let bank = if bank < banks { bank } else { bank % banks };
+    rom[bank * BANK_SIZE | addr as usize & (BANK_SIZE - 1)]
+}
+
+fn put(target: &mut Vec<u8>, at: usize, data: &[u8]) {
+    let end = (at + data.len()).next_multiple_of(BANK_SIZE);
+    if target.len() < end {
+        target.resize(end, 0xFF);
+    }
+    target[at..at + data.len()].copy_from_slice(data);
+}
+
+impl Images {
+    /// Put a chip of a CRT file into the banks.
+    fn place(&mut self, bank: usize, address: u16, rom: &[u8]) -> Result<(), CrtError> {
+        let Self { low, high } = self;
+        if rom.is_empty() || rom.len() > 0x4000 || bank >= 0x100 {
+            return Err(CrtError::Damaged);
+        }
+        let offset = address as usize & (BANK_SIZE - 1);
+        if offset + rom.len() > 0x4000 {
+            return Err(CrtError::Damaged);
+        }
+        let base = bank * BANK_SIZE;
+        match address {
+            0x8000..=0x9FFF => {
+                let split = rom.len().min(BANK_SIZE - offset);
+                put(low, base + offset, &rom[..split]);
+                if rom.len() == 0x1000 && offset == 0 {
+                    // Half a bank appears twice
+                    put(low, base + 0x1000, rom);
+                }
+                if split < rom.len() {
+                    put(high, base, &rom[split..]);
+                }
+            }
+            0xA000..=0xBFFF | 0xE000..=0xFFFF => {
+                let split = rom.len().min(BANK_SIZE - offset);
+                put(high, base + offset, &rom[..split]);
+            }
+            _ => return Err(CrtError::Damaged),
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crt(id: u16, exrom: u8, game: u8, chips: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+        let mut file = b"C64 CARTRIDGE   \0\0\0\x40\x01\x00".to_vec();
+        file.extend(id.to_be_bytes());
+        file.extend([exrom, game]);
+        file.resize(0x20, 0);
+        file.extend(b"TEST");
+        file.resize(0x40, 0);
+        for (bank, address, rom) in chips {
+            file.extend(b"CHIP");
+            file.extend((rom.len() as u32 + 0x10).to_be_bytes());
+            file.extend([0, 0]);
+            file.extend(bank.to_be_bytes());
+            file.extend(address.to_be_bytes());
+            file.extend((rom.len() as u16).to_be_bytes());
+            file.extend(rom);
+        }
+        file
+    }
+
+    #[test]
+    fn standard_16k() {
+        let mut rom = vec![1; 0x2000];
+        rom.extend(vec![2; 0x2000]);
+        let cartridge = Cartridge::from_crt(&crt(0, 0, 0, &[(0, 0x8000, rom.clone())])).unwrap();
+        assert_eq!(cartridge.mapping(), Mapping::ROM_16K);
+        assert_eq!(
+            (cartridge.low(0x8000), cartridge.high(0xBFFF)),
+            (Some(1), Some(2))
+        );
+        assert_eq!(cartridge.name(), "TEST");
+        let plain = Cartridge::from_rom(&rom).unwrap();
+        assert_eq!((plain.low(0x9000), plain.high(0xA000)), (Some(1), Some(2)));
+    }
+
+    #[test]
+    fn banks() {
+        let chips: Vec<_> = (0..16u16)
+            .map(|b| (b, 0x8000, vec![b as u8; 0x2000]))
+            .collect();
+        let mut ocean = Cartridge::from_crt(&crt(5, 0, 0, &chips)).unwrap();
+        ocean.io_write(0xDE00, 0x80 | 11, 0);
+        assert_eq!(
+            (ocean.low(0x8000), ocean.high(0xA000)),
+            (Some(11), Some(11))
+        );
+
+        let mut desk = Cartridge::from_crt(&crt(19, 0, 1, &chips)).unwrap();
+        desk.io_write(0xDE00, 3, 0);
+        assert_eq!(
+            (desk.low(0x8000), desk.mapping()),
+            (Some(3), Mapping::ROM_8K)
+        );
+        desk.io_write(0xDE00, 0x80, 0);
+        assert_eq!(desk.mapping(), Mapping::OFF);
+
+        let mut console = Cartridge::from_crt(&crt(15, 0, 1, &chips)).unwrap();
+        console.io_write(0xDE07, 0, 0);
+        assert_eq!(console.low(0x8000), Some(7));
+        console.reset(0);
+        assert_eq!(console.low(0x8000), Some(0));
+    }
+
+    #[test]
+    fn epyx_disappears() {
+        let file = crt(10, 0, 1, &[(0, 0x8000, vec![5; 0x2000])]);
+        let mut epyx = Cartridge::from_crt(&file).unwrap();
+        epyx.tick(512);
+        assert_eq!(epyx.mapping(), Mapping::OFF);
+        epyx.io_accessed(0xDE00, 0, 1000);
+        epyx.tick(1001);
+        assert_eq!(epyx.mapping(), Mapping::ROM_8K);
+        assert_eq!(epyx.io_peek(0xDF10), Some(5));
+    }
+
+    #[test]
+    fn damaged_files() {
+        assert_eq!(
+            Cartridge::from_crt(b"nothing").unwrap_err(),
+            CrtError::NotCrt
+        );
+        let mut file = crt(0, 0, 1, &[(0, 0x8000, vec![0; 0x2000])]);
+        file.truncate(0x1000);
+        assert_eq!(Cartridge::from_crt(&file).unwrap_err(), CrtError::Damaged);
+        let file = crt(99, 0, 1, &[]);
+        assert!(matches!(
+            Cartridge::from_crt(&file),
+            Err(CrtError::Unsupported(99, _))
+        ));
+    }
+
+    #[test]
+    fn freezer() {
+        let chips: Vec<_> = (0..4u16)
+            .map(|b| (b, 0x8000, vec![b as u8; 0x2000]))
+            .collect();
+        let mut replay = Cartridge::from_crt(&crt(1, 0, 1, &chips)).unwrap();
+        assert_eq!(replay.mapping(), Mapping::ROM_8K);
+        replay.io_write(0xDE00, 0x04, 0);
+        assert_eq!(replay.mapping(), Mapping::OFF);
+        replay.press_freeze();
+        assert!(replay.nmi_line());
+        for write in [true, true, false, true, true] {
+            replay.watch(write);
+        }
+        assert_eq!(replay.mapping(), Mapping::OFF);
+        replay.watch(true);
+        assert_eq!(replay.mapping(), Mapping::ULTIMAX);
+        // RAM at $8000 and in the I/O window, ROM at $E000
+        replay.low_write(0x9F10, 0x55, 0);
+        assert_eq!(replay.io_peek(0xDF10), Some(0x55));
+        assert_eq!(replay.high(0xE000), Some(0));
+        replay.io_write(0xDE00, 0x58, 0);
+        assert!(!replay.nmi_line());
+        assert_eq!(replay.low(0x8000), Some(3));
+    }
+}

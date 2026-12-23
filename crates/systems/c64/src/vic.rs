@@ -102,6 +102,10 @@ impl Sprite {
 pub struct BusState {
     /// BA is low: the CPU has to stop at its next read
     pub ba_low: bool,
+    /// BA has fallen so late in this cycle that other devices in the
+    /// expansion port miss it. That happens when a sprite is switched on in
+    /// the cycle that is the first to take the bus for it.
+    pub ba_late: bool,
     /// Last byte the VIC read, which open addresses return
     pub data: u8,
 }
@@ -541,7 +545,7 @@ impl Vic {
         self.advance_line();
         self.compare_raster();
         self.update_vertical_border();
-        self.sprite_logic();
+        let started = self.sprite_logic();
         self.update_bad_line();
         self.update_counters();
 
@@ -571,6 +575,7 @@ impl Vic {
         self.register_bus = 0xFF;
         BusState {
             ba_low,
+            ba_late: ba_low && !matrix_ba && started & slot.ba != 0,
             data: self.phi1_data,
         }
     }
@@ -763,9 +768,10 @@ impl Vic {
         }
     }
 
-    /// Sprite counters and flip-flops
+    /// Sprite counters and flip-flops. Returns the sprites that are switched
+    /// on, one bit each.
     #[inline]
-    fn sprite_logic(&mut self) {
+    fn sprite_logic(&mut self) -> u8 {
         if self.cycle == 16 {
             for sprite in &mut self.sprites {
                 if sprite.advance {
@@ -775,11 +781,12 @@ impl Vic {
                     }
                 }
             }
-            return;
+            return 0;
         }
         if !(55..=59).contains(&self.cycle) {
-            return;
+            return 0;
         }
+        let mut started = 0;
         let enable = self.regs[SPRITE_ENABLE];
         let line = self.raster as u8;
         // The first of two cycles
@@ -790,6 +797,7 @@ impl Vic {
             let matched = enable >> n & 1 != 0 && self.regs[2 * n + 1] == line;
             if (dma_check..dma_check + 2).contains(&self.cycle) && matched && !sprite.dma {
                 sprite.dma = true;
+                started |= 1 << n;
                 sprite.mc_base = 0;
                 sprite.advance = true;
             }
@@ -801,6 +809,7 @@ impl Vic {
                 sprite.display = sprite.dma && (sprite.display || matched);
             }
         }
+        started
     }
 
     // --- Border ---
@@ -976,11 +985,7 @@ impl Vic {
             return;
         }
         // The border of the narrow screen changes one pixel earlier
-        let (first, last) = pixels.split_at_mut(if self.regs[CTRL2] & CSEL != 0 {
-            8
-        } else {
-            7
-        });
+        let (first, last) = pixels.split_at_mut(if self.regs[CTRL2] & CSEL != 0 { 8 } else { 7 });
         if self.border {
             first.fill(BORDER);
         }

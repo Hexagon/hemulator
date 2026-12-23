@@ -42,8 +42,11 @@ impl Autostart {
         }
         if let Some(program) = self.program.take() {
             let start = u16::from_le_bytes([program[0], program[1]]);
-            load(hardware, start, &program[2..]);
-            self.text = if start == BASIC_START {
+            // Some files start a little before the BASIC program
+            let end = start as usize + program.len() - 2;
+            let is_basic = start <= BASIC_START && end > BASIC_START as usize + 2;
+            load(hardware, start, &program[2..], is_basic);
+            self.text = if is_basic {
                 b"RUN\r".to_vec()
             } else {
                 format!("SYS{start}\r").into_bytes()
@@ -69,14 +72,14 @@ fn basic_is_ready(hardware: &Hardware) -> bool {
         && ram[SCREEN + (row - 1) * 40..][..6] == READY
 }
 
-fn load(hardware: &mut Hardware, start: u16, data: &[u8]) {
+fn load(hardware: &mut Hardware, start: u16, data: &[u8], is_basic: bool) {
     let mut addr = start;
     for &byte in data {
         hardware.ram[addr as usize] = byte;
         addr = addr.wrapping_add(1);
     }
     let [low, high] = addr.to_le_bytes();
-    let pointers: &[usize] = if start == BASIC_START {
+    let pointers: &[usize] = if is_basic {
         // Start of variables, arrays and free memory, and end of the load
         &[0x2D, 0x2F, 0x31, 0xAE]
     } else {

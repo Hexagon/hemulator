@@ -14,7 +14,7 @@
 //! With `--images <dir>` the pictures of failed tests are written there, and
 //! `--all` prints the passed tests as well.
 
-use emu_c64::{C64System, Model, Parts};
+use emu_c64::{C64System, ExpansionKind, Model, Parts};
 use emu_core::apu::mos_6581::Model as Sid;
 use emu_core::mos_6526::Revision;
 use emu_core::System;
@@ -111,12 +111,39 @@ fn parts(test: &Test) -> Parts {
     parts
 }
 
+fn parse_expansion(option: &str) -> Option<ExpansionKind> {
+    let (reu, size) = match option.strip_prefix("reu") {
+        Some(size) => (true, size),
+        None => (false, option.strip_prefix("geo")?),
+    };
+    let unit = size.trim_start_matches(|c: char| c.is_ascii_digit());
+    let number: usize = size[..size.len() - unit.len()].parse().ok()?;
+    let kb = number * if unit == "m" { 1024 } else { 1 };
+    Some(if reu {
+        ExpansionKind::Reu(kb)
+    } else {
+        ExpansionKind::GeoRam(kb)
+    })
+}
+
+fn expansion(test: &Test) -> ExpansionKind {
+    let mut kinds = test.options.iter().filter_map(|o| parse_expansion(o));
+    kinds.next().unwrap_or_default()
+}
+
 /// Put a machine into the state after switching it on, with BASIC ready.
 /// Every variant is started only once.
-fn boot(system: &mut C64System, parts: Parts) {
+fn boot(system: &mut C64System, parts: Parts, expansion: ExpansionKind) {
     static STATES: Mutex<Vec<(Parts, serde_json::Value)>> = Mutex::new(Vec::new());
-    let mut states = STATES.lock().unwrap();
     system.set_parts(parts);
+    system.set_expansion(expansion);
+    if expansion != ExpansionKind::None {
+        for _ in 0..150 {
+            system.run_frame();
+        }
+        return;
+    }
+    let mut states = STATES.lock().unwrap();
     if let Some((_, state)) = states.iter().find(|(p, _)| *p == parts) {
         system.load_state(state).unwrap();
         return;
@@ -198,7 +225,7 @@ fn run(test: &Test, roms: &Roms, images: Option<&Path>) -> Outcome {
     for (id, data) in roms {
         system.mount(id, data).unwrap();
     }
-    boot(&mut system, parts(test));
+    boot(&mut system, parts(test), expansion(test));
     let mut name = test.program.clone();
     for option in &test.options {
         let (kind, value) = option.split_once(':').unwrap_or((option, ""));
@@ -212,6 +239,7 @@ fn run(test: &Test, roms: &Roms, images: Option<&Path>) -> Outcome {
                     return Outcome::Skipped(format!("{value}: {e}"));
                 }
             }
+            _ if parse_expansion(kind).is_some() => {}
             other => return Outcome::Skipped(format!("{other} {value}")),
         }
         if kind == "mountcrt" && name.is_empty() {
@@ -247,10 +275,7 @@ fn run(test: &Test, roms: &Roms, images: Option<&Path>) -> Outcome {
             Outcome::Pass
         } else {
             if let Some(dir) = images {
-                let stem = format!(
-                    "{}-{name}",
-                    test.dir.file_name().unwrap().to_string_lossy()
-                );
+                let stem = format!("{}-{name}", test.dir.file_name().unwrap().to_string_lossy());
                 write_png(&dir.join(format!("{stem}.png")), width, &colors);
                 write_png(&dir.join(format!("{stem}.ref.png")), width, &expected);
             }
@@ -261,10 +286,8 @@ fn run(test: &Test, roms: &Roms, images: Option<&Path>) -> Outcome {
             Some(0) => Outcome::Pass,
             Some(code) => {
                 if let Some(dir) = images {
-                    let stem = format!(
-                        "{}-{name}",
-                        test.dir.file_name().unwrap().to_string_lossy()
-                    );
+                    let stem =
+                        format!("{}-{name}", test.dir.file_name().unwrap().to_string_lossy());
                     system.run_frame();
                     system.run_frame();
                     write_png(
@@ -309,7 +332,12 @@ fn main() {
         let dir = t.dir.to_string_lossy().replace("//", "/");
         let dir = dir.rsplit("../").next().unwrap_or("").to_string();
         let dir = dir.rsplit("/./").next().unwrap_or("").to_string();
-        format!("{}/{} {}", dir.trim_end_matches('/'), t.program, t.options.join(","))
+        format!(
+            "{}/{} {}",
+            dir.trim_end_matches('/'),
+            t.program,
+            t.options.join(",")
+        )
     };
     let tests: Vec<Test> = parse(Path::new(&list.expect("test list")))
         .into_iter()

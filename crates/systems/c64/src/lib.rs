@@ -13,6 +13,7 @@
 mod autostart;
 pub mod cartridge;
 mod debugger;
+pub mod expansion;
 mod hardware;
 pub mod keyboard;
 pub mod memory;
@@ -31,6 +32,7 @@ use thiserror::Error;
 use vic::Chip;
 
 pub use debugger::DebugInfo;
+pub use expansion::ExpansionKind;
 pub use hardware::Parts;
 
 const SAVE_STATE_VERSION: u64 = 2;
@@ -177,9 +179,35 @@ impl C64System {
         let old = self.cpu.memory.hardware_mut();
         let mut hardware = Hardware::new(parts, Roms::default());
         hardware.cartridge = old.cartridge.take();
+        hardware.set_expansion(old.expansion());
         hardware.restore_media(old);
         *old = hardware;
         self.reset();
+    }
+
+    /// Memory expansion in the expansion port
+    pub fn expansion(&self) -> ExpansionKind {
+        self.cpu.memory.hardware().expansion()
+    }
+
+    /// Plug in a memory expansion, with the power off.
+    pub fn set_expansion(&mut self, kind: ExpansionKind) {
+        self.hardware_mut().set_expansion(kind);
+        self.power_cycle();
+    }
+
+    /// Whether the cartridge has a freeze button
+    pub fn has_freeze_button(&self) -> bool {
+        let hardware = self.cpu.memory.hardware();
+        let cartridge = hardware.cartridge.as_ref();
+        cartridge.is_some_and(Cartridge::has_freeze_button)
+    }
+
+    /// Press the freeze button of the cartridge.
+    pub fn press_freeze(&mut self) {
+        if let Some(cartridge) = &mut self.hardware_mut().cartridge {
+            cartridge.press_freeze();
+        }
     }
 
     fn hardware_mut(&mut self) -> &mut Hardware {
@@ -347,7 +375,10 @@ impl System for C64System {
         let hardware = self.cpu.memory.hardware();
         let pixels = hardware.vic.frame();
         Ok(Frame {
-            pixels: pixels.iter().map(|&c| vic::PALETTE[c as usize & 15]).collect(),
+            pixels: pixels
+                .iter()
+                .map(|&c| vic::PALETTE[c as usize & 15])
+                .collect(),
             width: vic::FRAME_WIDTH as u32,
             height: (pixels.len() / vic::FRAME_WIDTH) as u32,
         })

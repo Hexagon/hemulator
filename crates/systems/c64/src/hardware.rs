@@ -8,14 +8,16 @@ use emu_core::apu::mos_6581::{self, Sid};
 use emu_core::cpu_6502::Memory6502;
 use emu_core::interrupts_6502::{InterruptBus, InterruptInputs};
 use emu_core::mos_6526::{self, Mos6526};
+use emu_core::mos_8726::DmaHost;
 use emu_core::serde_state::blob;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 
 use crate::cartridge::Cartridge;
+use crate::expansion::{Expansion, ExpansionKind};
 use crate::keyboard::Inputs;
 use crate::memory::{Lines, Region};
-use crate::vic::{Chip, Vic, VicMemory};
+use crate::vic::{BusState, Chip, Vic, VicMemory};
 
 /// Cycles until the unconnected bits of the processor port fade away
 const PORT_FADE: u64 = 350_000;
@@ -121,6 +123,7 @@ pub struct Hardware {
     pub cia1: Mos6526,
     pub cia2: Mos6526,
     pub cartridge: Option<Cartridge>,
+    expansion: Option<Expansion>,
     #[serde(skip)]
     pub inputs: Inputs,
 
@@ -159,7 +162,7 @@ impl VicMemory for VicBus<'_> {
             // The upper quarter of every bank is the cartridge's
             if addr & 0x3000 == 0x3000 {
                 if let Some(cartridge) = self.cartridge {
-                    return cartridge.high(addr);
+                    return cartridge.high(addr).unwrap_or(0xFF);
                 }
             }
         } else if self.is_character_rom(addr) {
@@ -197,6 +200,7 @@ impl Hardware {
             cia1: Mos6526::new(parts.cia),
             cia2: Mos6526::new(parts.cia),
             cartridge: None,
+            expansion: None,
             inputs: Inputs::default(),
             vic_bank: 0,
             vic_data: 0xFF,
@@ -216,9 +220,17 @@ impl Hardware {
 
     /// Fill the RAM as after switching on, and reset.
     pub fn power_on(&mut self) {
-        // Typical pattern of the memory chips: blocks of 64 bytes
+        // The pattern of most C64C boards: 00 00 FF FF FF FF 00 00, inverted
+        // in every other 16 KB. Some programs depend on such patterns.
         self.ram = (0..0x1_0000)
-            .map(|addr| if addr & 0x40 != 0 { 0xFF } else { 0x00 })
+            .map(|addr: usize| {
+                let set = (addr + 2) >> 2 & 1 != addr >> 14 & 1;
+                if set {
+                    0xFF
+                } else {
+                    0x00
+                }
+            })
             .collect();
         self.color_ram = vec![0; 0x400];
         self.vic = Vic::new(self.parts.vic);
@@ -235,6 +247,9 @@ impl Hardware {
         if let Some(cartridge) = &mut self.cartridge {
             cartridge.reset(self.cycles);
         }
+        if let Some(expansion) = &mut self.expansion {
+            expansion.reset();
+        }
         self.interrupts = InterruptInputs::default();
         self.update_map();
         self.update_bank();
@@ -250,6 +265,16 @@ impl Hardware {
         self.sid.restore();
         self.update_map();
         self.update_inputs();
+    }
+
+    pub fn expansion(&self) -> ExpansionKind {
+        self.expansion
+            .as_ref()
+            .map_or(ExpansionKind::None, Expansion::kind)
+    }
+
+    pub fn set_expansion(&mut self, kind: ExpansionKind) {
+        self.expansion = Expansion::new(kind);
     }
 
     fn update_map(&mut self) {
@@ -288,16 +313,37 @@ impl Hardware {
     fn cpu_cycle(&mut self, addr: u16, write: Option<u8>) -> u8 {
         self.delayed = false;
         loop {
-            let waiting = self.run_chips(addr);
-            let nmi = self.cia2.irq_line() || self.inputs.restore;
-            let irq = self.cia1.irq_line() || self.vic.irq_line();
+            let bus = self.run_chips(addr);
+            let waiting = bus.ba_low;
+            let mut nmi = self.cia2.irq_line() || self.inputs.restore;
+            let mut irq = self.cia1.irq_line() || self.vic.irq_line();
+            if let Some(cartridge) = &mut self.cartridge {
+                nmi |= cartridge.nmi_line();
+            }
+            let mut dma = false;
+            if let Some(expansion) = &self.expansion {
+                irq |= expansion.irq_line();
+                dma = expansion.is_dma_active() && self.run_dma(waiting && !bus.ba_late);
+            }
+            if dma && write.is_some() {
+                // The CPU does not notice that it has lost the bus
+                self.interrupts.cycle(nmi, irq);
+                return 0;
+            }
             // Only reads can be stopped
-            if waiting && write.is_none() {
+            if dma || waiting && write.is_none() {
                 self.delayed = true;
                 self.interrupts.stalled_cycle(nmi, irq);
                 continue;
             }
             self.interrupts.cycle(nmi, irq);
+            if let Some(cartridge) = &mut self.cartridge {
+                let before = cartridge.mapping();
+                cartridge.watch(write.is_some());
+                if cartridge.mapping() != before {
+                    self.update_map();
+                }
+            }
             return match write {
                 Some(val) => {
                     self.access_write(addr, val);
@@ -308,16 +354,20 @@ impl Hardware {
         }
     }
 
-    /// One cycle of everything but the CPU. Returns whether BA is low.
+    /// One cycle of everything but the CPU. Returns what the VIC does.
     #[inline]
-    fn run_chips(&mut self, addr: u16) -> bool {
+    fn run_chips(&mut self, addr: u16) -> BusState {
         self.cycles += 1;
         let bus = VicBus {
             ram: &self.ram,
             color_ram: &self.color_ram,
             characters: &self.roms.characters,
             bank: self.vic_bank,
-            ultimax: self.ultimax,
+            ultimax: self.ultimax
+                && self
+                    .cartridge
+                    .as_ref()
+                    .is_some_and(Cartridge::is_seen_by_vic),
             cartridge: self.cartridge.as_ref(),
             open_bus: self.ram[addr as usize],
         };
@@ -341,18 +391,34 @@ impl Hardware {
                 }
             }
         }
-        state.ba_low
+        state
+    }
+
+    /// One cycle of a transfer by the memory expansion. Returns whether it
+    /// was used.
+    fn run_dma(&mut self, waiting: bool) -> bool {
+        // The controller does not answer at its own addresses meanwhile
+        let mut expansion = self.expansion.take();
+        let used = match &mut expansion {
+            Some(Expansion::Reu(unit)) => unit.cycle(waiting, self),
+            _ => false,
+        };
+        self.expansion = expansion;
+        used
     }
 
     /// Something the cartridge can react to, by changing the memory map
-    fn notify_cartridge(&mut self, event: impl FnOnce(&mut Cartridge, u64)) {
-        if let Some(cartridge) = &mut self.cartridge {
-            let before = cartridge.mapping();
-            event(cartridge, self.cycles);
-            if cartridge.mapping() != before {
-                self.update_map();
-            }
+    #[inline]
+    fn notify_cartridge<T: Default>(&mut self, event: impl FnOnce(&mut Cartridge, u64) -> T) -> T {
+        let Some(cartridge) = &mut self.cartridge else {
+            return T::default();
+        };
+        let before = cartridge.mapping();
+        let result = event(cartridge, self.cycles);
+        if cartridge.mapping() != before {
+            self.update_map();
         }
+        result
     }
 
     fn rom(rom: &[u8], addr: u16) -> u8 {
@@ -368,6 +434,11 @@ impl Hardware {
             Region::RomLow => {
                 let val = self.peek(addr);
                 self.notify_cartridge(|cartridge, now| cartridge.low_accessed(addr, now));
+                val
+            }
+            Region::RomHigh => {
+                let val = self.peek(addr);
+                self.notify_cartridge(|cartridge, now| cartridge.high_accessed(addr, now));
                 val
             }
             _ => self.peek(addr),
@@ -387,8 +458,23 @@ impl Hardware {
             Region::Kernal => Self::rom(&self.roms.kernal, addr),
             Region::Characters => Self::rom(&self.roms.characters, addr),
             Region::Io => self.io_peek(addr),
-            Region::RomLow => self.cartridge.as_ref().map_or(0xFF, |c| c.low(addr)),
-            Region::RomHigh => self.cartridge.as_ref().map_or(0xFF, |c| c.high(addr)),
+            Region::RomLow => {
+                let Some(cartridge) = &self.cartridge else {
+                    return self.vic_data;
+                };
+                let val = cartridge.low(addr).unwrap_or(self.vic_data);
+                if cartridge.conflicts_with_ram() {
+                    val | self.ram[addr as usize]
+                } else {
+                    val
+                }
+            }
+            Region::RomHigh => {
+                let cartridge = self.cartridge.as_ref();
+                cartridge
+                    .and_then(|c| c.high(addr))
+                    .unwrap_or(self.vic_data)
+            }
             Region::Open => self.vic_data,
         }
     }
@@ -407,7 +493,11 @@ impl Hardware {
             }
             0xE | 0xF => {
                 let val = self.io_peek(addr);
-                self.notify_cartridge(|cartridge, now| cartridge.io_accessed(addr, now));
+                let open_bus = self.vic_data;
+                self.notify_cartridge(|c, now| c.io_accessed(addr, open_bus, now));
+                if let Some(expansion) = &mut self.expansion {
+                    expansion.io_accessed(addr);
+                }
                 val
             }
             _ => self.io_peek(addr),
@@ -421,11 +511,14 @@ impl Hardware {
             0x8..=0xB => self.color_ram[addr as usize & 0x3FF] | self.vic_data & 0xF0,
             0xC => self.cia1.peek(addr as u8),
             0xD => self.cia2.peek(addr as u8),
-            _ => self
-                .cartridge
-                .as_ref()
-                .and_then(|cartridge| cartridge.io_peek(addr))
-                .unwrap_or(self.vic_data),
+            _ => {
+                let expansion = self.expansion.as_ref();
+                let cartridge = self.cartridge.as_ref();
+                expansion
+                    .and_then(|e| e.io_peek(addr))
+                    .or_else(|| cartridge.and_then(|c| c.io_peek(addr)))
+                    .unwrap_or(self.vic_data)
+            }
         }
     }
 
@@ -440,9 +533,35 @@ impl Hardware {
                 self.port.write(addr, val, self.cycles);
                 self.update_map();
             }
-            // An Ultimax cartridge takes the writes
-            Region::RomLow | Region::RomHigh if self.ultimax => {}
-            _ => self.ram[addr as usize] = val,
+            region @ (Region::RomLow | Region::RomHigh) => {
+                let taken = self.notify_cartridge(|c, now| match region {
+                    Region::RomLow => c.low_write(addr, val, now),
+                    _ => c.high_write(addr, val, now),
+                });
+                // In Ultimax mode only the cartridge can receive it
+                if !taken && !self.ultimax {
+                    self.ram[addr as usize] = val;
+                }
+            }
+            _ => {
+                self.ram[addr as usize] = val;
+                if (0x8000..0xC000).contains(&addr) {
+                    self.notify_cartridge(|c, now| {
+                        if c.sees_all_writes() {
+                            if addr < 0xA000 {
+                                c.low_write(addr, val, now);
+                            } else {
+                                c.high_write(addr, val, now);
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        if addr == 0xFF00 {
+            if let Some(Expansion::Reu(unit)) = &mut self.expansion {
+                unit.ff00_written();
+            }
         }
     }
 
@@ -469,7 +588,12 @@ impl Hardware {
                     self.update_serial_bus();
                 }
             }
-            _ => self.notify_cartridge(|cartridge, _| cartridge.io_write(addr, val)),
+            _ => {
+                self.notify_cartridge(|cartridge, now| cartridge.io_write(addr, val, now));
+                if let Some(expansion) = &mut self.expansion {
+                    expansion.io_write(addr, val);
+                }
+            }
         }
     }
 
@@ -480,6 +604,26 @@ impl Hardware {
         let data = out & 0x20 == 0;
         self.cia2
             .set_port_a(0x3F | (clock as u8) << 6 | (data as u8) << 7);
+    }
+}
+
+/// Accesses by the memory expansion. They go through the CPU's memory map,
+/// but not to its port.
+impl DmaHost for Hardware {
+    fn dma_read(&mut self, addr: u16) -> u8 {
+        if addr < 2 {
+            self.ram[addr as usize]
+        } else {
+            self.access_read(addr)
+        }
+    }
+
+    fn dma_write(&mut self, addr: u16, val: u8) {
+        if addr < 2 {
+            self.ram[addr as usize] = val;
+        } else {
+            self.access_write(addr, val);
+        }
     }
 }
 
