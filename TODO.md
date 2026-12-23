@@ -88,7 +88,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## Atari 2600
 
 ### Medium
-- [ ] **Time that ARM programs take**: in DPC+ and CDF cartridges the 6507 waits while the ARM works, but here the call takes no time. A game that uses more time than a real console has runs fine here. Needs the ARM's cycles with the flash accelerator of the LPC2103. — `crates/systems/atari2600/src/cartridge/harmony.rs`
+- [ ] **Flash memory with two banks**: the LPC2104-2106 on DPC+/CDF cartridges with 128 KB read two banks of flash memory at the same time. The model has one bank, as in the LPC2103, so ARM code waits a few clocks too long after some branches there. — `crates/systems/atari2600/src/cartridge/flash.rs`
 - [ ] **Paddles that the detection misses**: Canyon Bomber and Tacscan look at a paddle once per frame, and some games read them only after a menu, so they must be chosen in the GUI. — `crates/systems/atari2600/src/controller.rs`
 - [ ] **Light gun and what it sees**: the sensor reacts to the beam wherever it is, also where the picture is black. — `crates/systems/atari2600/src/controller.rs`
 - [ ] **More controllers**: SaveKey/AtariVox, QuadTari, MindLink, KidVid, CompuMate. — `crates/systems/atari2600/src/controller.rs`

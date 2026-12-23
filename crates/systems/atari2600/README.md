@@ -32,7 +32,7 @@ input in both:
 | TIA | `tia/` | Video (`mod.rs`, `objects.rs`), sound (`emu_core::apu::tia`), input pins (`input.rs`), palettes |
 | RIOT | `emu_core::mos_6532` | RAM, ports with direction registers, timer with interrupt flag, edge detection. Reusable |
 | Television | `television.rs` | Makes pictures of the lines between vertical syncs, chooses NTSC or PAL |
-| Cartridges | `cartridge/` | Banking, recognition (`detect.rs`), DPC, Supercharger, ARM based boards (`harmony.rs`, `dpc_plus.rs`, `cdf.rs`) |
+| Cartridges | `cartridge/` | Banking, recognition (`detect.rs`), DPC, Supercharger, ARM based boards (`harmony.rs`, `flash.rs`, `dpc_plus.rs`, `cdf.rs`) |
 | Controllers | `controller.rs` | Electrical state of the ports, and finding out what a game wants |
 
 ### TIA
@@ -78,8 +78,20 @@ the cartridge. Its ARM7TDMI (`emu_core::cpu_arm7tdmi`) runs the game's own ARM
 code, with the chip's memory map and timers. The driver that comes with the
 image answers the 6507 on real boards. That part is done here in Rust
 instead, as it is a program that reacts to every bus cycle; the revision is
-found by the driver's identification. The 6507 stands still during a call, and
-the call takes no time.
+found by the driver's identification.
+
+The 6507 waits as long as a call of ARM code takes on the console, while the
+TIA and the RIOT go on. The CPU core counts every bus cycle, and `flash.rs`
+adds the wait states of the flash memory with its accelerator, which a game can
+turn off. The time of the driver's own code comes from its disassembly. With
+the sound interrupt on, the driver lets the 6507 write to AUDV0 20,000 times
+per second during the call.
+
+The clocks per call were compared with Stella's coarse count for its DPC+ and
+CDF test images. The number of calls is the same. Stella 7.0 takes the
+accelerator's lines for 128 bytes, but they have 128 bits. With that corrected,
+the long calls differ by 0.3 to 5%, and most of the short ones by more, as only
+this model has the reading ahead of the next line.
 
 ### Controllers
 
@@ -125,7 +137,8 @@ rare and not known to matter in a game:
 ## Known Limitations
 
 - A few rare boards (4A50, CTY, TVBoy, ELF, BUS, MovieCart) are not emulated.
-- Calls of ARM code take no time.
+- The time of ARM code is that of a chip with one bank of flash memory. Boards
+  with 128 KB have two banks and are slightly faster.
 - The light gun also sees black parts of the picture.
 - No CompuMate, SaveKey, AtariVox, QuadTari, MindLink or KidVid.
 - The flash memory of FA2 cartridges is not saved.
@@ -144,6 +157,7 @@ See `TODO.md`.
 - <https://problemkaputt.de/2k6specs.htm>
 - Darrell Spice Jr. et al., CDFJ and CDFJ+ driver documentation in the AtariAge
   forums
-- NXP, "UM10161: LPC2101/02/03 User manual"
+- NXP, "UM10161: LPC2101/02/03 User manual" (chapter 3 for the flash memory)
+- ARM, "ARM7TDMI Technical Reference Manual" (instruction cycle timings)
 - Stella, <https://stella-emu.github.io>, as the reference to compare with (no
   code from it is used)

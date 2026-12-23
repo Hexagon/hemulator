@@ -28,6 +28,16 @@ impl Standard {
         }
     }
 
+    /// Clock of the CPU in Hz, rounded
+    #[inline]
+    pub fn cpu_clock(self) -> u32 {
+        match self {
+            Standard::Ntsc => 1_193_182,
+            Standard::Pal => 1_182_298,
+            Standard::Secam => 1_187_500,
+        }
+    }
+
     /// Lines per frame as recommended to programmers
     pub fn scanlines(self) -> u32 {
         match self {

@@ -68,8 +68,8 @@ impl Dpc {
     }
 
     /// One CPU cycle
-    pub fn tick(&mut self) {
-        if self.oscillator.tick() {
+    pub fn tick(&mut self, cpu_clock: u32) {
+        if self.oscillator.tick(cpu_clock) {
             for fetcher in self.fetchers[5..].iter_mut().filter(|f| f.music) {
                 fetcher.clock_music();
             }
@@ -214,7 +214,7 @@ mod tests {
         let mut changes = Vec::new();
         let mut last = dpc.read(4, &[]);
         for cycle in 0..CPU_CLOCK / 100 {
-            dpc.tick();
+            dpc.tick(1_193_182);
             let level = dpc.read(4, &[]);
             assert!(level == 0 || level == 4);
             if level != last {

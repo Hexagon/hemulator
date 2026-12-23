@@ -346,7 +346,10 @@ impl Hardware {
         self.tia.input.advance(CLOCKS_PER_CYCLE as f32);
         self.riot.tick();
         if let Some(cartridge) = &mut self.cartridge {
-            cartridge.tick();
+            let cpu_clock = self.television.standard().cpu_clock();
+            if let Some(volume) = cartridge.tick(cpu_clock) {
+                self.tia.write(reg::AUDV0, volume);
+            }
         }
         self.cycles += 1;
         line_ended
@@ -381,6 +384,9 @@ impl Hardware {
                     self.wsync = false;
                 }
             }
+        }
+        while self.cartridge.as_ref().is_some_and(Cartridge::is_busy) {
+            self.run_cycle();
         }
         let line_ended = self.run_cycle();
         match write {
@@ -510,6 +516,27 @@ mod tests {
         b.read(0x80);
         assert_eq!(b.hardware().cycles, CYCLES_PER_LINE + 1);
         assert_eq!(b.hardware().tia.clock(), 3);
+    }
+
+    #[test]
+    fn cpu_waits_for_the_cartridge() {
+        use crate::cartridge::Scheme;
+        let cartridge = Cartridge::with_scheme(&[0; 0x8000], Scheme::DpcPlus);
+        let mut b = Atari2600Bus::new();
+        b.hardware_mut().insert(Some(cartridge));
+        // Let the driver fill 200 bytes
+        for parameter in [0, 0, 0, 200] {
+            b.write(0x1059, parameter);
+        }
+        b.write(0x105A, 2);
+        assert_eq!(b.hardware().cycles, 5);
+        b.read(0x80);
+        // 200 * 6 ARM clocks are 20 cycles
+        let waited = b.hardware().cycles - 6;
+        assert!((20..30).contains(&waited), "{waited}");
+        assert_eq!(b.hardware().tia.clock() as u64, 3 * (waited + 6));
+        b.read(0x80);
+        assert_eq!(b.hardware().cycles, waited + 7);
     }
 
     #[test]

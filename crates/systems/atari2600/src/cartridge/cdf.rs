@@ -20,7 +20,7 @@
 //!   AtariAge forums
 //! - Stella, for the behaviour of the drivers' versions
 
-use super::harmony::{set_word, word, Entry, Microcontroller, Oscillator, RAM_BASE};
+use super::harmony::{set_word, word, Entry, Microcontroller, RAM_BASE};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 
@@ -32,6 +32,11 @@ const JMP: u8 = 0x4C;
 const DRIVER_SIZE: usize = 0x800;
 /// Offset of the display data in RAM
 const DISPLAY: usize = DRIVER_SIZE;
+
+/// ARM clocks of the driver's functions for the ARM code: to set the size of a
+/// waveform, and the others
+const SET_SIZE_CLOCKS: u32 = 30;
+const FUNCTION_CLOCKS: u32 = 15;
 
 /// Streams with a purpose
 const COMMUNICATION: u8 = 32;
@@ -242,7 +247,6 @@ pub struct Cdf {
     operand: Option<u16>,
     jump: Option<FastJump>,
     voices: [Voice; 3],
-    oscillator: Oscillator,
     arm: Microcontroller,
 }
 
@@ -268,7 +272,6 @@ impl Cdf {
                 frequency: 0,
                 shift: 27,
             }; 3],
-            oscillator: Default::default(),
             arm: Default::default(),
         }
     }
@@ -277,15 +280,22 @@ impl Cdf {
         self.bank
     }
 
-    /// One CPU cycle
+    /// One CPU cycle. During a call of ARM code, returns the volume that the
+    /// driver has the 6507 write to AUDV0, if it does.
     #[inline]
-    pub fn tick(&mut self) {
-        self.arm.tick();
-        if self.oscillator.tick() {
+    pub fn tick(&mut self, cpu_clock: u32, rom: &[u8]) -> Option<u8> {
+        let tick = self.arm.tick(cpu_clock);
+        for _ in 0..tick.steps {
             for voice in &mut self.voices {
                 voice.counter = voice.counter.wrapping_add(voice.frequency);
             }
         }
+        tick.writes_volume.then(|| self.amplitude(rom))
+    }
+
+    /// Whether the 6507 waits for ARM code
+    pub fn is_busy(&self) -> bool {
+        self.arm.is_busy()
     }
 
     fn fast_fetch(&self) -> bool {
@@ -438,28 +448,30 @@ impl Cdf {
             }
             SET_MODE => self.mode = val,
             // With 254 the music goes on during the call
-            CALL if val >= 254 => self.call(rom),
+            CALL if val >= 254 => self.call(rom, val == 254),
             _ => self.switch_bank(addr),
         }
     }
 
-    fn call(&mut self, rom: &[u8]) {
+    fn call(&mut self, rom: &[u8], sound: bool) {
         let functions = self.version.layout().functions;
         let voices = &mut self.voices;
-        self.arm.call(rom, &mut self.ram, self.entry, |pc, r| {
-            let Some(voice) = voices.get_mut(r[2] as usize) else {
-                return false;
-            };
-            // Each function is a load at an even word and a BX
-            match pc.wrapping_sub(functions) {
-                0x2 => voice.frequency = r[3],
-                0x6 => voice.counter = 0,
-                0xA => r[2] = voice.counter,
-                0xE => voice.shift = r[3] as u8,
-                _ => return false,
-            }
-            true
-        });
+        self.arm
+            .call(rom, &mut self.ram, self.entry, sound, |pc, r| {
+                let voice = voices.get_mut(r[2] as usize)?;
+                // Each function is a load at an even word and a BX
+                match pc.wrapping_sub(functions) {
+                    0x2 => voice.frequency = r[3],
+                    0x6 => voice.counter = 0,
+                    0xA => r[2] = voice.counter,
+                    0xE => {
+                        voice.shift = r[3] as u8;
+                        return Some(SET_SIZE_CLOCKS);
+                    }
+                    _ => return None,
+                }
+                Some(FUNCTION_CLOCKS)
+            });
     }
 }
 

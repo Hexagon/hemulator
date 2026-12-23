@@ -116,7 +116,6 @@ The emulator supports the following NES mappers:
 
 **Known Limitations**:
 - A few rare boards (4A50, CTY, TVBoy, ELF, BUS, MovieCart) do not work
-- ARM code in DPC+ and CDF cartridges takes no time, so a game that slows down on the console runs at full speed
 - Light gun shots can land a few pixels beside the pointer
 - No SaveKey or voice units
 - Flickering objects are how the games work: the console can only show a few at a time. The **Phosphor Persistence** display filter blends the frames like an old television
