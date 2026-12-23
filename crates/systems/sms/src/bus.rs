@@ -217,6 +217,9 @@ fn is_codemasters(rom: &[u8]) -> bool {
 // SMS Memory bus
 // ---------------------------------------------------------------------------
 
+/// RAM on a cartridge with the Sega mapper
+const CART_RAM_SIZE: usize = 0x8000;
+
 /// SMS Memory bus
 ///
 /// Memory Map:
@@ -464,6 +467,7 @@ impl SmsMemory {
         self.msx_banks = [0, 1, 2, 3];
         self.janggun_banks = [0, 1, 2, 3, 4, 5];
         self.janggun_control = 0;
+        self.cart_ram.clear();
         self.cart_ram_enabled = false;
         self.cart_ram_bank = 0;
 
@@ -535,8 +539,19 @@ impl SmsMemory {
         self.mapper_type == current.mapper_type
             && self.num_banks == current.num_banks
             && self.num_8k_banks == current.num_8k_banks
-            && self.cart_ram.len() == current.cart_ram.len()
+            && matches!(self.cart_ram.len(), 0 | CART_RAM_SIZE)
             && self.is_game_gear == current.is_game_gear
+    }
+
+    /// RAM of the cartridge. Empty until the game has used it.
+    pub fn cart_ram(&self) -> &[u8] {
+        &self.cart_ram
+    }
+
+    /// RAM of the cartridge, even if the game has not used it yet
+    pub fn cart_ram_mut(&mut self) -> &mut [u8] {
+        self.cart_ram.resize(CART_RAM_SIZE, 0);
+        &mut self.cart_ram
     }
 
     /// Continue from `state`, which [`Self::fits`], with the ROMs and chips
@@ -767,7 +782,7 @@ impl SmsMemory {
                         self.cart_ram_enabled = (val & 0x08) != 0;
                         self.cart_ram_bank = ((val >> 2) & 1) as usize;
                         if self.cart_ram_enabled && self.cart_ram.is_empty() {
-                            self.cart_ram.resize(0x8000, 0);
+                            self.cart_ram.resize(CART_RAM_SIZE, 0);
                         }
                     }
                     0xFFFD => {
@@ -868,7 +883,7 @@ impl SmsMemory {
                         self.cart_ram_enabled = (val & 0x08) != 0;
                         self.cart_ram_bank = ((val >> 2) & 1) as usize;
                         if self.cart_ram_enabled && self.cart_ram.is_empty() {
-                            self.cart_ram.resize(0x8000, 0);
+                            self.cart_ram.resize(CART_RAM_SIZE, 0);
                         }
                     }
                     0xFFFD => {

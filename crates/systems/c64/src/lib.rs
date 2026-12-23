@@ -37,6 +37,7 @@ use emu_core::{types::Frame, MountPointInfo, System};
 use hardware::{C64Bus, Hardware, Roms};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use thiserror::Error;
 use vic::Chip;
 
@@ -688,10 +689,10 @@ impl System for C64System {
         }
     }
 
-    fn modified_media(&self, mount_point_id: &str) -> Option<&[u8]> {
+    fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
         match mount_point_id {
-            "Disk" => self.modified_disk.as_deref(),
-            "Tape" => self.modified_tape.as_deref(),
+            "Disk" => self.modified_disk.as_deref().map(Cow::Borrowed),
+            "Tape" => self.modified_tape.as_deref().map(Cow::Borrowed),
             _ => None,
         }
     }

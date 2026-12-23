@@ -25,6 +25,8 @@
 //! | 0x0C000000-0x0DFFFFFF | 32MB  | Game Pak ROM (Wait State 2)    |
 //! | 0x0E000000-0x0E00FFFF | 64KB  | Game Pak SRAM                  |
 
+use emu_core::media::SaveFile;
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7};
@@ -49,6 +51,8 @@ pub enum GbaError {
     NoCartridge,
     #[error("Invalid mount point: {0}")]
     InvalidMountPoint(String),
+    #[error("The cartridge has no save memory")]
+    NoSaveMemory,
 }
 
 // =============================================================================
@@ -221,7 +225,28 @@ impl GbaBus {
         self.rom = data.to_vec();
     }
 
-    /// Clear cartridge ROM
+    /// Work with the memory that the cartridge saves to.
+    fn with_save_memory<T>(&self, f: impl FnOnce(&[u8]) -> T) -> Option<T> {
+        use cartridge::SaveType;
+        match self.save_type {
+            SaveType::None => None,
+            SaveType::Eeprom => Some(f(self.eeprom.borrow().data())),
+            SaveType::Sram => Some(f(&self.sram[..SRAM_SIZE])),
+            SaveType::Flash64K | SaveType::Flash128K => Some(f(self.flash.borrow().data())),
+        }
+    }
+
+    /// Like [`Self::with_save_memory`], to change it
+    fn with_save_memory_mut<T>(&mut self, f: impl FnOnce(&mut [u8]) -> T) -> Option<T> {
+        use cartridge::SaveType;
+        match self.save_type {
+            SaveType::None => None,
+            SaveType::Eeprom => Some(f(self.eeprom.get_mut().data_mut())),
+            SaveType::Sram => Some(f(&mut self.sram[..SRAM_SIZE])),
+            SaveType::Flash64K | SaveType::Flash128K => Some(f(self.flash.get_mut().data_mut())),
+        }
+    }
+
     /// Continue from `state`, read from a save state, with the ROMs that are in
     /// this bus. Nothing changes unless the state fits the cartridge.
     fn restore(&mut self, mut state: GbaBus) -> Result<(), &'static str> {
@@ -246,6 +271,7 @@ impl GbaBus {
         Ok(())
     }
 
+    /// Clear cartridge ROM
     pub fn unload_rom(&mut self) {
         self.rom.clear();
     }
@@ -819,7 +845,14 @@ pub struct TileViewerData {
     pub bldalpha: u16,
 }
 
+/// Mount point of the save file of a cartridge with a battery
+pub const SAVE_RAM: &str = "SaveRam";
+
+/// Bytes of SRAM on a cartridge
+const SRAM_SIZE: usize = 0x8000;
+
 pub struct GbaSystem {
+    save_file: SaveFile,
     cpu: Arm7Tdmi<GbaBus>,
     ppu: ppu::Ppu,
     total_cycles: u64,
@@ -856,6 +889,7 @@ impl GbaSystem {
         let cpu = Arm7Tdmi::new(bus);
 
         Self {
+            save_file: SaveFile::default(),
             cpu,
             ppu: ppu::Ppu::new(),
             total_cycles: 0,
@@ -1279,12 +1313,20 @@ impl System for GbaSystem {
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
-        vec![MountPointInfo {
-            id: "Cartridge".to_string(),
-            name: "Cartridge Slot".to_string(),
-            extensions: vec!["gba".to_string(), "agb".to_string()],
-            required: true,
-        }]
+        vec![
+            MountPointInfo {
+                id: "Cartridge".to_string(),
+                name: "Cartridge Slot".to_string(),
+                extensions: vec!["gba".to_string(), "agb".to_string()],
+                required: true,
+            },
+            MountPointInfo {
+                id: SAVE_RAM.to_string(),
+                name: "Save RAM".to_string(),
+                extensions: vec!["sav".to_string(), "srm".to_string()],
+                required: false,
+            },
+        ]
     }
 
     fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Self::Error> {
@@ -1308,6 +1350,9 @@ impl System for GbaSystem {
                     }
                 }
 
+                self.save_file.detach();
+                self.cpu.memory.sram.fill(0xFF);
+                self.cpu.memory.eeprom = RefCell::new(eeprom::Eeprom::new());
                 self.cpu.memory.load_rom(data);
                 self.reset();
 
@@ -1341,6 +1386,13 @@ impl System for GbaSystem {
 
                 Ok(())
             }
+            SAVE_RAM => {
+                let file = &mut self.save_file;
+                self.cpu
+                    .memory
+                    .with_save_memory_mut(|ram| file.attach(ram, data))
+                    .ok_or(GbaError::NoSaveMemory)
+            }
             _ => Err(GbaError::InvalidMountPoint(mount_point_id.to_string())),
         }
     }
@@ -1349,7 +1401,12 @@ impl System for GbaSystem {
         match mount_point_id {
             "Cartridge" => {
                 self.cpu.memory.unload_rom();
+                self.save_file.detach();
                 self.header = None;
+                Ok(())
+            }
+            SAVE_RAM => {
+                self.save_file.detach();
                 Ok(())
             }
             _ => Err(GbaError::InvalidMountPoint(mount_point_id.to_string())),
@@ -1359,7 +1416,31 @@ impl System for GbaSystem {
     fn is_mounted(&self, mount_point_id: &str) -> bool {
         match mount_point_id {
             "Cartridge" => !self.cpu.memory.rom.is_empty(),
+            SAVE_RAM => self.save_file.is_attached(),
             _ => false,
+        }
+    }
+
+    fn save_ram_mount(&self) -> Option<&'static str> {
+        let memory = &self.cpu.memory;
+        let memory = (!memory.rom.is_empty()).then_some(memory)?;
+        memory.with_save_memory(|_| SAVE_RAM)
+    }
+
+    fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
+        if mount_point_id != SAVE_RAM {
+            return None;
+        }
+        let outdated = |ram: &[u8]| self.save_file.is_outdated(ram).then(|| ram.to_vec());
+        let ram = self.cpu.memory.with_save_memory(outdated)?;
+        ram.map(Cow::Owned)
+    }
+
+    fn mark_media_saved(&mut self, mount_point_id: &str) {
+        if mount_point_id == SAVE_RAM {
+            let file = &mut self.save_file;
+            let memory = &self.cpu.memory;
+            memory.with_save_memory(|ram| file.mark_saved(ram));
         }
     }
 
@@ -1375,6 +1456,54 @@ impl System for GbaSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_memory_is_saved() {
+        let machine = |library: &[u8]| {
+            let mut rom = vec![0u8; 0x400];
+            rom[0x200..0x200 + library.len()].copy_from_slice(library);
+            let mut sys = GbaSystem::new();
+            sys.mount("Cartridge", &rom).unwrap();
+            sys
+        };
+        assert!(machine(b"").save_ram_mount().is_none());
+        for library in [&b"SRAM_V113"[..], b"FLASH512_V131", b"FLASH1M_V103"] {
+            let write = |sys: &mut GbaSystem, val| {
+                let bus = &mut sys.cpu.memory;
+                if !matches!(bus.save_type, cartridge::SaveType::Sram) {
+                    // Erase the sector, then program one byte
+                    for (addr, val) in [
+                        (0x5555, 0xAA),
+                        (0x2AAA, 0x55),
+                        (0x5555, 0x80),
+                        (0x5555, 0xAA),
+                        (0x2AAA, 0x55),
+                        (0x0000, 0x30),
+                        (0x5555, 0xAA),
+                        (0x2AAA, 0x55),
+                        (0x5555, 0xA0),
+                    ] {
+                        bus.write_byte(0x0E00_0000 + addr, val);
+                    }
+                }
+                bus.write_byte(0x0E00_0123, val);
+            };
+            emu_core::state_check::check_save_file(|| machine(library), write)
+                .unwrap_or_else(|e| panic!("{}: {e}", String::from_utf8_lossy(library)));
+        }
+        let write = |sys: &mut GbaSystem, val| {
+            sys.cpu.memory.eeprom.get_mut().data_mut()[3] = val;
+        };
+        emu_core::state_check::check_save_file(|| machine(b"EEPROM_V120"), write).unwrap();
+
+        // Another game does not get what the last one had in its RAM.
+        let mut sys = machine(b"SRAM_V113");
+        sys.mount(SAVE_RAM, &[1; 0x8000]).unwrap();
+        let rom = sys.cpu.memory.rom.clone();
+        sys.mount("Cartridge", &rom).unwrap();
+        assert!(!sys.is_mounted(SAVE_RAM));
+        assert_eq!(sys.cpu.memory.sram[0], 0xFF);
+    }
 
     const KEY_A: u16 = 1 << 0;
     const KEY_START: u16 = 1 << 3;

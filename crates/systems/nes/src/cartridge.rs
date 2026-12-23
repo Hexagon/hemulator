@@ -35,6 +35,8 @@ pub struct Cartridge {
     pub db_mirroring_override: bool,
     /// Board name from ROM database (if available)
     pub board_name: Option<String>,
+    /// A battery keeps the RAM at $6000-$7FFF
+    pub has_battery: bool,
 }
 
 impl Cartridge {
@@ -313,6 +315,7 @@ impl Cartridge {
             db_mapper_override,
             db_mirroring_override,
             board_name,
+            has_battery: header[6] & 0x02 != 0,
         })
     }
 
@@ -347,6 +350,7 @@ impl Cartridge {
             db_mapper_override: false,
             db_mirroring_override: false,
             board_name: None,
+            has_battery: false,
         }
     }
 }

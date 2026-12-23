@@ -167,6 +167,16 @@ pub trait EnhancementChip {
         // Default: do nothing
     }
 
+    /// RAM on the board that only the chip reaches, which a battery may keep.
+    /// The cartridge has it otherwise.
+    fn board_ram(&self) -> Option<&[u8]> {
+        None
+    }
+
+    fn board_ram_mut(&mut self) -> Option<&mut [u8]> {
+        None
+    }
+
     /// Whether the chip itself decodes this SNES address.
     ///
     /// Chips that own their memory map return true for every address they

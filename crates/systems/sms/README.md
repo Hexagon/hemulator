@@ -271,6 +271,7 @@ Current test coverage:
 - ✅ Memory bus: RAM/ROM access, banking (3 tests)
 - ✅ System: creation, reset, ROM loading, frame stepping, interrupts (10 tests)
 - ✅ BIOS: mounting/unmounting, enable/disable, memory reads (5 tests)
+- ✅ Cartridge RAM: kept as the `SaveRam` mount point, cleared for a new cartridge
 - ✅ Save states: CPU, VDP, PSG, memory, exact continuation
 - ✅ Timing: PAL/NTSC detection, frame cycle calculations (3 tests)
 - ✅ Total: 50 tests passing

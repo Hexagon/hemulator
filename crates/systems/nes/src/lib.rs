@@ -105,11 +105,13 @@ use bus::NesBus;
 use cpu::NesCpu;
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::media::SaveFile;
 #[cfg(feature = "opengl")]
 use emu_core::renderer::Renderer;
 use emu_core::{apu::TimingMode, types::Frame, MountPointInfo, System};
 use ppu::Ppu;
 use ppu_renderer::{NesPpuRenderer, SoftwareNesPpuRenderer};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -247,6 +249,9 @@ pub struct RuntimeStats {
     pub pc_hotspots: [PcHotspot; 3],
 }
 
+/// Mount point of the save file of a cartridge with a battery
+pub const SAVE_RAM: &str = "SaveRam";
+
 /// NES system implementation.
 ///
 /// Combines the 6502 CPU, PPU, APU, and cartridge mappers into a complete
@@ -254,6 +259,9 @@ pub struct RuntimeStats {
 /// with the frontend.
 #[derive(Debug)]
 pub struct NesSystem {
+    /// The cartridge has a battery that keeps its RAM
+    has_battery: bool,
+    save_file: SaveFile,
     cpu: NesCpu,
     timing: TimingMode,
     cartridge_loaded: bool,
@@ -480,6 +488,8 @@ impl Default for NesSystem {
         let bus = NesBus::new(ppu);
         cpu.set_bus(bus);
         Self {
+            has_battery: false,
+            save_file: SaveFile::default(),
             cpu,
             timing: TimingMode::Ntsc,
             cartridge_loaded: false,
@@ -559,10 +569,18 @@ impl NesSystem {
         let mut nb = NesBus::new(ppu);
         // Set APU timing to match cartridge
         nb.apu.borrow_mut().set_timing(cart.timing);
+        self.has_battery = cart.has_battery;
+        self.save_file.detach();
         nb.install_cart(cart);
         self.cpu.set_bus(nb);
         self.cartridge_loaded = true;
         Ok(())
+    }
+
+    /// RAM that the battery of the cartridge keeps
+    fn save_ram(&self) -> Option<&[u8]> {
+        let bus = self.cpu.bus().filter(|_| self.has_battery)?;
+        Some(&bus.wram)
     }
 
     /// Load a ROM from byte data
@@ -588,6 +606,8 @@ pub enum NesError {
     InvalidRom,
     #[error("Unsupported mapper: {0}")]
     UnsupportedMapper(u8),
+    #[error("The cartridge has no battery")]
+    NoBattery,
     #[error("Invalid mount point: {0}")]
     InvalidMountPoint(String),
     #[error("ROM too small: expected at least {expected} bytes, got {actual}")]
@@ -948,15 +968,29 @@ impl System for NesSystem {
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
-        vec![MountPointInfo {
-            id: "Cartridge".to_string(),
-            name: "Cartridge Slot".to_string(),
-            extensions: vec!["nes".to_string(), "unf".to_string()],
-            required: true,
-        }]
+        vec![
+            MountPointInfo {
+                id: "Cartridge".to_string(),
+                name: "Cartridge Slot".to_string(),
+                extensions: vec!["nes".to_string(), "unf".to_string()],
+                required: true,
+            },
+            MountPointInfo {
+                id: SAVE_RAM.to_string(),
+                name: "Save RAM".to_string(),
+                extensions: vec!["sav".to_string(), "srm".to_string()],
+                required: false,
+            },
+        ]
     }
 
     fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Self::Error> {
+        if mount_point_id == SAVE_RAM {
+            let bus = self.cpu.bus_mut().filter(|_| self.has_battery);
+            let bus = bus.ok_or(NesError::NoBattery)?;
+            self.save_file.attach(&mut bus.wram, data);
+            return Ok(());
+        }
         if mount_point_id != "Cartridge" {
             return Err(NesError::InvalidMountPoint(mount_point_id.to_string()));
         }
@@ -964,6 +998,10 @@ impl System for NesSystem {
     }
 
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
+        if mount_point_id == SAVE_RAM {
+            self.save_file.detach();
+            return Ok(());
+        }
         if mount_point_id != "Cartridge" {
             return Err(NesError::InvalidMountPoint(mount_point_id.to_string()));
         }
@@ -973,7 +1011,30 @@ impl System for NesSystem {
     }
 
     fn is_mounted(&self, mount_point_id: &str) -> bool {
-        mount_point_id == "Cartridge" && self.cartridge_loaded
+        match mount_point_id {
+            "Cartridge" => self.cartridge_loaded,
+            SAVE_RAM => self.save_file.is_attached(),
+            _ => false,
+        }
+    }
+
+    fn save_ram_mount(&self) -> Option<&'static str> {
+        self.save_ram().map(|_| SAVE_RAM)
+    }
+
+    fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
+        let ram = self.save_ram().filter(|_| mount_point_id == SAVE_RAM)?;
+        self.save_file
+            .is_outdated(ram)
+            .then_some(Cow::Borrowed(ram))
+    }
+
+    fn mark_media_saved(&mut self, mount_point_id: &str) {
+        if mount_point_id == SAVE_RAM {
+            if let Some(ram) = self.save_ram().map(<[u8]>::to_vec) {
+                self.save_file.mark_saved(&ram);
+            }
+        }
     }
 
     fn debugger(&self) -> Option<&dyn emu_core::debug::Debugger> {
@@ -988,6 +1049,32 @@ impl System for NesSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battery_ram_is_saved() {
+        let machine = |mapper: u8, flags: u8| {
+            let mut rom = vec![0u8; 16 + 0x8000 + 0x2000];
+            rom[..7].copy_from_slice(&[b'N', b'E', b'S', 0x1A, 2, 1, (mapper << 4) | flags]);
+            let mut sys = NesSystem::default();
+            sys.mount("Cartridge", &rom).unwrap();
+            sys
+        };
+        assert!(machine(1, 0).save_ram_mount().is_none());
+        assert!(machine(1, 0).mount(SAVE_RAM, &[]).is_err());
+        let write = |sys: &mut NesSystem, val| sys.cpu.bus_mut().unwrap().write(0x6123, val);
+        // NROM, MMC1 and MMC4
+        for mapper in [0, 1, 10] {
+            emu_core::state_check::check_save_file(|| machine(mapper, 2), write).unwrap();
+            let mut sys = machine(mapper, 2);
+            sys.load_state(&sys.save_state()).unwrap();
+            write(&mut sys, 7);
+            assert_eq!(sys.cpu.bus().unwrap().read(0x6123), 7);
+        }
+        // Without RAM the bus is open
+        let mut sys = machine(0, 0);
+        write(&mut sys, 7);
+        assert_ne!(sys.cpu.bus().unwrap().read(0x6123), 7);
+    }
     use emu_core::System;
 
     #[test]
@@ -995,7 +1082,9 @@ mod tests {
         let sys = NesSystem::default();
         let mount_points = sys.mount_points();
 
-        assert_eq!(mount_points.len(), 1);
+        assert_eq!(mount_points.len(), 2);
+        assert_eq!(mount_points[1].id, SAVE_RAM);
+        assert!(!mount_points[1].required);
         assert_eq!(mount_points[0].id, "Cartridge");
         assert_eq!(mount_points[0].name, "Cartridge Slot");
         assert!(mount_points[0].required);

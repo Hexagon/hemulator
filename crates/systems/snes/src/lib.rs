@@ -36,6 +36,8 @@ mod save_state;
 
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::media::SaveFile;
+use std::borrow::Cow;
 
 /// SNES controller button constants
 pub mod controller {
@@ -70,6 +72,8 @@ pub enum SnesError {
     NoCartridge,
     #[error("Invalid mount point: {0}")]
     InvalidMountPoint(String),
+    #[error("The cartridge has no battery")]
+    NoBattery,
 }
 
 /// Debug information for SNES system
@@ -143,8 +147,12 @@ pub struct CartridgeInfo {
     pub chip_type: String,
 }
 
+/// Mount point of the save file of a cartridge with a battery
+pub const SAVE_RAM: &str = "SaveRam";
+
 /// SNES system implementation
 pub struct SnesSystem {
+    save_file: SaveFile,
     cpu: SnesCpu,
     current_cycles: u32,
     /// Total CPU cycles executed since reset
@@ -206,6 +214,7 @@ impl SnesSystem {
         // Games require the SPC700 to be running to pass the boot handshake
         bus.enable_spc700();
         Self {
+            save_file: SaveFile::default(),
             cpu: SnesCpu::new(bus),
             current_cycles: 0,
             total_cycles: 0,
@@ -741,15 +750,30 @@ impl System for SnesSystem {
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
-        vec![MountPointInfo {
-            id: "Cartridge".to_string(),
-            name: "Cartridge Slot".to_string(),
-            extensions: vec!["smc".to_string(), "sfc".to_string()],
-            required: true,
-        }]
+        vec![
+            MountPointInfo {
+                id: "Cartridge".to_string(),
+                name: "Cartridge Slot".to_string(),
+                extensions: vec!["smc".to_string(), "sfc".to_string()],
+                required: true,
+            },
+            MountPointInfo {
+                id: SAVE_RAM.to_string(),
+                name: "Save RAM".to_string(),
+                extensions: vec!["sav".to_string(), "srm".to_string()],
+                required: false,
+            },
+        ]
     }
 
     fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Self::Error> {
+        if mount_point_id == SAVE_RAM {
+            let file = &mut self.save_file;
+            let cartridge = self.cpu.bus_mut().cartridge_mut();
+            return cartridge
+                .and_then(|c| c.with_save_ram_mut(|ram| file.attach(ram, data)))
+                .ok_or(SnesError::NoBattery);
+        }
         if mount_point_id != "Cartridge" {
             log(LogCategory::Bus, LogLevel::Warn, || {
                 format!("SNES: Invalid mount point: {}", mount_point_id)
@@ -763,6 +787,7 @@ impl System for SnesSystem {
 
         // Load the cartridge first
         self.cpu.bus_mut().load_cartridge(data)?;
+        self.save_file.detach();
 
         // Calculate CRC32 checksum
         let crc32 = crc32fast::hash(data);
@@ -785,6 +810,10 @@ impl System for SnesSystem {
     }
 
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
+        if mount_point_id == SAVE_RAM {
+            self.save_file.detach();
+            return Ok(());
+        }
         if mount_point_id != "Cartridge" {
             log(LogCategory::Bus, LogLevel::Warn, || {
                 format!("SNES: Invalid mount point for unmount: {}", mount_point_id)
@@ -796,12 +825,38 @@ impl System for SnesSystem {
             "SNES: Unmounting cartridge".to_string()
         });
         self.cpu.bus_mut().unload_cartridge();
+        self.save_file.detach();
         self.cartridge_info = None;
         Ok(())
     }
 
     fn is_mounted(&self, mount_point_id: &str) -> bool {
-        mount_point_id == "Cartridge" && self.cpu.bus().has_cartridge()
+        match mount_point_id {
+            "Cartridge" => self.cpu.bus().has_cartridge(),
+            SAVE_RAM => self.save_file.is_attached(),
+            _ => false,
+        }
+    }
+
+    fn save_ram_mount(&self) -> Option<&'static str> {
+        self.cpu.bus().cartridge()?.with_save_ram(|_| SAVE_RAM)
+    }
+
+    fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
+        if mount_point_id != SAVE_RAM {
+            return None;
+        }
+        let outdated = |ram: &[u8]| self.save_file.is_outdated(ram).then(|| ram.to_vec());
+        let ram = self.cpu.bus().cartridge()?.with_save_ram(outdated)?;
+        ram.map(Cow::Owned)
+    }
+
+    fn mark_media_saved(&mut self, mount_point_id: &str) {
+        let file = &mut self.save_file;
+        let cartridge = self.cpu.bus().cartridge();
+        if let Some(cartridge) = cartridge.filter(|_| mount_point_id == SAVE_RAM) {
+            cartridge.with_save_ram(|ram| file.mark_saved(ram));
+        }
     }
 
     fn debugger(&self) -> Option<&dyn emu_core::debug::Debugger> {
@@ -818,6 +873,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn battery_ram_is_saved() {
+        use emu_core::cpu_65c816::Memory65c816;
+        let machine = |rom_type: u8, map_mode: u8| {
+            let mut rom = vec![0u8; 0x8000];
+            rom[0x7FD5..0x7FD9].copy_from_slice(&[map_mode, rom_type, 5, 3]);
+            let mut sys = SnesSystem::new();
+            sys.mount("Cartridge", &rom).unwrap();
+            sys
+        };
+        // ROM and RAM only
+        assert!(machine(0x01, 0x20).save_ram_mount().is_none());
+        assert!(machine(0x01, 0x20).mount(SAVE_RAM, &[]).is_err());
+        // RAM on the cartridge, and on the board of the Super FX
+        for rom_type in [0x02, 0x15] {
+            let write = |sys: &mut SnesSystem, val| sys.cpu.bus_mut().write(0x70_0012, val);
+            let new = || machine(rom_type, 0x20);
+            emu_core::state_check::check_save_file(new, write)
+                .unwrap_or_else(|e| panic!("{rom_type:02X}: {e}"));
+        }
+        // The SA-1 has more RAM than the header says is on the cartridge.
+        let mut sa1 = machine(0x35, 0x23);
+        sa1.mount(SAVE_RAM, &[7; 0x2000]).unwrap();
+        let cartridge = sa1.cpu.bus().cartridge().unwrap();
+        assert_eq!(
+            cartridge.with_save_ram(<[u8]>::to_vec),
+            Some(vec![7; 0x2000])
+        );
+    }
+
+    #[test]
     fn test_system_creation() {
         let sys = SnesSystem::new();
         assert!(!sys.is_mounted("Cartridge"));
@@ -827,8 +912,10 @@ mod tests {
     fn test_mount_points() {
         let sys = SnesSystem::new();
         let mounts = sys.mount_points();
-        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts.len(), 2);
         assert_eq!(mounts[0].id, "Cartridge");
+        assert_eq!(mounts[1].id, SAVE_RAM);
+        assert!(!mounts[1].required);
     }
 
     #[test]

@@ -27,6 +27,8 @@ pub struct Cartridge {
     rom: Vec<u8>,
     /// RAM (if present)
     ram: Vec<u8>,
+    /// A battery keeps the RAM
+    has_battery: bool,
     /// Header offset (512 bytes if SMC header present)
     header_offset: usize,
     /// Mapping mode (LoROM or HiROM)
@@ -126,6 +128,11 @@ impl Cartridge {
             0
         };
 
+        // ROM type: the low digit tells what is on the board besides the ROM
+        let has_battery = rom_data
+            .get(header_base + 0x16)
+            .is_some_and(|rom_type| matches!(rom_type & 0x0F, 0x2 | 0x5 | 0x6 | 0x9 | 0xA));
+
         log(LogCategory::Bus, LogLevel::Info, || {
             format!(
                 "SNES Cartridge: Loaded ROM - Size: {} KB, SRAM: {} KB, SMC Header: {}, Mapping: {:?}, Chip: {}",
@@ -140,11 +147,46 @@ impl Cartridge {
         Ok(Self {
             rom: rom_data.to_vec(),
             ram: vec![0; sram_size],
+            has_battery,
             header_offset,
             mapping_mode,
             chip_type,
             chip,
         })
+    }
+
+    /// Work with the RAM that the battery keeps. `None` without such RAM.
+    pub fn with_save_ram<T>(&self, f: impl FnOnce(&[u8]) -> T) -> Option<T> {
+        if !self.has_battery {
+            return None;
+        }
+        let chip = self.chip.as_ref().map(|chip| chip.borrow());
+        let ram = match chip.as_ref().and_then(|chip| chip.board_ram()) {
+            Some(ram) => &ram[..self.board_save_size(ram.len())],
+            None => &self.ram,
+        };
+        (!ram.is_empty()).then(|| f(ram))
+    }
+
+    /// Like [`Self::with_save_ram`], to change it
+    pub fn with_save_ram_mut<T>(&mut self, f: impl FnOnce(&mut [u8]) -> T) -> Option<T> {
+        self.with_save_ram(|_| ())?;
+        let mut chip = self.chip.as_ref().map(|chip| chip.borrow_mut());
+        if let Some(ram) = chip.as_mut().and_then(|chip| chip.board_ram_mut()) {
+            let size = self.board_save_size(ram.len());
+            return Some(f(&mut ram[..size]));
+        }
+        drop(chip);
+        Some(f(&mut self.ram))
+    }
+
+    /// Bytes of the RAM on a chip's board that are in the save file: the size
+    /// in the ROM header, if it has one
+    fn board_save_size(&self, board_ram: usize) -> usize {
+        match self.ram.len() {
+            0 => board_ram,
+            size => size.min(board_ram),
+        }
     }
 
     /// Detect mapping mode by checking ROM headers

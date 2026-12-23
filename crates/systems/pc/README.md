@@ -22,7 +22,7 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 - ✅ **Keyboard** - Host keys by physical position as MF-II set-1 scan codes (all 102/105 keys incl. ISO `<>`, keypad, cursor block, F11/F12, Pause/Break, Japanese keys) through the 8042
 - ✅ **INT 09h / INT 16h** - AT BIOS keyboard handler (shift/lock state in the BDA, Alt+keypad codes, Ctrl+Break, Print Screen, Ctrl+Alt+Del) and INT 16h 00h-03h, 05h, 09h, 0Ah, 10h-12h. National layouts work through the guest's KEYB (verified: FreeDOS KEYB SV gives the same result as QEMU/SeaBIOS)
 - ✅ **Mount System** - Multi-slot disk image mounting with validation and GUI integration
-- ✅ **Persistent Disk State** - Guest writes are tracked per drive and written back to the image file on eject, when another image is mounted, when switching system/project and on exit
+- ✅ **Persistent Disk State** - Guest writes are tracked per drive and written back to the image file every 2 seconds, on eject, when another image is mounted, when switching system/project and on exit
 - ✅ **Disk Creation** - Ready-to-use images from the GUI (View → Mount Points → **New...**) or `--create-blank-disk`: hard disks 8 MB-2 GB with MBR and an active FAT16 partition, FAT12 floppies
 - ✅ **Machine Configuration** - View → Machine changes CPU model and memory size (**Apply and restart**, inserted media stays)
 - ✅ **Diskette change line** - INT 13h AH=15h/16h report disk swaps so DOS rereads the FAT

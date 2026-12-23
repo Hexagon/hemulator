@@ -464,6 +464,14 @@ impl SnesBus {
         self.cartridge = None;
     }
 
+    pub fn cartridge(&self) -> Option<&Cartridge> {
+        self.cartridge.as_ref()
+    }
+
+    pub fn cartridge_mut(&mut self) -> Option<&mut Cartridge> {
+        self.cartridge.as_mut()
+    }
+
     pub fn has_cartridge(&self) -> bool {
         self.cartridge.is_some()
     }

@@ -669,6 +669,14 @@ impl Sa1 {
 }
 
 impl EnhancementChip for Sa1 {
+    fn board_ram(&self) -> Option<&[u8]> {
+        Some(&self.bw_ram)
+    }
+
+    fn board_ram_mut(&mut self) -> Option<&mut [u8]> {
+        Some(&mut self.bw_ram)
+    }
+
     fn read(&mut self, addr: u32) -> u8 {
         let bank = (addr >> 16) as u8;
         let offset = (addr & 0xFFFF) as u16;

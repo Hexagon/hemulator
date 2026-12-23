@@ -13,6 +13,7 @@ use emu_core::tms9918a::{Tms9918a, LINES_PER_FRAME, LINES_PER_FRAME_PAL};
 use emu_core::types::Frame;
 use emu_core::{MountPointInfo, System};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 use thiserror::Error;
@@ -369,9 +370,9 @@ impl System for Sg1000System {
         Ok(())
     }
 
-    fn modified_media(&self, mount_point_id: &str) -> Option<&[u8]> {
+    fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
         match mount_point_id {
-            "Tape" => self.cpu.memory.recorder.modified(),
+            "Tape" => self.cpu.memory.recorder.modified().map(Cow::Borrowed),
             _ => None,
         }
     }

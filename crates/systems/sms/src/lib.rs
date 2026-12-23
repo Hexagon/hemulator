@@ -19,4 +19,4 @@ mod psg;
 mod system;
 mod vdp;
 
-pub use system::SmsSystem;
+pub use system::{SmsSystem, SAVE_RAM};

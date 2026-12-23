@@ -333,6 +333,14 @@ const CPU_ROM_VECTORS: [u8; 16] = [
 ];
 
 impl EnhancementChip for SuperFx {
+    fn board_ram(&self) -> Option<&[u8]> {
+        Some(&self.ram)
+    }
+
+    fn board_ram_mut(&mut self) -> Option<&mut [u8]> {
+        Some(&mut self.ram)
+    }
+
     fn read(&mut self, addr: u32) -> u8 {
         let running = self.regs.flag(sfr::G);
         match self.decode(addr) {

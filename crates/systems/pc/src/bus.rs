@@ -20,6 +20,7 @@ use emu_core::dma_8237::{Dma8237, DmaTransfer};
 use emu_core::fdc_82077::{Fdc82077, FdcHost, FloppyGeometry};
 use emu_core::kbc_8042::Kbc8042;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::media::MediaChanges;
 use emu_core::pic_8259::DualPic8259;
 use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
 use emu_core::serial_mouse::SerialMouseModel;
@@ -63,7 +64,7 @@ pub struct PcBus {
     /// (set on insert/eject, cleared once AH=16h has reported it)
     floppy_changed: [bool; 2],
     /// Media written since mount/last save: [A:, B:, C:]
-    media_dirty: [bool; 3],
+    media_changes: [MediaChanges; 3],
     /// Hard drive image
     hard_drive: Option<Vec<u8>>,
     /// CD-ROM drive image (ISO 9660)
@@ -251,7 +252,7 @@ impl PcBus {
             floppy_a: None,
             floppy_b: None,
             floppy_changed: [false; 2],
-            media_dirty: [false; 3],
+            media_changes: Default::default(),
             hard_drive: None,
             cdrom: None,
             disk_controller: DiskController::new(),
@@ -714,14 +715,13 @@ impl PcBus {
         other.floppy_b = self.floppy_b.take();
         other.hard_drive = self.hard_drive.take();
         other.cdrom = self.cdrom.take();
-        other.media_dirty = std::mem::take(&mut self.media_dirty);
+        other.media_changes = std::mem::take(&mut self.media_changes);
         other.boot_priority = self.boot_priority;
         for drive in 0..2u8 {
             if other.disk_image(drive).is_some() {
                 other.fdc.media_changed(drive);
             }
         }
-        self.media_dirty = [false; 3];
     }
 
     /// Mount floppy A disk image
@@ -729,7 +729,7 @@ impl PcBus {
         self.floppy_a = Some(data);
         self.fdc.media_changed(0);
         self.floppy_changed[0] = true;
-        self.media_dirty[0] = false;
+        self.media_changes[0].clear();
     }
 
     /// Unmount floppy A
@@ -737,7 +737,7 @@ impl PcBus {
         self.floppy_a = None;
         self.fdc.media_changed(0);
         self.floppy_changed[0] = true;
-        self.media_dirty[0] = false;
+        self.media_changes[0].clear();
     }
 
     /// Get reference to floppy A
@@ -750,7 +750,7 @@ impl PcBus {
         self.floppy_b = Some(data);
         self.fdc.media_changed(1);
         self.floppy_changed[1] = true;
-        self.media_dirty[1] = false;
+        self.media_changes[1].clear();
     }
 
     /// Unmount floppy B
@@ -758,7 +758,7 @@ impl PcBus {
         self.floppy_b = None;
         self.fdc.media_changed(1);
         self.floppy_changed[1] = true;
-        self.media_dirty[1] = false;
+        self.media_changes[1].clear();
     }
 
     /// Get reference to floppy B
@@ -769,13 +769,13 @@ impl PcBus {
     /// Mount hard drive image
     pub fn mount_hard_drive(&mut self, data: Vec<u8>) {
         self.hard_drive = Some(data);
-        self.media_dirty[2] = false;
+        self.media_changes[2].clear();
     }
 
     /// Unmount hard drive
     pub fn unmount_hard_drive(&mut self) {
         self.hard_drive = None;
-        self.media_dirty[2] = false;
+        self.media_changes[2].clear();
     }
 
     /// Get reference to hard drive
@@ -817,21 +817,21 @@ impl PcBus {
     /// Get mutable reference to hard drive (for write operations)
     #[allow(dead_code)]
     pub fn hard_drive_mut(&mut self) -> Option<&mut Vec<u8>> {
-        self.mark_media_dirty(0x80);
+        self.mark_media_changed(0x80, None);
         self.hard_drive.as_mut()
     }
 
     /// Get mutable reference to floppy A (for write operations)
     #[allow(dead_code)]
     pub fn floppy_a_mut(&mut self) -> Option<&mut Vec<u8>> {
-        self.mark_media_dirty(0x00);
+        self.mark_media_changed(0x00, None);
         self.floppy_a.as_mut()
     }
 
     /// Get mutable reference to floppy B (for write operations)
     #[allow(dead_code)]
     pub fn floppy_b_mut(&mut self) -> Option<&mut Vec<u8>> {
-        self.mark_media_dirty(0x01);
+        self.mark_media_changed(0x01, None);
         self.floppy_b.as_mut()
     }
 
@@ -857,7 +857,7 @@ impl PcBus {
     }
 
     /// Check if a floppy drive has a disk mounted
-    /// Dirty-flag slot for a BIOS drive number (0 = A:, 1 = B:, 0x80 = C:)
+    /// Slot in `media_changes` for a BIOS drive number (0 = A:, 1 = B:, 0x80 = C:)
     fn media_slot(drive: u8) -> Option<usize> {
         match drive {
             0x00 => Some(0),
@@ -867,26 +867,34 @@ impl PcBus {
         }
     }
 
-    fn mark_media_dirty(&mut self, drive: u8) {
+    /// Bytes of the disk in `drive` were written; without a range any of them.
+    fn mark_media_changed(&mut self, drive: u8, written: Option<std::ops::Range<usize>>) {
         if let Some(i) = Self::media_slot(drive) {
-            self.media_dirty[i] = true;
+            match written {
+                Some(range) => self.media_changes[i].mark(range),
+                None => self.media_changes[i].mark_all(),
+            }
         }
     }
 
     /// Image for a BIOS drive number if it has been written since mount/last save
     pub fn modified_disk_image(&self, drive: u8) -> Option<&[u8]> {
         let i = Self::media_slot(drive)?;
-        if self.media_dirty[i] {
-            self.disk_image(drive)
-        } else {
-            None
-        }
+        self.disk_image(drive)
+            .filter(|_| !self.media_changes[i].is_empty())
+    }
+
+    /// Parts of a BIOS drive's image written since mount or the last save
+    pub fn modified_disk_ranges(&self, drive: u8) -> Option<Vec<std::ops::Range<usize>>> {
+        let i = Self::media_slot(drive)?;
+        let image = self.disk_image(drive)?;
+        Some(self.media_changes[i].ranges(image.len()))
     }
 
     /// Mark a BIOS drive's image as saved
     pub fn mark_disk_saved(&mut self, drive: u8) {
         if let Some(i) = Self::media_slot(drive) {
-            self.media_dirty[i] = false;
+            self.media_changes[i].clear();
         }
     }
 
@@ -973,7 +981,8 @@ impl PcBus {
             .disk_controller
             .write_sectors(request, buffer, disk_mut);
         if status == 0 {
-            self.mark_media_dirty(request.drive);
+            let written = self.disk_controller.last_write();
+            self.mark_media_changed(request.drive, Some(written));
         }
         status
     }
@@ -1036,7 +1045,8 @@ impl PcBus {
             .disk_controller
             .write_sectors_lba(lba, count, buffer, disk_mut);
         if status == 0 {
-            self.mark_media_dirty(drive);
+            let written = self.disk_controller.last_write();
+            self.mark_media_changed(drive, Some(written));
         }
         status
     }
@@ -1682,7 +1692,7 @@ impl FdcHost for PcBus {
         };
         let img = self.floppy_image(drive).unwrap();
         img[off..off + 512].copy_from_slice(data);
-        self.mark_media_dirty(drive);
+        self.mark_media_changed(drive, Some(off..off + 512));
         true
     }
 

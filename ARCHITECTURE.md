@@ -331,6 +331,8 @@ For implementation examples, see:
   - `step_frame()`: Execute one frame of emulation
   - `reset()`: Reset system to initial state
   - Mount/unmount media (cartridges, disks)
+  - `modified_media()` / `modified_ranges()` / `mark_media_saved()`: what the guest has changed on a medium. The frontend asks every 2 seconds and writes the file, so a system only tracks changes (`emu_core::media`)
+  - `save_ram_mount()`: the mount point for the RAM that a battery keeps, if the inserted cartridge can save. The frontend gives it `saves/<rom hash>/saveram.srm`
   - Save state serialization
 
 - **`Cpu` trait**: Generic CPU interface

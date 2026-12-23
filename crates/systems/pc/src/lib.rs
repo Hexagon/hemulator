@@ -41,6 +41,7 @@ use emu_core::{
     MountPointInfo, System,
 };
 use serde_json::Value;
+use std::borrow::Cow;
 use thiserror::Error;
 pub use video_adapter::VideoAdapter;
 pub use video_adapter_software::SoftwareCgaAdapter;
@@ -1064,10 +1065,17 @@ impl System for PcSystem {
         }
     }
 
-    fn modified_media(&self, mount_point_id: &str) -> Option<&[u8]> {
+    fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
         self.cpu
             .bus()
             .modified_disk_image(Self::writable_drive(mount_point_id)?)
+            .map(Cow::Borrowed)
+    }
+
+    fn modified_ranges(&self, mount_point_id: &str) -> Option<Vec<std::ops::Range<usize>>> {
+        self.cpu
+            .bus()
+            .modified_disk_ranges(Self::writable_drive(mount_point_id)?)
     }
 
     fn mark_media_saved(&mut self, mount_point_id: &str) {
@@ -1117,6 +1125,7 @@ impl System for PcSystem {
             "FloppyA" => self.cpu.bus().floppy_a().is_some(),
             "FloppyB" => self.cpu.bus().floppy_b().is_some(),
             "HardDrive" => self.cpu.bus().hard_drive().is_some(),
+            "CDROM" => self.cpu.bus().has_cdrom(),
             _ => false,
         }
     }
@@ -3366,7 +3375,7 @@ mod freedos_regression {
         for _ in 0..200 {
             let _ = sys.step_frame();
         }
-        let floppy = sys.modified_media("FloppyA").map(<[u8]>::to_vec);
+        let floppy = sys.modified_media("FloppyA").map(Cow::into_owned);
         assert!(floppy.is_some());
 
         sys.reconfigure(CpuModel::Intel80386, 8192);
@@ -3374,7 +3383,7 @@ mod freedos_regression {
         assert_eq!(sys.memory_kb(), 8192);
         assert_eq!(sys.boot_priority(), BootPriority::HardDriveFirst);
         assert_eq!(sys.cpu.bus().hard_drive(), Some(&hd[..]));
-        assert_eq!(sys.modified_media("FloppyA").map(<[u8]>::to_vec), floppy);
+        assert_eq!(sys.modified_media("FloppyA").map(Cow::into_owned), floppy);
         assert!(sys.modified_media("HardDrive").is_none());
     }
 

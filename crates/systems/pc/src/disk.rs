@@ -115,12 +115,22 @@ pub struct DiskRequest {
 pub struct DiskController {
     /// Last operation status
     status: u8,
+    /// Bytes of the image that the last successful write changed
+    last_write: std::ops::Range<usize>,
 }
 
 impl DiskController {
     /// Create a new disk controller
     pub fn new() -> Self {
-        Self { status: 0 }
+        Self {
+            status: 0,
+            last_write: 0..0,
+        }
+    }
+
+    /// Bytes of the image that the last successful write changed
+    pub fn last_write(&self) -> std::ops::Range<usize> {
+        self.last_write.clone()
     }
 
     /// Reset disk controller
@@ -346,6 +356,7 @@ impl DiskController {
         // Copy data from buffer to disk image
         let bytes_to_copy = (request.count as usize * sector_size as usize).min(buffer.len());
         disk_image[offset..offset + bytes_to_copy].copy_from_slice(&buffer[..bytes_to_copy]);
+        self.last_write = offset..offset + bytes_to_copy;
 
         self.status = 0x00; // Success
         self.status
@@ -420,6 +431,7 @@ impl DiskController {
         // Copy data from buffer to disk image
         let bytes_to_copy = (count as usize * sector_size as usize).min(buffer.len());
         disk_image[offset..offset + bytes_to_copy].copy_from_slice(&buffer[..bytes_to_copy]);
+        self.last_write = offset..offset + bytes_to_copy;
 
         self.status = 0x00; // Success
         self.status

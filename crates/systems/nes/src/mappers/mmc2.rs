@@ -392,6 +392,7 @@ mod tests {
             db_mapper_override: false,
             db_mirroring_override: false,
             board_name: None,
+            has_battery: false,
         };
 
         let mut ppu = Ppu::new(vec![], Mirroring::Vertical, TimingMode::Ntsc);

@@ -120,6 +120,10 @@ impl Eeprom {
         &self.data
     }
 
+    pub fn data_mut(&mut self) -> &mut [u8] {
+        &mut self.data
+    }
+
     /// Restore EEPROM data from save state
     pub fn set_data(&mut self, data: &[u8]) {
         let len = data.len().min(self.data.len());

@@ -70,6 +70,47 @@ fn difference(a: &Value, b: &Value, path: String) -> Option<String> {
     }
 }
 
+/// Check the save file of a cartridge with a battery ([`System::save_ram_mount`]).
+///
+/// `new` makes a machine with the game inserted, and `write` lets the game save
+/// the given byte.
+pub fn check_save_file<S: System>(
+    new: impl Fn() -> S,
+    write: impl Fn(&mut S, u8),
+) -> Result<(), String> {
+    let id = new().save_ram_mount().ok_or("the game cannot save")?;
+    let expect = |ok: bool, what: &str| ok.then_some(()).ok_or_else(|| what.to_string());
+
+    let mut first = new();
+    expect(
+        !first.is_mounted(id),
+        "a file is there before it is mounted",
+    )?;
+    first.mount(id, &[]).map_err(|e| e.to_string())?;
+    expect(first.is_mounted(id), "the file is not mounted")?;
+    expect(first.modified_media(id).is_none(), "changed before a write")?;
+    write(&mut first, 0x5A);
+    let save = first.modified_media(id).ok_or("the write is not seen")?;
+    let save = save.into_owned();
+    expect(save.contains(&0x5A), "the write is not in the file")?;
+    first.mark_media_saved(id);
+    expect(first.modified_media(id).is_none(), "changed after saving")?;
+
+    let mut second = new();
+    second.mount(id, &save).map_err(|e| e.to_string())?;
+    expect(second.modified_media(id).is_none(), "changed by loading")?;
+    write(&mut second, 0x5A);
+    expect(
+        second.modified_media(id).is_none(),
+        "the saved byte was not loaded",
+    )?;
+    write(&mut second, 0xA5);
+    expect(
+        second.modified_media(id).is_some(),
+        "a new write is not seen",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

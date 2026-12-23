@@ -28,6 +28,7 @@ emu_c64 = { path = "../../systems/c64" }
 rodio = "0.23"
 log = "0.4"
 serde = { version = "1.0", features = ["derive"] }
+thiserror = "1.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
 png = "0.18"
 serde_json = "1.0"

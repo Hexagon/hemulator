@@ -41,6 +41,7 @@ use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::{types::Frame, MountPointInfo, System};
 use serde::Deserialize;
 use serde_json::Value;
+use std::borrow::Cow;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -646,10 +647,17 @@ impl System for N64System {
         }
     }
 
-    fn modified_media(&self, mount_point_id: &str) -> Option<&[u8]> {
+    fn save_ram_mount(&self) -> Option<&'static str> {
+        self.can_save().then_some(SAVE_RAM)
+    }
+
+    fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
         if mount_point_id == SAVE_RAM {
             let bus = self.cpu.bus();
-            return bus.save_data().filter(|_| bus.save_data_dirty());
+            return bus
+                .save_data()
+                .filter(|_| bus.save_data_dirty())
+                .map(Cow::Borrowed);
         }
         if mount_point_id != CONTROLLER_PAK1_MOUNT {
             return None;
@@ -659,7 +667,7 @@ impl System for N64System {
             .pif()
             .controller_pak(0)
             .filter(|p| p.is_dirty())
-            .map(|p| p.image())
+            .map(|p| Cow::Borrowed(p.image()))
     }
 
     fn mark_media_saved(&mut self, mount_point_id: &str) {

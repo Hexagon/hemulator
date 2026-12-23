@@ -10,6 +10,7 @@ pub mod input;
 pub mod input_mapper;
 pub mod rom_detect;
 pub mod settings;
+pub mod storage;
 pub mod system_adapter;
 pub mod video_processor;
 pub mod window_backend;

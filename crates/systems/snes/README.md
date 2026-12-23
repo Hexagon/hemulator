@@ -41,7 +41,7 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
   - ExHiROM: Extended HiROM for larger ROMs (up to 8MB, e.g., Tales of Phantasia)
   - Header detection via map mode bytes ($20/$30=LoROM, $21/$31=HiROM, $25/$35=ExHiROM)
   - SMC header detection and removal
-  - SRAM support for all mapping modes
+  - SRAM support for all mapping modes, kept by a battery as the `SaveRam` mount point (also the RAM of Super FX and SA-1)
   - Reference: [ROM File Formats](https://snes.nesdev.org/wiki/ROM_file_formats)
 
 #### PPU (Picture Processing Unit)
@@ -359,8 +359,8 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
   - Verified: all 31 krom GSU instruction tests pixel-exact; 24 of the 27 krom
     plot/line/polygon demos pixel-exact on screen (the other three differ only in two
     blanked lines against their reference image); Doom boots, shows its menu and plays
-  - **Known limitations**: game pak RAM is not persisted as a battery save; Star Fox,
-    Stunt Race FX and Yoshi's Island have not been run yet
+  - **Known limitations**: Star Fox, Stunt Race FX and Yoshi's Island have not
+    been run yet
   - Reference: [fullsnes GSU](https://problemkaputt.de/fullsnes.htm#snescartgsun), [SuperFX](https://snes.nesdev.org/wiki/Super_FX)
 
 - ❌ **Not Yet Implemented**
