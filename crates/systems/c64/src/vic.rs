@@ -201,6 +201,60 @@ struct Graphics {
     multicolor_shift: bool,
 }
 
+impl Graphics {
+    /// Take the next character.
+    fn load(&mut self) {
+        (self.shift, self.matrix, self.color) = self.pipeline[1];
+        self.multicolor_flop = true;
+    }
+
+    /// Sources of the colors for the four values of a pixel. Without
+    /// multicolor 0 and 1 are the same.
+    #[inline]
+    fn palette(&self) -> [u8; 4] {
+        const COLOR: u8 = FROM_REGISTER | BACKGROUND as u8;
+        let (high, low) = (self.matrix >> 4, self.matrix & 0x0F);
+        let extended = self.mode & ECM != 0;
+        match (extended, self.mode & BMM != 0, self.multicolor) {
+            (true, false, false) => {
+                let background = COLOR + (self.matrix >> 6);
+                [background, background, self.color, self.color]
+            }
+            (true, ..) => [0; 4],
+            (_, true, false) => [low, low, high, high],
+            (_, false, false) => [COLOR, COLOR, self.color, self.color],
+            (_, true, true) => [COLOR, high, low, self.color],
+            (_, false, true) => [COLOR, COLOR + 1, COLOR + 2, self.color & 7],
+        }
+    }
+
+    /// Produce the next pixels without a change of mode. Returns the
+    /// foreground pixels, first in bit 0.
+    #[inline]
+    fn draw(&mut self, pixels: &mut [u8]) -> u8 {
+        let palette = self.palette();
+        if self.shift == 0 && self.pixel == 0 {
+            pixels.fill(palette[0]);
+            self.multicolor_flop ^= pixels.len() & 1 != 0;
+            return 0;
+        }
+        let pairs = self.mode & BMM != 0 || self.color & 8 != 0;
+        let mut foreground = 0;
+        for (i, pixel) in pixels.iter_mut().enumerate() {
+            if !(pairs && self.multicolor_shift) {
+                self.pixel = (self.shift >> 7) * (3 - pairs as u8);
+            } else if self.multicolor_flop {
+                self.pixel = self.shift >> 6;
+            }
+            self.multicolor_flop = !self.multicolor_flop;
+            self.shift <<= 1;
+            foreground |= (self.pixel >> 1) << i;
+            *pixel = palette[self.pixel as usize & 3];
+        }
+        foreground
+    }
+}
+
 /// Work of a cycle, derived from the chip's line length
 #[derive(Debug, Clone, Copy, Default)]
 struct Slot {
@@ -908,52 +962,33 @@ impl Vic {
         let g = &mut self.graphics;
         let mode = self.regs[CTRL1] & (BMM | ECM);
         let multicolor = self.regs[CTRL2] & MCM != 0;
-        let mut foreground = 0;
-        for (i, pixel) in pixels.iter_mut().enumerate() {
-            // New modes arrive within the character
-            if i == 4 {
-                g.multicolor = multicolor;
-                if !self.chip.is_hmos() {
-                    g.mode |= mode;
+        let mut foreground;
+        if (g.mode, g.multicolor, g.multicolor_shift) == (mode, multicolor, multicolor) {
+            let scroll = g.scroll as usize & 7;
+            let (first, last) = pixels.split_at_mut(scroll);
+            foreground = g.draw(first);
+            g.load();
+            foreground |= g.draw(last) << scroll;
+        } else {
+            foreground = 0;
+            for (i, pixel) in pixels.chunks_mut(1).enumerate() {
+                // New modes arrive within the character
+                if i == 4 {
+                    g.multicolor = multicolor;
+                    if !self.chip.is_hmos() {
+                        g.mode |= mode;
+                    }
+                } else if i == 6 && !self.chip.is_hmos() {
+                    g.mode = mode;
+                } else if i == 7 && multicolor != g.multicolor_shift {
+                    g.multicolor_shift = multicolor;
+                    g.multicolor_flop &= !multicolor;
                 }
-            } else if i == 6 && !self.chip.is_hmos() {
-                g.mode = mode;
-            } else if i == 7 && multicolor != g.multicolor_shift {
-                g.multicolor_shift = multicolor;
-                g.multicolor_flop &= !multicolor;
+                if i as u8 == g.scroll {
+                    g.load();
+                }
+                foreground |= g.draw(pixel) << i;
             }
-
-            if i as u8 == g.scroll {
-                (g.shift, g.matrix, g.color) = g.pipeline[1];
-                g.multicolor_flop = true;
-            }
-            let bitmap = g.mode & BMM != 0;
-            let pairs = bitmap || g.color & 8 != 0;
-            if !(pairs && g.multicolor_shift) {
-                g.pixel = (g.shift >> 7) * (3 - pairs as u8);
-            } else if g.multicolor_flop {
-                g.pixel = g.shift >> 6;
-            }
-            g.multicolor_flop = !g.multicolor_flop;
-            g.shift <<= 1;
-            foreground |= (g.pixel >> 1) << i;
-
-            const COLOR: u8 = FROM_REGISTER | BACKGROUND as u8;
-            *pixel = match (g.mode & ECM != 0, bitmap, g.multicolor, g.pixel) {
-                (true, false, false, 0 | 1) => COLOR + (g.matrix >> 6),
-                (true, false, false, _) => g.color,
-                (true, ..) => 0,
-                (_, true, false, 0 | 1) => g.matrix & 0x0F,
-                (_, true, false, _) => g.matrix >> 4,
-                (_, false, false, 0 | 1) => COLOR,
-                (_, false, false, _) => g.color,
-                (.., 0) => COLOR,
-                (_, true, _, 1) => g.matrix >> 4,
-                (_, true, _, 2) => g.matrix & 0x0F,
-                (_, true, _, _) => g.color,
-                (.., n @ (1 | 2)) => COLOR + n,
-                _ => g.color & 7,
-            };
         }
         if self.chip.is_hmos() {
             g.mode = mode;
@@ -1020,6 +1055,14 @@ impl Vic {
             self.regs[SPRITE_X_EXPAND],
             self.regs[SPRITE_MULTICOLOR],
         );
+
+        if s.active | (starting & s.pending) | pointer | data == 0
+            && last_cycle != display_cycle
+            && registers == (s.priority, s.expand, s.multicolor)
+        {
+            self.update_collisions(0, 0);
+            return;
+        }
 
         let (mut sprite_sprite, mut sprite_background) = (0u8, 0u8);
         for (i, pixel) in pixels.iter_mut().enumerate() {

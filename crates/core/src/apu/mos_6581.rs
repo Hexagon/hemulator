@@ -496,7 +496,25 @@ impl Envelope {
     #[inline]
     fn clock(&mut self) {
         self.env3 = self.counter;
+        let waiting = self.phase_pipe | self.envelope_pipe | self.exponential_pipe != 0;
+        if waiting || self.exponential_match || self.rate_reset {
+            self.advance_pipes();
+        }
 
+        // The rate counter wraps around at 15 bits, so a period that has been
+        // passed is only met after a full round (the "ADSR delay bug").
+        if self.rate_counter != self.rate_period {
+            self.rate_counter += 1;
+            if self.rate_counter & 0x8000 != 0 {
+                self.rate_counter = 1;
+            }
+        } else {
+            self.rate_reset = true;
+        }
+    }
+
+    /// Work that is left from the last cycles
+    fn advance_pipes(&mut self) {
         if self.phase_pipe > 0 {
             self.change_phase();
         }
@@ -532,17 +550,6 @@ impl Envelope {
                     self.exponential_pipe = if self.exponential_period != 1 { 2 } else { 1 };
                 }
             }
-        }
-
-        // The rate counter wraps around at 15 bits, so a period that has been
-        // passed is only met after a full round (the "ADSR delay bug").
-        if self.rate_counter != self.rate_period {
-            self.rate_counter += 1;
-            if self.rate_counter & 0x8000 != 0 {
-                self.rate_counter = 1;
-            }
-        } else {
-            self.rate_reset = true;
         }
     }
 
@@ -706,6 +713,27 @@ impl Tables {
 
 /// Length of the decimation filter in clock cycles
 const KERNEL: usize = 256;
+/// Added to signals that would fade to numbers so small that they are slow to
+/// compute with
+const INAUDIBLE: f32 = 1e-20;
+
+/// What the filter and volume registers mean
+#[derive(Debug, Clone, Default)]
+struct Mixer {
+    wave_zero: f32,
+    voice_offset: f32,
+    mixer_offset: f32,
+    damping: f32,
+    /// Way of every voice: 0 or 1
+    filtered: [f32; 3],
+    direct: [f32; 3],
+    cutoff: f32,
+    low: f32,
+    band: f32,
+    high: f32,
+    volume: f32,
+}
+
 /// Samples kept if nobody collects them
 const MAX_SAMPLES: usize = SAMPLE_RATE as usize / 2;
 const POT_PERIOD: u16 = 512;
@@ -736,6 +764,8 @@ pub struct Sid {
     ext_high: f32,
 
     #[serde(skip)]
+    mixer: Mixer,
+    #[serde(skip)]
     tables: Tables,
     #[serde(skip)]
     history: Vec<f32>,
@@ -764,6 +794,7 @@ impl Sid {
             band: 0.0,
             ext_low: 0.0,
             ext_high: 0.0,
+            mixer: Mixer::default(),
             tables: Tables::default(),
             history: Vec::new(),
             position: 0,
@@ -779,6 +810,7 @@ impl Sid {
         self.tables = Tables::new(self.model, self.clock as f64);
         self.history = vec![0.0; 2 * KERNEL];
         self.position = 0;
+        self.update_mixer();
     }
 
     pub fn model(&self) -> Model {
@@ -796,6 +828,7 @@ impl Sid {
         self.bus = 0;
         self.bus_ttl = 0;
         self.samples.clear();
+        self.update_mixer();
     }
 
     /// Position of a potentiometer (0 X, 1 Y)
@@ -860,52 +893,60 @@ impl Sid {
     /// Voices, filter and volume
     #[inline]
     fn mix(&mut self) -> f32 {
-        let routing = self.regs[0x17];
-        let mode = self.regs[0x18];
-        // The 6581's converters and mixer have large offsets
-        let (wave_zero, voice_offset, mixer_offset) = match self.model {
-            Model::Mos6581 => (0.22, 0.5, 0.35),
-            Model::Mos8580 => (0.5, 0.0, 0.02),
-        };
+        let mixer = &self.mixer;
         let (mut filtered, mut direct) = (0.0f32, 0.0f32);
         for n in 0..3 {
-            let wave = self.tables.wave[self.oscillators[n].output as usize];
+            let wave = self.tables.wave[self.oscillators[n].output as usize & 0xFFF];
             let envelope = self.tables.envelope[self.envelopes[n].counter as usize];
-            let level = (wave - wave_zero) * envelope + voice_offset * 0.2;
-            if routing >> n & 1 != 0 {
-                filtered += level;
-            } else if n != 2 || mode & 0x80 == 0 {
-                direct += level;
-            }
+            let level = (wave - mixer.wave_zero) * envelope + mixer.voice_offset;
+            filtered += level * mixer.filtered[n];
+            direct += level * mixer.direct[n];
         }
 
-        let cutoff = (self.regs[0x15] as usize & 7) | (self.regs[0x16] as usize) << 3;
-        let w = self.tables.cutoff[cutoff];
-        let resonance = (routing >> 4) as f32;
-        let damping = match self.model {
-            Model::Mos6581 => 1.41 - 0.85 * resonance / 15.0,
-            Model::Mos8580 => 1.41 - 1.18 * resonance / 15.0,
-        };
         // Inverting integrators clip softly in the 6581
         let band = match self.model {
             Model::Mos6581 => soft_clip(self.band),
             Model::Mos8580 => self.band,
         };
-        let high = filtered - self.low - damping * band;
-        self.band += w * high;
-        self.low += w * self.band;
+        let high = filtered + INAUDIBLE - self.low - mixer.damping * band;
+        self.band += mixer.cutoff * high;
+        self.low += mixer.cutoff * self.band;
 
-        let mut out = direct;
-        if mode & 0x10 != 0 {
-            out += self.low;
-        }
-        if mode & 0x20 != 0 {
-            out += self.band;
-        }
-        if mode & 0x40 != 0 {
-            out += high;
-        }
-        (out + mixer_offset) * (mode & 0x0F) as f32 / 15.0
+        let out = direct
+            + self.low * mixer.low
+            + self.band * mixer.band
+            + high * mixer.high
+            + mixer.mixer_offset;
+        out * mixer.volume + INAUDIBLE
+    }
+
+    /// Take over the filter and volume registers.
+    fn update_mixer(&mut self) {
+        let (routing, mode) = (self.regs[0x17], self.regs[0x18]);
+        let cutoff = (self.regs[0x15] as usize & 7) | (self.regs[0x16] as usize) << 3;
+        let resonance = (routing >> 4) as f32 / 15.0;
+        // The 6581's converters and mixer have large offsets
+        let (wave_zero, voice_offset, mixer_offset, damping) = match self.model {
+            Model::Mos6581 => (0.22, 0.1, 0.35, 1.41 - 0.85 * resonance),
+            Model::Mos8580 => (0.5, 0.0, 0.02, 1.41 - 1.18 * resonance),
+        };
+        let gain = |on: bool| on as u8 as f32;
+        self.mixer = Mixer {
+            wave_zero,
+            voice_offset,
+            mixer_offset,
+            damping,
+            filtered: std::array::from_fn(|n| gain(routing >> n & 1 != 0)),
+            direct: std::array::from_fn(|n| {
+                let silent = n == 2 && mode & 0x80 != 0;
+                gain(routing >> n & 1 == 0 && !silent)
+            }),
+            cutoff: self.tables.cutoff[cutoff],
+            low: gain(mode & 0x10 != 0),
+            band: gain(mode & 0x20 != 0),
+            high: gain(mode & 0x40 != 0),
+            volume: (mode & 0x0F) as f32 / 15.0,
+        };
     }
 
     /// RC filters on the board (16 kHz low pass, 1.6 Hz high pass), and
@@ -980,6 +1021,7 @@ impl Sid {
         }
         self.regs[reg as usize] = val;
         if reg > 0x14 {
+            self.update_mixer();
             return;
         }
         let (voice, offset) = (reg as usize / 7, reg % 7);

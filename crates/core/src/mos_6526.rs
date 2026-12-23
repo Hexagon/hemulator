@@ -83,6 +83,9 @@ struct Timer {
     /// Port B output: level in toggle mode, and one cycle pulse
     toggle: bool,
     pulse: bool,
+    /// Nothing happens until the counter runs out, or somebody interferes:
+    /// it just loses this much in every cycle.
+    steady: Option<u16>,
 }
 
 impl Timer {
@@ -97,6 +100,7 @@ impl Timer {
             one_shot: false,
             toggle: false,
             pulse: false,
+            steady: None,
         }
     }
 
@@ -104,6 +108,16 @@ impl Timer {
     /// whether the timer ran out.
     #[inline]
     fn tick(&mut self, clock: bool) -> bool {
+        match self.steady {
+            Some(step) if self.counter > 1 => {
+                self.counter -= step;
+                false
+            }
+            _ => self.tick_pipeline(clock),
+        }
+    }
+
+    fn tick_pipeline(&mut self, clock: bool) -> bool {
         if self.count & COUNT_NOW != 0 {
             self.counter = self.counter.wrapping_sub(1);
         }
@@ -128,7 +142,19 @@ impl Timer {
             self.count |= 1;
         }
         self.one_shot = self.control & CR_ONE_SHOT != 0;
+        self.steady = match self.count {
+            _ if self.pulse || self.loaded || self.load != 0 => None,
+            0x00 => Some(0),
+            0x0F => Some(1),
+            _ => None,
+        };
         expired
+    }
+
+    /// A pulse that is not from the clock
+    fn count_pulse(&mut self) {
+        self.count |= 2;
+        self.steady = None;
     }
 
     fn write_low(&mut self, val: u8) {
@@ -146,12 +172,14 @@ impl Timer {
 
     /// A write in the cycle of a reload reaches the counter as well.
     fn latch_changed(&mut self) {
+        self.steady = None;
         if self.loaded {
             self.counter = self.latch;
         }
     }
 
     fn write_control(&mut self, val: u8, clock: bool) {
+        self.steady = None;
         if val & CR_START != 0 {
             if self.control & CR_START == 0 {
                 self.toggle = true;
@@ -603,7 +631,7 @@ impl Mos6526 {
             let mode = self.timer_b.control & 0x60;
             if (mode == 0x40 || mode == 0x60 && self.cnt()) && self.timer_b.control & CR_START != 0
             {
-                self.timer_b.count |= 2;
+                self.timer_b.count_pulse();
             }
         }
         if self.timer_b.tick(self.timer_b.control & 0x60 == 0) {
@@ -684,10 +712,10 @@ impl Mos6526 {
             timer.control & CR_START != 0 && timer.control & mask == mode
         };
         if start(&self.timer_a, CRA_CNT, CRA_CNT) {
-            self.timer_a.count |= 2;
+            self.timer_a.count_pulse();
         }
         if start(&self.timer_b, 0x60, 0x20) {
-            self.timer_b.count |= 2;
+            self.timer_b.count_pulse();
         }
         if self.timer_a.control & CRA_SERIAL_OUT == 0 {
             let serial = &mut self.serial;
