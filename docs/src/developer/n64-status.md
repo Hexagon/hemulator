@@ -67,7 +67,7 @@ For detailed implementation information, see:
 
 - ⚠️ **Timing** - CPU stalls for cache misses and uncached reads, and the time the RDP needs per command, are estimates (`cpu_vr4300/mod.rs`, `rdp/timing.rs`): Donkey Kong 64 divides by zero when a picture takes less than one video frame; n64-systemtest timing/cycle/CP0-hazard builds fail a few tests
 - ⚠️ **VI filters** - anti-alias/divot/dither filters and gamma are not applied at scanout
-- ⚠️ **Speed** - CPU and RSP use recompilers on x86-64/AArch64; the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 30 fps (measured December 22, 2026 on a 4-core cloud VM). FPU, vector unit and multiply/divide still go through the interpreter. On hosts that emulate below real time, the GUI drops the backlog and presents every frame
+- ⚠️ **Speed** - CPU and RSP use recompilers on x86-64/AArch64; the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 35 fps (measured December 23, 2026 on a slow 4-core cloud VM, 2.1 GHz). FPU, vector unit and multiply/divide still go through the interpreter. On hosts that emulate below real time, the GUI drops the backlog and presents every frame
 
 ## Testing
 

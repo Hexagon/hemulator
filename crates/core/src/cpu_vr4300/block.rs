@@ -456,7 +456,9 @@ impl<B: Vr4300Bus> Vr4300<B> {
         b.requested = true;
         let words = &blocks.words[slot][..b.len as usize];
         match jit.lookup(b.key, words) {
-            Some(f) => b.native = f,
+            Some(super::jit::Code::Done(f)) => b.native = f,
+            // `collect_native` installs the code when it arrives.
+            Some(super::jit::Code::Requested) => {}
             None => jit.request(b.key, words),
         }
         b.native

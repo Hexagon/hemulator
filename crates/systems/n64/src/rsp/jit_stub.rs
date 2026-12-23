@@ -16,8 +16,12 @@ impl Jit {
         None
     }
 
-    pub(super) fn get(&mut self, _: &Block) -> Option<JitFn> {
-        None
+    pub(super) fn collect(&mut self) -> bool {
+        false
+    }
+
+    pub(super) fn get(&mut self, _: &Block) -> Option<Option<JitFn>> {
+        Some(None)
     }
 }
 

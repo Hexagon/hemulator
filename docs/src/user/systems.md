@@ -580,7 +580,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 
 **Known Limitations**:
 - **Graphics**: The RDP is low-level and pixel-accurate; remaining gaps are minor (1-cycle LOD fraction, chroma key, unsupported TMEM load combinations). VI output filters (anti-alias, divot, dither, gamma) are not applied.
-- **Speed**: CPU and RSP are recompiled to native code on x86-64 and AArch64 (interpreters elsewhere), and the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 30 fps, so heavy scenes run below full speed
+- **Speed**: CPU and RSP are recompiled to native code on x86-64 and AArch64 (interpreters elsewhere), and the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 35 fps on a slow one (2.1 GHz), so heavy scenes run below full speed
 - **RSP**: Low-level emulation (scalar + vector unit, SP DMA, DPC command interface)
   - Runs game microcode directly; passes the RSP/SP part of n64-systemtest
   - Single-step mode not implemented
