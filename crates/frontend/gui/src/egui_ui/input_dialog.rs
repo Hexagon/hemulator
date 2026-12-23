@@ -2,7 +2,7 @@
 //! to the virtual controller of each player, for all systems or for the
 //! current system only.
 
-use crate::input::{buttons_for_system, VirtualButton};
+use crate::input::{button_label, buttons_for_system, VirtualButton};
 use crate::input_mapper::{CaptureBaseline, CapturedInput};
 use crate::settings::{BindingScope, InputConfig};
 use crate::window_backend::{Key, WindowBackend};
@@ -203,7 +203,7 @@ impl InputDialog {
                         ui.label("");
                         ui.end_row();
                         for b in buttons {
-                            ui.label(b.label());
+                            ui.label(button_label(system.unwrap_or(""), b));
                             for kind in [CaptureKind::Keyboard, CaptureKind::Gamepad] {
                                 let text = if self.capturing == Some((b, kind)) {
                                     match kind {

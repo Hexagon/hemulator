@@ -183,6 +183,21 @@ The Player 2 keypad is not mapped yet.
 
 The SC-3000 also has its [keyboard](systems.md#sg-1000-and-sc-3000), which works at the same time as the joystick keys.
 
+### Game & Watch Input
+
+| Game & Watch | Keyboard | Gamepad |
+|--------------|----------|---------|
+| Game A / Game B | 1 / 2 | Start / Back |
+| Time / Alarm | 3 / 4 | LB / RB |
+| Direction buttons | Arrow keys | D-pad, left stick |
+| Action button | Z | A or B |
+| Second / third action button | X / C | X / Y |
+| Left hand up / down (models with four corner buttons) | W / S | D-pad, left stick |
+| Right hand up / down | Up / Down | Y / A, right stick |
+| ACL (restart the chip, keeps its memory) | - | - |
+
+A press on **Game A** or **Game B** starts a game. The right side of a Micro Vs. System is played by player 2.
+
 ### Atari 5200 Controller Input
 
 The controller has an analog stick, two fire buttons, a 12-key keypad and Start, Pause and Reset. Many games ask you to press Start, or a keypad key, before they begin.

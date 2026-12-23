@@ -579,10 +579,8 @@ impl EmulatorSystem {
                     sys.set_pause_button(state & 0x08 != 0);
                 }
             }
-            EmulatorSystem::PS1(_) => {} // uses set_pad
-            EmulatorSystem::GameAndWatch(_) => {
-                // Game & Watch uses 16-bit controller via set_controller_16
-            }
+            EmulatorSystem::PS1(_) => {}          // uses set_pad
+            EmulatorSystem::GameAndWatch(_) => {} // uses set_pad
             EmulatorSystem::Atari5200(sys) => sys.set_digital_controller(port, state),
             EmulatorSystem::MegaDrive(sys) => {
                 // Mega Drive 3-button pad (active LOW: 0=pressed, 1=released)
@@ -658,9 +656,11 @@ impl EmulatorSystem {
             | EmulatorSystem::C64(_) => 2,
             EmulatorSystem::GameBoy(_) | EmulatorSystem::GBA(_) => 1,
             EmulatorSystem::PS1(_) => 2,
+            // Port 2 is the second player of the Micro Vs. System
+            EmulatorSystem::GameAndWatch(_) => 2,
             // PC uses keyboard/mouse.
-            // TODO: CHIP-8 and Game & Watch still read fixed key layouts (see TODO.md)
-            EmulatorSystem::PC(_) | EmulatorSystem::Chip8(_) | EmulatorSystem::GameAndWatch(_) => 0,
+            // TODO: CHIP-8 still reads a fixed key layout (see TODO.md)
+            EmulatorSystem::PC(_) | EmulatorSystem::Chip8(_) => 0,
         }
     }
 
@@ -753,6 +753,43 @@ impl EmulatorSystem {
                 sys.set_controller(port as u8 + 1, pad.standard_u8());
                 sys.set_keypad(port as u8 + 1, pad.keypad_u16());
             }
+            EmulatorSystem::GameAndWatch(sys) => {
+                use emu_gameandwatch::input::buttons as gw;
+                let map: &[(V, u32)] = if port == 0 {
+                    &[
+                        (V::Left, gw::LEFT),
+                        (V::Right, gw::RIGHT),
+                        (V::Up, gw::UP),
+                        (V::Down, gw::DOWN),
+                        (V::A, gw::A),
+                        (V::B, gw::B),
+                        (V::X, gw::C),
+                        (V::StickUp, gw::LEFT_UP),
+                        (V::StickDown, gw::LEFT_DOWN),
+                        (V::RStickUp, gw::RIGHT_UP),
+                        (V::RStickDown, gw::RIGHT_DOWN),
+                        (V::Start, gw::GAME_A),
+                        (V::Select, gw::GAME_B),
+                        (V::L, gw::TIME),
+                        (V::R, gw::ALARM),
+                        (V::L3, gw::ACL),
+                    ]
+                } else {
+                    &[
+                        (V::Left, gw::P2_LEFT),
+                        (V::Right, gw::P2_RIGHT),
+                        (V::Up, gw::P2_UP),
+                        (V::Down, gw::P2_DOWN),
+                        (V::A, gw::P2_A),
+                    ]
+                };
+                let port_mask = map.iter().fold(0, |all, (_, bit)| all | bit);
+                let pressed = map
+                    .iter()
+                    .filter(|(button, _)| pad.pressed(*button))
+                    .fold(0, |all, (_, bit)| all | bit);
+                sys.set_buttons(sys.buttons() & !port_mask | pressed);
+            }
             EmulatorSystem::Atari5200(sys) => {
                 use emu_atari5200::controller::{Controller, Key, KEYPAD};
                 let (x, y) = pad.stick();
@@ -781,7 +818,6 @@ impl EmulatorSystem {
         match self {
             EmulatorSystem::SNES(sys) => sys.set_controller(port, state),
             EmulatorSystem::Chip8(sys) => sys.set_controller(state),
-            EmulatorSystem::GameAndWatch(sys) => sys.set_controller(state),
             _ => {} // Other systems use 8-bit set_controller
         }
     }
@@ -882,7 +918,7 @@ impl EmulatorSystem {
                 // R3000A CPU - PC can be exposed here later
                 None
             }
-            EmulatorSystem::GameAndWatch(sys) => Some(sys.cpu.pc as u32),
+            EmulatorSystem::GameAndWatch(sys) => Some(u32::from(sys.cpu().pc())),
             EmulatorSystem::Atari5200(_) => None,
             EmulatorSystem::MegaDrive(_) => None,
             EmulatorSystem::C64(sys) => Some(sys.cpu.pc as u32),
@@ -904,7 +940,7 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(_) => Some(3.58), // ColecoVision Z80A (3.579545 MHz NTSC)
             EmulatorSystem::SG1000(_) => Some(3.58),  // SG-1000 Z80A (3.579545 MHz NTSC)
             EmulatorSystem::PS1(_) => Some(33.87),    // PS1 R3000A (33.8688 MHz)
-            EmulatorSystem::GameAndWatch(_) => Some(0.033), // SM510 (32.768 kHz)
+            EmulatorSystem::GameAndWatch(_) => Some(0.033), // Watch crystal (32.768 kHz)
             EmulatorSystem::Atari5200(_) => Some(1.79), // Atari 5200 6502C (1.79 MHz)
             EmulatorSystem::MegaDrive(_) => Some(7.67), // M68000 (7.67 MHz NTSC)
             EmulatorSystem::C64(_) => Some(0.985),    // MOS 6510 (0.985 MHz PAL)
@@ -1027,10 +1063,14 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(_) => (256, 192), // TMS9918A resolution
             EmulatorSystem::SG1000(_) => (256, 192),       // TMS9918A resolution
             EmulatorSystem::PS1(_) => (320, 240),          // PS1 standard resolution
-            EmulatorSystem::GameAndWatch(_) => (160, 120), // LCD segment grid
-            EmulatorSystem::Atari5200(_) => (336, 240),    // ANTIC with overscan
-            EmulatorSystem::MegaDrive(_) => (320, 224),    // Mega Drive standard resolution
-            EmulatorSystem::C64(_) => (320, 200),          // VIC-II standard resolution
+            EmulatorSystem::GameAndWatch(sys) => {
+                // Size of the artwork
+                let (width, height) = sys.resolution();
+                (width as usize, height as usize)
+            }
+            EmulatorSystem::Atari5200(_) => (336, 240), // ANTIC with overscan
+            EmulatorSystem::MegaDrive(_) => (320, 224), // Mega Drive standard resolution
+            EmulatorSystem::C64(_) => (320, 200),       // VIC-II standard resolution
         }
     }
 
@@ -1451,48 +1491,6 @@ fn get_chip8_controller_state(window: &dyn WindowBackend) -> u16 {
     }
     if window.is_key_down(Key::V) {
         state |= 1 << 0xF;
-    }
-
-    state
-}
-
-/// Get Game & Watch controller state using .mgw button encoding (8-bit).
-///
-/// Button encoding matches the LCD-Game-Shrinker / gw-libretro format:
-///   Bit 0: LEFT   (Arrow Left)
-///   Bit 1: UP     (Arrow Up)
-///   Bit 2: RIGHT  (Arrow Right)
-///   Bit 3: DOWN   (Arrow Down)
-///   Bit 4: A      (Z key — Game A / primary action)
-///   Bit 5: B      (X key — Game B / secondary action)
-///   Bit 6: TIME   (T key)
-///   Bit 7: GAME   (G key — Game select / Alarm)
-fn get_gw_controller_state(window: &dyn WindowBackend) -> u16 {
-    let mut state: u16 = 0;
-
-    if window.is_key_down(Key::Left) {
-        state |= 0x01;
-    }
-    if window.is_key_down(Key::Up) {
-        state |= 0x02;
-    }
-    if window.is_key_down(Key::Right) {
-        state |= 0x04;
-    }
-    if window.is_key_down(Key::Down) {
-        state |= 0x08;
-    }
-    if window.is_key_down(Key::Z) {
-        state |= 0x10; // A
-    }
-    if window.is_key_down(Key::X) {
-        state |= 0x20; // B
-    }
-    if window.is_key_down(Key::T) {
-        state |= 0x40; // TIME
-    }
-    if window.is_key_down(Key::G) {
-        state |= 0x80; // GAME
     }
 
     state
@@ -4655,9 +4653,6 @@ fn main() {
                     EmulatorSystem::Chip8(s) => {
                         s.set_controller(get_chip8_controller_state(&window))
                     }
-                    EmulatorSystem::GameAndWatch(s) => {
-                        s.set_controller(get_gw_controller_state(&window))
-                    }
                     _ => apply_controller_input(&mut sys, &window, &settings.input),
                 }
             } else {
@@ -5940,7 +5935,7 @@ fn main() {
                             &[
                                 "nes", "unf", "gb", "gbc", "gba", "bin", "a26", "a52", "car",
                                 "rom", "smc", "sfc", "z64", "n64", "v64", "com", "exe", "sms",
-                                "gg", "ch8", "c8", "col", "sg", "sc", "gw", "gnw", "mgw", "md",
+                                "gg", "ch8", "c8", "col", "sg", "sc", "gw", "mgw", "zip", "md",
                                 "gen", "smd",
                             ],
                         )
@@ -5957,7 +5952,7 @@ fn main() {
                         .add_filter("ColecoVision ROMs", &["col", "bin"])
                         .add_filter("SG-1000 ROMs", &["sg", "sc", "bin"])
                         .add_filter("CHIP-8 Programs", &["ch8", "c8"])
-                        .add_filter("Game & Watch ROMs", &["gw", "gnw", "mgw"])
+                        .add_filter("Game & Watch ROMs", &["zip", "gw", "mgw"])
                         .add_filter("PC Executables", &["com", "exe", "bin"])
                         .add_filter("All Files", &["*"])
                         .pick_file()
@@ -9257,9 +9252,6 @@ fn main() {
                 match &mut sys {
                     EmulatorSystem::Chip8(s) => {
                         s.set_controller(get_chip8_controller_state(&egui_backend))
-                    }
-                    EmulatorSystem::GameAndWatch(s) => {
-                        s.set_controller(get_gw_controller_state(&egui_backend))
                     }
                     // While a binding is captured the press must not reach the game
                     _ if egui_app.input_dialog.is_capturing() => {}

@@ -111,6 +111,17 @@ pub fn detect_rom_type_with_extension(
         match ext_lower.as_str() {
             "ch8" | "c8" => return Ok(SystemType::Chip8),
             "gw" | "gnw" | "mgw" => return Ok(SystemType::GameAndWatch),
+            "zip" => {
+                return if emu_gameandwatch::mame::is_set(data) {
+                    Ok(SystemType::GameAndWatch)
+                } else {
+                    Err(UnsupportedRomError {
+                        reason: "Zip archives are only supported for Game & Watch ROM sets; \
+                                 unpack the file first"
+                            .to_string(),
+                    })
+                };
+            }
             "a52" => return Ok(SystemType::Atari5200),
             "md" | "gen" | "smd" => return Ok(SystemType::MegaDrive),
             "prg" | "crt" => return Ok(SystemType::C64),
@@ -986,6 +997,12 @@ mod edge_case_tests {
             detect_rom_type_with_extension(&data, Some("iso"), None).unwrap(),
             SystemType::PC
         );
+    }
+
+    #[test]
+    fn test_other_zip_is_rejected() {
+        let result = detect_rom_type_with_extension(b"PK\x03\x04", Some("zip"), None);
+        assert!(result.unwrap_err().to_string().contains("unpack"));
     }
 
     #[test]
