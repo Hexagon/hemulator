@@ -395,7 +395,7 @@ Without modifier, function keys go to DOS program.
 
 ## Known Limitations
 
-See [User Manual](https://hemulator.56k.guru/user/systems.html#pcdos-ibm-pcxt) for user-facing limitations.
+See [User Manual](https://hemulator.56k.guru/user/systems/#pcdos-ibm-pcxt) for user-facing limitations.
 
 **Technical Limitations**:
 - **No save states**: PC systems don't use save states like ROM-based consoles
@@ -445,17 +445,17 @@ When adding PC features:
 1. **Video Adapters**: Add to `src/video_adapter*.rs`
 2. **BIOS Interrupts**: Add to `src/bios.rs` (when created)
 3. **Tests**: Add unit tests for new functionality
-4. **Documentation**: Update this README and [User Manual](https://hemulator.56k.guru/user/systems.html)
+4. **Documentation**: Update this README and [User Manual](https://hemulator.56k.guru/user/systems/)
 
 ## References
 
 - **Architecture**: [ARCHITECTURE.md](../../../ARCHITECTURE.md)
-- **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems.html#pcdos-ibm-pcxt)
-- **Contributing**: [Contributing Guide](https://hemulator.56k.guru/developer/contributing.html)
-- **CPU Reference**: [8086 CPU Reference](https://hemulator.56k.guru/references/8086.html)
+- **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems/#pcdos-ibm-pcxt)
+- **Contributing**: [Contributing Guide](https://hemulator.56k.guru/developer/contributing/)
+- **CPU Reference**: [8086 CPU Reference](https://hemulator.56k.guru/references/8086/)
 - **SingleStepTests 80386**: per-instruction tests captured from a real 386EX (https://github.com/SingleStepTests/80386), MOO format (https://github.com/dbalsom/moo). Run with `SST386_DIR=... cargo test -p emu_core --release sst386 -- --ignored` (see `crates/core/src/cpu_8086/tests/tests_sst386.rs`)
 - **Intel 8254 Programmable Interval Timer data sheet** (order no. 231164): modes, read-back command, status byte (`emu_core::pit_8254`)
-- **Interrupt Reference**: [PC Interrupts Reference](https://hemulator.56k.guru/references/pc-interrupts.html)
+- **Interrupt Reference**: [PC Interrupts Reference](https://hemulator.56k.guru/references/pc-interrupts/)
 - **OSDev Wiki**: https://wiki.osdev.org/
 - **Intel 8259A** Programmable Interrupt Controller data sheet (ICW/OCW, AEOI, special mask, poll mode)
 - **Motorola MC146818A** Real-Time Clock data sheet; IBM PC/AT Technical Reference (CMOS layout, shutdown codes)

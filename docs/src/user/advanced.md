@@ -1,5 +1,7 @@
 ---
 title: "Advanced Features"
+seo_title: "Command-Line Debugging and Tracing"
+description: "Debug ROMs from the command line with Hemulator: state dumps, instruction traces, breakpoints, logging and benchmark mode."
 parent: "User Manual"
 nav_order: 6
 ---
@@ -116,5 +118,5 @@ Runs with no frame rate cap to measure maximum performance. Use the Inspector pa
 - Trace buffer shows execution history leading to bug
 - Memory dumps reveal corruption or incorrect state
 
-For complete debugging documentation, see the [Contributing Guide](../developer/contributing.html#command-line-debug-dumps).
+For complete debugging documentation, see the [Contributing Guide](../developer/contributing.md#command-line-debug-dumps).
 

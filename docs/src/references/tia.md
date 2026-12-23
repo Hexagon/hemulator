@@ -1,6 +1,7 @@
 ---
 title: TIA (Television Interface Adapter)
-description: Atari 2600 TIA chip register reference and specifications
+seo_title: "Atari 2600 TIA Register Reference"
+description: "Atari 2600 TIA reference: all write and read registers with bits, NUSIZ, HMOVE, VDELP, RESMP, collisions, playfield encoding, audio and timing."
 parent: "CPU & Hardware References"
 ---
 
@@ -9,7 +10,7 @@ parent: "CPU & Hardware References"
 The Television Interface Adapter (TIA) is the custom chip in the Atari 2600 that handles all video and audio generation. Unlike modern systems with framebuffers, the TIA generates video signals in real-time, scanline by scanline—a technique known as "racing the beam."
 
 **Related Documentation**:
-- [Atari 2600 System README](../../../crates/systems/atari2600/README.md)
+- [Atari 2600 System README](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari2600/README.md)
 - [CPU 6502 Reference](6502.md) (the 6507 is a pin-compatible subset)
 
 ## Overview

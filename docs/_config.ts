@@ -7,11 +7,16 @@ const site = lume({
 });
 
 site.use(lumocs());
+site.copy("img");
 
-// Global metadata for SEO
+// Metadata for search engines and link previews. `title` is the short name used
+// in the menu; `seo_title` and `description` are set per page.
 site.data("metas", {
-  site: "Hemulator - Multi-System Console Emulator",
+  site: "Hemulator",
   lang: "en",
+  title: (data: Lume.Data) => data.seo_title ?? data.title,
+  description: "=description",
+  image: "/img/social-card.png",
   generator: true,
 });
 

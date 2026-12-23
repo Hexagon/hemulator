@@ -1,7 +1,7 @@
 ---
 title: "Architecture Overview"
-description: "High-level architecture overview of Hemulator's modular emulation system - CPU implementations, audio components, graphics utilities, and system designs."
-keywords: "hemulator architecture, emulator design, CPU implementation, modular architecture, system design"
+seo_title: "Architecture of a Multi-System Emulator in Rust"
+description: "How Hemulator shares CPU, audio and graphics chips between 17 emulated systems in Rust: crates, traits and design patterns."
 parent: "Developer Manual"
 nav_order: 1
 ---

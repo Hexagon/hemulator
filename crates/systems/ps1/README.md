@@ -259,7 +259,7 @@ Open the **Inspector** dock (View → Inspector) when a PS1 game is loaded to se
 - **Audio gaps** — XA emphasis and the CD "sound map" (ADPCM from RAM) are not implemented
 - **MDEC details** — decode time per block is an estimate (no hardware measurement); IDCT rounding differs by one step for some samples
 
-See the [User Manual](https://hemulator.56k.guru/user/systems.html#ps1-sony-playstation) for user-facing notes.
+See the [User Manual](https://hemulator.56k.guru/user/systems/#ps1-sony-playstation) for user-facing notes.
 
 ## Testing
 
