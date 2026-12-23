@@ -1,0 +1,15 @@
+favicon: /img/icon.png
+hide_title: true # every page starts with its own heading
+
+# `title` is the short name in the menu, `seo_title` the one in search results and link previews.
+metas:
+  title: "=seo_title"
+
+top_links:
+  - title: Download
+    url: /download/
+  - title: GitHub
+    url: https://github.com/Hexagon/hemulator
+nav_links:
+  - title: Changelog
+    url: https://github.com/Hexagon/hemulator/blob/main/CHANGELOG.md

@@ -23,7 +23,7 @@
 - **[SMS](crates/systems/sms/README.md)**: Sega Master System
 - **[ColecoVision](crates/systems/colecovision/README.md)**: ColecoVision
 - **[SG-1000](crates/systems/sg1000/README.md)**: Sega SG-1000 and SC-3000
-- **[Game & Watch](crates/systems/gameandwatch/README.md)**: Game & Watch (SM510)
+- **[Game & Watch](crates/systems/gameandwatch/README.md)**: Game & Watch and similar LCD handhelds (Sharp SM5xx)
 - **[Mega Drive](crates/systems/megadrive/README.md)**: Sega Mega Drive / Genesis
 - **[SNES](crates/systems/snes/README.md)**: Super Nintendo Entertainment System
 - **[N64](crates/systems/n64/README.md)**: Nintendo 64
@@ -85,7 +85,7 @@ Organize TODOs by priority level in TODO.md:
 
 ### Documentation Structure
 
-The project uses a **Lumocs-based documentation site** hosted at https://hemulator.56k.guru
+The project uses a documentation site built with [ombryt](https://ombryt.56k.guru) (docs theme, settings in `docs/ombryt.toml`), hosted at https://hemulator.56k.guru
 
 **Documentation Organization**:
 - **User Documentation**: `docs/src/user/` - End-user manuals
@@ -96,7 +96,7 @@ The project uses a **Lumocs-based documentation site** hosted at https://hemulat
 
 **Repository Documentation**:
 - **System READMEs** (`crates/systems/*/README.md`): Keep repository-specific implementation details here
-- **Site Source** (`docs/src/`): Lumocs source files with frontmatter metadata - all user and developer documentation
+- **Site Source** (`docs/src/`): Markdown with frontmatter metadata - all user and developer documentation
 
 **When Adding/Updating Documentation**:
 1. **User-facing content**: Update `docs/src/user/` - [See user manual structure](https://hemulator.56k.guru/user/)
@@ -106,12 +106,12 @@ The project uses a **Lumocs-based documentation site** hosted at https://hemulat
 5. **CPU/Hardware references**: Add to `docs/src/references/` with proper frontmatter - [See references index](https://hemulator.56k.guru/references/)
 6. **Always include sources**: Reference datasheets, wikis, and documentation in implementation docs
 
-**Page metadata**: every page needs `title` (short, shown in the menu), `seo_title` (shown in search results, at most about 60 characters) and a unique `description` (at most 155 characters). Link to other pages with relative `.md` links, and to files elsewhere in the repository with full GitHub URLs.
+**Page metadata**: every page needs `title` (short, shown in the menu), `seo_title` (shown in search results, at most about 60 characters) and a unique `description` (at most 155 characters). Link to other pages with relative `.md` links, and to files elsewhere in the repository with full GitHub URLs. Set `url` in the frontmatter when a file name has a dot in it, since dots become hyphens in addresses.
 
 **Documentation Workflow**:
 - Site automatically deploys via GitHub Actions on push to master/main
-- Test locally: `cd docs && deno task serve` (requires Deno)
-- Build locally: `cd docs && deno task build`
+- Test locally: `ombryt -C docs serve` (install a [release](https://github.com/Hexagon/ombryt/releases) of the version in `.github/workflows/pages.yml`)
+- Build locally: `ombryt -C docs build --strict` (fails on broken internal links and `#fragments`)
 - View output in `docs/_site/` (excluded from git)
 
 - **Keep system status up to date (REQUIRED)**: Whenever a change alters what a system can do (games or OSes that now run, test-ROM pass counts, a status level change, a limitation fixed or found), update the status in **all** of these places in the same PR:
@@ -271,7 +271,7 @@ For system-specific implementation details, see each system's README:
 - **[SMS](crates/systems/sms/README.md)** - Z80 CPU, VDP, PSG
 - **[ColecoVision](crates/systems/colecovision/README.md)** - Z80 CPU, TMS9918A VDP, PSG
 - **[SG-1000](crates/systems/sg1000/README.md)** - Z80 CPU, TMS9918A VDP, PSG, 8255 PPI, cassette
-- **[Game & Watch](crates/systems/gameandwatch/README.md)** - SM510 CPU, LCD segments, .mgw format
+- **[Game & Watch](crates/systems/gameandwatch/README.md)** - SM5xx CPUs, LCD, MAME ROM sets and .gw files
 - **[Mega Drive](crates/systems/megadrive/README.md)** - M68000 CPU, VDP, YM2612, SN76489
 - **[SNES](crates/systems/snes/README.md)** - PPU modes, memory map
 - **[N64](crates/systems/n64/README.md)** - RDP renderer, RSP

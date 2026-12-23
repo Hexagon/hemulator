@@ -25,6 +25,7 @@ nav_order: 1
    - `.ch8`/`.c8` for CHIP-8/Super-CHIP/XO-CHIP
    - `.col` for ColecoVision
    - `.sg` for SG-1000 and `.sc` for SC-3000
+   - `.zip` (MAME ROM set) or `.gw` for Game & Watch
    - `.com`/`.exe`/`.img` for PC/DOS
 5. **Start playing!** Use the controls listed in the [Controls](controls.md) section
 

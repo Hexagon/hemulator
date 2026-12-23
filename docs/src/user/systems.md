@@ -8,7 +8,7 @@ nav_order: 5
 
 # Supported Systems
 
-This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; GBA, SNES, ColecoVision and PC/DOS are functional. Other systems are in various stages of development.
+This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; GBA, SNES, ColecoVision, Game & Watch and PC/DOS are functional. Other systems are in various stages of development.
 
 *Status last reviewed: December 23, 2026.*
 
@@ -20,7 +20,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **CHIP-8** | ✅ Fully Working | Complete CHIP-8/Super-CHIP/XO-CHIP | - | Playing CHIP-8 programs |
 | **Game Boy** | ✅ Fully Functional (GB) / 🚧 GBC WIP | Core features, MBC0/1/2/3/5 | Some edge cases, GBC features incomplete | Playing GB games |
 | **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), sound, DMA, timers, sprites, blending | Save states, link cable | Most games playable |
-| **Game & Watch** | 🚧 In Development | SM510 CPU, LCD artwork rendering, .mgw container | SM511/SM5A variants, melody playback | Playing .mgw games |
+| **Game & Watch** | ✅ Functional | 79 Nintendo and Elektronika handhelds from MAME ROM sets, `.gw` files, melodies, save states | Only Popeye tested with its real ROM; case artwork | Playing Game & Watch games |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking | Some edge cases | Playing SMS games |
 | **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, GG I/O ports | Some edge cases | Playing Game Gear games |
 | **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
@@ -43,7 +43,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **GBA** | Interpreter | ARM7TDMI, PPU, APU, DMA | HLE BIOS (SWI calls implemented by the emulator) |
 | **CHIP-8** | Interpreter | CHIP-8 VM (no real hardware) | – |
 | **SMS / Game Gear** | Interpreter | Z80, VDP, SN76489 | Real BIOS optional; built-in HLE BIOS otherwise |
-| **Game & Watch** | Interpreter | SM510, LCD segments | – |
+| **Game & Watch** | Interpreter | SM500, SM5A, SM510, SM511 or SM512 with divider, buzzer or melody generator; LCD segments | – |
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
 | **SG-1000 / SC-3000** | Interpreter | Z80, TMS9918A, SN76489AN, 8255 PPI (SC-3000) | – |
 | **Atari 2600** | Interpreter | 6507, TIA, RIOT (cycle-accurate), cartridge hardware incl. DPC | HLE Supercharger BIOS (loads are instant) |
@@ -1001,29 +1001,34 @@ The Atari 5200 (1982) is a console built from the chips of the Atari 400/800 hom
 
 <a id="game--watch"></a>
 
-**Status**: 🚧 In Development
+**Status**: ✅ Functional
 
-Nintendo's Game & Watch handheld series (1980–1991), based on the Sharp SM510 4-bit microcontroller.
+Nintendo's Game & Watch handhelds (1980–1991) and the Elektronika games made in the Soviet Union. All of them run on a small Sharp microcontroller with a watch crystal.
 
 **Hardware**:
-- **SM510 CPU**: 4-bit @ 32.768 kHz, 12-bit PC, single-level stack
-- **LCD Display**: Segment-based, up to 64 segments per group (8 groups)
-- **Input**: Multiplexed 4-bit K port + BA/B inputs
-- **Audio**: Piezo buzzer via melody generator
+- **CPU**: Sharp SM500, SM5A, SM510, SM511 and SM512, 4-bit @ 32.768 kHz
+- **Display**: LCD segments, on one or two screens
+- **Audio**: piezo buzzer; the SM511 and SM512 play melodies from their own ROM
 
-**Supported ROM Formats**:
-- **.mgw** (preferred): Compressed container with CPU ROM, background artwork, segment masks, and key mapping (LZ4/ZLIB/uncompressed)
-- **.gw / .gnw / .bin**: Raw SM510 program ROM (diagnostic grid shown without artwork)
+**Supported files**:
+- **`.zip`**: a MAME ROM set such as `gnw_popeye.zip`, with the program and the `.svg` artwork. 79 games are known: 59 by Nintendo and 20 by Elektronika. Use sets that hold all files of the game (merged or non-merged)
+- **`.gw`**: files made by LCD-Game-Shrinker, in all its variants (LZ4, ZLIB, LZMA, JPEG background). These also cover games from other makers
 
-**What Works**:
-- Full SM510 CPU (all 49 instruction types)
-- .mgw container parsing with LCD segment compositing
-- Per-game keyboard mapping from .mgw ROMs
+`.mgw` files from gw-libretro are not supported. They contain a simulation of the game in a script, not the program of the original chip. Hemulator says so when you open one.
 
-**Known Limitations**:
-- SM511/SM5A CPU variants not yet implemented
-- Accurate melody ROM playback not implemented
-- JPEG background support in .mgw pending
+**What works**:
+- All CPUs, compared with MAME on 12 million generated instructions without a difference
+- Popeye, compared with MAME: same picture, same game, same sounds
+- Button wiring for every known game, including two-player Micro Vs. System models
+- LCD response time, so there is no flicker
+- Save states and the debugger
+
+**Known limitations**:
+- Only Popeye has been tested with its real ROM. The other games should work, but report problems
+- MAME's separate artwork archives with backdrops and cases are not used, so panorama and tabletop games lack their colors
+- Raw program dumps without artwork are not supported
+
+**Controls**: See [Game & Watch Input](controls.md#game--watch-input).
 
 ---
 

@@ -4,6 +4,7 @@ seo_title: "Run Windows 95 and 3.1 in an Emulator, No BIOS Files"
 description: "Install Windows 95 or Windows 3.1 on an emulated 386 PC in Hemulator. The BIOS is built in, so you only need your own Windows and DOS disks."
 parent: "Guides"
 nav_order: 1
+url: /guides/windows-95-3.1-emulator/ # the dot would otherwise become a hyphen
 ---
 
 # Run Windows 95 and Windows 3.1 in an Emulator
