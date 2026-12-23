@@ -62,7 +62,7 @@
 
 ### Low
 - [ ] **CD-ROM seek model and sound map** — Seek time is linear in distance (0.1 s + 100 cycles/sector); the drive does not hover around the target while paused (GetlocP differs slightly from hardware); sound-map (ADPCM from RAM) registers are ignored. — `crates/systems/ps1/src/cdrom.rs`
-- [ ] **GUI reads whole disc images for hashing** — Opening a .bin loads the full file to compute the save-state hash before the disc is opened lazily. — `crates/frontend/gui/src/main.rs`
+- [ ] **GUI reads whole disc images for hashing** — Opening a .bin loads the full file to compute the save-state hash before the disc is opened lazily. — `crates/frontend/gui/src/loader.rs`
 - [ ] **SIO0 details** — JOY_STAT baud timer bits, RX/TX interrupt modes and DualShock rumble output to the frontend are not implemented; no multitap, mouse, Guncon or neGcon. — `crates/systems/ps1/src/sio.rs`, `crates/systems/ps1/src/pad.rs`
 
 ## NES
@@ -189,10 +189,13 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Manual gamepad-to-player assignment**: Gamepads go to players in connection order; there is no setting to pin a specific controller to a player. — `crates/frontend/gui/src/main.rs` (`apply_controller_input`)
 - [ ] **Raw joysticks without a GameController mapping**: Devices SDL does not recognise as gamepads are opened but cannot be bound (only GameController buttons/axes are bindable). — `crates/frontend/gui/src/input_mapper.rs`
 
-- [ ] **ROM loading exists three times**: the command line, Auto Detect and recent files each have their own copy for every system. Projects already share one path (`project.rs`); build on `create_system` and `mount_file`. — `crates/frontend/gui/src/main.rs`
-
 ### Low
 - [ ] **CHIP-8 bindings**: It still reads a fixed keyboard layout instead of the generic bindings. — `crates/frontend/gui/src/main.rs`
+
+## CHIP-8
+
+### Medium
+- [ ] **A program that runs past the end of memory stops the emulator**: the opcode fetch indexes memory without wrapping and panics. `test_roms/chip8/test.ch8` does it after a while: its last jump goes to 0x21E, past its end. — `crates/systems/chip8/src/lib.rs`, `test_roms/chip8/test.asm`
 
 ## Reusable crates
 

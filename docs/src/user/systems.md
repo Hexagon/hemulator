@@ -432,7 +432,7 @@ See the [Controls](controls.md#colecovision-controller-input) page for detailed 
 
 **ROM Loading**: 
 - ROMs with .col extension are auto-detected as ColecoVision
-- BIOS must be mounted separately via mount points system
+- The BIOS is found by itself if it is next to the game as `coleco.rom`, `coleco.bin`, `bios.rom` or `bios.bin`; otherwise use `--bios <file>` or mount it
 - Cartridges up to 32 KB supported
 
 **Technical Details**:

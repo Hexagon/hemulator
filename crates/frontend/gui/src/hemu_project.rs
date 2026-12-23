@@ -120,6 +120,12 @@ pub fn relative_path(path: &Path, dir: &Path) -> String {
     up.chain(down).collect::<Vec<String>>().join("/")
 }
 
+/// Whether a file is a project, by its name
+pub fn is_project(path: &Path) -> bool {
+    let extension = path.extension().unwrap_or_default();
+    extension.eq_ignore_ascii_case("hemu")
+}
+
 /// Absolute and without `.` and `..`
 pub fn absolute(path: &Path) -> PathBuf {
     let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());

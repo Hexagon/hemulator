@@ -3,6 +3,7 @@
 //! through [`open`], and every system works the same way.
 
 use crate::hemu_project::{absolute, relative_path, DisplaySettings, HemuProject, VERSION};
+use crate::rom_detect::SystemType;
 use crate::save_state::GameSaves;
 use crate::settings::Settings;
 use crate::{c64, create_system, EmulatorSystem, RuntimeState};
@@ -38,10 +39,11 @@ pub fn open(path: &Path, settings: &Settings, gl: Option<glow::Context>) -> Resu
     }
 
     let mut runtime_state = RuntimeState::new();
-    let mut sys = if project.system.eq_ignore_ascii_case("pc") {
-        EmulatorSystem::PC(Box::new(create_pc(&project, &mut problems)))
-    } else {
-        create_system(&project.system, settings, gl)?
+    let system = SystemType::from_name(&project.system)
+        .ok_or_else(|| format!("Unknown system: {}", project.system))?;
+    let mut sys = match system {
+        SystemType::PC => EmulatorSystem::PC(Box::new(create_pc(&project, &mut problems))),
+        _ => create_system(system, settings, gl),
     };
     if let Some(machine) = &project.machine {
         let result = apply_machine(machine, &mut sys, &mut runtime_state.c64_input);
@@ -159,7 +161,8 @@ fn mount_files(
     hash
 }
 
-fn game_mount(id: &str) -> Option<usize> {
+/// Rank of a mount point among those for the game itself
+pub fn game_mount(id: &str) -> Option<usize> {
     GAME_MOUNTS.iter().position(|m| m.eq_ignore_ascii_case(id))
 }
 
@@ -297,7 +300,6 @@ mod tests {
     use super::*;
     use crate::display_filter::DisplayFilter;
     use crate::storage::test_dir;
-    use crate::SYSTEM_NAMES;
 
     /// Save the system in `dir` and open the file.
     fn reopen(sys: &EmulatorSystem, state: &RuntimeState, dir: &Path) -> Opened {
@@ -310,11 +312,13 @@ mod tests {
     #[test]
     fn every_system_can_be_saved_and_opened() {
         let dir = test_dir("project-systems");
-        for name in SYSTEM_NAMES {
-            let sys = create_system(name, &Settings::default(), None).unwrap();
-            assert_eq!(sys.display_name(), name);
+        for system in SystemType::ALL {
+            assert_eq!(SystemType::from_name(system.name()), Some(system));
+            assert_eq!(SystemType::from_name(system.id()), Some(system));
+            let sys = create_system(system, &Settings::default(), None);
+            assert_eq!(sys.system_type(), system);
             let opened = reopen(&sys, &RuntimeState::new(), &dir);
-            assert_eq!(opened.sys.display_name(), name);
+            assert_eq!(opened.sys.system_type(), system);
             assert!(opened.problems.is_empty(), "{:?}", opened.problems);
             assert_eq!(opened.display.unwrap().window_width, 800);
         }
@@ -330,7 +334,7 @@ mod tests {
         fs::write(dir.join("roms/a.nes"), &rom).unwrap();
         fs::write(dir.join("mine.sav"), [0x77; 0x2000]).unwrap();
 
-        let sys = create_system("nes", &Settings::default(), None).unwrap();
+        let sys = create_system(SystemType::NES, &Settings::default(), None);
         let mut state = RuntimeState::new();
         for (id, file) in [("Cartridge", "roms/a.nes"), ("SaveRam", "mine.sav")] {
             state.set_mount(id.into(), dir.join(file).to_string_lossy().into());
@@ -398,7 +402,7 @@ mod tests {
         let settings = Settings::default();
         let mut state = RuntimeState::new();
 
-        let mut sys = create_system("atari2600", &settings, None).unwrap();
+        let mut sys = create_system(SystemType::Atari2600, &settings, None);
         if let EmulatorSystem::Atari2600(s) = &mut sys {
             s.choose_controller(1, Some(emu_atari2600::controller::ControllerKind::Paddles));
             s.set_standard(Some(emu_atari2600::television::Standard::Pal));
@@ -416,7 +420,7 @@ mod tests {
         assert_eq!(machine(&opened.sys, state.c64_input), Some(saved));
         state.clear_mounts();
 
-        let mut sys = create_system("gameboy", &settings, None).unwrap();
+        let mut sys = create_system(SystemType::GameBoy, &settings, None);
         if let EmulatorSystem::GameBoy(s) = &mut sys {
             s.set_model(Some(emu_gb::Model::Cgb));
         }
@@ -424,7 +428,7 @@ mod tests {
         let opened = reopen(&sys, &state, &dir);
         assert_eq!(machine(&opened.sys, state.c64_input), Some(saved));
 
-        let mut sys = create_system("c64", &settings, None).unwrap();
+        let mut sys = create_system(SystemType::C64, &settings, None);
         if let EmulatorSystem::C64(s) = &mut sys {
             s.set_model(emu_c64::Model::C64cNtsc);
             s.set_expansion(emu_c64::ExpansionKind::Reu(512));

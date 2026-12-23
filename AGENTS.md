@@ -381,12 +381,15 @@ ROMs are auto-detected based on their format:
 - **PC/DOS**: MZ header for EXE files, or small binary files (16-65280 bytes) for COM files
 - Unsupported formats show clear error messages
 
+All ways to open a game (command line, file dialog, recent files) go through `load` in `crates/frontend/gui/src/loader.rs`; projects go through `open` in `project.rs`. Both build the system with `create_system`. Never load a game anywhere else. For a new system, add it to `SystemType` (with its names) and `detect_rom_type_with_extension` in `rom_detect.rs`, and to `EmulatorSystem` and `create_system` in `main.rs`; the loader finds the mount point for the game by its id.
+
 ROM loading workflow:
 1. User opens ROM via the start page, Ctrl+O, the File menu or a command-line argument
 2. System detects ROM format automatically
 3. Appropriate emulator core is selected
 4. ROM hash is calculated for save state management
 5. Path is added to the recent files in the settings
+6. The new system replaces the running one. If any step fails, the running game continues as it was
 
 ### BIOS Support
 
@@ -408,7 +411,7 @@ hemu --bios custom.bin --slot2 boot.img
 ```
 
 **Auto-detection fallback:**
-If `--bios` is not specified, the emulator will automatically search for BIOS files in the same directory as the ROM using common filenames:
+If `--bios` is not specified, or the file has the wrong size for the system, the emulator searches for BIOS files in the same directory as the ROM, however the game is opened (`bios_files` in `loader.rs`):
 - ColecoVision: `coleco.rom`, `coleco.bin`, `bios.rom`, `bios.bin`
 - SMS: `bios.sms`, `sms.rom`, `sms.bin`, `bios.rom`, `bios.bin`
 

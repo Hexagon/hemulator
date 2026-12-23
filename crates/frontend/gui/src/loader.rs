@@ -1,0 +1,485 @@
+//! Starting a game from a file. The command line, the file dialog and the
+//! recent files all go through [`load`].
+//!
+//! A new system needs nothing here: its game goes in the first of the mount
+//! points for games (`project::game_mount`), and a mount point that is
+//! required but empty is reported. Only a BIOS that is to be found by its file
+//! name has to be added to [`bios_files`].
+
+use crate::hemu_project::absolute;
+use crate::rom_detect::{
+    detect_rom_type_with_extension, is_ps1_bios_file, pc_disk_mount_target, SystemType,
+};
+use crate::save_state::GameSaves;
+use crate::settings::Settings;
+use crate::{c64, create_system, project, EmulatorSystem, RuntimeState};
+use std::fs;
+use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
+
+/// What to load
+pub struct Request<'a> {
+    pub path: &'a Path,
+    /// The system to use; without one it is found from the file.
+    pub system: Option<SystemType>,
+    /// The running system. It decides what an ambiguous file is, and a C64
+    /// passes its ROMs on to the next one.
+    pub current: Option<(&'a mut EmulatorSystem, &'a RuntimeState)>,
+    /// BIOS file chosen by the user, preferred to those next to the game
+    pub bios: Option<&'a Path>,
+}
+
+/// A system with a game that has not replaced the running one yet
+pub struct Loaded {
+    pub sys: EmulatorSystem,
+    /// Absolute path of the game
+    pub path: PathBuf,
+    /// Mount points and their files
+    mounts: Vec<(String, String)>,
+    /// `None` for a PC, whose disks are not a game with saves of its own
+    rom_hash: Option<String>,
+    message: String,
+}
+
+impl Loaded {
+    /// Replace the running system. Returns a message for the user.
+    pub fn start(
+        self,
+        sys: &mut EmulatorSystem,
+        runtime_state: &mut RuntimeState,
+        rom_hash: &mut Option<String>,
+    ) -> String {
+        *sys = self.sys;
+        *rom_hash = self.rom_hash;
+        runtime_state.clear_mounts();
+        for (id, file) in self.mounts {
+            runtime_state.set_mount(id, file);
+        }
+        self.message
+    }
+}
+
+/// Build a system with a game in it. After an error the running system is as
+/// it was.
+pub fn load(
+    request: Request,
+    settings: &Settings,
+    gl: Option<glow::Context>,
+) -> Result<Loaded, String> {
+    let path = absolute(request.path);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let failed = |e: &dyn std::fmt::Display| format!("Failed to load {name}: {e}");
+
+    let data = fs::read(&path).map_err(|e| failed(&e))?;
+    let system = match request.system {
+        Some(system) => system,
+        None => {
+            let extension = path.extension().and_then(|e| e.to_str());
+            let current = request.current.as_ref().map(|(sys, _)| sys.system_type());
+            detect_rom_type_with_extension(&data, extension, current).map_err(|e| failed(&e))?
+        }
+    };
+    match system {
+        SystemType::C64 => load_c64(&data, &path, request),
+        SystemType::PC => load_pc(&data, &path, request, settings),
+        _ => load_game(system, &data, &path, request, settings, gl),
+    }
+    .map_err(|e| failed(&e))
+}
+
+fn load_game(
+    system: SystemType,
+    data: &[u8],
+    path: &Path,
+    request: Request,
+    settings: &Settings,
+    gl: Option<glow::Context>,
+) -> Result<Loaded, String> {
+    let mut sys = create_system(system, settings, gl);
+    let mut mounts = Vec::new();
+    let points = sys.mount_points();
+    let bios_point = points.iter().find(|p| p.id.eq_ignore_ascii_case("bios"));
+
+    let is_bios = system == SystemType::PS1 && is_ps1_bios_file(data);
+    let game_point = if is_bios {
+        bios_point
+    } else {
+        let games = points
+            .iter()
+            .filter(|p| project::game_mount(&p.id).is_some());
+        games.min_by_key(|p| project::game_mount(&p.id))
+    };
+    let game_point = game_point.ok_or("this system takes no games")?;
+
+    if let (Some(point), Some(files), false) = (bios_point, bios_files(system), is_bios) {
+        if let Some((bios, file)) = files.find(request.bios, path) {
+            match sys.mount(&point.id, &bios) {
+                Ok(()) => mounts.push((point.id.clone(), text(&file))),
+                Err(e) => eprintln!("Failed to mount BIOS {}: {e}", file.display()),
+            }
+        }
+    }
+    sys.mount_file(&game_point.id, data, path)
+        .map_err(|e| e.to_string())?;
+    mounts.push((game_point.id.clone(), text(path)));
+
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut message = format!("{}: {name} loaded", system.name());
+    for point in points.iter().filter(|p| p.required) {
+        if !sys.is_mounted(&point.id) {
+            message += &format!(
+                ". {} is missing: put it next to the game or mount it",
+                point.name
+            );
+        }
+    }
+    Ok(Loaded {
+        sys,
+        path: path.to_path_buf(),
+        mounts,
+        rom_hash: Some(GameSaves::rom_hash(data)),
+        message,
+    })
+}
+
+fn load_pc(
+    data: &[u8],
+    path: &Path,
+    request: Request,
+    settings: &Settings,
+) -> Result<Loaded, String> {
+    let mut sys = create_system(SystemType::PC, settings, None);
+    let (point, message) = match request.system {
+        // A disk of any kind, next to the one to start from
+        Some(_) => ("FloppyB", "PC floppy B: loaded"),
+        None => {
+            let extension = path.extension().unwrap_or_default().to_string_lossy();
+            pc_disk_mount_target(&extension.to_lowercase(), data.len())
+        }
+    };
+    let mut mounts = Vec::new();
+    if !point.is_empty() {
+        sys.mount(point, data).map_err(|e| e.to_string())?;
+        mounts.push((point.to_string(), text(path)));
+    }
+    sys.update_post_screen();
+    Ok(Loaded {
+        sys,
+        path: path.to_path_buf(),
+        mounts,
+        rom_hash: None,
+        message: message.to_string(),
+    })
+}
+
+fn load_c64(data: &[u8], path: &Path, request: Request) -> Result<Loaded, String> {
+    let (current, state) = match request.current {
+        Some((EmulatorSystem::C64(sys), state)) => (Some(sys.as_mut()), Some(state)),
+        _ => (None, None),
+    };
+    let bios = request.bios.map(text);
+    let loaded = c64::load(data, &text(path), bios.as_deref(), current)?;
+    let sys = EmulatorSystem::C64(Box::new(loaded.system));
+    let mut mounts = loaded.mounts;
+    // ROMs that came from the last machine
+    for (id, file) in state.iter().flat_map(|state| &state.current_mounts) {
+        if sys.is_mounted(id) && !mounts.iter().any(|(mounted, _)| mounted == id) {
+            mounts.push((id.clone(), file.clone()));
+        }
+    }
+    Ok(Loaded {
+        sys,
+        path: path.to_path_buf(),
+        mounts,
+        rom_hash: Some(GameSaves::rom_hash(data)),
+        message: loaded.message,
+    })
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// How to recognize the BIOS of a system
+struct BiosFiles {
+    /// File names, the best first
+    names: &'static [&'static str],
+    sizes: RangeInclusive<usize>,
+}
+
+/// BIOS files that are looked for next to a game
+fn bios_files(system: SystemType) -> Option<BiosFiles> {
+    let (names, sizes): (&[&str], _) = match system {
+        SystemType::Atari5200 => (
+            &[
+                "5200.rom",
+                "5200.bin",
+                "ataribas.rom",
+                "bios.rom",
+                "bios.bin",
+            ],
+            0x800..=0x800,
+        ),
+        SystemType::SMS => (
+            &["bios.sms", "sms.rom", "sms.bin", "bios.rom", "bios.bin"],
+            1..=0x4_0000,
+        ),
+        SystemType::ColecoVision => (
+            &[
+                "ColecoVision BIOS (1982).col",
+                "coleco.rom",
+                "coleco.bin",
+                "bios.rom",
+                "bios.bin",
+            ],
+            0x2000..=0x2000,
+        ),
+        SystemType::PS1 => (
+            &[
+                "scph1001.bin",
+                "scph5501.bin",
+                "scph5500.bin",
+                "scph5502.bin",
+                "scph7001.bin",
+                "scph7502.bin",
+                "ps1.bin",
+                "psx.bin",
+                "bios.bin",
+                "bios.rom",
+            ],
+            0x8_0000..=0x8_0000,
+        ),
+        _ => return None,
+    };
+    Some(BiosFiles { names, sizes })
+}
+
+impl BiosFiles {
+    /// The file chosen by the user if it fits, or else one next to the game
+    fn find(&self, chosen: Option<&Path>, game: &Path) -> Option<(Vec<u8>, PathBuf)> {
+        if let Some(chosen) = chosen {
+            match self.read(chosen) {
+                Ok(data) => return Some((data, absolute(chosen))),
+                Err(e) => eprintln!("BIOS {} not used: {e}", chosen.display()),
+            }
+        }
+        let files = self.names.iter().map(|name| game.with_file_name(name));
+        files
+            .filter(|file| file != game)
+            .find_map(|file| Some((self.read(&file).ok()?, file)))
+    }
+
+    fn read(&self, file: &Path) -> Result<Vec<u8>, String> {
+        let size = fs::metadata(file).map_err(|e| e.to_string())?.len();
+        if !usize::try_from(size).is_ok_and(|size| self.sizes.contains(&size)) {
+            return Err(format!("wrong size for this system ({size} bytes)"));
+        }
+        fs::read(file).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::test_dir;
+
+    fn request(path: &Path) -> Request<'_> {
+        Request {
+            path,
+            system: None,
+            current: None,
+            bios: None,
+        }
+    }
+
+    fn open(request: Request) -> Result<Loaded, String> {
+        load(request, &Settings::default(), None)
+    }
+
+    fn file_of<'a>(loaded: &'a Loaded, id: &str) -> Option<&'a Path> {
+        let mount = loaded.mounts.iter().find(|m| m.0 == id)?;
+        Some(Path::new(&mount.1))
+    }
+
+    /// A file that is accepted by the system, and its name
+    fn sample(system: SystemType) -> (&'static str, Vec<u8>) {
+        let mut data = vec![0u8; 0x8000];
+        let name = match system {
+            SystemType::NES => {
+                data.resize(16 + 0x8000 + 0x2000, 0);
+                data[..6].copy_from_slice(b"NES\x1A\x02\x01");
+                "a.nes"
+            }
+            SystemType::GameBoy => {
+                data[0x104..0x108].copy_from_slice(&[0xCE, 0xED, 0x66, 0x66]);
+                "a.gb"
+            }
+            SystemType::GBA => "a.gba",
+            SystemType::Atari2600 => {
+                data.truncate(4096);
+                "a.a26"
+            }
+            SystemType::Atari5200 => "a.a52",
+            SystemType::PC => {
+                data.resize(1_474_560, 0);
+                "a.img"
+            }
+            SystemType::SNES => "a.sfc",
+            SystemType::N64 => {
+                data[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+                "a.z64"
+            }
+            SystemType::SMS => "a.sms",
+            SystemType::GameGear => "a.gg",
+            SystemType::SG1000 => "a.sg",
+            SystemType::SC3000 => "a.sc",
+            SystemType::MegaDrive => {
+                data[0x100..0x104].copy_from_slice(b"SEGA");
+                "a.md"
+            }
+            SystemType::PS1 => {
+                data.truncate(0x1000);
+                data[..8].copy_from_slice(b"PS-X EXE");
+                data[0x10..0x14].copy_from_slice(&0x8001_0000u32.to_le_bytes());
+                data[0x18..0x1C].copy_from_slice(&0x8001_0000u32.to_le_bytes());
+                data[0x1C..0x20].copy_from_slice(&0x800u32.to_le_bytes());
+                "a.exe"
+            }
+            SystemType::ColecoVision => "a.col",
+            SystemType::C64 => {
+                data = vec![1, 8, 0, 0];
+                "a.prg"
+            }
+            SystemType::Chip8 => {
+                data = vec![0x12, 0x00];
+                "a.ch8"
+            }
+            SystemType::GameAndWatch => unreachable!("needs a ROM set"),
+        };
+        (name, data)
+    }
+
+    #[test]
+    fn every_system_starts_from_a_file() {
+        let dir = test_dir("loader-systems");
+        for system in SystemType::ALL {
+            if system == SystemType::GameAndWatch {
+                continue;
+            }
+            let (name, data) = sample(system);
+            let path = dir.join(name);
+            fs::write(&path, &data).unwrap();
+            // Found from the file, and chosen by the user
+            for chosen in [None, Some(system)] {
+                let loaded = open(Request {
+                    system: chosen,
+                    ..request(&path)
+                });
+                let loaded = loaded.unwrap_or_else(|e| panic!("{system:?}: {e}"));
+                assert_eq!(loaded.sys.system_type(), system);
+                assert_eq!(loaded.rom_hash.is_some(), system != SystemType::PC);
+                let (id, file) = loaded.mounts.last().unwrap();
+                assert!(loaded.sys.is_mounted(id), "{system:?}: {id}");
+                assert_eq!(Path::new(file), absolute(&path));
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_bios_is_found_next_to_the_game_or_chosen() {
+        let dir = test_dir("loader-bios");
+        let game = dir.join("a.col");
+        fs::write(&game, [0u8; 0x2000]).unwrap();
+        let loaded = open(request(&game)).unwrap();
+        assert!(loaded.message.contains("BIOS"), "{}", loaded.message);
+
+        // Of another system
+        fs::write(dir.join("coleco.rom"), [0u8; 0x4000]).unwrap();
+        fs::write(dir.join("bios.bin"), [0u8; 0x2000]).unwrap();
+        let loaded = open(request(&game)).unwrap();
+        assert!(file_of(&loaded, "BIOS").unwrap().ends_with("bios.bin"));
+        assert!(!loaded.message.contains("BIOS"), "{}", loaded.message);
+
+        let chosen = dir.join("mine.rom");
+        for (size, used) in [(0x2000, "mine.rom"), (0x100, "bios.bin")] {
+            fs::write(&chosen, vec![0u8; size]).unwrap();
+            let loaded = open(Request {
+                bios: Some(&chosen),
+                ..request(&game)
+            });
+            assert!(file_of(&loaded.unwrap(), "BIOS").unwrap().ends_with(used));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_game_replaces_the_last_one_and_leaves_the_project() {
+        let dir = test_dir("loader-start");
+        let (name, data) = sample(SystemType::NES);
+        let path = dir.join(name);
+        fs::write(&path, &data).unwrap();
+
+        let mut sys = create_system(SystemType::PC, &Settings::default(), None);
+        let mut hash = None;
+        let mut state = RuntimeState::new();
+        state.set_mount("FloppyA".into(), "a.img".into());
+        state.current_project_path = Some("p.hemu".into());
+        let loaded = open(request(&path)).unwrap();
+        loaded.start(&mut sys, &mut state, &mut hash);
+        assert_eq!(sys.system_type(), SystemType::NES);
+        assert_eq!(hash, Some(GameSaves::rom_hash(&data)));
+        assert!(state.current_project_path.is_none());
+        assert_eq!(state.current_mounts.len(), 1);
+        assert!(state.get_mount("Cartridge").is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_c64_passes_its_roms_on_but_keeps_them_after_an_error() {
+        let dir = test_dir("loader-c64");
+        let mut sys = create_system(SystemType::C64, &Settings::default(), None);
+        let mut state = RuntimeState::new();
+        for (id, size) in [
+            ("KERNAL", 0x2000),
+            ("BASIC", 0x2000),
+            ("Characters", 0x1000),
+        ] {
+            sys.mount(id, &vec![1u8; size]).unwrap();
+            state.set_mount(id.into(), format!("/roms/{id}"));
+        }
+
+        let bad = dir.join("bad.crt");
+        fs::write(&bad, b"no cartridge").unwrap();
+        let result = open(Request {
+            current: Some((&mut sys, &state)),
+            ..request(&bad)
+        });
+        assert!(result.is_err());
+        assert!(sys.is_mounted("KERNAL") && sys.is_mounted("BASIC"));
+
+        let good = dir.join("a.prg");
+        fs::write(&good, [1, 8, 0, 0]).unwrap();
+        let loaded = open(Request {
+            current: Some((&mut sys, &state)),
+            ..request(&good)
+        })
+        .unwrap();
+        assert!(loaded.sys.is_mounted("KERNAL"));
+        assert_eq!(file_of(&loaded, "BASIC"), Some(Path::new("/roms/BASIC")));
+        assert_eq!(file_of(&loaded, "Program"), Some(&*absolute(&good)));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn errors_name_the_file() {
+        let dir = test_dir("loader-errors");
+        let missing = open(request(&dir.join("gone.nes"))).err().unwrap();
+        assert!(missing.contains("gone.nes"), "{missing}");
+        let zip = dir.join("a.zip");
+        fs::write(&zip, b"PK").unwrap();
+        let unknown = open(request(&zip)).err().unwrap();
+        assert!(unknown.contains("Unsupported"), "{unknown}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
