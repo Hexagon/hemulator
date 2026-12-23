@@ -206,6 +206,12 @@ fn run(test: &Test, roms: &Roms, images: Option<&Path>) -> Outcome {
             "vicii-pal" | "vicii-ntsc" | "vicii-ntscold" | "vicii-old" | "vicii-new"
             | "cia-old" | "cia-new" | "sid-old" | "sid-new" | "comment" | "warn" | "expect"
             | "vicii-screenshot" => {}
+            "mountcrt" => {
+                let data = std::fs::read(test.dir.join(value)).unwrap_or_default();
+                if let Err(e) = system.mount("Cartridge", &data) {
+                    return Outcome::Skipped(format!("{value}: {e}"));
+                }
+            }
             other => return Outcome::Skipped(format!("{other} {value}")),
         }
         if kind == "mountcrt" && name.is_empty() {

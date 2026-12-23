@@ -19,6 +19,7 @@ pub mod memory;
 pub mod vic;
 
 use autostart::Autostart;
+use cartridge::Cartridge;
 use emu_core::apu::mos_6581::Model as SidModel;
 use emu_core::cpu_6502::Cpu6502;
 use emu_core::mos_6526::Revision;
@@ -40,6 +41,8 @@ pub enum C64Error {
     InvalidRom(usize, usize),
     #[error("Invalid program file")]
     InvalidProgram,
+    #[error(transparent)]
+    InvalidCartridge(#[from] cartridge::CrtError),
     #[error("Invalid mount point: {0}")]
     InvalidMountPoint(String),
 }
@@ -407,6 +410,7 @@ impl System for C64System {
         };
         vec![
             point("Program", "Program", &["prg", "p00"]),
+            point("Cartridge", "Cartridge", &["crt", "bin"]),
             point("KERNAL", "KERNAL ROM", &["rom", "bin"]),
             point("BASIC", "BASIC ROM", &["rom", "bin"]),
             point("Characters", "Character ROM", &["rom", "bin"]),
@@ -417,6 +421,13 @@ impl System for C64System {
         match mount_point_id {
             "Program" => {
                 self.run_program(data)?;
+            }
+            "Cartridge" => {
+                let cartridge = match Cartridge::from_crt(data) {
+                    Err(cartridge::CrtError::NotCrt) => Cartridge::from_rom(data)?,
+                    result => result?,
+                };
+                self.hardware_mut().cartridge = Some(cartridge);
             }
             "KERNAL" => self.hardware_mut().roms.kernal = check_rom(data, 0x2000)?,
             "BASIC" => self.hardware_mut().roms.basic = check_rom(data, 0x2000)?,
@@ -433,6 +444,7 @@ impl System for C64System {
                 self.program_loaded = false;
                 self.autostart = Autostart::default();
             }
+            "Cartridge" => self.hardware_mut().cartridge = None,
             "KERNAL" => self.hardware_mut().roms.kernal = Vec::new(),
             "BASIC" => self.hardware_mut().roms.basic = Vec::new(),
             "Characters" => self.hardware_mut().roms.characters = vec![0; 0x1000],
@@ -446,6 +458,7 @@ impl System for C64System {
         let hardware = self.cpu.memory.hardware();
         match mount_point_id {
             "Program" => self.program_loaded,
+            "Cartridge" => hardware.cartridge.is_some(),
             "KERNAL" => !hardware.roms.kernal.is_empty(),
             "BASIC" => !hardware.roms.basic.is_empty(),
             "Characters" => hardware.roms.characters.iter().any(|&b| b != 0),

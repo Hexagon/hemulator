@@ -31,14 +31,6 @@ impl Autostart {
         })
     }
 
-    /// Type a command.
-    pub fn command(text: &str) -> Self {
-        Self {
-            program: None,
-            text: text.bytes().collect(),
-        }
-    }
-
     pub fn is_done(&self) -> bool {
         self.program.is_none() && self.text.is_empty()
     }

@@ -156,9 +156,10 @@ impl VicMemory for VicBus<'_> {
     #[inline]
     fn read(&self, addr: u16) -> u8 {
         if self.ultimax {
+            // The upper quarter of every bank is the cartridge's
             if addr & 0x3000 == 0x3000 {
-                if let Some(_cartridge) = self.cartridge {
-                    return 0xFF;
+                if let Some(cartridge) = self.cartridge {
+                    return cartridge.high(addr);
                 }
             }
         } else if self.is_character_rom(addr) {
@@ -231,6 +232,9 @@ impl Hardware {
         self.sid.reset();
         self.cia1.reset();
         self.cia2.reset();
+        if let Some(cartridge) = &mut self.cartridge {
+            cartridge.reset(self.cycles);
+        }
         self.interrupts = InterruptInputs::default();
         self.update_map();
         self.update_bank();
@@ -250,7 +254,10 @@ impl Hardware {
 
     fn update_map(&mut self) {
         let port = self.port.lines();
-        let (game, exrom) = (true, true);
+        let (game, exrom) = match &self.cartridge {
+            Some(cartridge) => (cartridge.mapping().game, cartridge.mapping().exrom),
+            None => (true, true),
+        };
         let lines = Lines {
             loram: port & 1 != 0,
             hiram: port & 2 != 0,
@@ -325,7 +332,27 @@ impl Hardware {
             self.cia1.tod_pulse();
             self.cia2.tod_pulse();
         }
+        if let Some(cartridge) = &mut self.cartridge {
+            if cartridge.needs_ticks() {
+                let before = cartridge.mapping();
+                cartridge.tick(self.cycles);
+                if cartridge.mapping() != before {
+                    self.update_map();
+                }
+            }
+        }
         state.ba_low
+    }
+
+    /// Something the cartridge can react to, by changing the memory map
+    fn notify_cartridge(&mut self, event: impl FnOnce(&mut Cartridge, u64)) {
+        if let Some(cartridge) = &mut self.cartridge {
+            let before = cartridge.mapping();
+            event(cartridge, self.cycles);
+            if cartridge.mapping() != before {
+                self.update_map();
+            }
+        }
     }
 
     fn rom(rom: &[u8], addr: u16) -> u8 {
@@ -338,6 +365,11 @@ impl Hardware {
     fn access_read(&mut self, addr: u16) -> u8 {
         match self.map[addr as usize >> 12] {
             Region::Io => self.io_read(addr),
+            Region::RomLow => {
+                let val = self.peek(addr);
+                self.notify_cartridge(|cartridge, now| cartridge.low_accessed(addr, now));
+                val
+            }
             _ => self.peek(addr),
         }
     }
@@ -355,7 +387,9 @@ impl Hardware {
             Region::Kernal => Self::rom(&self.roms.kernal, addr),
             Region::Characters => Self::rom(&self.roms.characters, addr),
             Region::Io => self.io_peek(addr),
-            Region::RomLow | Region::RomHigh | Region::Open => self.vic_data,
+            Region::RomLow => self.cartridge.as_ref().map_or(0xFF, |c| c.low(addr)),
+            Region::RomHigh => self.cartridge.as_ref().map_or(0xFF, |c| c.high(addr)),
+            Region::Open => self.vic_data,
         }
     }
 
@@ -371,6 +405,11 @@ impl Hardware {
                 self.update_serial_bus();
                 self.cia2.read(addr as u8)
             }
+            0xE | 0xF => {
+                let val = self.io_peek(addr);
+                self.notify_cartridge(|cartridge, now| cartridge.io_accessed(addr, now));
+                val
+            }
             _ => self.io_peek(addr),
         }
     }
@@ -382,7 +421,11 @@ impl Hardware {
             0x8..=0xB => self.color_ram[addr as usize & 0x3FF] | self.vic_data & 0xF0,
             0xC => self.cia1.peek(addr as u8),
             0xD => self.cia2.peek(addr as u8),
-            _ => self.vic_data,
+            _ => self
+                .cartridge
+                .as_ref()
+                .and_then(|cartridge| cartridge.io_peek(addr))
+                .unwrap_or(self.vic_data),
         }
     }
 
@@ -397,6 +440,8 @@ impl Hardware {
                 self.port.write(addr, val, self.cycles);
                 self.update_map();
             }
+            // An Ultimax cartridge takes the writes
+            Region::RomLow | Region::RomHigh if self.ultimax => {}
             _ => self.ram[addr as usize] = val,
         }
     }
@@ -424,7 +469,7 @@ impl Hardware {
                     self.update_serial_bus();
                 }
             }
-            _ => {}
+            _ => self.notify_cartridge(|cartridge, _| cartridge.io_write(addr, val)),
         }
     }
 
