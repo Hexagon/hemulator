@@ -8,7 +8,7 @@ nav_order: 3
 # N64 Emulator Development Status
 
 **Last Updated**: December 23, 2026  
-**Status**: Functional. CPU, RSP and RDP low-level emulated; n64-systemtest passes 3721/3721 (last run before the memory and RDP timing of December 23, 2026)  
+**Status**: Functional. CPU, RSP and RDP low-level emulated; n64-systemtest passes 3721/3721  
 **ROM Tested**: n64-systemtest (all pass), krom RDP test ROMs (match reference captures in shape), homebrew demos (see the [system README](https://github.com/Hexagon/hemulator/blob/main/crates/systems/n64/README.md))
 
 ## Overview
@@ -78,6 +78,7 @@ cargo test --package emu_n64
 
 External verification (ROMs are not part of the repository):
 - **n64-systemtest** (https://github.com/lemmy-64/n64-systemtest): 3721/3721
+- **nemu64-test** (https://github.com/thelemmy/nemu64-test), its successor with more tests: does not run to the end yet (see `TODO.md`)
 - **krom RDP tests** (https://github.com/PeterLemon/N64, `RDP/`): shapes match the reference captures; colours differ slightly because the captures include VI filtering
 
 Headless runner:
