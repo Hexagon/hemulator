@@ -60,6 +60,11 @@ fn main() {
                 .collect()
         })
         .unwrap_or_default();
+    let fps_every: Option<u32> = std::env::var("N64_FPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n > 0);
+    let mut window_start = std::time::Instant::now();
     for i in 0..frames {
         if !peek.is_empty() {
             let ram = sys.rdram();
@@ -139,6 +144,17 @@ fn main() {
             }
         }
         frame = Some(f);
+        // N64_FPS=<n>: print the speed of every n frames (find slow scenes).
+        if let Some(n) = fps_every.filter(|&n| (i + 1) % n == 0) {
+            let now = std::time::Instant::now();
+            eprintln!(
+                "frames {}-{}: {:.1} fps",
+                i + 1 - n,
+                i,
+                n as f64 / (now - window_start).as_secs_f64()
+            );
+            window_start = now;
+        }
     }
     let el = t.elapsed();
     eprintln!(
@@ -157,6 +173,17 @@ fn main() {
             (h ^ s as u16 as u64).wrapping_mul(0x100_0000_01b3)
         });
         eprintln!("audio hash {:016x} ({} samples)", h, audio.len());
+    }
+    // N64_DIS=<hex address>,<count>: disassemble code at a (mapped) address.
+    if let Some((addr, count)) = std::env::var("N64_DIS").ok().and_then(|v| {
+        let (a, n) = v.split_once(',')?;
+        Some((u32::from_str_radix(a, 16).ok()?, n.parse::<usize>().ok()?))
+    }) {
+        if let Some(d) = sys.debugger() {
+            for i in d.disassemble_range(addr, count) {
+                eprintln!("{:08X}: {}", i.address, i.mnemonic);
+            }
+        }
     }
     if std::env::var("N64_VI").is_ok() {
         let vi = sys.get_vi_inspector_data();

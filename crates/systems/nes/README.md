@@ -110,7 +110,7 @@ The 2C02 PPU implements:
     - 70 VBlank scanlines (241-310) - 3.3x longer than NTSC
     - Pre-render scanline (311)
   - **VBlank**: Starts at scanline 241 for both NTSC and PAL
-  - **Timing Detection**: Automatic from iNES header (byte 9 for 1.0, byte 12 for 2.0)
+  - **Timing Detection**: Automatic from iNES header (byte 9 for 1.0, byte 12 for 2.0); the GUI also treats iNES 1.0 files named "(E)", "(Europe)", "(EU)" or "(PAL)" as PAL, since most European dumps do not set byte 9
   - **Dynamic Switching**: Can change timing mode at runtime via `set_timing()`
 
 - **APU Timing**: Audio timing automatically adjusts to match ROM timing mode

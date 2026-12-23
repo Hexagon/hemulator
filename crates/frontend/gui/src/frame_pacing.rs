@@ -15,8 +15,11 @@ use std::time::Duration;
 /// Most frames run in one iteration (recovering from a short stall).
 pub const MAX_FRAMES_PER_ITERATION: usize = 30;
 
-/// Wall-clock time one iteration may spend emulating before it presents.
-pub const STEP_BUDGET: Duration = Duration::from_millis(50);
+/// Wall-clock time one iteration may spend emulating before it presents:
+/// about one display refresh, so a host that is only slightly slower than
+/// real time (16 ms per 60 Hz frame) shows every frame instead of batching
+/// two or three of them per picture.
+pub const STEP_BUDGET: Duration = Duration::from_millis(20);
 
 /// Backlog beyond which the emulation stops trying to catch up.
 pub const MAX_LAG: Duration = Duration::from_millis(250);
@@ -25,9 +28,15 @@ pub const MAX_LAG: Duration = Duration::from_millis(250);
 ///
 /// `stepped` frames have run so far, taking `spent`, and `frames_behind`
 /// frames were due when the iteration started. The first due frame always
-/// runs, so slow hosts still make progress.
+/// runs, so slow hosts still make progress. Another frame runs only if, at
+/// the average cost of the frames so far, it still ends within
+/// [`STEP_BUDGET`]: a host that needs 16 ms or more per frame then presents
+/// every frame instead of every second or third one.
 pub fn step_another(stepped: usize, frames_behind: usize, spent: Duration) -> bool {
-    stepped < frames_behind.min(MAX_FRAMES_PER_ITERATION) && (stepped == 0 || spent < STEP_BUDGET)
+    if stepped >= frames_behind.min(MAX_FRAMES_PER_ITERATION) {
+        return false;
+    }
+    stepped == 0 || spent + spent / stepped as u32 <= STEP_BUDGET
 }
 
 /// Emulated time to continue from after an iteration: `emulated`, or the
@@ -48,20 +57,31 @@ mod tests {
 
     #[test]
     fn fast_host_catches_up_within_the_budget() {
-        // 5 ms per frame: a 10-frame stall is recovered in one iteration.
+        // 5 ms per frame: four frames of a 10-frame stall per iteration.
         let mut n = 0;
         while step_another(n, 10, MS * 5 * n as u32) {
             n += 1;
         }
-        assert_eq!(n, 10);
+        assert_eq!(n, 4);
     }
 
     #[test]
-    fn slow_host_presents_every_frame_or_two() {
-        // 37 ms per frame (27 fps): at most two frames before presenting,
-        // never the full cap.
+    fn slow_host_presents_every_frame() {
+        // 37 ms per frame (27 fps): every frame is presented.
         let mut n = 0;
         while step_another(n, 30, MS * 37 * n as u32) {
+            n += 1;
+        }
+        assert_eq!(n, 1);
+        // 16 ms per frame (just below 60 fps): every frame is presented.
+        let mut n = 0;
+        while step_another(n, 30, MS * 16 * n as u32) {
+            n += 1;
+        }
+        assert_eq!(n, 1);
+        // 9 ms per frame: two frames fit in the budget.
+        let mut n = 0;
+        while step_another(n, 30, MS * 9 * n as u32) {
             n += 1;
         }
         assert_eq!(n, 2);
