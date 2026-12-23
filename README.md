@@ -20,7 +20,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 |--------|--------|----------------|
 | **NES** | ✅ Fully Working | ~90% of games via 14 mappers; cycle-accurate CPU/PPU/APU, 84/92 accuracy test ROMs pass |
 | **Game Boy** | ✅ Fully Working | CPU, picture and sound emulated cycle by cycle; passes the Mooneye and blargg tests for this model; nearly all cartridge types, saves and clock on disk |
-| **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA and colours; compared dot by dot with the emulator Gambatte. Commercial games not yet tested; no link cable |
+| **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA and colours; compared dot by dot with the emulator Gambatte. Few commercial games tested (Tomb Raider matches Gambatte); no link cable |
 | **GBA** | ✅ Functional | Most games working; ARM7TDMI CPU, PPU, Flash/EEPROM/SRAM saves, save states |
 | **CHIP-8** | ✅ Fully Working | CHIP-8/Hires/Super-CHIP/XO-CHIP/Mega-CHIP |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking; ~90% game compatibility |

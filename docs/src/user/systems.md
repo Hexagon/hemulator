@@ -19,7 +19,7 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47), all common cartridge types, analog sticks, keypads, 4 players, save states; no BIOS needed; 69 commercial games checked | Trackball | Playing Atari 5200 games |
 | **CHIP-8** | ✅ Fully Working | Complete CHIP-8/Super-CHIP/XO-CHIP | - | Playing CHIP-8 programs |
 | **Game Boy** | ✅ Fully Working | Cycle-accurate CPU, PPU and APU (Mooneye and blargg tests for this model pass); MBC1/2/3/5/7, MMM01, HuC1, HuC3, camera cartridge; saves and clock on disk, save states | Link cable, MBC6, TAMA5, Super Game Boy | Playing GB games |
-| **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA, colour palettes for games of both kinds; picture compared dot by dot with Gambatte | Commercial games not yet tested; link cable, infrared port | Playing GBC games |
+| **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA, colour palettes for games of both kinds; picture compared dot by dot with Gambatte | Few commercial games tested; link cable, infrared port | Playing GBC games |
 | **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), sound, DMA, timers, sprites, blending, save states | Link cable | Most games playable |
 | **Game & Watch** | ✅ Functional | 79 Nintendo and Elektronika handhelds from MAME ROM sets, `.gw` files, melodies, save states | Only Popeye tested with its real ROM; case artwork | Playing Game & Watch games |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking, save states | Some edge cases | Playing SMS games |
@@ -208,7 +208,7 @@ For more technical information, see [crates/systems/chip8/README.md](https://git
 <a id="game-boy--game-boy-color"></a>
 
 **Status**: Game Boy ✅ Fully Working, Game Boy Color ✅ Functional  
-**Checked with**: the Mooneye and blargg test ROMs, and picture and sound compared with the emulator Gambatte. This version has not yet been tried with commercial games.
+**Checked with**: the Mooneye and blargg test ROMs, and picture and sound compared with the emulator Gambatte. Few commercial games have been tried: 9,400 frames of Tomb Raider (Game Boy Color), from the start into the first level, match Gambatte except for two while the display is off.
 
 **ROM Format**: GB/GBC (.gb, .gbc files) - automatically detected
 
