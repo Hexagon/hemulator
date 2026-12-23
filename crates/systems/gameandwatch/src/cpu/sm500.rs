@@ -65,7 +65,7 @@ impl Sm5xx {
                 match self.param {
                     0x00 => self.halted = true, // CEND
                     0x04 => self.op_dta(),
-                    _ => self.log_undefined(),
+                    _ => self.note_undefined(),
                 }
             }
             0x5F => self.op_lbl(),
@@ -102,7 +102,7 @@ impl Sm5xx {
             }
             0x80..=0xBF => self.op_tr(),
             0xC0..=0xFF => self.op_trs(),
-            _ => self.log_undefined(),
+            _ => self.note_undefined(),
         }
         0
     }

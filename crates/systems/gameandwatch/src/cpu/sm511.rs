@@ -79,7 +79,7 @@ impl Sm5xx {
             0x35 => self.bp = self.acc,   // ATBP
             0x36 => self.clock_div = 2,   // CLKHI
             0x37 => self.clock_div = 4,   // CLKLO
-            _ => self.log_undefined(),
+            _ => self.note_undefined(),
         }
     }
 }

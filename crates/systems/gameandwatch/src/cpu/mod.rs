@@ -28,7 +28,6 @@ mod sm500;
 mod sm510;
 mod sm511;
 
-use emu_core::logging::{log, LogCategory, LogLevel};
 use serde::{Deserialize, Serialize};
 
 /// Frequency of the watch crystal that clocks every chip of the family.
@@ -216,6 +215,10 @@ pub struct Sm5xx {
     pub(crate) mx: u8,
     pub(crate) cb: u8,
     pub(crate) rsub: bool,
+
+    /// See [`Sm5xx::take_undefined`].
+    #[serde(skip)]
+    undefined: Option<(u16, u16)>,
 }
 
 impl Sm5xx {
@@ -263,6 +266,7 @@ impl Sm5xx {
             mx: 0,
             cb: 0,
             rsub: false,
+            undefined: None,
         };
         cpu.acl();
         cpu
@@ -608,15 +612,15 @@ impl Sm5xx {
         self.pc = address & (self.model.program_size() as u16 - 1);
     }
 
-    fn log_undefined(&self) {
-        log(LogCategory::CPU, LogLevel::Debug, || {
-            format!(
-                "{}: undefined opcode {:02X} at {:03X}",
-                self.model.name(),
-                self.op,
-                self.prev_pc
-            )
-        });
+    /// The chip ignores undefined opcodes. Remember them for diagnostics.
+    fn note_undefined(&mut self) {
+        self.undefined = Some((self.prev_pc, self.op));
+    }
+
+    /// Address and opcode of the last undefined instruction since the
+    /// previous call.
+    pub fn take_undefined(&mut self) -> Option<(u16, u16)> {
+        self.undefined.take()
     }
 
     fn op_bits(&self, mask: u8) -> u8 {

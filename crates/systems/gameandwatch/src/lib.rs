@@ -22,6 +22,7 @@ pub mod lcd;
 pub mod mame;
 
 use emu_core::apu::TimingMode;
+use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::types::Frame;
 use emu_core::{MountPointInfo, System};
 use serde_json::Value;
@@ -172,6 +173,11 @@ impl GameAndWatchSystem {
                 }
             }
             self.clocks_due -= f64::from(clocks);
+        }
+        if let Some((address, opcode)) = self.cpu.take_undefined() {
+            log(LogCategory::CPU, LogLevel::Debug, || {
+                format!("Undefined opcode {opcode:02X} at {address:03X}")
+            });
         }
     }
 

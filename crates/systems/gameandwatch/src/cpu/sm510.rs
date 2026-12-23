@@ -65,7 +65,7 @@ impl Sm5xx {
                 self.op_tm();
                 extra = 1;
             }
-            _ => self.log_undefined(),
+            _ => self.note_undefined(),
         }
         self.bm_high = if self.op == 0x02 { 0x40 } else { 0 };
         extra
