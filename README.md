@@ -159,7 +159,7 @@ hemulator/
 │   │   ├── ps1/           # Sony PlayStation 1
 │   │   └── pc/            # IBM PC/XT
 │   └── frontend/gui/      # GUI frontend (SDL2 + egui) - builds as 'hemu'
-├── docs/                  # Documentation site source (Lumocs)
+├── docs/                  # Documentation site source (ombryt)
 ├── ARCHITECTURE.md        # Architecture documentation
 └── AGENTS.md              # Agent/CI guidelines
 ```

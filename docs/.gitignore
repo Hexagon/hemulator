@@ -1,6 +1,2 @@
-# Lume build output
+# ombryt build output
 _site/
-
-# Deno cache
-.deno/
-deno.lock
