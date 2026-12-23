@@ -71,18 +71,6 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 - [x] **OpenGL state toggling overhead**: ~~`enable/disable(SCISSOR_TEST)` and `enable/disable(DEPTH_TEST)` are called per-draw-call.~~ Added per-field state cache (`scissor_test_enabled`, `depth_test_enabled`, `blend_enabled`, `current_scissor`) with `set_scissor_test()`, `set_depth_test()`, `set_blend()`, `apply_scissor()` helpers that only emit GL calls on actual state transitions. — `crates/systems/n64/src/rdp_renderer_opengl.rs`
 - [x] **Bus read_doubleword decomposed**: ~~`read_doubleword` calls `read_word` twice, each translating the address.~~ Added a RDRAM fast path (phys_addr ≤ 0x3FFFF8) that reads both words directly from the slice. — `crates/systems/n64/src/bus.rs`
 
-## Game & Watch
-
-### Medium
-- [ ] **SM511/SM5A CPU variants**: Some .mgw ROMs use SM511 or SM5A CPUs which have different instruction sets and display mappings. Currently only SM510 is supported. — `crates/systems/gameandwatch/src/sm510.rs`
-- [ ] **JPEG background support**: .mgw files with FLAG_BACKGROUND_JPEG (bit 5) have the background as a JPEG appended after the compressed data. Currently not parsed. — `crates/systems/gameandwatch/src/mgw.rs`
-- [ ] **LZMA compression**: .mgw files compressed with LZMA are not supported (only LZ4 and ZLIB). — `crates/systems/gameandwatch/src/mgw.rs`
-- [ ] **Accurate melody ROM playback**: Melody section data from .mgw is parsed but not used for audio generation. Current buzzer is a simple square wave. — `crates/systems/gameandwatch/src/lib.rs`
-
-### Low
-- [ ] **LCD deflicker filtering**: .mgw flag bits 6-7 specify deflicker mode for smoother segment transitions. Not implemented. — `crates/systems/gameandwatch/src/lib.rs`
-- [ ] **Segment pixel compositing accuracy**: Current rendering uses grayscale as alpha mask. Verify this matches gw-libretro's actual rendering pipeline. — `crates/systems/gameandwatch/src/lib.rs`
-
 ## GBA
 
 ### High
@@ -214,4 +202,4 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Raw joysticks without a GameController mapping**: Devices SDL does not recognise as gamepads are opened but cannot be bound (only GameController buttons/axes are bindable). — `crates/frontend/gui/src/input_mapper.rs`
 
 ### Low
-- [ ] **CHIP-8 / Game & Watch bindings**: These still read fixed keyboard layouts instead of the generic bindings. — `crates/frontend/gui/src/main.rs`
+- [ ] **CHIP-8 bindings**: CHIP-8 still reads a fixed keyboard layout instead of the generic bindings. — `crates/frontend/gui/src/main.rs`

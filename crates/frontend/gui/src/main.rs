@@ -102,7 +102,6 @@ enum EmulatorSystem {
     ColecoVision(Box<emu_colecovision::ColecoVisionSystem>),
     SG1000(Box<emu_sg1000::Sg1000System>),
     PS1(Box<emu_ps1::Ps1System>),
-    GameAndWatch(Box<emu_gameandwatch::GameAndWatchSystem>),
     Atari5200(Box<emu_atari5200::Atari5200System>),
     MegaDrive(Box<emu_megadrive::MegaDriveSystem>),
     C64(Box<emu_c64::C64System>),
@@ -148,9 +147,6 @@ impl EmulatorSystem {
             EmulatorSystem::PS1(sys) => sys
                 .step_frame()
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
-            EmulatorSystem::GameAndWatch(sys) => sys
-                .step_frame()
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
             EmulatorSystem::Atari5200(sys) => sys
                 .step_frame()
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
@@ -177,7 +173,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => sys.reset(),
             EmulatorSystem::SG1000(sys) => sys.reset(),
             EmulatorSystem::PS1(sys) => sys.reset(),
-            EmulatorSystem::GameAndWatch(sys) => sys.reset(),
             EmulatorSystem::Atari5200(sys) => sys.reset(),
             EmulatorSystem::MegaDrive(sys) => sys.reset(),
             EmulatorSystem::C64(sys) => sys.reset(),
@@ -198,7 +193,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => sys.debugger(),
             EmulatorSystem::SG1000(sys) => sys.debugger(),
             EmulatorSystem::PS1(sys) => sys.debugger(),
-            EmulatorSystem::GameAndWatch(sys) => sys.debugger(),
             EmulatorSystem::Atari5200(sys) => sys.debugger(),
             EmulatorSystem::MegaDrive(sys) => sys.debugger(),
             EmulatorSystem::C64(_) => None,
@@ -219,7 +213,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => sys.get_total_cycles(),
             EmulatorSystem::SG1000(sys) => sys.get_total_cycles(),
             EmulatorSystem::PS1(sys) => sys.get_total_cycles(),
-            EmulatorSystem::GameAndWatch(sys) => sys.get_total_cycles(),
             EmulatorSystem::Atari5200(sys) => sys.get_total_cycles(),
             EmulatorSystem::MegaDrive(sys) => sys.get_total_cycles(),
             EmulatorSystem::C64(sys) => sys.get_total_cycles(),
@@ -289,9 +282,6 @@ impl EmulatorSystem {
             EmulatorSystem::PS1(sys) => sys
                 .mount(mount_point_id, data)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
-            EmulatorSystem::GameAndWatch(sys) => sys
-                .mount(mount_point_id, data)
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
             EmulatorSystem::Atari5200(sys) => sys
                 .mount(mount_point_id, data)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
@@ -319,7 +309,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => sys.mount_points(),
             EmulatorSystem::SG1000(sys) => sys.mount_points(),
             EmulatorSystem::PS1(sys) => sys.mount_points(),
-            EmulatorSystem::GameAndWatch(sys) => sys.mount_points(),
             EmulatorSystem::Atari5200(sys) => sys.mount_points(),
             EmulatorSystem::MegaDrive(sys) => sys.mount_points(),
             EmulatorSystem::C64(sys) => sys.mount_points(),
@@ -365,9 +354,6 @@ impl EmulatorSystem {
             EmulatorSystem::PS1(sys) => sys
                 .unmount(mount_point_id)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
-            EmulatorSystem::GameAndWatch(sys) => sys
-                .unmount(mount_point_id)
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
             EmulatorSystem::Atari5200(sys) => sys
                 .unmount(mount_point_id)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
@@ -395,7 +381,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => sys.is_mounted(mount_point_id),
             EmulatorSystem::SG1000(sys) => sys.is_mounted(mount_point_id),
             EmulatorSystem::PS1(sys) => sys.is_mounted(mount_point_id),
-            EmulatorSystem::GameAndWatch(sys) => sys.is_mounted(mount_point_id),
             EmulatorSystem::Atari5200(sys) => sys.is_mounted(mount_point_id),
             EmulatorSystem::MegaDrive(sys) => sys.is_mounted(mount_point_id),
             EmulatorSystem::C64(sys) => sys.is_mounted(mount_point_id),
@@ -427,7 +412,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => sys.emulation_info(),
             EmulatorSystem::SG1000(sys) => sys.emulation_info(),
             EmulatorSystem::PS1(sys) => sys.emulation_info(),
-            EmulatorSystem::GameAndWatch(sys) => sys.emulation_info(),
             EmulatorSystem::Atari5200(sys) => sys.emulation_info(),
             EmulatorSystem::MegaDrive(sys) => sys.emulation_info(),
             EmulatorSystem::C64(sys) => sys.emulation_info(),
@@ -448,7 +432,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => sys.supports_save_states(),
             EmulatorSystem::SG1000(sys) => sys.supports_save_states(),
             EmulatorSystem::PS1(sys) => sys.supports_save_states(),
-            EmulatorSystem::GameAndWatch(sys) => sys.supports_save_states(),
             EmulatorSystem::Atari5200(sys) => sys.supports_save_states(),
             EmulatorSystem::MegaDrive(sys) => sys.supports_save_states(),
             EmulatorSystem::C64(_) => true,
@@ -469,7 +452,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => sys.save_state(),
             EmulatorSystem::SG1000(sys) => sys.save_state(),
             EmulatorSystem::PS1(sys) => sys.save_state(),
-            EmulatorSystem::GameAndWatch(sys) => sys.save_state(),
             EmulatorSystem::Atari5200(sys) => sys.save_state(),
             EmulatorSystem::MegaDrive(sys) => sys.save_state(),
             EmulatorSystem::C64(sys) => sys.save_state(),
@@ -490,7 +472,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => sys.load_state(state),
             EmulatorSystem::SG1000(sys) => sys.load_state(state),
             EmulatorSystem::PS1(sys) => sys.load_state(state),
-            EmulatorSystem::GameAndWatch(sys) => sys.load_state(state),
             EmulatorSystem::Atari5200(sys) => sys.load_state(state),
             EmulatorSystem::MegaDrive(sys) => sys.load_state(state),
             EmulatorSystem::C64(sys) => sys.load_state(state),
@@ -580,9 +561,6 @@ impl EmulatorSystem {
                 }
             }
             EmulatorSystem::PS1(_) => {} // uses set_pad
-            EmulatorSystem::GameAndWatch(_) => {
-                // Game & Watch uses 16-bit controller via set_controller_16
-            }
             EmulatorSystem::Atari5200(sys) => sys.set_digital_controller(port, state),
             EmulatorSystem::MegaDrive(sys) => {
                 // Mega Drive 3-button pad (active LOW: 0=pressed, 1=released)
@@ -659,8 +637,8 @@ impl EmulatorSystem {
             EmulatorSystem::GameBoy(_) | EmulatorSystem::GBA(_) => 1,
             EmulatorSystem::PS1(_) => 2,
             // PC uses keyboard/mouse.
-            // TODO: CHIP-8 and Game & Watch still read fixed key layouts (see TODO.md)
-            EmulatorSystem::PC(_) | EmulatorSystem::Chip8(_) | EmulatorSystem::GameAndWatch(_) => 0,
+            // TODO: CHIP-8 still reads a fixed key layout (see TODO.md)
+            EmulatorSystem::PC(_) | EmulatorSystem::Chip8(_) => 0,
         }
     }
 
@@ -781,7 +759,6 @@ impl EmulatorSystem {
         match self {
             EmulatorSystem::SNES(sys) => sys.set_controller(port, state),
             EmulatorSystem::Chip8(sys) => sys.set_controller(state),
-            EmulatorSystem::GameAndWatch(sys) => sys.set_controller(state),
             _ => {} // Other systems use 8-bit set_controller
         }
     }
@@ -882,7 +859,6 @@ impl EmulatorSystem {
                 // R3000A CPU - PC can be exposed here later
                 None
             }
-            EmulatorSystem::GameAndWatch(sys) => Some(sys.cpu.pc as u32),
             EmulatorSystem::Atari5200(_) => None,
             EmulatorSystem::MegaDrive(_) => None,
             EmulatorSystem::C64(sys) => Some(sys.cpu.pc as u32),
@@ -904,7 +880,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(_) => Some(3.58), // ColecoVision Z80A (3.579545 MHz NTSC)
             EmulatorSystem::SG1000(_) => Some(3.58),  // SG-1000 Z80A (3.579545 MHz NTSC)
             EmulatorSystem::PS1(_) => Some(33.87),    // PS1 R3000A (33.8688 MHz)
-            EmulatorSystem::GameAndWatch(_) => Some(0.033), // SM510 (32.768 kHz)
             EmulatorSystem::Atari5200(_) => Some(1.79), // Atari 5200 6502C (1.79 MHz)
             EmulatorSystem::MegaDrive(_) => Some(7.67), // M68000 (7.67 MHz NTSC)
             EmulatorSystem::C64(_) => Some(0.985),    // MOS 6510 (0.985 MHz PAL)
@@ -933,7 +908,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::SG1000(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::PS1(_) => emu_nes::RuntimeStats::default(),
-            EmulatorSystem::GameAndWatch(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::Atari5200(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::MegaDrive(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::C64(_) => emu_nes::RuntimeStats::default(),
@@ -954,7 +928,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::SG1000(sys) => sys.timing(),
             EmulatorSystem::PS1(_) => emu_core::apu::TimingMode::Ntsc,
-            EmulatorSystem::GameAndWatch(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::Atari5200(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::MegaDrive(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::C64(_) => emu_core::apu::TimingMode::Pal,
@@ -1000,7 +973,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => sys.get_audio_samples(count),
             EmulatorSystem::SG1000(sys) => sys.get_audio_samples(count),
             EmulatorSystem::PS1(sys) => sys.get_audio_samples(count),
-            EmulatorSystem::GameAndWatch(sys) => sys.generate_audio_samples(count),
             EmulatorSystem::Atari5200(sys) => sys.get_audio_samples(count),
             EmulatorSystem::MegaDrive(sys) => sys.get_audio_samples(count),
             EmulatorSystem::C64(sys) => sys.get_audio_samples(count),
@@ -1027,7 +999,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(_) => (256, 192), // TMS9918A resolution
             EmulatorSystem::SG1000(_) => (256, 192),       // TMS9918A resolution
             EmulatorSystem::PS1(_) => (320, 240),          // PS1 standard resolution
-            EmulatorSystem::GameAndWatch(_) => (160, 120), // LCD segment grid
             EmulatorSystem::Atari5200(_) => (336, 240),    // ANTIC with overscan
             EmulatorSystem::MegaDrive(_) => (320, 224),    // Mega Drive standard resolution
             EmulatorSystem::C64(_) => (320, 200),          // VIC-II standard resolution
@@ -1057,7 +1028,6 @@ impl EmulatorSystem {
                 emu_sg1000::Model::Sc3000 => "sc3000",
             },
             EmulatorSystem::PS1(_) => "ps1",
-            EmulatorSystem::GameAndWatch(_) => "gameandwatch",
             EmulatorSystem::Atari5200(_) => "atari5200",
             EmulatorSystem::MegaDrive(_) => "megadrive",
             EmulatorSystem::C64(_) => "c64",
@@ -1088,7 +1058,6 @@ impl EmulatorSystem {
                 emu_sg1000::Model::Sc3000 => SystemType::SC3000,
             },
             EmulatorSystem::PS1(_) => SystemType::PS1,
-            EmulatorSystem::GameAndWatch(_) => SystemType::GameAndWatch,
             EmulatorSystem::Atari5200(_) => SystemType::Atari5200,
             EmulatorSystem::MegaDrive(_) => SystemType::MegaDrive,
             EmulatorSystem::C64(_) => SystemType::C64,
@@ -1117,7 +1086,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => sys.modified_media(mount_id),
             EmulatorSystem::SG1000(sys) => sys.modified_media(mount_id),
             EmulatorSystem::PS1(sys) => sys.modified_media(mount_id),
-            EmulatorSystem::GameAndWatch(sys) => sys.modified_media(mount_id),
             EmulatorSystem::Atari5200(sys) => sys.modified_media(mount_id),
             EmulatorSystem::MegaDrive(sys) => sys.modified_media(mount_id),
             EmulatorSystem::C64(sys) => sys.modified_media(mount_id),
@@ -1139,7 +1107,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => sys.mark_media_saved(mount_id),
             EmulatorSystem::SG1000(sys) => sys.mark_media_saved(mount_id),
             EmulatorSystem::PS1(sys) => sys.mark_media_saved(mount_id),
-            EmulatorSystem::GameAndWatch(sys) => sys.mark_media_saved(mount_id),
             EmulatorSystem::Atari5200(sys) => sys.mark_media_saved(mount_id),
             EmulatorSystem::MegaDrive(sys) => sys.mark_media_saved(mount_id),
             EmulatorSystem::C64(sys) => sys.mark_media_saved(mount_id),
@@ -1187,7 +1154,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(_) => "Software".to_string(),
             EmulatorSystem::SG1000(_) => "Software".to_string(),
             EmulatorSystem::PS1(_) => "Software".to_string(),
-            EmulatorSystem::GameAndWatch(_) => "Software".to_string(),
             EmulatorSystem::Atari5200(_) => "Software".to_string(),
             EmulatorSystem::MegaDrive(_) => "Software".to_string(),
             EmulatorSystem::C64(_) => "Software".to_string(),
@@ -1226,7 +1192,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(_) => vec!["Software".to_string()],
             EmulatorSystem::SG1000(_) => vec!["Software".to_string()],
             EmulatorSystem::PS1(_) => vec!["Software".to_string()],
-            EmulatorSystem::GameAndWatch(_) => vec!["Software".to_string()],
             EmulatorSystem::Atari5200(_) => vec!["Software".to_string()],
             EmulatorSystem::MegaDrive(_) => vec!["Software".to_string()],
             EmulatorSystem::C64(_) => vec!["Software".to_string()],
@@ -1249,7 +1214,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => sys.check_breakpoint(),
             EmulatorSystem::SG1000(sys) => sys.check_breakpoint(),
             EmulatorSystem::PS1(sys) => sys.check_breakpoint(),
-            EmulatorSystem::GameAndWatch(_) => None,
             EmulatorSystem::Atari5200(sys) => sys.check_breakpoint(),
             EmulatorSystem::MegaDrive(sys) => sys.check_breakpoint(),
             EmulatorSystem::C64(sys) => sys.check_breakpoint(),
@@ -1271,7 +1235,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::SG1000(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::PS1(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::GameAndWatch(_) => Vec::new(),
             EmulatorSystem::Atari5200(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::MegaDrive(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::C64(sys) => sys.get_breakpoint_manager().get_all(),
@@ -1293,7 +1256,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::SG1000(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::PS1(sys) => Some(sys.get_instruction_tracer()),
-            EmulatorSystem::GameAndWatch(_) => None,
             EmulatorSystem::Atari5200(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::MegaDrive(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::C64(sys) => Some(sys.get_instruction_tracer()),
@@ -1317,7 +1279,6 @@ impl EmulatorSystem {
             EmulatorSystem::ColecoVision(sys) => Some(sys.get_instruction_tracer_mut()),
             EmulatorSystem::SG1000(sys) => Some(sys.get_instruction_tracer_mut()),
             EmulatorSystem::PS1(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::GameAndWatch(_) => None,
             EmulatorSystem::Atari5200(sys) => Some(sys.get_instruction_tracer_mut()),
             EmulatorSystem::MegaDrive(sys) => Some(sys.get_instruction_tracer_mut()),
             EmulatorSystem::C64(sys) => Some(sys.get_instruction_tracer_mut()),
@@ -1451,48 +1412,6 @@ fn get_chip8_controller_state(window: &dyn WindowBackend) -> u16 {
     }
     if window.is_key_down(Key::V) {
         state |= 1 << 0xF;
-    }
-
-    state
-}
-
-/// Get Game & Watch controller state using .mgw button encoding (8-bit).
-///
-/// Button encoding matches the LCD-Game-Shrinker / gw-libretro format:
-///   Bit 0: LEFT   (Arrow Left)
-///   Bit 1: UP     (Arrow Up)
-///   Bit 2: RIGHT  (Arrow Right)
-///   Bit 3: DOWN   (Arrow Down)
-///   Bit 4: A      (Z key — Game A / primary action)
-///   Bit 5: B      (X key — Game B / secondary action)
-///   Bit 6: TIME   (T key)
-///   Bit 7: GAME   (G key — Game select / Alarm)
-fn get_gw_controller_state(window: &dyn WindowBackend) -> u16 {
-    let mut state: u16 = 0;
-
-    if window.is_key_down(Key::Left) {
-        state |= 0x01;
-    }
-    if window.is_key_down(Key::Up) {
-        state |= 0x02;
-    }
-    if window.is_key_down(Key::Right) {
-        state |= 0x04;
-    }
-    if window.is_key_down(Key::Down) {
-        state |= 0x08;
-    }
-    if window.is_key_down(Key::Z) {
-        state |= 0x10; // A
-    }
-    if window.is_key_down(Key::X) {
-        state |= 0x20; // B
-    }
-    if window.is_key_down(Key::T) {
-        state |= 0x40; // TIME
-    }
-    if window.is_key_down(Key::G) {
-        state |= 0x80; // GAME
     }
 
     state
@@ -2823,9 +2742,6 @@ fn apply_debug_options(sys: &mut EmulatorSystem, cli_args: &CliArgs) {
                     s.get_instruction_tracer_mut().set_max_history(limit);
                 }
             }
-            EmulatorSystem::GameAndWatch(_) => {
-                // Game & Watch instruction tracing not yet implemented
-            }
             EmulatorSystem::Atari5200(s) => {
                 s.set_instruction_tracing(true);
                 if let Some(limit) = cli_args.trace_limit {
@@ -2862,7 +2778,6 @@ fn apply_debug_options(sys: &mut EmulatorSystem, cli_args: &CliArgs) {
             EmulatorSystem::ColecoVision(s) => s.add_breakpoint(addr),
             EmulatorSystem::SG1000(s) => s.add_breakpoint(addr),
             EmulatorSystem::PS1(s) => s.add_breakpoint(addr),
-            EmulatorSystem::GameAndWatch(_) => {} // Game & Watch breakpoints not yet implemented
             EmulatorSystem::Atari5200(s) => s.add_breakpoint(addr),
             EmulatorSystem::MegaDrive(s) => s.add_breakpoint(addr),
             EmulatorSystem::C64(s) => s.add_breakpoint(addr),
@@ -2884,7 +2799,6 @@ fn apply_debug_options(sys: &mut EmulatorSystem, cli_args: &CliArgs) {
             EmulatorSystem::ColecoVision(s) => s.add_read_breakpoint(addr),
             EmulatorSystem::SG1000(s) => s.add_read_breakpoint(addr),
             EmulatorSystem::PS1(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::GameAndWatch(_) => {}
             EmulatorSystem::Atari5200(s) => s.add_read_breakpoint(addr),
             EmulatorSystem::MegaDrive(s) => s.add_read_breakpoint(addr),
             EmulatorSystem::C64(s) => s.add_read_breakpoint(addr),
@@ -2906,7 +2820,6 @@ fn apply_debug_options(sys: &mut EmulatorSystem, cli_args: &CliArgs) {
             EmulatorSystem::ColecoVision(s) => s.add_write_breakpoint(addr),
             EmulatorSystem::SG1000(s) => s.add_write_breakpoint(addr),
             EmulatorSystem::PS1(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::GameAndWatch(_) => {}
             EmulatorSystem::Atari5200(s) => s.add_write_breakpoint(addr),
             EmulatorSystem::MegaDrive(s) => s.add_write_breakpoint(addr),
             EmulatorSystem::C64(s) => s.add_write_breakpoint(addr),
@@ -3610,42 +3523,6 @@ fn main() {
                     pending_n64_rom = Some((vec![], String::new()));
                 }
             }
-            "gameandwatch" | "gw" => {
-                sys = EmulatorSystem::GameAndWatch(Box::new(
-                    emu_gameandwatch::GameAndWatchSystem::new(),
-                ));
-                rom_loaded = true;
-                status_message = "Clean Game & Watch system started".to_string();
-                println!("Started clean Game & Watch system");
-
-                if let Some(ref p) = rom_path {
-                    if !p.to_lowercase().ends_with(".hemu") {
-                        match std::fs::read(p) {
-                            Ok(data) => {
-                                rom_hash = Some(GameSaves::rom_hash(&data));
-                                if let EmulatorSystem::GameAndWatch(gw_sys) = &mut sys {
-                                    if let Err(e) = gw_sys.mount("Program", &data) {
-                                        eprintln!("Failed to load Game & Watch ROM: {}", e);
-                                        status_message = format!("Error: {}", e);
-                                        rom_hash = None;
-                                    } else {
-                                        rom_loaded = true;
-                                        runtime_state.set_mount("Program".to_string(), p.clone());
-                                        if let Err(e) = settings.save() {
-                                            eprintln!("Warning: Failed to save settings: {}", e);
-                                        }
-                                        status_message = "Game & Watch ROM loaded".to_string();
-                                        println!("Loaded Game & Watch ROM: {}", p);
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!("Failed to read file: {}", e);
-                            }
-                        }
-                    }
-                }
-            }
             "sms" => {
                 sys = EmulatorSystem::SMS(Box::new(emu_sms::SmsSystem::new()));
                 rom_loaded = true;
@@ -3716,7 +3593,7 @@ fn main() {
             }
             _ => {
                 eprintln!("Error: Unknown system '{}'", system_name);
-                eprintln!("Valid systems: pc, nes, gb, gba, atari2600, atari5200, megadrive, sms, gg, snes, n64, gameandwatch");
+                eprintln!("Valid systems: pc, nes, gb, gba, atari2600, atari5200, megadrive, sms, gg, snes, n64");
                 std::process::exit(1);
             }
         }
@@ -4276,24 +4153,6 @@ fn main() {
                                 eprintln!("Warning: Failed to save settings: {}", e);
                             }
                         }
-                        Ok(SystemType::GameAndWatch) => {
-                            rom_hash = Some(GameSaves::rom_hash(&data));
-                            let mut gw_sys = emu_gameandwatch::GameAndWatchSystem::new();
-                            if let Err(e) = gw_sys.mount("Program", &data) {
-                                eprintln!("Failed to load Game & Watch ROM: {}", e);
-                                status_message = format!("Error: {}", e);
-                                rom_hash = None;
-                            } else {
-                                rom_loaded = true;
-                                sys = EmulatorSystem::GameAndWatch(Box::new(gw_sys));
-                                runtime_state.set_mount("Program".to_string(), p.clone());
-                                if let Err(e) = settings.save() {
-                                    eprintln!("Warning: Failed to save settings: {}", e);
-                                }
-                                status_message = "Game & Watch program loaded".to_string();
-                                println!("Loaded Game & Watch ROM: {}", p);
-                            }
-                        }
                         Err(e) => {
                             eprintln!("Unsupported ROM: {}", e);
                             status_message = format!("Unsupported ROM: {}", e);
@@ -4654,9 +4513,6 @@ fn main() {
                 match &mut sys {
                     EmulatorSystem::Chip8(s) => {
                         s.set_controller(get_chip8_controller_state(&window))
-                    }
-                    EmulatorSystem::GameAndWatch(s) => {
-                        s.set_controller(get_gw_controller_state(&window))
                     }
                     _ => apply_controller_input(&mut sys, &window, &settings.input),
                 }
@@ -5096,13 +4952,6 @@ fn main() {
                         SystemDebugInfo::new("PS1".to_string())
                     }
                 }
-                EmulatorSystem::GameAndWatch(s) => {
-                    if let Some(debugger) = s.debugger() {
-                        SystemDebugInfo::from_debugger("Game & Watch", debugger)
-                    } else {
-                        SystemDebugInfo::new("Game & Watch".to_string())
-                    }
-                }
                 EmulatorSystem::Atari5200(s) => SystemDebugInfo::from_atari5200(&s.debug_info()),
                 EmulatorSystem::MegaDrive(s) => {
                     if let Some(debugger) = s.debugger() {
@@ -5173,10 +5022,6 @@ fn main() {
                     ))
                 }
                 EmulatorSystem::PS1(_) => None,
-                EmulatorSystem::GameAndWatch(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("Game & Watch", debugger, &sys))
-                }
                 EmulatorSystem::Atari5200(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
                     Some(create_enhanced_debug_state("Atari 5200", debugger, &sys))
@@ -5210,7 +5055,6 @@ fn main() {
                     EmulatorSystem::ColecoVision(s) => Some(s.as_ref()),
                     EmulatorSystem::SG1000(s) => Some(s.as_ref()),
                     EmulatorSystem::PS1(_) => None,
-                    EmulatorSystem::GameAndWatch(s) => Some(s.as_ref()),
                     EmulatorSystem::Atari5200(s) => Some(s.as_ref()),
                     EmulatorSystem::MegaDrive(s) => Some(s.as_ref()),
                     EmulatorSystem::C64(s) => Some(s.as_ref()),
@@ -5911,19 +5755,6 @@ fn main() {
                                 &runtime_state,
                             );
                         }
-                        "Game & Watch" => {
-                            sys = EmulatorSystem::GameAndWatch(Box::new(
-                                emu_gameandwatch::GameAndWatchSystem::new(),
-                            ));
-                            configure_system_ui(
-                                &mut egui_app,
-                                &sys,
-                                "Game & Watch",
-                                &mut rom_loaded,
-                                "Created new Game & Watch system",
-                                &runtime_state,
-                            );
-                        }
                         _ => {
                             egui_app
                                 .status_bar
@@ -5940,8 +5771,7 @@ fn main() {
                             &[
                                 "nes", "unf", "gb", "gbc", "gba", "bin", "a26", "a52", "car",
                                 "rom", "smc", "sfc", "z64", "n64", "v64", "com", "exe", "sms",
-                                "gg", "ch8", "c8", "col", "sg", "sc", "gw", "gnw", "mgw", "md",
-                                "gen", "smd",
+                                "gg", "ch8", "c8", "col", "sg", "sc", "md", "gen", "smd",
                             ],
                         )
                         .add_filter("NES ROMs", &["nes", "unf"])
@@ -5957,7 +5787,6 @@ fn main() {
                         .add_filter("ColecoVision ROMs", &["col", "bin"])
                         .add_filter("SG-1000 ROMs", &["sg", "sc", "bin"])
                         .add_filter("CHIP-8 Programs", &["ch8", "c8"])
-                        .add_filter("Game & Watch ROMs", &["gw", "gnw", "mgw"])
                         .add_filter("PC Executables", &["com", "exe", "bin"])
                         .add_filter("All Files", &["*"])
                         .pick_file()
@@ -6670,41 +6499,6 @@ fn main() {
                                         let _ = sys.resolution();
                                         if let Some(ref hash) = rom_hash {
                                             _game_saves = GameSaves::load(hash);
-                                        }
-                                    }
-                                    Ok(SystemType::GameAndWatch) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut gw_sys =
-                                            emu_gameandwatch::GameAndWatchSystem::new();
-                                        if let Err(e) = gw_sys.mount("Program", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            sys = EmulatorSystem::GameAndWatch(Box::new(gw_sys));
-                                            egui_app.property_pane.system_name =
-                                                "Game & Watch".to_string();
-                                            runtime_state
-                                                .set_mount("Program".to_string(), path_str.clone());
-                                            settings.add_recent_file(path_str.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app.status_bar.set_message(
-                                                "Game & Watch program loaded".to_string(),
-                                            );
-                                            let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Err(e) => {
@@ -7609,47 +7403,6 @@ fn main() {
                                         let _ = sys.resolution();
                                         if let Some(ref hash) = rom_hash {
                                             _game_saves = GameSaves::load(hash);
-                                        }
-                                    }
-                                    Ok(SystemType::GameAndWatch) => {
-                                        rom_hash = Some(GameSaves::rom_hash(&data));
-                                        let mut gw_sys =
-                                            emu_gameandwatch::GameAndWatchSystem::new();
-                                        if let Err(e) = gw_sys.mount("Program", &data) {
-                                            egui_app
-                                                .status_bar
-                                                .set_message(format!("Error: {}", e));
-                                            rom_hash = None;
-                                        } else {
-                                            rom_loaded = true;
-                                            sys = EmulatorSystem::GameAndWatch(Box::new(gw_sys));
-                                            egui_app.property_pane.system_name =
-                                                "Game & Watch".to_string();
-                                            egui_app.property_pane.rendering_backend =
-                                                sys.get_current_renderer_name();
-                                            egui_app.property_pane.available_renderers =
-                                                sys.get_available_renderers();
-                                            runtime_state.set_mount(
-                                                "Program".to_string(),
-                                                file_path.clone(),
-                                            );
-                                            settings.add_recent_file(file_path.clone());
-                                            if let Err(e) = settings.save() {
-                                                eprintln!(
-                                                    "Warning: Failed to save settings: {}",
-                                                    e
-                                                );
-                                            }
-                                            egui_app.update_recent_files(
-                                                settings.get_recent_files().to_vec(),
-                                            );
-                                            egui_app.status_bar.set_message(
-                                                "Game & Watch program loaded".to_string(),
-                                            );
-                                            let _ = sys.resolution();
-                                            if let Some(ref hash) = rom_hash {
-                                                _game_saves = GameSaves::load(hash);
-                                            }
                                         }
                                     }
                                     Err(e) => {
@@ -8711,22 +8464,6 @@ fn main() {
                                 .status_bar
                                 .set_message("Created new PS1 system".to_string());
                         }
-                        "Game & Watch" => {
-                            sys = EmulatorSystem::GameAndWatch(Box::new(
-                                emu_gameandwatch::GameAndWatchSystem::new(),
-                            ));
-                            rom_loaded = true;
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
-                            egui_app.property_pane.system_name = "Game & Watch".to_string();
-                            egui_app.property_pane.rendering_backend =
-                                sys.get_current_renderer_name();
-                            egui_app.property_pane.available_renderers =
-                                sys.get_available_renderers();
-                            egui_app
-                                .status_bar
-                                .set_message("Created new Game & Watch system".to_string());
-                        }
                         _ => {
                             egui_app
                                 .status_bar
@@ -9257,9 +8994,6 @@ fn main() {
                 match &mut sys {
                     EmulatorSystem::Chip8(s) => {
                         s.set_controller(get_chip8_controller_state(&egui_backend))
-                    }
-                    EmulatorSystem::GameAndWatch(s) => {
-                        s.set_controller(get_gw_controller_state(&egui_backend))
                     }
                     // While a binding is captured the press must not reach the game
                     _ if egui_app.input_dialog.is_capturing() => {}

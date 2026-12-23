@@ -8,7 +8,7 @@ nav_order: 3
 
 # User Manual
 
-Welcome to Hemulator, a free emulator for 17 systems, from the NES and Game Boy to the N64, PlayStation and PC.
+Welcome to Hemulator, a free emulator for 16 systems, from the NES and Game Boy to the N64, PlayStation and PC.
 
 ## Manual Sections
 

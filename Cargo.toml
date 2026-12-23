@@ -15,7 +15,6 @@ members = [
   "crates/systems/colecovision",
   "crates/systems/sg1000",
   "crates/systems/ps1",
-  "crates/systems/gameandwatch",
   "crates/systems/megadrive",
   "crates/systems/c64",
   "crates/frontend/gui",

@@ -1,7 +1,7 @@
 ---
 title: "Supported Systems"
 seo_title: "Supported Systems and Compatibility"
-description: "Status, file formats and known limitations of all 17 systems in Hemulator, from NES, SNES and N64 to PS1, Atari 5200, SC-3000 and PC/DOS."
+description: "Status, file formats and known limitations of all 16 systems in Hemulator, from NES, SNES and N64 to PS1, Atari 5200, SC-3000 and PC/DOS."
 parent: "User Manual"
 nav_order: 5
 ---
@@ -20,7 +20,6 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **CHIP-8** | ✅ Fully Working | Complete CHIP-8/Super-CHIP/XO-CHIP | - | Playing CHIP-8 programs |
 | **Game Boy** | ✅ Fully Functional (GB) / 🚧 GBC WIP | Core features, MBC0/1/2/3/5 | Some edge cases, GBC features incomplete | Playing GB games |
 | **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), sound, DMA, timers, sprites, blending | Save states, link cable | Most games playable |
-| **Game & Watch** | 🚧 In Development | SM510 CPU, LCD artwork rendering, .mgw container | SM511/SM5A variants, melody playback | Playing .mgw games |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking | Some edge cases | Playing SMS games |
 | **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, GG I/O ports | Some edge cases | Playing Game Gear games |
 | **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
@@ -43,7 +42,6 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **GBA** | Interpreter | ARM7TDMI, PPU, APU, DMA | HLE BIOS (SWI calls implemented by the emulator) |
 | **CHIP-8** | Interpreter | CHIP-8 VM (no real hardware) | – |
 | **SMS / Game Gear** | Interpreter | Z80, VDP, SN76489 | Real BIOS optional; built-in HLE BIOS otherwise |
-| **Game & Watch** | Interpreter | SM510, LCD segments | – |
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
 | **SG-1000 / SC-3000** | Interpreter | Z80, TMS9918A, SN76489AN, 8255 PPI (SC-3000) | – |
 | **Atari 2600** | Interpreter | 6507, TIA, RIOT | – |
@@ -1025,36 +1023,6 @@ The Atari 5200 (1982) is a console built from the chips of the Atari 400/800 hom
 - The expansion port and light pen are not emulated (no released 5200 product used them)
 
 **Controls**: See [Atari 5200 Controller Input](controls.md#atari-5200-controller-input).
-
----
-
-### Game & Watch
-
-<a id="game--watch"></a>
-
-**Status**: 🚧 In Development
-
-Nintendo's Game & Watch handheld series (1980–1991), based on the Sharp SM510 4-bit microcontroller.
-
-**Hardware**:
-- **SM510 CPU**: 4-bit @ 32.768 kHz, 12-bit PC, single-level stack
-- **LCD Display**: Segment-based, up to 64 segments per group (8 groups)
-- **Input**: Multiplexed 4-bit K port + BA/B inputs
-- **Audio**: Piezo buzzer via melody generator
-
-**Supported ROM Formats**:
-- **.mgw** (preferred): Compressed container with CPU ROM, background artwork, segment masks, and key mapping (LZ4/ZLIB/uncompressed)
-- **.gw / .gnw / .bin**: Raw SM510 program ROM (diagnostic grid shown without artwork)
-
-**What Works**:
-- Full SM510 CPU (all 49 instruction types)
-- .mgw container parsing with LCD segment compositing
-- Per-game keyboard mapping from .mgw ROMs
-
-**Known Limitations**:
-- SM511/SM5A CPU variants not yet implemented
-- Accurate melody ROM playback not implemented
-- JPEG background support in .mgw pending
 
 ---
 

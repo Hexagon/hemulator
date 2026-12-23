@@ -19,7 +19,6 @@ This document describes the overall architecture of the Hemulator multi-system c
 - **[SMS](https://github.com/Hexagon/hemulator/blob/main/crates/systems/sms/README.md)**: Sega Master System implementation
 - **[ColecoVision](https://github.com/Hexagon/hemulator/blob/main/crates/systems/colecovision/README.md)**: ColecoVision implementation
 - **[SG-1000](https://github.com/Hexagon/hemulator/blob/main/crates/systems/sg1000/README.md)**: Sega SG-1000 and SC-3000 implementation
-- **[Game & Watch](https://github.com/Hexagon/hemulator/blob/main/crates/systems/gameandwatch/README.md)**: Game & Watch (SM510) implementation
 - **[Mega Drive](https://github.com/Hexagon/hemulator/blob/main/crates/systems/megadrive/README.md)**: Sega Mega Drive / Genesis implementation
 - **[SNES](https://github.com/Hexagon/hemulator/blob/main/crates/systems/snes/README.md)**: Super Nintendo Entertainment System implementation
 - **[N64](https://github.com/Hexagon/hemulator/blob/main/crates/systems/n64/README.md)**: Nintendo 64 implementation
