@@ -283,8 +283,7 @@ impl Oscillator {
             self.osc3 = output;
         }
         // In the 6581 the output can pull the oscillator's top bit low
-        if model == Model::Mos6581 && selected & 2 != 0 && selected != 2 && output & 0x800 == 0
-        {
+        if model == Model::Mos6581 && selected & 2 != 0 && selected != 2 && output & 0x800 == 0 {
             self.accumulator &= !MSB;
         }
         if selected > 8 && self.control & TEST == 0 && self.noise_pipe != 1 {
@@ -366,10 +365,13 @@ impl MixParameters {
         } else {
             triangle(position)
         };
-        let share = if waveform & 3 == 3 { self.triangle } else { 0.0 };
-        let mut wires: [f32; 12] = std::array::from_fn(|n| {
-            bit(value, n) * (1.0 - share) + bit(value << 1, n) * share
-        });
+        let share = if waveform & 3 == 3 {
+            self.triangle
+        } else {
+            0.0
+        };
+        let mut wires: [f32; 12] =
+            std::array::from_fn(|n| bit(value, n) * (1.0 - share) + bit(value << 1, n) * share);
         wires[11] *= self.top;
         let mut output = 0;
         for n in 0..12 {
@@ -477,9 +479,7 @@ impl Envelope {
             self.update_rate();
             self.phase_pipe = 2;
             if self.rate_reset || self.exponential_pipe == 2 {
-                self.envelope_pipe = if self.exponential_period == 1
-                    || self.exponential_pipe == 2
-                {
+                self.envelope_pipe = if self.exponential_period == 1 || self.exponential_pipe == 2 {
                     2
                 } else {
                     4
@@ -632,7 +632,9 @@ fn ladder(bits: u32, ratio: f64, terminated: bool) -> Vec<f32> {
             .sum()
     };
     let full = level((1 << bits) - 1);
-    (0..1u32 << bits).map(|v| (level(v) / full) as f32).collect()
+    (0..1u32 << bits)
+        .map(|v| (level(v) / full) as f32)
+        .collect()
 }
 
 /// Tables that depend on the chip model and clock only
@@ -992,8 +994,7 @@ impl Sid {
                 oscillator.compare_pulse();
             }
             3 => {
-                oscillator.pulse_width =
-                    oscillator.pulse_width & 0x00FF | (val as u16 & 0x0F) << 8;
+                oscillator.pulse_width = oscillator.pulse_width & 0x00FF | (val as u16 & 0x0F) << 8;
                 oscillator.compare_pulse();
             }
             4 => {

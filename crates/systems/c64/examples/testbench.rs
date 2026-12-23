@@ -58,6 +58,7 @@ fn load_roms(dir: &Path) -> Roms {
         ("KERNAL", ["kernal-901227-03", "kernal"]),
         ("BASIC", ["basic-901226-01", "basic"]),
         ("Characters", ["chargen-901225-01", "char"]),
+        ("Drive", ["dos1541-325302", "1541"]),
     ]
     .into_iter()
     .map(|(id, names)| (id, find(&names).unwrap_or_else(|| panic!("no {id} ROM"))))
@@ -133,11 +134,11 @@ fn expansion(test: &Test) -> ExpansionKind {
 
 /// Put a machine into the state after switching it on, with BASIC ready.
 /// Every variant is started only once.
-fn boot(system: &mut C64System, parts: Parts, expansion: ExpansionKind) {
+fn boot(system: &mut C64System, parts: Parts, expansion: ExpansionKind, fresh: bool) {
     static STATES: Mutex<Vec<(Parts, serde_json::Value)>> = Mutex::new(Vec::new());
     system.set_parts(parts);
     system.set_expansion(expansion);
-    if expansion != ExpansionKind::None {
+    if fresh || expansion != ExpansionKind::None {
         for _ in 0..150 {
             system.run_frame();
         }
@@ -225,7 +226,12 @@ fn run(test: &Test, roms: &Roms, images: Option<&Path>) -> Outcome {
     for (id, data) in roms {
         system.mount(id, data).unwrap();
     }
-    boot(&mut system, parts(test), expansion(test));
+    let uses_drive = test.options.iter().any(|o| o.starts_with("mount"))
+        || test.dir.to_string_lossy().contains("/drive");
+    if !uses_drive {
+        system.unmount("Drive").unwrap();
+    }
+    boot(&mut system, parts(test), expansion(test), uses_drive);
     let mut name = test.program.clone();
     for option in &test.options {
         let (kind, value) = option.split_once(':').unwrap_or((option, ""));
@@ -236,6 +242,13 @@ fn run(test: &Test, roms: &Roms, images: Option<&Path>) -> Outcome {
             "mountcrt" => {
                 let data = std::fs::read(test.dir.join(value)).unwrap_or_default();
                 if let Err(e) = system.mount("Cartridge", &data) {
+                    return Outcome::Skipped(format!("{value}: {e}"));
+                }
+            }
+            "mountd64" | "mountg64" | "mounttap" => {
+                let point = if kind == "mounttap" { "Tape" } else { "Disk" };
+                let data = std::fs::read(test.dir.join(value)).unwrap_or_default();
+                if let Err(e) = system.mount(point, &data) {
                     return Outcome::Skipped(format!("{value}: {e}"));
                 }
             }

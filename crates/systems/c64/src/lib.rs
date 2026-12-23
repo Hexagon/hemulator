@@ -8,10 +8,15 @@
 //! - **CIA 1 and 2**: 6526 or 8521 ([`emu_core::mos_6526`])
 //! - **[`memory`]**: the PLA's memory map
 //!
-//! The KERNAL, BASIC and character ROMs are not included.
+//! - **[`datasette`]**: tapes (TAP, WAV)
+//! - **1541 disk drive** with its own processor
+//!   ([`emu_core::commodore::drive_1541`])
+//!
+//! The KERNAL, BASIC and character ROMs and the drive's ROM are not included.
 
 mod autostart;
 pub mod cartridge;
+pub mod datasette;
 mod debugger;
 pub mod expansion;
 mod hardware;
@@ -19,10 +24,14 @@ pub mod keyboard;
 pub mod memory;
 pub mod vic;
 
-use autostart::Autostart;
+use autostart::{Autostart, Device};
 use cartridge::Cartridge;
 use emu_core::apu::mos_6581::Model as SidModel;
-use emu_core::cpu_6502::Cpu6502;
+use emu_core::cassette::CassetteError;
+use emu_core::commodore::disk::{Disk, DiskError};
+use emu_core::commodore::drive_1541::{self, Drive1541};
+use emu_core::commodore::t64;
+use emu_core::cpu_6502::{Cpu6502, Registers6502};
 use emu_core::mos_6526::Revision;
 use emu_core::{types::Frame, MountPointInfo, System};
 use hardware::{C64Bus, Hardware, Roms};
@@ -45,6 +54,10 @@ pub enum C64Error {
     InvalidProgram,
     #[error(transparent)]
     InvalidCartridge(#[from] cartridge::CrtError),
+    #[error("Invalid disk: {0}")]
+    InvalidDisk(DiskError),
+    #[error("Invalid tape: {0}")]
+    InvalidTape(CassetteError),
     #[error("Invalid mount point: {0}")]
     InvalidMountPoint(String),
 }
@@ -111,24 +124,20 @@ impl Model {
     }
 }
 
-/// CPU registers in save states
-#[derive(Serialize, Deserialize)]
-struct CpuRegisters {
-    a: u8,
-    x: u8,
-    y: u8,
-    sp: u8,
-    status: u8,
-    pc: u16,
-    jammed: bool,
-}
-
 /// Commodore 64
 pub struct C64System {
     cpu: Cpu6502<C64Bus>,
     model: Model,
     autostart: Autostart,
-    program_loaded: bool,
+    /// Program to start, as a PRG file
+    program: Option<Vec<u8>>,
+    /// Disk that waits for a drive, which needs its ROM
+    spare_disk: Option<Disk>,
+    /// Changed disk and tape, to be saved
+    modified_disk: Option<Vec<u8>>,
+    modified_tape: Option<Vec<u8>>,
+    /// A disk has been in the drive since the machine was switched on.
+    disk_used: bool,
     instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
     breakpoint_manager: emu_core::breakpoints::BreakpointManager,
 }
@@ -155,7 +164,11 @@ impl C64System {
             cpu: Cpu6502::new(C64Bus::new(hardware)),
             model,
             autostart: Autostart::default(),
-            program_loaded: false,
+            program: None,
+            spare_disk: None,
+            modified_disk: None,
+            modified_tape: None,
+            disk_used: false,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
         };
@@ -240,6 +253,9 @@ impl C64System {
         let hardware = self.hardware_mut();
         hardware.inputs.set_key(column, row, pressed);
         hardware.update_inputs();
+        if pressed {
+            self.autostart.cancel_commands();
+        }
     }
 
     pub fn release_all_keys(&mut self) {
@@ -282,14 +298,77 @@ impl C64System {
     /// Put a PRG or P00 file into memory as soon as BASIC is ready, and run
     /// it. The machine is not reset.
     pub fn run_program(&mut self, data: &[u8]) -> Result<(), C64Error> {
-        // P00 files wrap a PRG with a 26-byte header
-        let data = match data.strip_prefix(b"C64File\0") {
-            Some(rest) => rest.get(18..).unwrap_or(&[]),
-            None => data,
-        };
-        self.autostart = Autostart::program(data).ok_or(C64Error::InvalidProgram)?;
-        self.program_loaded = true;
+        let program = extract_program(data)?;
+        self.autostart = Autostart::program(&program);
+        self.program = Some(program);
         Ok(())
+    }
+
+    /// Choose what to do once BASIC is ready.
+    fn prepare_autostart(&mut self) {
+        let hardware = self.cpu.memory.hardware();
+        self.autostart = if hardware.cartridge.is_some() {
+            Autostart::default()
+        } else if let Some(program) = &self.program {
+            Autostart::program(program)
+        } else if hardware.drive.as_ref().is_some_and(|d| d.has_disk()) {
+            Autostart::load(Device::Disk)
+        } else if let Some(program) = self.spare_disk.as_ref().and_then(first_program) {
+            Autostart::program(&program)
+        } else if hardware.datasette.has_program() {
+            Autostart::load(Device::Tape)
+        } else {
+            Autostart::default()
+        };
+    }
+
+    /// The disk drive, if its ROM is there
+    pub fn drive(&mut self) -> Option<&mut Drive1541> {
+        self.hardware_mut().drive.as_deref_mut()
+    }
+
+    /// Insert a disk. A disk that takes the place of another one does not
+    /// disturb the running program.
+    fn insert_disk(&mut self, disk: Disk) {
+        self.modified_disk = None;
+        match self.drive() {
+            Some(drive) => drive.insert(disk),
+            None => self.spare_disk = Some(disk),
+        }
+    }
+
+    fn set_drive_rom(&mut self, rom: &[u8]) -> Result<(), C64Error> {
+        let rom = rom
+            .try_into()
+            .map_err(|_| C64Error::InvalidRom(rom.len(), drive_1541::ROM_SIZE))?;
+        let clock = self.model.parts().clock();
+        let mut drive = Box::new(Drive1541::new(rom, 8, clock));
+        if let Some(disk) = self.remove_disk() {
+            drive.insert(disk);
+        }
+        self.hardware_mut().drive = Some(drive);
+        Ok(())
+    }
+
+    fn remove_disk(&mut self) -> Option<Disk> {
+        let spare = self.spare_disk.take();
+        self.drive().and_then(Drive1541::eject).or(spare)
+    }
+
+    /// Note changes of the disk and the tape, once writing has ended.
+    fn collect_modified_media(&mut self) {
+        let hardware = self.cpu.memory.hardware_mut();
+        if let Some(drive) = &mut hardware.drive {
+            let idle = !drive.is_motor_on();
+            if let Some(disk) = drive.disk().filter(|d| idle && d.is_modified()) {
+                self.modified_disk = Some(disk.to_bytes());
+                disk.mark_saved();
+            }
+        }
+        if let Some(tape) = hardware.datasette.modified() {
+            self.modified_tape = Some(tape.to_vec());
+            hardware.datasette.mark_saved();
+        }
     }
 
     /// Execute one instruction. At the start of a frame this also types what
@@ -301,8 +380,12 @@ impl C64System {
         }
         self.cpu.step_with_interrupts();
         let ended = self.cpu.memory.hardware().vic.frames() != frame;
-        if ended && !self.autostart.is_done() {
-            self.autostart.update(self.cpu.memory.hardware_mut());
+        if ended {
+            self.cpu.memory.hardware_mut().synchronize();
+            if !self.autostart.is_done() {
+                self.autostart.update(self.cpu.memory.hardware_mut());
+            }
+            self.collect_modified_media();
         }
         ended
     }
@@ -342,6 +425,31 @@ fn check_rom(data: &[u8], size: usize) -> Result<Vec<u8>, C64Error> {
     }
 }
 
+/// Get a PRG file out of the other kinds of files.
+fn extract_program(data: &[u8]) -> Result<Vec<u8>, C64Error> {
+    if let Some(entries) = t64::read(data) {
+        let first = entries.into_iter().next();
+        return first.map(|e| e.program).ok_or(C64Error::InvalidProgram);
+    }
+    // P00 files wrap a PRG with a 26-byte header
+    let data = match data.strip_prefix(b"C64File\0") {
+        Some(rest) => rest.get(18..).unwrap_or(&[]),
+        None => data,
+    };
+    if data.len() > 2 {
+        Ok(data.to_vec())
+    } else {
+        Err(C64Error::InvalidProgram)
+    }
+}
+
+/// What LOAD"*",8 would load
+fn first_program(disk: &Disk) -> Option<Vec<u8>> {
+    let files = disk.directory();
+    let entry = files.iter().find(|f| f.kind == 2)?;
+    disk.read_file(entry).filter(|data| data.len() > 2)
+}
+
 impl System for C64System {
     type Error = C64Error;
 
@@ -360,6 +468,14 @@ impl System for C64System {
                 },
             ),
             C::lle("I/O, timers", "CIA 6526 x2"),
+            C::lle(
+                "Disk drive",
+                if hardware.drive.is_some() {
+                    "1541 (own 6502)"
+                } else {
+                    "1541 (ROM missing, only starts the first program)"
+                },
+            ),
             C::firmware("KERNAL", "KERNAL ROM", !hardware.roms.kernal.is_empty()),
             C::firmware("BASIC", "BASIC ROM", !hardware.roms.basic.is_empty()),
         ])
@@ -368,6 +484,7 @@ impl System for C64System {
     fn reset(&mut self) {
         self.hardware_mut().reset();
         self.cpu.reset();
+        self.prepare_autostart();
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
@@ -385,20 +502,11 @@ impl System for C64System {
     }
 
     fn save_state(&self) -> Value {
-        let cpu = CpuRegisters {
-            a: self.cpu.a,
-            x: self.cpu.x,
-            y: self.cpu.y,
-            sp: self.cpu.sp,
-            status: self.cpu.status,
-            pc: self.cpu.pc,
-            jammed: self.cpu.jammed,
-        };
         serde_json::json!({
             "version": SAVE_STATE_VERSION,
             "system": "c64",
             "model": self.model,
-            "cpu": cpu,
+            "cpu": self.cpu.registers(),
             "hardware": *self.cpu.memory.hardware(),
         })
     }
@@ -410,7 +518,7 @@ impl System for C64System {
                 "not a save state for this version of the C64",
             ));
         }
-        let cpu = CpuRegisters::deserialize(&v["cpu"])?;
+        let cpu = Registers6502::deserialize(&v["cpu"])?;
         let model = Model::deserialize(&v["model"])?;
         let mut hardware = Hardware::deserialize(&v["hardware"])?;
         let current = self.hardware_mut();
@@ -418,13 +526,7 @@ impl System for C64System {
         *current = hardware;
         self.model = model;
         self.autostart = Autostart::default();
-        self.cpu.a = cpu.a;
-        self.cpu.x = cpu.x;
-        self.cpu.y = cpu.y;
-        self.cpu.sp = cpu.sp;
-        self.cpu.status = cpu.status;
-        self.cpu.pc = cpu.pc;
-        self.cpu.jammed = cpu.jammed;
+        self.cpu.set_registers(cpu);
         Ok(())
     }
 
@@ -440,19 +542,41 @@ impl System for C64System {
             required: false,
         };
         vec![
-            point("Program", "Program", &["prg", "p00"]),
+            point("Program", "Program", &["prg", "p00", "t64"]),
+            point("Disk", "Disk (drive 8)", &["d64", "g64"]),
+            point("Tape", "Tape", &["tap", "wav"]),
             point("Cartridge", "Cartridge", &["crt", "bin"]),
             point("KERNAL", "KERNAL ROM", &["rom", "bin"]),
             point("BASIC", "BASIC ROM", &["rom", "bin"]),
             point("Characters", "Character ROM", &["rom", "bin"]),
+            point("Drive", "1541 ROM", &["rom", "bin"]),
         ]
     }
 
     fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Self::Error> {
         match mount_point_id {
             "Program" => {
-                self.run_program(data)?;
+                self.program = Some(extract_program(data)?);
             }
+            "Disk" => {
+                let disk = Disk::load(data).map_err(C64Error::InvalidDisk)?;
+                let swapped = self.disk_used;
+                self.insert_disk(disk);
+                self.disk_used = true;
+                if swapped {
+                    return Ok(());
+                }
+            }
+            "Tape" => {
+                let datasette = &mut self.hardware_mut().datasette;
+                let swapped = datasette.has_tape();
+                datasette.insert(data).map_err(C64Error::InvalidTape)?;
+                self.modified_tape = None;
+                if swapped || data.is_empty() {
+                    return Ok(());
+                }
+            }
+            "Drive" => self.set_drive_rom(data)?,
             "Cartridge" => {
                 let cartridge = match Cartridge::from_crt(data) {
                     Err(cartridge::CrtError::NotCrt) => Cartridge::from_rom(data)?,
@@ -472,8 +596,21 @@ impl System for C64System {
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
         match mount_point_id {
             "Program" => {
-                self.program_loaded = false;
-                self.autostart = Autostart::default();
+                self.program = None;
+            }
+            "Disk" => {
+                self.remove_disk();
+                self.modified_disk = None;
+                return Ok(());
+            }
+            "Tape" => {
+                self.hardware_mut().datasette.eject();
+                self.modified_tape = None;
+                return Ok(());
+            }
+            "Drive" => {
+                self.spare_disk = self.remove_disk();
+                self.hardware_mut().drive = None;
             }
             "Cartridge" => self.hardware_mut().cartridge = None,
             "KERNAL" => self.hardware_mut().roms.kernal = Vec::new(),
@@ -488,12 +625,33 @@ impl System for C64System {
     fn is_mounted(&self, mount_point_id: &str) -> bool {
         let hardware = self.cpu.memory.hardware();
         match mount_point_id {
-            "Program" => self.program_loaded,
+            "Program" => self.program.is_some(),
+            "Disk" => {
+                self.spare_disk.is_some() || hardware.drive.as_ref().is_some_and(|d| d.has_disk())
+            }
+            "Tape" => hardware.datasette.has_tape(),
+            "Drive" => hardware.drive.is_some(),
             "Cartridge" => hardware.cartridge.is_some(),
             "KERNAL" => !hardware.roms.kernal.is_empty(),
             "BASIC" => !hardware.roms.basic.is_empty(),
             "Characters" => hardware.roms.characters.iter().any(|&b| b != 0),
             _ => false,
+        }
+    }
+
+    fn modified_media(&self, mount_point_id: &str) -> Option<&[u8]> {
+        match mount_point_id {
+            "Disk" => self.modified_disk.as_deref(),
+            "Tape" => self.modified_tape.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn mark_media_saved(&mut self, mount_point_id: &str) {
+        match mount_point_id {
+            "Disk" => self.modified_disk = None,
+            "Tape" => self.modified_tape = None,
+            _ => {}
         }
     }
 

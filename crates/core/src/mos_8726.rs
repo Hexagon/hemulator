@@ -454,9 +454,7 @@ impl Mos8726 {
                 // The next byte is compared already, which takes a cycle and
                 // reports the end if it is the last one, and the same
                 let mut status = FAULT;
-                if self.counters.length == 1
-                    && self.load() == host.dma_read(self.counters.host)
-                {
+                if self.counters.length == 1 && self.load() == host.dma_read(self.counters.host) {
                     status |= END_OF_BLOCK;
                 }
                 self.end(status);
@@ -496,7 +494,15 @@ mod tests {
         command: u8,
     ) -> usize {
         let [a, b, c, _] = address.to_le_bytes();
-        let values = [host as u8, (host >> 8) as u8, a, b, c, length as u8, (length >> 8) as u8];
+        let values = [
+            host as u8,
+            (host >> 8) as u8,
+            a,
+            b,
+            c,
+            length as u8,
+            (length >> 8) as u8,
+        ];
         for (i, val) in values.into_iter().enumerate() {
             unit.write(2 + i as u8, val);
         }
@@ -513,12 +519,18 @@ mod tests {
     #[test]
     fn stash_and_fetch() {
         let (mut unit, mut ram) = setup(512);
-        assert_eq!(transfer(&mut unit, &mut ram, 0x1000, 0x2_FFF0, 0x20, 0x90), 0x20);
+        assert_eq!(
+            transfer(&mut unit, &mut ram, 0x1000, 0x2_FFF0, 0x20, 0x90),
+            0x20
+        );
         assert_eq!(unit.peek(0), 0x50);
         assert_eq!((unit.peek(2), unit.peek(3)), (0x20, 0x10));
         assert_eq!((unit.peek(4), unit.peek(5), unit.peek(6)), (0x10, 0, 0xFB));
         assert_eq!((unit.peek(7), unit.peek(8)), (1, 0));
-        assert_eq!(transfer(&mut unit, &mut ram, 0x2005, 0x2_FFF0, 0x20, 0xB1), 0x20);
+        assert_eq!(
+            transfer(&mut unit, &mut ram, 0x2005, 0x2_FFF0, 0x20, 0xB1),
+            0x20
+        );
         assert_eq!(ram.0[0x2005..0x2025], (0..0x20).collect::<Vec<u8>>()[..]);
         // Autoload
         assert_eq!((unit.peek(2), unit.peek(3), unit.peek(7)), (5, 0x20, 0x20));

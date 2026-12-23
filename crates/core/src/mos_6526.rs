@@ -601,8 +601,7 @@ impl Mos6526 {
                 self.serial.clock();
             }
             let mode = self.timer_b.control & 0x60;
-            if (mode == 0x40 || mode == 0x60 && self.cnt())
-                && self.timer_b.control & CR_START != 0
+            if (mode == 0x40 || mode == 0x60 && self.cnt()) && self.timer_b.control & CR_START != 0
             {
                 self.timer_b.count |= 2;
             }

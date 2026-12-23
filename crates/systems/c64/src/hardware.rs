@@ -5,6 +5,8 @@
 //! so it is delayed exactly where the real one is.
 
 use emu_core::apu::mos_6581::{self, Sid};
+use emu_core::commodore::drive_1541::Drive1541;
+use emu_core::commodore::serial_bus::Lines as SerialLines;
 use emu_core::cpu_6502::Memory6502;
 use emu_core::interrupts_6502::{InterruptBus, InterruptInputs};
 use emu_core::mos_6526::{self, Mos6526};
@@ -14,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 
 use crate::cartridge::Cartridge;
+use crate::datasette::Datasette;
 use crate::expansion::{Expansion, ExpansionKind};
 use crate::keyboard::Inputs;
 use crate::memory::{Lines, Region};
@@ -103,7 +106,7 @@ impl ProcessorPort {
 }
 
 /// Everything but the CPU
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Hardware {
     parts: Parts,
     #[serde(with = "blob")]
@@ -124,6 +127,9 @@ pub struct Hardware {
     pub cia2: Mos6526,
     pub cartridge: Option<Cartridge>,
     expansion: Option<Expansion>,
+    pub datasette: Datasette,
+    /// Disk drive on the serial bus, with device number 8
+    pub drive: Option<Box<Drive1541>>,
     #[serde(skip)]
     pub inputs: Inputs,
 
@@ -201,6 +207,8 @@ impl Hardware {
             cia2: Mos6526::new(parts.cia),
             cartridge: None,
             expansion: None,
+            datasette: Datasette::new(parts.clock()),
+            drive: None,
             inputs: Inputs::default(),
             vic_bank: 0,
             vic_data: 0xFF,
@@ -250,6 +258,10 @@ impl Hardware {
         if let Some(expansion) = &mut self.expansion {
             expansion.reset();
         }
+        self.datasette.reset();
+        if let Some(drive) = &mut self.drive {
+            drive.reset(self.cycles);
+        }
         self.interrupts = InterruptInputs::default();
         self.update_map();
         self.update_bank();
@@ -261,6 +273,14 @@ impl Hardware {
         self.roms = std::mem::take(&mut old.roms);
         self.inputs = old.inputs.clone();
         self.debug_register = old.debug_register;
+        self.datasette.take_tape(&mut old.datasette);
+        match (&mut self.drive, &mut old.drive) {
+            (Some(drive), Some(old)) => drive.restore_rom(old),
+            (drive, old) => *drive = old.take(),
+        }
+        if let Some(drive) = &mut self.drive {
+            drive.set_host_clock(self.parts.clock());
+        }
         self.vic.restore();
         self.sid.restore();
         self.update_map();
@@ -382,6 +402,10 @@ impl Hardware {
             self.cia1.tod_pulse();
             self.cia2.tod_pulse();
         }
+        if self.datasette.is_running() && self.datasette.tick() {
+            self.cia1.set_flag(false);
+            self.cia1.set_flag(true);
+        }
         if let Some(cartridge) = &mut self.cartridge {
             if cartridge.needs_ticks() {
                 let before = cartridge.mapping();
@@ -441,6 +465,10 @@ impl Hardware {
                 self.notify_cartridge(|cartridge, now| cartridge.high_accessed(addr, now));
                 val
             }
+            Region::Ram if addr == 1 => {
+                self.datasette.read_button(self.cycles);
+                self.peek(addr)
+            }
             _ => self.peek(addr),
         }
     }
@@ -451,7 +479,9 @@ impl Hardware {
         match self.map[addr as usize >> 12] {
             Region::Ram if addr < 2 => match addr {
                 0 => self.port.direction,
-                _ => self.port.read(self.cycles, true),
+                _ => self
+                    .port
+                    .read(self.cycles, !self.datasette.is_button_down()),
             },
             Region::Ram => self.ram[addr as usize],
             Region::Basic => Self::rom(&self.roms.basic, addr),
@@ -488,7 +518,9 @@ impl Hardware {
                 self.cia1.read(addr as u8)
             }
             0xD => {
-                self.update_serial_bus();
+                if addr & 0x0F == 0 {
+                    self.update_serial_bus();
+                }
                 self.cia2.read(addr as u8)
             }
             0xE | 0xF => {
@@ -531,6 +563,9 @@ impl Hardware {
                 // The RAM below the port receives what the VIC left on the bus
                 self.ram[addr as usize] = self.vic_data;
                 self.port.write(addr, val, self.cycles);
+                let lines = self.port.lines();
+                self.datasette
+                    .set_lines(lines & 0x20 == 0, lines & 0x08 != 0, self.cycles);
                 self.update_map();
             }
             region @ (Region::RomLow | Region::RomHigh) => {
@@ -600,10 +635,25 @@ impl Hardware {
     /// Connect the serial bus to CIA 2. All lines are open collector.
     fn update_serial_bus(&mut self) {
         let out = self.cia2.port_a();
-        let clock = out & 0x10 == 0;
-        let data = out & 0x20 == 0;
+        let mut lines = SerialLines {
+            attention: out & 0x08 == 0,
+            clock: out & 0x10 == 0,
+            data: out & 0x20 == 0,
+        };
+        if let Some(drive) = &mut self.drive {
+            drive.run_until(self.cycles);
+            drive.set_bus(lines);
+            lines = lines.and(drive.output());
+        }
         self.cia2
-            .set_port_a(0x3F | (clock as u8) << 6 | (data as u8) << 7);
+            .set_port_a(0x3F | (lines.clock as u8) << 6 | (lines.data as u8) << 7);
+    }
+
+    /// Let everything catch up that does not run in every cycle.
+    pub fn synchronize(&mut self) {
+        if let Some(drive) = &mut self.drive {
+            drive.run_until(self.cycles);
+        }
     }
 }
 

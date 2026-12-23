@@ -63,6 +63,18 @@ pub trait Memory6502 {
     }
 }
 
+/// Registers of a 6502, for save states
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Registers6502 {
+    pub a: u8,
+    pub x: u8,
+    pub y: u8,
+    pub sp: u8,
+    pub status: u8,
+    pub pc: u16,
+    pub jammed: bool,
+}
+
 /// MOS 6502 CPU state and execution engine
 ///
 /// This is a generic, reusable 6502 CPU implementation that works with any
@@ -130,6 +142,40 @@ impl<M: Memory6502> Cpu6502<M> {
 
         // On real hardware, RESET loads the vector at $FFFC-$FFFD.
         self.pc = self.read_u16(0xFFFC);
+    }
+
+    pub fn registers(&self) -> Registers6502 {
+        Registers6502 {
+            a: self.a,
+            x: self.x,
+            y: self.y,
+            sp: self.sp,
+            status: self.status,
+            pc: self.pc,
+            jammed: self.jammed,
+        }
+    }
+
+    pub fn set_registers(&mut self, registers: Registers6502) {
+        self.a = registers.a;
+        self.x = registers.x;
+        self.y = registers.y;
+        self.sp = registers.sp;
+        self.status = registers.status;
+        self.pc = registers.pc;
+        self.jammed = registers.jammed;
+    }
+
+    /// Cycles that the instruction at PC will take, without executing it. A
+    /// processor that runs alongside another one can use this to stay behind
+    /// it.
+    #[inline]
+    pub fn next_instruction_cycles(&self) -> u32 {
+        if self.jammed {
+            return 1;
+        }
+        let op = self.memory.peek(self.pc);
+        CYCLE_TABLE[op as usize] as u32 + self.penalty_cycles(op)
     }
 
     /// Replace the memory interface while preserving CPU state

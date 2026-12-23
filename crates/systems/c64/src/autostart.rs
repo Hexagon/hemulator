@@ -5,6 +5,7 @@
 //! and started by typing the command for it.
 
 use crate::hardware::Hardware;
+use std::collections::VecDeque;
 
 /// Start of BASIC programs
 const BASIC_START: u16 = 0x0801;
@@ -15,24 +16,52 @@ const SCREEN: usize = 0x0400;
 /// "READY." in screen codes
 const READY: [u8; 6] = [18, 5, 1, 4, 25, 46];
 
-/// Commands waiting to be typed
+/// Device to load from
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    Disk,
+    Tape,
+}
+
+/// Things to do, one after the other whenever BASIC is ready
 #[derive(Debug, Clone, Default)]
 pub struct Autostart {
     program: Option<Vec<u8>>,
-    text: Vec<u8>,
+    /// Commands to type, of at most ten characters: the size of the buffer
+    commands: VecDeque<Vec<u8>>,
 }
 
 impl Autostart {
-    /// Load a PRG file and run it.
-    pub fn program(data: &[u8]) -> Option<Self> {
-        (data.len() > 2).then(|| Self {
+    /// Put a PRG file into memory and run it.
+    pub fn program(data: &[u8]) -> Self {
+        Self {
             program: Some(data.to_vec()),
-            text: Vec::new(),
-        })
+            commands: VecDeque::new(),
+        }
+    }
+
+    /// Load the first program from a device and run it.
+    pub fn load(device: Device) -> Self {
+        let command: &[u8] = match device {
+            // LOAD"*",8,1 with the abbreviation for LOAD
+            Device::Disk => b"L\xCF\"*\",8,1\r",
+            Device::Tape => b"LOAD\r",
+        };
+        Self {
+            program: None,
+            commands: [command.to_vec(), b"RUN\r".to_vec()].into(),
+        }
+    }
+
+    /// The user has taken over the keyboard.
+    pub fn cancel_commands(&mut self) {
+        if self.program.is_none() {
+            self.commands.clear();
+        }
     }
 
     pub fn is_done(&self) -> bool {
-        self.program.is_none() && self.text.is_empty()
+        self.program.is_none() && self.commands.is_empty()
     }
 
     /// Call this once per frame.
@@ -46,18 +75,16 @@ impl Autostart {
             let end = start as usize + program.len() - 2;
             let is_basic = start <= BASIC_START && end > BASIC_START as usize + 2;
             load(hardware, start, &program[2..], is_basic);
-            self.text = if is_basic {
+            self.commands.push_back(if is_basic {
                 b"RUN\r".to_vec()
             } else {
                 format!("SYS{start}\r").into_bytes()
-            };
+            });
         }
-        // The buffer holds ten characters
-        let count = self.text.len().min(10);
-        for (i, c) in self.text.drain(..count).enumerate() {
-            hardware.ram[KEY_BUFFER + i] = c;
+        if let Some(command) = self.commands.pop_front() {
+            hardware.ram[KEY_BUFFER..][..command.len()].copy_from_slice(&command);
+            hardware.ram[KEY_COUNT] = command.len() as u8;
         }
-        hardware.ram[KEY_COUNT] = count as u8;
     }
 }
 
