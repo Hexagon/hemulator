@@ -292,7 +292,7 @@ For detailed audio implementation patterns, see **[ARCHITECTURE.md](ARCHITECTURE
 
 **Quick Pattern**:
 1. Identify the audio hardware and select reusable components from `crates/core/src/apu/`:
-   - `PulseChannel`, `TriangleChannel`, `WaveChannel`, `NoiseChannel`, `PolynomialCounter`
+   - `PulseChannel`, `TriangleChannel`, `WaveChannel`, `NoiseChannel`
    - `Envelope`, `LengthCounter`, `SweepUnit`, `FrameCounter`
 2. Create system-specific wrapper implementing the `AudioChip` trait
 3. Map hardware registers to component parameters
@@ -368,7 +368,7 @@ The GUI frontend includes a comprehensive settings system stored in `config.json
 
 ROMs are auto-detected based on their format:
 - **NES**: iNES format (header starts with `NES\x1A`)
-- **Atari 2600**: Raw binary format, detected by size (2048, 4096, 8192, 12288, 16384, or 32768 bytes)
+- **Atari 2600**: Raw binary format (`.a26`; `.bin` by size, see `emu_atari2600::cartridge::is_common_size`)
 - **Game Boy**: GB/GBC format (Nintendo logo at offset 0x104)
 - **PC/DOS**: MZ header for EXE files, or small binary files (16-65280 bytes) for COM files
 - Unsupported formats show clear error messages

@@ -6,14 +6,14 @@ nav_order: 5
 
 # Supported Systems
 
-This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 5200 and SG-1000 emulation are fully working**; GBA, SNES, ColecoVision and PC/DOS are functional. Other systems are in various stages of development.
+This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; GBA, SNES, ColecoVision and PC/DOS are functional. Other systems are in various stages of development.
 
-*Status last reviewed: December 22, 2026.*
+*Status last reviewed: December 23, 2026.*
 
 | System | Status | What Works | What's Missing | Recommended For |
 |--------|--------|------------|----------------|-----------------|
 | **NES** | ✅ Fully Working | Cycle-accurate CPU/PPU/APU, 14 mappers, 84/92 accuracy test ROMs | A few PPU/DMA edge cases | Playing NES games |
-| **Atari 2600** | 🚧 In Development | TIA, RIOT, cartridge formats | Rendering issues, stability | Testing/development |
+| **Atari 2600** | ✅ Fully Working | Cycle-accurate CPU, TIA and RIOT (765 images compared with Stella), nearly all cartridge types incl. Pitfall II and Supercharger, joysticks, paddles, keypads, driving controller, NTSC/PAL, save states | ARM-based homebrew cartridges, light gun, trackball | Playing Atari 2600 games |
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47), all common cartridge types, analog sticks, keypads, 4 players, save states; no BIOS needed; 69 commercial games checked | Trackball | Playing Atari 5200 games |
 | **CHIP-8** | ✅ Fully Working | Complete CHIP-8/Super-CHIP/XO-CHIP | - | Playing CHIP-8 programs |
 | **Game Boy** | ✅ Fully Functional (GB) / 🚧 GBC WIP | Core features, MBC0/1/2/3/5 | Some edge cases, GBC features incomplete | Playing GB games |
@@ -44,7 +44,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **Game & Watch** | Interpreter | SM510, LCD segments | – |
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
 | **SG-1000 / SC-3000** | Interpreter | Z80, TMS9918A, SN76489AN, 8255 PPI (SC-3000) | – |
-| **Atari 2600** | Interpreter | 6507, TIA, RIOT | – |
+| **Atari 2600** | Interpreter | 6507, TIA, RIOT (cycle-accurate), cartridge hardware incl. DPC | HLE Supercharger BIOS (loads are instant) |
 | **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs | Real KERNAL/BASIC/character ROMs optional; built-in stubs otherwise |
 | **Mega Drive** | Interpreter | 68000, VDP, YM2612, SN76489 | Stub: Z80 sound CPU |
@@ -89,56 +89,25 @@ The emulator supports the following NES mappers:
 
 ### Atari 2600
 
-**Status**: 🚧 In Development  
-**Coverage**: Most common cartridge formats (2K, 4K, 8K, 12K, 16K, 32K)
+**Status**: ✅ Fully Working  
+**Coverage**: Nearly all games. 765 images were compared with the Stella emulator
 
-The emulator supports the following cartridge banking schemes:
-- **2K ROM** - No banking, simple games like Combat
-- **4K ROM** - No banking, common format for early games like Pac-Man
-- **8K (F8)** - 2x 4KB banks, games like Asteroids, Missile Command
-- **12K (FA)** - 3x 4KB banks, used by some CBS games
-- **16K (F6)** - 4x 4KB banks, games like Donkey Kong, Crystal Castles
-- **32K (F4)** - 8x 4KB banks, later and larger games
-
-**ROM Format**: Raw binary (.a26, .bin files) - automatically detected by size
+**ROM Format**: Raw binary (.a26, .bin). The cartridge type is found by looking at the contents.
 
 **Features**:
-- TIA (Television Interface Adapter) video emulation with playfield rendering
-- **Cycle-Accurate Rendering**: Renders each pixel as generated, handles mid-scanline register changes, supports "racing the beam" techniques
-- **Player/Missile Sizing (NUSIZ)**: Full support for sprite sizing (1x, 2x, 4x) and duplication modes
-- **Ball Sizing**: Full support for ball sizing (1, 2, 4, or 8 pixels) via CTRLPF bits 4-5
-- **Collision Detection**: All 8 collision registers implemented with pixel-perfect detection
-- **Delayed Graphics (VDELP0/VDELP1/VDELBL)**: Player and ball graphics can be delayed by one scanline
-- **Reset Missile to Player (RESMP0/RESMP1)**: Missiles can be locked to player positions
-- TIA audio emulation with 2 channels (polynomial waveform synthesis)
-- RIOT (6532) chip emulation for RAM, I/O, and timers
-- Save states (F5/F6)
-- Joystick controls mapped to keyboard (same as NES controls)
-- 160x192 resolution
+- CPU, TIA and RIOT emulated clock by clock, so effects made while the line is drawn come out right
+- Sound with both channels
+- Cartridges: 2-4 KB, F8/F6/F4 with and without RAM, FA, FA2, FE, E0, E7, F0, EF, DF, BF, 3F, 3E, 3E+, CommaVid, DPC (Pitfall II), Supercharger tape images, multicarts and several rare boards
+- Joystick, paddles, keypad, driving controller, Booster Grip and Genesis pad
+- NTSC and PAL, chosen by the number of lines the game draws
+- Save states
+
+**Settings**: The Machine section of the property pane (View menu) has the controllers, the television standard, the difficulty switches and the black and white switch. Paddles and keypads are recognized automatically in almost all games; choose them there if a game does not react. Reset and Select are buttons, see [Controls](controls.md#atari-2600-controller-input).
 
 **Known Limitations**:
-- **Paddle Controllers**: INPT0-INPT3 always return 0 - paddle games (Breakout, Kaboom!, Warlords) are unplayable
-- **Banking**: Standard schemes supported (2K, 4K, F8, FA, F6, F4); exotic formats not implemented (DPC for Pitfall II, FE for Decathlon, 3F, E0)
-
-**Hardware-Accurate Behaviors** (appear as visual issues but are authentic to original hardware):
-- **Sprite Flicker** (e.g., Pac-Man ghosts, Space Invaders): The Atari 2600 only has 2 sprite registers. Games needing more sprites use "sprite multiplexing" - cycling through sprites on alternate frames. On original CRT TVs, phosphor persistence blended the flicker naturally. On modern displays, this appears as pronounced flashing. This affects ALL Atari 2600 emulators.
-  - **Solution**: Use the **Phosphor Persistence** display filter (View → Properties → Display Filter → Phosphor Persistence) to reduce flicker
-  - This filter blends frames to simulate CRT phosphor decay, significantly improving visual quality for flicker-heavy games
-  - See the [Atari 2600 README](../../../crates/systems/atari2600/README.md#hardware-accurate-behaviors-not-bugs) for detailed explanation
-
-**Recent Fixes**:
-- **Vertical Stability**: Fixed vertical jumping issue by caching the visible window start position across frames
-- **Frame Consistency**: Enhanced test ROMs to catch timing-related rendering issues
-- **Bus Address Mapping**: Fixed address range 0x40-0x7F to write to both TIA and RIOT RAM (hardware-accurate dual-write behavior)
-- **Ball Sizing**: Implemented variable ball sizing (1, 2, 4, or 8 pixels) via CTRLPF bits 4-5
-- **Delayed Ball Graphics**: Implemented VDELBL register for ball animation
-- **Reset Missile to Player**: Implemented RESMP0/RESMP1 registers for synchronized missile/player movement
-
-**Controls**: The Atari 2600 joystick is mapped to the same keyboard layout as NES:
-- Arrow keys = Joystick directions
-- Z = Fire button
-- Enter = Game Reset (console switch)
-- Left Shift = Game Select (console switch)
+- Cartridges with an ARM processor (DPC+, CDF), used by newer homebrew games, do not work
+- No light gun, trackball, SaveKey or voice units
+- Flickering objects are how the games work: the console can only show a few at a time. The **Phosphor Persistence** display filter blends the frames like an old television
 
 ### CHIP-8
 

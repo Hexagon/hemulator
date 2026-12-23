@@ -1,6 +1,8 @@
 //! Right-side property pane with modular sections
 
 use egui::{ScrollArea, Ui};
+use emu_atari2600::controller::ControllerKind;
+use emu_atari2600::television::Standard;
 use emu_core::cpu_8086::CpuModel;
 use emu_pc::FloppyFormat;
 
@@ -25,6 +27,17 @@ pub enum PropertyAction {
         cpu_model: CpuModel,
         memory_kb: u32,
     },
+    SetAtari2600Config(Atari2600Config),
+}
+
+/// Hardware of the Atari 2600 that the user can change. `None` = automatic.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Atari2600Config {
+    pub controllers: [Option<ControllerKind>; 2],
+    /// Controllers in use
+    pub detected: [ControllerKind; 2],
+    pub standard: Option<Standard>,
+    pub switches: emu_atari2600::Switches,
 }
 
 /// What kind of disk image or tape to create
@@ -114,6 +127,8 @@ pub struct PropertyPane {
     pc_cpu_choice: Option<CpuModel>,
     pc_memory_choice: Option<u32>,
 
+    pub atari2600: Option<Atari2600Config>,
+
     // Mount points
     pub mount_points: Vec<MountPoint>,
 
@@ -149,6 +164,45 @@ pub struct MountPoint {
     pub mounted_file: Option<String>,
 }
 
+/// Switches on the console and what is plugged into it
+fn render_atari2600(ui: &mut Ui, config: &mut Atari2600Config) {
+    for (port, name) in ["Left controller:", "Right controller:"].iter().enumerate() {
+        let automatic = format!("Automatic ({})", config.detected[port].name());
+        let choice = &mut config.controllers[port];
+        ui.label(*name);
+        egui::ComboBox::from_id_salt(("atari2600_controller", port))
+            .selected_text(choice.map_or(automatic, |kind| kind.name().to_string()))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(choice, None, "Automatic");
+                for kind in ControllerKind::ALL {
+                    ui.selectable_value(choice, Some(kind), kind.name());
+                }
+            });
+    }
+
+    ui.label("Television:");
+    let standards = [
+        (None, "Automatic"),
+        (Some(Standard::Ntsc), "NTSC"),
+        (Some(Standard::Pal), "PAL"),
+    ];
+    let selected = standards.iter().find(|(s, _)| *s == config.standard);
+    egui::ComboBox::from_id_salt("atari2600_standard")
+        .selected_text(selected.map_or("", |(_, name)| name))
+        .show_ui(ui, |ui| {
+            for (standard, name) in standards {
+                ui.selectable_value(&mut config.standard, standard, name);
+            }
+        })
+        .response
+        .on_hover_text("Changing this restarts the console");
+
+    let switches = &mut config.switches;
+    ui.checkbox(&mut switches.difficulty_a[0], "Left difficulty A (hard)");
+    ui.checkbox(&mut switches.difficulty_a[1], "Right difficulty A (hard)");
+    ui.checkbox(&mut switches.black_and_white, "Black and white TV");
+}
+
 impl PropertyPane {
     pub fn new() -> Self {
         Self {
@@ -176,6 +230,7 @@ impl PropertyPane {
             pc_memory_kb: None,
             pc_cpu_choice: None,
             pc_memory_choice: None,
+            atari2600: None,
             mount_points: Vec::new(),
             metrics_visible: false,
             machine_visible: false,
@@ -492,7 +547,15 @@ impl PropertyPane {
         } else {
             self.pc_cpu_choice = None;
             self.pc_memory_choice = None;
-            ui.label(egui::RichText::new("No configurable hardware for this system").italics());
+            if let Some(config) = self.atari2600 {
+                let mut changed = config;
+                render_atari2600(ui, &mut changed);
+                if changed != config {
+                    self.pending_action = Some(PropertyAction::SetAtari2600Config(changed));
+                }
+            } else {
+                ui.label(egui::RichText::new("No configurable hardware for this system").italics());
+            }
         }
     }
 

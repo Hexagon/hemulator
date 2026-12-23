@@ -128,6 +128,19 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **SPC700 per-access timing**: The SPC700 core executes instructions atomically, so all I/O accesses of an instruction are treated as happening on its last cycle. Exact for the usual `MOV dp,A`/`MOV A,dp` patterns, but read-modify-write or multi-access instructions on $F0-$FF can be off by a cycle or two. — `crates/core/src/cpu_spc700.rs`, `crates/core/src/apu/spc700.rs`
 - [ ] **Multiply/divide hardware timing**: Math unit computes results immediately. Hardware takes 8 cycles (multiply) / 16 cycles (divide). May affect timing-sensitive code. — `crates/systems/snes/src/bus.rs`
 
+## Atari 2600
+
+### Medium
+- [ ] **ARM based cartridges (DPC+, CDF/CDFJ/CDFJ+)**: used by newer homebrew games. Need an ARM7TDMI (`emu_core::cpu_arm7tdmi`) with the Harmony/Melody memory map and driver functions. The images are treated as another type and do not start. — `crates/systems/atari2600/src/cartridge/`
+- [ ] **Paddles that the detection misses**: Canyon Bomber and Tacscan look at a paddle once per frame, and some games read them only after a menu, so they must be chosen in the GUI. — `crates/systems/atari2600/src/controller.rs`
+- [ ] **More controllers**: light gun, trackball, SaveKey/AtariVox, QuadTari, MindLink, KidVid, CompuMate. — `crates/systems/atari2600/src/controller.rs`
+
+### Low
+- [ ] **Rare boards**: 4A50, CTY, TVBoy, ELF, BUS and MovieCart. — `crates/systems/atari2600/src/cartridge/mod.rs`
+- [ ] **FA2 flash memory**: the 256 bytes that can be kept in flash are not saved. — `crates/systems/atari2600/src/cartridge/mod.rs`
+- [ ] **Supercharger tape as sound**: loads are instant from decoded images; WAV recordings and the original BIOS are not supported. — `crates/systems/atari2600/src/cartridge/supercharger.rs`
+- [ ] **Player 2 keypad keys**: a second keypad (Basic Programming, Brain Games) has no default keys. — `crates/frontend/gui/src/input.rs`
+
 ## SG-1000 / SC-3000
 
 ### Low
