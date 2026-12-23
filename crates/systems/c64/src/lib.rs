@@ -1,23 +1,456 @@
-//! Commodore 64 emulator implementation
+//! Commodore 64 emulation
 //!
-//! # Architecture
+//! All chips are emulated in step with the clock cycle:
 //!
-//! - **CPU**: MOS 6510 (6502 with built-in I/O port) @ 0.985 MHz (PAL) / 1.023 MHz (NTSC)
-//! - **VIC-II**: MOS 6569 (PAL) / 6567 (NTSC) — 320×200 resolution, 16 colors
-//! - **SID**: MOS 6581 / 8580 — 3 voices, ADSR envelopes, multimode filter
-//! - **CIA 1**: MOS 6526 — Keyboard matrix, joystick port 2, timers, IRQ
-//! - **CIA 2**: MOS 6526 — VIC bank select, serial bus, joystick port 1, NMI
-//! - **RAM**: 64KB main + 1KB color RAM
-//! - **ROM**: 8KB KERNAL + 8KB BASIC + 4KB character generator
+//! - **CPU**: MOS 6510 ([`emu_core::cpu_6502`]) with its processor port
+//! - **[`vic`]**: VIC-II video, NTSC and PAL
+//! - **SID**: 6581 or 8580 sound ([`emu_core::apu::mos_6581`])
+//! - **CIA 1 and 2**: 6526 or 8521 ([`emu_core::mos_6526`])
+//! - **[`memory`]**: the PLA's memory map
+//!
+//! The KERNAL, BASIC and character ROMs are not included.
 
-#![allow(dead_code)]
-#![allow(clippy::upper_case_acronyms)]
-
-mod bus;
-mod cia;
+mod autostart;
+pub mod cartridge;
 mod debugger;
-mod sid;
-mod system;
-mod vic;
+mod hardware;
+pub mod keyboard;
+pub mod memory;
+pub mod vic;
 
-pub use system::{C64Error, C64System, DebugInfo};
+use autostart::Autostart;
+use emu_core::apu::mos_6581::Model as SidModel;
+use emu_core::cpu_6502::Cpu6502;
+use emu_core::mos_6526::Revision;
+use emu_core::{types::Frame, MountPointInfo, System};
+use hardware::{C64Bus, Hardware, Roms};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use thiserror::Error;
+use vic::Chip;
+
+pub use debugger::DebugInfo;
+pub use hardware::Parts;
+
+const SAVE_STATE_VERSION: u64 = 2;
+
+#[derive(Debug, Error)]
+pub enum C64Error {
+    #[error("Invalid ROM size: {0} bytes (expected {1})")]
+    InvalidRom(usize, usize),
+    #[error("Invalid program file")]
+    InvalidProgram,
+    #[error("Invalid mount point: {0}")]
+    InvalidMountPoint(String),
+}
+
+/// Machine variant
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Model {
+    /// The original ("breadbin"), PAL
+    #[default]
+    C64Pal,
+    C64Ntsc,
+    /// The flat C64C with later chips, PAL
+    C64cPal,
+    C64cNtsc,
+    /// First NTSC machines, with 262 lines of 64 cycles
+    C64OldNtsc,
+}
+
+impl Model {
+    pub const ALL: [Self; 5] = [
+        Self::C64Pal,
+        Self::C64Ntsc,
+        Self::C64cPal,
+        Self::C64cNtsc,
+        Self::C64OldNtsc,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::C64Pal => "C64 (PAL)",
+            Self::C64Ntsc => "C64 (NTSC)",
+            Self::C64cPal => "C64C (PAL)",
+            Self::C64cNtsc => "C64C (NTSC)",
+            Self::C64OldNtsc => "C64 (early NTSC)",
+        }
+    }
+
+    pub fn is_pal(self) -> bool {
+        self.parts().vic.is_pal()
+    }
+
+    pub fn parts(self) -> Parts {
+        let (vic, new) = match self {
+            Self::C64Pal => (Chip::Mos6569, false),
+            Self::C64Ntsc => (Chip::Mos6567, false),
+            Self::C64cPal => (Chip::Mos8565, true),
+            Self::C64cNtsc => (Chip::Mos8562, true),
+            Self::C64OldNtsc => (Chip::Mos6567R56A, false),
+        };
+        Parts {
+            vic,
+            sid: if new {
+                SidModel::Mos8580
+            } else {
+                SidModel::Mos6581
+            },
+            cia: if new {
+                Revision::Mos6526A
+            } else {
+                Revision::Mos6526
+            },
+            mains_hz: if vic.is_pal() { 50 } else { 60 },
+        }
+    }
+}
+
+/// CPU registers in save states
+#[derive(Serialize, Deserialize)]
+struct CpuRegisters {
+    a: u8,
+    x: u8,
+    y: u8,
+    sp: u8,
+    status: u8,
+    pc: u16,
+    jammed: bool,
+}
+
+/// Commodore 64
+pub struct C64System {
+    cpu: Cpu6502<C64Bus>,
+    model: Model,
+    autostart: Autostart,
+    program_loaded: bool,
+    instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
+    breakpoint_manager: emu_core::breakpoints::BreakpointManager,
+}
+
+impl Default for C64System {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl C64System {
+    pub fn new() -> Self {
+        Self::with_model(Model::default())
+    }
+
+    pub fn with_model(model: Model) -> Self {
+        let roms = Roms {
+            basic: Vec::new(),
+            kernal: Vec::new(),
+            characters: vec![0; 0x1000],
+        };
+        let hardware = Hardware::new(model.parts(), roms);
+        let mut system = Self {
+            cpu: Cpu6502::new(C64Bus::new(hardware)),
+            model,
+            autostart: Autostart::default(),
+            program_loaded: false,
+            instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
+            breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
+        };
+        system.reset();
+        system
+    }
+
+    pub fn model(&self) -> Model {
+        self.model
+    }
+
+    /// Switch to another machine, keeping the ROMs and the mounted media.
+    pub fn set_model(&mut self, model: Model) {
+        self.model = model;
+        self.set_parts(model.parts());
+    }
+
+    /// Build the machine from other chips than its model has, and switch it
+    /// on.
+    pub fn set_parts(&mut self, parts: Parts) {
+        let old = self.cpu.memory.hardware_mut();
+        let mut hardware = Hardware::new(parts, Roms::default());
+        hardware.cartridge = old.cartridge.take();
+        hardware.restore_media(old);
+        *old = hardware;
+        self.reset();
+    }
+
+    fn hardware_mut(&mut self) -> &mut Hardware {
+        self.cpu.memory.hardware_mut()
+    }
+
+    /// Frame size in pixels
+    pub fn resolution(&self) -> (usize, usize) {
+        let lines = self.model.parts().vic.visible_lines().1;
+        (vic::FRAME_WIDTH, lines)
+    }
+
+    /// Get mono audio samples (44.1 kHz)
+    pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
+        self.hardware_mut().sid.take_samples(count)
+    }
+
+    /// Set a joystick (port 0 is control port 2, which most games use, and
+    /// port 1 is control port 1): bit 0 up, 1 down, 2 left, 3 right, 4 fire.
+    pub fn set_controller(&mut self, port: usize, state: u8) {
+        let hardware = self.hardware_mut();
+        if let Some(joystick) = hardware.inputs.joysticks.iter_mut().rev().nth(port) {
+            *joystick = state & 0x1F;
+        }
+        hardware.update_inputs();
+    }
+
+    /// Press or release a key of the matrix.
+    pub fn set_key(&mut self, column: u8, row: u8, pressed: bool) {
+        let hardware = self.hardware_mut();
+        hardware.inputs.set_key(column, row, pressed);
+        hardware.update_inputs();
+    }
+
+    pub fn release_all_keys(&mut self) {
+        let hardware = self.hardware_mut();
+        hardware.inputs.release_all_keys();
+        hardware.update_inputs();
+    }
+
+    /// Let test programs report their result by writing it to $D7FF. The
+    /// first value written is returned by [`C64System::debug_register`].
+    pub fn enable_debug_register(&mut self) {
+        self.hardware_mut().debug_register = Some(None);
+    }
+
+    pub fn debug_register(&self) -> Option<u8> {
+        self.cpu.memory.hardware().debug_register.flatten()
+    }
+
+    /// Color index of every pixel of the last frame
+    pub fn frame_colors(&self) -> Vec<u8> {
+        self.cpu.memory.hardware().vic.frame().to_vec()
+    }
+
+    emu_core::impl_instruction_tracer_methods!();
+    emu_core::impl_breakpoint_methods!();
+
+    /// Get the breakpoint manager
+    pub fn get_breakpoint_manager(&self) -> &emu_core::breakpoints::BreakpointManager {
+        &self.breakpoint_manager
+    }
+
+    /// Check if the current PC is at a breakpoint
+    pub fn check_breakpoint(&self) -> Option<u32> {
+        let pc = self.cpu.pc as u32;
+        self.breakpoint_manager
+            .should_break_execute(pc)
+            .then_some(pc)
+    }
+
+    /// Execute one instruction. At the start of a frame this also types what
+    /// an automatic start needs. Returns whether a frame has ended.
+    pub fn step_program(&mut self) -> bool {
+        let frame = self.cpu.memory.hardware().vic.frames();
+        if self.instruction_tracer.is_enabled() {
+            self.trace_instruction();
+        }
+        self.cpu.step_with_interrupts();
+        let ended = self.cpu.memory.hardware().vic.frames() != frame;
+        if ended && !self.autostart.is_done() {
+            self.autostart.update(self.cpu.memory.hardware_mut());
+        }
+        ended
+    }
+
+    /// Run until the VIC has finished a frame.
+    pub fn run_frame(&mut self) {
+        while !self.step_program() {}
+    }
+
+    /// Registers in one line, for test tools
+    pub fn describe_cpu(&self) -> String {
+        let cpu = &self.cpu;
+        format!(
+            "PC={:04X} A={:02X} X={:02X} Y={:02X} SP={:02X} P={:02X}{}",
+            cpu.pc,
+            cpu.a,
+            cpu.x,
+            cpu.y,
+            cpu.sp,
+            cpu.status,
+            if cpu.jammed { " jammed" } else { "" }
+        )
+    }
+
+    /// Power cycle, as opposed to the reset button.
+    pub fn power_cycle(&mut self) {
+        self.hardware_mut().power_on();
+        self.reset();
+    }
+}
+
+fn check_rom(data: &[u8], size: usize) -> Result<Vec<u8>, C64Error> {
+    if data.len() == size {
+        Ok(data.to_vec())
+    } else {
+        Err(C64Error::InvalidRom(data.len(), size))
+    }
+}
+
+impl System for C64System {
+    type Error = C64Error;
+
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        let hardware = self.cpu.memory.hardware();
+        let parts = hardware.parts();
+        EmulationInfo::new(vec![
+            C::processor("CPU", "MOS 6510", Interpreter),
+            C::lle("Video", "VIC-II"),
+            C::lle(
+                "Audio",
+                match parts.sid {
+                    SidModel::Mos6581 => "SID 6581",
+                    SidModel::Mos8580 => "SID 8580",
+                },
+            ),
+            C::lle("I/O, timers", "CIA 6526 x2"),
+            C::firmware("KERNAL", "KERNAL ROM", !hardware.roms.kernal.is_empty()),
+            C::firmware("BASIC", "BASIC ROM", !hardware.roms.basic.is_empty()),
+        ])
+    }
+
+    fn reset(&mut self) {
+        self.hardware_mut().reset();
+        self.cpu.reset();
+    }
+
+    fn step_frame(&mut self) -> Result<Frame, Self::Error> {
+        self.run_frame();
+        let hardware = self.cpu.memory.hardware();
+        let pixels = hardware.vic.frame();
+        Ok(Frame {
+            pixels: pixels.iter().map(|&c| vic::PALETTE[c as usize & 15]).collect(),
+            width: vic::FRAME_WIDTH as u32,
+            height: (pixels.len() / vic::FRAME_WIDTH) as u32,
+        })
+    }
+
+    fn save_state(&self) -> Value {
+        let cpu = CpuRegisters {
+            a: self.cpu.a,
+            x: self.cpu.x,
+            y: self.cpu.y,
+            sp: self.cpu.sp,
+            status: self.cpu.status,
+            pc: self.cpu.pc,
+            jammed: self.cpu.jammed,
+        };
+        serde_json::json!({
+            "version": SAVE_STATE_VERSION,
+            "system": "c64",
+            "model": self.model,
+            "cpu": cpu,
+            "hardware": *self.cpu.memory.hardware(),
+        })
+    }
+
+    fn load_state(&mut self, v: &Value) -> Result<(), serde_json::Error> {
+        use serde::de::Error;
+        if v["system"] != "c64" || v["version"] != SAVE_STATE_VERSION {
+            return Err(serde_json::Error::custom(
+                "not a save state for this version of the C64",
+            ));
+        }
+        let cpu = CpuRegisters::deserialize(&v["cpu"])?;
+        let model = Model::deserialize(&v["model"])?;
+        let mut hardware = Hardware::deserialize(&v["hardware"])?;
+        let current = self.hardware_mut();
+        hardware.restore_media(current);
+        *current = hardware;
+        self.model = model;
+        self.autostart = Autostart::default();
+        self.cpu.a = cpu.a;
+        self.cpu.x = cpu.x;
+        self.cpu.y = cpu.y;
+        self.cpu.sp = cpu.sp;
+        self.cpu.status = cpu.status;
+        self.cpu.pc = cpu.pc;
+        self.cpu.jammed = cpu.jammed;
+        Ok(())
+    }
+
+    fn supports_save_states(&self) -> bool {
+        true
+    }
+
+    fn mount_points(&self) -> Vec<MountPointInfo> {
+        let point = |id: &str, name: &str, extensions: &[&str]| MountPointInfo {
+            id: id.to_string(),
+            name: name.to_string(),
+            extensions: extensions.iter().map(|e| e.to_string()).collect(),
+            required: false,
+        };
+        vec![
+            point("Program", "Program", &["prg", "p00"]),
+            point("KERNAL", "KERNAL ROM", &["rom", "bin"]),
+            point("BASIC", "BASIC ROM", &["rom", "bin"]),
+            point("Characters", "Character ROM", &["rom", "bin"]),
+        ]
+    }
+
+    fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Self::Error> {
+        match mount_point_id {
+            "Program" => {
+                // P00 files wrap a PRG with a 26-byte header
+                let data = match data.strip_prefix(b"C64File\0") {
+                    Some(rest) => rest.get(18..).unwrap_or(&[]),
+                    None => data,
+                };
+                self.autostart = Autostart::program(data).ok_or(C64Error::InvalidProgram)?;
+                self.program_loaded = true;
+            }
+            "KERNAL" => self.hardware_mut().roms.kernal = check_rom(data, 0x2000)?,
+            "BASIC" => self.hardware_mut().roms.basic = check_rom(data, 0x2000)?,
+            "Characters" => self.hardware_mut().roms.characters = check_rom(data, 0x1000)?,
+            other => return Err(C64Error::InvalidMountPoint(other.to_string())),
+        }
+        self.power_cycle();
+        Ok(())
+    }
+
+    fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
+        match mount_point_id {
+            "Program" => {
+                self.program_loaded = false;
+                self.autostart = Autostart::default();
+            }
+            "KERNAL" => self.hardware_mut().roms.kernal = Vec::new(),
+            "BASIC" => self.hardware_mut().roms.basic = Vec::new(),
+            "Characters" => self.hardware_mut().roms.characters = vec![0; 0x1000],
+            other => return Err(C64Error::InvalidMountPoint(other.to_string())),
+        }
+        self.power_cycle();
+        Ok(())
+    }
+
+    fn is_mounted(&self, mount_point_id: &str) -> bool {
+        let hardware = self.cpu.memory.hardware();
+        match mount_point_id {
+            "Program" => self.program_loaded,
+            "KERNAL" => !hardware.roms.kernal.is_empty(),
+            "BASIC" => !hardware.roms.basic.is_empty(),
+            "Characters" => hardware.roms.characters.iter().any(|&b| b != 0),
+            _ => false,
+        }
+    }
+
+    fn debugger(&self) -> Option<&dyn emu_core::debug::Debugger> {
+        Some(self)
+    }
+
+    fn get_total_cycles(&self) -> u64 {
+        self.cpu.memory.hardware().cycles
+    }
+}
