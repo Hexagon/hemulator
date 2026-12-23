@@ -576,6 +576,12 @@ fn render_palettes_tab(ui: &mut Ui, tab_manager: &TabManager) {
                             }
                         });
                     }
+                    crate::egui_ui::SystemTileData::GameBoy(gb_data) => {
+                        ui.heading("🎨 Game Boy Palette Viewer");
+                        ui.separator();
+                        ui.add_space(10.0);
+                        tab_manager.render_gb_palettes(ui, gb_data);
+                    }
                     crate::egui_ui::SystemTileData::MegaDrive(md_data) => {
                         ui.heading("🎮 Mega Drive Palette Viewer");
                         ui.separator();

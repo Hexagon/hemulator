@@ -17,12 +17,12 @@ echo "Building GBC test ROM..."
 rgbasm -o test.o test.asm
 
 # Link
-rgblink -o test.gb test.o
+rgblink -o test.gbc test.o
 
 # Fix header checksums
-rgbfix -v -p 0xFF test.gb
+rgbfix -v -p 0xFF test.gbc
 
 # Cleanup
 rm test.o
 
-echo "Build complete: test.gb"
+echo "Build complete: test.gbc"

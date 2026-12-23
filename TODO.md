@@ -18,6 +18,15 @@ setup. The "Ignored Tests" section can be considered complete; retained for refe
 - [x] **Enable RSP HLE tests** (20 tests): Software renderer removes GL dependency — `crates/systems/n64/src/rsp_hle.rs`
 - [x] **Enable GUI logging integration test** (1 test, `test_logging_n64_rdp_unknown_command`): Software renderer removes GL dependency — `crates/frontend/gui/tests/logging_integration.rs`
 
+## Game Boy
+- [ ] **Commercial games**: the rewritten core has only been checked with test ROMs, random programs and against Gambatte. — `crates/systems/gb/`
+- [ ] **Link cable**: the serial port behaves as if nothing is connected; connect two instances. The infrared port could use the same connection. — `crates/systems/gb/src/serial.rs`
+- [ ] **MBC6 and TAMA5**: controllers of a few Japanese games. — `crates/systems/gb/src/cartridge/mod.rs`
+- [ ] **Rumble**: `GbSystem::is_rumbling()` is not sent to the gamepad. — `crates/frontend/gui/src/main.rs`
+- [ ] **Game Boy Camera picture**: the sensor sees a pattern; let the user mount a picture. — `crates/systems/gb/src/cartridge/camera.rs`
+- [ ] **More models**: Super Game Boy (borders, palettes), Game Boy Pocket, Game Boy Advance in Game Boy mode and the first revisions of each differ in start state and timing. — `crates/systems/gb/src/lib.rs`
+- [ ] **DMG window race**: LCDC writes that turn the window or the sprites off or on in the dot after the window starts differ from Gambatte. — `crates/systems/gb/src/ppu.rs`
+
 ## N64
 
 ### Critical

@@ -8,7 +8,7 @@ nav_order: 5
 
 # Supported Systems
 
-This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; GBA, SNES, ColecoVision, C64, Mega Drive, Game & Watch and PC/DOS are functional. Other systems are in various stages of development.
+This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; Game Boy Color, GBA, SNES, ColecoVision, C64, Mega Drive, Game & Watch and PC/DOS are functional. Other systems are in various stages of development.
 
 *Status last reviewed: December 23, 2026.*
 
@@ -18,7 +18,8 @@ This emulator supports 17 different retro gaming systems. **NES, SMS, Game Gear,
 | **Atari 2600** | ✅ Fully Working | Cycle-accurate CPU, TIA and RIOT (765 images compared with Stella), nearly all cartridge types incl. Pitfall II and Supercharger, joysticks, paddles, keypads, driving controller, NTSC/PAL, save states | ARM-based homebrew cartridges, light gun, trackball | Playing Atari 2600 games |
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47), all common cartridge types, analog sticks, keypads, 4 players, save states; no BIOS needed; 69 commercial games checked | Trackball | Playing Atari 5200 games |
 | **CHIP-8** | ✅ Fully Working | Complete CHIP-8/Super-CHIP/XO-CHIP | - | Playing CHIP-8 programs |
-| **Game Boy** | ✅ Fully Functional (GB) / 🚧 GBC WIP | Core features, MBC0/1/2/3/5 | Some edge cases, GBC features incomplete | Playing GB games |
+| **Game Boy** | ✅ Fully Working | Cycle-accurate CPU, PPU and APU (Mooneye and blargg tests for this model pass); MBC1/2/3/5/7, MMM01, HuC1, HuC3, camera cartridge; saves and clock on disk, save states | Link cable, MBC6, TAMA5, Super Game Boy | Playing GB games |
+| **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA, colour palettes for games of both kinds; picture compared dot by dot with Gambatte | Commercial games not yet tested; link cable, infrared port | Playing GBC games |
 | **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), sound, DMA, timers, sprites, blending | Save states, link cable | Most games playable |
 | **Game & Watch** | ✅ Functional | 79 Nintendo and Elektronika handhelds from MAME ROM sets, `.gw` files, melodies, save states | Only Popeye tested with its real ROM; case artwork | Playing Game & Watch games |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking | Some edge cases | Playing SMS games |
@@ -39,7 +40,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | System | CPU execution | Emulated at low level | High level / not yet emulated |
 |--------|---------------|-----------------------|-------------------------------|
 | **NES** | Interpreter | 2A03 CPU (cycle-accurate), PPU, APU, mappers | – |
-| **Game Boy** | Interpreter | LR35902, PPU, APU, MBCs | HLE boot ROM (post-boot state, no logo) |
+| **Game Boy / Game Boy Color** | Interpreter | LR35902, PPU (dot by dot), APU, timer, DMA, bank controllers | HLE boot ROM (sets the state after it, no logo) unless a real one is mounted |
 | **GBA** | Interpreter | ARM7TDMI, PPU, APU, DMA | HLE BIOS (SWI calls implemented by the emulator) |
 | **CHIP-8** | Interpreter | CHIP-8 VM (no real hardware) | – |
 | **SMS / Game Gear** | Interpreter | Z80, VDP, SN76489 | Real BIOS optional; built-in HLE BIOS otherwise |
@@ -206,51 +207,33 @@ For more technical information, see [crates/systems/chip8/README.md](https://git
 
 <a id="game-boy--game-boy-color"></a>
 
-**Status**: ✅ Fully Functional  
-**Coverage**: ~99% of Game Boy games supported (MBC0, MBC1, MBC2, MBC3, MBC5, HuC1 implemented)
+**Status**: Game Boy ✅ Fully Working, Game Boy Color ✅ Functional  
+**Checked with**: the Mooneye and blargg test ROMs, and picture and sound compared with the emulator Gambatte. This version has not yet been tried with commercial games.
 
 **ROM Format**: GB/GBC (.gb, .gbc files) - automatically detected
 
 **Features**:
-- Full PPU (Picture Processing Unit) rendering: background, window, sprites
-- Resolution: 160x144 pixels
-- Sprite support: 40 sprites with 8x8/8x16 modes, flipping, priority, 10-per-scanline limit
-- **Game Boy Color (CGB) Support**:
-  - Automatic CGB mode detection
-  - 15-bit RGB color palettes (8 BG + 8 OBJ palettes)
-  - DMG-compatible default palette initialization for early CGB games (e.g., Pokemon Yellow)
-  - VRAM banking (2 banks of 8KB)
-  - WRAM banking (8 banks of 4KB, 32KB total) via SVBK register
-  - Tile attributes (palette selection, VRAM banking, flipping)
-  - Backward compatible with DMG games
-- **MBC (Memory Bank Controller) Support**:
-  - MBC0: No mapper (32KB ROMs)
-  - MBC1: Most common mapper (~70% of games, up to 2MB ROM, 32KB RAM)
-  - MBC2: Built-in RAM mapper (~1% of games, up to 256KB ROM, 512×4 bits built-in RAM)
-  - MBC3: With battery saves and **working RTC** (~15% of games, up to 2MB ROM, 32KB RAM)
-  - MBC5: Advanced mapper (~10% of games, up to 8MB ROM, 128KB RAM)
-  - HuC1: Hudson Soft mapper (<1% of games, up to 1MB ROM, 32KB RAM, IR sensor support)
-- Joypad input with matrix selection
-- Timer registers (DIV, TIMA, TMA, TAC) with interrupt support
-- VBlank and Timer interrupts
-- **Audio**: Full APU with 4 sound channels (Pulse 1/2, Wave, Noise)
-- Audio integrated with frontend (44.1 kHz stereo output)
-- Save states (State → Save State menu)
-- Frame-based timing (~59.73 Hz)
+- CPU, picture, sound, timer and DMA run in step, cycle by cycle. Effects that change scrolling, window or colours in the middle of a line work
+- **Model**: chosen from the cartridge. Games with colours run on a Game Boy Color, others on a Game Boy. Choose **Model** in the property pane to run a game on the other one; a Game Boy Color gives colours to old games as the real one does
+- **Game Boy Color**: double speed, HDMA, 32 KB work RAM, 16 KB video RAM, 8 + 8 palettes
+- **Cartridges**: without controller, MBC1 (also multicarts), MBC2, MBC3 with clock, MBC5, MBC7 with tilt sensor, MMM01, HuC1, HuC3, Game Boy Camera (sees a test pattern)
+- **Saves**: save RAM and clock are kept in `saves/<rom_hash>/saveram.srm`, and the clock goes on while the emulator is closed. Another file (`.sav`, `.srm`) can be mounted
+- **Boot ROM** (optional): mount one to see the logo; not needed
+- Save states
 
 **Known Limitations**:
-- **Timing Model**: Frame-based rendering (not cycle-accurate) - suitable for most games
-- **Speed Switching**: CGB speed switching is supported, but timing is not affected (emulation runs at same speed regardless)
-- **Link Cable**: Serial transfer implemented with loopback mode, but no external link cable support - multiplayer/trading won't work between instances
-- **Infrared Port**: RP register (0xFF56) accessible but IR hardware not emulated - IR features won't communicate externally
-- **Unimplemented Mappers** (rare, <3% of games): MBC6, MBC7, HuC3, MMM01, TAMA5
+- No link cable, infrared port or printer, so no trading or games for two
+- Rumble cartridges work, but the gamepad does not shake
+- MBC6 and TAMA5 cartridges do not work
+- No Super Game Boy borders or colours
 
-**Controls**: Game Boy buttons are mapped to the same keyboard layout as NES:
-- Arrow keys = D-pad
+**Controls**:
+- Arrow keys or left stick = D-pad
 - Z = A button
 - X = B button
 - Enter = Start
 - Left Shift = Select
+- Left stick = tilt, for games with a tilt sensor (Kirby Tilt 'n' Tumble)
 
 ### GBA (Game Boy Advance)
 

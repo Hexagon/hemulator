@@ -4,6 +4,7 @@ use egui::{ScrollArea, Ui};
 use emu_atari2600::controller::ControllerKind;
 use emu_atari2600::television::Standard;
 use emu_core::cpu_8086::CpuModel;
+use emu_gb::Model;
 use emu_pc::FloppyFormat;
 
 /// Source of input configuration (global config.json or project-specific)
@@ -28,7 +29,17 @@ pub enum PropertyAction {
         memory_kb: u32,
     },
     SetAtari2600Config(Atari2600Config),
+    SetGameBoyConfig(GameBoyConfig),
     SetC64Config(crate::c64::Config),
+}
+
+/// Hardware of the Game Boy
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameBoyConfig {
+    /// Without a choice the cartridge decides.
+    pub model: Option<Model>,
+    /// Model that is emulated now
+    pub current: Model,
 }
 
 /// Hardware of the Atari 2600 that the user can change. `None` = automatic.
@@ -132,6 +143,7 @@ pub struct PropertyPane {
     pc_memory_choice: Option<u32>,
 
     pub atari2600: Option<Atari2600Config>,
+    pub gameboy: Option<GameBoyConfig>,
     pub c64: Option<crate::c64::Config>,
 
     // Mount points
@@ -214,6 +226,21 @@ fn render_c64(ui: &mut Ui, config: &mut crate::c64::Config) {
     }
 }
 
+fn render_gameboy(ui: &mut Ui, config: &mut GameBoyConfig) {
+    let automatic = format!("Automatic ({})", config.current.name());
+    ui.label("Model:");
+    egui::ComboBox::from_id_salt("gameboy_model")
+        .selected_text(config.model.map_or(automatic, |m| m.name().to_string()))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut config.model, None, "Automatic");
+            for model in Model::ALL {
+                ui.selectable_value(&mut config.model, Some(model), model.name());
+            }
+        })
+        .response
+        .on_hover_text("Changing this restarts the console");
+}
+
 fn render_atari2600(ui: &mut Ui, config: &mut Atari2600Config) {
     for (port, name) in ["Left controller:", "Right controller:"].iter().enumerate() {
         let automatic = format!("Automatic ({})", config.detected[port].name());
@@ -280,6 +307,7 @@ impl PropertyPane {
             pc_cpu_choice: None,
             pc_memory_choice: None,
             atari2600: None,
+            gameboy: None,
             c64: None,
             mount_points: Vec::new(),
             metrics_visible: false,
@@ -602,6 +630,12 @@ impl PropertyPane {
                 render_atari2600(ui, &mut changed);
                 if changed != config {
                     self.pending_action = Some(PropertyAction::SetAtari2600Config(changed));
+                }
+            } else if let Some(config) = self.gameboy {
+                let mut changed = config;
+                render_gameboy(ui, &mut changed);
+                if changed != config {
+                    self.pending_action = Some(PropertyAction::SetGameBoyConfig(changed));
                 }
             } else if let Some(config) = self.c64 {
                 let mut changed = config;

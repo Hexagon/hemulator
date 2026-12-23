@@ -4,7 +4,7 @@
 //! memory inspection, and CPU state tracking.
 
 use crate::GbSystem;
-use emu_core::cpu_lr35902::MemoryLr35902;
+use emu_core::cpu_lr35902::Mode;
 use emu_core::debug::{CpuRegister, CpuState, Debugger, DisassembledInstruction, MemoryRegion};
 use emu_core::disasm_lr35902;
 
@@ -27,7 +27,7 @@ impl Debugger for GbSystem {
             if addr > 0xFFFF {
                 break;
             }
-            result.push(self.cpu.memory.read(addr as u16));
+            result.push(self.cpu.memory.peek(addr as u16));
         }
 
         Some(result)
@@ -108,31 +108,31 @@ impl Debugger for GbSystem {
     }
 
     fn get_cpu_state(&self) -> CpuState {
-        let mut state = CpuState::new(self.cpu.pc as u32);
+        let mut state = CpuState::new(self.cpu.regs.pc as u32);
 
         // Add registers
-        state.add_register(CpuRegister::new_16bit("PC", self.cpu.pc));
-        state.add_register(CpuRegister::new_16bit("SP", self.cpu.sp));
-        state.add_register(CpuRegister::new_8bit("A", self.cpu.a));
-        state.add_register(CpuRegister::new_8bit("F", self.cpu.f));
-        state.add_register(CpuRegister::new_8bit("B", self.cpu.b));
-        state.add_register(CpuRegister::new_8bit("C", self.cpu.c));
-        state.add_register(CpuRegister::new_8bit("D", self.cpu.d));
-        state.add_register(CpuRegister::new_8bit("E", self.cpu.e));
-        state.add_register(CpuRegister::new_8bit("H", self.cpu.h));
-        state.add_register(CpuRegister::new_8bit("L", self.cpu.l));
+        state.add_register(CpuRegister::new_16bit("PC", self.cpu.regs.pc));
+        state.add_register(CpuRegister::new_16bit("SP", self.cpu.regs.sp));
+        state.add_register(CpuRegister::new_8bit("A", self.cpu.regs.a));
+        state.add_register(CpuRegister::new_8bit("F", self.cpu.regs.f));
+        state.add_register(CpuRegister::new_8bit("B", self.cpu.regs.b));
+        state.add_register(CpuRegister::new_8bit("C", self.cpu.regs.c));
+        state.add_register(CpuRegister::new_8bit("D", self.cpu.regs.d));
+        state.add_register(CpuRegister::new_8bit("E", self.cpu.regs.e));
+        state.add_register(CpuRegister::new_8bit("H", self.cpu.regs.h));
+        state.add_register(CpuRegister::new_8bit("L", self.cpu.regs.l));
 
         // Add flags (extracted from F register)
         // LR35902 flags: Z N H C - - - -
-        let flags = self.cpu.f;
+        let flags = self.cpu.regs.f;
         state.add_flag("Z", (flags & 0x80) != 0); // Zero
         state.add_flag("N", (flags & 0x40) != 0); // Subtract
         state.add_flag("H", (flags & 0x20) != 0); // Half Carry
         state.add_flag("C", (flags & 0x10) != 0); // Carry
 
         // Add other important state
-        state.add_flag("IME", self.cpu.ime); // Interrupt Master Enable
-        state.add_flag("HALT", self.cpu.halted); // Halted state
+        state.add_flag("IME", self.cpu.regs.ime); // Interrupt Master Enable
+        state.add_flag("HALT", self.cpu.regs.mode == Mode::Halted); // Halted state
 
         state
     }
@@ -220,7 +220,7 @@ mod tests {
         assert!(system.check_breakpoint().is_none());
 
         // Add a breakpoint at the current PC
-        let pc = system.cpu.pc as u32;
+        let pc = system.cpu.regs.pc as u32;
         system.add_breakpoint(pc);
         assert!(system.check_breakpoint().is_some());
         assert_eq!(system.check_breakpoint().unwrap(), pc);

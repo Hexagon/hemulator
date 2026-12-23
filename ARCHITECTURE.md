@@ -231,7 +231,7 @@ impl Debugger for MySystem {
 | System | Status | Special Features |
 |--------|--------|------------------|
 | **NES** | ✅ Complete | Full memory map, comprehensive tests |
-| **Game Boy** | ✅ Complete | VRAM banks, OAM, IME/HALT flags |
+| **Game Boy** | ✅ Complete | All memory without side effects, IME/HALT flags, bank registers |
 | **SNES** | ✅ Complete | M/X flag tracking for accurate disassembly, 24-bit addressing |
 | **Atari 2600** | ✅ Complete | TIA registers, 13-bit address space |
 | **C64** | ✅ Complete | Memory regions of the PLA, chip registers without side effects |
