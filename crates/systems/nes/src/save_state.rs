@@ -216,6 +216,33 @@ mod tests {
         assert!(NesSystem::default().load_state(&before).is_err());
     }
 
+    /// A state from before the region of the game was known goes on at the
+    /// speed of the cartridge.
+    #[test]
+    fn state_of_another_region_takes_that_of_the_cartridge() {
+        let rom = mapper_rom(1, 8, 4);
+        let mut pal = NesSystem::default();
+        pal.mount_european_cartridge(&rom).unwrap();
+        for _ in 0..5 {
+            pal.step_frame().unwrap();
+        }
+        let pal_state = pal.save_state();
+        let mut ntsc = machine(&rom, 5);
+        let ntsc_state = ntsc.save_state();
+        for (nes, state, cycles) in [
+            (&mut pal, ntsc_state, 312 * 341 / 3),
+            (&mut ntsc, pal_state, 262 * 341 / 3),
+        ] {
+            nes.load_state(&state).unwrap();
+            for _ in 0..3 {
+                let before = nes.get_total_cycles();
+                nes.step_frame().unwrap();
+                let frame = nes.get_total_cycles() - before;
+                assert!(frame.abs_diff(cycles) < 20, "{frame} cycles, not {cycles}");
+            }
+        }
+    }
+
     /// Loading must leave the machine wired up: MMC3 counts scanlines through
     /// a connection between the PPU and the mapper.
     #[test]

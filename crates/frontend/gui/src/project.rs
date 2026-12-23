@@ -3,6 +3,7 @@
 //! through [`open`], and every system works the same way.
 
 use crate::hemu_project::{absolute, relative_path, DisplaySettings, HemuProject, VERSION};
+use crate::loader::game_hash;
 use crate::rom_detect::SystemType;
 use crate::save_state::GameSaves;
 use crate::settings::Settings;
@@ -138,7 +139,7 @@ fn mount_files(
                 runtime_state.set_mount(id.clone(), path_str);
                 if let Some(rank) = game_mount(id) {
                     if game.as_ref().is_none_or(|(other, _)| rank < *other) {
-                        game = Some((rank, GameSaves::rom_hash(&data)));
+                        game = Some((rank, game_hash(sys.system_type(), &data, &path)));
                     }
                 }
             }

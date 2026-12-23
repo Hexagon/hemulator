@@ -242,8 +242,17 @@ impl APU {
         }
     }
 
+    pub(crate) fn timing(&self) -> TimingMode {
+        self.timing
+    }
+
     /// Set timing mode (NTSC/PAL)
     pub fn set_timing(&mut self, timing: TimingMode) {
+        if timing != self.timing {
+            // The step sequence has another length: past its end it would
+            // never start again.
+            self.frame_counter_cycles = 0;
+        }
         self.timing = timing;
     }
 

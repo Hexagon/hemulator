@@ -67,6 +67,18 @@ impl Cartridge {
 impl Cartridge {
     /// Load iNES ROM from bytes
     pub fn from_bytes(data: &[u8]) -> std::io::Result<Self> {
+        Self::parse(data, TimingMode::Ntsc)
+    }
+
+    /// Load an image known to be European. An iNES 1.0 header rarely says so,
+    /// and such an image runs as PAL; a NES 2.0 header or the ROM database
+    /// still decides.
+    pub fn new_european(data: &[u8]) -> std::io::Result<Self> {
+        Self::parse(data, TimingMode::Pal)
+    }
+
+    /// `unstated` is the timing of an iNES 1.0 image without the PAL flag.
+    fn parse(data: &[u8], unstated: TimingMode) -> std::io::Result<Self> {
         if data.len() < 16 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -193,12 +205,11 @@ impl Cartridge {
                 _ => TimingMode::Ntsc, // Default to NTSC for dual/dendy/ntsc
             }
         } else {
-            // iNES 1.0: no timing flag, default to NTSC
-            // Note: Some ROMs use byte 9 bit 0 as PAL flag (unofficial)
+            // iNES 1.0: byte 9 bit 0 is a PAL flag, but few images set it
             if header[9] & 0x01 != 0 {
                 TimingMode::Pal
             } else {
-                TimingMode::Ntsc
+                unstated
             }
         };
 
@@ -522,6 +533,30 @@ mod tests {
 
         let cart = Cartridge::from_bytes(&data).unwrap();
         assert_eq!(cart.timing, TimingMode::Pal);
+    }
+
+    #[test]
+    fn european_image_is_pal_unless_the_header_says_otherwise() {
+        let mut data = b"NES\x1A\x01\x01".to_vec();
+        data.resize(16 + 16 * 1024 + 8 * 1024, 0);
+        assert_eq!(
+            Cartridge::from_bytes(&data).unwrap().timing,
+            TimingMode::Ntsc
+        );
+        let european = |data: &[u8]| Cartridge::new_european(data).unwrap();
+        assert_eq!(european(&data).timing, TimingMode::Pal);
+        // The image is identified by its own bytes
+        assert_eq!(
+            european(&data).crc32,
+            Cartridge::from_bytes(&data).unwrap().crc32
+        );
+        // A header with garbage says nothing about the region
+        data[7..16].copy_from_slice(b"DiskDude!");
+        assert_eq!(european(&data).timing, TimingMode::Pal);
+        // NES 2.0 states its region in byte 12
+        data[7..16].fill(0);
+        data[7] = 0x08;
+        assert_eq!(european(&data).timing, TimingMode::Ntsc);
     }
 
     #[test]

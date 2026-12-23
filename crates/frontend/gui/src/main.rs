@@ -275,12 +275,11 @@ impl EmulatorSystem {
                     .map_err(|e| Box::new(e) as Box<dyn std::error::Error>);
             }
         }
-        if let EmulatorSystem::Atari7800(sys) = self {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            if mount_point_id == "Cartridge" && loader::is_european(&name) {
-                return sys
-                    .mount_european_cartridge(data)
-                    .map_err(|e| Box::new(e) as Box<dyn std::error::Error>);
+        if mount_point_id == "Cartridge" && loader::is_european(path) {
+            match self {
+                EmulatorSystem::NES(sys) => return Ok(sys.mount_european_cartridge(data)?),
+                EmulatorSystem::Atari7800(sys) => return Ok(sys.mount_european_cartridge(data)?),
+                _ => {}
             }
         }
         self.mount(mount_point_id, data)
@@ -2452,7 +2451,9 @@ fn sync_save_ram(
         return log;
     };
     if !sys.is_mounted(id) {
-        let path = GameSaves::saves_dir().join(hash).join("saveram.srm");
+        let path = GameSaves::saves_dir()
+            .join(hash)
+            .join(save_state::SAVE_RAM_FILE);
         // No data leaves the RAM as it is.
         let loaded = match fs::read(&path) {
             Ok(data) => sys.mount(id, &data).map(|_| {
@@ -5095,7 +5096,11 @@ fn main() {
                                         if ["cartridge", "program", "disc"]
                                             .contains(&mount_id.to_lowercase().as_str())
                                         {
-                                            rom_hash = Some(GameSaves::rom_hash(&data));
+                                            rom_hash = Some(loader::game_hash(
+                                                sys.system_type(),
+                                                &data,
+                                                &path,
+                                            ));
                                         }
                                         runtime_state.drop_unmounted(&sys);
                                         let path_str = path.to_string_lossy().to_string();
@@ -5317,7 +5322,8 @@ fn main() {
                         {
                             match std::fs::read(&path) {
                                 Ok(data) => {
-                                    rom_hash = Some(GameSaves::rom_hash(&data));
+                                    rom_hash =
+                                        Some(loader::game_hash(sys.system_type(), &data, &path));
                                     if let Err(e) = sys.mount_file(&mount_info.id, &data, &path) {
                                         egui_app
                                             .status_bar

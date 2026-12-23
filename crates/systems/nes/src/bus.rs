@@ -172,6 +172,12 @@ impl NesBus {
         chr_ram: Option<Vec<u8>>,
     ) -> Result<(), &'static str> {
         let current = self.mapper.as_ref().ok_or("no cartridge is loaded")?;
+        // The region is that of the cartridge now: it may not have been known
+        // when the state was saved. States are saved between two frames, where
+        // the lines that differ do not matter.
+        state.ppu.set_timing(self.ppu.timing());
+        let timing = self.apu.borrow().timing();
+        state.apu.borrow_mut().set_timing(timing);
         state.ppu.check_restore(&self.ppu, chr_ram.as_deref())?;
         if !mapper.adopt_rom(&mut current.borrow_mut()) {
             return Err("the state is from a different kind of cartridge");
