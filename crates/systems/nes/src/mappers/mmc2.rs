@@ -38,10 +38,12 @@ use emu_core::apu::TimingMode;
 /// Latch switching is now fully implemented via CHR read callbacks. When the PPU
 /// reads from latch trigger addresses during rendering, the mapper tracks latch
 /// state changes and applies CHR bank updates after each frame completes.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Mmc2 {
-    prg_rom: Vec<u8>,
-    chr_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) prg_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) chr_rom: Vec<u8>,
     prg_bank: u8,
     // CHR banks for left pattern table ($0000-$0FFF)
     chr_bank_fd: u8, // Used when latch 0 is FD
@@ -84,7 +86,7 @@ impl Mmc2 {
         std::cmp::max(1, self.chr_rom.len() / 0x1000)
     }
 
-    fn update_chr_mapping(&self, ppu: &mut Ppu) {
+    pub(super) fn update_chr_mapping(&self, ppu: &mut Ppu) {
         if ppu.chr.len() < 0x2000 {
             ppu.chr.resize(0x2000, 0);
         }

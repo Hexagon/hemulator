@@ -8,6 +8,9 @@ use crate::coprocessors::{
 };
 use crate::SnesError;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::serde_state::Blob;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::cell::RefCell;
 
 /// ROM mapping mode
@@ -34,7 +37,41 @@ pub struct Cartridge {
     chip: Option<RefCell<Box<dyn EnhancementChip + Send>>>,
 }
 
+/// What a save state holds of the cartridge.
+#[derive(Serialize, Deserialize)]
+pub struct CartridgeState {
+    ram: Blob<u8>,
+    chip_type: ChipType,
+    chip: Option<Value>,
+}
+
 impl Cartridge {
+    pub fn save_state(&self) -> Result<CartridgeState, serde_json::Error> {
+        Ok(CartridgeState {
+            ram: Blob(self.ram.clone()),
+            chip_type: self.chip_type,
+            chip: self
+                .chip
+                .as_ref()
+                .map(|chip| chip.borrow().save_state())
+                .transpose()?,
+        })
+    }
+
+    /// Continue from [`Self::save_state`]. Nothing changes on an error.
+    pub fn load_state(&mut self, state: CartridgeState) -> Result<(), String> {
+        if state.ram.0.len() != self.ram.len() || state.chip_type != self.chip_type {
+            return Err("the state is from a different cartridge".to_string());
+        }
+        match (&self.chip, &state.chip) {
+            (Some(chip), Some(state)) => chip.borrow_mut().load_state(state)?,
+            (None, None) => {}
+            _ => return Err("the state is from a different cartridge".to_string()),
+        }
+        self.ram = state.ram.0;
+        Ok(())
+    }
+
     pub fn load(data: &[u8]) -> Result<Self, SnesError> {
         if data.len() < 0x8000 {
             log(LogCategory::Bus, LogLevel::Error, || {

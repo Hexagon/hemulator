@@ -53,7 +53,7 @@ use std::cell::Cell;
 /// - Silences channel when frequency > 0x7FF (2047)
 /// - Pulse 1 uses one's complement for negation
 /// - Pulse 2 uses two's complement for negation
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct NesSweep {
     pub(crate) enabled: bool,
     pub(crate) period: u8,
@@ -181,7 +181,7 @@ impl Default for NesSweep {
 ///
 /// In 4-step mode, the frame counter generates an IRQ at the end of step 4
 /// unless the IRQ inhibit flag is set. Reading $4015 clears the pending IRQ.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct APU {
     pub pulse1: PulseChannel,
     pub pulse2: PulseChannel,

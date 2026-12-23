@@ -50,6 +50,29 @@ mod tests {
     }
 
     #[test]
+    fn save_state_continues_exactly() {
+        use emu_core::state_check::check_save_state;
+
+        let step = |system: &mut ColecoVisionSystem, frame: usize| {
+            system.set_controller(1, frame as u8 & 0x41);
+            system.get_audio_samples(735)
+        };
+        let machine = |frames| {
+            let mut system = ColecoVisionSystem::new();
+            let bios = include_bytes!("../../../../test_roms/colecovision/test_bios.rom");
+            let cartridge = include_bytes!("../../../../test_roms/colecovision/test.col");
+            system.mount("BIOS", bios).unwrap();
+            system.mount("Cartridge", cartridge).unwrap();
+            for frame in 0..frames {
+                step(&mut system, frame);
+                system.step_frame().unwrap();
+            }
+            system
+        };
+        check_save_state(&mut machine(25), &mut machine(7), 25, step).unwrap();
+    }
+
+    #[test]
     fn test_vdp_sprite_collision_detection() {
         use emu_core::tms9918a::Tms9918a;
 

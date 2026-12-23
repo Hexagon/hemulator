@@ -54,7 +54,7 @@ use crate::logging::{log, LogCategory, LogLevel};
 // =============================================================================
 
 /// Complete CPU state for save state serialization
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CpuState {
     pub gpr: [u32; 16],
     pub cpsr: u32,

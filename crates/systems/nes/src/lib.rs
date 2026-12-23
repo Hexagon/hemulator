@@ -91,6 +91,7 @@ pub mod ppu_renderer;
 #[cfg(feature = "opengl")]
 pub mod ppu_renderer_opengl;
 pub mod rom_db;
+mod save_state;
 #[cfg(test)]
 mod testrom_harness;
 
@@ -934,33 +935,11 @@ impl System for NesSystem {
     }
 
     fn save_state(&self) -> serde_json::Value {
-        // Note: This is a minimal save state implementation.
-        // A complete implementation would include:
-        // - CPU registers (A, X, Y, SP, P, PC)
-        // - RAM and WRAM contents
-        // - PPU registers and VRAM
-        // - APU state
-        // - Mapper state (bank registers, IRQ counters, etc.)
-        // - Controller latch state
-        //
-        // Currently only saves a minimal placeholder to validate the interface.
-        // ROM verification is handled by the frontend via ROM hash.
-        serde_json::json!({ "system": "nes", "version": 1, "a": self.cpu.a() })
+        save_state::save(self).unwrap_or_default()
     }
 
     fn load_state(&mut self, v: &serde_json::Value) -> Result<(), serde_json::Error> {
-        // Basic validation: check system type if present
-        if let Some(system) = v.get("system").and_then(|s| s.as_str()) {
-            if system != "nes" {
-                // Wrong system type - use deserialization to generate proper error
-                let _: () = serde_json::from_value(v.clone())?;
-            }
-        }
-
-        // Note: ROM verification is handled by the frontend via ROM hash.
-        // Full state restoration will be implemented when save state format is finalized.
-        // Currently validates the state structure only.
-        Ok(())
+        save_state::load(self, v)
     }
 
     fn supports_save_states(&self) -> bool {
@@ -1046,19 +1025,6 @@ mod tests {
 
         // Trying to unmount wrong mount point should fail
         assert!(sys.unmount("BIOS").is_err());
-    }
-
-    #[test]
-    fn test_nes_load_state_validation() {
-        let mut sys = NesSystem::default();
-
-        // Should succeed with valid NES state (cartridge check is done via ROM hash in frontend)
-        let state = serde_json::json!({"system": "nes", "version": 1});
-        assert!(sys.load_state(&state).is_ok());
-
-        // Should fail with wrong system type
-        let wrong_state = serde_json::json!({"system": "gb", "version": 1});
-        assert!(sys.load_state(&wrong_state).is_err());
     }
 
     #[test]

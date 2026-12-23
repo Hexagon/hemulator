@@ -22,10 +22,10 @@ If a game does not run as it should, please [report it](https://github.com/Hexag
 | **CHIP-8** | ✅ Fully Working | Complete CHIP-8/Super-CHIP/XO-CHIP | - | Playing CHIP-8 programs |
 | **Game Boy** | ✅ Fully Working | Cycle-accurate CPU, PPU and APU (Mooneye and blargg tests for this model pass); MBC1/2/3/5/7, MMM01, HuC1, HuC3, camera cartridge; saves and clock on disk, save states | Link cable, MBC6, TAMA5, Super Game Boy | Playing GB games |
 | **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA, colour palettes for games of both kinds, saves and clock on disk, save states | Link cable, infrared port | Playing GBC games |
-| **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), sound, DMA, timers, sprites, blending | Save states, link cable | Most games playable |
+| **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), sound, DMA, timers, sprites, blending, save states | Link cable | Most games playable |
 | **Game & Watch** | ✅ Functional | 79 Nintendo and Elektronika handhelds from MAME ROM sets, `.gw` files, melodies, save states | Case artwork, colors of panorama and tabletop games | Playing Game & Watch games |
-| **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking | Save states, some edge cases | Playing SMS games |
-| **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, GG I/O ports | Save states, some edge cases | Playing Game Gear games |
+| **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking, save states | Some edge cases | Playing SMS games |
+| **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, GG I/O ports, save states | Some edge cases | Playing Game Gear games |
 | **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart, save states; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
 | **C64** | ✅ Functional | Cycle-accurate CPU, VIC-II, SID (6581/8580) and CIAs; 1541 disk drive (D64, G64), tapes (TAP, WAV), cartridges incl. freezers and EasyFlash, REU, GeoRAM, keyboard, 2 joysticks, five PAL/NTSC models, save states | C64 ROMs required; second drive, mouse and paddles, some cartridge types | Playing C64 software |
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves), save states | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
@@ -133,7 +133,7 @@ The emulator supports the following NES mappers:
 - 16-key hexadecimal keypad
 - Sound and delay timers (60Hz)
 - 16-level stack for subroutines
-- Save states with mode and resolution preservation (State → Save State menu)
+- Save states of the whole machine, display included (State → Save State menu)
 - Runs at ~700 instructions per second (original CHIP-8 speed)
 
 **Keyboard Layout**: The 16-key CHIP-8 hex keypad is mapped to QWERTY:
@@ -284,7 +284,7 @@ For more technical information, see [crates/systems/chip8/README.md](https://git
   - Hardware priority ordering (DMA0 highest)
 
 **Known Limitations**:
-- **Save States**: Not supported
+
 - **Serial**: Link cable / serial not implemented
 
 For detailed technical information, see [crates/systems/gba/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/gba/README.md).
@@ -333,7 +333,6 @@ For detailed technical information, see [crates/systems/gba/README.md](https://g
 
 **Known Limitations**:
 - **Timing Model**: Frame-based rendering (not cycle-accurate) - suitable for most games
-- **Save States**: Not available yet
 - **Special Peripherals**: Light Phaser and paddle controllers not supported
 
 **Controls**: SMS controller mapped to same keyboard layout as NES:
@@ -405,7 +404,6 @@ For detailed technical information, see [crates/systems/gba/README.md](https://g
 
 **Known Limitations**:
 - **BIOS Required**: Must provide 8 KB BIOS ROM separately (not included)
-- **Save States**: Not available yet
 - **Player 2 keypad**: Not mapped in the frontend yet (Player 2 joystick and fire buttons work)
 - **Timing Model**: Frame-based rendering (not cycle-accurate) - suitable for most games
 - **No Expansion Modules**: Super Game Module and other expansions not supported

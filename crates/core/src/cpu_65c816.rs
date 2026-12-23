@@ -24,6 +24,25 @@ pub trait Memory65c816 {
     fn write(&mut self, addr: u32, val: u8);
 }
 
+/// State of a 65C816, for save states
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Registers65c816 {
+    pub c: u16,
+    pub x: u16,
+    pub y: u16,
+    pub s: u16,
+    pub d: u16,
+    pub dbr: u8,
+    pub pbr: u8,
+    pub pc: u16,
+    pub status: u8,
+    pub emulation: bool,
+    pub cycles: u64,
+    pub in_nmi: bool,
+    pub waiting_for_interrupt: bool,
+    pub stopped: bool,
+}
+
 /// WDC 65C816 CPU state and execution engine
 ///
 /// This is a generic, reusable 65C816 CPU implementation that works with any
@@ -99,6 +118,44 @@ impl<M: Memory65c816> Cpu65c816<M> {
             waiting_for_interrupt: false,
             stopped: false,
         }
+    }
+
+    /// Everything in the CPU but its memory, for a save state
+    pub fn registers(&self) -> Registers65c816 {
+        Registers65c816 {
+            c: self.c,
+            x: self.x,
+            y: self.y,
+            s: self.s,
+            d: self.d,
+            dbr: self.dbr,
+            pbr: self.pbr,
+            pc: self.pc,
+            status: self.status,
+            emulation: self.emulation,
+            cycles: self.cycles,
+            in_nmi: self.in_nmi,
+            waiting_for_interrupt: self.waiting_for_interrupt,
+            stopped: self.stopped,
+        }
+    }
+
+    /// Continue from [`Self::registers`]
+    pub fn set_registers(&mut self, registers: Registers65c816) {
+        self.c = registers.c;
+        self.x = registers.x;
+        self.y = registers.y;
+        self.s = registers.s;
+        self.d = registers.d;
+        self.dbr = registers.dbr;
+        self.pbr = registers.pbr;
+        self.pc = registers.pc;
+        self.status = registers.status;
+        self.emulation = registers.emulation;
+        self.cycles = registers.cycles;
+        self.in_nmi = registers.in_nmi;
+        self.waiting_for_interrupt = registers.waiting_for_interrupt;
+        self.stopped = registers.stopped;
     }
 
     /// Reset the CPU to initial state (preserves memory)

@@ -132,7 +132,7 @@ pub struct GbaCartridgeHeader {
 }
 
 /// Detected cartridge save type
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SaveType {
     /// No save hardware detected
     None,

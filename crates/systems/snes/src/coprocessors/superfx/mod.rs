@@ -46,6 +46,7 @@ use super::{ChipType, EnhancementChip};
 use registers::{sfr, Cfgr, PixelCache, Registers, Scmr};
 use serde::{Deserialize, Serialize};
 use serde_big_array::BigArray;
+use serde_json::Value;
 
 /// GSU chip revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,8 +79,10 @@ pub struct SuperFx {
     #[serde(skip)]
     rom_mask: usize,
     /// Game pak RAM (frame buffer / work RAM, battery-backed on some games).
+    #[serde(with = "emu_core::serde_state::blob")]
     ram: Vec<u8>,
     /// Backup RAM at $78-79 (empty when the board has none).
+    #[serde(with = "emu_core::serde_state::blob")]
     bram: Vec<u8>,
     revision: GsuRevision,
     /// IRQ output to the SNES CPU (level, cleared by reading $3031).
@@ -352,14 +355,17 @@ impl EnhancementChip for SuperFx {
         }
     }
 
-    fn save_state(&self) -> Result<String, String> {
-        serde_json::to_string(self).map_err(|e| format!("Failed to serialize SuperFX state: {}", e))
+    fn save_state(&self) -> Result<Value, serde_json::Error> {
+        serde_json::to_value(self)
     }
 
-    fn load_state(&mut self, state: &str) -> Result<(), String> {
-        let mut loaded: SuperFx = serde_json::from_str(state)
+    fn load_state(&mut self, state: &Value) -> Result<(), String> {
+        let mut loaded: SuperFx = SuperFx::deserialize(state)
             .map_err(|e| format!("Failed to deserialize SuperFX state: {}", e))?;
-        if loaded.ram.len() != self.ram.len() || loaded.revision != self.revision {
+        if loaded.ram.len() != self.ram.len()
+            || loaded.bram.len() != self.bram.len()
+            || loaded.revision != self.revision
+        {
             return Err("SuperFX state does not match this cartridge".to_string());
         }
         loaded.rom = std::mem::take(&mut self.rom);

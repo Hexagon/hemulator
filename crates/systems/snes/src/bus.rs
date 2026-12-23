@@ -1,6 +1,6 @@
 //! SNES memory bus implementation
 
-use crate::cartridge::Cartridge;
+use crate::cartridge::{Cartridge, CartridgeState};
 use crate::ppu::Ppu;
 use crate::SnesError;
 use emu_core::apu::Spc700;
@@ -9,7 +9,7 @@ use emu_core::logging::{log, LogCategory, LogLevel};
 use std::cell::{Cell, RefCell};
 
 /// DMA channel configuration (one per channel, 8 total)
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct DmaChannel {
     /// $43x0 - DMA control (direction, increment, mode)
     control: u8,
@@ -28,7 +28,7 @@ struct DmaChannel {
 }
 
 /// HDMA channel state (runtime state, not registers)
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct HdmaState {
     /// Current table address
     table_addr: u32,
@@ -45,7 +45,7 @@ struct HdmaState {
 }
 
 /// APU state machine for handling multi-session upload protocol
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 enum ApuState {
     /// Idle state - waiting for initial boot or new session
     #[default]
@@ -73,10 +73,13 @@ impl Default for DmaChannel {
 }
 
 /// SNES memory bus
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct SnesBus {
     /// 128KB WRAM (work RAM)
-    wram: [u8; 0x20000],
-    /// Cartridge (optional)
+    #[serde(with = "emu_core::serde_state::blob_array")]
+    wram: Box<[u8; 0x20000]>,
+    /// Cartridge (optional). Saved separately, since it holds the ROM.
+    #[serde(skip)]
     cartridge: Option<Cartridge>,
     /// PPU (Picture Processing Unit)
     ppu: Ppu,
@@ -235,7 +238,7 @@ impl SnesBus {
         });
 
         Self {
-            wram: [0; 0x20000],
+            wram: Box::new([0; 0x20000]),
             cartridge: None,
             ppu: Ppu::new(),
             frame_counter: 0,
@@ -287,6 +290,32 @@ impl SnesBus {
             bus_access_count: Cell::new(0),
             wram_refresh_done: Cell::new(false),
         }
+    }
+
+    /// Continue from `state`, read from a save state, with the cartridge that
+    /// is in this bus. Nothing changes unless the state fits.
+    pub fn restore(
+        &mut self,
+        mut state: SnesBus,
+        cartridge: Option<CartridgeState>,
+    ) -> Result<(), String> {
+        state.ppu.check()?;
+        match (&mut self.cartridge, cartridge) {
+            (Some(current), Some(saved)) => current.load_state(saved)?,
+            (None, None) => {}
+            _ => return Err("the state is from a different cartridge".to_string()),
+        }
+        state.cartridge = self.cartridge.take();
+        *self = state;
+        Ok(())
+    }
+
+    /// The cartridge's RAM and chip (not its ROM) for a save state.
+    pub fn save_cartridge(&self) -> Result<Option<CartridgeState>, serde_json::Error> {
+        self.cartridge
+            .as_ref()
+            .map(Cartridge::save_state)
+            .transpose()
     }
 
     pub fn set_last_cpu_pc(&mut self, pc: u32) {

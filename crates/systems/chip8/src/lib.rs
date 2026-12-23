@@ -100,7 +100,7 @@ const DISPLAY_HEIGHT_MEGA: usize = 192;
 const STACK_SIZE: usize = 16;
 
 /// Emulation mode
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Chip8Mode {
     /// Original CHIP-8 (64x32, basic opcodes)
     Chip8,
@@ -131,6 +131,7 @@ const LARGE_FONT_DATA: [u8; 100] = [
 ];
 
 /// CHIP-8 system state
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Chip8System {
     // Registers
     v: [u8; 16], // V0-VF general purpose registers
@@ -139,10 +140,12 @@ pub struct Chip8System {
     sp: u8,      // Stack pointer
 
     // Memory (extended for XO-CHIP)
+    #[serde(with = "emu_core::serde_state::blob")]
     memory: Vec<u8>, // 4KB for CHIP-8/Super-CHIP, 64KB for XO-CHIP
     stack: [u16; STACK_SIZE],
 
     // Display (supports both 64x32 and 128x64)
+    #[serde(with = "planes")]
     display_planes: [Vec<bool>; 2], // Two bit planes for XO-CHIP (4 colors)
     display_width: usize,
     display_height: usize,
@@ -175,10 +178,34 @@ pub struct Chip8System {
 
     // Debugging
     /// Instruction tracer for debugging
+    #[serde(skip)]
     instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
     /// Breakpoint manager for debugging
+    #[serde(skip)]
     breakpoint_manager: emu_core::breakpoints::BreakpointManager,
 }
+
+/// The display planes in save states: one byte per pixel, packed
+mod planes {
+    use emu_core::serde_state::Blob;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(planes: &[Vec<bool>; 2], s: S) -> Result<S::Ok, S::Error> {
+        planes
+            .each_ref()
+            .map(|plane| Blob(plane.iter().map(|&lit| lit as u8).collect()))
+            .serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[Vec<bool>; 2], D::Error> {
+        let planes = <[Blob<u8>; 2]>::deserialize(d)?;
+        Ok(planes.map(|plane| plane.0.into_iter().map(|lit| lit != 0).collect()))
+    }
+}
+
+/// Version 1 (without a number) lacked the display, the keypad wait, the flag
+/// registers and the sound.
+const SAVE_STATE_VERSION: u32 = 2;
 
 impl Default for Chip8System {
     fn default() -> Self {
@@ -1232,80 +1259,48 @@ impl System for Chip8System {
     }
 
     fn save_state(&self) -> Value {
-        // Manually create JSON for save state due to large array serialization limitations
-        use base64::{engine::general_purpose::STANDARD, Engine as _};
-        serde_json::json!({
-            "v": self.v,
-            "i": self.i,
-            "pc": self.pc,
-            "sp": self.sp,
-            "memory": STANDARD.encode(&self.memory),
-            "stack": self.stack,
-            "delay_timer": self.delay_timer,
-            "sound_timer": self.sound_timer,
-            "mode": match self.mode {
-                Chip8Mode::Chip8 => 0,
-                Chip8Mode::SuperChip => 1,
-                Chip8Mode::XoChip => 2,
-                Chip8Mode::Chip8Hires => 3,
-                Chip8Mode::MegaChip => 4,
-            },
-            "high_res": self.high_res,
-        })
+        let state = || -> Result<Value, serde_json::Error> {
+            Ok(serde_json::json!({
+                "system": "chip8",
+                "version": SAVE_STATE_VERSION,
+                "machine": serde_json::to_value(self)?,
+            }))
+        };
+        state().unwrap_or_default()
     }
 
     fn load_state(&mut self, v: &Value) -> Result<(), serde_json::Error> {
-        use base64::{engine::general_purpose::STANDARD, Engine as _};
-        // Manually deserialize from JSON
-        if let Some(v_array) = v["v"].as_array() {
-            for (i, val) in v_array.iter().enumerate().take(16) {
-                self.v[i] = val.as_u64().unwrap_or(0) as u8;
-            }
+        use serde::de::{Deserialize, Error};
+        if v["system"] != "chip8" || v["version"] != SAVE_STATE_VERSION {
+            return Err(serde_json::Error::custom(format!(
+                "not a CHIP-8 save state of version {SAVE_STATE_VERSION}"
+            )));
         }
-        self.i = v["i"].as_u64().unwrap_or(0) as u16;
-        self.pc = v["pc"].as_u64().unwrap_or(PROGRAM_START as u64) as u16;
-        self.sp = v["sp"].as_u64().unwrap_or(0) as u8;
-
-        // Decode base64 memory
-        if let Some(memory_b64) = v["memory"].as_str() {
-            if let Ok(memory_bytes) = STANDARD.decode(memory_b64) {
-                if memory_bytes.len() <= self.memory.len() {
-                    self.memory[..memory_bytes.len()].copy_from_slice(&memory_bytes);
-                }
-            }
+        let mut machine = Self::deserialize(&v["machine"])?;
+        let pixels = machine.display_width.checked_mul(machine.display_height);
+        let memory_size = match machine.mode {
+            Chip8Mode::XoChip => MEMORY_SIZE_XO,
+            _ => MEMORY_SIZE,
+        };
+        if machine.memory.len() != memory_size
+            || machine.sp as usize > STACK_SIZE
+            || machine.display_width > DISPLAY_WIDTH_MEGA
+            || machine
+                .display_planes
+                .iter()
+                .any(|plane| Some(plane.len()) != pixels)
+        {
+            return Err(serde_json::Error::custom("the save state is damaged"));
         }
-
-        if let Some(stack_array) = v["stack"].as_array() {
-            for (i, val) in stack_array.iter().enumerate().take(STACK_SIZE) {
-                self.stack[i] = val.as_u64().unwrap_or(0) as u16;
-            }
-        }
-        self.delay_timer = v["delay_timer"].as_u64().unwrap_or(0) as u8;
-        self.sound_timer = v["sound_timer"].as_u64().unwrap_or(0) as u8;
-
-        // Restore mode and resolution if saved
-        if let Some(mode_val) = v["mode"].as_u64() {
-            let mode = match mode_val {
-                1 => Chip8Mode::SuperChip,
-                2 => Chip8Mode::XoChip,
-                3 => Chip8Mode::Chip8Hires,
-                4 => Chip8Mode::MegaChip,
-                _ => Chip8Mode::Chip8,
-            };
-            if mode != self.mode {
-                self.set_mode(mode);
-            }
-        }
-
-        if let Some(high_res) = v["high_res"].as_bool() {
-            if high_res && !self.high_res {
-                self.set_high_res();
-            } else if !high_res && self.high_res {
-                self.set_low_res();
-            }
-        }
-
-        self.program_loaded = true; // Ensure program is marked as loaded
+        std::mem::swap(
+            &mut machine.instruction_tracer,
+            &mut self.instruction_tracer,
+        );
+        std::mem::swap(
+            &mut machine.breakpoint_manager,
+            &mut self.breakpoint_manager,
+        );
+        *self = machine;
         Ok(())
     }
 
@@ -1485,6 +1480,69 @@ mod tests {
 
         assert_eq!(system2.v[0], 42);
         assert_eq!(system2.pc, 0x300);
+    }
+
+    /// Random sprites in random places, a timer, and a wait for a key: V0-V2
+    /// random, I = a digit, draw, count in V3, store registers at $400, sound,
+    /// and every 256 rounds a key press.
+    const PROGRAM: [u8; 26] = [
+        0xC0, 0x3F, 0xC1, 0x1F, 0xC2, 0x0F, // V0, V1, V2 = random
+        0xF2, 0x29, 0xD0, 0x15, // I = digit V2, draw at V0, V1
+        0x73, 0x01, 0xA4, 0x00, 0xF3, 0x55, // V3 += 1, store V0-V3
+        0xF3, 0x18, 0x43, 0x00, 0xF4, 0x0A, // sound = V3, if V3 == 0 wait for a key
+        0x12, 0x00, 0x00, 0x00, // start again
+    ];
+
+    #[test]
+    fn save_state_continues_exactly() {
+        use emu_core::state_check::check_save_state;
+
+        for mode in [
+            Chip8Mode::Chip8,
+            Chip8Mode::SuperChip,
+            Chip8Mode::XoChip,
+            Chip8Mode::Chip8Hires,
+            Chip8Mode::MegaChip,
+        ] {
+            let step = |system: &mut Chip8System, frame: usize| {
+                system.set_key(5, frame % 7 == 3);
+                system.is_sound_playing()
+            };
+            let machine = |frames| {
+                let mut system = Chip8System::new_with_mode(mode);
+                system.mount("Program", &PROGRAM).unwrap();
+                for frame in 0..frames {
+                    step(&mut system, frame);
+                    system.step_frame().unwrap();
+                }
+                system
+            };
+            for frames in [5, 190] {
+                let mut original = machine(frames);
+                assert!(original.display_planes[0].contains(&true));
+                check_save_state(&mut original, &mut machine(3), 200, step)
+                    .unwrap_or_else(|e| panic!("{mode:?} at {frames}: {e}"));
+                // Also into a system that is in another mode
+                check_save_state(&mut original, &mut Chip8System::new(), 20, step)
+                    .unwrap_or_else(|e| panic!("{mode:?} at {frames}: {e}"));
+            }
+        }
+    }
+
+    #[test]
+    fn wrong_save_states_change_nothing() {
+        let mut system = Chip8System::new();
+        system.mount("Program", &PROGRAM).unwrap();
+        system.step_frame().unwrap();
+        let before = system.save_state();
+        let mut broken = before.clone();
+        broken["machine"]["display_width"] = 65.into();
+        // The format without a version number
+        let old = serde_json::json!({"v": [0], "pc": 0x200, "mode": 0});
+        for state in [Value::Null, old, broken] {
+            assert!(system.load_state(&state).is_err());
+            assert_eq!(system.save_state(), before);
+        }
     }
 
     #[test]

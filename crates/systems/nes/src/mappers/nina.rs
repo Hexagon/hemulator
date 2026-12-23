@@ -23,10 +23,12 @@ use emu_core::apu::TimingMode;
 /// implementation rather than a custom mapper ASIC.
 ///
 /// Used in games like Dudes with Attitude, Pyramid, F-15 City War
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Nina {
-    prg_rom: Vec<u8>,
-    chr_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) prg_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) chr_rom: Vec<u8>,
     prg_bank: u8,
     chr_bank: u8,
 }
@@ -53,7 +55,7 @@ impl Nina {
         std::cmp::max(1, self.chr_rom.len() / 0x2000)
     }
 
-    fn update_chr_mapping(&self, ppu: &mut Ppu) {
+    pub(super) fn update_chr_mapping(&self, ppu: &mut Ppu) {
         if ppu.chr.len() < 0x2000 {
             ppu.chr.resize(0x2000, 0);
         }

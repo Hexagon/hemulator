@@ -35,6 +35,7 @@
 use super::{ChipType, EnhancementChip};
 use emu_core::logging::{log, LogCategory, LogLevel};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::f64::consts::PI;
 
 /// DSP-1 command codes
@@ -577,13 +578,13 @@ impl EnhancementChip for Dsp1 {
         ChipType::Dsp1
     }
 
-    fn save_state(&self) -> Result<String, String> {
-        serde_json::to_string(self).map_err(|e| format!("Failed to serialize DSP-1 state: {}", e))
+    fn save_state(&self) -> Result<Value, serde_json::Error> {
+        serde_json::to_value(self)
     }
 
-    fn load_state(&mut self, state: &str) -> Result<(), String> {
+    fn load_state(&mut self, state: &Value) -> Result<(), String> {
         // Deserialize and validate the state
-        let loaded: Dsp1 = serde_json::from_str(state)
+        let loaded: Dsp1 = Dsp1::deserialize(state)
             .map_err(|e| format!("Failed to deserialize DSP-1 state: {}", e))?;
 
         // Validate state is reasonable (basic sanity checks)

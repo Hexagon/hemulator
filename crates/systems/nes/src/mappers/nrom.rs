@@ -3,9 +3,10 @@ use crate::cartridge::Cartridge;
 use emu_core::apu::TimingMode;
 
 /// NROM (Mapper 0) - Basic mapper with no banking
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Nrom {
-    prg_rom: Vec<u8>,
+    #[serde(skip)]
+    pub(super) prg_rom: Vec<u8>,
 }
 
 impl Nrom {

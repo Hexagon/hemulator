@@ -46,7 +46,8 @@ This document describes the SMS (Sega Master System) implementation in Hemulator
   - Complete CPU state (all registers, flags, interrupt state)
   - VDP state (VRAM, CRAM, registers, internal state)
   - PSG state (all audio channels and parameters)
-  - Memory state (RAM, ROM banking)
+  - Memory state (RAM, cartridge RAM, all mappers)
+  - The game goes on identically after loading, picture and sound included
 - System trait implementation
 - Frontend integration (ROM detection, controller input, audio)
 - Test ROM and smoke tests
@@ -270,7 +271,7 @@ Current test coverage:
 - ✅ Memory bus: RAM/ROM access, banking (3 tests)
 - ✅ System: creation, reset, ROM loading, frame stepping, interrupts (10 tests)
 - ✅ BIOS: mounting/unmounting, enable/disable, memory reads (5 tests)
-- ✅ Save states: CPU, VDP, PSG, memory serialization (5 tests)
+- ✅ Save states: CPU, VDP, PSG, memory, exact continuation
 - ✅ Timing: PAL/NTSC detection, frame cycle calculations (3 tests)
 - ✅ Total: 50 tests passing
 

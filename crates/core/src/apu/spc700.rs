@@ -108,8 +108,10 @@ const IPL_ROM: [u8; 64] = [
 ];
 
 /// SPC700 memory implementation
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Spc700Memory {
     /// 64KB RAM
+    #[serde(with = "crate::serde_state::blob_array")]
     ram: Box<[u8; 0x10000]>,
     /// Control register ($F1)
     /// Reference: https://wiki.superfamicom.org/spc700-reference, fullsnes.htm
@@ -457,6 +459,7 @@ fn base_cycles() -> &'static [u8; 256] {
 }
 
 /// Complete SPC700 Audio Processing Unit
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Spc700 {
     /// SPC700 CPU
     cpu: CpuSpc700<Spc700Memory>,
