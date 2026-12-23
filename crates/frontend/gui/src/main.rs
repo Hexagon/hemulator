@@ -490,6 +490,7 @@ impl EmulatorSystem {
             EmulatorSystem::PS1(sys) => sys.pixel_aspect(frame),
             EmulatorSystem::GameAndWatch(sys) => sys.pixel_aspect(frame),
             EmulatorSystem::Atari5200(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::Atari7800(sys) => sys.pixel_aspect(frame),
             EmulatorSystem::MegaDrive(sys) => sys.pixel_aspect(frame),
             EmulatorSystem::C64(sys) => sys.pixel_aspect(frame),
         }
@@ -6030,6 +6031,7 @@ mod pixel_aspect_tests {
             (S::MegaDrive, 320, 448, 64.0 / 35.0),
             (S::Atari2600, 320, 228, 6.0 / 7.0),
             (S::Atari5200, 336, 240, 6.0 / 7.0),
+            (S::Atari7800, 320, 240, 6.0 / 7.0),
             (S::PC, 320, 200, 5.0 / 6.0),
             (S::PC, 720, 400, 20.0 / 27.0),
             (S::PC, 640, 480, 1.0),

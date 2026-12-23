@@ -163,6 +163,18 @@ impl Atari7800System {
 impl System for Atari7800System {
     type Error = Atari7800Error;
 
+    fn pixel_aspect(&self, _frame: &Frame) -> f64 {
+        use emu_core::apu::TimingMode;
+
+        let standard = self.standard();
+        let timing = match standard {
+            Standard::Ntsc => TimingMode::Ntsc,
+            Standard::Pal => TimingMode::Pal,
+        };
+        // A pixel takes one clock of MARIA
+        emu_core::pixel_aspect::television(standard.clock(), timing)
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         let hardware = self.cpu.memory.hardware();
