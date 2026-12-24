@@ -18,18 +18,12 @@
 //! The discrete chip and Sega's integrated version differ in the noise shift
 //! register and in what a tone register value of 0 means, see [`Sn76489Variant`].
 
+use crate::apu::sampler::{Sampler, SAMPLE_HZ};
 use crate::apu::{AudioChip, TimingMode};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 
 /// Input clocks per step of the tone and noise counters
 const PRESCALER: u32 = 16;
-
-/// Output sample rate of [`Sn76489Adapter`]
-const SAMPLE_HZ: f64 = 44_100.0;
-
-/// Longest time of audio kept while nobody asks for samples
-const MAX_BUFFERED: usize = SAMPLE_HZ as usize / 5;
 
 /// Which version of the chip to emulate
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -299,72 +293,8 @@ pub struct Sn76489Adapter {
     cpu_hz_ntsc: f64,
     cpu_hz_pal: f64,
     /// Left side, or everything on systems without stereo
-    output: Output,
-    right: Option<Output>,
-}
-
-/// Conversion from the chip's level to samples
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct Output {
-    // Sample being produced: output level × cycles, and cycles so far
-    level_sum: f32,
-    level_cycles: u32,
-    /// Cycles left of the current sample (fractional)
-    sample_remaining: f64,
-
-    // The output is unipolar. The DC part is removed like by the capacitor in the
-    // audio path of the real machines.
-    dc: f32,
-    samples: VecDeque<i16>,
-}
-
-impl Output {
-    fn add(&mut self, level: f32, clocks: u32) {
-        self.level_sum += level * clocks as f32;
-        self.level_cycles += clocks;
-        self.sample_remaining -= clocks as f64;
-    }
-
-    /// Store the current sample, if any, and begin the next one
-    fn finish_sample(&mut self, cycles_per_sample: f64) {
-        self.sample_remaining += cycles_per_sample;
-        if self.level_cycles == 0 {
-            return;
-        }
-        let level = self.level_sum / self.level_cycles as f32;
-        self.level_sum = 0.0;
-        self.level_cycles = 0;
-        self.dc += (level - self.dc) * 0.002;
-        // Each channel swings over a quarter of the output range
-        let sample = (level - self.dc) * 0.5 * 32767.0;
-        if self.samples.len() >= MAX_BUFFERED {
-            self.samples.pop_front();
-        }
-        self.samples.push_back(sample as i16);
-    }
-
-    /// Take all samples, resampled to `count`. There must be as many at least.
-    fn take(&mut self, count: usize) -> Vec<i16> {
-        // More than one eighth extra is not jitter: the caller skipped audio
-        let excess = self.samples.len().saturating_sub(count + count / 8);
-        self.samples.drain(..excess);
-        let available = self.samples.len();
-        if available == count {
-            return self.samples.drain(..).collect();
-        }
-        let step = available as f64 / count.max(1) as f64;
-        let resampled = (0..count)
-            .map(|i| {
-                let position = i as f64 * step;
-                let index = position as usize;
-                let a = self.samples[index] as f64;
-                let b = self.samples[(index + 1).min(available - 1)] as f64;
-                (a + (b - a) * position.fract()) as i16
-            })
-            .collect();
-        self.samples.clear();
-        resampled
-    }
+    output: Sampler,
+    right: Option<Sampler>,
 }
 
 impl Sn76489Adapter {
@@ -386,7 +316,7 @@ impl Sn76489Adapter {
             timing,
             cpu_hz_ntsc,
             cpu_hz_pal,
-            output: Output::default(),
+            output: Sampler::default(),
             right: None,
         }
     }
@@ -422,8 +352,8 @@ impl Sn76489Adapter {
     }
 
     fn clear_output(&mut self) {
-        self.output = Output::default();
-        self.right = self.right.is_some().then(Output::default);
+        self.output = Sampler::default();
+        self.right = self.right.is_some().then(Sampler::default);
     }
 
     fn cycles_per_sample(&self) -> f64 {
@@ -437,7 +367,7 @@ impl Sn76489Adapter {
     /// Advance the chip by a number of CPU cycles.
     pub fn run(&mut self, mut cycles: u32) {
         while cycles > 0 {
-            if self.output.sample_remaining < 1.0 {
+            if self.output.clocks_left() == 0 {
                 let cycles_per_sample = self.cycles_per_sample();
                 self.output.finish_sample(cycles_per_sample);
                 if let Some(right) = &mut self.right {
@@ -446,7 +376,7 @@ impl Sn76489Adapter {
             }
             let clocks = cycles
                 .min(self.psg.clocks_to_step())
-                .min(self.output.sample_remaining as u32);
+                .min(self.output.clocks_left());
             if let Some(right) = &mut self.right {
                 let levels = self.psg.stereo_level();
                 self.output.add(levels[0], clocks);
@@ -466,8 +396,8 @@ impl Sn76489Adapter {
     /// A small surplus is evened out by resampling. If too little time has been
     /// emulated the chip is run for the rest.
     pub fn generate_samples(&mut self, count: usize) -> Vec<i16> {
-        while self.output.samples.len() < count {
-            let cycles = self.output.sample_remaining as u32 + 1;
+        while self.output.len() < count {
+            let cycles = self.output.clocks_left() + 1;
             self.run(cycles);
         }
         let left = self.output.take(count);
@@ -501,15 +431,15 @@ impl Sn76489Adapter {
     pub fn set_state(&mut self, state: &serde_json::Value) -> Result<(), serde_json::Error> {
         // States from before December 2026 have no output
         let output = match state.get("output") {
-            Some(output) => Output::deserialize(output)?,
-            None => Output::default(),
+            Some(output) => Sampler::deserialize(output)?,
+            None => Sampler::default(),
         };
         let right = match state.get("right").filter(|right| !right.is_null()) {
-            Some(right) => Output::deserialize(right)?,
+            Some(right) => Sampler::deserialize(right)?,
             // Both sides were the same before the stereo register was emulated
             None => output.clone(),
         };
-        if right.samples.len() != output.samples.len() {
+        if right.len() != output.len() {
             return Err(serde::de::Error::custom("sound of unequal length"));
         }
         if let Some(psg_state) = state.get("psg") {
@@ -748,7 +678,7 @@ mod tests {
         for _ in 0..100 {
             adapter.run(59_736); // 736 samples
             assert_eq!(adapter.generate_samples(733).len(), 733);
-            assert!(adapter.output.samples.len() < 2);
+            assert!(adapter.output.len() < 2);
         }
         adapter.run(10_000_000);
         assert_eq!(adapter.generate_samples(735).len(), 735);

@@ -1,0 +1,4 @@
+This copy of Hemulator was installed with the Windows installer. Because of this
+file, settings, saved games and screenshots are kept in %APPDATA%\Hemulator, where
+upgrading and uninstalling leave them alone. A copy without this file keeps them
+in its own folder.

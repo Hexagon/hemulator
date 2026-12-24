@@ -33,11 +33,11 @@ This file stores your preferences. It is in the data folder, together with `save
 **The data folder** is the first of these that can be written to:
 
 1. The folder in the environment variable `HEMU_DATA_DIR` (an absolute path)
-2. The folder with the executable, so a portable copy keeps everything in one place
-3. The user's own, for a copy that is installed for all users: `~/.local/share/hemulator` on Linux (or in `$XDG_DATA_HOME`), `%APPDATA%\Hemulator` on Windows, `~/Library/Application Support/Hemulator` on macOS
+2. The folder with the executable, so a portable copy keeps everything in one place. Not used by a copy from the Windows installer (`.msi`)
+3. The user's own, for an installed copy: `~/.local/share/hemulator` on Linux (or in `$XDG_DATA_HOME`), `%APPDATA%\Hemulator` on Windows, `~/Library/Application Support/Hemulator` on macOS
 4. The folder the emulator was started from
 
-**Help → Open Data Folder** shows it. Settings that an older version left in the folder it was started from are taken over the first time.
+**Help → Open Data Folder** shows it. To move from a portable copy to an installed one, copy `config.json`, `saves` and `screenshots` from the old data folder to the new one while Hemulator is closed. Settings that an older version left in the folder it was started from are taken over the first time.
 
 ```json
 {
@@ -148,7 +148,7 @@ The easiest way to change bindings is **View → Input Configuration...** in the
 
 - Empty strings ("") mean that button is unmapped
 - The `x`, `y`, `l`, and `r` buttons are used for SNES controllers and may also be reused by other systems
-- The `host_modifier` key (default: "RightCtrl") is held for keyboard shortcuts on systems with a keyboard: PC, C64 and SC-3000
+- The `host_modifier` key (default: "RightCtrl") is held for keyboard shortcuts on systems with a keyboard: PC, C64, SC-3000 and MSX
 - The window size is automatically saved when you resize the window, unless a project is open
 - The display filter is saved automatically when you change it
 - `square_pixels`: `true` shows square pixels, `false` (default) the proportions of the TV or monitor of the system

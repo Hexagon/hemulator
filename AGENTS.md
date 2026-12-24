@@ -24,6 +24,7 @@
 - **[SMS](crates/systems/sms/README.md)**: Sega Master System
 - **[ColecoVision](crates/systems/colecovision/README.md)**: ColecoVision
 - **[SG-1000](crates/systems/sg1000/README.md)**: Sega SG-1000 and SC-3000
+- **[MSX](crates/systems/msx/README.md)**: MSX and MSX2
 - **[Game & Watch](crates/systems/gameandwatch/README.md)**: Game & Watch and similar LCD handhelds (Sharp SM5xx)
 - **[Mega Drive](crates/systems/megadrive/README.md)**: Sega Mega Drive / Genesis
 - **[SNES](crates/systems/snes/README.md)**: Super Nintendo Entertainment System
@@ -92,7 +93,6 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 - **User Documentation**: `docs/src/user/` - End-user manuals
 - **Guides**: `docs/src/guides/` - One page per task people search for (e.g. running Windows 95), linked from the home page and the system's section in `systems.md`
 - **Developer Documentation**: `docs/src/developer/` - Architecture, contributing, implementation guides
-- **System Documentation**: `docs/src/systems/` - Overview with links to system-specific READMEs
 - **Reference Documentation**: `docs/src/references/` - CPU and hardware technical references
 
 **Repository Documentation**:
@@ -107,7 +107,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 5. **CPU/Hardware references**: Add to `docs/src/references/` with proper frontmatter - [See references index](https://hemulator.56k.guru/references/)
 6. **Always include sources**: Reference datasheets, wikis, and documentation in implementation docs
 
-**Page metadata**: every page needs `title` (short, shown in the menu), `seo_title` (the whole `<title>`, also used in link previews, at most about 60 characters; nothing is added to it, so include "Hemulator" on pages about the program itself) and a unique `description` (at most 155 characters). Link to other pages with relative `.md` links, and to files elsewhere in the repository with full GitHub URLs. ombryt writes `robots.txt`, `sitemap.xml`, `llms.txt`, markdown versions of the pages, canonical links, meta tags and breadcrumb JSON-LD itself; do not add your own. Set `url` in the frontmatter when a file name has a dot in it, since dots become hyphens in addresses.
+**Page metadata**: every page needs `title` (short, shown in the menu), `seo_title` (the whole `<title>`, also used in link previews, at most about 60 characters; nothing is added to it, so include "Hemulator" on pages about the program itself) and a unique `description` (at most 155 characters). Link to other pages with relative `.md` links, and to files elsewhere in the repository with full GitHub URLs. ombryt writes `robots.txt`, `sitemap.xml`, `llms.txt`, `humans.txt`, markdown versions of the pages, canonical links, meta tags and breadcrumb JSON-LD itself; do not add your own. The links to `llms.txt`, `humans.txt` and "Edit this page" are in `docs/src/_includes/footer.html`. Set `url` in the frontmatter when a file name has a dot in it, since dots become hyphens in addresses.
 
 **Documentation Workflow**:
 - Site automatically deploys via GitHub Actions on push to master/main
@@ -121,7 +121,8 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
   3. `crates/systems/<system>/README.md` – the **Current Status** section
   4. System-specific developer status pages where they exist (e.g. `docs/src/developer/n64-status.md`)
 
-  5. When a change alters *how* a component is emulated (interpreter → JIT, HLE → LLE, a stub replaced, firmware handling), update the system's `emulation_info()` (`System` trait, `emu_core::emulation`) and the **Emulation Methods** table in `README.md` and `docs/src/user/systems.md`. The GUI status bar shows `emulation_info()` for the running system.
+  5. For PC BIOS, DOS and mouse services (`crates/systems/pc/src/cpu.rs`, `vga_int10.rs`, `bios_keyboard.rs`): the **Hemulator** lines in `docs/src/references/pc-interrupts.md`. Check them against the code: a function that only returns success or "not supported" is not supported
+  6. When a change alters *how* a component is emulated (interpreter → JIT, HLE → LLE, a stub replaced, firmware handling), update the system's `emulation_info()` (`System` trait, `emu_core::emulation`) and the **Emulation Methods** table in `README.md` and `docs/src/user/systems.md`. The GUI status bar shows `emulation_info()` for the running system.
 
   Status levels: ✅ Fully Working (most games run correctly), ✅ Functional (playable, known gaps), 🚧 In Development (partial, runs some software), ⚠️ Experimental (early, little or nothing runs). Describe status as it is on `main`. In the README and on the site, say what works and what does not: known limitations that matter to the user, not which commercial games were tried in which system or which emulators the result was compared with. How it was verified belongs in the system's own README. Never leave a system described as broken after it has been fixed.
 
@@ -274,6 +275,7 @@ For system-specific implementation details, see each system's README:
 - **[SMS](crates/systems/sms/README.md)** - Z80 CPU, VDP, PSG
 - **[ColecoVision](crates/systems/colecovision/README.md)** - Z80 CPU, TMS9918A VDP, PSG
 - **[SG-1000](crates/systems/sg1000/README.md)** - Z80 CPU, TMS9918A VDP, PSG, 8255 PPI, cassette
+- **[MSX](crates/systems/msx/README.md)** - Z80 CPU, TMS9918A or V9938 VDP, AY-3-8910, SCC, cartridge mappers
 - **[Game & Watch](crates/systems/gameandwatch/README.md)** - SM5xx CPUs, LCD, MAME ROM sets and .gw files
 - **[Mega Drive](crates/systems/megadrive/README.md)** - M68000 CPU, VDP, YM2612, SN76489
 - **[SNES](crates/systems/snes/README.md)** - PPU modes, memory map
@@ -336,22 +338,30 @@ When building release artifacts:
 - **Include**: Executable (`hemu` or `hemu.exe`), `LICENSE`, `README.md`
   - Windows: Also include `SDL2.dll` (generated by bundled SDL2 feature)
 - **Exclude**: All other files (source code, build artifacts, config files, saves)
-- **Platforms**: Windows (.exe), Linux (binary + .deb package)
+- **Platforms**: Windows (.msi installer + portable .zip), Linux (binary + .deb package)
 - **Architectures**: 64-bit (x86_64/amd64) and 32-bit (i686/i386); Linux also aarch64/arm64
 - **Documentation**: The complete user manual and documentation is available at https://hemulator.56k.guru
 - **Naming**: 
   - Windows 64-bit: `hemu-{version}-windows-x86_64.zip` containing `hemu.exe`, `SDL2.dll`, `LICENSE`, `README.md`
   - Windows 32-bit: `hemu-{version}-windows-i686.zip` containing `hemu.exe`, `SDL2.dll`, `LICENSE`, `README.md`
+  - Windows installers: `hemu-windows-x86_64.msi` and `hemu-windows-i686.msi`. No version in the name, so that `releases/latest/download/hemu-windows-x86_64.msi` always works
   - Linux 64-bit binary: `hemu-{version}-linux-x86_64.tar.gz` containing `hemu`, `LICENSE`, `README.md`
   - Linux 32-bit binary: `hemu-{version}-linux-i686.tar.gz` containing `hemu`, `LICENSE`, `README.md`
   - Debian package 64-bit: `hemu_{version}_amd64.deb` with proper packaging structure
   - Debian package 32-bit: `hemu_{version}_i386.deb` with proper packaging structure
   - Linux ARM64: `hemu-{version}-linux-aarch64.tar.gz` and `hemu_{version}_arm64.deb`
 
+### Windows installer
+
+`packaging/windows/` has the WiX 5 source and the scripts. It installs for one user in `%LOCALAPPDATA%\Programs\Hemulator`, without administrator rights.
+- **Upgrades**: a newer MSI replaces the installed version. Never change `UpgradeCode` in `hemulator.wxs`. `msi-version.ps1` turns the release version into one that Windows Installer can compare (`0.0.40-5` is `0.0.4005`, `0.0.40` is `0.0.4099`).
+- **User data**: the installer adds `installed.txt`, which makes `storage.rs` use `%APPDATA%\Hemulator` instead of the program's folder. The installer never touches that folder.
+- **Test**: `test-msi.ps1` installs, upgrades and uninstalls. It runs in `.github/workflows/windows-installer.yml`.
+
 ### Making a release
 
 Releases are fully automated by `.github/workflows/release.yml`:
-1. Start it from **Actions -> Release -> Run workflow** with a version such as `0.0.40` (or `0.0.40-1` for a pre-release), or push a tag `v0.0.40`.
+1. Start it from **Actions -> Release -> Run workflow** with a version such as `0.0.40` (or `0.0.40-1` for a pre-release; the suffix is a number up to 98), or push a tag `v0.0.40`.
 2. The workflow creates the tag (manual runs), a draft release with auto-generated notes, builds and attaches all packages, then publishes the release.
 3. The release notes are prepended to `CHANGELOG.md` on `main` automatically. Do not edit released sections by hand.
 4. The version shown by `hemu --version` is taken from the tag at build time.
@@ -360,7 +370,7 @@ Release notes are built from merged PR titles, grouped by label (see `.github/re
 
 ## Settings System
 
-The GUI frontend includes a comprehensive settings system stored in `config.json` in the executable directory.
+The GUI frontend includes a comprehensive settings system stored in `config.json` in the data folder.
 
 ### Settings Structure
 - **Keyboard mappings**: Customizable button mappings for emulated controllers
@@ -370,7 +380,7 @@ The GUI frontend includes a comprehensive settings system stored in `config.json
   - Automatically saved when window is resized, unless a project is open (it has its own size)
   - Default: 512x480 (2x scale of native 256x240 resolution)
 - **Recent files**: Shown on the start page and in the File menu
-- **Location**: `config.json` next to the executable, or in the working directory if the former is not writable (`Settings::config_path`)
+- **Location**: `config.json` in the data folder (`storage::data_dir`): next to the executable for a portable copy, the user's own folder for an installed one
 
 ### Keyboard Shortcuts
 

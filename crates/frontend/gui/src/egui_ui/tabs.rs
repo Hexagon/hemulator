@@ -27,7 +27,7 @@ pub enum SystemTileData {
     GBA(GbaTileData),
     SMS(SmsTileData),
     ColecoVision(ColecoVisionTileData),
-    SG1000(Sg1000TileData),
+    Vdp(VdpTileData),
     MegaDrive(MegaDriveTileData),
     SNES(SnesTileData),
     Atari2600(Atari2600TileData),
@@ -162,9 +162,11 @@ pub struct ColecoVisionTileData {
     pub registers: Vec<u8>,
 }
 
-/// SG-1000 tile viewer data (TMS9918A VDP - same as ColecoVision)
+/// Memory of a TMS9918A or one of its successors (SG-1000, SC-3000, MSX)
 #[derive(Clone)]
-pub struct Sg1000TileData {
+pub struct VdpTileData {
+    /// Name of the system
+    pub system: &'static str,
     pub vram: Vec<u8>,
     pub palette: Vec<u32>,
     pub registers: Vec<u8>,
@@ -1969,14 +1971,12 @@ impl TabManager {
                             ui.add_space(5.0);
                             ui.label("See VDP tab for detailed register information");
                         }
-                        SystemTileData::SG1000(sg1000_data) => {
-                            ui.heading("🎨 SG-1000 Tile Viewer");
+                        SystemTileData::Vdp(vdp) => {
+                            ui.heading(format!("🎨 {} Tile Viewer", vdp.system));
                             ui.separator();
-                            ui.label(format!("VRAM: {} bytes", sg1000_data.vram.len()));
-                            ui.label(format!("Palette: {} colors", sg1000_data.palette.len()));
-                            ui.label(format!("VDP Registers: {}", sg1000_data.registers.len()));
-                            ui.add_space(5.0);
-                            ui.label("See VDP tab for detailed register information");
+                            ui.label(format!("VRAM: {} bytes", vdp.vram.len()));
+                            ui.label(format!("Palette: {} colors", vdp.palette.len()));
+                            ui.label(format!("VDP Registers: {}", vdp.registers.len()));
                         }
                         SystemTileData::MegaDrive(md_data) => {
                             ui.heading("🎮 Mega Drive Tile Viewer");

@@ -28,7 +28,7 @@ Hemulator implements several CPU architectures as reusable components. Each CPU 
 ## Hardware Component References
 
 - [TIA (Television Interface Adapter)](tia.md) - Atari 2600 video/audio chip
-- [PC Interrupts](pc-interrupts.md) - Comprehensive interrupt handling documentation for PC/DOS
+- [PC Interrupts](pc-interrupts.md) - BIOS, DOS and hardware interrupts, with the services the built-in PC BIOS supports
 - [SPC700 IPL Protocol](spc700-ipl-protocol.md) - SNES audio processor boot protocol
 
 ## Implementation Guidelines

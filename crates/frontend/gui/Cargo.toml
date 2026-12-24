@@ -22,6 +22,7 @@ emu_n64 = { path = "../../systems/n64" }
 emu_chip8 = { path = "../../systems/chip8" }
 emu_colecovision = { path = "../../systems/colecovision" }
 emu_sg1000 = { path = "../../systems/sg1000" }
+emu_msx = { path = "../../systems/msx" }
 emu_ps1 = { path = "../../systems/ps1" }
 emu_gameandwatch = { path = "../../systems/gameandwatch" }
 emu_nds = { path = "../../systems/nds" }

@@ -1,5 +1,6 @@
 favicon: /img/icon.png
 hide_title: true # every page starts with its own heading
+edit_link: false # the link is in _includes/footer.html
 
 top_links:
   - title: Download

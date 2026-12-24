@@ -1,0 +1,693 @@
+//! The machine: CPU, bus and the interface to the frontend
+
+use crate::bios::{MAIN_SIZE, SUB_SIZE};
+use crate::bus::{buttons, Bus, CPU_HZ};
+use crate::cartridge::{Cartridge, Mapper};
+use crate::Region;
+use emu_core::apu::TimingMode;
+use emu_core::cpu_z80::CpuZ80;
+use emu_core::debug::Debugger;
+use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::options::{parse, MachineOption, OptionError, OptionValue};
+use emu_core::rtc_mc146818::RtcDateTime;
+use emu_core::types::Frame;
+use emu_core::{MountPointInfo, System};
+use serde::de::Error as _;
+use serde_json::Value;
+use std::borrow::Cow;
+use thiserror::Error;
+
+/// Save file of the cartridge with a battery
+const SAVE_RAM: &str = "SaveRam";
+const CARTRIDGES: [&str; 2] = ["Cartridge", "Cartridge2"];
+const BIOS: &str = "BIOS";
+const SUB_ROM: &str = "SubROM";
+
+/// Most memory that a mapper with 16 KB banks reaches
+const MAX_ROM: usize = 0x40_0000;
+
+#[derive(Debug, Error)]
+pub enum MsxError {
+    #[error("Invalid mount point")]
+    InvalidMountPoint,
+    #[error("The file is empty or too large for a cartridge")]
+    CartridgeSize,
+    #[error("The {name} must have {} KB", .size / 1024)]
+    BiosSize { name: &'static str, size: usize },
+    #[error("No cartridge with a battery is inserted")]
+    NoSaveRam,
+}
+
+/// Machine to emulate
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Model {
+    #[default]
+    Msx,
+    Msx2,
+}
+
+impl Model {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Msx => "msx",
+            Self::Msx2 => "msx2",
+        }
+    }
+}
+
+/// What is in the second slot, as long as no file is
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecondSlot {
+    Empty,
+    SoundCartridge,
+}
+
+impl OptionValue for SecondSlot {
+    fn choices() -> Vec<Self> {
+        vec![Self::Empty, Self::SoundCartridge]
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Empty => "Empty",
+            Self::SoundCartridge => "Konami Sound Cartridge (SCC-I, 128 KB)",
+        }
+        .into()
+    }
+}
+
+/// MSX or MSX2 computer
+pub struct MsxSystem {
+    pub(crate) cpu: CpuZ80<Bus>,
+    model: Model,
+    region: Region,
+    /// Mappers that the user has chosen
+    mappers: [Option<Mapper>; 2],
+    second_slot: SecondSlot,
+
+    pub instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
+    pub breakpoint_manager: emu_core::breakpoints::BreakpointManager,
+}
+
+impl Default for MsxSystem {
+    fn default() -> Self {
+        Self::new(Model::Msx)
+    }
+}
+
+impl MsxSystem {
+    pub fn new(model: Model) -> Self {
+        Self::with_clock(model, RtcDateTime::now)
+    }
+
+    /// A machine whose clock starts at a time other than that of the host
+    pub fn with_clock(model: Model, host_time: fn() -> RtcDateTime) -> Self {
+        let region = Region::default();
+        let mut cpu = CpuZ80::new(Bus::new(model, region, host_time));
+        // The MSX inserts a wait state into each fetch of an instruction
+        cpu.m1_wait = 1;
+        let mut system = Self {
+            cpu,
+            model,
+            region,
+            mappers: [None; 2],
+            second_slot: SecondSlot::Empty,
+            instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
+            breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
+        };
+        system.reset();
+        system
+    }
+
+    pub fn model(&self) -> Model {
+        self.model
+    }
+
+    fn bus(&mut self) -> &mut Bus {
+        &mut self.cpu.memory
+    }
+
+    /// Set the joystick on port 0 or 1 from pressed buttons, active high:
+    /// bit 0 trigger A, 1 trigger B, 4 up, 5 down, 6 left, 7 right.
+    pub fn set_controller(&mut self, port: usize, state: u8) {
+        const LINES: [u8; 8] = [
+            buttons::TRIGGER_A,
+            buttons::TRIGGER_B,
+            0,
+            0,
+            buttons::UP,
+            buttons::DOWN,
+            buttons::LEFT,
+            buttons::RIGHT,
+        ];
+        let pressed = (0..8).filter(|bit| state & 1 << bit != 0);
+        let lines = pressed.fold(0, |lines, bit| lines | LINES[bit]);
+        if let Some(joystick) = self.bus().joysticks.get_mut(port) {
+            *joystick = lines;
+        }
+    }
+
+    /// Press or release a key, given by its USB HID usage (the SDL scancode)
+    pub fn key_event(&mut self, usage: u32, pressed: bool) {
+        self.bus().keyboard.key_event(usage, pressed);
+    }
+
+    /// Release all keys, for when the window loses the focus
+    pub fn release_all_keys(&mut self) {
+        self.bus().keyboard.release_all();
+    }
+
+    /// Audio samples at 44.1 kHz, mono
+    pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
+        self.bus().take_samples(count)
+    }
+
+    /// Size of the picture in dots, which a V9938 changes when it interlaces
+    pub fn resolution(&self) -> (usize, usize) {
+        let picture = self.cpu.memory.video.picture();
+        (picture.width as usize, picture.height as usize)
+    }
+
+    /// Video RAM, palette as ARGB and registers of the video chip
+    pub fn video_memory(&self) -> (&[u8], Vec<u32>, &[u8]) {
+        let video = &self.cpu.memory.video;
+        let (vram, registers) = video.memory();
+        (vram, video.palette(), registers)
+    }
+
+    /// The mapper of a cartridge
+    pub fn mapper(&self, slot: usize) -> Option<Mapper> {
+        let cartridge = self.cpu.memory.cartridges.get(slot)?.as_ref()?;
+        Some(cartridge.mapper())
+    }
+
+    fn insert(&mut self, slot: usize, rom: Vec<u8>) {
+        let mapper = self.mappers[slot].unwrap_or_else(|| Mapper::detect(&rom));
+        log(LogCategory::Bus, LogLevel::Info, || {
+            let size = rom.len() / 1024;
+            format!("MSX: Cartridge {} ({size} KB, {mapper:?})", slot + 1)
+        });
+        self.bus().cartridges[slot] = Some(Cartridge::new(rom, mapper));
+        self.reset();
+    }
+
+    fn remove(&mut self, slot: usize) {
+        let has_sound_cartridge = slot == 1 && self.second_slot == SecondSlot::SoundCartridge;
+        self.bus().cartridges[slot] = has_sound_cartridge.then(Cartridge::sound_cartridge);
+        self.reset();
+    }
+
+    /// The file of a cartridge is inserted
+    fn has_file(&self, slot: usize) -> bool {
+        let cartridge = &self.cpu.memory.cartridges[slot];
+        cartridge.as_ref().is_some_and(|c| !c.rom().is_empty())
+    }
+
+    /// The cartridge that the save file belongs to
+    fn battery(&self) -> Option<&Cartridge> {
+        let mut cartridges = self.cpu.memory.cartridges.iter().flatten();
+        cartridges.find(|c| c.has_battery())
+    }
+
+    fn battery_mut(&mut self) -> Option<&mut Cartridge> {
+        let mut cartridges = self.cpu.memory.cartridges.iter_mut().flatten();
+        cartridges.find(|c| c.has_battery())
+    }
+
+    fn select_bios(&mut self) {
+        let (model, region) = (self.model, self.region);
+        self.bus().bios.select(model, region);
+        self.reset();
+    }
+
+    emu_core::impl_instruction_tracer_methods!();
+
+    /// Check if instruction tracing is enabled
+    pub fn is_instruction_tracing_enabled(&self) -> bool {
+        self.instruction_tracer.is_enabled()
+    }
+
+    emu_core::impl_breakpoint_methods!();
+
+    /// Enable or disable breakpoints
+    pub fn set_breakpoints_enabled(&mut self, enabled: bool) {
+        self.breakpoint_manager.set_enabled(enabled);
+    }
+
+    /// Get the breakpoint manager
+    pub fn get_breakpoint_manager(&self) -> &emu_core::breakpoints::BreakpointManager {
+        &self.breakpoint_manager
+    }
+
+    /// The PC, if there is a breakpoint
+    pub fn check_breakpoint(&self) -> Option<u32> {
+        let pc = self.cpu.pc as u32;
+        self.breakpoint_manager
+            .should_break_execute(pc)
+            .then_some(pc)
+    }
+}
+
+impl System for MsxSystem {
+    type Error = MsxError;
+
+    fn reset(&mut self) {
+        self.cpu.reset();
+        self.cpu.memory.reset();
+    }
+
+    fn frame_rate_hz(&self) -> f64 {
+        CPU_HZ / self.cpu.memory.video.cycles_per_frame() as f64
+    }
+
+    fn pixel_aspect(&self, frame: &Frame) -> f64 {
+        let timing = if self.cpu.memory.video.is_50_hz() {
+            TimingMode::Pal
+        } else {
+            TimingMode::Ntsc
+        };
+        // 1.5 dots per CPU cycle, or twice that in the picture of the V9938
+        let dots = if frame.width > 512 { 3.0 } else { 1.5 };
+        let interlaced = if frame.height > 400 { 2.0 } else { 1.0 };
+        emu_core::pixel_aspect::television(CPU_HZ * dots, timing) * interlaced
+    }
+
+    fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
+        use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
+        let has_scc = [0, 1].iter().any(|&slot| {
+            matches!(
+                self.mapper(slot),
+                Some(Mapper::KonamiScc | Mapper::SoundCartridge)
+            )
+        });
+        let audio = match (self.model, has_scc) {
+            (Model::Msx, false) => "AY-3-8910",
+            (Model::Msx, true) => "AY-3-8910, Konami SCC",
+            (Model::Msx2, false) => "YM2149",
+            (Model::Msx2, true) => "YM2149, Konami SCC",
+        };
+        let has_bios = self.cpu.memory.bios.has_custom_main();
+        EmulationInfo::new(vec![
+            C::processor("CPU", "Zilog Z80A", Interpreter),
+            match self.model {
+                Model::Msx => C::lle("Video", "TMS9918A"),
+                Model::Msx2 => C::lle("Video", "V9938"),
+            },
+            C::lle("Audio", audio),
+            C::lle("I/O", "8255 PPI, keyboard, joysticks"),
+            C::lle("BIOS", if has_bios { "Mounted ROM" } else { "C-BIOS" }),
+        ])
+    }
+
+    fn step_frame(&mut self) -> Result<Frame, Self::Error> {
+        let frames = self.cpu.memory.video.frames();
+        while self.cpu.memory.video.frames() == frames {
+            let pc = self.cpu.pc as u32;
+            let cycles = self.cpu.step();
+            self.cpu.memory.advance(cycles);
+
+            if self.instruction_tracer.is_enabled() {
+                if let Some(instruction) = self.disassemble_instruction(pc) {
+                    let state = self.get_cpu_state();
+                    self.instruction_tracer.trace(instruction, state);
+                }
+            }
+
+            // The line stays low until the program reads the status
+            if self.cpu.memory.video.interrupt_line() {
+                let cycles = self.cpu.interrupt(0xFF);
+                self.cpu.memory.advance(cycles);
+            }
+        }
+        Ok(self.cpu.memory.video.picture().clone())
+    }
+
+    fn machine_options(&self) -> Vec<MachineOption> {
+        let mapper = |slot: usize, id, label| {
+            let option = MachineOption::new(id, label, self.mappers[slot]);
+            match self.mapper(slot) {
+                Some(mapper) if self.has_file(slot) => option.automatic_is(mapper),
+                _ => option,
+            }
+            .restarts()
+            .per_game()
+        };
+        vec![
+            MachineOption::new("region", "Region", self.region).restarts(),
+            mapper(0, "mapper", "Mapper"),
+            mapper(1, "mapper2", "Mapper of the second cartridge"),
+            MachineOption::new("slot2", "Second slot without a cartridge", self.second_slot)
+                .restarts(),
+        ]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        match id {
+            "region" => {
+                let region = parse(id, value)?;
+                if region != self.region {
+                    self.region = region;
+                    self.select_bios();
+                }
+            }
+            "mapper" | "mapper2" => {
+                let slot = usize::from(id == "mapper2");
+                let mapper = parse(id, value)?;
+                if mapper != self.mappers[slot] {
+                    self.mappers[slot] = mapper;
+                    if self.has_file(slot) {
+                        let cartridge = &self.cpu.memory.cartridges[slot];
+                        let rom = cartridge.as_ref().map(|c| c.rom().to_vec());
+                        self.insert(slot, rom.unwrap_or_default());
+                    }
+                }
+            }
+            "slot2" => {
+                let content = parse(id, value)?;
+                if content != self.second_slot {
+                    self.second_slot = content;
+                    if !self.has_file(1) {
+                        self.remove(1);
+                    }
+                }
+            }
+            _ => return Err(OptionError::unknown_option(id)),
+        }
+        Ok(())
+    }
+
+    fn mount_points(&self) -> Vec<MountPointInfo> {
+        let mount = |id: &str, name: &str, extensions: &[&str]| MountPointInfo {
+            id: id.to_string(),
+            name: name.to_string(),
+            extensions: extensions.iter().map(|e| e.to_string()).collect(),
+            required: false,
+        };
+        let cartridge = ["rom", "mx1", "mx2", "bin"];
+        let mut mounts = vec![
+            mount(CARTRIDGES[0], "Cartridge", &cartridge),
+            mount(CARTRIDGES[1], "Second cartridge", &cartridge),
+            mount(SAVE_RAM, "Save RAM", &["sav", "srm"]),
+            mount(BIOS, "BIOS and BASIC", &["rom", "bin"]),
+        ];
+        if self.model == Model::Msx2 {
+            mounts.push(mount(SUB_ROM, "Sub ROM", &["rom", "bin"]));
+        }
+        mounts
+    }
+
+    fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Self::Error> {
+        if let Some(slot) = CARTRIDGES.iter().position(|id| *id == mount_point_id) {
+            if data.is_empty() || data.len() > MAX_ROM {
+                return Err(MsxError::CartridgeSize);
+            }
+            self.insert(slot, data.to_vec());
+            return Ok(());
+        }
+        let check = |name, size| {
+            let error = MsxError::BiosSize { name, size };
+            (data.len() == size).then_some(()).ok_or(error)
+        };
+        match mount_point_id {
+            SAVE_RAM => {
+                let cartridge = self.battery_mut().ok_or(MsxError::NoSaveRam)?;
+                cartridge.attach_save(data);
+            }
+            BIOS => {
+                check("BIOS with BASIC", MAIN_SIZE)?;
+                self.bus().bios.set_main(Some(data.to_vec()));
+                self.select_bios();
+            }
+            SUB_ROM if self.model == Model::Msx2 => {
+                check("sub ROM", SUB_SIZE)?;
+                self.bus().bios.set_sub(Some(data.to_vec()));
+                self.select_bios();
+            }
+            _ => return Err(MsxError::InvalidMountPoint),
+        }
+        Ok(())
+    }
+
+    fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
+        if let Some(slot) = CARTRIDGES.iter().position(|id| *id == mount_point_id) {
+            self.remove(slot);
+            return Ok(());
+        }
+        match mount_point_id {
+            SAVE_RAM => {
+                if let Some(cartridge) = self.battery_mut() {
+                    cartridge.detach_save();
+                }
+            }
+            BIOS => {
+                self.bus().bios.set_main(None);
+                self.select_bios();
+            }
+            SUB_ROM => {
+                self.bus().bios.set_sub(None);
+                self.select_bios();
+            }
+            _ => return Err(MsxError::InvalidMountPoint),
+        }
+        Ok(())
+    }
+
+    fn is_mounted(&self, mount_point_id: &str) -> bool {
+        match mount_point_id {
+            SAVE_RAM => self.battery().is_some_and(|c| c.is_save_attached()),
+            BIOS => self.cpu.memory.bios.has_custom_main(),
+            SUB_ROM => self.cpu.memory.bios.has_custom_sub(),
+            id => {
+                let slot = CARTRIDGES.iter().position(|cartridge| *cartridge == id);
+                slot.is_some_and(|slot| self.has_file(slot))
+            }
+        }
+    }
+
+    fn save_ram_mount(&self) -> Option<&'static str> {
+        self.battery().map(|_| SAVE_RAM)
+    }
+
+    fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
+        if mount_point_id != SAVE_RAM {
+            return None;
+        }
+        self.battery()?.unsaved().map(Cow::Borrowed)
+    }
+
+    fn mark_media_saved(&mut self, mount_point_id: &str) {
+        if mount_point_id == SAVE_RAM {
+            if let Some(cartridge) = self.battery_mut() {
+                cartridge.mark_saved();
+            }
+        }
+    }
+
+    fn supports_save_states(&self) -> bool {
+        true
+    }
+
+    fn save_state(&self) -> Value {
+        serde_json::json!({
+            "system": self.model.id(),
+            "version": 1,
+            "region": self.region.value(),
+            "cpu": self.cpu.save_state(),
+            "bus": self.cpu.memory.state(),
+        })
+    }
+
+    fn load_state(&mut self, state: &Value) -> Result<(), serde_json::Error> {
+        if state["system"] != self.model.id() {
+            return Err(serde_json::Error::custom(
+                "the state is from another system",
+            ));
+        }
+        let region = state["region"].as_str().and_then(Region::from_value);
+        if let Some(region) = region.filter(|region| *region != self.region) {
+            self.region = region;
+            self.select_bios();
+        }
+        self.cpu.memory.set_state(&state["bus"])?;
+        self.cpu.load_state(&state["cpu"]);
+        Ok(())
+    }
+
+    fn get_total_cycles(&self) -> u64 {
+        self.cpu.memory.now
+    }
+
+    fn debugger(&self) -> Option<&dyn Debugger> {
+        Some(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use emu_core::state_check::{check_reset, check_save_file, check_save_state};
+
+    fn system(model: Model) -> MsxSystem {
+        MsxSystem::with_clock(model, || RtcDateTime::from_unix(1_000_000_000))
+    }
+
+    /// Fills the screen of SCREEN 2 or 5 while it plays a tone, for ever
+    fn busy_rom() -> Vec<u8> {
+        #[rustfmt::skip]
+        let program = [
+            b'A', b'B', 0x10, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0x3E, 0x02,       // LD A,2
+            0xCD, 0x5F, 0x00, // CALL CHGMOD
+            0x3E, 0x07, 0x1E, 0xBE, // LD A,7 : LD E,0BEh
+            0xCD, 0x93, 0x00, // CALL WRTPSG
+            0x3E, 0x08, 0x1E, 0x0F, // LD A,8 : LD E,15
+            0xCD, 0x93, 0x00, // CALL WRTPSG
+            // loop:
+            0x23,             // INC HL
+            0x7D,             // LD A,L
+            0xD3, 0x98,       // OUT (98h),A
+            0x3E, 0x00,       // LD A,0
+            0x5D,             // LD E,L
+            0xCD, 0x93, 0x00, // CALL WRTPSG
+            0x18, 0xF4,       // JR loop
+        ];
+        let mut rom = vec![0; 0x4000];
+        rom[..program.len()].copy_from_slice(&program);
+        rom
+    }
+
+    fn step(system: &mut MsxSystem, frame: usize) -> Vec<i16> {
+        system.key_event(44, frame % 7 < 3);
+        system.set_controller(0, (frame * 16) as u8);
+        system.get_audio_samples(735)
+    }
+
+    #[test]
+    fn save_state_is_complete() {
+        for model in [Model::Msx, Model::Msx2] {
+            let mut original = system(model);
+            original.mount("Cartridge", &busy_rom()).unwrap();
+            original.set_machine_option("region", "Europe").unwrap();
+            original
+                .set_machine_option("slot2", "SoundCartridge")
+                .unwrap();
+            for frame in 0..200 {
+                step(&mut original, frame);
+                original.step_frame().unwrap();
+            }
+            let mut other = system(model);
+            other.mount("Cartridge", &busy_rom()).unwrap();
+            other.set_machine_option("slot2", "SoundCartridge").unwrap();
+            check_save_state(&mut original, &mut other, 30, step).unwrap();
+        }
+    }
+
+    #[test]
+    fn reset_is_power_off_and_on() {
+        for model in [Model::Msx, Model::Msx2] {
+            let new = || {
+                let mut system = system(model);
+                system.mount("Cartridge", &busy_rom()).unwrap();
+                system
+            };
+            check_reset(new, 100, 10, step).unwrap();
+        }
+    }
+
+    #[test]
+    fn states_of_other_machines_are_refused() {
+        let mut msx = system(Model::Msx);
+        let before = msx.save_state();
+        assert!(msx.load_state(&system(Model::Msx2).save_state()).is_err());
+        let mut with_cartridge = system(Model::Msx);
+        with_cartridge.mount("Cartridge", &busy_rom()).unwrap();
+        assert!(msx.load_state(&with_cartridge.save_state()).is_err());
+        assert_eq!(msx.save_state(), before);
+    }
+
+    #[test]
+    fn save_file_of_a_cartridge() {
+        use emu_core::cpu_z80::MemoryZ80;
+        let new = || {
+            let mut system = system(Model::Msx);
+            system.mount("Cartridge", &vec![0; 0x2_0000]).unwrap();
+            system.set_machine_option("mapper", "Ascii8Sram8").unwrap();
+            system
+        };
+        check_save_file(new, |system, value| {
+            let bus = system.bus();
+            bus.io_write(0xAB, 0x82);
+            bus.io_write(0xA8, 0x54);
+            bus.write(0x7000, 0x10);
+            bus.write(0x8000, value);
+        })
+        .unwrap();
+    }
+
+    /// See `test_roms/msx`: color bars, a white sprite in front, and a tone
+    #[test]
+    fn test_rom_shows_bars_and_a_sprite() {
+        let rom = include_bytes!("../../../../test_roms/msx/test.rom");
+        for (model, zoom, top) in [(Model::Msx, 1, 24), (Model::Msx2, 2, 14)] {
+            let mut system = system(model);
+            system.mount("Cartridge", rom).unwrap();
+            for _ in 0..299 {
+                system.step_frame().unwrap();
+                system.get_audio_samples(735);
+            }
+            let frame = system.step_frame().unwrap();
+            assert_eq!(
+                (frame.width as usize, frame.height as usize),
+                system.resolution()
+            );
+            let (_, palette, _) = system.video_memory();
+            let dot = |x: usize, y: usize| {
+                frame.pixels[(y + top) * frame.width as usize + (x + 8) * zoom] & 0xFF_FFFF
+            };
+            for bar in 0..8 {
+                for (x, y) in [(0, 0), (31, 100), (16, 191)] {
+                    let color = palette[bar + 2] & 0xFF_FFFF;
+                    assert_eq!(dot(bar * 32 + x, y), color, "{model:?}: bar {bar}");
+                }
+            }
+            for (x, y) in [(126, 92), (129, 99), (124, 95), (131, 96)] {
+                assert_eq!(dot(x, y), palette[15] & 0xFF_FFFF, "{model:?}: {x},{y}");
+            }
+            // 440 Hz has 29 changes of level in 1/30 second
+            let samples = system.get_audio_samples(1470);
+            let middle = samples.iter().map(|s| i32::from(*s)).sum::<i32>() / 1470;
+            let above = samples.iter().map(|s| i32::from(*s) > middle);
+            let above: Vec<bool> = above.collect();
+            let changes = above.windows(2).filter(|w| w[0] != w[1]).count();
+            assert!((27..=31).contains(&changes), "{model:?}: {changes}");
+        }
+    }
+
+    #[test]
+    fn region_sets_the_frame_rate() {
+        for model in [Model::Msx, Model::Msx2] {
+            let mut system = system(model);
+            for (region, rate) in [("Europe", 50.0), ("Japan", 60.0), ("International", 60.0)] {
+                system.set_machine_option("region", region).unwrap();
+                for _ in 0..60 {
+                    system.step_frame().unwrap();
+                }
+                let difference: f64 = system.frame_rate_hz() - rate;
+                assert!(difference.abs() < 0.2, "{model:?} {region}: {difference}");
+            }
+        }
+    }
+
+    #[test]
+    fn wrong_files_are_refused() {
+        let mut msx = system(Model::Msx);
+        assert!(msx.mount("Cartridge", &[]).is_err());
+        assert!(msx.mount("BIOS", &[0; 0x4000]).is_err());
+        assert!(msx.mount("SubROM", &[0; 0x4000]).is_err());
+        assert!(msx.mount("SaveRam", &[]).is_err());
+        assert!(msx.mount("Tape", &[]).is_err());
+        assert!(!msx.is_mounted("BIOS"));
+        msx.mount("BIOS", &[0; 0x8000]).unwrap();
+        assert!(msx.is_mounted("BIOS"));
+    }
+}

@@ -8,11 +8,14 @@ name: Release
 # The workflow then:
 #   - creates a draft GitHub release with auto-generated release notes
 #     (grouped according to .github/release.yml),
-#   - builds Windows, Linux (x86_64, i686, aarch64) and .deb packages and attaches them,
+#   - builds Windows (.msi and .zip), Linux (x86_64, i686, aarch64) and .deb packages
+#     and attaches them,
 #   - publishes the release once every build has succeeded,
 #   - prepends the release notes to CHANGELOG.md on main.
 #
-# Versions containing "-" (e.g. 0.0.40-1) are published as pre-releases.
+# Versions containing "-" (e.g. 0.0.40-1) are published as pre-releases. The part after
+# "-" is a number up to 98, because the Windows installer needs to compare versions
+# (see packaging/windows/msi-version.ps1).
 
 on:
   push:
@@ -55,12 +58,22 @@ jobs:
           else
             VERSION="${GITHUB_REF_NAME#v}"
           fi
-          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]{1,2})?$'; then
             echo "::error::Invalid version '$VERSION'. Expected semver like 0.0.40 or 0.0.40-1."
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: packaging/windows
+
+      - name: Check that the version works for the Windows installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: ./packaging/windows/msi-version.ps1 $env:VERSION
 
       - name: Create tag (manual run)
         if: github.event_name == 'workflow_dispatch'
@@ -139,11 +152,24 @@ jobs:
           Copy-Item LICENSE, README.md release-package/
           Compress-Archive -Path release-package/* -DestinationPath "hemu-$env:TAG-windows-${{ matrix.target.arch }}.zip"
 
-      - name: Upload release asset
+      # No version in the file name, so that the site can link to
+      # releases/latest/download/hemu-windows-x86_64.msi
+      - name: Build installer
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add --global WixToolset.UI.wixext/5.0.2
+          packaging/windows/build-msi.ps1 -Version $env:VERSION -Arch ${{ matrix.target.arch }} `
+            -FilesDir release-package -Output hemu-windows-${{ matrix.target.arch }}.msi
+
+      - name: Upload release assets
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "hemu-$TAG-windows-${{ matrix.target.arch }}.zip" --clobber --repo "$GITHUB_REPOSITORY"
+        run: |
+          gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" \
+            "hemu-$TAG-windows-${{ matrix.target.arch }}.zip" \
+            "hemu-windows-${{ matrix.target.arch }}.msi"
 
   build-linux:
     name: Build Linux (${{ matrix.target.arch }})
