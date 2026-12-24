@@ -207,11 +207,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ### Low
 - [ ] **CHIP-8 bindings**: It still reads a fixed keyboard layout instead of the generic bindings. — `crates/frontend/gui/src/main.rs`
 
-## CHIP-8
-
-### Medium
-- [ ] **A program that runs past the end of memory stops the emulator**: the opcode fetch indexes memory without wrapping and panics. `test_roms/chip8/test.ch8` does it after a while: its last jump goes to 0x21E, past its end. — `crates/systems/chip8/src/lib.rs`, `test_roms/chip8/test.asm`
-
 ## Reusable crates
 
 Goal: publish parts that are useful to other projects. On hold: do not split anything out until the maintainer asks for it. Until then, make the code more generic when working on it anyway (see "Keep crates and chips generic" in `AGENTS.md`). Take one crate at a time and publish it from this workspace.

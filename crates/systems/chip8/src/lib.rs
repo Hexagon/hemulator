@@ -301,6 +301,24 @@ impl Chip8System {
         self.mode
     }
 
+    /// Addresses wrap at the end of memory, whose size is a power of two
+    fn address_mask(&self) -> u16 {
+        (self.memory.len() - 1) as u16
+    }
+
+    fn read(&self, address: u16, offset: usize) -> u8 {
+        self.memory[(address as usize + offset) & (self.memory.len() - 1)]
+    }
+
+    fn write(&mut self, address: u16, offset: usize, value: u8) {
+        let mask = self.memory.len() - 1;
+        self.memory[(address as usize + offset) & mask] = value;
+    }
+
+    fn advance_pc(&mut self) {
+        self.pc = self.pc.wrapping_add(2) & self.address_mask();
+    }
+
     /// Execute one instruction
     fn execute_instruction(&mut self) {
         // Check if waiting for key press/release
@@ -319,7 +337,7 @@ impl Chip8System {
                     self.waiting_for_key = None;
                     self.key_pressed_while_waiting = None;
                     // Advance PC past the FX0A instruction (2 bytes) and continue
-                    self.pc += 2;
+                    self.advance_pc();
                 } else {
                     // Still pressed, keep waiting
                     return;
@@ -343,10 +361,7 @@ impl Chip8System {
         }
 
         // Fetch opcode (2 bytes, big-endian)
-        let opcode = u16::from_be_bytes([
-            self.memory[self.pc as usize],
-            self.memory[self.pc as usize + 1],
-        ]);
+        let opcode = u16::from_be_bytes([self.read(self.pc, 0), self.read(self.pc, 1)]);
 
         log(LogCategory::CPU, LogLevel::Trace, || {
             format!(
@@ -379,7 +394,7 @@ impl Chip8System {
         }
 
         // Decode and execute
-        self.pc += 2; // Increment PC before execution (some instructions modify PC)
+        self.advance_pc(); // Increment PC before execution (some instructions modify PC)
 
         let nnn = modified_opcode & 0x0FFF; // 12-bit address
         let nn = (modified_opcode & 0x00FF) as u8; // 8-bit constant
@@ -413,8 +428,9 @@ impl Chip8System {
                 }
                 0x00EE => {
                     // 00EE - RET: Return from subroutine
-                    self.sp -= 1;
-                    self.pc = self.stack[self.sp as usize];
+                    // Without a call before it, the stack wraps around
+                    self.sp = self.sp.checked_sub(1).unwrap_or(STACK_SIZE as u8 - 1);
+                    self.pc = self.stack[self.sp as usize] & self.address_mask();
                     log(LogCategory::CPU, LogLevel::Debug, || {
                         format!(
                             "CHIP-8: RET - Return to PC={:04X}, SP={:02X}",
@@ -551,6 +567,10 @@ impl Chip8System {
                 log(LogCategory::CPU, LogLevel::Debug, || {
                     format!("CHIP-8: CALL {:03X} - SP={:02X}", nnn, self.sp)
                 });
+                // The seventeenth nested call overwrites the oldest return address
+                if self.sp as usize >= STACK_SIZE {
+                    self.sp = 0;
+                }
                 self.stack[self.sp as usize] = self.pc;
                 self.sp += 1;
                 self.pc = nnn;
@@ -558,20 +578,20 @@ impl Chip8System {
             0x3000 => {
                 // 3XNN - SE Vx, byte: Skip next instruction if Vx == NN
                 if self.v[x] == nn {
-                    self.pc += 2;
+                    self.advance_pc();
                 }
             }
             0x4000 => {
                 // 4XNN - SNE Vx, byte: Skip next instruction if Vx != NN
                 if self.v[x] != nn {
-                    self.pc += 2;
+                    self.advance_pc();
                 }
             }
             0x5000 => match n {
                 0x0 => {
                     // 5XY0 - SE Vx, Vy: Skip next instruction if Vx == Vy
                     if self.v[x] == self.v[y] {
-                        self.pc += 2;
+                        self.advance_pc();
                     }
                 }
                 0x2 => {
@@ -586,7 +606,7 @@ impl Chip8System {
                             )
                         });
                         for reg in start..=end {
-                            self.memory[self.i as usize + (reg - start)] = self.v[reg];
+                            self.write(self.i, reg - start, self.v[reg]);
                         }
                     }
                 }
@@ -602,7 +622,7 @@ impl Chip8System {
                             )
                         });
                         for reg in start..=end {
-                            self.v[reg] = self.memory[self.i as usize + (reg - start)];
+                            self.v[reg] = self.read(self.i, reg - start);
                         }
                     }
                 }
@@ -666,7 +686,7 @@ impl Chip8System {
             0x9000 => {
                 // 9XY0 - SNE Vx, Vy: Skip next instruction if Vx != Vy
                 if self.v[x] != self.v[y] {
-                    self.pc += 2;
+                    self.advance_pc();
                 }
             }
             0xA000 => {
@@ -675,7 +695,7 @@ impl Chip8System {
             }
             0xB000 => {
                 // BNNN - JP V0, addr: Jump to address NNN + V0
-                self.pc = nnn + self.v[0] as u16;
+                self.pc = (nnn + self.v[0] as u16) & self.address_mask();
             }
             0xC000 => {
                 // CXNN - RND Vx, byte: Set Vx = random byte AND NN
@@ -695,13 +715,13 @@ impl Chip8System {
                 0x9E => {
                     // EX9E - SKP Vx: Skip next instruction if key Vx is pressed
                     if self.v[x] < 16 && self.keys[self.v[x] as usize] {
-                        self.pc += 2;
+                        self.advance_pc();
                     }
                 }
                 0xA1 => {
                     // EXA1 - SKNP Vx: Skip next instruction if key Vx is not pressed
                     if self.v[x] >= 16 || !self.keys[self.v[x] as usize] {
-                        self.pc += 2;
+                        self.advance_pc();
                     }
                 }
                 _ => {}
@@ -717,7 +737,7 @@ impl Chip8System {
                         format!("CHIP-8: LD V{:X}, K - Waiting for key press", x)
                     });
                     self.waiting_for_key = Some(x);
-                    self.pc -= 2; // Stay on this instruction until key is pressed
+                    self.pc = self.pc.wrapping_sub(2) & self.address_mask(); // Stay on this instruction until key is pressed
                 }
                 0x15 => {
                     // FX15 - LD DT, Vx: Set delay timer = Vx
@@ -750,20 +770,20 @@ impl Chip8System {
                 0x33 => {
                     // FX33 - LD B, Vx: Store BCD representation of Vx in memory locations I, I+1, I+2
                     let value = self.v[x];
-                    self.memory[self.i as usize] = value / 100;
-                    self.memory[self.i as usize + 1] = (value / 10) % 10;
-                    self.memory[self.i as usize + 2] = value % 10;
+                    self.write(self.i, 0, value / 100);
+                    self.write(self.i, 1, (value / 10) % 10);
+                    self.write(self.i, 2, value % 10);
                 }
                 0x55 => {
                     // FX55 - LD [I], Vx: Store registers V0 through Vx in memory starting at I
                     for reg in 0..=x {
-                        self.memory[self.i as usize + reg] = self.v[reg];
+                        self.write(self.i, reg, self.v[reg]);
                     }
                 }
                 0x65 => {
                     // FX65 - LD Vx, [I]: Read registers V0 through Vx from memory starting at I
                     for reg in 0..=x {
-                        self.v[reg] = self.memory[self.i as usize + reg];
+                        self.v[reg] = self.read(self.i, reg);
                     }
                 }
                 0x75 => {
@@ -795,18 +815,17 @@ impl Chip8System {
                             0x00 => {
                                 // F000 NNNN - I := NNNN (XO-CHIP): Load I with 16-bit address
                                 // This is a special 4-byte instruction
-                                if self.pc as usize + 1 < self.memory.len() {
-                                    let high_byte = self.memory[self.pc as usize] as u16;
-                                    let low_byte = self.memory[self.pc as usize + 1] as u16;
-                                    self.i = (high_byte << 8) | low_byte;
-                                    log(LogCategory::CPU, LogLevel::Debug, || {
-                                        format!(
-                                            "CHIP-8: I := {:04X} (XO-CHIP extended addressing)",
-                                            self.i
-                                        )
-                                    });
-                                    self.pc += 2; // Skip the next instruction bytes
-                                }
+                                self.i = u16::from_be_bytes([
+                                    self.read(self.pc, 0),
+                                    self.read(self.pc, 1),
+                                ]);
+                                log(LogCategory::CPU, LogLevel::Debug, || {
+                                    format!(
+                                        "CHIP-8: I := {:04X} (XO-CHIP extended addressing)",
+                                        self.i
+                                    )
+                                });
+                                self.advance_pc(); // Skip the address
                             }
                             0x01 => {
                                 // FN01 - PLANE N (XO-CHIP): Select drawing plane(s)
@@ -825,7 +844,7 @@ impl Chip8System {
                                     format!("CHIP-8: AUDIO - Load 16 bytes from [{:04X}] to audio buffer (XO-CHIP)", self.i)
                                 });
                                 for i in 0..16 {
-                                    self.audio_pattern[i] = self.memory[self.i as usize + i];
+                                    self.audio_pattern[i] = self.read(self.i, i);
                                 }
                             }
                             0x3A => {
@@ -880,7 +899,7 @@ impl Chip8System {
                 } else {
                     row
                 };
-                let sprite_byte = self.memory[self.i as usize + byte_offset];
+                let sprite_byte = self.read(self.i, byte_offset);
                 let bit_offset = 7 - (col % 8);
                 let pixel = (sprite_byte & (1 << bit_offset)) != 0;
 
@@ -1284,6 +1303,12 @@ impl System for Chip8System {
         };
         if machine.memory.len() != memory_size
             || machine.sp as usize > STACK_SIZE
+            || machine
+                .waiting_for_key
+                .is_some_and(|register| register > 15)
+            || machine
+                .key_pressed_while_waiting
+                .is_some_and(|key| key > 15)
             || machine.display_width > DISPLAY_WIDTH_MEGA
             || machine
                 .display_planes
@@ -1545,6 +1570,60 @@ mod tests {
         }
     }
 
+    /// Whatever a program does, the emulator must go on
+    #[test]
+    fn random_programs_never_panic() {
+        let mut seed = 0x2545_F491_u32;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 8) as u8
+        };
+        for mode in [
+            Chip8Mode::Chip8,
+            Chip8Mode::SuperChip,
+            Chip8Mode::XoChip,
+            Chip8Mode::Chip8Hires,
+            Chip8Mode::MegaChip,
+        ] {
+            for _ in 0..200 {
+                let mut system = Chip8System::new_with_mode(mode);
+                let size = system.memory.len() - PROGRAM_START;
+                let program: Vec<u8> = (0..size.min(4096)).map(|_| random()).collect();
+                system.mount("Program", &program).unwrap();
+                system.i = u16::from_be_bytes([random(), random()]);
+                system.pc = u16::from_be_bytes([random(), random()]);
+                for frame in 0..30 {
+                    system.set_key(random() & 15, frame & 1 == 0);
+                    system.step_frame().unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn memory_and_stack_wrap_around() {
+        let mut system = Chip8System::new();
+        system.mount("Program", &[0x1F, 0xFF]).unwrap(); // JP $FFF
+        system.memory[0xFFF] = 0x60; // LD V0, with the value from $000
+        system.execute_instruction();
+        system.execute_instruction();
+        assert_eq!((system.v[0], system.pc), (FONT_DATA[0], 0x001));
+
+        // Endless recursion
+        system.mount("Program", &[0x22, 0x00]).unwrap(); // CALL $200
+        for _ in 0..STACK_SIZE + 1 {
+            system.execute_instruction();
+        }
+        assert_eq!(system.sp, 1);
+
+        // A return without a call
+        system.mount("Program", &[0x00, 0xEE]).unwrap();
+        system.execute_instruction();
+        assert_eq!(system.sp as usize, STACK_SIZE - 1);
+    }
+
     #[test]
     fn smoke_test() {
         // Load the test ROM and verify it runs without crashing
@@ -1559,8 +1638,8 @@ mod tests {
             .mount("Program", &rom_data)
             .expect("Failed to mount test ROM");
 
-        // Run a few frames to ensure nothing crashes
-        for _ in 0..10 {
+        // The program ends in a loop, so it can run for any time
+        for _ in 0..1000 {
             let frame = system.step_frame().expect("Frame execution failed");
             assert_eq!(frame.width, DISPLAY_WIDTH_LOW as u32);
             assert_eq!(frame.height, DISPLAY_HEIGHT_LOW as u32);
@@ -1571,6 +1650,7 @@ mod tests {
         // Check that at least some pixels are white (0xFFFFFFFF)
         let white_pixels = system.display_planes[0].iter().filter(|&&p| p).count();
         assert!(white_pixels > 0, "Test ROM should have drawn some pixels");
+        assert_eq!(system.pc, 0x212);
     }
 
     #[test]
