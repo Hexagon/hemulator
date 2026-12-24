@@ -16,9 +16,23 @@ function Msiexec($action, $msi, $expected) {
     Assert ($p.ExitCode -eq $expected) "msiexec $action $(Split-Path $msi -Leaf) gives $expected"
 }
 
+# The names of the installed versions, as Windows Installer knows them
 function Installed {
-    @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
-        Get-ItemProperty | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -like 'Hemulator*' })
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $upgradeCode = ([xml](Get-Content "$PSScriptRoot/hemulator.wxs")).Wix.Package.UpgradeCode
+    foreach ($product in $installer.RelatedProducts("{$upgradeCode}")) {
+        $installer.ProductInfo($product, 'ProductName')
+    }
+}
+
+# The names in the list of installed apps, with the registry key they come from
+function Listed {
+    foreach ($root in 'HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node') {
+        foreach ($key in Get-ChildItem "$root\Microsoft\Windows\CurrentVersion\Uninstall" -ErrorAction SilentlyContinue) {
+            $name = $key.GetValue('DisplayName')
+            if ($name -like 'Hemulator*') { "$name ($root)" }
+        }
+    }
 }
 
 # Versions sort in the order of the releases
@@ -68,8 +82,10 @@ foreach ($version in '0.0.40-10', '0.0.40') {
     foreach ($name in 'hemu.exe', 'SDL2.dll', 'installed.txt') {
         Assert (Test-Path "$program\$name") "$name is still there"
     }
-    $entries = Installed
-    Assert ($entries.Count -eq 1 -and $entries[0].DisplayName -eq "Hemulator $version") "only $version is listed as installed"
+    $installed, $listed = @(Installed), @(Listed)
+    Write-Host "installed: $($installed -join ', '); listed: $($listed -join ', ')"
+    Assert (($installed -join ', ') -eq "Hemulator $version") "only $version is installed"
+    Assert (($listed -join ', ') -eq "Hemulator $version (HKCU:\Software)") "only $version is in the list of apps"
 }
 
 Msiexec '/i' $msi['0.0.40-9'] 1603
@@ -78,7 +94,7 @@ Assert ((Get-Content "$program\README.md") -eq '0.0.40') 'an older version does 
 Msiexec '/x' $msi['0.0.40'] 0
 Assert (-not (Test-Path $program)) 'the program folder is gone'
 Assert (-not (Test-Path $shortcut)) 'the shortcut is gone'
-Assert ((Installed).Count -eq 0) 'nothing is listed as installed'
+Assert (@(Installed).Count -eq 0 -and @(Listed).Count -eq 0) 'nothing is listed as installed'
 Assert ((Get-Content "$data\saves\game\state1.json") -eq 'save') 'the saved games are still there'
 
 Remove-Item $data, $work -Recurse -Force
