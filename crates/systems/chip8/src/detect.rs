@@ -5,6 +5,7 @@
 
 use crate::variant::{Chip8Mode, IndexStep, Quirks};
 use crate::PROGRAM_START;
+use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
 const DATABASE: &str = include_str!("programs.txt");
@@ -16,15 +17,15 @@ pub struct Profile {
     pub quirks: Quirks,
     /// Instructions per frame
     pub speed: u32,
-    /// The keypad's keys for the directions and two buttons, if known
-    pub keys: KeyHints,
+    /// The keypad's keys for the directions and two buttons
+    pub keys: GamepadKeys,
     /// Whether the program is in the database
     pub known: bool,
 }
 
 /// Keys of the hexadecimal keypad that a program uses like a gamepad
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct KeyHints {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GamepadKeys {
     pub up: Option<u8>,
     pub down: Option<u8>,
     pub left: Option<u8>,
@@ -33,13 +34,28 @@ pub struct KeyHints {
     pub b: Option<u8>,
 }
 
+impl Default for GamepadKeys {
+    /// What Octo, with which most newer programs were made, puts on the arrow
+    /// keys and the space bar
+    fn default() -> Self {
+        Self {
+            up: Some(5),
+            down: Some(8),
+            left: Some(7),
+            right: Some(9),
+            a: Some(6),
+            b: Some(4),
+        }
+    }
+}
+
 impl Profile {
     pub fn of_mode(mode: Chip8Mode) -> Self {
         Self {
             mode,
             quirks: mode.quirks(),
             speed: mode.default_speed(),
-            keys: KeyHints::default(),
+            keys: GamepadKeys::default(),
             known: false,
         }
     }
@@ -72,7 +88,7 @@ fn parse(line: &str) -> Option<Profile> {
             "k" => {
                 let mut keys = value.chars().map(|c| c.to_digit(16).map(|key| key as u8));
                 let mut next = || keys.next().flatten();
-                profile.keys = KeyHints {
+                profile.keys = GamepadKeys {
                     up: next(),
                     down: next(),
                     left: next(),

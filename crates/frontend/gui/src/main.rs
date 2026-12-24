@@ -622,7 +622,7 @@ impl EmulatorSystem {
                 }
             }
             EmulatorSystem::Chip8(_) => {
-                // Chip8 uses 16-bit controller state via set_controller_16
+                // Uses set_pad
                 // This 8-bit set_controller is not used for Chip8
             }
             EmulatorSystem::ColecoVision(sys) => {
@@ -667,9 +667,9 @@ impl EmulatorSystem {
             EmulatorSystem::PS1(_) => 2,
             // Port 2 is the second player of the Micro Vs. System
             EmulatorSystem::GameAndWatch(_) => 2,
+            EmulatorSystem::Chip8(_) => 1,
             // PC uses keyboard/mouse.
-            // TODO: CHIP-8 still reads a fixed key layout (see TODO.md)
-            EmulatorSystem::PC(_) | EmulatorSystem::Chip8(_) => 0,
+            EmulatorSystem::PC(_) => 0,
         }
     }
 
@@ -679,6 +679,23 @@ impl EmulatorSystem {
     fn set_pad(&mut self, port: usize, pad: &input::PadState, connected: bool) {
         use input::VirtualButton as V;
         match self {
+            EmulatorSystem::Chip8(sys) => {
+                let keys = sys.gamepad_keys();
+                let map = [
+                    (V::Up, keys.up),
+                    (V::Down, keys.down),
+                    (V::Left, keys.left),
+                    (V::Right, keys.right),
+                    (V::A, keys.a),
+                    (V::B, keys.b),
+                ];
+                let pressed = map
+                    .iter()
+                    .filter(|(button, _)| pad.pressed(*button))
+                    .filter_map(|(_, key)| *key)
+                    .fold(pad.hex_keypad_u16(), |all, key| all | 1 << key);
+                sys.set_controller(pressed);
+            }
             EmulatorSystem::SNES(sys) => sys.set_controller(port, pad.snes_u16()),
             EmulatorSystem::GBA(sys) => {
                 if port == 0 {
@@ -889,14 +906,6 @@ impl EmulatorSystem {
                 sys.set_buttons(port, pressed);
             }
             _ => self.set_controller(port, pad.standard_u8()),
-        }
-    }
-
-    fn set_controller_16(&mut self, port: usize, state: u16) {
-        match self {
-            EmulatorSystem::SNES(sys) => sys.set_controller(port, state),
-            EmulatorSystem::Chip8(sys) => sys.set_controller(state),
-            _ => {} // Other systems use 8-bit set_controller
         }
     }
 
@@ -1448,85 +1457,6 @@ fn apply_c64_input(
         let state = input_mapper::read_pad_state(window, &bindings, pad, input.bindings.deadzone);
         c64::apply(sys, player, &state, config);
     }
-}
-
-/// Get CHIP-8 controller state from current keyboard state (16-bit for 16-key hexadecimal keypad)
-///
-/// CHIP-8 has a 16-key hexadecimal keypad (0x0-0xF):
-/// Original layout:
-///   1 2 3 C
-///   4 5 6 D
-///   7 8 9 E
-///   A 0 B F
-///
-/// Commonly mapped to QWERTY keyboard:
-///   1 2 3 4  ->  1 2 3 C
-///   Q W E R  ->  4 5 6 D
-///   A S D F  ->  7 8 9 E
-///   Z X C V  ->  A 0 B F
-///
-/// Returns a 16-bit value where bit N represents key N (0x0-0xF)
-fn get_chip8_controller_state(window: &dyn WindowBackend) -> u16 {
-    let mut state: u16 = 0;
-
-    // Map keyboard keys to CHIP-8 hex keypad
-    // Row 1: 1 2 3 4 -> keys 1 2 3 C
-    if window.is_key_down(Key::Key1) {
-        state |= 1 << 0x1;
-    }
-    if window.is_key_down(Key::Key2) {
-        state |= 1 << 0x2;
-    }
-    if window.is_key_down(Key::Key3) {
-        state |= 1 << 0x3;
-    }
-    if window.is_key_down(Key::Key4) {
-        state |= 1 << 0xC;
-    }
-
-    // Row 2: Q W E R -> keys 4 5 6 D
-    if window.is_key_down(Key::Q) {
-        state |= 1 << 0x4;
-    }
-    if window.is_key_down(Key::W) {
-        state |= 1 << 0x5;
-    }
-    if window.is_key_down(Key::E) {
-        state |= 1 << 0x6;
-    }
-    if window.is_key_down(Key::R) {
-        state |= 1 << 0xD;
-    }
-
-    // Row 3: A S D F -> keys 7 8 9 E
-    if window.is_key_down(Key::A) {
-        state |= 1 << 0x7;
-    }
-    if window.is_key_down(Key::S) {
-        state |= 1 << 0x8;
-    }
-    if window.is_key_down(Key::D) {
-        state |= 1 << 0x9;
-    }
-    if window.is_key_down(Key::F) {
-        state |= 1 << 0xE;
-    }
-
-    // Row 4: Z X C V -> keys A 0 B F
-    if window.is_key_down(Key::Z) {
-        state |= 1 << 0xA;
-    }
-    if window.is_key_down(Key::X) {
-        state |= 1 << 0x0;
-    }
-    if window.is_key_down(Key::C) {
-        state |= 1 << 0xB;
-    }
-    if window.is_key_down(Key::V) {
-        state |= 1 << 0xF;
-    }
-
-    state
 }
 
 /// Names of the systems for `--system`
@@ -3340,12 +3270,7 @@ fn main() {
                     true,
                 );
             } else if !matches!(&sys, EmulatorSystem::PC(_)) {
-                match &mut sys {
-                    EmulatorSystem::Chip8(s) => {
-                        s.set_controller(get_chip8_controller_state(&window))
-                    }
-                    _ => apply_controller_input(&mut sys, &window, runtime_state.input(&settings)),
-                }
+                apply_controller_input(&mut sys, &window, runtime_state.input(&settings));
             } else {
                 if let EmulatorSystem::PC(pc_sys) = &mut sys {
                     for &(scancode, pressed) in window.get_sdl2_key_events() {
@@ -5570,13 +5495,9 @@ fn main() {
             } else if !matches!(&sys, EmulatorSystem::PC(_)) {
                 // For non-PC systems, use standard controller mapping (always update, even if egui has focus)
                 let input_cfg = runtime_state.input(&settings);
-                match &mut sys {
-                    EmulatorSystem::Chip8(s) => {
-                        s.set_controller(get_chip8_controller_state(&egui_backend))
-                    }
-                    // While a binding is captured the press must not reach the game
-                    _ if egui_app.input_dialog.is_capturing() => {}
-                    _ => apply_controller_input(&mut sys, &egui_backend, input_cfg),
+                // While a binding is captured the press must not reach the game
+                if !egui_app.input_dialog.is_capturing() {
+                    apply_controller_input(&mut sys, &egui_backend, input_cfg);
                 }
             } else if let EmulatorSystem::PC(pc_sys) = &mut sys {
                 // PC keys go to the emulated keyboard by physical position, in

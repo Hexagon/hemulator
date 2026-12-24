@@ -19,7 +19,7 @@ mod display;
 mod sound;
 mod variant;
 
-pub use detect::KeyHints;
+pub use detect::GamepadKeys;
 pub use variant::{Chip8Mode, IndexStep, Quirks};
 
 use cpu::KeyWait;
@@ -105,6 +105,7 @@ pub struct Chip8System {
     quirks: Quirks,
     /// Instructions per frame
     speed: u32,
+    gamepad_keys: GamepadKeys,
 
     // Registers
     v: [u8; 16],
@@ -169,6 +170,7 @@ impl Chip8System {
             mode: profile.mode,
             quirks: profile.quirks,
             speed: chosen_speed.unwrap_or(profile.speed),
+            gamepad_keys: profile.keys,
             v: [0; 16],
             i: 0,
             pc: PROGRAM_START as u16,
@@ -231,6 +233,7 @@ impl Chip8System {
         machine.mode = profile.mode;
         machine.quirks = profile.quirks;
         machine.speed = profile.speed;
+        machine.gamepad_keys = profile.keys;
         machine.memory.resize(profile.mode.memory_size(), 0);
         machine.memory[PROGRAM_START..][..program.len()].copy_from_slice(&program);
         machine.display = Display::new(profile.mode.display_size());
@@ -319,11 +322,9 @@ impl Chip8System {
         });
     }
 
-    /// The keys that the program uses like a gamepad, if it is in the database
-    pub fn key_hints(&self) -> KeyHints {
-        Profile::of_program(&self.program)
-            .map(|profile| profile.keys)
-            .unwrap_or_default()
+    /// The keys that the program uses like a gamepad
+    pub fn gamepad_keys(&self) -> GamepadKeys {
+        self.gamepad_keys
     }
 
     /// Set key state (0-15)
