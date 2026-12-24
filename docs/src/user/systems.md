@@ -732,7 +732,7 @@ For more technical information, see [crates/systems/ps1/](https://github.com/Hex
   4. **Hard Drive C** - Hard disk drive C: (`.img`, `.vhd`)
   5. **CD-ROM** - CD image (`.iso`)
 - **Disk controller** with INT 13h support (fully implemented)
-  - Floppy geometry from the boot sector: 360 KB, 720 KB, 1.2 MB, 1.44 MB and 2.88 MB
+  - Floppies of 160, 180, 320, 360 and 720 KB, 1.2, 1.44, 1.68 and 2.88 MB, with or without DOS on them
   - Hard drive geometry from the image (boot sector or partition table); new disks up to 2 GB
   - Guest writes are saved to the image file within 2 seconds, and on eject, remount, system/project switch and exit
   - Diskette change line (INT 13h AH=15h/16h), so DOS notices swapped floppies
