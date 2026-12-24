@@ -82,4 +82,5 @@ Create ready-to-use floppy or hard disk images (in the GUI: View → Mount Point
 
 ### Other Options
 
-- `--keep-logs`: Preserve debug logging environment variables (for development)
+- `--no-gui`: Run in a plain window without menus and filters
+- `--help`: Show all options. A mistake in an option stops the program with a message

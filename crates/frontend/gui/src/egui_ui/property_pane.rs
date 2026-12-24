@@ -1,5 +1,6 @@
 //! Right-side property pane with modular sections
 
+use crate::settings::Panels;
 use egui::{ScrollArea, Ui};
 use emu_core::options::MachineOption;
 use emu_pc::FloppyFormat;
@@ -123,10 +124,7 @@ pub struct PropertyPane {
     new_disk: Option<NewDiskDialog>,
 
     // Section visibility (controlled by menu)
-    pub metrics_visible: bool,
-    pub machine_visible: bool,
-    pub controller_visible: bool,
-    pub mounts_visible: bool,
+    pub panels: Panels,
 }
 
 /// PC-specific BDA (BIOS Data Area) values
@@ -191,10 +189,7 @@ impl PropertyPane {
             machine_choices: BTreeMap::new(),
             has_freeze_button: false,
             mount_points: Vec::new(),
-            metrics_visible: false,
-            machine_visible: false,
-            controller_visible: false,
-            mounts_visible: false,
+            panels: Panels::default(),
             pending_action: None,
             new_disk: None,
         }
@@ -202,10 +197,7 @@ impl PropertyPane {
 
     /// Check if any section is visible
     pub fn any_section_visible(&self) -> bool {
-        self.metrics_visible
-            || self.machine_visible
-            || self.controller_visible
-            || self.mounts_visible
+        self.panels != Panels::default()
     }
 
     /// Take the pending action if any
@@ -227,7 +219,7 @@ impl PropertyPane {
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 // Machine Metrics section
-                if self.metrics_visible {
+                if self.panels.metrics {
                     egui::CollapsingHeader::new(egui::RichText::new("📊 Metrics").strong())
                         .default_open(true)
                         .show(ui, |ui| {
@@ -237,7 +229,7 @@ impl PropertyPane {
                 }
 
                 // Machine (hardware configuration) section
-                if self.machine_visible {
+                if self.panels.machine {
                     egui::CollapsingHeader::new(egui::RichText::new("🖥 Machine").strong())
                         .default_open(true)
                         .show(ui, |ui| {
@@ -247,7 +239,7 @@ impl PropertyPane {
                 }
 
                 // Controller Settings section
-                if self.controller_visible {
+                if self.panels.controller {
                     egui::CollapsingHeader::new(
                         egui::RichText::new("🎮 Controller Settings").strong(),
                     )
@@ -259,7 +251,7 @@ impl PropertyPane {
                 }
 
                 // Mount Points section
-                if self.mounts_visible {
+                if self.panels.mounts {
                     egui::CollapsingHeader::new(egui::RichText::new("💿 Mount Points").strong())
                         .default_open(true)
                         .show(ui, |ui| {

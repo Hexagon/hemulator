@@ -31,6 +31,16 @@ impl ScalingMode {
     }
 }
 
+/// Which panels are open to the right of the picture
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Panels {
+    pub metrics: bool,
+    pub machine: bool,
+    pub controller: bool,
+    pub mounts: bool,
+}
+
 /// Standard controller button mapping (for NES, SNES, GB, etc.)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KeyMapping {
@@ -343,6 +353,8 @@ pub struct Settings {
     #[serde(default)]
     pub scaling_mode: ScalingMode, // How to scale emulator display
     #[serde(default)]
+    pub panels: Panels,
+    #[serde(default)]
     pub square_pixels: bool, // Ignore the shape of the pixels on the original screen
     #[serde(default, skip_serializing)] // Runtime only, not saved
     pub fullscreen: bool, // Fullscreen state
@@ -389,6 +401,7 @@ impl Default for Settings {
             volume: default_volume(),
             muted: false,
             scaling_mode: ScalingMode::default(),
+            panels: Panels::default(),
             square_pixels: false,
             fullscreen: false,
             fullscreen_with_gui: false,

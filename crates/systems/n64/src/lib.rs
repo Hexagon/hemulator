@@ -579,6 +579,10 @@ impl System for N64System {
         true
     }
 
+    fn get_total_cycles(&self) -> u64 {
+        self.cpu.cpu.cycles
+    }
+
     fn mount_points(&self) -> Vec<MountPointInfo> {
         vec![
             MountPointInfo {
