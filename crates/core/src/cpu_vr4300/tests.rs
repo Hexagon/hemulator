@@ -511,7 +511,7 @@ fn fpu_moves_in_blocks_match_single_steps() {
             cpu.cop0.status = status;
             cpu.update_mode();
             for (i, r) in cpu.fpu.fpr.iter_mut().enumerate() {
-                *r = 0x1111_1111_2222_2222 * (i as u64 + 1);
+                *r = 0x1111_1111_2222_2222u64.wrapping_mul(i as u64 + 1);
             }
         }
         a.blocks.enabled = false;
