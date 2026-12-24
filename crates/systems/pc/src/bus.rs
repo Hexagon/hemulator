@@ -95,8 +95,8 @@ pub struct PcBus {
     boot_drive: u8,
     /// Programmable Interval Timer (8253/8254)
     pub pit: Pit,
-    /// PC speaker gate (bit 0 of port 0x61)
-    speaker_gate: bool,
+    /// What was written to port 61h (bit 0 = speaker gate, bit 1 = speaker data)
+    port61: u8,
     /// Microsoft Mouse Driver
     pub mouse: Mouse,
     /// XMS (Extended Memory Specification) driver
@@ -194,7 +194,7 @@ impl PcBus {
             boot_sector_loaded: false,
             boot_drive: 0,
             pit,
-            speaker_gate: false,
+            port61: 0,
             mouse: Mouse::new(),
             xms,
             dpmi,
@@ -454,7 +454,7 @@ impl PcBus {
         self.reset_request = false;
         self.disk_controller.reset();
         self.pit.reset();
-        self.speaker_gate = false;
+        self.port61 = 0;
         self.mouse = Mouse::new(); // Reset mouse state
                                    // XMS driver state is preserved across resets (like hardware)
         self.boot_sector_loaded = false;
@@ -745,15 +745,6 @@ impl PcBus {
         &mut self.disk_controller
     }
 
-    /// Check if the PC speaker gate is enabled
-    ///
-    /// The speaker gate is controlled by bit 0 of port 0x61.
-    /// When the gate is enabled and PIT channel 2 is running,
-    /// the speaker produces audio.
-    pub fn speaker_gate_enabled(&self) -> bool {
-        self.speaker_gate
-    }
-
     /// Check if a floppy drive has a disk mounted
     /// Slot in `media_changes` for a BIOS drive number (0 = A:, 1 = B:, 0x80 = C:)
     fn media_slot(drive: u8) -> Option<usize> {
@@ -1026,10 +1017,8 @@ impl PcBus {
             }
             // Port B (speaker control, etc.)
             0x61 => {
-                let mut value = 0x00;
-                if self.speaker_gate {
-                    value |= 0x01; // Speaker gate enabled
-                }
+                // Bits 0-3 read back as written
+                let mut value = self.port61 & 0x0F;
                 // Bit 4: DRAM refresh request toggle. On the AT, PIT
                 // channel 1 (mode 2, count 18) requests a refresh every
                 // 15.085 us and the bit flips on each one; BIOS and DOS
@@ -1123,10 +1112,9 @@ impl PcBus {
             }
             // Port B (speaker control, keyboard acknowledge, etc.)
             0x61 => {
-                self.speaker_gate = (val & 0x01) != 0;
-                self.pit.set_speaker_gate(self.speaker_gate);
-                // Bit 1: speaker data (directly drives speaker)
-                // We'll use this in combination with PIT channel 2
+                self.port61 = val;
+                self.pit.set_speaker_gate(val & 0x01 != 0);
+                self.pit.set_speaker_data(val & 0x02 != 0);
             }
             // Port 0x60 - Keyboard controller data (keyboard command or
             // parameter of a controller command)
