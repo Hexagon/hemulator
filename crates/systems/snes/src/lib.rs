@@ -321,7 +321,13 @@ impl System for SnesSystem {
 
         // The high resolution modes have two pixels in the place of one
         let pixel_hz = 236.25e6 / 11.0 / 4.0 * (frame.width as f64 / 256.0);
-        emu_core::pixel_aspect::television(pixel_hz, TimingMode::Ntsc)
+        let aspect = emu_core::pixel_aspect::television(pixel_hz, TimingMode::Ntsc);
+        // Interlaced pictures have two rows in the place of one
+        if frame.height > 256 {
+            aspect * 2.0
+        } else {
+            aspect
+        }
     }
 
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
@@ -412,14 +418,12 @@ impl System for SnesSystem {
             self.cpu.bus_mut().ppu_mut().set_hblank(false);
             self.cpu.bus_mut().reset_wram_refresh();
 
-            // Snapshot per-scanline PPU state for HDMA-driven effects
-            // This captures COLDATA etc. BEFORE this scanline's CPU/HDMA runs,
-            // matching hardware where the scanline renders with the state set
-            // by the previous scanline's HDMA.
-            self.cpu
-                .bus_mut()
-                .ppu_mut()
-                .snapshot_scanline_state(scanline as usize);
+            // The line is drawn as the registers are now: what an interrupt
+            // or HDMA does during a line is seen from the next one. Nothing is
+            // seen on line 0.
+            if scanline > 0 {
+                self.cpu.bus_mut().ppu_mut().render_line(scanline as usize);
+            }
 
             // Log CPU state on first scanline of first few frames for debugging
             if scanline == 0 && self.current_cycles < 10000 {
@@ -619,7 +623,6 @@ impl System for SnesSystem {
             }
         }
 
-        // Render frame at end of visible scanlines (scanlines 0-223)
         self.renderer.render_frame(self.cpu.bus_mut().ppu_mut());
 
         // Enter VBlank at start of scanline 225 ($E1)
@@ -741,12 +744,6 @@ impl System for SnesSystem {
                 }
             }
         }
-
-        // Clear VBlank and NMI flag at start of new frame (V=0 H=0)
-        self.cpu.bus_mut().ppu_mut().set_vblank(false);
-        log(LogCategory::PPU, LogLevel::Trace, || {
-            "SNES: Frame end, VBlank cleared".to_string()
-        });
 
         Ok(self.renderer.get_frame().clone())
     }
@@ -1411,13 +1408,12 @@ mod tests {
 
         // This ROM places a single 8x8 sprite at (100, 100)
         // The sprite should be visible (solid red color index 1)
-        // Note: SNES sprites appear 1 scanline later than their Y value,
-        // so a sprite with Y=100 will render at Y=101-108
+        // A sprite is seen one scanline after its Y value, and the picture
+        // starts at scanline 1, so Y=100 is row 100 of the picture
 
-        // Count non-black pixels in the actual sprite area (101-108, 100-107)
-        // The sprite appears at Y=101 (Y+1 offset) and is 8x8 pixels
+        // Count non-black pixels in the actual sprite area (100-107, 100-107)
         let mut sprite_pixels = 0;
-        for y in 101..109 {
+        for y in 100..108 {
             for x in 100..108 {
                 if frame.pixels[y * 256 + x] != 0xFF000000 {
                     sprite_pixels += 1;

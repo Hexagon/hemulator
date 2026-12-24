@@ -31,7 +31,7 @@ If a game does not run as it should, please [report it](https://github.com/Hexag
 | **C64** | ✅ Functional | Cycle-accurate CPU, VIC-II, SID (6581/8580) and CIAs; 1541 disk drive (D64, G64), tapes (TAP, WAV), cartridges incl. freezers and EasyFlash, REU, GeoRAM, keyboard, 2 joysticks, five PAL/NTSC models, save states | C64 ROMs required; second drive, mouse and paddles, some cartridge types | Playing C64 software |
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves), save states | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
 | **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG on one master clock; pads with 3 and 6 buttons, save RAM on disk, bank switching, NTSC and PAL, save states | EEPROM saves, multitap, light guns, Master System mode, Mega-CD and 32X | Playing Mega Drive games and demos |
-| **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
+| **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, PAL timing | Playing most games with audio |
 | **N64** | ✅ Functional | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), cartridge and Controller Pak saves on disk, save states; CPU/RSP JIT; n64-systemtest 3721/3721 | Full speed in heavy scenes on slower computers, VI filters, Rumble/Transfer Pak | Playing N64 games on a fast computer |
 | **PS1** | ✅ Functional | MIPS R3000A CPU, GTE and GPU checked with Amidog's and krom's test programs, picture drawn line by line, DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading; BIOS required | Not every game runs yet; no multitap, mouse or light guns, XA emphasis, rumble | Games, demos and homebrew |
 | **PC/DOS** | ✅ Functional | 8086–80386 CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, PC speaker, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound cards, ATA controller | Running DOS, Windows 3.1, Windows 95, early Linux |
@@ -473,7 +473,9 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
   - Color math (sub-screen blending, add/subtract/half modes)
   - Mode 7 rotation and scaling
   - Offset-per-tile scrolling (Modes 2, 4, 6)
-  - Hi-res 512px modes (Modes 5-6)
+  - Hi-res 512px modes (Modes 5-6), pseudo hi-res and interlace
+  - Mosaic
+  - Effects that change between lines: Mode 7 floors, split screens in several modes, palette changes
 - ✅ **DMA/HDMA** - Complete 8-channel implementation, all transfer modes
 - ✅ **SPC700 APU + DSP** - Full audio implementation:
   - Complete SPC700 instruction set
@@ -495,12 +497,9 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 - **Enhancement Chips**: 
   - DSP-1 partially implemented (missing some math operations)
   - SA-1, S-DD1, CX4, and others not yet implemented
-- **Forced blank via HDMA**: scanlines are not output black and VRAM DMA under such a table loses writes
-- **Graphics Edge Cases**:
-  - Frame-based rendering: mid-frame register changes take effect on next frame
-  - Most games work correctly, advanced techniques may not render exactly as hardware
-- **Mosaic Effects**: Not implemented ($2106 register stubbed)
-- **Timing**: Frame-based rendering (not cycle-accurate), NTSC only
+- **Forced blank via HDMA**: VRAM DMA under such a table loses writes
+- **Graphics**: a line is drawn at once, so changes in the middle of a line are seen from the next one
+- **Timing**: NTSC only, 224 lines
 
 **Recommended For**:
 - Playing most SNES games — Super Mario World runs well
