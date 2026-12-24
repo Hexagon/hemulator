@@ -45,6 +45,7 @@ pub mod mos_6526;
 pub mod mos_6532;
 pub mod mos_8726;
 pub mod optical;
+pub mod options;
 pub mod pic_8259;
 pub mod pit_8254;
 pub mod pixel_aspect;
@@ -139,6 +140,17 @@ pub trait System {
     /// Check if this system supports save/load state functionality
     fn supports_save_states(&self) -> bool {
         false // Default: no save state support
+    }
+
+    /// Settings of the machine that the user can choose, see [`options`]
+    fn machine_options(&self) -> Vec<options::MachineOption> {
+        Vec::new()
+    }
+
+    /// Change one of [`Self::machine_options`]. If the value is another than
+    /// before, the machine may restart; its media stay.
+    fn set_machine_option(&mut self, id: &str, _value: &str) -> Result<(), options::OptionError> {
+        Err(options::OptionError::unknown_option(id))
     }
 
     /// Get the list of mount points this system supports

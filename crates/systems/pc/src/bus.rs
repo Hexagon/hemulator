@@ -39,6 +39,20 @@ pub enum VideoAdapterType {
     Vga,
 }
 
+impl emu_core::options::OptionValue for VideoAdapterType {
+    fn choices() -> Vec<Self> {
+        Self::ALL.into()
+    }
+
+    fn label(self) -> String {
+        self.name().into()
+    }
+
+    fn value(self) -> String {
+        self.name().into()
+    }
+}
+
 impl VideoAdapterType {
     pub const ALL: [Self; 3] = [Self::Cga, Self::Ega, Self::Vga];
 

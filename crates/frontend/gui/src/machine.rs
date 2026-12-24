@@ -1,0 +1,188 @@
+//! The settings of the running machine (see [`emu_core::options`]): those of its
+//! system and those of the frontend, which only the C64 has.
+//!
+//! The Machine section shows them, a project stores all of them, and
+//! `config.json` remembers those that do not depend on the game.
+
+use crate::hemu_project::HemuProject;
+use crate::settings::Settings;
+use crate::{c64, EmulatorSystem};
+use emu_core::options::{parse, MachineOption, OptionError, AUTOMATIC};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Values by the ids of the options
+pub type Values = BTreeMap<String, String>;
+
+const SWAPPED: &str = "joysticks_swapped";
+const JOYSTICK_KEYS: &str = "joystick_keys";
+
+pub fn options(sys: &EmulatorSystem, c64_input: c64::InputConfig) -> Vec<MachineOption> {
+    let mut options = sys.machine_options();
+    if let EmulatorSystem::C64(_) = sys {
+        options.push(
+            MachineOption::new(SWAPPED, "First joystick in port 1", c64_input.swapped).per_game(),
+        );
+        let keys = MachineOption::new(JOYSTICK_KEYS, "Keys bound to the joystick", c64_input.keys);
+        options.push(keys.per_game());
+    }
+    options
+}
+
+pub fn set(
+    sys: &mut EmulatorSystem,
+    c64_input: &mut c64::InputConfig,
+    id: &str,
+    value: &str,
+) -> Result<(), OptionError> {
+    match (id, &sys) {
+        (SWAPPED, EmulatorSystem::C64(_)) => c64_input.swapped = parse(id, value)?,
+        (JOYSTICK_KEYS, EmulatorSystem::C64(_)) => c64_input.keys = parse(id, value)?,
+        _ => return sys.set_machine_option(id, value),
+    }
+    Ok(())
+}
+
+/// Everything a project stores
+pub fn values(sys: &EmulatorSystem, c64_input: c64::InputConfig) -> Values {
+    let options = options(sys, c64_input).into_iter();
+    options.map(|o| (o.id.to_string(), o.value)).collect()
+}
+
+/// Keep a choice of the user for the next game.
+pub fn remember(settings: &mut Settings, sys: &EmulatorSystem, option: &MachineOption) {
+    if !option.per_game {
+        let id = sys.system_type().id().to_string();
+        let values = settings.machine.entry(id).or_default();
+        values.insert(option.id.into(), option.value.clone());
+    }
+}
+
+/// Apply what was remembered to a new system.
+pub fn restore(sys: &mut EmulatorSystem, settings: &Settings) {
+    let values = settings.machine.get(sys.system_type().id());
+    for (id, value) in values.into_iter().flatten() {
+        if let Err(e) = sys.set_machine_option(id, value) {
+            eprintln!("Machine setting in config.json not used: {e}");
+        }
+    }
+}
+
+/// The values in a project. Files of version 1 have fields for the PC, and the
+/// structures of the other systems where there are now plain values.
+pub fn of_project(project: &HemuProject) -> Values {
+    let mut values = Values::new();
+    let pc = [
+        ("cpu_model", project.cpu_model.clone()),
+        ("memory_kb", project.memory_kb.map(|kb| kb.to_string())),
+        ("video_mode", project.video_mode.clone()),
+        ("boot_priority", project.boot_priority.clone()),
+    ];
+    for (id, value) in pc {
+        values.extend(value.map(|value| (id.to_string(), value)));
+    }
+    for (id, value) in &project.machine {
+        match value {
+            // One value for each port or player
+            Value::Array(ports) => {
+                let ports = ports.iter().enumerate();
+                values.extend(ports.map(|(i, value)| (format!("{id}{}", i + 1), plain(value))));
+            }
+            _ => {
+                values.insert(id.clone(), plain(value));
+            }
+        }
+    }
+    values
+}
+
+fn plain(value: &Value) -> String {
+    match value {
+        Value::Null => AUTOMATIC.into(),
+        Value::Bool(true) => "on".into(),
+        Value::Bool(false) => "off".into(),
+        Value::String(value) => value.clone(),
+        // A variant with a size, such as {"Reu": 512}
+        Value::Object(variant) => variant
+            .iter()
+            .map(|(name, size)| format!("{name}({size})"))
+            .collect(),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::create_system;
+    use crate::rom_detect::SystemType;
+
+    #[test]
+    fn every_choice_of_every_system_works() {
+        for system in SystemType::ALL {
+            let mut sys = create_system(system, &Settings::default());
+            let mut input = c64::InputConfig::default();
+            for option in options(&sys, input) {
+                let id = option.id;
+                assert!(option.choices.len() > 1, "{system:?} {id}");
+                assert!(option.choices.iter().any(|c| c.value == option.value));
+                for choice in &option.choices {
+                    set(&mut sys, &mut input, id, &choice.value).unwrap();
+                    assert_eq!(values(&sys, input)[id], choice.value, "{system:?} {id}");
+                }
+            }
+            assert!(set(&mut sys, &mut input, "nothing", "on").is_err());
+        }
+    }
+
+    #[test]
+    fn the_next_game_has_the_same_console() {
+        let mut settings = Settings::default();
+        let mut sys = create_system(SystemType::Atari2600, &settings);
+        for (id, value) in [("black_and_white", "on"), ("controllers1", "Paddles")] {
+            sys.set_machine_option(id, value).unwrap();
+            let option = sys.machine_options().into_iter().find(|o| o.id == id);
+            remember(&mut settings, &sys, &option.unwrap());
+        }
+        let next = values(
+            &create_system(SystemType::Atari2600, &settings),
+            c64::InputConfig::default(),
+        );
+        assert_eq!(next["black_and_white"], "on");
+        // This one belongs to the game.
+        assert_eq!(next["controllers1"], AUTOMATIC);
+        let other = create_system(SystemType::Atari7800, &settings);
+        assert!(other.machine_options().iter().all(|o| o.value == "off"));
+    }
+
+    #[test]
+    fn projects_of_version_1_are_read() {
+        let read = |json: &str| of_project(&serde_json::from_str(json).unwrap());
+        let pc =
+            read(r#"{"version": 1, "system": "pc", "cpu_model": "Intel80386", "memory_kb": 700}"#);
+        assert_eq!(pc["cpu_model"], "Intel80386");
+        assert_eq!(pc["memory_kb"], "700");
+        let atari = read(
+            r#"{"version": 1, "system": "atari2600", "machine": {"controllers": [null, "Paddles"],
+                "standard": "Pal", "black_and_white": true, "difficulty_a": [true, false]}}"#,
+        );
+        let mut sys = create_system(SystemType::Atari2600, &Settings::default());
+        for (id, value) in &atari {
+            sys.set_machine_option(id, value).unwrap();
+        }
+        assert_eq!(values(&sys, c64::InputConfig::default()), atari);
+        assert_eq!(atari["controllers2"], "Paddles");
+        assert_eq!(atari["difficulty_a1"], "on");
+        let c64 = read(
+            r#"{"version": 1, "system": "c64", "machine": {"model": "C64cNtsc",
+                "expansion": {"Reu": 512}, "joysticks_swapped": true, "joystick_keys": "Type"}}"#,
+        );
+        let mut sys = create_system(SystemType::C64, &Settings::default());
+        let mut input = c64::InputConfig::default();
+        for (id, value) in &c64 {
+            set(&mut sys, &mut input, id, value).unwrap();
+        }
+        assert_eq!(values(&sys, input), c64);
+        assert_eq!(c64["expansion"], "Reu(512)");
+    }
+}

@@ -1,11 +1,9 @@
 //! Right-side property pane with modular sections
 
 use egui::{ScrollArea, Ui};
-use emu_atari2600::controller::ControllerKind;
-use emu_atari2600::television::Standard;
-use emu_core::cpu_8086::CpuModel;
-use emu_gb::Model;
+use emu_core::options::MachineOption;
 use emu_pc::FloppyFormat;
+use std::collections::BTreeMap;
 
 /// Source of input configuration (global config.json or project-specific)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,33 +20,9 @@ pub enum PropertyAction {
     ConfigureInput,                    // Open input configuration dialog
     SetInputSource(InputConfigSource), // Switch between global/project input config
     CreateDisk(NewDiskRequest),        // Create a disk image file and mount it
-    SetPcConfig {
-        // Rebuild the PC with this CPU and memory (restarts it)
-        cpu_model: CpuModel,
-        memory_kb: u32,
-    },
-    SetAtari2600Config(Atari2600Config),
-    SetGameBoyConfig(GameBoyConfig),
-    SetC64Config(crate::c64::Config),
-}
-
-/// Hardware of the Game Boy
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GameBoyConfig {
-    /// Without a choice the cartridge decides.
-    pub model: Option<Model>,
-    /// Model that is emulated now
-    pub current: Model,
-}
-
-/// Hardware of the Atari 2600 that the user can change. `None` = automatic.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Atari2600Config {
-    pub controllers: [Option<ControllerKind>; 2],
-    /// Controllers in use
-    pub detected: [ControllerKind; 2],
-    pub standard: Option<Standard>,
-    pub switches: emu_atari2600::Switches,
+    /// Ids and values of settings of the machine
+    SetMachineOptions(Vec<(&'static str, String)>),
+    PressFreeze, // The button on the cartridge
 }
 
 /// What kind of disk image or tape to create
@@ -132,16 +106,12 @@ pub struct PropertyPane {
     pub num_gamepads_detected: usize,
     pub num_joysticks_detected: usize,
 
-    // PC-specific settings
-    pub pc_cpu_model: Option<CpuModel>,
-    pub pc_memory_kb: Option<u32>,
-    /// CPU/memory picked in the dropdowns, not yet applied
-    pc_cpu_choice: Option<CpuModel>,
-    pc_memory_choice: Option<u32>,
-
-    pub atari2600: Option<Atari2600Config>,
-    pub gameboy: Option<GameBoyConfig>,
-    pub c64: Option<crate::c64::Config>,
+    /// Settings of the running machine
+    pub machine_options: Vec<MachineOption>,
+    /// Values picked for options that restart the machine, not yet applied
+    machine_choices: BTreeMap<&'static str, String>,
+    /// The cartridge has a freeze button.
+    pub has_freeze_button: bool,
 
     // Mount points
     pub mount_points: Vec<MountPoint>,
@@ -178,102 +148,23 @@ pub struct MountPoint {
     pub mounted_file: Option<String>,
 }
 
-/// Switches on the console and what is plugged into it
-fn render_c64(ui: &mut Ui, config: &mut crate::c64::Config) {
-    use crate::c64::JoystickKeys;
-    ui.label("Model:");
-    egui::ComboBox::from_id_salt("c64_model")
-        .selected_text(config.model.name())
-        .show_ui(ui, |ui| {
-            for model in emu_c64::Model::ALL {
-                ui.selectable_value(&mut config.model, model, model.name());
-            }
-        })
-        .response
-        .on_hover_text("Changing this restarts the machine");
-    ui.label("Memory expansion:");
-    egui::ComboBox::from_id_salt("c64_expansion")
-        .selected_text(config.expansion.name())
-        .show_ui(ui, |ui| {
-            for kind in emu_c64::ExpansionKind::ALL {
-                ui.selectable_value(&mut config.expansion, kind, kind.name());
-            }
-        })
-        .response
-        .on_hover_text("Changing this restarts the machine");
-
-    ui.label("First joystick in:");
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut config.input.swapped, false, "Port 2");
-        ui.selectable_value(&mut config.input.swapped, true, "Port 1");
-    });
-    ui.label("Keys bound to the joystick:");
-    ui.horizontal(|ui| {
-        for keys in JoystickKeys::ALL {
-            ui.selectable_value(&mut config.input.keys, keys, keys.name());
+/// A check box for a switch, and a list for everything else
+fn render_option(ui: &mut Ui, option: &MachineOption, value: &mut String) {
+    if let Some(mut on) = option.switch() {
+        if ui.checkbox(&mut on, option.label).changed() {
+            // The choices of a switch are off and on.
+            *value = option.choices[usize::from(on)].value.clone();
         }
-    })
-    .response
-    .on_hover_text("Automatic: they type while BASIC waits for a line, and steer otherwise");
-    if config.has_freeze_button {
-        config.freeze = ui
-            .button("Freeze")
-            .on_hover_text("The button on the cartridge")
-            .clicked();
+        return;
     }
-}
-
-fn render_gameboy(ui: &mut Ui, config: &mut GameBoyConfig) {
-    let automatic = format!("Automatic ({})", config.current.name());
-    ui.label("Model:");
-    egui::ComboBox::from_id_salt("gameboy_model")
-        .selected_text(config.model.map_or(automatic, |m| m.name().to_string()))
+    ui.label(format!("{}:", option.label));
+    egui::ComboBox::from_id_salt(("machine_option", option.id))
+        .selected_text(option.label_of(value))
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut config.model, None, "Automatic");
-            for model in Model::ALL {
-                ui.selectable_value(&mut config.model, Some(model), model.name());
+            for choice in &option.choices {
+                ui.selectable_value(value, choice.value.clone(), &choice.label);
             }
-        })
-        .response
-        .on_hover_text("Changing this restarts the console");
-}
-
-fn render_atari2600(ui: &mut Ui, config: &mut Atari2600Config) {
-    for (port, name) in ["Left controller:", "Right controller:"].iter().enumerate() {
-        let automatic = format!("Automatic ({})", config.detected[port].name());
-        let choice = &mut config.controllers[port];
-        ui.label(*name);
-        egui::ComboBox::from_id_salt(("atari2600_controller", port))
-            .selected_text(choice.map_or(automatic, |kind| kind.name().to_string()))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(choice, None, "Automatic");
-                for kind in ControllerKind::ALL {
-                    ui.selectable_value(choice, Some(kind), kind.name());
-                }
-            });
-    }
-
-    ui.label("Television:");
-    let standards = [
-        (None, "Automatic"),
-        (Some(Standard::Ntsc), "NTSC"),
-        (Some(Standard::Pal), "PAL"),
-    ];
-    let selected = standards.iter().find(|(s, _)| *s == config.standard);
-    egui::ComboBox::from_id_salt("atari2600_standard")
-        .selected_text(selected.map_or("", |(_, name)| name))
-        .show_ui(ui, |ui| {
-            for (standard, name) in standards {
-                ui.selectable_value(&mut config.standard, standard, name);
-            }
-        })
-        .response
-        .on_hover_text("Changing this restarts the console");
-
-    let switches = &mut config.switches;
-    ui.checkbox(&mut switches.difficulty_a[0], "Left difficulty A (hard)");
-    ui.checkbox(&mut switches.difficulty_a[1], "Right difficulty A (hard)");
-    ui.checkbox(&mut switches.black_and_white, "Black and white TV");
+        });
 }
 
 impl PropertyPane {
@@ -296,13 +187,9 @@ impl PropertyPane {
             mouse_sensitivity: 1.0,
             num_gamepads_detected: 0,
             num_joysticks_detected: 0,
-            pc_cpu_model: None,
-            pc_memory_kb: None,
-            pc_cpu_choice: None,
-            pc_memory_choice: None,
-            atari2600: None,
-            gameboy: None,
-            c64: None,
+            machine_options: Vec::new(),
+            machine_choices: BTreeMap::new(),
+            has_freeze_button: false,
             mount_points: Vec::new(),
             metrics_visible: false,
             machine_visible: false,
@@ -554,83 +441,56 @@ impl PropertyPane {
 
     /// Forget what was picked but not applied, when another system starts.
     pub fn reset_choices(&mut self) {
-        self.pc_cpu_choice = None;
-        self.pc_memory_choice = None;
+        self.machine_choices.clear();
     }
 
-    /// CPU and memory: pick, then apply (the PC restarts, like a real one
-    /// after a hardware change; disks stay inserted)
+    /// Settings of the machine. Those that restart it are picked first and then
+    /// applied together; media stay inserted.
     fn render_machine(&mut self, ui: &mut Ui) {
         ui.add_space(3.0);
-        // PC-specific settings: pick CPU and memory, then apply (the PC
-        // restarts, like a real one after a hardware change)
-        if let (Some(cpu), Some(memory_kb)) = (self.pc_cpu_model, self.pc_memory_kb) {
-            let cpu_choice = self.pc_cpu_choice.get_or_insert(cpu);
-            ui.label("CPU Model:");
-            egui::ComboBox::from_id_salt("cpu_model_select")
-                .selected_text(cpu_choice.name())
-                .show_ui(ui, |ui| {
-                    for model in CpuModel::ALL {
-                        ui.selectable_value(cpu_choice, model, model.name());
-                    }
-                });
-
-            let memory_choice = self.pc_memory_choice.get_or_insert(memory_kb);
-            ui.label("Memory:");
-            egui::ComboBox::from_id_salt("memory_select")
-                .selected_text(memory_label(*memory_choice))
-                .show_ui(ui, |ui| {
-                    for kb in emu_pc::PcSystem::MEMORY_SIZES_KB {
-                        ui.selectable_value(memory_choice, kb, memory_label(kb));
-                    }
-                });
-
-            let (cpu_choice, memory_choice) = (*cpu_choice, *memory_choice);
-            if cpu_choice != cpu || memory_choice != memory_kb {
-                ui.horizontal(|ui| {
-                    if ui
-                        .button("Apply and restart")
-                        .on_hover_text(
-                            "Restart the PC with this CPU and memory. Disks stay inserted.",
-                        )
-                        .clicked()
-                    {
-                        self.pending_action = Some(PropertyAction::SetPcConfig {
-                            cpu_model: cpu_choice,
-                            memory_kb: memory_choice,
-                        });
-                        self.pc_cpu_choice = None;
-                        self.pc_memory_choice = None;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.pc_cpu_choice = None;
-                        self.pc_memory_choice = None;
-                    }
-                });
+        if self.machine_options.is_empty() {
+            ui.label(egui::RichText::new("No configurable hardware for this system").italics());
+        }
+        let mut changed = Vec::new();
+        for option in &self.machine_options {
+            let picked = self.machine_choices.get(option.id);
+            let mut value = picked.unwrap_or(&option.value).clone();
+            let before = value.clone();
+            render_option(ui, option, &mut value);
+            if value == before {
+                continue;
             }
-        } else {
-            self.pc_cpu_choice = None;
-            self.pc_memory_choice = None;
-            if let Some(config) = self.atari2600 {
-                let mut changed = config;
-                render_atari2600(ui, &mut changed);
-                if changed != config {
-                    self.pending_action = Some(PropertyAction::SetAtari2600Config(changed));
-                }
-            } else if let Some(config) = self.gameboy {
-                let mut changed = config;
-                render_gameboy(ui, &mut changed);
-                if changed != config {
-                    self.pending_action = Some(PropertyAction::SetGameBoyConfig(changed));
-                }
-            } else if let Some(config) = self.c64 {
-                let mut changed = config;
-                render_c64(ui, &mut changed);
-                if changed != config {
-                    self.pending_action = Some(PropertyAction::SetC64Config(changed));
-                }
+            if !option.restarts {
+                changed.push((option.id, value));
+            } else if value == option.value {
+                self.machine_choices.remove(option.id);
             } else {
-                ui.label(egui::RichText::new("No configurable hardware for this system").italics());
+                self.machine_choices.insert(option.id, value);
+            }
+        }
+        if !self.machine_choices.is_empty() {
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                let apply = ui
+                    .button("Apply and restart")
+                    .on_hover_text("Restart the machine with these settings. Media stay inserted.");
+                if apply.clicked() {
+                    changed.extend(std::mem::take(&mut self.machine_choices));
+                }
+                if ui.button("Cancel").clicked() {
+                    self.machine_choices.clear();
+                }
+            });
+        }
+        if !changed.is_empty() {
+            self.pending_action = Some(PropertyAction::SetMachineOptions(changed));
+        }
+        if self.has_freeze_button {
+            let button = ui
+                .button("Freeze")
+                .on_hover_text("The button on the cartridge");
+            if button.clicked() {
+                self.pending_action = Some(PropertyAction::PressFreeze);
             }
         }
     }
@@ -838,14 +698,6 @@ impl PropertyPane {
         if create || cancel || !open {
             self.new_disk = None;
         }
-    }
-}
-
-fn memory_label(kb: u32) -> String {
-    if kb >= 1024 {
-        format!("{} MB", kb / 1024)
-    } else {
-        format!("{} KB", kb)
     }
 }
 

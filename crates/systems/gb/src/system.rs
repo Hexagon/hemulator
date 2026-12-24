@@ -6,6 +6,7 @@ use crate::{boot, ppu, Model};
 use emu_core::cpu_lr35902::{CpuLr35902, Mode, Registers};
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::types::Frame;
 use emu_core::{MountPointInfo, System};
 use serde::{Deserialize, Serialize};
@@ -382,6 +383,20 @@ impl System for GbSystem {
         self.frame_end = bus.clock;
         self.cpu.memory = bus;
         self.cpu.regs = state.cpu;
+        Ok(())
+    }
+
+    fn machine_options(&self) -> Vec<MachineOption> {
+        vec![MachineOption::new("model", "Model", self.chosen_model())
+            .automatic_is(self.model())
+            .restarts()]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        match id {
+            "model" => self.set_model(parse(id, value)?),
+            _ => return Err(OptionError::unknown_option(id)),
+        }
         Ok(())
     }
 

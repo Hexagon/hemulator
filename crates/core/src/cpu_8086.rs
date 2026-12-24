@@ -44,6 +44,16 @@ pub enum CpuModel {
     IntelPentiumMMX,
 }
 
+impl crate::options::OptionValue for CpuModel {
+    fn choices() -> Vec<Self> {
+        Self::ALL.into()
+    }
+
+    fn label(self) -> String {
+        self.name().into()
+    }
+}
+
 impl CpuModel {
     /// Every model, oldest first (for menus and settings)
     pub const ALL: [CpuModel; 13] = [

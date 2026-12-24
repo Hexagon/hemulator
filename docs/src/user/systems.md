@@ -444,10 +444,11 @@ The arrow keys and buttons for the joystick work at the same time.
 - `.bit` files can only be loaded.
 - In BASIC: `SAVE "NAME"` and `LOAD`. The tape starts over at its end, so a program is found wherever the tape is.
 
+**Settings**: **View → Machine** switches between NTSC (60 Hz) and PAL (50 Hz).
+
 **Known Limitations**:
 - The pen of the Terebi Oekaki graphic board is emulated but cannot be moved yet
 - No SF-7000 disk station or printer, and no menus of multi-game cartridges
-- The machine always runs as NTSC (60 Hz) in the program
 
 For detailed technical information, see [crates/systems/sg1000/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/sg1000/README.md).
 
@@ -710,20 +711,22 @@ The `.hemu` project file format allows you to configure all aspects of the virtu
 Example configuration file:
 ```json
 {
-  "version": 1,
+  "version": 2,
   "system": "pc",
   "mounts": {
     "FloppyA": "dos622_boot.img",
     "HardDrive": "freedos.img"
   },
-  "boot_priority": "FloppyFirst",
-  "cpu_model": "Intel8086",
-  "memory_kb": 640,
-  "video_mode": "CGA"
+  "machine": {
+    "boot_priority": "FloppyFirst",
+    "cpu_model": "Intel8086",
+    "memory_kb": 640,
+    "video_mode": "CGA"
+  }
 }
 ```
 
-**Configuration Options**:
+**Configuration Options** in `machine` (files of version 1 have them beside `mounts`, which also works):
 
 - **`cpu_model`** (optional, default: "Intel8086")
   - Valid values: `"Intel8086"`, `"Intel8088"`, `"Intel80186"`, `"Intel80188"`, `"Intel80286"`, `"Intel80386"`, `"Intel80486"`, `"Intel80486SX"`, `"Intel80486DX2"`, `"Intel80486SX2"`, `"Intel80486DX4"`, `"IntelPentium"`, `"IntelPentiumMMX"` (Windows 95 needs at least `"Intel80386"`)
@@ -737,8 +740,7 @@ Example configuration file:
   - Specifies total system memory in KB
   - If memory_kb <= 640: All memory is conventional (PC/XT compatible)
   - If memory_kb > 640: 640KB conventional + remainder as extended memory
-  - Minimum: 256KB (conventional only)
-  - No maximum for total memory (extended memory can be very large)
+  - From 64 KB to 256 MB (262144)
   - Common configurations:
     - 256KB: Early PC/XT (all conventional)
     - 512KB: Typical PC/XT (all conventional)
@@ -797,8 +799,8 @@ There are two ways to mount disk images and BIOS:
 - 504 MB is a good size for Windows 95; FAT16 allows up to 2 GB.
 - Command line: `./hemu --create-blank-disk hdd.img 504m` (floppies: `360k`, `720k`, `1.2m`, `1.44m`; add `-raw` for an unformatted image)
 
-**CPU and Memory**:
-- View → Machine shows the CPU model and memory size. Pick new values and press **Apply and restart**: the PC restarts with them, and inserted disks stay (with unsaved changes). Saved in the `.hemu` project.
+**Hardware**:
+- **View → Machine** has the CPU, memory, video adapter and boot order. Pick new values and press **Apply and restart**: the PC restarts with them, and inserted disks stay (with unsaved changes). Saved in the `.hemu` project.
 
 **Keyboard Input**:
 - All keyboard keys are passed through to the emulated PC by physical position
@@ -929,6 +931,7 @@ The Atari 7800 ProSystem (1986) is a console with a video chip, MARIA, that draw
 - **Cartridges**: Up to 52 KB flat, SuperGame (with RAM or a ninth bank), Activision and Absolute boards
 - **Controllers**: Two joysticks with two buttons, and the console's Reset, Select and Pause
 - **NTSC and PAL**, chosen by the cartridge
+- Difficulty switches, in **View → Machine**
 - **Debugger** and **save states**
 - 320×240 picture (PAL: 320×288)
 
@@ -936,7 +939,6 @@ The Atari 7800 ProSystem (1986) is a console with a video chip, MARIA, that draw
 - Atari 2600 cartridges do not run in this system; open them as Atari 2600 games instead
 - The High Score Cart and SaveKey are not emulated, so high scores are not kept
 - Light gun, paddles, trackball, keypad and driving controller are not emulated
-- The difficulty switches stay in position B
 - No YM2151 sound, and no Souper, Banksets or HALT-banked RAM cartridges (recent homebrew)
 
 **Controls**: See [Atari 7800 Controller Input](controls.md#atari-7800-controller-input).
@@ -999,7 +1001,7 @@ Sega Mega Drive / Genesis (1988) — one of the defining 16-bit home consoles.
 - Pads with three and six buttons in both ports
 - Save RAM, kept in `saves/<rom_hash>/saveram.srm`. Another file (`.srm`, `.sav`) can be mounted
 - Bank switching (SSF2 mapper) for ROMs above 4 MB
-- NTSC and PAL; the ROM header decides
+- NTSC and PAL; the ROM header decides, or **View → Machine**, which also has the kind of pads
 - Save states, debugger, tile and palette viewer
 
 **Known Limitations**:

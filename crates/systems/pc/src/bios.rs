@@ -176,6 +176,27 @@ mod boot_priority {
         /// Boot from hard drive only
         HardDriveOnly,
     }
+
+    impl emu_core::options::OptionValue for BootPriority {
+        fn choices() -> Vec<Self> {
+            vec![
+                Self::FloppyFirst,
+                Self::HardDriveFirst,
+                Self::FloppyOnly,
+                Self::HardDriveOnly,
+            ]
+        }
+
+        fn label(self) -> String {
+            match self {
+                Self::FloppyFirst => "Floppy, then hard disk",
+                Self::HardDriveFirst => "Hard disk, then floppy",
+                Self::FloppyOnly => "Floppy only",
+                Self::HardDriveOnly => "Hard disk only",
+            }
+            .into()
+        }
+    }
 }
 
 /// Generate a minimal BIOS ROM with interrupt handlers

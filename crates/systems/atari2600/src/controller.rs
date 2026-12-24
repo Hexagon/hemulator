@@ -31,6 +31,16 @@ pub enum ControllerKind {
     AmigaMouse,
 }
 
+impl emu_core::options::OptionValue for ControllerKind {
+    fn choices() -> Vec<Self> {
+        Self::ALL.into()
+    }
+
+    fn label(self) -> String {
+        self.name().into()
+    }
+}
+
 impl ControllerKind {
     pub const ALL: [ControllerKind; 10] = [
         ControllerKind::Joystick,

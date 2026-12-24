@@ -76,7 +76,7 @@ pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
         }
     };
     match system {
-        SystemType::C64 => load_c64(&data, &path, request),
+        SystemType::C64 => load_c64(&data, &path, request, settings),
         SystemType::PC => load_pc(&data, &path, request, settings),
         _ => load_game(system, &data, &path, request, settings),
     }
@@ -167,13 +167,18 @@ fn load_pc(
     })
 }
 
-fn load_c64(data: &[u8], path: &Path, request: Request) -> Result<Loaded, String> {
+fn load_c64(
+    data: &[u8],
+    path: &Path,
+    request: Request,
+    settings: &Settings,
+) -> Result<Loaded, String> {
     let (current, state) = match request.current {
         Some((EmulatorSystem::C64(sys), state)) => (Some(sys.as_mut()), Some(state)),
         _ => (None, None),
     };
     let bios = request.bios.map(text);
-    let loaded = c64::load(data, &text(path), bios.as_deref(), current)?;
+    let loaded = c64::load(data, &text(path), bios.as_deref(), current, settings)?;
     let sys = EmulatorSystem::C64(Box::new(loaded.system));
     let mut mounts = loaded.mounts;
     // ROMs that came from the last machine

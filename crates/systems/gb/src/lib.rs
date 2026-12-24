@@ -29,6 +29,16 @@ pub enum Model {
     Cgb,
 }
 
+impl emu_core::options::OptionValue for Model {
+    fn choices() -> Vec<Self> {
+        Self::ALL.into()
+    }
+
+    fn label(self) -> String {
+        self.name().into()
+    }
+}
+
 impl Model {
     pub const ALL: [Model; 2] = [Model::Dmg, Model::Cgb];
 

@@ -27,6 +27,7 @@ mod xms; // XMS (Extended Memory Specification) driver
 use bios::generate_minimal_bios;
 use bus::PcBus;
 use cpu::PcCpu;
+use emu_core::options::{parse, MachineOption, OptionError, OptionValue};
 use emu_core::{
     cpu_8086::{CpuModel, Memory8086},
     types::Frame,
@@ -71,8 +72,35 @@ pub struct PcSystem {
     breakpoint_manager: emu_core::breakpoints::BreakpointManager,
     /// Host keys currently down (turns key events into scan code bytes)
     host_keyboard: keyboard::HostKeyboard,
-    /// A BIOS ROM image was mounted instead of the built-in BIOS.
-    custom_bios: bool,
+    /// The BIOS ROM image that was mounted instead of the built-in BIOS
+    custom_bios: Option<Vec<u8>>,
+}
+
+/// Memory of the machine in KB
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MemorySize(u32);
+
+impl OptionValue for MemorySize {
+    fn choices() -> Vec<Self> {
+        PcSystem::MEMORY_SIZES_KB.map(Self).into()
+    }
+
+    fn label(self) -> String {
+        match self.0 {
+            kb if kb >= 1024 && kb % 1024 == 0 => format!("{} MB", kb / 1024),
+            kb => format!("{kb} KB"),
+        }
+    }
+
+    fn value(self) -> String {
+        self.0.to_string()
+    }
+
+    /// Other sizes than those offered can be in a file.
+    fn from_value(value: &str) -> Option<Self> {
+        let kb = value.parse().ok()?;
+        (64..=262_144).contains(&kb).then_some(Self(kb))
+    }
 }
 
 impl Default for PcSystem {
@@ -126,7 +154,7 @@ impl PcSystem {
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
             host_keyboard: keyboard::HostKeyboard::new(),
-            custom_bios: false,
+            custom_bios: None,
         }
     }
 
@@ -170,15 +198,17 @@ impl PcSystem {
         256, 512, 640, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
     ];
 
-    /// Rebuild the machine with another CPU and memory size, as when the
-    /// owner of a real PC swaps the CPU or adds RAM and switches it on
-    /// again. Inserted media (with their unsaved changes), boot priority
-    /// and video adapter are kept; the machine restarts with the built-in
-    /// BIOS for the new CPU (mount a custom BIOS again afterwards).
-    pub fn reconfigure(&mut self, cpu_model: CpuModel, memory_kb: u32) {
-        let video = self.cpu.bus().video_adapter_type();
+    /// Rebuild the machine with another CPU, memory size and video adapter, as
+    /// when the owner of a real PC swaps parts and switches it on again. A BIOS
+    /// ROM, inserted media (with their unsaved changes) and the boot priority
+    /// are kept.
+    pub fn reconfigure(&mut self, cpu_model: CpuModel, memory_kb: u32, video: VideoAdapterType) {
         let mut next = PcSystem::with_config(cpu_model, memory_kb, video);
         self.cpu.bus_mut().move_media_to(next.cpu.bus_mut());
+        if let Some(bios) = self.custom_bios.take() {
+            next.cpu.bus_mut().load_bios(&bios);
+            next.custom_bios = Some(bios);
+        }
         if next.cpu.bus().hard_drive().is_some() {
             next.cpu.bus_mut().write(0x475, 1);
         }
@@ -615,7 +645,7 @@ impl System for PcSystem {
             C::processor("CPU", self.cpu.model().name(), Interpreter),
             C::lle("Video", self.video_adapter().name()),
             C::lle("Chipset", "PIC, PIT, DMA, FDC, KBC, RTC"),
-            if self.custom_bios {
+            if self.custom_bios.is_some() {
                 C::lle("BIOS", "PC BIOS").with_note("real ROM")
             } else {
                 C::hle("BIOS", "PC BIOS")
@@ -815,6 +845,44 @@ impl System for PcSystem {
         false
     }
 
+    fn machine_options(&self) -> Vec<MachineOption> {
+        // The whole machine belongs to one installation.
+        vec![
+            MachineOption::new("cpu_model", "CPU", self.cpu_model())
+                .restarts()
+                .per_game(),
+            MachineOption::new("memory_kb", "Memory", MemorySize(self.memory_kb()))
+                .restarts()
+                .per_game(),
+            MachineOption::new("video_mode", "Video adapter", self.video_adapter())
+                .restarts()
+                .per_game(),
+            MachineOption::new("boot_priority", "Start from", self.boot_priority())
+                .restarts()
+                .per_game(),
+        ]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        let mut cpu_model = self.cpu_model();
+        let mut memory = MemorySize(self.memory_kb());
+        let mut video = self.video_adapter();
+        let mut priority = self.boot_priority();
+        match id {
+            "cpu_model" => cpu_model = parse(id, value)?,
+            "memory_kb" => memory = parse(id, value)?,
+            "video_mode" => video = parse(id, value)?,
+            "boot_priority" => priority = parse(id, value)?,
+            _ => return Err(OptionError::unknown_option(id)),
+        }
+        let before = (self.cpu_model(), self.memory_kb(), self.video_adapter());
+        if (cpu_model, memory.0, video) != before || priority != self.boot_priority() {
+            self.set_boot_priority(priority);
+            self.reconfigure(cpu_model, memory.0, video);
+        }
+        Ok(())
+    }
+
     fn mount_points(&self) -> Vec<MountPointInfo> {
         vec![
             MountPointInfo {
@@ -873,7 +941,7 @@ impl System for PcSystem {
                     return Err(PcError::InvalidExecutable);
                 }
                 self.cpu.bus_mut().load_bios(data);
-                self.custom_bios = true;
+                self.custom_bios = Some(data.to_vec());
                 Ok(())
             }
             "FloppyA" => {
@@ -936,7 +1004,7 @@ impl System for PcSystem {
                 let cpu_model = self.cpu.model();
                 let bios = generate_minimal_bios(cpu_model);
                 self.cpu.bus_mut().load_bios(&bios);
-                self.custom_bios = false;
+                self.custom_bios = None;
                 Ok(())
             }
             "FloppyA" => {
@@ -3140,6 +3208,35 @@ mod freedos_regression {
         assert!(sys.modified_media("FloppyA").is_none());
     }
 
+    #[test]
+    fn machine_options_rebuild_the_pc() {
+        let mut sys = PcSystem::new();
+        let disk = create_blank_floppy(FloppyFormat::Floppy1_44M);
+        sys.mount("FloppyA", &disk).unwrap();
+        sys.mount("BIOS", &[0x90; 0x2000]).unwrap();
+        let bios: Vec<u8> = (0xFE000..0xFE010).map(|a| sys.cpu.bus().read(a)).collect();
+        for (id, value) in [
+            ("cpu_model", "Intel80486"),
+            ("memory_kb", "16384"),
+            ("video_mode", "vga"),
+            ("boot_priority", "HardDriveFirst"),
+        ] {
+            sys.set_machine_option(id, value).unwrap();
+        }
+        assert_eq!(sys.cpu_model(), CpuModel::Intel80486);
+        assert_eq!(sys.memory_kb(), 16384);
+        assert_eq!(sys.video_adapter(), VideoAdapterType::Vga);
+        assert_eq!(sys.boot_priority(), BootPriority::HardDriveFirst);
+        assert!(sys.is_mounted("FloppyA"));
+        let kept: Vec<u8> = (0xFE000..0xFE010).map(|a| sys.cpu.bus().read(a)).collect();
+        assert_eq!(kept, bios);
+        let values: Vec<String> = sys.machine_options().into_iter().map(|o| o.value).collect();
+        assert_eq!(values, ["Intel80486", "16384", "VGA", "HardDriveFirst"]);
+        assert!(sys.set_machine_option("memory_kb", "4000000000").is_err());
+        assert!(sys.set_machine_option("cpu_model", "Z80").is_err());
+        assert!(sys.set_machine_option("color", "red").is_err());
+    }
+
     /// Changing CPU and memory keeps the inserted disks and unsaved writes
     #[test]
     fn reconfigure_keeps_media() {
@@ -3157,7 +3254,7 @@ mod freedos_regression {
         let floppy = sys.modified_media("FloppyA").map(Cow::into_owned);
         assert!(floppy.is_some());
 
-        sys.reconfigure(CpuModel::Intel80386, 8192);
+        sys.reconfigure(CpuModel::Intel80386, 8192, VideoAdapterType::Cga);
         assert_eq!(sys.cpu_model(), CpuModel::Intel80386);
         assert_eq!(sys.memory_kb(), 8192);
         assert_eq!(sys.boot_priority(), BootPriority::HardDriveFirst);

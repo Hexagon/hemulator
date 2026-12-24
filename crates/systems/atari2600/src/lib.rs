@@ -36,6 +36,7 @@ use bus::{Atari2600Bus, Hardware};
 use cartridge::{Cartridge, CartridgeError};
 use controller::{Controller, ControllerKind};
 use emu_core::cpu_6502::Cpu6502;
+use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::{types::Frame, MountPointInfo, System};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -301,6 +302,46 @@ impl System for Atari2600System {
 
     fn supports_save_states(&self) -> bool {
         true
+    }
+
+    fn machine_options(&self) -> Vec<MachineOption> {
+        let controller = |id, label, port| {
+            MachineOption::new(id, label, self.chosen_controller(port))
+                .automatic_is(self.controller_kind(port))
+                .per_game()
+        };
+        let switches = self.switches();
+        let [left, right] = switches.difficulty_a;
+        vec![
+            controller("controllers1", "Left controller", 0),
+            controller("controllers2", "Right controller", 1),
+            MachineOption::new("standard", "Television", self.chosen_standard())
+                .automatic_is(self.standard())
+                .per_game()
+                .restarts(),
+            MachineOption::new("difficulty_a1", "Left difficulty A (hard)", left),
+            MachineOption::new("difficulty_a2", "Right difficulty A (hard)", right),
+            MachineOption::new(
+                "black_and_white",
+                "Black and white TV",
+                switches.black_and_white,
+            ),
+        ]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        let mut switches = self.switches();
+        match id {
+            "controllers1" => self.choose_controller(0, parse(id, value)?),
+            "controllers2" => self.choose_controller(1, parse(id, value)?),
+            "standard" => self.set_standard(parse(id, value)?),
+            "difficulty_a1" => switches.difficulty_a[0] = parse(id, value)?,
+            "difficulty_a2" => switches.difficulty_a[1] = parse(id, value)?,
+            "black_and_white" => switches.black_and_white = parse(id, value)?,
+            _ => return Err(OptionError::unknown_option(id)),
+        }
+        self.set_switches(switches);
+        Ok(())
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
