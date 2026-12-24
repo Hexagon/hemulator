@@ -218,7 +218,7 @@ impl GbaCartridgeHeader {
             for &byte in &data[0xA0..0xBD] {
                 sum = sum.wrapping_add(byte);
             }
-            (-(sum as i8).wrapping_add(0x19)) as u8
+            sum.wrapping_add(0x19).wrapping_neg()
         };
         let checksum_valid = complement_check == computed_checksum;
 
@@ -422,7 +422,7 @@ mod tests {
         for &byte in &rom[0xA0..0xBD] {
             sum = sum.wrapping_add(byte);
         }
-        rom[0xBD] = (-(sum as i8).wrapping_add(0x19)) as u8;
+        rom[0xBD] = sum.wrapping_add(0x19).wrapping_neg();
 
         rom
     }
@@ -485,7 +485,7 @@ mod tests {
         for &byte in &rom[0xA0..0xBD] {
             sum = sum.wrapping_add(byte);
         }
-        rom[0xBD] = (-(sum as i8).wrapping_add(0x19)) as u8;
+        rom[0xBD] = sum.wrapping_add(0x19).wrapping_neg();
 
         let header = GbaCartridgeHeader::from_bytes(&rom).unwrap();
         assert_ne!(header.fixed_value, GBA_FIXED_VALUE);

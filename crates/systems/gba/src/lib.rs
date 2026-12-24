@@ -36,6 +36,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 pub mod apu;
+mod bios;
 pub mod cartridge;
 pub mod debugger;
 pub mod dma;
@@ -757,6 +758,16 @@ impl MemoryArm7 for GbaBus {
             self.iwram[0x7FF8] = new_bios_if as u8;
             self.iwram[0x7FF9] = (new_bios_if >> 8) as u8;
         }
+    }
+
+    fn software_interrupt(cpu: &mut Arm7Tdmi<Self>, number: u32) -> bool {
+        bios::call(cpu, number)
+    }
+
+    fn take_awaited_interrupts(&mut self, flags: u16) -> bool {
+        let occurred = self.read_halfword(bios::INTERRUPT_FLAGS);
+        self.write_halfword(bios::INTERRUPT_FLAGS, occurred & !flags);
+        occurred & flags != 0
     }
 
     fn take_halt_request(&mut self) -> bool {
