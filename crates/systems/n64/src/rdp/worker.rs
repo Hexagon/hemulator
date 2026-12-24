@@ -21,9 +21,10 @@
 //! With a single worker nothing of this applies: it draws everything.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Barrier};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use super::texture::TileInfo;
 use super::{Renderer, Role, Rows, Surface, MAX_CMD_WORDS};
@@ -66,6 +67,29 @@ struct Batch {
     remaining: AtomicUsize,
 }
 
+/// How long an idle worker keeps polling for the next batch before it
+/// goes to sleep. The front end submits many small batches in a row while
+/// a display list runs; waking a sleeping thread for each of them costs
+/// the emulation thread a system call per worker and batch.
+const SPIN: Duration = Duration::from_micros(200);
+
+/// The next batch, or `None` when the pool is gone. Only how the thread
+/// waits differs from a plain `recv`, never what it receives.
+fn next_batch(rx: &Receiver<Arc<Batch>>) -> Option<Arc<Batch>> {
+    let start = Instant::now();
+    loop {
+        match rx.try_recv() {
+            Ok(batch) => return Some(batch),
+            Err(TryRecvError::Disconnected) => return None,
+            Err(TryRecvError::Empty) => {}
+        }
+        if start.elapsed() >= SPIN {
+            return rx.recv().ok();
+        }
+        std::hint::spin_loop();
+    }
+}
+
 /// The worker threads.
 pub(crate) struct Pool {
     senders: Vec<Sender<Arc<Batch>>>,
@@ -94,7 +118,7 @@ impl Pool {
             let handle = std::thread::Builder::new()
                 .name(format!("n64-rdp-{index}"))
                 .spawn(move || {
-                    while let Ok(batch) = rx.recv() {
+                    while let Some(batch) = next_batch(&rx) {
                         // SAFETY: the bus keeps RDRAM alive until every
                         // batch is done; the page fence and the band rules
                         // keep threads off each other's bytes.
