@@ -15,7 +15,9 @@ use sdl2::joystick::Joystick;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 // ─── Egui input state ────────────────────────────────────────────────────────
 
 /// Accumulates SDL2 events into an egui `RawInput` ready for `begin_pass`.
@@ -380,6 +382,12 @@ pub struct Sdl2EguiBackend {
     /// SDL2 key events of this frame in order (scan code, pressed); key
     /// repeats are presses
     sdl2_key_events: Vec<(sdl2::keyboard::Scancode, bool)>,
+    /// The event that ended a wait, which is handled with the next ones
+    waited_for: Option<sdl2::event::Event>,
+    /// When the user interface wants to be drawn again if nothing happens
+    repaint_after: Duration,
+    /// Files that were dropped on the window
+    dropped_files: Vec<PathBuf>,
     /// Scan code that each key was pressed with
     key_scancodes: std::collections::HashMap<Key, sdl2::keyboard::Scancode>,
     /// Keys that are hidden from the emulated system until they are released
@@ -546,6 +554,9 @@ impl Sdl2EguiBackend {
             keys_down: std::collections::HashSet::new(),
             keys_pressed: std::collections::HashSet::new(),
             sdl2_key_events: Vec::new(),
+            waited_for: None,
+            repaint_after: Duration::ZERO,
+            dropped_files: Vec::new(),
             key_scancodes: std::collections::HashMap::new(),
             consumed_keys: std::collections::HashSet::new(),
             keyboard_focus_lost: false,
@@ -592,8 +603,11 @@ impl Sdl2EguiBackend {
             mut textures_delta,
             shapes,
             pixels_per_point,
-            viewport_output: _,
+            viewport_output,
         } = self.egui_ctx.end_pass();
+        self.repaint_after = viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(Duration::ZERO, |viewport| viewport.repaint_delay);
 
         // Handle platform output: URL opening, clipboard copy, cursor updates.
         for command in &platform_output.commands {
@@ -637,6 +651,24 @@ impl Sdl2EguiBackend {
         self.window.gl_swap_window();
     }
 
+    /// When the user interface wants to be drawn again, if nothing happens
+    pub fn repaint_after(&self) -> Duration {
+        self.repaint_after
+    }
+
+    /// Wait until something happens, but not longer than `timeout`. Returns
+    /// whether it did.
+    pub fn wait_for_event(&mut self, timeout: Duration) -> bool {
+        let timeout = timeout.as_micros().div_ceil(1000) as u32;
+        self.waited_for = self.event_pump.wait_event_timeout(timeout);
+        self.waited_for.is_some()
+    }
+
+    /// Files that were dropped on the window since the last call
+    pub fn take_dropped_files(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.dropped_files)
+    }
+
     /// Handle SDL2 events and update egui input
     /// Returns false if the window should close
     pub fn handle_events(&mut self) -> bool {
@@ -644,7 +676,11 @@ impl Sdl2EguiBackend {
         self.sdl2_key_events.clear();
 
         // Collect events first to avoid borrow checker issues
-        let events: Vec<_> = self.event_pump.poll_iter().collect();
+        let waited_for = self.waited_for.take();
+        let events: Vec<_> = waited_for
+            .into_iter()
+            .chain(self.event_pump.poll_iter())
+            .collect();
 
         for event in events {
             if self.mouse_captured && self.handle_captured_mouse_event(&event) {
@@ -658,6 +694,9 @@ impl Sdl2EguiBackend {
             match event {
                 sdl2::event::Event::Quit { .. } => {
                     return false;
+                }
+                sdl2::event::Event::DropFile { filename, .. } => {
+                    self.dropped_files.push(filename.into());
                 }
                 sdl2::event::Event::Window {
                     win_event: sdl2::event::WindowEvent::FocusLost,

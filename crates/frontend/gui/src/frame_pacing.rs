@@ -49,6 +49,53 @@ pub fn drop_backlog(emulated: Duration, desired: Duration) -> Duration {
     }
 }
 
+/// Shortest time between two pictures of the window
+const MIN_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 120);
+
+/// Longest time between two pictures while a system runs, so that the menus stay
+/// smooth when it runs slowly
+const MAX_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+
+/// How long to sleep before the next iteration while a system runs: until the
+/// next emulated frame is `due_in`. `spent` is the time since the last iteration
+/// began.
+pub fn sleep_while_running(spent: Duration, due_in: Duration) -> Duration {
+    due_in
+        .min(MAX_INTERVAL.saturating_sub(spent))
+        .max(MIN_INTERVAL.saturating_sub(spent))
+}
+
+/// When nothing runs, the window is drawn only when something happens
+#[derive(Debug, Default)]
+pub struct Idle {
+    /// Pictures left until everything that the last event led to is seen
+    pictures: u32,
+}
+
+/// An event can start work that changes the window in a later iteration
+const PICTURES_AFTER_EVENT: u32 = 4;
+
+/// Longest wait, so that changed files are noticed and saved
+const MAX_IDLE: Duration = Duration::from_millis(500);
+
+impl Idle {
+    /// The window shows something new, or a system has run
+    pub fn wake(&mut self) {
+        self.pictures = PICTURES_AFTER_EVENT;
+    }
+
+    /// How long to wait for an event. `repaint_after` is what the user interface
+    /// asks for, for example to blink a cursor.
+    pub fn wait(&mut self, spent: Duration, repaint_after: Duration) -> Duration {
+        let soonest = MIN_INTERVAL.saturating_sub(spent);
+        if self.pictures > 0 {
+            self.pictures -= 1;
+            return soonest;
+        }
+        repaint_after.clamp(soonest, MAX_IDLE.max(soonest))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,6 +140,30 @@ mod tests {
     #[test]
     fn nothing_due_runs_nothing() {
         assert!(!step_another(0, 0, Duration::ZERO));
+    }
+
+    #[test]
+    fn sleeps_until_the_next_frame() {
+        assert_eq!(sleep_while_running(MS * 3, MS * 10), MS * 10);
+        // The window is still drawn 60 times a second when the system is slow
+        assert_eq!(sleep_while_running(MS, MS * 60), MAX_INTERVAL - MS);
+        // and at most 120 times when it is fast
+        assert_eq!(sleep_while_running(MS, MS * 2), MIN_INTERVAL - MS);
+        assert_eq!(sleep_while_running(MS * 30, Duration::ZERO), Duration::ZERO);
+    }
+
+    #[test]
+    fn idle_window_waits_when_all_is_drawn() {
+        let mut idle = Idle::default();
+        assert_eq!(idle.wait(MS, Duration::MAX), MAX_IDLE);
+        assert_eq!(idle.wait(MS, MS * 100), MS * 100);
+        idle.wake();
+        for _ in 0..PICTURES_AFTER_EVENT {
+            assert!(idle.wait(MS, Duration::MAX) < MS * 8);
+        }
+        assert_eq!(idle.wait(MS, Duration::MAX), MAX_IDLE);
+        // The user interface asks for a picture at once
+        assert!(idle.wait(MS, Duration::ZERO) >= MS * 7);
     }
 
     #[test]

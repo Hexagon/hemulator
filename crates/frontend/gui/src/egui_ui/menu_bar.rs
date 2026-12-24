@@ -445,7 +445,9 @@ impl MenuBar {
 
                 if ui
                     .button("Fullscreen")
-                    .on_hover_text("Toggle fullscreen mode without GUI")
+                    .on_hover_text(
+                        "Only the picture. Move the mouse to the top of the screen for the menus.",
+                    )
                     .clicked()
                 {
                     self.pending_action = Some(MenuAction::Fullscreen);
@@ -453,7 +455,7 @@ impl MenuBar {
                 }
                 if ui
                     .button("Fullscreen with GUI")
-                    .on_hover_text("Toggle fullscreen mode with GUI visible")
+                    .on_hover_text("Fullscreen with menus and panels")
                     .clicked()
                 {
                     self.pending_action = Some(MenuAction::FullscreenWithGui);
