@@ -299,7 +299,7 @@ impl PcBus {
         if self.cga_active() {
             self.cga.render(pixels)
         } else {
-            self.vga.render(pixels)
+            self.vga.picture(pixels)
         }
     }
 
