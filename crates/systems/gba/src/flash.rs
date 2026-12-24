@@ -105,6 +105,13 @@ impl Flash {
         }
     }
 
+    /// Turn the power off and on: commands and the bank are forgotten, not the data
+    pub fn reset_state(&mut self) {
+        self.state = FlashState::Ready;
+        self.id_mode = false;
+        self.bank = 0;
+    }
+
     /// Read a byte from Flash at the given offset (0x0000-0xFFFF within current bank)
     pub fn read(&self, addr: u16) -> u8 {
         if self.id_mode {

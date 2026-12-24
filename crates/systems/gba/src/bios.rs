@@ -17,12 +17,20 @@ const RESET_TARGET: u32 = 0x0300_7FFA;
 /// The top of IWRAM, which the BIOS uses itself
 const BIOS_RAM: u32 = 0x0300_7E00;
 
-const CARTRIDGE: u32 = 0x0800_0000;
+pub(crate) const CARTRIDGE: u32 = 0x0800_0000;
 const EWRAM: u32 = 0x0200_0000;
 const IO: u32 = 0x0400_0000;
 
+/// The instruction that the BIOS has fetched last when it starts a program, and
+/// when it returns from a call
+pub(crate) const LATCH_AFTER_START: u32 = 0xE129_F000;
+const LATCH_AFTER_CALL: u32 = 0xE3A0_2004;
+
 /// What `GetBiosChecksum` answers on a Game Boy Advance
 const CHECKSUM: u32 = 0xBAAE_187F;
+
+/// The flags of `RegisterRamReset` for the serial port, sound and all else
+pub(crate) const ALL_REGISTERS: u32 = 0xE0;
 
 /// More entries than this in one affine call would overwrite all memory
 const MAX_AFFINE_ENTRIES: u32 = 0x1_0000;
@@ -35,6 +43,7 @@ pub(crate) fn start_program(cpu: &mut Arm7Tdmi<GbaBus>, entry: u32) {
     cpu.set_banked_sp(ProcessorMode::Irq, 0x0300_7FA0);
     cpu.set_banked_sp(ProcessorMode::Supervisor, 0x0300_7FE0);
     cpu.halted = false;
+    cpu.memory.bios_latch = LATCH_AFTER_START;
     cpu.set_pc(entry);
 }
 
@@ -46,6 +55,7 @@ pub(crate) fn call(cpu: &mut Arm7Tdmi<GbaBus>, number: u32) -> bool {
             number, cpu.gpr[15], cpu.gpr[0], cpu.gpr[1], cpu.gpr[2]
         )
     });
+    cpu.memory.bios_latch = LATCH_AFTER_CALL;
     let [r0, r1, r2, r3] = [cpu.gpr[0], cpu.gpr[1], cpu.gpr[2], cpu.gpr[3]];
     // The BIOS does not copy from itself
     let readable = r0 & 0x0E00_0000 != 0;
@@ -122,7 +132,7 @@ fn fill(memory: &mut GbaBus, start: u32, len: u32) {
     }
 }
 
-fn register_ram_reset(memory: &mut GbaBus, what: u32) {
+pub(crate) fn register_ram_reset(memory: &mut GbaBus, what: u32) {
     let clear_registers = |memory: &mut GbaBus, from: u32, to: u32| {
         for register in (from..to).step_by(2) {
             memory.write_halfword(IO + register, 0);

@@ -245,9 +245,8 @@ fn run(words: &mut Words) -> Result<(), String> {
         .map(|_| {
             let [kind, size, addr, data, _cycle, _access] = words.array();
             let kind = [Kind::Fetch, Kind::Read, Kind::Write][kind as usize];
-            // The core puts unaligned addresses on the bus aligned
             let mask = u32::MAX >> (32 - 8 * size);
-            (kind, size, addr & !(size - 1), data & mask)
+            (kind, size, addr, data & mask)
         })
         .collect();
     let [_size, _kind, opcode, _address] = words.array();

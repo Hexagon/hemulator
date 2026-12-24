@@ -146,6 +146,29 @@ pub enum SaveType {
     Flash128K,
 }
 
+impl SaveType {
+    /// The type for a program that does not tell it, from the first thing it
+    /// writes to the save memory: a Flash command, or data
+    pub fn from_first_write(offset: u16, value: u8) -> Self {
+        if (offset, value) == (0x5555, 0xAA) {
+            Self::Flash64K
+        } else {
+            Self::Sram
+        }
+    }
+
+    /// The type for a program that does not tell it, from its save file
+    pub fn from_file_size(size: usize) -> Self {
+        match size {
+            0 => Self::None,
+            1..=0x2000 => Self::Eeprom,
+            0x2001..=0x8000 => Self::Sram,
+            0x8001..=0x1_0000 => Self::Flash64K,
+            _ => Self::Flash128K,
+        }
+    }
+}
+
 impl std::fmt::Display for SaveType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -299,7 +322,7 @@ impl GbaCartridgeHeader {
 ///
 /// GBA games embed library identification strings that indicate the save hardware:
 /// - "EEPROM_V" → EEPROM
-/// - "SRAM_V" → SRAM
+/// - "SRAM_V" or "SRAM_F_V" → SRAM
 /// - "FLASH_V" or "FLASH512_V" → Flash 64KB
 /// - "FLASH1M_V" → Flash 128KB
 fn detect_save_type(data: &[u8]) -> SaveType {
@@ -310,7 +333,7 @@ fn detect_save_type(data: &[u8]) -> SaveType {
             Some(SaveType::Flash128K)
         } else if window.starts_with(b"FLASH512_") || window.starts_with(b"FLASH_V") {
             Some(SaveType::Flash64K)
-        } else if window.starts_with(b"SRAM_V") {
+        } else if window.starts_with(b"SRAM_V") || window.starts_with(b"SRAM_F_V") {
             Some(SaveType::Sram)
         } else if window.starts_with(b"EEPROM_V") {
             Some(SaveType::Eeprom)
