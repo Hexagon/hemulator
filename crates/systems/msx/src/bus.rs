@@ -11,6 +11,9 @@
 //! | 2 | Second cartridge | Second cartridge |
 //! | 3 | 64 KB RAM | 3-0 second BIOS, 3-2 512 KB RAM with a mapper |
 //!
+//! With zerobas the slot 3 of the MSX is expanded too: 3-0 RAM, 3-2 the rest of
+//! BASIC.
+//!
 //! | Port | Device |
 //! |------|--------|
 //! | 90h-91h | Printer, not connected |
@@ -27,6 +30,7 @@ use crate::video::Video;
 use crate::{Model, Region};
 use emu_core::apu::sampler::{Sampler, SAMPLE_HZ};
 use emu_core::apu::{Ay38910, AyPort, AyVariant};
+use emu_core::cassette::{Cassette, TapeDeck};
 use emu_core::cpu_z80::MemoryZ80;
 use emu_core::key_matrix::KeyMatrix;
 use emu_core::logging::{log, LogCategory, LogLevel};
@@ -58,7 +62,15 @@ const CLICK_LEVEL: f32 = 0.2;
 
 /// Bits of the PPI port C
 const KEYBOARD_ROW: u8 = 0x0F;
+/// Low: the motor of the recorder runs
+const MOTOR_OFF: u8 = 0x10;
+const TAPE_OUT: u8 = 0x20;
 const CLICK: u8 = 0x80;
+
+/// Signal from the tape in port A of the PSG
+const TAPE_IN: u8 = 0x80;
+/// Length of a CPU cycle
+const CYCLE_US: f64 = 1e6 / CPU_HZ;
 
 /// What a page of the address space shows
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +102,9 @@ pub struct Bus {
     ppi: Ppi8255,
     psg: Ay38910,
     psg_register: u8,
+    pub deck: TapeDeck,
+    /// Cycle that the tape has been moved until
+    tape_time: u64,
     clock: Option<Rp5c01>,
     clock_register: u8,
     /// Cycle that the clock has been run until
@@ -121,6 +136,8 @@ impl Bus {
             ppi: Ppi8255::new(),
             psg: Ay38910::new(model.psg(), 16),
             psg_register: 0,
+            deck: TapeDeck::default(),
+            tape_time: 0,
             clock: None,
             clock_register: 0,
             clock_time: 0,
@@ -147,6 +164,12 @@ impl Bus {
         self.ppi = Ppi8255::new();
         self.psg.reset();
         self.psg_register = 0;
+        self.finish_recording();
+        self.deck.reset();
+        if let Some(tape) = self.deck.tape_mut() {
+            tape.rewind();
+        }
+        self.tape_time = 0;
         if self.model == Model::Msx2 {
             // A battery keeps the RAM of the clock
             let mut clock = Rp5c01::new((self.host_time)(), 1980);
@@ -186,7 +209,12 @@ impl Bus {
             match (slot, self.model) {
                 (0, _) => Device::MainRom,
                 (1 | 2, _) => Device::Cartridge(slot as usize - 1),
-                (_, Model::Msx) => Device::Ram,
+                (_, Model::Msx) if !self.is_expanded() => Device::Ram,
+                (_, Model::Msx) => match subslot {
+                    0 => Device::Ram,
+                    2 => Device::SubRom,
+                    _ => Device::Nothing,
+                },
                 (_, Model::Msx2) => match subslot {
                     0 => Device::SubRom,
                     2 => Device::Ram,
@@ -201,9 +229,14 @@ impl Bus {
         self.pages
     }
 
+    /// Slot 3 is four slots
+    fn is_expanded(&self) -> bool {
+        self.model == Model::Msx2 || self.bios.has_zerobas()
+    }
+
     /// The register at FFFFh is that of the slot in the last page
     fn has_subslot_register(&self) -> bool {
-        self.model == Model::Msx2 && self.slots() >> 6 == 3
+        self.is_expanded() && self.slots() >> 6 == 3
     }
 
     #[inline]
@@ -249,14 +282,47 @@ impl Bus {
         // Pins 6 and 7 are also outputs, which can hold the lines low
         let triggers = output >> (2 * port) & 3;
         let lines = !pressed & (0x0F | triggers << 4);
-        // Bit 6: the keyboard has the JIS layout. Bit 7: no signal from a tape
-        // TODO: Read the cassette (see TODO.md)
-        lines | 0xC0
+        // Bit 6: the keyboard has the JIS layout
+        let tape = self.deck.tape().is_none_or(Cassette::level);
+        lines | 0x40 | if tape { TAPE_IN } else { 0 }
+    }
+
+    // ── Cassette recorder ─────────────────────────────────────────────────────
+
+    /// The motor of the recorder runs, and PLAY or REC is down by itself
+    pub fn is_motor_on(&self) -> bool {
+        self.ppi.output(Port::C) & MOTOR_OFF == 0
+    }
+
+    /// Move the tape until now
+    fn run_tape(&mut self) {
+        let cycles = self.now - self.tape_time;
+        self.tape_time = self.now;
+        if self.is_motor_on() {
+            if let Some(tape) = self.deck.tape_mut() {
+                tape.advance(cycles as f64 * CYCLE_US);
+            }
+        }
+    }
+
+    fn finish_recording(&mut self) {
+        self.deck.finish_recording(CYCLE_US, true);
+    }
+
+    fn update_tape_lines(&mut self) {
+        let is_motor_on = self.is_motor_on();
+        let level = self.ppi.output(Port::C) & TAPE_OUT != 0;
+        self.deck.write(level, self.now, is_motor_on);
+        if !is_motor_on {
+            self.finish_recording();
+        }
     }
 
     fn write_ppi(&mut self, port: u8, value: u8) {
         self.run_sound();
+        self.run_tape();
         self.ppi.write(port & 3, value);
+        self.update_tape_lines();
         self.update_pages();
     }
 
@@ -333,6 +399,9 @@ impl Bus {
             "ppi": self.ppi,
             "psg": self.psg,
             "psg_register": self.psg_register,
+            "deck": self.deck,
+            "tape_position": self.deck.tape().map(Cassette::position),
+            "tape_time": self.tape_time,
             "clock": self.clock,
             "clock_register": self.clock_register,
             "clock_time": self.clock_time,
@@ -352,10 +421,16 @@ impl Bus {
         let psg = Deserialize::deserialize(&state["psg"])?;
         let clock = Option::<Rp5c01>::deserialize(&state["clock"])?;
         let sampler = Deserialize::deserialize(&state["sampler"])?;
+        let mut deck = TapeDeck::deserialize(&state["deck"])?;
+        let tape_position = Option::deserialize(&state["tape_position"])?;
         let number = |name: &str| u64::deserialize(&state[name]);
         let (now, clock_time) = (number("now")?, number("clock_time")?);
-        let sound_time = number("sound_time")?;
-        if clock_time > now || sound_time > now || now - sound_time > CPU_HZ as u64 {
+        let (sound_time, tape_time) = (number("sound_time")?, number("tape_time")?);
+        if clock_time > now
+            || tape_time > now
+            || sound_time > now
+            || now - sound_time > CPU_HZ as u64
+        {
             return Err(Error::custom("the times are impossible"));
         }
         for (cartridge, saved) in self.cartridges.iter_mut().zip(saved) {
@@ -374,6 +449,12 @@ impl Bus {
         self.ppi = ppi;
         self.psg.restore(psg);
         self.psg_register = Deserialize::deserialize(&state["psg_register"])?;
+        deck.take_tape(&mut self.deck);
+        self.deck = deck;
+        if let (Some(tape), Some(position)) = (self.deck.tape_mut(), tape_position) {
+            tape.set_position(position);
+        }
+        self.tape_time = tape_time;
         if let (Some(chip), Some(clock)) = (&mut self.clock, clock) {
             chip.restore(clock);
         }
@@ -428,6 +509,7 @@ impl MemoryZ80 for Bus {
             0x90 => 0xFF,
             0x98..=0x9B => self.video.read(port),
             0xA2 => {
+                self.run_tape();
                 let joystick = self.read_joystick();
                 self.psg.read(self.psg_register, [joystick, 0xFF])
             }
@@ -567,6 +649,41 @@ mod tests {
         assert_eq!(read(0x4F), 0x3F & !0x02);
         assert_eq!(read(0x1F), 0x3F, "pin 8 is high");
         assert_eq!(read(0x0D), 0x3F & !0x34, "pin 7 is low");
+    }
+
+    #[test]
+    fn tape_moves_with_the_motor() {
+        let mut bus = bus(Model::Msx);
+        bus.deck.insert(b"  01").unwrap();
+        bus.io_write(0xA0, 14);
+        let mut changes = |motor_off: u8| {
+            bus.io_write(0xAA, motor_off);
+            let mut last = bus.io_read(0xA2) & TAPE_IN;
+            let mut count = 0;
+            for _ in 0..32 {
+                bus.now += CPU_HZ as u64 / 10_000;
+                let level = bus.io_read(0xA2) & TAPE_IN;
+                count += u32::from(level != last);
+                last = level;
+            }
+            count
+        };
+        assert_eq!(changes(MOTOR_OFF), 0);
+        assert_eq!(changes(0), 6);
+        assert_eq!(changes(MOTOR_OFF), 0);
+    }
+
+    #[test]
+    fn recording_ends_with_the_motor() {
+        let mut bus = bus(Model::Msx);
+        bus.deck.insert(b"").unwrap();
+        for at in 0..600 {
+            bus.now += 1491;
+            bus.io_write(0xAA, if at % 2 == 0 { TAPE_OUT } else { 0 });
+        }
+        assert!(bus.deck.modified().is_none());
+        bus.io_write(0xAA, MOTOR_OFF);
+        assert!(bus.deck.modified().is_some());
     }
 
     #[test]

@@ -1,10 +1,12 @@
 //! The machine: CPU, bus and the interface to the frontend
 
-use crate::bios::{MAIN_SIZE, SUB_SIZE};
+use crate::autostart::Autostart;
+use crate::bios::{BuiltIn, MAIN_SIZE, SUB_SIZE};
 use crate::bus::{buttons, Bus, CPU_HZ};
 use crate::cartridge::{Cartridge, Mapper};
 use crate::Region;
 use emu_core::apu::TimingMode;
+use emu_core::cassette::{Cassette, CassetteError};
 use emu_core::cpu_z80::CpuZ80;
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
@@ -20,6 +22,7 @@ use thiserror::Error;
 /// Save file of the cartridge with a battery
 const SAVE_RAM: &str = "SaveRam";
 const CARTRIDGES: [&str; 2] = ["Cartridge", "Cartridge2"];
+const TAPE: &str = "Tape";
 const BIOS: &str = "BIOS";
 const SUB_ROM: &str = "SubROM";
 
@@ -34,6 +37,8 @@ pub enum MsxError {
     CartridgeSize,
     #[error("The {name} must have {} KB", .size / 1024)]
     BiosSize { name: &'static str, size: usize },
+    #[error("Invalid tape: {0}")]
+    InvalidTape(#[from] CassetteError),
     #[error("No cartridge with a battery is inserted")]
     NoSaveRam,
 }
@@ -84,6 +89,9 @@ pub struct MsxSystem {
     /// Mappers that the user has chosen
     mappers: [Option<Mapper>; 2],
     second_slot: SecondSlot,
+    /// Built-in ROM that the user has chosen
+    built_in: Option<BuiltIn>,
+    autostart: Autostart,
 
     pub instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
     pub breakpoint_manager: emu_core::breakpoints::BreakpointManager,
@@ -112,6 +120,8 @@ impl MsxSystem {
             region,
             mappers: [None; 2],
             second_slot: SecondSlot::Empty,
+            built_in: None,
+            autostart: Autostart::default(),
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
         };
@@ -149,6 +159,10 @@ impl MsxSystem {
 
     /// Press or release a key, given by its USB HID usage (the SDL scancode)
     pub fn key_event(&mut self, usage: u32, pressed: bool) {
+        if pressed {
+            // The user has taken over
+            self.autostart = Autostart::default();
+        }
         self.bus().keyboard.key_event(usage, pressed);
     }
 
@@ -216,8 +230,31 @@ impl MsxSystem {
 
     fn select_bios(&mut self) {
         let (model, region) = (self.model, self.region);
-        self.bus().bios.select(model, region);
-        self.reset();
+        let built_in = self.active_built_in();
+        self.bus().bios.select(model, region, built_in);
+    }
+
+    /// BASIC starts unless there is a cartridge
+    fn default_built_in(&self) -> BuiltIn {
+        if self.model == Model::Msx2 || self.has_file(0) || self.has_file(1) {
+            BuiltIn::CBios
+        } else {
+            BuiltIn::Zerobas
+        }
+    }
+
+    fn active_built_in(&self) -> BuiltIn {
+        self.built_in.unwrap_or_else(|| self.default_built_in())
+    }
+
+    /// Load the first program of the tape once BASIC has started
+    fn prepare_autostart(&mut self) {
+        let file = self.bus().deck.tape().and_then(Cassette::first_file);
+        let has_cartridge = self.has_file(0) || self.has_file(1);
+        self.autostart = match file {
+            Some(file) if !has_cartridge => Autostart::tape(file),
+            _ => Autostart::default(),
+        };
     }
 
     emu_core::impl_instruction_tracer_methods!();
@@ -252,8 +289,10 @@ impl System for MsxSystem {
     type Error = MsxError;
 
     fn reset(&mut self) {
+        self.select_bios();
         self.cpu.reset();
         self.cpu.memory.reset();
+        self.prepare_autostart();
     }
 
     fn frame_rate_hz(&self) -> f64 {
@@ -286,7 +325,11 @@ impl System for MsxSystem {
             (Model::Msx2, false) => "YM2149",
             (Model::Msx2, true) => "YM2149, Konami SCC",
         };
-        let has_bios = self.cpu.memory.bios.has_custom_main();
+        let bios = match &self.cpu.memory.bios {
+            bios if bios.has_custom_main() => "Mounted ROM",
+            bios if bios.has_zerobas() => "zerobas",
+            _ => "C-BIOS",
+        };
         EmulationInfo::new(vec![
             C::processor("CPU", "Zilog Z80A", Interpreter),
             match self.model {
@@ -294,8 +337,8 @@ impl System for MsxSystem {
                 Model::Msx2 => C::lle("Video", "V9938"),
             },
             C::lle("Audio", audio),
-            C::lle("I/O", "8255 PPI, keyboard, joysticks"),
-            C::lle("BIOS", if has_bios { "Mounted ROM" } else { "C-BIOS" }),
+            C::lle("I/O", "8255 PPI, keyboard, joysticks, cassette"),
+            C::lle("BIOS", bios),
         ])
     }
 
@@ -303,6 +346,9 @@ impl System for MsxSystem {
         let frames = self.cpu.memory.video.frames();
         while self.cpu.memory.video.frames() == frames {
             let pc = self.cpu.pc as u32;
+            if !self.autostart.is_done() {
+                self.autostart.update(self.cpu.pc, &mut self.cpu.memory);
+            }
             let cycles = self.cpu.step();
             self.cpu.memory.advance(cycles);
 
@@ -332,13 +378,18 @@ impl System for MsxSystem {
             .restarts()
             .per_game()
         };
-        vec![
+        let mut options = vec![
             MachineOption::new("region", "Region", self.region).restarts(),
             mapper(0, "mapper", "Mapper"),
             mapper(1, "mapper2", "Mapper of the second cartridge"),
             MachineOption::new("slot2", "Second slot without a cartridge", self.second_slot)
                 .restarts(),
-        ]
+        ];
+        if self.model == Model::Msx {
+            let built_in = MachineOption::new("bios", "Built-in BIOS", self.built_in);
+            options.push(built_in.automatic_is(self.default_built_in()).restarts());
+        }
+        options
     }
 
     fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
@@ -347,7 +398,7 @@ impl System for MsxSystem {
                 let region = parse(id, value)?;
                 if region != self.region {
                     self.region = region;
-                    self.select_bios();
+                    self.reset();
                 }
             }
             "mapper" | "mapper2" => {
@@ -371,6 +422,13 @@ impl System for MsxSystem {
                     }
                 }
             }
+            "bios" if self.model == Model::Msx => {
+                let built_in = parse(id, value)?;
+                if built_in != self.built_in {
+                    self.built_in = built_in;
+                    self.reset();
+                }
+            }
             _ => return Err(OptionError::unknown_option(id)),
         }
         Ok(())
@@ -387,6 +445,7 @@ impl System for MsxSystem {
         let mut mounts = vec![
             mount(CARTRIDGES[0], "Cartridge", &cartridge),
             mount(CARTRIDGES[1], "Second cartridge", &cartridge),
+            mount(TAPE, "Cassette tape", &["cas", "wav"]),
             mount(SAVE_RAM, "Save RAM", &["sav", "srm"]),
             mount(BIOS, "BIOS and BASIC", &["rom", "bin"]),
         ];
@@ -413,15 +472,24 @@ impl System for MsxSystem {
                 let cartridge = self.battery_mut().ok_or(MsxError::NoSaveRam)?;
                 cartridge.attach_save(data);
             }
+            TAPE => {
+                // A tape can be changed while a program runs
+                let is_first = !self.bus().deck.has_tape();
+                self.bus().deck.insert(data)?;
+                let has_program = |tape: &Cassette| tape.first_file().is_some();
+                if is_first && self.bus().deck.tape().is_some_and(has_program) {
+                    self.reset();
+                }
+            }
             BIOS => {
                 check("BIOS with BASIC", MAIN_SIZE)?;
                 self.bus().bios.set_main(Some(data.to_vec()));
-                self.select_bios();
+                self.reset();
             }
             SUB_ROM if self.model == Model::Msx2 => {
                 check("sub ROM", SUB_SIZE)?;
                 self.bus().bios.set_sub(Some(data.to_vec()));
-                self.select_bios();
+                self.reset();
             }
             _ => return Err(MsxError::InvalidMountPoint),
         }
@@ -439,13 +507,14 @@ impl System for MsxSystem {
                     cartridge.detach_save();
                 }
             }
+            TAPE => self.bus().deck.eject(),
             BIOS => {
                 self.bus().bios.set_main(None);
-                self.select_bios();
+                self.reset();
             }
             SUB_ROM => {
                 self.bus().bios.set_sub(None);
-                self.select_bios();
+                self.reset();
             }
             _ => return Err(MsxError::InvalidMountPoint),
         }
@@ -455,6 +524,7 @@ impl System for MsxSystem {
     fn is_mounted(&self, mount_point_id: &str) -> bool {
         match mount_point_id {
             SAVE_RAM => self.battery().is_some_and(|c| c.is_save_attached()),
+            TAPE => self.cpu.memory.deck.has_tape(),
             BIOS => self.cpu.memory.bios.has_custom_main(),
             SUB_ROM => self.cpu.memory.bios.has_custom_sub(),
             id => {
@@ -469,17 +539,22 @@ impl System for MsxSystem {
     }
 
     fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
-        if mount_point_id != SAVE_RAM {
-            return None;
+        match mount_point_id {
+            SAVE_RAM => self.battery()?.unsaved().map(Cow::Borrowed),
+            TAPE => self.cpu.memory.deck.modified().map(Cow::Borrowed),
+            _ => None,
         }
-        self.battery()?.unsaved().map(Cow::Borrowed)
     }
 
     fn mark_media_saved(&mut self, mount_point_id: &str) {
-        if mount_point_id == SAVE_RAM {
-            if let Some(cartridge) = self.battery_mut() {
-                cartridge.mark_saved();
+        match mount_point_id {
+            SAVE_RAM => {
+                if let Some(cartridge) = self.battery_mut() {
+                    cartridge.mark_saved();
+                }
             }
+            TAPE => self.bus().deck.mark_saved(),
+            _ => {}
         }
     }
 
@@ -492,6 +567,7 @@ impl System for MsxSystem {
             "system": self.model.id(),
             "version": 1,
             "region": self.region.value(),
+            "bios": self.active_built_in().value(),
             "cpu": self.cpu.save_state(),
             "bus": self.cpu.memory.state(),
         })
@@ -504,12 +580,25 @@ impl System for MsxSystem {
             ));
         }
         let region = state["region"].as_str().and_then(Region::from_value);
-        if let Some(region) = region.filter(|region| *region != self.region) {
+        let region = region.unwrap_or(self.region);
+        let built_in = state["bios"].as_str().and_then(BuiltIn::from_value);
+        let built_in = built_in.unwrap_or_else(|| self.active_built_in());
+        if (region, built_in) != (self.region, self.active_built_in()) {
+            let before = (self.region, self.built_in, self.save_state());
             self.region = region;
-            self.select_bios();
+            self.built_in = Some(built_in);
+            self.reset();
+            if let Err(error) = self.cpu.memory.set_state(&state["bus"]) {
+                (self.region, self.built_in) = (before.0, before.1);
+                self.reset();
+                self.load_state(&before.2)?;
+                return Err(error);
+            }
+        } else {
+            self.cpu.memory.set_state(&state["bus"])?;
         }
-        self.cpu.memory.set_state(&state["bus"])?;
         self.cpu.load_state(&state["cpu"]);
+        self.autostart = Autostart::default();
         Ok(())
     }
 
@@ -588,6 +677,11 @@ mod tests {
             let new = || {
                 let mut system = system(model);
                 system.mount("Cartridge", &busy_rom()).unwrap();
+                // The first start writes the settings into the RAM of the clock
+                for _ in 0..100 {
+                    system.step_frame().unwrap();
+                }
+                system.reset();
                 system
             };
             check_reset(new, 100, 10, step).unwrap();
@@ -622,6 +716,80 @@ mod tests {
             bus.write(0x8000, value);
         })
         .unwrap();
+    }
+
+    /// Press a key for some frames and release it
+    fn press(system: &mut MsxSystem, usages: &[u32]) {
+        for pressed in [true, false] {
+            for &usage in usages {
+                system.key_event(usage, pressed);
+            }
+            run(system, 4);
+        }
+    }
+
+    fn run(system: &mut MsxSystem, frames: usize) {
+        for _ in 0..frames {
+            system.step_frame().unwrap();
+            system.get_audio_samples(735);
+        }
+    }
+
+    /// Type digits, letters, and the characters of BASIC used here
+    fn type_text(system: &mut MsxSystem, text: &str) {
+        for key in text.chars() {
+            match key {
+                'A'..='Z' => press(system, &[4 + key as u32 - 'A' as u32]),
+                '1'..='9' => press(system, &[30 + key as u32 - '1' as u32]),
+                '0' => press(system, &[39]),
+                ' ' => press(system, &[44]),
+                '"' => press(system, &[225, 52]),
+                '\n' => press(system, &[40]),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    /// The text on the screen in SCREEN 0 or 1, without line ends
+    fn screen(system: &MsxSystem) -> String {
+        let (vram, _, registers) = system.video_memory();
+        let start = registers[2] as usize * 0x400;
+        let codes = vram[start..start + 960].iter();
+        codes.map(|&c| c as char).collect()
+    }
+
+    /// Save a program on a tape with BASIC, and load it by itself in another machine
+    #[test]
+    fn basic_program_on_a_tape() {
+        for blank in [&b""[..], &emu_core::cassette::cas::SIGNATURE] {
+            let mut msx = system(Model::Msx);
+            msx.mount("Tape", blank).unwrap();
+            run(&mut msx, 400);
+            type_text(&mut msx, "10 PRINT 12345678 9\n");
+            type_text(&mut msx, "CSAVE \"A\"\n");
+            let mut frames = 0;
+            while msx.modified_media("Tape").is_none() && frames < 3000 {
+                run(&mut msx, 10);
+                frames += 10;
+            }
+            run(&mut msx, 1000);
+            let tape = msx.modified_media("Tape").unwrap().into_owned();
+            msx.mark_media_saved("Tape");
+            assert!(msx.modified_media("Tape").is_none());
+
+            let mut other = system(Model::Msx);
+            other.mount("Tape", &tape).unwrap();
+            run(&mut other, 3000);
+            if blank.is_empty() {
+                // Only a CAS file tells what is on it
+                type_text(&mut other, "CLOAD\n");
+                run(&mut other, 2000);
+                type_text(&mut other, "RUN\n");
+                run(&mut other, 100);
+            }
+            let text = screen(&other);
+            assert!(text.contains("123456789"), "{text}");
+        }
     }
 
     /// See `test_roms/msx`: color bars, a white sprite in front, and a tone
@@ -685,7 +853,7 @@ mod tests {
         assert!(msx.mount("BIOS", &[0; 0x4000]).is_err());
         assert!(msx.mount("SubROM", &[0; 0x4000]).is_err());
         assert!(msx.mount("SaveRam", &[]).is_err());
-        assert!(msx.mount("Tape", &[]).is_err());
+        assert!(msx.mount("Tape", b"?").is_err());
         assert!(!msx.is_mounted("BIOS"));
         msx.mount("BIOS", &[0; 0x8000]).unwrap();
         assert!(msx.is_mounted("BIOS"));

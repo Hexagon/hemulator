@@ -99,10 +99,16 @@ fn load_game(
     let game_point = if is_bios {
         bios_point
     } else {
+        // A cartridge slot, unless the file is for another one, such as a tape
+        let extension = path.extension().unwrap_or_default().to_string_lossy();
+        let takes_file = |p: &emu_core::MountPointInfo| {
+            let mut extensions = p.extensions.iter();
+            extensions.any(|e| e.eq_ignore_ascii_case(&extension))
+        };
         let games = points
             .iter()
             .filter(|p| project::game_mount(&p.id).is_some());
-        games.min_by_key(|p| project::game_mount(&p.id))
+        games.min_by_key(|p| (!takes_file(p), project::game_mount(&p.id)))
     };
     let game_point = game_point.ok_or("this system takes no games")?;
 
@@ -534,6 +540,17 @@ mod tests {
             });
             assert!(file_of(&loaded.unwrap(), "BIOS").unwrap().ends_with(used));
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_kind_of_file_selects_the_mount() {
+        let dir = test_dir("loader-tape");
+        let path = dir.join("a.CAS");
+        fs::write(&path, emu_core::cassette::cas::SIGNATURE).unwrap();
+        let loaded = open(request(&path)).unwrap();
+        assert_eq!(loaded.sys.system_type(), SystemType::MSX);
+        assert!(file_of(&loaded, "Tape").is_some());
         fs::remove_dir_all(dir).unwrap();
     }
 
