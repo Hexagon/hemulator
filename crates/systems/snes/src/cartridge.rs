@@ -29,6 +29,7 @@ pub struct Cartridge {
     ram: Vec<u8>,
     /// A battery keeps the RAM
     has_battery: bool,
+    pal: bool,
     /// Header offset (512 bytes if SMC header present)
     header_offset: usize,
     /// Mapping mode (LoROM or HiROM)
@@ -128,6 +129,11 @@ impl Cartridge {
             0
         };
 
+        // Destination: Europe, most of Asia and Australia have PAL
+        let pal = rom_data
+            .get(header_base + 0x19)
+            .is_some_and(|country| matches!(country, 0x02..=0x0C | 0x11));
+
         // ROM type: the low digit tells what is on the board besides the ROM
         let has_battery = rom_data
             .get(header_base + 0x16)
@@ -148,6 +154,7 @@ impl Cartridge {
             rom: rom_data.to_vec(),
             ram: vec![0; sram_size],
             has_battery,
+            pal,
             header_offset,
             mapping_mode,
             chip_type,
@@ -163,6 +170,11 @@ impl Cartridge {
         if let Some(saved) = saved {
             self.with_save_ram_mut(|ram| ram.copy_from_slice(&saved));
         }
+    }
+
+    /// Whether the cartridge is made for consoles with PAL (50 Hz)
+    pub fn is_pal(&self) -> bool {
+        self.pal
     }
 
     /// Work with the RAM that the battery keeps. `None` without such RAM.
