@@ -30,7 +30,7 @@ If a game does not run as it should, please [report it](https://github.com/Hexag
 | **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart, save states; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
 | **C64** | ✅ Functional | Cycle-accurate CPU, VIC-II, SID (6581/8580) and CIAs; 1541 disk drive (D64, G64), tapes (TAP, WAV), cartridges incl. freezers and EasyFlash, REU, GeoRAM, keyboard, joysticks, paddles, 1351 mouse, five PAL/NTSC models, save states | C64 ROMs required; second drive, some cartridge types | Playing C64 software |
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves), save states | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
-| **MSX / MSX2** | ✅ Functional | Z80A, TMS9918A or V9938, AY-3-8910, Konami SCC and Sound Cartridge, 19 cartridge mappers, save RAM on disk, two cartridge slots, 512 KB RAM and clock in the MSX2, keyboard, 2 joysticks, three regions, save states; no BIOS needed | Tape, disk drive, MSX-MUSIC, mouse, printer; BASIC needs a real BIOS | Playing MSX cartridges and homebrew |
+| **MSX / MSX2** | ✅ Functional | Z80A, TMS9918A or V9938, AY-3-8910, Konami SCC and Sound Cartridge, 19 cartridge mappers, save RAM on disk, two cartridge slots, 512 KB RAM and clock in the MSX2, keyboard, 2 joysticks, tapes (CAS, WAV), BASIC on the MSX, three regions, save states; no BIOS needed | Disk drive, MSX-MUSIC, mouse, printer; BASIC on the MSX2 needs a real BIOS | Playing MSX cartridges, tapes and homebrew |
 | **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG on one master clock; pads with 3 and 6 buttons, save RAM on disk, bank switching, NTSC and PAL, save states | EEPROM saves, multitap, light guns, Master System mode, Mega-CD and 32X | Playing Mega Drive games and demos |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips | Playing most games with audio |
 | **N64** | ✅ Functional | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), cartridge and Controller Pak saves on disk, save states; CPU/RSP JIT; n64-systemtest 3721/3721 | Full speed in heavy scenes on slower computers, VI filters, Rumble/Transfer Pak | Playing N64 games on a fast computer |
@@ -51,7 +51,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **Game & Watch** | Interpreter | SM500, SM5A, SM510, SM511 or SM512 with divider, buzzer or melody generator; LCD segments | – |
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
 | **SG-1000 / SC-3000** | Interpreter | Z80, TMS9918A, SN76489AN, 8255 PPI (SC-3000) | – |
-| **MSX / MSX2** | Interpreter | Z80A, TMS9918A or V9938 (with its commands), AY-3-8910 or YM2149, 8255 PPI, RP5C01 clock, cartridge mappers, Konami SCC; built-in C-BIOS or a real BIOS | – |
+| **MSX / MSX2** | Interpreter | Z80A, TMS9918A or V9938 (with its commands), AY-3-8910 or YM2149, 8255 PPI, RP5C01 clock, cartridge mappers, Konami SCC, cassette; built-in C-BIOS and zerobas or a real BIOS | – |
 | **Atari 2600** | Interpreter | 6507, TIA, RIOT (cycle-accurate), cartridge hardware incl. DPC and the ARM7TDMI of DPC+/CDF | HLE Supercharger BIOS (loads are instant) and DPC+/CDF driver |
 | **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
 | **Atari 7800** | Interpreter | 6502C, MARIA, TIA sound, RIOT, POKEY on cartridges, real BIOS (optional) | Without a BIOS, cartridges start at once |
@@ -459,9 +459,14 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 **Status**: ✅ Functional  
 **Coverage**: A computer of each of the first two MSX generations. The MSX has a TMS9918A, an AY-3-8910 and 64 KB RAM; the MSX2 a V9938 with 128 KB video RAM, 512 KB RAM and a clock.
 
-**ROM Format**: `.rom`, `.bin`, `.mx1` and `.mx2`. Cartridges start an MSX2, which runs those for both generations, except `.mx1` files, which start an MSX. You can also pick the machine with **File > New Project** and mount a cartridge in it, or start with `--system msx` or `--system msx2`.
+**ROM Format**: `.rom`, `.bin`, `.mx1` and `.mx2`. Cartridges start an MSX2, which runs those for both generations, except `.mx1` files, which start an MSX. So do tapes in `.cas` files. You can also pick the machine with **File > New Project** and mount a cartridge in it, or start with `--system msx` or `--system msx2`.
 
-**BIOS**: none is needed, the free [C-BIOS](https://cbios.sourceforge.net/) is built in. It runs cartridges but has no BASIC. For BASIC, and the few cartridges that use it, mount the 32 KB BIOS of a real machine under **Mount Points > BIOS and BASIC**, and for an MSX2 also its 16 KB sub ROM.
+**BIOS**: none is needed. The free [C-BIOS](https://cbios.github.io/) is built in and runs cartridges. Without a cartridge the MSX starts [zerobas](https://github.com/andete/zerobas), a free BASIC that is young, so not all programs run in it. Its prompt is `ZB` instead of `Ok`. Choose between them under **View → Machine → Built-in BIOS**. For BASIC on the MSX2, for cartridges written in BASIC, and for programs that zerobas does not run, mount the 32 KB BIOS of a real machine under **Mount Points > BIOS and BASIC**, and for an MSX2 also its 16 KB sub ROM.
+
+**Tape**: open a `.cas` file, and its first program is loaded and started by itself, at the speed of a real tape. Or mount a `.cas` or `.wav` file under **Mount Points > Cassette tape**, or create a blank tape with **New...**. The tape runs while a program loads or saves, so there are no buttons to press.
+
+- In BASIC: `CSAVE "NAME"` and `CLOAD`, `RUN"CAS:"` for programs saved as text, and `BLOAD"CAS:",R` for machine code. The tape starts over at its end, so a program is found wherever the tape is.
+- What you save is added to the end of the file.
 
 **Cartridges**: up to 4 MB. The mapper is found from the contents. If a game does not start, choose another one under **View → Machine → Mapper**: No mapper, Konami, Konami SCC, ASCII 8 KB and 16 KB (also with save RAM), Game Master 2, R-Type and others. For a game that saves to its cartridge, choose the mapper with save RAM; the saves are then kept on disk.
 
@@ -484,7 +489,7 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 | Dead key | The key between left Shift and Z |
 
 **Known Limitations**:
-- No tape, disk drive, MSX-MUSIC, mouse or printer yet
+- No disk drive, MSX-MUSIC, mouse or printer yet
 - The settings in the clock chip of the MSX2 are lost when the emulator closes
 - No MSX2+ or turbo R
 

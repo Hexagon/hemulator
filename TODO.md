@@ -141,7 +141,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## MSX / MSX2
 
 ### High
-- [ ] **Tape and disk**: the tape input reads silence, and there is no floppy controller (WD2793) or disk ROM slot. Share the recorder of the C64 and SC-3000 and the floppy formats of the PC through `emu_core`. — `crates/systems/msx/src/bus.rs`
+- [ ] **Disk**: there is no floppy controller (WD2793) or disk ROM slot. Share the floppy formats of the PC through `emu_core`. — `crates/systems/msx/src/bus.rs`
 - [ ] **MSX-MUSIC**: the YM2413 (FM-PAC) is not emulated. — `crates/core/src/apu`
 
 ### Medium

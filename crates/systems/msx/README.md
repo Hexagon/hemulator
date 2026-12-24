@@ -17,14 +17,17 @@ standard asks for, with the most common sizes of memory.
 | RP5C01 clock (`emu_core::rtc_rp5c01`), MSX2 | Complete; its memory is not kept on disk |
 | Joysticks | Two with two triggers |
 | Cartridges | Two slots, 19 mappers, battery RAM on disk, Sound Cartridge |
-| BIOS | [C-BIOS](assets/README.md) built in, or a real one |
+| Cassette | Loads and saves WAV and CAS files (`emu_core::cassette`), starts the first program of a CAS file by itself |
+| BIOS | [C-BIOS and zerobas](assets/README.md) built in, or a real one |
 | Save states | Complete |
-| Cassette, disk, MSX-MUSIC (YM2413), mouse, printer | Not implemented |
+| Disk, MSX-MUSIC (YM2413), mouse, printer | Not implemented |
 
 ### Known limitations
 
 - Cartridges with a battery are not recognized: choose the mapper with save RAM
-- BASIC needs the BIOS of a real machine, since C-BIOS has none
+- The MSX2 needs the BIOS of a real machine for BASIC. The BASIC that is built into the MSX,
+  zerobas, is young: some programs need a real one
+- The tape is not heard
 - The V9938 draws a line at a time, so changes in the middle of a line show from the next one
 - The light pen, mouse and digitizer inputs of the V9938 are not connected
 
@@ -50,7 +53,8 @@ $B4-$B5  MSX2: clock
 $FC-$FF  MSX2: bank of the RAM in each page
 ```
 
-The secondary slot register of slot 3 is at $FFFF on the MSX2.
+The secondary slot register of slot 3 is at $FFFF on the MSX2, and on the MSX with zerobas. Slot 3
+of that one has the RAM in 3-0 and the second ROM of zerobas in 3-2.
 
 ## Cartridges
 
@@ -70,17 +74,29 @@ apart. The others, such as those with a battery, have to be chosen; there is no 
 | `Synthesizer` | None | D/A converter |
 | `SoundCartridge` | 128 KB RAM | SCC-I |
 
+## Cassette
+
+The motor line of the PPI moves the tape, and what the program writes while it runs is added to
+the end of it, so there are no buttons. The tape starts over at its end, and a reset rewinds it.
+
+CAS files hold the bytes and not the signal. They are played at 2400 baud, and recordings in them
+are decoded. When the first file on the tape is one that BASIC can load, `src/autostart.rs` types
+`CLOAD` and `RUN`, `BLOAD"CAS:",R` or `RUN"CAS:"`.
+
 ## Testing
 
-`cargo test -p emu_msx` runs the unit tests and the test ROM in `test_roms/msx` on both machines.
+`cargo test -p emu_msx` runs the unit tests, the test ROM in `test_roms/msx` on both machines, and saves
+a BASIC program on a tape to load it in another machine.
 
-Checked by hand against openMSX 19.1 with C-BIOS 0.29a in both:
+Checked by hand against openMSX 19.1 with the same C-BIOS in both (0.29a, the cartridges also with
+0.36):
 
 - 120 random V9938 screens (all modes, sprites and commands): the same picture and video RAM
 - The time that commands and interrupts take: within 0.5 %. Where the V9938 measurements that
   openMSX published after 19.1 differ, this emulator follows those
 - 105 homebrew ROMs with all common mappers: the same picture, but for random numbers and
   animation phase
+- Tapes: a CAS file saved here loads there
 - Sound of the PSG and SCC: the same notes, levels and spectrum
 
 Known differences: the phase of the even/odd field flag, S#8 and S#9 after commands other than
@@ -94,4 +110,5 @@ SRCH, and the low bits of S#0 while no fifth sprite is found.
 - *V9938 MSX-VIDEO Technical Data Book*, ASCII/Yamaha 1985
 - *MSX2 Technical Handbook*, ASCII 1987
 - [TMS9918A data manual](http://www.vdp-tester.com/TMS9918A_and_TMS9928A_Data_Manual.pdf)
-- [C-BIOS](https://cbios.sourceforge.net/)
+- [C-BIOS](https://cbios.github.io/) and [zerobas](https://github.com/andete/zerobas)
+- *MSX Technical Data Book*, ASCII 1984: the signal on the tape

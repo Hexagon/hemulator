@@ -14,6 +14,7 @@
 //! The chips are components of [`emu_core`]. What is here is how they are
 //! connected ([`bus`]), and the cartridges ([`cartridge`]).
 
+mod autostart;
 mod bios;
 mod bus;
 mod cartridge;
