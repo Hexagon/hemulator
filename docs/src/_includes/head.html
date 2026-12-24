@@ -1,20 +1,30 @@
 <script async src="https://track.webpulseanalytics.com/client/695db00283523eb1ec932da6" type="module"></script>
 
 {% if url == "/" %}
+{#- ombryt leaves out its own JSON-LD on a page that has some, so the WebSite it would write is here too. #}
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
-  "@type": "SoftwareApplication",
-  "name": "Hemulator",
-  "description": {{ description | tojson }},
-  "url": "https://hemulator.56k.guru/",
-  "image": "https://hemulator.56k.guru/img/icon.png",
-  "applicationCategory": "GameApplication",
-  "operatingSystem": "Windows, Linux",
-  "downloadUrl": "https://github.com/Hexagon/hemulator/releases",
-  "license": "https://github.com/Hexagon/hemulator/blob/main/LICENSE",
-  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "name": {{ site.title | tojson }},
+      "description": {{ description | tojson }},
+      "url": "{{ site.url }}/"
+    },
+    {
+      "@type": "SoftwareApplication",
+      "name": {{ site.title | tojson }},
+      "description": {{ description | tojson }},
+      "url": "{{ site.url }}/",
+      "image": "{{ site.url }}{{ favicon }}",
+      "applicationCategory": "GameApplication",
+      "operatingSystem": "Windows, Linux",
+      "downloadUrl": "https://github.com/Hexagon/hemulator/releases",
+      "license": "https://github.com/Hexagon/hemulator/blob/main/LICENSE",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+    }
+  ]
 }
 </script>
 {% endif %}
-

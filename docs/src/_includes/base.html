@@ -1,3 +1,0 @@
-{% extends "theme/base.html" %}
-{#- The home page's seo_title has the name in it already. -#}
-{% block title %}{{ seo_title or title }}{% if url != "/" %} | {{ site.title }}{% endif %}{% endblock %}

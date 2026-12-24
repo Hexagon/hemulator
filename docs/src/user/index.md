@@ -1,6 +1,6 @@
 ---
 title: "User Manual"
-seo_title: "User Manual"
+seo_title: "Hemulator User Manual"
 description: "How to install and use Hemulator: loading games, controls and gamepads, save states, disk images and the status of each emulated system."
 has_children: true
 nav_order: 3

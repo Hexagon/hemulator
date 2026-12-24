@@ -1,6 +1,6 @@
 ---
 title: "Save States"
-seo_title: "Save States and Game Saves"
+seo_title: "Save States and Game Saves in Hemulator"
 description: "How to save and load states in Hemulator, which systems support it, and where the files are stored."
 parent: "User Manual"
 nav_order: 4
