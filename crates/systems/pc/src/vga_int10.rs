@@ -1,7 +1,6 @@
-//! INT 10h video services for the VGA chip
+//! INT 10h video services for the VGA chip and the CGA
 //!
-//! When the machine has a VGA ([`crate::bus::PcBus::vga_active`]), INT 10h is
-//! served here: mode sets program the chip through [`crate::vga_bios`], text
+//! Mode sets program the chip through [`crate::vga_bios`] or [`crate::cga_bios`], text
 //! output honours the current mode's columns, rows, page and character
 //! height, and graphics modes draw characters and pixels into the planes.
 //! The BIOS data area is kept up to date the way a VGA BIOS does.
@@ -11,9 +10,11 @@
 //! - Ralf Brown's Interrupt List, INT 10h and BIOS data area 40:49-40:89
 
 use crate::bios_io::IoOp;
+use crate::cga_bios;
 use crate::cpu::PcCpu;
 use crate::font;
 use crate::vga_bios::{self, ModeInfo};
+use emu_core::vga::Model;
 
 const BDA_MODE: u32 = 0x449;
 const BDA_COLS: u32 = 0x44A;
@@ -36,6 +37,15 @@ pub const FONT_8X16_OFFSET: u16 = 0xA000;
 pub const FONT_8X14_OFFSET: u16 = 0xB000;
 pub const FONT_8X8_OFFSET: u16 = 0xC000;
 
+/// Lines of a character in the font with that height
+fn rom_glyph(ch: u8, height: u32) -> &'static [u8] {
+    match height {
+        14 => font::get_font_8x14(ch),
+        16 => font::get_font_8x16(ch),
+        _ => font::get_font_8x8(ch),
+    }
+}
+
 impl PcCpu {
     /// Record a port access for a possible CPU replay (see
     /// [`crate::bios_io`]); a no-op unless a V86 call is being recorded
@@ -47,6 +57,10 @@ impl PcCpu {
 
     /// Write CRTC register `i` (index/data word at 3x4h)
     fn vga_set_crtc(&mut self, i: u8, v: u8) {
+        if self.cpu.memory.cga_active() {
+            self.cpu.memory.cga.set_crtc(i, v);
+            return;
+        }
         self.cpu.memory.vga.set_crtc(i as usize, v);
         let port = self.cpu.memory.vga.io_base() + 4;
         self.vga_log(IoOp::Out16(port, (v as u16) << 8 | i as u16));
@@ -126,13 +140,26 @@ impl PcCpu {
         self.mem_write(addr + 1, (v >> 8) as u8);
     }
 
+    fn is_ega(&self) -> bool {
+        self.cpu.memory.vga.model() == Model::Ega && !self.cpu.memory.cga_active()
+    }
+
     /// Information about the current BIOS mode
     fn vga_mode(&self) -> ModeInfo {
         let mode = self.mem_read(BDA_MODE) & 0x7F;
-        vga_bios::mode_info(mode).unwrap_or_else(|| vga_bios::mode_info(3).unwrap())
+        if self.cpu.memory.cga_active() {
+            return cga_bios::mode_info(mode).unwrap_or_else(|| cga_bios::mode_info(3).unwrap());
+        }
+        let model = self.cpu.memory.vga.model();
+        vga_bios::mode_info_for(model, mode)
+            .unwrap_or_else(|| vga_bios::mode_info_for(model, 3).unwrap())
     }
 
     fn text_rows(&self) -> u32 {
+        // The BIOS data area has the number of rows from the EGA on
+        if self.cpu.memory.cga_active() {
+            return 25;
+        }
         self.mem_read(BDA_ROWS) as u32 + 1
     }
 
@@ -141,6 +168,9 @@ impl PcCpu {
     }
 
     fn char_height(&self) -> u32 {
+        if self.cpu.memory.cga_active() {
+            return 8;
+        }
         (self.mem_read(BDA_CHAR_HEIGHT) as u32).max(1)
     }
 
@@ -164,10 +194,17 @@ impl PcCpu {
             + (row * self.text_cols() + col) * 2
     }
 
-    /// Handle INT 10h function `ah` for the VGA. Returns false when the
-    /// function is not a video BIOS function handled here.
+    /// Handle INT 10h function `ah`. Returns false when the function is not a
+    /// video BIOS function handled here.
     pub(crate) fn vga_int10h(&mut self) -> bool {
         match self.ah() {
+            // Functions of the EGA and VGA BIOS. Without one, the registers stay as
+            // they are, which is how programs see that there is none.
+            0x10..=0x12 | 0x1A..=0x1C if self.cpu.memory.cga_active() => {}
+            // Added with the VGA
+            0x10 if self.is_ega() && self.al() > 0x03 => {}
+            0x11 if self.is_ega() && matches!(self.al(), 0x04 | 0x14 | 0x24) => {}
+            0x1A..=0x1C if self.is_ega() => {}
             0x00 => self.vga_set_mode(self.al()),
             0x01 => self.vga_set_cursor_shape(),
             0x02 => {
@@ -202,8 +239,8 @@ impl PcCpu {
                     let at = self.mem_read(a + 1);
                     self.cpu.ax = (at as u32) << 8 | ch as u32;
                 } else {
-                    // TODO: match the glyph against the font in graphics modes
-                    self.cpu.ax &= 0xFF00;
+                    let ch = self.graphics_char(page, col, row);
+                    self.set_al(ch);
                 }
             }
             0x09 | 0x0A => {
@@ -267,10 +304,64 @@ impl PcCpu {
         true
     }
 
+    /// INT 10h AH=00h on a CGA. A mode that it does not have changes nothing.
+    fn cga_set_mode(&mut self, mode: u8, clear: bool) {
+        let Some(info) = cga_bios::set_mode(&mut self.cpu.memory.cga, mode, clear) else {
+            return;
+        };
+        self.mem_write(BDA_MODE, mode);
+        self.set_bda_word(BDA_COLS, info.cols as u16);
+        self.set_bda_word(BDA_PAGE_SIZE, info.page_size);
+        self.set_bda_word(BDA_PAGE_START, 0);
+        for i in 0..16 {
+            self.mem_write(BDA_CURSOR_POS + i, 0);
+        }
+        self.set_bda_word(BDA_CURSOR_SHAPE, 0x0607);
+        self.mem_write(BDA_ACTIVE_PAGE, 0);
+        self.set_bda_word(BDA_CRTC_PORT, 0x3D4);
+        let registers = cga_bios::registers(mode);
+        let (control, color) = registers.map_or((0x29, 0x30), |r| (r.mode_control, r.color_select));
+        self.mem_write(BDA_MODE_CONTROL, control);
+        self.mem_write(BDA_PALETTE, color);
+    }
+
+    /// Lines of a character in the graphics modes. The BIOS of a CGA machine has the
+    /// first 128; INT 1Fh points at the others (DOS sets it with GRAFTABL).
+    fn graphics_glyph(&self, ch: u8, height: u32) -> Vec<u8> {
+        if ch < 0x80 || !self.cpu.memory.cga_active() {
+            return rom_glyph(ch, height).to_vec();
+        }
+        let table = (self.bda_word(0x1F * 4 + 2) as u32) << 4;
+        let offset = self.bda_word(0x1F * 4).wrapping_add((ch as u16 - 0x80) * 8);
+        (0..8)
+            .map(|line| self.mem_read(table + offset.wrapping_add(line) as u32))
+            .collect()
+    }
+
+    /// The character whose pixels are in a text cell of a graphics mode, or 0
+    fn graphics_char(&self, page: u8, col: u32, row: u32) -> u8 {
+        let height = self.char_height();
+        let lines: Vec<u8> = (0..height)
+            .map(|dy| {
+                (0..8).fold(0, |bits, dx| {
+                    let pixel = self.vga_read_pixel(page, col * 8 + dx, row * height + dy);
+                    bits << 1 | u8::from(pixel != 0)
+                })
+            })
+            .collect();
+        (0..=255)
+            .find(|&ch| self.graphics_glyph(ch, height) == lines)
+            .unwrap_or(0)
+    }
+
     /// INT 10h AH=00h (AL = mode, bit 7 = keep display memory)
     pub(crate) fn vga_set_mode(&mut self, requested: u8) {
         let mode = requested & 0x7F;
         let clear = requested & 0x80 == 0;
+        if self.cpu.memory.cga_active() {
+            self.cga_set_mode(mode, clear);
+            return;
+        }
         let info = if self.vga_port_log.is_some() {
             // Recorded for the CPU: registers now (later steps read them),
             // display memory only through the recorded accesses
@@ -324,7 +415,7 @@ impl PcCpu {
         let control = 0x60 | if clear { 0 } else { 0x80 };
         self.mem_write(BDA_VIDEO_CONTROL, control);
         self.mem_write(BDA_SWITCHES, 0xF9);
-        self.mem_write(BDA_VGA_FLAGS, 0x51);
+        self.mem_write(BDA_VGA_FLAGS, if self.is_ega() { 0 } else { 0x51 });
         // Point INT 43h at the graphics font for this mode
         let font = match info.char_height {
             14 => FONT_8X14_OFFSET,
@@ -396,7 +487,10 @@ impl PcCpu {
         // Only touch the CRTC when the location changes (a BIOS call that
         // moves no cursor performs no port I/O)
         let vga = &self.cpu.memory.vga;
-        if vga.crtc(0x0E) != (loc >> 8) as u8 || vga.crtc(0x0F) != loc as u8 {
+        if self.cpu.memory.cga_active()
+            || vga.crtc(0x0E) != (loc >> 8) as u8
+            || vga.crtc(0x0F) != loc as u8
+        {
             self.vga_set_crtc(0x0E, (loc >> 8) as u8);
             self.vga_set_crtc(0x0F, loc as u8);
         }
@@ -416,11 +510,7 @@ impl PcCpu {
         }
         let color = attr.unwrap_or(0x0F);
         let h = self.char_height();
-        let glyph: Vec<u8> = match h {
-            14 => font::get_font_8x14(ch).to_vec(),
-            16 => font::get_font_8x16(ch).to_vec(),
-            _ => font::get_font_8x8(ch).to_vec(),
-        };
+        let glyph = self.graphics_glyph(ch, h);
         let xor = color & 0x80 != 0 && info.bpp < 8;
         let fg = if info.bpp < 8 { color & 0x7F } else { color };
         for (dy, bits) in glyph.iter().enumerate() {
@@ -439,7 +529,7 @@ impl PcCpu {
         }
     }
 
-    fn vga_teletype(&mut self, ch: u8, color: u8) {
+    pub(crate) fn vga_teletype(&mut self, ch: u8, color: u8) {
         let page = self.mem_read(BDA_ACTIVE_PAGE);
         let (mut col, mut row) = self.cursor(page);
         let (cols, rows) = (self.text_cols(), self.text_rows());
@@ -562,6 +652,19 @@ impl PcCpu {
         let Some((addr, ppb)) = self.vga_pixel_location(page, x, y) else {
             return;
         };
+        if self.cpu.memory.cga_active() {
+            let shift = (ppb - 1 - x % ppb) * info.bpp as u32;
+            let mask = ((1u8 << info.bpp) - 1) << shift;
+            let value = color << shift & mask;
+            let old = self.cpu.memory.cga.mem_read(addr);
+            let new = if color & 0x80 != 0 {
+                old ^ value
+            } else {
+                old & !mask | value
+            };
+            self.mem_write(0xB8000 + addr, new);
+            return;
+        }
         let vga = &mut self.cpu.memory.vga;
         match info.mode {
             0x13 => {
@@ -607,6 +710,10 @@ impl PcCpu {
         let Some((addr, ppb)) = self.vga_pixel_location(page, x, y) else {
             return 0;
         };
+        if self.cpu.memory.cga_active() {
+            let shift = (ppb - 1 - x % ppb) * info.bpp as u32;
+            return self.cpu.memory.cga.mem_read(addr) >> shift & ((1 << info.bpp) - 1);
+        }
         let vga = &self.cpu.memory.vga;
         match info.mode {
             0x13 => vga.plane((addr & 3) as usize)[(addr & !3) as usize & 0xFFFF],
@@ -630,6 +737,10 @@ impl PcCpu {
 
     /// CGA palette (INT 10h AH=0Bh) mapped onto the attribute controller
     fn vga_apply_cga_palette(&mut self, pal: u8) {
+        if self.cpu.memory.cga_active() {
+            self.cpu.memory.cga.io_write(0x3D9, pal);
+            return;
+        }
         let mode = self.mem_read(BDA_MODE);
         let ega = |c: u8| (c & 7) | ((c & 8) << 1);
         if matches!(mode, 0x04 | 0x05) {
@@ -783,8 +894,8 @@ impl PcCpu {
         self.vga_set_crtc(9, (max_scan & 0xE0) | (h - 1));
         self.vga_set_crtc(0x0A, h.saturating_sub(3));
         self.vga_set_crtc(0x0B, h.saturating_sub(2));
-        // 400 displayed lines in the VGA text modes
-        let rows = (400 / h as u32) as u8;
+        let lines = if self.is_ega() { 350 } else { 400 };
+        let rows = (lines / h as u32) as u8;
         let cols = self.text_cols();
         self.mem_write(BDA_ROWS, rows - 1);
         self.set_bda_word(BDA_CHAR_HEIGHT, h as u16);
@@ -901,7 +1012,7 @@ impl PcCpu {
                 self.cpu.bx = 0x0003;
                 self.cpu.cx = 0x0009;
             }
-            0x30..=0x36 => self.set_al(0x12),
+            0x30..=0x36 if !self.is_ega() => self.set_al(0x12),
             _ => {}
         }
     }
@@ -942,5 +1053,194 @@ impl PcCpu {
         if mode & 0x01 == 0 {
             self.set_cursor(page, saved.0, saved.1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bus::{PcBus, VideoAdapterType};
+
+    /// A machine with the BIOS and the adapter in a video mode
+    fn machine(adapter: VideoAdapterType, mode: u8) -> PcCpu {
+        let mut bus = PcBus::new();
+        bus.set_video_adapter_type(adapter);
+        let model = emu_core::cpu_8086::CpuModel::Intel80286;
+        bus.load_bios(&crate::bios::generate_minimal_bios(model));
+        let mut cpu = PcCpu::with_model(bus, model);
+        cpu.set_interrupt_vector(0x1F, 0xF000, FONT_8X8_OFFSET + 0x400);
+        call(&mut cpu, mode as u32, 0, 0, 0);
+        cpu
+    }
+
+    fn call(cpu: &mut PcCpu, ax: u32, bx: u32, cx: u32, dx: u32) {
+        (cpu.cpu.ax, cpu.cpu.bx) = (ax, bx);
+        (cpu.cpu.cx, cpu.cpu.dx) = (cx, dx);
+        assert!(cpu.vga_int10h());
+    }
+
+    fn picture(cpu: &mut PcCpu) -> (usize, usize, Vec<u32>) {
+        let mut pixels = Vec::new();
+        // The cursor is off in some frames
+        for _ in 0..9 {
+            cpu.cpu.memory.advance_video(16_700_000);
+        }
+        let (width, height) = cpu.cpu.memory.render(&mut pixels);
+        (width, height, pixels)
+    }
+
+    #[test]
+    fn modes_have_their_sizes() {
+        use VideoAdapterType::*;
+        for (adapter, mode, size) in [
+            (Cga, 0x03, (640, 200)),
+            (Cga, 0x04, (640, 200)),
+            (Ega, 0x01, (320, 350)),
+            (Ega, 0x03, (640, 350)),
+            (Ega, 0x04, (320, 200)),
+            (Ega, 0x06, (640, 200)),
+            (Ega, 0x0D, (320, 200)),
+            (Ega, 0x0E, (640, 200)),
+            (Ega, 0x10, (640, 350)),
+            (Vga, 0x03, (720, 400)),
+            (Vga, 0x13, (320, 200)),
+        ] {
+            let cpu = machine(adapter, mode);
+            assert_eq!(cpu.cpu.memory.resolution(), size, "{adapter:?} {mode:02X}");
+            assert_eq!(cpu.mem_read(BDA_MODE), mode);
+        }
+    }
+
+    #[test]
+    fn a_mode_the_adapter_does_not_have_changes_nothing() {
+        for (adapter, mode) in [(VideoAdapterType::Cga, 0x0D), (VideoAdapterType::Ega, 0x13)] {
+            let mut cpu = machine(adapter, 0x03);
+            call(&mut cpu, mode, 0, 0, 0);
+            call(&mut cpu, 0x0F00, 0, 0, 0);
+            assert_eq!(cpu.cpu.ax, 0x5003);
+        }
+    }
+
+    #[test]
+    fn programs_find_out_which_adapter_there_is() {
+        for (adapter, combination, ega_memory) in [
+            (VideoAdapterType::Cga, 0x1A00, 0xFF10),
+            (VideoAdapterType::Ega, 0x1A00, 0x0003),
+            (VideoAdapterType::Vga, 0x1A1A, 0x0003),
+        ] {
+            let mut cpu = machine(adapter, 0x03);
+            call(&mut cpu, 0x1A00, 0, 0, 0);
+            assert_eq!(cpu.cpu.ax, combination, "{adapter:?}");
+            call(&mut cpu, 0x1200, 0xFF10, 0, 0);
+            assert_eq!(cpu.cpu.bx, ega_memory, "{adapter:?}");
+        }
+    }
+
+    #[test]
+    fn a_character_in_every_mode_can_be_read_back() {
+        for adapter in VideoAdapterType::ALL {
+            for mode in (0x00..=0x06).chain(0x0D..=0x13) {
+                let mut cpu = machine(adapter, mode);
+                if cpu.mem_read(BDA_MODE) != mode {
+                    continue;
+                }
+                call(&mut cpu, 0x0200, 0, 0, 0x0507);
+                for ch in [b'A', 0xB1] {
+                    call(&mut cpu, 0x0900 | ch as u32, 0x0001, 1, 0);
+                    call(&mut cpu, 0x0800, 0, 0, 0);
+                    assert_eq!(cpu.cpu.ax as u8, ch, "{adapter:?} {mode:02X}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pixels_can_be_written_inverted_and_read() {
+        for adapter in VideoAdapterType::ALL {
+            for (mode, color) in [(0x04, 2), (0x06, 1), (0x10, 0x0B), (0x13, 0x47)] {
+                let mut cpu = machine(adapter, mode);
+                if cpu.mem_read(BDA_MODE) != mode {
+                    continue;
+                }
+                call(&mut cpu, 0x0C00 | color, 0, 101, 33);
+                call(&mut cpu, 0x0D00, 0, 101, 33);
+                assert_eq!(cpu.cpu.ax & 0xFF, color, "{adapter:?} {mode:02X}");
+                call(&mut cpu, 0x0D00, 0, 100, 33);
+                assert_eq!(cpu.cpu.ax & 0xFF, 0);
+                let (.., pixels) = picture(&mut cpu);
+                assert!(pixels.iter().any(|&p| p != pixels[0]));
+                if mode != 0x13 {
+                    call(&mut cpu, 0x0C80 | color, 0, 101, 33);
+                    call(&mut cpu, 0x0D00, 0, 101, 33);
+                    assert_eq!(cpu.cpu.ax & 0xFF, 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn windows_scroll_both_ways() {
+        for adapter in VideoAdapterType::ALL {
+            let mut cpu = machine(adapter, 0x03);
+            let cell = |column: u32, row: u32| 0xB8000 + (row * 80 + column) * 2;
+            for row in 0..25 {
+                cpu.mem_write(cell(3, row), b'a' + row as u8);
+                cpu.mem_write(cell(9, row), b'.');
+            }
+            // Rows 2-10, columns 0-5, two up and then one down
+            call(&mut cpu, 0x0602, 0x1E00, 0x0200, 0x0A05);
+            assert_eq!(cpu.mem_read(cell(3, 1)), b'b');
+            assert_eq!(cpu.mem_read(cell(3, 2)), b'e');
+            assert_eq!(cpu.mem_read(cell(3, 10)), b' ');
+            assert_eq!(cpu.mem_read(cell(3, 10) + 1), 0x1E);
+            assert_eq!(cpu.mem_read(cell(3, 11)), b'l');
+            call(&mut cpu, 0x0701, 0x0700, 0x0200, 0x0A05);
+            assert_eq!(cpu.mem_read(cell(3, 2)), b' ');
+            assert_eq!(cpu.mem_read(cell(3, 3)), b'e');
+            assert_eq!(cpu.mem_read(cell(9, 5)), b'.');
+        }
+    }
+
+    #[test]
+    fn writing_a_character_alone_keeps_its_attribute() {
+        let mut cpu = machine(VideoAdapterType::Cga, 0x03);
+        cpu.mem_write(0xB8001, 0x1F);
+        call(&mut cpu, 0x0A58, 0, 2, 0);
+        assert_eq!(
+            [0, 1, 2].map(|i| cpu.mem_read(0xB8000 + i)),
+            [b'X', 0x1F, b'X']
+        );
+    }
+
+    #[test]
+    fn the_cursor_is_seen_where_the_next_character_goes() {
+        for (adapter, width) in [
+            (VideoAdapterType::Cga, 8),
+            (VideoAdapterType::Ega, 8),
+            (VideoAdapterType::Vga, 9),
+        ] {
+            let mut cpu = machine(adapter, 0x03);
+            call(&mut cpu, 0x0200, 0, 0, 0x0304);
+            let mut lit = Vec::new();
+            for _ in 0..4 {
+                let (columns, _, pixels) = picture(&mut cpu);
+                let first = pixels.iter().position(|&p| p != 0xFF00_0000);
+                lit.extend(
+                    first.map(|i| (i % columns, i / columns / (pixels.len() / columns / 25))),
+                );
+            }
+            assert!(lit.contains(&(4 * width, 3)), "{adapter:?} {lit:?}");
+        }
+    }
+
+    #[test]
+    fn palettes_of_the_four_color_mode() {
+        let mut cpu = machine(VideoAdapterType::Cga, 0x04);
+        call(&mut cpu, 0x0C03, 0, 0, 0);
+        assert_eq!(picture(&mut cpu).2[0], 0xFFFF_FFFF);
+        call(&mut cpu, 0x0B00, 0x0100, 0, 0);
+        call(&mut cpu, 0x0B00, 0x0001, 0, 0);
+        let (.., pixels) = picture(&mut cpu);
+        assert_eq!((pixels[0], pixels[2]), (0xFFAA_5500, 0xFF00_00AA));
     }
 }

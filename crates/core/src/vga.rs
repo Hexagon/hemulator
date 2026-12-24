@@ -1,4 +1,4 @@
-//! IBM VGA (Video Graphics Array) display controller
+//! IBM VGA (Video Graphics Array) and EGA (Enhanced Graphics Adapter) display controllers
 //!
 //! A register-level model of the IBM VGA: 256KB of display memory organised
 //! as four 64KB bit planes, and the five register groups that decide how the
@@ -26,6 +26,13 @@
 //!   (CRTC mode control bits 0/1), start address, offset, line compare,
 //!   dot clock halving, color plane enable, palette, color select and DAC
 //!
+//! # EGA
+//! The VGA grew out of the EGA, so [`Model::Ega`] is the same chip without what the
+//! VGA added: no DAC (the palette registers drive the 64 colors of the monitor, or
+//! the 16 of a CGA in the modes with 200 lines), no 256-color memory layout, no write
+//! mode 3, most registers cannot be read, and the line timing comes from its clocks of
+//! 14.318 and 16.257 MHz.
+//!
 //! # Not implemented
 //! - Horizontal pel panning and preset row scan (rendering starts at pixel 0)
 //! - Underline location (only used by monochrome attributes)
@@ -46,11 +53,22 @@ use std::cell::Cell;
 pub const PLANE_SIZE: usize = 0x10000;
 
 /// Duration of one scan line at the 25.175 MHz dot clock (800 dots), in ns
-const LINE_NS: u64 = 31_778;
+const VGA_LINE_NS: u64 = 31_778;
+
+/// Which adapter the chip is
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Model {
+    #[default]
+    Vga,
+    /// With 256 KB of memory and an Enhanced Color Display
+    Ega,
+}
 
 /// IBM VGA display controller
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Vga {
+    #[serde(default)]
+    model: Model,
     /// Display memory: four 64KB planes
     planes: [Vec<u8>; 4],
     /// Latches loaded by every CPU read
@@ -135,7 +153,13 @@ enum Addressing {
 impl Vga {
     /// Create a VGA with cleared memory and registers
     pub fn new() -> Self {
+        Self::with_model(Model::Vga)
+    }
+
+    /// Create an adapter with cleared memory and registers
+    pub fn with_model(model: Model) -> Self {
         Self {
+            model,
             planes: [
                 vec![0; PLANE_SIZE],
                 vec![0; PLANE_SIZE],
@@ -170,7 +194,15 @@ impl Vga {
 
     /// Clear memory and registers
     pub fn reset(&mut self) {
-        *self = Self::new();
+        *self = Self::with_model(self.model);
+    }
+
+    pub fn model(&self) -> Model {
+        self.model
+    }
+
+    fn is_ega(&self) -> bool {
+        self.model == Model::Ega
     }
 
     // ------------------------------------------------------------------
@@ -346,31 +378,78 @@ impl Vga {
     fn vertical_total(&self) -> u32 {
         let ovf = self.crtc[7] as u32;
         let vt = self.crtc[6] as u32 | (ovf & 0x01) << 8 | (ovf & 0x20) << 4;
+        if self.is_ega() {
+            return (vt & 0x1FF).max(1);
+        }
         (vt + 2).max(2)
     }
 
     /// Vertical display end (number of displayed scan lines)
     fn vertical_display(&self) -> u32 {
         let ovf = self.crtc[7] as u32;
-        let vde = self.crtc[0x12] as u32 | (ovf & 0x02) << 7 | (ovf & 0x40) << 3;
+        let mut vde = self.crtc[0x12] as u32 | (ovf & 0x02) << 7;
+        if !self.is_ega() {
+            vde |= (ovf & 0x40) << 3;
+        }
         vde + 1
     }
 
     /// Vertical retrace start line
     fn vretrace_start(&self) -> u32 {
         let ovf = self.crtc[7] as u32;
-        self.crtc[0x10] as u32 | (ovf & 0x04) << 6 | (ovf & 0x80) << 2
+        let start = self.crtc[0x10] as u32 | (ovf & 0x04) << 6;
+        if self.is_ega() {
+            start
+        } else {
+            start | (ovf & 0x80) << 2
+        }
     }
 
     /// Line compare (split screen) scan line
     fn line_compare(&self) -> u32 {
         let ovf = self.crtc[7] as u32;
-        self.crtc[0x18] as u32 | (ovf & 0x10) << 4 | (self.crtc[9] as u32 & 0x40) << 3
+        let line = self.crtc[0x18] as u32 | (ovf & 0x10) << 4;
+        if self.is_ega() {
+            line
+        } else {
+            line | (self.crtc[9] as u32 & 0x40) << 3
+        }
+    }
+
+    /// Each line is shown twice (CRTC register 9 bit 7, which the EGA does not have)
+    fn double_scan(&self) -> bool {
+        self.crtc[9] & 0x80 != 0 && !self.is_ega()
+    }
+
+    /// 256-color pixels, which the EGA does not have
+    fn is_256_color(&self) -> bool {
+        self.attr[0x10] & 0x40 != 0 && !self.is_ega()
+    }
+
+    /// Duration of a scan line and of the shown part of it in ns
+    // TODO: the VGA with its 28.322 MHz clock and other line lengths
+    fn line_ns(&self) -> (u64, u64) {
+        if !self.is_ega() {
+            return (VGA_LINE_NS, VGA_LINE_NS * 640 / 800);
+        }
+        let dot_hz = if self.misc & 0x0C == 0 {
+            14_318_180
+        } else {
+            16_257_000
+        };
+        let dots = if self.seq[1] & 0x01 != 0 { 8 } else { 9 };
+        let dots = if self.seq[1] & 0x08 != 0 {
+            dots * 2
+        } else {
+            dots
+        };
+        let ns = |characters: u64| characters * dots * 1_000_000_000 / dot_hz;
+        (ns(self.crtc[0] as u64 + 2), ns(self.crtc[1] as u64 + 1))
     }
 
     /// Advance the display timing by `ns` nanoseconds
     pub fn advance(&mut self, ns: u64) {
-        let frame = self.vertical_total() as u64 * LINE_NS;
+        let frame = self.vertical_total() as u64 * self.line_ns().0;
         self.frame_ns += ns;
         while self.frame_ns >= frame {
             self.frame_ns -= frame;
@@ -381,8 +460,9 @@ impl Vga {
     /// Input status register 1 (3BA/3DA): bit 0 display disabled
     /// (horizontal or vertical blanking), bit 3 vertical retrace
     fn input_status_1(&self) -> u8 {
-        let line = (self.frame_ns / LINE_NS) as u32;
-        let in_line = self.frame_ns % LINE_NS;
+        let (line_ns, shown_ns) = self.line_ns();
+        let line = (self.frame_ns / line_ns) as u32;
+        let in_line = self.frame_ns % line_ns;
         let vrs = self.vretrace_start();
         let vre_low = self.crtc[0x11] as u32 & 0x0F;
         // Retrace ends when the low 4 bits of the line counter match
@@ -391,8 +471,7 @@ impl Vga {
             vre += 0x10;
         }
         let vretrace = line >= vrs && line < vre;
-        // Active video is 640 of 800 dots per line
-        let hblank = in_line >= LINE_NS * 640 / 800;
+        let hblank = in_line >= shown_ns;
         let vblank = line >= self.vertical_display();
         let mut v = 0;
         if hblank || vblank {
@@ -419,6 +498,17 @@ impl Vga {
     /// Read an I/O port. Returns 0xFF for ports the VGA does not decode.
     pub fn io_read(&self, port: u16) -> u8 {
         let base = self.io_base();
+        if self.is_ega() {
+            // What the EGA lets a program read
+            let readable = match port {
+                0x3C2 => true,
+                p if p == base + 5 => (0x0C..=0x0F).contains(&self.crtc_index),
+                p => p == base + 0xA,
+            };
+            if !readable {
+                return 0xFF;
+            }
+        }
         match port {
             0x3C0 => self.attr_index,
             0x3C1 => self.attr[(self.attr_index & 0x1F) as usize % 21],
@@ -474,6 +564,14 @@ impl Vga {
     /// Write an I/O port
     pub fn io_write(&mut self, port: u16, value: u8) {
         let base = self.io_base();
+        if self.is_ega() {
+            match port {
+                0x3C3 | 0x3C6..=0x3C9 => return,
+                // The attribute controller is at two addresses
+                0x3C1 => return self.io_write(0x3C0, value),
+                _ => {}
+            }
+        }
         match port {
             0x3C0 => {
                 if !self.attr_flip_flop.get() {
@@ -529,7 +627,7 @@ impl Vga {
                 }
                 // CRTC register 11h bit 7 protects registers 0-7, except
                 // the line compare bit (bit 4) of the overflow register
-                if self.crtc[0x11] & 0x80 != 0 && i <= 7 {
+                if self.crtc[0x11] & 0x80 != 0 && i <= 7 && !self.is_ega() {
                     if i == 7 {
                         self.crtc[7] = (self.crtc[7] & !0x10) | (value & 0x10);
                     }
@@ -567,7 +665,7 @@ impl Vga {
     }
 
     fn addressing(&self) -> Addressing {
-        if self.seq[4] & 0x08 != 0 {
+        if self.seq[4] & 0x08 != 0 && !self.is_ega() {
             Addressing::Chain4
         } else if self.seq[4] & 0x04 == 0 {
             Addressing::OddEven
@@ -652,7 +750,10 @@ impl Vga {
         let enable_sr = self.gc[1];
         let mut bit_mask = self.gc[8];
         let rotated = value.rotate_right(rotate as u32);
-        let mode = self.gc[5] & 3;
+        let mode = match self.gc[5] & 3 {
+            3 if self.is_ega() => 0,
+            mode => mode,
+        };
         let mut out = [0u8; 4];
         if mode == 1 {
             return latch;
@@ -706,6 +807,22 @@ impl Vga {
 
     /// Final 32-bit ARGB color of an attribute-controller input value
     fn palette_color(&self, value: u8) -> u32 {
+        if self.is_ega() {
+            let color = self.attr[(value & 0x0F) as usize];
+            // The monitor tells the modes with 350 lines by the polarity of the
+            // vertical sync. In the others it takes the signals of a CGA.
+            return if self.misc & 0x80 != 0 {
+                let part = |bit: u8| match (color >> bit & 1, color >> (bit + 3) & 1) {
+                    (0, 0) => 0x00,
+                    (0, _) => 0x55,
+                    (_, 0) => 0xAA,
+                    _ => 0xFF,
+                };
+                0xFF00_0000 | part(2) << 16 | part(1) << 8 | part(0)
+            } else {
+                crate::cga::COLORS[(color & 7 | color >> 1 & 8) as usize]
+            };
+        }
         let mode = self.attr[0x10];
         let color_select = self.attr[0x14];
         let mut index = if mode & 0x40 != 0 {
@@ -729,7 +846,7 @@ impl Vga {
     pub fn resolution(&self) -> (usize, usize) {
         let chars = self.crtc[1] as usize + 1;
         let lines = self.vertical_display() as usize;
-        let double_scan = self.crtc[9] & 0x80 != 0;
+        let double_scan = self.double_scan();
         if !self.is_graphics() {
             let dots = if self.seq[1] & 0x01 != 0 { 8 } else { 9 };
             let w = chars * dots;
@@ -739,7 +856,7 @@ impl Vga {
         // Output is in logical pixels: with the dot clock halved (seq 1
         // bit 3) each pixel is two screen dots wide but still one pixel here
         let mut w = chars * 8;
-        if self.attr[0x10] & 0x40 != 0 {
+        if self.is_256_color() {
             // 8-bit pixels take two dot clocks
             w /= 2;
         }
@@ -750,7 +867,7 @@ impl Vga {
     /// row (max scan line > 0 without CGA bank interleave) are collapsed.
     fn graphics_lines(&self) -> usize {
         let mut lines = self.vertical_display() as usize;
-        if self.crtc[9] & 0x80 != 0 {
+        if self.double_scan() {
             lines /= 2;
         }
         if self.crtc[0x17] & 0x03 == 0x03 {
@@ -772,10 +889,10 @@ impl Vga {
             (y / max_scan, y % max_scan)
         };
         // Split screen: lines from line compare on restart at address 0
-        let scan_line = if self.crtc[9] & 0x80 != 0 { y * 2 } else { y };
+        let scan_line = if self.double_scan() { y * 2 } else { y };
         let lc = self.line_compare() as usize;
         let addr = if scan_line > lc && lc < self.vertical_display() as usize {
-            let lines_after = y - (lc / if self.crtc[9] & 0x80 != 0 { 2 } else { 1 }) - 1;
+            let lines_after = y - (lc / if self.double_scan() { 2 } else { 1 }) - 1;
             let (r, _) = if self.is_graphics() && self.crtc[0x17] & 0x03 == 0x03 {
                 (lines_after, 0)
             } else {
@@ -831,7 +948,7 @@ impl Vga {
         // TODO: underline location (CRTC 14h) for monochrome attributes
         if !self.is_graphics() {
             self.render_text(pixels, w, h);
-        } else if self.attr[0x10] & 0x40 != 0 {
+        } else if self.is_256_color() {
             self.render_256(pixels, w, h);
         } else if self.gc[5] & 0x20 != 0 {
             self.render_cga(pixels, w, h);
@@ -1304,7 +1421,7 @@ mod tests {
     #[test]
     fn vertical_retrace_status() {
         let mut v = mode12();
-        let line = |l: u64| l * LINE_NS + 10;
+        let line = |l: u64| l * VGA_LINE_NS + 10;
         v.advance(line(100));
         assert_eq!(v.io_read(0x3DA) & 0x08, 0);
         // Mode 12h: vertical retrace starts at line 0x1EA
@@ -1326,5 +1443,54 @@ mod tests {
         v.render(&mut px);
         assert_eq!(red(px[10 * 640]), 0x01);
         assert_eq!(red(px[0]), 0x00);
+    }
+
+    fn ega(misc: u8) -> Vga {
+        let mut v = Vga::with_model(Model::Ega);
+        // BIOS mode 10h
+        const CRTC: [u8; 25] = [
+            0x5B, 0x4F, 0x53, 0x37, 0x52, 0x00, 0x6C, 0x1F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x5E, 0x2B, 0x5D, 0x28, 0x0F, 0x5F, 0x0A, 0xE3, 0xFF,
+        ];
+        v.load_registers(misc, &MODE12_SEQ, &CRTC, &PAL16_ATTR, &GFX_GC);
+        v
+    }
+
+    #[test]
+    fn ega_colors_follow_the_monitor() {
+        // Palette register 14h: brown among 64 colors, light red (bit 4) among 16
+        assert_eq!(ega(0xA7).palette_color(6), 0xFFAA_5500);
+        assert_eq!(ega(0x23).palette_color(6), 0xFFFF_5555);
+        assert_eq!(ega(0xA7).palette_color(15), 0xFFFF_FFFF);
+        assert_eq!(ega(0xA7).resolution(), (640, 350));
+    }
+
+    #[test]
+    fn ega_runs_at_60_hz_with_350_lines() {
+        let mut v = ega(0xA7);
+        v.advance(1_000_000_000);
+        assert!((59..=60).contains(&v.blink_counter), "{}", v.blink_counter);
+    }
+
+    #[test]
+    fn ega_registers_cannot_be_read() {
+        let mut v = ega(0xA7);
+        v.io_write(0x3CE, 8);
+        v.io_write(0x3CF, 0x12);
+        assert_eq!(v.gc(8), 0x12);
+        for port in [0x3C0, 0x3C5, 0x3C9, 0x3CC, 0x3CF, 0x3D4] {
+            assert_eq!(v.io_read(port), 0xFF, "{port:03X}");
+        }
+        v.io_write(0x3D4, 0x0E);
+        v.io_write(0x3D5, 0x05);
+        assert_eq!(v.io_read(0x3D5), 0x05);
+        // No DAC, and registers 0-7 are not protected
+        v.io_write(0x3C8, 0);
+        (0..3).for_each(|_| v.io_write(0x3C9, 0x3F));
+        assert_eq!(v.dac_entry(0), (0, 0, 0));
+        v.set_crtc(0x11, 0x80);
+        v.io_write(0x3D4, 1);
+        v.io_write(0x3D5, 0x27);
+        assert_eq!(v.crtc(1), 0x27);
     }
 }

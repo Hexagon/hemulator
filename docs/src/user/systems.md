@@ -797,18 +797,7 @@ Example configuration file:
 
 - **`video_mode`** (optional, default: "CGA")
   - Valid values: `"CGA"`, `"EGA"`, `"VGA"`
-  - **CGA** (Color Graphics Adapter):
-    - Text mode: 80x25 characters (640x400 pixels)
-    - Graphics modes: 320x200 4-color, 640x200 2-color
-    - 16-color fixed palette
-  - **EGA** (Enhanced Graphics Adapter):
-    - Text mode: 80x25 characters (640x350 pixels, 8x14 font)
-    - Graphics modes: 640x350 16-color, 320x200 16-color
-    - 64-color palette (6-bit RGB), 16 active colors
-  - **VGA** (Video Graphics Array):
-    - Text mode: 80x25 characters (720x400 pixels, 9x16 font)
-    - Graphics modes: 320x200 256-color (Mode 13h), 640x480 16-color
-    - 256-color palette (18-bit RGB)
+  - What each of them can do is under **Display** below
 
 - **`boot_priority`** (optional, default: "FloppyFirst")
   - Valid values: `"FloppyFirst"`, `"HardDriveFirst"`, `"FloppyOnly"`, `"HardDriveOnly"`
@@ -921,26 +910,11 @@ There are two ways to mount disk images and BIOS:
     5. Use DOS commands (DIR, COPY, etc.) to access files on all mounted disks
     6. **FAT32 drives work if DOS supports FAT32** (FreeDOS, MS-DOS 7.x, Windows 95 OSR2+)
   - **Standalone COM/EXE programs**: Can run directly without DOS but have limited file I/O
-- **Display**: CGA, EGA, and VGA adapters implemented with multiple modes
-  - **CGA Support** (Color Graphics Adapter):
-    - Text mode: 80x25 characters (640x400 pixels)
-    - Graphics modes: 320x200 4-color, 640x200 2-color
-    - 16-color fixed palette
-    - Software rendering (CPU-based)
-  - **EGA Support** (Enhanced Graphics Adapter):
-    - Text mode: 80x25 characters (640x350 pixels, 8x14 font)
-    - Graphics modes: 640x350 16-color, 320x200 16-color
-    - 64-color palette (6-bit RGB), 16 active colors
-    - Planar memory organization (4 bit planes)
-    - Software rendering (CPU-based)
-  - **VGA Support** (Video Graphics Array):
-    - Text mode: 80x25 characters (720x400 pixels, 9x16 font)
-    - Graphics modes: 320x200 256-color (Mode 13h), 640x480 16-color
-    - 256-color palette (18-bit RGB: 6 bits per channel)
-    - Mode 13h uses linear addressing (1 byte per pixel)
-    - 640x480x16 uses planar memory (4 bit planes)
-    - Software rendering (CPU-based)
-  - Future: Additional palettes, more VGA modes
+- **Display**: CGA, EGA and VGA, emulated at the level of their registers and memory
+  - **CGA**: text with 40 or 80 columns and a blinking cursor, 320x200 with four colors from both palettes (and the cyan, red and white one), 640x200 with two colors. The picture is made line by line, so colors, modes and scrolling can change in the middle of it, and the 6845 can be programmed for other formats
+  - **EGA**: 256 KB of memory in four planes and an Enhanced Color Display: text with 14-line characters, 320x200, 640x200 and 640x350 with 16 of 64 colors, and the modes of the CGA
+  - **VGA**: all of its BIOS modes, 256 colors among them, and modes that programs make by setting the registers
+  - Light pens, monochrome monitors and horizontal pel panning are not emulated
 - **Input**: Keyboard through the 8042 and the AT BIOS handler (see INT 09h/16h above)
   - Mouse: a Microsoft serial mouse on COM1 (and the built-in INT 33h driver). Click the screen to capture the mouse, Ctrl+F10 releases it
   - No parallel port emulation

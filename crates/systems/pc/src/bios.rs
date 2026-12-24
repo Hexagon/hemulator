@@ -401,6 +401,10 @@ pub fn generate_minimal_bios(cpu_model: CpuModel) -> Vec<u8> {
     bios
 }
 
+/// Characters 00h-7Fh of the graphics modes, where every PC BIOS has them. Programs
+/// read them there.
+const GRAPHICS_FONT_OFFSET: usize = 0xFA6E;
+
 /// Character generator tables in ROM (INT 10h AH=11h AL=30h returns
 /// pointers to them; INT 43h / INT 1Fh point at the 8x8 font)
 fn write_rom_fonts(bios: &mut [u8]) {
@@ -413,6 +417,10 @@ fn write_rom_fonts(bios: &mut [u8]) {
         bios[o14..o14 + 14].copy_from_slice(crate::font::get_font_8x14(c));
         let o8 = FONT_8X8_OFFSET as usize + i * 8;
         bios[o8..o8 + 8].copy_from_slice(crate::font::get_font_8x8(c));
+        if c < 0x80 {
+            let graphics = GRAPHICS_FONT_OFFSET + i * 8;
+            bios[graphics..graphics + 8].copy_from_slice(crate::font::get_font_8x8(c));
+        }
     }
 }
 
