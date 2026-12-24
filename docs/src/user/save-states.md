@@ -10,7 +10,7 @@ nav_order: 4
 
 ### Save States
 
-Save states are stored in `saves/<rom_hash>/states.json`:
+Save states are stored in `saves/<rom_hash>/states.json` in the [data folder](configuration.md#settings-file-config-json) (**Help → Open Data Folder**):
 - Each game gets its own directory based on ROM hash
 - 5 slots available per game
 - **Save**: **Emulation → Save State**, or **Ctrl+1** to **Ctrl+5**

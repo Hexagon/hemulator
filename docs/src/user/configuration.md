@@ -28,7 +28,16 @@ The Inspector helps with troubleshooting compatibility issues, understanding ROM
 
 ### Settings File (`config.json`)
 
-This file stores your preferences. It is in the same directory as the executable, like `saves/` and `screenshots/`. If that directory cannot be written to, the file is in the directory the emulator was started from. Version 0.0.40-2 and older always used the latter; its settings are taken over the first time.
+This file stores your preferences. It is in the data folder, together with `saves/` and `screenshots/`.
+
+**The data folder** is the first of these that can be written to:
+
+1. The folder in the environment variable `HEMU_DATA_DIR` (an absolute path)
+2. The folder with the executable, so a portable copy keeps everything in one place
+3. The user's own, for a copy that is installed for all users: `~/.local/share/hemulator` on Linux (or in `$XDG_DATA_HOME`), `%APPDATA%\Hemulator` on Windows, `~/Library/Application Support/Hemulator` on macOS
+4. The folder the emulator was started from
+
+**Help → Open Data Folder** shows it. Settings that an older version left in the folder it was started from are taken over the first time.
 
 ```json
 {

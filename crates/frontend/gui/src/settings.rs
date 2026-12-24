@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 /// Scaling mode for emulator display
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -377,25 +376,9 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// config.json next to the executable, like the saves. Where that folder cannot
-    /// be written to, the one in the current directory.
-    pub fn config_path() -> &'static Path {
-        static PATH: OnceLock<PathBuf> = OnceLock::new();
-        PATH.get_or_init(|| {
-            Self::exe_dir()
-                .filter(|dir| storage::is_writable(dir))
-                .unwrap_or_else(Self::working_dir)
-                .join("config.json")
-        })
-    }
-
-    fn exe_dir() -> Option<PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        exe.parent().map(Path::to_path_buf)
-    }
-
-    fn working_dir() -> PathBuf {
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    /// config.json next to the saves
+    pub fn config_path() -> PathBuf {
+        storage::data_dir().join("config.json")
     }
 
     /// Load settings from config.json. Without a file they are the defaults. If the
@@ -403,10 +386,10 @@ impl Settings {
     pub fn load() -> (Self, Option<String>) {
         let path = Self::config_path();
         // Older versions kept the file in the current directory.
-        let old = Self::working_dir().join("config.json");
-        match Self::import(path, &old) {
+        let old = storage::working_dir().join("config.json");
+        match Self::import(&path, &old) {
             Some(settings) => (settings, None),
-            None => Self::load_from(path),
+            None => Self::load_from(&path),
         }
     }
 
@@ -440,7 +423,7 @@ impl Settings {
 
     /// Save settings to config.json immediately
     pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
-        self.save_to(Self::config_path())
+        self.save_to(&Self::config_path())
     }
 
     fn save_to(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {

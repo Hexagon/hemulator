@@ -1,10 +1,63 @@
-//! Writing the user's files so that nothing is lost when something goes wrong.
+//! Where the user's files are, and writing them so that nothing is lost when
+//! something goes wrong.
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// Environment variable that names the folder for [`data_dir`]
+const DATA_DIR_VARIABLE: &str = "HEMU_DATA_DIR";
+
+/// The folder with config.json, `saves` and `screenshots`: the one named by the
+/// environment variable, else the one of the program (a portable copy), else the
+/// user's own (an installed copy), else the current one. The first that can be
+/// written to is used for as long as the program runs.
+pub fn data_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let program = std::env::current_exe().ok();
+        first_writable([
+            folder_from_variable(DATA_DIR_VARIABLE),
+            program.as_deref().and_then(Path::parent).map(PathBuf::from),
+            user_data_dir(),
+        ])
+        .unwrap_or_else(working_dir)
+    })
+}
+
+pub fn working_dir() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+/// The first of the folders that can be created and written to
+fn first_writable(folders: impl IntoIterator<Item = Option<PathBuf>>) -> Option<PathBuf> {
+    folders
+        .into_iter()
+        .flatten()
+        .find(|dir| fs::create_dir_all(dir).is_ok() && is_writable(dir))
+}
+
+/// An absolute path in an environment variable
+fn folder_from_variable(name: &str) -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os(name)?);
+    dir.is_absolute().then_some(dir)
+}
+
+/// Where programs keep the data of the user on this platform
+fn user_data_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        return Some(folder_from_variable("APPDATA")?.join("Hemulator"));
+    }
+    let home = folder_from_variable("HOME");
+    if cfg!(target_os = "macos") {
+        return Some(home?.join("Library/Application Support/Hemulator"));
+    }
+    let data = folder_from_variable("XDG_DATA_HOME").or_else(|| Some(home?.join(".local/share")));
+    Some(data?.join("hemulator"))
+}
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().map_or_else(OsString::new, OsString::from);
@@ -56,7 +109,7 @@ pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// Whether files can be created in `dir`
-pub fn is_writable(dir: &Path) -> bool {
+fn is_writable(dir: &Path) -> bool {
     let probe = dir.join(format!(".hemu-probe-{}", std::process::id()));
     let writable = fs::write(&probe, []).is_ok();
     let _ = fs::remove_file(&probe);
@@ -83,6 +136,23 @@ mod tests {
         write_atomic(&path, b"two").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"two");
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn data_goes_to_the_first_folder_that_can_be_written_to() {
+        let dir = test_dir("data");
+        let file = dir.join("file");
+        fs::write(&file, []).unwrap();
+        let new = dir.join("user").join("hemulator");
+        // Nothing can be created below a file, not even by the superuser
+        let folders = [None, Some(file.join("x")), Some(new.clone()), Some(dir)];
+        let [_, _, _, Some(dir)] = folders.clone() else {
+            unreachable!()
+        };
+        assert_eq!(first_writable(folders), Some(new.clone()));
+        assert_eq!(fs::read_dir(&new).unwrap().count(), 0);
+        assert_eq!(first_writable([None, Some(file.join("x"))]), None);
         fs::remove_dir_all(dir).unwrap();
     }
 

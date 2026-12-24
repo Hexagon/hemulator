@@ -49,12 +49,7 @@ impl GameSaves {
 
     /// Get the saves directory path
     pub fn saves_dir() -> PathBuf {
-        let mut path = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-            .unwrap_or_else(|| PathBuf::from("."));
-        path.push("saves");
-        path
+        storage::data_dir().join("saves")
     }
 
     /// Get the path to a game's save file

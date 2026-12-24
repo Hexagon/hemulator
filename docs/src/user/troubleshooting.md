@@ -42,14 +42,14 @@ nav_order: 7
 - When a system runs slower than real time on your computer (the FPS counter shows less than 60/50), the sound plays slower at the same pitch instead of breaking up. It returns to normal speed once the emulation keeps up. Sound is about 0.1 s behind the picture.
 
 ### Settings not saving
-- Verify you have write permissions in the emulator directory
+- **Help → Open Data Folder** opens the [folder with the settings](configuration.md#settings-file-config-json). Check that you can write to it
 - Check that `config.json` isn't marked as read-only
 - Settings save automatically when changed (e.g., View → Filters, or the window size)
 
 ### Save states not working
 - Ensure you've loaded a ROM first
 - The `saves/` directory should be created automatically
-- Check file system permissions in the emulator directory
+- Check that you can write to the data folder (**Help → Open Data Folder**)
 
 ### Performance issues
 - Turn off the display filter (View → Filters → None)
