@@ -37,15 +37,21 @@ use super::{ICache, Mode, Vr4300, Vr4300Bus};
 /// Longest block, in instructions.
 pub(crate) const MAX_WORDS: usize = 32;
 
-/// Runs of a block before it is compiled to native code.
+/// Runs of a block before it is compiled to native code. Compiling costs
+/// far more than interpreting a block a few hundred times, and most blocks
+/// of a game never run that often: with a low threshold the compiler
+/// thread stays busy with code that hardly runs again. The unit tests use a
+/// low one, so that their short loops do run native code.
 #[cfg(vr4300_jit)]
-const JIT_THRESHOLD: u16 = 16;
+const JIT_THRESHOLD: u16 = if cfg!(test) { 4 } else { 256 };
 
 /// Instruction cache lines one block can span.
 const MAX_LINES: usize = MAX_WORDS / 8 + 1;
 
-/// Block table size (direct mapped by address).
-const TABLE_BITS: u32 = 14;
+/// Block table size (direct mapped by address). Blocks 256 KiB apart share
+/// a slot; a game's code is spread over several megabytes, and a block
+/// that loses its slot has to be read from the cache and decoded again.
+const TABLE_BITS: u32 = 16;
 
 /// One translated block (the instruction words are kept apart, in
 /// `Blocks::words`, so the table stays small).
@@ -299,10 +305,40 @@ impl<B: Vr4300Bus> Vr4300<B> {
         }
         let slot = Blocks::slot(key);
         let b = &self.blocks.table[slot];
-        if b.key != key || b.phys != paddr || !b.valid(&self.icache) {
+        let known = b.key == key && b.phys == paddr;
+        let valid = known && b.valid(&self.icache);
+        if !valid && !(known && self.revalidate(slot)) {
             self.build_block(pc, paddr, slot)?;
         }
         Some(slot)
+    }
+
+    /// The block in `slot` was built from cache lines that have changed
+    /// since. Usually the same code was filled in again (the cache is far
+    /// smaller than a game's code): if every line holds the block's words
+    /// again, take the new stamps and keep the block. A block that ended
+    /// at a line that was not resident stays that short; where blocks end
+    /// makes no difference to what they compute.
+    fn revalidate(&mut self, slot: usize) -> bool {
+        let b = &self.blocks.table[slot];
+        let words = &self.blocks.words[slot][..b.len as usize];
+        let mut k = 0;
+        for i in 0..b.nlines as usize {
+            let paddr = b.phys.wrapping_add(4 * k as u32);
+            let line = &self.icache.lines[b.line_idx[i] as usize];
+            let first = (paddr >> 2) as usize & 7;
+            let n = (8 - first).min(words.len() - k);
+            if !line.hit(paddr) || line.words[first..first + n] != words[k..k + n] {
+                return false;
+            }
+            k += n;
+        }
+        debug_assert_eq!(k, words.len());
+        let b = &mut self.blocks.table[slot];
+        for i in 0..b.nlines as usize {
+            b.line_stamp[i] = self.icache.stamps[b.line_idx[i] as usize];
+        }
+        true
     }
 
     /// Physical address of TLB-mapped code at `pc` (kernel mode, 32-bit
@@ -569,6 +605,23 @@ impl<B: Vr4300Bus> Vr4300<B> {
             old.line_idx = b.line_idx;
             old.line_stamp = b.line_stamp;
             return Some(());
+        }
+        // Another block takes the slot. If this one was compiled before
+        // (it lost its slot to a neighbour in the meantime), its code is
+        // still there: use it at once instead of counting runs again.
+        #[cfg(vr4300_jit)]
+        if self.blocks.use_jit {
+            if let Some(jit) = self.blocks.jit.as_ref() {
+                match jit.lookup(b.key, &words[..b.len as usize]) {
+                    Some(super::jit::Code::Done(f)) => {
+                        b.native = f;
+                        b.requested = true;
+                    }
+                    // `collect_native` installs the code when it arrives.
+                    Some(super::jit::Code::Requested) => b.requested = true,
+                    None => {}
+                }
+            }
         }
         self.blocks.table[slot] = b;
         self.blocks.words[slot] = words;

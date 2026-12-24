@@ -26,18 +26,21 @@
 //! address and content, so code that is evicted from the instruction cache
 //! and refilled unchanged is compiled only once.
 
-use super::block::{is_branch, BlockRun, Blocks};
+use super::block::{is_branch, BlockRun, Blocks, MAX_WORDS};
 use super::cache::{DCache, DLine};
+use super::cop0::Cop0;
+use super::fpu::Fpu;
 use super::{Vr4300, Vr4300Bus};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    types, AbiParam, FuncRef, InstBuilder, MemFlagsData, Signature, Value,
+    types, AbiParam, Block, FuncRef, InstBuilder, MemFlagsData, Signature, Value,
 };
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::mem::offset_of;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -73,6 +76,10 @@ struct Offsets {
     exit_kind: i32,
     exit_taken: i32,
     exit_target: i32,
+    /// `cop0.status` (CU1 and FR decide how the FPU registers are used).
+    status: i32,
+    /// `fpu.fpr`.
+    fpr: i32,
 }
 
 /// Returned with the step count when the interpreter already stored the
@@ -124,6 +131,28 @@ pub(crate) enum Code {
     Done(Option<JitFn>),
 }
 
+/// Hash for the code map: its keys are short runs of instruction words and
+/// it is asked on the emulation thread whenever a block enters the block
+/// table, so the default (DoS-resistant) hash would cost more than the
+/// rest of the lookup.
+#[derive(Default)]
+struct WordHasher(u64);
+
+impl Hasher for WordHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for c in bytes.chunks(8) {
+            let mut b = [0u8; 8];
+            b[..c.len()].copy_from_slice(c);
+            self.0 =
+                (self.0.rotate_left(5) ^ u64::from_le_bytes(b)).wrapping_mul(0x517C_C1B7_2722_0A95);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0.rotate_left(26)
+    }
+}
+
 /// Recompiler client, owned by the block engine. Compilation runs on a
 /// background thread so the emulation never waits for it: a block runs in
 /// the block interpreter until its code arrives, which gives identical
@@ -135,8 +164,8 @@ pub(crate) struct Jit {
     gen: u32,
     /// Requests not answered yet.
     pending: usize,
-    /// Code by block address and content.
-    code: HashMap<(u32, Box<[u32]>), Code>,
+    /// Code by block address and content (the address, then the words).
+    code: HashMap<Box<[u32]>, Code, BuildHasherDefault<WordHasher>>,
     /// Bytes of code generated in this generation.
     code_bytes: usize,
 }
@@ -159,15 +188,22 @@ impl Jit {
             rx,
             gen: 0,
             pending: 0,
-            code: HashMap::new(),
+            code: HashMap::default(),
             code_bytes: 0,
         })
     }
 
+    fn key(addr: u32, words: &[u32]) -> Box<[u32]> {
+        std::iter::once(addr).chain(words.iter().copied()).collect()
+    }
+
     /// Code of a block, if it has been requested before.
     pub(crate) fn lookup(&self, addr: u32, words: &[u32]) -> Option<Code> {
-        // TODO: Avoid the allocation (hash by borrowed key).
-        self.code.get(&(addr, words.into())).copied()
+        let mut key = [0u32; MAX_WORDS + 1];
+        let n = words.len().min(MAX_WORDS);
+        key[0] = addr;
+        key[1..=n].copy_from_slice(&words[..n]);
+        self.code.get(&key[..=n]).copied()
     }
 
     /// Ask for a block to be compiled.
@@ -179,7 +215,7 @@ impl Jit {
         };
         if self.tx.send(r).is_ok() {
             self.pending += 1;
-            self.code.insert((addr, words.into()), Code::Requested);
+            self.code.insert(Self::key(addr, words), Code::Requested);
         }
     }
 
@@ -215,7 +251,8 @@ impl Jit {
             self.pending -= 1;
             self.code_bytes += c.bytes;
             install(c.addr, &c.words, c.f);
-            self.code.insert((c.addr, c.words), Code::Done(c.f));
+            self.code
+                .insert(Self::key(c.addr, &c.words), Code::Done(c.f));
         }
     }
 
@@ -403,6 +440,8 @@ impl Offsets {
             exit_kind: (run + offset_of!(BlockRun, exit_kind)) as i32,
             exit_taken: (run + offset_of!(BlockRun, taken)) as i32,
             exit_target: (run + offset_of!(BlockRun, target)) as i32,
+            status: (offset_of!(Vr4300<B>, cop0) + offset_of!(Cop0, status)) as i32,
+            fpr: (offset_of!(Vr4300<B>, fpu) + offset_of!(Fpu, fpr)) as i32,
         }
     }
 }
@@ -428,10 +467,33 @@ fn simm(i: u32) -> i64 {
     i as i16 as i64
 }
 
+/// LWC1/LDC1/SWC1/SDC1: the register is an FPU transfer register.
+fn fp_mem(w: u32) -> bool {
+    matches!(w >> 26, 0x31 | 0x35 | 0x39 | 0x3D)
+}
+
+/// MFC1/DMFC1/MTC1/DMTC1: (to the FPU, 64 bits).
+fn fp_move(w: u32) -> Option<(bool, bool)> {
+    if w >> 26 != 0x11 {
+        return None;
+    }
+    Some(match rs(w) {
+        0x00 => (false, false),
+        0x01 => (false, true),
+        0x04 => (true, false),
+        0x05 => (true, true),
+        _ => return None,
+    })
+}
+
 /// Loads and stores with a native data cache fast path: (size in bytes,
 /// is a store, sign-extend the loaded value).
 fn mem_access(w: u32) -> Option<(u8, bool, bool)> {
     Some(match w >> 26 {
+        0x31 => (4, false, false),
+        0x35 => (8, false, false),
+        0x39 => (4, true, false),
+        0x3D => (8, true, false),
         0x20 => (1, false, true),
         0x21 => (2, false, true),
         0x23 => (4, false, true),
@@ -478,7 +540,7 @@ fn native(w: u32) -> Option<Branch> {
         0x04..=0x07 => Branch::Cond { likely: false },
         0x14..=0x17 => Branch::Cond { likely: true },
         0x09..=0x0F | 0x19 => Branch::None,
-        _ if mem_access(w).is_some() => Branch::None,
+        _ if mem_access(w).is_some() || fp_move(w).is_some() => Branch::None,
         _ => return None,
     };
     Some(b)
@@ -685,6 +747,8 @@ impl Gen<'_> {
                 Some(br) => {
                     if let Some(m) = mem_access(w) {
                         self.mem(w, m, before, k as u32);
+                    } else if let Some(m) = fp_move(w) {
+                        self.fp_move(w, m, before, k as u32);
                     } else {
                         self.op(w, a);
                     }
@@ -772,7 +836,21 @@ impl Gen<'_> {
         let (s, t) = (rs(w), rt(w));
         let base = self.get(s);
         let vaddr = self.fb.ins().iadd_imm_s(base, simm(w));
-        let value = if store { Some(self.get(t)) } else { None };
+        // FPU registers: only with coprocessor 1 enabled (the interpreter
+        // raises the exception otherwise).
+        let fp = fp_mem(w);
+        let fp_slot = fp.then(|| self.fpr_transfer(t, size == 8));
+        let value = match (store, fp_slot) {
+            (false, _) => None,
+            (true, None) => Some(self.get(t)),
+            (true, Some((p, _))) if size == 8 => {
+                Some(self.fb.ins().load(types::I64, Self::mf(), p, 0))
+            }
+            (true, Some((p, _))) => {
+                let v = self.fb.ins().load(types::I32, Self::mf(), p, 0);
+                Some(self.fb.ins().uextend(types::I64, v))
+            }
+        };
         let probe = self.fb.create_block();
         let fast = self.fb.create_block();
         let slow = self.fb.create_block();
@@ -787,6 +865,10 @@ impl Gen<'_> {
         let mis = self.fb.ins().band_imm_s(vaddr, size as i64 - 1);
         let aligned = self.fb.ins().icmp_imm_s(IntCC::Equal, mis, 0);
         let ok = self.fb.ins().band(inrange, aligned);
+        let ok = match fp_slot {
+            Some((_, usable)) => self.fb.ins().band(ok, usable),
+            None => ok,
+        };
         self.fb.ins().brif(ok, probe, &[], slow, &[]);
 
         // Data cache line for the address, and hit check.
@@ -831,17 +913,30 @@ impl Gen<'_> {
         } else {
             let v = self.fb.ins().load(ty, Self::mf(), bp, o.dline_bytes);
             let v = if size == 1 { v } else { self.fb.ins().bswap(v) };
-            let v = match (size, signed) {
-                (8, _) => v,
-                (_, true) => self.fb.ins().sextend(types::I64, v),
-                (_, false) => self.fb.ins().uextend(types::I64, v),
-            };
-            self.set(t, v);
+            if let Some((p, _)) = fp_slot {
+                // The other half of a 64-bit register keeps its value.
+                self.fb.ins().store(Self::mf(), v, p, 0);
+            } else {
+                let v = match (size, signed) {
+                    (8, _) => v,
+                    (_, true) => self.fb.ins().sextend(types::I64, v),
+                    (_, false) => self.fb.ins().uextend(types::I64, v),
+                };
+                self.set(t, v);
+            }
         }
         self.fb.ins().jump(merge, &[]);
 
         // Anything else: the interpreter.
         self.fb.switch_to_block(slow);
+        self.interpret(w, before, k, merge);
+        self.fb.switch_to_block(merge);
+    }
+
+    /// Run instruction `w` (the `k`-th of the block) in the interpreter,
+    /// then go on at `merge`, or leave the block if the interpreter says
+    /// so. Must be the end of the current basic block.
+    fn interpret(&mut self, w: u32, before: State, k: u32, merge: Block) {
         self.store_state(before);
         let wv = self.fb.ins().iconst(types::I32, w as i32 as i64);
         let kv = self.fb.ins().iconst(types::I32, k as i64);
@@ -850,7 +945,7 @@ impl Gen<'_> {
         let c = self
             .fb
             .ins()
-            .load(types::I64, Self::mf(), self.cpu, o.cycles);
+            .load(types::I64, Self::mf(), self.cpu, self.off.cycles);
         self.fb.def_var(self.cyc, c);
         let ret = self.fb.create_block();
         self.fb.ins().brif(r, ret, &[], merge, &[]);
@@ -860,7 +955,69 @@ impl Gen<'_> {
             .ins()
             .iconst(types::I32, ((k + 1) | STATE_STORED) as i64);
         self.fb.ins().return_(&[v]);
+    }
 
+    /// Address of FPU transfer register `i` (32 bits, or all 64) as the
+    /// interpreter's `fpr_t_u32`/`fpr_t_u64` pick it, and whether
+    /// coprocessor 1 is usable. With Status.FR clear an odd register is the
+    /// upper half of the even one below it (the host is little-endian).
+    fn fpr_transfer(&mut self, i: usize, wide: bool) -> (Value, Value) {
+        let o = self.off;
+        let status = self
+            .fb
+            .ins()
+            .load(types::I64, Self::mf(), self.cpu, o.status);
+        let cu1 = self.fb.ins().band_imm_s(status, 1 << 29);
+        let usable = self.fb.ins().icmp_imm_s(IntCC::NotEqual, cu1, 0);
+        let full = (o.fpr + 8 * i as i32) as i64;
+        let p = if i & 1 == 0 {
+            self.fb.ins().iadd_imm_s(self.cpu, full)
+        } else {
+            let half = (o.fpr + 8 * (i as i32 - 1)) as i64 + if wide { 0 } else { 4 };
+            let fr = self.fb.ins().band_imm_s(status, 1 << 26);
+            let a = self.fb.ins().iconst(types::I64, full);
+            let b = self.fb.ins().iconst(types::I64, half);
+            let off = self.fb.ins().select(fr, a, b);
+            self.fb.ins().iadd(self.cpu, off)
+        };
+        (p, usable)
+    }
+
+    /// MFC1/DMFC1/MTC1/DMTC1 with coprocessor 1 usable; the interpreter
+    /// otherwise (it raises the exception).
+    fn fp_move(&mut self, w: u32, (to_fpu, wide): (bool, bool), before: State, k: u32) {
+        let (t, fs) = (rt(w), rd(w));
+        let fast = self.fb.create_block();
+        let slow = self.fb.create_block();
+        let merge = self.fb.create_block();
+        let (p, usable) = self.fpr_transfer(fs, wide);
+        self.fb.ins().brif(usable, fast, &[], slow, &[]);
+
+        self.fb.switch_to_block(fast);
+        match (to_fpu, wide) {
+            (false, false) => {
+                let v = self.fb.ins().load(types::I32, Self::mf(), p, 0);
+                let v = self.fb.ins().sextend(types::I64, v);
+                self.set(t, v);
+            }
+            (false, true) => {
+                let v = self.fb.ins().load(types::I64, Self::mf(), p, 0);
+                self.set(t, v);
+            }
+            (true, false) => {
+                let v = self.get(t);
+                let v = self.fb.ins().ireduce(types::I32, v);
+                self.fb.ins().store(Self::mf(), v, p, 0);
+            }
+            (true, true) => {
+                let v = self.get(t);
+                self.fb.ins().store(Self::mf(), v, p, 0);
+            }
+        }
+        self.fb.ins().jump(merge, &[]);
+
+        self.fb.switch_to_block(slow);
+        self.interpret(w, before, k, merge);
         self.fb.switch_to_block(merge);
     }
 
