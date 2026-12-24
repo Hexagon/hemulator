@@ -396,10 +396,10 @@ The 80386 model runs 32-bit software: 32-bit registers, operand/address-size pre
 
 When adding PC features:
 
-1. **Video Adapters**: Add to `src/video_adapter*.rs`
-2. **BIOS Interrupts**: Add to `src/bios.rs` (when created)
+1. **Video Adapters**: The chips are in `emu_core` (`cga`, `vga`), their BIOS in `src/cga_bios.rs`, `src/vga_bios.rs` and `src/vga_int10.rs`
+2. **BIOS Interrupts**: Add the service to `src/cpu.rs` (`dispatch_hle`), and its number to `HLE_SERVICES` in `src/bios.rs` so that it gets a ROM stub
 3. **Tests**: Add unit tests for new functionality
-4. **Documentation**: Update this README and [User Manual](https://hemulator.56k.guru/user/systems/)
+4. **Documentation**: Update this README, the [User Manual](https://hemulator.56k.guru/user/systems/) and, for BIOS and DOS services, the **Hemulator** lines in [PC Interrupts](../../../docs/src/references/pc-interrupts.md)
 
 ## References
 

@@ -88,7 +88,7 @@ A handler must send an end of interrupt, `OUT 20h, 20h`, and for IRQ 8-15 also `
 
 **Common modes**: 03h = 80×25 text, 04h = 320×200 with 4 colors (CGA), 06h = 640×200 with 2 colors (CGA), 0Dh = 320×200 with 16 colors (EGA), 10h = 640×350 with 16 colors (EGA), 12h = 640×480 with 16 colors (VGA), 13h = 320×200 with 256 colors (VGA).
 
-**Hemulator**: all of the above except VESA (4Fh).
+**Hemulator**: all of the above except 1Bh and VESA (4Fh). As on real adapters, the CGA has no 10h-12h or 1Ah, and the EGA has no 1Ah.
 
 ## INT 11h and 12h - Equipment and Memory
 
@@ -159,7 +159,7 @@ DX is the port (0 = COM1).
 
 An E820h entry is a 64-bit base, a 64-bit length and a 32-bit type (1 = usable, 2 = reserved).
 
-**Hemulator**: 24h, 4Fh, 86h, 87h, 88h, C0h, E801h and E820h. There is no PS/2 mouse; the emulated mouse is a serial one on COM1.
+**Hemulator**: 24h, 4Fh, 87h, 88h, C0h, E801h and E820h. 86h returns at once, without waiting. E820h returns only the low half of "SMAP" in EAX, so programs that compare all of it do not accept the answer. There is no PS/2 mouse; the emulated mouse is a serial one on COM1.
 
 ## INT 16h - Keyboard
 
@@ -182,6 +182,8 @@ An E820h entry is a 64-bit base, a 64-bit length and a 32-bit type (1 = usable, 
 | 17h | Printer: AH = 0 print AL, 1 initialize, 2 status; DX = port. Status in AH |
 | 18h | Called when nothing can be booted; started BASIC in ROM on IBM machines |
 | 19h | Load the boot sector to 0000:7C00 and jump to it, with DL = boot drive |
+
+**Hemulator**: 17h always answers that the printer is ready, but nothing is printed. 18h returns to the caller.
 
 ## INT 1Ah - Time and Date
 
@@ -302,12 +304,12 @@ In real mode the table is at 0000:0000. Each entry is 4 bytes, offset first, so 
 ...
 0000:01C0  INT 70h  IRQ8 RTC (AT+)
 0000:01C4  INT 71h  IRQ9 Redirect
-0000:01C8  INT 72h  IRQ10 Reserved
-0000:01CC  INT 73h  IRQ11 Reserved
+0000:01C8  INT 72h  IRQ10 Free
+0000:01CC  INT 73h  IRQ11 Free
 0000:01D0  INT 74h  IRQ12 Mouse
 0000:01D4  INT 75h  IRQ13 Math coproc
-0000:01D8  INT 76h  IRQ14 HDD controller
-0000:01DC  INT 77h  IRQ15 Reserved
+0000:01D8  INT 76h  IRQ14 Primary HDD controller
+0000:01DC  INT 77h  IRQ15 Secondary HDD controller
 ```
 
 ## BIOS Data Area
