@@ -179,38 +179,23 @@ fn crc_lookup(crc: u32) -> Option<MapperType> {
     None
 }
 
-/// Heuristic: Codemasters ROMs have a 16-bit checksum at $7FE6 that, when
-/// added to the sum of all other bytes (mod 0x10000), equals 0x10000.
-/// Additionally they do NOT carry a "TMR SEGA" header.
+/// Whether a ROM has the header of Codemasters. It holds a checksum at $7FE6 and
+/// the same number negated at $7FE8. These cartridges can have the header of Sega
+/// too, since the BIOS of export consoles asks for it.
 fn is_codemasters(rom: &[u8]) -> bool {
-    if rom.len() < 0x8000 {
+    let Some(&[a, b, c, d]) = rom.get(0x7FE6..0x7FEA) else {
         return false;
-    }
+    };
+    let checksum = u16::from_le_bytes([a, b]);
+    checksum != 0 && checksum.wrapping_neg() == u16::from_le_bytes([c, d])
+}
 
-    // Must NOT have a standard Sega header
-    let sega_header_offsets: &[usize] = &[0x7FF0, 0x3FF0, 0x1FF0];
-    for &off in sega_header_offsets {
-        if rom.len() > off + 8 && &rom[off..off + 8] == b"TMR SEGA" {
-            return false;
-        }
+/// The ROM without the 512 bytes that some copiers put in front of it
+fn without_copier_header(mut rom: Vec<u8>) -> Vec<u8> {
+    if rom.len() % 0x4000 == 512 {
+        rom.drain(..512);
     }
-
-    // Codemasters checksum at $7FE6-$7FE7 (little-endian)
-    let stored = u16::from_le_bytes([rom[0x7FE6], rom[0x7FE7]]);
-    if stored == 0 {
-        return false;
-    }
-
-    let mut sum: u16 = 0;
-    for (i, &b) in rom.iter().enumerate() {
-        if i != 0x7FE6 && i != 0x7FE7 {
-            sum = sum.wrapping_add(b as u16);
-        }
-    }
-
-    // The stored checksum should be 0x10000 − sum (mod 0x10000)
-    // i.e. sum + stored ≡ 0 (mod 0x10000)
-    sum.wrapping_add(stored) == 0
+    rom
 }
 
 // ---------------------------------------------------------------------------
@@ -444,6 +429,7 @@ impl SmsMemory {
 
     /// Load cartridge ROM (preserves BIOS).
     pub fn load_rom(&mut self, rom: Vec<u8>) {
+        let rom = without_copier_header(rom);
         let mt = detect_mapper(&rom);
         self.num_banks = rom.len().div_ceil(0x4000).max(1);
         self.num_8k_banks = rom.len().div_ceil(0x2000).max(1);
@@ -1535,5 +1521,26 @@ mod tests {
         mem.io_write(0x3E, 0xAF);
         mem.set_controller_1(0);
         assert_eq!(mem.io_read(0xDC), 0xFF);
+    }
+
+    #[test]
+    fn codemasters_header() {
+        let mut rom = vec![0; 0x10000];
+        rom[0x7FF0..0x7FF8].copy_from_slice(b"TMR SEGA");
+        assert_eq!(detect_mapper(&rom), MapperType::Sega);
+        rom[0x7FE6..0x7FEA].copy_from_slice(&[0x34, 0x12, 0xCC, 0xED]);
+        assert_eq!(detect_mapper(&rom), MapperType::Codemasters);
+        rom[0x7FE8] = 0xCD;
+        assert_eq!(detect_mapper(&rom), MapperType::Sega);
+        assert_eq!(detect_mapper(&rom[..0x7FE8]), MapperType::None);
+    }
+
+    #[test]
+    fn copier_header_is_skipped() {
+        let mut rom = vec![0xEE; 512];
+        rom.resize(512 + 0x8000, 0x11);
+        let mut mem = make_mem(Vec::new());
+        mem.load_rom(rom);
+        assert_eq!((mem.num_banks, mem.read(0)), (2, 0x11));
     }
 }
