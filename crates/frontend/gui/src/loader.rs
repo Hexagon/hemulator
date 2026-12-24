@@ -384,6 +384,7 @@ mod tests {
                 "a.gb"
             }
             SystemType::GBA => "a.gba",
+            SystemType::NDS => "a.nds",
             SystemType::Atari2600 => {
                 data.truncate(4096);
                 "a.a26"

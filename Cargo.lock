@@ -949,6 +949,7 @@ dependencies = [
  "emu_gb",
  "emu_megadrive",
  "emu_n64",
+ "emu_nds",
  "emu_nes",
  "emu_pc",
  "emu_ps1",
@@ -992,6 +993,15 @@ dependencies = [
  "cranelift-native",
  "emu_core",
  "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "emu_nds"
+version = "0.1.0"
+dependencies = [
+ "emu_core",
  "serde_json",
  "thiserror 1.0.69",
 ]

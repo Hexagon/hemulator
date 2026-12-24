@@ -265,6 +265,7 @@ For system-specific implementation details, see each system's README:
 - **[NES](crates/systems/nes/README.md)** - PPU, APU, mappers
 - **[Game Boy](crates/systems/gb/README.md)** - PPU, APU, MBCs
 - **[GBA](crates/systems/gba/README.md)** - ARM7TDMI CPU, PPU, saves
+- **[Nintendo DS](crates/systems/nds/README.md)** - ARM9 and ARM7, 2D engines, cartridge, saves
 - **[Atari 2600](crates/systems/atari2600/README.md)** - TIA, RIOT, cartridges
 - **[Atari 5200](crates/systems/atari5200/README.md)** - 6502C CPU, ANTIC, GTIA, POKEY
 - **[Atari 7800](crates/systems/atari7800/README.md)** - 6502C CPU, MARIA, TIA sound, RIOT, cartridges

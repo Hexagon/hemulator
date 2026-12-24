@@ -89,6 +89,7 @@ const FLAG_V: u32 = 1 << 28; // Overflow
 const FLAG_I: u32 = 1 << 7; // IRQ disable
 const FLAG_F: u32 = 1 << 6; // FIQ disable
 const FLAG_T: u32 = 1 << 5; // Thumb state
+const FLAG_Q: u32 = 1 << 27; // Sticky overflow (ARMv5TE)
 
 // Processor modes (CPSR bits 4:0)
 const MODE_USER: u32 = 0x10;
@@ -151,6 +152,57 @@ pub trait MemoryArm7 {
     /// Whether software interrupts are calls to the GBA's BIOS, which the core
     /// then carries out itself. Otherwise they go to the exception vector.
     const GBA_BIOS_CALLS: bool = true;
+
+    /// Whether the CPU is an ARMv5TE, the ARM946E-S of the Nintendo DS,
+    /// instead of an ARMv4T: BLX, CLZ, saturating arithmetic, DSP multiplies,
+    /// LDRD/STRD, PLD, loads to PC that can switch to Thumb, and coprocessor
+    /// transfers (MCR/MRC). Off for the GBA.
+    const ARMV5: bool = false;
+
+    /// MRC: read a coprocessor register. `None` makes the instruction
+    /// undefined. Only asked on ARMv5.
+    fn coprocessor_read(
+        &mut self,
+        _cp: u32,
+        _op1: u32,
+        _crn: u32,
+        _crm: u32,
+        _op2: u32,
+    ) -> Option<u32> {
+        None
+    }
+
+    /// MCR: write a coprocessor register. `false` makes the instruction
+    /// undefined. Only asked on ARMv5.
+    fn coprocessor_write(
+        &mut self,
+        _cp: u32,
+        _op1: u32,
+        _crn: u32,
+        _crm: u32,
+        _op2: u32,
+        _val: u32,
+    ) -> bool {
+        false
+    }
+
+    /// Address of the exception vectors: 0, or $FFFF0000 for high vectors
+    fn vector_base(&self) -> u32 {
+        0
+    }
+
+    /// With [`Self::GBA_BIOS_CALLS`]: the GBA BIOS call that does what call
+    /// `swi` of this system's BIOS does, or `None` to take the exception.
+    /// The Nintendo DS numbers some calls differently.
+    fn gba_bios_call(&self, swi: u32) -> Option<u32> {
+        Some(swi)
+    }
+
+    /// Where the BIOS's IntrWait looks for the interrupts that the game's
+    /// handler has seen: $03007FF8 on the GBA
+    fn bios_irq_flags(&self) -> u32 {
+        0x0300_7FF8
+    }
 
     /// Read a byte from memory
     fn read_byte(&self, addr: u32) -> u8;
@@ -489,6 +541,26 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         self.pipeline_flushed = true;
     }
 
+    /// Jump to an address whose bit 0 chooses Thumb (1) or ARM (0)
+    fn interwork(&mut self, addr: u32) {
+        if addr & 1 != 0 {
+            self.cpsr |= FLAG_T;
+            self.set_pc(addr & !1);
+        } else {
+            self.cpsr &= !FLAG_T;
+            self.set_pc(addr & !3);
+        }
+    }
+
+    /// A value loaded into PC: ARMv5 switches state by bit 0, ARMv4 does not
+    fn load_pc(&mut self, val: u32) {
+        if M::ARMV5 {
+            self.interwork(val);
+        } else {
+            self.set_pc(val & !3);
+        }
+    }
+
     // ---- Flag accessors ----
 
     #[inline]
@@ -696,7 +768,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         self.cpsr &= !FLAG_T;
 
         // Jump to vector
-        self.set_pc(vector);
+        self.set_pc(self.memory.vector_base().wrapping_add(vector));
     }
 
     /// Handle a Software Interrupt (SWI)
@@ -705,6 +777,15 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         // gpr[15] already points to next instruction (advanced in step_arm/step_thumb)
         // So lr_offset = 0 (no adjustment needed)
         self.enter_exception(VECTOR_SWI, ProcessorMode::Supervisor, 0);
+    }
+
+    /// Carry out call `swi` of the built-in BIOS, if there is one for it
+    fn bios_call(&mut self, swi: u32) -> bool {
+        M::GBA_BIOS_CALLS
+            && self
+                .memory
+                .gba_bios_call(swi)
+                .is_some_and(|call| self.handle_bios_swi(call))
     }
 
     /// Emulate GBA BIOS SWI calls (when BIOS ROM is not present).
@@ -893,7 +974,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
                 let wait_flags = self.gpr[1] as u16;
 
                 // Address 0x03007FF8 (BIOS IRQ flags) in IWRAM
-                let bios_if_addr = 0x0300_7FF8u32;
+                let bios_if_addr = self.memory.bios_irq_flags();
 
                 if clear_existing {
                     // Clear the BIOS IF flags for the requested interrupts
@@ -928,7 +1009,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
                 self.gpr[0] = 1; // Clear existing flags
                 self.gpr[1] = 1; // Wait for VBlank (bit 0)
 
-                let bios_if_addr = 0x0300_7FF8u32;
+                let bios_if_addr = self.memory.bios_irq_flags();
                 // Clear VBlank bit in BIOS flags
                 let current = self.memory.read_word(bios_if_addr);
                 self.memory.write_word(bios_if_addr, current & !1);
@@ -1909,7 +1990,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         if self.intr_wait_flags != 0 && !self.halted {
             let mode = self.cpsr & MODE_MASK;
             if mode == MODE_USER || mode == MODE_SYSTEM {
-                let bios_if_addr = 0x0300_7FF8u32;
+                let bios_if_addr = self.memory.bios_irq_flags();
                 let bios_flags = self.memory.read_word(bios_if_addr) as u16;
                 if bios_flags & self.intr_wait_flags != 0 {
                     // Desired interrupt fired — clear matched flags and resume
@@ -1970,7 +2051,14 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
 
         // Check condition code (bits 31:28)
         let cond = (instr >> 28) & 0xF;
+        if M::ARMV5 && cond == 0xF {
+            self.arm_unconditional(instr);
+            return;
+        }
         if !self.check_condition(cond) {
+            return;
+        }
+        if M::ARMV5 && self.step_armv5(instr) {
             return;
         }
 
@@ -2055,7 +2143,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             (0b111, _) if bits_27_20 & 0x10 != 0 => {
                 // GBA convention: SWI number is in bits 23-16 of 24-bit comment field
                 let imm = (instr >> 16) & 0xFF;
-                if !M::GBA_BIOS_CALLS || !self.handle_bios_swi(imm) {
+                if !self.bios_call(imm) {
                     self.handle_swi();
                 } else {
                     self.cycles += 2;
@@ -2245,15 +2333,182 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     /// ARM branch and exchange (BX)
     fn arm_branch_exchange(&mut self, instr: u32) {
         let rm = (instr & 0xF) as usize;
-        let addr = self.gpr[rm];
-
         // Bit 0 determines ARM/Thumb state
-        if addr & 1 != 0 {
-            self.cpsr |= FLAG_T; // Switch to Thumb
-            self.set_pc(addr & !1);
+        self.interwork(self.gpr[rm]);
+    }
+
+    // ---- ARMv5TE ----
+
+    /// Instructions with condition $F: BLX to an offset and PLD
+    fn arm_unconditional(&mut self, instr: u32) {
+        if instr & 0x0E00_0000 == 0x0A00_0000 {
+            // BLX: branch with link to Thumb code, H (bit 24) is offset bit 1
+            let offset = ((instr & 0x00FF_FFFF) as i32) << 8 >> 6;
+            let half = (instr >> 23) & 2;
+            self.gpr[14] = self.gpr[15];
+            let target = (self.gpr[15] as i32).wrapping_add(offset).wrapping_add(4) as u32;
+            self.cpsr |= FLAG_T;
+            self.set_pc(target.wrapping_add(half));
+        } else if instr & 0x0D70_F000 != 0x0550_F000 {
+            // Not PLD, which is a hint with nothing to do
+            self.handle_undefined();
+        }
+    }
+
+    /// ARMv5TE instructions that the ARMv4T decoder does not know. Returns
+    /// whether `instr` was one.
+    fn step_armv5(&mut self, instr: u32) -> bool {
+        let rd = ((instr >> 12) & 0xF) as usize;
+        let rn = ((instr >> 16) & 0xF) as usize;
+        let rm = (instr & 0xF) as usize;
+        let rs = ((instr >> 8) & 0xF) as usize;
+        if instr & 0x0FFF_FFF0 == 0x012F_FF30 {
+            // BLX register
+            let target = self.gpr[rm];
+            self.gpr[14] = self.gpr[15];
+            self.interwork(target);
+        } else if instr & 0x0FFF_0FF0 == 0x016F_0F10 {
+            // CLZ
+            self.gpr[rd] = self.gpr[rm].leading_zeros();
+        } else if instr & 0x0F90_0FF0 == 0x0100_0050 {
+            // QADD, QSUB, QDADD, QDSUB
+            let op = (instr >> 21) & 3;
+            let mut n = self.gpr[rn] as i32;
+            if op & 2 != 0 {
+                n = self.saturate(i64::from(n) * 2);
+            }
+            let m = i64::from(self.gpr[rm] as i32);
+            let result = if op & 1 == 0 {
+                m + i64::from(n)
+            } else {
+                m - i64::from(n)
+            };
+            self.gpr[rd] = self.saturate(result) as u32;
+        } else if instr & 0x0F90_0090 == 0x0100_0080 {
+            // SMLAxy, SMLAWy, SMULWy, SMLALxy, SMULxy
+            let half = |v: u32, top: bool| i64::from(if top { (v >> 16) as i16 } else { v as i16 });
+            let x = instr & (1 << 5) != 0;
+            let y = instr & (1 << 6) != 0;
+            let (m, s) = (self.gpr[rm], self.gpr[rs]);
+            let (dest, acc) = (rn, rd);
+            match (instr >> 21) & 3 {
+                0 => {
+                    let product = half(m, x) * half(s, y);
+                    let sum = product + i64::from(self.gpr[acc] as i32);
+                    if sum != i64::from(sum as i32) {
+                        self.cpsr |= FLAG_Q;
+                    }
+                    self.gpr[dest] = sum as u32;
+                }
+                1 => {
+                    let product = (i64::from(m as i32) * half(s, y)) >> 16;
+                    if x {
+                        self.gpr[dest] = product as u32;
+                    } else {
+                        let sum = product + i64::from(self.gpr[acc] as i32);
+                        if sum != i64::from(sum as i32) {
+                            self.cpsr |= FLAG_Q;
+                        }
+                        self.gpr[dest] = sum as u32;
+                    }
+                }
+                2 => {
+                    let (hi, lo) = (rn, rd);
+                    let acc = (u64::from(self.gpr[hi]) << 32 | u64::from(self.gpr[lo])) as i64;
+                    let sum = acc.wrapping_add(half(m, x) * half(s, y));
+                    self.gpr[lo] = sum as u32;
+                    self.gpr[hi] = (sum >> 32) as u32;
+                }
+                _ => self.gpr[dest] = (half(m, x) * half(s, y)) as u32,
+            }
+            self.cycles += 1; // Internal
+        } else if instr & 0x0E10_00D0 == 0x0000_00D0 {
+            self.arm_doubleword_transfer(instr);
+        } else if instr & 0x0F00_0010 == 0x0E00_0010 {
+            // MRC, MCR
+            let cp = (instr >> 8) & 0xF;
+            let op1 = (instr >> 21) & 7;
+            let op2 = (instr >> 5) & 7;
+            let (crn, crm) = (rn as u32, rm as u32);
+            let ok = if instr & (1 << 20) != 0 {
+                match self.memory.coprocessor_read(cp, op1, crn, crm, op2) {
+                    Some(val) if rd == 15 => {
+                        self.cpsr = (self.cpsr & 0x0FFF_FFFF) | (val & 0xF000_0000);
+                        true
+                    }
+                    Some(val) => {
+                        self.gpr[rd] = val;
+                        true
+                    }
+                    None => false,
+                }
+            } else {
+                let val = if rd == 15 {
+                    self.gpr[15].wrapping_add(4)
+                } else {
+                    self.gpr[rd]
+                };
+                self.memory.coprocessor_write(cp, op1, crn, crm, op2, val)
+            };
+            if !ok {
+                self.handle_undefined();
+            }
+            self.cycles += 1; // Internal
         } else {
-            self.cpsr &= !FLAG_T; // Stay in ARM
-            self.set_pc(addr & !3);
+            return false;
+        }
+        true
+    }
+
+    /// Clamp to a signed 32-bit value, setting Q if that changes it
+    fn saturate(&mut self, v: i64) -> i32 {
+        let clamped = v.clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+        if clamped != v {
+            self.cpsr |= FLAG_Q;
+        }
+        clamped as i32
+    }
+
+    /// LDRD and STRD: two words with an even register and the next one
+    fn arm_doubleword_transfer(&mut self, instr: u32) {
+        let pre_index = instr & (1 << 24) != 0;
+        let add_offset = instr & (1 << 23) != 0;
+        let immediate_offset = instr & (1 << 22) != 0;
+        let write_back = instr & (1 << 21) != 0;
+        let store = instr & (1 << 5) != 0;
+        let rn = ((instr >> 16) & 0xF) as usize;
+        let rd = ((instr >> 12) & 0xE) as usize;
+        let base = if rn == 15 {
+            self.gpr[15].wrapping_add(4)
+        } else {
+            self.gpr[rn]
+        };
+        let offset = if immediate_offset {
+            ((instr >> 4) & 0xF0) | (instr & 0xF)
+        } else {
+            self.gpr[(instr & 0xF) as usize]
+        };
+        let moved = if add_offset {
+            base.wrapping_add(offset)
+        } else {
+            base.wrapping_sub(offset)
+        };
+        let addr = if pre_index { moved } else { base };
+        if store {
+            self.store_word(addr & !3, self.gpr[rd]);
+            self.store_word(addr.wrapping_add(4) & !3, self.gpr[rd + 1]);
+        } else {
+            self.gpr[rd] = self.load_word(addr & !3);
+            let high = self.load_word(addr.wrapping_add(4) & !3);
+            self.cycles += 1; // Internal
+            if rd + 1 == 15 {
+                self.load_pc(high);
+            } else {
+                self.gpr[rd + 1] = high;
+            }
+        }
+        if (!pre_index || write_back) && rn != 15 {
+            self.gpr[rn] = moved;
         }
     }
 
@@ -2388,7 +2643,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             };
 
             if rd == 15 {
-                self.set_pc(val & !3);
+                self.load_pc(val);
             } else {
                 self.gpr[rd] = val;
             }
@@ -2573,7 +2828,11 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
                 if is_load {
                     let val = self.load_word(addr & !3);
                     if i == 15 {
-                        self.set_pc(val & !3);
+                        if psr_force_user {
+                            self.set_pc(val & !3);
+                        } else {
+                            self.load_pc(val);
+                        }
                         if psr_force_user {
                             // LDM with S bit and R15: restore CPSR from SPSR
                             let spsr = self.get_spsr();
@@ -2803,7 +3062,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
                 } else if bits_15_8 == 0b11011111 {
                     // Format 17: Software Interrupt
                     let imm = instr & 0xFF;
-                    if !M::GBA_BIOS_CALLS || !self.handle_bios_swi(imm) {
+                    if !self.bios_call(imm) {
                         self.handle_swi();
                     } else {
                         self.cycles += 2;
@@ -3113,14 +3372,11 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
                 }
             }
             0b11 => {
-                // BX
-                if rs_val & 1 != 0 {
-                    self.cpsr |= FLAG_T; // Stay/switch to Thumb
-                    self.set_pc(rs_val & !1);
-                } else {
-                    self.cpsr &= !FLAG_T; // Switch to ARM
-                    self.set_pc(rs_val & !3);
+                // BX, or BLX with H1 on ARMv5
+                if M::ARMV5 && h1 != 0 {
+                    self.gpr[14] = self.gpr[15] | 1;
                 }
+                self.interwork(rs_val);
             }
             _ => unreachable!(),
         }
@@ -3318,9 +3574,13 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             }
             if pc_lr {
                 let val = self.load_word(addr & !3);
-                self.set_pc(val & !1);
                 // ARMv4T: bit 0 doesn't switch state on POP {PC}
                 // ARMv5+: bit 0 does switch state
+                if M::ARMV5 {
+                    self.interwork(val);
+                } else {
+                    self.set_pc(val & !1);
+                }
                 addr = addr.wrapping_add(4);
             }
             self.gpr[13] = addr;
@@ -3400,7 +3660,15 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     fn thumb_long_branch_link(&mut self, instr: u32) {
         let h = (instr >> 11) & 0x1;
 
-        if h == 0 {
+        if M::ARMV5 && (instr >> 11) & 0x1F == 0b11101 {
+            // BLX: the second half, to ARM code
+            let offset = (instr & 0x7FF) << 1;
+            let next_instr_addr = self.gpr[15];
+            let target = self.gpr[14].wrapping_add(offset) & !3;
+            self.gpr[14] = next_instr_addr | 1;
+            self.cpsr &= !FLAG_T;
+            self.set_pc(target);
+        } else if h == 0 {
             // First instruction: LR = PC + (offset << 12)
             let offset = ((instr & 0x7FF) << 21) as i32 >> 9; // sign-extend and shift left 12
             self.gpr[14] = (self.gpr[15] as i32).wrapping_add(offset).wrapping_add(2) as u32;
@@ -3499,6 +3767,134 @@ mod tests {
 
     fn make_cpu() -> Arm7Tdmi<TestMemory> {
         Arm7Tdmi::new(TestMemory::new())
+    }
+
+    /// The same memory for an ARMv5TE with a coprocessor register
+    struct V5Memory {
+        mem: TestMemory,
+        cp15: u32,
+    }
+
+    impl MemoryArm7 for V5Memory {
+        const GBA_BIOS_CALLS: bool = false;
+        const ARMV5: bool = true;
+
+        fn coprocessor_read(&mut self, cp: u32, _: u32, crn: u32, _: u32, _: u32) -> Option<u32> {
+            (cp == 15 && crn == 1).then_some(self.cp15)
+        }
+
+        fn coprocessor_write(&mut self, cp: u32, _: u32, crn: u32, _: u32, _: u32, v: u32) -> bool {
+            if cp == 15 && crn == 1 {
+                self.cp15 = v;
+            }
+            cp == 15
+        }
+
+        fn read_byte(&self, addr: u32) -> u8 {
+            self.mem.read_byte(addr)
+        }
+        fn read_halfword(&self, addr: u32) -> u16 {
+            self.mem.read_halfword(addr)
+        }
+        fn read_word(&self, addr: u32) -> u32 {
+            self.mem.read_word(addr)
+        }
+        fn write_byte(&mut self, addr: u32, val: u8) {
+            self.mem.write_byte(addr, val)
+        }
+        fn write_halfword(&mut self, addr: u32, val: u16) {
+            self.mem.write_halfword(addr, val)
+        }
+        fn write_word(&mut self, addr: u32, val: u32) {
+            self.mem.write_word(addr, val)
+        }
+    }
+
+    /// An ARMv5 CPU that runs `program` from $100 in ARM state
+    fn v5_cpu(program: &[u32]) -> Arm7Tdmi<V5Memory> {
+        let mut mem = TestMemory::new();
+        for (i, &word) in program.iter().enumerate() {
+            mem.write_word_at(0x100 + 4 * i as u32, word);
+        }
+        let mut cpu = Arm7Tdmi::new(V5Memory { mem, cp15: 0 });
+        cpu.gpr[15] = 0x100;
+        cpu
+    }
+
+    #[test]
+    fn armv5_clz_qadd_and_dsp_multiply() {
+        let mut cpu = v5_cpu(&[
+            0xE16F_1F12, // clz r1, r2
+            0xE103_4055, // qadd r4, r5, r3
+            0xE166_0088, // smulbb r6, r8, r0
+            0xE1A0_0000, // nop
+        ]);
+        cpu.gpr[2] = 0x0000_8000;
+        cpu.gpr[3] = 1;
+        cpu.gpr[5] = 0x7FFF_FFFF;
+        cpu.gpr[0] = 0xFFFF_FFFE; // -2 in the low half
+        cpu.gpr[8] = 0x0001_0003; // 3 in the low half
+        for _ in 0..3 {
+            cpu.step();
+        }
+        assert_eq!(cpu.gpr[1], 16);
+        assert_eq!(cpu.gpr[4], 0x7FFF_FFFF);
+        assert_ne!(cpu.cpsr & FLAG_Q, 0);
+        assert_eq!(cpu.gpr[6] as i32, -6);
+    }
+
+    #[test]
+    fn armv5_blx_and_loads_to_pc_switch_state() {
+        // blx +8 (to $10C, Thumb), with H set: $10A + 2
+        let mut cpu = v5_cpu(&[0xFB00_0000]);
+        cpu.step();
+        assert!(cpu.is_thumb());
+        assert_eq!(cpu.gpr[15], 0x10A);
+        assert_eq!(cpu.gpr[14], 0x104);
+
+        // ldr pc, [r0] with bit 0 set goes to Thumb; ARMv4 would not
+        let mut cpu = v5_cpu(&[0xE590_F000]);
+        cpu.gpr[0] = 0x200;
+        cpu.memory.mem.write_word_at(0x200, 0x301);
+        cpu.step();
+        assert!(cpu.is_thumb());
+        assert_eq!(cpu.gpr[15], 0x300);
+
+        // Thumb blx r1 back to ARM
+        cpu.memory.mem.write_halfword_at(0x300, 0x4788);
+        cpu.gpr[1] = 0x400;
+        cpu.step();
+        assert!(!cpu.is_thumb());
+        assert_eq!(cpu.gpr[15], 0x400);
+        assert_eq!(cpu.gpr[14], 0x303);
+    }
+
+    #[test]
+    fn armv5_ldrd_strd_and_coprocessor() {
+        let mut cpu = v5_cpu(&[
+            0xE1C0_20F0, // strd r2, r3, [r0]
+            0xE1C0_40D0, // ldrd r4, r5, [r0]
+            0xEE01_6F10, // mcr p15, 0, r6, c1, c0, 0
+            0xEE11_7F10, // mrc p15, 0, r7, c1, c0, 0
+        ]);
+        cpu.gpr[0] = 0x800;
+        cpu.gpr[2] = 0x1111_1111;
+        cpu.gpr[3] = 0x2222_2222;
+        cpu.gpr[6] = 0x0005_2078;
+        for _ in 0..4 {
+            cpu.step();
+        }
+        assert_eq!((cpu.gpr[4], cpu.gpr[5]), (0x1111_1111, 0x2222_2222));
+        assert_eq!(cpu.gpr[7], 0x0005_2078);
+
+        // On the GBA's ARMv4, a load to PC stays in ARM state
+        let mut cpu = make_cpu();
+        cpu.memory.write_word_at(0, 0xE590_F000); // ldr pc, [r0]
+        cpu.gpr[0] = 0x200;
+        cpu.memory.write_word_at(0x200, 0x301);
+        cpu.step();
+        assert!(!cpu.is_thumb());
+        assert_eq!(cpu.gpr[15], 0x300);
     }
 
     // Helper to encode ARM instructions

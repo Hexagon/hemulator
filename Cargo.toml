@@ -19,6 +19,7 @@ members = [
   "crates/systems/gameandwatch",
   "crates/systems/megadrive",
   "crates/systems/c64",
+  "crates/systems/nds",
   "crates/frontend/gui",
 ]
 

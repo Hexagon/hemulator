@@ -12,6 +12,7 @@ This document describes the overall architecture of the Hemulator multi-system c
 - **[NES](https://github.com/Hexagon/hemulator/blob/main/crates/systems/nes/README.md)**: Nintendo Entertainment System implementation
 - **[Game Boy](https://github.com/Hexagon/hemulator/blob/main/crates/systems/gb/README.md)**: Game Boy / Game Boy Color implementation
 - **[GBA](https://github.com/Hexagon/hemulator/blob/main/crates/systems/gba/README.md)**: Game Boy Advance implementation
+- **[Nintendo DS](https://github.com/Hexagon/hemulator/blob/main/crates/systems/nds/README.md)**: Nintendo DS implementation
 - **[Atari 2600](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari2600/README.md)**: Atari 2600 implementation
 - **[Atari 5200](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari5200/README.md)**: Atari 5200 implementation
 - **[Atari 7800](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari7800/README.md)**: Atari 7800 implementation

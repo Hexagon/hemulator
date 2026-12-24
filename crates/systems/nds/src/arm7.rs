@@ -1,0 +1,197 @@
+//! What the ARM7 (ARM7TDMI) sees.
+
+use crate::io::{self, Io, Shared, ARM7, DMA_ARM7};
+use emu_core::cpu_arm7tdmi::MemoryArm7;
+
+/// The ARM7's own work RAM
+const WRAM_SIZE: usize = 64 * 1024;
+/// Size of the ARM7's I/O area that is kept
+const IO_SIZE: usize = 0x600;
+/// HALTCNT: writing $80 halts the ARM7
+const HALTCNT: u32 = 0x301;
+
+/// The ARM7's memory: a BIOS with only the exception vectors at 0, main RAM
+/// at $02000000, its work RAM at $03800000 (also at $03000000, where the
+/// shared work RAM is all the ARM9's at power on; both mirrored) and I/O at
+/// $04000000. Sound, the touch screen, the clock and wifi are not there yet.
+#[derive(Debug)]
+pub struct Arm7Bus {
+    /// Main RAM and the IPC registers while the ARM7 runs, borrowed from
+    /// the ARM9; empty otherwise
+    pub(crate) shared: Shared,
+    pub(crate) io: Io,
+    bios: Vec<u8>,
+    wram: Vec<u8>,
+    halt_request: bool,
+}
+
+impl Arm7Bus {
+    pub(crate) fn new() -> Self {
+        Self {
+            shared: Shared::default(),
+            io: Io::new(ARM7, IO_SIZE),
+            bios: io::bios_stub(false),
+            wram: vec![0; WRAM_SIZE],
+            halt_request: false,
+        }
+    }
+
+    /// Run the DMA channels that wait for `when`
+    pub(crate) fn dma_event(&mut self, when: u32) {
+        for ch in 0..4 {
+            self.run_dma(ch, when);
+        }
+    }
+
+    /// Run DMA channel `ch` if it waits for `when`; returns whether it ran
+    fn run_dma(&mut self, ch: usize, when: u32) -> bool {
+        let mut regs = std::mem::replace(&mut self.io, Io::new(ARM7, 0));
+        let irq = io::run_dma(self, &mut regs, DMA_ARM7, ch, when);
+        regs.iflags |= irq.unwrap_or(0);
+        self.io = regs;
+        irq.is_some()
+    }
+
+    /// Let the DMA channels that wait for the cartridge take its data
+    fn card_dma(&mut self) {
+        while self.shared.card.data_ready() {
+            // Every channel gets its turn
+            let mut ran = false;
+            for ch in 0..4 {
+                ran |= self.shared.card.data_ready() && self.run_dma(ch, io::timing::CARD_ARM7);
+            }
+            if !ran {
+                break;
+            }
+        }
+    }
+
+    fn memory(&self, addr: u32) -> Option<(&[u8], usize)> {
+        let ram: &[u8] = match addr >> 24 {
+            0x00 => {
+                let at = addr as usize;
+                return (at < self.bios.len()).then_some((&self.bios[..], at));
+            }
+            0x02 => &self.shared.main_ram,
+            0x03 => {
+                if let Some(at) = self.shared_wram(addr) {
+                    return Some((&self.shared.wram, at));
+                }
+                &self.wram
+            }
+            _ => return None,
+        };
+        let mask = ram.len().checked_sub(1)?;
+        Some((ram, addr as usize & mask))
+    }
+
+    /// Where an address below $03800000 is in shared work RAM, if the ARM7
+    /// has some; otherwise its own work RAM is mirrored there
+    fn shared_wram(&self, addr: u32) -> Option<usize> {
+        if addr >= 0x0380_0000 {
+            return None;
+        }
+        self.shared.wram_offset(ARM7, addr)
+    }
+
+    fn memory_mut(&mut self, addr: u32) -> Option<(&mut [u8], usize)> {
+        let ram = match addr >> 24 {
+            0x02 => &mut self.shared.main_ram,
+            0x03 => {
+                if let Some(at) = self.shared_wram(addr) {
+                    return Some((&mut self.shared.wram, at));
+                }
+                &mut self.wram
+            }
+            _ => return None,
+        };
+        let mask = ram.len().checked_sub(1)?;
+        Some((ram, addr as usize & mask))
+    }
+
+    fn read<const N: usize>(&self, addr: u32) -> [u8; N] {
+        let addr = addr & !(N as u32 - 1);
+        if addr >> 24 == 0x04 {
+            return self.io.read(addr & 0xFF_FFFF, &self.shared);
+        }
+        let mut bytes = [0; N];
+        if let Some((ram, offset)) = self.memory(addr) {
+            bytes.copy_from_slice(&ram[offset..offset + N]);
+        }
+        bytes
+    }
+
+    fn write<const N: usize>(&mut self, addr: u32, bytes: [u8; N]) {
+        let addr = addr & !(N as u32 - 1);
+        if addr >> 24 == 0x04 {
+            let offset = addr & 0xFF_FFFF;
+            self.io.write(offset, &bytes, &mut self.shared);
+            let len = N as u32;
+            if (offset..offset + len).contains(&HALTCNT)
+                && bytes[(HALTCNT - offset) as usize] & 0xC0 == 0x80
+            {
+                self.halt_request = true;
+            }
+            for ch in Io::dma_channels_written(offset, len) {
+                self.run_dma(ch, io::timing::IMMEDIATE);
+            }
+            if (offset..offset + len).contains(&(io::reg::ROMCTRL + 3)) {
+                self.card_dma();
+            }
+            return;
+        }
+        if let Some((ram, offset)) = self.memory_mut(addr) {
+            ram[offset..offset + N].copy_from_slice(&bytes);
+        }
+    }
+}
+
+impl MemoryArm7 for Arm7Bus {
+    // There is no DS BIOS yet. The GBA's built-in calls stand in for the
+    // ARM7 BIOS's.
+    const GBA_BIOS_CALLS: bool = true;
+
+    fn gba_bios_call(&self, swi: u32) -> Option<u32> {
+        io::gba_bios_call(swi)
+    }
+
+    fn bios_irq_flags(&self) -> u32 {
+        0x0380_FFF8
+    }
+
+    fn irq_pending(&self) -> bool {
+        self.io.irq_pending()
+    }
+
+    fn halt_irq_pending(&self) -> bool {
+        self.io.halt_irq_pending()
+    }
+
+    fn take_halt_request(&mut self) -> bool {
+        std::mem::take(&mut self.halt_request)
+    }
+
+    fn read_byte(&self, addr: u32) -> u8 {
+        self.read::<1>(addr)[0]
+    }
+
+    fn read_halfword(&self, addr: u32) -> u16 {
+        u16::from_le_bytes(self.read(addr))
+    }
+
+    fn read_word(&self, addr: u32) -> u32 {
+        u32::from_le_bytes(self.read(addr))
+    }
+
+    fn write_byte(&mut self, addr: u32, val: u8) {
+        self.write(addr, [val]);
+    }
+
+    fn write_halfword(&mut self, addr: u32, val: u16) {
+        self.write(addr, val.to_le_bytes());
+    }
+
+    fn write_word(&mut self, addr: u32, val: u32) {
+        self.write(addr, val.to_le_bytes());
+    }
+}
