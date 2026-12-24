@@ -30,7 +30,7 @@ use emu_core::media::SaveFile;
 use std::borrow::Cow;
 use std::cell::RefCell;
 
-use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7};
+use emu_core::cpu_arm7tdmi::{Access, Arm7Tdmi, MemoryArm7};
 use emu_core::debug::Debugger;
 use emu_core::{types::Frame, MountPointInfo, System};
 use serde_json::Value;
@@ -46,6 +46,7 @@ pub mod flash;
 pub mod ppu;
 mod save_state;
 pub mod timers;
+mod wait_states;
 
 #[derive(Debug, Error)]
 pub enum GbaError {
@@ -139,6 +140,8 @@ pub struct GbaBus {
     /// The last instruction fetched, which is what a read without memory gives
     #[serde(default)]
     open_bus: u32,
+    #[serde(default)]
+    wait_states: wait_states::WaitStates,
 }
 
 impl std::fmt::Debug for GbaBus {
@@ -227,6 +230,7 @@ impl GbaBus {
             halt_requested: false,
             bios_latch: bios::LATCH_AFTER_START,
             open_bus: 0,
+            wait_states: wait_states::WaitStates::default(),
         }
     }
 
@@ -461,6 +465,13 @@ impl GbaBus {
                 self.update_keypad_irq();
             }
 
+            // WAITCNT: wait states of the cartridge. Bit 15 tells its type.
+            0x04000204..=0x04000205 => {
+                self.io[offset] = if offset == 0x205 { val & 0x5F } else { val };
+                let value = u16::from_le_bytes([self.io[0x204], self.io[0x205]]);
+                self.wait_states.set_waitcnt(value);
+            }
+
             // HALTCNT (0x04000301) - Halt/Stop
             // Stop (bit 7 = 1) is treated as Halt: both wait for an enabled
             // interrupt, and games only enable the wake-up sources before Stop.
@@ -515,6 +526,11 @@ fn is_save_memory(addr: u32) -> bool {
 }
 
 impl MemoryArm7 for GbaBus {
+    #[inline]
+    fn wait_states(&mut self, addr: u32, size: u32, access: Access, now: u64) -> u32 {
+        self.wait_states.wait(addr, size, access, now)
+    }
+
     fn read_byte(&self, addr: u32) -> u8 {
         match addr {
             // BIOS (0x00000000 - 0x00003FFF)
@@ -1718,9 +1734,10 @@ mod tests {
             bus.write_halfword(base + 10, 0xB600);
         }
         bus.dma.request_fifo_refill(0b10); // FIFO B only
-                                           // One channel moves 4 words at 2 cycles each
-        assert_eq!(sys.execute_dma(), 8);
+
+        // Two cycles, and 4 words from the external work RAM at 6 + 1 cycles
+        assert_eq!(sys.execute_dma(), 30);
         sys.cpu.memory.dma.request_fifo_refill(0b11);
-        assert_eq!(sys.execute_dma(), 16);
+        assert_eq!(sys.execute_dma(), 60);
     }
 }

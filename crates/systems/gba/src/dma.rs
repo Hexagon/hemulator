@@ -31,7 +31,7 @@
 //! | 14     | IRQ on end of word count                                   |
 //! | 15     | DMA Enable                                                 |
 
-use emu_core::cpu_arm7tdmi::MemoryArm7;
+use emu_core::cpu_arm7tdmi::{Access, MemoryArm7};
 
 /// Number of DMA channels
 const NUM_CHANNELS: usize = 4;
@@ -414,8 +414,15 @@ impl Dma {
                 AddrControl::Fixed => 0,
             };
 
-            // Perform the transfer
+            // Perform the transfer. The first unit starts new sequences, after two
+            // cycles of preparation.
+            total_cycles += 2;
+            let mut access = Access::Data;
             for _ in 0..word_count {
+                for addr in [ch.src_addr, ch.dst_addr] {
+                    total_cycles += 1 + u64::from(bus.wait_states(addr, step, access, 0));
+                }
+                access = Access::SequentialData;
                 if transfer_32 {
                     let val = bus.read_word(ch.src_addr);
                     bus.write_word(ch.dst_addr, val);
@@ -427,9 +434,6 @@ impl Dma {
                 ch.src_addr = (ch.src_addr as i64 + src_step as i64) as u32;
                 ch.dst_addr = (ch.dst_addr as i64 + dst_step as i64) as u32;
             }
-
-            // Each unit transferred takes ~2 cycles (access time varies by memory)
-            total_cycles += word_count as u64 * 2;
 
             // Fire IRQ if enabled
             if ch.irq_on_end() {
