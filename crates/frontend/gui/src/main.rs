@@ -4372,8 +4372,8 @@ fn main() {
                             &[
                                 "nes", "unf", "gb", "gbc", "gba", "bin", "a26", "a52", "a78",
                                 "car", "rom", "smc", "sfc", "z64", "n64", "v64", "com", "exe",
-                                "sms", "gg", "ch8", "c8", "col", "sg", "sc", "mx1", "mx2", "gw",
-                                "mgw", "zip", "md", "gen", "smd", "prg", "p00", "t64", "d64",
+                                "sms", "gg", "ch8", "c8", "col", "sg", "sc", "mx1", "mx2", "cas",
+                                "gw", "mgw", "zip", "md", "gen", "smd", "prg", "p00", "t64", "d64",
                                 "g64", "tap", "crt",
                             ],
                         )
@@ -4394,7 +4394,7 @@ fn main() {
                         .add_filter("Game Gear ROMs", &["gg"])
                         .add_filter("ColecoVision ROMs", &["col", "bin"])
                         .add_filter("SG-1000 ROMs", &["sg", "sc", "bin"])
-                        .add_filter("MSX ROMs", &["rom", "mx1", "mx2", "bin"])
+                        .add_filter("MSX ROMs and tapes", &["rom", "mx1", "mx2", "cas", "bin"])
                         .add_filter("CHIP-8 Programs", &["ch8", "c8"])
                         .add_filter("Game & Watch ROMs", &["zip", "gw", "mgw"])
                         .add_filter("PC Executables", &["com", "exe", "bin"])

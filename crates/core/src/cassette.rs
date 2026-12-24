@@ -2,12 +2,17 @@
 //!
 //! Home computers read and write tapes through a comparator, so a tape is
 //! modelled as a list of pulses: the time in microseconds between two level
-//! changes. The list can be loaded from and saved to WAV recordings and
-//! Commodore's TAP files, and loaded from bit streams in the Kansas City style
-//! (`.bit`: one character per bit cell).
+//! changes. The list can be loaded from and saved to WAV recordings, Commodore's
+//! TAP files and the CAS files of the MSX ([`cas`]), and loaded from bit streams in
+//! the Kansas City style (`.bit`: one character per bit cell).
 //!
 //! [`Cassette`] has no notion of what the computer stores on it, so any system
-//! with a cassette port can use it.
+//! with a cassette port can use it. [`TapeDeck`] is a recorder with such a tape.
+
+pub mod cas;
+mod deck;
+
+pub use deck::TapeDeck;
 
 /// Sample rate of saved recordings
 const WAV_RATE: u32 = 44_100;
@@ -29,7 +34,7 @@ const TAP_CLOCKS: [[u64; 2]; 3] = [
 /// Error when loading a tape image
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CassetteError {
-    /// Neither a WAV recording nor a `.bit` stream
+    /// None of the supported files
     UnknownFormat,
     /// Not 8 or 16-bit PCM, or a damaged header
     UnsupportedWav,
@@ -40,7 +45,7 @@ pub enum CassetteError {
 impl std::fmt::Display for CassetteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::UnknownFormat => "not a WAV recording, TAP file or .bit stream",
+            Self::UnknownFormat => "not a WAV recording, TAP file, CAS file or .bit stream",
             Self::UnsupportedWav => "unsupported WAV encoding (only 8 and 16-bit PCM)",
             Self::UnsupportedTap => "unsupported or damaged TAP file",
         })
@@ -48,6 +53,18 @@ impl std::fmt::Display for CassetteError {
 }
 
 impl std::error::Error for CassetteError {}
+
+/// Kind of file that a tape comes from
+#[derive(Debug, Clone, Default, PartialEq)]
+enum Format {
+    #[default]
+    Wav,
+    Tap,
+    /// The bytes of the file, which the signal does not show exactly
+    Cas(Vec<u8>),
+    /// Cannot be written
+    Bits,
+}
 
 /// A tape in a recorder, with the position of the head
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -60,28 +77,32 @@ pub struct Cassette {
     offset: f64,
     /// Total playing time in µs
     length_us: u64,
+    format: Format,
 }
 
 impl Cassette {
     /// Load a tape image. An empty file is a blank tape.
     pub fn load(data: &[u8]) -> Result<Self, CassetteError> {
-        let pulses = if data.is_empty() {
-            Vec::new()
+        let (pulses, format) = if data.is_empty() {
+            (Vec::new(), Format::Wav)
         } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WAVE" {
-            wav_pulses(data)?
+            (wav_pulses(data)?, Format::Wav)
         } else if TAP_SIGNATURES.iter().any(|s| data.starts_with(s)) {
-            tap_pulses(data)?
+            (tap_pulses(data)?, Format::Tap)
+        } else if data.starts_with(&cas::SIGNATURE) {
+            (cas::pulses(data), Format::Cas(data.to_vec()))
         } else if data
             .iter()
             .all(|c| matches!(c, b'0' | b'1' | b' ' | b'\r' | b'\n'))
         {
-            bit_pulses(data)
+            (bit_pulses(data), Format::Bits)
         } else {
             return Err(CassetteError::UnknownFormat);
         };
         Ok(Self {
             length_us: total(&pulses),
             pulses,
+            format,
             ..Self::default()
         })
     }
@@ -89,6 +110,19 @@ impl Cassette {
     /// True if nothing is recorded on the tape
     pub fn is_blank(&self) -> bool {
         self.pulses.is_empty()
+    }
+
+    /// False if the file is of a kind that recordings cannot be saved in
+    pub fn is_writable(&self) -> bool {
+        self.format != Format::Bits
+    }
+
+    /// Kind of the first file on a tape from a CAS file
+    pub fn first_file(&self) -> Option<cas::FileType> {
+        match &self.format {
+            Format::Cas(data) => cas::first_file(data),
+            _ => None,
+        }
     }
 
     /// Current level of the playback signal
@@ -142,6 +176,24 @@ impl Cassette {
         self.pulses
             .extend(recording.iter().map(|&p| p.min(MAX_PULSE_US)));
         self.length_us = total(&self.pulses);
+        if let Format::Cas(data) = &mut self.format {
+            if data.ends_with(&cas::SIGNATURE) {
+                // A block without contents: the file was made as a blank tape
+                data.truncate(data.len() - cas::SIGNATURE.len());
+            }
+            data.resize(data.len().next_multiple_of(cas::SIGNATURE.len()), 0);
+            data.extend(cas::from_pulses(recording));
+        }
+    }
+
+    /// The tape as a file of the kind that it comes from. A new tape gives a WAV
+    /// recording.
+    pub fn to_file(&self) -> Vec<u8> {
+        match &self.format {
+            Format::Tap => self.to_tap(),
+            Format::Cas(data) => data.clone(),
+            Format::Wav | Format::Bits => self.to_wav(),
+        }
     }
 
     /// The tape as a TAP file for a PAL C64. It has the falling edges only.
