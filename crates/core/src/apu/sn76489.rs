@@ -82,6 +82,10 @@ pub struct Sn76489Psg {
     // Volume control (4-bit, 0=max, 15=min/mute)
     volume: [u8; 4],
 
+    /// Which channels are heard on the left (bits 4-7) and right side (bits 0-3).
+    /// Only the Game Gear can change it, see [`Self::set_stereo`].
+    stereo: u8,
+
     // Latched register: (channel << 1) | is_volume
     latched_reg: u8,
 
@@ -116,6 +120,7 @@ impl Sn76489Psg {
             noise_counter: 0,
             noise_flipflop: false,
             volume: [0x0F; 4], // All channels muted
+            stereo: 0xFF,
             latched_reg: 0,
             timing_mode,
             prescaler: 0,
@@ -187,17 +192,31 @@ impl Sn76489Psg {
         }
     }
 
+    /// Stereo register of the Game Gear: bits 4-7 let channels 0-3 through to the
+    /// left side, and bits 0-3 to the right side
+    pub fn set_stereo(&mut self, channels: u8) {
+        self.stereo = channels;
+    }
+
     /// Current output level: 0.0 to 1.0 per channel, summed
     pub fn level(&self) -> f32 {
-        let tones: f32 = (0..3)
-            .filter(|&i| self.tone_output[i])
-            .map(|i| Self::volume_to_amplitude(self.volume[i]))
-            .sum();
-        if self.noise_lfsr & 1 != 0 {
-            tones + Self::volume_to_amplitude(self.volume[3])
-        } else {
-            tones
-        }
+        self.level_of(0x0F)
+    }
+
+    /// Current output level on the left and right side
+    pub fn stereo_level(&self) -> [f32; 2] {
+        [self.stereo >> 4, self.stereo & 0x0F].map(|channels| self.level_of(channels))
+    }
+
+    /// Output level of the channels whose bits are set
+    fn level_of(&self, channels: u8) -> f32 {
+        let [a, b, c] = self.tone_output;
+        [a, b, c, self.noise_lfsr & 1 != 0]
+            .into_iter()
+            .enumerate()
+            .filter(|&(i, high)| high && channels & 1 << i != 0)
+            .map(|(i, _)| Self::volume_to_amplitude(self.volume[i]))
+            .sum()
     }
 
     /// Input clocks until the output level can change
@@ -279,7 +298,9 @@ pub struct Sn76489Adapter {
     timing: TimingMode,
     cpu_hz_ntsc: f64,
     cpu_hz_pal: f64,
+    /// Left side, or everything on systems without stereo
     output: Output,
+    right: Option<Output>,
 }
 
 /// Conversion from the chip's level to samples
@@ -295,6 +316,55 @@ struct Output {
     // audio path of the real machines.
     dc: f32,
     samples: VecDeque<i16>,
+}
+
+impl Output {
+    fn add(&mut self, level: f32, clocks: u32) {
+        self.level_sum += level * clocks as f32;
+        self.level_cycles += clocks;
+        self.sample_remaining -= clocks as f64;
+    }
+
+    /// Store the current sample, if any, and begin the next one
+    fn finish_sample(&mut self, cycles_per_sample: f64) {
+        self.sample_remaining += cycles_per_sample;
+        if self.level_cycles == 0 {
+            return;
+        }
+        let level = self.level_sum / self.level_cycles as f32;
+        self.level_sum = 0.0;
+        self.level_cycles = 0;
+        self.dc += (level - self.dc) * 0.002;
+        // Each channel swings over a quarter of the output range
+        let sample = (level - self.dc) * 0.5 * 32767.0;
+        if self.samples.len() >= MAX_BUFFERED {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(sample as i16);
+    }
+
+    /// Take all samples, resampled to `count`. There must be as many at least.
+    fn take(&mut self, count: usize) -> Vec<i16> {
+        // More than one eighth extra is not jitter: the caller skipped audio
+        let excess = self.samples.len().saturating_sub(count + count / 8);
+        self.samples.drain(..excess);
+        let available = self.samples.len();
+        if available == count {
+            return self.samples.drain(..).collect();
+        }
+        let step = available as f64 / count.max(1) as f64;
+        let resampled = (0..count)
+            .map(|i| {
+                let position = i as f64 * step;
+                let index = position as usize;
+                let a = self.samples[index] as f64;
+                let b = self.samples[(index + 1).min(available - 1)] as f64;
+                (a + (b - a) * position.fract()) as i16
+            })
+            .collect();
+        self.samples.clear();
+        resampled
+    }
 }
 
 impl Sn76489Adapter {
@@ -317,7 +387,21 @@ impl Sn76489Adapter {
             cpu_hz_ntsc,
             cpu_hz_pal,
             output: Output::default(),
+            right: None,
         }
+    }
+
+    /// Produce two channels, for a machine with the stereo register of the Game Gear
+    pub fn into_stereo(self) -> Self {
+        Self {
+            right: Some(self.output.clone()),
+            ..self
+        }
+    }
+
+    /// See [`Sn76489Psg::set_stereo`]
+    pub fn set_stereo(&mut self, channels: u8) {
+        self.psg.set_stereo(channels);
     }
 
     /// Write a byte to the PSG.
@@ -339,6 +423,7 @@ impl Sn76489Adapter {
 
     fn clear_output(&mut self) {
         self.output = Output::default();
+        self.right = self.right.is_some().then(Output::default);
     }
 
     fn cycles_per_sample(&self) -> f64 {
@@ -353,38 +438,29 @@ impl Sn76489Adapter {
     pub fn run(&mut self, mut cycles: u32) {
         while cycles > 0 {
             if self.output.sample_remaining < 1.0 {
-                self.finish_sample();
+                let cycles_per_sample = self.cycles_per_sample();
+                self.output.finish_sample(cycles_per_sample);
+                if let Some(right) = &mut self.right {
+                    right.finish_sample(cycles_per_sample);
+                }
             }
             let clocks = cycles
                 .min(self.psg.clocks_to_step())
                 .min(self.output.sample_remaining as u32);
-            self.output.level_sum += self.psg.level() * clocks as f32;
-            self.output.level_cycles += clocks;
-            self.output.sample_remaining -= clocks as f64;
+            if let Some(right) = &mut self.right {
+                let levels = self.psg.stereo_level();
+                self.output.add(levels[0], clocks);
+                right.add(levels[1], clocks);
+            } else {
+                self.output.add(self.psg.level(), clocks);
+            }
             self.psg.advance(clocks);
             cycles -= clocks;
         }
     }
 
-    /// Store the current sample, if any, and begin the next one
-    fn finish_sample(&mut self) {
-        self.output.sample_remaining += self.cycles_per_sample();
-        if self.output.level_cycles == 0 {
-            return;
-        }
-        let level = self.output.level_sum / self.output.level_cycles as f32;
-        self.output.level_sum = 0.0;
-        self.output.level_cycles = 0;
-        self.output.dc += (level - self.output.dc) * 0.002;
-        // Each channel swings over a quarter of the output range
-        let sample = (level - self.output.dc) * 0.5 * 32767.0;
-        if self.output.samples.len() >= MAX_BUFFERED {
-            self.output.samples.pop_front();
-        }
-        self.output.samples.push_back(sample as i16);
-    }
-
-    /// Take `count` samples of the audio produced by [`Self::run`].
+    /// Take `count` samples of the audio produced by [`Self::run`], for a stereo
+    /// chip left and right in turns.
     ///
     /// The emulated time between two calls rarely is exactly `count` samples long.
     /// A small surplus is evened out by resampling. If too little time has been
@@ -394,25 +470,15 @@ impl Sn76489Adapter {
             let cycles = self.output.sample_remaining as u32 + 1;
             self.run(cycles);
         }
-        // More than one eighth extra is not jitter: the caller skipped audio
-        let excess = self.output.samples.len().saturating_sub(count + count / 8);
-        self.output.samples.drain(..excess);
-        let available = self.output.samples.len();
-        if available == count {
-            return self.output.samples.drain(..).collect();
+        let left = self.output.take(count);
+        match &mut self.right {
+            Some(right) => left
+                .into_iter()
+                .zip(right.take(count))
+                .flat_map(|(l, r)| [l, r])
+                .collect(),
+            None => left,
         }
-        let step = available as f64 / count.max(1) as f64;
-        let resampled = (0..count)
-            .map(|i| {
-                let position = i as f64 * step;
-                let index = position as usize;
-                let a = self.output.samples[index] as f64;
-                let b = self.output.samples[(index + 1).min(available - 1)] as f64;
-                (a + (b - a) * position.fract()) as i16
-            })
-            .collect();
-        self.output.samples.clear();
-        resampled
     }
 
     /// Serialise PSG state for save states.
@@ -424,6 +490,7 @@ impl Sn76489Adapter {
                 TimingMode::Pal => "pal",
             },
             "output": self.output,
+            "right": self.right,
         })
     }
 
@@ -437,6 +504,14 @@ impl Sn76489Adapter {
             Some(output) => Output::deserialize(output)?,
             None => Output::default(),
         };
+        let right = match state.get("right").filter(|right| !right.is_null()) {
+            Some(right) => Output::deserialize(right)?,
+            // Both sides were the same before the stereo register was emulated
+            None => output.clone(),
+        };
+        if right.samples.len() != output.samples.len() {
+            return Err(serde::de::Error::custom("sound of unequal length"));
+        }
         if let Some(psg_state) = state.get("psg") {
             self.psg.set_state(psg_state)?;
         }
@@ -447,6 +522,7 @@ impl Sn76489Adapter {
             });
         }
         self.output = output;
+        self.right = self.right.is_some().then_some(right);
         Ok(())
     }
 }

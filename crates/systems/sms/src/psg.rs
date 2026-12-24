@@ -55,6 +55,17 @@ impl SmsPsg {
         Self(Sn76489Adapter::new(timing, CPU_HZ_NTSC, CPU_HZ_PAL))
     }
 
+    /// The PSG of the Game Gear, with two sides in the headphones.
+    pub fn new_game_gear() -> Self {
+        Self(Self::new().0.into_stereo())
+    }
+
+    /// Stereo register of the Game Gear: the channels on the left side (bits 4-7)
+    /// and the right (bits 0-3).
+    pub fn set_stereo(&mut self, channels: u8) {
+        self.0.set_stereo(channels);
+    }
+
     /// Set timing mode (NTSC/PAL).
     pub fn set_timing(&mut self, timing: TimingMode) {
         self.0.set_timing(timing);
@@ -81,7 +92,8 @@ impl SmsPsg {
         self.0.reset();
     }
 
-    /// Generate `sample_count` audio samples at 44.1 kHz.
+    /// Generate `sample_count` audio samples at 44.1 kHz, on the Game Gear for
+    /// each side: left and right in turns.
     pub fn generate_samples(&mut self, sample_count: usize) -> Vec<i16> {
         self.0.generate_samples(sample_count)
     }

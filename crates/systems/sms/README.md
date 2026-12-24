@@ -55,7 +55,7 @@ This document describes the SMS (Sega Master System) implementation in Hemulator
   - 160×144 LCD viewport (centered in 256×192 internal buffer)
   - 64-byte CRAM with 12-bit color depth (4 bits per R/G/B)
   - CRAM latch system (even byte latched, odd byte writes pair)
-  - Game Gear I/O ports (port 0x00: Start button + region)
+  - Game Gear I/O ports: Start button and region (port 0x00), stereo sound (0x06) and the registers of the link port (0x01-0x05) with no cable in it
   - NTSC-only timing (Game Gear is always NTSC)
   - ROM detection via `.gg` file extension
   - Full frontend integration (menu, CLI `--system gg`, file dialogs)

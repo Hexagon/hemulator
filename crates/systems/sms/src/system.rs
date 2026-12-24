@@ -113,7 +113,7 @@ impl SmsSystem {
     /// Create a new Game Gear system
     pub fn new_game_gear() -> Self {
         let vdp = Rc::new(RefCell::new(Vdp::new_game_gear()));
-        let psg = Rc::new(RefCell::new(SmsPsg::new()));
+        let psg = Rc::new(RefCell::new(SmsPsg::new_game_gear()));
 
         let rom = vec![0; 0x8000];
         let memory = SmsMemory::new_game_gear(rom, Rc::clone(&vdp), Rc::clone(&psg));
@@ -1219,6 +1219,56 @@ mod tests {
                 check_reset(new, 25, 25, step).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn game_gear_plays_channels_on_the_chosen_side() {
+        let loudness = |stereo: Option<u8>| {
+            let mut system = SmsSystem::new_game_gear();
+            system
+                .mount("cartridge", &[0x18, 0xFE].repeat(0x4000))
+                .unwrap();
+            // A tone on channel 1
+            for data in [0xA4, 0x0A, 0xB0] {
+                system.cpu.memory.io_write(0x7F, data);
+            }
+            if let Some(stereo) = stereo {
+                system.cpu.memory.io_write(0x06, stereo);
+            }
+            system.step_frame().unwrap();
+            let samples = system.get_audio_samples(735);
+            assert_eq!(samples.len(), 2 * 735);
+            [0, 1].map(|side| {
+                let samples = samples.iter().skip(side).step_by(2);
+                samples.map(|sample| sample.unsigned_abs()).max().unwrap() > 1000
+            })
+        };
+        assert_eq!(loudness(None), [true, true]);
+        assert_eq!(loudness(Some(0x20)), [true, false]);
+        assert_eq!(loudness(Some(0x02)), [false, true]);
+        assert_eq!(loudness(Some(0xDD)), [false, false]);
+    }
+
+    #[test]
+    fn game_gear_registers_are_not_those_of_the_master_system() {
+        let mut system = SmsSystem::new_game_gear();
+        let bus = &mut system.cpu.memory;
+        // Start is not pressed; an NTSC console sold outside Japan
+        assert_eq!(bus.io_read(0x00), 0xC0);
+        // Without a cable the inputs are high, and outputs keep their level
+        assert_eq!(bus.io_read(0x01) & 0x7F, 0x7F);
+        bus.io_write(0x02, 0xF0);
+        bus.io_write(0x01, 0x05);
+        assert_eq!(bus.io_read(0x01) & 0x7F, 0x75);
+        // Nothing is on its way over the cable
+        bus.io_write(0x05, 0x3F);
+        bus.io_write(0x03, 0x12);
+        assert_eq!(
+            [0x02, 0x03, 0x04, 0x05].map(|port| bus.io_read(port)),
+            [0xF0, 0x12, 0xFF, 0x38]
+        );
+        // The controller still answers
+        assert_eq!(bus.io_read(0xDC), 0xFF);
     }
 
     #[test]

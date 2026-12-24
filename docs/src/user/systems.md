@@ -26,7 +26,7 @@ If a game does not run as it should, please [report it](https://github.com/Hexag
 | **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), sound, DMA, timers, sprites, blending, save states | Link cable | Most games playable |
 | **Game & Watch** | ✅ Functional | 79 Nintendo and Elektronika handhelds from MAME ROM sets, `.gw` files, melodies, save states | Case artwork, colors of panorama and tabletop games | Playing Game & Watch games |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking, save states | Some edge cases | Playing SMS games |
-| **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, GG I/O ports, save states | Some edge cases | Playing Game Gear games |
+| **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, stereo sound, GG I/O ports, save states | Some edge cases | Playing Game Gear games |
 | **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart, save states; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
 | **C64** | ✅ Functional | Cycle-accurate CPU, VIC-II, SID (6581/8580) and CIAs; 1541 disk drive (D64, G64), tapes (TAP, WAV), cartridges incl. freezers and EasyFlash, REU, GeoRAM, keyboard, 2 joysticks, five PAL/NTSC models, save states | C64 ROMs required; second drive, mouse and paddles, some cartridge types | Playing C64 software |
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves), save states | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
@@ -287,8 +287,8 @@ For detailed technical information, see [crates/systems/gba/README.md](https://g
   - I/O ports: 0xDC (port A/B), 0xDD (port B/misc)
   - Full button mapping (Up, Down, Left, Right, Button 1, Button 2)
 - **PAL/NTSC Support**: NTSC, and PAL for files whose name has a European region tag, such as `(Europe)`
-  - NTSC: 60 Hz, 3.579545 MHz, 262 scanlines
-  - PAL: 50 Hz, 3.546894 MHz, 313 scanlines
+  - NTSC: 59.92 Hz, 3.579545 MHz, 262 scanlines
+  - PAL: 49.70 Hz, 3.546894 MHz, 313 scanlines
   - Frame-based timing with proper cycle counts
 
 **Known Limitations**:
@@ -310,7 +310,7 @@ For detailed technical information, see [crates/systems/gba/README.md](https://g
 **Technical Details**:
 - Z80 clock speed: ~3.58 MHz (NTSC colorburst frequency)
 - VDP frame rate: ~60 Hz (59.922 Hz actual)
-- Cycles per frame: 59659 (Z80 cycles)
+- Cycles per frame: 59736 (Z80 cycles)
 - Display resolution: 256×192 pixels
 - Color depth: 6-bit RGB (64 total colors: 2 bits per channel)
 - Audio sample rate: 44100 Hz (mixed from PSG channels)
