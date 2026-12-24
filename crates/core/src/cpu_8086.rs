@@ -183,6 +183,12 @@ impl CpuModel {
         matches!(self, CpuModel::IntelPentium | CpuModel::IntelPentiumMMX)
     }
 
+    /// The floating point unit is on the chip
+    pub fn has_fpu(&self) -> bool {
+        self.supports_80486_instructions()
+            && !matches!(self, CpuModel::Intel80486SX | CpuModel::Intel80486SX2)
+    }
+
     /// Returns true if this CPU model supports MMX instructions
     pub fn supports_mmx_instructions(&self) -> bool {
         matches!(self, CpuModel::IntelPentiumMMX)
@@ -225,10 +231,20 @@ pub trait Memory8086 {
 
     /// Write a byte to an I/O port (OUT). Unconnected ports ignore writes.
     fn io_write(&mut self, _port: u16, _val: u8) {}
+
+    /// The processor meets a floating point exception that it does not handle
+    /// itself (CR0.NE = 0) and activates FERR#. `new` is false when it was
+    /// told already. Returns whether IGNNE# is active: the processor then
+    /// goes on, and otherwise it waits for an interrupt and asks again.
+    fn fpu_error(&mut self, _new: bool) -> bool {
+        true
+    }
 }
 
 // TODO: the Windows 3.1 tutorial reports "Invalid TrueType Font Detected";
 // probably a wrong instruction or flag result (see TODO.md)
+mod fpu;
+mod mmx;
 mod op386;
 mod paging;
 mod pmode;
@@ -346,10 +362,14 @@ pub struct Cpu8086<M: Memory8086> {
     /// Real Pentium has hundreds of MSRs, we store only what's needed
     msrs: std::collections::HashMap<u32, u64>,
 
-    /// MMX registers (Pentium MMX only)
-    /// 8 MMX registers (MM0-MM7), each 64 bits
-    /// These alias the FPU ST(0)-ST(7) registers in real hardware
-    mmx_regs: [u64; 8],
+    /// Floating point unit; its registers are also the MMX registers
+    fpu: crate::x87::X87,
+
+    /// The FPU is on the chip, or a coprocessor is in its socket
+    fpu_fitted: bool,
+
+    /// The memory interface has been told of the waiting exception
+    fpu_error_told: bool,
 
     /// Instruction start IP - saved at the beginning of each instruction
     /// Used for CPU exceptions to point to the faulting instruction
@@ -455,7 +475,9 @@ impl<M: Memory8086> Cpu8086<M> {
             protected_mode: ProtectedModeState::new(),
             tsc: 0,
             msrs: std::collections::HashMap::new(),
-            mmx_regs: [0; 8],
+            fpu: crate::x87::X87::new(),
+            fpu_fitted: model.has_fpu(),
+            fpu_error_told: false,
             instruction_start_ip: 0,
             instruction_start_sp: 0,
             seg_cache: [
@@ -529,7 +551,7 @@ impl<M: Memory8086> Cpu8086<M> {
         self.tsc = 0;
         self.msrs.clear();
         // Reset MMX registers
-        self.mmx_regs = [0; 8];
+        self.fpu = crate::x87::X87::new();
     }
 
     /// Get reference to protected mode state (80286+ only)
@@ -4059,7 +4081,14 @@ impl<M: Memory8086> Cpu8086<M> {
                             return 6;
                         }
                         let cr_value = match reg {
-                            0 => self.protected_mode.get_cr0() as u32 | self.cr0_high,
+                            0 => {
+                                // ET: a 387 or an FPU on the chip
+                                let et =
+                                    self.fpu_fitted || self.model.supports_80486_instructions();
+                                self.protected_mode.get_cr0() as u32
+                                    | self.cr0_high
+                                    | (et as u32) << 4
+                            }
                             2 => self.cr2,
                             3 => self.cr3,
                             _ => {
@@ -4092,7 +4121,12 @@ impl<M: Memory8086> Cpu8086<M> {
                                 let old_pe = self.in_protected_mode();
                                 let msw = self.protected_mode.get_msw();
                                 // ET (bit 4) is hardwired to 1 on a 386 with a 387
-                                self.protected_mode.msw = (msw & 0xFFE0) | (value as u16 & 0x001F);
+                                self.protected_mode.msw =
+                                    if self.model.supports_80486_instructions() {
+                                        (msw & 0xFFC0) | (value as u16 & 0x003F) | 0x10
+                                    } else {
+                                        (msw & 0xFFE0) | (value as u16 & 0x001F)
+                                    };
                                 self.cr0_high = value & 0xFFFF_0000;
                                 self.tlb.flush();
                                 self.on_cr0_written(old_pe);
@@ -4191,11 +4225,14 @@ impl<M: Memory8086> Cpu8086<M> {
                             }
                             1 => {
                                 // Processor info and feature bits
-                                // Family 5 (Pentium), Model 4 (standard), Stepping 3
-                                self.ax = 0x0543; // Family:5, Model:4, Stepping:3
+                                // Family 5: model 4 is the MMX one, 2 the
+                                // first with 3.3 V
+                                let mmx = self.model.supports_mmx_instructions();
+                                self.ax = if mmx { 0x0543 } else { 0x052C };
                                 self.bx = 0; // Brand index, CLFLUSH size, etc.
                                              // Feature flags in EDX
-                                self.dx = 0x00000001; // FPU present
+                                             // FPU, TSC, MSR, CMPXCHG8B and MMX
+                                self.dx = 0x0000_0131 | (mmx as u32) << 23;
                                 self.cx = 0; // Extended features
                             }
                             _ => {
@@ -4209,819 +4246,11 @@ impl<M: Memory8086> Cpu8086<M> {
                         self.cycles += 14;
                         14
                     }
-                    // XADD - Exchange and Add (0x0F 0xC0, 0xC1) - 80486+
-                    0xC0 => {
-                        if !self.model.supports_80486_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        // XADD r/m8, r8
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-                        let reg_val = if reg < 4 {
-                            self.get_reg8_low(reg)
-                        } else {
-                            self.get_reg8_high(reg - 4)
-                        };
-                        let (rm_val, seg, offset) = self.read_rmw8(modbits, rm);
-
-                        // Exchange: temp = r/m, r/m = r/m + reg, reg = temp
-                        let sum = rm_val.wrapping_add(reg_val);
-                        self.write_rmw8(modbits, rm, sum, seg, offset);
-                        if reg < 4 {
-                            self.set_reg8_low(reg, rm_val);
-                        } else {
-                            self.set_reg8_high(reg - 4, rm_val);
-                        }
-
-                        // Update flags based on addition
-                        self.update_flags_8(sum);
-                        let carry = (rm_val as u16 + reg_val as u16) > 0xFF;
-                        let overflow = ((rm_val ^ sum) & (reg_val ^ sum) & 0x80) != 0;
-                        self.set_flag(FLAG_CF, carry);
-                        self.set_flag(FLAG_OF, overflow);
-
-                        self.cycles += if modbits == 0b11 { 3 } else { 10 };
-                        if modbits == 0b11 {
-                            3
-                        } else {
-                            10
-                        }
-                    }
-                    0xC1 => {
-                        if !self.model.supports_80486_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        // XADD r/m16, r16
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-                        let reg_val = self.get_reg16(reg);
-                        let (rm_val, seg, offset) = self.read_rmw16(modbits, rm);
-
-                        // Exchange: temp = r/m, r/m = r/m + reg, reg = temp
-                        let sum = rm_val.wrapping_add(reg_val);
-                        self.write_rmw16(modbits, rm, sum, seg, offset);
-                        self.set_reg16(reg, rm_val);
-
-                        // Update flags based on addition
-                        self.update_flags_16(sum);
-                        let carry = (rm_val as u32 + reg_val as u32) > 0xFFFF;
-                        let overflow = ((rm_val ^ sum) & (reg_val ^ sum) & 0x8000) != 0;
-                        self.set_flag(FLAG_CF, carry);
-                        self.set_flag(FLAG_OF, overflow);
-
-                        self.cycles += if modbits == 0b11 { 3 } else { 10 };
-                        if modbits == 0b11 {
-                            3
-                        } else {
-                            10
-                        }
-                    }
-                    // CMPXCHG - Compare and Exchange (0x0F 0xB0, 0xB1) - 80486+
-                    0xB0 => {
-                        if !self.model.supports_80486_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        // CMPXCHG r/m8, r8
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-                        let reg_val = if reg < 4 {
-                            self.get_reg8_low(reg)
-                        } else {
-                            self.get_reg8_high(reg - 4)
-                        };
-                        let (rm_val, seg, offset) = self.read_rmw8(modbits, rm);
-                        let al = (self.ax & 0xFF) as u8;
-
-                        // Compare AL with r/m8
-                        if al == rm_val {
-                            // If equal, ZF=1 and r/m8 = r8
-                            self.set_flag(FLAG_ZF, true);
-                            self.write_rmw8(modbits, rm, reg_val, seg, offset);
-                        } else {
-                            // If not equal, ZF=0 and AL = r/m8
-                            self.set_flag(FLAG_ZF, false);
-                            self.ax = (self.ax & 0xFFFF_FF00) | (rm_val as u32);
-                        }
-
-                        // Update other flags based on comparison
-                        let result = al.wrapping_sub(rm_val);
-                        self.set_flag(FLAG_SF, (result & 0x80) != 0);
-                        self.set_flag(FLAG_PF, result.count_ones() % 2 == 0);
-                        let carry = (al as u16) < (rm_val as u16);
-                        let overflow = ((al ^ rm_val) & (al ^ result) & 0x80) != 0;
-                        self.set_flag(FLAG_CF, carry);
-                        self.set_flag(FLAG_OF, overflow);
-
-                        self.cycles += if modbits == 0b11 { 6 } else { 10 };
-                        if modbits == 0b11 {
-                            6
-                        } else {
-                            10
-                        }
-                    }
-                    0xB1 => {
-                        if !self.model.supports_80486_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        // CMPXCHG r/m16, r16
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-                        let reg_val = self.get_reg16(reg);
-                        let (rm_val, seg, offset) = self.read_rmw16(modbits, rm);
-
-                        // Compare AX with r/m16
-                        if (self.ax as u16) == rm_val {
-                            // If equal, ZF=1 and r/m16 = r16
-                            self.set_flag(FLAG_ZF, true);
-                            self.write_rmw16(modbits, rm, reg_val, seg, offset);
-                        } else {
-                            // If not equal, ZF=0 and AX = r/m16
-                            self.set_flag(FLAG_ZF, false);
-                            self.ax = (self.ax & 0xFFFF_0000) | (rm_val as u32);
-                            // Preserve upper 16 bits
-                        }
-
-                        // Update other flags based on comparison
-                        let result = self.ax.wrapping_sub(rm_val as u32);
-                        self.set_flag(FLAG_SF, (result & 0x8000) != 0);
-                        self.set_flag(FLAG_PF, (result & 0xFF).count_ones().is_multiple_of(2));
-                        let carry = (self.ax as u16) < rm_val;
-                        let overflow = (((self.ax as u16) ^ rm_val)
-                            & ((self.ax as u16) ^ (result as u16))
-                            & 0x8000)
-                            != 0;
-                        self.set_flag(FLAG_CF, carry);
-                        self.set_flag(FLAG_OF, overflow);
-
-                        self.cycles += if modbits == 0b11 { 6 } else { 10 };
-                        if modbits == 0b11 {
-                            6
-                        } else {
-                            10
-                        }
-                    }
-                    // BSWAP - Byte Swap (0x0F 0xC8-0xCF) - 80486+
-                    0xC8..=0xCF => {
-                        if !self.model.supports_80486_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        // BSWAP r32 - Reverses byte order of 32-bit register
-                        // For 16-bit mode, we swap the high and low words
-                        let reg = next_opcode & 0x07;
-                        match reg {
-                            0 => self.ax = self.ax.swap_bytes(), // AX
-                            1 => self.cx = self.cx.swap_bytes(), // CX
-                            2 => self.dx = self.dx.swap_bytes(), // DX
-                            3 => self.bx = self.bx.swap_bytes(), // BX
-                            4 => self.sp = self.sp.swap_bytes(), // SP
-                            5 => self.bp = self.bp.swap_bytes(), // BP
-                            6 => self.si = self.si.swap_bytes(), // SI
-                            7 => self.di = self.di.swap_bytes(), // DI
-                            _ => unreachable!(),
-                        }
-                        self.cycles += 1;
-                        1
-                    }
-                    // CMPXCHG8B - Compare and Exchange 8 Bytes (0x0F 0xC7 /1) - Pentium+
-                    0xC7 => {
-                        if !self.model.supports_pentium_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        // Only valid with reg field = 1
-                        if reg != 1 {
-                            log(LogCategory::Stubs, LogLevel::Error, || {
-                                format!("Invalid CMPXCHG8B reg field: {}", reg)
-                            });
-                            self.cycles += 2;
-                            return 2;
-                        }
-
-                        // CMPXCHG8B m64
-                        // Compare EDX:EAX with m64. If equal, set ZF and load ECX:EBX into m64.
-                        // Else, clear ZF and load m64 into EDX:EAX.
-                        // In 16-bit mode, we work with DX:AX and CX:BX (32 bits total)
-                        let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-
-                        // Read 32-bit value from memory (4 bytes)
-                        let mem_low = self.read_u16(segment, offset);
-                        let mem_high = self.read_u16(segment, offset.wrapping_add(2));
-                        let mem_val = (mem_low as u32) | ((mem_high as u32) << 16);
-
-                        // Compare with DX:AX
-                        let cmp_val = (self.ax & 0xFFFF) | ((self.dx & 0xFFFF) << 16);
-
-                        if cmp_val == mem_val {
-                            // Equal: ZF=1, write CX:BX to memory
-                            self.set_flag(FLAG_ZF, true);
-                            let new_val = (self.bx & 0xFFFF) | ((self.cx & 0xFFFF) << 16);
-                            self.write_u16(segment, offset, (new_val & 0xFFFF) as u16);
-                            self.write_u16(
-                                segment,
-                                offset.wrapping_add(2),
-                                ((new_val >> 16) & 0xFFFF) as u16,
-                            );
-                        } else {
-                            // Not equal: ZF=0, load memory into DX:AX
-                            self.set_flag(FLAG_ZF, false);
-                            self.ax = (self.ax & 0xFFFF_0000) | (mem_low as u32); // Preserve upper bits
-                            self.dx = (self.dx & 0xFFFF_0000) | (mem_high as u32);
-                            // Preserve upper bits
-                        }
-
-                        self.cycles += 10;
-                        10
-                    }
-                    // ===== MMX Instructions (Pentium MMX only) =====
-                    // EMMS - Empty MMX State (0x0F 0x77)
-                    0x77 => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        // Clear MMX state - in practice, this marks FPU registers as available
-                        // For our simple implementation, we just reset the MMX registers
-                        self.mmx_regs = [0; 8];
-                        self.cycles += 1;
-                        1
-                    }
-                    // MOVD - Move Doubleword (0x0F 0x6E, 0x7E)
-                    0x6E => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        // MOVD mm, r/m32 - Move 32-bit value to MMX register (low 32 bits)
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let value = if modbits == 0b11 {
-                            // From register (16-bit in our implementation)
-                            self.get_reg16(rm) as u64
-                        } else {
-                            // From memory (read 32 bits)
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            let low = self.read_u16(segment, offset);
-                            let high = self.read_u16(segment, offset.wrapping_add(2));
-                            ((high as u64) << 16) | (low as u64)
-                        };
-
-                        self.mmx_regs[reg as usize] = value;
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    0x7E => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        // MOVD r/m32, mm - Move MMX register (low 32 bits) to 32-bit location
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let value = self.mmx_regs[reg as usize];
-
-                        if modbits == 0b11 {
-                            // To register (16-bit in our implementation)
-                            self.set_reg16(rm, (value & 0xFFFF) as u16);
-                        } else {
-                            // To memory (write 32 bits)
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            self.write_u16(segment, offset, (value & 0xFFFF) as u16);
-                            self.write_u16(
-                                segment,
-                                offset.wrapping_add(2),
-                                ((value >> 16) & 0xFFFF) as u16,
-                            );
-                        }
-
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    // MOVQ - Move Quadword (0x0F 0x6F, 0x7F)
-                    0x6F => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        // MOVQ mm, mm/m64 - Move 64-bit value to MMX register
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let value = if modbits == 0b11 {
-                            // From MMX register
-                            self.mmx_regs[rm as usize]
-                        } else {
-                            // From memory (read 64 bits)
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            let mut val = 0u64;
-                            for i in 0..4 {
-                                let word = self.read_u16(segment, offset.wrapping_add(i * 2));
-                                val |= (word as u64) << (i * 16);
-                            }
-                            val
-                        };
-
-                        self.mmx_regs[reg as usize] = value;
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    0x7F => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        // MOVQ mm/m64, mm - Move MMX register to 64-bit location
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let value = self.mmx_regs[reg as usize];
-
-                        if modbits == 0b11 {
-                            // To MMX register
-                            self.mmx_regs[rm as usize] = value;
-                        } else {
-                            // To memory (write 64 bits)
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            for i in 0..4 {
-                                let word = ((value >> (i * 16)) & 0xFFFF) as u16;
-                                self.write_u16(segment, offset.wrapping_add(i * 2), word);
-                            }
-                        }
-
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    // PADDB - Packed Add Bytes (0x0F 0xFC)
-                    0xFC => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let src = if modbits == 0b11 {
-                            self.mmx_regs[rm as usize]
-                        } else {
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            let mut val = 0u64;
-                            for i in 0..4 {
-                                let word = self.read_u16(segment, offset.wrapping_add(i * 2));
-                                val |= (word as u64) << (i * 16);
-                            }
-                            val
-                        };
-
-                        let dst = self.mmx_regs[reg as usize];
-                        let mut result = 0u64;
-
-                        // Add 8 bytes independently with wraparound
-                        for i in 0..8 {
-                            let a = ((dst >> (i * 8)) & 0xFF) as u8;
-                            let b = ((src >> (i * 8)) & 0xFF) as u8;
-                            let sum = a.wrapping_add(b);
-                            result |= (sum as u64) << (i * 8);
-                        }
-
-                        self.mmx_regs[reg as usize] = result;
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    // PADDW - Packed Add Words (0x0F 0xFD)
-                    0xFD => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let src = if modbits == 0b11 {
-                            self.mmx_regs[rm as usize]
-                        } else {
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            let mut val = 0u64;
-                            for i in 0..4 {
-                                let word = self.read_u16(segment, offset.wrapping_add(i * 2));
-                                val |= (word as u64) << (i * 16);
-                            }
-                            val
-                        };
-
-                        let dst = self.mmx_regs[reg as usize];
-                        let mut result = 0u64;
-
-                        // Add 4 words independently with wraparound
-                        for i in 0..4 {
-                            let a = ((dst >> (i * 16)) & 0xFFFF) as u16;
-                            let b = ((src >> (i * 16)) & 0xFFFF) as u16;
-                            let sum = a.wrapping_add(b);
-                            result |= (sum as u64) << (i * 16);
-                        }
-
-                        self.mmx_regs[reg as usize] = result;
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    // PADDD - Packed Add Dwords (0x0F 0xFE)
-                    0xFE => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let src = if modbits == 0b11 {
-                            self.mmx_regs[rm as usize]
-                        } else {
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            let mut val = 0u64;
-                            for i in 0..4 {
-                                let word = self.read_u16(segment, offset.wrapping_add(i * 2));
-                                val |= (word as u64) << (i * 16);
-                            }
-                            val
-                        };
-
-                        let dst = self.mmx_regs[reg as usize];
-                        let mut result = 0u64;
-
-                        // Add 2 dwords independently with wraparound
-                        for i in 0..2 {
-                            let a = ((dst >> (i * 32)) & 0xFFFFFFFF) as u32;
-                            let b = ((src >> (i * 32)) & 0xFFFFFFFF) as u32;
-                            let sum = a.wrapping_add(b);
-                            result |= (sum as u64) << (i * 32);
-                        }
-
-                        self.mmx_regs[reg as usize] = result;
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    // PSUBB - Packed Subtract Bytes (0x0F 0xF8)
-                    0xF8 => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let src = if modbits == 0b11 {
-                            self.mmx_regs[rm as usize]
-                        } else {
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            let mut val = 0u64;
-                            for i in 0..4 {
-                                let word = self.read_u16(segment, offset.wrapping_add(i * 2));
-                                val |= (word as u64) << (i * 16);
-                            }
-                            val
-                        };
-
-                        let dst = self.mmx_regs[reg as usize];
-                        let mut result = 0u64;
-
-                        // Subtract 8 bytes independently with wraparound
-                        for i in 0..8 {
-                            let a = ((dst >> (i * 8)) & 0xFF) as u8;
-                            let b = ((src >> (i * 8)) & 0xFF) as u8;
-                            let diff = a.wrapping_sub(b);
-                            result |= (diff as u64) << (i * 8);
-                        }
-
-                        self.mmx_regs[reg as usize] = result;
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    // PSUBW - Packed Subtract Words (0x0F 0xF9)
-                    0xF9 => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let src = if modbits == 0b11 {
-                            self.mmx_regs[rm as usize]
-                        } else {
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            let mut val = 0u64;
-                            for i in 0..4 {
-                                let word = self.read_u16(segment, offset.wrapping_add(i * 2));
-                                val |= (word as u64) << (i * 16);
-                            }
-                            val
-                        };
-
-                        let dst = self.mmx_regs[reg as usize];
-                        let mut result = 0u64;
-
-                        // Subtract 4 words independently with wraparound
-                        for i in 0..4 {
-                            let a = ((dst >> (i * 16)) & 0xFFFF) as u16;
-                            let b = ((src >> (i * 16)) & 0xFFFF) as u16;
-                            let diff = a.wrapping_sub(b);
-                            result |= (diff as u64) << (i * 16);
-                        }
-
-                        self.mmx_regs[reg as usize] = result;
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    // PSUBD - Packed Subtract Dwords (0x0F 0xFA)
-                    0xFA => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let src = if modbits == 0b11 {
-                            self.mmx_regs[rm as usize]
-                        } else {
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            let mut val = 0u64;
-                            for i in 0..4 {
-                                let word = self.read_u16(segment, offset.wrapping_add(i * 2));
-                                val |= (word as u64) << (i * 16);
-                            }
-                            val
-                        };
-
-                        let dst = self.mmx_regs[reg as usize];
-                        let mut result = 0u64;
-
-                        // Subtract 2 dwords independently with wraparound
-                        for i in 0..2 {
-                            let a = ((dst >> (i * 32)) & 0xFFFFFFFF) as u32;
-                            let b = ((src >> (i * 32)) & 0xFFFFFFFF) as u32;
-                            let diff = a.wrapping_sub(b);
-                            result |= (diff as u64) << (i * 32);
-                        }
-
-                        self.mmx_regs[reg as usize] = result;
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    // PAND - Packed AND (0x0F 0xDB)
-                    0xDB => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let src = if modbits == 0b11 {
-                            self.mmx_regs[rm as usize]
-                        } else {
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            let mut val = 0u64;
-                            for i in 0..4 {
-                                let word = self.read_u16(segment, offset.wrapping_add(i * 2));
-                                val |= (word as u64) << (i * 16);
-                            }
-                            val
-                        };
-
-                        self.mmx_regs[reg as usize] &= src;
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    // POR - Packed OR (0x0F 0xEB)
-                    0xEB => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let src = if modbits == 0b11 {
-                            self.mmx_regs[rm as usize]
-                        } else {
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            let mut val = 0u64;
-                            for i in 0..4 {
-                                let word = self.read_u16(segment, offset.wrapping_add(i * 2));
-                                val |= (word as u64) << (i * 16);
-                            }
-                            val
-                        };
-
-                        self.mmx_regs[reg as usize] |= src;
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    // PXOR - Packed XOR (0x0F 0xEF)
-                    0xEF => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let src = if modbits == 0b11 {
-                            self.mmx_regs[rm as usize]
-                        } else {
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            let mut val = 0u64;
-                            for i in 0..4 {
-                                let word = self.read_u16(segment, offset.wrapping_add(i * 2));
-                                val |= (word as u64) << (i * 16);
-                            }
-                            val
-                        };
-
-                        self.mmx_regs[reg as usize] ^= src;
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    // PCMPEQB - Packed Compare Equal Bytes (0x0F 0x74)
-                    0x74 => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let src = if modbits == 0b11 {
-                            self.mmx_regs[rm as usize]
-                        } else {
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            let mut val = 0u64;
-                            for i in 0..4 {
-                                let word = self.read_u16(segment, offset.wrapping_add(i * 2));
-                                val |= (word as u64) << (i * 16);
-                            }
-                            val
-                        };
-
-                        let dst = self.mmx_regs[reg as usize];
-                        let mut result = 0u64;
-
-                        // Compare 8 bytes, set all bits to 1 if equal, 0 if not
-                        for i in 0..8 {
-                            let a = ((dst >> (i * 8)) & 0xFF) as u8;
-                            let b = ((src >> (i * 8)) & 0xFF) as u8;
-                            let cmp = if a == b { 0xFF } else { 0x00 };
-                            result |= (cmp as u64) << (i * 8);
-                        }
-
-                        self.mmx_regs[reg as usize] = result;
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    // PCMPEQW - Packed Compare Equal Words (0x0F 0x75)
-                    0x75 => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let src = if modbits == 0b11 {
-                            self.mmx_regs[rm as usize]
-                        } else {
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            let mut val = 0u64;
-                            for i in 0..4 {
-                                let word = self.read_u16(segment, offset.wrapping_add(i * 2));
-                                val |= (word as u64) << (i * 16);
-                            }
-                            val
-                        };
-
-                        let dst = self.mmx_regs[reg as usize];
-                        let mut result = 0u64;
-
-                        // Compare 4 words, set all bits to 1 if equal, 0 if not
-                        for i in 0..4 {
-                            let a = ((dst >> (i * 16)) & 0xFFFF) as u16;
-                            let b = ((src >> (i * 16)) & 0xFFFF) as u16;
-                            let cmp = if a == b { 0xFFFF } else { 0x0000 };
-                            result |= (cmp as u64) << (i * 16);
-                        }
-
-                        self.mmx_regs[reg as usize] = result;
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    // PCMPEQD - Packed Compare Equal Dwords (0x0F 0x76)
-                    0x76 => {
-                        if !self.model.supports_mmx_instructions() {
-                            self.cycles += 2;
-                            return 2;
-                        }
-                        let modrm = self.fetch_u8();
-                        let (modbits, reg, rm) = Self::decode_modrm(modrm);
-
-                        let src = if modbits == 0b11 {
-                            self.mmx_regs[rm as usize]
-                        } else {
-                            let (segment, offset, _) = self.calc_effective_address(modbits, rm);
-                            let mut val = 0u64;
-                            for i in 0..4 {
-                                let word = self.read_u16(segment, offset.wrapping_add(i * 2));
-                                val |= (word as u64) << (i * 16);
-                            }
-                            val
-                        };
-
-                        let dst = self.mmx_regs[reg as usize];
-                        let mut result = 0u64;
-
-                        // Compare 2 dwords, set all bits to 1 if equal, 0 if not
-                        for i in 0..2 {
-                            let a = ((dst >> (i * 32)) & 0xFFFFFFFF) as u32;
-                            let b = ((src >> (i * 32)) & 0xFFFFFFFF) as u32;
-                            let cmp: u32 = if a == b { 0xFFFFFFFF } else { 0x00000000 };
-                            result |= (cmp as u64) << (i * 32);
-                        }
-
-                        self.mmx_regs[reg as usize] = result;
-                        self.cycles += if modbits == 0b11 { 1 } else { 2 };
-                        if modbits == 0b11 {
-                            1
-                        } else {
-                            2
-                        }
+                    // MMX (fpu.rs)
+                    op if self.model.supports_mmx_instructions() && Self::is_mmx_opcode(op) => {
+                        let cycles = self.exec_mmx(op);
+                        self.cycles += cycles as u64;
+                        cycles
                     }
                     _ => {
                         // Undefined two-byte opcode: #UD on CPUs that have the
@@ -6631,13 +5860,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // WAIT (0x9B)
             0x9B => {
-                // WAIT: #NM when CR0.MP and CR0.TS are both set
-                if self.model.supports_80286_instructions()
-                    && self.protected_mode.msw & 0x000A == 0x000A
-                {
-                    self.raise(pmode::EXC_NM, None);
-                    return 3;
-                }
+                self.exec_wait();
                 self.cycles += 3;
                 3
             }
@@ -7524,28 +6747,9 @@ impl<M: Memory8086> Cpu8086<M> {
             // ESC opcodes (0xD8-0xDF) - FPU instructions
             // For basic emulation, treat as NOPs
             0xD8..=0xDF => {
-                // No coprocessor is fitted. With CR0.EM or CR0.TS set the
-                // instruction raises #NM (device not available) so the OS
-                // can emulate the FPU or switch its context.
-                // TODO: no x87 FPU; without EM the instruction does nothing
-                // (stores leave memory unchanged, like an empty socket)
-                if self.model.supports_80286_instructions() && self.protected_mode.msw & 0x000C != 0
-                {
-                    self.raise(pmode::EXC_NM, None);
-                    return 2;
-                }
-                let modrm = self.fetch_u8();
-                let (modbits, _, rm) = Self::decode_modrm(modrm);
-                if modbits != 0b11 {
-                    // Consume the displacement of the memory operand
-                    self.calc_effective_address(modbits, rm);
-                }
-                self.cycles += if modbits == 0b11 { 2 } else { 8 };
-                if modbits == 0b11 {
-                    2
-                } else {
-                    8
-                }
+                let cycles = self.exec_esc(opcode);
+                self.cycles += cycles as u64;
+                cycles
             }
 
             // LOOP variants (0xE0-0xE3)
@@ -8612,6 +7816,7 @@ mod tests {
     mod tests_blackbox;
     mod tests_file_read_loop; // Comprehensive tests for file reading loops
     mod tests_flags;
+    mod tests_fpu; // x87 and MMX
     mod tests_jumps;
     mod tests_misc;
     mod tests_pr192_fixes;

@@ -34,6 +34,8 @@ pub const SLAVE_EOI_HANDLER: u16 = 0x1850;
 /// A lone IRET and RETF used by the shutdown-code resume paths
 pub const IRET_INSTRUCTION: u16 = 0x1860;
 pub const RETF_INSTRUCTION: u16 = 0x1861;
+/// Coprocessor error (IRQ 13)
+pub const IRQ13_HANDLER: u16 = 0x1870;
 /// Reset entry: checks the CMOS shutdown code before POST
 pub const SHUTDOWN_CHECK_ENTRY: u16 = 0x0FF0;
 
@@ -134,12 +136,26 @@ fn write_hle_code(bios: &mut [u8]) {
     ];
     let master_eoi: &[u8] = &[0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF];
     let slave_eoi: &[u8] = &[0x50, 0xB0, 0x20, 0xE6, 0xA0, 0xE6, 0x20, 0x58, 0xCF];
+    // The AT BIOS hands coprocessor errors on to INT 2, where programs for
+    // the 8087 of the PC have their handler
+    let irq13: &[u8] = &[
+        0x50, // PUSH AX
+        0x30, 0xC0, // XOR AL,AL
+        0xE6, 0xF0, // OUT F0h,AL
+        0xB0, 0x20, // MOV AL,20h
+        0xE6, 0xA0, // OUT A0h,AL
+        0xE6, 0x20, // OUT 20h,AL
+        0x58, // POP AX
+        0xCD, 0x02, // INT 2
+        0xCF, // IRET
+    ];
     for (off, code) in [
         (IRQ0_HANDLER, irq0),
         (IRQ1_HANDLER, irq1),
         (IRQ8_HANDLER, irq8),
         (MASTER_EOI_HANDLER, master_eoi),
         (SLAVE_EOI_HANDLER, slave_eoi),
+        (IRQ13_HANDLER, irq13),
     ] {
         let off = off as usize;
         bios[off..off + code.len()].copy_from_slice(code);

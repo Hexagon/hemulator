@@ -673,6 +673,7 @@ impl PcCpu {
         for v in 0x71..=0x77 {
             self.set_interrupt_vector(v, BIOS_SEG, SLAVE_EOI_HANDLER);
         }
+        self.set_interrupt_vector(0x75, BIOS_SEG, IRQ13_HANDLER);
         // Data pointers rather than code
         self.set_interrupt_vector(0x1D, 0, 0);
         // INT 79h stays zero: copy-protection schemes test it (SeaBIOS
@@ -685,10 +686,10 @@ impl PcCpu {
         self.set_interrupt_vector(0x43, BIOS_SEG, FONT_8X8_OFFSET);
 
         // Interrupt controllers: vectors 08h/70h; IRQ 0, 1, 2 (cascade) and
-        // 6 enabled on the master, IRQ 8 on the slave
-        self.cpu.memory.pic.init_pc_at(0xB8, 0xFE);
+        // 6 enabled on the master, IRQ 8 and 13 on the slave
+        self.cpu.memory.pic.init_pc_at(0xB8, 0xDE);
 
-        self.cpu.memory.init_cmos();
+        self.cpu.memory.init_cmos(self.cpu.has_fpu());
         self.cpu.memory.rtc.poke(0x0F, 0);
         self.init_bda();
         self.vga_set_mode(0x03);
@@ -753,7 +754,9 @@ impl PcCpu {
         // Bits 6-7: Number of floppy drives - 1
         // Bits 9-11: Number of serial ports (2)
         // Bits 14-15: Number of parallel printers (1)
-        let equipment_word: u16 = 0b0100_0100_0010_0001; // LPT1, COM1+2, Floppy, CGA
+        // Bit 1: Math coprocessor
+        let equipment_word: u16 = 0b0100_0100_0010_0001 // LPT1, COM1+2, Floppy, CGA
+            | (self.cpu.has_fpu() as u16) << 1;
         self.mem_write(0x410, (equipment_word & 0xFF) as u8);
         self.mem_write(0x411, ((equipment_word >> 8) & 0xFF) as u8);
 
@@ -2045,8 +2048,10 @@ impl PcCpu {
             equipment_flags |= 0b0000_0000_0000_0001;
         }
 
-        // Bit 1: Math coprocessor - not emulated
-        // equipment_flags |= 0b0000_0000_0000_0010; // Not set
+        // Bit 1: Math coprocessor
+        if self.cpu.has_fpu() {
+            equipment_flags |= 0b0000_0000_0000_0010;
+        }
 
         // Bits 2-3: System RAM (always 11 for 64K+)
         equipment_flags |= 0b0000_0000_0000_1100;

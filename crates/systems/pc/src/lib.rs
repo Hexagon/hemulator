@@ -1122,6 +1122,38 @@ mod tests {
     }
 
     #[test]
+    fn coprocessor_errors_are_irq_13() {
+        let mut sys = PcSystem::with_config(CpuModel::Intel80486, 640, VideoAdapterType::Vga);
+        let mut image = vec![0u8; 1_474_560];
+        // Take over INT 2 (0000:7C40), divide by zero and count in [7D00h]
+        let code: &[u8] = &[
+            0xFB, 0x31, 0xC0, 0x8E, 0xD8, // sti / xor ax,ax / mov ds,ax
+            0xC7, 0x06, 0x08, 0x00, 0x40, 0x7C, // mov word [8],7C40h
+            0xA3, 0x0A, 0x00, // mov [10],ax
+            0xC7, 0x06, 0x02, 0x7D, 0x7B, 0x03, // mov word [7D02h],037Bh
+            0xD9, 0x2E, 0x02, 0x7D, // fldcw [7D02h]
+            0xD9, 0xE8, 0xD9, 0xEE, 0xDE, 0xF9, // fld1 / fldz / fdivp
+            0x9B, // wait
+            0xFE, 0x06, 0x01, 0x7D, // inc byte [7D01h]
+            0xEB, 0xFE, // jmp $
+        ];
+        image[..code.len()].copy_from_slice(code);
+        // fnclex / inc byte [7D00h] / iret
+        image[0x40..0x47].copy_from_slice(&[0xDB, 0xE2, 0xFE, 0x06, 0x00, 0x7D, 0xCF]);
+        image[0x100..0x104].fill(0);
+        image[510..512].copy_from_slice(&[0x55, 0xAA]);
+        sys.mount("FloppyA", &image).unwrap();
+        for _ in 0..320 {
+            sys.step_frame().unwrap();
+        }
+        assert_eq!(sys.cpu.bus().read_ram(0x7D00), 1, "handler ran once");
+        assert_eq!(sys.cpu.bus().read_ram(0x7D01), 1, "program went on");
+        // INT 11h and the CMOS report the coprocessor
+        assert_eq!(sys.cpu.bus().read_ram(0x410) & 2, 2);
+        assert_eq!(sys.cpu.bus().rtc.peek(0x14) & 2, 2);
+    }
+
+    #[test]
     fn test_hlt_wakes_on_timer_interrupt() {
         // Issue #169: an idle loop doing STI; HLT (as FreeDOS does while waiting
         // for input) must be woken by the timer, not hang the machine.

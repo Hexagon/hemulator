@@ -195,7 +195,7 @@ impl<M: Memory8086> Cpu8086<M> {
         let op32 = self.op32();
         let addr32 = self.addr32();
         if opcode == 0x0F {
-            return self.exec_386_0f();
+            return self.exec_386_0f().or_else(|| self.exec_486_0f());
         }
         if opcode == 0x8C {
             // MOV r/m, Sreg including FS/GS; a 32-bit register destination
@@ -783,6 +783,124 @@ impl<M: Memory8086> Cpu8086<M> {
         };
         self.cycles += cycles as u64;
         Some(cycles)
+    }
+
+    /// XADD, CMPXCHG and BSWAP (486) and CMPXCHG8B (Pentium)
+    fn exec_486_0f(&mut self) -> Option<u32> {
+        if !self.model.supports_80486_instructions() {
+            return None;
+        }
+        let op2 = self.read(self.cs, self.ip);
+        if !matches!(op2, 0xB0 | 0xB1 | 0xC0 | 0xC1 | 0xC7..=0xCF)
+            || op2 == 0xC7 && !self.model.supports_pentium_instructions()
+        {
+            return None;
+        }
+        self.fetch_u8();
+        if op2 >= 0xC8 {
+            let reg = op2 & 7;
+            let v = self.get_reg32(reg).swap_bytes();
+            self.set_reg32(reg, v);
+            self.cycles += 1;
+            return Some(1);
+        }
+        let modrm = self.fetch_u8();
+        let (modbits, reg, rm) = Self::decode_modrm(modrm);
+        if op2 == 0xC7 {
+            // CMPXCHG8B m64
+            if reg != 1 || modbits == 0b11 {
+                self.raise_ud();
+                return Some(2);
+            }
+            let (seg, off) = self.ea(modbits, rm);
+            let high = self.offset_add(off, 4);
+            let old = (self.read_u32(seg, off), self.read_u32(seg, high));
+            let equal = old == (self.ax, self.dx);
+            // The memory is written in both cases
+            let new = if equal { (self.bx, self.cx) } else { old };
+            self.write_u32(seg, off, new.0);
+            self.write_u32(seg, high, new.1);
+            if !equal {
+                (self.ax, self.dx) = old;
+            }
+            self.set_flag(FLAG_ZF, equal);
+            self.cycles += 10;
+            return Some(10);
+        }
+        let xadd = op2 >= 0xC0;
+        // Flags of `a + b` for XADD and of `accumulator - destination` for
+        // CMPXCHG, in the operand size
+        if op2 & 1 == 0 {
+            let r = if reg < 4 {
+                self.get_reg8_low(reg)
+            } else {
+                self.get_reg8_high(reg - 4)
+            };
+            let (old, seg, off) = self.read_rmw8(modbits, rm);
+            let set = |cpu: &mut Self, v: u8| {
+                if reg < 4 {
+                    cpu.set_reg8_low(reg, v);
+                } else {
+                    cpu.set_reg8_high(reg - 4, v);
+                }
+            };
+            if xadd {
+                let sum = self.alu_sized(ALU_ADD, old as u32, r as u32, 8) as u8;
+                set(self, old);
+                self.write_rmw8(modbits, rm, sum, seg, off);
+            } else {
+                let al = self.ax as u8;
+                self.alu_sized(ALU_CMP, al as u32, old as u32, 8);
+                let equal = al == old;
+                self.write_rmw8(modbits, rm, if equal { r } else { old }, seg, off);
+                if !equal {
+                    self.ax = (self.ax & 0xFFFF_FF00) | old as u32;
+                }
+            }
+        } else {
+            let op32 = self.op32();
+            let width = if op32 { 32 } else { 16 };
+            let r = self.reg_get(reg, op32);
+            let (old, seg, off) = if op32 {
+                self.read_rmw32(modbits, rm)
+            } else {
+                let (v, seg, off) = self.read_rmw16(modbits, rm);
+                (v as u32, seg, off)
+            };
+            let new;
+            if xadd {
+                new = self.alu_sized(ALU_ADD, old, r, width);
+                self.reg_set(reg, old, op32);
+            } else {
+                let accumulator = self.reg_get(0, op32);
+                self.alu_sized(ALU_CMP, accumulator, old, width);
+                let equal = accumulator == old;
+                new = if equal { r } else { old };
+                if !equal {
+                    self.reg_set(0, old, op32);
+                }
+            }
+            if modbits == 0b11 {
+                self.reg_set(rm, new, op32);
+            } else {
+                self.mem_write(seg, off, new, op32);
+            }
+        }
+        let cycles = if modbits == 0b11 { 3 } else { 6 };
+        self.cycles += cycles as u64;
+        Some(cycles)
+    }
+
+    /// ALU operation on 8, 16 or 32 bits with flags: carry, overflow and sign
+    /// come from the top of a 32-bit operation
+    fn alu_sized(&mut self, op: u8, a: u32, b: u32, width: u32) -> u32 {
+        let shift = 32 - width;
+        let r = self.alu32(op, a << shift, b << shift) >> shift;
+        if shift != 0 {
+            self.set_flag(FLAG_PF, Self::calc_parity(r as u8));
+            self.set_flag(FLAG_AF, (a ^ b ^ r) & 0x10 != 0);
+        }
+        r
     }
 
     /// BT family on a register or memory operand with bit offset `bit`

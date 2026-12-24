@@ -6,12 +6,13 @@ This crate implements IBM PC/XT emulation for the Hemulator project.
 
 ## Current Status
 
-The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`: Program Manager, full-screen MS-DOS Prompt) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Windows 95 OSR2 installs from a hard-disk copy of the WIN95 folder and boots to the desktop. Swedish and other national keyboard layouts work through the guest's KEYB. Sound comes from the PC speaker only. Not yet supported: x87 FPU, sound cards and an ATA/IDE controller.
+The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`: Program Manager, full-screen MS-DOS Prompt) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Windows 95 OSR2 installs from a hard-disk copy of the WIN95 folder and boots to the desktop. Swedish and other national keyboard layouts work through the guest's KEYB. Sound comes from the PC speaker only. Not yet supported: sound cards and an ATA/IDE controller.
 
 ### What Works
 
 - ✅ **CPU (8086)** - Complete instruction set from `emu_core::cpu_8086`
-- ✅ **CPU Model Selection** - 8086, 8088, 80186, 80188, 80286 and 80386 (protected mode, paging, virtual-8086 mode, task switching). 486 and Pentium models can be selected too: the 386 core with a higher clock and the main added integer instructions (XADD, CMPXCHG, BSWAP, CPUID, RDTSC), but no FPU
+- ✅ **CPU Model Selection** - 8086, 8088, 80186, 80188, 80286 and 80386 (protected mode, paging, virtual-8086 mode, task switching). 486 and Pentium models can be selected too: the 386 core with a higher clock and the added integer instructions (XADD, CMPXCHG, BSWAP, CPUID, RDTSC, CMPXCHG8B)
+- ✅ **x87 FPU** - `emu_core::x87` in the 486DX and Pentium models: all 387 instructions with 80-bit results, precision and rounding control, masked and unmasked exceptions (#MF, or IRQ 13 with port F0h). Tests compare it bit for bit with the FPU of an Intel host. MMX on the Pentium MMX shares its registers
 - ✅ **Memory** - 640KB conventional plus configurable extended memory (up to 256 MB), 128KB VRAM, 256KB ROM
 - ✅ **BIOS** - Minimal custom BIOS built from assembly
 - ✅ **PIT (8254)** - Complete 8254 from `emu_core::pit_8254`: modes 0-5, BCD, counter latch, read-back of count and status, GATE inputs (counter 2 gate = port 61h bit 0), IRQ 0 on OUT0
@@ -56,7 +57,6 @@ All fonts include complete CP437 (Code Page 437) character set with:
 ### What's Missing
 
 - ⏳ **Audio**: PC speaker, from the timer output and the data bit of port 61h over time, so tones, clicks and digitized sound work. No AdLib or Sound Blaster
-- ⏳ **x87 FPU**: not implemented
 - ⏳ **ATA/IDE controller**: hard disks are reached through INT 13h only
 - ⏳ **Parallel**: No LPT port support
 - ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1
@@ -388,7 +388,6 @@ The 80386 model runs 32-bit software: 32-bit registers, operand/address-size pre
 - Parallel ports (LPT)
 
 **Long Term**:
-- x87 FPU (Windows 95 apps and DOS games that require one)
 - ATA/IDE controller (protected-mode disk drivers)
 - Sound Blaster
 

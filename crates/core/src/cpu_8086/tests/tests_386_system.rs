@@ -397,8 +397,8 @@ fn sixteen_bit_data_segment_keeps_16_bit_stack() {
 
 #[test]
 fn esc_consumes_its_memory_operand() {
-    // No FPU and CR0.EM clear: FLD dword [disp32] does nothing, but the
-    // displacement must be skipped
+    // Without a coprocessor and with CR0.EM clear, FLD dword [disp32] does
+    // nothing, but the displacement must be skipped
     let cpu = flat32(&[
         0xD9, 0x05, 0x00, 0x00, 0x02, 0x00, // fld dword [20000h]
         0xDD, 0x5C, 0x24, 0x08, // fstp qword [esp+8]
