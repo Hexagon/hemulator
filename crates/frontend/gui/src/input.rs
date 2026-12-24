@@ -60,7 +60,7 @@ pub enum VirtualButton {
     StickLeft,
     StickRight,
 
-    // ColecoVision numeric keypad
+    // Numeric keypads; A-F only on the hexadecimal one of CHIP-8
     Num0,
     Num1,
     Num2,
@@ -73,6 +73,12 @@ pub enum VirtualButton {
     Num9,
     NumStar,
     NumPound,
+    NumA,
+    NumB,
+    NumC,
+    NumD,
+    NumE,
+    NumF,
 
     // PlayStation: second shoulder pair, stick clicks, right stick and
     // the DualShock Analog button
@@ -89,7 +95,7 @@ pub enum VirtualButton {
 
 impl VirtualButton {
     /// Every virtual button, in display order.
-    pub const ALL: [VirtualButton; 42] = [
+    pub const ALL: [VirtualButton; 48] = [
         VirtualButton::Up,
         VirtualButton::Down,
         VirtualButton::Left,
@@ -123,6 +129,12 @@ impl VirtualButton {
         VirtualButton::Num9,
         VirtualButton::NumStar,
         VirtualButton::NumPound,
+        VirtualButton::NumA,
+        VirtualButton::NumB,
+        VirtualButton::NumC,
+        VirtualButton::NumD,
+        VirtualButton::NumE,
+        VirtualButton::NumF,
         VirtualButton::L2,
         VirtualButton::R2,
         VirtualButton::L3,
@@ -175,6 +187,12 @@ impl VirtualButton {
             VirtualButton::Num9 => "Keypad 9",
             VirtualButton::NumStar => "Keypad *",
             VirtualButton::NumPound => "Keypad #",
+            VirtualButton::NumA => "Keypad A",
+            VirtualButton::NumB => "Keypad B",
+            VirtualButton::NumC => "Keypad C",
+            VirtualButton::NumD => "Keypad D",
+            VirtualButton::NumE => "Keypad E",
+            VirtualButton::NumF => "Keypad F",
             VirtualButton::L2 => "L2",
             VirtualButton::R2 => "R2",
             VirtualButton::L3 => "L3",
@@ -248,6 +266,12 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
         ]),
         "colecovision" => v.extend([
             A, B, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, NumStar, Num0, NumPound,
+        ]),
+        // Laid out like the keypad. The d-pad, A and B press the keys that the
+        // program uses for them.
+        "chip8" => v.extend([
+            A, B, Num1, Num2, Num3, NumC, Num4, Num5, Num6, NumD, Num7, Num8, Num9, NumE, NumA,
+            Num0, NumB, NumF,
         ]),
         "gameandwatch" => v.extend([
             StickUp, StickDown, RStickUp, RStickDown, A, B, X, Start, Select, L, R, L3,
@@ -581,6 +605,19 @@ pub fn builtin_system_bindings(system: &str, player: usize) -> PlayerBindings {
                 b
             }
         }
+        // The keypad on the left of the keyboard, so A and B are moved
+        "chip8" if player == 0 => {
+            let keys = [
+                "X", "1", "2", "3", "Q", "W", "E", "A", "S", "D", "Z", "C", "4", "R", "F", "V",
+            ];
+            let bindings = HEX_KEYPAD
+                .into_iter()
+                .zip(keys)
+                .fold(PlayerBindings::default(), |bindings, (button, key)| {
+                    bindings.key(button, key)
+                });
+            bindings.key(A, "Space").key(B, "Enter")
+        }
         "colecovision" if player == 0 => keypad_on_number_row(PlayerBindings::default()),
         // Atari 2600: fire on the bottom button, keypad on the number row
         "atari2600" => {
@@ -652,6 +689,26 @@ fn keypad_on_number_row(bindings: PlayerBindings) -> PlayerBindings {
         .key(NumPound, "Equals")
 }
 
+/// The keys 0-F of a hexadecimal keypad
+pub const HEX_KEYPAD: [VirtualButton; 16] = [
+    VirtualButton::Num0,
+    VirtualButton::Num1,
+    VirtualButton::Num2,
+    VirtualButton::Num3,
+    VirtualButton::Num4,
+    VirtualButton::Num5,
+    VirtualButton::Num6,
+    VirtualButton::Num7,
+    VirtualButton::Num8,
+    VirtualButton::Num9,
+    VirtualButton::NumA,
+    VirtualButton::NumB,
+    VirtualButton::NumC,
+    VirtualButton::NumD,
+    VirtualButton::NumE,
+    VirtualButton::NumF,
+];
+
 /// Analog/digital state of one virtual controller.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PadState {
@@ -713,6 +770,15 @@ impl PadState {
             .enumerate()
             .filter(|(_, b)| self.pressed(*b))
             .fold(0, |s, (bit, _)| s | 1 << bit)
+    }
+
+    /// The keys of a hexadecimal keypad as bits 0-15
+    pub fn hex_keypad_u16(&self) -> u16 {
+        HEX_KEYPAD
+            .into_iter()
+            .enumerate()
+            .filter(|(_, button)| self.pressed(*button))
+            .fold(0, |keys, (key, _)| keys | 1 << key)
     }
 
     /// Standard 8-bit layout used by most systems:
@@ -801,6 +867,28 @@ mod tests {
         p.feed(VirtualButton::Num1, 1.0);
         p.feed(VirtualButton::NumPound, 1.0);
         assert_eq!(p.keypad_u16(), 0x802);
+    }
+
+    #[test]
+    fn hex_keypad_layout() {
+        let bindings = builtin_system_bindings("chip8", 0);
+        // 1 2 3 C, 4 5 6 D, 7 8 9 E, A 0 B F from the top left
+        let rows = [
+            ("1234", 0x123C),
+            ("QWER", 0x456D),
+            ("ASDF", 0x789E),
+            ("ZXCV", 0xA0BF),
+        ];
+        for (row, keypad) in rows {
+            for (position, key) in row.chars().enumerate() {
+                let button = HEX_KEYPAD[keypad >> (12 - 4 * position) & 0xF];
+                assert_eq!(bindings.keys[&button], [key.to_string()]);
+            }
+        }
+        let mut p = PadState::default();
+        p.feed(VirtualButton::Num0, 1.0);
+        p.feed(VirtualButton::NumF, 1.0);
+        assert_eq!(p.hex_keypad_u16(), 0x8001);
     }
 
     #[test]

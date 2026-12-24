@@ -133,7 +133,7 @@ The emulator supports the following NES mappers:
 - XO-CHIP: four colors, 64 KB of memory, sampled sound with variable pitch
 - Save states (**State** menu)
 
-**Keyboard Layout**: The 16 keys of the hexadecimal keypad are at the left of the keyboard:
+**Controls**: Arrow keys, Space and Enter, or a gamepad, press the keys that the program uses for directions and buttons. For programs that are not in the database, they are 5, 7, 8, 9 (directions), 6 and 4. The whole hexadecimal keypad is at the left of the keyboard, and everything can be changed in [Input Configuration](controls.md#input-configuration-dialog):
 ```
 CHIP-8 Keypad:     Keyboard Mapping:
 1 2 3 C            1 2 3 4
