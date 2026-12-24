@@ -77,6 +77,10 @@ pub struct Vdp {
 
     // H-counter latch value (latched by TH pin transition on controller port 2)
     h_counter_latch: u8,
+
+    /// Register 9 as it was when the frame began. The chip reads it once per frame.
+    #[serde(default)]
+    scroll_y: u8,
 }
 
 impl Vdp {
@@ -104,6 +108,7 @@ impl Vdp {
             is_pal: false,
             in_vblank: false,
             h_counter_latch: 0,
+            scroll_y: 0,
         }
     }
 
@@ -131,6 +136,7 @@ impl Vdp {
             is_pal: false,
             in_vblank: false,
             h_counter_latch: 0,
+            scroll_y: 0,
         }
     }
 
@@ -171,9 +177,9 @@ impl Vdp {
 
         let tms_mode = match (m3, m2, m1) {
             (0, 0, 0) => 0, // Graphics I
-            (0, 1, 0) => 1, // Text
+            (0, 0, 1) => 1, // Text
             (1, 0, 0) => 2, // Graphics II
-            (0, 0, 1) => 3, // Multicolor
+            (0, 1, 0) => 3, // Multicolor
             _ => 0,         // Default to Graphics I for invalid combinations
         };
 
@@ -570,11 +576,11 @@ impl Vdp {
                 if self.is_game_gear {
                     self.crop_gg_viewport();
                 }
-                // Reload line counter at start of VBlank (every VBlank scanline)
-                self.line_counter = self.registers[10];
+                // The first line after the picture still counts
+                self.count_line();
             }
-            // Continue reloading line counter on every VBlank scanline
-            if scanline >= display_height {
+            // Every further line until the next picture reloads the counter
+            if scanline > display_height {
                 self.line_counter = self.registers[10];
             }
         }
@@ -637,25 +643,27 @@ impl Vdp {
             && self.gg_frame.height == 144
     }
 
-    /// Render a single scanline
-    fn render_scanline(&mut self, line: u8) {
-        let display_height = self.get_display_height() as u8;
-
-        // Handle line counter and line interrupts.
-        // Per SMS Power VDP documentation: the counter is loaded from R10
-        // during VBlank.  On each active-display scanline it is decremented.
-        // When it reaches -1 (wraps to 0xFF), a line interrupt is asserted
-        // and the counter is reloaded from R10.
-        // The pending flag is ALWAYS set on counter underflow, regardless of
-        // whether IE1 (register 0 bit 4) is set.  The enable bit only gates
-        // whether /INT is actually asserted (checked in irq_line_active()).
-        if line < display_height {
-            self.line_counter = self.line_counter.wrapping_sub(1);
-            if self.line_counter == 0xFF {
-                // Counter underflowed → reload from R10 and latch line interrupt
+    /// Count a line for the line interrupt.
+    ///
+    /// The counter runs on the lines of the picture and on the one after it.
+    /// When it passes 0, the interrupt is latched and the counter reloaded from
+    /// register 10. Register 0 bit 4 only decides whether /INT follows the latch
+    /// (see [`Self::irq_line_active`]).
+    fn count_line(&mut self) {
+        match self.line_counter.checked_sub(1) {
+            Some(count) => self.line_counter = count,
+            None => {
                 self.line_counter = self.registers[10];
                 self.line_interrupt_pending = true;
             }
+        }
+    }
+
+    /// Render a single scanline
+    fn render_scanline(&mut self, line: u8) {
+        self.count_line();
+        if line == 0 {
+            self.scroll_y = self.registers[9];
         }
 
         // Clear scanline to backdrop color (RGB only; alpha restored at end of scanline)
@@ -722,10 +730,9 @@ impl Vdp {
 
         // Name table address depends on display height mode.
         // 192-line: Register 2 bits 3-1 → base = (R2 & 0x0E) << 10
-        // 224/240-line: Only bit 2 of Register 2 is used → base = (R2 & 0x0C) << 10
-        //   (bit 1 is forced to 1 on SMS2, and the name table needs 2KB for 32 rows)
+        // 224/240-line: 32 rows, at $0700, $1700, $2700 or $3700
         let name_table_addr = if display_height > 192 {
-            ((self.registers[2] as u16) & 0x0C) << 10
+            (((self.registers[2] as u16) & 0x0C) << 10) | 0x0700
         } else {
             ((self.registers[2] as u16) & 0x0E) << 10
         };
@@ -742,7 +749,7 @@ impl Vdp {
         } else {
             self.registers[8]
         };
-        let scroll_y = self.registers[9];
+        let scroll_y = self.scroll_y;
 
         // Register 0 bit 7: Vertical scroll inhibit for rightmost 8 columns (24-31)
         let vscroll_inhibit = (self.registers[0] & 0x80) != 0;
@@ -764,9 +771,6 @@ impl Vdp {
 
             // Read name table entry (2 bytes per tile)
             let name_addr = name_table_addr + (tile_row * 32 + tile_col) * 2;
-            if name_addr >= 0x3FFE {
-                continue;
-            }
 
             let tile_data_low = self.vram[name_addr as usize];
             let tile_data_high = self.vram[(name_addr + 1) as usize];
@@ -790,9 +794,6 @@ impl Vdp {
 
             // Read tile pattern (32 bytes per 8x8 tile, 4 bits per pixel)
             let tile_addr = tile_index * 32 + py * 4;
-            if tile_addr >= 0x3FFC {
-                continue;
-            }
 
             let byte0 = self.vram[tile_addr as usize];
             let byte1 = self.vram[(tile_addr + 1) as usize];
@@ -806,19 +807,14 @@ impl Vdp {
                 | (((byte2 >> shift) & 1) << 2)
                 | (((byte3 >> shift) & 1) << 3);
 
-            // Pixel 0 is transparent
-            if pixel != 0 {
-                let color_index = palette * 16 + pixel as usize;
-                // Strip alpha during rendering so PRIORITY_BIT (bit 24) is unambiguous
-                let color = self.cram_color(color_index) & RGB_MASK;
-                // Store the color and priority bit; alpha is restored at end of render_scanline
-                let pixel_data = if priority != 0 {
-                    color | PRIORITY_BIT // Bit 24 set = sprite renders behind this tile
-                } else {
-                    color
-                };
-                self.frame.pixels[line_offset + x as usize] = pixel_data;
-            }
+            // Color 0 is a color like the others here; only sprites are
+            // transparent there. But it never covers a sprite.
+            let color = self.cram_color(palette * 16 + pixel as usize) & RGB_MASK;
+            self.frame.pixels[line_offset + x as usize] = if priority != 0 && pixel != 0 {
+                color | PRIORITY_BIT
+            } else {
+                color
+            };
         }
     }
 
@@ -878,12 +874,12 @@ impl Vdp {
             let y_pos = y.wrapping_add(1);
 
             // Get sprite X position and tile number
-            let mut x_pos = self.vram[(sprite_attr_table + 128 + i * 2) as usize];
+            let mut x_pos = self.vram[(sprite_attr_table + 128 + i * 2) as usize] as i16;
 
             // Early Clock (Register 0, bit 3): shift all sprites left 8 pixels.
             // Used by Sonic 1 for smooth left-edge scrolling.
             if (self.registers[0] & 0x08) != 0 {
-                x_pos = x_pos.wrapping_sub(8);
+                x_pos -= 8;
             }
             let mut tile_num = self.vram[(sprite_attr_table + 128 + i * 2 + 1) as usize];
 
@@ -913,9 +909,6 @@ impl Vdp {
 
             // Read tile pattern for this row (using sprite pattern generator base from Register 6)
             let tile_addr = sprite_pattern_base + (actual_tile as u16) * 32 + (actual_y as u16) * 4;
-            if tile_addr >= 0x3FFC {
-                continue;
-            }
 
             let byte0 = self.vram[tile_addr as usize];
             let byte1 = self.vram[(tile_addr + 1) as usize];
@@ -924,10 +917,11 @@ impl Vdp {
 
             // Render sprite pixels.
             // When zoomed, each source pixel is doubled horizontally (16 screen pixels).
-            let pixel_width: u8 = if zoomed { 16 } else { 8 };
+            let pixel_width = if zoomed { 16 } else { 8 };
             for px in 0..pixel_width {
-                let x = x_pos.wrapping_add(px);
-                if x as u16 >= 256 {
+                // What is outside of the picture does not come back on the other side
+                let x = x_pos + px;
+                if !(0..256).contains(&x) {
                     continue;
                 }
 
@@ -951,21 +945,11 @@ impl Vdp {
                     // Mark this pixel as having a sprite
                     sprite_pixels[x_index] = true;
 
-                    // Check if background pixel has priority bit set
-                    let bg_pixel = self.frame.pixels[line_offset + x_index];
-                    let bg_has_priority = (bg_pixel & PRIORITY_BIT) != 0;
-
-                    // Only render sprite if:
-                    // 1. Background pixel is transparent (backdrop color), OR
-                    // 2. Background pixel doesn't have priority bit set
-                    let backdrop_color = self.backdrop_color();
-                    let bg_is_backdrop = (bg_pixel & RGB_MASK) == (backdrop_color & RGB_MASK);
-
-                    if bg_is_backdrop || !bg_has_priority {
-                        // Sprites always use palette 1 (colors 16-31 in CRAM)
-                        let color_index = 16 + pixel as usize;
-                        // Strip alpha; render_scanline restores it after all rendering
-                        let color = self.cram_color(color_index) & RGB_MASK;
+                    // The background covers sprites where its tile has priority
+                    if self.frame.pixels[line_offset + x_index] & PRIORITY_BIT == 0 {
+                        // Sprites always use palette 1 (colors 16-31 in CRAM).
+                        // render_scanline restores alpha after all rendering.
+                        let color = self.cram_color(16 + pixel as usize) & RGB_MASK;
                         self.frame.pixels[line_offset + x_index] = color;
                     }
                 }
@@ -1856,6 +1840,133 @@ mod tests {
 
         vdp.set_pal(true); // PAL: 250 - 57 = 193 = 0xC1
         assert_eq!(vdp.read_vcounter(), 0xC1);
+    }
+
+    /// A mode 4 VDP whose picture is on, with a background of tile 0 (empty) and
+    /// tile 1 with color 1 everywhere. The name table is at $3800.
+    fn mode4() -> Vdp {
+        let mut vdp = Vdp::new();
+        vdp.registers[0] = 0x04;
+        vdp.registers[1] = 0x40;
+        vdp.registers[2] = 0x0E;
+        vdp.registers[5] = 0x7E; // Sprite table at $3F00
+        for row in 0..8 {
+            vdp.vram[32 + row * 4] = 0xFF;
+        }
+        vdp.vram[0x3F00] = 0xD0; // No sprites
+        for (index, color) in [(0, 0x03), (1, 0x0C), (16, 0x30), (17, 0x3F)] {
+            vdp.cram[index] = color; // Red, green, blue, white
+        }
+        vdp
+    }
+
+    const RED: u32 = 0xFFFF_0000;
+    const GREEN: u32 = 0xFF00_FF00;
+    const BLUE: u32 = 0xFF00_00FF;
+    const WHITE: u32 = 0xFFFF_FFFF;
+
+    fn sprite(vdp: &mut Vdp, x: u8) {
+        vdp.vram[0x3F00..0x3F02].copy_from_slice(&[0xFF, 0xD0]); // Line 0
+        vdp.vram[0x3F80..0x3F82].copy_from_slice(&[x, 1]);
+    }
+
+    #[test]
+    fn background_color_0_belongs_to_the_palette_of_the_tile() {
+        let mut vdp = mode4();
+        vdp.vram[0x3802 + 1] = 0x08; // The second tile uses palette 1
+        vdp.render_scanline(0);
+        assert_eq!(vdp.frame.pixels[0], RED);
+        assert_eq!(vdp.frame.pixels[8], BLUE);
+        // The color of register 7 is for a picture that is off
+        vdp.registers[1] = 0;
+        vdp.render_scanline(0);
+        assert_eq!(vdp.frame.pixels[0], BLUE);
+    }
+
+    #[test]
+    fn priority_tiles_cover_sprites_except_with_color_0() {
+        let mut vdp = mode4();
+        sprite(&mut vdp, 4);
+        vdp.vram[0x3801] = 0x10; // Priority, empty
+        vdp.vram[0x3802..0x3804].copy_from_slice(&[1, 0x10]); // Priority, color 1
+                                                              // The same color as the backdrop must not make a difference
+        vdp.registers[7] = 1;
+        vdp.render_scanline(0);
+        assert_eq!(
+            vdp.frame.pixels[3..9],
+            [RED, WHITE, WHITE, WHITE, WHITE, GREEN]
+        );
+    }
+
+    #[test]
+    fn sprites_are_cut_off_at_both_edges() {
+        let mut vdp = mode4();
+        sprite(&mut vdp, 252);
+        vdp.render_scanline(0);
+        assert_eq!(
+            vdp.frame.pixels[251..256],
+            [RED, WHITE, WHITE, WHITE, WHITE]
+        );
+        assert_eq!(vdp.frame.pixels[0..4], [RED; 4]);
+        // Shifted left by 8 pixels
+        vdp.registers[0] |= 0x08;
+        sprite(&mut vdp, 4);
+        vdp.render_scanline(0);
+        assert_eq!(vdp.frame.pixels[0..5], [WHITE, WHITE, WHITE, WHITE, RED]);
+        assert_eq!(vdp.frame.pixels[252..256], [RED; 4]);
+    }
+
+    #[test]
+    fn vertical_scroll_changes_with_the_next_frame() {
+        let mut vdp = mode4();
+        vdp.vram[0x3800 + 64] = 1; // Row 1
+        vdp.set_scanline(0);
+        vdp.registers[9] = 8;
+        vdp.set_scanline(1);
+        assert_eq!(vdp.frame.pixels[256], RED);
+        vdp.set_scanline(200);
+        vdp.set_scanline(1);
+        assert_eq!(vdp.frame.pixels[256], GREEN);
+    }
+
+    #[test]
+    fn tall_pictures_have_their_own_name_tables() {
+        let mut vdp = mode4();
+        vdp.registers[0] |= 0x02;
+        vdp.registers[1] |= 0x10; // 224 lines
+        vdp.update_frame_size();
+        vdp.vram[0x3700] = 1;
+        vdp.render_scanline(0);
+        assert_eq!(vdp.frame.pixels[0], GREEN);
+    }
+
+    #[test]
+    fn the_line_after_the_picture_counts() {
+        let mut vdp = Vdp::new();
+        vdp.registers[10] = 192;
+        vdp.set_scanline(0);
+        for line in 1..=191 {
+            vdp.set_scanline(line);
+        }
+        assert!(!vdp.line_interrupt_pending);
+        vdp.set_scanline(192);
+        assert!(vdp.line_interrupt_pending);
+        vdp.read_status();
+        // From here on it only reloads
+        vdp.registers[10] = 0;
+        for line in 193..262 {
+            vdp.set_scanline(line);
+        }
+        assert!(!vdp.line_interrupt_pending);
+    }
+
+    #[test]
+    fn text_and_multicolor_mode_bits() {
+        let mut vdp = Vdp::new();
+        vdp.registers[1] = 0x10;
+        assert_eq!(vdp.get_video_mode(), (false, 1));
+        vdp.registers[1] = 0x08;
+        assert_eq!(vdp.get_video_mode(), (false, 3));
     }
 
     #[test]
