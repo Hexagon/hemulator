@@ -495,14 +495,14 @@ fn check_rom(data: &[u8], size: usize) -> Result<Vec<u8>, C64Error> {
 
 /// Get a PRG file out of the other kinds of files.
 fn extract_program(data: &[u8]) -> Result<Vec<u8>, C64Error> {
-    if let Some(entries) = t64::read(data) {
+    // P00 files wrap a PRG with a 26-byte header. It begins like that of a T64.
+    let data = if let Some(rest) = data.strip_prefix(b"C64File\0") {
+        rest.get(18..).unwrap_or(&[])
+    } else if let Some(entries) = t64::read(data) {
         let first = entries.into_iter().next();
         return first.map(|e| e.program).ok_or(C64Error::InvalidProgram);
-    }
-    // P00 files wrap a PRG with a 26-byte header
-    let data = match data.strip_prefix(b"C64File\0") {
-        Some(rest) => rest.get(18..).unwrap_or(&[]),
-        None => data,
+    } else {
+        data
     };
     if data.len() > 2 {
         Ok(data.to_vec())
