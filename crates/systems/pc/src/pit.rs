@@ -9,6 +9,7 @@
 //!
 //! Ports 40h-42h are the counters and 43h the control word.
 
+use emu_core::apu::speaker::Speaker;
 use emu_core::pit_8254::{Pit8254, CONTROL};
 
 /// PIT input clock in Hz (1.193182 MHz)
@@ -19,6 +20,9 @@ pub struct Pit {
     chip: Pit8254,
     /// Fractional PIT clocks not yet applied
     accumulated_ticks: f64,
+    /// The speaker sounds only while this is on (port 61h bit 1)
+    speaker_data: bool,
+    speaker: Speaker,
 }
 
 impl Pit {
@@ -26,6 +30,8 @@ impl Pit {
         let mut pit = Self {
             chip: Pit8254::new(),
             accumulated_ticks: 0.0,
+            speaker_data: false,
+            speaker: Speaker::default(),
         };
         pit.reset();
         pit
@@ -38,6 +44,7 @@ impl Pit {
         self.chip.reset();
         self.accumulated_ticks = 0.0;
         self.chip.set_gate(2, false);
+        self.speaker_data = false;
         self.write_control(0x36);
         self.write_channel(0, 0x00);
         self.write_channel(0, 0x00);
@@ -69,6 +76,21 @@ impl Pit {
         self.chip.set_gate(2, level);
     }
 
+    /// Port 61h bit 1
+    pub fn set_speaker_data(&mut self, level: bool) {
+        self.speaker_data = level;
+    }
+
+    /// Drop sound that nobody fetched
+    pub fn start_frame(&mut self) {
+        self.speaker.start_frame();
+    }
+
+    /// The sound since the last call, as `count` samples
+    pub fn speaker_samples(&mut self, count: usize) -> Vec<i16> {
+        self.speaker.samples(count)
+    }
+
     /// Clock the PIT for `cpu_cycles` of a CPU running at `cpu_hz`.
     /// Returns true if OUT0 rose (IRQ 0).
     pub fn clock_at(&mut self, cpu_cycles: u32, cpu_hz: u64) -> bool {
@@ -79,17 +101,21 @@ impl Pit {
             return false;
         }
         self.accumulated_ticks -= n as f64;
-        self.chip.tick(n)[0] > 0
+        if !self.speaker_data {
+            self.speaker.push(false, n);
+            return self.chip.tick(n)[0] > 0;
+        }
+        let mut irq = false;
+        for _ in 0..n {
+            irq |= self.chip.tick(1)[0] > 0;
+            self.speaker.push(self.chip.out(2), 1);
+        }
+        irq
     }
 
     /// OUT2 (speaker, port 61h bit 5)
     pub fn speaker_output(&self) -> bool {
         self.chip.out(2)
-    }
-
-    /// Frequency counter 2 is programmed for
-    pub fn speaker_frequency(&self) -> f64 {
-        PIT_FREQUENCY / self.chip.divisor(2) as f64
     }
 
     /// Frequency counter 0 is programmed for
@@ -129,7 +155,6 @@ mod tests {
         pit.write_control(0xB6);
         pit.write_channel(2, 0x00);
         pit.write_channel(2, 0x10);
-        assert!((pit.speaker_frequency() - PIT_FREQUENCY / 4096.0).abs() < 0.01);
         pit.set_speaker_gate(true);
         let mut toggles = 0;
         let mut last = pit.speaker_output();
@@ -155,5 +180,50 @@ mod tests {
             pit.clock_at(400, 4_772_727);
         }
         assert!(values[0] != values[1] && values[1] != values[2]);
+    }
+
+    /// Rising edges through the middle
+    fn periods(samples: &[i16]) -> usize {
+        samples.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count()
+    }
+
+    fn run(pit: &mut Pit, cycles: u32) {
+        (0..cycles / 5).for_each(|_| {
+            pit.clock_at(5, 4_772_727);
+        });
+    }
+
+    #[test]
+    fn a_tone_goes_on_from_frame_to_frame() {
+        let mut pit = Pit::new();
+        pit.write_control(0xB6);
+        pit.write_channel(2, (1193 & 0xFF) as u8); // 1 kHz
+        pit.write_channel(2, (1193 >> 8) as u8);
+        pit.set_speaker_gate(true);
+        let second = |pit: &mut Pit| -> Vec<i16> {
+            (0..60)
+                .flat_map(|_| {
+                    pit.start_frame();
+                    run(pit, 4_772_727 / 60);
+                    pit.speaker_samples(735)
+                })
+                .collect()
+        };
+        // Nothing is heard without the data bit
+        assert!(second(&mut pit).iter().all(|&s| s == 0));
+        pit.set_speaker_data(true);
+        assert!(periods(&second(&mut pit)).abs_diff(1000) <= 2);
+    }
+
+    #[test]
+    fn the_data_bit_alone_moves_the_speaker() {
+        let mut pit = Pit::new();
+        pit.write_control(0xB6); // OUT2 is high while the gate is closed
+        for i in 0..200 {
+            pit.set_speaker_data(i % 2 == 0);
+            run(&mut pit, 4_772_727 / 1000);
+        }
+        let samples = pit.speaker_samples(8820);
+        assert!(periods(&samples).abs_diff(100) <= 1);
     }
 }

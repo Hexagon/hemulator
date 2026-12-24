@@ -50,6 +50,7 @@ pub mod rp2a03;
 pub mod rp2a07;
 pub mod sn76489;
 pub mod spc700;
+pub mod speaker;
 pub mod sweep;
 pub mod tia;
 pub mod timing;
