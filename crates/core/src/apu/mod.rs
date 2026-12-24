@@ -22,6 +22,7 @@
 //! - **RP2A07**: NES PAL audio chip
 //! - **AY-3-8910 / YM2149**: MSX and many other computers
 //! - **SCC / SCC+**: Konami's wavetable chip on MSX cartridges
+//! - **YM2413 (OPLL)**: FM synthesizer of MSX-MUSIC
 //! - **AudioChip trait**: Common interface for pluggable audio chips
 //!
 //! ## Timing Support
@@ -61,6 +62,8 @@ pub mod tia;
 pub mod timing;
 pub mod triangle;
 pub mod wave;
+mod yamaha_fm;
+pub mod ym2413;
 pub mod ym2612;
 
 pub use audio_chip::AudioChip;

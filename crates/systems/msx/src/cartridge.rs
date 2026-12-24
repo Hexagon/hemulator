@@ -11,6 +11,7 @@
 //! - <http://bifi.msxnet.org/msxnet/tech/scc>
 //! - openMSX, for the details of the rare ones
 
+use emu_core::apu::ym2413::{Variant, Ym2413};
 use emu_core::apu::{Scc, SccMode};
 use emu_core::media::SaveFile;
 use emu_core::options::OptionValue;
@@ -18,6 +19,12 @@ use serde::{Deserialize, Serialize};
 
 /// Banks are 8 KB. Mappers with banks of 16 KB switch two at a time.
 const BANK: usize = 0x2000;
+
+/// ROM of the FM-PAC, by C-BIOS
+static MUSIC_ROM: &[u8] = include_bytes!("../assets/cbios_music_cart.rom");
+
+/// What a program writes to 5FFEh and 5FFFh to see the RAM of the FM-PAC
+const FM_PAC_KEY: [u8; 2] = [0x4D, 0x69];
 
 /// Hardware of a cartridge
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +64,9 @@ pub enum Mapper {
     Synthesizer,
     /// Konami Sound Cartridge: 128 KB of RAM and the SCC-I
     SoundCartridge,
+    /// Panasonic FM-PAC: MSX-MUSIC and RAM for the saves of games. Also the ROM of
+    /// a built-in MSX-MUSIC, without the RAM.
+    FmPac,
 }
 
 impl OptionValue for Mapper {
@@ -81,6 +91,7 @@ impl OptionValue for Mapper {
             Self::CrossBlaim,
             Self::HarryFox,
             Self::Synthesizer,
+            Self::FmPac,
         ]
     }
 
@@ -106,6 +117,7 @@ impl OptionValue for Mapper {
             Self::HarryFox => "Harry Fox",
             Self::Synthesizer => "Konami Synthesizer",
             Self::SoundCartridge => "Konami Sound Cartridge",
+            Self::FmPac => "MSX-MUSIC (FM-PAC)",
         }
         .into()
     }
@@ -127,6 +139,9 @@ fn has_header(rom: &[u8], at: usize) -> bool {
 impl Mapper {
     /// Guess the mapper from the program
     pub fn detect(rom: &[u8]) -> Self {
+        if has_header(rom, 0) && rom.get(0x1C..0x20) == Some(b"OPLL") {
+            return Self::FmPac;
+        }
         if rom.len() <= 0x1_0000 && (rom.len() < 0x1_0000 || !has_header(rom, 0)) {
             return if Self::is_basic(rom) {
                 Self::PlainBasic
@@ -187,7 +202,7 @@ impl Mapper {
     fn ram_size(self) -> usize {
         match self {
             Self::Ascii8Sram2 | Self::Ascii16Sram2 => 0x800,
-            Self::Ascii8Sram8 | Self::Ascii16Sram8 | Self::GameMaster2 => 0x2000,
+            Self::Ascii8Sram8 | Self::Ascii16Sram8 | Self::GameMaster2 | Self::FmPac => 0x2000,
             Self::Ascii8Sram32 => 0x8000,
             Self::SoundCartridge => 0x2_0000,
             _ => 0,
@@ -247,8 +262,13 @@ pub struct State {
     #[serde(with = "emu_core::serde_state::blob")]
     ram: Vec<u8>,
     scc: Option<Scc>,
-    /// Sound Cartridge: values of the bank registers and the mode
+    fm: Option<Ym2413>,
+    /// Output of the FM chip since its last sample
+    fm_level: f32,
+    /// Sound Cartridge: values of the bank registers. FM-PAC: the switches at 7FF6h
+    /// and 7FF7h, and what was written to 5FFEh and 5FFFh.
     registers: [u8; 4],
+    /// Sound Cartridge
     mode: u8,
     /// Where the registers of the SCC are, as the upper byte of the address
     scc_window: Option<u8>,
@@ -271,6 +291,8 @@ impl Cartridge {
                 banks: [Bank::Nothing; 8],
                 ram: vec![0xFF; mapper.ram_size()],
                 scc: None,
+                fm: None,
+                fm_level: 0.0,
                 registers: [0; 4],
                 mode: 0,
                 scc_window: None,
@@ -278,6 +300,10 @@ impl Cartridge {
             },
             save_file: SaveFile::default(),
         };
+        if mapper == Mapper::FmPac {
+            // The two switches are seen at the end of the RAM
+            cartridge.state.ram[BANK - 2..].copy_from_slice(&FM_PAC_KEY);
+        }
         cartridge.reset();
         cartridge
     }
@@ -285,6 +311,11 @@ impl Cartridge {
     /// Konami Sound Cartridge
     pub fn sound_cartridge() -> Self {
         Self::new(Vec::new(), Mapper::SoundCartridge)
+    }
+
+    /// FM-PAC
+    pub fn fm_pac() -> Self {
+        Self::new(MUSIC_ROM.to_vec(), Mapper::FmPac)
     }
 
     pub fn mapper(&self) -> Mapper {
@@ -305,6 +336,9 @@ impl Cartridge {
                 SccMode::Scc
             })
         });
+        self.state.fm = (mapper == Mapper::FmPac).then(|| Ym2413::new(Variant::Ym2413));
+        self.state.fm_level = 0.0;
+        self.state.registers = [0; 4];
         self.state.scc_window = None;
         self.state.dac = 0x80;
         if !mapper.has_battery() {
@@ -336,6 +370,10 @@ impl Cartridge {
                 self.state.banks
             }
             Mapper::SoundCartridge => rom([0; 4]),
+            Mapper::FmPac => {
+                self.update_fm_pac();
+                self.state.banks
+            }
         };
         match mapper {
             Mapper::Konami | Mapper::KonamiDac | Mapper::KonamiScc => self.mirror_konami(),
@@ -396,6 +434,13 @@ impl Cartridge {
                 return scc.peek(address as u8);
             }
         }
+        if self.state.mapper == Mapper::FmPac {
+            match address {
+                0x7FF6 => return self.state.registers[0],
+                0x7FF7 => return self.state.registers[1],
+                _ => {}
+            }
+        }
         let offset = address as usize % BANK;
         match self.state.banks[address as usize / BANK] {
             Bank::Nothing => 0xFF,
@@ -419,7 +464,7 @@ impl Cartridge {
         self.state.scc_window == Some((address >> 8) as u8 & 0xF8)
             || matches!(
                 self.state.mapper,
-                Mapper::KonamiDac | Mapper::Synthesizer | Mapper::SoundCartridge
+                Mapper::KonamiDac | Mapper::Synthesizer | Mapper::SoundCartridge | Mapper::FmPac
             )
     }
 
@@ -487,6 +532,7 @@ impl Cartridge {
                 _ => {}
             },
             Mapper::SoundCartridge => self.write_sound_cartridge(address, value),
+            Mapper::FmPac => self.write_fm_pac(address, value),
         }
     }
 
@@ -630,18 +676,81 @@ impl Cartridge {
         };
     }
 
+    // ── FM-PAC ────────────────────────────────────────────────────────────────
+
+    fn write_fm_pac(&mut self, address: u16, value: u8) {
+        const PORTS_ON: u8 = 0x01;
+        const RAM_OFF: u8 = 0x10;
+        let registers = &mut self.state.registers;
+        match address {
+            0x5FFE | 0x5FFF if registers[0] & RAM_OFF == 0 => {
+                registers[2 + (address as usize & 1)] = value;
+            }
+            0x4000..=0x5FFD => self.write_ram(address, value),
+            0x7FF4 | 0x7FF5 => self.write_fm(address as u8, value),
+            0x7FF6 => {
+                registers[0] = value & (PORTS_ON | RAM_OFF);
+                if value & RAM_OFF != 0 {
+                    registers[2..].fill(0);
+                }
+            }
+            0x7FF7 => registers[1] = value & 3,
+            _ => return,
+        }
+        self.update_fm_pac();
+    }
+
+    /// The RAM takes the place of all of the ROM
+    fn update_fm_pac(&mut self) {
+        let [_, bank, key @ ..] = self.state.registers;
+        self.state.banks = [Bank::Nothing; 8];
+        if key == FM_PAC_KEY {
+            self.state.banks[2] = Bank::Ram(0);
+        } else {
+            self.select_16(1, bank);
+        }
+    }
+
+    fn write_fm(&mut self, port: u8, value: u8) {
+        if let Some(fm) = &mut self.state.fm {
+            fm.write(port & 1, value);
+        }
+    }
+
+    /// Write to the I/O ports of MSX-MUSIC, 7Ch and 7Dh. A program has to connect
+    /// those of the FM-PAC first, so that it can live with a built-in one.
+    pub fn write_music_port(&mut self, port: u8, value: u8) {
+        let has_switch = self.rom.get(0x18..0x1C) == Some(b"PAC2");
+        if !has_switch || self.state.registers[0] & 1 != 0 {
+            self.write_fm(port, value);
+        }
+    }
+
     // ── Sound ─────────────────────────────────────────────────────────────────
 
     pub fn has_sound(&self) -> bool {
         self.state.scc.is_some()
+            || self.state.fm.is_some()
             || matches!(self.state.mapper, Mapper::KonamiDac | Mapper::Synthesizer)
     }
 
     /// Run the sound for a number of CPU cycles. Returns the sum of the level
     /// (within -1 and 1 for each channel) over the cycles.
-    pub fn run_sound(&mut self, cycles: u32) -> f32 {
+    pub fn run_sound(&mut self, mut cycles: u32) -> f32 {
         if let Some(scc) = &mut self.state.scc {
             scc.run(cycles)
+        } else if let Some(fm) = &mut self.state.fm {
+            let level = &mut self.state.fm_level;
+            let mut sum = 0.0;
+            while cycles > 0 {
+                let part = cycles.min(fm.clocks_to_sample());
+                sum += *level * part as f32;
+                fm.run(part, |sample| {
+                    *level = (sample.melody + sample.rhythm) as f32 / 256.0;
+                });
+                cycles -= part;
+            }
+            sum
         } else if self.has_sound() {
             (self.state.dac as f32 / 128.0 - 1.0) * cycles as f32
         } else {
@@ -691,6 +800,7 @@ impl Cartridge {
         if state.mapper != self.state.mapper
             || state.ram.len() != self.state.ram.len()
             || state.scc.is_some() != self.state.scc.is_some()
+            || state.fm.is_some() != self.state.fm.is_some()
             || !state.banks.iter().all(fits)
         {
             return Err("the state is from another cartridge");
@@ -707,6 +817,46 @@ impl Cartridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fm_pac_has_ram_behind_a_key() {
+        let mut pac = Cartridge::fm_pac();
+        pac.attach_save(&[]);
+        assert_eq!(Mapper::detect(pac.rom()), Mapper::FmPac);
+        assert_eq!((pac.read(0x4000), pac.read(0x8000)), (b'A', 0xFF));
+        pac.write(0x4000, 0x12);
+        assert_eq!(pac.read(0x4000), b'A');
+        pac.write(0x5FFE, 0x4D);
+        pac.write(0x5FFF, 0x69);
+        pac.write(0x4000, 0x12);
+        assert_eq!(
+            [0x4000, 0x5FFE, 0x5FFF, 0x6000].map(|a| pac.read(a)),
+            [0x12, 0x4D, 0x69, 0xFF]
+        );
+        pac.write(0x7FF6, 0x10);
+        assert_eq!(pac.read(0x4000), b'A');
+        assert_eq!(pac.unsaved().map(|ram| ram[0]), Some(0x12));
+        // The key does not work any more
+        pac.write(0x5FFE, 0x4D);
+        pac.write(0x5FFF, 0x69);
+        assert_eq!(pac.read(0x4000), b'A');
+    }
+
+    #[test]
+    fn fm_pac_plays_when_its_ports_are_connected() {
+        let play = |switch: u8| {
+            let mut pac = Cartridge::fm_pac();
+            pac.write(0x7FF6, switch);
+            assert_eq!(pac.read(0x7FF6), switch);
+            for (register, value) in [(0x10, 0x80), (0x30, 0x30), (0x20, 0x18)] {
+                pac.write_music_port(0x7C, register);
+                pac.write_music_port(0x7D, value);
+            }
+            (0..2000).map(|_| pac.run_sound(100).abs()).sum::<f32>()
+        };
+        assert_eq!(play(0), 0.0);
+        assert!(play(1) > 1000.0);
+    }
 
     /// Every bank of 8 KB is filled with its number
     fn rom(banks: usize) -> Vec<u8> {

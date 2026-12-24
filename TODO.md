@@ -140,16 +140,13 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 
 ## MSX / MSX2
 
-### High
-- [ ] **MSX-MUSIC**: the YM2413 (FM-PAC) is not emulated. — `crates/core/src/apu`
-
 ### Medium
 - [ ] **Recognize save RAM**: the mappers with a battery must be chosen by hand. A program that selects a bank beyond its ROM and writes there has it. — `crates/systems/msx/src/cartridge.rs`
 
 ### Low
 - [ ] **Clock RAM**: the 26 half bytes that BASIC keeps its settings in are not saved to disk. — `crates/systems/msx/src/bus.rs`
 - [ ] **Disk images with whole tracks**: DMK files, for copy-protected disks. `FloppyDrive` works with raw tracks but stores sectors only. — `crates/core/src/floppy/drive.rs`
-- [ ] **Mouse and printer**: not connected. — `crates/systems/msx/src/bus.rs`
+- [ ] **Printer**: port 91h goes nowhere; it says that it is busy. — `crates/systems/msx/src/bus.rs`
 
 ## Mega Drive / Genesis
 

@@ -13,6 +13,7 @@ disks, and has no BASIC.
 | `cbios_main_msx1.rom`, `_eu`, `_jp` | BIOS of the MSX: international, European and Japanese |
 | `cbios_main_msx2.rom`, `_eu`, `_jp` | BIOS of the MSX2 |
 | `cbios_sub_msx2.rom` | Second part of the BIOS of the MSX2 |
+| `cbios_music_cart.rom` | ROM of the FM-PAC (`cbios_music_cart_64k.rom` of openMSX) |
 | `cbios_disk.rom` | Disk routines, made by zerobas |
 | `cbios_logo_msx1.rom`, `cbios_logo_msx2.rom` | Start screen |
 

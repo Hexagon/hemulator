@@ -5,6 +5,7 @@ use crate::bios::{BuiltIn, MAIN_SIZE, SUB_SIZE};
 use crate::bus::{buttons, Bus, CPU_HZ};
 use crate::cartridge::{Cartridge, Mapper};
 use crate::disk::{self, Wiring};
+use crate::mouse::Mouse;
 use crate::Region;
 use emu_core::apu::TimingMode;
 use emu_core::cassette::{Cassette, CassetteError};
@@ -70,17 +71,42 @@ impl Model {
 enum SecondSlot {
     Empty,
     SoundCartridge,
+    FmPac,
 }
 
 impl OptionValue for SecondSlot {
     fn choices() -> Vec<Self> {
-        vec![Self::Empty, Self::SoundCartridge]
+        vec![Self::Empty, Self::SoundCartridge, Self::FmPac]
     }
 
     fn label(self) -> String {
         match self {
             Self::Empty => "Empty",
             Self::SoundCartridge => "Konami Sound Cartridge (SCC-I, 128 KB)",
+            Self::FmPac => "FM-PAC (MSX-MUSIC, 8 KB save RAM)",
+        }
+        .into()
+    }
+}
+
+/// Joystick port with a mouse
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MousePort {
+    None,
+    One,
+    Two,
+}
+
+impl OptionValue for MousePort {
+    fn choices() -> Vec<Self> {
+        vec![Self::None, Self::One, Self::Two]
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::None => "Not connected",
+            Self::One => "In joystick port 1",
+            Self::Two => "In joystick port 2",
         }
         .into()
     }
@@ -114,11 +140,14 @@ pub struct MsxSystem {
     pub(crate) cpu: CpuZ80<Bus>,
     model: Model,
     region: Region,
+    /// The cartridges come from files
+    files: [bool; 2],
     /// Mappers that the user has chosen
     mappers: [Option<Mapper>; 2],
     second_slot: SecondSlot,
     /// Built-in ROM that the user has chosen
     built_in: Option<BuiltIn>,
+    mouse: MousePort,
     drives: Option<Drives>,
     /// Drives that there has been a disk for since the machine was made
     used_drives: Drives,
@@ -149,9 +178,11 @@ impl MsxSystem {
             cpu,
             model,
             region,
+            files: [false; 2],
             mappers: [None; 2],
             second_slot: SecondSlot::Empty,
             built_in: None,
+            mouse: MousePort::None,
             drives: None,
             used_drives: Drives::None,
             autostart: Autostart::default(),
@@ -187,6 +218,24 @@ impl MsxSystem {
         let lines = pressed.fold(0, |lines, bit| lines | LINES[bit]);
         if let Some(joystick) = self.bus().joysticks.get_mut(port) {
             *joystick = lines;
+        }
+    }
+
+    /// A mouse is connected. It takes the place of a joystick.
+    pub fn uses_mouse(&self) -> bool {
+        self.mouse != MousePort::None
+    }
+
+    /// Move the mouse, in steps of about a dot to the right and down.
+    pub fn move_mouse(&mut self, x: i32, y: i32) {
+        if let Some((_, mouse)) = &mut self.bus().mouse {
+            mouse.move_by(x, y);
+        }
+    }
+
+    pub fn set_mouse_buttons(&mut self, left: bool, right: bool) {
+        if let Some((_, mouse)) = &mut self.bus().mouse {
+            mouse.set_buttons(left, right);
         }
     }
 
@@ -234,20 +283,24 @@ impl MsxSystem {
             let size = rom.len() / 1024;
             format!("MSX: Cartridge {} ({size} KB, {mapper:?})", slot + 1)
         });
+        self.files[slot] = true;
         self.bus().cartridges[slot] = Some(Cartridge::new(rom, mapper));
         self.reset();
     }
 
     fn remove(&mut self, slot: usize) {
-        let has_sound_cartridge = slot == 1 && self.second_slot == SecondSlot::SoundCartridge;
-        self.bus().cartridges[slot] = has_sound_cartridge.then(Cartridge::sound_cartridge);
+        self.files[slot] = false;
+        self.bus().cartridges[slot] = match self.second_slot {
+            SecondSlot::SoundCartridge if slot == 1 => Some(Cartridge::sound_cartridge()),
+            SecondSlot::FmPac if slot == 1 => Some(Cartridge::fm_pac()),
+            _ => None,
+        };
         self.reset();
     }
 
     /// The file of a cartridge is inserted
     fn has_file(&self, slot: usize) -> bool {
-        let cartridge = &self.cpu.memory.cartridges[slot];
-        cartridge.as_ref().is_some_and(|c| !c.rom().is_empty())
+        self.files[slot]
     }
 
     /// The cartridge that the save file belongs to
@@ -384,18 +437,19 @@ impl System for MsxSystem {
 
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
-        let has_scc = [0, 1].iter().any(|&slot| {
-            matches!(
-                self.mapper(slot),
-                Some(Mapper::KonamiScc | Mapper::SoundCartridge)
-            )
-        });
-        let audio = match (self.model, has_scc) {
-            (Model::Msx, false) => "AY-3-8910",
-            (Model::Msx, true) => "AY-3-8910, Konami SCC",
-            (Model::Msx2, false) => "YM2149",
-            (Model::Msx2, true) => "YM2149, Konami SCC",
-        };
+        let mut audio = match self.model {
+            Model::Msx => "AY-3-8910",
+            Model::Msx2 => "YM2149",
+        }
+        .to_string();
+        let mappers = [0, 1].map(|slot| self.mapper(slot));
+        let has = |mapper| mappers.contains(&Some(mapper));
+        if has(Mapper::KonamiScc) || has(Mapper::SoundCartridge) {
+            audio += ", Konami SCC";
+        }
+        if has(Mapper::FmPac) {
+            audio += ", YM2413";
+        }
         let bios = match &self.cpu.memory.bios {
             bios if bios.has_custom_main() => "Mounted ROM",
             bios if bios.has_zerobas() => "zerobas",
@@ -467,6 +521,7 @@ impl System for MsxSystem {
         }
         let drives = MachineOption::new("drives", "Disk drives", self.drives);
         options.push(drives.automatic_is(self.default_drives()).restarts());
+        options.push(MachineOption::new("mouse", "Mouse", self.mouse).per_game());
         let disk = &self.cpu.memory.disk;
         if disk.has_custom_rom() {
             let wiring = MachineOption::new("disk", "Disk interface", disk.chosen_wiring);
@@ -511,6 +566,15 @@ impl System for MsxSystem {
                     self.built_in = built_in;
                     self.reset();
                 }
+            }
+            "mouse" => {
+                self.mouse = parse(id, value)?;
+                let port = match self.mouse {
+                    MousePort::None => None,
+                    MousePort::One => Some(0),
+                    MousePort::Two => Some(1),
+                };
+                self.bus().mouse = port.map(|port| (port, Mouse::default()));
             }
             "drives" => {
                 let drives = parse(id, value)?;
