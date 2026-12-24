@@ -160,7 +160,7 @@ All return AL = 4Fh if the function exists, and AH = 0 if it succeeded.
 
 **VESA modes**: 100h = 640×400, 101h = 640×480, 103h = 800×600, 105h = 1024×768 and 107h = 1280×1024, all with 256 colors. 102h = 800×600, 104h = 1024×768 and 106h = 1280×1024 with 16 colors.
 
-**Hemulator**: all of the above except 04h, 1Bh, 1Ch and VESA (4Fh). Of 12h, 10h works; 30h-36h are accepted but change nothing. As on real adapters, the CGA has no 10h-12h or 1Ah, and the EGA has no 1Ah.
+**Hemulator**: all of the above except 04h, 1Bh and 1Ch. VESA (4Fh) works with the SVGA adapter, except 4F04h and 4F0Ah. Of 12h, 10h works; 30h-36h are accepted but change nothing. As on real adapters, the CGA has no 10h-12h or 1Ah, and the EGA has no 1Ah.
 
 ## INT 11h and 12h - Equipment and Memory
 
@@ -346,7 +346,7 @@ An E820h entry is a 64-bit base, a 64-bit length and a 32-bit type (1 = usable, 
 
 A day has 1,573,040 (1800B0h) ticks.
 
-**Hemulator**: 00h-05h. The PCI check answers that there is no PCI bus.
+**Hemulator**: 00h-05h, and B1h (01h-03h and 08h-0Dh) on the 486 and later. Earlier machines answer that there is no PCI bus.
 
 ## INT 20h-2Fh - DOS
 

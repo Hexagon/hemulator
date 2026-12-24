@@ -37,6 +37,9 @@
 //! mode 3, most registers cannot be read, and the line timing comes from its clocks of
 //! 14.318 and 16.257 MHz.
 //!
+//! # Super VGA
+//! [`Model::Gd5446`] is the VGA of a Cirrus Logic chip, see [`gd5446`].
+//!
 //! # Not implemented
 //! - Underline location (only used by monochrome attributes)
 //! - Light pen registers and the vertical retrace interrupt
@@ -49,6 +52,9 @@
 //!   attribute controller
 //! - FreeVGA project, <http://www.osdever.net/FreeVGA/vga/vga.htm>
 
+pub mod gd5446;
+
+use gd5446::Gd5446;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
@@ -65,6 +71,8 @@ pub enum Model {
     Vga,
     /// With 256 KB of memory and an Enhanced Color Display
     Ega,
+    /// Cirrus Logic CL-GD5446, a Super VGA with 4 MB: see [`gd5446`]
+    Gd5446,
 }
 
 /// IBM VGA display controller
@@ -72,8 +80,9 @@ pub enum Model {
 pub struct Vga {
     #[serde(default)]
     model: Model,
-    /// Display memory: four 64KB planes
-    planes: [Vec<u8>; 4],
+    /// Display memory: a byte of every plane, then the next byte of every
+    /// plane and so on
+    memory: Vec<u8>,
     /// Latches loaded by every CPU read
     latch: Cell<[u8; 4]>,
     /// Miscellaneous output register (3C2 write, 3CC read)
@@ -111,7 +120,10 @@ pub struct Vga {
     blink_counter: u32,
     /// Start address and preset row scan as they were at the last vertical retrace
     #[serde(default)]
-    latched: (u16, u8),
+    latched: (u32, u8),
+    /// What a GD5446 has in addition
+    #[serde(default)]
+    gd: Option<Box<Gd5446>>,
     /// The picture being drawn, and the last complete one
     #[serde(skip)]
     drawing: Picture,
@@ -162,6 +174,7 @@ pub struct VgaRegisters {
     dac_read_step: u8,
     dac_reading: bool,
     dac_pending: [u8; 3],
+    extended: Option<gd5446::Registers>,
 }
 
 impl Default for Vga {
@@ -186,14 +199,14 @@ impl Vga {
 
     /// Create an adapter with cleared memory and registers
     pub fn with_model(model: Model) -> Self {
+        let (gd, size) = match model {
+            Model::Gd5446 => (Some(Box::default()), gd5446::MEMORY_SIZE),
+            _ => (None, 4 * PLANE_SIZE),
+        };
         Self {
             model,
-            planes: [
-                vec![0; PLANE_SIZE],
-                vec![0; PLANE_SIZE],
-                vec![0; PLANE_SIZE],
-                vec![0; PLANE_SIZE],
-            ],
+            gd,
+            memory: vec![0; size],
             latch: Cell::new([0; 4]),
             misc: 0x67,
             feature: 0,
@@ -263,6 +276,7 @@ impl Vga {
             dac_read_step: self.dac_read_step.get(),
             dac_reading: self.dac_reading,
             dac_pending: self.dac_pending,
+            extended: self.gd.as_ref().map(|gd| gd.regs.clone()),
         }
     }
 
@@ -288,6 +302,9 @@ impl Vga {
         self.dac_read_step.set(r.dac_read_step);
         self.dac_reading = r.dac_reading;
         self.dac_pending = r.dac_pending;
+        if let (Some(gd), Some(regs)) = (&mut self.gd, &r.extended) {
+            gd.regs.clone_from(regs);
+        }
     }
 
     /// Sequencer register `i`
@@ -327,6 +344,10 @@ impl Vga {
     ) {
         self.misc = misc;
         self.seq = *seq;
+        if self.gd.is_some() {
+            // Only programs that use the extended writes change these bits
+            self.seq[2] |= 0xF0;
+        }
         self.crtc = *crtc;
         self.attr = *attr;
         self.gc = *gc;
@@ -370,21 +391,41 @@ impl Vga {
         self.dac[i + 2] = b & 0x3F;
     }
 
-    /// Direct access to a plane (font loading, debugging)
-    pub fn plane(&self, p: usize) -> &[u8] {
-        &self.planes[p & 3]
+    /// Units from a line to the next (CR13): eight bytes with packed pixels,
+    /// otherwise two addresses
+    pub fn line_offset(&self) -> u32 {
+        self.crtc[0x13] as u32 | self.extended_offset()
     }
 
-    /// Mutable access to a plane
-    pub fn plane_mut(&mut self, p: usize) -> &mut [u8] {
-        &mut self.planes[p & 3]
+    /// The start address in the registers. With packed pixels it counts dwords.
+    pub fn start_address(&self) -> u32 {
+        self.start_registers().0
+    }
+
+    /// A byte of a plane
+    pub fn plane_byte(&self, plane: usize, offset: usize) -> u8 {
+        self.memory[self.position(plane, offset)]
+    }
+
+    pub fn plane_byte_mut(&mut self, plane: usize, offset: usize) -> &mut u8 {
+        let position = self.position(plane, offset);
+        &mut self.memory[position]
+    }
+
+    /// Where a byte of a plane is in the memory
+    fn position(&self, plane: usize, offset: usize) -> usize {
+        (offset * 4 + (plane & 3)) & (self.memory.len() - 1)
+    }
+
+    /// The bytes of all planes at an offset
+    fn plane_bytes(&self, offset: usize) -> [u8; 4] {
+        let at = self.position(0, offset);
+        [0, 1, 2, 3].map(|plane| self.memory[at + plane])
     }
 
     /// Clear all four planes
     pub fn clear_memory(&mut self) {
-        for p in &mut self.planes {
-            p.fill(0);
-        }
+        self.memory.fill(0);
     }
 
     /// True when the attribute controller selects a graphics mode
@@ -460,6 +501,9 @@ impl Vga {
     /// Duration of a scan line and of the shown part of it in ns
     // TODO: the VGA with its 28.322 MHz clock and other line lengths
     fn line_ns(&self) -> (u64, u64) {
+        if let Some(ns) = self.packed_line_ns() {
+            return ns;
+        }
         if !self.is_ega() {
             return (VGA_LINE_NS, VGA_LINE_NS * 640 / 800);
         }
@@ -494,9 +538,9 @@ impl Vga {
         }
     }
 
-    fn start_registers(&self) -> (u16, u8) {
+    fn start_registers(&self) -> (u32, u8) {
         (
-            u16::from_be_bytes([self.crtc[0x0C], self.crtc[0x0D]]),
+            u16::from_be_bytes([self.crtc[0x0C], self.crtc[0x0D]]) as u32 | self.extended_start(),
             self.crtc[8] & 0x1F,
         )
     }
@@ -508,8 +552,10 @@ impl Vga {
         }
         let (width, height) = self.resolution();
         let repeat = self.lines_per_row();
-        let row = line as usize / repeat;
-        if (line as usize).is_multiple_of(repeat) && row < height {
+        // An interlaced picture is drawn in one pass
+        let rows = self.rows_per_line();
+        let row = line as usize / repeat * rows;
+        if (line as usize).is_multiple_of(repeat) && row + rows <= height {
             let mut picture = std::mem::take(&mut self.drawing);
             if (picture.width, picture.height) != (width, height) {
                 picture = Picture {
@@ -518,8 +564,10 @@ impl Vga {
                     pixels: vec![0xFF00_0000; width * height],
                 };
             }
-            let out = &mut picture.pixels[row * width..][..width];
-            self.draw_row(row, self.latched, out);
+            for row in row..row + rows {
+                let out = &mut picture.pixels[row * width..][..width];
+                self.draw_row(row, self.latched, out);
+            }
             self.drawing = picture;
         }
         if line + 1 == self.vertical_display().min(self.vertical_total()) {
@@ -577,6 +625,9 @@ impl Vga {
 
     /// Read an I/O port. Returns 0xFF for ports the VGA does not decode.
     pub fn io_read(&self, port: u16) -> u8 {
+        if let Some(v) = self.extended_read(port) {
+            return v;
+        }
         let base = self.io_base();
         if self.is_ega() {
             // What the EGA lets a program read
@@ -643,6 +694,9 @@ impl Vga {
 
     /// Write an I/O port
     pub fn io_write(&mut self, port: u16, value: u8) {
+        if self.extended_write(port, value) {
+            return;
+        }
         let base = self.io_base();
         if self.is_ega() {
             match port {
@@ -757,7 +811,11 @@ impl Vga {
     /// CPU read of physical address `addr` (A0000-BFFFF). Returns `None`
     /// when the address is outside the current window.
     pub fn mem_read(&self, addr: u32) -> Option<u8> {
+        if let Some(v) = self.packed_read(addr) {
+            return Some(v);
+        }
         let off = self.window_offset(addr)?;
+        let off = self.banked(off) as u32;
         let (plane_off, chain_plane) = match self.addressing() {
             Addressing::Chain4 => ((off & !3) as usize, Some((off & 3) as usize)),
             // Odd/even reads (graphics mode register bit 4)
@@ -767,13 +825,8 @@ impl Vga {
             ),
             _ => (off as usize, None),
         };
-        let plane_off = plane_off & (PLANE_SIZE - 1);
-        let latch = [
-            self.planes[0][plane_off],
-            self.planes[1][plane_off],
-            self.planes[2][plane_off],
-            self.planes[3][plane_off],
-        ];
+        let plane_off = plane_off & self.plane_mask();
+        let latch = self.plane_bytes(plane_off);
         self.latch.set(latch);
         if let Some(p) = chain_plane {
             return Some(latch[p]);
@@ -799,9 +852,13 @@ impl Vga {
     /// CPU write of physical address `addr`. Returns false when the address
     /// is outside the current window.
     pub fn mem_write(&mut self, addr: u32, value: u8) -> bool {
+        if self.packed_write(addr, value) {
+            return true;
+        }
         let Some(off) = self.window_offset(addr) else {
             return false;
         };
+        let off = self.banked(off) as u32;
         let map_mask = self.seq[2] & 0x0F;
         let (plane_off, planes) = match self.addressing() {
             Addressing::Chain4 => ((off & !3) as usize, map_mask & (1 << (off & 3))),
@@ -811,11 +868,11 @@ impl Vga {
             }
             Addressing::Planar => (off as usize, map_mask),
         };
-        let plane_off = plane_off & (PLANE_SIZE - 1);
+        let plane_off = plane_off & self.plane_mask();
         let data = self.write_pipeline(value);
         for (p, &byte) in data.iter().enumerate() {
             if planes & (1 << p) != 0 {
-                self.planes[p][plane_off] = byte;
+                *self.plane_byte_mut(p, plane_off) = byte;
             }
         }
         true
@@ -917,13 +974,14 @@ impl Vga {
             i | ((color_select & 0x0C) << 4)
         };
         index &= self.dac_mask;
-        let (r, g, b) = self.dac_entry(index);
-        let scale = |c: u8| ((c << 2) | (c >> 4)) as u32;
-        0xFF00_0000 | scale(r) << 16 | scale(g) << 8 | scale(b)
+        self.dac_color(index)
     }
 
     /// Output size of the current mode in pixels (width, height)
     pub fn resolution(&self) -> (usize, usize) {
+        if let Some(size) = self.packed_resolution() {
+            return size;
+        }
         let chars = self.crtc[1] as usize + 1;
         let lines = self.vertical_display() as usize;
         let double_scan = self.double_scan();
@@ -968,25 +1026,25 @@ impl Vga {
 
     /// A graphics mode where the lines of a row are the same (no CGA interleave)
     fn repeats_rows(&self) -> bool {
-        self.is_graphics() && self.crtc[0x17] & 0x03 == 0x03
+        self.is_packed() || self.is_graphics() && self.crtc[0x17] & 0x03 == 0x03
     }
 
     /// What output row `y` shows, with the start address and preset row scan in
     /// `start`
-    fn row(&self, y: usize, start: (u16, u8)) -> Row {
+    fn row(&self, y: usize, start: (u32, u8)) -> Row {
         let line = y * self.lines_per_row();
         let split = self.line_compare() as usize;
         let below_split = line > split;
         let (line, address, preset) = if below_split {
             (line - split - 1, 0, 0)
         } else {
-            (line, start.0 as u32, start.1 as usize)
+            (line, start.0, start.1 as usize)
         };
         let double = if self.double_scan() { 2 } else { 1 };
         let line = line / double + preset;
         let row_lines = (self.crtc[9] as usize & 0x1F) + 1;
         // Offset register: words per row
-        let offset = self.crtc[0x13] as u32 * 2;
+        let offset = self.line_offset() * 2;
         let address = address.wrapping_add((line / row_lines) as u32 * offset);
         let scan = if self.repeats_rows() {
             0
@@ -1046,7 +1104,7 @@ impl Vga {
         if self.crtc[0x17] & 0x02 == 0 {
             mapped = (mapped & !0x4000) | ((scan & 2) << 13);
         }
-        mapped as usize & (PLANE_SIZE - 1)
+        mapped as usize & self.plane_mask()
     }
 
     /// Draw a whole picture with the registers and memory as they are now into
@@ -1061,7 +1119,7 @@ impl Vga {
         (w, h)
     }
 
-    fn draw_row(&self, y: usize, start: (u16, u8), out: &mut [u32]) {
+    fn draw_row(&self, y: usize, start: (u32, u8), out: &mut [u32]) {
         // Screen off (sequencer clocking mode bit 5) or palette not
         // accessible to the display (attribute index bit 5 clear)
         if self.seq[1] & 0x20 != 0 || self.attr_index & 0x20 == 0 {
@@ -1069,6 +1127,9 @@ impl Vga {
             return;
         }
         // TODO: underline location (CRTC 14h) for monochrome attributes
+        if self.draw_packed(y, start, out) {
+            return self.draw_cursor(y, out);
+        }
         let row = self.row(y, start);
         let mut out = PannedRow { out, pan: row.pan };
         if !self.is_graphics() {
@@ -1079,6 +1140,7 @@ impl Vga {
             self.draw_cga(&row, &mut out);
         } else {
             self.draw_planar(&row, &mut out);
+            self.draw_cursor(y, out.out);
         }
     }
 
@@ -1114,11 +1176,13 @@ impl Vga {
         for c in self.characters() {
             let char_addr = row.address.wrapping_add(c as u32);
             let mem = self.char_address(row.address, c as u32, row.scan);
-            let ch = self.planes[0][mem];
-            let at = self.planes[1][mem];
+            let ch = self.plane_byte(0, mem);
+            let at = self.plane_byte(1, mem);
             let map = if at & 0x08 != 0 { map_b } else { map_a };
-            let glyph = self.planes[2]
-                [(map_offset(map) + ch as usize * 32 + row.scan as usize) & (PLANE_SIZE - 1)];
+            let glyph = self.plane_byte(
+                2,
+                (map_offset(map) + ch as usize * 32 + row.scan as usize) & (PLANE_SIZE - 1),
+            );
             let mut fg = at & 0x0F;
             let bg = if blink_enabled {
                 (at >> 4) & 7
@@ -1150,7 +1214,7 @@ impl Vga {
         let colors = self.palette();
         for c in self.characters() {
             let mem = self.char_address(row.address, c as u32, row.scan);
-            let bytes: [u8; 4] = std::array::from_fn(|p| self.planes[p][mem]);
+            let bytes = self.plane_bytes(mem);
             for bit in 0..8 {
                 let shift = 7 - bit;
                 let mut v = 0u8;
@@ -1169,7 +1233,7 @@ impl Vga {
             let mem = self.char_address(row.address, c as u32, row.scan);
             // Odd/even memory: the even byte (plane 0) holds pixels 0-3,
             // the odd byte (plane 1) pixels 4-7, two bits each, MSB first
-            let bytes = [self.planes[0][mem], self.planes[1][mem]];
+            let bytes = [self.plane_byte(0, mem), self.plane_byte(1, mem)];
             for i in 0..8 {
                 let v = (bytes[i / 4] >> (6 - 2 * (i % 4))) & 3;
                 out.put(c * 8 + i, colors[v as usize]);
@@ -1181,7 +1245,7 @@ impl Vga {
         for c in self.characters() {
             let mem = self.char_address(row.address, c as u32, row.scan);
             for p in 0..4 {
-                out.put(c * 4 + p, self.palette_color(self.planes[p][mem]));
+                out.put(c * 4 + p, self.palette_color(self.plane_byte(p, mem)));
             }
         }
     }
@@ -1282,10 +1346,10 @@ mod tests {
         v.io_write(0x3C4, 2);
         v.io_write(0x3C5, 0b0101);
         assert!(v.mem_write(0xA0000, 0xAA));
-        assert_eq!(v.plane(0)[0], 0xAA);
-        assert_eq!(v.plane(1)[0], 0x00);
-        assert_eq!(v.plane(2)[0], 0xAA);
-        assert_eq!(v.plane(3)[0], 0x00);
+        assert_eq!(v.plane_byte(0, 0), 0xAA);
+        assert_eq!(v.plane_byte(1, 0), 0x00);
+        assert_eq!(v.plane_byte(2, 0), 0xAA);
+        assert_eq!(v.plane_byte(3, 0), 0x00);
         // Outside the 64KB window of mode 12h
         assert!(!v.mem_write(0xB8000, 1));
         assert_eq!(v.mem_read(0xB8000), None);
@@ -1295,7 +1359,7 @@ mod tests {
     fn read_map_select_and_latches() {
         let mut v = mode12();
         for p in 0..4 {
-            v.plane_mut(p)[10] = 0x10 + p as u8;
+            *v.plane_byte_mut(p, 10) = 0x10 + p as u8;
         }
         v.io_write(0x3CE, 4);
         v.io_write(0x3CF, 2);
@@ -1305,7 +1369,7 @@ mod tests {
         v.io_write(0x3CF, 0x01);
         v.mem_write(0xA0020, 0x00);
         for p in 0..4 {
-            assert_eq!(v.plane(p)[0x20], 0x10 + p as u8);
+            assert_eq!(v.plane_byte(p, 0x20), 0x10 + p as u8);
         }
     }
 
@@ -1321,14 +1385,14 @@ mod tests {
         v.io_write(0x3CE, 8);
         v.io_write(0x3CF, 0xF0);
         for p in 0..4 {
-            v.plane_mut(p)[0] = 0x0F;
+            *v.plane_byte_mut(p, 0) = 0x0F;
         }
         let _ = v.mem_read(0xA0000); // load latches
         v.mem_write(0xA0000, 0x00);
-        assert_eq!(v.plane(0)[0], 0xFF);
-        assert_eq!(v.plane(1)[0], 0x0F);
-        assert_eq!(v.plane(2)[0], 0x0F);
-        assert_eq!(v.plane(3)[0], 0xFF);
+        assert_eq!(v.plane_byte(0, 0), 0xFF);
+        assert_eq!(v.plane_byte(1, 0), 0x0F);
+        assert_eq!(v.plane_byte(2, 0), 0x0F);
+        assert_eq!(v.plane_byte(3, 0), 0xFF);
     }
 
     #[test]
@@ -1338,12 +1402,12 @@ mod tests {
         v.io_write(0x3CF, 0x02);
         v.io_write(0x3CE, 3);
         v.io_write(0x3CF, 0x18); // XOR
-        v.plane_mut(1)[5] = 0xFF;
+        *v.plane_byte_mut(1, 5) = 0xFF;
         let _ = v.mem_read(0xA0005);
         v.mem_write(0xA0005, 0x03); // color 3 -> planes 0 and 1
-        assert_eq!(v.plane(0)[5], 0xFF);
-        assert_eq!(v.plane(1)[5], 0x00); // FF xor FF
-        assert_eq!(v.plane(2)[5], 0x00);
+        assert_eq!(v.plane_byte(0, 5), 0xFF);
+        assert_eq!(v.plane_byte(1, 5), 0x00); // FF xor FF
+        assert_eq!(v.plane_byte(2, 5), 0x00);
     }
 
     #[test]
@@ -1355,16 +1419,16 @@ mod tests {
         v.io_write(0x3CF, 0x04); // color 4
         let _ = v.mem_read(0xA0000);
         v.mem_write(0xA0000, 0x81);
-        assert_eq!(v.plane(2)[0], 0x81);
-        assert_eq!(v.plane(0)[0], 0x00);
+        assert_eq!(v.plane_byte(2, 0), 0x81);
+        assert_eq!(v.plane_byte(0, 0), 0x00);
     }
 
     #[test]
     fn color_compare_read() {
         let mut v = mode12();
         // Pixel colors: bit 7 = color 5, bit 0 = color 5, rest 0
-        v.plane_mut(0)[0] = 0x81;
-        v.plane_mut(2)[0] = 0x81;
+        *v.plane_byte_mut(0, 0) = 0x81;
+        *v.plane_byte_mut(2, 0) = 0x81;
         v.io_write(0x3CE, 5);
         v.io_write(0x3CF, 0x08);
         v.io_write(0x3CE, 2);
@@ -1382,8 +1446,8 @@ mod tests {
     fn planar_render_uses_palette_and_dac() {
         let mut v = mode12();
         // First pixel color 6 -> attribute palette 0x14
-        v.plane_mut(1)[0] = 0x80;
-        v.plane_mut(2)[0] = 0x80;
+        *v.plane_byte_mut(1, 0) = 0x80;
+        *v.plane_byte_mut(2, 0) = 0x80;
         let mut px = Vec::new();
         assert_eq!(v.render(&mut px), (640, 480));
         assert_eq!(red(px[0]), 0x14);
@@ -1403,7 +1467,7 @@ mod tests {
         // Pixel (1, 1) at A0000 + 321, pixel (5, 0) at A0005
         v.mem_write(0xA0000 + 321, 7);
         v.mem_write(0xA0005, 9);
-        assert_eq!(v.plane(1)[320], 7);
+        assert_eq!(v.plane_byte(1, 320), 7);
         assert_eq!(v.mem_read(0xA0000 + 321), Some(7));
         let mut px = Vec::new();
         v.render(&mut px);
@@ -1439,11 +1503,11 @@ mod tests {
             v.set_dac_entry(i, i, 0, 0);
         }
         // 'A' (0x41) glyph row 0 = 0x80, attribute 0x1E (yellow on blue)
-        v.plane_mut(2)[0x41 * 32] = 0x80;
+        *v.plane_byte_mut(2, 0x41 * 32) = 0x80;
         v.mem_write(0xB8000, 0x41);
         v.mem_write(0xB8001, 0x1E);
-        assert_eq!(v.plane(0)[0], 0x41);
-        assert_eq!(v.plane(1)[0], 0x1E);
+        assert_eq!(v.plane_byte(0, 0), 0x41);
+        assert_eq!(v.plane_byte(1, 0), 0x1E);
         assert_eq!(v.mem_read(0xB8001), Some(0x1E));
         // Hide the cursor for a deterministic render
         v.set_crtc(0x0A, 0x20);
@@ -1539,8 +1603,8 @@ mod tests {
         v.set_crtc(0x18, 9); // line compare = 9 (bit 8/9 clear)
         v.set_crtc(0x07, MODE12_CRTC[7] & !0x10);
         v.set_crtc(0x09, 0x00);
-        v.plane_mut(0)[0] = 0x80; // address 0: shown on line 10
-        v.plane_mut(0)[0x1000] = 0x00;
+        *v.plane_byte_mut(0, 0) = 0x80; // address 0: shown on line 10
+        *v.plane_byte_mut(0, 0x1000) = 0x00;
         let mut px = Vec::new();
         v.render(&mut px);
         assert_eq!(red(px[10 * 640]), 0x01);
@@ -1639,7 +1703,7 @@ mod tests {
         assert_eq!((red(p[99 * 320]) & 15, red(p[100 * 320])), (2, 0));
 
         let mut v = mode12();
-        v.plane_mut(0)[0] = 0x10;
+        *v.plane_byte_mut(0, 0) = 0x10;
         v.set_attr(0x13, 3);
         v.render(&mut p);
         assert_eq!(p.iter().position(|&c| red(c) == 1), Some(0));
@@ -1652,9 +1716,9 @@ mod tests {
         v.set_dac_entry(7, 63, 0, 0);
         v.set_crtc(0x0A, 0x20);
         // One dot, in line 5 of the character
-        v.plane_mut(2)[b'A' as usize * 32 + 5] = 0x08;
-        v.plane_mut(0)[0] = b'A';
-        v.plane_mut(1)[0] = 0x07;
+        *v.plane_byte_mut(2, b'A' as usize * 32 + 5) = 0x08;
+        *v.plane_byte_mut(0, 0) = b'A';
+        *v.plane_byte_mut(1, 0) = 0x07;
         let lit = |v: &Vga| {
             let mut p = Vec::new();
             let (w, _) = v.render(&mut p);

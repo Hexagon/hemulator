@@ -16,23 +16,16 @@ impl Debugger for PcSystem {
     }
 
     fn read_memory(&self, address: u32, length: usize) -> Option<Vec<u8>> {
-        // 8086 has 20-bit address space (1MB)
-        if address >= 0x100000 {
-            return None;
-        }
-
-        let mut result = Vec::with_capacity(length);
-        let bus = self.cpu.bus();
-
-        for i in 0..length {
-            let addr = address.wrapping_add(i as u32);
-            if addr >= 0x100000 {
-                break;
-            }
-            result.push(bus.read(addr));
-        }
-
-        Some(result)
+        // Linear addresses: the 386 and later may have paging on. Pages that
+        // are not present end the block.
+        let cpu = &self.cpu.cpu;
+        let result: Vec<u8> = (0..length as u32)
+            .map_while(|i| address.checked_add(i))
+            .take_while(|&address| address <= cpu.memory.address_mask)
+            .map_while(|address| cpu.debug_translate(address))
+            .map(|address| cpu.memory.read(address))
+            .collect();
+        (!result.is_empty() || length == 0).then_some(result)
     }
 
     fn get_memory_regions(&self) -> Vec<MemoryRegion> {

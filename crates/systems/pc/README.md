@@ -17,8 +17,9 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 - ✅ **Memory** - 640KB conventional plus configurable extended memory (up to 256 MB), 128KB VRAM, 256KB ROM
 - ✅ **BIOS** - Minimal custom BIOS built from assembly
 - ✅ **PIT (8254)** - Complete 8254 from `emu_core::pit_8254`: modes 0-5, BCD, counter latch, read-back of count and status, GATE inputs (counter 2 gate = port 61h bit 0), IRQ 0 on OUT0
-- ✅ **Video Adapters** - CGA, EGA and VGA with their registers and memory
-- ✅ **INT 10h Video BIOS** - Extensive implementation with teletype, cursor control, scrolling, read/write char/attr; all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h, 13h)
+- ✅ **Video Adapters** - CGA, EGA, VGA and SVGA (Cirrus Logic GD5446) with their registers and memory
+- ✅ **INT 10h Video BIOS** - Extensive implementation with teletype, cursor control, scrolling, read/write char/attr; all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h, 13h), and VESA BIOS extensions 2.0 with the SVGA
+- ✅ **PCI** - `emu_core::pci` with configuration mechanism 1 and the PCI BIOS (INT 1Ah AH=B1h) on the 486 and later: host bridge, PIIX3 with its IDE function, and the SVGA adapter
 - ✅ **Disk Controller** - Full INT 13h disk I/O (read, write, get params, reset)
 - ✅ **Boot Sector Loading** - Loads from floppy/hard drive with boot priority
 - ✅ **Keyboard** - Host keys by physical position as MF-II set-1 scan codes (all 102/105 keys incl. ISO `<>`, keypad, cursor block, F11/F12, Pause/Break, Japanese keys) through the 8042
@@ -38,6 +39,7 @@ The adapters are chips in `emu_core` that know nothing of the PC BIOS:
 - **CGA**: text with 40 or 80 columns and a blinking cursor, 320x200 with four colors from both palettes (and the cyan, red and white one), 640x200 with two colors. The picture is made line by line, so colors, modes and scrolling can change in the middle of it, and the 6845 can be programmed for other formats
 - **EGA**: 256 KB of memory in four planes and an Enhanced Color Display: text with 14-line characters, 320x200, 640x200 and 640x350 with 16 of 64 colors, and the modes of the CGA
 - **VGA**: all of its BIOS modes, 256 colors among them, and modes that programs make by setting the registers
+- **SVGA**: a Cirrus Logic GD5446 with 4 MB: everything the VGA does, 640x480, 800x600, 1024x768 and 1280x1024 with 256 colors, high and true color in the lower resolutions, a linear frame buffer, a hardware cursor and a blitter. Programs find its modes through the VESA BIOS extensions 2.0
 - Light pens and monochrome monitors are not emulated
 
 The adapters draw on the CPU. The frontend scales and filters the picture on the GPU.
@@ -104,7 +106,8 @@ Display memory and the ports 3B0h-3BBh and 3C0h-3DFh belong to the adapter:
 `emu_core::cga::Cga` (6845, 16 KB, mode and color registers) or
 `emu_core::vga::Vga`, which is the VGA and, with `Model::Ega`, the EGA (four
 64KB planes, sequencer, graphics controller, CRTC, attribute controller, and
-the DAC of the VGA). The picture comes from the chip alone, so programs that
+the DAC of the VGA). `emu_core::vga::gd5446::Gd5446` puts the extensions of the
+Cirrus Logic GD5446 on it. The picture comes from the chip alone, so programs that
 set the registers directly (mode X, split screen, Windows drivers) display
 correctly. `VideoAdapterType` selects the adapter.
 
@@ -118,6 +121,12 @@ correctly. `VideoAdapterType` selects the adapter.
   text and graphics modes, pixels, palette/DAC (AH=10h), fonts (AH=11h,
   including AL=30h pointers to ROM fonts at F000:A000/B000/C000), AH=12h,
   AH=13h and AH=1Ah.
+- `svga_bios.rs`: the extended modes of the SVGA adapter and their registers.
+- `vbe.rs`: INT 10h AH=4Fh (VESA) and the AH=12h functions of Cirrus Logic. The
+  functions 4F04h (save state), 4F0Ah (protected mode interface) and 4F15h (DDC)
+  are not supported.
+- `pci.rs`: the PCI devices of the machine and the PCI BIOS. There is no BIOS32
+  service directory.
 - CPU writes are also mirrored into the flat buffer so text-reading tools
   (inspector, tests) keep working.
 
@@ -148,7 +157,7 @@ PcSystem
           ├── 128KB Video Memory
           ├── 256KB ROM Area
           │   └── 64KB BIOS ROM
-          ├── Video adapter: CGA, EGA or VGA
+          ├── Video adapter: CGA, EGA, VGA or SVGA
           ├── Disk Controller
           │   ├── Floppy A: / B:
           │   └── Hard Drive C:
@@ -204,7 +213,7 @@ The PC crate includes comprehensive tests:
 
 - Unit and integration tests:
   - CPU tests (8086 instruction set, INT 13h, INT 16h keyboard integration)
-  - Video adapter tests (CGA, EGA, VGA modes)
+  - Video adapter tests (CGA, EGA, VGA, SVGA modes)
   - Bus tests (memory access)
   - Disk controller tests
   - Keyboard tests (including peek functionality)
@@ -276,7 +285,7 @@ PC systems use `.hemu` project files to save complete system configurations. Thi
 - Mounted disk images (BIOS, Floppy A, Floppy B, Hard Drive)
 - CPU model (8086, 80186, 80286, etc.)
 - Memory size (64 KB - 256 MB)
-- Video adapter (CGA, EGA, VGA)
+- Video adapter (CGA, EGA, VGA, SVGA)
 - Boot priority (Floppy First, Hard Drive First, etc.)
 
 **Example `.hemu` file**:
@@ -382,7 +391,6 @@ The 80386 model runs 32-bit software: 32-bit registers, operand/address-size pre
 
 **Short Term**:
 - Expand INT 21h DOS API (file I/O, etc.)
-- Additional video modes
 
 **Medium Term**:
 - More complete DOS compatibility
@@ -395,7 +403,7 @@ The 80386 model runs 32-bit software: 32-bit registers, operand/address-size pre
 
 When adding PC features:
 
-1. **Video Adapters**: The chips are in `emu_core` (`cga`, `vga`), their BIOS in `src/cga_bios.rs`, `src/vga_bios.rs` and `src/vga_int10.rs`
+1. **Video Adapters**: The chips are in `emu_core` (`cga`, `vga`, `vga::gd5446`), their BIOS in `src/cga_bios.rs`, `src/vga_bios.rs`, `src/svga_bios.rs`, `src/vbe.rs` and `src/vga_int10.rs`
 2. **BIOS Interrupts**: Add the service to `src/cpu.rs` (`dispatch_hle`), and its number to `HLE_SERVICES` in `src/bios.rs` so that it gets a ROM stub
 3. **Tests**: Add unit tests for new functionality
 4. **Documentation**: Update this README, the [User Manual](https://hemulator.56k.guru/user/systems/pc/) and, for BIOS and DOS services, the **Hemulator** lines in [PC Interrupts](../../../docs/src/references/pc-interrupts.md)
@@ -423,6 +431,9 @@ When adding PC features:
 - **Ralf Brown's Interrupt List**: INT 15h AH=4Fh, BIOS data area, CMOS shutdown byte
 - **IBM PC/AT Technical Reference**: port 61h refresh-request toggle (bit 4), fixed-disk parameter table / CMOS type 47; Ralf Brown INT 13h AH=08h (ES:DI only for floppies), INT 19h bootstrap
 - **IBM VGA Technical Reference** (PS/2 Hardware Interface Technical Reference, Video Subsystem): registers, memory organization, BIOS mode parameter tables
+- **Cirrus Logic CL-GD5446 Technical Reference Manual**: extension registers, blitter, hardware cursor
+- **VESA BIOS Extension (VBE) Core Functions 2.0**
+- **PCI BIOS Specification 2.1** and **PCI Local Bus Specification 2.1**: configuration space
 - **FreeVGA project** (http://www.osdever.net/FreeVGA/vga/vga.htm): sequencer, graphics controller, CRTC and attribute controller details
 - **Richard F. Ferraro, Programmer's Guide to the EGA, VGA and Super VGA Cards**: write/read modes, latches, default palettes
 - **National Semiconductor PC16550D** UART with FIFOs data sheet; **INS8250/NS16450** data sheets: registers, interrupt priorities, FIFO trigger and timeout

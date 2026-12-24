@@ -68,8 +68,13 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 - **CGA**: text with 40 or 80 columns, 320x200 with four colors and 640x200 with two
 - **EGA**: 256 KB of memory, up to 640x350 with 16 of 64 colors, and the modes of the CGA
 - **VGA**: all BIOS modes, with up to 256 colors, and modes that programs make themselves by setting the registers
+- **SVGA**: a Cirrus Logic GD5446 with 4 MB. It does everything the VGA does, and up to 1280x1024 with 256 colors, high and true color, and has a blitter and a hardware cursor. DOS programs find its modes through the VESA BIOS extensions 2.0, and Windows 95 has a driver for it
 
 The picture is made line by line, so colors, modes and scrolling can change in the middle of it.
+
+### PCI Bus
+
+The 486 and later models have a PCI bus with a host bridge, a PIIX3 and the SVGA adapter, and the PCI BIOS (INT 1Ah, AH=B1h).
 
 ### Hard Disk and CD-ROM Drive
 
@@ -109,7 +114,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 |---------|---------|--------|
 | `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX` |
 | `memory_kb` | `640` | 256 to 262144 (256 MB) |
-| `video_mode` | `CGA` | `CGA`, `EGA`, `VGA` |
+| `video_mode` | `CGA` | `CGA`, `EGA`, `VGA`, `SVGA` |
 | `boot_priority` | `FloppyFirst` | `FloppyFirst`, `HardDriveFirst`, `FloppyOnly`, `HardDriveOnly` |
 
 Files of version 1 have the settings beside `mounts`, which also works. Other systems have project files too, see [Configuration](../configuration.md#mount-points-and-project-files).
@@ -119,7 +124,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **Sound**: no AdLib or Sound Blaster
 - **Disks**: the IDE controller has no DMA. Existing hard disk images work up to about 500 MB, and those made by Hemulator up to 2 GB
 - **Ports**: no parallel port, light pen or PS/2 mouse
-- **Video**: no 256-color Super VGA modes and no monochrome adapter. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
+- **Video**: no monochrome adapter. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
 - **Keyboard**: the Pause key does not pause
 - **Timing** is not cycle-accurate

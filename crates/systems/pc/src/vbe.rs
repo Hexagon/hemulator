@@ -1,0 +1,522 @@
+//! INT 10h services of the GD5446 BIOS beyond those of a VGA BIOS: the VESA
+//! BIOS Extension (AH=4Fh) and the functions of the chip (AH=12h, BL=80h and
+//! up)
+//!
+//! Not implemented: saving the state (4F04h), the protected mode interface
+//! (4F0Ah) and DDC (4F15h). They fail as the standard says.
+//!
+//! # References
+//! - VESA BIOS Extension (VBE) Core Functions 2.0
+//! - Cirrus Logic, CL-GD5446 Technical Reference Manual, appendix C3
+
+use crate::bios_io::IoOp;
+use crate::cpu::PcCpu;
+use crate::svga_bios::{self, rom_pointer, SvgaMode};
+use crate::vga_bios;
+use crate::vga_int10::BDA_MODE;
+use emu_core::vga::gd5446::MEMORY_SIZE;
+
+/// AX: the function is there and worked
+const OK: u32 = 0x004F;
+/// AX: it is there and failed
+const FAILED: u32 = 0x014F;
+
+/// 64 KB blocks of display memory
+const MEMORY_BLOCKS: u16 = (MEMORY_SIZE >> 16) as u16;
+
+impl PcCpu {
+    /// Write a register of the sequencer (3C4h), the graphics controller
+    /// (3CEh) or the CRT controller (3D4h)
+    fn svga_write(&mut self, port: u16, index: u8, v: u8) {
+        self.cpu.memory.vga.io_write(port, index);
+        self.cpu.memory.vga.io_write(port + 1, v);
+        self.vga_log(IoOp::Out16(port, u16::from_le_bytes([index, v])));
+    }
+
+    fn svga_read(&mut self, port: u16, index: u8) -> u8 {
+        let vga = &mut self.cpu.memory.vga;
+        let before = vga.io_read(port);
+        vga.io_write(port, index);
+        let v = vga.io_read(port + 1);
+        vga.io_write(port, before);
+        v
+    }
+
+    fn svga_mode(&self) -> Option<&'static SvgaMode> {
+        SvgaMode::from_number(self.mem_read(BDA_MODE) & 0x7F)
+    }
+
+    /// Bytes from a line to the next, in a plane if there are planes
+    pub(crate) fn svga_pitch(&self) -> u32 {
+        let unit = match self.svga_mode() {
+            Some(mode) if !mode.is_planar() => 8,
+            _ => 2,
+        };
+        self.cpu.memory.vga.line_offset() * unit
+    }
+
+    /// Address of the first byte on the screen
+    pub(crate) fn svga_start(&self) -> u32 {
+        let unit = match self.svga_mode() {
+            Some(mode) if !mode.is_planar() => 4,
+            _ => 1,
+        };
+        self.cpu.memory.vga.start_address() * unit
+    }
+
+    // ------------------------------------------------------------------
+    // VESA
+    // ------------------------------------------------------------------
+
+    /// INT 10h AH=4Fh
+    pub(crate) fn vbe_function(&mut self) {
+        let status = match self.al() {
+            0x00 => self.vbe_info(),
+            0x01 => self.vbe_mode_info(),
+            0x02 => self.vbe_set_mode(self.cpu.bx as u16),
+            0x03 => {
+                let number = self.mem_read(BDA_MODE) & 0x7F;
+                let mode = SvgaMode::from_number(number).map_or(number as u16, |m| m.vesa);
+                self.cpu.bx = mode as u32;
+                true
+            }
+            0x05 => self.vbe_window(),
+            0x06 => self.vbe_line_length(),
+            0x07 => self.vbe_display_start(),
+            0x08 => {
+                // The DAC has six bits for each color, whatever is asked for
+                self.cpu.bx = 0x0600 | self.bl() as u32;
+                self.bl() <= 1
+            }
+            0x09 => self.vbe_palette(),
+            0x10 => match self.bl() {
+                // Power management 1.0: only on
+                0x00 => {
+                    self.cpu.bx = 0x0010;
+                    true
+                }
+                0x01 => self.bh() == 0,
+                0x02 => {
+                    self.cpu.bx &= 0xFF;
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        self.cpu.ax = if status { OK } else { FAILED };
+    }
+
+    fn write_block(&mut self, bytes: &[u8]) {
+        let (es, di) = (self.cpu.es, self.cpu.di);
+        for (i, &byte) in bytes.iter().enumerate() {
+            self.write_linear(es, di + i as u32, byte);
+        }
+    }
+
+    /// 4F00h: what the adapter can do
+    fn vbe_info(&mut self) -> bool {
+        let (es, di) = (self.cpu.es, self.cpu.di);
+        let signature = [0, 1, 2, 3].map(|i| self.read_linear(es, di + i));
+        let extended = &signature == b"VBE2";
+        let mut block = vec![0; if extended { 512 } else { 256 }];
+        let mut put = |at: usize, bytes: &[u8]| block[at..at + bytes.len()].copy_from_slice(bytes);
+        let name = rom_pointer(svga_bios::OEM_STRING).to_le_bytes();
+        put(0x00, b"VESA");
+        put(0x04, &0x0200u16.to_le_bytes());
+        put(0x06, &name);
+        put(0x0E, &rom_pointer(svga_bios::MODE_LIST).to_le_bytes());
+        put(0x12, &MEMORY_BLOCKS.to_le_bytes());
+        if extended {
+            put(0x14, &0x0100u16.to_le_bytes());
+            put(0x16, &name);
+            put(0x1A, &name);
+            put(0x1E, &name);
+        }
+        self.write_block(&block);
+        true
+    }
+
+    /// 4F01h: about mode CX
+    fn vbe_mode_info(&mut self) -> bool {
+        let Some(mode) = SvgaMode::from_vesa(self.cpu.cx as u16 & 0x1FF) else {
+            return false;
+        };
+        let linear = if mode.is_planar() {
+            None
+        } else {
+            self.cpu.memory.linear_display()
+        };
+        let mut block = [0; 256];
+        let mut put = |at: usize, bytes: &[u8]| block[at..at + bytes.len()].copy_from_slice(bytes);
+        // There, with all information, text output, color, graphics
+        let attributes = 0x1F | if linear.is_some() { 0x80 } else { 0 };
+        put(0x00, &[attributes, 0]);
+        put(0x02, &[0x07]); // window A: there, can be read and written
+        put(0x04, &svga_bios::GRANULARITY.to_le_bytes());
+        put(0x06, &64u16.to_le_bytes());
+        put(0x08, &0xA000u16.to_le_bytes());
+        put(0x0C, &rom_pointer(svga_bios::WINDOW_FUNCTION).to_le_bytes());
+        put(0x10, &(mode.pitch() as u16).to_le_bytes());
+        put(0x12, &mode.width.to_le_bytes());
+        put(0x14, &mode.height.to_le_bytes());
+        put(0x16, &[8, 16]);
+        let (planes, model) = match mode.bpp {
+            4 => (4, 3),
+            8 => (1, 4),
+            _ => (1, 6),
+        };
+        put(0x18, &[planes, mode.bpp, 1, model, 0]);
+        put(0x1D, &[(mode.pages() - 1).min(0xFF) as u8, 1]);
+        // Size and position of red, green, blue and the rest
+        let colors: [u8; 8] = match mode.bpp {
+            15 => [5, 10, 5, 5, 5, 0, 1, 15],
+            16 => [5, 11, 6, 5, 5, 0, 0, 0],
+            24 => [8, 16, 8, 8, 8, 0, 0, 0],
+            _ => [0; 8],
+        };
+        put(0x1F, &colors);
+        put(0x28, &linear.unwrap_or(0).to_le_bytes());
+        self.write_block(&block);
+        true
+    }
+
+    /// 4F02h. Bit 15 keeps the memory; bit 14 asks for linear addresses,
+    /// which always work next to the window.
+    fn vbe_set_mode(&mut self, requested: u16) -> bool {
+        let number = requested & 0x1FF;
+        let number = match SvgaMode::from_vesa(number) {
+            Some(mode) if requested & 0x4000 != 0 && mode.is_planar() => return false,
+            Some(mode) => mode.number,
+            None if number < 0x80 => number as u8,
+            None => return false,
+        };
+        let model = self.cpu.memory.vga.model();
+        if vga_bios::mode_info_for(model, number).is_none() {
+            return false;
+        }
+        self.vga_set_mode(number | (requested >> 8 & 0x80) as u8);
+        true
+    }
+
+    /// 4F05h: the bank of window A
+    fn vbe_window(&mut self) -> bool {
+        let units = 64 / svga_bios::GRANULARITY as u32;
+        match (self.bh(), self.bl()) {
+            (0, 0) => {
+                let bank = self.cpu.dx & 0xFFFF;
+                if bank >= MEMORY_BLOCKS as u32 * units {
+                    return false;
+                }
+                self.svga_write(0x3CE, 0x09, bank as u8);
+                true
+            }
+            (1, 0) => {
+                self.cpu.dx = self.svga_read(0x3CE, 0x09) as u32;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 4F06h: bytes from a line to the next
+    fn vbe_line_length(&mut self) -> bool {
+        let Some(mode) = self.svga_mode() else {
+            return false;
+        };
+        // Pixels in a byte of a line, and bytes in a step of the register
+        let (pixels, bytes, unit) = if mode.is_planar() {
+            (8, 1, 2)
+        } else {
+            (1, mode.bytes_per_pixel(), 8)
+        };
+        let longest = 0x1FF * unit;
+        let wanted = self.cpu.cx & 0xFFFF;
+        let pitch = match self.bl() {
+            0 => wanted.div_ceil(pixels) * bytes,
+            1 => self.svga_pitch(),
+            2 => wanted,
+            3 => longest,
+            _ => return false,
+        };
+        let pitch = pitch.next_multiple_of(unit);
+        if pitch > longest || self.bl() != 3 && pitch * pixels / bytes < mode.width as u32 {
+            return false;
+        }
+        if matches!(self.bl(), 0 | 2) {
+            let offset = pitch / unit;
+            let extended = self.svga_read(0x3D4, 0x1B) & !0x10;
+            self.svga_write(0x3D4, 0x13, offset as u8);
+            self.svga_write(0x3D4, 0x1B, extended | (offset >> 4 & 0x10) as u8);
+        }
+        let planes = if mode.is_planar() { 4 } else { 1 };
+        self.cpu.bx = pitch;
+        self.cpu.cx = pitch * pixels / bytes;
+        self.cpu.dx = (MEMORY_SIZE as u32 / planes / pitch).min(0xFFFF);
+        true
+    }
+
+    /// 4F07h: the pixel in the top left corner of the screen
+    fn vbe_display_start(&mut self) -> bool {
+        let Some(mode) = self.svga_mode() else {
+            return false;
+        };
+        let pitch = self.svga_pitch();
+        let pixel = mode.bytes_per_pixel();
+        match self.bl() {
+            // The chip takes a new start at the retrace anyway
+            0x00 | 0x80 => {
+                let (x, y) = (self.cpu.cx & 0xFFFF, self.cpu.dx & 0xFFFF);
+                let (start, pan) = if mode.is_planar() {
+                    (y * pitch + x / 8, x % 8)
+                } else {
+                    // Bytes that are not a multiple of four, in half pixels
+                    let at = y * pitch + x * pixel;
+                    (at / 4, (at & 3) * 2)
+                };
+                if start >= MEMORY_SIZE as u32 / 4 {
+                    return false;
+                }
+                let extended = self.svga_read(0x3D4, 0x1B) & !0x0D;
+                let overlay = self.svga_read(0x3D4, 0x1D) & !0x80;
+                self.svga_write(0x3D4, 0x0C, (start >> 8) as u8);
+                self.svga_write(0x3D4, 0x0D, start as u8);
+                self.svga_write(
+                    0x3D4,
+                    0x1B,
+                    extended | (start >> 16 & 1) as u8 | (start >> 15 & 0x0C) as u8,
+                );
+                self.svga_write(0x3D4, 0x1D, overlay | (start >> 12 & 0x80) as u8);
+                self.vga_set_attr(0x13, pan as u8);
+                true
+            }
+            0x01 => {
+                let start = self.svga_start();
+                self.cpu.bx &= 0xFF;
+                self.cpu.dx = start / pitch.max(1);
+                let rest = start % pitch.max(1);
+                self.cpu.cx = if mode.is_planar() {
+                    rest * 8
+                } else {
+                    rest / pixel
+                };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 4F09h: CX colors from DX, four bytes each: blue, green, red and one
+    /// that is not used
+    fn vbe_palette(&mut self) -> bool {
+        let (count, first) = (self.cpu.cx & 0xFFFF, self.cpu.dx & 0xFFFF);
+        if first + count > 256 {
+            return false;
+        }
+        let (es, di) = (self.cpu.es, self.cpu.di);
+        for i in 0..count {
+            let at = di + i * 4;
+            let index = (first + i) as u8;
+            match self.bl() {
+                0x00 | 0x80 => {
+                    let [b, g, r] = [0, 1, 2].map(|j| self.read_linear(es, at + j));
+                    self.vga_set_dac(index, r, g, b);
+                }
+                0x01 => {
+                    let (r, g, b) = self.cpu.memory.vga.dac_entry(index);
+                    for (j, v) in [b, g, r, 0].into_iter().enumerate() {
+                        self.write_linear(es, at + j as u32, v);
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    // ------------------------------------------------------------------
+    // Functions of the chip
+    // ------------------------------------------------------------------
+
+    /// INT 10h AH=12h with BL from 80h
+    pub(crate) fn cirrus_function(&mut self, function: u8) {
+        match function {
+            // The chip, and its revision
+            0x80 => {
+                self.cpu.ax = 0x0039;
+                self.cpu.bx &= 0xFF00;
+            }
+            0x81 => self.cpu.ax = 0x0100,
+            0x82 => self.set_al(0),
+            0x85 => self.set_al(MEMORY_BLOCKS as u8),
+            // 60 Hz in all modes, 1024 lines at most
+            0x9A => {
+                self.cpu.ax = 0;
+                self.cpu.bx = 0;
+                self.cpu.cx = 0x1132;
+                self.cpu.dx = 0;
+            }
+            // Whether there is a mode AL. No parameter tables.
+            0xA0 => {
+                let model = self.cpu.memory.vga.model();
+                let there = vga_bios::mode_info_for(model, self.al()).is_some();
+                self.cpu.ax = (there as u32) << 8 | self.al() as u32;
+                self.cpu.bx = 0;
+                self.cpu.ds = 0xFFFF;
+                self.cpu.si = 0xFFFF;
+                self.cpu.es = 0xFFFF;
+                self.cpu.di = 0xFFFF;
+            }
+            // A color monitor
+            0xA1 => self.cpu.bx = 0x0E00,
+            // No DDC
+            0xA7 => self.cpu.ax = 0x000D,
+            0xAE => self.set_al(0),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bus::{PcBus, VideoAdapterType};
+    use emu_core::cpu_8086::{CpuModel, Memory8086};
+
+    /// Where the buffer for the BIOS is
+    const BUFFER: u32 = 0x2_0000;
+
+    fn machine() -> PcCpu {
+        let mut bus = PcBus::new();
+        bus.set_video_adapter_type(VideoAdapterType::Svga);
+        bus.load_bios(&crate::bios::generate_minimal_bios(CpuModel::Intel80486));
+        let mut cpu = PcCpu::with_model(bus, CpuModel::Intel80486);
+        cpu.cpu.es = (BUFFER >> 4) as u16;
+        cpu
+    }
+
+    /// Call a function with AX, BX, CX and DX
+    fn call(cpu: &mut PcCpu, registers: [u32; 4]) -> u32 {
+        [cpu.cpu.ax, cpu.cpu.bx, cpu.cpu.cx, cpu.cpu.dx] = registers;
+        assert!(cpu.vga_int10h());
+        cpu.cpu.ax
+    }
+
+    fn word(cpu: &PcCpu, address: u32) -> u16 {
+        u16::from_le_bytes([cpu.mem_read(address), cpu.mem_read(address + 1)])
+    }
+
+    fn pixel(cpu: &mut PcCpu, x: usize, y: usize) -> u32 {
+        // The start address counts from the next picture
+        cpu.cpu.memory.advance_video(40_000_000);
+        let mut pixels = Vec::new();
+        let (width, _) = cpu.cpu.memory.vga.render(&mut pixels);
+        pixels[y * width + x]
+    }
+
+    #[test]
+    fn every_listed_mode_can_be_set() {
+        let mut cpu = machine();
+        assert_eq!(call(&mut cpu, [0x4F00, 0, 0, 0]), OK);
+        let list = (word(&cpu, BUFFER + 0x10) as u32) << 4;
+        let list = list + word(&cpu, BUFFER + 0x0E) as u32;
+        let mut modes = 0;
+        loop {
+            let mode = word(&cpu, list + modes * 2);
+            if mode == 0xFFFF {
+                break;
+            }
+            modes += 1;
+            assert_eq!(call(&mut cpu, [0x4F01, 0, mode as u32, 0]), OK);
+            let size = (word(&cpu, BUFFER + 0x12), word(&cpu, BUFFER + 0x14));
+            let pitch = word(&cpu, BUFFER + 0x10);
+            assert_eq!(call(&mut cpu, [0x4F02, mode as u32, 0, 0]), OK);
+            let picture = cpu.cpu.memory.vga.resolution();
+            assert_eq!(picture, (size.0 as usize, size.1 as usize), "{mode:X}");
+            assert_eq!(call(&mut cpu, [0x4F06, 1, 0, 0]), OK);
+            assert_eq!((cpu.cpu.bx, cpu.cpu.cx), (pitch as u32, size.0 as u32));
+            assert_eq!(call(&mut cpu, [0x4F03, 0, 0, 0]), OK);
+            assert_eq!(cpu.cpu.bx, mode as u32);
+        }
+        assert_eq!(modes, svga_bios::MODES.len() as u32);
+        assert_eq!(call(&mut cpu, [0x4F02, 0x1FF, 0, 0]), FAILED);
+    }
+
+    #[test]
+    fn window_and_linear_addresses_draw_pixels() {
+        let mut cpu = machine();
+        assert_eq!(call(&mut cpu, [0x4F01, 0, 0x111, 0]), OK);
+        let linear = word(&cpu, BUFFER + 0x28) as u32 | (word(&cpu, BUFFER + 0x2A) as u32) << 16;
+        assert_eq!(linear, 0xE000_0000);
+        assert_eq!(call(&mut cpu, [0x4F02, 0x4111, 0, 0]), OK);
+        // Green at the start of line 100, blue next to it
+        let at = 100 * 1280;
+        cpu.cpu.memory.write(linear + at + 1, 0x07);
+        cpu.cpu.memory.write(linear + at, 0xE0);
+        assert_eq!(pixel(&mut cpu, 0, 100), 0xFF00_FF00);
+        let bank = at / 0x4000;
+        assert_eq!(call(&mut cpu, [0x4F05, 0, 0, bank]), OK);
+        let window = 0xA_0000 + at % 0x4000;
+        assert_eq!(cpu.cpu.memory.read(window), 0xE0);
+        cpu.cpu.memory.write(window + 2, 0x1F);
+        assert_eq!(pixel(&mut cpu, 1, 100), 0xFF00_00FF);
+        assert_eq!(call(&mut cpu, [0x4F05, 0x100, 0, 0]), OK);
+        assert_eq!(cpu.cpu.dx, bank);
+        assert_eq!(call(&mut cpu, [0x4F05, 0, 0, 256]), FAILED);
+    }
+
+    #[test]
+    fn the_screen_can_start_anywhere() {
+        let mut cpu = machine();
+        call(&mut cpu, [0x4F02, 0x101, 0, 0]);
+        assert_eq!(call(&mut cpu, [0x4F06, 0, 1024, 0]), OK);
+        assert_eq!((cpu.cpu.bx, cpu.cpu.dx), (1024, 4096));
+        // A red color 200
+        cpu.mem_write(BUFFER + 2, 63);
+        assert_eq!(call(&mut cpu, [0x4F09, 0, 1, 200]), OK);
+        assert_eq!(cpu.cpu.memory.vga.dac_entry(200), (63, 0, 0));
+        for (x, y) in [(0, 480), (201, 1000), (6, 3000)] {
+            cpu.cpu.memory.vga.linear_write(y * 1024 + x + 3, 200);
+            assert_eq!(call(&mut cpu, [0x4F07, 0, x, y]), OK);
+            assert_eq!(pixel(&mut cpu, 3, 0), 0xFFFF_0000, "{x},{y}");
+            assert_eq!(call(&mut cpu, [0x4F07, 1, 0, 0]), OK);
+            assert_eq!((cpu.cpu.cx, cpu.cpu.dx), (x & !3, y));
+        }
+    }
+
+    #[test]
+    fn text_works_in_every_mode() {
+        for mode in svga_bios::MODES {
+            let mut cpu = machine();
+            call(&mut cpu, [0x4F02, mode.vesa as u32, 0, 0]);
+            call(&mut cpu, [0x0200, 0, 0, 0x0502]);
+            call(&mut cpu, [0x09DB, 0x07, 1, 0]);
+            assert_ne!(pixel(&mut cpu, 20, 85), 0xFF00_0000, "{mode:?}");
+            assert_eq!(pixel(&mut cpu, 30, 85), 0xFF00_0000, "{mode:?}");
+            call(&mut cpu, [0x0800, 0, 0, 0]);
+            assert_eq!(cpu.cpu.ax as u8, 0xDB, "{mode:?}");
+            // Setting the mode again clears the screen
+            call(&mut cpu, [mode.number as u32, 0, 0, 0]);
+            assert_eq!(pixel(&mut cpu, 20, 85), 0xFF00_0000, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_vga_has_none_of_it() {
+        let mut cpu = machine();
+        cpu.cpu.memory.set_video_adapter_type(VideoAdapterType::Vga);
+        cpu.cpu.ax = 0x4F00;
+        assert!(!cpu.vga_int10h());
+        assert_eq!(cpu.cpu.ax, 0x4F00);
+        assert_eq!(cpu.cpu.memory.linear_display(), None);
+    }
+
+    #[test]
+    fn the_bios_names_the_chip() {
+        let mut cpu = machine();
+        assert_eq!(call(&mut cpu, [0x1200, 0x80, 0, 0]), 0x39);
+        assert_eq!(call(&mut cpu, [0x1200, 0x85, 0, 0]) as u8, 64);
+        assert_eq!(call(&mut cpu, [0x125F, 0xA0, 0, 0]), 0x15F);
+        assert_eq!(call(&mut cpu, [0x1220, 0xA0, 0, 0]), 0x020);
+    }
+}
