@@ -72,6 +72,7 @@ mod bus;
 mod cartridge;
 mod cpu;
 mod debugger;
+mod expansion;
 mod mappers;
 mod ppu;
 pub mod ppu_renderer;

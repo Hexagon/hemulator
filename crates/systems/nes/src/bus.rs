@@ -330,6 +330,18 @@ impl NesBus {
                 .render_scanline(scanline as u32, &mut self.frame.borrow_mut());
             self.chr_update_pending.set(true);
         }
+        // MMC5 sees that a line begins by the PPU reading the same address of a
+        // nametable three times
+        if dot == 4 && scanline <= 240 {
+            if let Some(mapper) = &self.mapper {
+                let mut mapper = mapper.borrow_mut();
+                let had_irq = mapper.take_irq_pending();
+                mapper.notify_line(scanline < 240 && self.ppu.mask() & 0x18 != 0);
+                if !had_irq && mapper.take_irq_pending() && self.irq_assert_cycle.get().is_none() {
+                    self.irq_assert_cycle.set(Some(done.div_ceil(3)));
+                }
+            }
+        }
         // MMC3-style A12 clock (M2-filtered rising edges of PPU A12). With
         // sprites at $1000 and BG at $0000 the edge is the first sprite pattern
         // fetch (dot 261). With BG at $1000 and sprites at $0000 it is the
@@ -549,8 +561,11 @@ impl Bus for NesBus {
                 }
             }
             0x4018..=0x5FFF => {
-                // Expansion area - typically open bus unless mapper provides something
-                self.open_bus.get()
+                // Registers of the cartridge, or open bus
+                let mapper = self.mapper.as_ref();
+                mapper
+                    .and_then(|mapper| mapper.borrow_mut().read_register(addr, &self.ppu))
+                    .unwrap_or(self.open_bus.get())
             }
             0x6000..=0x7FFF => {
                 // Only return WRAM data if the cartridge has WRAM
@@ -560,7 +575,9 @@ impl Bus for NesBus {
                 let mapped = self.mapper.as_ref().map(|m| m.borrow().low(addr));
                 match mapped.unwrap_or(Low::Ram(0)) {
                     Low::Rom(value) => value,
-                    Low::Ram(bank) if self.has_wram => self.wram[self.wram_index(bank, addr)],
+                    Low::Ram(bank) | Low::ReadOnlyRam(bank) if self.has_wram => {
+                        self.wram[self.wram_index(bank, addr)]
+                    }
                     // Open bus: return last value read from data bus
                     _ => self.open_bus.get(),
                 }
@@ -568,7 +585,15 @@ impl Bus for NesBus {
             0x8000..=0xFFFF => self
                 .mapper
                 .as_ref()
-                .map(|m| m.borrow().read_prg(addr))
+                .map(|m| {
+                    let mapper = m.borrow();
+                    match mapper.ram_in_program(addr) {
+                        Some(Low::Ram(bank) | Low::ReadOnlyRam(bank)) => {
+                            self.wram[self.wram_index(bank, addr)]
+                        }
+                        _ => mapper.read_prg(addr),
+                    }
+                })
                 .unwrap_or(self.open_bus.get()),
         };
 
@@ -658,7 +683,16 @@ impl Bus for NesBus {
                 }
                 // Otherwise ignore the write (no WRAM present)
             }
-            0x4020..=0x5FFF | 0x8000..=0xFFFF => self.write_mapper(addr, val),
+            0x4020..=0x5FFF => self.write_mapper(addr, val),
+            0x8000..=0xFFFF => {
+                let mapper = self.mapper.as_ref();
+                let ram = mapper.and_then(|mapper| mapper.borrow().ram_in_program(addr));
+                if let Some(Low::Ram(bank)) = ram {
+                    let index = self.wram_index(bank, addr);
+                    self.wram[index] = val;
+                }
+                self.write_mapper(addr, val);
+            }
             _ => {}
         }
     }

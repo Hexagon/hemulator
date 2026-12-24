@@ -326,7 +326,10 @@ impl Cartridge {
                 .map(|&shift| 64 << shift)
                 .sum()
         };
-        let ram_size = if is_nes2 {
+        let ram_size = if final_mapper == 5 {
+            // The banks do not say how much there is, and no game minds more
+            8 * USUAL_RAM
+        } else if is_nes2 {
             memory(header[10])
         } else if final_mapper == 1 && prg_size == 512 * 1024 && has_battery {
             // An old header cannot say it. The games that have less leave the
