@@ -913,8 +913,8 @@ There are two ways to mount disk images and BIOS:
 - **Display**: CGA, EGA and VGA, emulated at the level of their registers and memory
   - **CGA**: text with 40 or 80 columns and a blinking cursor, 320x200 with four colors from both palettes (and the cyan, red and white one), 640x200 with two colors. The picture is made line by line, so colors, modes and scrolling can change in the middle of it, and the 6845 can be programmed for other formats
   - **EGA**: 256 KB of memory in four planes and an Enhanced Color Display: text with 14-line characters, 320x200, 640x200 and 640x350 with 16 of 64 colors, and the modes of the CGA
-  - **VGA**: all of its BIOS modes, 256 colors among them, and modes that programs make by setting the registers
-  - Light pens, monochrome monitors and horizontal pel panning are not emulated
+  - **VGA**: all of its BIOS modes, 256 colors among them, and modes that programs make by setting the registers. Smooth scrolling, split screens and palette changes in the middle of the picture work
+  - Light pens and monochrome monitors are not emulated
 - **Input**: Keyboard through the 8042 and the AT BIOS handler (see INT 09h/16h above)
   - Mouse: a Microsoft serial mouse on COM1 (and the built-in INT 33h driver). Click the screen to capture the mouse, Ctrl+F10 releases it
   - No parallel port emulation

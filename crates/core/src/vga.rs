@@ -24,7 +24,11 @@
 //!   pixel) modes with chain-4 or unchained (mode X) memory, CGA-compatible
 //!   2-bit shift-register interleave, double scan, CGA bank interleave
 //!   (CRTC mode control bits 0/1), start address, offset, line compare,
-//!   dot clock halving, color plane enable, palette, color select and DAC
+//!   dot clock halving, color plane enable, palette, color select and DAC, pel
+//!   panning, byte panning and preset row scan
+//! - The picture is drawn row by row as time passes ([`Vga::advance`]), so changes
+//!   of palette, panning or mode in the middle of it are seen where they happen; the
+//!   start address takes effect at the vertical retrace
 //!
 //! # EGA
 //! The VGA grew out of the EGA, so [`Model::Ega`] is the same chip without what the
@@ -34,7 +38,6 @@
 //! 14.318 and 16.257 MHz.
 //!
 //! # Not implemented
-//! - Horizontal pel panning and preset row scan (rendering starts at pixel 0)
 //! - Underline location (only used by monochrome attributes)
 //! - Light pen registers and the vertical retrace interrupt
 //!
@@ -106,6 +109,31 @@ pub struct Vga {
     frame_ns: u64,
     /// Character/cursor blink counter (frames)
     blink_counter: u32,
+    /// Start address and preset row scan as they were at the last vertical retrace
+    #[serde(default)]
+    latched: (u16, u8),
+    /// The picture being drawn, and the last complete one
+    #[serde(skip)]
+    drawing: Picture,
+    #[serde(skip)]
+    shown: Picture,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Picture {
+    width: usize,
+    height: usize,
+    pixels: Vec<u32>,
+}
+
+/// What an output row shows
+struct Row {
+    /// Address of its first character
+    address: u32,
+    /// Line in the character
+    scan: u32,
+    /// Pixels it is moved to the left
+    pan: usize,
 }
 
 /// Register state of a [`Vga`] without display memory (see
@@ -189,6 +217,9 @@ impl Vga {
             dac_pending: [0; 3],
             frame_ns: 0,
             blink_counter: 0,
+            latched: (0, 0),
+            drawing: Picture::default(),
+            shown: Picture::default(),
         }
     }
 
@@ -447,14 +478,63 @@ impl Vga {
         (ns(self.crtc[0] as u64 + 2), ns(self.crtc[1] as u64 + 1))
     }
 
-    /// Advance the display timing by `ns` nanoseconds
+    /// Advance the display by `ns` nanoseconds, drawing what it passes
     pub fn advance(&mut self, ns: u64) {
-        let frame = self.vertical_total() as u64 * self.line_ns().0;
+        let line_ns = self.line_ns().0;
         self.frame_ns += ns;
-        while self.frame_ns >= frame {
-            self.frame_ns -= frame;
-            self.blink_counter = self.blink_counter.wrapping_add(1);
+        let mut line = ((self.frame_ns - ns) / line_ns) as u32;
+        while line as u64 * line_ns + line_ns <= self.frame_ns {
+            self.end_line(line);
+            line += 1;
+            if line >= self.vertical_total() {
+                self.frame_ns -= line as u64 * line_ns;
+                self.blink_counter = self.blink_counter.wrapping_add(1);
+                line = 0;
+            }
         }
+    }
+
+    fn start_registers(&self) -> (u16, u8) {
+        (
+            u16::from_be_bytes([self.crtc[0x0C], self.crtc[0x0D]]),
+            self.crtc[8] & 0x1F,
+        )
+    }
+
+    /// The beam has passed scan line `line`.
+    fn end_line(&mut self, line: u32) {
+        if line == self.vretrace_start() {
+            self.latched = self.start_registers();
+        }
+        let (width, height) = self.resolution();
+        let repeat = self.lines_per_row();
+        let row = line as usize / repeat;
+        if (line as usize).is_multiple_of(repeat) && row < height {
+            let mut picture = std::mem::take(&mut self.drawing);
+            if (picture.width, picture.height) != (width, height) {
+                picture = Picture {
+                    width,
+                    height,
+                    pixels: vec![0xFF00_0000; width * height],
+                };
+            }
+            let out = &mut picture.pixels[row * width..][..width];
+            self.draw_row(row, self.latched, out);
+            self.drawing = picture;
+        }
+        if line + 1 == self.vertical_display().min(self.vertical_total()) {
+            // Every row is drawn again in the next one
+            self.shown.clone_from(&self.drawing);
+        }
+    }
+
+    /// The last picture that the monitor has shown as a whole
+    pub fn picture(&self, pixels: &mut Vec<u32>) -> (usize, usize) {
+        if self.shown.pixels.is_empty() {
+            return self.render(pixels);
+        }
+        pixels.clone_from(&self.shown.pixels);
+        (self.shown.width, self.shown.height)
     }
 
     /// Input status register 1 (3BA/3DA): bit 0 display disabled
@@ -876,33 +956,69 @@ impl Vga {
         lines
     }
 
-    /// Display memory address of character clock `column` on output line
-    /// `y`, before plane selection, plus the row scan used for fonts
-    fn line_address(&self, y: usize) -> (u32, u32) {
-        let max_scan = (self.crtc[9] as usize & 0x1F) + 1;
-        let start = (self.crtc[0x0C] as u32) << 8 | self.crtc[0x0D] as u32;
-        // Offset register: words (or dwords) per row; byte units below
+    /// Scan lines per output row
+    fn lines_per_row(&self) -> usize {
+        let double = if self.double_scan() { 2 } else { 1 };
+        if self.repeats_rows() {
+            double * ((self.crtc[9] as usize & 0x1F) + 1)
+        } else {
+            double
+        }
+    }
+
+    /// A graphics mode where the lines of a row are the same (no CGA interleave)
+    fn repeats_rows(&self) -> bool {
+        self.is_graphics() && self.crtc[0x17] & 0x03 == 0x03
+    }
+
+    /// What output row `y` shows, with the start address and preset row scan in
+    /// `start`
+    fn row(&self, y: usize, start: (u16, u8)) -> Row {
+        let line = y * self.lines_per_row();
+        let split = self.line_compare() as usize;
+        let below_split = line > split;
+        let (line, address, preset) = if below_split {
+            (line - split - 1, 0, 0)
+        } else {
+            (line, start.0 as u32, start.1 as usize)
+        };
+        let double = if self.double_scan() { 2 } else { 1 };
+        let line = line / double + preset;
+        let row_lines = (self.crtc[9] as usize & 0x1F) + 1;
+        // Offset register: words per row
         let offset = self.crtc[0x13] as u32 * 2;
-        let (row, scan) = if self.is_graphics() && self.crtc[0x17] & 0x03 == 0x03 {
-            (y, 0)
+        let address = address.wrapping_add((line / row_lines) as u32 * offset);
+        let scan = if self.repeats_rows() {
+            0
         } else {
-            (y / max_scan, y % max_scan)
+            (line % row_lines) as u32
         };
-        // Split screen: lines from line compare on restart at address 0
-        let scan_line = if self.double_scan() { y * 2 } else { y };
-        let lc = self.line_compare() as usize;
-        let addr = if scan_line > lc && lc < self.vertical_display() as usize {
-            let lines_after = y - (lc / if self.double_scan() { 2 } else { 1 }) - 1;
-            let (r, _) = if self.is_graphics() && self.crtc[0x17] & 0x03 == 0x03 {
-                (lines_after, 0)
-            } else {
-                (lines_after / max_scan, 0)
+        // The lower part can be exempt from panning
+        if below_split && self.attr[0x10] & 0x20 != 0 && !self.is_ega() {
+            return Row {
+                address,
+                scan,
+                pan: 0,
             };
-            r as u32 * offset
+        }
+        let pan = self.attr[0x13] as usize & 0x0F;
+        let pan = if self.is_256_color() {
+            (pan & 7) / 2
+        } else if !self.is_graphics() && self.seq[1] & 0x01 == 0 {
+            // Characters of nine dots: 8 is the normal place
+            if pan >= 8 {
+                0
+            } else {
+                pan + 1
+            }
         } else {
-            start.wrapping_add(row as u32 * offset)
+            pan & 7
         };
-        (addr, scan as u32)
+        Row {
+            address: address.wrapping_add((self.crtc[8] as u32 >> 5) & 3),
+            scan,
+            pan,
+        }
     }
 
     /// Memory address generated for character clock `c` of a row starting
@@ -933,34 +1049,50 @@ impl Vga {
         mapped as usize & (PLANE_SIZE - 1)
     }
 
-    /// Render the current display into `pixels` (resized to the current
-    /// resolution). Returns (width, height).
+    /// Draw a whole picture with the registers and memory as they are now into
+    /// `pixels` (resized to the current resolution). Returns (width, height).
     pub fn render(&self, pixels: &mut Vec<u32>) -> (usize, usize) {
         let (w, h) = self.resolution();
         pixels.clear();
         pixels.resize(w * h, 0xFF00_0000);
-        // Screen off (sequencer clocking mode bit 5) or palette not
-        // accessible to the display (attribute index bit 5 clear)
-        if self.seq[1] & 0x20 != 0 || self.attr_index & 0x20 == 0 {
-            return (w, h);
-        }
-        // TODO: horizontal pel panning (attr 13h) and preset row scan (CRTC 8)
-        // TODO: underline location (CRTC 14h) for monochrome attributes
-        if !self.is_graphics() {
-            self.render_text(pixels, w, h);
-        } else if self.is_256_color() {
-            self.render_256(pixels, w, h);
-        } else if self.gc[5] & 0x20 != 0 {
-            self.render_cga(pixels, w, h);
-        } else {
-            self.render_planar(pixels, w, h);
+        for (y, row) in pixels.chunks_exact_mut(w).enumerate() {
+            self.draw_row(y, self.start_registers(), row);
         }
         (w, h)
     }
 
-    fn render_text(&self, pixels: &mut [u32], w: usize, h: usize) {
+    fn draw_row(&self, y: usize, start: (u16, u8), out: &mut [u32]) {
+        // Screen off (sequencer clocking mode bit 5) or palette not
+        // accessible to the display (attribute index bit 5 clear)
+        if self.seq[1] & 0x20 != 0 || self.attr_index & 0x20 == 0 {
+            out.fill(0xFF00_0000);
+            return;
+        }
+        // TODO: underline location (CRTC 14h) for monochrome attributes
+        let row = self.row(y, start);
+        let mut out = PannedRow { out, pan: row.pan };
+        if !self.is_graphics() {
+            self.draw_text(&row, &mut out);
+        } else if self.is_256_color() {
+            self.draw_256(&row, &mut out);
+        } else if self.gc[5] & 0x20 != 0 {
+            self.draw_cga(&row, &mut out);
+        } else {
+            self.draw_planar(&row, &mut out);
+        }
+    }
+
+    /// Characters fetched for a row: one more than shown, for panning
+    fn characters(&self) -> std::ops::Range<usize> {
+        0..self.crtc[1] as usize + 2
+    }
+
+    fn palette(&self) -> [u32; 16] {
+        std::array::from_fn(|i| self.palette_color(i as u8))
+    }
+
+    fn draw_text(&self, row: &Row, out: &mut PannedRow) {
         let dots = if self.seq[1] & 0x01 != 0 { 8 } else { 9 };
-        let cols = self.crtc[1] as usize + 1;
         let mode = self.attr[0x10];
         let blink_enabled = mode & 0x08 != 0;
         let line_graphics = mode & 0x04 != 0;
@@ -978,123 +1110,93 @@ impl Vga {
             let m = m as usize;
             (m & 3) * 0x4000 + (m >> 2) * 0x2000
         };
-        let colors: Vec<u32> = (0..16).map(|i| self.palette_color(i)).collect();
-        for y in 0..h {
-            let (row_addr, scan) = self.line_address(y);
-            for c in 0..cols {
-                let char_addr = row_addr.wrapping_add(c as u32);
-                let mem = self.char_address(row_addr, c as u32, scan);
-                let ch = self.planes[0][mem];
-                let at = self.planes[1][mem];
-                let map = if at & 0x08 != 0 { map_b } else { map_a };
-                let glyph = self.planes[2]
-                    [(map_offset(map) + ch as usize * 32 + scan as usize) & (PLANE_SIZE - 1)];
-                let mut fg = at & 0x0F;
-                let bg = if blink_enabled {
-                    (at >> 4) & 7
+        let colors = self.palette();
+        for c in self.characters() {
+            let char_addr = row.address.wrapping_add(c as u32);
+            let mem = self.char_address(row.address, c as u32, row.scan);
+            let ch = self.planes[0][mem];
+            let at = self.planes[1][mem];
+            let map = if at & 0x08 != 0 { map_b } else { map_a };
+            let glyph = self.planes[2]
+                [(map_offset(map) + ch as usize * 32 + row.scan as usize) & (PLANE_SIZE - 1)];
+            let mut fg = at & 0x0F;
+            let bg = if blink_enabled {
+                (at >> 4) & 7
+            } else {
+                at >> 4
+            };
+            if blink_enabled && at & 0x80 != 0 && !blink_on {
+                fg = bg;
+            }
+            let cursor = cursor_on
+                && !cursor_disabled
+                && char_addr == cursor_loc
+                && (cursor_start..=cursor_end).contains(&(row.scan as u8));
+            let bits = if cursor { 0xFF } else { glyph };
+            let ninth = cursor || line_graphics && (0xC0..=0xDF).contains(&ch) && bits & 1 != 0;
+            for d in 0..dots {
+                let on = if d < 8 {
+                    (bits >> (7 - d)) & 1 != 0
                 } else {
-                    at >> 4
+                    ninth
                 };
-                if blink_enabled && at & 0x80 != 0 && !blink_on {
-                    fg = bg;
-                }
-                let mut bits = glyph as u16;
-                if cursor_on
-                    && !cursor_disabled
-                    && char_addr == cursor_loc
-                    && (cursor_start..=cursor_end).contains(&(scan as u8))
-                {
-                    bits = 0xFFFF;
-                }
-                let ninth = if dots == 9 && line_graphics && (0xC0..=0xDF).contains(&ch) {
-                    bits & 1
-                } else if bits == 0xFFFF {
-                    1
-                } else {
-                    0
-                };
-                for d in 0..dots {
-                    let on = if d < 8 {
-                        (bits >> (7 - d)) & 1 != 0
-                    } else {
-                        ninth != 0
-                    };
-                    let x = c * dots + d;
-                    if x < w {
-                        pixels[y * w + x] = colors[if on { fg } else { bg } as usize];
-                    }
-                }
+                out.put(c * dots + d, colors[if on { fg } else { bg } as usize]);
             }
         }
     }
 
-    fn render_planar(&self, pixels: &mut [u32], w: usize, h: usize) {
+    fn draw_planar(&self, row: &Row, out: &mut PannedRow) {
         let plane_enable = self.attr[0x12] & 0x0F;
-        let chars = self.crtc[1] as usize + 1;
-        let colors: Vec<u32> = (0..16).map(|i| self.palette_color(i)).collect();
-        for y in 0..h {
-            let (row_addr, scan) = self.line_address(y);
-            for c in 0..chars {
-                let mem = self.char_address(row_addr, c as u32, scan);
-                let bytes = [
-                    self.planes[0][mem],
-                    self.planes[1][mem],
-                    self.planes[2][mem],
-                    self.planes[3][mem],
-                ];
-                for bit in 0..8 {
-                    let shift = 7 - bit;
-                    let mut v = 0u8;
-                    for (p, b) in bytes.iter().enumerate() {
-                        v |= ((b >> shift) & 1) << p;
-                    }
-                    v &= plane_enable;
-                    let x = c * 8 + bit;
-                    if x < w {
-                        pixels[y * w + x] = colors[v as usize];
-                    }
+        let colors = self.palette();
+        for c in self.characters() {
+            let mem = self.char_address(row.address, c as u32, row.scan);
+            let bytes: [u8; 4] = std::array::from_fn(|p| self.planes[p][mem]);
+            for bit in 0..8 {
+                let shift = 7 - bit;
+                let mut v = 0u8;
+                for (p, b) in bytes.iter().enumerate() {
+                    v |= ((b >> shift) & 1) << p;
                 }
+                out.put(c * 8 + bit, colors[(v & plane_enable) as usize]);
             }
         }
     }
 
-    fn render_cga(&self, pixels: &mut [u32], w: usize, h: usize) {
+    fn draw_cga(&self, row: &Row, out: &mut PannedRow) {
         // Shift register interleave: 2-bit pixels from planes 0/1
-        let chars = self.crtc[1] as usize + 1;
-        let colors: Vec<u32> = (0..16).map(|i| self.palette_color(i)).collect();
-        for y in 0..h {
-            let (row_addr, scan) = self.line_address(y);
-            for c in 0..chars {
-                let mem = self.char_address(row_addr, c as u32, scan);
-                // Odd/even memory: the even byte (plane 0) holds pixels 0-3,
-                // the odd byte (plane 1) pixels 4-7, two bits each, MSB first
-                let bytes = [self.planes[0][mem], self.planes[1][mem]];
-                for i in 0..8 {
-                    let byte = bytes[i / 4];
-                    let v = (byte >> (6 - 2 * (i % 4))) & 3;
-                    let x = c * 8 + i;
-                    if x < w {
-                        pixels[y * w + x] = colors[v as usize];
-                    }
-                }
+        let colors = self.palette();
+        for c in self.characters() {
+            let mem = self.char_address(row.address, c as u32, row.scan);
+            // Odd/even memory: the even byte (plane 0) holds pixels 0-3,
+            // the odd byte (plane 1) pixels 4-7, two bits each, MSB first
+            let bytes = [self.planes[0][mem], self.planes[1][mem]];
+            for i in 0..8 {
+                let v = (bytes[i / 4] >> (6 - 2 * (i % 4))) & 3;
+                out.put(c * 8 + i, colors[v as usize]);
             }
         }
     }
 
-    fn render_256(&self, pixels: &mut [u32], w: usize, h: usize) {
-        let chars = self.crtc[1] as usize + 1;
-        let colors: Vec<u32> = (0..=255u8).map(|i| self.palette_color(i)).collect();
-        for y in 0..h {
-            let (row_addr, scan) = self.line_address(y);
-            for c in 0..chars {
-                let mem = self.char_address(row_addr, c as u32, scan);
-                for p in 0..4 {
-                    let x = c * 4 + p;
-                    if x < w {
-                        pixels[y * w + x] = colors[self.planes[p][mem] as usize];
-                    }
-                }
+    fn draw_256(&self, row: &Row, out: &mut PannedRow) {
+        for c in self.characters() {
+            let mem = self.char_address(row.address, c as u32, row.scan);
+            for p in 0..4 {
+                out.put(c * 4 + p, self.palette_color(self.planes[p][mem]));
             }
+        }
+    }
+}
+
+/// An output row that is moved to the left
+struct PannedRow<'a> {
+    out: &'a mut [u32],
+    pan: usize,
+}
+
+impl PannedRow<'_> {
+    fn put(&mut self, x: usize, color: u32) {
+        if let Some(pixel) = x.checked_sub(self.pan).and_then(|x| self.out.get_mut(x)) {
+            *pixel = color;
         }
     }
 }
@@ -1492,5 +1594,105 @@ mod tests {
         v.io_write(0x3D4, 1);
         v.io_write(0x3D5, 0x27);
         assert_eq!(v.crtc(1), 0x27);
+    }
+
+    fn mode13() -> Vga {
+        let mut v = Vga::new();
+        v.load_registers(0x63, &MODE13_SEQ, &MODE13_CRTC, &MODE13_ATTR, &MODE13_GC);
+        (0..=63).for_each(|i| v.set_dac_entry(i, i, 0, 0));
+        // Pixel: 16 x row (mod 4) + column (mod 16)
+        for y in 0..200u32 {
+            for x in 0..320 {
+                v.mem_write(0xA0000 + y * 320 + x, ((y % 4) * 16 + x % 16) as u8);
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn the_split_line_counts_scan_lines() {
+        let mut v = mode13();
+        // Lines from 300, row 150, start over at address 0
+        v.set_crtc(0x18, 299u16 as u8);
+        v.set_crtc(7, v.crtc(7) | 0x10);
+        v.set_crtc(9, v.crtc(9) & !0x40);
+        v.set_crtc(0x0D, 80); // One row down
+        let mut p = Vec::new();
+        v.render(&mut p);
+        let row = |y: usize| red(p[y * 320]) >> 4;
+        assert_eq!([0, 1, 149, 150, 151].map(row), [1, 2, 2, 0, 1]);
+    }
+
+    #[test]
+    fn pel_panning() {
+        let mut v = mode13();
+        v.set_attr(0x13, 4);
+        let mut p = Vec::new();
+        v.render(&mut p);
+        assert_eq!((red(p[0]), red(p[319])), (2, 1 + 16));
+        // Not below the split when mode bit 5 is set
+        v.set_crtc(0x18, 199);
+        v.set_crtc(7, v.crtc(7) & !0x10);
+        v.set_crtc(9, v.crtc(9) & !0x40);
+        v.set_attr(0x10, 0x61);
+        v.render(&mut p);
+        assert_eq!((red(p[99 * 320]) & 15, red(p[100 * 320])), (2, 0));
+
+        let mut v = mode12();
+        v.plane_mut(0)[0] = 0x10;
+        v.set_attr(0x13, 3);
+        v.render(&mut p);
+        assert_eq!(p.iter().position(|&c| red(c) == 1), Some(0));
+    }
+
+    #[test]
+    fn text_scrolls_by_lines_and_dots() {
+        let mut v = Vga::new();
+        v.load_registers(0x67, &MODE03_SEQ, &MODE03_CRTC, &MODE03_ATTR, &MODE03_GC);
+        v.set_dac_entry(7, 63, 0, 0);
+        v.set_crtc(0x0A, 0x20);
+        // One dot, in line 5 of the character
+        v.plane_mut(2)[b'A' as usize * 32 + 5] = 0x08;
+        v.plane_mut(0)[0] = b'A';
+        v.plane_mut(1)[0] = 0x07;
+        let lit = |v: &Vga| {
+            let mut p = Vec::new();
+            let (w, _) = v.render(&mut p);
+            let i = p.iter().position(|&c| red(c) != 0).unwrap();
+            (i % w, i / w)
+        };
+        v.set_attr(0x13, 8);
+        assert_eq!(lit(&v), (4, 5));
+        v.set_attr(0x13, 0);
+        v.set_crtc(8, 2);
+        assert_eq!(lit(&v), (3, 3));
+    }
+
+    #[test]
+    fn a_palette_change_in_the_middle_of_the_picture() {
+        let mut v = mode13();
+        v.clear_memory();
+        let frame = 449 * VGA_LINE_NS;
+        v.advance(frame + 200 * VGA_LINE_NS + 10);
+        v.set_dac_entry(0, 9, 0, 0);
+        v.advance(200 * VGA_LINE_NS);
+        let mut p = Vec::new();
+        assert_eq!(v.picture(&mut p), (320, 200));
+        assert_eq!([0, 99, 101, 199].map(|y| red(p[y * 320])), [0, 0, 9, 9]);
+    }
+
+    #[test]
+    fn the_start_address_waits_for_the_retrace() {
+        let mut v = mode13();
+        let frame = 449 * VGA_LINE_NS;
+        v.advance(2 * frame + 10 * VGA_LINE_NS);
+        v.set_crtc(0x0D, 80);
+        let mut p = Vec::new();
+        v.advance(400 * VGA_LINE_NS);
+        v.picture(&mut p);
+        assert_eq!(red(p[100 * 320]) >> 4, 0);
+        v.advance(frame);
+        v.picture(&mut p);
+        assert_eq!(red(p[100 * 320]) >> 4, 1);
     }
 }

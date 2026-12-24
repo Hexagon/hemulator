@@ -36,7 +36,7 @@ The adapters are chips in `emu_core` that know nothing of the PC BIOS:
 - **CGA**: text with 40 or 80 columns and a blinking cursor, 320x200 with four colors from both palettes (and the cyan, red and white one), 640x200 with two colors. The picture is made line by line, so colors, modes and scrolling can change in the middle of it, and the 6845 can be programmed for other formats
 - **EGA**: 256 KB of memory in four planes and an Enhanced Color Display: text with 14-line characters, 320x200, 640x200 and 640x350 with 16 of 64 colors, and the modes of the CGA
 - **VGA**: all of its BIOS modes, 256 colors among them, and modes that programs make by setting the registers
-- Light pens, monochrome monitors and horizontal pel panning are not emulated
+- Light pens and monochrome monitors are not emulated
 
 The adapters draw on the CPU. The frontend scales and filters the picture on the GPU.
 
@@ -364,7 +364,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems/#pc-dos-ibm-pc-xt) for
 - Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR, hardware task switching (286/386 TSS, task gates), 32-bit code/stack segments (D/B bit) and 386 paging (TLB, #PF, CR0.WP, INVLPG). Small Linux 0.8.1 (Linux 2.0) boots to a shell. Virtual-8086 mode (IRETD/task switch entry, IOPL-sensitive instructions, interrupts to ring 0 with the V86 segment frame) and the TSS I/O permission bitmap; BIOS services also work when a V86 monitor reflects them (EMM386 4.49 runs DOS 6.22 with EMS and UMBs). INT 10h called from V86 records its VGA port accesses and the display memory accesses that depend on them (clearing memory after a mode set, font loads into plane 2); when the TSS I/O bitmap traps any of those ports, the register changes are undone and a small 8086 runner in the BIOS ROM (`bios_io.rs`, F000:1880) performs them as IN/OUT and memory instructions, reading mode tables and palettes from ROM (F000:D000-DDFF). Windows 3.1's VDDVGA learns the text mode registers this way; without it `WIN /3` stopped with "Video initialization failed". Not yet: limit checks on ordinary memory operands, Pentium VME, LOADALL, an x87 FPU (ESC raises #NM when CR0.EM is set so OSes can emulate it)
 - Hard disk CHS geometry is derived from the image (FAT BPB, partition table, else 63 sectors/16 heads, up to 1024 cylinders). Disks created by hemulator use LBA-assisted translation (63 sectors, 16-255 heads), so they work up to 2 GB; CMOS reports it as drive type 47. INT 19h loads the boot sector from A: then C:
 - 80386 operand/address-size forms (0x66/0x67) and the 386 0F integer instructions are implemented (`emu_core` `cpu_8086/op386.rs`); real-mode offsets wrap at 64K (no unreal mode), debug registers do not raise #DB
-- Horizontal pel panning, preset row scan and the monochrome underline of the EGA and VGA are not rendered, and their picture is made at the end of the frame, not line by line. INT 10h calls from V86 mode are only replayed as port accesses for the VGA, not the EGA
+- The monochrome underline of the EGA and VGA is not rendered. INT 10h calls from V86 mode are only replayed as port accesses for the VGA, not the EGA
 
 ## Performance
 
