@@ -27,6 +27,7 @@ mod xms; // XMS (Extended Memory Specification) driver
 use bios::generate_minimal_bios;
 use bus::PcBus;
 use cpu::PcCpu;
+use emu_core::optical::Disc;
 use emu_core::options::{parse, MachineOption, OptionError, OptionValue};
 use emu_core::{
     cpu_8086::{CpuModel, Memory8086},
@@ -57,6 +58,8 @@ pub enum PcError {
     InvalidExecutable,
     #[error("Invalid mount point: {0}")]
     InvalidMountPoint(String),
+    #[error("{0}")]
+    Disc(String),
 }
 
 /// PC system state
@@ -377,7 +380,15 @@ impl PcSystem {
 
     /// Sound of the PC speaker during the last frame, as `count` samples
     pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
-        self.cpu.bus_mut().pit.speaker_samples(count)
+        self.cpu.bus_mut().audio_samples(count)
+    }
+
+    /// Open a disc image from a path (.cue with its BIN files, .bin, .img
+    /// or .iso) and put it in the CD-ROM drive
+    pub fn insert_disc_path(&mut self, path: &std::path::Path) -> Result<(), PcError> {
+        let disc = Disc::open(path).map_err(|e| PcError::Disc(e.to_string()))?;
+        self.cpu.bus_mut().insert_disc(disc);
+        Ok(())
     }
 
     /// Trigger boot sector loading (called before first execution or on reset)
@@ -662,6 +673,7 @@ impl System for PcSystem {
             },
             C::lle("Video", self.video_adapter().name()),
             C::lle("Chipset", "PIC, PIT, DMA, FDC, KBC, RTC"),
+            C::lle("Drives", "IDE hard disk, ATAPI CD-ROM"),
             if self.custom_bios.is_some() {
                 C::lle("BIOS", "PC BIOS").with_note("real ROM")
             } else {
@@ -942,7 +954,7 @@ impl System for PcSystem {
             MountPointInfo {
                 id: "CDROM".to_string(),
                 name: "CD-ROM Drive".to_string(),
-                extensions: vec!["iso".to_string(), "cue".to_string()],
+                extensions: ["iso", "cue", "bin", "img"].map(String::from).to_vec(),
                 required: false,
             },
         ]
@@ -996,12 +1008,14 @@ impl System for PcSystem {
                 Ok(())
             }
             "CDROM" => {
-                // Mount CD-ROM (ISO 9660 format)
-                // Minimum size check: at least 32KB for ISO 9660 system area
+                // At least the 32 KB system area of ISO 9660. A CUE sheet
+                // has to be opened by path (insert_disc_path).
                 if data.len() < 32 * 1024 {
                     return Err(PcError::InvalidExecutable);
                 }
-                self.cpu.bus_mut().mount_cdrom(data.to_vec());
+                let disc = Disc::from_image(Box::new(data.to_vec()))
+                    .map_err(|e| PcError::Disc(e.to_string()))?;
+                self.cpu.bus_mut().insert_disc(disc);
                 Ok(())
             }
             _ => Err(PcError::InvalidMountPoint(mount_point_id.to_string())),
@@ -1055,7 +1069,7 @@ impl System for PcSystem {
                 Ok(())
             }
             "CDROM" => {
-                self.cpu.bus_mut().unmount_cdrom();
+                self.cpu.bus_mut().eject_disc();
                 Ok(())
             }
             _ => Err(PcError::InvalidMountPoint(mount_point_id.to_string())),
@@ -1335,7 +1349,7 @@ mod tests {
 
         // Mount CD-ROM
         let iso_data = vec![0xAA; 2048]; // One sector
-        bus.mount_cdrom(iso_data);
+        bus.insert_disc(Disc::from_image(Box::new(iso_data)).unwrap());
 
         // Try to write to CD-ROM (should fail with write protect error)
         let request = DiskRequest {
