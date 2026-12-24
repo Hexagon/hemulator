@@ -1,0 +1,462 @@
+//! `run` against `step`: the same code from the same state must give the
+//! same registers, flags and memory
+
+use crate::code_watch::CodeWatch;
+use crate::cpu_8086::{Cpu8086, CpuModel, Memory8086};
+
+const SIZE: usize = 1 << 20;
+
+/// 1 MB of RAM; `fast` decides whether `run` may use it
+struct Ram {
+    data: Vec<u8>,
+    watch: CodeWatch,
+    fast: bool,
+}
+
+impl Memory8086 for Ram {
+    fn read(&self, addr: u32) -> u8 {
+        self.data[addr as usize % SIZE]
+    }
+    fn write(&mut self, addr: u32, val: u8) {
+        self.data[addr as usize % SIZE] = val;
+        self.watch.written(addr as usize % SIZE);
+    }
+    fn ram(&self) -> &[u8] {
+        if self.fast {
+            &self.data
+        } else {
+            &[]
+        }
+    }
+    fn ram_mut(&mut self) -> &mut [u8] {
+        &mut self.data
+    }
+    fn ram_page(&self, addr: u32) -> Option<u32> {
+        Some(addr % SIZE as u32)
+    }
+    fn code_watch(&mut self) -> Option<&mut CodeWatch> {
+        Some(&mut self.watch)
+    }
+}
+
+type Cpu = Cpu8086<Ram>;
+
+/// xorshift
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) as u32
+    }
+    /// Values around the interesting limits as well as any others
+    fn value(&mut self) -> u32 {
+        let v = self.next();
+        match self.next() % 8 {
+            0 => v & 0xFF,
+            1 => 0xFFFF_FFFF - (v & 3),
+            2 => 0x8000_0000u32.wrapping_add(v & 3).wrapping_sub(2),
+            3 => 0x7FFF + (v & 3),
+            4 => v & 3,
+            _ => v,
+        }
+    }
+}
+
+fn cpu(fast: bool, model: CpuModel) -> Cpu {
+    Cpu8086::with_model(
+        Ram {
+            data: vec![0; SIZE],
+            watch: CodeWatch::new(SIZE),
+            fast,
+        },
+        model,
+    )
+}
+
+/// Flat 32-bit code, or 16-bit code with 64 KB segments, both in protected
+/// mode
+fn protect(cpu: &mut Cpu, code32: bool) {
+    let gdt: [[u8; 8]; 3] = if code32 {
+        [
+            [0; 8],
+            [0xFF, 0xFF, 0, 0, 0, 0x9B, 0xCF, 0],
+            [0xFF, 0xFF, 0, 0, 0, 0x93, 0xCF, 0],
+        ]
+    } else {
+        [
+            [0; 8],
+            [0xFF, 0xFF, 0, 0, 1, 0x9B, 0, 0],
+            [0xFF, 0xFF, 0, 0, 2, 0x93, 0, 0],
+        ]
+    };
+    for (i, byte) in gdt.concat().iter().enumerate() {
+        cpu.memory.write(0x500 + i as u32, *byte);
+    }
+    cpu.protected_mode_mut().gdtr.base = 0x500;
+    cpu.protected_mode_mut().gdtr.limit = 0x17;
+    cpu.protected_mode_mut().msw |= 1;
+    cpu.on_cr0_written(false);
+    let d = cpu.read_descriptor(8).unwrap();
+    cpu.cs = 8;
+    cpu.seg_cache[1] = d.to_cache(8);
+    for i in [0, 2, 3, 4, 5] {
+        assert!(cpu.load_segment(i, 16));
+    }
+}
+
+fn registers(cpu: &Cpu) -> [u32; 10] {
+    [
+        cpu.ax, cpu.cx, cpu.dx, cpu.bx, cpu.sp, cpu.bp, cpu.si, cpu.di, cpu.ip, cpu.flags,
+    ]
+}
+
+/// Flags left undefined, and set in another way by `step`
+fn undefined(code: &[u8]) -> u32 {
+    let mut code = code;
+    while matches!(code[0], 0x66 | 0x67) {
+        code = &code[1..];
+    }
+    let next = code.get(1).copied().unwrap_or(0);
+    let reg = next >> 3 & 7;
+    match (code[0], next) {
+        // OR, AND, XOR, TEST: AF
+        (0x08..=0x0D | 0x20..=0x25 | 0x30..=0x35 | 0x84 | 0x85 | 0xA8 | 0xA9, _) => 0x10,
+        (0x80..=0x83, _) if matches!(reg, 1 | 4 | 6) => 0x10,
+        (0xF6 | 0xF7, _) if reg < 2 => 0x10,
+        // Shifts: OF beyond a count of 1, AF
+        (0xC0 | 0xC1 | 0xD0..=0xD3, _) => 0x810,
+        (0x0F, 0xA4 | 0xA5 | 0xAC | 0xAD) => 0x810,
+        // MUL and IMUL: only CF and OF
+        (0xF6 | 0xF7, _) if reg == 4 || reg == 5 => 0xD4,
+        (0x69 | 0x6B, _) | (0x0F, 0xAF) => 0xD4,
+        // Bit tests: only CF. Bit scans: only ZF.
+        (0x0F, 0xA3 | 0xAB | 0xB3 | 0xBB | 0xBA) => 0x8D4,
+        (0x0F, 0xBC | 0xBD) => 0x895,
+        _ => 0,
+    }
+}
+
+/// Machine code of a random instruction. Memory operands stay in the data
+/// area through the registers that `compare` sets.
+fn instruction(random: &mut Random, code32: bool) -> Vec<u8> {
+    let mut code = Vec::new();
+    let mut w = if code32 { 4 } else { 2 };
+    if random.next().is_multiple_of(4) {
+        code.push(0x66);
+        w = 6 - w;
+    }
+    let mut a32 = code32;
+    if random.next().is_multiple_of(8) {
+        code.push(0x67);
+        a32 = !a32;
+    }
+    const PLAIN: [u8; 24] = [
+        0x98, 0x99, 0x9C, 0x9E, 0x9F, 0xF5, 0xF8, 0xF9, 0xFC, 0xFD, 0x60, 0x61, 0xC9, 0xA4, 0xA5,
+        0xAA, 0xAB, 0xAC, 0xAD, 0xA6, 0xA7, 0xAE, 0xAF, 0x90,
+    ];
+    const WITH_MOD_RM: [u8; 28] = [
+        0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8B, 0x8D, 0x69, 0x6B, 0x80, 0x81, 0x83, 0xC0,
+        0xC1, 0xD0, 0xD1, 0xD2, 0xD3, 0xF6, 0xF7, 0xFE, 0xFF, 0xC6, 0xC7, 0x8F, 0x8C,
+    ];
+    const TWO_BYTES: [u8; 28] = [
+        0xA3, 0xAB, 0xB3, 0xBB, 0xBA, 0xA4, 0xA5, 0xAC, 0xAD, 0xAF, 0xB6, 0xB7, 0xBE, 0xBF, 0xBC,
+        0xBD, 0x90, 0x92, 0x94, 0x96, 0x98, 0x9A, 0x9C, 0x9F, 0xB0, 0xB1, 0xC0, 0xC1,
+    ];
+    let pick = |random: &mut Random, list: &[u8]| list[random.next() as usize % list.len()];
+    let mut immediate = 0;
+    let opcode;
+    match random.next() % 8 {
+        0 => {
+            let repeat = random.next() % 8;
+            let op = pick(random, &PLAIN);
+            if repeat < 2 && op >= 0xA4 {
+                code.push(0xF2 + repeat as u8);
+            }
+            code.push(op);
+            return code;
+        }
+        1 => {
+            // One register in the opcode
+            let op = match random.next() % 5 {
+                0 => 0x40,
+                1 => 0x50,
+                2 => 0x90,
+                3 => 0xB0,
+                _ => 0xB8,
+            } + random.next() as u8 % 16;
+            let op = if op >= 0xC0 { op - 8 } else { op };
+            let op = if (0x98..0xA0).contains(&op) { 0x91 } else { op };
+            code.push(op);
+            let n = match op {
+                0xB0..=0xB7 => 1,
+                0xB8..=0xBF => w,
+                _ => 0,
+            };
+            code.extend(&random.value().to_le_bytes()[..n]);
+            return code;
+        }
+        2 => {
+            // Accumulator and immediate, PUSH immediate
+            let op = match random.next() % 10 {
+                n @ 0..=7 => (n * 8 + 4 + random.next() % 2) as u8,
+                8 => 0xA8 + random.next() as u8 % 2,
+                _ => [0x68, 0x6A][random.next() as usize % 2],
+            };
+            code.push(op);
+            let n = if op == 0x68 || (op & 1 == 1) { w } else { 1 };
+            code.extend(&random.value().to_le_bytes()[..n]);
+            return code;
+        }
+        3 => {
+            // Short conditional jump over nothing
+            code.push(0x70 + random.next() as u8 % 16);
+            code.push(0);
+            return code;
+        }
+        4 => {
+            code.push(0x0F);
+            opcode = pick(random, &TWO_BYTES);
+            code.push(opcode);
+            if matches!(opcode, 0xBA | 0xA4 | 0xAC) {
+                immediate = 1;
+            }
+        }
+        5 => {
+            opcode = (random.next() % 8 * 8 + random.next() % 4) as u8;
+            code.push(opcode);
+        }
+        _ => {
+            opcode = pick(random, &WITH_MOD_RM);
+            code.push(opcode);
+            immediate = match opcode {
+                0x69 | 0x81 | 0xC7 => w,
+                0x6B | 0x80 | 0x83 | 0xC0 | 0xC1 | 0xC6 => 1,
+                _ => 0,
+            };
+        }
+    }
+    let two = code.len() > 1 && code[code.len() - 2] == 0x0F;
+    let mut reg = random.next() as u8 % 8;
+    match opcode {
+        _ if two && opcode == 0xBA => reg |= 4,
+        _ if two => {}
+        0xFF if reg > 1 => reg = 6,
+        0xFE => reg &= 1,
+        0xC6 | 0xC7 | 0x8F => reg = 0,
+        0x8C => reg %= 6,
+        0xF6 | 0xF7 if reg < 2 => {
+            reg = 0;
+            immediate = if opcode == 0xF6 { 1 } else { w };
+        }
+        // SAL is another opcode for SHL
+        0xC0 | 0xC1 | 0xD0..=0xD3 if reg == 6 => reg = 4,
+        _ => {}
+    }
+    let kind = random.next() % 5;
+    if kind < 3 && opcode != 0x8D {
+        code.push(0xC0 | reg << 3 | (random.next() as u8 % 8));
+    } else if a32 {
+        // [EBX+disp8], [ESI+disp32], [EBP+ESI*n+disp8]
+        match random.next() % 3 {
+            0 => code.extend([0x43 | reg << 3, random.next() as u8]),
+            1 => {
+                code.push(0x86 | reg << 3);
+                code.extend((random.next() & 0xFFF).to_le_bytes());
+            }
+            _ => code.extend([
+                0x44 | reg << 3,
+                ((random.next() % 4) << 6) as u8 | 0x35,
+                random.next() as u8,
+            ]),
+        }
+    } else {
+        code.push([0x40, 0x42, 0x47, 0x44, 0x04, 0x07][random.next() as usize % 6] | reg << 3);
+        if code[code.len() - 1] & 0x40 != 0 {
+            code.push(random.next() as u8 & 0x7F);
+        }
+    }
+    code.extend(&random.value().to_le_bytes()[..immediate]);
+    code
+}
+
+fn compare(seed: u64, model: CpuModel, mode: u32, rounds: u32) {
+    let mut random = Random(seed);
+    let mut slow = cpu(false, model);
+    let mut fast = cpu(true, model);
+    let code32 = mode == 2;
+    for i in 0x20000..0x40000 {
+        let v = random.next() as u8;
+        slow.memory.data[i] = v;
+        fast.memory.data[i] = v;
+    }
+    for cpu in [&mut slow, &mut fast] {
+        match mode {
+            0 => {
+                cpu.cs = 0x1000;
+                cpu.ds = 0x2000;
+                cpu.es = 0x2000;
+                cpu.ss = 0x2000;
+                cpu.reset_segment_caches();
+            }
+            _ => protect(cpu, code32),
+        }
+    }
+    let mut failures = Vec::new();
+    let mut failed = std::collections::BTreeSet::new();
+    let mut executed = 0;
+    let (cs, segment) = (slow.cs, slow.seg_cache[1]);
+    let (code_base, data) = if code32 { (0x10000, 0x20000) } else { (0, 0) };
+    for round in 0..rounds {
+        // A new block every time, over the old ones
+        let start = 0x100 + (round % 64) * 0x40;
+        let mut code = instruction(&mut random, code32);
+        let ignored = undefined(&code);
+        let shown = code.clone();
+        code.push(0xF4);
+        for (i, byte) in code.iter().enumerate() {
+            slow.memory.write(0x10000 + start + i as u32, *byte);
+            fast.memory.write(0x10000 + start + i as u32, *byte);
+        }
+        let mut r: [u32; 8] = std::array::from_fn(|_| random.value());
+        r[1] = (random.next() % 12) | (random.next() & 0x60);
+        let near = |random: &mut Random| data + 0x4000 + (random.next() & 0x1FFF);
+        for i in [3, 4, 5, 6, 7] {
+            r[i] = near(&mut random);
+        }
+        r[6] = data + 0x1000 + (random.next() & 0x1FFF);
+        r[5] = data + 0x2000 + (random.next() & 0xFFF);
+        if code32 {
+            // Scaled by up to 8
+            r[6] -= data;
+        }
+        let flags = random.next() & 0xCD5 | 2;
+        for cpu in [&mut slow, &mut fast] {
+            [
+                cpu.ax, cpu.cx, cpu.dx, cpu.bx, cpu.sp, cpu.bp, cpu.si, cpu.di,
+            ] = r;
+            cpu.ip = code_base + start;
+            // An exception without a handler stopped it
+            cpu.shutdown = false;
+            cpu.halted = false;
+            cpu.cs = cs;
+            cpu.seg_cache[1] = segment;
+            cpu.flags = flags;
+        }
+        slow.step();
+        if slow.cs != cs || slow.shutdown {
+            // An exception, which `run` leaves to `step`
+            assert_eq!(fast.run(1), 0, "{shown:02X?}");
+            fast.step();
+        } else {
+            let mut n = 0;
+            while fast.ip != slow.ip {
+                if fast.run(1) == 0 {
+                    fast.step();
+                } else {
+                    executed += 1;
+                }
+                n += 1;
+                assert!(n < 1000, "{shown:02X?} does not end");
+            }
+        }
+        let (mut a, mut b) = (registers(&slow), registers(&fast));
+        a[9] &= !ignored;
+        b[9] &= !ignored;
+        // Comparing all memory every time takes too long
+        let same = round % 64 != 63 || slow.memory.data == fast.memory.data;
+        if a != b || !same {
+            failed.insert(shown[..shown.len().min(2)].to_vec());
+            failures.push(format!(
+                "{shown:02X?} from {r:08X?} {flags:X}, memory equal: {same}\n{a:08X?}\n{b:08X?}"
+            ));
+            fast.memory.data.copy_from_slice(&slow.memory.data);
+            fast.memory.watch.all_written();
+        }
+    }
+    assert!(executed > rounds / 2, "only {executed}");
+    if !failed.is_empty() {
+        eprintln!("Failed: {failed:02X?}");
+    }
+    let shown = &failures[..failures.len().min(12)];
+    assert!(
+        shown.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        shown.join("\n")
+    );
+}
+
+#[test]
+fn run_is_step_real_mode() {
+    compare(1, CpuModel::Intel80486, 0, 60_000);
+}
+
+#[test]
+fn run_is_step_16_bit_segments() {
+    compare(2, CpuModel::Intel80386, 1, 60_000);
+}
+
+#[test]
+fn run_is_step_32_bit_segments() {
+    compare(3, CpuModel::IntelPentiumMMX, 2, 60_000);
+}
+
+/// Put `code` at `at` and execute from there until HLT
+fn execute(code: &[u8], at: u32) -> Cpu {
+    let mut cpu = cpu(true, CpuModel::IntelPentium);
+    protect(&mut cpu, true);
+    for (i, byte) in code.iter().enumerate() {
+        cpu.memory.write(at + i as u32, *byte);
+    }
+    cpu.ip = at;
+    cpu.sp = 0x9000;
+    for _ in 0..10_000 {
+        if cpu.halted {
+            return cpu;
+        }
+        if cpu.run(50) == 0 {
+            cpu.step();
+        }
+    }
+    panic!("does not end");
+}
+
+#[test]
+fn changed_code_is_decoded_again() {
+    // mov ecx, 100 / next: add eax, 1 / inc dword [operand of add] / loop next
+    let code = [
+        0xB9, 100, 0, 0, 0, 0x05, 1, 0, 0, 0, 0xFF, 0x05, 0x06, 0x00, 0x01, 0, 0xE2, 0xF3, 0xF4,
+    ];
+    assert_eq!(execute(&code, 0x10000).ax, 5050);
+}
+
+#[test]
+fn blocks_continue_over_page_boundaries() {
+    // mov ecx, 50 / next: inc eax ... / dec ecx / jnz next, wherever the
+    // boundary falls
+    let mut code = vec![0xB9, 50, 0, 0, 0];
+    code.extend([0x40; 60]);
+    code.extend([0x49, 0x0F, 0x85, 0xBD, 0xFF, 0xFF, 0xFF, 0xF4]);
+    for at in 0x10FB0..0x11001 {
+        let cpu = execute(&code, at);
+        assert_eq!((cpu.ax, cpu.cx), (3000, 0), "{at:X}");
+    }
+}
+
+#[test]
+fn repeated_strings_stop_at_the_count() {
+    // mov edi, 0x20ffe / mov ecx, 3000 / mov al, 0x55 / rep stosb /
+    // mov esi, 0x20ffe / mov edi, 0x30001 / mov ecx, 700 / rep movsd / hlt
+    let code = [
+        0xBF, 0xFE, 0x0F, 2, 0, 0xB9, 0xB8, 0x0B, 0, 0, 0xB0, 0x55, 0xF3, 0xAA, 0xBE, 0xFE, 0x0F,
+        2, 0, 0xBF, 1, 0, 3, 0, 0xB9, 0xBC, 2, 0, 0, 0xF3, 0xA5, 0xF4,
+    ];
+    let cpu = execute(&code, 0x10000);
+    assert_eq!((cpu.cx, cpu.si, cpu.di), (0, 0x21AEE, 0x30AF1));
+    let filled = |range: std::ops::Range<usize>| cpu.memory.data[range].iter().all(|b| *b == 0x55);
+    assert!(filled(0x20FFE..0x21BB6) && filled(0x30001..0x30AF1));
+    assert_eq!((cpu.memory.data[0x21BB6], cpu.memory.data[0x30AF1]), (0, 0));
+}

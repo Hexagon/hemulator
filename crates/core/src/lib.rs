@@ -5,6 +5,7 @@ pub mod arm7_bios;
 pub mod breakpoints;
 pub mod cassette;
 pub mod cga;
+pub mod code_watch;
 pub mod commodore;
 pub mod cpu_6502;
 pub mod cpu_65c816;

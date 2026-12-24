@@ -345,6 +345,46 @@ impl Counter {
         }
         !before && self.out
     }
+
+    /// How many of the next CLK pulses only count down, without any change
+    /// of OUT or a reload
+    fn quiet_clocks(&self) -> u32 {
+        let triggered = matches!(self.mode, 1 | 5);
+        let waiting = if triggered {
+            self.trigger
+        } else {
+            self.load_pending && (self.armed || matches!(self.mode, 0 | 4))
+        };
+        if waiting || (self.mode >= 4 && !self.out) {
+            return 0;
+        }
+        if !self.armed || !(self.gate || triggered) {
+            return u32::MAX;
+        }
+        match self.mode {
+            2 => self.ce.saturating_sub(2),
+            3 => self.ce.saturating_sub(1) / 2,
+            _ => self.ce.saturating_sub(1),
+        }
+    }
+
+    /// `n` CLK pulses. Returns the number of rising edges of OUT.
+    fn clocks(&mut self, mut n: u32) -> u32 {
+        let mut edges = 0;
+        while n > 0 {
+            let quiet = self.quiet_clocks().min(n);
+            if quiet == 0 {
+                edges += self.clock() as u32;
+                n -= 1;
+                continue;
+            }
+            if self.armed && (self.gate || matches!(self.mode, 1 | 5)) {
+                self.ce -= if self.mode == 3 { 2 * quiet } else { quiet };
+            }
+            n -= quiet;
+        }
+        edges
+    }
 }
 
 fn bcd_to_bin(v: u16) -> u32 {
@@ -440,15 +480,7 @@ impl Pit8254 {
     /// Clock all counters `n` times. Returns how many rising edges each
     /// OUT pin produced.
     pub fn tick(&mut self, n: u32) -> [u32; 3] {
-        let mut edges = [0u32; 3];
-        for _ in 0..n {
-            for (i, c) in self.counters.iter_mut().enumerate() {
-                if c.clock() {
-                    edges[i] += 1;
-                }
-            }
-        }
-        edges
+        std::array::from_fn(|i| self.counters[i].clocks(n))
     }
 }
 
@@ -460,6 +492,39 @@ mod tests {
         p.write(CONTROL, c << 6 | 0x30 | mode << 1);
         p.write(c, count as u8);
         p.write(c, (count >> 8) as u8);
+    }
+
+    /// Many clocks at once are the same as one at a time
+    #[test]
+    fn clocks_can_be_joined() {
+        for mode in 0..6 {
+            for count in [1, 2, 3, 7, 10, 0x1234] {
+                for gate in [0, 40, 90] {
+                    let mut one = Pit8254::new();
+                    program(&mut one, 0, mode, count);
+                    let mut many = one.clone();
+                    let mut edges = [0, 0];
+                    for step in 0..200 {
+                        if step == gate {
+                            one.set_gate(0, false);
+                            many.set_gate(0, false);
+                        }
+                        if step == gate + 5 {
+                            one.set_gate(0, true);
+                            many.set_gate(0, true);
+                        }
+                        let n = [1, 5, 64, 2, 1000][step % 5];
+                        for _ in 0..n {
+                            edges[0] += one.counters[0].clock() as u32;
+                        }
+                        edges[1] += many.tick(n)[0];
+                        assert_eq!(edges[0], edges[1]);
+                        assert_eq!(one.out(0), many.out(0));
+                        assert_eq!(one.counters[0].ce, many.counters[0].ce);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

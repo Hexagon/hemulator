@@ -287,7 +287,7 @@ impl<M: Memory8086> Cpu8086<M> {
         }
     }
 
-    fn set_seg_value(&mut self, idx: usize, v: u16) {
+    pub(crate) fn set_seg_value(&mut self, idx: usize, v: u16) {
         match idx {
             SEG_ES => self.es = v,
             SEG_CS => self.cs = v,
