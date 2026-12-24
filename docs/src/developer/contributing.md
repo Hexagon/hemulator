@@ -263,7 +263,7 @@ If you discover a security vulnerability, please report it privately to the main
 
 Contributions are welcome in the following areas:
 
-- **NES**: Additional mapper implementations (MMC5, VRC6, etc.)
+- **NES**: Additional mapper implementations (Namco 163, VRC7, etc.)
 - **Atari 2600**: Bug fixes for major gameplay issues, improved compatibility
 - **Game Boy**: Bug fixes for major gameplay issues, improved compatibility
 - **N64**: Cartridge save files, game compatibility testing, recompiler performance, VI filters, Rumble Pak

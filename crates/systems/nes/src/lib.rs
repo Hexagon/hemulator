@@ -6,26 +6,13 @@
 //! - **CPU**: Ricoh 2A03 (6502 without decimal mode)
 //! - **PPU**: 2C02 Picture Processing Unit with scanline-based rendering
 //! - **APU**: Audio Processing Unit with 2 pulse channels (expandable)
-//! - **Mappers**: 14 cartridge mappers covering ~90%+ of NES games
+//! - **Mappers**: 53 cartridge mappers
 //! - **Controllers**: Standard NES controller support (D-pad, A, B, Select, Start)
 //! - **Timing**: Both NTSC (1.789773 MHz) and PAL (1.662607 MHz) modes
 //!
 //! ## Supported Mappers
 //!
-//! - **0 (NROM)**: No banking, 16KB or 32KB PRG ROM
-//! - **1 (MMC1/SxROM)**: Switchable PRG/CHR banks, various modes
-//! - **2 (UxROM)**: 16KB switchable + 16KB fixed PRG banks
-//! - **3 (CNROM)**: Switchable CHR banks only
-//! - **4 (MMC3/TxROM)**: Advanced banking with scanline IRQ counter
-//! - **7 (AxROM)**: 32KB switchable PRG banks, single-screen mirroring
-//! - **9 (MMC2/PxROM)**: Latch-based CHR switching (Punch-Out!!)
-//! - **10 (MMC4/FxROM)**: Similar to MMC2 (Fire Emblem)
-//! - **11 (Color Dreams)**: Simple PRG/CHR banking
-//! - **34 (BNROM)**: 32KB switchable PRG banks
-//! - **66 (GxROM)**: Combined PRG/CHR banking
-//! - **71 (Camerica)**: 16KB switchable PRG banks
-//! - **79 (NINA-03/06)**: AVE mapper with PRG/CHR banking
-//! - **206 (Namco 118)**: Variant of MMC3 without IRQ support
+//! See [`mappers::name`] and the README of the crate.
 //!
 //! ## PPU Features
 //!
@@ -290,7 +277,7 @@ impl NesSystem {
     /// Get audio samples from the APU
     pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
         if let Some(b) = self.cpu.bus_mut() {
-            b.apu.borrow_mut().generate_samples(count)
+            b.generate_samples(count)
         } else {
             vec![0; count]
         }
@@ -319,18 +306,7 @@ impl NesSystem {
         if let Some(b) = self.cpu.bus() {
             if let Some(num) = b.mapper_number() {
                 mapper_number = num;
-                mapper_name = match mapper_number {
-                    0 => "NROM".to_string(),
-                    1 => "MMC1/SxROM".to_string(),
-                    2 => "UxROM".to_string(),
-                    3 => "CNROM".to_string(),
-                    4 => "MMC3/TxROM".to_string(),
-                    7 => "AxROM".to_string(),
-                    9 => "MMC2/PxROM".to_string(),
-                    10 => "MMC4/FxROM".to_string(),
-                    11 => "Color Dreams".to_string(),
-                    _ => format!("Mapper {}", mapper_number),
-                };
+                mapper_name = mappers::name(num).to_string();
                 prg_banks = (b.prg_rom_size() / 16384).max(1); // 16KB banks
             }
 
@@ -481,27 +457,11 @@ impl Default for NesSystem {
 
 impl NesSystem {
     /// Common cartridge setup logic
-    fn setup_cartridge(&mut self, cart: cartridge::Cartridge) -> Result<(), std::io::Error> {
+    fn setup_cartridge(&mut self, cart: cartridge::Cartridge) -> Result<(), NesError> {
         // Build cartridge info for inspector before moving the cart
-        let mapper_name = match cart.mapper {
-            0 => "NROM".to_string(),
-            1 => "MMC1/SxROM".to_string(),
-            2 => "UxROM".to_string(),
-            3 => "CNROM".to_string(),
-            4 => "MMC3/TxROM".to_string(),
-            7 => "AxROM".to_string(),
-            9 => "MMC2/PxROM".to_string(),
-            10 => "MMC4/FxROM".to_string(),
-            11 => "Color Dreams".to_string(),
-            34 => "BNROM".to_string(),
-            66 => "GxROM".to_string(),
-            71 => "Camerica".to_string(),
-            79 => "NINA-03/06".to_string(),
-            206 => "Namco 118".to_string(),
-            _ => format!("Mapper {}", cart.mapper),
-        };
+        let mapper_name = mappers::name(cart.mapper).to_string();
 
-        self.cartridge_info = Some(CartridgeInfo {
+        let cartridge_info = CartridgeInfo {
             mapper: cart.mapper,
             submapper: cart.submapper,
             mapper_name,
@@ -516,25 +476,21 @@ impl NesSystem {
             db_mapper_override: cart.db_mapper_override,
             db_mirroring_override: cart.db_mirroring_override,
             board_name: cart.board_name.clone(),
-        });
-
-        // Set timing mode from cartridge
-        self.timing = cart.timing;
+        };
 
         // Derive the reset vector from the last PRG bank (mirrors hardware vectors).
         if cart.prg_rom.len() < 0x2000 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "PRG ROM too small",
-            ));
+            return Err(NesError::RomTooSmall {
+                expected: 0x2000,
+                actual: cart.prg_rom.len(),
+            });
         }
         let last_bank = cart.prg_rom.len() - 0x2000;
         let reset_lo = cart.prg_rom.get(last_bank + 0x1FFC).copied().unwrap_or(0) as u16;
         let reset_hi = cart.prg_rom.get(last_bank + 0x1FFD).copied().unwrap_or(0) as u16;
-        self.cpu.set_pc((reset_hi << 8) | reset_lo);
 
         // For mappers with CHR banking (e.g., MMC3), provide a 8KB pattern slot the mapper fills.
-        let chr_backing = if cart.mapper == 4 && !cart.chr_rom.is_empty() {
+        let chr_backing = if matches!(cart.mapper, 4 | 118 | 119) && !cart.chr_rom.is_empty() {
             vec![0u8; 0x2000]
         } else {
             cart.chr_rom.clone()
@@ -544,9 +500,15 @@ impl NesSystem {
         let mut nb = NesBus::new(ppu);
         // Set APU timing to match cartridge
         nb.apu.borrow_mut().set_timing(cart.timing);
-        self.has_battery = cart.has_battery;
+        let (timing, has_battery) = (cart.timing, cart.has_battery);
+        nb.install_cart(cart).map_err(NesError::UnsupportedMapper)?;
+
+        // Now nothing can go wrong
+        self.timing = timing;
+        self.has_battery = has_battery;
+        self.cartridge_info = Some(cartridge_info);
         self.save_file.detach();
-        nb.install_cart(cart);
+        self.cpu.set_pc((reset_hi << 8) | reset_lo);
         self.cpu.set_bus(nb);
         self.cartridge_loaded = true;
         Ok(())
@@ -559,8 +521,8 @@ impl NesSystem {
     }
 
     /// Load a ROM from byte data
-    pub fn load_rom(&mut self, data: &[u8]) -> Result<(), std::io::Error> {
-        let cart = cartridge::Cartridge::from_bytes(data)?;
+    pub fn load_rom(&mut self, data: &[u8]) -> Result<(), NesError> {
+        let cart = cartridge::Cartridge::from_bytes(data).map_err(|_| NesError::InvalidRom)?;
         self.setup_cartridge(cart)
     }
 
@@ -568,8 +530,8 @@ impl NesSystem {
     /// [`cartridge::Cartridge::new_european`]).
     pub fn mount_european_cartridge(&mut self, data: &[u8]) -> Result<(), NesError> {
         cartridge::Cartridge::new_european(data)
-            .and_then(|cart| self.setup_cartridge(cart))
             .map_err(|_| NesError::InvalidRom)
+            .and_then(|cart| self.setup_cartridge(cart))
     }
 
     /// Load a mapper-0 (NROM) iNES ROM into CPU memory. This writes PRG ROM
@@ -579,7 +541,7 @@ impl NesSystem {
         path: P,
     ) -> Result<(), std::io::Error> {
         let cart = cartridge::Cartridge::from_file(path)?;
-        self.setup_cartridge(cart)
+        self.setup_cartridge(cart).map_err(std::io::Error::other)
     }
 }
 
@@ -587,8 +549,8 @@ impl NesSystem {
 pub enum NesError {
     #[error("Invalid ROM format")]
     InvalidRom,
-    #[error("Unsupported mapper: {0}")]
-    UnsupportedMapper(u8),
+    #[error("The cartridge has a board that is not supported (mapper {0})")]
+    UnsupportedMapper(u16),
     #[error("The cartridge has no battery")]
     NoBattery,
     #[error("Invalid mount point: {0}")]
@@ -985,7 +947,7 @@ impl System for NesSystem {
         if mount_point_id != "Cartridge" {
             return Err(NesError::InvalidMountPoint(mount_point_id.to_string()));
         }
-        self.load_rom(data).map_err(|_| NesError::InvalidRom)
+        self.load_rom(data)
     }
 
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {

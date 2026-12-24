@@ -68,7 +68,26 @@ pub struct Mmc3 {
     /// MMC3 variant (A, B, or C) - affects IRQ behavior
     /// true = MMC3A (old behavior), false = MMC3B/C (new behavior)
     is_mmc3a: bool,
+    #[serde(default)]
+    wiring: Wiring,
+    /// The pattern RAM of TQROM
+    #[serde(default, with = "emu_core::serde_state::blob")]
+    chr_ram: Vec<u8>,
 }
+
+/// What boards do with the upper bits of the pattern banks
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum Wiring {
+    #[default]
+    Usual,
+    /// TKSROM and TLSROM (118): bit 7 chooses the nametable
+    Nametables,
+    /// TQROM (119): bit 6 chooses RAM
+    RomAndRam,
+}
+
+/// The bit of a pattern bank that chooses RAM on TQROM
+const RAM_BANK: usize = 0x40;
 
 impl Mmc3 {
     pub fn new(cart: Cartridge, ppu: &mut Ppu) -> Self {
@@ -80,6 +99,11 @@ impl Mmc3 {
         // Determine MMC3 variant from submapper (iNES 2.0)
         // Submapper 1 = MMC3A (old IRQ behavior), others = MMC3B/C (new IRQ behavior)
         let is_mmc3a = cart.submapper == 1;
+        let wiring = match cart.mapper {
+            118 => Wiring::Nametables,
+            119 => Wiring::RomAndRam,
+            _ => Wiring::Usual,
+        };
 
         let mut m = Self {
             prg_rom: cart.prg_rom,
@@ -101,10 +125,19 @@ impl Mmc3 {
             prg_ram_protect: 0x80,
             has_four_screen_vram: has_four_screen,
             is_mmc3a,
+            wiring,
+            chr_ram: vec![
+                0;
+                if wiring == Wiring::RomAndRam {
+                    0x2000
+                } else {
+                    0
+                }
+            ],
         };
-        m.apply_banks(ppu);
         // Use safe initial mirroring (respects header for MMC3)
         ppu.set_mirroring(initial_mirroring);
+        m.apply_banks(ppu);
         m
     }
 
@@ -144,40 +177,43 @@ impl Mmc3 {
             self.prg_banks = [second_last, bank7, bank6, last];
         }
 
+        self.store_chr_ram(ppu);
         // CHR banking (1KB units with two 2KB registers)
-        let chr_count = self.chr_bank_count();
-        let r0 = (self.bank_regs[0] & 0xFE) as usize % chr_count;
-        let r1 = (self.bank_regs[1] & 0xFE) as usize % chr_count;
-        let r2 = (self.bank_regs[2] as usize) % chr_count;
-        let r3 = (self.bank_regs[3] as usize) % chr_count;
-        let r4 = (self.bank_regs[4] as usize) % chr_count;
-        let r5 = (self.bank_regs[5] as usize) % chr_count;
-
-        if !self.chr_mode {
-            self.chr_banks = [
-                r0,
-                (r0 + 1) % chr_count,
-                r1,
-                (r1 + 1) % chr_count,
-                r2,
-                r3,
-                r4,
-                r5,
-            ];
+        let [r0, r1, r2, r3, r4, r5, ..] = self.bank_regs.map(usize::from);
+        let (r0, r1) = (r0 & !1, r1 & !1);
+        self.chr_banks = if self.chr_mode {
+            [r2, r3, r4, r5, r0, r0 + 1, r1, r1 + 1]
         } else {
-            self.chr_banks = [
-                r2,
-                r3,
-                r4,
-                r5,
-                r0,
-                (r0 + 1) % chr_count,
-                r1,
-                (r1 + 1) % chr_count,
-            ];
+            [r0, r0 + 1, r1, r1 + 1, r2, r3, r4, r5]
+        };
+        if self.wiring == Wiring::Nametables {
+            let tables = &self.chr_banks[..4];
+            ppu.set_mirroring(Mirroring::PerTable(std::array::from_fn(|table| {
+                (tables[table] >> 7) as u8
+            })));
+            self.chr_banks = self.chr_banks.map(|bank| bank & 0x7F);
+        }
+        if self.wiring != Wiring::RomAndRam {
+            let chr_count = self.chr_bank_count();
+            self.chr_banks = self.chr_banks.map(|bank| bank % chr_count);
         }
 
         self.update_chr_mapping(ppu);
+    }
+
+    /// The bank of the pattern RAM that a window shows
+    fn chr_ram_bank(&self, window: usize) -> Option<usize> {
+        let bank = self.chr_banks[window];
+        (self.wiring == Wiring::RomAndRam && bank & RAM_BANK != 0).then_some(bank & 7)
+    }
+
+    /// Copy what the game wrote to the pattern RAM of TQROM back from the PPU
+    pub(super) fn store_chr_ram(&mut self, ppu: &Ppu) {
+        for (window, shown) in ppu.chr.as_chunks::<0x400>().0.iter().take(8).enumerate() {
+            if let Some(bank) = self.chr_ram_bank(window) {
+                self.chr_ram[bank * 0x400..][..0x400].copy_from_slice(shown);
+            }
+        }
     }
 
     pub(super) fn update_chr_mapping(&self, ppu: &mut Ppu) {
@@ -190,20 +226,28 @@ impl Mmc3 {
             return;
         }
 
-        for (i, bank) in self.chr_banks.iter().enumerate() {
-            let dst_start = i * 0x0400;
-            let src_start = bank.saturating_mul(0x0400);
-            let src_end = src_start.saturating_add(0x0400);
-            if src_end <= self.chr_rom.len() {
-                ppu.chr[dst_start..dst_start + 0x0400]
-                    .copy_from_slice(&self.chr_rom[src_start..src_end]);
-            } else {
-                // Out-of-range banks return 0s.
-                for b in &mut ppu.chr[dst_start..dst_start + 0x0400] {
-                    *b = 0;
-                }
+        for (window, shown) in ppu
+            .chr
+            .as_chunks_mut::<0x400>()
+            .0
+            .iter_mut()
+            .take(8)
+            .enumerate()
+        {
+            let (memory, bank) = match self.chr_ram_bank(window) {
+                Some(bank) => (&self.chr_ram, bank),
+                None => (
+                    &self.chr_rom,
+                    self.chr_banks[window] % self.chr_bank_count(),
+                ),
+            };
+            // Out-of-range banks return 0s.
+            match memory.get(bank * 0x400..(bank + 1) * 0x400) {
+                Some(data) => shown.copy_from_slice(data),
+                None => shown.fill(0),
             }
         }
+        ppu.set_chr_ram_banks(std::array::from_fn(|window| self.chr_ram_bank(window)));
     }
 
     pub fn read_prg(&self, addr: u16) -> u8 {
@@ -238,7 +282,7 @@ impl Mmc3 {
                     // CRITICAL: Only apply if cartridge doesn't have 4-screen VRAM
                     // Games like Rad Racer 2 have extra VRAM chips on the cartridge
                     // and must keep 4-screen mode regardless of $A000 writes
-                    if !self.has_four_screen_vram {
+                    if !self.has_four_screen_vram && self.wiring != Wiring::Nametables {
                         let mir = if val & 1 == 0 {
                             Mirroring::Vertical
                         } else {
@@ -305,6 +349,14 @@ impl Mmc3 {
 
     pub fn take_irq_pending(&mut self) -> bool {
         self.irq_pending
+    }
+
+    pub fn number(&self) -> u16 {
+        match self.wiring {
+            Wiring::Usual => 4,
+            Wiring::Nametables => 118,
+            Wiring::RomAndRam => 119,
+        }
     }
 
     pub fn prg_rom(&self) -> &[u8] {

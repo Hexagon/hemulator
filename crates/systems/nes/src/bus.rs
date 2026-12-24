@@ -1,5 +1,6 @@
 use crate::apu::APU;
 use crate::cartridge::Cartridge;
+use crate::mappers::board::Low;
 use crate::mappers::Mapper;
 use crate::ppu::Ppu;
 use emu_core::logging::{log, LogCategory, LogLevel};
@@ -126,13 +127,15 @@ impl NesBus {
         }
     }
 
-    pub fn install_cart(&mut self, cart: Cartridge) {
+    /// The error is the number of a mapper that is not supported.
+    pub fn install_cart(&mut self, cart: Cartridge) -> Result<(), u16> {
         // A battery means RAM also on boards that usually have none, such as
         // MMC4 and NROM (Family BASIC).
         let has_battery = cart.has_battery;
-        let mapper = Mapper::from_cart(cart, &mut self.ppu);
+        let mapper = Mapper::from_cart(cart, &mut self.ppu)?;
         self.has_wram = has_battery || mapper.has_wram();
         self.connect_mapper(mapper);
+        Ok(())
     }
 
     /// Put `mapper` on the bus and wire it to the PPU.
@@ -160,6 +163,9 @@ impl NesBus {
 
     /// The mapper's registers and RAM (not its ROM) for a save state.
     pub fn save_mapper(&self) -> Result<serde_json::Value, serde_json::Error> {
+        if let Some(mapper) = &self.mapper {
+            mapper.borrow_mut().store_chr_ram(&self.ppu);
+        }
         serde_json::to_value(self.mapper.as_deref())
     }
 
@@ -223,6 +229,25 @@ impl NesBus {
         }
     }
 
+    fn write_mapper(&mut self, addr: u16, val: u8) {
+        if let Some(m) = &self.mapper {
+            // Instruction-level cycle stamp: both writes of a read-modify-write
+            // share it, which lets MMC1 drop the second (consecutive) one.
+            let cycles = self.cpu_cycles.get();
+            m.borrow_mut().write_prg(addr, val, &mut self.ppu, cycles);
+        }
+    }
+
+    /// Sound of the console and the cartridge
+    pub fn generate_samples(&mut self, count: usize) -> Vec<i16> {
+        let mapper = &self.mapper;
+        self.apu.borrow_mut().generate_samples(count, |cycles| {
+            mapper
+                .as_ref()
+                .map_or(0.0, |mapper| mapper.borrow_mut().sound(cycles))
+        })
+    }
+
     /// Get mapper number for debug info
     pub fn mapper_number(&self) -> Option<u16> {
         self.mapper.as_ref().map(|m| m.borrow().mapper_number())
@@ -249,6 +274,9 @@ impl NesBus {
     pub fn add_cycles(&self, cycles: u32) {
         let current = self.cpu_cycles.get();
         self.cpu_cycles.set(current.wrapping_add(cycles as u64));
+        if let Some(mapper) = &self.mapper {
+            mapper.borrow_mut().clock(cycles);
+        }
     }
 
     /// Start a new CPU instruction: reset the per-instruction access counter.
@@ -514,12 +542,12 @@ impl Bus for NesBus {
                 // Otherwise return open bus (last value read from data bus)
                 // This is critical for games like Battletoads that rely on open bus behavior
                 // Reference: https://www.nesdev.org/wiki/Open_bus_behavior
-                if self.has_wram {
-                    let off = (addr - 0x6000) as usize;
-                    self.wram[off]
-                } else {
+                let mapped = self.mapper.as_ref().map(|m| m.borrow().low(addr));
+                match mapped.unwrap_or(Low::Ram) {
+                    Low::Rom(value) => value,
+                    Low::Ram if self.has_wram => self.wram[(addr - 0x6000) as usize],
                     // Open bus: return last value read from data bus
-                    self.open_bus.get()
+                    _ => self.open_bus.get(),
                 }
             }
             0x8000..=0xFFFF => self
@@ -599,8 +627,12 @@ impl Bus for NesBus {
                 }
             }
             0x6000..=0x7FFF => {
+                self.write_mapper(addr, val);
+                let mapped = self.mapper.as_ref().map(|m| m.borrow().low(addr));
                 // Only write to WRAM if the cartridge has WRAM
-                if self.has_wram {
+                if !matches!(mapped, None | Some(Low::Ram)) {
+                    // Something else is in its place
+                } else if self.has_wram {
                     let off = (addr - 0x6000) as usize;
                     self.wram[off] = val;
                 } else if cfg!(test) {
@@ -610,14 +642,7 @@ impl Bus for NesBus {
                 }
                 // Otherwise ignore the write (no WRAM present)
             }
-            0x8000..=0xFFFF => {
-                if let Some(m) = &mut self.mapper {
-                    // Instruction-level cycle stamp: both writes of a read-modify-write
-                    // share it, which lets MMC1 drop the second (consecutive) one.
-                    let cycles = self.cpu_cycles.get();
-                    m.borrow_mut().write_prg(addr, val, &mut self.ppu, cycles);
-                }
-            }
+            0x4020..=0x5FFF | 0x8000..=0xFFFF => self.write_mapper(addr, val),
             _ => {}
         }
     }

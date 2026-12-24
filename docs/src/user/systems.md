@@ -16,7 +16,7 @@ If a game does not run as it should, please [report it](https://github.com/Hexag
 
 | System | Status | What Works | What's Missing | Recommended For |
 |--------|--------|------------|----------------|-----------------|
-| **NES** | ✅ Fully Working | Cycle-accurate CPU/PPU/APU, 14 mappers, 84/92 accuracy test ROMs | A few PPU/DMA edge cases | Playing NES games |
+| **NES** | ✅ Fully Working | Cycle-accurate CPU/PPU/APU, 53 mappers, 84/92 accuracy test ROMs | A few PPU/DMA edge cases | Playing NES games |
 | **Atari 2600** | ✅ Fully Working | Cycle-accurate CPU, TIA and RIOT, nearly all cartridge types incl. Pitfall II, Supercharger and ARM-based homebrew (DPC+, CDF), joysticks, paddles, keypads, driving controller, light gun, trackball, NTSC/PAL, save states | A few rare boards and controllers | Playing Atari 2600 games |
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47), all common cartridge types, analog sticks, keypads, 4 players, save states; no BIOS needed | Trackball | Playing Atari 5200 games |
 | **Atari 7800** | 🚧 In Development | 6502C, MARIA with all graphics modes, TIA and POKEY sound, common cartridge types, two-button joysticks, NTSC and PAL, save states; no BIOS needed | Not yet checked with games; High Score Cart, light gun and other controllers, boards of recent homebrew | Trying Atari 7800 games |
@@ -65,23 +65,38 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 <a id="nes-nintendo-entertainment-system"></a>
 
 **Status**: ✅ Fully Working  
-**Coverage**: ~90% of all NES games (14 mappers supported); 84 of 92 text-reporting test ROMs from nes-test-roms pass
+**Coverage**: most NES games (53 mappers); 84 of 92 text-reporting test ROMs from nes-test-roms pass
 
-The emulator supports the following NES mappers:
-- **Mapper 0 (NROM)** - Simple games (~10% of games)
-- **Mapper 1 (MMC1/SxROM)** - Tetris, Metroid, The Legend of Zelda (~28% of games)
-- **Mapper 2 (UxROM)** - Mega Man, Castlevania, Contra (~11% of games)
-- **Mapper 3 (CNROM)** - Gradius, Paperboy (~6.4% of games)
-- **Mapper 4 (MMC3/TxROM)** - Super Mario Bros. 3, Mega Man 3-6 (~24% of games)
-- **Mapper 7 (AxROM)** - Battletoads, Marble Madness (~3.1% of games)
-- **Mapper 9 (MMC2/PxROM)** - Mike Tyson's Punch-Out!!
-- **Mapper 10 (MMC4/FxROM)** - Fire Emblem (Japan)
-- **Mapper 11 (Color Dreams)** - Color Dreams and Wisdom Tree games (~1.3% of games)
-- **Mapper 34 (BNROM)** - Deadly Towers, homebrew titles
-- **Mapper 66 (GxROM)** - SMB + Duck Hunt, Doraemon (~1.2% of games)
-- **Mapper 71 (Camerica)** - Fire Hawk, Micro Machines (~0.6% of games)
-- **Mapper 79 (NINA-03/06)** - AVE games like Dudes with Attitude, Pyramid
-- **Mapper 206 (Namco 118)** - Dragon Spirit, Famista (~1.8% of games)
+The emulator supports these cartridge boards:
+
+| Mapper | Board |
+|--------|-------|
+| 0 | NROM, Family BASIC |
+| 1 | MMC1 (SxROM) |
+| 2, 94, 180 | UxROM and its variants |
+| 3, 185 | CNROM, also with copy protection |
+| 4, 118, 119 | MMC3 (TxROM, TxSROM, TQROM) |
+| 5 | MMC5 (ExROM), limited: see below |
+| 7 | AxROM |
+| 9, 10 | MMC2 and MMC4 |
+| 11, 144 | Color Dreams |
+| 13 | CPROM |
+| 21, 22, 23, 25 | Konami VRC2 and VRC4 |
+| 24, 26 | Konami VRC6, with its sound |
+| 30 | UNROM 512 (homebrew; saving to flash is missing) |
+| 34 | BNROM |
+| 66, 140 | GxROM, Jaleco JF-11 and JF-14 |
+| 69 | Sunsoft FME-7 (the sound of the 5B is missing) |
+| 70, 152 | Bandai 74161/32 |
+| 71, 232 | Camerica, Quattro |
+| 72, 86, 87, 92, 101 | Jaleco boards with simple logic (samples that some play are missing) |
+| 73, 75 | Konami VRC3 and VRC1 |
+| 76, 88, 95, 154, 206 | Namco 108 family |
+| 78, 97 | Irem and Jaleco boards with simple logic |
+| 79, 113, 146, 148 | NINA-03/06, HES, Sachen |
+| 89, 93, 184 | Sunsoft-1 and Sunsoft-2 |
+
+A cartridge with another board is refused with a message that names its mapper.
 
 **ROM Format**: iNES (.nes files) - automatically detected
 
@@ -95,7 +110,8 @@ The emulator supports the following NES mappers:
 **Known Limitations**:
 - **Timing Model**: CPU, PPU and APU are cycle-accurate (NMI hijacking, OAM DMA alignment, DMC). Background/sprite content is still fetched per scanline, so mid-scanline scroll or bank changes show on the next line
 - **Remaining test ROM failures**: OAMDATA reads during sprite evaluation, DMC DMA bus conflicts, odd-frame dot skip edge case (see TODO.md)
-- **Unsupported Mappers**: Games using mappers beyond the supported 14 will not work (affects ~10% of games)
+- **Unsupported boards**: games with, for example, Namco 129/163, Konami VRC7, Bandai FCG, Taito or Irem G-101/H3001 boards do not start
+- **MMC5**: only the bank switching, without interrupts, extra attributes and split screen; most of its games do not run correctly
 
 ### Atari 2600
 
