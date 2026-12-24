@@ -138,6 +138,19 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **8255 modes 1 and 2**: only plain input and output (mode 0) is implemented. — `crates/core/src/ppi_8255.rs`
 - [ ] **Multi-game cartridges**: cartridges with their own bank registers (such as the Survivors multicart) are not recognized. — `crates/systems/sg1000/src/cartridge.rs`
 
+## MSX / MSX2
+
+### High
+- [ ] **Tape and disk**: the tape input reads silence, and there is no floppy controller (WD2793) or disk ROM slot. Share the recorder of the C64 and SC-3000 and the floppy formats of the PC through `emu_core`. — `crates/systems/msx/src/bus.rs`
+- [ ] **MSX-MUSIC**: the YM2413 (FM-PAC) is not emulated. — `crates/core/src/apu`
+
+### Medium
+- [ ] **Recognize save RAM**: the mappers with a battery must be chosen by hand. A program that selects a bank beyond its ROM and writes there has it. — `crates/systems/msx/src/cartridge.rs`
+
+### Low
+- [ ] **Clock RAM**: the 26 half bytes that BASIC keeps its settings in are not saved to disk. — `crates/systems/msx/src/bus.rs`
+- [ ] **Mouse and printer**: not connected. — `crates/systems/msx/src/bus.rs`
+
 ## Mega Drive / Genesis
 
 ### Medium

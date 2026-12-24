@@ -48,6 +48,7 @@ temp.img
 debug_log*¨
 debug_run.txt
 *.txt
+!packaging/windows/installed.txt
 
 # Backup files
 *.backup

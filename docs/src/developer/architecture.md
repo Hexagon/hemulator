@@ -8,7 +8,7 @@ nav_order: 1
 
 # Hemulator Architecture Overview
 
-Hemulator emulates 18 systems that often contain the same chips. Each chip is therefore written once, without knowledge of the machine it sits in, and a system is a crate that connects the chips. This page is a summary. [ARCHITECTURE.md](https://github.com/Hexagon/hemulator/blob/main/ARCHITECTURE.md) in the repository has the details.
+Hemulator emulates 19 systems that often contain the same chips. Each chip is therefore written once, without knowledge of the machine it sits in, and a system is a crate that connects the chips. This page is a summary. [ARCHITECTURE.md](https://github.com/Hexagon/hemulator/blob/main/ARCHITECTURE.md) in the repository has the details.
 
 ## Crates
 
@@ -55,7 +55,7 @@ What each one can do is described in [Supported Systems](../user/systems.md).
 | `cpu_65c816` | [65C816](../references/65c816.md) | SNES |
 | `cpu_spc700` | [SPC700](../references/spc700.md) | SNES sound |
 | `cpu_lr35902` | [LR35902](../references/lr35902.md) | Game Boy, Game Boy Color |
-| `cpu_z80` | [Z80](../references/z80.md) | SG-1000, Master System, Game Gear, ColecoVision, Mega Drive |
+| `cpu_z80` | [Z80](../references/z80.md) | SG-1000, MSX, Master System, Game Gear, ColecoVision, Mega Drive |
 | `cpu_68000` | 68000 | Mega Drive |
 | `cpu_arm7tdmi` | ARM7TDMI, and ARM946E-S | Game Boy Advance, Nintendo DS, Atari 2600 cartridges |
 | `cpu_mips_r3000a` | R3000A | PlayStation |
@@ -67,9 +67,9 @@ What each one can do is described in [Supported Systems](../user/systems.md).
 
 | Area | Modules |
 |------|---------|
-| Sound (`apu`) | RP2A03 and RP2A07 (NES), SN76489, YM2612, SID, POKEY, TIA, SPC700 with S-DSP, PC speaker |
-| Video | TMS9918A, CGA, VGA |
-| I/O | 6522, 6526, 6532, 8255, 8259, 8254, 8237, 8250, 8042, MC146818, 82077 |
+| Sound (`apu`) | RP2A03 and RP2A07 (NES), SN76489, AY-3-8910, SCC, YM2612, SID, POKEY, TIA, SPC700 with S-DSP, PC speaker |
+| Video | TMS9918A, V9938, CGA, VGA |
+| I/O | 6522, 6526, 6532, 8255, 8259, 8254, 8237, 8250, 8042, MC146818, RP5C01, 82077 |
 | Storage | `media` (disk images and written parts), `cassette`, `commodore` (1541 drive), `optical` (CD images) |
 
 Chips that only one system has, such as the PPU of the NES, are in the crate of that system.

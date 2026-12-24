@@ -21,6 +21,7 @@ This document describes the overall architecture of the Hemulator multi-system c
 - **[SMS](https://github.com/Hexagon/hemulator/blob/main/crates/systems/sms/README.md)**: Sega Master System implementation
 - **[ColecoVision](https://github.com/Hexagon/hemulator/blob/main/crates/systems/colecovision/README.md)**: ColecoVision implementation
 - **[SG-1000](https://github.com/Hexagon/hemulator/blob/main/crates/systems/sg1000/README.md)**: Sega SG-1000 and SC-3000 implementation
+- **[MSX](https://github.com/Hexagon/hemulator/blob/main/crates/systems/msx/README.md)**: MSX and MSX2 implementation
 - **[Game & Watch](https://github.com/Hexagon/hemulator/blob/main/crates/systems/gameandwatch/README.md)**: Game & Watch (Sharp SM5xx) implementation
 - **[Mega Drive](https://github.com/Hexagon/hemulator/blob/main/crates/systems/megadrive/README.md)**: Sega Mega Drive / Genesis implementation
 - **[SNES](https://github.com/Hexagon/hemulator/blob/main/crates/systems/snes/README.md)**: Super Nintendo Entertainment System implementation
@@ -88,7 +89,7 @@ Hemulator implements several CPU architectures as generic components:
 | `cpu_65c816` | WDC 65C816 | SNES | [65C816](https://hemulator.56k.guru/references/65c816/) |
 | `cpu_spc700` | Sony SPC700 | SNES sound | [SPC700](https://hemulator.56k.guru/references/spc700/) |
 | `cpu_lr35902` | Sharp LR35902 (SM83) | Game Boy, Game Boy Color | [LR35902](https://hemulator.56k.guru/references/lr35902/) |
-| `cpu_z80` | Zilog Z80 | SG-1000, SC-3000, Master System, Game Gear, ColecoVision, Mega Drive | [Z80](https://hemulator.56k.guru/references/z80/) |
+| `cpu_z80` | Zilog Z80 | SG-1000, SC-3000, MSX, Master System, Game Gear, ColecoVision, Mega Drive | [Z80](https://hemulator.56k.guru/references/z80/) |
 | `cpu_68000` | Motorola 68000 | Mega Drive | |
 | `cpu_arm7tdmi` | ARM7TDMI, and ARM946E-S (ARMv5TE) | Game Boy Advance, Nintendo DS, ARM boards of the Atari 2600 | |
 | `cpu_mips_r3000a` | MIPS R3000A | PlayStation | |
@@ -227,6 +228,7 @@ impl Debugger for MySystem {
 | **SMS** | ✅ Complete | Z80 shadow registers, interrupt modes |
 | **ColecoVision** | ✅ Complete | BIOS region, Z80 full state |
 | **SG-1000** | ✅ Complete | Z80 full state |
+| **MSX** | ✅ Complete | Z80 full state, regions of the selected slots |
 | **Game & Watch** | ✅ Complete | Chip and LCD state |
 | **N64** | ✅ Complete | 32 GPRs, CP0 registers, MIPS disassembly |
 | **PC** | ✅ Complete | BDA/EBDA regions, segment addressing, mode-specific regions |

@@ -38,8 +38,8 @@ pub enum InspectorTab {
     ColecoVisionPalettes,
     ColecoVisionVdp, // VDP registers and state
 
-    Sg1000Tiles,
-    Sg1000Palettes,
+    VdpTiles,
+    VdpPalettes,
 
     MegaDriveTiles,
     MegaDrivePalettes,
@@ -92,8 +92,8 @@ impl InspectorTab {
             InspectorTab::ColecoVisionTiles => "🎨 Tiles",
             InspectorTab::ColecoVisionPalettes => "🎨 Palettes",
             InspectorTab::ColecoVisionVdp => "📺 VDP",
-            InspectorTab::Sg1000Tiles => "🎨 Tiles",
-            InspectorTab::Sg1000Palettes => "🎨 Palettes",
+            InspectorTab::VdpTiles => "🎨 Tiles",
+            InspectorTab::VdpPalettes => "🎨 Palettes",
             InspectorTab::MegaDriveTiles => "🎨 Tiles",
             InspectorTab::MegaDrivePalettes => "🎨 Palettes",
             InspectorTab::SnesTiles => "🎨 Tiles",
@@ -207,9 +207,9 @@ pub fn get_tabs_for_system(system_type: Option<&SystemType>) -> Vec<InspectorTab
             SystemType::GameAndWatch => {
                 tabs.push(InspectorTab::Mounts); // Game & Watch uses Mounts tab for "Program"
             }
-            SystemType::SG1000 | SystemType::SC3000 => {
+            SystemType::SG1000 | SystemType::SC3000 | SystemType::MSX | SystemType::MSX2 => {
                 tabs.push(InspectorTab::Cartridge);
-                tabs.extend_from_slice(&[InspectorTab::Sg1000Tiles, InspectorTab::Sg1000Palettes]);
+                tabs.extend_from_slice(&[InspectorTab::VdpTiles, InspectorTab::VdpPalettes]);
             }
             SystemType::MegaDrive => {
                 tabs.push(InspectorTab::Cartridge);
@@ -252,7 +252,7 @@ pub fn render_inspector_tab(tab: &InspectorTab, ui: &mut Ui, tab_manager: &mut T
         | InspectorTab::GbaTiles
         | InspectorTab::SmsTiles
         | InspectorTab::ColecoVisionTiles
-        | InspectorTab::Sg1000Tiles
+        | InspectorTab::VdpTiles
         | InspectorTab::MegaDriveTiles
         | InspectorTab::SnesTiles => {
             tab_manager.render_tiles_tab(ui);
@@ -262,7 +262,7 @@ pub fn render_inspector_tab(tab: &InspectorTab, ui: &mut Ui, tab_manager: &mut T
         | InspectorTab::GbaPalettes
         | InspectorTab::SmsPalettes
         | InspectorTab::ColecoVisionPalettes
-        | InspectorTab::Sg1000Palettes
+        | InspectorTab::VdpPalettes
         | InspectorTab::MegaDrivePalettes
         | InspectorTab::SnesPalettes => {
             render_palettes_tab(ui, tab_manager);
@@ -550,14 +550,14 @@ fn render_palettes_tab(ui: &mut Ui, tab_manager: &TabManager) {
                         // Render palettes using the TabManager method
                         tab_manager.render_snes_palettes(ui, snes_data);
                     }
-                    crate::egui_ui::SystemTileData::SG1000(sg1000_data) => {
-                        ui.heading("🎨 SG-1000 Palette Viewer");
+                    crate::egui_ui::SystemTileData::Vdp(vdp) => {
+                        ui.heading(format!("🎨 {} Palette Viewer", vdp.system));
                         ui.separator();
                         ui.add_space(10.0);
-                        ui.label("TMS9918A Fixed 16-Color Palette");
+                        ui.label("16-Color Palette");
                         ui.add_space(5.0);
                         ui.horizontal_wrapped(|ui| {
-                            for (i, &color) in sg1000_data.palette.iter().enumerate() {
+                            for (i, &color) in vdp.palette.iter().enumerate() {
                                 let r = ((color >> 16) & 0xFF) as u8;
                                 let g = ((color >> 8) & 0xFF) as u8;
                                 let b = (color & 0xFF) as u8;

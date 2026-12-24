@@ -257,6 +257,8 @@ fn bios_files(system: SystemType) -> Option<BiosFiles> {
         // Only if chosen: it does nothing for the games, and does not start
         // homebrew without a signature
         SystemType::Atari7800 => (&[], 0x1000..=0x4000),
+        // Only if chosen: C-BIOS is built in
+        SystemType::MSX | SystemType::MSX2 => (&[], 0x8000..=0x8000),
         SystemType::SMS => (
             &["bios.sms", "sms.rom", "sms.bin", "bios.rom", "bios.bin"],
             1..=0x4_0000,
@@ -335,6 +337,8 @@ mod tests {
             (SystemType::N64, 60.0),
             (SystemType::SMS, 59.9227),
             (SystemType::SG1000, 59.9227),
+            (SystemType::MSX, 59.9227),
+            (SystemType::MSX2, 59.9227),
             (SystemType::ColecoVision, 59.9227),
             (SystemType::MegaDrive, 59.9227),
             (SystemType::C64, 50.1245),
@@ -448,6 +452,11 @@ mod tests {
             SystemType::GameGear => "a.gg",
             SystemType::SG1000 => "a.sg",
             SystemType::SC3000 => "a.sc",
+            SystemType::MSX => "a.mx1",
+            SystemType::MSX2 => {
+                data[..4].copy_from_slice(b"AB\x10\x40");
+                "a.rom"
+            }
             SystemType::MegaDrive => {
                 data[0x100..0x104].copy_from_slice(b"SEGA");
                 "a.md"

@@ -21,7 +21,7 @@ These pages describe the chips that Hemulator emulates, for those who write an e
 | [LR35902 (SM83)](lr35902.md) | Game Boy, Game Boy Color | Complete, with exact cycle counts |
 | [VR4300 (MIPS R4300i)](mips-r4300i.md) | Nintendo 64 | Complete instruction set, recompiler. Memory timing is estimated |
 | [SPC700](spc700.md) | SNES sound | Complete, except `SLEEP` and `STOP` |
-| [Z80](z80.md) | Master System, Game Gear, SG-1000, SC-3000, ColecoVision, Mega Drive | Complete, undocumented parts included |
+| [Z80](z80.md) | Master System, Game Gear, SG-1000, SC-3000, MSX, ColecoVision, Mega Drive | Complete, undocumented parts included |
 
 Hemulator also has cores for the 68000 (Mega Drive), ARM7TDMI (Game Boy Advance, Nintendo DS) and MIPS R3000A (PlayStation), which have no page here yet.
 

@@ -25,6 +25,7 @@ nav_order: 7
   - GBA: .gba files
   - PS1: .cue with its .bin files, or .iso - needs a PlayStation BIOS
   - SG-1000: Cartridge format (.sg, .sc files)
+  - MSX: Cartridge format (.rom, .mx1, .mx2 files)
   - Game & Watch: MAME ROM set (.zip) with program and artwork, or .gw - .mgw scripts from gw-libretro do not work
   - PC/DOS: COM/EXE format (.com, .exe files)
   - CHIP-8: CH8/C8 format (.ch8, .c8 files)
@@ -34,6 +35,7 @@ nav_order: 7
 - For Atari 2600: Some ROM dumps may have headers that need to be removed - use headerless ROMs
 - For ColecoVision: the 8 KB BIOS is required and must be mounted under **View > Mount Points**
 - For SG-1000: `.sg` files start the console and `.sc` files the SC-3000 computer. If a program does not react to the controls, try the other machine with **File > New Project**
+- For MSX: choose another mapper under **View > Machine**. Programs in BASIC need a real BIOS under **Mount Points**, as the built-in one has no BASIC
 
 ### Audio issues
 - The emulator requires a working audio output device

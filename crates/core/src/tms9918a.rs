@@ -249,6 +249,16 @@ impl Tms9918a {
         }
     }
 
+    /// Color around the picture, as ARGB
+    pub fn backdrop_color(&self) -> u32 {
+        self.color(0)
+    }
+
+    /// Video RAM and registers
+    pub fn memory(&self) -> (&[u8], &[u8]) {
+        (&self.vram, &self.registers)
+    }
+
     /// Current scanline of the VDP
     pub fn scanline(&self) -> u16 {
         self.scanline
