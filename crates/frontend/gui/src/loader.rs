@@ -317,6 +317,22 @@ mod tests {
 
     /// The region comes from the file name, and leaves the hash alone.
     #[test]
+    fn european_master_system_game_runs_as_pal() {
+        use emu_core::apu::TimingMode;
+        let dir = test_dir("loader-european-sms");
+        let (_, data) = sample(SystemType::SMS);
+        for (name, timing) in [
+            ("Game (USA, Europe).sms", TimingMode::Ntsc),
+            ("Game (Europe).sms", TimingMode::Pal),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, &data).unwrap();
+            assert_eq!(open(request(&path)).unwrap().sys.timing(), timing);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn european_nes_game_runs_as_pal_and_keeps_its_saves() {
         use emu_core::apu::TimingMode;
         let dir = test_dir("loader-european");

@@ -275,8 +275,9 @@ impl EmulatorSystem {
                     .map_err(|e| Box::new(e) as Box<dyn std::error::Error>);
             }
         }
-        if mount_point_id == "Cartridge" && loader::is_european(path) {
+        if mount_point_id.eq_ignore_ascii_case("cartridge") && loader::is_european(path) {
             match self {
+                EmulatorSystem::SMS(sys) => return Ok(sys.mount_european_cartridge(data)?),
                 EmulatorSystem::NES(sys) => return Ok(sys.mount_european_cartridge(data)?),
                 EmulatorSystem::Atari7800(sys) => return Ok(sys.mount_european_cartridge(data)?),
                 _ => {}
@@ -1057,7 +1058,7 @@ impl EmulatorSystem {
             EmulatorSystem::PC(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::SNES(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::N64(_) => emu_core::apu::TimingMode::Ntsc,
-            EmulatorSystem::SMS(_) => emu_core::apu::TimingMode::Ntsc,
+            EmulatorSystem::SMS(sys) => sys.get_timing(),
             EmulatorSystem::Chip8(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::ColecoVision(_) => emu_core::apu::TimingMode::Ntsc,
             EmulatorSystem::SG1000(sys) => sys.timing(),

@@ -38,8 +38,8 @@ This document describes the SMS (Sega Master System) implementation in Hemulator
   - Optional BIOS ROM loading for games that require it
   - BIOS can be enabled/disabled via memory control register (port 0x3E, bit 3)
   - Minimal default BIOS available for testing
-- PAL/NTSC timing detection from ROM header (TMR SEGA)
-  - Automatic detection based on region code
+- NTSC and PAL
+  - NTSC unless the cartridge is mounted as a European one, which the frontend does by the file name. The region code in the header is the same for America and Europe
   - Proper frame timing (60Hz NTSC, 50Hz PAL)
   - Correct scanline counts (262 NTSC, 313 PAL)
 - Save state serialization:
@@ -51,7 +51,6 @@ This document describes the SMS (Sega Master System) implementation in Hemulator
 - System trait implementation
 - Frontend integration (ROM detection, controller input, audio)
 - Test ROM and smoke tests
-- All unit tests passing (81/81)
 - **Game Gear support**:
   - 160×144 LCD viewport (centered in 256×192 internal buffer)
   - 64-byte CRAM with 12-bit color depth (4 bits per R/G/B)
@@ -273,36 +272,12 @@ Current test coverage:
 - ✅ BIOS: mounting/unmounting, enable/disable, memory reads (5 tests)
 - ✅ Cartridge RAM: kept as the `SaveRam` mount point, cleared for a new cartridge
 - ✅ Save states: CPU, VDP, PSG, memory, exact continuation
-- ✅ Timing: PAL/NTSC detection, frame cycle calculations (3 tests)
-- ✅ Total: 50 tests passing
+- ✅ Timing: NTSC and PAL, frame cycle calculations
 
 Run tests with:
 ```bash
 cargo test --package emu_sms
 ```
-
-## Next Steps
-
-1. **TMS Mode Sprite Support**
-   - Implement sprite rendering for TMS9918A modes
-   - Test sprite behavior in each TMS mode
-   - Validate against ColecoVision and MSX software
-
-2. **Game Gear Support**
-   - Extended resolution (160×144)
-   - LCD palette
-   - Link cable support
-
-3. **Enhanced Testing**
-   - Test with more commercial SMS ROMs
-   - Test TMS modes with ColecoVision/MSX software
-   - Performance profiling
-   - Accuracy testing against hardware
-
-4. **Documentation**
-   - Update MANUAL.md with detailed SMS controls and features
-   - Document TMS mode switching
-   - Document mapper support
 
 ## ROM Format
 
@@ -321,8 +296,5 @@ SMS ROMs are typically headerless binary files:
 
 ## Known Limitations
 
-- No Game Gear support yet (planned)
 - No FM sound unit support (Master System only, optional accessory)
-- TMS9918A mode sprites not yet implemented (Mode 4 sprites work correctly)
-  - TMS modes currently only render backgrounds
-  - Sprite rendering in TMS modes planned for future update
+- No Light Phaser, paddle or Game Gear link cable
