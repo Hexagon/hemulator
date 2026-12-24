@@ -1424,6 +1424,7 @@ impl Renderer for Vdp {
 
     fn clear(&mut self, color: u32) {
         self.frame.pixels.fill(color);
+        self.gg_frame.pixels.fill(color);
     }
 
     fn reset(&mut self) {
@@ -1450,7 +1451,7 @@ impl Renderer for Vdp {
         // so that early R1 writes don't fire a spurious retroactive interrupt.
         self.in_vblank = false;
         self.h_counter_latch = 0;
-        self.clear(0xFF000000);
+        self.clear(0);
     }
 
     fn resize(&mut self, width: u32, height: u32) {

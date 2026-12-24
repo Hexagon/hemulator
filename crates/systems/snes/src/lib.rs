@@ -355,7 +355,9 @@ impl System for SnesSystem {
         log(LogCategory::CPU, LogLevel::Info, || {
             "SNES: System reset".to_string()
         });
+        self.cpu.bus_mut().power_on();
         self.cpu.reset();
+        self.renderer.reset();
         self.current_cycles = 0;
         self.total_cycles = 0;
 

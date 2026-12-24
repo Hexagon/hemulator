@@ -685,7 +685,7 @@ mod tests {
 
     #[test]
     fn save_state_continues_identically() {
-        use emu_core::state_check::check_save_state;
+        use emu_core::state_check::{check_reset, check_save_state};
         for model in [Model::Sg1000, Model::Sc3000] {
             for rom in [
                 counter_program(),
@@ -705,6 +705,12 @@ mod tests {
                     system.get_audio_samples(735)
                 })
                 .unwrap();
+                let new = || {
+                    let mut system = Sg1000System::with_model(model);
+                    system.mount("Cartridge", &rom).unwrap();
+                    system
+                };
+                check_reset(new, 7, 20, |system, _| system.get_audio_samples(735)).unwrap();
             }
         }
     }

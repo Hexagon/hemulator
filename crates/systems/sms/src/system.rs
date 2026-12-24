@@ -239,6 +239,7 @@ impl System for SmsSystem {
             "SMS: System reset".to_string()
         });
         self.cpu.reset();
+        self.cpu.memory.power_on();
         {
             let mut vdp = self.vdp.borrow_mut();
             vdp.set_pal(matches!(self.timing_mode, emu_core::apu::TimingMode::Pal));
@@ -1173,7 +1174,7 @@ mod tests {
 
     #[test]
     fn save_state_continues_exactly() {
-        use emu_core::state_check::check_save_state;
+        use emu_core::state_check::{check_reset, check_save_state};
 
         for rom in [
             &include_bytes!("../../../../test_roms/sms/test_enhanced.sms")[..],
@@ -1203,8 +1204,34 @@ mod tests {
                     system.get_audio_samples(735)
                 }
                 check_save_state(&mut machine(25), &mut machine(7), 25, step).unwrap();
+                let new = || {
+                    let mut system = machine(0);
+                    system.reset();
+                    system
+                };
+                check_reset(new, 25, 25, step).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn reset_returns_to_the_first_banks_and_keeps_saved_data() {
+        let mut system = SmsSystem::new();
+        system.mount("cartridge", &vec![0; 8 * 0x4000]).unwrap();
+        let fresh = system.save_state();
+        for (addr, value) in [(0xFFFC, 0x08), (0x8000, 0x5A), (0xFFFF, 5), (0xFFFD, 3)] {
+            system.cpu.memory.write(addr, value);
+        }
+        system.cpu.memory.io_write(0x3E, 0x40);
+        system.cpu.memory.io_write(0x3F, 0x00);
+        system.reset();
+        assert_eq!(system.cpu.memory.cart_ram()[0], 0x5A);
+        system.cpu.memory.cart_ram_mut().fill(0);
+        let mut fresh = fresh["memory"].clone();
+        let mut reset = system.save_state()["memory"].clone();
+        fresh["cart_ram"].take();
+        reset["cart_ram"].take();
+        assert_eq!(reset, fresh);
     }
 
     #[test]

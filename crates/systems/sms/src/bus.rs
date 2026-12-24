@@ -436,36 +436,8 @@ impl SmsMemory {
         self.rom = rom;
         self.mapper_type = mt;
 
-        // Reset all mapper state
-        match mt {
-            MapperType::Codemasters => {
-                self.sega_banks = [0, 1, 2];
-                self.codemasters_banks = [0, 1, 0];
-            }
-            MapperType::Nemesis => {
-                let last = self.num_banks.saturating_sub(1);
-                self.sega_banks = [last, 1, 2];
-                self.nemesis_activated = false;
-                self.codemasters_banks = [0, 1, 0];
-            }
-            _ => {
-                self.sega_banks = [0, 1, 2];
-                self.codemasters_banks = [0, 1, 0];
-            }
-        }
-        self.korean_8k_banks = [0, 1, 2, 3];
-        self.msx_banks = [0, 1, 2, 3];
-        self.janggun_banks = [0, 1, 2, 3, 4, 5];
-        self.janggun_control = 0;
         self.cart_ram.clear();
-        self.cart_ram_enabled = false;
-        self.cart_ram_bank = 0;
-        self.ram.fill(0);
-        if self.bios.is_empty() && !self.is_game_gear {
-            // Programs that write to port $3E take the value from here
-            self.memory_control = MEMORY_CONTROL_AFTER_BIOS;
-            self.ram[0] = MEMORY_CONTROL_AFTER_BIOS;
-        }
+        self.power_on();
 
         log(LogCategory::Bus, LogLevel::Info, || {
             format!(
@@ -474,6 +446,34 @@ impl SmsMemory {
                 mt.name()
             )
         });
+    }
+
+    /// The state after the power is switched on. The RAM of the cartridge keeps its
+    /// contents, since there may be a battery.
+    pub fn power_on(&mut self) {
+        let first_bank = match self.mapper_type {
+            MapperType::Nemesis => self.num_banks - 1,
+            _ => 0,
+        };
+        self.sega_banks = [first_bank, 1, 2];
+        self.nemesis_activated = false;
+        self.codemasters_banks = [0, 1, 0];
+        self.korean_8k_banks = [0, 1, 2, 3];
+        self.msx_banks = [0, 1, 2, 3];
+        self.janggun_banks = [0, 1, 2, 3, 4, 5];
+        self.janggun_control = 0;
+        self.cart_ram_enabled = false;
+        self.cart_ram_bank = 0;
+        self.ram.fill(0);
+        self.io_control = 0xFF;
+        self.cycle_in_scanline = 0;
+        self.memory_control = MEMORY_CONTROL_AFTER_BIOS;
+        if !self.bios.is_empty() {
+            self.memory_control &= !0x08; // The BIOS runs first
+        } else if !self.is_game_gear {
+            // Programs that write to port $3E take the value from here
+            self.ram[0] = MEMORY_CONTROL_AFTER_BIOS;
+        }
     }
 
     /// Check if BIOS is currently enabled.

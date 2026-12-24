@@ -114,6 +114,8 @@ pub struct N64Bus {
     /// Set to SI_DMA_DELAY_CYCLES when a DMA is initiated; decremented by
     /// `tick_si()` and fires `MI_INTR_SI` when it reaches zero.
     si_pending_cycles: u32,
+    /// CIC model (detected from the boot code in the ROM)
+    cic: u16,
     /// CIC seed (detected from ROM header, used for IPL3 register init)
     cic_seed: u8,
     /// IS-Viewer 64 debug console (cartridge domain 1, 0x13FF0000)
@@ -147,6 +149,7 @@ impl N64Bus {
             si_pending_cycles: 0,
             pending_cycles: 0,
             io_count: 0,
+            cic: 0,
             cic_seed: 0,
             isviewer: IsViewer::new(),
             ri: RdramInterface::new(RDRAM_SIZE),
@@ -283,19 +286,71 @@ impl N64Bus {
         let rom_data = cart.read_range(0, cart.size());
         let entry_point = crate::pif::Pif::extract_entry_point(&rom_data);
 
+        let (cic, cic_seed) = crate::pif::Pif::detect_cic(&rom_data);
+        self.cic = cic;
+        self.cic_seed = cic_seed;
+
+        log(LogCategory::Bus, LogLevel::Info, || {
+            format!(
+                "N64 Bus: entry point=0x{:08X}, CIC-{} seed=0x{:02X}",
+                entry_point, cic, cic_seed
+            )
+        });
+
+        self.isviewer.reset();
+        self.pi = PeripheralInterface::new();
+
+        // Store the entry point for CPU reset
+        self.cartridge = Some(cart);
+        self.entry_point = Some(entry_point);
+        self.prepare_boot();
+
+        log(LogCategory::Bus, LogLevel::Info, || {
+            "N64 Bus: Cartridge loaded successfully".to_string()
+        });
+        Ok(())
+    }
+
+    /// Switch the power off and on. The cartridge, its saved data and what is
+    /// plugged into the console stay.
+    pub fn power_on(&mut self) {
+        self.rdp.reset();
+        self.rdram.all_mut().fill(0);
+        self.pif.power_on();
+        if let Some(flash) = &mut self.flash {
+            flash.power();
+        }
+        self.pi_target = PiTarget::None;
+        self.rsp.reset();
+        self.vi = VideoInterface::new();
+        self.mi = MipsInterface::new();
+        self.ai = AudioInterface::new();
+        self.pi = PeripheralInterface::new();
+        self.si_dram_addr = 0;
+        self.si_pending_cycles = 0;
+        self.pending_cycles = 0;
+        self.io_count = 0;
+        self.isviewer.reset();
+        self.ri.power_on(RDRAM_SIZE);
+        self.prepare_boot();
+    }
+
+    /// What the PIF boot ROM leaves in memory for the cartridge's IPL3.
+    fn prepare_boot(&mut self) {
+        let Some(cartridge) = &self.cartridge else {
+            return;
+        };
+        let boot_code = cartridge.read_range(0, 0x1000);
+
         // Copy first 0x1000 bytes of ROM (header + IPL3) into SP DMEM
         // On real hardware, PIF copies this to DMEM before starting IPL3.
         // IPL3 boot code runs from DMEM[0x40..] and handles the ROM→RDRAM
         // copy via PI DMA, proper register init, and jump to entry point.
-        let dmem_size = 0x1000.min(rom_data.len());
-        for (i, &byte) in rom_data.iter().enumerate().take(dmem_size) {
+        for (i, &byte) in boot_code.iter().enumerate() {
             self.rsp.write_dmem(i as u32, byte);
         }
 
-        // Detect CIC type and set up PIF RAM with the seed
-        let (cic, cic_seed) = crate::pif::Pif::detect_cic(&rom_data);
-        self.cic_seed = cic_seed;
-        if cic == 6105 {
+        if self.cic == 6105 {
             // IPL2 runs from SP IMEM and leaves its code there; the CIC-6105
             // IPL3 includes these words in its checksum. Values as left by
             // real hardware (also used by ares/mupen64plus PIF HLE).
@@ -313,33 +368,7 @@ impl N64Bus {
                 self.rsp.write_imem_word(4 * i as u32, *w);
             }
         }
-        self.pif.setup_boot(cic_seed);
-
-        log(LogCategory::Bus, LogLevel::Info, || {
-            format!(
-                "N64 Bus: IPL3 boot setup complete, entry_point=0x{:08X}, CIC seed=0x{:02X}",
-                entry_point, cic_seed
-            )
-        });
-
-        log(LogCategory::Bus, LogLevel::Info, || {
-            format!(
-                "N64 Bus: IPL3 boot complete, entry point=0x{:016X}",
-                entry_point
-            )
-        });
-
-        self.isviewer.reset();
-        self.pi = PeripheralInterface::new();
-
-        // Store the entry point for CPU reset
-        self.cartridge = Some(cart);
-        self.entry_point = Some(entry_point);
-
-        log(LogCategory::Bus, LogLevel::Info, || {
-            "N64 Bus: Cartridge loaded successfully".to_string()
-        });
-        Ok(())
+        self.pif.setup_boot(self.cic_seed);
     }
 
     /// Fit blank save storage of the given type to the cartridge.
