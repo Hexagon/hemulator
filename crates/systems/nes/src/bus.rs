@@ -40,8 +40,9 @@ impl Bus for SimpleBus {
 pub struct NesBus {
     #[serde(with = "emu_core::serde_state::blob_inline")]
     pub ram: [u8; 0x800],
-    #[serde(with = "emu_core::serde_state::blob_inline")]
-    pub wram: [u8; 0x2000],
+    /// The RAM of the cartridge, in banks of 8 KB
+    #[serde(with = "emu_core::serde_state::blob")]
+    pub wram: Vec<u8>,
     pub ppu: Ppu,
     pub apu: RefCell<APU>,
     /// Saved separately: it is wired to the PPU and holds the cartridge ROM.
@@ -102,7 +103,7 @@ impl NesBus {
     pub fn new(ppu: Ppu) -> Self {
         Self {
             ram: [0; 0x800],
-            wram: [0; 0x2000],
+            wram: vec![0; 0x2000],
             ppu,
             apu: RefCell::new(APU::new()),
             apu_cycles_done: Cell::new(0),
@@ -131,9 +132,10 @@ impl NesBus {
     pub fn install_cart(&mut self, cart: Cartridge) -> Result<(), u16> {
         // A battery means RAM also on boards that usually have none, such as
         // MMC4 and NROM (Family BASIC).
-        let has_battery = cart.has_battery;
+        let (has_battery, ram_size) = (cart.has_battery, cart.ram_size);
         let mapper = Mapper::from_cart(cart, &mut self.ppu)?;
         self.has_wram = has_battery || mapper.has_wram();
+        self.wram = vec![0; ram_size];
         self.connect_mapper(mapper);
         Ok(())
     }
@@ -184,6 +186,9 @@ impl NesBus {
         state.ppu.set_timing(self.ppu.timing());
         let timing = self.apu.borrow().timing();
         state.apu.borrow_mut().set_timing(timing);
+        if state.wram.len() != self.wram.len() {
+            return Err("the state has another amount of cartridge RAM");
+        }
         state.ppu.check_restore(&self.ppu, chr_ram.as_deref())?;
         if !mapper.adopt_rom(&mut current.borrow_mut()) {
             return Err("the state is from a different kind of cartridge");
@@ -236,6 +241,11 @@ impl NesBus {
             let cycles = self.cpu_cycles.get();
             m.borrow_mut().write_prg(addr, val, &mut self.ppu, cycles);
         }
+    }
+
+    /// Where an address from $6000 to $7FFF is in the RAM of the cartridge
+    fn wram_index(&self, bank: u8, addr: u16) -> usize {
+        (bank as usize * 0x2000 + addr as usize % 0x2000) % self.wram.len()
     }
 
     /// Sound of the console and the cartridge
@@ -476,7 +486,12 @@ impl Bus for NesBus {
                 // PPU registers mirrored every 8
                 let reg = 0x2000 + (addr - 0x2000) % 8;
                 // Forward reads to the PPU; `read_register` handles buffering/side effects.
-                self.ppu.read_register(reg)
+                let value = self.ppu.read_register(reg);
+                // A read of the pattern memory can switch banks of MMC2/MMC4
+                if reg == 0x2007 {
+                    self.chr_update_pending.set(true);
+                }
+                value
             }
             0x4000..=0x4017 => {
                 // 0x4016: controller 1, 0x4017: controller 2, 0x4015: APU status
@@ -543,9 +558,9 @@ impl Bus for NesBus {
                 // This is critical for games like Battletoads that rely on open bus behavior
                 // Reference: https://www.nesdev.org/wiki/Open_bus_behavior
                 let mapped = self.mapper.as_ref().map(|m| m.borrow().low(addr));
-                match mapped.unwrap_or(Low::Ram) {
+                match mapped.unwrap_or(Low::Ram(0)) {
                     Low::Rom(value) => value,
-                    Low::Ram if self.has_wram => self.wram[(addr - 0x6000) as usize],
+                    Low::Ram(bank) if self.has_wram => self.wram[self.wram_index(bank, addr)],
                     // Open bus: return last value read from data bus
                     _ => self.open_bus.get(),
                 }
@@ -629,16 +644,17 @@ impl Bus for NesBus {
             0x6000..=0x7FFF => {
                 self.write_mapper(addr, val);
                 let mapped = self.mapper.as_ref().map(|m| m.borrow().low(addr));
-                // Only write to WRAM if the cartridge has WRAM
-                if !matches!(mapped, None | Some(Low::Ram)) {
+                let bank = match mapped {
+                    None => 0,
+                    Some(Low::Ram(bank)) => bank,
                     // Something else is in its place
-                } else if self.has_wram {
-                    let off = (addr - 0x6000) as usize;
-                    self.wram[off] = val;
-                } else if cfg!(test) {
-                    // Test-ROM harness: capture blargg-style $6000 status output
-                    // even on boards without WRAM (reads still return open bus).
-                    self.wram[(addr - 0x6000) as usize] = val;
+                    Some(_) => return,
+                };
+                // The test ROM harness captures the status that ROMs write there
+                // even on boards without RAM (reads still return open bus).
+                if self.has_wram || cfg!(test) {
+                    let index = self.wram_index(bank, addr);
+                    self.wram[index] = val;
                 }
                 // Otherwise ignore the write (no WRAM present)
             }

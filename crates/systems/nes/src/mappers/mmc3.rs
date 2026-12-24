@@ -105,11 +105,15 @@ impl Mmc3 {
             _ => Wiring::Usual,
         };
 
+        let no_chr_rom = cart.chr_rom.is_empty();
+        let chr_ram_size = cart.chr_ram_size.unwrap_or(0x2000);
+
         let mut m = Self {
             prg_rom: cart.prg_rom,
             chr_rom: cart.chr_rom,
             bank_select: 0,
-            bank_regs: [0; 8],
+            // The chip starts with anything here. This shows all of 8 KB.
+            bank_regs: [0, 2, 4, 5, 6, 7, 0, 1],
             prg_banks: [0; 4],
             chr_banks: [0; 8],
             prg_mode: false,
@@ -128,8 +132,8 @@ impl Mmc3 {
             wiring,
             chr_ram: vec![
                 0;
-                if wiring == Wiring::RomAndRam {
-                    0x2000
+                if wiring == Wiring::RomAndRam || no_chr_rom {
+                    chr_ram_size
                 } else {
                     0
                 }
@@ -193,7 +197,7 @@ impl Mmc3 {
             })));
             self.chr_banks = self.chr_banks.map(|bank| bank & 0x7F);
         }
-        if self.wiring != Wiring::RomAndRam {
+        if self.wiring != Wiring::RomAndRam && !self.chr_rom.is_empty() {
             let chr_count = self.chr_bank_count();
             self.chr_banks = self.chr_banks.map(|bank| bank % chr_count);
         }
@@ -204,7 +208,9 @@ impl Mmc3 {
     /// The bank of the pattern RAM that a window shows
     fn chr_ram_bank(&self, window: usize) -> Option<usize> {
         let bank = self.chr_banks[window];
-        (self.wiring == Wiring::RomAndRam && bank & RAM_BANK != 0).then_some(bank & 7)
+        let is_ram =
+            self.chr_rom.is_empty() || self.wiring == Wiring::RomAndRam && bank & RAM_BANK != 0;
+        is_ram.then_some(bank % (self.chr_ram.len() / 0x400).max(1))
     }
 
     /// Copy what the game wrote to the pattern RAM of TQROM back from the PPU
@@ -219,11 +225,6 @@ impl Mmc3 {
     pub(super) fn update_chr_mapping(&self, ppu: &mut Ppu) {
         if ppu.chr.len() < 0x2000 {
             ppu.chr.resize(0x2000, 0);
-        }
-
-        // For CHR RAM carts, skip copying (PPU owns RAM). For CHR ROM, copy selected banks into 0x0000-0x1FFF view.
-        if self.chr_rom.is_empty() {
-            return;
         }
 
         for (window, shown) in ppu

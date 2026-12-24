@@ -16,7 +16,7 @@ If a game does not run as it should, please [report it](https://github.com/Hexag
 
 | System | Status | What Works | What's Missing | Recommended For |
 |--------|--------|------------|----------------|-----------------|
-| **NES** | ✅ Fully Working | Cycle-accurate CPU/PPU/APU, 53 mappers, 84/92 accuracy test ROMs | A few PPU/DMA edge cases | Playing NES games |
+| **NES** | ✅ Fully Working | Cycle-accurate CPU/PPU/APU, 54 mappers, 84/92 accuracy test ROMs | A few PPU/DMA edge cases | Playing NES games |
 | **Atari 2600** | ✅ Fully Working | Cycle-accurate CPU, TIA and RIOT, nearly all cartridge types incl. Pitfall II, Supercharger and ARM-based homebrew (DPC+, CDF), joysticks, paddles, keypads, driving controller, light gun, trackball, NTSC/PAL, save states | A few rare boards and controllers | Playing Atari 2600 games |
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47), all common cartridge types, analog sticks, keypads, 4 players, save states; no BIOS needed | Trackball | Playing Atari 5200 games |
 | **Atari 7800** | 🚧 In Development | 6502C, MARIA with all graphics modes, TIA and POKEY sound, common cartridge types, two-button joysticks, NTSC and PAL, save states; no BIOS needed | Not yet checked with games; High Score Cart, light gun and other controllers, boards of recent homebrew | Trying Atari 7800 games |
@@ -65,14 +65,14 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 <a id="nes-nintendo-entertainment-system"></a>
 
 **Status**: ✅ Fully Working  
-**Coverage**: most NES games (53 mappers); 84 of 92 text-reporting test ROMs from nes-test-roms pass
+**Coverage**: most NES games (54 mappers); 84 of 92 text-reporting test ROMs from nes-test-roms pass
 
 The emulator supports these cartridge boards:
 
 | Mapper | Board |
 |--------|-------|
 | 0 | NROM, Family BASIC |
-| 1 | MMC1 (SxROM) |
+| 1, 155 | MMC1 (SxROM) |
 | 2, 94, 180 | UxROM and its variants |
 | 3, 185 | CNROM, also with copy protection |
 | 4, 118, 119 | MMC3 (TxROM, TxSROM, TQROM) |

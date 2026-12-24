@@ -7,6 +7,7 @@ use emu_core::apu::TimingMode;
 struct Machine {
     board: Board,
     ppu: Ppu,
+    instruction: u64,
 }
 
 fn cart(mapper: u16, submapper: u8, prg_kb: usize, chr_kb: usize) -> Cartridge {
@@ -26,15 +27,25 @@ fn cart(mapper: u16, submapper: u8, prg_kb: usize, chr_kb: usize) -> Cartridge {
 
 impl Machine {
     fn new(mapper: u16, submapper: u8, prg_kb: usize, chr_kb: usize) -> Self {
+        Self::with(cart(mapper, submapper, prg_kb, chr_kb))
+    }
+
+    fn with(cart: Cartridge) -> Self {
         let mut ppu = Ppu::new(vec![], Mirroring::Vertical, TimingMode::Ntsc);
-        let board = Board::new(cart(mapper, submapper, prg_kb, chr_kb), &mut ppu)
-            .unwrap_or_else(|_| panic!("mapper {mapper} is not a board"));
-        Self { board, ppu }
+        let board = Board::new(cart, &mut ppu)
+            .unwrap_or_else(|cart| panic!("mapper {} is not a board", cart.mapper));
+        Self {
+            board,
+            ppu,
+            instruction: 0,
+        }
     }
 
     fn write(&mut self, writes: &[(u16, u8)]) {
         for &(address, value) in writes {
-            self.board.write(address, value, &mut self.ppu);
+            self.instruction += 1;
+            self.board
+                .write(address, value, self.instruction, &mut self.ppu);
         }
     }
 
@@ -148,7 +159,7 @@ fn pattern_ram_has_banks() {
     for (mapper, bank_1) in [(13, 1), (30, 0x20)] {
         let mut machine = Machine::new(mapper, 0, 32, 0);
         machine.ppu.clear_first_frame_lock();
-        machine.board.write(0x8000, 0, &mut machine.ppu);
+        machine.write(&[(0x8000, 0)]);
         let store = |machine: &mut Machine, value| {
             machine.ppu.write_register(0x2006, 0x10);
             machine.ppu.write_register(0x2006, 0x00);
@@ -224,7 +235,11 @@ fn fme7_selects_banks_and_what_is_below_the_program() {
     assert_eq!(machine.prg(), [3, 4, 5, 31]);
     assert_eq!(machine.chr(), std::array::from_fn(|i| 0x40 + i as u8));
     assert_eq!(machine.ppu.get_mirroring(), Mirroring::SingleScreenUpper);
-    for (value, low) in [(0x07, Low::Rom(7)), (0x47, Low::Nothing), (0xC0, Low::Ram)] {
+    for (value, low) in [
+        (0x07, Low::Rom(7)),
+        (0x47, Low::Nothing),
+        (0xC0, Low::Ram(0)),
+    ] {
         machine.write(&[(0x8000, 8), (0xA000, value)]);
         assert_eq!(machine.board.low(0x6000), low);
     }
@@ -338,4 +353,137 @@ fn unknown_board_is_an_error() {
     let mut ppu = Ppu::new(vec![], Mirroring::Vertical, TimingMode::Ntsc);
     let result = Mapper::from_cart(cart(1000, 0, 32, 8), &mut ppu);
     assert_eq!(result.err(), Some(1000));
+}
+
+/// Send a value to a register of MMC1
+fn mmc1(machine: &mut Machine, register: u16, value: u8) {
+    for bit in 0..5 {
+        machine.write(&[(register, value >> bit & 1)]);
+    }
+}
+
+#[test]
+fn mmc1_has_four_ways_to_bank_the_program() {
+    let mut machine = Machine::new(1, 0, 128, 128);
+    assert_eq!(machine.prg(), [0, 1, 14, 15]);
+    mmc1(&mut machine, 0xE000, 3);
+    for (mode, prg) in [
+        (0, [4, 5, 6, 7]),
+        (1, [4, 5, 6, 7]),
+        (2, [0, 1, 6, 7]),
+        (3, [6, 7, 14, 15]),
+    ] {
+        mmc1(&mut machine, 0x8000, mode << 2);
+        assert_eq!(machine.prg(), prg, "mode {mode}");
+    }
+    // The bank wraps at the end of the program
+    let mut small = Machine::new(1, 0, 64, 8);
+    mmc1(&mut small, 0xE000, 5);
+    assert_eq!(small.prg(), [2, 3, 6, 7]);
+}
+
+#[test]
+fn mmc1_banks_patterns_by_4_or_8_kb() {
+    let mut machine = Machine::new(1, 0, 128, 128);
+    mmc1(&mut machine, 0xA000, 5);
+    mmc1(&mut machine, 0xC000, 9);
+    assert_eq!(machine.chr(), chr_8k(2));
+    mmc1(&mut machine, 0x8000, 0x1C);
+    assert_eq!(machine.chr(), [20, 21, 22, 23, 36, 37, 38, 39]);
+}
+
+#[test]
+fn mmc1_connects_the_nametables() {
+    let mut machine = Machine::new(1, 0, 128, 128);
+    for (value, mirroring) in [
+        (0, Mirroring::SingleScreenLower),
+        (1, Mirroring::SingleScreenUpper),
+        (2, Mirroring::Vertical),
+        (3, Mirroring::Horizontal),
+    ] {
+        mmc1(&mut machine, 0x8000, 0x0C | value);
+        assert_eq!(machine.ppu.get_mirroring(), mirroring);
+    }
+}
+
+#[test]
+fn mmc1_forgets_the_bits_on_a_reset_and_ignores_double_writes() {
+    let mut machine = Machine::new(1, 0, 128, 128);
+    mmc1(&mut machine, 0x8000, 0);
+    machine.write(&[(0xE000, 1), (0xE000, 1), (0xE000, 0x80)]);
+    // The reset also fixes the last bank again
+    assert_eq!(machine.prg(), [0, 1, 14, 15]);
+    mmc1(&mut machine, 0xE000, 2);
+    assert_eq!(machine.prg(), [4, 5, 14, 15]);
+    // INC writes the old value and then the new one, and the chip sees the first
+    for bit in [1, 1, 0, 0, 0] {
+        machine.write(&[(0xE000, bit)]);
+        let instruction = machine.instruction;
+        let ppu = &mut machine.ppu;
+        machine.board.write(0xE000, 0x80, instruction, ppu);
+    }
+    assert_eq!(machine.prg(), [6, 7, 14, 15]);
+}
+
+#[test]
+fn mmc1_reaches_all_of_a_large_program() {
+    let mut machine = Machine::new(1, 0, 512, 0);
+    mmc1(&mut machine, 0xE000, 2);
+    assert_eq!(machine.prg(), [4, 5, 30, 31]);
+    mmc1(&mut machine, 0xA000, 0x10);
+    assert_eq!(machine.prg(), [36, 37, 62, 63]);
+    // SEROM has only 32 KB, which the chip is not connected to
+    let mut machine = Machine::new(1, 5, 32, 32);
+    mmc1(&mut machine, 0xE000, 1);
+    assert_eq!(machine.prg(), [0, 1, 2, 3]);
+}
+
+#[test]
+fn mmc1_selects_and_turns_off_ram() {
+    let machine = |mapper, ram_kb: usize, chr_kb| {
+        let mut cart = cart(mapper, 0, 128, chr_kb);
+        cart.ram_size = ram_kb * 0x400;
+        Machine::with(cart)
+    };
+    for (ram_kb, chr, bank) in [(8, 0x0C, 0), (16, 0x08, 1), (32, 0x0C, 3)] {
+        let mut machine = machine(1, ram_kb, 0);
+        mmc1(&mut machine, 0xA000, chr);
+        assert_eq!(machine.board.low(0x6000), Low::Ram(bank), "{ram_kb} KB");
+        mmc1(&mut machine, 0xE000, 0x10);
+        assert_eq!(machine.board.low(0x6000), Low::Nothing);
+    }
+    // The first version of the chip has no such bit
+    let mut first = machine(155, 8, 128);
+    mmc1(&mut first, 0xE000, 0x10);
+    assert_eq!(first.board.low(0x6000), Low::Ram(0));
+    // SNROM has another one in the pattern bank, and boards with ROM do not
+    for (chr_kb, low) in [(0, Low::Nothing), (128, Low::Ram(0))] {
+        let mut machine = machine(1, 8, chr_kb);
+        mmc1(&mut machine, 0xA000, 0x10);
+        assert_eq!(machine.board.low(0x6000), low);
+    }
+}
+
+#[test]
+fn mmc2_and_mmc4_choose_patterns_by_the_tiles_that_are_read() {
+    for (mapper, prg) in [(9, [3, 13, 14, 15]), (10, [6, 7, 14, 15])] {
+        let mut machine = Machine::new(mapper, 0, 128, 128);
+        machine.write(&[(0xA000, 3), (0xB000, 1), (0xC000, 2), (0xD000, 3)]);
+        machine.write(&[(0xE000, 4), (0xF000, 1)]);
+        assert_eq!(machine.prg(), prg);
+        assert_eq!(machine.ppu.get_mirroring(), Mirroring::Horizontal);
+        let mut banks_after = |address| {
+            machine.board.chr_read(address);
+            machine.board.update_chr(&mut machine.ppu);
+            [machine.ppu.chr[0] / 4, machine.ppu.chr[0x1000] / 4]
+        };
+        assert_eq!(banks_after(0x0000), [2, 4]);
+        assert_eq!(banks_after(0x0FD8), [1, 4]);
+        // MMC2 looks at one line of the tile in the left half
+        let other_line = if mapper == 9 { 1 } else { 2 };
+        assert_eq!(banks_after(0x0FEB), [other_line, 4]);
+        assert_eq!(banks_after(0x0FE8), [2, 4]);
+        assert_eq!(banks_after(0x1FDB), [2, 3]);
+        assert_eq!(banks_after(0x1FEF), [2, 4]);
+    }
 }
