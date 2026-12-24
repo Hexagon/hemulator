@@ -3578,7 +3578,8 @@ fn main() {
             let has_required_mount = mount_points
                 .iter()
                 .any(|mp| mp.required && sys.is_mounted(&mp.id));
-            egui_app.menu_bar.rom_loaded = has_required_mount;
+            // An MSX has a game without needing any
+            egui_app.menu_bar.rom_loaded = has_required_mount || rom_hash.is_some();
             let slots_of = rom_hash.as_ref().filter(|_| sys.supports_save_states());
             if slots_of != egui_app.menu_bar.save_slots_of.as_ref() {
                 egui_app.menu_bar.save_slots_of = slots_of.cloned();
