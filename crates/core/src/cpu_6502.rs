@@ -56,6 +56,15 @@ pub trait Memory6502 {
         false
     }
 
+    /// Whether there was an edge at the SO pin since the last call, which sets
+    /// the V flag. BVC and BVS ask in their second cycle, as programs wait
+    /// for the edge with them. After other instructions the system sets the flag,
+    /// unless [`writes_overflow`] says that the edge was lost. Defaults to
+    /// never.
+    fn take_overflow_edge(&self) -> bool {
+        false
+    }
+
     /// Side-effect-free read used for instruction pre-decoding (cycle
     /// penalty computation). Defaults to `read`.
     fn peek(&self, addr: u16) -> u8 {
@@ -1415,6 +1424,9 @@ impl<M: Memory6502> Cpu6502<M> {
             0x90 | 0xB0 | 0x70 | 0x50 | 0x10 | 0x30 | 0xD0 | 0xF0 => {
                 // Branches: BCC(0x90), BCS(0xB0), BMI(0x30), BPL(0x10), BVC(0x50), BVS(0x70), BNE(0xD0), BEQ(0xF0)
                 let offset = self.fetch_u8() as i8;
+                if matches!(op, 0x50 | 0x70) && self.memory.take_overflow_edge() {
+                    self.status |= 0x40;
+                }
                 let cond = match op {
                     0x90 => (self.status & 0x01) == 0, // BCC
                     0xB0 => (self.status & 0x01) != 0, // BCS
@@ -2797,6 +2809,19 @@ const fn is_single_byte_opcode(op: u8) -> bool {
     matches!(op, 0x00 | 0x40 | 0x60) || matches!(op & 0x1F, 0x12) || {
         let lo = op & 0x0F;
         lo == 0x8 || (lo == 0xA) || (lo == 0x2 && op < 0x80)
+    }
+}
+
+/// Opcodes that write the V flag. They overwrite what an edge at the SO pin
+/// during the instruction has set.
+#[inline]
+pub fn writes_overflow(op: u8) -> bool {
+    match op {
+        // BIT, PLP, RTI, CLV
+        0x24 | 0x2C | 0x28 | 0x40 | 0xB8 => true,
+        // ADC, RRA, SBC and ISC in all addressing modes, and ARR
+        0x68 | 0x6A | 0xE8 | 0xEA => false,
+        _ => matches!(op & 0xE3, 0x61 | 0x63 | 0xE1 | 0xE3),
     }
 }
 
@@ -4248,5 +4273,23 @@ mod tests {
         cpu.status = 0x28;
         cpu.step();
         assert_eq!(cpu.a, 0x12);
+    }
+
+    #[test]
+    fn opcodes_that_write_the_overflow_flag() {
+        // Found by running every opcode with V clear and with V set
+        for op in 0..=0xFFu8 {
+            let results = [0x00, 0x40].map(|flag| {
+                let mut memory = ArrayMemory::new();
+                memory.load_program(0x0200, &[op, 0x10, 0x03]);
+                let mut cpu = Cpu6502::new(memory);
+                cpu.pc = 0x0200;
+                cpu.sp = 0xF0;
+                cpu.status = 0x20 | flag;
+                cpu.step();
+                cpu.status & 0x40
+            });
+            assert_eq!(writes_overflow(op), results[0] == results[1], "{op:02X}");
+        }
     }
 }

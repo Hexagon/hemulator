@@ -155,7 +155,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## Commodore 64
 
 ### Medium
-- [ ] **Few commercial games tested**: Besides the VICE project's test programs, only Street Fighter (tape with a turbo loader, loads each opponent from the tape) has been played. Games on disk with copy protection or fast loaders, and on cartridge, are untested. — `crates/systems/c64/src`
+- [ ] **Few commercial games tested**: Besides the VICE project's test programs, only Street Fighter (tape with a turbo loader, loads each opponent from the tape) has been played. Fast loaders on disk are covered by about thirty demos, but games with copy protection, and games on cartridge, are untested. — `crates/systems/c64/src`
 - [ ] **Mouse and paddles**: The SID reads its two potentiometers, but nothing sets them. — `crates/systems/c64/src/hardware.rs`
 - [ ] **More cartridge types**: Super Snapshot 5, GMOD2, Comal 80, Westermann, Rex, Final Cartridge I, KCS Power, Mach 5, MMC Replay and the clock port are missing. — `crates/systems/c64/src/cartridge/mod.rs`
 
