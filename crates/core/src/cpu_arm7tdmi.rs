@@ -154,10 +154,11 @@ pub trait MemoryArm7 {
     /// Read a byte from memory
     fn read_byte(&self, addr: u32) -> u8;
 
-    /// Read a halfword (16-bit) from memory (must be 2-byte aligned)
+    /// Read a halfword (16-bit) from memory. The lowest bit of the address is
+    /// what the program gave; most memory ignores it.
     fn read_halfword(&self, addr: u32) -> u16;
 
-    /// Read a word (32-bit) from memory (must be 4-byte aligned)
+    /// Read a word (32-bit) from memory, like a halfword with two lowest bits
     fn read_word(&self, addr: u32) -> u32;
 
     /// Read an instruction in Thumb state
@@ -1092,19 +1093,19 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     /// with the addressed byte lowest
     #[inline]
     fn load_word_rotated(&mut self, addr: u32) -> u32 {
-        self.load_word(addr & !3).rotate_right((addr & 3) * 8)
+        self.load_word(addr).rotate_right((addr & 3) * 8)
     }
 
     /// Load a halfword like [`Self::load_word_rotated`]
     #[inline]
     fn load_halfword_rotated(&mut self, addr: u32) -> u32 {
-        u32::from(self.load_halfword(addr & !1)).rotate_right((addr & 1) * 8)
+        u32::from(self.load_halfword(addr)).rotate_right((addr & 1) * 8)
     }
 
     /// Load a signed halfword. An odd address gives the signed byte there.
     #[inline]
     fn load_signed_halfword(&mut self, addr: u32) -> u32 {
-        let value = self.load_halfword(addr & !1) as i16;
+        let value = self.load_halfword(addr) as i16;
         (i32::from(value) >> ((addr & 1) * 8)) as u32
     }
 
@@ -1630,7 +1631,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             if byte_transfer {
                 self.store_byte(addr, val as u8);
             } else {
-                self.store_word(addr & !3, val);
+                self.store_word(addr, val);
             }
             if !pre_index || write_back {
                 self.write_back(rn, written_back);
@@ -1702,7 +1703,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         } else {
             // STRH
             let val = self.register_late(rd);
-            self.store_halfword(addr & !1, val as u16);
+            self.store_halfword(addr, val as u16);
             if !pre_index || write_back {
                 self.write_back(rn, written_back);
             }
@@ -1771,7 +1772,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
                 continue;
             }
             if is_load {
-                let val = self.load_word(addr & !3);
+                let val = self.load_word(addr);
                 if i == 15 {
                     self.set_pc(val);
                 } else {
@@ -1784,7 +1785,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
                 } else {
                     self.register_late(i)
                 };
-                self.store_word(addr & !3, val);
+                self.store_word(addr, val);
             }
             first = false;
             addr = addr.wrapping_add(4);
@@ -1824,7 +1825,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             self.gpr[rd] = old;
         } else {
             let old = self.load_word_rotated(addr);
-            self.store_word(addr & !3, self.register_late(rm));
+            self.store_word(addr, self.register_late(rm));
             self.gpr[rd] = old;
         }
 
@@ -2332,7 +2333,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             match (byte_or_sign, instr & (1 << 11) != 0) {
                 (0, false) => {
                     // STRH
-                    self.store_halfword(addr & !1, self.gpr[rd] as u16);
+                    self.store_halfword(addr, self.gpr[rd] as u16);
                 }
                 (0, true) => {
                     // LDRH
@@ -2356,7 +2357,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             match op {
                 0b00 => {
                     // STR
-                    self.store_word(addr & !3, self.gpr[rd]);
+                    self.store_word(addr, self.gpr[rd]);
                 }
                 0b01 => {
                     // STRB
@@ -2402,7 +2403,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             if byte {
                 self.store_byte(addr, self.gpr[rd] as u8);
             } else {
-                self.store_word(addr & !3, self.gpr[rd]);
+                self.store_word(addr, self.gpr[rd]);
             }
         }
     }
@@ -2420,7 +2421,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             self.gpr[rd] = self.load_halfword_rotated(addr);
             self.cycles += 1; // Internal
         } else {
-            self.store_halfword(addr & !1, self.gpr[rd] as u16);
+            self.store_halfword(addr, self.gpr[rd] as u16);
         }
     }
 
@@ -2436,7 +2437,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             self.gpr[rd] = self.load_word_rotated(addr);
             self.cycles += 1; // Internal
         } else {
-            self.store_word(addr & !3, self.gpr[rd]);
+            self.store_word(addr, self.gpr[rd]);
         }
     }
 
@@ -2523,7 +2524,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     /// Load the registers in `list` from `addr` on
     fn thumb_load_list(&mut self, mut addr: u32, list: u32) {
         for register in (0..16).filter(|register| list & (1 << register) != 0) {
-            let value = self.load_word(addr & !3);
+            let value = self.load_word(addr);
             if register == 15 {
                 // Stays in Thumb state, unlike on later processors
                 self.set_pc(value & !1);
@@ -2539,7 +2540,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     fn thumb_store_list(&mut self, mut addr: u32, list: u32) {
         for register in (0..16).filter(|register| list & (1 << register) != 0) {
             let value = self.register_late(register);
-            self.store_word(addr & !3, value);
+            self.store_word(addr, value);
             addr = addr.wrapping_add(4);
         }
     }
@@ -2630,12 +2631,12 @@ mod tests {
         }
 
         fn read_halfword(&self, addr: u32) -> u16 {
-            let a = (addr as usize) % self.data.len();
+            let a = ((addr & !1) as usize) % self.data.len();
             u16::from_le_bytes([self.data[a], self.data[a + 1]])
         }
 
         fn read_word(&self, addr: u32) -> u32 {
-            let a = (addr as usize) % self.data.len();
+            let a = ((addr & !3) as usize) % self.data.len();
             u32::from_le_bytes([
                 self.data[a],
                 self.data[a + 1],
@@ -2650,14 +2651,14 @@ mod tests {
         }
 
         fn write_halfword(&mut self, addr: u32, val: u16) {
-            let a = (addr as usize) % self.data.len();
+            let a = ((addr & !1) as usize) % self.data.len();
             let bytes = val.to_le_bytes();
             self.data[a] = bytes[0];
             self.data[a + 1] = bytes[1];
         }
 
         fn write_word(&mut self, addr: u32, val: u32) {
-            let a = (addr as usize) % self.data.len();
+            let a = ((addr & !3) as usize) % self.data.len();
             let bytes = val.to_le_bytes();
             self.data[a] = bytes[0];
             self.data[a + 1] = bytes[1];
