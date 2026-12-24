@@ -50,6 +50,21 @@
 - [ ] **Affine ref point writes via DMA**: Verify HBlank DMA correctly updates PPU affine reference points for Mode 7 games (F-Zero, Mario Kart)
 - [ ] **Medal of Honor white screen**: HBlank polling loop — verify HBlank timing fix resolves the issue
 
+## Nintendo DS
+
+### High
+- [ ] **3D engine**: geometry commands, polygons, textures. Most games draw part of their picture in 3D (Mario in New Super Mario Bros., all of Mario Kart DS). — `crates/systems/nds/src/gpu.rs`
+- [ ] **Touch screen and SPI**: the touch screen, firmware (user settings) and power management on the ARM7's SPI bus. — `crates/systems/nds/src/io.rs`
+
+### Medium
+- [ ] **Sound**: 16 channels and capture, on the ARM7. — `crates/systems/nds/src/lib.rs`
+- [ ] **Windows, blending, mosaic** in the 2D engines. — `crates/systems/nds/src/gpu.rs`
+- [ ] **RTC**: the clock on the ARM7 (Pokémon). — `crates/systems/nds/src/arm7.rs`
+- [ ] **Save states and debugger**. — `crates/systems/nds/src/lib.rs`
+
+### Low
+- [ ] **Save chip kind**: without a save file it is guessed from the game's first write. — `crates/systems/nds/src/backup.rs`
+
 ## PS1
 
 ### Medium
