@@ -3347,21 +3347,22 @@ fn main() {
     let mut emulation_start_time = Instant::now(); // Time when emulation started
     let mut total_emulated_time = Duration::ZERO; // Total time emulated so far
     let mut last_frame = Instant::now();
+    let mut idle = frame_pacing::Idle::default();
+    idle.wake();
 
     // FPS tracking. The FPS shown is emulated frames per second (60 = full
     // speed for NTSC systems). When the host is slower than real time the
     // loop runs several emulated frames per presented frame, so the
     // presented rate would understate the emulation speed.
-    let mut display_frame_times: Vec<Duration> = Vec::with_capacity(60);
-    let mut current_fps = 60.0; // Emulated FPS
-    let mut last_presented = Instant::now();
+    let mut current_fps = 0.0; // Emulated FPS, 0 while nothing runs
     let mut fps_window_start = Instant::now();
     let mut fps_window_emulated: usize = 0;
     let mut fps_window_presented: usize = 0;
 
     // GUI update throttling
     let mut frame_counter: u64 = 0;
-    const GUI_UPDATE_INTERVAL: u64 = 15; // Update GUI every 15th frame
+    let mut system_ran = false; // In the last iteration
+    const GUI_UPDATE_INTERVAL: u64 = 8; // Update GUI every 8th frame
 
     // Track when emulation becomes active to reset timing
     let mut was_emulation_active = false;
@@ -3476,10 +3477,10 @@ fn main() {
             frame_counter = frame_counter.wrapping_add(1);
         }
         // Update GUI more frequently when paused or no ROM loaded
-        let should_update_gui = if rom_loaded && settings.emulation_speed > 0.0 {
+        let should_update_gui = if system_ran {
             frame_counter.is_multiple_of(GUI_UPDATE_INTERVAL)
         } else {
-            true // Always update when paused or no ROM
+            true // The window is drawn seldom when nothing runs
         };
         // Handle SDL2 events and update egui input
         if !egui_backend.handle_events() {
@@ -4243,6 +4244,13 @@ fn main() {
 
         // Render egui UI
         egui_app.screen.square_pixels = settings.square_pixels;
+        // Without menus there is only the picture, unless there is none or it has
+        // stopped for something that the user must see
+        egui_app.picture_only = egui_backend.is_fullscreen()
+            && !settings.fullscreen_with_gui
+            && rom_loaded
+            && sys.has_required_mounts()
+            && !runtime_state.stopped;
         egui_app.ui(egui_backend.egui_ctx(), settings.scaling_mode);
 
         // Input configuration dialog (edits the active input config)
@@ -4702,6 +4710,16 @@ fn main() {
             }
         }
 
+        for file in egui_backend.take_dropped_files() {
+            for line in flush_disk_images(&mut sys, &runtime_state, None) {
+                egui_app.tab_manager.add_log(line);
+            }
+            if hemu_project::is_project(&file) {
+                project_to_open = Some(file);
+            } else {
+                game_to_open = Some(file);
+            }
+        }
         if let Some(path) = game_to_open {
             let request = loader::Request {
                 path: &path,
@@ -5348,6 +5366,9 @@ fn main() {
             .screen
             .set_filter(runtime_state.display_filter(&settings));
 
+        // When the next frame of the system is due, if it runs
+        let mut next_frame_due = None;
+
         // Step emulation frame if ROM is loaded, all required mounts are satisfied, and not paused
         if rom_loaded
             && sys.has_required_mounts()
@@ -5466,6 +5487,9 @@ fn main() {
                 total_emulated_time,
                 Duration::from_secs_f64(desired_emulated_time_secs),
             );
+            let next_frame = (total_emulated_time + target_frame_duration).as_secs_f64();
+            next_frame_due =
+                Some(emulation_start_time + Duration::from_secs_f64(next_frame / emulation_speed));
 
             // Handle keyboard input for emulator
             // We check if egui wants input (e.g., text field focused) and only skip controller updates then.
@@ -5593,38 +5617,17 @@ fn main() {
             egui_app.status_bar.set_error(problem);
         }
 
-        // Presented-frame rate, measured over the full loop iteration
-        // (including the pacing sleep). Used as the FPS while no emulation runs.
         let frame_dt = last_frame.elapsed();
-        display_frame_times.push(last_presented.elapsed());
-        last_presented = Instant::now();
         fps_window_presented += 1;
-        if display_frame_times.len() > 60 {
-            display_frame_times.remove(0);
-        }
-        let display_fps = {
-            let total_time: Duration = display_frame_times.iter().sum();
-            let avg = total_time.as_secs_f64() / display_frame_times.len() as f64;
-            if avg > 0.0 {
-                (1.0 / avg) as f32
-            } else {
-                0.0
-            }
-        };
         // Emulated FPS, averaged over windows of half a second.
         let window = fps_window_start.elapsed();
         if window >= Duration::from_millis(500) {
             let secs = window.as_secs_f64();
-            let emulated_fps = (fps_window_emulated as f64 / secs) as f32;
-            current_fps = if fps_window_emulated > 0 {
-                emulated_fps
-            } else {
-                display_fps
-            };
+            current_fps = (fps_window_emulated as f64 / secs) as f32;
             if cli_args.benchmark && fps_window_emulated > 0 {
                 eprintln!(
                     "emulated {:.1} fps, presented {:.1} fps",
-                    emulated_fps,
+                    current_fps,
                     fps_window_presented as f64 / secs
                 );
             }
@@ -5633,14 +5636,19 @@ fn main() {
             fps_window_presented = 0;
         }
 
+        system_ran = next_frame_due.is_some();
+
         // Frame timing - skip sleep in benchmark mode
         if !cli_args.benchmark {
-            // Target 120 FPS for display refresh (allows quicker catch-up)
-            let target_display_time = Duration::from_secs_f64(1.0 / 120.0);
-
-            // Sleep to maintain consistent display frame rate
-            if frame_dt < target_display_time {
-                std::thread::sleep(target_display_time - frame_dt);
+            if let Some(due) = next_frame_due {
+                idle.wake();
+                let due_in = due.saturating_duration_since(Instant::now());
+                std::thread::sleep(frame_pacing::sleep_while_running(frame_dt, due_in));
+            } else {
+                let repaint_after = egui_backend.repaint_after();
+                if egui_backend.wait_for_event(idle.wait(frame_dt, repaint_after)) {
+                    idle.wake();
+                }
             }
         }
         last_frame = Instant::now();

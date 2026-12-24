@@ -8,7 +8,7 @@ use super::status_bar::StatusBarWidget;
 use super::tabs::TabManager;
 use crate::screen::Screen;
 use crate::settings::ScalingMode;
-use egui::{CentralPanel, Context, Panel};
+use egui::{CentralPanel, Context, Panel, Popup};
 use egui_dock::{DockArea, Style};
 
 /// Main egui application state
@@ -19,6 +19,9 @@ pub struct EguiApp {
     pub status_bar: StatusBarWidget,
     pub dock_layout: DockLayout,
     pub input_dialog: InputDialog,
+    /// Fullscreen without menus: they come when the pointer is at the top
+    pub picture_only: bool,
+    menu_called: bool,
 
     /// Picture of the emulated system
     pub screen: Screen,
@@ -33,6 +36,8 @@ impl EguiApp {
             status_bar: StatusBarWidget::new(),
             dock_layout: DockLayout::new(),
             input_dialog: InputDialog::default(),
+            picture_only: false,
+            menu_called: false,
             screen: Screen::default(),
         }
     }
@@ -77,25 +82,37 @@ impl EguiApp {
         style.visuals.widgets.active.fg_stroke.color = white_color;
         ctx.set_global_style(style);
 
+        if self.picture_only {
+            let pointer = ctx.pointer_latest_pos().map(|pointer| pointer.y);
+            let near = if self.menu_called { 40.0 } else { 2.0 };
+            self.menu_called =
+                pointer.is_some_and(|y| y < near) || self.menu_called && Popup::is_any_open(ctx);
+        }
+        let show_menu = !self.picture_only || self.menu_called;
+
         ctx.root_ui(|ui| {
             // Top menu bar
-            Panel::top("menu_bar")
-                .frame(egui::Frame::new().fill(panel_bg))
-                .show(ui, |ui| {
-                    self.menu_bar.ui(ui);
-                });
+            if show_menu {
+                Panel::top("menu_bar")
+                    .frame(egui::Frame::new().fill(panel_bg))
+                    .show(ui, |ui| {
+                        self.menu_bar.ui(ui);
+                    });
+            }
 
             // Bottom status bar
             // Update status bar with current FPS from property pane
             self.status_bar.set_fps(self.property_pane.fps);
-            Panel::bottom("status_bar")
-                .frame(egui::Frame::new().fill(dock_fill_color))
-                .show(ui, |ui| {
-                    self.status_bar.ui(ui);
-                });
+            if !self.picture_only {
+                Panel::bottom("status_bar")
+                    .frame(egui::Frame::new().fill(dock_fill_color))
+                    .show(ui, |ui| {
+                        self.status_bar.ui(ui);
+                    });
+            }
 
             // Inspector dock at bottom (if visible)
-            if self.dock_layout.inspector_visible {
+            if self.dock_layout.inspector_visible && !self.picture_only {
                 Panel::bottom("inspector_dock")
                     .default_size(250.0)
                     .min_size(100.0)
@@ -116,7 +133,7 @@ impl EguiApp {
             }
 
             // Property pane as a dockable right panel (only shown if any section visible)
-            if self.property_pane.any_section_visible() {
+            if self.property_pane.any_section_visible() && !self.picture_only {
                 Panel::right("property_dock")
                     .default_size(300.0)
                     .min_size(200.0)

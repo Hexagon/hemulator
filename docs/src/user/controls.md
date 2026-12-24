@@ -292,7 +292,7 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 **View Menu:**
 - Scaling - Original, Fit or Stretch. Fit gives the picture the proportions it had on a TV or monitor, unless Square Pixels is on
 - Filters - Look of an old screen (F11 for the next one)
-- Fullscreen, with or without the menus
+- Fullscreen, with or without the menus. Without them only the picture is shown; move the mouse to the top of the screen to reach the menus
 - Inspector - Panel with debugging tools
 - Property panels - Metrics, Machine, Controller Settings and Mount Points
 - Input Configuration... - Keys and gamepad buttons
