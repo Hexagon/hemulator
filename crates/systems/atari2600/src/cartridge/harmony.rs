@@ -164,8 +164,6 @@ impl Bus<'_> {
 }
 
 impl MemoryArm7 for Bus<'_> {
-    const GBA_BIOS_CALLS: bool = false;
-
     fn wait_states(&mut self, addr: u32, access: Access, now: u64) -> u32 {
         self.now = self.start.wrapping_add(now as u32);
         if addr >> 28 == 0 {
