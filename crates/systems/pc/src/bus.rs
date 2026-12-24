@@ -510,54 +510,39 @@ impl PcBus {
             return true;
         }
 
-        // Determine which disk(s) to try based on boot priority
-        let boot_devices: Vec<(u8, Option<&[u8]>)> = match self.boot_priority {
-            BootPriority::FloppyFirst => vec![
-                (0x00, self.floppy_a.as_deref()),
-                (0x80, self.hard_drive.as_deref()),
-            ],
-            BootPriority::HardDriveFirst => vec![
-                (0x80, self.hard_drive.as_deref()),
-                (0x00, self.floppy_a.as_deref()),
-            ],
-            BootPriority::FloppyOnly => vec![(0x00, self.floppy_a.as_deref())],
-            BootPriority::HardDriveOnly => vec![(0x80, self.hard_drive.as_deref())],
+        let Some((drive, boot_sector)) = self.boot_disk() else {
+            log(LogCategory::Bus, LogLevel::Info, || {
+                "No bootable disk found".to_string()
+            });
+            return false;
         };
 
-        // Try each device in order
-        for (drive, disk_image) in boot_devices {
-            if let Some(image) = disk_image {
-                // Check if disk image is large enough for boot sector
-                if image.len() < 512 {
-                    continue;
-                }
-
-                // Read boot sector (first 512 bytes)
-                let boot_sector = &image[0..512];
-
-                if !crate::disk::is_bootable(drive, boot_sector) {
-                    log(LogCategory::Bus, LogLevel::Info, || {
-                        format!("Boot sector on drive 0x{drive:02X} is not bootable")
-                    });
-                    continue;
-                }
-
-                // Load boot sector to 0x0000:0x7C00 (physical address 0x7C00)
-                self.ram[0x7C00..0x7C00 + 512].copy_from_slice(boot_sector);
-
-                self.boot_sector_loaded = true;
-                self.boot_drive = drive;
-                log(LogCategory::Bus, LogLevel::Info, || {
-                    format!("Loaded boot sector from drive 0x{drive:02X}")
-                });
-                return true;
-            }
-        }
-
+        // Load boot sector to 0x0000:0x7C00 (physical address 0x7C00)
+        let boot_sector = boot_sector.to_vec();
+        self.ram[0x7C00..0x7C00 + 512].copy_from_slice(&boot_sector);
+        self.boot_sector_loaded = true;
+        self.boot_drive = drive;
         log(LogCategory::Bus, LogLevel::Info, || {
-            "No bootable disk found".to_string()
+            format!("Loaded boot sector from drive 0x{drive:02X}")
         });
-        false
+        true
+    }
+
+    /// The first bootable drive in the order of the boot priority, and its boot
+    /// sector
+    pub fn boot_disk(&self) -> Option<(u8, &[u8])> {
+        let floppy = (0x00, self.floppy_a.as_deref());
+        let hard_drive = (0x80, self.hard_drive.as_deref());
+        let drives = match self.boot_priority {
+            BootPriority::FloppyFirst => vec![floppy, hard_drive],
+            BootPriority::HardDriveFirst => vec![hard_drive, floppy],
+            BootPriority::FloppyOnly => vec![floppy],
+            BootPriority::HardDriveOnly => vec![hard_drive],
+        };
+        drives.into_iter().find_map(|(drive, image)| {
+            let sector = image?.get(..512)?;
+            crate::disk::is_bootable(drive, sector).then_some((drive, sector))
+        })
     }
 
     /// Load an executable at a specific address

@@ -411,6 +411,7 @@ impl PcSystem {
         let floppy_b = self.cpu.bus().floppy_b().is_some();
         let hard_drive = self.cpu.bus().hard_drive().is_some();
         let cdrom = self.cpu.bus().has_cdrom();
+        let bootable = self.cpu.bus().boot_disk().is_some();
         let boot_priority = self.cpu.bus().boot_priority();
 
         // Get CPU model and memory
@@ -425,7 +426,15 @@ impl PcSystem {
         bios::write_post_screen_to_vram(vram, cpu_model, memory_kb, cpu_speed_mhz);
 
         // Update mount status
-        bios::update_post_screen_mounts(vram, floppy_a, floppy_b, hard_drive, cdrom, boot_priority);
+        bios::update_post_screen_mounts(
+            vram,
+            floppy_a,
+            floppy_b,
+            hard_drive,
+            cdrom,
+            bootable,
+            boot_priority,
+        );
     }
 
     /// The picture on the monitor
@@ -713,6 +722,9 @@ impl System for PcSystem {
 
                 // Clear keyboard buffer
                 self.cpu.bus_mut().keyboard.clear();
+            } else if self.custom_bios.is_none() && self.cpu.bus().boot_disk().is_none() {
+                // Nothing to start from: stay here until there is a disk
+                self.update_post_screen();
             } else {
                 self.boot_delay_frames -= 1;
 
@@ -2000,9 +2012,7 @@ mod tests {
         // Test that POST screen updates when disks are mounted
         let mut sys = PcSystem::new();
 
-        // Create a blank floppy and mount it
-        let floppy = crate::create_blank_floppy(crate::FloppyFormat::Floppy1_44M);
-        sys.mount("FloppyA", &floppy).unwrap();
+        sys.mount("FloppyA", &crate::idle_boot_disk()).unwrap();
         sys.update_post_screen();
 
         let vram = sys.cpu.bus().vram();
@@ -2655,6 +2665,7 @@ mod boot_output_tests {
         use emu_core::cpu_8086::Memory8086;
 
         let mut sys = PcSystem::new();
+        sys.mount("FloppyA", &crate::idle_boot_disk()).unwrap();
 
         // The BDA is initialized when boot_delay_frames reaches 0
         // Set it to 1 so that the first step_frame() will decrement it to 0
@@ -2765,6 +2776,7 @@ mod boot_output_tests {
         // Test that read_bda_inspector_data returns correctly sized and populated data
 
         let mut sys = PcSystem::new();
+        sys.mount("FloppyA", &crate::idle_boot_disk()).unwrap();
 
         // Initialize the BDA
         sys.boot_delay_frames = 1;
@@ -3209,6 +3221,23 @@ mod freedos_regression {
     }
 
     #[test]
+    fn the_pc_waits_for_a_bootable_disk() {
+        let mut sys = PcSystem::new();
+        let run = |sys: &mut PcSystem| {
+            for _ in 0..400 {
+                sys.step_frame().unwrap();
+            }
+            sys.boot_started
+        };
+        // A disk without a boot sector is no reason to start.
+        sys.mount("FloppyB", &vec![0; 1_474_560]).unwrap();
+        assert!(!run(&mut sys));
+        sys.mount("FloppyA", &crate::idle_boot_disk()).unwrap();
+        assert!(run(&mut sys));
+        assert_eq!(sys.debug_info().ip, 0x7C00);
+    }
+
+    #[test]
     fn machine_options_rebuild_the_pc() {
         let mut sys = PcSystem::new();
         let disk = create_blank_floppy(FloppyFormat::Floppy1_44M);
@@ -3630,6 +3659,15 @@ mod vga_tests {
         let glyph: Vec<u8> = (0..16).map(|i| bus.read(a + i)).collect();
         assert_eq!(glyph.as_slice(), crate::font::get_font_8x16(0x41));
     }
+}
+
+/// A floppy that starts and then does nothing
+#[cfg(test)]
+fn idle_boot_disk() -> Vec<u8> {
+    let mut disk = vec![0; 1_474_560];
+    disk[..2].copy_from_slice(&[0xEB, 0xFE]); // JMP $
+    disk[510..512].copy_from_slice(&[0x55, 0xAA]);
+    disk
 }
 
 #[cfg(test)]
