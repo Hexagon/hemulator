@@ -23,7 +23,6 @@
     <Property Id="ARPPRODUCTICON" Value="HemulatorIcon" />
     <Property Id="ARPURLINFOABOUT" Value="https://hemulator.56k.guru" />
     <Property Id="ARPHELPLINK" Value="https://hemulator.56k.guru/user/troubleshooting/" />
-    <Property Id="ARPNOMODIFY" Value="1" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
