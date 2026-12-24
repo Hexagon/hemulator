@@ -1,18 +1,18 @@
 ---
 title: "Supported Systems"
 seo_title: "Supported Systems and Compatibility"
-description: "Status, file formats and known limitations of all 18 systems in Hemulator, from NES, SNES and N64 to PS1, Atari 5200, SC-3000 and PC/DOS."
+description: "Status, file formats and known limitations of all 19 systems in Hemulator, from NES, SNES and N64 to PS1, Atari 5200, SC-3000 and PC/DOS."
 parent: "User Manual"
 nav_order: 5
 ---
 
 # Supported Systems
 
-This emulator supports 18 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; Game Boy Color, GBA, SNES, ColecoVision, C64, Mega Drive, N64, PS1, Game & Watch and PC/DOS are functional. The Atari 7800 is in development.
+This emulator supports 19 different retro gaming systems. **NES, SMS, Game Gear, Game Boy, CHIP-8, Atari 2600, Atari 5200 and SG-1000 emulation are fully working**; Game Boy Color, GBA, SNES, ColecoVision, C64, Mega Drive, N64, PS1, Game & Watch and PC/DOS are functional. The Atari 7800 and Saturn are in development.
 
 If a game does not run as it should, please [report it](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml).
 
-*Status last reviewed: December 23, 2026.*
+*Status last reviewed: December 24, 2026.*
 
 | System | Status | What Works | What's Missing | Recommended For |
 |--------|--------|------------|----------------|-----------------|
@@ -31,6 +31,7 @@ If a game does not run as it should, please [report it](https://github.com/Hexag
 | **C64** | ✅ Functional | Cycle-accurate CPU, VIC-II, SID (6581/8580) and CIAs; 1541 disk drive (D64, G64), tapes (TAP, WAV), cartridges incl. freezers and EasyFlash, REU, GeoRAM, keyboard, 2 joysticks, five PAL/NTSC models, save states | C64 ROMs required; second drive, mouse and paddles, some cartridge types | Playing C64 software |
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves), save states | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
 | **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG on one master clock; pads with 3 and 6 buttons, save RAM on disk, bank switching, NTSC and PAL, save states | EEPROM saves, multitap, light guns, Master System mode, Mega-CD and 32X | Playing Mega Drive games and demos |
+| **Saturn** | 🚧 In Development | Two SH-2 CPUs, SCU with DMA and DSP, VDP1 and VDP2, 68000 and SCSP sound, discs (CUE/BIN/ISO) with CD audio, control pad and 3D Control Pad, internal save memory, 4 MB RAM cartridge, NTSC and PAL, save states; no BIOS needed | Not yet checked with games; MPEG card, mouse, light gun, multitap and other controllers, CD player screen without a BIOS | Trying Saturn homebrew and games |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips | Playing most games with audio |
 | **N64** | ✅ Functional | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), cartridge and Controller Pak saves on disk, save states; CPU/RSP JIT; n64-systemtest 3721/3721 | Full speed in heavy scenes on slower computers, VI filters, Rumble/Transfer Pak | Playing N64 games on a fast computer |
 | **PS1** | ✅ Functional | MIPS R3000A CPU, GTE and GPU checked with Amidog's and krom's test programs, picture drawn line by line, DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading; BIOS required | Not every game runs yet; no multitap, mouse or light guns, XA emphasis, rumble | Games, demos and homebrew |
@@ -55,6 +56,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **Atari 7800** | Interpreter | 6502C, MARIA, TIA sound, RIOT, POKEY on cartridges, real BIOS (optional) | Without a BIOS, cartridges start at once |
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs (cycle-accurate), 1541 with its own 6502, real KERNAL, BASIC and character ROMs (required) | HLE disk loading (first program only) without a 1541 ROM |
 | **Mega Drive** | Interpreter | 68000 (with prefetch), Z80, VDP (each memory access in its slot), YM2612, SN76489, pads with three and six buttons | – |
+| **Saturn** | Interpreter | Two SH-2, SCU with DMA and DSP, VDP1, VDP2, 68EC000, SCSP with its DSP, real BIOS (optional) | HLE CD block and SMPC (command-level models of their firmware); HLE BIOS that starts the disc directly unless a real one is mounted |
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
@@ -1009,6 +1011,40 @@ Sega Mega Drive / Genesis (1988) — one of the defining 16-bit home consoles.
 - No Master System mode, Mega-CD or 32X
 
 **Controls**: See [Mega Drive Input](controls.md#mega-drive-input).
+
+### Saturn
+
+**Status**: 🚧 In Development  
+**Coverage**: The hardware that games use is emulated, but it has only been checked with small test programs so far. Please [report](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml) how games run.
+
+The Sega Saturn (1994) has two 32-bit CPUs that share the work, one video chip that draws sprites and polygons, and another one for up to five scrolling and rotating backgrounds.
+
+**Disc Format**: `.cue` with its `.bin` files, `.iso`, or a `.bin`/`.img` with the whole disc. A disc is recognized by its header, whatever its extension. Use the `.cue` file for games with CD audio.
+
+**BIOS**: Not needed. Without one, Hemulator starts the disc directly and answers the calls to the BIOS itself. A real BIOS (512 KB) can be mounted, chosen with `--bios`, or put next to the game as `saturn_bios.bin`.
+
+**Features**:
+- **CPUs**: Two SH-2 @ 26.9 or 28.6 MHz with their timers, DMA and division unit
+- **SCU**: Three DMA channels, timers, interrupts and the DSP
+- **VDP1**: Sprites, scaled and distorted sprites, polygons and lines, with Gouraud shading, half transparency, mesh and clipping
+- **VDP2**: Four scrolling and two rotating backgrounds with zoom, line and column scroll, windows, mosaic, color calculation, color offset, line colors and shadows
+- **Sound**: 68EC000 and SCSP with 32 voices, frequency modulation, envelopes, its effect DSP, and CD audio
+- **Region and TV standard** from the disc
+- **Controllers**: Two control pads. Move the analog stick to change to a 3D Control Pad
+- **Saves**: The internal memory of 32 KB, with one file for each game
+- **RAM cartridge** of 4 MB, always inserted
+- **Debugger** and **save states**
+
+**Known Limitations**:
+- The caches of the CPUs are not emulated, and memory delays are estimates, so timing differs from a console
+- Without a BIOS there is no CD player and no screen for the settings and saves
+- No MPEG card, backup memory cartridge or other cartridges
+- Mouse, racing wheel, light gun, keyboard and multitap are not emulated
+- Fast forward and rewind of CD audio do not move
+
+**Controls**: See [Saturn Controller Input](controls.md#saturn-controller-input).
+
+---
 
 ### C64 (Commodore 64)
 

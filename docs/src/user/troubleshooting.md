@@ -24,6 +24,7 @@ nav_order: 7
   - ColecoVision: Cartridge format (.col files)
   - GBA: .gba files
   - PS1: .cue with its .bin files, or .iso - needs a PlayStation BIOS
+  - Saturn: .cue with its .bin files, or .iso - no BIOS needed
   - SG-1000: Cartridge format (.sg, .sc files)
   - Game & Watch: MAME ROM set (.zip) with program and artwork, or .gw - .mgw scripts from gw-libretro do not work
   - PC/DOS: COM/EXE format (.com, .exe files)

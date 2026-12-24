@@ -23,6 +23,7 @@ This document describes the overall architecture of the Hemulator multi-system c
 - **[SG-1000](https://github.com/Hexagon/hemulator/blob/main/crates/systems/sg1000/README.md)**: Sega SG-1000 and SC-3000 implementation
 - **[Game & Watch](https://github.com/Hexagon/hemulator/blob/main/crates/systems/gameandwatch/README.md)**: Game & Watch (Sharp SM5xx) implementation
 - **[Mega Drive](https://github.com/Hexagon/hemulator/blob/main/crates/systems/megadrive/README.md)**: Sega Mega Drive / Genesis implementation
+- **[Saturn](https://github.com/Hexagon/hemulator/blob/main/crates/systems/saturn/README.md)**: Sega Saturn implementation
 - **[SNES](https://github.com/Hexagon/hemulator/blob/main/crates/systems/snes/README.md)**: Super Nintendo Entertainment System implementation
 - **[N64](https://github.com/Hexagon/hemulator/blob/main/crates/systems/n64/README.md)**: Nintendo 64 implementation
 - **[PS1](https://github.com/Hexagon/hemulator/blob/main/crates/systems/ps1/README.md)**: Sony PlayStation 1 implementation
@@ -238,6 +239,7 @@ impl Debugger for MySystem {
 | **Atari 2600** | ✅ Complete | TIA registers, 13-bit address space |
 | **C64** | ✅ Complete | Memory regions of the PLA, chip registers without side effects |
 | **Mega Drive** | ✅ Complete | 68000 with prefetch, memory of the Z80 and the VDP |
+| **Saturn** | ✅ Complete | Master SH-2 with its peripherals, memory of all chips |
 | **CHIP-8** | ✅ Complete | Variable memory size, all variants |
 | **SMS** | ✅ Complete | Z80 shadow registers, interrupt modes |
 | **ColecoVision** | ✅ Complete | BIOS region, Z80 full state |

@@ -25,6 +25,7 @@ These test ROMs are designed to:
 - **N64** - Basic RDP display list implementation with smoke test
 - **ColecoVision** - Graphics II mode with multi-color bands and sprites
 - **Mega Drive** - Color bars, sprites, tones and eight checks of DMA, Z80, sound timer, save RAM, interrupts and collisions
+- **Saturn** - ISO image with ten tests of the CPUs, SCU, SMPC, CD block, backup memory and sound, and a picture made by both video chips
 - **PS1** - PS-X EXE with CPU load-delay checks, GPU fill (green box on blue = pass) and `PASS` on the debug TTY (`ps1/build.sh`, needs `binutils-mipsel-linux-gnu`)
 
 ## Future Systems
@@ -71,6 +72,9 @@ cd c64 && ./build.sh
 # Mega Drive
 cd megadrive && ./build.sh
 
+# Saturn
+cd saturn && ./build.sh
+
 # ColecoVision
 cd colecovision && ./build.sh
 
@@ -88,6 +92,7 @@ cd n64 && ./build_systemtest.sh
 - **Atari 7800**: cc65 (6502 assembler/linker)
 - **SMS**: Python 3 (for ROM generation script)
 - **SG-1000**: Python 3 (for ROM generation script)
+- **Saturn**: Python 3, `binutils-sh4-linux-gnu` and `binutils-m68k-linux-gnu`
 - **ColecoVision**: Python 3 (for ROM generation script)
 - **N64**: Rust toolchain + nust64 (`cargo +stable install nust64`)
 

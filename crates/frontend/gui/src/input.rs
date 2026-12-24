@@ -248,6 +248,10 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
         ]),
         // Select = C and L = Mode, see `button_label`
         "megadrive" => v.extend([A, B, Select, X, Y, Z, Start, L]),
+        // Select = C, see `button_label`
+        "saturn" => v.extend([
+            A, B, Select, X, Y, Z, L, R, Start, StickUp, StickDown, StickLeft, StickRight,
+        ]),
         // Start = Pause button on the SG-1000
         "sms" | "gamegear" | "sg1000" => v.extend([A, B, Start]),
         "c64" | "sc3000" => v.extend([A, B]),
@@ -298,7 +302,7 @@ pub fn button_label(system: &str, button: VirtualButton) -> &'static str {
         ("gameandwatch", Select) => "Game B",
         ("gameandwatch", L) => "Time",
         ("gameandwatch", R) => "Alarm",
-        ("megadrive", Select) => "C",
+        ("megadrive" | "saturn", Select) => "C",
         ("megadrive", L) => "Mode",
         ("atari7800", A) => "Left button",
         ("atari7800", B) => "Right button",
@@ -564,6 +568,34 @@ pub fn builtin_system_bindings(system: &str, player: usize) -> PlayerBindings {
                     .key(Y, "S")
                     .key(Z, "D")
                     .key(L, "Q")
+            } else {
+                b
+            }
+        }
+        // Saturn Control Pad: A, B and C on the X, A and B buttons, X, Y and Z
+        // on the left shoulder, the top button and the right shoulder, L and R
+        // on the triggers. The stick makes it a 3D Control Pad.
+        "saturn" => {
+            let b = PlayerBindings::default()
+                .pad(Up, vec![PadInput::button("dpup")])
+                .pad(Down, vec![PadInput::button("dpdown")])
+                .pad(Left, vec![PadInput::button("dpleft")])
+                .pad(Right, vec![PadInput::button("dpright")])
+                .pad(A, vec![PadInput::button("x")])
+                .pad(B, vec![PadInput::button("a")])
+                .pad(Select, vec![PadInput::button("b")])
+                .pad(X, vec![PadInput::button("leftshoulder")])
+                .pad(Y, vec![PadInput::button("y")])
+                .pad(Z, vec![PadInput::button("rightshoulder")])
+                .pad(L, vec![PadInput::axis("lefttrigger", true)])
+                .pad(R, vec![PadInput::axis("righttrigger", true)]);
+            if player == 0 {
+                b.key(Select, "C")
+                    .key(X, "A")
+                    .key(Y, "S")
+                    .key(Z, "D")
+                    .key(L, "Q")
+                    .key(R, "W")
             } else {
                 b
             }

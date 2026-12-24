@@ -25,6 +25,7 @@ nav_order: 1
    - `.a78` for Atari 7800
    - `.gb`/`.gbc` for Game Boy and `.gba` for Game Boy Advance
    - `.cue`/`.iso` for PlayStation (needs a BIOS)
+   - `.cue`/`.iso` for Saturn
    - `.ch8`/`.c8` for CHIP-8/Super-CHIP/XO-CHIP
    - `.col` for ColecoVision
    - `.sg` for SG-1000 and `.sc` for SC-3000

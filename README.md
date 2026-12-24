@@ -1,10 +1,10 @@
 # Hemulator — Multi-System Console Emulator
 
-A cross-platform, multi-system console emulator written in Rust. **NES emulation is fully working** with ~90% game coverage. **GBA emulation is functional** with most games working. **PC emulation is functional**: MS-DOS, Windows 3.1 and Windows 95 run. 17 systems are supported in various stages of development — see [System Status](#system-status) below.
+A cross-platform, multi-system console emulator written in Rust. **NES emulation is fully working** with ~90% game coverage. **GBA emulation is functional** with most games working. **PC emulation is functional**: MS-DOS, Windows 3.1 and Windows 95 run. 20 systems are supported in various stages of development — see [System Status](#system-status) below.
 
 ## Features
 
-- 🎮 **Multiple Systems**: 19 emulated platforms — see [System Status](#system-status) for details
+- 🎮 **Multiple Systems**: 20 emulated platforms — see [System Status](#system-status) for details
 - 💾 **Save States**: 5 slots per game with menu-based save/load (Ctrl+1-5 / Ctrl+Shift+1-5)
 - 🕹️ **Gamepads**: Xbox, PlayStation, Switch and other SDL GameController pads for up to 4 players, analog sticks included; remap keys and buttons per system in View → Input Configuration
 - ⚙️ **Persistent Settings**: Customizable controls, window scaling, and project files
@@ -34,6 +34,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **Atari 7800** | 🚧 In Development | CPU, MARIA (all graphics modes), TIA and POKEY sound, common cartridge types, NTSC and PAL, save states; no BIOS needed. Checked with our own test programs only, not yet with games |
 | **C64** | ✅ Functional | CPU, VIC-II, SID and CIAs emulated clock by clock; 1541 disk drive, tapes, cartridges with freezers and EasyFlash, REU and GeoRAM; PAL and NTSC. Needs the C64 ROMs. No second drive, mouse or paddles |
 | **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG run on one master clock; pads with six buttons, save RAM on disk, bank switching, NTSC and PAL. No EEPROM saves, light guns, Master System mode, Mega-CD or 32X |
+| **Saturn** | 🚧 In Development | Both SH-2 CPUs, SCU, VDP1, VDP2, sound CPU and SCSP, CD block (CUE/BIN/ISO), control pad and 3D pad, internal save memory, save states; no BIOS needed. Checked with our own test programs only, not yet with games |
 | **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio; Super FX (GSU). No SA-1 or other enhancement chips |
 | **N64** | ✅ Functional | LLE CPU/RSP/pixel-accurate RDP + audio with JIT for CPU and RSP, passes n64-systemtest 3721/3721; save states, cartridge and Controller Pak saves on disk; heavy 3D scenes can run below full speed. No Rumble Pak or Transfer Pak |
 | **PS1** | ✅ Functional | CPU, GTE and GPU pass Amidog's and krom's test programs; discs (CUE/BIN/ISO) with CD audio and XA, FMV, pads incl. DualShock, memory cards, save states. Needs a BIOS. Not every game runs yet; no multitap, mouse, light guns or rumble |
@@ -65,6 +66,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **Atari 7800** | Interpreter | 6502C, MARIA, TIA sound, RIOT, POKEY on cartridges, real BIOS (optional) | Without a BIOS, cartridges start at once |
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs (cycle-accurate), 1541 with its own 6502, real KERNAL, BASIC and character ROMs (required) | HLE disk loading (first program only) without a 1541 ROM |
 | **Mega Drive** | Interpreter | 68000 (with prefetch), Z80, VDP (each memory access in its slot), YM2612, SN76489, pads with three and six buttons | – |
+| **Saturn** | Interpreter | Two SH-2, SCU with DMA and DSP, VDP1, VDP2, 68EC000, SCSP with its DSP, real BIOS (optional) | HLE CD block and SMPC (command-level models of their firmware); HLE BIOS that starts the disc directly unless a real one is mounted |
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
@@ -161,6 +163,7 @@ hemulator/
 │   │   ├── atari7800/     # Atari 7800
 │   │   ├── gameandwatch/  # Game & Watch (Sharp SM5xx)
 │   │   ├── megadrive/     # Sega Mega Drive / Genesis
+│   │   ├── saturn/        # Sega Saturn
 │   │   ├── snes/          # Super Nintendo
 │   │   ├── n64/           # Nintendo 64
 │   │   ├── ps1/           # Sony PlayStation 1

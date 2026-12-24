@@ -46,14 +46,15 @@ Hemulator is built on a modular architecture that separates reusable emulation c
 - 65C816 (SNES)
 - LR35902 (Game Boy)
 - Z80 (SMS, SG-1000, ColecoVision, Mega Drive)
-- 68000 (Mega Drive)
+- 68000 (Mega Drive, sound of the Saturn)
+- SH-2 (Saturn)
 - MIPS R4300i (N64)
 - 8086/80386 (PC)
 
 **Audio Components**: Shared audio processing
 - APU channels (pulse, triangle, noise, DMC)
 - Envelopes and mixers
-- SID, POKEY, TIA sound
+- SID, POKEY, TIA sound, SCSP
 - AudioChip trait
 
 **I/O Chips and Storage**: Used by several machines or ready for them
