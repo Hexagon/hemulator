@@ -72,6 +72,9 @@ pub struct CpuState {
     pub spsr_abt: u32,
     pub spsr_und: u32,
     pub pipeline_flushed: bool,
+    /// The fetched instructions, unless `pipeline_flushed`. Not in older states.
+    #[serde(default)]
+    pub pipeline: Option<[u32; 2]>,
     pub halted: bool,
     pub intr_wait_flags: u16,
     pub cycles: u64,
@@ -156,6 +159,18 @@ pub trait MemoryArm7 {
 
     /// Read a word (32-bit) from memory (must be 4-byte aligned)
     fn read_word(&self, addr: u32) -> u32;
+
+    /// Read an instruction in Thumb state
+    #[inline]
+    fn fetch_halfword(&mut self, addr: u32) -> u16 {
+        self.read_halfword(addr)
+    }
+
+    /// Read an instruction in ARM state
+    #[inline]
+    fn fetch_word(&mut self, addr: u32) -> u32 {
+        self.read_word(addr)
+    }
 
     /// Write a byte to memory
     fn write_byte(&mut self, addr: u32, val: u8);
@@ -321,6 +336,9 @@ pub struct Arm7Tdmi<M: MemoryArm7> {
     /// Whether the pipeline was flushed (branch, exception, etc.) and has to be
     /// filled before the next instruction
     pipeline_flushed: bool,
+    /// The next two instructions. They are fetched before the current one is
+    /// executed, so it is too late for that one to change them.
+    pipeline: [u32; 2],
     /// Whether the last bus cycle was a store, so that the next instruction
     /// fetch is not a sequential one
     after_store: bool,
@@ -369,6 +387,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             spsr_abt: 0,
             spsr_und: 0,
             pipeline_flushed: true,
+            pipeline: [0; 2],
             after_store: false,
             halted: false,
             intr_wait_flags: 0,
@@ -464,6 +483,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             spsr_abt: self.spsr_abt,
             spsr_und: self.spsr_und,
             pipeline_flushed: self.pipeline_flushed,
+            pipeline: Some(self.pipeline),
             halted: self.halted,
             intr_wait_flags: self.intr_wait_flags,
             cycles: self.cycles,
@@ -487,7 +507,8 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         self.spsr_svc = state.spsr_svc;
         self.spsr_abt = state.spsr_abt;
         self.spsr_und = state.spsr_und;
-        self.pipeline_flushed = state.pipeline_flushed;
+        self.pipeline_flushed = state.pipeline_flushed || state.pipeline.is_none();
+        self.pipeline = state.pipeline.unwrap_or_default();
         self.after_store = false;
         self.halted = state.halted;
         self.intr_wait_flags = state.intr_wait_flags;
@@ -971,22 +992,14 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             if instr & (1 << 4) != 0 {
                 // Register-specified shift amount (Rs)
                 // When Rm=R15 with register shift, value is PC+12
-                let rm_val = if rm == 15 {
-                    self.gpr[15].wrapping_add(8) // gpr[15] is addr+4, so +8 = addr+12
-                } else {
-                    self.gpr[rm]
-                };
+                let rm_val = self.register_late(rm);
                 let rs = ((instr >> 8) & 0xF) as usize;
                 let shift_amount = self.gpr[rs] & 0xFF;
                 self.barrel_shift(rm_val, shift_type, shift_amount, carry_in)
             } else {
                 // Immediate shift amount
                 // When Rm=R15 with immediate shift, value is PC+8
-                let rm_val = if rm == 15 {
-                    self.gpr[15].wrapping_add(4) // gpr[15] is addr+4, so +4 = addr+8
-                } else {
-                    self.gpr[rm]
-                };
+                let rm_val = self.register(rm);
                 let shift_amount = (instr >> 7) & 0x1F;
                 self.barrel_shift_immediate(rm_val, shift_type, shift_amount, carry_in)
             }
@@ -1004,25 +1017,95 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         self.cycles += 1 + wait as u64;
     }
 
-    /// Fetch the next instruction into the pipeline while one is executed.
+    /// Fetch the instruction at `addr`.
     #[inline]
-    fn fetch_cycle(&mut self, addr: u32) {
+    fn fetch(&mut self, addr: u32, access: Access) -> u32 {
+        self.bus_cycle(addr, access);
+        if self.is_thumb() {
+            self.memory.fetch_halfword(addr & !1).into()
+        } else {
+            self.memory.fetch_word(addr & !3)
+        }
+    }
+
+    /// Take the next instruction out of the pipeline, and fetch the one at
+    /// `addr` into it.
+    #[inline]
+    fn next_instruction(&mut self, addr: u32) -> u32 {
         let access = if self.after_store {
             Access::NonSequential
         } else {
             Access::Sequential
         };
         self.after_store = false;
-        self.bus_cycle(addr, access);
+        let fetched = self.fetch(addr, access);
+        let [instruction, next] = self.pipeline;
+        self.pipeline = [next, fetched];
+        instruction
+    }
+
+    /// Fetch the instructions at R15 now, if a branch emptied the pipeline.
+    /// [`Self::step`] does this before the next instruction.
+    pub fn fill_pipeline(&mut self) {
+        if self.pipeline_flushed {
+            self.refill_pipeline();
+        }
     }
 
     /// Fetch the two instructions that precede the execution of the first one
     /// after a branch.
     fn refill_pipeline(&mut self) {
         self.pipeline_flushed = false;
+        self.after_store = false;
         let size = if self.is_thumb() { 2 } else { 4 };
-        self.bus_cycle(self.gpr[15], Access::NonSequential);
-        self.bus_cycle(self.gpr[15].wrapping_add(size), Access::Sequential);
+        self.gpr[15] &= !(size - 1);
+        let pc = self.gpr[15];
+        self.pipeline = [
+            self.fetch(pc, Access::NonSequential),
+            self.fetch(pc.wrapping_add(size), Access::Sequential),
+        ];
+    }
+
+    /// A register as an ARM instruction sees it: R15 is two instructions ahead.
+    #[inline]
+    fn register(&self, register: usize) -> u32 {
+        if register == 15 {
+            self.gpr[15].wrapping_add(4)
+        } else {
+            self.gpr[register]
+        }
+    }
+
+    /// A register as the instruction sees it from its second cycle on, when R15
+    /// is three instructions ahead of it.
+    #[inline]
+    fn register_late(&self, register: usize) -> u32 {
+        if register == 15 {
+            let ahead = if self.is_thumb() { 4 } else { 8 };
+            self.gpr[15].wrapping_add(ahead)
+        } else {
+            self.gpr[register]
+        }
+    }
+
+    /// Load a word from any address: an unaligned one gives the word around it,
+    /// with the addressed byte lowest
+    #[inline]
+    fn load_word_rotated(&mut self, addr: u32) -> u32 {
+        self.load_word(addr & !3).rotate_right((addr & 3) * 8)
+    }
+
+    /// Load a halfword like [`Self::load_word_rotated`]
+    #[inline]
+    fn load_halfword_rotated(&mut self, addr: u32) -> u32 {
+        u32::from(self.load_halfword(addr & !1)).rotate_right((addr & 1) * 8)
+    }
+
+    /// Load a signed halfword. An odd address gives the signed byte there.
+    #[inline]
+    fn load_signed_halfword(&mut self, addr: u32) -> u32 {
+        let value = self.load_halfword(addr & !1) as i16;
+        (i32::from(value) >> ((addr & 1) * 8)) as u32
     }
 
     #[inline]
@@ -1070,9 +1153,8 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
 
     /// Execute a single instruction and return cycles consumed.
     ///
-    /// The ARM7TDMI uses a 3-stage pipeline, but we model it simply:
-    /// - PC points to the instruction being executed
-    /// - After execution, PC advances to next instruction (unless branched)
+    /// Between instructions, R15 is the address of the next one. The hardware
+    /// is two instructions ahead: those are in `pipeline`.
     pub fn step(&mut self) -> u32 {
         let start_cycles = self.cycles;
 
@@ -1116,9 +1198,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             return 1;
         }
 
-        if self.pipeline_flushed {
-            self.refill_pipeline();
-        }
+        self.fill_pipeline();
         if self.is_thumb() {
             self.step_thumb();
         } else {
@@ -1135,8 +1215,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     /// Execute one ARM (32-bit) instruction
     fn step_arm(&mut self) {
         let pc = self.gpr[15];
-        let instr = self.memory.read_word(pc & !3); // Force word-aligned
-        self.fetch_cycle(pc.wrapping_add(8));
+        let instr = self.next_instruction(pc.wrapping_add(8));
 
         log(LogCategory::CPU, LogLevel::Trace, || {
             format!("ARM: PC={:08X} instr={:08X}", pc, instr)
@@ -1256,15 +1335,18 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         let rn = ((instr >> 16) & 0xF) as usize;
         let rd = ((instr >> 12) & 0xF) as usize;
 
+        let shift_by_register = instr & (1 << 25 | 1 << 4) == 1 << 4;
         let rn_val = if rn == 15 {
-            self.gpr[15].wrapping_add(4) // PC + 8 from original instruction address
+            // PC + 8 from the address of the instruction, and 4 more when it
+            // is read after the cycle that shifts by a register
+            self.gpr[15].wrapping_add(if shift_by_register { 8 } else { 4 })
         } else {
             self.gpr[rn]
         };
 
         let (op2, shifter_carry) = self.shifter_operand(instr);
-        if instr & (1 << 25 | 1 << 4) == 1 << 4 {
-            self.cycles += 1; // Internal: shift by a register
+        if shift_by_register {
+            self.cycles += 1;
         }
 
         let (result, carry, overflow) = match opcode {
@@ -1318,45 +1400,19 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
                 let v = ((op2 ^ rn_val) & (op2 ^ result)) >> 31 != 0;
                 (result, !(b1 || b2), v)
             }
-            0x8 => {
-                // TST (Test) - like AND but result discarded
-                let result = rn_val & op2;
-                if set_flags {
-                    self.set_nz(result);
-                    self.set_flag(FLAG_C, shifter_carry);
-                }
-                return;
-            }
-            0x9 => {
-                // TEQ (Test Equivalence) - like EOR but result discarded
-                let result = rn_val ^ op2;
-                if set_flags {
-                    self.set_nz(result);
-                    self.set_flag(FLAG_C, shifter_carry);
-                }
-                return;
-            }
+            0x8 => (rn_val & op2, shifter_carry, self.flag_v()), // TST
+            0x9 => (rn_val ^ op2, shifter_carry, self.flag_v()), // TEQ
             0xA => {
-                // CMP (Compare) - like SUB but result discarded
+                // CMP
                 let (result, borrow) = rn_val.overflowing_sub(op2);
-                if set_flags {
-                    self.set_nz(result);
-                    self.set_flag(FLAG_C, !borrow);
-                    let v = ((rn_val ^ op2) & (rn_val ^ result)) >> 31 != 0;
-                    self.set_flag(FLAG_V, v);
-                }
-                return;
+                let v = ((rn_val ^ op2) & (rn_val ^ result)) >> 31 != 0;
+                (result, !borrow, v)
             }
             0xB => {
-                // CMN (Compare Negative) - like ADD but result discarded
+                // CMN
                 let (result, carry) = rn_val.overflowing_add(op2);
-                if set_flags {
-                    self.set_nz(result);
-                    self.set_flag(FLAG_C, carry);
-                    let v = (!(rn_val ^ op2) & (rn_val ^ result)) >> 31 != 0;
-                    self.set_flag(FLAG_V, v);
-                }
-                return;
+                let v = (!(rn_val ^ op2) & (rn_val ^ result)) >> 31 != 0;
+                (result, carry, v)
             }
             0xC => {
                 // ORR
@@ -1377,25 +1433,32 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             _ => unreachable!(),
         };
 
-        // Write result to Rd
-        if rd == 15 {
-            self.set_pc(result);
-            if set_flags {
-                // MOVS/SUBS with Rd=PC: restore CPSR from SPSR (exception return)
-                let spsr = self.get_spsr();
-                let new_mode = ProcessorMode::from_bits(spsr).unwrap_or(ProcessorMode::System);
-                self.switch_mode(new_mode);
-                // Ensure CPSR has valid mode bits even if SPSR was corrupted
-                self.cpsr = (spsr & !MODE_MASK) | new_mode.to_bits();
-            }
-        } else {
-            self.gpr[rd] = result;
-            if set_flags {
-                self.set_nz(result);
-                self.set_flag(FLAG_C, carry);
-                self.set_flag(FLAG_V, overflow);
+        if set_flags {
+            self.set_nz(result);
+            self.set_flag(FLAG_C, carry);
+            self.set_flag(FLAG_V, overflow);
+            if rd == 15 {
+                // Return from an exception, also with TST, TEQ, CMP and CMN
+                self.restore_cpsr();
             }
         }
+        if !matches!(opcode, 0x8..=0xB) {
+            if rd == 15 {
+                self.set_pc(result);
+            } else {
+                self.gpr[rd] = result;
+            }
+        }
+    }
+
+    /// Go back to the mode and the flags in the SPSR. User and System mode have
+    /// none, and stay as they are.
+    fn restore_cpsr(&mut self) {
+        let spsr = self.get_spsr();
+        // Keep the mode valid even if the program has put something else there
+        let new_mode = ProcessorMode::from_bits(spsr).unwrap_or(ProcessorMode::System);
+        self.switch_mode(new_mode);
+        self.cpsr = (spsr & !MODE_MASK) | new_mode.to_bits();
     }
 
     // ---- ARM: Branch ----
@@ -1418,7 +1481,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     /// ARM branch and exchange (BX)
     fn arm_branch_exchange(&mut self, instr: u32) {
         let rm = (instr & 0xF) as usize;
-        let addr = self.gpr[rm];
+        let addr = self.register(rm);
 
         // Bit 0 determines ARM/Thumb state
         if addr & 1 != 0 {
@@ -1445,7 +1508,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             // MLA: Rd = Rm * Rs + Rn
             self.gpr[rm]
                 .wrapping_mul(self.gpr[rs])
-                .wrapping_add(self.gpr[rn])
+                .wrapping_add(self.register_late(rn))
         } else {
             // MUL: Rd = Rm * Rs
             self.gpr[rm].wrapping_mul(self.gpr[rs])
@@ -1517,11 +1580,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         let rn = ((instr >> 16) & 0xF) as usize;
         let rd = ((instr >> 12) & 0xF) as usize;
 
-        let base = if rn == 15 {
-            self.gpr[15].wrapping_add(4) // PC + 8
-        } else {
-            self.gpr[rn]
-        };
+        let base = self.register(rn);
 
         // Calculate offset
         let offset = if immediate {
@@ -1545,21 +1604,21 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             base
         };
 
+        let written_back = if add_offset {
+            base.wrapping_add(offset)
+        } else {
+            base.wrapping_sub(offset)
+        };
         if is_load {
             let val = if byte_transfer {
                 self.load_byte(addr) as u32
             } else {
-                // Word load: handle misaligned reads with rotation (ARM7TDMI behavior)
-                let aligned_addr = addr & !3;
-                let val = self.load_word(aligned_addr);
-                let rotate = (addr & 3) * 8;
-                if rotate != 0 {
-                    val.rotate_right(rotate)
-                } else {
-                    val
-                }
+                self.load_word_rotated(addr)
             };
-
+            if !pre_index || write_back {
+                self.write_back(rn, written_back);
+            }
+            // Last, as it wins over the write-back to the same register
             if rd == 15 {
                 self.set_pc(val & !3);
             } else {
@@ -1567,33 +1626,23 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             }
             self.cycles += 1; // Internal
         } else {
-            let val = if rd == 15 {
-                self.gpr[15].wrapping_add(4) // PC + 12
-            } else {
-                self.gpr[rd]
-            };
-
+            let val = self.register_late(rd);
             if byte_transfer {
                 self.store_byte(addr, val as u8);
             } else {
                 self.store_word(addr & !3, val);
             }
-        }
-
-        // Post-index or write-back
-        if !pre_index || write_back {
-            let final_addr = if !pre_index {
-                if add_offset {
-                    base.wrapping_add(offset)
-                } else {
-                    base.wrapping_sub(offset)
-                }
-            } else {
-                addr
-            };
-            if rn != 15 {
-                self.gpr[rn] = final_addr;
+            if !pre_index || write_back {
+                self.write_back(rn, written_back);
             }
+        }
+    }
+
+    /// Change the base register of a load or store. R15 can't be one.
+    #[inline]
+    fn write_back(&mut self, rn: usize, addr: u32) {
+        if rn != 15 {
+            self.gpr[rn] = addr;
         }
     }
 
@@ -1610,11 +1659,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         let rd = ((instr >> 12) & 0xF) as usize;
         let op = (instr >> 5) & 0x3;
 
-        let base = if rn == 15 {
-            self.gpr[15].wrapping_add(4)
-        } else {
-            self.gpr[rn]
-        };
+        let base = self.register(rn);
 
         let offset = if immediate_offset {
             ((instr >> 4) & 0xF0) | (instr & 0xF)
@@ -1633,28 +1678,21 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             base
         };
 
+        let written_back = if add_offset {
+            base.wrapping_add(offset)
+        } else {
+            base.wrapping_sub(offset)
+        };
         if is_load {
             let val = match op {
-                0b01 => {
-                    // LDRH - unsigned halfword
-                    self.load_halfword(addr & !1) as u32
-                }
-                0b10 => {
-                    // LDRSB - signed byte
-                    self.load_byte(addr) as i8 as i32 as u32
-                }
-                0b11 => {
-                    // LDRSH - signed halfword
-                    self.load_halfword(addr & !1) as i16 as i32 as u32
-                }
-                _ => {
-                    log(LogCategory::CPU, LogLevel::Warn, || {
-                        format!("ARM: Invalid halfword transfer op={}", op)
-                    });
-                    0
-                }
+                0b01 => self.load_halfword_rotated(addr),         // LDRH
+                0b10 => self.load_byte(addr) as i8 as i32 as u32, // LDRSB
+                _ => self.load_signed_halfword(addr),             // LDRSH
             };
-
+            if !pre_index || write_back {
+                self.write_back(rn, written_back);
+            }
+            // Last, as it wins over the write-back to the same register
             if rd == 15 {
                 self.set_pc(val);
             } else {
@@ -1662,27 +1700,11 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             }
             self.cycles += 1; // Internal
         } else {
-            // STRH - store halfword
-            let val = if rd == 15 {
-                self.gpr[15].wrapping_add(4)
-            } else {
-                self.gpr[rd]
-            };
+            // STRH
+            let val = self.register_late(rd);
             self.store_halfword(addr & !1, val as u16);
-        }
-
-        if !pre_index || write_back {
-            let final_addr = if !pre_index {
-                if add_offset {
-                    base.wrapping_add(offset)
-                } else {
-                    base.wrapping_sub(offset)
-                }
-            } else {
-                addr
-            };
-            if rn != 15 {
-                self.gpr[rn] = final_addr;
+            if !pre_index || write_back {
+                self.write_back(rn, written_back);
             }
         }
     }
@@ -1697,17 +1719,19 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         let write_back = instr & (1 << 21) != 0;
         let is_load = instr & (1 << 20) != 0;
         let rn = ((instr >> 16) & 0xF) as usize;
-        let reg_list = instr & 0xFFFF;
+        // An empty list transfers R15, and moves the base as if all were there
+        let (reg_list, reg_count) = match instr & 0xFFFF {
+            0 => (1 << 15, 16),
+            list => (list, list.count_ones()),
+        };
 
-        if reg_list == 0 {
-            // Empty register list: unpredictable, but ARM7TDMI transfers R15 and
-            // modifies Rn by +/- 0x40
-            return;
-        }
-
-        let base = self.gpr[rn];
-        let reg_count = reg_list.count_ones();
+        let base = self.register(rn);
         let total_size = reg_count * 4;
+        let written_back = if add_offset {
+            base.wrapping_add(total_size)
+        } else {
+            base.wrapping_sub(total_size)
+        };
 
         // Calculate starting address
         let mut addr = if add_offset {
@@ -1741,34 +1765,29 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         };
 
         // Transfer registers
-        for i in 0..16u32 {
-            if reg_list & (1 << i) != 0 {
-                if is_load {
-                    let val = self.load_word(addr & !3);
-                    if i == 15 {
-                        self.set_pc(val & !3);
-                        if psr_force_user {
-                            // LDM with S bit and R15: restore CPSR from SPSR
-                            let spsr = self.get_spsr();
-                            let new_mode =
-                                ProcessorMode::from_bits(spsr).unwrap_or(ProcessorMode::System);
-                            self.switch_mode(new_mode);
-                            // Ensure CPSR has valid mode bits even if SPSR was corrupted
-                            self.cpsr = (spsr & !MODE_MASK) | new_mode.to_bits();
-                        }
-                    } else {
-                        self.gpr[i as usize] = val;
-                    }
-                } else {
-                    let val = if i == 15 {
-                        self.gpr[15].wrapping_add(4) // PC + 12
-                    } else {
-                        self.gpr[i as usize]
-                    };
-                    self.store_word(addr & !3, val);
-                }
-                addr = addr.wrapping_add(4);
+        let mut first = true;
+        for i in 0..16usize {
+            if reg_list & (1 << i) == 0 {
+                continue;
             }
+            if is_load {
+                let val = self.load_word(addr & !3);
+                if i == 15 {
+                    self.set_pc(val);
+                } else {
+                    self.gpr[i] = val;
+                }
+            } else {
+                // The base changes after the first store
+                let val = if i == rn && write_back && !first {
+                    written_back
+                } else {
+                    self.register_late(i)
+                };
+                self.store_word(addr & !3, val);
+            }
+            first = false;
+            addr = addr.wrapping_add(4);
         }
 
         // Restore original mode after user-bank access
@@ -1778,11 +1797,11 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
 
         // Write-back (skip if LDM and Rn is in register list - loaded value wins)
         if write_back && !(is_load && (reg_list & (1 << rn)) != 0) {
-            self.gpr[rn] = if add_offset {
-                base.wrapping_add(total_size)
-            } else {
-                base.wrapping_sub(total_size)
-            };
+            self.write_back(rn, written_back);
+        }
+        if is_load && psr_force_user && !use_user_bank {
+            // Return from an exception
+            self.restore_cpsr();
         }
 
         self.cycles += is_load as u64; // Internal
@@ -1801,19 +1820,12 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
 
         if byte {
             let old = self.load_byte(addr) as u32;
-            self.store_byte(addr, self.gpr[rm] as u8);
+            self.store_byte(addr, self.register_late(rm) as u8);
             self.gpr[rd] = old;
         } else {
-            let aligned = addr & !3;
-            let old = self.load_word(aligned);
-            let rotate = (addr & 3) * 8;
-            let old_rotated = if rotate != 0 {
-                old.rotate_right(rotate)
-            } else {
-                old
-            };
-            self.store_word(aligned, self.gpr[rm]);
-            self.gpr[rd] = old_rotated;
+            let old = self.load_word_rotated(addr);
+            self.store_word(addr & !3, self.register_late(rm));
+            self.gpr[rd] = old;
         }
 
         self.cycles += 1; // Internal
@@ -1841,7 +1853,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             imm.rotate_right(rotate * 2)
         } else {
             let rm = (instr & 0xF) as usize;
-            self.gpr[rm]
+            self.register(rm)
         };
 
         // Field mask (bits 19:16)
@@ -1870,7 +1882,8 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             self.set_spsr((spsr & !mask) | (value & mask));
         } else {
             let old_cpsr = self.cpsr;
-            let mut new_cpsr = (old_cpsr & !mask) | (value & mask);
+            // The highest mode bit is always set
+            let mut new_cpsr = (old_cpsr & !mask) | (value & mask) | 0x10;
 
             // If mode bits changed, switch modes
             if (old_cpsr & MODE_MASK) != (new_cpsr & MODE_MASK) {
@@ -1893,8 +1906,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     /// Execute one Thumb (16-bit) instruction
     fn step_thumb(&mut self) {
         let pc = self.gpr[15];
-        let instr = self.memory.read_halfword(pc & !1) as u32;
-        self.fetch_cycle(pc.wrapping_add(4));
+        let instr = self.next_instruction(pc.wrapping_add(4));
 
         log(LogCategory::CPU, LogLevel::Trace, || {
             format!("THUMB: PC={:08X} instr={:04X}", pc, instr)
@@ -2324,7 +2336,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
                 }
                 (0, true) => {
                     // LDRH
-                    self.gpr[rd] = self.load_halfword(addr & !1) as u32;
+                    self.gpr[rd] = self.load_halfword_rotated(addr);
                     self.cycles += 1; // Internal
                 }
                 (1, false) => {
@@ -2334,7 +2346,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
                 }
                 (1, true) => {
                     // LDSH
-                    self.gpr[rd] = self.load_halfword(addr & !1) as i16 as i32 as u32;
+                    self.gpr[rd] = self.load_signed_halfword(addr);
                     self.cycles += 1; // Internal
                 }
                 _ => unreachable!(),
@@ -2352,14 +2364,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
                 }
                 0b10 => {
                     // LDR
-                    let aligned = addr & !3;
-                    let val = self.load_word(aligned);
-                    let rotate = (addr & 3) * 8;
-                    self.gpr[rd] = if rotate != 0 {
-                        val.rotate_right(rotate)
-                    } else {
-                        val
-                    };
+                    self.gpr[rd] = self.load_word_rotated(addr);
                     self.cycles += 1; // Internal
                 }
                 0b11 => {
@@ -2390,14 +2395,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             if byte {
                 self.gpr[rd] = self.load_byte(addr) as u32;
             } else {
-                let aligned = addr & !3;
-                let val = self.load_word(aligned);
-                let rotate = (addr & 3) * 8;
-                self.gpr[rd] = if rotate != 0 {
-                    val.rotate_right(rotate)
-                } else {
-                    val
-                };
+                self.gpr[rd] = self.load_word_rotated(addr);
             }
             self.cycles += 1; // Internal
         } else {
@@ -2419,7 +2417,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         let addr = self.gpr[rb].wrapping_add(offset);
 
         if is_load {
-            self.gpr[rd] = self.load_halfword(addr & !1) as u32;
+            self.gpr[rd] = self.load_halfword_rotated(addr);
             self.cycles += 1; // Internal
         } else {
             self.store_halfword(addr & !1, self.gpr[rd] as u16);
@@ -2435,7 +2433,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         let addr = self.gpr[13].wrapping_add(imm); // SP + offset
 
         if is_load {
-            self.gpr[rd] = self.load_word(addr & !3);
+            self.gpr[rd] = self.load_word_rotated(addr);
             self.cycles += 1; // Internal
         } else {
             self.store_word(addr & !3, self.gpr[rd]);
@@ -2471,43 +2469,29 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     // ---- Thumb Format 14: Push/Pop registers ----
     fn thumb_push_pop(&mut self, instr: u32) {
         let is_pop = instr & (1 << 11) != 0;
-        let pc_lr = instr & (1 << 8) != 0; // Push LR or Pop PC
-        let reg_list = instr & 0xFF;
-
-        let reg_count = reg_list.count_ones() + if pc_lr { 1 } else { 0 };
+        let listed = instr & 0xFF;
+        // Bit 8: also push LR, or pop PC
+        let list = match (listed, instr & (1 << 8) != 0, is_pop) {
+            // An empty list transfers R15, and moves SP as if all were there
+            (0, false, _) => 1 << 15,
+            (_, false, _) => listed,
+            (_, true, false) => listed | 1 << 14,
+            (_, true, true) => listed | 1 << 15,
+        };
+        let size = if listed == 0 && list == 1 << 15 && instr & (1 << 8) == 0 {
+            0x40
+        } else {
+            list.count_ones() * 4
+        };
 
         if is_pop {
-            // POP
-            let mut addr = self.gpr[13];
-            for i in 0..8u32 {
-                if reg_list & (1 << i) != 0 {
-                    self.gpr[i as usize] = self.load_word(addr & !3);
-                    addr = addr.wrapping_add(4);
-                }
-            }
-            if pc_lr {
-                let val = self.load_word(addr & !3);
-                self.set_pc(val & !1);
-                // ARMv4T: bit 0 doesn't switch state on POP {PC}
-                // ARMv5+: bit 0 does switch state
-                addr = addr.wrapping_add(4);
-            }
-            self.gpr[13] = addr;
-            self.cycles += 1; // Internal
+            let base = self.gpr[13];
+            self.gpr[13] = base.wrapping_add(size);
+            self.thumb_load_list(base, list);
         } else {
-            // PUSH
-            let mut addr = self.gpr[13].wrapping_sub(reg_count * 4);
-            self.gpr[13] = addr; // SP adjusted before storing
-
-            for i in 0..8u32 {
-                if reg_list & (1 << i) != 0 {
-                    self.store_word(addr & !3, self.gpr[i as usize]);
-                    addr = addr.wrapping_add(4);
-                }
-            }
-            if pc_lr {
-                self.store_word(addr & !3, self.gpr[14]); // Push LR
-            }
+            let base = self.gpr[13].wrapping_sub(size);
+            self.gpr[13] = base;
+            self.thumb_store_list(base, list);
         }
     }
 
@@ -2515,33 +2499,49 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     fn thumb_multiple_load_store(&mut self, instr: u32) {
         let is_load = instr & (1 << 11) != 0;
         let rb = ((instr >> 8) & 0x7) as usize;
-        let reg_list = instr & 0xFF;
-
-        let mut addr = self.gpr[rb];
-
-        if reg_list == 0 {
-            // Empty register list: unpredictable
-            return;
-        }
-
-        for i in 0..8u32 {
-            if reg_list & (1 << i) != 0 {
-                if is_load {
-                    self.gpr[i as usize] = self.load_word(addr & !3);
-                } else {
-                    self.store_word(addr & !3, self.gpr[i as usize]);
-                }
-                addr = addr.wrapping_add(4);
+        // An empty list transfers R15, and moves the base as if all were there
+        let (list, count) = match instr & 0xFF {
+            0 => (1 << 15, 16),
+            list => (list, list.count_ones()),
+        };
+        let base = self.gpr[rb];
+        let written_back = base.wrapping_add(count * 4);
+        if is_load {
+            // A loaded value wins over the write-back
+            self.gpr[rb] = written_back;
+            self.thumb_load_list(base, list);
+        } else {
+            // The base changes after the first store
+            if list.trailing_zeros() as usize != rb {
+                self.gpr[rb] = written_back;
             }
+            self.thumb_store_list(base, list);
+            self.gpr[rb] = written_back;
         }
+    }
 
-        // Write-back (always for STMIA/LDMIA in Thumb)
-        // Note: For LDMIA, write-back doesn't occur if Rb is in the register list
-        if !is_load || (reg_list & (1 << rb)) == 0 {
-            self.gpr[rb] = addr;
+    /// Load the registers in `list` from `addr` on
+    fn thumb_load_list(&mut self, mut addr: u32, list: u32) {
+        for register in (0..16).filter(|register| list & (1 << register) != 0) {
+            let value = self.load_word(addr & !3);
+            if register == 15 {
+                // Stays in Thumb state, unlike on later processors
+                self.set_pc(value & !1);
+            } else {
+                self.gpr[register] = value;
+            }
+            addr = addr.wrapping_add(4);
         }
+        self.cycles += 1; // Internal
+    }
 
-        self.cycles += is_load as u64; // Internal
+    /// Store the registers in `list` from `addr` on
+    fn thumb_store_list(&mut self, mut addr: u32, list: u32) {
+        for register in (0..16).filter(|register| list & (1 << register) != 0) {
+            let value = self.register_late(register);
+            self.store_word(addr & !3, value);
+            addr = addr.wrapping_add(4);
+        }
     }
 
     // ---- Thumb Format 16: Conditional branch ----
@@ -2579,7 +2579,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             let next_instr_addr = self.gpr[15]; // Already advanced by 2
             let target = self.gpr[14].wrapping_add(offset);
             self.gpr[14] = next_instr_addr | 1; // Set bit 0 to indicate Thumb
-            self.set_pc(target);
+            self.set_pc(target & !1);
         }
     }
 }
@@ -2668,6 +2668,13 @@ mod tests {
 
     fn make_cpu() -> Arm7Tdmi<TestMemory> {
         Arm7Tdmi::new(TestMemory::new())
+    }
+
+    /// Execute the instruction at the PC, which has been written just now and
+    /// is not in the pipeline
+    fn step_written(cpu: &mut Arm7Tdmi<TestMemory>) {
+        cpu.set_pc(cpu.pc());
+        cpu.step();
     }
 
     // Helper to encode ARM instructions
@@ -2873,19 +2880,19 @@ mod tests {
         // First store a value: MOV R0, #0x42
         let mov = arm_encode_imm(COND_AL, 0xD, false, 0, 0, 0, 0x42);
         cpu.memory.write_word_at(0, mov);
-        cpu.step();
+        step_written(&mut cpu);
         assert_eq!(cpu.gpr[0], 0x42);
 
         // MOV R1, #0x80 (base address)
         let mov2 = arm_encode_imm(COND_AL, 0xD, false, 0, 1, 0, 0x80);
         cpu.memory.write_word_at(4, mov2);
-        cpu.step();
+        step_written(&mut cpu);
 
         // STR R0, [R1] (store R0 at addr in R1)
         // STR: cond=AL, 01, I=0, P=1, U=1, B=0, W=0, L=0, Rn=1, Rd=0, offset=0
         let str_instr: u32 = 0xE5810000;
         cpu.memory.write_word_at(8, str_instr);
-        cpu.step();
+        step_written(&mut cpu);
 
         // Verify memory
         assert_eq!(cpu.memory.read_word(0x80), 0x42);
@@ -2893,7 +2900,7 @@ mod tests {
         // LDR R2, [R1] (load from addr in R1 to R2)
         let ldr_instr: u32 = 0xE5912000;
         cpu.memory.write_word_at(12, ldr_instr);
-        cpu.step();
+        step_written(&mut cpu);
         assert_eq!(cpu.gpr[2], 0x42);
     }
 
@@ -3015,7 +3022,7 @@ mod tests {
         // PUSH {R0, R1} → 0xB403
         let push: u16 = 0xB403;
         cpu.memory.write_halfword_at(0, push);
-        cpu.step();
+        step_written(&mut cpu);
         assert_eq!(cpu.gpr[13], 0xF8); // SP decremented by 8
 
         cpu.gpr[0] = 0;
@@ -3024,7 +3031,7 @@ mod tests {
         // POP {R0, R1} → 0xBC03
         let pop: u16 = 0xBC03;
         cpu.memory.write_halfword_at(2, pop);
-        cpu.step();
+        step_written(&mut cpu);
         assert_eq!(cpu.gpr[0], 0xAA);
         assert_eq!(cpu.gpr[1], 0xBB);
         assert_eq!(cpu.gpr[13], 0x100); // SP restored
@@ -3071,7 +3078,7 @@ mod tests {
         // STMIA R4!, {R0, R1, R2} → 0xE8A40007
         let stm: u32 = 0xE8A40007;
         cpu.memory.write_word_at(0, stm);
-        cpu.step();
+        step_written(&mut cpu);
         assert_eq!(cpu.gpr[4], 0x20C); // Write-back
         assert_eq!(cpu.memory.read_word(0x200), 0x11);
         assert_eq!(cpu.memory.read_word(0x204), 0x22);
@@ -3086,7 +3093,7 @@ mod tests {
         // LDMIA R4!, {R0, R1, R2} → 0xE8B40007
         let ldm: u32 = 0xE8B40007;
         cpu.memory.write_word_at(4, ldm);
-        cpu.step();
+        step_written(&mut cpu);
         assert_eq!(cpu.gpr[0], 0x11);
         assert_eq!(cpu.gpr[1], 0x22);
         assert_eq!(cpu.gpr[2], 0x33);
@@ -3158,7 +3165,7 @@ mod tests {
         // MRS R0, CPSR: 0xE10F0000
         let mrs: u32 = 0xE10F0000;
         cpu.memory.write_word_at(0, mrs);
-        cpu.step();
+        step_written(&mut cpu);
         assert_eq!(cpu.gpr[0], cpu.cpsr);
 
         // Set some flags via MSR
@@ -3166,7 +3173,7 @@ mod tests {
         // MSR CPSR_f, R1 (flags only): 0xE128F001
         let msr: u32 = 0xE128F001;
         cpu.memory.write_word_at(4, msr);
-        cpu.step();
+        step_written(&mut cpu);
         assert!(cpu.flag_z());
         assert!(cpu.flag_c());
     }
@@ -3180,13 +3187,13 @@ mod tests {
         // STRH R0, [R1]: 0xE1C100B0
         let strh: u32 = 0xE1C100B0;
         cpu.memory.write_word_at(0, strh);
-        cpu.step();
+        step_written(&mut cpu);
         assert_eq!(cpu.memory.read_halfword(0x100), 0x1234);
 
         // LDRH R2, [R1]: 0xE1D120B0
         let ldrh: u32 = 0xE1D120B0;
         cpu.memory.write_word_at(4, ldrh);
-        cpu.step();
+        step_written(&mut cpu);
         assert_eq!(cpu.gpr[2], 0x1234);
     }
 
@@ -3211,13 +3218,12 @@ mod tests {
             cpu.cpsr |= FLAG_T;
             cpu.gpr[0] = 0x100;
             cpu.gpr[1] = 0x12345;
-            cpu.gpr[15] = 0x1000;
-            cpu.pipeline_flushed = false;
             cpu.memory.write_halfword_at(0x1000, instr);
+            cpu.set_pc(0x1000);
+            cpu.fill_pipeline();
+            cpu.cycles = 0;
             cpu.step();
-            if cpu.pipeline_flushed {
-                cpu.refill_pipeline();
-            }
+            cpu.fill_pipeline();
             assert_eq!(cpu.cycles, cycles, "{instr:04X}");
         }
     }
