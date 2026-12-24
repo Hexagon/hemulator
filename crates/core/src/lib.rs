@@ -60,6 +60,7 @@ pub mod state_check;
 pub mod tms9918a;
 pub mod uart_8250;
 pub mod vga;
+pub mod x87;
 pub mod types {
     use serde::{Deserialize, Serialize};
 

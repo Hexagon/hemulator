@@ -143,6 +143,11 @@ pub struct PcBus {
     pub fdc: Fdc82077,
     /// System control port A (0x92): bit 1 = fast A20
     port92: u8,
+    /// The FERR# signal of the CPU is latched on IRQ 13 until port F0h is
+    /// written
+    fpu_error: bool,
+    /// IGNNE#: set by the write to port F0h until the next error
+    fpu_ignore_error: bool,
     /// CPU reset requested by the keyboard controller or port 0x92
     reset_request: bool,
     /// Sub-nanosecond remainder when converting CPU cycles to RTC time
@@ -226,6 +231,8 @@ impl PcBus {
             dma_page: [0; 16],
             fdc: Fdc82077::new(),
             port92: 0,
+            fpu_error: false,
+            fpu_ignore_error: false,
             reset_request: false,
             rtc_ns_remainder: 0,
             elapsed_ns: 0,
@@ -354,6 +361,7 @@ impl PcBus {
             self.pic.set_irq(port.irq, port.irq_line());
         }
         self.pic.set_irq(6, self.fdc.irq());
+        self.pic.set_irq(13, self.fpu_error);
     }
 
     fn sync_a20_from_kbc(&mut self) {
@@ -410,7 +418,7 @@ impl PcBus {
     }
 
     /// Fill the CMOS configuration bytes the way an AT BIOS setup would
-    pub fn init_cmos(&mut self) {
+    pub fn init_cmos(&mut self, fpu: bool) {
         let base_kb = (self.ram.len() / 1024).min(640) as u16;
         let ext_kb = (self.extended_ram.len() / 1024).min(0xFFFF) as u16;
         // 0x10: floppy types (high nibble A:, low nibble B:): 4 = 1.44MB
@@ -437,8 +445,9 @@ impl PcBus {
             self.rtc.poke(0x23, spt);
         }
         // 0x14: equipment byte: 2 floppies present? bit0 = floppy installed,
-        // bits 4-5 = primary display (00 = EGA/VGA), bits 6-7 = floppies - 1
-        self.rtc.poke(0x14, 0x41);
+        // bit 1 = coprocessor, bits 4-5 = primary display (00 = EGA/VGA),
+        // bits 6-7 = floppies - 1
+        self.rtc.poke(0x14, 0x41 | (fpu as u8) << 1);
         self.rtc.poke(0x15, base_kb as u8);
         self.rtc.poke(0x16, (base_kb >> 8) as u8);
         self.rtc.poke(0x17, ext_kb as u8);
@@ -468,6 +477,8 @@ impl PcBus {
             port.reset();
         }
         self.port92 = 0;
+        self.fpu_error = false;
+        self.fpu_ignore_error = false;
         self.reset_request = false;
         self.disk_controller.reset();
         self.pit.reset();
@@ -1160,6 +1171,12 @@ impl PcBus {
                 // Bit 1: fast A20 gate
                 self.xms.set_a20_enabled(val & 0x02 != 0);
             }
+            // Coprocessor: clear the error interrupt
+            0xF0 | 0xF1 => {
+                self.fpu_error = false;
+                self.fpu_ignore_error = true;
+                self.update_irq_lines();
+            }
             _ => {} // Ignore writes to unimplemented ports
         }
     }
@@ -1178,6 +1195,16 @@ impl Memory8086 for PcBus {
 
     fn io_write(&mut self, port: u16, val: u8) {
         PcBus::io_write(self, port, val)
+    }
+
+    fn fpu_error(&mut self, new: bool) -> bool {
+        if !new && self.fpu_ignore_error {
+            return true;
+        }
+        self.fpu_ignore_error = false;
+        self.fpu_error = true;
+        self.update_irq_lines();
+        false
     }
 
     fn read(&self, addr: u32) -> u8 {

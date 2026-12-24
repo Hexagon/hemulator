@@ -12,7 +12,7 @@ This emulator supports 18 different retro gaming systems. **NES, SMS, Game Gear,
 
 If a game does not run as it should, please [report it](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml).
 
-*Status last reviewed: December 23, 2026.*
+*Status last reviewed: December 24, 2026.*
 
 | System | Status | What Works | What's Missing | Recommended For |
 |--------|--------|------------|----------------|-----------------|
@@ -636,7 +636,7 @@ For more technical information, see [crates/systems/ps1/](https://github.com/Hex
 
 > Guide: [Run Windows 95 and Windows 3.1](../guides/windows-95-3.1-emulator.md)
 
-**Status**: ✅ Functional (DOS and Windows run; no FPU or sound card)  
+**Status**: ✅ Functional (DOS and Windows run; no sound card)  
 **Coverage**: MS-DOS 6.22 (installs and boots from hard disk), FreeDOS, EMM386 (EMS and upper memory), Windows 3.1 in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, Program Manager and full-screen MS-DOS Prompt), Small Linux 0.8.1 (boots to a shell) and Windows 95 OSR2 (Setup from a hard-disk copy of the WIN95 folder, first-run configuration and the desktop). Swedish å/ä/ö verified with FreeDOS KEYB. Not yet: x87 FPU, sound cards, ATA/IDE controller. Games have PC speaker sound only
 
 **File Formats**: 
@@ -650,7 +650,7 @@ For more technical information, see [crates/systems/ps1/](https://github.com/Hex
   - **8086/8088**: All base instructions (MOV, arithmetic, logical, control flow, stack, flags)
   - **80186/80188**: PUSHA/POPA, BOUND, PUSH immediate, IMUL immediate, INS/OUTS, ENTER/LEAVE
   - **80286/80386**: Protected mode (descriptor tables, protection checks, interrupt/call gates, privilege levels, exceptions, task switching), 32-bit segments, paging and virtual-8086 mode (EMM386 works)
-  - **486/Pentium models**: Selectable; the 386 core with a higher clock and the main added integer instructions, but no FPU
+  - **486/Pentium models**: Selectable; the 386 core with a higher clock, the added integer instructions, an x87 floating point unit (not on the SX models) and MMX on the Pentium MMX
   - **80386**: Full 32-bit register support with operand size override (0x66 prefix)
     - **32-bit Registers**: EAX, EBX, ECX, EDX, ESI, EDI, EBP, ESP, EIP, EFLAGS
     - **32-bit Addressing**: SIB (Scale-Index-Base) byte support for complex addressing modes

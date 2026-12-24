@@ -267,7 +267,7 @@ Contributions are welcome in the following areas:
 - **Atari 2600**: Bug fixes for major gameplay issues, improved compatibility
 - **Game Boy**: Bug fixes for major gameplay issues, improved compatibility
 - **N64**: Cartridge save files, game compatibility testing, recompiler performance, VI filters, Rumble Pak
-- **PC**: x87 FPU, sound (accurate PC speaker, AdLib/Sound Blaster), ATA/IDE controller
+- **PC**: sound (accurate PC speaker, AdLib/Sound Blaster), ATA/IDE controller
 - **All Systems**: Performance optimizations, UI/UX improvements, bug fixes
 - **Cross-platform**: Additional platform support, testing on macOS
 
