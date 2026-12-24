@@ -32,12 +32,11 @@
 //! The APU generates 44.1 kHz stereo audio by:
 //!
 //! 1. Clocking the APU at CPU speed (1.789773 MHz NTSC or 1.662607 MHz PAL)
-//! 2. Mixing all 5 channels using linear approximation
+//! 2. Mixing all 5 channels with the non-linear curve of the console
 //! 3. Downsampling to the target sample rate
 //!
-//! The current implementation uses a simple average mixing strategy.
-//! Future enhancements could include proper NES mixer simulation with
-//! non-linear output curves.
+//! The sound of a frame is made at its end, from the registers as they are then
+//! (issue #952). See `docs/src/references/nes-apu.md`.
 
 use emu_core::apu::{
     DcBlockFilter, DmcChannel, Envelope, NoiseChannel, PulseChannel, TimingMode, TriangleChannel,

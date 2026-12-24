@@ -100,4 +100,4 @@ Monaco GP and Choplifter (picture, and sound for Monaco GP), and BASIC Level III
   map, keyboard, tape format and graphic board
 - [SN76489 notes](https://www.smspower.org/Development/SN76489)
 - Charles MacDonald, *Sega SC-3000H hardware notes* (2004)
-- [TMS9918A data manual](http://www.vdp-tester.com/TMS9918A_and_TMS9928A_Data_Manual.pdf)
+- [TMS9918A data manual](https://map.grauw.nl/resources/video/texasinstruments_tms9918.pdf)

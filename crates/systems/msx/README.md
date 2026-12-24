@@ -25,7 +25,7 @@ standard asks for, with the most common sizes of memory.
 
 - Cartridges with a battery are not recognized: choose the mapper with save RAM
 - BASIC needs the BIOS of a real machine, since C-BIOS has none
-- The V9938 draws a line at a time, so changes in the middle of a line show from the next one
+- The V9938 reads its mode, blanking and sprites once per line, so changes to these in the middle of a line show from the next one
 - The light pen, mouse and digitizer inputs of the V9938 are not connected
 
 ## Machines
@@ -93,5 +93,5 @@ SRCH, and the low bits of S#0 while no fifth sprite is found.
 - [MSX Assembly Page](https://map.grauw.nl/resources/): I/O ports, slots, V9938 and SCC documents
 - *V9938 MSX-VIDEO Technical Data Book*, ASCII/Yamaha 1985
 - *MSX2 Technical Handbook*, ASCII 1987
-- [TMS9918A data manual](http://www.vdp-tester.com/TMS9918A_and_TMS9928A_Data_Manual.pdf)
+- [TMS9918A data manual](https://map.grauw.nl/resources/video/texasinstruments_tms9918.pdf)
 - [C-BIOS](https://cbios.sourceforge.net/)

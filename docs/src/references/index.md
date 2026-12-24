@@ -1,14 +1,16 @@
 ---
 title: "CPU & Hardware References"
-seo_title: "CPU and Hardware References for Emulator Developers"
-description: "Technical references for emulator developers: 6502, Z80, 65C816, SPC700, LR35902 (SM83), VR4300, 8080, 8086 to Pentium, TIA and PC interrupts."
+seo_title: "CPU and Hardware Emulation: What Hemulator Implements"
+description: "How Hemulator emulates each CPU, sound, video and I/O chip, and how much of it is implemented: registers, timing, known gaps, tests and Rust examples."
 has_children: true
 nav_order: 5
 ---
 
 # CPU & Hardware References
 
-These pages describe the chips that Hemulator emulates, for those who write an emulator or program the old machines. Each one has tables of registers, instructions and timing, the special cases, and links to the sources. The section **Status in Hemulator** says how much is implemented, how it was checked and what is missing.
+> **These pages are not specifications.** They are Hemulator's own documentation: how each chip is emulated and how much of it is implemented. They can be wrong or incomplete. The definition of a chip is in the data sheets, test suites and measurements that each page links to under **References**.
+
+The section **Status in Hemulator** on each page says what works, how it was checked and what is missing. The rest covers registers, timing and special cases as they are in the code, with an example of how to use the chip from Rust.
 
 ## CPUs
 
@@ -16,20 +18,51 @@ These pages describe the chips that Hemulator emulates, for those who write an e
 |-----|---------|---------------------|
 | [6502](6502.md) | NES, Atari 2600, 5200 and 7800, C64 | Complete, every bus cycle exact |
 | [65C816](65c816.md) | SNES | All instructions. A few cycle counts and rare cases differ |
+| [68000](68000.md) | Mega Drive | Complete, every bus cycle exact. No bus errors |
 | [8080](8080.md) | No system yet | Runs programs, but some flags are wrong |
 | [8086 to Pentium MMX](8086.md) | PC | Protected mode, paging, x87 and MMX. Segment limits are not checked everywhere |
+| [ARM7TDMI](arm7tdmi.md) | Game Boy Advance, Nintendo DS, Atari 2600 cartridges | All instructions, and those of ARMv5TE. No FIQ or aborts |
 | [LR35902 (SM83)](lr35902.md) | Game Boy, Game Boy Color | Complete, with exact cycle counts |
+| [R3000A and GTE](r3000a.md) | PlayStation | All instructions and commands. Memory timing is fixed |
 | [VR4300 (MIPS R4300i)](mips-r4300i.md) | Nintendo 64 | Complete instruction set, recompiler. Memory timing is estimated |
 | [SPC700](spc700.md) | SNES sound | Complete, except `SLEEP` and `STOP` |
 | [Z80](z80.md) | Master System, Game Gear, SG-1000, SC-3000, MSX, ColecoVision, Mega Drive | Complete, undocumented parts included |
 
-Hemulator also has cores for the 68000 (Mega Drive), ARM7TDMI (Game Boy Advance, Nintendo DS) and MIPS R3000A (PlayStation), which have no page here yet.
+## Sound
 
-## Other Hardware
+| Chip | Used by | Status in Hemulator |
+|------|---------|---------------------|
+| [AY-3-8910 and YM2149](ay-3-8910.md) | MSX | Complete |
+| [Konami SCC and SCC+](konami-scc.md) | MSX cartridges | Complete |
+| [NES APU (2A03)](nes-apu.md) | NES | All channels. Changes within a frame are not heard right |
+| [POKEY](pokey.md) | Atari 5200 and 7800 | Complete, except serial input |
+| [S-DSP](s-dsp.md) | SNES | Complete, exact to the bit |
+| [SID](sid.md) | C64 | Complete, except external input. The filter is a model |
+| [SN76489](sn76489.md) | SG-1000, ColecoVision, Master System, Game Gear, Mega Drive | Complete, except the READY pin |
+| [YM2612](ym2612.md) | Mega Drive | Complete, except the IRQ pin and most test bits |
 
-- [TIA](tia.md) - the video and sound chip of the Atari 2600, with all registers
+## Video
+
+| Chip | Used by | Status in Hemulator |
+|------|---------|---------------------|
+| [CGA, EGA and VGA](vga.md) | PC | Complete modes and memory. No Super VGA |
+| [TIA](tia.md) | Atari 2600 and 7800 | Video and sound |
+| [TMS9918A](tms9918a.md) | SG-1000, ColecoVision, MSX | All modes, drawn line by line |
+| [V9938](v9938.md) | MSX2 | All modes and commands, with their timing |
+
+## I/O and Support Chips
+
+| Chips | Used by | Status in Hemulator |
+|-------|---------|---------------------|
+| [6522, 6526, 6532 and 8726](mos-io-chips.md) | C64, Atari 2600 and 7800 | Complete |
+| [PC chipset, 8255 and RP5C01](pc-chipset.md) | PC, SC-3000, MSX | Interrupts, timer, DMA, serial ports, keyboard, clock, floppy disks. Small gaps |
+
+## Firmware Interfaces
+
 - [PC Interrupts](pc-interrupts.md) - BIOS, DOS and hardware interrupts, with the services the built-in PC BIOS supports
 - [SPC700 IPL Protocol](spc700-ipl-protocol.md) - how the SNES starts its sound processor and sends a program to it
+
+Chips without a page, such as the picture processors of the NES, SNES and Game Boy, are described in the README of their [system](https://github.com/Hexagon/hemulator/tree/main/crates/systems).
 
 ## Contributing
 

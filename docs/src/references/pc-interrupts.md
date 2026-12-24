@@ -7,6 +7,8 @@ parent: "CPU & Hardware References"
 
 # PC Interrupt List: BIOS, DOS and Hardware
 
+> **Not a specification.** This page documents the interrupts as Hemulator implements them, and how much of them is implemented. For the definitions, use the sources under [References](#references).
+
 A compact list of the interrupts that DOS programs, boot loaders and emulators use, with registers. `CF` is the carry flag; unless noted, a set CF means an error and AH holds the error code.
 
 The lines marked **Hemulator** say what the built-in BIOS of the [PC emulator](../user/systems.md#pcdos-ibm-pcxt) supports.

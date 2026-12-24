@@ -56,9 +56,9 @@ What each one can do is described in [Supported Systems](../user/systems.md).
 | `cpu_spc700` | [SPC700](../references/spc700.md) | SNES sound |
 | `cpu_lr35902` | [LR35902](../references/lr35902.md) | Game Boy, Game Boy Color |
 | `cpu_z80` | [Z80](../references/z80.md) | SG-1000, MSX, Master System, Game Gear, ColecoVision, Mega Drive |
-| `cpu_68000` | 68000 | Mega Drive |
-| `cpu_arm7tdmi` | ARM7TDMI, and ARM946E-S | Game Boy Advance, Nintendo DS, Atari 2600 cartridges |
-| `cpu_mips_r3000a` | R3000A | PlayStation |
+| `cpu_68000` | [68000](../references/68000.md) | Mega Drive |
+| `cpu_arm7tdmi` | [ARM7TDMI](../references/arm7tdmi.md), and ARM946E-S | Game Boy Advance, Nintendo DS, Atari 2600 cartridges |
+| `cpu_mips_r3000a` | [R3000A](../references/r3000a.md), with the GTE in `gte` | PlayStation |
 | `cpu_vr4300` | [VR4300](../references/mips-r4300i.md) | Nintendo 64 |
 | `cpu_8086` | [8086 to Pentium MMX](../references/8086.md), with `x87` | PC |
 | `cpu_8080` | [8080](../references/8080.md) | No system yet |
@@ -67,9 +67,9 @@ What each one can do is described in [Supported Systems](../user/systems.md).
 
 | Area | Modules |
 |------|---------|
-| Sound (`apu`) | RP2A03 and RP2A07 (NES), SN76489, AY-3-8910, SCC, YM2612, SID, POKEY, TIA, SPC700 with S-DSP, PC speaker |
-| Video | TMS9918A, V9938, CGA, VGA |
-| I/O | 6522, 6526, 6532, 8255, 8259, 8254, 8237, 8250, 8042, MC146818, RP5C01, 82077 |
+| Sound (`apu`) | Channels of the [NES](../references/nes-apu.md), [SN76489](../references/sn76489.md), [AY-3-8910](../references/ay-3-8910.md), [SCC](../references/konami-scc.md), [YM2612](../references/ym2612.md), [SID](../references/sid.md), [POKEY](../references/pokey.md), [TIA](../references/tia.md), SPC700 with [S-DSP](../references/s-dsp.md), PC speaker |
+| Video | [TMS9918A](../references/tms9918a.md), [V9938](../references/v9938.md), [CGA, EGA and VGA](../references/vga.md) |
+| I/O | [6522, 6526, 6532, 8726](../references/mos-io-chips.md), and [8259, 8254, 8237, 8250, 8042, MC146818, 82077, 8255, RP5C01](../references/pc-chipset.md) |
 | Storage | `media` (disk images and written parts), `cassette`, `commodore` (1541 drive), `optical` (CD images) |
 
 Chips that only one system has, such as the PPU of the NES, are in the crate of that system.
@@ -97,4 +97,4 @@ The systems draw on the CPU, since their video chips depend on when in a frame a
 - [ARCHITECTURE.md](https://github.com/Hexagon/hemulator/blob/main/ARCHITECTURE.md) - debugger, screen filters, save states, interface
 - The `README.md` of each [system](https://github.com/Hexagon/hemulator/tree/main/crates/systems) - how it works, how it was verified and what is missing
 - [Contributing](contributing.md) - how to build and test
-- [CPU & Hardware References](../references/index.md) - the chips themselves, and how much of them is implemented
+- [CPU & Hardware References](../references/index.md) - how each chip is emulated, and how much of it is implemented

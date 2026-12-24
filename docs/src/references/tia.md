@@ -7,6 +7,8 @@ parent: "CPU & Hardware References"
 
 # TIA (Television Interface Adapter)
 
+> **Not a specification.** This page documents how Hemulator emulates the chip and how much of it is implemented. For the definition of the real chip, use the sources under [References](#references).
+
 The Television Interface Adapter (TIA) makes the picture and the sound of the Atari 2600. It has no video memory: it keeps the graphics for one line, and the program changes them while the television draws. The Atari 7800 uses the same chip for sound, and for 2600 games.
 
 ## Status in Hemulator

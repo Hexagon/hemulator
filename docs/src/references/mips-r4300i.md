@@ -7,6 +7,8 @@ parent: "CPU & Hardware References"
 
 # NEC VR4300 (MIPS R4300i) CPU Reference
 
+> **Not a specification.** This page documents how Hemulator emulates the chip and how much of it is implemented. For the definition of the real chip, use the sources under [References](#references).
+
 The VR4300 is the main CPU of the Nintendo 64, where it runs at 93.75 MHz. It is NEC's version of the MIPS R4300i, a 64-bit MIPS III processor with a five-stage pipeline, a 32-bit bus, small caches and a floating point unit. The Nintendo 64 runs it big-endian.
 
 ## Status in Hemulator

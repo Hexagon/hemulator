@@ -90,9 +90,9 @@ Hemulator implements several CPU architectures as generic components:
 | `cpu_spc700` | Sony SPC700 | SNES sound | [SPC700](https://hemulator.56k.guru/references/spc700/) |
 | `cpu_lr35902` | Sharp LR35902 (SM83) | Game Boy, Game Boy Color | [LR35902](https://hemulator.56k.guru/references/lr35902/) |
 | `cpu_z80` | Zilog Z80 | SG-1000, SC-3000, MSX, Master System, Game Gear, ColecoVision, Mega Drive | [Z80](https://hemulator.56k.guru/references/z80/) |
-| `cpu_68000` | Motorola 68000 | Mega Drive | |
-| `cpu_arm7tdmi` | ARM7TDMI, and ARM946E-S (ARMv5TE) | Game Boy Advance, Nintendo DS, ARM boards of the Atari 2600 | |
-| `cpu_mips_r3000a` | MIPS R3000A | PlayStation | |
+| `cpu_68000` | Motorola 68000 | Mega Drive | [68000](https://hemulator.56k.guru/references/68000/) |
+| `cpu_arm7tdmi` | ARM7TDMI, and ARM946E-S (ARMv5TE) | Game Boy Advance, Nintendo DS, ARM boards of the Atari 2600 | [ARM7TDMI](https://hemulator.56k.guru/references/arm7tdmi/) |
+| `cpu_mips_r3000a` | MIPS R3000A | PlayStation | [R3000A](https://hemulator.56k.guru/references/r3000a/) |
 | `cpu_vr4300` | NEC VR4300 / MIPS R4300i with TLB, caches and FPU; block engine and recompiler | Nintendo 64 | [VR4300](https://hemulator.56k.guru/references/mips-r4300i/) |
 | `cpu_8086` | Intel 8086 to Pentium MMX, with protected mode, paging and `x87` | PC | [8086](https://hemulator.56k.guru/references/8086/) |
 | `cpu_8080` | Intel 8080 | No system yet | [8080](https://hemulator.56k.guru/references/8080/) |
@@ -124,8 +124,8 @@ Reusable audio building blocks:
   - `FrameCounter`: Timing controller
 
 - **Audio Chip Implementations**:
-  - `Rp2a03Apu`: NES NTSC audio (1.789773 MHz)
-  - `Rp2a07Apu`: NES PAL audio (1.662607 MHz)
+  - `Sn76489Psg`, `Ay38910`, `Scc`, `Ym2612`, `Sid`, `Pokey`, `TiaAudio`, `Dsp` (SNES), `Speaker` (PC). See the [reference pages](https://hemulator.56k.guru/references/)
+  - `Rp2a03Apu`, `Rp2a07Apu`: NTSC and PAL sound of the NES. Not used: the NES has its own in `crates/systems/nes/src/apu.rs`, built from the parts above
 
 - **AudioChip Trait**: Common interface for pluggable audio systems
 

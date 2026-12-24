@@ -46,7 +46,7 @@ The [system list](user/systems.md) has the details: what works, which files you 
 
 Hemulator is written in Rust, with CPUs and chips as reusable parts.
 
-- **[CPU and hardware references](references/index.md)**: 6502, Z80, 65C816, LR35902 (SM83), SPC700, VR4300, x86, TIA and more
+- **[CPU and hardware references](references/index.md)**: how Hemulator emulates each CPU, sound, video and I/O chip, and how much of it is implemented
 - **[SPC700 boot ROM and upload protocol](references/spc700-ipl-protocol.md)**, **[PC interrupt list](references/pc-interrupts.md)**, **[TIA registers](references/tia.md)**
 - **[Architecture](developer/architecture.md)** and **[how to contribute](developer/contributing.md)**
 - [Source code on GitHub](https://github.com/Hexagon/hemulator), [bug reports](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml) and [feature requests](https://github.com/Hexagon/hemulator/issues/new?template=feature_request.yml)

@@ -67,6 +67,6 @@ Missing: serial EEPROM, Mode 4, other controllers than pads, lock-on and SVP car
 ## References
 
 - [Sega Mega Drive / Genesis Technical Reference (Charles MacDonald)](https://segaretro.org/Mega_Drive_Technical_Reference_Manual)
-- [68000 Programmer's Reference Manual (Motorola M68000PM/AD)](https://www.nxp.com/docs/en/reference-manual/M68000PM.pdf)
+- [68000 Programmer's Reference Manual (Motorola M68000PM/AD)](https://archive.org/details/M68000PRM)
 - [YM2612 Application Manual (Yamaha)](https://www.smspower.org/maxim/Documents/YM2612)
 - [Genesis/Mega Drive VDP documentation (Charles MacDonald)](http://md.railgun.works/index.php?title=VDP)
