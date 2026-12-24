@@ -1,0 +1,177 @@
+//! Boards that are made of the same parts: windows into the ROMs ([`Banks`]), and
+//! a chip that moves them
+
+mod banks;
+mod fme7;
+mod latch;
+mod namco108;
+#[cfg(test)]
+mod tests;
+mod vrc;
+
+use crate::cartridge::{Cartridge, Mirroring};
+use crate::ppu::Ppu;
+use banks::Banks;
+
+/// What the cartridge does at $6000-$7FFF
+#[derive(Debug, PartialEq, Eq)]
+pub enum Low {
+    /// The usual 8 KB of RAM, if there is any
+    Ram,
+    Rom(u8),
+    Nothing,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct Board {
+    number: u16,
+    submapper: u8,
+    banks: Banks,
+    chip: Chip,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+enum Chip {
+    Latch(latch::Latch),
+    Fme7(fme7::Fme7),
+    Namco108(namco108::Namco108),
+    Vrc1(vrc::Vrc1),
+    Vrc3(vrc::Vrc3),
+    Vrc4(vrc::Vrc4),
+    Vrc6(vrc::Vrc6),
+}
+
+/// The four ways that most chips can connect the nametables
+fn mirroring_of(value: u8) -> Mirroring {
+    match value & 3 {
+        0 => Mirroring::Vertical,
+        1 => Mirroring::Horizontal,
+        2 => Mirroring::SingleScreenLower,
+        _ => Mirroring::SingleScreenUpper,
+    }
+}
+
+impl Board {
+    /// Gives the cartridge back if its board is not known here
+    pub fn new(cart: Cartridge, ppu: &mut Ppu) -> Result<Self, Cartridge> {
+        let (number, submapper) = (cart.mapper, cart.submapper);
+        let mut chip = match number {
+            21 | 22 | 23 | 25 => Chip::Vrc4(Default::default()),
+            24 | 26 => Chip::Vrc6(Default::default()),
+            69 => Chip::Fme7(Default::default()),
+            73 => Chip::Vrc3(Default::default()),
+            75 => Chip::Vrc1(Default::default()),
+            76 | 88 | 95 | 154 | 206 => Chip::Namco108(Default::default()),
+            _ if latch::NUMBERS.contains(&number) => Chip::Latch(Default::default()),
+            _ => return Err(cart),
+        };
+        let mut banks = Banks::new(cart, latch::Latch::chr_ram(number));
+        ppu.set_mirroring(banks.header_mirroring);
+        match &mut chip {
+            Chip::Latch(chip) => chip.power_on(number, &mut banks, ppu),
+            Chip::Namco108(chip) => chip.power_on((number, submapper), &mut banks, ppu),
+            Chip::Fme7(chip) => chip.power_on(&mut banks),
+            Chip::Vrc1(chip) => chip.power_on(&mut banks),
+            Chip::Vrc3(chip) => chip.power_on(&mut banks),
+            Chip::Vrc4(chip) => chip.power_on(&mut banks),
+            Chip::Vrc6(chip) => chip.power_on(&mut banks),
+        }
+        banks.show_chr(ppu);
+        Ok(Self {
+            number,
+            submapper,
+            banks,
+            chip,
+        })
+    }
+
+    pub fn number(&self) -> u16 {
+        self.number
+    }
+
+    /// Take the ROM of the board that this one, from a save state, replaces.
+    /// Returns false, and changes nothing, if it is another kind.
+    pub fn adopt_rom(&mut self, old: &mut Board) -> bool {
+        if (self.number, self.submapper) != (old.number, old.submapper) {
+            return false;
+        }
+        self.banks.prg_rom = std::mem::take(&mut old.banks.prg_rom);
+        self.banks.chr_rom = std::mem::take(&mut old.banks.chr_rom);
+        true
+    }
+
+    pub fn show_chr(&self, ppu: &mut Ppu) {
+        self.banks.show_chr(ppu);
+    }
+
+    pub fn store_chr_ram(&mut self, ppu: &Ppu) {
+        self.banks.store_chr_ram(ppu);
+    }
+
+    pub fn prg_rom(&self) -> &[u8] {
+        &self.banks.prg_rom
+    }
+
+    pub fn read_prg(&self, address: u16) -> u8 {
+        self.banks.read_prg(address)
+    }
+
+    pub fn low(&self, address: u16) -> Low {
+        match &self.chip {
+            Chip::Fme7(chip) => chip.low(address, &self.banks),
+            _ => Low::Ram,
+        }
+    }
+
+    /// Whether there is RAM at $6000 although the header does not say so
+    pub fn has_wram(&self) -> bool {
+        // The one bit of memory that VRC2 has instead is covered by it
+        !matches!(
+            self.chip,
+            Chip::Latch(_) | Chip::Namco108(_) | Chip::Vrc1(_)
+        )
+    }
+
+    pub fn write(&mut self, address: u16, value: u8, ppu: &mut Ppu) {
+        let banks = &mut self.banks;
+        let board = (self.number, self.submapper);
+        match &mut self.chip {
+            Chip::Latch(chip) => chip.write(board, address, value, banks, ppu),
+            _ if address < 0x8000 => {}
+            Chip::Fme7(chip) => chip.write(address, value, banks, ppu),
+            Chip::Namco108(chip) => chip.write(board, address, value, banks, ppu),
+            Chip::Vrc1(chip) => chip.write(address, value, banks, ppu),
+            Chip::Vrc3(chip) => chip.write(address, value, banks),
+            Chip::Vrc4(chip) => chip.write(board, address, value, banks, ppu),
+            Chip::Vrc6(chip) => chip.write(self.number, address, value, banks, ppu),
+        }
+    }
+
+    pub fn clock(&mut self, cycles: u32) {
+        match &mut self.chip {
+            Chip::Fme7(chip) => chip.clock(cycles),
+            Chip::Vrc3(chip) => chip.clock(cycles),
+            Chip::Vrc4(chip) => chip.clock(cycles),
+            Chip::Vrc6(chip) => chip.clock(cycles),
+            Chip::Latch(_) | Chip::Namco108(_) | Chip::Vrc1(_) => {}
+        }
+    }
+
+    pub fn irq(&self) -> bool {
+        match &self.chip {
+            Chip::Fme7(chip) => chip.irq,
+            Chip::Vrc3(chip) => chip.irq,
+            Chip::Vrc4(chip) => chip.irq(),
+            Chip::Vrc6(chip) => chip.irq(),
+            Chip::Latch(_) | Chip::Namco108(_) | Chip::Vrc1(_) => false,
+        }
+    }
+
+    /// The mean level of the chip's own sound during a number of CPU cycles
+    pub fn sound(&mut self, cycles: u32) -> f64 {
+        match &mut self.chip {
+            Chip::Vrc6(chip) => chip.sound(cycles),
+            _ => 0.0,
+        }
+    }
+}

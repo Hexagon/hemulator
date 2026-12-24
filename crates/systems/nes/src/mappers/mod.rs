@@ -5,33 +5,29 @@
 
 mod axrom;
 mod bnrom;
+pub mod board;
 mod camerica;
 mod cnrom;
 mod colordreams;
-mod gxrom;
 mod mmc1;
 mod mmc2;
 mod mmc3;
 mod mmc4;
 mod mmc5;
-mod namco118;
-mod nina;
 mod nrom;
 mod uxrom;
 
 pub use axrom::Axrom;
 pub use bnrom::Bnrom;
+use board::{Board, Low};
 pub use camerica::Camerica;
 pub use cnrom::Cnrom;
 pub use colordreams::ColorDreams;
-pub use gxrom::Gxrom;
 pub use mmc1::Mmc1;
 pub use mmc2::Mmc2;
 pub use mmc3::Mmc3;
 pub use mmc4::Mmc4;
 pub use mmc5::Mmc5;
-pub use namco118::Namco118;
-pub use nina::Nina;
 pub use nrom::Nrom;
 pub use uxrom::Uxrom;
 
@@ -51,33 +47,87 @@ pub enum Mapper {
     Mmc2(Mmc2),
     Mmc4(Mmc4),
     ColorDreams(ColorDreams),
-    Gxrom(Gxrom),
     Camerica(Camerica),
-    Namco118(Namco118),
     Bnrom(Bnrom),
-    Nina(Nina),
+    Board(Box<Board>),
+}
+
+/// The name of the board that a mapper number stands for
+pub fn name(mapper: u16) -> &'static str {
+    match mapper {
+        0 => "NROM",
+        1 => "MMC1/SxROM",
+        2 => "UxROM",
+        3 => "CNROM",
+        4 => "MMC3/TxROM",
+        5 => "MMC5/ExROM",
+        7 => "AxROM",
+        9 => "MMC2/PxROM",
+        10 => "MMC4/FxROM",
+        11 => "Color Dreams",
+        13 => "CPROM",
+        21 | 23 | 25 => "VRC2/VRC4",
+        22 => "VRC2a",
+        24 | 26 => "VRC6",
+        30 => "UNROM 512",
+        34 => "BNROM/NINA-001",
+        66 => "GxROM",
+        69 => "Sunsoft FME-7",
+        70 | 152 => "Bandai 74161",
+        71 => "Camerica",
+        72 => "Jaleco JF-17",
+        73 => "VRC3",
+        75 => "VRC1",
+        78 => "Irem 74161/Jaleco JF-16",
+        79 | 146 => "NINA-03/06",
+        86 => "Jaleco JF-13",
+        87 | 101 => "Jaleco JF-xx",
+        89 | 93 => "Sunsoft-2",
+        92 => "Jaleco JF-19",
+        94 => "UN1ROM",
+        97 => "Irem TAM-S1",
+        113 => "HES NTD-8",
+        118 => "TxSROM",
+        119 => "TQROM",
+        140 => "Jaleco JF-11/14",
+        144 => "Color Dreams (AGCI)",
+        148 => "Sachen SA-008-A",
+        180 => "UNROM (Crazy Climber)",
+        184 => "Sunsoft-1",
+        185 => "CNROM (copy protection)",
+        76 => "Namco 3446",
+        88 => "Namco 3443",
+        95 => "Namco 3425",
+        154 => "Namco 3453",
+        206 => "Namco 108/118",
+        232 => "Camerica Quattro",
+        _ => "Unknown",
+    }
 }
 
 impl Mapper {
     /// Create a mapper from a cartridge, configuring the PPU as needed
-    pub fn from_cart(cart: Cartridge, ppu: &mut Ppu) -> Self {
-        match cart.mapper {
+    ///
+    /// The error is the number of a mapper that is not supported.
+    pub fn from_cart(cart: Cartridge, ppu: &mut Ppu) -> Result<Self, u16> {
+        Ok(match cart.mapper {
+            0 => Mapper::Nrom(Nrom::new(cart)),
             1 => Mapper::Mmc1(Mmc1::new(cart, ppu)),
             2 => Mapper::Uxrom(Uxrom::new(cart, ppu)),
             3 => Mapper::Cnrom(Cnrom::new(cart, ppu)),
-            4 => Mapper::Mmc3(Mmc3::new(cart, ppu)),
+            4 | 118 | 119 => Mapper::Mmc3(Mmc3::new(cart, ppu)),
             5 => Mapper::Mmc5(Box::new(Mmc5::new(cart, ppu))),
             7 => Mapper::Axrom(Axrom::new(cart, ppu)),
             9 => Mapper::Mmc2(Mmc2::new(cart, ppu)),
             10 => Mapper::Mmc4(Mmc4::new(cart, ppu)),
             11 => Mapper::ColorDreams(ColorDreams::new(cart, ppu)),
             34 => Mapper::Bnrom(Bnrom::new(cart, ppu)),
-            66 => Mapper::Gxrom(Gxrom::new(cart, ppu)),
             71 => Mapper::Camerica(Camerica::new(cart, ppu)),
-            79 => Mapper::Nina(Nina::new(cart, ppu)),
-            206 => Mapper::Namco118(Namco118::new(cart, ppu)),
-            _ => Mapper::Nrom(Nrom::new(cart)),
-        }
+            _ => match Board::new(cart, ppu) {
+                Ok(board) => Mapper::Board(Box::new(board)),
+                Err(cart) => return Err(cart.mapper),
+            },
+        })
     }
 
     /// Move the ROM from `old` into this mapper, which came from a save state.
@@ -94,13 +144,14 @@ impl Mapper {
                         new.prg_rom = take(&mut old.prg_rom);
                         new.chr_rom = take(&mut old.chr_rom);
                     })*
+                    (Mapper::Board(new), Mapper::Board(old)) => return new.adopt_rom(old),
                     _ => return false,
                 }
             };
         }
         adopt!(
             prg: Nrom, Uxrom, Axrom, Camerica, Bnrom;
-            prg_chr: Mmc1, Cnrom, Mmc3, Mmc5, Mmc2, Mmc4, ColorDreams, Gxrom, Namco118, Nina
+            prg_chr: Mmc1, Cnrom, Mmc3, Mmc5, Mmc2, Mmc4, ColorDreams
         );
         true
     }
@@ -116,9 +167,7 @@ impl Mapper {
             Mapper::Mmc2(m) => m.update_chr_mapping(ppu),
             Mapper::Mmc4(m) => m.update_chr_mapping(ppu),
             Mapper::ColorDreams(m) => m.update_chr_mapping(ppu),
-            Mapper::Gxrom(m) => m.update_chr_mapping(ppu),
-            Mapper::Namco118(m) => m.update_chr_mapping(ppu),
-            Mapper::Nina(m) => m.update_chr_mapping(ppu),
+            Mapper::Board(m) => m.show_chr(ppu),
             Mapper::Nrom(_)
             | Mapper::Uxrom(_)
             | Mapper::Axrom(_)
@@ -140,11 +189,9 @@ impl Mapper {
             Mapper::Mmc2(m) => m.read_prg(addr),
             Mapper::Mmc4(m) => m.read_prg(addr),
             Mapper::ColorDreams(m) => m.read_prg(addr),
-            Mapper::Gxrom(m) => m.read_prg(addr),
             Mapper::Camerica(m) => m.read_prg(addr),
-            Mapper::Namco118(m) => m.read_prg(addr),
             Mapper::Bnrom(m) => m.read_prg(addr),
-            Mapper::Nina(m) => m.read_prg(addr),
+            Mapper::Board(m) => m.read_prg(addr),
         }
     }
 
@@ -165,11 +212,9 @@ impl Mapper {
             Mapper::Mmc2(m) => m.write_prg(addr, val, ppu, cpu_cycles),
             Mapper::Mmc4(m) => m.write_prg(addr, val, ppu, cpu_cycles),
             Mapper::ColorDreams(m) => m.write_prg(addr, val, ppu, cpu_cycles),
-            Mapper::Gxrom(m) => m.write_prg(addr, val, ppu, cpu_cycles),
             Mapper::Camerica(m) => m.write_prg(addr, val, ppu, cpu_cycles),
-            Mapper::Namco118(m) => m.write_prg(addr, val, ppu, cpu_cycles),
             Mapper::Bnrom(m) => m.write_prg(addr, val, ppu, cpu_cycles),
-            Mapper::Nina(m) => m.write_prg(addr, val, ppu, cpu_cycles),
+            Mapper::Board(m) => m.write(addr, val, ppu),
         }
     }
 
@@ -186,32 +231,52 @@ impl Mapper {
             Mapper::Mmc2(m) => m.prg_rom(),
             Mapper::Mmc4(m) => m.prg_rom(),
             Mapper::ColorDreams(m) => m.prg_rom(),
-            Mapper::Gxrom(m) => m.prg_rom(),
             Mapper::Camerica(m) => m.prg_rom(),
-            Mapper::Namco118(m) => m.prg_rom(),
             Mapper::Bnrom(m) => m.prg_rom(),
-            Mapper::Nina(m) => m.prg_rom(),
+            Mapper::Board(m) => m.prg_rom(),
         }
     }
 
     /// Check and clear pending IRQ flag (for mappers with IRQ support)
     pub fn take_irq_pending(&mut self) -> bool {
         match self {
-            Mapper::Nrom(_) => false,
-            Mapper::Mmc1(_) => false,
-            Mapper::Uxrom(_) => false,
-            Mapper::Cnrom(_) => false,
             Mapper::Mmc3(m) => m.take_irq_pending(),
             Mapper::Mmc5(m) => m.take_irq_pending(),
-            Mapper::Axrom(_) => false,
-            Mapper::Mmc2(_) => false,
-            Mapper::Mmc4(_) => false,
-            Mapper::ColorDreams(_) => false,
-            Mapper::Gxrom(_) => false,
-            Mapper::Camerica(_) => false,
-            Mapper::Namco118(_) => false,
-            Mapper::Bnrom(_) => false,
-            Mapper::Nina(_) => false,
+            Mapper::Board(m) => m.irq(),
+            _ => false,
+        }
+    }
+
+    /// Let CPU cycles pass, for boards with a timer
+    pub fn clock(&mut self, cycles: u32) {
+        if let Mapper::Board(m) = self {
+            m.clock(cycles);
+        }
+    }
+
+    /// The mean level of the cartridge's own sound during a number of CPU
+    /// cycles, on the scale of the console's
+    pub fn sound(&mut self, cycles: u32) -> f64 {
+        match self {
+            Mapper::Board(m) => m.sound(cycles),
+            _ => 0.0,
+        }
+    }
+
+    /// What the cartridge does at $6000-$7FFF
+    pub fn low(&self, addr: u16) -> Low {
+        match self {
+            Mapper::Board(m) => m.low(addr),
+            _ => Low::Ram,
+        }
+    }
+
+    /// Take back pattern RAM that the PPU works on a copy of
+    pub fn store_chr_ram(&mut self, ppu: &Ppu) {
+        match self {
+            Mapper::Board(m) => m.store_chr_ram(ppu),
+            Mapper::Mmc3(m) => m.store_chr_ram(ppu),
+            _ => {}
         }
     }
 
@@ -247,17 +312,15 @@ impl Mapper {
             Mapper::Mmc1(_) => 1,
             Mapper::Uxrom(_) => 2,
             Mapper::Cnrom(_) => 3,
-            Mapper::Mmc3(_) => 4,
+            Mapper::Mmc3(m) => m.number(),
             Mapper::Mmc5(_) => 5,
             Mapper::Axrom(_) => 7,
             Mapper::Mmc2(_) => 9,
             Mapper::Mmc4(_) => 10,
             Mapper::ColorDreams(_) => 11,
             Mapper::Bnrom(_) => 34,
-            Mapper::Gxrom(_) => 66,
             Mapper::Camerica(_) => 71,
-            Mapper::Nina(_) => 79,
-            Mapper::Namco118(_) => 206,
+            Mapper::Board(m) => m.number(),
         }
     }
 
@@ -277,6 +340,7 @@ impl Mapper {
             Mapper::Mmc1(_) => true,
             Mapper::Mmc3(_) => true,
             Mapper::Mmc5(_) => true,
+            Mapper::Board(m) => m.has_wram(),
             // Mappers without WRAM
             Mapper::Nrom(_) => false,
             Mapper::Uxrom(_) => false,
@@ -285,11 +349,8 @@ impl Mapper {
             Mapper::Mmc2(_) => false,
             Mapper::Mmc4(_) => false,
             Mapper::ColorDreams(_) => false,
-            Mapper::Gxrom(_) => false,
             Mapper::Camerica(_) => false,
-            Mapper::Namco118(_) => false,
             Mapper::Bnrom(_) => false,
-            Mapper::Nina(_) => false,
         }
     }
 }

@@ -11,6 +11,8 @@ pub enum Mirroring {
     FourScreen,
     SingleScreenLower,
     SingleScreenUpper,
+    /// Each of the four nametables shows the first or the second screen
+    PerTable([u8; 4]),
 }
 
 #[derive(Debug, Clone)]
