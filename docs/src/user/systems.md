@@ -60,7 +60,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
-| **PC/DOS** | Interpreter | 8086 to Pentium MMX, x87, CGA/EGA/VGA, chipset (PIC, PIT, DMA, FDC, KBC, RTC) | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host |
+| **PC/DOS** | Interpreter (keeps decoded instructions on the 386 and later) | 8086 to Pentium MMX, x87, CGA/EGA/VGA, chipset (PIC, PIT, DMA, FDC, KBC, RTC) | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host |
 
 ### NES (Nintendo Entertainment System)
 
@@ -688,7 +688,8 @@ For more technical information, see [crates/systems/ps1/](https://github.com/Hex
   - **8086/8088**: All base instructions (MOV, arithmetic, logical, control flow, stack, flags)
   - **80186/80188**: PUSHA/POPA, BOUND, PUSH immediate, IMUL immediate, INS/OUTS, ENTER/LEAVE
   - **80286/80386**: Protected mode (descriptor tables, protection checks, interrupt/call gates, privilege levels, exceptions, task switching), 32-bit segments, paging and virtual-8086 mode (EMM386 works)
-  - **486/Pentium models**: Selectable; the 386 core with a higher clock, the added integer instructions, an x87 floating point unit (not on the SX models) and MMX on the Pentium MMX
+  - **Decoded instructions are kept** for the 386 and later models, which makes the Pentium models usable at or near their real speed. How fast a program runs depends on the chosen model: choose a slower one if an old DOS game runs too fast
+  - **486/Pentium models**: Selectable; the 386 core with the clock counts of those processors (pairs of simple instructions on the Pentium), the added integer instructions, an x87 floating point unit (not on the SX models) and MMX on the Pentium MMX
   - **80386**: Full 32-bit register support with operand size override (0x66 prefix)
     - **32-bit Registers**: EAX, EBX, ECX, EDX, ESI, EDI, EBP, ESP, EIP, EFLAGS
     - **32-bit Addressing**: SIB (Scale-Index-Base) byte support for complex addressing modes

@@ -269,6 +269,12 @@ impl PcCpu {
         });
     }
 
+    /// Execute instructions for about `budget` clock cycles. Returns the
+    /// cycles used, 0 when the next instruction needs [`Self::step`].
+    pub fn run(&mut self, budget: u32) -> u32 {
+        self.cpu.run(budget)
+    }
+
     /// Execute one instruction
     pub fn step(&mut self) -> u32 {
         // Check if the next instruction is a BIOS/DOS interrupt we need to handle

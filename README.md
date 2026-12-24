@@ -70,7 +70,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
-| **PC/DOS** | Interpreter | 8086 to Pentium MMX, x87, CGA/EGA/VGA, chipset (PIC, PIT, DMA, FDC, KBC, RTC) | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host |
+| **PC/DOS** | Interpreter (keeps decoded instructions on the 386 and later) | 8086 to Pentium MMX, x87, CGA/EGA/VGA, chipset (PIC, PIT, DMA, FDC, KBC, RTC) | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host |
 
 ## Documentation
 

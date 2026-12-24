@@ -239,10 +239,40 @@ pub trait Memory8086 {
     fn fpu_error(&mut self, _new: bool) -> bool {
         true
     }
+
+    // For `Cpu8086::run`, which works on RAM directly. Without these the CPU
+    // uses `step` for everything.
+
+    /// All RAM as one array, whatever addresses it has
+    fn ram(&self) -> &[u8] {
+        &[]
+    }
+
+    fn ram_mut(&mut self) -> &mut [u8] {
+        &mut []
+    }
+
+    /// Where the 4 KB page at `addr` is in [`Self::ram`], a multiple of 4096.
+    /// `None` if it is not RAM that can be read and written freely.
+    fn ram_page(&self, _addr: u32) -> Option<u32> {
+        None
+    }
+
+    /// Another number whenever [`Self::ram_page`] may answer differently
+    fn ram_map_version(&self) -> u32 {
+        0
+    }
+
+    /// Marks of decoded instructions in [`Self::ram`]. [`Self::write`] and
+    /// everything else that writes RAM has to report to it.
+    fn code_watch(&mut self) -> Option<&mut crate::code_watch::CodeWatch> {
+        None
+    }
 }
 
 // TODO: the Windows 3.1 tutorial reports "Invalid TrueType Font Detected";
 // probably a wrong instruction or flag result (see TODO.md)
+mod fast;
 mod fpu;
 mod mmx;
 mod op386;
@@ -407,6 +437,9 @@ pub struct Cpu8086<M: Memory8086> {
     /// Paging translation cache
     tlb: paging::Tlb,
 
+    /// State of [`Cpu8086::run`]
+    fast: fast::Fast<M>,
+
     /// General registers and flags at the start of the current instruction
     /// (paging on): restored when the instruction faults
     fault_snapshot: [u32; 8],
@@ -497,6 +530,7 @@ impl<M: Memory8086> Cpu8086<M> {
             cr2: 0,
             cr3: 0,
             tlb: paging::Tlb::default(),
+            fast: fast::Fast::default(),
             fault_snapshot: [0; 8],
             keep_string_progress: false,
             debug_regs: [0; 8],
@@ -544,7 +578,7 @@ impl<M: Memory8086> Cpu8086<M> {
         self.cr0_high = 0;
         self.cr2 = 0;
         self.cr3 = 0;
-        self.tlb.flush();
+        self.flush_tlb();
         self.debug_regs = [0; 8];
         self.reset_segment_caches();
         // Reset TSC and MSRs
@@ -3539,7 +3573,7 @@ impl<M: Memory8086> Cpu8086<M> {
                                 }
                                 let (segment, offset, _) = self.calc_effective_address(modbits, rm);
                                 let lin = self.seg_linear(segment, offset);
-                                self.tlb.flush_page(lin);
+                                self.flush_tlb_page(lin);
                                 self.cycles += 25;
                                 25
                             }
@@ -4128,13 +4162,13 @@ impl<M: Memory8086> Cpu8086<M> {
                                         (msw & 0xFFE0) | (value as u16 & 0x001F)
                                     };
                                 self.cr0_high = value & 0xFFFF_0000;
-                                self.tlb.flush();
+                                self.flush_tlb();
                                 self.on_cr0_written(old_pe);
                             }
                             2 => self.cr2 = value,
                             3 => {
                                 self.cr3 = value;
-                                self.tlb.flush();
+                                self.flush_tlb();
                             }
                             _ => self.raise_ud(),
                         }
@@ -6114,8 +6148,8 @@ impl<M: Memory8086> Cpu8086<M> {
                             self.trigger_interrupt(0, true);
                         } else {
                             let dividend = self.ax as i16;
-                            let quotient = dividend / (divisor as i16);
-                            let remainder = dividend % (divisor as i16);
+                            let quotient = dividend.wrapping_div(divisor as i16);
+                            let remainder = dividend.wrapping_rem(divisor as i16);
                             // Check for overflow (quotient out of -128..127 range)
                             if !(-128..=127).contains(&quotient) {
                                 // Division overflow - trigger INT 0 as exception
@@ -6278,8 +6312,8 @@ impl<M: Memory8086> Cpu8086<M> {
                             self.trigger_interrupt(0, true);
                         } else {
                             let dividend = (((self.dx & 0xFFFF) << 16) | (self.ax & 0xFFFF)) as i32;
-                            let quotient = dividend / (divisor as i32);
-                            let remainder = dividend % (divisor as i32);
+                            let quotient = dividend.wrapping_div(divisor as i32);
+                            let remainder = dividend.wrapping_rem(divisor as i32);
                             // Check for overflow (quotient out of -32768..32767 range)
                             if !(-32768..=32767).contains(&quotient) {
                                 // Division overflow - trigger INT 0 as exception
@@ -7814,6 +7848,7 @@ mod tests {
     mod tests_addressing;
     mod tests_bcd;
     mod tests_blackbox;
+    mod tests_fast; // run against step
     mod tests_file_read_loop; // Comprehensive tests for file reading loops
     mod tests_flags;
     mod tests_fpu; // x87 and MMX
