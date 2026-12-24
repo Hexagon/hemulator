@@ -24,12 +24,12 @@ pub trait SectorSource: Send + Sync {
 
 impl SectorSource for Vec<u8> {
     fn len(&self) -> u64 {
-        self.as_slice().len() as u64
+        self.len() as u64
     }
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
         buf.fill(0);
-        let start = (offset as usize).min(self.as_slice().len());
-        let end = (start + buf.len()).min(self.as_slice().len());
+        let start = (offset as usize).min(self.len());
+        let end = (start + buf.len()).min(self.len());
         buf[..end - start].copy_from_slice(&self[start..end]);
         Ok(())
     }
