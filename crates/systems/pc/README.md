@@ -274,24 +274,26 @@ The PC emulator has a specialized GUI workflow designed for systems with multipl
 PC systems use `.hemu` project files to save complete system configurations. This includes:
 - Mounted disk images (BIOS, Floppy A, Floppy B, Hard Drive)
 - CPU model (8086, 80186, 80286, etc.)
-- Memory size (64KB - 16MB)
+- Memory size (64 KB - 256 MB)
 - Video adapter (CGA, EGA, VGA)
 - Boot priority (Floppy First, Hard Drive First, etc.)
 
 **Example `.hemu` file**:
 ```json
 {
-  "version": 1,
+  "version": 2,
   "system": "pc",
   "mounts": {
     "FloppyA": "images/freedos.img",
     "FloppyB": "images/data.img",
     "HardDrive": "images/hdd.img"
   },
-  "boot_priority": "FloppyFirst",
-  "cpu_model": "Intel8086",
-  "memory_kb": 640,
-  "video_mode": "CGA"
+  "machine": {
+    "boot_priority": "FloppyFirst",
+    "cpu_model": "Intel8086",
+    "memory_kb": 640,
+    "video_mode": "CGA"
+  }
 }
 ```
 
@@ -313,8 +315,8 @@ PC systems use `.hemu` project files to save complete system configurations. Thi
 ### Boot Priority
 
 PC systems can boot from different devices. Set boot priority in:
-- **Property Panel**: "PC Configuration" → "Boot Priority" (coming soon)
-- **.hemu file**: `"boot_priority": "FloppyFirst"` (or `"HardDriveFirst"`, `"FloppyOnly"`, `"HardDriveOnly"`)
+- **Property Panel**: **View → Machine** → "Start from"
+- **.hemu file**, in `machine`: `"boot_priority": "FloppyFirst"` (or `"HardDriveFirst"`, `"FloppyOnly"`, `"HardDriveOnly"`)
 
 ### Workflow Examples
 

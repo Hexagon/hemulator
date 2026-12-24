@@ -8,6 +8,7 @@ use emu_core::apu::TimingMode;
 use emu_core::cpu_68000::{Cpu68000, Registers};
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::types::Frame;
 use emu_core::{MountPointInfo, System};
 use serde::{Deserialize, Serialize};
@@ -350,6 +351,26 @@ impl System for MegaDriveSystem {
         self.cpu.bus.z80.load_state(&state.z80);
         self.cpu.bus.control = state.control;
         self.cpu.regs = state.cpu;
+        Ok(())
+    }
+
+    fn machine_options(&self) -> Vec<MachineOption> {
+        vec![
+            MachineOption::new("region", "Region", self.region)
+                .automatic_is(self.region())
+                .restarts(),
+            MachineOption::new("pad1", "First pad", self.pads[0]),
+            MachineOption::new("pad2", "Second pad", self.pads[1]),
+        ]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        match id {
+            "region" => self.set_region(parse(id, value)?),
+            "pad1" => self.set_pad_kind(0, parse(id, value)?),
+            "pad2" => self.set_pad_kind(1, parse(id, value)?),
+            _ => return Err(OptionError::unknown_option(id)),
+        }
         Ok(())
     }
 

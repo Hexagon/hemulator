@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 
 /// Newest format this program knows. Raise it when an older version would
 /// misread a file; new optional fields do not need it.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectError {
@@ -50,22 +50,20 @@ pub struct HemuProject {
     /// Input settings used instead of those in `config.json`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<InputConfig>,
-    /// PC: "FloppyFirst" (default), "HardDriveFirst", "FloppyOnly" or
-    /// "HardDriveOnly"
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Settings of the machine by the ids of [`emu_core::options`]. Version 1 had
+    /// other structures here, see `machine.rs`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub machine: BTreeMap<String, serde_json::Value>,
+
+    // Only in files of version 1, which described the PC with these
+    #[serde(default, skip_serializing)]
     pub boot_priority: Option<String>,
-    /// PC: name of a `CpuModel`, such as "Intel8086" (default)
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub cpu_model: Option<String>,
-    /// PC: memory size in KB (default 640)
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub memory_kb: Option<u32>,
-    /// PC: "CGA" (default), "EGA" or "VGA"
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub video_mode: Option<String>,
-    /// Hardware settings of the other systems. The system decides what is in it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub machine: Option<serde_json::Value>,
 }
 
 impl HemuProject {
@@ -80,7 +78,7 @@ impl HemuProject {
             cpu_model: None,
             memory_kb: None,
             video_mode: None,
-            machine: None,
+            machine: BTreeMap::new(),
         }
     }
 
@@ -156,9 +154,7 @@ mod tests {
         let file = dir.join("a.hemu");
         let mut project = HemuProject::new("pc");
         project.mounts.insert("FloppyA".into(), "disk.img".into());
-        project.cpu_model = Some("Intel80286".into());
-        project.memory_kb = Some(512);
-        project.machine = Some(serde_json::json!({"model": "Cgb"}));
+        project.machine.insert("memory_kb".into(), "512".into());
         project.save(&file).unwrap();
 
         let loaded = HemuProject::load(&file).unwrap();
@@ -166,8 +162,6 @@ mod tests {
         assert_eq!(loaded.system, "pc");
         assert_eq!(loaded.mounts, project.mounts);
         assert_eq!(loaded.display, project.display);
-        assert_eq!(loaded.cpu_model, project.cpu_model);
-        assert_eq!(loaded.memory_kb, Some(512));
         assert_eq!(loaded.machine, project.machine);
 
         fs::write(&file, "{").unwrap();
@@ -183,7 +177,7 @@ mod tests {
         let project: HemuProject =
             serde_json::from_str(r#"{"version": 1, "system": "nes"}"#).unwrap();
         assert!(
-            project.mounts.is_empty() && project.display.is_none() && project.machine.is_none()
+            project.mounts.is_empty() && project.display.is_none() && project.machine.is_empty()
         );
     }
 

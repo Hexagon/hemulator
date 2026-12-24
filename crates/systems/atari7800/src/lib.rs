@@ -35,6 +35,7 @@ use bus::{Atari7800Bus, Hardware};
 use cartridge::{Cartridge, CartridgeError};
 use controller::{Controller, Switches};
 use emu_core::cpu_6502::Cpu6502;
+use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::{types::Frame, MountPointInfo, System};
 use maria::Standard;
 use serde::{Deserialize, Serialize};
@@ -271,6 +272,25 @@ impl System for Atari7800System {
 
     fn supports_save_states(&self) -> bool {
         true
+    }
+
+    fn machine_options(&self) -> Vec<MachineOption> {
+        let [left, right] = self.switches().difficulty;
+        vec![
+            MachineOption::new("difficulty_a1", "Left difficulty A (hard)", left),
+            MachineOption::new("difficulty_a2", "Right difficulty A (hard)", right),
+        ]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        let mut switches = self.switches();
+        match id {
+            "difficulty_a1" => switches.difficulty[0] = parse(id, value)?,
+            "difficulty_a2" => switches.difficulty[1] = parse(id, value)?,
+            _ => return Err(OptionError::unknown_option(id)),
+        }
+        self.set_switches(switches);
+        Ok(())
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {

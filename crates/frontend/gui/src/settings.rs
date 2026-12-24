@@ -350,6 +350,9 @@ pub struct Settings {
     pub fullscreen_with_gui: bool, // Fullscreen with GUI overlay
     #[serde(default = "default_log_rate_limit")]
     pub log_rate_limit: usize, // Maximum logs per second per category (default: 60)
+    /// Settings of the machines by system, for the games to come
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub machine: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default, flatten, skip_serializing_if = "HashMap::is_empty")]
     pub extra: HashMap<String, Value>,
 }
@@ -390,6 +393,7 @@ impl Default for Settings {
             fullscreen: false,
             fullscreen_with_gui: false,
             log_rate_limit: 60, // Default: 60 logs per second
+            machine: BTreeMap::new(),
             extra: HashMap::new(),
         }
     }

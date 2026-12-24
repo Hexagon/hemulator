@@ -20,6 +20,21 @@ pub enum Region {
     Europe,
 }
 
+impl emu_core::options::OptionValue for Region {
+    fn choices() -> Vec<Self> {
+        vec![Self::Japan, Self::Americas, Self::Europe]
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Japan => "Japan (NTSC)",
+            Self::Americas => "America (NTSC)",
+            Self::Europe => "Europe (PAL)",
+        }
+        .into()
+    }
+}
+
 impl Region {
     pub fn is_pal(self) -> bool {
         self == Region::Europe

@@ -18,6 +18,21 @@ pub enum Standard {
     Secam,
 }
 
+impl emu_core::options::OptionValue for Standard {
+    fn choices() -> Vec<Self> {
+        vec![Self::Ntsc, Self::Pal]
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Ntsc => "NTSC",
+            Self::Pal => "PAL",
+            Self::Secam => "SECAM",
+        }
+        .into()
+    }
+}
+
 impl Standard {
     /// Color clock in Hz; the CPU runs at a third of it
     pub fn color_clock(self) -> f64 {

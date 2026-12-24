@@ -15,6 +15,16 @@ pub enum ExpansionKind {
     GeoRam(usize),
 }
 
+impl emu_core::options::OptionValue for ExpansionKind {
+    fn choices() -> Vec<Self> {
+        Self::ALL.into()
+    }
+
+    fn label(self) -> String {
+        self.name()
+    }
+}
+
 impl ExpansionKind {
     pub const ALL: [Self; 7] = [
         Self::None,

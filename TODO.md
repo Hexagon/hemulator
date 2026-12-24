@@ -113,7 +113,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Boards of recent homebrew**: Souper, Banksets and HALT-banked RAM are refused, and the YM2151 is silent. — `crates/systems/atari7800/src/cartridge.rs`
 
 ### Low
-- [ ] **Difficulty switches**: `Atari7800System::set_switches` has them, but the GUI has no setting. — `crates/frontend/gui/src/main.rs`
 - [ ] **Atari 2600 mode**: a real console also runs 2600 cartridges, when the BIOS finds no signature. — `crates/systems/atari7800/src/bus.rs`
 - [ ] **Inspector tabs**: palettes and display lists, as for the other systems. — `crates/frontend/gui/src/egui_ui/inspector_tabs.rs`
 
@@ -121,7 +120,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 
 ### Low
 - [ ] **Graphic board pen in the GUI**: `Sg1000System::set_pen` takes the pen position, but the frontend does not send the mouse position. `TabManager::emulator_pointer` has it. — `crates/frontend/gui/src/main.rs`
-- [ ] **PAL in the GUI**: `Sg1000System::set_timing` supports PAL machines, but there is no region setting. — `crates/frontend/gui/src/main.rs`
 - [ ] **SF-7000 disk station**: 64 KB RAM, a 765 floppy controller, a second 8255 in strobed mode and an 8251 UART. — `crates/systems/sg1000/src/bus.rs`
 - [ ] **8255 modes 1 and 2**: only plain input and output (mode 0) is implemented. — `crates/core/src/ppi_8255.rs`
 - [ ] **Multi-game cartridges**: cartridges with their own bank registers (such as the Survivors multicart) are not recognized. — `crates/systems/sg1000/src/cartridge.rs`
@@ -131,7 +129,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ### Medium
 - [ ] **Commercial games not tested**: Verified with homebrew demos against BlastEm and Genesis Plus GX only. — `crates/systems/megadrive/src`
 - [ ] **EEPROM saves**: Cartridges with a serial EEPROM (type `$40` in the header, and those that do not declare it) cannot save. — `crates/systems/megadrive/src/cartridge.rs`
-- [ ] **Region and pad in the GUI**: `MegaDriveSystem::set_region` and `set_pad_kind` have no setting. — `crates/frontend/gui/src/main.rs`
 
 ### Low
 - [ ] **Mode 4**: The picture of the Master System mode is not drawn. — `crates/systems/megadrive/src/vdp/render.rs`

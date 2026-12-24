@@ -7,10 +7,7 @@ use crate::loader::game_hash;
 use crate::rom_detect::SystemType;
 use crate::save_state::GameSaves;
 use crate::settings::Settings;
-use crate::{c64, create_system, EmulatorSystem, RuntimeState};
-use emu_core::cpu_8086::CpuModel;
-use emu_pc::{BootPriority, PcSystem, VideoAdapterType};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use crate::{create_system, machine, EmulatorSystem, RuntimeState};
 use std::fs;
 use std::path::Path;
 
@@ -42,15 +39,19 @@ pub fn open(path: &Path, settings: &Settings) -> Result<Opened, String> {
     let mut runtime_state = RuntimeState::new();
     let system = SystemType::from_name(&project.system)
         .ok_or_else(|| format!("Unknown system: {}", project.system))?;
-    let mut sys = match system {
-        SystemType::PC => EmulatorSystem::PC(Box::new(create_pc(&project, &mut problems))),
-        _ => create_system(system, settings),
+    // The project describes the machine, not what was chosen for other games.
+    let settings = Settings {
+        machine: Default::default(),
+        ..settings.clone()
     };
-    if let Some(machine) = &project.machine {
-        let result = apply_machine(machine, &mut sys, &mut runtime_state.c64_input);
-        if let Err(e) = result {
-            problems.push(format!("Machine settings not used ({e})"));
-        }
+    let mut sys = create_system(system, &settings);
+    for (id, value) in machine::of_project(&project) {
+        let result = machine::set(&mut sys, &mut runtime_state.c64_input, &id, &value);
+        problems.extend(
+            result
+                .err()
+                .map(|e| format!("Machine setting not used: {e}")),
+        );
     }
 
     let rom_hash = mount_files(
@@ -98,13 +99,8 @@ pub fn capture(
             project.mounts.insert(id.clone(), file);
         }
     }
-    if let EmulatorSystem::PC(pc) = sys {
-        project.boot_priority = Some(name_of(&pc.boot_priority()));
-        project.cpu_model = Some(name_of(&pc.cpu_model()));
-        project.memory_kb = Some(pc.memory_kb());
-        project.video_mode = Some(pc.video_adapter().name().to_string());
-    }
-    project.machine = machine(sys, runtime_state.c64_input);
+    let machine = machine::values(sys, runtime_state.c64_input).into_iter();
+    project.machine = machine.map(|(id, value)| (id, value.into())).collect();
     project
 }
 
@@ -173,124 +169,6 @@ fn mount_order(id: &str) -> usize {
         _ if game_mount(id).is_some() => 1,
         _ => 0,
     }
-}
-
-fn create_pc(project: &HemuProject, problems: &mut Vec<String>) -> PcSystem {
-    let cpu: CpuModel = named("CPU", &project.cpu_model, problems);
-    let priority: BootPriority = named("boot priority", &project.boot_priority, problems);
-    let video = project.video_mode.as_deref().map_or_else(
-        || Some(VideoAdapterType::default()),
-        VideoAdapterType::from_name,
-    );
-    if let (None, Some(other)) = (video, &project.video_mode) {
-        problems.push(format!("Unknown video mode {other}, using CGA"));
-    }
-    let video = video.unwrap_or_default();
-    let mut pc = PcSystem::with_config(cpu, project.memory_kb.unwrap_or(640), video);
-    pc.set_boot_priority(priority);
-    pc
-}
-
-/// The value with the given name, or the default
-fn named<T: DeserializeOwned + Serialize + Default>(
-    what: &str,
-    name: &Option<String>,
-    problems: &mut Vec<String>,
-) -> T {
-    let Some(name) = name else {
-        return T::default();
-    };
-    serde_json::from_value(name.as_str().into()).unwrap_or_else(|_| {
-        let default = T::default();
-        let used = name_of(&default);
-        problems.push(format!("Unknown {what} {name}, using {used}"));
-        default
-    })
-}
-
-fn name_of<T: Serialize>(value: &T) -> String {
-    match serde_json::to_value(value) {
-        Ok(serde_json::Value::String(name)) => name,
-        _ => String::new(),
-    }
-}
-
-/// Choices in the "Machine" section; without one it is automatic.
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-struct Atari2600Machine {
-    controllers: [Option<emu_atari2600::controller::ControllerKind>; 2],
-    standard: Option<emu_atari2600::television::Standard>,
-    black_and_white: bool,
-    difficulty_a: [bool; 2],
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-struct GameBoyMachine {
-    model: Option<emu_gb::Model>,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-struct C64Machine {
-    model: emu_c64::Model,
-    expansion: emu_c64::ExpansionKind,
-    joysticks_swapped: bool,
-    joystick_keys: c64::JoystickKeys,
-}
-
-fn machine(sys: &EmulatorSystem, c64_input: c64::InputConfig) -> Option<serde_json::Value> {
-    let value = match sys {
-        EmulatorSystem::Atari2600(s) => serde_json::to_value(Atari2600Machine {
-            controllers: [0, 1].map(|port| s.chosen_controller(port)),
-            standard: s.chosen_standard(),
-            black_and_white: s.switches().black_and_white,
-            difficulty_a: s.switches().difficulty_a,
-        }),
-        EmulatorSystem::GameBoy(s) => serde_json::to_value(GameBoyMachine {
-            model: s.chosen_model(),
-        }),
-        EmulatorSystem::C64(s) => serde_json::to_value(C64Machine {
-            model: s.model(),
-            expansion: s.expansion(),
-            joysticks_swapped: c64_input.swapped,
-            joystick_keys: c64_input.keys,
-        }),
-        _ => return None,
-    };
-    value.ok()
-}
-
-fn apply_machine(
-    machine: &serde_json::Value,
-    sys: &mut EmulatorSystem,
-    c64_input: &mut c64::InputConfig,
-) -> Result<(), serde_json::Error> {
-    match sys {
-        EmulatorSystem::Atari2600(s) => {
-            let machine = Atari2600Machine::deserialize(machine)?;
-            for (port, kind) in machine.controllers.into_iter().enumerate() {
-                s.choose_controller(port, kind);
-            }
-            s.set_standard(machine.standard);
-            s.set_switches(emu_atari2600::Switches {
-                black_and_white: machine.black_and_white,
-                difficulty_a: machine.difficulty_a,
-                ..s.switches()
-            });
-        }
-        EmulatorSystem::GameBoy(s) => s.set_model(GameBoyMachine::deserialize(machine)?.model),
-        EmulatorSystem::C64(s) => {
-            let machine = C64Machine::deserialize(machine)?;
-            s.set_model(machine.model);
-            s.set_expansion(machine.expansion);
-            c64_input.swapped = machine.joysticks_swapped;
-            c64_input.keys = machine.joystick_keys;
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -400,44 +278,43 @@ mod tests {
         let settings = Settings::default();
         let mut state = RuntimeState::new();
 
-        let mut sys = create_system(SystemType::Atari2600, &settings);
-        if let EmulatorSystem::Atari2600(s) = &mut sys {
-            s.choose_controller(1, Some(emu_atari2600::controller::ControllerKind::Paddles));
-            s.set_standard(Some(emu_atari2600::television::Standard::Pal));
-            s.set_switches(emu_atari2600::Switches {
-                difficulty_a: [true, false],
-                ..Default::default()
-            });
+        for (system, choices) in [
+            (
+                SystemType::Atari2600,
+                &[("controllers2", "Paddles"), ("difficulty_a1", "on")][..],
+            ),
+            (SystemType::GameBoy, &[("model", "Cgb")]),
+            (
+                SystemType::C64,
+                &[("expansion", "Reu(512)"), ("joystick_keys", "Type")],
+            ),
+            (
+                SystemType::PC,
+                &[("video_mode", "VGA"), ("memory_kb", "8192")],
+            ),
+        ] {
+            let mut sys = create_system(system, &settings);
+            for (id, value) in choices {
+                machine::set(&mut sys, &mut state.c64_input, id, value).unwrap();
+            }
+            let saved = machine::values(&sys, state.c64_input);
+            let opened = reopen(&sys, &state, &dir);
+            assert!(opened.problems.is_empty(), "{:?}", opened.problems);
+            let input = opened.runtime_state.c64_input;
+            assert_eq!(machine::values(&opened.sys, input), saved);
         }
-        let saved = machine(&sys, state.c64_input).unwrap();
+
+        // A new cartridge leaves them as they are.
         fs::write(dir.join("a.bin"), vec![0u8; 4096]).unwrap();
         let cartridge = dir.join("a.bin").to_string_lossy().into_owned();
         state.set_mount("Cartridge".into(), cartridge);
+        let mut sys = create_system(SystemType::Atari2600, &settings);
+        sys.set_machine_option("standard", "Pal").unwrap();
         let opened = reopen(&sys, &state, &dir);
         assert!(opened.sys.is_mounted("Cartridge"));
-        assert_eq!(machine(&opened.sys, state.c64_input), Some(saved));
-        state.clear_mounts();
-
-        let mut sys = create_system(SystemType::GameBoy, &settings);
-        if let EmulatorSystem::GameBoy(s) = &mut sys {
-            s.set_model(Some(emu_gb::Model::Cgb));
-        }
-        let saved = machine(&sys, state.c64_input).unwrap();
-        let opened = reopen(&sys, &state, &dir);
-        assert_eq!(machine(&opened.sys, state.c64_input), Some(saved));
-
-        let mut sys = create_system(SystemType::C64, &settings);
-        if let EmulatorSystem::C64(s) = &mut sys {
-            s.set_model(emu_c64::Model::C64cNtsc);
-            s.set_expansion(emu_c64::ExpansionKind::Reu(512));
-        }
-        state.c64_input.swapped = true;
-        state.c64_input.keys = c64::JoystickKeys::Type;
-        let opened = reopen(&sys, &state, &dir);
-        assert_eq!(opened.runtime_state.c64_input, state.c64_input);
-        let saved = machine(&sys, state.c64_input);
-        let input = opened.runtime_state.c64_input;
-        assert_eq!(machine(&opened.sys, input), saved);
+        let option = opened.sys.machine_options().into_iter();
+        let standard = option.filter(|o| o.id == "standard").map(|o| o.value);
+        assert_eq!(standard.collect::<String>(), "Pal");
         fs::remove_dir_all(dir).unwrap();
     }
 

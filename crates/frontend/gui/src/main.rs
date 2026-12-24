@@ -9,6 +9,7 @@ mod hemu_project;
 pub mod input;
 pub mod input_mapper;
 mod loader;
+mod machine;
 mod media;
 mod project;
 pub mod rom_detect; // Made public so egui_ui can use rom_detect::SystemType (ROM type metadata for the UI)
@@ -874,7 +875,6 @@ impl EmulatorSystem {
                 );
                 // The first player has the switches on the console
                 if port == 0 {
-                    // TODO: a setting for the difficulty switches (see TODO.md)
                     sys.set_switches(Switches {
                         reset: pad.pressed(V::Start),
                         select: pad.pressed(V::Select),
@@ -1060,6 +1060,54 @@ impl EmulatorSystem {
             EmulatorSystem::Atari7800(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::MegaDrive(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::C64(_) => emu_nes::RuntimeStats::default(),
+        }
+    }
+
+    fn machine_options(&self) -> Vec<emu_core::options::MachineOption> {
+        match self {
+            EmulatorSystem::NES(sys) => sys.machine_options(),
+            EmulatorSystem::GameBoy(sys) => sys.machine_options(),
+            EmulatorSystem::GBA(sys) => sys.machine_options(),
+            EmulatorSystem::Atari2600(sys) => sys.machine_options(),
+            EmulatorSystem::PC(sys) => sys.machine_options(),
+            EmulatorSystem::SNES(sys) => sys.machine_options(),
+            EmulatorSystem::N64(sys) => sys.machine_options(),
+            EmulatorSystem::SMS(sys) => sys.machine_options(),
+            EmulatorSystem::Chip8(sys) => sys.machine_options(),
+            EmulatorSystem::ColecoVision(sys) => sys.machine_options(),
+            EmulatorSystem::SG1000(sys) => sys.machine_options(),
+            EmulatorSystem::PS1(sys) => sys.machine_options(),
+            EmulatorSystem::GameAndWatch(sys) => sys.machine_options(),
+            EmulatorSystem::Atari5200(sys) => sys.machine_options(),
+            EmulatorSystem::Atari7800(sys) => sys.machine_options(),
+            EmulatorSystem::MegaDrive(sys) => sys.machine_options(),
+            EmulatorSystem::C64(sys) => sys.machine_options(),
+        }
+    }
+
+    fn set_machine_option(
+        &mut self,
+        id: &str,
+        value: &str,
+    ) -> Result<(), emu_core::options::OptionError> {
+        match self {
+            EmulatorSystem::NES(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::GameBoy(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::GBA(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::Atari2600(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::PC(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::SNES(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::N64(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::SMS(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::Chip8(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::ColecoVision(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::SG1000(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::PS1(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::GameAndWatch(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::Atari5200(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::Atari7800(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::MegaDrive(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::C64(sys) => sys.set_machine_option(id, value),
         }
     }
 
@@ -1460,7 +1508,7 @@ fn system_ids() -> String {
 /// Create a system without media.
 fn create_system(system: SystemType, settings: &Settings) -> EmulatorSystem {
     use emu_sg1000::{Model, Sg1000System};
-    match system {
+    let mut sys = match system {
         SystemType::NES => EmulatorSystem::NES(Box::default()),
         SystemType::GameBoy => EmulatorSystem::GameBoy(Box::new(emu_gb::GbSystem::new())),
         SystemType::GBA => EmulatorSystem::GBA(Box::new(hemu_gba::GbaSystem::new())),
@@ -1496,7 +1544,9 @@ fn create_system(system: SystemType, settings: &Settings) -> EmulatorSystem {
             EmulatorSystem::MegaDrive(Box::new(create_megadrive_system(settings)))
         }
         SystemType::C64 => EmulatorSystem::C64(Box::new(create_c64_system(settings))),
-    }
+    };
+    machine::restore(&mut sys, settings);
+    sys
 }
 
 /// Ask for a file and save the running system as a project. `window` is the
@@ -3565,42 +3615,20 @@ fn main() {
                         num_parallel_ports: bda.num_parallel_ports,
                         num_hard_drives: bda.num_hard_drives,
                     });
-
-                    // Set PC CPU model for dropdown
-                    egui_app.property_pane.pc_cpu_model = Some(pc_sys.cpu_model());
-
-                    // Set PC memory for dropdown
-                    egui_app.property_pane.pc_memory_kb = Some(pc_sys.memory_kb());
                 } else {
                     // Clear PC-specific fields for non-PC systems
                     egui_app.property_pane.pc_bda_values = None;
-                    egui_app.property_pane.pc_cpu_model = None;
-                    egui_app.property_pane.pc_memory_kb = None;
                 }
             }
 
-            egui_app.property_pane.atari2600 = match &sys {
-                EmulatorSystem::Atari2600(s) => Some(egui_ui::property_pane::Atari2600Config {
-                    controllers: [0, 1].map(|port| s.chosen_controller(port)),
-                    detected: [0, 1].map(|port| s.controller_kind(port)),
-                    standard: s.chosen_standard(),
-                    switches: s.switches(),
-                }),
-                _ => None,
-            };
-
-            egui_app.property_pane.gameboy = match &sys {
-                EmulatorSystem::GameBoy(s) => Some(egui_ui::property_pane::GameBoyConfig {
-                    model: s.chosen_model(),
-                    current: s.model(),
-                }),
-                _ => None,
-            };
-
-            egui_app.property_pane.c64 = match &sys {
-                EmulatorSystem::C64(s) => Some(c64::Config::of(s, runtime_state.c64_input)),
-                _ => None,
-            };
+            egui_app.property_pane.machine_options =
+                if rom_loaded && egui_app.property_pane.machine_visible {
+                    machine::options(&sys, runtime_state.c64_input)
+                } else {
+                    Vec::new()
+                };
+            egui_app.property_pane.has_freeze_button =
+                matches!(&sys, EmulatorSystem::C64(s) if s.has_freeze_button());
 
             // Update PC config tab if PC is loaded (deprecated, but keep for backward compat)
             if rom_loaded {
@@ -4915,47 +4943,41 @@ fn main() {
                 PropertyAction::CreateDisk(request) => {
                     create_disk_image(&mut egui_app, &mut sys, &mut runtime_state, &request);
                 }
-                PropertyAction::SetPcConfig {
-                    cpu_model,
-                    memory_kb,
-                } => {
-                    if let EmulatorSystem::PC(pc_sys) = &mut sys {
-                        pc_sys.reconfigure(cpu_model, memory_kb);
-                        // The new machine starts with the built-in BIOS for
-                        // its CPU; put a user BIOS back in
-                        if let Some(path) = runtime_state.get_mount("BIOS").cloned() {
-                            if let Ok(data) = fs::read(&path) {
-                                let _ = pc_sys.mount("BIOS", &data);
-                            }
+                PropertyAction::SetMachineOptions(changes) => {
+                    let mut restarted = false;
+                    for (id, value) in changes {
+                        let input = &mut runtime_state.c64_input;
+                        if let Err(e) = machine::set(&mut sys, input, id, &value) {
+                            egui_app.status_bar.set_message(format!("Not changed: {e}"));
+                            continue;
                         }
-                        let message = format!(
-                            "PC restarted with {} and {} KB memory",
-                            cpu_model.name(),
-                            memory_kb
-                        );
-                        egui_app.tab_manager.add_log(message.clone());
-                        egui_app.status_bar.set_message(message);
+                        let options = machine::options(&sys, runtime_state.c64_input);
+                        let Some(option) = options.iter().find(|option| option.id == id) else {
+                            continue;
+                        };
+                        restarted |= option.restarts;
+                        let value = option.label_of(&option.value);
+                        egui_app
+                            .tab_manager
+                            .add_log(format!("{}: {value}", option.label));
+                        // A project has settings of its own.
+                        if runtime_state.current_project_path.is_none() {
+                            machine::remember(&mut settings, &sys, option);
+                        }
+                    }
+                    if let Err(e) = settings.save() {
+                        eprintln!("Warning: Failed to save config.json: {e}");
+                    }
+                    if restarted {
+                        egui_app
+                            .status_bar
+                            .set_message("Restarted with the new settings".to_string());
                         update_tab_mount_info(&mut egui_app, &sys, &runtime_state);
                     }
                 }
-                PropertyAction::SetAtari2600Config(config) => {
-                    if let EmulatorSystem::Atari2600(s) = &mut sys {
-                        for (port, kind) in config.controllers.into_iter().enumerate() {
-                            s.choose_controller(port, kind);
-                        }
-                        s.set_standard(config.standard);
-                        s.set_switches(config.switches);
-                    }
-                }
-                PropertyAction::SetGameBoyConfig(config) => {
-                    if let EmulatorSystem::GameBoy(s) = &mut sys {
-                        s.set_model(config.model);
-                    }
-                }
-                PropertyAction::SetC64Config(config) => {
-                    runtime_state.c64_input = config.input;
+                PropertyAction::PressFreeze => {
                     if let EmulatorSystem::C64(s) = &mut sys {
-                        config.apply(s);
+                        s.press_freeze();
                     }
                 }
                 PropertyAction::ConfigureInput => {

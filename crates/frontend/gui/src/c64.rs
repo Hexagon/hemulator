@@ -5,11 +5,13 @@
 //! time, so they go to one of the two.
 
 use crate::input::{PadState, PlayerBindings, VirtualButton as V};
+use crate::rom_detect::SystemType;
+use crate::settings::Settings;
 use crate::window_backend::{string_to_key, Key};
 use emu_c64::keyboard::SPACE_BUTTON;
-use emu_c64::{media, C64System, ExpansionKind, Model};
+use emu_c64::{media, C64System};
+use emu_core::options::OptionValue;
 use emu_core::System;
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 const ROMS: [&str; 4] = ["KERNAL", "BASIC", "Characters", "Drive"];
@@ -19,7 +21,7 @@ const ROM_FOLDERS: [&str; 5] = ["", "roms", "bios", "C64", "DRIVES"];
 const MAX_ROM_SIZE: u64 = 0x4000;
 
 /// What the keys that are bound to the first joystick do
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum JoystickKeys {
     /// They type while a program waits for a line of text, and are a joystick
     /// otherwise
@@ -29,27 +31,19 @@ pub enum JoystickKeys {
     Type,
 }
 
-impl JoystickKeys {
-    pub const ALL: [Self; 3] = [Self::Automatic, Self::Joystick, Self::Type];
+impl OptionValue for JoystickKeys {
+    fn choices() -> Vec<Self> {
+        vec![Self::Automatic, Self::Joystick, Self::Type]
+    }
 
-    pub fn name(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            Self::Automatic => "Automatic",
+            Self::Automatic => "Automatic: type at a prompt",
             Self::Joystick => "Joystick",
             Self::Type => "Type",
         }
+        .into()
     }
-}
-
-/// Settings in the "Machine" section
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Config {
-    pub model: Model,
-    pub expansion: ExpansionKind,
-    pub input: InputConfig,
-    pub has_freeze_button: bool,
-    /// The freeze button was pressed.
-    pub freeze: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -70,31 +64,6 @@ impl InputConfig {
     }
 }
 
-impl Config {
-    pub fn of(sys: &C64System, input: InputConfig) -> Self {
-        Self {
-            model: sys.model(),
-            expansion: sys.expansion(),
-            input,
-            has_freeze_button: sys.has_freeze_button(),
-            freeze: false,
-        }
-    }
-
-    /// Make the changes that the user has chosen.
-    pub fn apply(&self, sys: &mut C64System) {
-        if self.model != sys.model() {
-            sys.set_model(self.model);
-        }
-        if self.expansion != sys.expansion() {
-            sys.set_expansion(self.expansion);
-        }
-        if self.freeze {
-            sys.press_freeze();
-        }
-    }
-}
-
 /// A new machine with its media
 pub struct Loaded {
     pub system: C64System,
@@ -110,6 +79,7 @@ pub fn load(
     path: &str,
     rom_file: Option<&str>,
     current: Option<&mut C64System>,
+    settings: &Settings,
 ) -> Result<Loaded, String> {
     let extension = Path::new(path).extension().unwrap_or_default();
     let point = media::mount_point(data, &extension.to_string_lossy())
@@ -125,10 +95,19 @@ pub fn load(
             C64System::new()
                 .mount(point, data)
                 .map_err(|e| e.to_string())?;
-            loaded.system = C64System::with_model(current.model());
+            for option in current.machine_options() {
+                // They come from the same system, so all of them are known.
+                let _ = loaded.system.set_machine_option(option.id, &option.value);
+            }
             loaded.system.take_roms(current);
         }
         _ => {
+            let saved = settings.machine.get(SystemType::C64.id());
+            for (id, value) in saved.into_iter().flatten() {
+                if let Err(e) = loaded.system.set_machine_option(id, value) {
+                    eprintln!("Machine setting in config.json not used: {e}");
+                }
+            }
             for near in rom_file.into_iter().chain([path]) {
                 mount_roms(&mut loaded, near);
             }
@@ -223,12 +202,12 @@ mod tests {
         std::fs::write(folder.join("roms").join("anything.rom"), basic).unwrap();
         std::fs::write(folder.join("other.bin"), vec![0; 0x2000]).unwrap();
         let program = folder.join("game.prg").to_string_lossy().to_string();
-        let loaded = load(&[1, 8, 0, 0], &program, None, None).unwrap();
+        let loaded = load(&[1, 8, 0, 0], &program, None, None, &Settings::default()).unwrap();
         let ids: Vec<&str> = loaded.mounts.iter().map(|m| m.0.as_str()).collect();
         assert_eq!(ids, ["BASIC", "Program"]);
         assert!(!loaded.system.has_system_roms());
         assert!(loaded.message.contains("ROM not found"));
-        assert!(load(b"?", "readme.txt", None, None).is_err());
+        assert!(load(b"?", "readme.txt", None, None, &Settings::default()).is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }
 }
