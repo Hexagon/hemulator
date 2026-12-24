@@ -10,16 +10,14 @@ nav_order: 4
 
 ### Save States
 
-Save states are stored in `saves/<rom_hash>/states.json` in the [data folder](configuration.md#settings-file-config-json) (**Help → Open Data Folder**):
+Save states are stored in `saves/<rom_hash>/state1.json` to `state5.json` in the [data folder](configuration.md#settings-file-config-json) (**Help → Open Data Folder**):
 - Each game gets its own directory based on ROM hash
-- 5 slots available per game
+- 5 slots available per game. The menu shows when each of them was saved, or that it is empty
 - **Save**: **Emulation → Save State**, or **Ctrl+1** to **Ctrl+5**
 - **Load**: **Emulation → Load State**, or **Ctrl+Shift+1** to **Ctrl+Shift+5**
 - On the C64 and SC-3000 hold **Right Ctrl** instead of Ctrl
 - States are portable and can be backed up or transferred between systems
 - **Important**: Save states do NOT include ROM/cartridge data - they only save emulator state
-- The emulator verifies that the correct ROM is loaded before allowing state load
-- If you try to load a state with a different ROM mounted, you'll get an error
 
 **Save State Support by System**:
 - **All consoles, handhelds, the C64 and the SC-3000**: Supported. A state holds the whole machine, so the game goes on exactly where it was saved
@@ -32,7 +30,7 @@ Save states are stored in `saves/<rom_hash>/states.json` in the [data folder](co
   - Disk state is preserved in the disk image files themselves (as in a real PC)
   - This approach matches how real PCs work - state persists on disks, not in memory snapshots
 
-If `states.json` cannot be read, the next save starts a new file and the old one is kept as `states.json.broken`.
+Versions up to 0.0.40-3 kept all slots in `states.json`. It is split when the game is opened, and kept as `states.json.old`, or as `states.json.broken` if it cannot be read.
 
 ### Game Saves and Disks
 
@@ -52,8 +50,9 @@ Example structure:
 saves/
   ├── a1b2c3d4.../  (ROM hash)
   │   ├── saveram.srm
-  │   └── states.json
+  │   ├── state1.json
+  │   └── state3.json
   └── e5f6g7h8.../
-      └── states.json
+      └── state1.json
 ```
 

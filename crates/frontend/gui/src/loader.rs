@@ -373,9 +373,7 @@ mod tests {
         let folders = [&hash, &former].map(|hash| GameSaves::saves_dir().join(hash));
         folders.iter().for_each(|dir| drop(fs::remove_dir_all(dir)));
         // Saved with v0.0.40-4
-        GameSaves::default()
-            .save_slot(1, b"state", &former)
-            .unwrap();
+        GameSaves::of(&former).save(1, b"state").unwrap();
 
         for (name, timing) in [
             ("Game (USA).nes", TimingMode::Ntsc),
@@ -389,8 +387,8 @@ mod tests {
                 panic!("not a NES");
             };
             assert_eq!(nes.timing(), timing);
-            let saves = GameSaves::load(&hash).unwrap();
-            assert_eq!(saves.has_slot(1), timing == TimingMode::Pal);
+            let saved = GameSaves::of(&hash).load(1).is_ok();
+            assert_eq!(saved, timing == TimingMode::Pal);
         }
         folders
             .iter()

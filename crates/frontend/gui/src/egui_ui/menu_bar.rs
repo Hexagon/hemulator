@@ -96,6 +96,10 @@ pub struct MenuBar {
     pub controller_visible: bool,  // Controller section visibility
     pub mounts_visible: bool,      // Mount points section visibility
     pub single_mount_system: bool, // Whether system has only one mount point
+    /// Hash of the game that the save slots belong to
+    pub save_slots_of: Option<String>,
+    /// When each slot was saved, or `None` for a system without save states
+    pub save_slots: Option<Vec<Option<String>>>,
     /// Name of the key that has to be held for shortcuts, on systems with a keyboard
     pub shortcut_host_key: Option<String>,
 }
@@ -117,6 +121,8 @@ impl MenuBar {
             controller_visible: false,
             mounts_visible: false,
             single_mount_system: false,
+            save_slots_of: None,
+            save_slots: None,
             shortcut_host_key: None,
         }
     }
@@ -145,6 +151,30 @@ impl MenuBar {
     fn item(&self, text: impl Into<String>, command: Command) -> egui::Button<'static> {
         let shortcut = shortcuts::label(command, self.shortcut_host_key.as_deref());
         egui::Button::new(text.into()).shortcut_text(shortcut)
+    }
+
+    /// A submenu with the save slots and their times. Empty slots can only be
+    /// chosen for saving.
+    fn save_state_menu(
+        &mut self,
+        ui: &mut Ui,
+        title: &str,
+        command: fn(u8) -> Command,
+        saves: bool,
+    ) {
+        let slots = self.save_slots.clone().unwrap_or_default();
+        ui.add_enabled_ui(self.rom_loaded && self.save_slots.is_some(), |ui| {
+            ui.menu_button(title, |ui| {
+                for (slot, time) in (1..).zip(&slots) {
+                    let time_text = time.as_deref().unwrap_or("empty");
+                    let item = self.item(format!("Slot {slot}: {time_text}"), command(slot));
+                    if ui.add_enabled(saves || time.is_some(), item).clicked() {
+                        self.run(command(slot));
+                        ui.close();
+                    }
+                }
+            });
+        });
     }
 
     /// Do what the menu entry of `command` does, if it is enabled
@@ -383,39 +413,8 @@ impl MenuBar {
 
                     ui.separator();
 
-                    // Save submenu - only enabled if ROM loaded
-                    ui.add_enabled_ui(self.rom_loaded, |ui| {
-                        ui.menu_button("Save State", |ui| {
-                            for slot in 1..=5 {
-                                if ui
-                                    .add(
-                                        self.item(format!("Slot {slot}"), Command::SaveState(slot)),
-                                    )
-                                    .clicked()
-                                {
-                                    self.pending_action = Some(MenuAction::SaveState(slot));
-                                    ui.close();
-                                }
-                            }
-                        });
-                    });
-
-                    // Load submenu - only enabled if ROM loaded
-                    ui.add_enabled_ui(self.rom_loaded, |ui| {
-                        ui.menu_button("Load State", |ui| {
-                            for slot in 1..=5 {
-                                if ui
-                                    .add(
-                                        self.item(format!("Slot {slot}"), Command::LoadState(slot)),
-                                    )
-                                    .clicked()
-                                {
-                                    self.pending_action = Some(MenuAction::LoadState(slot));
-                                    ui.close();
-                                }
-                            }
-                        });
-                    });
+                    self.save_state_menu(ui, "Save State", Command::SaveState, true);
+                    self.save_state_menu(ui, "Load State", Command::LoadState, false);
                 });
             });
 

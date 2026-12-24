@@ -2288,10 +2288,8 @@ fn save_state_to_slot(
 ) -> Result<String, String> {
     let hash = state_owner(sys, rom_hash)?;
     let state = serde_json::to_vec(&sys.save_state()).map_err(|e| e.to_string())?;
-    // The file is read each time, so the other slots are always those of this game.
-    GameSaves::load_for_saving(hash)
-        .map_err(Into::into)
-        .and_then(|mut saves| saves.save_slot(slot, &state, hash))
+    GameSaves::of(hash)
+        .save(slot, &state)
         .map_err(|e| format!("Error saving state: {e}"))?;
     Ok(format!("Saved to slot {slot}"))
 }
@@ -2303,11 +2301,21 @@ fn load_state_from_slot(
 ) -> Result<String, String> {
     let hash = state_owner(sys, rom_hash)?;
     let error = |e: &dyn std::fmt::Display| format!("Error loading state: {e}");
-    let saves = GameSaves::load(hash).map_err(|e| error(&e))?;
-    let data = saves.load_slot(slot, hash).map_err(|e| error(&e))?;
+    let data = GameSaves::of(hash).load(slot).map_err(|e| error(&e))?;
     let state = serde_json::from_slice(&data).map_err(|e| error(&e))?;
     sys.load_state(&state).map_err(|e| error(&e))?;
     Ok(format!("Loaded from slot {slot}"))
+}
+
+/// Times of the save states for the menu, or `None` if there can be none
+fn slot_times(sys: &EmulatorSystem, rom_hash: Option<&str>) -> Option<Vec<Option<String>>> {
+    let hash = state_owner(sys, rom_hash).ok()?;
+    let text = |time| {
+        let time = chrono::DateTime::<chrono::Local>::from(time);
+        time.format("%Y-%m-%d %H:%M").to_string()
+    };
+    let times = GameSaves::of(hash).times();
+    Some(times.map(|time| time.map(text)).into())
 }
 
 /// Hash of the game whose save states can be used now
@@ -3641,6 +3649,11 @@ fn main() {
                 .iter()
                 .any(|mp| mp.required && sys.is_mounted(&mp.id));
             egui_app.menu_bar.rom_loaded = has_required_mount;
+            let slots_of = rom_hash.as_ref().filter(|_| sys.supports_save_states());
+            if slots_of != egui_app.menu_bar.save_slots_of.as_ref() {
+                egui_app.menu_bar.save_slots_of = slots_of.cloned();
+                egui_app.menu_bar.save_slots = slot_times(&sys, rom_hash.as_deref());
+            }
             egui_app.menu_bar.single_mount_system =
                 mount_points.iter().filter(|mp| mp.required).count() == 1;
             egui_app.menu_bar.current_speed = egui_app.property_pane.emulation_speed_percent;
@@ -4493,7 +4506,9 @@ fn main() {
                     }
                 }
                 MenuAction::SaveState(slot) => {
-                    match save_state_to_slot(&sys, rom_hash.as_deref(), slot) {
+                    let saved = save_state_to_slot(&sys, rom_hash.as_deref(), slot);
+                    egui_app.menu_bar.save_slots = slot_times(&sys, rom_hash.as_deref());
+                    match saved {
                         Ok(message) => {
                             egui_app.tab_manager.add_log(message.clone());
                             egui_app.status_bar.set_message(message);
