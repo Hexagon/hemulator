@@ -15,6 +15,7 @@
 
 mod autostart;
 pub mod cartridge;
+pub mod controller;
 pub mod datasette;
 mod debugger;
 pub mod expansion;
@@ -26,6 +27,7 @@ pub mod vic;
 
 use autostart::{Autostart, Device};
 use cartridge::Cartridge;
+use controller::ControlPort;
 use emu_core::apu::mos_6581::Model as SidModel;
 use emu_core::cassette::CassetteError;
 use emu_core::commodore::disk::{Disk, DiskError};
@@ -288,9 +290,21 @@ impl C64System {
     /// port 1 is control port 1): bit 0 up, 1 down, 2 left, 3 right, 4 fire.
     pub fn set_controller(&mut self, port: usize, state: u8) {
         let hardware = self.hardware_mut();
-        if let Some(joystick) = hardware.inputs.joysticks.iter_mut().rev().nth(port) {
-            *joystick = state & 0x1F;
+        if let Some(port) = hardware.inputs.ports.iter_mut().rev().nth(port) {
+            port.switches = state & 0x1F;
         }
+        hardware.update_inputs();
+    }
+
+    /// The controller in control port 1 or 2 (`port` 0 or 1)
+    pub fn control_port(&self, port: usize) -> ControlPort {
+        self.cpu.memory.hardware().inputs.ports[port & 1].clone()
+    }
+
+    /// Plug something into a control port, move it or press its buttons.
+    pub fn set_control_port(&mut self, port: usize, controller: ControlPort) {
+        let hardware = self.hardware_mut();
+        hardware.inputs.ports[port & 1] = controller;
         hardware.update_inputs();
     }
 
@@ -607,6 +621,8 @@ impl System for C64System {
         vec![
             MachineOption::new("model", "Model", self.model()).restarts(),
             MachineOption::new("expansion", "Memory expansion", self.expansion()).restarts(),
+            MachineOption::new("port1", "Control port 1", self.control_port(0).kind()).per_game(),
+            MachineOption::new("port2", "Control port 2", self.control_port(1).kind()).per_game(),
         ]
     }
 
@@ -623,6 +639,12 @@ impl System for C64System {
                 if expansion != self.expansion() {
                     self.set_expansion(expansion);
                 }
+            }
+            "port1" | "port2" => {
+                let port = (id == "port2") as usize;
+                let mut controller = self.control_port(port);
+                controller.set_kind(parse(id, value)?);
+                self.set_control_port(port, controller);
             }
             _ => return Err(OptionError::unknown_option(id)),
         }

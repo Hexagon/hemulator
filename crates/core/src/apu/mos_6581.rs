@@ -755,6 +755,9 @@ pub struct Sid {
     pot_input: [u8; 2],
     pots: [u8; 2],
     pot_counter: u16,
+    /// Results of the measurement that is going on
+    #[serde(default)]
+    pot_results: [Option<u8>; 2],
 
     // Filter state
     low: f32,
@@ -790,6 +793,7 @@ impl Sid {
             pot_input: [0xFF; 2],
             pots: [0xFF; 2],
             pot_counter: 0,
+            pot_results: [None; 2],
             low: 0.0,
             band: 0.0,
             ext_low: 0.0,
@@ -858,13 +862,30 @@ impl Sid {
             }
         }
         self.pot_counter += 1;
-        if self.pot_counter == POT_PERIOD {
-            self.pot_counter = 0;
-            self.pots = self.pot_input;
+        if self.pot_counter > POT_PERIOD / 2 {
+            self.measure_pots();
         }
 
         let level = self.mix();
         self.output(level);
+    }
+
+    /// The capacitors at the inputs are discharged for 256 cycles. Then they
+    /// charge through the potentiometers, and the counter tells how long it
+    /// takes. An input that is connected to another potentiometer meanwhile
+    /// gives something in between.
+    fn measure_pots(&mut self) {
+        let time = (self.pot_counter - 1 - POT_PERIOD / 2) as u8;
+        for (result, input) in self.pot_results.iter_mut().zip(self.pot_input) {
+            if result.is_none() && input <= time {
+                *result = Some(time);
+            }
+        }
+        if self.pot_counter == POT_PERIOD {
+            self.pot_counter = 0;
+            self.pots = self.pot_results.map(|result| result.unwrap_or(0xFF));
+            self.pot_results = [None; 2];
+        }
     }
 
     /// Top bit of the voice that modulates voice `n`
