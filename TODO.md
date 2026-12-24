@@ -156,7 +156,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 
 ### Medium
 - [ ] **Few commercial games tested**: Besides the VICE project's test programs, only Street Fighter (tape with a turbo loader, loads each opponent from the tape) has been played. Fast loaders on disk are covered by about thirty demos, but games with copy protection, and games on cartridge, are untested. — `crates/systems/c64/src`
-- [ ] **Mouse and paddles**: The SID reads its two potentiometers, but nothing sets them. — `crates/systems/c64/src/hardware.rs`
 - [ ] **More cartridge types**: Super Snapshot 5, GMOD2, Comal 80, Westermann, Rex, Final Cartridge I, KCS Power, Mach 5, MMC Replay and the clock port are missing. — `crates/systems/c64/src/cartridge/mod.rs`
 
 ### Low
@@ -206,7 +205,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **CGA light pen**: Ports 3DBh and 3DCh and the position registers do nothing. — `crates/core/src/cga.rs`
 - [x] **Serial ports**: ~~No 8250/16550 UART on COM1/COM2, so no serial mouse.~~ COM1/COM2 are 16550A UARTs (`emu_core::uart_8250`) on IRQ 4/3 with a Microsoft serial mouse (`emu_core::serial_mouse`) on COM1; INT 14h drives the UART. — `crates/systems/pc/src/serial.rs`
 - [x] **Host mouse not connected in the GUI**: ~~The GUI did not capture the host mouse.~~ Clicking the PC display captures the mouse (SDL relative mode); Ctrl+F10 or focus loss releases it. — `crates/frontend/gui/src/main.rs`
-- [ ] **Mouse capture in `--no-gui` mode**: The plain SDL2 window does not capture the mouse for the PC. — `crates/frontend/gui/src/window_backend/sdl2_backend.rs`
+- [ ] **Mouse capture in `--no-gui` mode**: The plain SDL2 window does not capture the mouse for the PC and the C64. — `crates/frontend/gui/src/window_backend/sdl2_backend.rs`
 - [ ] **INT 14h without ROM stub cannot wait**: When INT 14h is intercepted inline (no BIOS POST), transmit/receive time out at once instead of polling for the BDA timeout. — `crates/systems/pc/src/cpu.rs`
 - [ ] **UART parity/framing errors**: The emulated wire never corrupts data, so LSR parity/framing error bits are never set. — `crates/core/src/uart_8250.rs`
 - [ ] **8042 translation off**: Host keys are always delivered as scan code set 1; with translation disabled the CPU should see set 2. — `crates/core/src/kbc_8042.rs`

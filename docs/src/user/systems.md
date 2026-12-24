@@ -28,7 +28,7 @@ If a game does not run as it should, please [report it](https://github.com/Hexag
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking, save states | Some edge cases | Playing SMS games |
 | **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, stereo sound, GG I/O ports, save states | Some edge cases | Playing Game Gear games |
 | **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart, save states; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
-| **C64** | ✅ Functional | Cycle-accurate CPU, VIC-II, SID (6581/8580) and CIAs; 1541 disk drive (D64, G64), tapes (TAP, WAV), cartridges incl. freezers and EasyFlash, REU, GeoRAM, keyboard, 2 joysticks, five PAL/NTSC models, save states | C64 ROMs required; second drive, mouse and paddles, some cartridge types | Playing C64 software |
+| **C64** | ✅ Functional | Cycle-accurate CPU, VIC-II, SID (6581/8580) and CIAs; 1541 disk drive (D64, G64), tapes (TAP, WAV), cartridges incl. freezers and EasyFlash, REU, GeoRAM, keyboard, joysticks, paddles, 1351 mouse, five PAL/NTSC models, save states | C64 ROMs required; second drive, some cartridge types | Playing C64 software |
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves), save states | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
 | **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG on one master clock; pads with 3 and 6 buttons, save RAM on disk, bank switching, NTSC and PAL, save states | EEPROM saves, multitap, light guns, Master System mode, Mega-CD and 32X | Playing Mega Drive games and demos |
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips | Playing most games with audio |
@@ -1043,8 +1043,10 @@ mounting the next one, without a reset.
 - 1541 with its own processor and a magnetic disk surface, so that fast loaders work
 - Cartridges: standard and Ultimax, Ocean, Magic Desk, Simons' BASIC, Epyx FastLoad, Warp Speed, Zaxxon, Dinamic, Fun Play, Super Games, C64 Game System, RGCD, Pagefox, Final Cartridge III, Action Replay, Atomic Power, Retro Replay, Nordic Replay and EasyFlash
 - Memory expansions: REU (128 KB to 16 MB) and GeoRAM
+- Joysticks, paddles and the 1351 mouse, in either control port
 
-**Machine settings** (**View → Machine**): model, memory expansion, the port of the first joystick, what the
+**Machine settings** (**View → Machine**): model, memory expansion, what is plugged into the
+control ports, the port of the first joystick, what the
 joystick keys do, and the freeze button of the cartridge.
 
 **Keyboard**: keys are where they are on the C64, whatever is printed on yours.
@@ -1069,8 +1071,13 @@ type while a program waits for text, and are the joystick otherwise. **Machine �
 changes that. The second button (X) is the space bar. Some games read port 1:
 swap the ports with **Machine → First joystick in**.
 
+**Mouse and paddles**: choose them with **Machine → Control port 1** and **Control port 2**. Programs with a
+mouse nearly always want it in port 1. If the mouse of a program does not move, reset, as
+some look for it only when they start. Click the picture to move the mouse or the first paddle with yours; see
+[Controls](controls.md#c64-input).
+
 **Known Limitations**:
 - One disk drive. No 1571 or 1581, and no NIB or P64 images
-- No mouse, paddles, printer or user port
+- No printer or user port
 - Not all cartridge types: Super Snapshot, GMOD2, Final Cartridge I, KCS Power, Comal 80 and others are refused with a message
 

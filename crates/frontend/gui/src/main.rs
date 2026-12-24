@@ -682,9 +682,9 @@ impl EmulatorSystem {
             | EmulatorSystem::Atari7800(_)
             | EmulatorSystem::ColecoVision(_)
             | EmulatorSystem::SG1000(_)
-            | EmulatorSystem::MegaDrive(_)
-            | EmulatorSystem::C64(_) => 2,
+            | EmulatorSystem::MegaDrive(_) => 2,
             EmulatorSystem::Atari2600(sys) => atari2600_input::player_count(sys),
+            EmulatorSystem::C64(sys) => c64::player_count(sys),
             EmulatorSystem::GameBoy(_) | EmulatorSystem::GBA(_) => 1,
             EmulatorSystem::PS1(_) => 2,
             // Port 2 is the second player of the Micro Vs. System
@@ -1536,7 +1536,7 @@ fn apply_c64_input(
     } else {
         Vec::new()
     };
-    for player in 0..2 {
+    for player in 0..c64::player_count(sys) {
         let mut bindings = input.resolve(Some("c64"), player);
         if !is_joystick || !typing {
             bindings.keys.clear();
@@ -5443,11 +5443,12 @@ fn main() {
             was_emulation_active = false;
         }
 
-        // Mouse capture for the emulated PC mouse and Atari 2600 paddles and balls: click
-        // the display to capture, Ctrl+F10 to release
+        // Mouse capture for the emulated mouse of the PC and C64 and for paddles and balls:
+        // click the display to capture, Ctrl+F10 to release
         let has_mouse = match &sys {
             EmulatorSystem::PC(_) => true,
             EmulatorSystem::Atari2600(s) => atari2600_input::uses_mouse(s),
+            EmulatorSystem::C64(s) => c64::uses_mouse(s),
             _ => false,
         };
         let mouse_allowed = egui_app.property_pane.mouse_enabled
@@ -5495,6 +5496,12 @@ fn main() {
                 let motion = [dx as f32 * scale, dy as f32 * scale];
                 let button = egui_backend.mouse_buttons()[0];
                 atari2600_input::apply_mouse(atari_sys, motion, button);
+            } else if let EmulatorSystem::C64(c64_sys) = &mut sys {
+                let (dx, dy) = egui_backend.take_mouse_motion();
+                let scale = egui_app.property_pane.mouse_sensitivity;
+                let motion = [dx as f32 * scale, dy as f32 * scale];
+                let [left, right, _] = egui_backend.mouse_buttons();
+                c64::apply_mouse(c64_sys, motion, [left, right], runtime_state.c64_input);
             }
         }
 

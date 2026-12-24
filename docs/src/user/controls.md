@@ -115,7 +115,7 @@ PS1 uses a DualShock in port 1 (port 2 is connected when a gamepad is assigned t
 
 In the input configuration dialog the face buttons use SNES names: B = Cross, A = Circle, Y = Square, X = Triangle, L/R = L1/R1.
 
-**Mouse Support**: Mouse input is available for systems that support it (PC, and Atari 2600 games with paddles, a driving controller, a trackball or a mouse). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement.
+**Mouse Support**: Mouse input is available for systems that support it (PC, and Atari 2600 games with paddles, a driving controller, a trackball or a mouse, and the C64 with a mouse or paddles). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement.
 
 ### PC/DOS Keyboard Input
 
@@ -185,6 +185,12 @@ The SC-3000 also has its [keyboard](systems.md#sg-1000-and-sc-3000), which works
 | Player 2 directions / A | Joystick in port 1 | Default: I/J/K/L and U |
 
 All other keys are the [keyboard of the C64](systems.md#c64-commodore-64). **View → Machine** swaps the ports.
+
+With a **1351 mouse** or **paddles** in a port (**View → Machine → Control port 1** and **2**), click the picture to
+move them with your mouse, and press Ctrl+F10 to release it:
+
+- **Mouse**: both buttons work. The player's directions move it too, and A and B are its buttons.
+- **Paddles**: your mouse turns the first paddle, with the left button to fire. Directions left and right turn it at a speed that depends on how far a stick is moved, and A fires. A pair of paddles belongs to two players.
 
 ### Game & Watch Input
 
