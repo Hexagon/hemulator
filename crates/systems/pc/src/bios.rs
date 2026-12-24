@@ -635,7 +635,7 @@ pub fn write_post_screen_to_vram(
     write_line(
         24,
         2,
-        "No bootable disk found. Insert disk and reset.",
+        "No bootable disk found. The PC starts when you mount one.",
         header_attr,
     );
 }
@@ -683,6 +683,7 @@ pub fn update_post_screen_mounts(
     floppy_b: bool,
     hard_drive: bool,
     cdrom: bool,
+    bootable: bool,
     boot_priority: BootPriority,
 ) {
     let text_offset = 0x18000;
@@ -741,7 +742,7 @@ pub fn update_post_screen_mounts(
 
     // Update bottom message based on disk availability
     let header_attr = 0x1F;
-    if floppy_a || floppy_b || hard_drive || cdrom {
+    if bootable {
         write_line(
             24,
             2,
@@ -752,7 +753,7 @@ pub fn update_post_screen_mounts(
         write_line(
             24,
             2,
-            "No bootable disk found. Insert disk and reset.",
+            "No bootable disk found. The PC starts when you mount one.",
             header_attr,
         );
     }
