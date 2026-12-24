@@ -23,6 +23,15 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      # The cache is made by ci.yml
+      - name: Restore Cargo build
+        uses: actions/cache/restore@v6
+        with:
+          path: target
+          key: ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-build-
+
       - name: Install WiX
         run: |
           dotnet tool install --global wix --version 5.0.2
