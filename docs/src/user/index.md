@@ -16,7 +16,7 @@ Welcome to Hemulator, a free emulator for 19 systems, from the NES and Game Boy 
 - **[Controls](controls.md)** - Keyboard, gamepad, and system-specific input
 - **[Configuration](configuration.md)** - Settings, Inspector panel, and mount points
 - **[Save States](save-states.md)** - Saving and loading game progress
-- **[Supported Systems](systems.md)** - Status, file formats and limitations of every system
+- **[Supported Systems](systems.md)** - Status of every system, with a page for each: files, settings and limitations
 - **[Advanced Features](advanced.md)** - Command-line debugging and tracing tools
 - **[Troubleshooting](troubleshooting.md)** - Common issues and solutions
 

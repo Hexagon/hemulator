@@ -1,0 +1,123 @@
+---
+title: "PC (DOS and Windows)"
+seo_title: "PC Emulator for DOS, Windows 3.1 and 95 | Hemulator"
+description: "The PC in Hemulator: which systems run, disks, processor, memory and video settings, project files, and known limitations."
+parent: "Supported Systems"
+nav_order: 18
+---
+
+# PC (DOS and Windows)
+
+> Guide: [Run Windows 95 and Windows 3.1](../../guides/windows-95-3.1-emulator.md)
+
+**Status**: ✅ Functional (DOS and Windows run; no sound card)
+
+## What Runs
+
+- **MS-DOS**: 6.22 installs from its floppies and boots from the hard disk; 3.3 and 6.21 boot. HIMEM.SYS, EMM386 (EMS and upper memory) and SMARTDRV work
+- **FreeDOS**
+- **Windows 3.1** in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`), with the full-screen MS-DOS Prompt
+- **Windows 95 OSR2**: Setup from a copy of the WIN95 folder on the hard disk, and the desktop
+- **Small Linux 0.8.1**, to a shell
+- `.com` and `.exe` programs can be opened without DOS, but have little access to files that way. Boot a real DOS for programs that need files
+
+## Files
+
+| Mount point | Files |
+|-------------|-------|
+| Floppy A:, Floppy B: | `.img`, `.ima`: 160 KB to 2.88 MB, with or without DOS on them |
+| Hard Drive C: | `.img`, `.vhd` |
+| CD-ROM | `.iso` |
+| BIOS | `.bin`, `.rom`. Optional, one is built in |
+
+Mount files under **View → Mount Points**, or from the [command line](../getting-started.md#pc-xt-slot-based-loading):
+
+```bash
+./hemu --slot2 boot.img --slot4 hdd.img
+```
+
+What the PC writes is saved in the image file within 2 seconds, and when you eject it or exit. Programs notice when a floppy is swapped.
+
+### Creating Disks
+
+Press **New...** next to a drive under **View → Mount Points**, pick a size and save the file. It is then mounted.
+
+- New hard disks are ready to use as C:, with one active FAT16 partition. Boot DOS from a floppy, and run `SYS C:` or the setup of the operating system to make C: bootable. Untick **Partition and format** for a blank disk
+- 504 MB is a good size for Windows 95. FAT16 allows up to 2 GB
+- FAT32 works with a DOS that supports it, such as FreeDOS or that of Windows 95 OSR2
+- From the command line: `./hemu --create-blank-disk hdd.img 504m`, or `360k`, `720k`, `1.2m` and `1.44m` for floppies. Add `-raw` for an unformatted image
+
+## Hardware Settings
+
+**View → Machine** has the processor, memory, video adapter and boot order. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
+
+### Processor
+
+8086, 8088, 80186, 80188, 80286, 80386, 486 (SX, DX2, SX2, DX4), Pentium and Pentium MMX. Windows 95 needs at least a 386.
+
+- The model decides the speed: choose a slower one if an old DOS game runs too fast
+- The 486 DX and Pentium models have a floating point unit (x87), and the Pentium MMX has MMX
+- What is implemented is listed on the [x86 reference page](../../references/8086.md)
+
+### Memory
+
+256 KB to 256 MB. The first 640 KB is conventional memory, and the rest is extended memory. Most DOS programs need at least 512 KB.
+
+### Video
+
+- **CGA**: text with 40 or 80 columns, 320x200 with four colors and 640x200 with two
+- **EGA**: 256 KB of memory, up to 640x350 with 16 of 64 colors, and the modes of the CGA
+- **VGA**: all BIOS modes, with up to 256 colors, and modes that programs make themselves by setting the registers
+
+The picture is made line by line, so colors, modes and scrolling can change in the middle of it.
+
+### Keyboard, Mouse and Ports
+
+- **Keyboard**: every key goes to the PC by its position. Load `KEYB` in DOS for a [national layout](../controls.md#national-keyboard-layouts-pc). Hold **Right Ctrl** for the emulator's own shortcuts, see [PC/DOS Keyboard Input](../controls.md#pc-dos-keyboard-input)
+- **Mouse**: a Microsoft serial mouse on COM1, with a built-in driver for DOS (INT 33h). Click the picture to capture it, and press Ctrl+F10 to release it
+- **Sound**: the PC speaker, with tones and digitized sound
+- **Serial ports**: COM1 and COM2
+
+## Project Files
+
+The PC has no save states. A `.hemu` project file keeps the mounted disks and the hardware settings, and what is on the disks stays in their image files. Save one with **File → Save Project** and open it with **File → Open Project**. It is a text file that can also be written by hand:
+
+```json
+{
+  "version": 2,
+  "system": "pc",
+  "mounts": {
+    "FloppyA": "dos622_boot.img",
+    "HardDrive": "freedos.img"
+  },
+  "machine": {
+    "boot_priority": "FloppyFirst",
+    "cpu_model": "Intel8086",
+    "memory_kb": 640,
+    "video_mode": "CGA"
+  }
+}
+```
+
+Only `version` and `system` are required. An unknown value is replaced by the default, and the status bar says so.
+
+| Setting | Default | Values |
+|---------|---------|--------|
+| `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX` |
+| `memory_kb` | `640` | 256 to 262144 (256 MB) |
+| `video_mode` | `CGA` | `CGA`, `EGA`, `VGA` |
+| `boot_priority` | `FloppyFirst` | `FloppyFirst`, `HardDriveFirst`, `FloppyOnly`, `HardDriveOnly` |
+
+Files of version 1 have the settings beside `mounts`, which also works. Other systems have project files too, see [Configuration](../configuration.md#mount-points-and-project-files).
+
+## Known Limitations
+
+- **Sound**: no AdLib or Sound Blaster
+- **Disks**: no ATA/IDE controller, so operating systems must use the BIOS for hard disks. Existing images work up to about 500 MB, and those made by Hemulator up to 2 GB
+- **Ports**: no parallel port, light pen or PS/2 mouse
+- **Video**: no monochrome adapter. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
+- **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
+- **Keyboard**: the Pause key does not pause
+- **Timing** is not cycle-accurate
+
+For technical details, see [crates/systems/pc/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pc/README.md).
