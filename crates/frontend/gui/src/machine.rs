@@ -182,7 +182,8 @@ mod tests {
         for (id, value) in &c64 {
             set(&mut sys, &mut input, id, value).unwrap();
         }
-        assert_eq!(values(&sys, input), c64);
+        let new = values(&sys, input);
+        assert!(c64.iter().all(|(id, value)| new[id] == *value));
         assert_eq!(c64["expansion"], "Reu(512)");
     }
 }

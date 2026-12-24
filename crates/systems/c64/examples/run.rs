@@ -3,7 +3,8 @@
 //! ```text
 //! cargo run --release -p emu_c64 --example run -- --roms <dir> \
 //!     [--model <number>] [--frames <count>] [--type <text>]... \
-//!     [--key <usage>] [--joystick1|2 <bits>] [--picture <png>] \
+//!     [--key <usage>] [--joystick1|2 <bits>] [--port1|2 <controller>] \
+//!     [--move1|2 <x>:<y>] [--picture <png>] \
 //!     [--sound <wav>] [--save <file>] [--code <address>:<count>] \
 //!     [--memory <address>:<count>] [--trace <count>] \
 //!     [--drive-code <address>:<count>] [--until-jam <count>] \
@@ -14,7 +15,9 @@
 //! frames so far, and the count starts again: `\n` is the RETURN key. `--key`
 //! presses a key by its USB HID usage (F1 is 58). `--joystick1` and
 //! `--joystick2` hold directions and fire on a control port from then on:
-//! 1 up, 2 down, 4 left, 8 right, 16 fire. `--sound` runs 50 frames and saves
+//! 1 up, 2 down, 4 left, 8 right, 16 fire. `--port1` and `--port2` plug in a
+//! joystick, paddles or mouse, and `--move1` and `--move2` move the mouse right
+//! and down, or turn the paddles to the right by percents. `--sound` runs 50 frames and saves
 //! their sound as a WAV file. `--save` writes a changed disk or tape.
 //! `--code` disassembles and `--memory` dumps bytes, both with a hexadecimal
 //! address; `--trace` executes instructions and prints them.
@@ -87,6 +90,17 @@ fn save_sound(system: &mut C64System, path: &str) {
     std::fs::write(path, file).unwrap();
 }
 
+/// Moves the mouse, or turns the paddles by percents, such as `10:-20`.
+fn move_controller(system: &mut C64System, port: usize, text: &str) {
+    let (x, y) = text.split_once(':').expect("<x>:<y>");
+    let (x, y): (f32, f32) = (x.parse().unwrap(), y.parse().unwrap());
+    let mut controller = system.control_port(port);
+    controller.move_mouse(x, y);
+    controller.turn_paddle(0, x / 100.0);
+    controller.turn_paddle(1, y / 100.0);
+    system.set_control_port(port, controller);
+}
+
 /// The registers and the instruction that comes next
 fn describe_instruction(system: &C64System) -> String {
     let line = system.disassemble_instruction(system.get_cpu_state().pc);
@@ -136,6 +150,10 @@ fn main() {
             }
             "--joystick1" => system.set_controller(1, value().parse().unwrap()),
             "--joystick2" => system.set_controller(0, value().parse().unwrap()),
+            "--port1" => system.set_machine_option("port1", &value()).unwrap(),
+            "--port2" => system.set_machine_option("port2", &value()).unwrap(),
+            "--move1" => move_controller(&mut system, 0, &value()),
+            "--move2" => move_controller(&mut system, 1, &value()),
             "--key" => {
                 let usage = value().parse().unwrap();
                 for pressed in [true, false] {
