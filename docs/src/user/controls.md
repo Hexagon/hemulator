@@ -1,6 +1,6 @@
 ---
 title: "Controls"
-seo_title: "Controls, Gamepads and Keyboard Mapping"
+seo_title: "Hemulator Controls, Gamepads and Keyboard Mapping"
 description: "Default keyboard and gamepad controls for every system in Hemulator, how to remap them, and how to use national keyboard layouts in DOS."
 parent: "User Manual"
 nav_order: 2

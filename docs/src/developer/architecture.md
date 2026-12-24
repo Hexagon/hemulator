@@ -1,6 +1,6 @@
 ---
 title: "Architecture Overview"
-seo_title: "Architecture of a Multi-System Emulator in Rust"
+seo_title: "Hemulator Architecture: Multi-System Emulator in Rust"
 description: "How Hemulator shares CPU, audio and graphics chips between 17 emulated systems in Rust: crates, traits and design patterns."
 parent: "Developer Manual"
 nav_order: 1

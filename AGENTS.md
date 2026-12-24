@@ -108,7 +108,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 5. **CPU/Hardware references**: Add to `docs/src/references/` with proper frontmatter - [See references index](https://hemulator.56k.guru/references/)
 6. **Always include sources**: Reference datasheets, wikis, and documentation in implementation docs
 
-**Page metadata**: every page needs `title` (short, shown in the menu), `seo_title` (shown in search results, at most about 60 characters) and a unique `description` (at most 155 characters). Link to other pages with relative `.md` links, and to files elsewhere in the repository with full GitHub URLs. Set `url` in the frontmatter when a file name has a dot in it, since dots become hyphens in addresses.
+**Page metadata**: every page needs `title` (short, shown in the menu), `seo_title` (the whole `<title>`, also used in link previews, at most about 60 characters; nothing is added to it, so include "Hemulator" on pages about the program itself) and a unique `description` (at most 155 characters). Link to other pages with relative `.md` links, and to files elsewhere in the repository with full GitHub URLs. ombryt writes `robots.txt`, `sitemap.xml`, `llms.txt`, markdown versions of the pages, canonical links, meta tags and breadcrumb JSON-LD itself; do not add your own. Set `url` in the frontmatter when a file name has a dot in it, since dots become hyphens in addresses.
 
 **Documentation Workflow**:
 - Site automatically deploys via GitHub Actions on push to master/main

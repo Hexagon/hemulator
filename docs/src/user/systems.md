@@ -1,6 +1,6 @@
 ---
 title: "Supported Systems"
-seo_title: "Supported Systems and Compatibility"
+seo_title: "Hemulator Supported Systems and Compatibility"
 description: "Status, file formats and known limitations of all 19 systems in Hemulator, from NES, SNES and N64 to PS1, Atari 5200, SC-3000 and PC/DOS."
 parent: "User Manual"
 nav_order: 5

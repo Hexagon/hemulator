@@ -1,6 +1,6 @@
 ---
 title: "Developer Manual"
-seo_title: "Developer Manual"
+seo_title: "Hemulator Developer Manual"
 description: "Documentation for Hemulator developers: architecture, development workflow and hardware references."
 has_children: true
 nav_order: 6

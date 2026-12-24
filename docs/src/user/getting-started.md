@@ -1,6 +1,6 @@
 ---
 title: "Getting Started"
-seo_title: "Getting Started: Load Your First Game"
+seo_title: "Getting Started with Hemulator: Load Your First Game"
 description: "Start Hemulator, open a ROM, and see which file types work for NES, SNES, N64, Game Boy, PS1, Atari, Sega and PC, plus the command-line options."
 parent: "User Manual"
 nav_order: 1

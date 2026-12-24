@@ -1,6 +1,6 @@
 ---
 title: "N64 Status"
-seo_title: "N64 Emulator Status: RSP, RDP and Recompiler"
+seo_title: "Hemulator N64 Status: RSP, RDP and Recompiler"
 description: "What works in Hemulator's low-level N64 emulation: VR4300 and RSP recompilers, pixel-accurate RDP, audio, test ROM results and known gaps."
 parent: "Developer Manual"
 nav_order: 3
