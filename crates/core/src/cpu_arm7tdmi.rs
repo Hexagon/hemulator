@@ -143,7 +143,10 @@ pub enum Access {
     Sequential,
     /// Instruction fetch after a branch, or after a store used the bus (N cycle)
     NonSequential,
+    /// Load or store
     Data,
+    /// Load or store of the word after the last one, by one instruction
+    SequentialData,
 }
 
 /// Memory interface trait for the ARM7TDMI CPU
@@ -223,11 +226,12 @@ pub trait MemoryArm7 {
         false
     }
 
-    /// Cycles that the CPU waits for an access that starts at cycle `now`.
+    /// Cycles that the CPU waits for an access of `size` bytes that starts at
+    /// cycle `now`.
     /// Called for every bus cycle, instructions in the order they enter the
     /// pipeline. An access without wait states takes one cycle.
     #[inline]
-    fn wait_states(&mut self, _addr: u32, _access: Access, _now: u64) -> u32 {
+    fn wait_states(&mut self, _addr: u32, _size: u32, _access: Access, _now: u64) -> u32 {
         0
     }
 }
@@ -1013,18 +1017,19 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
 
     /// Count the time of one access.
     #[inline]
-    fn bus_cycle(&mut self, addr: u32, access: Access) {
-        let wait = self.memory.wait_states(addr, access, self.cycles);
+    fn bus_cycle(&mut self, addr: u32, size: u32, access: Access) {
+        let wait = self.memory.wait_states(addr, size, access, self.cycles);
         self.cycles += 1 + wait as u64;
     }
 
     /// Fetch the instruction at `addr`.
     #[inline]
     fn fetch(&mut self, addr: u32, access: Access) -> u32 {
-        self.bus_cycle(addr, access);
         if self.is_thumb() {
+            self.bus_cycle(addr, 2, access);
             self.memory.fetch_halfword(addr & !1).into()
         } else {
+            self.bus_cycle(addr, 4, access);
             self.memory.fetch_word(addr & !3)
         }
     }
@@ -1111,39 +1116,51 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
 
     #[inline]
     fn load_byte(&mut self, addr: u32) -> u8 {
-        self.bus_cycle(addr, Access::Data);
+        self.bus_cycle(addr, 1, Access::Data);
         self.memory.read_byte(addr)
     }
 
     #[inline]
     fn load_halfword(&mut self, addr: u32) -> u16 {
-        self.bus_cycle(addr, Access::Data);
+        self.bus_cycle(addr, 2, Access::Data);
         self.memory.read_halfword(addr)
     }
 
     #[inline]
     fn load_word(&mut self, addr: u32) -> u32 {
-        self.bus_cycle(addr, Access::Data);
+        self.load_words(addr, Access::Data)
+    }
+
+    /// Load one of several words
+    #[inline]
+    fn load_words(&mut self, addr: u32, access: Access) -> u32 {
+        self.bus_cycle(addr, 4, access);
         self.memory.read_word(addr)
     }
 
     #[inline]
     fn store_byte(&mut self, addr: u32, val: u8) {
-        self.bus_cycle(addr, Access::Data);
+        self.bus_cycle(addr, 1, Access::Data);
         self.memory.write_byte(addr, val);
         self.after_store = true;
     }
 
     #[inline]
     fn store_halfword(&mut self, addr: u32, val: u16) {
-        self.bus_cycle(addr, Access::Data);
+        self.bus_cycle(addr, 2, Access::Data);
         self.memory.write_halfword(addr, val);
         self.after_store = true;
     }
 
     #[inline]
     fn store_word(&mut self, addr: u32, val: u32) {
-        self.bus_cycle(addr, Access::Data);
+        self.store_words(addr, val, Access::Data);
+    }
+
+    /// Store one of several words
+    #[inline]
+    fn store_words(&mut self, addr: u32, val: u32, access: Access) {
+        self.bus_cycle(addr, 4, access);
         self.memory.write_word(addr, val);
         self.after_store = true;
     }
@@ -1771,8 +1788,13 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             if reg_list & (1 << i) == 0 {
                 continue;
             }
+            let access = if first {
+                Access::Data
+            } else {
+                Access::SequentialData
+            };
             if is_load {
-                let val = self.load_word(addr);
+                let val = self.load_words(addr, access);
                 if i == 15 {
                     self.set_pc(val);
                 } else {
@@ -1785,7 +1807,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
                 } else {
                     self.register_late(i)
                 };
-                self.store_word(addr, val);
+                self.store_words(addr, val, access);
             }
             first = false;
             addr = addr.wrapping_add(4);
@@ -2523,8 +2545,10 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
 
     /// Load the registers in `list` from `addr` on
     fn thumb_load_list(&mut self, mut addr: u32, list: u32) {
+        let mut access = Access::Data;
         for register in (0..16).filter(|register| list & (1 << register) != 0) {
-            let value = self.load_word(addr);
+            let value = self.load_words(addr, access);
+            access = Access::SequentialData;
             if register == 15 {
                 // Stays in Thumb state, unlike on later processors
                 self.set_pc(value & !1);
@@ -2538,9 +2562,11 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
 
     /// Store the registers in `list` from `addr` on
     fn thumb_store_list(&mut self, mut addr: u32, list: u32) {
+        let mut access = Access::Data;
         for register in (0..16).filter(|register| list & (1 << register) != 0) {
             let value = self.register_late(register);
-            self.store_word(addr, value);
+            self.store_words(addr, value, access);
+            access = Access::SequentialData;
             addr = addr.wrapping_add(4);
         }
     }

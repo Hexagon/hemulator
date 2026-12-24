@@ -72,7 +72,7 @@ impl MemoryArm7 for TestMemory {
     fn write_word(&mut self, addr: u32, val: u32) {
         self.note(Kind::Write, 4, addr, val);
     }
-    fn wait_states(&mut self, _addr: u32, _access: Access, _now: u64) -> u32 {
+    fn wait_states(&mut self, _addr: u32, _size: u32, _access: Access, _now: u64) -> u32 {
         0
     }
 }

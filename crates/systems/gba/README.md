@@ -32,6 +32,7 @@ a full PPU rendering pipeline, DMA controller, hardware timers, cartridge identi
   - Timer overflow IRQ generation
   - Counter reload on overflow
   - Proper start/stop behavior with prescaler reset
+- **Memory timing** (`src/wait_states.rs`): the wait states of the external work RAM, video RAM, ROM and save memory, WAITCNT, sequential accesses and the prefetch buffer of the cartridge bus. Checked with 400 measurements (20 pieces of code in ARM and Thumb, from ROM and internal RAM, with 5 settings of WAITCNT) against another emulator; where they differ, the values follow GBATEK
 - **DMA Controller**: 4 DMA channels with full functionality
   - Immediate, VBlank, and HBlank start timing
   - 16-bit and 32-bit transfer modes
@@ -46,6 +47,7 @@ a full PPU rendering pipeline, DMA controller, hardware timers, cartridge identi
 ## Known Limitations
 
 - Stop mode behaves like Halt: the CPU waits for an enabled interrupt, but the screen and sound stay on
+- The timers count whole instructions: a program that measures its own time reads a few cycles too many
 - Serial/link cable not implemented
 
 ## References

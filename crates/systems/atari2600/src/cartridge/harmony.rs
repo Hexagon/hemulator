@@ -164,7 +164,7 @@ impl Bus<'_> {
 }
 
 impl MemoryArm7 for Bus<'_> {
-    fn wait_states(&mut self, addr: u32, access: Access, now: u64) -> u32 {
+    fn wait_states(&mut self, addr: u32, _size: u32, access: Access, now: u64) -> u32 {
         self.now = self.start.wrapping_add(now as u32);
         if addr >> 28 == 0 {
             self.flash.wait_states(addr, access, now)
