@@ -1,0 +1,357 @@
+//! The files of the media in the running system: save files that belong to a game
+//! are attached by themselves, and what the guest writes is saved while it runs.
+
+use crate::save_state::{self, GameSaves};
+use crate::{storage, EmulatorSystem, RuntimeState};
+use emu_core::System;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// Keeps the files up to date. Every loop that runs a system calls [`Self::update`]
+/// before each frame, and [`flush_disk_images`] at the end.
+pub struct MediaFiles {
+    last_save: Instant,
+}
+
+/// What [`MediaFiles::update`] has to tell
+#[derive(Default)]
+pub struct Update {
+    pub log: Vec<String>,
+    /// Files that could not be written
+    pub errors: Vec<String>,
+    /// [`SAVE_INTERVAL`] has passed, and changes were saved
+    pub saved: bool,
+}
+
+impl MediaFiles {
+    pub fn new() -> Self {
+        Self {
+            last_save: Instant::now(),
+        }
+    }
+
+    /// Attach the save files of a new game, and save what was written if it is time.
+    pub fn update(
+        &mut self,
+        sys: &mut EmulatorSystem,
+        rom_hash: Option<&str>,
+        runtime_state: &mut RuntimeState,
+    ) -> Update {
+        let mut update = Update {
+            log: sync_ps1_memory_card(sys, runtime_state),
+            ..Default::default()
+        };
+        update
+            .log
+            .extend(sync_save_ram(sys, rom_hash, runtime_state));
+        update
+            .log
+            .extend(sync_n64_controller_pak(sys, rom_hash, runtime_state));
+        // After the files of a new game are attached
+        if self.last_save.elapsed() >= SAVE_INTERVAL {
+            self.last_save = Instant::now();
+            update.errors = autosave_media(sys, runtime_state);
+            update.saved = true;
+        }
+        update
+    }
+}
+
+/// Attach the per-game Controller Pak image (`saves/<rom hash>/controller_pak1.mpk`)
+/// to a running N64 system and persist what the game writes to it.
+///
+/// The pak is a writable mount point, so it is also saved by
+/// [`flush_disk_images`] on exit and before the system is replaced; this
+/// additionally flushes it every [`SAVE_INTERVAL`] while running.
+fn sync_n64_controller_pak(
+    sys: &mut EmulatorSystem,
+    rom_hash: Option<&str>,
+    runtime_state: &mut RuntimeState,
+) -> Vec<String> {
+    use emu_n64::CONTROLLER_PAK1_MOUNT as PAK;
+    let mut log = Vec::new();
+    let EmulatorSystem::N64(n64) = sys else {
+        return log;
+    };
+    let Some(hash) = rom_hash else {
+        return log;
+    };
+    if !n64.is_mounted("Cartridge") {
+        return log;
+    }
+    if n64.controller_pak_tag() != Some(hash) {
+        // Same system, another game: save the previous game's pak first.
+        if n64.controller_pak_tag().is_some() {
+            log.extend(flush_disk_images(sys, runtime_state, Some(PAK)));
+        }
+        let EmulatorSystem::N64(n64) = sys else {
+            return log;
+        };
+        let path = GameSaves::saves_dir()
+            .join(hash)
+            .join("controller_pak1.mpk");
+        let image = match fs::read(&path) {
+            Ok(data) if data.len() == emu_n64::CONTROLLER_PAK_SIZE => data,
+            Ok(_) => {
+                log.push(format!(
+                    "Ignoring {}: not a 32 KB Controller Pak image",
+                    path.display()
+                ));
+                return log;
+            }
+            Err(_) => {
+                let blank = emu_n64::ControllerPak::formatted().image().to_vec();
+                let written = path
+                    .parent()
+                    .map(fs::create_dir_all)
+                    .unwrap_or(Ok(()))
+                    .and_then(|_| fs::write(&path, &blank));
+                if let Err(e) = written {
+                    log.push(format!("Failed to create {}: {}", path.display(), e));
+                }
+                blank
+            }
+        };
+        if let Err(e) = n64.mount(PAK, &image) {
+            log.push(format!("Failed to insert Controller Pak: {}", e));
+            return log;
+        }
+        n64.set_controller_pak_tag(Some(hash.to_string()));
+        runtime_state.set_mount(PAK.to_string(), path.to_string_lossy().into_owned());
+        log.push(format!("Controller Pak: {}", path.display()));
+    }
+    log
+}
+
+/// Insert the PS1 memory card in slot 1 from `saves/ps1/memcard1.mcr`
+/// (created formatted on first use) unless the user mounted one, and save
+/// card writes every [`SAVE_INTERVAL`] while running. Like a real
+/// card it is shared by all games. Writes are also saved by
+/// [`flush_disk_images`] on exit and before the system is replaced.
+fn sync_ps1_memory_card(sys: &mut EmulatorSystem, runtime_state: &mut RuntimeState) -> Vec<String> {
+    const CARD: &str = "memcard1";
+    let mut log = Vec::new();
+    let EmulatorSystem::PS1(ps1) = sys else {
+        return log;
+    };
+    if runtime_state.get_mount(CARD).is_none() && ps1.is_mounted(CARD) {
+        let path = GameSaves::saves_dir().join("ps1").join("memcard1.mcr");
+        let image = match fs::read(&path) {
+            Ok(data) if data.len() == emu_ps1::memcard::CARD_SIZE => data,
+            Ok(_) => {
+                log.push(format!(
+                    "Ignoring {}: not a 128 KB memory card image",
+                    path.display()
+                ));
+                return log;
+            }
+            Err(_) => {
+                let blank = emu_ps1::memcard::MemoryCard::formatted().image().to_vec();
+                let written = path
+                    .parent()
+                    .map(fs::create_dir_all)
+                    .unwrap_or(Ok(()))
+                    .and_then(|_| fs::write(&path, &blank));
+                if let Err(e) = written {
+                    log.push(format!("Failed to create {}: {}", path.display(), e));
+                }
+                blank
+            }
+        };
+        if let Err(e) = ps1.mount(CARD, &image) {
+            log.push(format!("Failed to insert memory card: {}", e));
+            return log;
+        }
+        runtime_state.set_mount(CARD.to_string(), path.to_string_lossy().into_owned());
+        log.push(format!("Memory card 1: {}", path.display()));
+    }
+    log
+}
+
+/// Give a cartridge with a battery its save file `saves/<ROM hash>/saveram.srm`
+/// unless the user mounted another one, and save its writes every
+/// [`SAVE_INTERVAL`] while running. The file is created when the game
+/// first writes to its RAM.
+fn sync_save_ram(
+    sys: &mut EmulatorSystem,
+    rom_hash: Option<&str>,
+    runtime_state: &mut RuntimeState,
+) -> Vec<String> {
+    let mut log = Vec::new();
+    let Some(id) = sys.save_ram_mount() else {
+        return log;
+    };
+    let Some(hash) = rom_hash else {
+        return log;
+    };
+    if !sys.is_mounted(id) {
+        let path = GameSaves::saves_dir()
+            .join(hash)
+            .join(save_state::SAVE_RAM_FILE);
+        // No data leaves the RAM as it is.
+        let loaded = match fs::read(&path) {
+            Ok(data) => sys.mount(id, &data).map(|_| {
+                log.push(format!("Save RAM: {}", path.display()));
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => sys.mount(id, &[]),
+            Err(e) => Err(e.into()),
+        };
+        match loaded {
+            Ok(()) => runtime_state.set_mount(id.to_string(), path.to_string_lossy().into_owned()),
+            Err(e) => {
+                log.push(format!(
+                    "Failed to load {}: {}. This game will not be saved",
+                    path.display(),
+                    e
+                ));
+                // Without a path nothing overwrites the file, and with a
+                // mount it is not tried again.
+                runtime_state.current_mounts.remove(id);
+                let _ = sys.mount(id, &[]);
+            }
+        }
+    }
+    log
+}
+
+/// Save everything the guest has changed, or only the medium `only`. Done before
+/// the media are replaced and before the emulator exits.
+pub fn flush_disk_images(
+    sys: &mut EmulatorSystem,
+    runtime_state: &RuntimeState,
+    only: Option<&str>,
+) -> Vec<String> {
+    let mut log = Vec::new();
+    for mp in sys.mount_points() {
+        if only.is_some_and(|o| o != mp.id) {
+            continue;
+        }
+        if let Some(path) = runtime_state.get_mount(&mp.id) {
+            if let Some(Ok(message) | Err(message)) = save_medium(sys, &mp, Path::new(path)) {
+                log.push(message);
+            }
+        }
+    }
+    log
+}
+
+/// Write one medium to its file if the guest has changed it.
+fn save_medium(
+    sys: &mut EmulatorSystem,
+    mount: &emu_core::MountPointInfo,
+    path: &Path,
+) -> Option<Result<String, String>> {
+    let image = sys.modified_media(&mount.id)?;
+    let written = match sys.modified_ranges(&mount.id) {
+        Some(ranges) => storage::write_ranges(path, &image, &ranges),
+        None => storage::write_atomic(path, &image),
+    };
+    Some(match written {
+        Ok(()) => {
+            sys.mark_media_saved(&mount.id);
+            Ok(format!("Saved {} to {}", mount.name, path.display()))
+        }
+        Err(e) => Err(format!(
+            "Failed to save {} to {}: {}",
+            mount.name,
+            path.display(),
+            e
+        )),
+    })
+}
+
+/// How often changed media are saved while a system runs
+const SAVE_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Save what the guest has written to disks, memory cards and battery RAM, so
+/// that it is not lost if the emulator does not exit normally. Returns new
+/// errors. A file that could not be written is tried again by
+/// [`flush_disk_images`] only.
+fn autosave_media(sys: &mut EmulatorSystem, runtime_state: &mut RuntimeState) -> Vec<String> {
+    let mut errors = Vec::new();
+    for mp in sys.mount_points() {
+        let Some(path) = runtime_state.get_mount(&mp.id).cloned() else {
+            continue;
+        };
+        if runtime_state.failed_saves.contains(&path) {
+            continue;
+        }
+        if let Some(Err(e)) = save_medium(sys, &mp, Path::new(&path)) {
+            errors.push(e);
+            runtime_state.failed_saves.insert(path);
+        }
+    }
+    errors
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flush_leaves_unmodified_media_alone() {
+        let dir = std::env::temp_dir().join(format!("hemu-flush-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.img");
+        let original = vec![0x11u8; 1_474_560];
+        fs::write(&path, &original).unwrap();
+
+        let mut sys = EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new()));
+        let mut state = RuntimeState::new();
+        state.set_mount("FloppyA".into(), path.to_string_lossy().into_owned());
+
+        // Mounting is not a guest write: nothing is flushed, the file is untouched
+        sys.mount("FloppyA", &[0u8; 1_474_560]).unwrap();
+        assert!(flush_disk_images(&mut sys, &state, None).is_empty());
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Boots a disk whose boot sector writes "SAVED" to the second sector.
+    #[test]
+    fn autosave_writes_what_the_guest_changed() {
+        #[rustfmt::skip]
+        let code = [
+            0x31, 0xC0, 0x8E, 0xC0,       // ES = 0
+            0xBB, 0x20, 0x7C,             // BX = text
+            0xB8, 0x01, 0x03,             // write one sector
+            0xB9, 0x02, 0x00, 0x31, 0xD2, // C/H/S 0/0/2 on A:
+            0xCD, 0x13, 0xEB, 0xFE,
+        ];
+        let mut image = vec![0u8; 1_474_560];
+        image[..code.len()].copy_from_slice(&code);
+        image[0x20..0x25].copy_from_slice(b"SAVED");
+        image[510..512].copy_from_slice(&[0x55, 0xAA]);
+
+        let dir = storage::test_dir("autosave");
+        let path = dir.join("a.img");
+        fs::write(&path, &image).unwrap();
+        let mut sys = EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new()));
+        let mut state = RuntimeState::new();
+        sys.mount("FloppyA", &image).unwrap();
+        state.set_mount("FloppyA".into(), path.to_string_lossy().into_owned());
+        for _ in 0..600 {
+            sys.step_frame().unwrap();
+            if sys.modified_media("FloppyA").is_some() {
+                break;
+            }
+        }
+        assert_eq!(
+            sys.modified_ranges("FloppyA").unwrap().first(),
+            Some(&(0..0x1_0000))
+        );
+
+        // A file that cannot be written gives one message, not one every time.
+        state.set_mount("FloppyA".into(), dir.to_string_lossy().into_owned());
+        assert_eq!(autosave_media(&mut sys, &mut state).len(), 1);
+        assert!(autosave_media(&mut sys, &mut state).is_empty());
+
+        state.set_mount("FloppyA".into(), path.to_string_lossy().into_owned());
+        assert!(autosave_media(&mut sys, &mut state).is_empty());
+        assert_eq!(&fs::read(&path).unwrap()[512..517], b"SAVED");
+        assert!(sys.modified_media("FloppyA").is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

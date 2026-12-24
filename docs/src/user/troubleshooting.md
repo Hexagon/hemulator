@@ -51,6 +51,10 @@ nav_order: 7
 - The `saves/` directory should be created automatically
 - Check that you can write to the data folder (**Help → Open Data Folder**)
 
+### Emulation stops or the program closes
+- **Emulation stopped: ...** in the status bar means that the emulated system could not go on. It is tried again after a reset, a loaded state or another game
+- If the program itself fails, a message says so and the details are added to `crash.log` in the data folder (**Help → Open Data Folder**). Please attach it when you report the problem
+
 ### Performance issues
 - Turn off the display filter (View → Filters → None)
 - Close other resource-intensive applications

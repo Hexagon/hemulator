@@ -164,7 +164,7 @@ cargo run --profile release-quick -- --no-gui --system nes
 cargo run --profile release-quick -- --no-gui --benchmark game.sfc
 ```
 
-The `--no-gui` mode supports full audio, controller input, and all systems. It skips the egui UI layer, and with it the display filters. Note that the binary still compiles all systems; for compile-time savings, use per-crate builds above.
+The `--no-gui` mode supports full audio (or none, without a sound device), controller input, saved games and written disks, and all systems. It skips the egui UI layer, and with it the display filters. Note that the binary still compiles all systems; for compile-time savings, use per-crate builds above.
 
 ## Additional Guidelines
 
