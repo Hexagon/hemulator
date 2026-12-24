@@ -20,6 +20,21 @@ pub enum Region {
     Europe,
 }
 
+impl emu_core::options::OptionValue for Region {
+    fn choices() -> Vec<Self> {
+        vec![Self::Japan, Self::Americas, Self::Europe]
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Japan => "Japan (NTSC)",
+            Self::Americas => "America (NTSC)",
+            Self::Europe => "Europe (PAL)",
+        }
+        .into()
+    }
+}
+
 impl Region {
     pub fn is_pal(self) -> bool {
         self == Region::Europe
@@ -53,8 +68,8 @@ impl SaveRam {
             let bytes = rom.get(at..at + 4)?;
             Some(u32::from_be_bytes(bytes.try_into().ok()?))
         };
-        if rom.get(0x1B0..0x1B2) == Some(b"RA") {
-            let lanes = match rom[0x1B2] >> 3 & 3 {
+        if let Some(&[b'R', b'A', kind, eeprom]) = rom.get(0x1B0..0x1B4) {
+            let lanes = match kind >> 3 & 3 {
                 2 => Lanes::Even,
                 3 => Lanes::Odd,
                 _ => Lanes::Both,
@@ -63,7 +78,7 @@ impl SaveRam {
             let is_valid =
                 (0x20_0000..0x40_0000).contains(&start) && end >= start && end - start < 0x10_0000;
             // Type $40 is a serial EEPROM, which works differently.
-            if is_valid && rom[0x1B3] != 0x40 {
+            if is_valid && eeprom != 0x40 {
                 return Some(Self::new(start & !1, end | 1, lanes, true));
             }
         }
@@ -358,6 +373,16 @@ mod tests {
             chunk[0] = bank as u8;
         }
         rom
+    }
+
+    #[test]
+    fn a_file_that_ends_in_the_header_is_no_problem() {
+        let mut data = vec![0; 0x1B2];
+        data[0x1B0..].copy_from_slice(b"RA");
+        for size in 0x1B2..0x1C0 {
+            data.resize(size, 0);
+            Cartridge::new(&data);
+        }
     }
 
     #[test]

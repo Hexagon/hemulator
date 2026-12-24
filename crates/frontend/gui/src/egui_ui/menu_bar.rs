@@ -1,8 +1,10 @@
 //! Top menu bar
 
 use crate::display_filter::DisplayFilter;
+use crate::settings::{Panels, ScalingMode};
 use crate::shortcuts::{self, Command};
-use egui::Ui;
+use egui::containers::menu::{MenuConfig, SubMenuButton};
+use egui::{PopupCloseBehavior, Ui};
 
 /// Actions that can be triggered from the menu
 #[derive(Debug, Clone, PartialEq)]
@@ -21,29 +23,28 @@ pub enum MenuAction {
     Pause,
     Resume,
     Step,
-    SaveState(u8),  // Slot 1-5
-    LoadState(u8),  // Slot 1-5
+    SaveState(u8), // Slot 1-5
+    LoadState(u8), // Slot 1-5
+    /// Volume in percent, and whether the user is done with the slider
+    SetVolume(u8, bool),
+    ToggleMute,
     SetSpeed(i32),  // Speed percentage (25, 50, 100, 200, 400)
     EjectCartridge, // Eject cartridge/ROM when single mount point
 
     // View menu
     Screenshot,
-    ScalingOriginal,
-    ScalingFit,
-    ScalingStretch,
+    SetScaling(ScalingMode),
     Fullscreen,
     FullscreenWithGui,
     ShowInspector,                   // Toggle Inspector dock visibility
     SetDisplayFilter(DisplayFilter), // Set display filter
     ToggleSquarePixels,
-    ToggleMetrics,            // Toggle Metrics section visibility
-    ToggleMachine,            // Toggle Machine (hardware configuration) section
-    ToggleControllerSettings, // Toggle Controller Settings section visibility
-    ToggleMountPoints,        // Toggle Mount Points section visibility
-    ConfigureInput,           // Open the input (keyboard/gamepad) configuration dialog
+    ShowPanels(Panels), // The panels to the right that are to be open
+    ConfigureInput,     // Open the input (keyboard/gamepad) configuration dialog
 
     // Help menu
     ShowHelp,
+    OpenDataFolder,
     About,
 }
 
@@ -73,19 +74,25 @@ const SYSTEMS: [(&str, &str); 19] = [
     ("PC", "IBM PC/XT Compatible"),
 ];
 
+/// Speed in percent while the key for it is held
+pub const FAST_FORWARD_SPEED: i32 = 400;
+
 pub struct MenuBar {
     pub pending_action: Option<MenuAction>,
     pub recent_files: Vec<String>, // List of recent files to display
     pub system_loaded: bool,       // Whether a system is currently loaded
     pub rom_loaded: bool,          // Whether a ROM is mounted
     pub current_speed: i32,        // Current emulation speed percentage
+    pub volume: u8,                // In percent
+    pub muted: bool,
     pub current_filter: DisplayFilter, // Current display filter
     pub square_pixels: bool,
-    pub metrics_visible: bool,     // Metrics section visibility
-    pub machine_visible: bool,     // Machine configuration section visibility
-    pub controller_visible: bool,  // Controller section visibility
-    pub mounts_visible: bool,      // Mount points section visibility
+    pub panels: Panels,
     pub single_mount_system: bool, // Whether system has only one mount point
+    /// Hash of the game that the save slots belong to
+    pub save_slots_of: Option<String>,
+    /// When each slot was saved, or `None` for a system without save states
+    pub save_slots: Option<Vec<Option<String>>>,
     /// Name of the key that has to be held for shortcuts, on systems with a keyboard
     pub shortcut_host_key: Option<String>,
 }
@@ -98,13 +105,14 @@ impl MenuBar {
             system_loaded: false,
             rom_loaded: false,
             current_speed: 100,
+            volume: 100,
+            muted: false,
             current_filter: DisplayFilter::None,
             square_pixels: false,
-            metrics_visible: false,
-            machine_visible: false,
-            controller_visible: false,
-            mounts_visible: false,
+            panels: Panels::default(),
             single_mount_system: false,
+            save_slots_of: None,
+            save_slots: None,
             shortcut_host_key: None,
         }
     }
@@ -135,6 +143,30 @@ impl MenuBar {
         egui::Button::new(text.into()).shortcut_text(shortcut)
     }
 
+    /// A submenu with the save slots and their times. Empty slots can only be
+    /// chosen for saving.
+    fn save_state_menu(
+        &mut self,
+        ui: &mut Ui,
+        title: &str,
+        command: fn(u8) -> Command,
+        saves: bool,
+    ) {
+        let slots = self.save_slots.clone().unwrap_or_default();
+        ui.add_enabled_ui(self.rom_loaded && self.save_slots.is_some(), |ui| {
+            ui.menu_button(title, |ui| {
+                for (slot, time) in (1..).zip(&slots) {
+                    let time_text = time.as_deref().unwrap_or("empty");
+                    let item = self.item(format!("Slot {slot}: {time_text}"), command(slot));
+                    if ui.add_enabled(saves || time.is_some(), item).clicked() {
+                        self.run(command(slot));
+                        ui.close();
+                    }
+                }
+            });
+        });
+    }
+
     /// Do what the menu entry of `command` does, if it is enabled
     pub fn run(&mut self, command: Command) {
         let enabled = match command {
@@ -142,7 +174,11 @@ impl MenuBar {
             Command::SaveProject | Command::Reset | Command::PauseResume | Command::Screenshot => {
                 self.system_loaded
             }
-            Command::OpenGame | Command::OpenProject | Command::Help | Command::NextFilter => true,
+            Command::OpenGame
+            | Command::OpenProject
+            | Command::Help
+            | Command::NextFilter
+            | Command::Mute => true,
         };
         if !enabled {
             return;
@@ -154,6 +190,7 @@ impl MenuBar {
             Command::Reset => MenuAction::Reset,
             Command::PauseResume if self.current_speed == 0 => MenuAction::Resume,
             Command::PauseResume => MenuAction::Pause,
+            Command::Mute => MenuAction::ToggleMute,
             Command::SaveState(slot) => MenuAction::SaveState(slot),
             Command::LoadState(slot) => MenuAction::LoadState(slot),
             Command::Help => MenuAction::ShowHelp,
@@ -325,7 +362,7 @@ impl MenuBar {
                     ui.menu_button(format!("Speed ({}%)", self.current_speed), |ui| {
                         for speed in [25, 50, 100, 200, 400] {
                             let label = if speed == self.current_speed {
-                                format!("► {}%", speed)
+                                format!("> {}%", speed)
                             } else {
                                 format!("  {}%", speed)
                             };
@@ -334,43 +371,40 @@ impl MenuBar {
                                 ui.close();
                             }
                         }
+                        ui.separator();
+                        let modifier = self.shortcut_host_key.as_deref();
+                        let modifier = modifier.map(|key| format!("{key}+")).unwrap_or_default();
+                        ui.label(format!("Hold {modifier}Tab for {FAST_FORWARD_SPEED}%"));
                     });
 
                     ui.separator();
 
-                    // Save submenu - only enabled if ROM loaded
-                    ui.add_enabled_ui(self.rom_loaded, |ui| {
-                        ui.menu_button("Save State", |ui| {
-                            for slot in 1..=5 {
-                                if ui
-                                    .add(
-                                        self.item(format!("Slot {slot}"), Command::SaveState(slot)),
-                                    )
-                                    .clicked()
-                                {
-                                    self.pending_action = Some(MenuAction::SaveState(slot));
-                                    ui.close();
-                                }
-                            }
-                        });
+                    // The menu stays open while the slider is used
+                    let config =
+                        MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+                    let title = if self.muted {
+                        "Sound (muted)".to_string()
+                    } else {
+                        format!("Sound ({}%)", self.volume)
+                    };
+                    SubMenuButton::new(title).config(config).ui(ui, |ui| {
+                        let mut volume = self.volume;
+                        let slider = egui::Slider::new(&mut volume, 0..=100).suffix("%");
+                        let response = ui.add(slider);
+                        if response.changed() || response.drag_stopped() {
+                            let done = !response.dragged();
+                            self.pending_action = Some(MenuAction::SetVolume(volume, done));
+                        }
+                        let mute = self.item("Mute", Command::Mute).selected(self.muted);
+                        if ui.add(mute).clicked() {
+                            self.pending_action = Some(MenuAction::ToggleMute);
+                        }
                     });
 
-                    // Load submenu - only enabled if ROM loaded
-                    ui.add_enabled_ui(self.rom_loaded, |ui| {
-                        ui.menu_button("Load State", |ui| {
-                            for slot in 1..=5 {
-                                if ui
-                                    .add(
-                                        self.item(format!("Slot {slot}"), Command::LoadState(slot)),
-                                    )
-                                    .clicked()
-                                {
-                                    self.pending_action = Some(MenuAction::LoadState(slot));
-                                    ui.close();
-                                }
-                            }
-                        });
-                    });
+                    ui.separator();
+
+                    self.save_state_menu(ui, "Save State", Command::SaveState, true);
+                    self.save_state_menu(ui, "Load State", Command::LoadState, false);
                 });
             });
 
@@ -382,7 +416,7 @@ impl MenuBar {
                         .on_hover_text("1:1 pixel mapping, no scaling")
                         .clicked()
                     {
-                        self.pending_action = Some(MenuAction::ScalingOriginal);
+                        self.pending_action = Some(MenuAction::SetScaling(ScalingMode::Original));
                         ui.close();
                     }
                     if ui
@@ -390,7 +424,7 @@ impl MenuBar {
                         .on_hover_text("Scale to fit window, maintain aspect ratio")
                         .clicked()
                     {
-                        self.pending_action = Some(MenuAction::ScalingFit);
+                        self.pending_action = Some(MenuAction::SetScaling(ScalingMode::Fit));
                         ui.close();
                     }
                     if ui
@@ -398,7 +432,7 @@ impl MenuBar {
                         .on_hover_text("Stretch to fill window, ignore aspect ratio")
                         .clicked()
                     {
-                        self.pending_action = Some(MenuAction::ScalingStretch);
+                        self.pending_action = Some(MenuAction::SetScaling(ScalingMode::Stretch));
                         ui.close();
                     }
                     ui.separator();
@@ -444,7 +478,9 @@ impl MenuBar {
 
                 if ui
                     .button("Fullscreen")
-                    .on_hover_text("Toggle fullscreen mode without GUI")
+                    .on_hover_text(
+                        "Only the picture. Move the mouse to the top of the screen for the menus.",
+                    )
                     .clicked()
                 {
                     self.pending_action = Some(MenuAction::Fullscreen);
@@ -452,7 +488,7 @@ impl MenuBar {
                 }
                 if ui
                     .button("Fullscreen with GUI")
-                    .on_hover_text("Toggle fullscreen mode with GUI visible")
+                    .on_hover_text("Fullscreen with menus and panels")
                     .clicked()
                 {
                     self.pending_action = Some(MenuAction::FullscreenWithGui);
@@ -475,45 +511,14 @@ impl MenuBar {
                 // Property pane section toggles
                 ui.label(egui::RichText::new("Property Panels").strong());
 
-                let metrics_label = if self.metrics_visible {
-                    "☑ Metrics"
-                } else {
-                    "☐ Metrics"
-                };
-                if ui
-                    .button(metrics_label)
-                    .on_hover_text("Toggle Metrics panel")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::ToggleMetrics);
-                    ui.close();
-                }
-
-                let machine_label = if self.machine_visible {
-                    "☑ Machine"
-                } else {
-                    "☐ Machine"
-                };
-                if ui
-                    .button(machine_label)
-                    .on_hover_text("Toggle Machine panel (CPU, memory)")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::ToggleMachine);
-                    ui.close();
-                }
-
-                let controller_label = if self.controller_visible {
-                    "☑ Controller Settings"
-                } else {
-                    "☐ Controller Settings"
-                };
-                if ui
-                    .button(controller_label)
-                    .on_hover_text("Toggle Controller Settings panel")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::ToggleControllerSettings);
+                let mut panels = self.panels;
+                ui.checkbox(&mut panels.metrics, "Metrics");
+                ui.checkbox(&mut panels.machine, "Machine")
+                    .on_hover_text("Hardware of the running system");
+                ui.checkbox(&mut panels.controller, "Controller Settings");
+                ui.checkbox(&mut panels.mounts, "Mount Points");
+                if panels != self.panels {
+                    self.pending_action = Some(MenuAction::ShowPanels(panels));
                     ui.close();
                 }
 
@@ -523,20 +528,6 @@ impl MenuBar {
                     .clicked()
                 {
                     self.pending_action = Some(MenuAction::ConfigureInput);
-                    ui.close();
-                }
-
-                let mounts_label = if self.mounts_visible {
-                    "☑ Mount Points"
-                } else {
-                    "☐ Mount Points"
-                };
-                if ui
-                    .button(mounts_label)
-                    .on_hover_text("Toggle Mount Points panel")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::ToggleMountPoints);
                     ui.close();
                 }
 
@@ -567,6 +558,14 @@ impl MenuBar {
                     .clicked()
                 {
                     self.pending_action = Some(MenuAction::ShowHelp);
+                    ui.close();
+                }
+                if ui
+                    .button("Open Data Folder")
+                    .on_hover_text("The folder with settings, saved games and screenshots")
+                    .clicked()
+                {
+                    self.pending_action = Some(MenuAction::OpenDataFolder);
                     ui.close();
                 }
                 ui.separator();

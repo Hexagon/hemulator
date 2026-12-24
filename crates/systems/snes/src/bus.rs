@@ -229,8 +229,6 @@ impl SnesBus {
     // - 12 mc: XSlow regions (ROM when MEMSEL=0)
     const MASTER_CYCLES_PER_SCANLINE: u32 = 1364;
     #[allow(dead_code)]
-    const MASTER_CYCLES_PER_FRAME: u32 = 1364 * 262; // 357,368
-    #[allow(dead_code)]
     const HBLANK_START_DOT: u32 = 274;
     const HBLANK_MASTER_CYCLES: u32 = 268; // ~66 dots × 4 mc
     const WRAM_REFRESH_HPOS: u32 = 538; // Master cycle within scanline where WRAM refresh occurs
@@ -311,6 +309,7 @@ impl SnesBus {
         }
         state.cartridge = self.cartridge.take();
         *self = state;
+        self.follow_cartridge();
         Ok(())
     }
 
@@ -454,7 +453,29 @@ impl SnesBus {
             format!("SNES Bus: Loading cartridge ({} bytes)", data.len())
         });
         self.cartridge = Some(Cartridge::load(data)?);
+        self.follow_cartridge();
         Ok(())
+    }
+
+    /// Switch the power off and on. The cartridge with its saved data stays, and
+    /// so do the buttons that are held.
+    pub fn power_on(&mut self) {
+        let mut bus = Self::new();
+        if self.spc700.is_some() {
+            bus.enable_spc700();
+        }
+        bus.controller_state = self.controller_state;
+        bus.cartridge = self.cartridge.take();
+        if let Some(cartridge) = &mut bus.cartridge {
+            cartridge.power_on();
+        }
+        bus.follow_cartridge();
+        *self = bus;
+    }
+
+    /// The console is one from where the cartridge was sold
+    fn follow_cartridge(&mut self) {
+        self.ppu.pal = self.cartridge.as_ref().is_some_and(Cartridge::is_pal);
     }
 
     pub fn unload_cartridge(&mut self) {
@@ -566,14 +587,15 @@ impl SnesBus {
         }
 
         // Convert master cycles to SPC700 cycles.
-        // SPC700 runs at 1.024 MHz. Master clock is 21.477272 MHz.
-        // Ratio: 1024000 / 21477272 ≈ 1024 / 21477
+        // SPC700 runs at 1.024 MHz on its own clock. The master clock is
+        // 21.477272 MHz, or 21.28137 MHz with PAL: 1024 / 21477 or 1024 / 21281.
+        let master_khz = if self.ppu.pal { 21281 } else { 21477 };
         // We use integer math with fractional accumulator to prevent drift.
         let numerator = master_cycles as u64 * 1024;
         let accumulator = self.spc700_cycle_accumulator.get();
         let total = numerator + accumulator;
-        let spc700_cycles = total / 21477;
-        let remainder = total % 21477;
+        let spc700_cycles = total / master_khz;
+        let remainder = total % master_khz;
 
         // Store remainder for next calculation to prevent drift
         self.spc700_cycle_accumulator.set(remainder);
@@ -596,13 +618,9 @@ impl SnesBus {
     /// Hardware behavior (https://wiki.superfamicom.org/timing):
     /// - VBlank starts at scanline $E1 (225) or $F0 (240) depending on $2133 bit 2
     /// - VBlank ends at scanline 0 (V=0 H=0)
-    /// - Total of 262 scanlines per frame (NTSC, non-interlace)
+    /// - Total of 262 scanlines per frame (312 with PAL), non-interlace
     ///
-    /// Implementation:
-    /// - We use scanline 225 as VBlank start (standard configuration)
-    /// - Scanline 224 is the last fully visible scanline
-    /// - This gives us 262 - 225 = 37 VBlank scanlines
-    /// - Cached to avoid expensive division in hot path
+    /// Cached to avoid expensive division in hot path
     fn is_in_vblank(&self) -> bool {
         // Update cache if frame_cycle changed
         if self.last_cached_cycle.get() != self.frame_cycle {
@@ -640,8 +658,8 @@ impl SnesBus {
         let current_scanline = self.frame_cycle / Self::MASTER_CYCLES_PER_SCANLINE;
         let cycle_in_scanline = self.frame_cycle % Self::MASTER_CYCLES_PER_SCANLINE;
 
-        // VBlank is active during scanlines 225-261 (NTSC has 262 scanlines total)
-        self.cached_in_vblank.set(current_scanline >= 225);
+        self.cached_in_vblank
+            .set(current_scanline >= self.vblank_line());
 
         // HBlank is the last ~268 master cycles of each scanline (~66 dots)
         self.cached_in_hblank.set(
@@ -650,6 +668,20 @@ impl SnesBus {
 
         // Update the cached cycle value
         self.last_cached_cycle.set(self.frame_cycle);
+    }
+
+    /// Scanlines in a frame
+    pub fn lines_per_frame(&self) -> u32 {
+        if self.ppu.pal {
+            312
+        } else {
+            262
+        }
+    }
+
+    /// The scanline where vertical blanking starts
+    pub fn vblank_line(&self) -> u32 {
+        self.ppu.visible_lines() as u32 + 1
     }
 
     /// Check whether the H/V timer reached its target since the last check.
@@ -945,13 +977,12 @@ impl SnesBus {
 
     /// Master cycles from `elapsed` cycles past the current frame position
     /// until HDMA next services its channels: at the start of horizontal
-    /// blanking on scanlines 0-224 and at the top of the following frame.
+    /// blanking on the scanlines before vertical blanking and at the top of the following frame.
     fn cycles_until_hdma_event(&self, elapsed: u32) -> u32 {
-        const HDMA_LINES: u32 = 225;
-        const LINES_PER_FRAME: u32 = 262;
+        let hdma_lines = self.vblank_line();
         let line_len = Self::MASTER_CYCLES_PER_SCANLINE;
         let hblank_start = line_len - Self::HBLANK_MASTER_CYCLES;
-        let frame_len = LINES_PER_FRAME * line_len;
+        let frame_len = self.lines_per_frame() * line_len;
         let now = self.frame_cycle + elapsed;
         if now >= frame_len {
             // The transfer has run past the top of the frame already
@@ -959,9 +990,9 @@ impl SnesBus {
         }
         let line = now / line_len;
         let in_line = now % line_len;
-        if line < HDMA_LINES && in_line < hblank_start {
+        if line < hdma_lines && in_line < hblank_start {
             hblank_start - in_line
-        } else if line + 1 < HDMA_LINES {
+        } else if line + 1 < hdma_lines {
             line_len - in_line + hblank_start
         } else {
             frame_len - now

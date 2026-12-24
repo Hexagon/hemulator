@@ -706,7 +706,14 @@ impl APU {
 
     /// Generate audio samples for a given count, stepping APU in CPU-cycle time
     /// using the configured timing mode and sample rate of 44.1 kHz.
-    pub fn generate_samples(&mut self, sample_count: usize) -> Vec<i16> {
+    ///
+    /// `cartridge` gives the mean level of the sound that the cartridge adds
+    /// during a number of CPU cycles, on the scale of the mixer.
+    pub fn generate_samples(
+        &mut self,
+        sample_count: usize,
+        mut cartridge: impl FnMut(u32) -> f64,
+    ) -> Vec<i16> {
         const SAMPLE_HZ: f64 = 44_100.0;
         let cpu_hz = self.timing.cpu_clock_hz();
         let cycles_per_sample = cpu_hz / SAMPLE_HZ;
@@ -869,7 +876,7 @@ impl APU {
             // We use a simple first-order high-pass filter to remove DC offset:
             //   y[n] = x[n] - x[n-1] + α * y[n-1]
             // where α = 0.999 gives us a cutoff around 7 Hz at 44.1 kHz sample rate
-            let total = pulse_out + tnd_out;
+            let total = pulse_out + tnd_out + cartridge(cycles);
 
             // High-pass filter to remove DC offset (α = 0.999 → ~7 Hz at 44.1 kHz)
             let filtered = self.hp_filter.process(total);
@@ -1056,7 +1063,7 @@ mod tests {
 
         // Generate some samples to trigger frame counter
         // We need to generate enough samples to cross a half-frame boundary
-        let samples = apu.generate_samples(5000);
+        let samples = apu.generate_samples(5000, |_| 0.0);
 
         // After half-frame, frequency should have changed from sweep
         // Note: This is a basic integration test - actual frequency change
@@ -1258,7 +1265,7 @@ mod tests {
         apu.write_register(0x4003, 0b00001000);
 
         // Generate many samples
-        let _samples = apu.generate_samples(5000);
+        let _samples = apu.generate_samples(5000, |_| 0.0);
 
         // In constant volume mode, the volume should remain at 8 (not decay)
         // We can't directly check this, but we can verify the channel is still playing
@@ -1393,7 +1400,7 @@ mod tests {
         apu.write_register(0x4015, 0x00);
 
         // Generate samples with all channels silent
-        let samples = apu.generate_samples(1000);
+        let samples = apu.generate_samples(1000, |_| 0.0);
 
         // Calculate average to verify DC offset is removed
         let sum: i64 = samples.iter().map(|&s| s as i64).sum();
@@ -1420,7 +1427,7 @@ mod tests {
         apu.write_register(0x4003, 0x07); // High frequency byte + length
 
         // Generate samples
-        let samples = apu.generate_samples(1000);
+        let samples = apu.generate_samples(1000, |_| 0.0);
 
         // Find max absolute value
         let max_abs = samples.iter().map(|&s| s.abs()).max().unwrap();
@@ -1451,10 +1458,10 @@ mod tests {
         apu.write_register(0x400B, 0x07); // High frequency + length
 
         // Generate initial samples (filter warmup period)
-        let _warmup = apu.generate_samples(2000);
+        let _warmup = apu.generate_samples(2000, |_| 0.0);
 
         // Generate samples after filter has settled
-        let samples = apu.generate_samples(1000);
+        let samples = apu.generate_samples(1000, |_| 0.0);
 
         // Calculate average - should be near zero due to high-pass filtering
         let sum: i64 = samples.iter().map(|&s| s as i64).sum();
@@ -1482,7 +1489,7 @@ mod tests {
         apu.write_register(0x4003, 0x07);
 
         // Generate samples
-        let samples = apu.generate_samples(1000);
+        let samples = apu.generate_samples(1000, |_| 0.0);
 
         // Even with very low volume (1/15), we should get non-zero output
         // If integer division was happening, the output might be truncated to zero

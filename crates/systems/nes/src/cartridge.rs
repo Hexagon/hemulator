@@ -11,7 +11,12 @@ pub enum Mirroring {
     FourScreen,
     SingleScreenLower,
     SingleScreenUpper,
+    /// Each of the four nametables shows the first or the second screen
+    PerTable([u8; 4]),
 }
+
+/// The RAM that most boards with RAM have at $6000-$7FFF
+const USUAL_RAM: usize = 0x2000;
 
 #[derive(Debug, Clone)]
 pub struct Cartridge {
@@ -37,6 +42,10 @@ pub struct Cartridge {
     pub board_name: Option<String>,
     /// A battery keeps the RAM at $6000-$7FFF
     pub has_battery: bool,
+    /// The size of that RAM, for boards that have any
+    pub ram_size: usize,
+    /// The size of the pattern RAM, if the header says it
+    pub chr_ram_size: Option<usize>,
 }
 
 impl Cartridge {
@@ -307,6 +316,34 @@ impl Cartridge {
             }
         }
 
+        // A NES 2.0 header has the size of memory without and with a battery,
+        // each as 64 bytes shifted by a number
+        let has_battery = header[6] & 0x02 != 0;
+        let memory = |byte: u8| -> usize {
+            [byte & 0xF, byte >> 4]
+                .iter()
+                .filter(|&&shift| shift != 0)
+                .map(|&shift| 64 << shift)
+                .sum()
+        };
+        let ram_size = if final_mapper == 5 {
+            // The banks do not say how much there is, and no game minds more
+            8 * USUAL_RAM
+        } else if is_nes2 {
+            memory(header[10])
+        } else if final_mapper == 1 && prg_size == 512 * 1024 && has_battery {
+            // An old header cannot say it. The games that have less leave the
+            // bits for the bank at 0.
+            4 * USUAL_RAM
+        } else {
+            0
+        };
+        let ram_size = ram_size.next_multiple_of(USUAL_RAM).max(USUAL_RAM);
+        let chr_ram_size = match memory(header[11]) {
+            size if is_nes2 && size >= 0x2000 => Some(size),
+            _ => None,
+        };
+
         log(LogCategory::Bus, LogLevel::Info, || {
             format!(
                 "NES: Loaded cartridge - Mapper {} ({} KB PRG, {} KB CHR, {:?}, {:?})",
@@ -332,7 +369,9 @@ impl Cartridge {
             db_mapper_override,
             db_mirroring_override,
             board_name,
-            has_battery: header[6] & 0x02 != 0,
+            has_battery,
+            ram_size,
+            chr_ram_size,
         })
     }
 
@@ -368,6 +407,8 @@ impl Cartridge {
             db_mirroring_override: false,
             board_name: None,
             has_battery: false,
+            ram_size: USUAL_RAM,
+            chr_ram_size: None,
         }
     }
 }
@@ -400,6 +441,25 @@ mod tests {
         // Before fix: Mapper would be 0x41 (65)
         // After fix: Mapper should be 0x01 (1) because byte 7 is zeroed.
         assert_eq!(cart.mapper, 1);
+    }
+
+    #[test]
+    fn sizes_of_ram_come_from_the_header() {
+        let cart = |header: [u8; 12], prg: usize| {
+            let mut data = b"NES\x1A".to_vec();
+            data.extend(header);
+            data.resize(16 + prg * 0x4000, 0);
+            let cart = Cartridge::from_bytes(&data).unwrap();
+            (cart.ram_size, cart.chr_ram_size)
+        };
+        // NES 2.0 with 8 KB without and 8 KB with a battery, and 32 KB for patterns
+        let header = [16, 0, 0x12, 8, 0, 0, 0x77, 0x09, 0, 0, 0, 0];
+        assert_eq!(cart(header, 16), (0x4000, Some(0x8000)));
+        // An old header has no sizes, but large MMC1 cartridges can have more
+        let old = |prg, flags| cart([prg, 0, flags, 0, 0, 0, 0, 0, 0, 0, 0, 0], prg as usize);
+        assert_eq!(old(16, 0x12), (0x2000, None));
+        assert_eq!(old(32, 0x12), (0x8000, None));
+        assert_eq!(old(32, 0x10), (0x2000, None));
     }
 
     #[test]

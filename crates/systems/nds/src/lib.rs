@@ -80,6 +80,9 @@ pub const ARM7_CYCLES_PER_FRAME: u64 = 560_190;
 const LINES: u16 = 263;
 /// The ARM9 runs at twice the ARM7's clock
 const ARM9_CLOCK_RATIO: u64 = 2;
+/// Clock of the ARM7
+const ARM7_CLOCK_HZ: f64 = 33_513_982.0;
+
 /// ARM7 cycles that each CPU runs before the other one's turn. The CPUs
 /// answer each other through the IPC registers within microseconds at boot.
 const SLICE: u64 = 64;
@@ -483,6 +486,10 @@ impl System for NdsSystem {
         Ok(self.draw())
     }
 
+    fn frame_rate_hz(&self) -> f64 {
+        ARM7_CLOCK_HZ / ARM7_CYCLES_PER_FRAME as f64
+    }
+
     fn get_total_cycles(&self) -> u64 {
         self.arm9.get_state().cycles
     }
@@ -731,5 +738,29 @@ mod tests {
             sys.step_frame().unwrap();
         }
         assert_eq!(sys.arm9().get_state().gpr[9], 3);
+    }
+
+    #[test]
+    fn bios_calls_have_the_numbers_of_the_ds() {
+        let program = [
+            0xE3A0_0064, // mov r0, #100
+            0xE3A0_1007, // mov r1, #7
+            0xEF09_0000, // swi Div
+            0xE1A0_4000, // mov r4, r0
+            0xE3A0_0051, // mov r0, #81
+            0xEF0D_0000, // swi Sqrt
+            0xE3A0_2402, // mov r2, #0x02000000
+            0xE582_0008, // str r0, [r2, #8]
+            0xE582_400C, // str r4, [r2, #12]
+            0xE582_1010, // str r1, [r2, #16]
+            0xEF06_0000, // swi Halt
+            0xE582_1014, // str r1, [r2, #20]: never
+        ];
+        let mut sys = NdsSystem::new();
+        sys.mount(CARTRIDGE, &cartridge(&program, &[0xEAFF_FFFE]))
+            .unwrap();
+        sys.step_frame().unwrap();
+        let words = [8, 12, 16, 20].map(|at| sys.main_ram()[at]);
+        assert_eq!(words, [9, 14, 2, 0]);
     }
 }

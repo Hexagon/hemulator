@@ -321,14 +321,14 @@ System (state management) -> Renderer trait -> implementations
 3. Add system-specific extensions as needed (e.g., `draw_triangle()` for 3D systems)
 4. Draw on the CPU. Scaling and display filters are the frontend's work, on the GPU (`crates/frontend/gui/src/screen/`)
 5. Implement `System::pixel_aspect` unless the pixels were square; `emu_core::pixel_aspect` has the calculations
-6. See `crates/systems/pc/src/video_adapter.rs` (multi-mode) for an example. The N64 RDP is an exception: it is a low-level rasterizer that writes into emulated RDRAM (`crates/systems/n64/src/rdp/`), so it has no renderer trait
+6. See `crates/core/src/cga.rs` for an example that draws line by line. The N64 RDP is an exception: it is a low-level rasterizer that writes into emulated RDRAM (`crates/systems/n64/src/rdp/`), so it has no renderer trait
 
 ### System-Specific Components
 
 For implementing system-specific components (PPU, mappers, etc.), see the corresponding system's README:
 - **[NES README](crates/systems/nes/README.md)**: Mapper implementation patterns
 - **[Game Boy README](crates/systems/gb/README.md)**: MBC implementation patterns
-- **[PC README](crates/systems/pc/README.md)**: Video adapter implementation patterns
+- **[PC README](crates/systems/pc/README.md)**: Chipset, BIOS and video adapters
 
 ## Release Packaging
 
@@ -428,10 +428,10 @@ hemu --slot1 custom.bin --slot2 boot.img # Using --slot1 (equivalent)
 
 ### Save States
 
-Save states are stored in `/saves/<rom_hash>/states.json` relative to the executable:
+Save states are stored in `/saves/<rom_hash>/state<slot>.json` relative to the executable:
 - **5 slots per game**: Ctrl+1-5 to save, Ctrl+Shift+1-5 to load
 - **ROM hash-based organization**: Each ROM's states are in a separate directory
-- **Base64 encoding**: State data is base64-encoded JSON
+- **One file per slot**: JSON, written with `storage::write_atomic`
 - **Automatic directory creation**: Save directories are created as needed
 - **Instant persistence**: States are written immediately to disk
 

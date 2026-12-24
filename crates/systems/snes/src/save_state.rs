@@ -59,7 +59,7 @@ pub fn load(snes: &mut SnesSystem, state: &Value) -> Result<(), Error> {
 mod tests {
     use super::*;
     use emu_core::cpu_65c816::Memory65c816;
-    use emu_core::state_check::check_save_state;
+    use emu_core::state_check::{check_reset, check_save_state};
     use emu_core::System;
 
     fn machine(rom: &[u8], frames: usize) -> SnesSystem {
@@ -100,6 +100,23 @@ mod tests {
             &include_bytes!("../../../../test_roms/snes/cputest-full.sfc")[..],
         ] {
             check(rom, 9, 15).unwrap();
+        }
+    }
+
+    #[test]
+    fn reset_is_like_power_on() {
+        for rom in [
+            &include_bytes!("../../../../test_roms/snes/test_enhanced.sfc")[..],
+            &include_bytes!("../../../../test_roms/snes/test_apu_upload.sfc")[..],
+        ] {
+            check_reset(|| machine(rom, 0), 9, 15, step).unwrap();
+        }
+        // The battery keeps its RAM, and without one the RAM is lost
+        for (kind, value) in [(0x02, 0x5A), (0x01, 0x00)] {
+            let mut snes = machine(&with_chip(kind), 1);
+            snes.cpu.bus_mut().write(0x70_0000, 0x5A);
+            snes.reset();
+            assert_eq!(snes.cpu.bus().read(0x70_0000), value);
         }
     }
 

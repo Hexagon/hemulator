@@ -66,16 +66,13 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
   - Reference: [Mode 7](https://snes.nesdev.org/wiki/Mode_7)
 
 - ✅ **Offset-per-tile** - Per-tile scrolling for Modes 2, 4, 6
-  - Reads offset data from BG3 tilemap
+  - Reads offset data from BG3 tilemap, with an enable bit for each background
   - Supports both horizontal and vertical offsets
-  - Applied to BG1 and BG2 in Mode 2
-  - Applied to BG1 in Modes 4 and 6
+  - Applied to BG1 and BG2 in Modes 2 and 4, to BG1 in Mode 6
   - Reference: [Offset-per-tile](https://snes.nesdev.org/wiki/PPU_registers#BG_Scroll)
 
 - ✅ **Hi-res (512px)** - True high-resolution rendering for Modes 5-6
-  - Renders at native 512x224 resolution
-  - Proper pixel doubling in horizontal direction
-  - Fully compatible with all BG layers and sprites
+  - 512 different pixels per line; sprites have the size of 256
   - Reference: [Hi-res mode](https://snes.nesdev.org/wiki/PPU_registers)
 
 - ✅ **Sprites (OAM)** - Complete sprite system
@@ -106,18 +103,16 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
   - Applied during rendering for hardware-accurate visuals
   - Reference: [Mosaic](https://snes.nesdev.org/wiki/PPU_registers#MOSAIC)
 
-- ✅ **Screen Mode Control** - SETINI register tracked/logged ($2133)
-  - SETINI register ($2133) state is decoded and tracked for screen mode settings
-  - **Interlace Mode** (bit 0): Indicates progressive vs. interlace mode
-    - Bit value is stored and exposed for debugging/inspection
-    - **Interlaced rendering (doubled vertical resolution, field alternation) is not yet implemented**
-  - **OBJ Interlace** (bit 1): Indicates sprite interlace mode
-    - Bit value is tracked; interlaced sprite positioning semantics are **not yet implemented**
-  - **Overscan Mode** (bit 2): Indicates 224 vs. 239 visible lines
-    - Bit value is tracked; overscan-specific timing/rendering behavior is **not yet implemented**
-  - **Pseudo Hi-res** (bit 3): Indicates pseudo hi-res mode (main/sub screen alternation)
-  - **Mode 7 EXTBG** (bit 6): Indicates extended background priority for Mode 7
-  - Reference: [Interlacing](https://sneslab.net/wiki/Interlacing)
+- ✅ **Screen modes** ($2133)
+  - Interlace (bit 0): the two fields are woven to a picture of 448 lines
+  - Interlaced sprites (bit 1)
+  - Pseudo hi-res (bit 3): 512 pixels per line from the main and the sub screen
+  - Mode 7 EXTBG (bit 6): the second background with priorities
+  - 239 lines (bit 2)
+
+- ✅ **Drawn line by line** (`src/ppu/render.rs`)
+  - Each line is drawn from the registers and memories as they are when the beam gets there, so all that HDMA and interrupts change between lines is seen
+  - Verified against another emulator with programs that set up random pictures: random tiles, colors, sprites, windows, color math and scrolling in all modes but 6, with random HDMA tables for up to four registers. The pictures are the same dot for dot, apart from two errors of the reference (it keeps an old row of a tile in offset-per-tile, and it flips mode 7 after the mosaic)
 
 - ✅ **Window Masking** - Complete window system implementation
   - Two independent windows with configurable left/right boundaries
@@ -200,7 +195,7 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
   - Reference: [DSP](https://snes.nesdev.org/wiki/DSP)
 
 #### Timing
-- ✅ **Frame Timing** - NTSC timing implementation
+- ✅ **Frame Timing** - NTSC (262 lines, 60.1 Hz) and PAL (312 lines, 50 Hz), chosen from the country in the header of the ROM
   - **Hardware Specifications** (from https://wiki.superfamicom.org/timing):
     - Master clock: 21.477272 MHz (1.89e9/88 Hz)
     - Scanline: 1364 master cycles (340 dots × 4 master cycles/dot, with dots 323 and 327 being 6 cycles)
@@ -424,9 +419,6 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
 
 
 #### Other Missing Features
-- ❌ **PAL** - NTSC timing only
-- ❌ **Interlace** - No interlace mode support
-- ⚠️ **H/V Counter Reading** - $213C/$213D (OPHCT/OPVCT) not implemented (beam position tracking)
 
 ## Register Implementation Status
 
@@ -575,7 +567,7 @@ cargo run -- game.sfc --log-bus debug
    - ❌ Echo/reverb effects not implemented
    - Current status: Audio works with high quality and hardware accuracy
 
-2. **Timing** - Frame-based, not cycle-accurate
+2. **Timing** - The picture is drawn line by line, not dot by dot
    - ✅ H/V Timer IRQ implemented for scanline-based timing
    - ⚠️ DMA/HDMA timing simplified (not cycle-accurate)
    - ⚠️ Some timing-sensitive effects may not work perfectly
@@ -629,9 +621,8 @@ The SNES implementation handles hardware-specific behaviors and edge cases accur
   - Screen over modes correctly implemented: wrap (default), transparent, tile 0
   - Handles edge cases: zero matrices, extreme values, overflow scenarios
 
-### Frame-Based Rendering Limitations
-- **Mid-frame Changes**: Current implementation renders full frame at once, so mid-frame register changes (e.g., OAM priority rotation, window positions) take effect on next frame, not immediately
-- **Impact**: Most games work correctly, but some advanced techniques that change registers during HBlank may not render exactly as on hardware
+### Limits of Drawing by Line
+- A line is drawn at once when it starts, so registers that change in the middle of a line have their effect from the next one
 
 ### Test Coverage
 The implementation includes comprehensive edge case tests (70+ PPU tests total):

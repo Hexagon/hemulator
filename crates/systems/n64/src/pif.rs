@@ -294,6 +294,16 @@ impl Pif {
         }
     }
 
+    /// The state after the power is switched on. Everything that is plugged in
+    /// stays, and so does the EEPROM.
+    pub fn power_on(&mut self) {
+        self.ram.fill(0);
+        self.init_rom();
+        self.pak_detect_latched = std::array::from_fn(|i| self.paks[i].is_some());
+        self.joy_address = [None; 5];
+        self.joy_reset = [false; 5];
+    }
+
     /// Plug a controller into (or remove it from) port `channel` (0-3).
     pub fn set_controller_connected(&mut self, channel: usize, connected: bool) {
         if channel < 4 {

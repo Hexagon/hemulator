@@ -182,6 +182,16 @@ impl<M: MemoryZ80> CpuZ80<M> {
         self.e = 0;
         self.h = 0;
         self.l = 0;
+        self.a_prime = 0;
+        self.f_prime = 0;
+        self.b_prime = 0;
+        self.c_prime = 0;
+        self.d_prime = 0;
+        self.e_prime = 0;
+        self.h_prime = 0;
+        self.l_prime = 0;
+        self.ix = 0;
+        self.iy = 0;
         self.i = 0;
         self.r = 0;
         self.sp = 0;

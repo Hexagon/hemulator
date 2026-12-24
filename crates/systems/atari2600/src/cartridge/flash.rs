@@ -101,7 +101,7 @@ impl Flash {
             Mode::Full => true,
         };
         let line = addr >> LINE_SHIFT;
-        let mut done = if access == Access::Data {
+        let mut done = if matches!(access, Access::Data | Access::SequentialData) {
             self.read_data(line, now)
         } else {
             self.read_code(line, access, now)

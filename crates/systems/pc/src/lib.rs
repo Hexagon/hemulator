@@ -9,6 +9,7 @@ mod bios;
 mod bios_io; // BIOS port I/O replayed as CPU IN/OUT for V86 monitors
 mod bios_keyboard; // BIOS INT 09h scan code translation
 mod bus;
+mod cga_bios; // Video modes of the CGA
 mod cpu;
 mod debugger; // PC debugger implementation
 mod disk;
@@ -20,18 +21,13 @@ mod mouse; // Microsoft Mouse Driver (INT 33h)
 mod pit; // Programmable Interval Timer (8253/8254)
 mod serial; // COM ports (16550A UARTs) and the serial mouse
 mod vga_bios; // VGA BIOS mode tables and mode set
-mod vga_int10; // INT 10h services for the VGA
-mod video;
-mod video_adapter;
-mod video_adapter_cga_graphics; // CGA graphics modes with mode switching
-mod video_adapter_ega_software; // EGA software renderer
-mod video_adapter_software;
-mod video_adapter_vga_software; // VGA software renderer
+mod vga_int10; // INT 10h video services
 mod xms; // XMS (Extended Memory Specification) driver
 
 use bios::generate_minimal_bios;
 use bus::PcBus;
 use cpu::PcCpu;
+use emu_core::options::{parse, MachineOption, OptionError, OptionValue};
 use emu_core::{
     cpu_8086::{CpuModel, Memory8086},
     types::Frame,
@@ -40,37 +36,18 @@ use emu_core::{
 use serde_json::Value;
 use std::borrow::Cow;
 use thiserror::Error;
-pub use video_adapter::VideoAdapter;
-pub use video_adapter_software::SoftwareCgaAdapter;
 
 pub use bios::BootPriority; // Export boot priority
 pub use bus::VideoAdapterType; // Export video adapter type
-pub use disk::{create_blank_floppy, create_blank_hard_drive, FloppyFormat, HardDriveFormat}; // Export disk utilities for GUI
+pub use disk::{
+    create_blank_floppy, create_blank_hard_drive, is_floppy_size, FloppyFormat, HardDriveFormat,
+}; // Export disk utilities for GUI
 pub use disk_image::{
     create_floppy, create_hard_disk, translated_geometry, DiskFilesystem, DiskImageError,
     MAX_HARD_DISK_MB, MIN_HARD_DISK_MB,
 };
 pub use emu_core::cpu_8086::CpuModel as PcCpuModel; // Re-export for external use
 pub use keyboard::*; // Export keyboard scancodes for GUI integration
-pub use video_adapter_cga_graphics::{CgaGraphicsAdapter, CgaMode}; // Export CGA graphics adapter and modes
-pub use video_adapter_ega_software::{EgaMode, SoftwareEgaAdapter}; // Export EGA software adapter and modes
-pub use video_adapter_vga_software::{SoftwareVgaAdapter, VgaMode}; // Export VGA software adapter and modes
-
-/// Standard floppy disk image sizes in bytes.
-///
-/// Covers the four PC-compatible floppy densities:
-/// - 360 KB  (5.25", double-density)
-/// - 720 KB  (3.5", double-density)
-/// - 1.2 MB  (5.25", high-density)
-/// - 1.44 MB (3.5", high-density) – most common
-///
-/// Note: 2.88 MB (extended density) is intentionally omitted because the PC
-/// system's floppy mount validation does not support that format (the 2.88 MB
-/// ED drive was very rare in practice and is not emulated by the BIOS).
-///
-/// This constant is the single authoritative list: both `PcSystem::mount()`
-/// and the GUI's ROM-detection logic use it so they can never drift apart.
-pub const FLOPPY_IMAGE_SIZES: &[usize] = &[368_640, 737_280, 1_228_800, 1_474_560];
 
 #[derive(Debug, Error)]
 pub enum PcError {
@@ -87,7 +64,6 @@ pub struct PcSystem {
     cpu: PcCpu,
     cycles: u64,
     frame_cycles: u64,
-    video: Box<dyn VideoAdapter>,
     boot_started: bool,     // Track if boot sector has started executing
     boot_delay_frames: u32, // Frames to wait at POST screen (5 seconds = 300 frames at 60Hz)
     /// Instruction tracer for debugging
@@ -96,8 +72,35 @@ pub struct PcSystem {
     breakpoint_manager: emu_core::breakpoints::BreakpointManager,
     /// Host keys currently down (turns key events into scan code bytes)
     host_keyboard: keyboard::HostKeyboard,
-    /// A BIOS ROM image was mounted instead of the built-in BIOS.
-    custom_bios: bool,
+    /// The BIOS ROM image that was mounted instead of the built-in BIOS
+    custom_bios: Option<Vec<u8>>,
+}
+
+/// Memory of the machine in KB
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MemorySize(u32);
+
+impl OptionValue for MemorySize {
+    fn choices() -> Vec<Self> {
+        PcSystem::MEMORY_SIZES_KB.map(Self).into()
+    }
+
+    fn label(self) -> String {
+        match self.0 {
+            kb if kb >= 1024 && kb % 1024 == 0 => format!("{} MB", kb / 1024),
+            kb => format!("{kb} KB"),
+        }
+    }
+
+    fn value(self) -> String {
+        self.0.to_string()
+    }
+
+    /// Other sizes than those offered can be in a file.
+    fn from_value(value: &str) -> Option<Self> {
+        let kb = value.parse().ok()?;
+        (64..=262_144).contains(&kb).then_some(Self(kb))
+    }
 }
 
 impl Default for PcSystem {
@@ -114,7 +117,7 @@ impl PcSystem {
 
     /// Create a new PC system with a specific CPU model, default memory and video
     pub fn with_cpu_model(model: CpuModel) -> Self {
-        Self::with_config(model, 640, Box::new(SoftwareCgaAdapter::new()))
+        Self::with_config(model, 640, VideoAdapterType::Cga)
     }
 
     /// Create a new PC system with full configuration
@@ -126,13 +129,11 @@ impl PcSystem {
     pub fn with_config(
         cpu_model: CpuModel,
         memory_kb: u32,
-        video_adapter: Box<dyn VideoAdapter>,
+        video_adapter: VideoAdapterType,
     ) -> Self {
         let mut bus = PcBus::with_memory_kb(memory_kb);
 
-        // Determine video adapter type from adapter name
-        let adapter_type = Self::detect_video_adapter_type(video_adapter.name());
-        bus.set_video_adapter_type(adapter_type);
+        bus.set_video_adapter_type(video_adapter);
 
         // Load minimal BIOS (pass CPU model for architecture-appropriate BIOS)
         let bios = generate_minimal_bios(cpu_model);
@@ -148,30 +149,12 @@ impl PcSystem {
             cpu,
             cycles: 0,
             frame_cycles: 0,
-            video: video_adapter,
             boot_started: false,
             boot_delay_frames: 300, // 5 seconds at 60 Hz
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
             host_keyboard: keyboard::HostKeyboard::new(),
-            custom_bios: false,
-        }
-    }
-
-    /// Detect video adapter type from adapter name
-    fn detect_video_adapter_type(name: &str) -> VideoAdapterType {
-        let name_lower = name.to_lowercase();
-        if name_lower.contains("vga") {
-            VideoAdapterType::Vga
-        } else if name_lower.contains("ega") {
-            VideoAdapterType::Ega
-        } else if name_lower.contains("cga") {
-            VideoAdapterType::Cga
-        } else if name_lower.contains("mda") || name_lower.contains("monochrome") {
-            VideoAdapterType::Mda
-        } else {
-            // Default to CGA if unknown
-            VideoAdapterType::Cga
+            custom_bios: None,
         }
     }
 
@@ -215,19 +198,17 @@ impl PcSystem {
         256, 512, 640, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
     ];
 
-    /// Rebuild the machine with another CPU and memory size, as when the
-    /// owner of a real PC swaps the CPU or adds RAM and switches it on
-    /// again. Inserted media (with their unsaved changes), boot priority
-    /// and video adapter are kept; the machine restarts with the built-in
-    /// BIOS for the new CPU (mount a custom BIOS again afterwards).
-    pub fn reconfigure(&mut self, cpu_model: CpuModel, memory_kb: u32) {
-        let video: Box<dyn VideoAdapter> = match self.cpu.bus().video_adapter_type() {
-            VideoAdapterType::Vga => Box::new(SoftwareVgaAdapter::new()),
-            VideoAdapterType::Ega => Box::new(SoftwareEgaAdapter::new()),
-            _ => Box::new(SoftwareCgaAdapter::new()),
-        };
+    /// Rebuild the machine with another CPU, memory size and video adapter, as
+    /// when the owner of a real PC swaps parts and switches it on again. A BIOS
+    /// ROM, inserted media (with their unsaved changes) and the boot priority
+    /// are kept.
+    pub fn reconfigure(&mut self, cpu_model: CpuModel, memory_kb: u32, video: VideoAdapterType) {
         let mut next = PcSystem::with_config(cpu_model, memory_kb, video);
         self.cpu.bus_mut().move_media_to(next.cpu.bus_mut());
+        if let Some(bios) = self.custom_bios.take() {
+            next.cpu.bus_mut().load_bios(&bios);
+            next.custom_bios = Some(bios);
+        }
         if next.cpu.bus().hard_drive().is_some() {
             next.cpu.bus_mut().write(0x475, 1);
         }
@@ -370,121 +351,33 @@ impl PcSystem {
         self.cpu.bus().boot_priority()
     }
 
-    /// Set the video adapter
+    /// Put another video adapter in the machine, which it sees when it starts
     ///
     /// # Examples
     /// ```
-    /// use emu_pc::{PcSystem, SoftwareCgaAdapter, SoftwareEgaAdapter, SoftwareVgaAdapter};
+    /// use emu_pc::{PcSystem, VideoAdapterType};
     ///
     /// let mut sys = PcSystem::new();
-    /// // Switch to EGA adapter
-    /// sys.set_video_adapter(Box::new(SoftwareEgaAdapter::new()));
-    /// // Switch to VGA adapter
-    /// sys.set_video_adapter(Box::new(SoftwareVgaAdapter::new()));
+    /// sys.set_video_adapter(VideoAdapterType::Vga);
+    /// assert_eq!(sys.video_adapter().name(), "VGA");
     /// ```
-    pub fn set_video_adapter(&mut self, adapter: Box<dyn VideoAdapter>) {
-        let adapter_type = Self::detect_video_adapter_type(adapter.name());
-        self.cpu.bus_mut().set_video_adapter_type(adapter_type);
-        self.video = adapter;
+    pub fn set_video_adapter(&mut self, adapter: VideoAdapterType) {
+        self.cpu.bus_mut().set_video_adapter_type(adapter);
     }
 
-    /// Get the current video adapter name
-    ///
-    /// # Examples
-    /// ```
-    /// use emu_pc::PcSystem;
-    ///
-    /// let sys = PcSystem::new();
-    /// assert_eq!(sys.video_adapter_name(), "Software CGA Adapter");
-    /// ```
-    pub fn video_adapter_name(&self) -> &str {
-        self.video.name()
+    /// The video adapter of the machine
+    pub fn video_adapter(&self) -> VideoAdapterType {
+        self.cpu.bus().video_adapter_type()
     }
 
-    /// Get the current framebuffer dimensions
-    ///
-    /// Returns (width, height) in pixels
+    /// Width and height of the picture in pixels
     pub fn framebuffer_dimensions(&self) -> (usize, usize) {
-        if self.boot_started && self.cpu.bus().vga_active() {
-            return self.cpu.bus().vga.resolution();
-        }
-        (self.video.fb_width(), self.video.fb_height())
+        self.cpu.bus().resolution()
     }
 
-    /// Get audio samples from the PC speaker
-    ///
-    /// Generates audio samples based on the PIT channel 2 (PC speaker) output.
-    /// The PC speaker's cone position directly follows the PIT output state:
-    /// high = cone in one position, low = cone in opposite position.
-    ///
-    /// # Arguments
-    /// * `count` - Number of samples to generate (typically for one frame)
-    ///
-    /// # Returns
-    /// Vector of 16-bit audio samples at 44.1 kHz sample rate
-    pub fn get_audio_samples(&self, count: usize) -> Vec<i16> {
-        const SAMPLE_RATE: f64 = 44_100.0; // Standard audio sample rate
-        const AMPLITUDE: i16 = 8192; // Quarter of max 16-bit range for reasonable volume
-
-        let mut samples = Vec::with_capacity(count);
-
-        // Get speaker state from PIT channel 2
-        let speaker_enabled = self.cpu.bus().speaker_gate_enabled();
-
-        // If speaker is disabled, generate silence
-        if !speaker_enabled {
-            samples.resize(count, 0);
-            return samples;
-        }
-
-        // Get the current frequency from PIT channel 2
-        let frequency = self.cpu.bus().pit.speaker_frequency();
-
-        // If the frequency is zero, negative or non-finite, treat as silence
-        if !frequency.is_finite() || frequency <= 0.0 {
-            samples.resize(count, 0);
-            return samples;
-        }
-
-        // The PIT output toggles at the specified frequency in square wave mode.
-        // We sample this output state at the audio sample rate.
-        // Since the PIT state changes over time and we can't retroactively sample it,
-        // we approximate by generating a square wave at the PIT frequency.
-        //
-        // Note: This is a simplified implementation. A more accurate version would
-        // maintain PIT state and sample it at precise intervals, but this approximation
-        // works well for most PC speaker applications.
-
-        let speaker_output = self.cpu.bus().pit.speaker_output();
-        let samples_per_cycle = SAMPLE_RATE / frequency;
-
-        for i in 0..count {
-            // Calculate phase within the current cycle (0.0 to 1.0)
-            let phase = (i as f64 % samples_per_cycle) / samples_per_cycle;
-
-            // The speaker cone follows the PIT output state
-            // In square wave mode, output toggles: high for half period, low for half period
-            // We use the current output state as the initial state
-            let sample = if speaker_output {
-                // Start high
-                if phase < 0.5 {
-                    AMPLITUDE
-                } else {
-                    -AMPLITUDE
-                }
-            } else {
-                // Start low
-                if phase < 0.5 {
-                    -AMPLITUDE
-                } else {
-                    AMPLITUDE
-                }
-            };
-
-            samples.push(sample);
-        }
-
-        samples
+    /// Sound of the PC speaker during the last frame, as `count` samples
+    pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
+        self.cpu.bus_mut().pit.speaker_samples(count)
     }
 
     /// Trigger boot sector loading (called before first execution or on reset)
@@ -518,6 +411,7 @@ impl PcSystem {
         let floppy_b = self.cpu.bus().floppy_b().is_some();
         let hard_drive = self.cpu.bus().hard_drive().is_some();
         let cdrom = self.cpu.bus().has_cdrom();
+        let bootable = self.cpu.bus().boot_disk().is_some();
         let boot_priority = self.cpu.bus().boot_priority();
 
         // Get CPU model and memory
@@ -532,7 +426,36 @@ impl PcSystem {
         bios::write_post_screen_to_vram(vram, cpu_model, memory_kb, cpu_speed_mhz);
 
         // Update mount status
-        bios::update_post_screen_mounts(vram, floppy_a, floppy_b, hard_drive, cdrom, boot_priority);
+        bios::update_post_screen_mounts(
+            vram,
+            floppy_a,
+            floppy_b,
+            hard_drive,
+            cdrom,
+            bootable,
+            boot_priority,
+        );
+    }
+
+    /// The picture on the monitor
+    fn frame(&self) -> Frame {
+        let mut frame = Frame::new(0, 0);
+        let (width, height) = self.cpu.bus().render(&mut frame.pixels);
+        frame.width = width as u32;
+        frame.height = height as u32;
+        frame
+    }
+
+    /// The POST screen, with time passing for the video adapter
+    fn post_frame(&mut self) -> Frame {
+        const TEXT: std::ops::Range<usize> = 0x18000..0x18000 + 80 * 25 * 2;
+        let bus = self.cpu.bus_mut();
+        let text = bus.vram()[TEXT].to_vec();
+        for (address, value) in (0xB8000..).zip(text) {
+            bus.write(address, value);
+        }
+        bus.advance_video((1e9 / FRAME_RATE_HZ) as u64);
+        self.frame()
     }
 
     /// BIOS drive number of a writable mount point (A:, B:, C:)
@@ -711,8 +634,15 @@ pub struct DebugInfo {
     pub cycles: u64,
 }
 
+/// Pictures per second, whatever the video adapter sends to the monitor
+const FRAME_RATE_HZ: f64 = 60.0;
+
 impl System for PcSystem {
     type Error = PcError;
+
+    fn frame_rate_hz(&self) -> f64 {
+        FRAME_RATE_HZ
+    }
 
     fn pixel_aspect(&self, frame: &Frame) -> f64 {
         emu_core::pixel_aspect::monitor(frame.width, frame.height)
@@ -722,9 +652,9 @@ impl System for PcSystem {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         EmulationInfo::new(vec![
             C::processor("CPU", self.cpu.model().name(), Interpreter),
-            C::lle("Video", self.video.name().to_string()),
+            C::lle("Video", self.video_adapter().name()),
             C::lle("Chipset", "PIC, PIT, DMA, FDC, KBC, RTC"),
-            if self.custom_bios {
+            if self.custom_bios.is_some() {
                 C::lle("BIOS", "PC BIOS").with_note("real ROM")
             } else {
                 C::hle("BIOS", "PC BIOS")
@@ -753,9 +683,8 @@ impl System for PcSystem {
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
         // Calculate cycles per frame based on CPU speed
-        // At 60 Hz: cycles_per_frame = (cpu_speed_mhz * 1_000_000) / 60
         let cpu_speed_mhz = self.cpu_speed_mhz();
-        let cycles_per_frame = ((cpu_speed_mhz * 1_000_000.0) / 60.0) as u32;
+        let cycles_per_frame = ((cpu_speed_mhz * 1_000_000.0) / FRAME_RATE_HZ) as u32;
         let cpu_hz = (cpu_speed_mhz * 1_000_000.0) as u64;
 
         // Boot delay: Wait at POST screen for 5 seconds before loading boot sector
@@ -793,6 +722,9 @@ impl System for PcSystem {
 
                 // Clear keyboard buffer
                 self.cpu.bus_mut().keyboard.clear();
+            } else if self.custom_bios.is_none() && self.cpu.bus().boot_disk().is_none() {
+                // Nothing to start from: stay here until there is a disk
+                self.update_post_screen();
             } else {
                 self.boot_delay_frames -= 1;
 
@@ -834,16 +766,7 @@ impl System for PcSystem {
                 }
             }
 
-            // Create frame buffer and render POST screen
-            let mut frame = Frame::new(self.video.fb_width() as u32, self.video.fb_height() as u32);
-            let vram = self.cpu.bus().vram();
-            let text_buffer_offset = 0x18000;
-            if vram.len() > text_buffer_offset {
-                self.video
-                    .render(&vram[text_buffer_offset..], &mut frame.pixels);
-            }
-
-            return Ok(frame);
+            return Ok(self.post_frame());
         }
 
         // Normal execution after boot delay
@@ -852,9 +775,7 @@ impl System for PcSystem {
             self.ensure_boot_sector_loaded();
         }
 
-        // Create frame buffer for text mode 80x25 (640x400 pixels)
-        let mut frame = Frame::new(self.video.fb_width() as u32, self.video.fb_height() as u32);
-
+        self.cpu.bus_mut().pit.start_frame();
         let mut cycles_this_frame = 0u32;
 
         // Execute until we've completed a frame (or CPU is halted waiting for input)
@@ -906,31 +827,9 @@ impl System for PcSystem {
                 self.cpu.cpu_reset();
             }
             self.cpu.service_interrupts();
-
-            // Update VGA status register for vertical retrace simulation
-            self.cpu.bus().update_vga_status(cycles as u64);
         }
 
-        // VGA: the chip renders the current mode from its registers
-        if self.cpu.bus().vga_active() {
-            let (w, h) = self.cpu.bus().vga.render(&mut frame.pixels);
-            frame.width = w as u32;
-            frame.height = h as u32;
-            return Ok(frame);
-        }
-
-        // Render video memory to frame buffer
-        // CGA text mode video RAM starts at 0xB8000
-        let vram = self.cpu.bus().vram();
-        // The text mode buffer is at offset 0x18000 in VRAM (0xB8000 - 0xA0000)
-        let text_buffer_offset = 0x18000;
-
-        if vram.len() > text_buffer_offset {
-            self.video
-                .render(&vram[text_buffer_offset..], &mut frame.pixels);
-        }
-
-        Ok(frame)
+        Ok(self.frame())
     }
 
     fn save_state(&self) -> Value {
@@ -956,6 +855,44 @@ impl System for PcSystem {
         // System configuration (CPU model, boot priority) should be set via
         // the GUI or command-line arguments, not save states
         false
+    }
+
+    fn machine_options(&self) -> Vec<MachineOption> {
+        // The whole machine belongs to one installation.
+        vec![
+            MachineOption::new("cpu_model", "CPU", self.cpu_model())
+                .restarts()
+                .per_game(),
+            MachineOption::new("memory_kb", "Memory", MemorySize(self.memory_kb()))
+                .restarts()
+                .per_game(),
+            MachineOption::new("video_mode", "Video adapter", self.video_adapter())
+                .restarts()
+                .per_game(),
+            MachineOption::new("boot_priority", "Start from", self.boot_priority())
+                .restarts()
+                .per_game(),
+        ]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        let mut cpu_model = self.cpu_model();
+        let mut memory = MemorySize(self.memory_kb());
+        let mut video = self.video_adapter();
+        let mut priority = self.boot_priority();
+        match id {
+            "cpu_model" => cpu_model = parse(id, value)?,
+            "memory_kb" => memory = parse(id, value)?,
+            "video_mode" => video = parse(id, value)?,
+            "boot_priority" => priority = parse(id, value)?,
+            _ => return Err(OptionError::unknown_option(id)),
+        }
+        let before = (self.cpu_model(), self.memory_kb(), self.video_adapter());
+        if (cpu_model, memory.0, video) != before || priority != self.boot_priority() {
+            self.set_boot_priority(priority);
+            self.reconfigure(cpu_model, memory.0, video);
+        }
+        Ok(())
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
@@ -1016,27 +953,14 @@ impl System for PcSystem {
                     return Err(PcError::InvalidExecutable);
                 }
                 self.cpu.bus_mut().load_bios(data);
-                self.custom_bios = true;
+                self.custom_bios = Some(data.to_vec());
                 Ok(())
             }
             "FloppyA" => {
-                // Validate floppy size (common formats: 360K, 720K, 1.2M, 1.44M)
-                if !FLOPPY_IMAGE_SIZES.contains(&data.len()) {
-                    eprintln!(
-                        "Warning: Floppy A image size {} is not a standard format",
-                        data.len()
-                    );
-                }
                 self.cpu.bus_mut().mount_floppy_a(data.to_vec());
                 Ok(())
             }
             "FloppyB" => {
-                if !FLOPPY_IMAGE_SIZES.contains(&data.len()) {
-                    eprintln!(
-                        "Warning: Floppy B image size {} is not a standard format",
-                        data.len()
-                    );
-                }
                 self.cpu.bus_mut().mount_floppy_b(data.to_vec());
                 Ok(())
             }
@@ -1092,7 +1016,7 @@ impl System for PcSystem {
                 let cpu_model = self.cpu.model();
                 let bios = generate_minimal_bios(cpu_model);
                 self.cpu.bus_mut().load_bios(&bios);
-                self.custom_bios = false;
+                self.custom_bios = None;
                 Ok(())
             }
             "FloppyA" => {
@@ -1408,8 +1332,7 @@ mod tests {
         assert!(result.is_ok());
 
         let frame = result.unwrap();
-        assert_eq!(frame.width, 640);
-        assert_eq!(frame.height, 400);
+        assert_eq!((frame.width, frame.height), (640, 200));
     }
 
     #[test]
@@ -2089,9 +2012,7 @@ mod tests {
         // Test that POST screen updates when disks are mounted
         let mut sys = PcSystem::new();
 
-        // Create a blank floppy and mount it
-        let floppy = crate::create_blank_floppy(crate::FloppyFormat::Floppy1_44M);
-        sys.mount("FloppyA", &floppy).unwrap();
+        sys.mount("FloppyA", &crate::idle_boot_disk()).unwrap();
         sys.update_post_screen();
 
         let vram = sys.cpu.bus().vram();
@@ -2128,28 +2049,16 @@ mod tests {
     fn test_video_adapter_switching() {
         let mut sys = PcSystem::new();
 
-        // Default is CGA
-        assert_eq!(sys.video_adapter_name(), "Software CGA Adapter");
-        assert_eq!(sys.framebuffer_dimensions(), (640, 400));
-
-        // Switch to EGA
-        sys.set_video_adapter(Box::new(
-            crate::video_adapter_ega_software::SoftwareEgaAdapter::new(),
-        ));
-        assert_eq!(sys.video_adapter_name(), "Software EGA Adapter");
-        assert_eq!(sys.framebuffer_dimensions(), (640, 350));
-
-        // Switch to VGA
-        sys.set_video_adapter(Box::new(
-            crate::video_adapter_vga_software::SoftwareVgaAdapter::new(),
-        ));
-        assert_eq!(sys.video_adapter_name(), "Software VGA Adapter");
-        assert_eq!(sys.framebuffer_dimensions(), (720, 400));
-
-        // Switch back to CGA
-        sys.set_video_adapter(Box::new(SoftwareCgaAdapter::new()));
-        assert_eq!(sys.video_adapter_name(), "Software CGA Adapter");
-        assert_eq!(sys.framebuffer_dimensions(), (640, 400));
+        assert_eq!(sys.video_adapter(), VideoAdapterType::Cga);
+        for (adapter, size) in [
+            (VideoAdapterType::Ega, (640, 350)),
+            (VideoAdapterType::Vga, (720, 400)),
+            (VideoAdapterType::Cga, (640, 200)),
+        ] {
+            sys.set_video_adapter(adapter);
+            assert_eq!(sys.video_adapter(), adapter);
+            assert_eq!(sys.framebuffer_dimensions(), size);
+        }
     }
 
     #[test]
@@ -2193,7 +2102,7 @@ mod memory_tests {
         let sys = PcSystem::with_config(
             CpuModel::Intel8086,
             100, // Too low
-            Box::new(SoftwareCgaAdapter::new()),
+            VideoAdapterType::Cga,
         );
         assert_eq!(
             sys.memory_kb(),
@@ -2205,7 +2114,7 @@ mod memory_tests {
         let sys = PcSystem::with_config(
             CpuModel::Intel8086,
             1024, // 1MB total
-            Box::new(SoftwareCgaAdapter::new()),
+            VideoAdapterType::Cga,
         );
         assert_eq!(
             sys.memory_kb(),
@@ -2224,11 +2133,7 @@ mod memory_tests {
         );
 
         // Test valid values below 640KB
-        let sys = PcSystem::with_config(
-            CpuModel::Intel8086,
-            512,
-            Box::new(SoftwareCgaAdapter::new()),
-        );
+        let sys = PcSystem::with_config(CpuModel::Intel8086, 512, VideoAdapterType::Cga);
         assert_eq!(sys.memory_kb(), 512, "Memory should be 512KB");
         assert_eq!(
             sys.cpu.bus().conventional_memory_kb(),
@@ -2248,11 +2153,7 @@ mod memory_tests {
         use emu_core::cpu_8086::CpuModel;
 
         // Test with 512KB total (all conventional, no extended)
-        let mut sys = PcSystem::with_config(
-            CpuModel::Intel8086,
-            512,
-            Box::new(SoftwareCgaAdapter::new()),
-        );
+        let mut sys = PcSystem::with_config(CpuModel::Intel8086, 512, VideoAdapterType::Cga);
 
         // Prepare INT 12h instruction at address 0x1000
         let addr = 0x1000;
@@ -2274,11 +2175,7 @@ mod memory_tests {
         );
 
         // Test with 1024KB total (640KB conventional + 384KB extended)
-        let mut sys = PcSystem::with_config(
-            CpuModel::Intel8086,
-            1024,
-            Box::new(SoftwareCgaAdapter::new()),
-        );
+        let mut sys = PcSystem::with_config(CpuModel::Intel8086, 1024, VideoAdapterType::Cga);
 
         // Prepare INT 12h instruction at address 0x1000
         sys.cpu.bus_mut().write(addr, 0xCD); // INT
@@ -2304,11 +2201,7 @@ mod memory_tests {
         // INT 15h AH=87h: source base at 12h-14h (+17h), target at 1Ah-1Ch
         // (+1Fh) of the table at ES:SI; the copy works with A20 closed
         use emu_core::cpu_8086::CpuModel;
-        let mut sys = PcSystem::with_config(
-            CpuModel::Intel80386,
-            2048,
-            Box::new(SoftwareCgaAdapter::new()),
-        );
+        let mut sys = PcSystem::with_config(CpuModel::Intel80386, 2048, VideoAdapterType::Cga);
         let bus = sys.cpu.bus_mut();
         bus.xms.set_a20_enabled(true);
         for (i, b) in [0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]
@@ -2358,11 +2251,7 @@ mod memory_tests {
         use emu_core::cpu_8086::CpuModel;
 
         // Test with 1024KB total (640KB conventional + 384KB extended)
-        let mut sys = PcSystem::with_config(
-            CpuModel::Intel8086,
-            1024,
-            Box::new(SoftwareCgaAdapter::new()),
-        );
+        let mut sys = PcSystem::with_config(CpuModel::Intel8086, 1024, VideoAdapterType::Cga);
 
         // Prepare INT 15h, AH=88h instruction at address 0x1000
         let addr = 0x1000;
@@ -2388,11 +2277,7 @@ mod memory_tests {
         );
 
         // Test with 512KB total (no extended memory)
-        let mut sys = PcSystem::with_config(
-            CpuModel::Intel8086,
-            512,
-            Box::new(SoftwareCgaAdapter::new()),
-        );
+        let mut sys = PcSystem::with_config(CpuModel::Intel8086, 512, VideoAdapterType::Cga);
 
         // Prepare INT 15h, AH=88h instruction at address 0x1000
         sys.cpu.bus_mut().write(addr, 0xB4); // MOV AH, 88h
@@ -2430,47 +2315,18 @@ mod memory_tests {
         ];
 
         for model in models {
-            let sys = PcSystem::with_config(model, 640, Box::new(SoftwareCgaAdapter::new()));
+            let sys = PcSystem::with_config(model, 640, VideoAdapterType::Cga);
             assert_eq!(sys.cpu_model(), model, "CPU model should match");
         }
     }
 
     #[test]
     fn test_with_config_video_adapters() {
-        // Test that different video adapters can be configured
-
-        // CGA adapter
-        let sys = PcSystem::with_config(
-            CpuModel::Intel8086,
-            640,
-            Box::new(SoftwareCgaAdapter::new()),
-        );
-        assert!(
-            sys.video_adapter_name().contains("CGA"),
-            "Should be CGA adapter"
-        );
-
-        // EGA adapter
-        let sys = PcSystem::with_config(
-            CpuModel::Intel8086,
-            640,
-            Box::new(SoftwareEgaAdapter::new()),
-        );
-        assert!(
-            sys.video_adapter_name().contains("EGA"),
-            "Should be EGA adapter"
-        );
-
-        // VGA adapter
-        let sys = PcSystem::with_config(
-            CpuModel::Intel8086,
-            640,
-            Box::new(SoftwareVgaAdapter::new()),
-        );
-        assert!(
-            sys.video_adapter_name().contains("VGA"),
-            "Should be VGA adapter"
-        );
+        for adapter in VideoAdapterType::ALL {
+            let sys = PcSystem::with_config(CpuModel::Intel8086, 640, adapter);
+            assert_eq!(sys.video_adapter(), adapter);
+            assert_eq!(VideoAdapterType::from_name(adapter.name()), Some(adapter));
+        }
     }
 
     #[test]
@@ -2809,6 +2665,7 @@ mod boot_output_tests {
         use emu_core::cpu_8086::Memory8086;
 
         let mut sys = PcSystem::new();
+        sys.mount("FloppyA", &crate::idle_boot_disk()).unwrap();
 
         // The BDA is initialized when boot_delay_frames reaches 0
         // Set it to 1 so that the first step_frame() will decrement it to 0
@@ -2919,6 +2776,7 @@ mod boot_output_tests {
         // Test that read_bda_inspector_data returns correctly sized and populated data
 
         let mut sys = PcSystem::new();
+        sys.mount("FloppyA", &crate::idle_boot_disk()).unwrap();
 
         // Initialize the BDA
         sys.boot_delay_frames = 1;
@@ -3213,7 +3071,7 @@ mod freedos_regression {
         let bus = sys.cpu.bus();
         // VGA text: characters in plane 0 (odd/even), else the flat buffer
         let cell = |i: usize| {
-            if bus.vga_active() {
+            if !bus.cga_active() {
                 bus.vga.plane(0)[i * 2]
             } else {
                 bus.vram()[0x18000 + i * 2]
@@ -3362,6 +3220,52 @@ mod freedos_regression {
         assert!(sys.modified_media("FloppyA").is_none());
     }
 
+    #[test]
+    fn the_pc_waits_for_a_bootable_disk() {
+        let mut sys = PcSystem::new();
+        let run = |sys: &mut PcSystem| {
+            for _ in 0..400 {
+                sys.step_frame().unwrap();
+            }
+            sys.boot_started
+        };
+        // A disk without a boot sector is no reason to start.
+        sys.mount("FloppyB", &vec![0; 1_474_560]).unwrap();
+        assert!(!run(&mut sys));
+        sys.mount("FloppyA", &crate::idle_boot_disk()).unwrap();
+        assert!(run(&mut sys));
+        assert_eq!(sys.debug_info().ip, 0x7C00);
+    }
+
+    #[test]
+    fn machine_options_rebuild_the_pc() {
+        let mut sys = PcSystem::new();
+        let disk = create_blank_floppy(FloppyFormat::Floppy1_44M);
+        sys.mount("FloppyA", &disk).unwrap();
+        sys.mount("BIOS", &[0x90; 0x2000]).unwrap();
+        let bios: Vec<u8> = (0xFE000..0xFE010).map(|a| sys.cpu.bus().read(a)).collect();
+        for (id, value) in [
+            ("cpu_model", "Intel80486"),
+            ("memory_kb", "16384"),
+            ("video_mode", "vga"),
+            ("boot_priority", "HardDriveFirst"),
+        ] {
+            sys.set_machine_option(id, value).unwrap();
+        }
+        assert_eq!(sys.cpu_model(), CpuModel::Intel80486);
+        assert_eq!(sys.memory_kb(), 16384);
+        assert_eq!(sys.video_adapter(), VideoAdapterType::Vga);
+        assert_eq!(sys.boot_priority(), BootPriority::HardDriveFirst);
+        assert!(sys.is_mounted("FloppyA"));
+        let kept: Vec<u8> = (0xFE000..0xFE010).map(|a| sys.cpu.bus().read(a)).collect();
+        assert_eq!(kept, bios);
+        let values: Vec<String> = sys.machine_options().into_iter().map(|o| o.value).collect();
+        assert_eq!(values, ["Intel80486", "16384", "VGA", "HardDriveFirst"]);
+        assert!(sys.set_machine_option("memory_kb", "4000000000").is_err());
+        assert!(sys.set_machine_option("cpu_model", "Z80").is_err());
+        assert!(sys.set_machine_option("color", "red").is_err());
+    }
+
     /// Changing CPU and memory keeps the inserted disks and unsaved writes
     #[test]
     fn reconfigure_keeps_media() {
@@ -3379,7 +3283,7 @@ mod freedos_regression {
         let floppy = sys.modified_media("FloppyA").map(Cow::into_owned);
         assert!(floppy.is_some());
 
-        sys.reconfigure(CpuModel::Intel80386, 8192);
+        sys.reconfigure(CpuModel::Intel80386, 8192, VideoAdapterType::Cga);
         assert_eq!(sys.cpu_model(), CpuModel::Intel80386);
         assert_eq!(sys.memory_kb(), 8192);
         assert_eq!(sys.boot_priority(), BootPriority::HardDriveFirst);
@@ -3451,11 +3355,7 @@ mod freedos_regression {
 
     #[test]
     fn freedos_boots_to_prompt_vga() {
-        let sys = PcSystem::with_config(
-            CpuModel::Intel80286,
-            640,
-            Box::new(SoftwareVgaAdapter::new()),
-        );
+        let sys = PcSystem::with_config(CpuModel::Intel80286, 640, VideoAdapterType::Vga);
         let Some((mut sys, _)) = boot_to_prompt_with(sys) else {
             eprintln!("x86boot.img not found, skipping");
             return;
@@ -3641,11 +3541,7 @@ mod vga_tests {
     use super::*;
 
     fn vga_system(program: &[u8]) -> PcSystem {
-        let mut sys = PcSystem::with_config(
-            CpuModel::Intel80286,
-            640,
-            Box::new(SoftwareVgaAdapter::new()),
-        );
+        let mut sys = PcSystem::with_config(CpuModel::Intel80286, 640, VideoAdapterType::Vga);
         sys.boot_delay_frames = 0;
         sys.boot_started = true;
         sys.cpu.bios_post();
@@ -3763,6 +3659,15 @@ mod vga_tests {
         let glyph: Vec<u8> = (0..16).map(|i| bus.read(a + i)).collect();
         assert_eq!(glyph.as_slice(), crate::font::get_font_8x16(0x41));
     }
+}
+
+/// A floppy that starts and then does nothing
+#[cfg(test)]
+fn idle_boot_disk() -> Vec<u8> {
+    let mut disk = vec![0; 1_474_560];
+    disk[..2].copy_from_slice(&[0xEB, 0xFE]); // JMP $
+    disk[510..512].copy_from_slice(&[0x55, 0xAA]);
+    disk
 }
 
 #[cfg(test)]
@@ -3919,11 +3824,7 @@ mod bios_io_tests {
     use crate::vga_bios;
 
     fn vga_system() -> PcSystem {
-        let mut sys = PcSystem::with_config(
-            CpuModel::Intel80286,
-            640,
-            Box::new(SoftwareVgaAdapter::new()),
-        );
+        let mut sys = PcSystem::with_config(CpuModel::Intel80286, 640, VideoAdapterType::Vga);
         sys.boot_delay_frames = 0;
         sys.boot_started = true;
         sys.cpu.bios_post();

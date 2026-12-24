@@ -7,7 +7,8 @@
 //! - **PPU**: Picture Processing Unit (complete modes 0-7)
 //! - **APU**: SPC700 audio processor with hardware-accurate DSP
 //! - **Memory**: 128KB WRAM + cartridge ROM/RAM
-//! - **Timing**: NTSC (21.477 MHz master clock, ~60.1 Hz frame rate)
+//! - **Timing**: NTSC (21.477 MHz master clock, ~60.1 Hz frame rate) and PAL
+//!   (21.281 MHz, ~50.0 Hz)
 //!
 //! # Timing Details
 //!
@@ -18,7 +19,7 @@
 //! Key points:
 //! - Master clock: 21.477272 MHz (theoretically 1.89e9/88 Hz)
 //! - Each scanline: 1364 master cycles (340 dots, with 2 long dots)
-//! - Each frame: 262 scanlines = 357,368 master cycles
+//! - Each frame: 262 scanlines = 357,368 master cycles, or 312 with PAL
 //! - Frame rate: ~60.0988 Hz
 //! - CPU operations: 6-12 master cycles depending on type
 //! - Effective CPU speed: ~3.58 MHz (for IO operations)
@@ -207,6 +208,107 @@ impl SnesSystem {
         }
     }
 
+    /// Let time pass for everything but the CPU
+    fn elapse(&mut self, master_cycles: u32) {
+        if master_cycles > 0 {
+            self.current_cycles += master_cycles;
+            self.total_cycles += u64::from(master_cycles);
+            self.cpu.bus_mut().tick_cycles(master_cycles);
+        }
+    }
+
+    /// The picture is complete: show it, and interrupt the CPU
+    fn enter_vblank(&mut self) {
+        self.renderer.render_frame(self.cpu.bus_mut().ppu_mut());
+        self.cpu.bus_mut().ppu_mut().set_vblank(true);
+        self.cpu.bus_mut().start_auto_joypad_read();
+        log(LogCategory::PPU, LogLevel::Debug, || {
+            format!(
+                "SNES: VBlank started (mc {}), NMI enabled: {}",
+                self.current_cycles,
+                self.cpu.bus().ppu().nmi_enable
+            )
+        });
+        self.poll_nmi();
+    }
+
+    fn poll_nmi(&mut self) {
+        if self.cpu.bus_mut().ppu_mut().take_nmi_pending() {
+            log(LogCategory::Interrupts, LogLevel::Debug, || {
+                "SNES: NMI triggered".to_string()
+            });
+            self.cpu.cpu.trigger_nmi();
+        }
+    }
+
+    /// Run the CPU, or the DMA that halts it, until `end` cycles into the frame
+    fn run_scanline_until(&mut self, scanline: u32, end: u32) {
+        let scanline_start = scanline * SNES_MASTER_CYCLES_PER_SCANLINE;
+        while self.current_cycles < end {
+            let mut traced = None;
+            if self.cpu.bus().has_pending_dma() {
+                let remaining = end - self.current_cycles;
+                let dma_cycles = self.cpu.bus().consume_dma_cycles(remaining);
+                if dma_cycles == 0 {
+                    break;
+                }
+                self.elapse(dma_cycles);
+            } else {
+                let pc = ((self.cpu.cpu.pbr as u32) << 16) | (self.cpu.cpu.pc as u32);
+                self.cpu.bus_mut().set_last_cpu_pc(pc);
+                let cpu_cycles = self.cpu.step();
+                let master_cycles = self.cpu.bus().take_master_cycles(cpu_cycles);
+                self.elapse(master_cycles);
+                self.poll_irq_line();
+                traced = Some(pc);
+            }
+
+            // Refresh of the work RAM steals 40 cycles once per scanline
+            let position = self.current_cycles - scanline_start;
+            let stolen = self.cpu.bus().check_wram_refresh(position);
+            self.elapse(stolen);
+
+            let position = self.current_cycles - scanline_start;
+            let dot = (position * 340 / SNES_MASTER_CYCLES_PER_SCANLINE).min(339);
+            self.cpu
+                .bus_mut()
+                .ppu_mut()
+                .update_counters(scanline as u16, dot as u16);
+
+            if self.cpu.bus().check_hv_timer_irq(scanline, dot) {
+                self.cpu.bus().trigger_hv_irq();
+                log(LogCategory::Interrupts, LogLevel::Debug, || {
+                    format!(
+                        "SNES: H/V Timer IRQ at scanline {} dot {} (mode {})",
+                        scanline,
+                        dot,
+                        self.cpu.bus().get_hv_irq_mode()
+                    )
+                });
+                self.cpu.cpu.trigger_irq();
+            }
+
+            // Record the instruction if tracing is enabled (skip WAI idle cycles)
+            if let Some(pc) = traced {
+                if self.instruction_tracer.is_enabled() && !self.cpu.cpu.waiting_for_interrupt {
+                    if let Some(instr) = self.disassemble_instruction(pc) {
+                        let cpu_state = self.get_cpu_state();
+                        self.instruction_tracer.trace(instr, cpu_state);
+                    }
+                }
+            }
+            self.poll_nmi();
+        }
+    }
+
+    fn timing(&self) -> emu_core::apu::TimingMode {
+        if self.cpu.bus().ppu().pal {
+            emu_core::apu::TimingMode::Pal
+        } else {
+            emu_core::apu::TimingMode::Ntsc
+        }
+    }
+
     /// Create a new SNES system
     pub fn new() -> Self {
         let mut bus = SnesBus::new();
@@ -312,12 +414,26 @@ impl Default for SnesSystem {
 impl System for SnesSystem {
     type Error = SnesError;
 
+    fn frame_rate_hz(&self) -> f64 {
+        self.timing().frame_rate_hz()
+    }
+
     fn pixel_aspect(&self, frame: &Frame) -> f64 {
         use emu_core::apu::TimingMode;
 
         // The high resolution modes have two pixels in the place of one
-        let pixel_hz = 236.25e6 / 11.0 / 4.0 * (frame.width as f64 / 256.0);
-        emu_core::pixel_aspect::television(pixel_hz, TimingMode::Ntsc)
+        let master_hz = match self.timing() {
+            TimingMode::Pal => 21_281_370.0,
+            _ => 236.25e6 / 11.0,
+        };
+        let pixel_hz = master_hz / 4.0 * (frame.width as f64 / 256.0);
+        let aspect = emu_core::pixel_aspect::television(pixel_hz, self.timing());
+        // Interlaced pictures have two rows in the place of one
+        if frame.height > 256 {
+            aspect * 2.0
+        } else {
+            aspect
+        }
     }
 
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
@@ -355,7 +471,9 @@ impl System for SnesSystem {
         log(LogCategory::CPU, LogLevel::Info, || {
             "SNES: System reset".to_string()
         });
+        self.cpu.bus_mut().power_on();
         self.cpu.reset();
+        self.renderer.reset();
         self.current_cycles = 0;
         self.total_cycles = 0;
 
@@ -392,355 +510,39 @@ impl System for SnesSystem {
         // Initialize HDMA at start of frame
         self.cpu.bus_mut().init_hdma();
 
-        // Execute CPU cycles for all scanlines before VBlank
-        // Reference: VBlank starts at scanline $E1 (225) or $F0 (240) depending on $2133 bit 2
-        // We use 225 as the standard configuration (224 visible + 1 post-render scanline)
-        const VBLANK_START_SCANLINE: u32 = 225;
         const HBLANK_START_MC: u32 = SNES_MASTER_CYCLES_PER_SCANLINE - SNES_HBLANK_MASTER_CYCLES;
 
-        for scanline in 0..VBLANK_START_SCANLINE {
+        let mut in_vblank = false;
+        for scanline in 0..self.cpu.bus().lines_per_frame() {
             let scanline_start = scanline * SNES_MASTER_CYCLES_PER_SCANLINE;
-            let scanline_target = scanline_start + SNES_MASTER_CYCLES_PER_SCANLINE;
+            // Programs can ask for more lines ($2133) while the picture is drawn
+            if !in_vblank && scanline >= self.cpu.bus().vblank_line() {
+                in_vblank = true;
+                self.enter_vblank();
+            }
 
-            // Active display starts at the beginning of each scanline
             self.cpu.bus_mut().ppu_mut().set_hblank(false);
             self.cpu.bus_mut().reset_wram_refresh();
 
-            // Snapshot per-scanline PPU state for HDMA-driven effects
-            // This captures COLDATA etc. BEFORE this scanline's CPU/HDMA runs,
-            // matching hardware where the scanline renders with the state set
-            // by the previous scanline's HDMA.
-            self.cpu
-                .bus_mut()
-                .ppu_mut()
-                .snapshot_scanline_state(scanline as usize);
-
-            // Log CPU state on first scanline of first few frames for debugging
-            if scanline == 0 && self.current_cycles < 10000 {
-                log(LogCategory::CPU, LogLevel::Debug, || {
-                    format!(
-                        "SNES CPU: PC=${:02X}:{:04X}, A=${:04X}, X=${:04X}, Y=${:04X}, S=${:04X}, P=${:02X}, E={}",
-                        self.cpu.cpu.pbr, self.cpu.cpu.pc, self.cpu.cpu.c, self.cpu.cpu.x,
-                        self.cpu.cpu.y, self.cpu.cpu.s, self.cpu.cpu.status, self.cpu.cpu.emulation
-                    )
-                });
+            if !in_vblank {
+                // The line is drawn as the registers are now: what an interrupt
+                // or HDMA does during a line is seen from the next one. Nothing
+                // is seen on line 0.
+                if scanline > 0 {
+                    self.cpu.bus_mut().ppu_mut().render_line(scanline as usize);
+                }
+                self.run_scanline_until(scanline, scanline_start + HBLANK_START_MC);
             }
 
-            // Execute CPU until end of active display portion of scanline
-            while self.current_cycles < scanline_start + HBLANK_START_MC {
-                // Check if DMA is halting the CPU
-                if self.cpu.bus().has_pending_dma() {
-                    let display_limit = scanline_start + HBLANK_START_MC;
-                    let remaining = display_limit.saturating_sub(self.current_cycles);
-                    if remaining == 0 {
-                        break;
-                    }
-                    let dma_mc = self.cpu.bus().consume_dma_cycles(remaining);
-                    if dma_mc == 0 {
-                        break;
-                    }
-                    self.current_cycles += dma_mc;
-                    self.total_cycles += dma_mc as u64;
-                    self.cpu.bus_mut().tick_cycles(dma_mc);
-
-                    // WRAM refresh during DMA
-                    let scanline_mc = self.current_cycles - scanline_start;
-                    let wram_steal = self.cpu.bus().check_wram_refresh(scanline_mc);
-                    if wram_steal > 0 {
-                        self.current_cycles += wram_steal;
-                        self.total_cycles += wram_steal as u64;
-                        self.cpu.bus_mut().tick_cycles(wram_steal);
-                    }
-
-                    // Update PPU H/V counters
-                    let scanline_mc = self.current_cycles - scanline_start;
-                    let dot = ((scanline_mc * 340) / SNES_MASTER_CYCLES_PER_SCANLINE).min(339);
-                    self.cpu
-                        .bus_mut()
-                        .ppu_mut()
-                        .update_counters(scanline as u16, dot as u16);
-
-                    // Check for H/V timer IRQ
-                    if self.cpu.bus().check_hv_timer_irq(scanline, dot) {
-                        self.cpu.bus().trigger_hv_irq();
-                        log(LogCategory::Interrupts, LogLevel::Debug, || {
-                            format!(
-                                "SNES: H/V Timer IRQ at scanline {} dot {} (mode {})",
-                                scanline,
-                                dot,
-                                self.cpu.bus().get_hv_irq_mode()
-                            )
-                        });
-                        self.cpu.cpu.trigger_irq();
-                    }
-                    continue;
-                }
-
-                let pc_before = ((self.cpu.cpu.pbr as u32) << 16) | (self.cpu.cpu.pc as u32);
-                self.cpu.bus_mut().set_last_cpu_pc(pc_before);
-                let cpu_cycles = self.cpu.step();
-                let master_cycles = self.cpu.bus().take_master_cycles(cpu_cycles);
-                self.current_cycles += master_cycles;
-                self.total_cycles += master_cycles as u64;
-                self.cpu.bus_mut().tick_cycles(master_cycles);
-                self.poll_irq_line();
-
-                // WRAM refresh: 40 mc stolen at H≈538 once per scanline
-                let scanline_mc = self.current_cycles - scanline_start;
-                let wram_steal = self.cpu.bus().check_wram_refresh(scanline_mc);
-                if wram_steal > 0 {
-                    self.current_cycles += wram_steal;
-                    self.total_cycles += wram_steal as u64;
-                    self.cpu.bus_mut().tick_cycles(wram_steal);
-                }
-
-                // Update PPU H/V counters
-                let scanline_mc = self.current_cycles - scanline_start;
-                let dot = ((scanline_mc * 340) / SNES_MASTER_CYCLES_PER_SCANLINE).min(339);
-                self.cpu
-                    .bus_mut()
-                    .ppu_mut()
-                    .update_counters(scanline as u16, dot as u16);
-
-                // Check for H/V timer IRQ (compare using dot position)
-                if self.cpu.bus().check_hv_timer_irq(scanline, dot) {
-                    self.cpu.bus().trigger_hv_irq();
-                    log(LogCategory::Interrupts, LogLevel::Debug, || {
-                        format!(
-                            "SNES: H/V Timer IRQ at scanline {} dot {} (mode {})",
-                            scanline,
-                            dot,
-                            self.cpu.bus().get_hv_irq_mode()
-                        )
-                    });
-                    self.cpu.cpu.trigger_irq();
-                }
-
-                // Record instruction if tracing is enabled (skip WAI idle cycles)
-                if self.instruction_tracer.is_enabled() && !self.cpu.cpu.waiting_for_interrupt {
-                    if let Some(instr) = self.disassemble_instruction(pc_before) {
-                        let cpu_state = self.get_cpu_state();
-                        self.instruction_tracer.trace(instr, cpu_state);
-                    }
-                }
-            }
-
-            // Enter HBlank for the remainder of the scanline
             self.cpu.bus_mut().ppu_mut().set_hblank(true);
-
-            // Execute HDMA during H-blank (cycles are stolen from CPU)
-            let hdma_cycles = self.cpu.bus_mut().do_hdma();
-            if hdma_cycles > 0 {
-                self.current_cycles += hdma_cycles;
-                self.total_cycles += hdma_cycles as u64;
-                self.cpu.bus_mut().tick_cycles(hdma_cycles);
+            if !in_vblank {
+                // HDMA transfers at the start of horizontal blanking, with
+                // cycles stolen from the CPU
+                let hdma_cycles = self.cpu.bus_mut().do_hdma();
+                self.elapse(hdma_cycles);
             }
-
-            // Complete the scanline (HBlank portion)
-            while self.current_cycles < scanline_target {
-                // Check if DMA is halting the CPU
-                if self.cpu.bus().has_pending_dma() {
-                    let remaining = scanline_target.saturating_sub(self.current_cycles);
-                    if remaining == 0 {
-                        break;
-                    }
-                    let dma_mc = self.cpu.bus().consume_dma_cycles(remaining);
-                    if dma_mc == 0 {
-                        break;
-                    }
-                    self.current_cycles += dma_mc;
-                    self.total_cycles += dma_mc as u64;
-                    self.cpu.bus_mut().tick_cycles(dma_mc);
-
-                    let scanline_mc = self.current_cycles - scanline_start;
-                    let dot = ((scanline_mc * 340) / SNES_MASTER_CYCLES_PER_SCANLINE).min(339);
-                    self.cpu
-                        .bus_mut()
-                        .ppu_mut()
-                        .update_counters(scanline as u16, dot as u16);
-
-                    if self.cpu.bus().check_hv_timer_irq(scanline, dot) {
-                        self.cpu.bus().trigger_hv_irq();
-                        log(LogCategory::Interrupts, LogLevel::Debug, || {
-                            format!(
-                                "SNES: H/V Timer IRQ at scanline {} dot {} (mode {}) [HBlank/DMA]",
-                                scanline,
-                                dot,
-                                self.cpu.bus().get_hv_irq_mode()
-                            )
-                        });
-                        self.cpu.cpu.trigger_irq();
-                    }
-                    continue;
-                }
-
-                let pc_before = ((self.cpu.cpu.pbr as u32) << 16) | (self.cpu.cpu.pc as u32);
-                self.cpu.bus_mut().set_last_cpu_pc(pc_before);
-                let cpu_cycles = self.cpu.step();
-                let master_cycles = self.cpu.bus().take_master_cycles(cpu_cycles);
-                self.current_cycles += master_cycles;
-                self.total_cycles += master_cycles as u64;
-                self.cpu.bus_mut().tick_cycles(master_cycles);
-                self.poll_irq_line();
-
-                let scanline_mc = self.current_cycles - scanline_start;
-                let dot = ((scanline_mc * 340) / SNES_MASTER_CYCLES_PER_SCANLINE).min(339);
-                self.cpu
-                    .bus_mut()
-                    .ppu_mut()
-                    .update_counters(scanline as u16, dot as u16);
-
-                if self.cpu.bus().check_hv_timer_irq(scanline, dot) {
-                    self.cpu.bus().trigger_hv_irq();
-                    log(LogCategory::Interrupts, LogLevel::Debug, || {
-                        format!(
-                            "SNES: H/V Timer IRQ at scanline {} dot {} (mode {}) [HBlank]",
-                            scanline,
-                            dot,
-                            self.cpu.bus().get_hv_irq_mode()
-                        )
-                    });
-                    self.cpu.cpu.trigger_irq();
-                }
-
-                // Record instruction if tracing is enabled (skip WAI idle cycles)
-                if self.instruction_tracer.is_enabled() && !self.cpu.cpu.waiting_for_interrupt {
-                    if let Some(instr) = self.disassemble_instruction(pc_before) {
-                        let cpu_state = self.get_cpu_state();
-                        self.instruction_tracer.trace(instr, cpu_state);
-                    }
-                }
-            }
+            self.run_scanline_until(scanline, scanline_start + SNES_MASTER_CYCLES_PER_SCANLINE);
         }
-
-        // Render frame at end of visible scanlines (scanlines 0-223)
-        self.renderer.render_frame(self.cpu.bus_mut().ppu_mut());
-
-        // Enter VBlank at start of scanline 225 ($E1)
-        self.cpu.bus_mut().ppu_mut().set_vblank(true);
-        self.cpu.bus_mut().start_auto_joypad_read();
-        log(LogCategory::PPU, LogLevel::Debug, || {
-            format!(
-                "SNES: VBlank started (mc {}), NMI enabled: {}",
-                self.current_cycles,
-                self.cpu.bus_mut().ppu_mut().nmi_enable
-            )
-        });
-
-        // Check for NMI and trigger it on the 65C816
-        if self.cpu.bus_mut().ppu_mut().take_nmi_pending() {
-            log(LogCategory::Interrupts, LogLevel::Debug, || {
-                "SNES: NMI triggered".to_string()
-            });
-            self.cpu.cpu.trigger_nmi();
-            log(LogCategory::Interrupts, LogLevel::Debug, || {
-                format!(
-                    "SNES: After NMI trigger, PC is now ${:02X}:{:04X}",
-                    self.cpu.cpu.pbr, self.cpu.cpu.pc
-                )
-            });
-        }
-
-        // Execute VBlank scanlines (225-261) with per-scanline tracking
-        // VBlank scanlines still need WRAM refresh, H/V timer IRQ, and proper
-        // cycle accounting — without this, timing-sensitive tests fail.
-        const TOTAL_SCANLINES: u32 = 262;
-        for scanline in VBLANK_START_SCANLINE..TOTAL_SCANLINES {
-            let scanline_start = scanline * SNES_MASTER_CYCLES_PER_SCANLINE;
-            let scanline_target = scanline_start + SNES_MASTER_CYCLES_PER_SCANLINE;
-
-            self.cpu.bus_mut().reset_wram_refresh();
-
-            while self.current_cycles < scanline_target {
-                // Check if DMA is halting the CPU
-                if self.cpu.bus().has_pending_dma() {
-                    let remaining = scanline_target.saturating_sub(self.current_cycles);
-                    if remaining == 0 {
-                        break;
-                    }
-                    let dma_mc = self.cpu.bus().consume_dma_cycles(remaining);
-                    if dma_mc == 0 {
-                        break;
-                    }
-                    self.current_cycles += dma_mc;
-                    self.total_cycles += dma_mc as u64;
-                    self.cpu.bus_mut().tick_cycles(dma_mc);
-
-                    // WRAM refresh during DMA
-                    let scanline_mc = self.current_cycles - scanline_start;
-                    let wram_steal = self.cpu.bus().check_wram_refresh(scanline_mc);
-                    if wram_steal > 0 {
-                        self.current_cycles += wram_steal;
-                        self.total_cycles += wram_steal as u64;
-                        self.cpu.bus_mut().tick_cycles(wram_steal);
-                    }
-
-                    if self.cpu.bus_mut().ppu_mut().take_nmi_pending() {
-                        self.cpu.cpu.trigger_nmi();
-                    }
-                    continue;
-                }
-
-                let pc_before = ((self.cpu.cpu.pbr as u32) << 16) | (self.cpu.cpu.pc as u32);
-                self.cpu.bus_mut().set_last_cpu_pc(pc_before);
-                let cpu_cycles = self.cpu.step();
-                let master_cycles = self.cpu.bus().take_master_cycles(cpu_cycles);
-                self.current_cycles += master_cycles;
-                self.total_cycles += master_cycles as u64;
-                self.cpu.bus_mut().tick_cycles(master_cycles);
-                self.poll_irq_line();
-
-                // WRAM refresh: 40 mc stolen at H≈538 once per scanline
-                let scanline_mc = self.current_cycles - scanline_start;
-                let wram_steal = self.cpu.bus().check_wram_refresh(scanline_mc);
-                if wram_steal > 0 {
-                    self.current_cycles += wram_steal;
-                    self.total_cycles += wram_steal as u64;
-                    self.cpu.bus_mut().tick_cycles(wram_steal);
-                }
-
-                // Update PPU H/V counters
-                let scanline_mc = self.current_cycles - scanline_start;
-                let dot = ((scanline_mc * 340) / SNES_MASTER_CYCLES_PER_SCANLINE).min(339);
-                self.cpu
-                    .bus_mut()
-                    .ppu_mut()
-                    .update_counters(scanline as u16, dot as u16);
-
-                // Check for H/V timer IRQ
-                if self.cpu.bus().check_hv_timer_irq(scanline, dot) {
-                    self.cpu.bus().trigger_hv_irq();
-                    log(LogCategory::Interrupts, LogLevel::Debug, || {
-                        format!(
-                            "SNES: H/V Timer IRQ at scanline {} dot {} (mode {}) [VBlank]",
-                            scanline,
-                            dot,
-                            self.cpu.bus().get_hv_irq_mode()
-                        )
-                    });
-                    self.cpu.cpu.trigger_irq();
-                }
-
-                // Record instruction if tracing is enabled (skip WAI idle cycles)
-                if self.instruction_tracer.is_enabled() && !self.cpu.cpu.waiting_for_interrupt {
-                    if let Some(instr) = self.disassemble_instruction(pc_before) {
-                        let cpu_state = self.get_cpu_state();
-                        self.instruction_tracer.trace(instr, cpu_state);
-                    }
-                }
-
-                // Check for NMI requests during VBlank
-                if self.cpu.bus_mut().ppu_mut().take_nmi_pending() {
-                    self.cpu.cpu.trigger_nmi();
-                }
-            }
-        }
-
-        // Clear VBlank and NMI flag at start of new frame (V=0 H=0)
-        self.cpu.bus_mut().ppu_mut().set_vblank(false);
-        log(LogCategory::PPU, LogLevel::Trace, || {
-            "SNES: Frame end, VBlank cleared".to_string()
-        });
 
         Ok(self.renderer.get_frame().clone())
     }
@@ -1405,13 +1207,12 @@ mod tests {
 
         // This ROM places a single 8x8 sprite at (100, 100)
         // The sprite should be visible (solid red color index 1)
-        // Note: SNES sprites appear 1 scanline later than their Y value,
-        // so a sprite with Y=100 will render at Y=101-108
+        // A sprite is seen one scanline after its Y value, and the picture
+        // starts at scanline 1, so Y=100 is row 100 of the picture
 
-        // Count non-black pixels in the actual sprite area (101-108, 100-107)
-        // The sprite appears at Y=101 (Y+1 offset) and is 8x8 pixels
+        // Count non-black pixels in the actual sprite area (100-107, 100-107)
         let mut sprite_pixels = 0;
-        for y in 101..109 {
+        for y in 100..108 {
             for x in 100..108 {
                 if frame.pixels[y * 256 + x] != 0xFF000000 {
                     sprite_pixels += 1;
@@ -1439,6 +1240,27 @@ mod tests {
             non_black_pixels,
             EXPECTED_SPRITE_PIXELS
         );
+    }
+
+    #[test]
+    fn test_pal_cartridge() {
+        use emu_core::cpu_65c816::Memory65c816;
+
+        let mut rom = include_bytes!("../../../../test_roms/snes/test.sfc").to_vec();
+        let run = |rom: &[u8]| {
+            let mut sys = SnesSystem::new();
+            sys.mount("Cartridge", rom).unwrap();
+            sys.reset();
+            // 239 lines
+            sys.cpu.bus_mut().write(0x2133, 0x04);
+            let frame = sys.step_frame().unwrap();
+            let lines = sys.current_cycles / SNES_MASTER_CYCLES_PER_SCANLINE;
+            let status = sys.cpu.bus().read(0x213F) & 0x10;
+            (sys.frame_rate_hz().round(), lines, status, frame.height)
+        };
+        assert_eq!(run(&rom), (60.0, 262, 0x00, 239));
+        rom[0x7FD9] = 0x02;
+        assert_eq!(run(&rom), (50.0, 312, 0x10, 239));
     }
 
     #[test]

@@ -33,6 +33,14 @@ const CPU_HZ_NTSC: f64 = 3_579_545.0;
 /// SMS PAL CPU clock rate (Hz).
 const CPU_HZ_PAL: f64 = 3_546_894.0;
 
+/// Clock of the CPU in Hz
+pub fn cpu_hz(timing: TimingMode) -> f64 {
+    match timing {
+        TimingMode::Pal => CPU_HZ_PAL,
+        _ => CPU_HZ_NTSC,
+    }
+}
+
 /// SMS PSG with proper CPU-cycle-based audio generation.
 pub struct SmsPsg(Sn76489Adapter);
 
@@ -45,6 +53,17 @@ impl SmsPsg {
     /// Create a new SMS PSG with the specified timing mode.
     pub fn new_with_timing(timing: TimingMode) -> Self {
         Self(Sn76489Adapter::new(timing, CPU_HZ_NTSC, CPU_HZ_PAL))
+    }
+
+    /// The PSG of the Game Gear, with two sides in the headphones.
+    pub fn new_game_gear() -> Self {
+        Self(Self::new().0.into_stereo())
+    }
+
+    /// Stereo register of the Game Gear: the channels on the left side (bits 4-7)
+    /// and the right (bits 0-3).
+    pub fn set_stereo(&mut self, channels: u8) {
+        self.0.set_stereo(channels);
     }
 
     /// Set timing mode (NTSC/PAL).
@@ -73,7 +92,8 @@ impl SmsPsg {
         self.0.reset();
     }
 
-    /// Generate `sample_count` audio samples at 44.1 kHz.
+    /// Generate `sample_count` audio samples at 44.1 kHz, on the Game Gear for
+    /// each side: left and right in turns.
     pub fn generate_samples(&mut self, sample_count: usize) -> Vec<i16> {
         self.0.generate_samples(sample_count)
     }

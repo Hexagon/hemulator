@@ -18,12 +18,12 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 
 | System | Status | Coverage/Notes |
 |--------|--------|----------------|
-| **NES** | ✅ Fully Working | ~90% of games via 14 mappers; cycle-accurate CPU/PPU/APU, 84/92 accuracy test ROMs pass |
+| **NES** | ✅ Fully Working | Most games, with 54 mappers; cycle-accurate CPU/PPU/APU, 84/92 accuracy test ROMs pass |
 | **Game Boy** | ✅ Fully Working | CPU, picture and sound emulated cycle by cycle; passes the Mooneye and blargg tests for this model; nearly all cartridge types, saves and clock on disk |
 | **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA and colours; saves and clock on disk. No link cable or infrared port |
 | **GBA** | ✅ Functional | Most games working; ARM7TDMI CPU, PPU, Flash/EEPROM/SRAM saves, save states |
 | **Nintendo DS** | 🚧 In Development | Both CPUs, 2D graphics (backgrounds and sprites), cartridge, saves and buttons. New Super Mario Bros. reaches its title menu. No 3D, sound or touch screen yet |
-| **CHIP-8** | ✅ Fully Working | CHIP-8/Hires/Super-CHIP/XO-CHIP/Mega-CHIP |
+| **CHIP-8** | ✅ Fully Working | CHIP-8, CHIP-48, SUPER-CHIP and XO-CHIP, found out per program |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking; ~90% game compatibility |
 | **Game Gear** | ✅ Fully Working | SMS-compatible; 160×144 viewport, 12-bit CRAM, GG I/O ports |
 | **Game & Watch** | ✅ Functional | 79 Nintendo and Elektronika handhelds from MAME ROM sets, and `.gw` files; picture, sound, melodies and save states. No case artwork |

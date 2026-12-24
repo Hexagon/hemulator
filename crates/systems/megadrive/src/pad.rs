@@ -27,6 +27,21 @@ pub enum PadKind {
     SixButtons,
 }
 
+impl emu_core::options::OptionValue for PadKind {
+    fn choices() -> Vec<Self> {
+        vec![Self::SixButtons, Self::ThreeButtons, Self::None]
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::None => "None",
+            Self::ThreeButtons => "3 buttons",
+            Self::SixButtons => "6 buttons",
+        }
+        .into()
+    }
+}
+
 /// Select line of the port
 const TH: u8 = 0x40;
 /// Master clocks after which a pad with six buttons begins from the start: 1.5 ms

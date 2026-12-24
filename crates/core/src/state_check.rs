@@ -42,7 +42,35 @@ pub fn check_save_state<S: System, A: PartialEq>(
     compare("at the end", &original.save_state(), &other.save_state())
 }
 
-fn compare(when: &str, a: &Value, b: &Value) -> Result<(), String> {
+/// Check that reset is the same as switching the power off and on: a machine from
+/// `new` that has run for `used` frames and is reset must be in the same state as
+/// one that was never used, and go on like it for `frames` frames.
+///
+/// The program must not save anything, since saved data stays. `step` is as for
+/// [`check_save_state`].
+pub fn check_reset<S: System, A: PartialEq>(
+    new: impl Fn() -> S,
+    used: usize,
+    frames: usize,
+    mut step: impl FnMut(&mut S, usize) -> A,
+) -> Result<(), String> {
+    let mut reset = new();
+    for frame in 0..used {
+        step(&mut reset, frame);
+        reset.step_frame().map_err(|e| e.to_string())?;
+    }
+    reset.reset();
+    let mut fresh = new();
+    // The same buttons on both
+    if step(&mut fresh, 0) != step(&mut reset, 0) {
+        return Err("after reset: the output of `step` differs".to_string());
+    }
+    compare("after reset", &fresh.save_state(), &reset.save_state())?;
+    check_save_state(&mut fresh, &mut reset, frames, step)
+}
+
+/// Compare two saved states, and tell where they differ.
+pub fn compare(when: &str, a: &Value, b: &Value) -> Result<(), String> {
     match difference(a, b, String::new()) {
         Some(path) => Err(format!("{when}: the states differ in {path}")),
         None => Ok(()),

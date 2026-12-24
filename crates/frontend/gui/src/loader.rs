@@ -76,7 +76,7 @@ pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
         }
     };
     match system {
-        SystemType::C64 => load_c64(&data, &path, request),
+        SystemType::C64 => load_c64(&data, &path, request, settings),
         SystemType::PC => load_pc(&data, &path, request, settings),
         _ => load_game(system, &data, &path, request, settings),
     }
@@ -167,13 +167,18 @@ fn load_pc(
     })
 }
 
-fn load_c64(data: &[u8], path: &Path, request: Request) -> Result<Loaded, String> {
+fn load_c64(
+    data: &[u8],
+    path: &Path,
+    request: Request,
+    settings: &Settings,
+) -> Result<Loaded, String> {
     let (current, state) = match request.current {
         Some((EmulatorSystem::C64(sys), state)) => (Some(sys.as_mut()), Some(state)),
         _ => (None, None),
     };
     let bios = request.bios.map(text);
-    let loaded = c64::load(data, &text(path), bios.as_deref(), current)?;
+    let loaded = c64::load(data, &text(path), bios.as_deref(), current, settings)?;
     let sys = EmulatorSystem::C64(Box::new(loaded.system));
     let mut mounts = loaded.mounts;
     // ROMs that came from the last machine
@@ -315,7 +320,48 @@ mod tests {
     use super::*;
     use crate::storage::test_dir;
 
+    /// What the clocks of each system give, by documentation of its video chip
+    #[test]
+    fn systems_run_at_their_own_speed() {
+        for (system, rate) in [
+            (SystemType::NES, 60.0988),
+            (SystemType::GameBoy, 59.7275),
+            (SystemType::GBA, 59.7275),
+            (SystemType::Atari2600, 59.9227),
+            (SystemType::Atari5200, 59.9227),
+            (SystemType::Atari7800, 59.9584),
+            (SystemType::PC, 60.0),
+            (SystemType::SNES, 60.0988),
+            (SystemType::N64, 60.0),
+            (SystemType::SMS, 59.9227),
+            (SystemType::SG1000, 59.9227),
+            (SystemType::ColecoVision, 59.9227),
+            (SystemType::MegaDrive, 59.9227),
+            (SystemType::C64, 50.1245),
+            (SystemType::Chip8, 60.0),
+        ] {
+            let hz = crate::create_system(system, &Settings::default()).frame_rate_hz();
+            assert!((hz - rate).abs() < 0.001, "{system:?} runs at {hz} Hz");
+        }
+    }
+
     /// The region comes from the file name, and leaves the hash alone.
+    #[test]
+    fn european_master_system_game_runs_as_pal() {
+        let dir = test_dir("loader-european-sms");
+        let (_, data) = sample(SystemType::SMS);
+        for (name, rate) in [
+            ("Game (USA, Europe).sms", 59.92),
+            ("Game (Europe).sms", 49.70),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, &data).unwrap();
+            let hz = open(request(&path)).unwrap().sys.frame_rate_hz();
+            assert!((hz - rate).abs() < 0.01, "{name} runs at {hz} Hz");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn european_nes_game_runs_as_pal_and_keeps_its_saves() {
         use emu_core::apu::TimingMode;
@@ -327,9 +373,7 @@ mod tests {
         let folders = [&hash, &former].map(|hash| GameSaves::saves_dir().join(hash));
         folders.iter().for_each(|dir| drop(fs::remove_dir_all(dir)));
         // Saved with v0.0.40-4
-        GameSaves::default()
-            .save_slot(1, b"state", &former)
-            .unwrap();
+        GameSaves::of(&former).save(1, b"state").unwrap();
 
         for (name, timing) in [
             ("Game (USA).nes", TimingMode::Ntsc),
@@ -343,8 +387,8 @@ mod tests {
                 panic!("not a NES");
             };
             assert_eq!(nes.timing(), timing);
-            let saves = GameSaves::load(&hash).unwrap();
-            assert_eq!(saves.has_slot(1), timing == TimingMode::Pal);
+            let saved = GameSaves::of(&hash).load(1).is_ok();
+            assert_eq!(saved, timing == TimingMode::Pal);
         }
         folders
             .iter()

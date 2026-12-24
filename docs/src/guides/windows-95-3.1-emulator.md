@@ -52,7 +52,7 @@ Then create the hard disk in the same folder. It gets a partition and a FAT16 fi
 hemu --create-blank-disk hdd.img 504m
 ```
 
-Put your floppy image next to it as `boot.img`, and open the project with **File → Open Project**.
+Put your floppy image next to it as `boot.img`, and open the project with **File → Open Project**. The hardware can also be changed in **View → Machine**.
 
 ## Install Windows 95
 

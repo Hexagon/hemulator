@@ -33,6 +33,7 @@ use emu_core::commodore::drive_1541::{self, Drive1541};
 use emu_core::commodore::t64;
 use emu_core::cpu_6502::{Cpu6502, Registers6502};
 use emu_core::mos_6526::Revision;
+use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::{types::Frame, MountPointInfo, System};
 use hardware::{C64Bus, Hardware, Roms};
 use serde::{Deserialize, Serialize};
@@ -75,6 +76,16 @@ pub enum Model {
     C64cNtsc,
     /// First NTSC machines, with 262 lines of 64 cycles
     C64OldNtsc,
+}
+
+impl emu_core::options::OptionValue for Model {
+    fn choices() -> Vec<Self> {
+        Self::ALL.into()
+    }
+
+    fn label(self) -> String {
+        self.name().into()
+    }
 }
 
 impl Model {
@@ -496,6 +507,12 @@ fn first_program(disk: &Disk) -> Option<Vec<u8>> {
 impl System for C64System {
     type Error = C64Error;
 
+    fn frame_rate_hz(&self) -> f64 {
+        let parts = self.model.parts();
+        let cycles = parts.vic.cycles_per_line() as f64 * parts.vic.lines() as f64;
+        parts.clock() as f64 / cycles
+    }
+
     fn pixel_aspect(&self, _frame: &Frame) -> f64 {
         use emu_core::apu::TimingMode;
 
@@ -584,6 +601,32 @@ impl System for C64System {
 
     fn supports_save_states(&self) -> bool {
         true
+    }
+
+    fn machine_options(&self) -> Vec<MachineOption> {
+        vec![
+            MachineOption::new("model", "Model", self.model()).restarts(),
+            MachineOption::new("expansion", "Memory expansion", self.expansion()).restarts(),
+        ]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        match id {
+            "model" => {
+                let model = parse(id, value)?;
+                if model != self.model() {
+                    self.set_model(model);
+                }
+            }
+            "expansion" => {
+                let expansion = parse(id, value)?;
+                if expansion != self.expansion() {
+                    self.set_expansion(expansion);
+                }
+            }
+            _ => return Err(OptionError::unknown_option(id)),
+        }
+        Ok(())
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {

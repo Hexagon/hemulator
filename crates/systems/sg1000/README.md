@@ -36,7 +36,6 @@ $E000, get 8 KB work RAM.
 
 - The pen of the graphic board is available as `Sg1000System::set_pen` but not in the frontend
 - No SF-7000 disk station, printer or multi-game cartridges with their own bank registers
-- The frontend always selects NTSC; `Sg1000System::set_timing` supports PAL
 
 ## Hardware
 

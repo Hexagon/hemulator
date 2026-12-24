@@ -43,11 +43,13 @@
 //! - **$2007 (PPUDATA)**: VRAM data read/write (with buffering)
 
 use crate::cartridge::Mirroring;
+use crate::expansion::{Expansion, RAM_START, TABLE_MEMORY};
 use emu_core::apu::TimingMode;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::types::Frame;
 use std::cell::{Cell, RefCell};
 use std::fmt;
+use std::rc::Rc;
 
 // 2C02 NES master palette (RGB), packed as 0xFFRRGGBB.
 // This is a commonly used approximation; exact values vary by decoder.
@@ -218,6 +220,10 @@ pub struct Ppu {
     #[serde(skip)]
     pub chr: Vec<u8>,
     chr_is_ram: bool,
+    /// For each 1 KB of the pattern tables, where a write to it is seen: one bit
+    /// per KB, none in ROM. A cartridge can show the same RAM twice.
+    #[serde(skip)]
+    chr_ram_windows: [u8; 8],
     #[serde(with = "emu_core::serde_state::blob")]
     pub vram: Vec<u8>, // 2KB or 4KB internal VRAM (nametables) - 4KB for FourScreen mirroring
     pub palette: [u8; 32],
@@ -257,6 +263,9 @@ pub struct Ppu {
     #[serde(skip)]
     chr_read_callback: RefCell<Option<Box<dyn FnMut(u16)>>>,
     suppress_a12: Cell<bool>,
+    /// What the cartridge adds to how the background is made
+    #[serde(skip)]
+    pub(crate) expansion: Option<Expansion>,
     oam_addr: Cell<u8>,
     /// Track if we're in the first frame after reset (for register locking)
     /// Registers $2000, $2001, $2005, $2006 are write-protected during first frame
@@ -329,6 +338,7 @@ impl Ppu {
         Self {
             chr,
             chr_is_ram,
+            chr_ram_windows: std::array::from_fn(|window| (chr_is_ram as u8) << window),
             vram: vec![0; vram_size],
             palette: [0; 32],
             oam: [0; 256],
@@ -352,6 +362,7 @@ impl Ppu {
             a12_callback: RefCell::new(None),
             chr_read_callback: RefCell::new(None),
             suppress_a12: Cell::new(false),
+            expansion: None,
             oam_addr: Cell::new(0),
             first_frame_after_reset: Cell::new(true),
             // Cycle-accurate timing state - start at pre-render scanline
@@ -386,7 +397,9 @@ impl Ppu {
         current: &Ppu,
         chr_ram: Option<&[u8]>,
     ) -> Result<(), &'static str> {
-        let vram = if self.mirroring == Mirroring::FourScreen {
+        let vram = if current.expansion.is_some() {
+            TABLE_MEMORY
+        } else if self.mirroring == Mirroring::FourScreen {
             0x1000
         } else {
             0x800
@@ -407,6 +420,7 @@ impl Ppu {
     pub(crate) fn adopt(&mut self, current: &mut Ppu, chr_ram: Option<Vec<u8>>) {
         self.chr = chr_ram.unwrap_or_else(|| std::mem::take(&mut current.chr));
         self.sprite0_config = current.sprite0_config.clone();
+        self.chr_ram_windows = current.chr_ram_windows;
     }
 
     /// Get the total scanline count for the current timing mode
@@ -454,6 +468,7 @@ impl Ppu {
             },
             Mirroring::SingleScreenLower => 0,
             Mirroring::SingleScreenUpper => 1,
+            Mirroring::PerTable(screens) => screens[table as usize] as u16,
         };
 
         let addr = (physical_table * 0x0400 + offset) as usize;
@@ -481,6 +496,25 @@ impl Ppu {
         }
 
         self.mirroring = mirroring;
+    }
+
+    /// Let the cartridge take part in making the background
+    pub(crate) fn expand(&mut self, chr_rom: Rc<[u8]>) {
+        self.vram.resize(TABLE_MEMORY, 0);
+        self.expansion = Some(Expansion {
+            chr_rom,
+            ..Default::default()
+        });
+    }
+
+    /// The patterns that the background is made of
+    fn background_chr(&self) -> &[u8] {
+        match &self.expansion {
+            Some(expansion) if self.ctrl & 0x20 != 0 && !expansion.background.is_empty() => {
+                &expansion.background
+            }
+            _ => &self.chr,
+        }
     }
 
     #[inline(always)]
@@ -525,6 +559,14 @@ impl Ppu {
     /// Check if CHR is RAM (writable) or ROM
     pub fn chr_is_ram(&self) -> bool {
         self.chr_is_ram
+    }
+
+    /// Say which RAM bank each 1 KB of the pattern tables shows, if any
+    pub(crate) fn set_chr_ram_banks(&mut self, banks: [Option<usize>; 8]) {
+        self.chr_ram_windows = banks.map(|bank| {
+            let same = (0..8).filter(|&window| bank.is_some() && banks[window] == bank);
+            same.fold(0, |windows, window| windows | 1 << window)
+        });
     }
 
     /// Get the master palette as a vector of RGB values
@@ -681,7 +723,14 @@ impl Ppu {
         if let Some(cb) = &mut *self.chr_read_callback.borrow_mut() {
             cb(addr as u16);
         }
-        self.chr.get(addr).copied().unwrap_or(0)
+        let from_background =
+            matches!(&self.expansion, Some(expansion) if expansion.data_from_background);
+        let patterns = if from_background {
+            self.background_chr()
+        } else {
+            &self.chr
+        };
+        patterns.get(addr).copied().unwrap_or(0)
     }
 
     /// Fast CHR fetch for rendering hot path - skips callbacks when suppress_a12 is true.
@@ -1059,13 +1108,20 @@ impl Ppu {
 
                 if addr < 0x2000 {
                     // CHR-ROM is typically read-only; only allow writes for CHR-RAM.
-                    if self.chr_is_ram && self.chr.len() >= (addr as usize + 1) {
-                        self.chr[addr as usize] = val;
+                    let windows = self.chr_ram_windows[addr as usize >> 10];
+                    for window in (0..8).filter(|window| windows & (1 << window) != 0) {
+                        let index = window << 10 | addr as usize & 0x3FF;
+                        if let Some(byte) = self.chr.get_mut(index) {
+                            *byte = val;
+                        }
                     }
                 } else if addr < 0x3F00 {
                     // Nametable VRAM space with mirroring
                     let idx = self.map_nametable_addr(addr);
-                    self.vram[idx] = val;
+                    // The screens after the RAM of the cartridge are no memory
+                    if self.expansion.is_none() || idx < RAM_START + 0x400 {
+                        self.vram[idx] = val;
+                    }
                 } else {
                     // Palette RAM: $3F00-$3FFF with 32-byte mirroring
                     // (addr is already masked to 0x3FFF, so this handles $3F00-$3FFF)
@@ -1359,6 +1415,8 @@ impl Ppu {
             let pixel_offset_in_first_tile = fine_x_val as usize;
 
             let mut screen_x = 0u32;
+            let mut column = 0;
+            let patterns = self.background_chr();
 
             while screen_x < width {
                 // Calculate tile coordinates
@@ -1378,7 +1436,7 @@ impl Ppu {
                 let attr_byte = self.vram[self.map_nametable_addr(attr_addr)];
                 let quadrant = ((ty % 4) / 2) * 2 + ((tx % 4) / 2);
                 let shift = (quadrant * 2) as u8;
-                let palette_idx = (attr_byte >> shift) & 0x03;
+                let mut palette_idx = (attr_byte >> shift) & 0x03;
 
                 // Calculate CHR addresses for this tile
                 let tile_chr_addr = bg_pattern_base + (tile_index as usize) * 16;
@@ -1397,8 +1455,17 @@ impl Ppu {
 
                 // Fetch CHR pattern data once for the tile (optimized - no callbacks during fetch).
                 // This happens AFTER the callback so that any CHR bank switching takes effect.
-                let lo = self.chr_fetch_fast(tile_chr_addr + fine_y_in_tile);
-                let hi = self.chr_fetch_fast(tile_chr_addr + fine_y_in_tile + 8);
+                let plane = |address: usize| patterns.get(address).copied().unwrap_or(0);
+                let mut lo = plane(tile_chr_addr + fine_y_in_tile);
+                let mut hi = plane(tile_chr_addr + fine_y_in_tile + 8);
+                if let Some(expansion) = &self.expansion {
+                    let place = (column, y as usize);
+                    let tile = (tile_addr as usize, tile_index, fine_y_in_tile);
+                    if let Some(line) = expansion.tile(&self.vram, place, tile) {
+                        (lo, hi, palette_idx) = line;
+                    }
+                }
+                column += 1;
 
                 // Render 8 pixels from this tile (or remaining pixels if less than 8)
                 let start_pixel = if screen_x == 0 {
@@ -2216,6 +2283,7 @@ mod tests {
 
         // Set up a simple 8x8 tile in CHR-ROM (requires CHR-RAM for test)
         ppu.chr_is_ram = true;
+        ppu.chr_ram_windows = std::array::from_fn(|window| 1 << window);
         // Tile pattern: checkerboard pattern
         // Low plane: 0b10101010
         ppu.chr[0] = 0b10101010;
@@ -2270,6 +2338,7 @@ mod tests {
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock(); // Bypass first frame register lock for tests
         ppu.chr_is_ram = true;
+        ppu.chr_ram_windows = std::array::from_fn(|window| 1 << window);
 
         // Set up a tile where all pixels are color 0 (both planes 0)
         for i in 0..16 {
@@ -2691,6 +2760,7 @@ mod tests {
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock(); // Bypass first frame register lock for tests
         ppu.chr_is_ram = true;
+        ppu.chr_ram_windows = std::array::from_fn(|window| 1 << window);
 
         // Write to an address > 0x3FFF and verify it wraps
         // Hardware-accurate: first write only affects t, second write copies t to v
@@ -2878,6 +2948,7 @@ mod tests {
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock(); // Bypass first frame register lock for tests
         ppu.chr_is_ram = true;
+        ppu.chr_ram_windows = std::array::from_fn(|window| 1 << window);
 
         // Test increment by 1 (default)
         ppu.ctrl = 0x00; // Bit 2 = 0: increment by 1
@@ -3226,6 +3297,7 @@ mod tests {
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock(); // Bypass first frame register lock for tests
         ppu.chr_is_ram = true;
+        ppu.chr_ram_windows = std::array::from_fn(|window| 1 << window);
 
         // Enable sprite rendering ONLY (no background)
         ppu.ctrl = 0x00; // 8x8 sprites, pattern table at $0000
@@ -3304,6 +3376,7 @@ mod tests {
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock(); // Bypass first frame register lock for tests
         ppu.chr_is_ram = true;
+        ppu.chr_ram_windows = std::array::from_fn(|window| 1 << window);
 
         // Enable background and sprite rendering
         ppu.ctrl = 0x00; // 8x8 sprites, pattern table at $0000
@@ -3383,6 +3456,7 @@ mod tests {
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock(); // Bypass first frame register lock for tests
         ppu.chr_is_ram = true;
+        ppu.chr_ram_windows = std::array::from_fn(|window| 1 << window);
 
         // Enable sprite rendering (no background)
         ppu.ctrl = 0x00;
@@ -3422,6 +3496,7 @@ mod tests {
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock(); // Bypass first frame register lock for tests
         ppu.chr_is_ram = true;
+        ppu.chr_ram_windows = std::array::from_fn(|window| 1 << window);
 
         // Enable sprite rendering (no background)
         ppu.ctrl = 0x00;
@@ -3461,6 +3536,7 @@ mod tests {
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock(); // Bypass first frame register lock for tests
         ppu.chr_is_ram = true;
+        ppu.chr_ram_windows = std::array::from_fn(|window| 1 << window);
 
         // Enable background and sprites
         ppu.ctrl = 0x00;
@@ -3513,6 +3589,7 @@ mod tests {
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Vertical, TimingMode::Ntsc);
         ppu.clear_first_frame_lock(); // Bypass first frame register lock for tests
         ppu.chr_is_ram = true;
+        ppu.chr_ram_windows = std::array::from_fn(|window| 1 << window);
 
         // Set up different tiles in each nametable
         // Nametable 0 (0x2000): tile 0x01
@@ -3589,6 +3666,7 @@ mod tests {
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock();
         ppu.chr_is_ram = true;
+        ppu.chr_ram_windows = std::array::from_fn(|window| 1 << window);
 
         // Set up different tiles in nametables 0 and 2
         // With Horizontal mirroring: NT0/NT1 share physical 0, NT2/NT3 share physical 1
@@ -3686,6 +3764,7 @@ mod tests {
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock(); // Bypass first frame register lock for tests
         ppu.chr_is_ram = true;
+        ppu.chr_ram_windows = std::array::from_fn(|window| 1 << window);
 
         // Enable sprite rendering
         ppu.ctrl = 0x00; // 8x8 sprites, pattern table at $0000
@@ -3775,6 +3854,7 @@ mod tests {
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock();
         ppu.chr_is_ram = true;
+        ppu.chr_ram_windows = std::array::from_fn(|window| 1 << window);
 
         ppu.ctrl = 0x00;
         ppu.mask = 0x14; // Sprites + leftmost 8 pixels
@@ -4484,6 +4564,7 @@ mod tests {
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock();
         ppu.chr_is_ram = true;
+        ppu.chr_ram_windows = std::array::from_fn(|window| 1 << window);
 
         // Set up sprite 0 at position (16, 16) - aligned with tile boundary
         ppu.oam[0] = 16 - 1; // Y position (subtract 1 as per OAM format)
@@ -4559,6 +4640,7 @@ mod tests {
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock();
         ppu.chr_is_ram = true;
+        ppu.chr_ram_windows = std::array::from_fn(|window| 1 << window);
 
         // Set up sprite 0 at position (4, 8) - partially in the clipped region
         ppu.oam[0] = 8 - 1;

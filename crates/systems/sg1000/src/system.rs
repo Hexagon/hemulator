@@ -8,6 +8,7 @@ use emu_core::cassette::CassetteError;
 use emu_core::cpu_z80::CpuZ80;
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::renderer::Renderer;
 use emu_core::tms9918a::{Tms9918a, LINES_PER_FRAME, LINES_PER_FRAME_PAL};
 use emu_core::types::Frame;
@@ -256,9 +257,13 @@ impl Sg1000System {
 impl System for Sg1000System {
     type Error = Sg1000Error;
 
+    fn frame_rate_hz(&self) -> f64 {
+        crate::psg::CPU_HZ / self.cycles_per_frame() as f64
+    }
+
     fn pixel_aspect(&self, _frame: &Frame) -> f64 {
         // The CPU runs at two thirds of the speed of the pixels
-        emu_core::pixel_aspect::television(3_579_545.0 * 1.5, self.timing)
+        emu_core::pixel_aspect::television(crate::psg::CPU_HZ * 1.5, self.timing)
     }
 
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
@@ -321,6 +326,20 @@ impl System for Sg1000System {
         log(LogCategory::Bus, LogLevel::Info, || {
             "SG-1000: System reset".to_string()
         });
+    }
+
+    fn machine_options(&self) -> Vec<MachineOption> {
+        let is_pal = self.timing == TimingMode::Pal;
+        vec![MachineOption::new("pal", "PAL television (50 Hz)", is_pal)]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        match id {
+            "pal" if parse(id, value)? => self.set_timing(TimingMode::Pal),
+            "pal" => self.set_timing(TimingMode::Ntsc),
+            _ => return Err(OptionError::unknown_option(id)),
+        }
+        Ok(())
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
@@ -685,7 +704,7 @@ mod tests {
 
     #[test]
     fn save_state_continues_identically() {
-        use emu_core::state_check::check_save_state;
+        use emu_core::state_check::{check_reset, check_save_state};
         for model in [Model::Sg1000, Model::Sc3000] {
             for rom in [
                 counter_program(),
@@ -705,6 +724,12 @@ mod tests {
                     system.get_audio_samples(735)
                 })
                 .unwrap();
+                let new = || {
+                    let mut system = Sg1000System::with_model(model);
+                    system.mount("Cartridge", &rom).unwrap();
+                    system
+                };
+                check_reset(new, 7, 20, |system, _| system.get_audio_samples(735)).unwrap();
             }
         }
     }

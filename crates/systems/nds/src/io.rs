@@ -4,7 +4,8 @@
 
 use crate::backup::Backup;
 use crate::card::Card;
-use emu_core::cpu_arm7tdmi::MemoryArm7;
+use emu_core::arm7_bios;
+use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
@@ -551,16 +552,42 @@ pub fn run_dma<B: MemoryArm7>(
     })
 }
 
-/// The DS BIOS call as the GBA BIOS call that does the same, or `None` for
-/// calls that are not there (they return at once)
-pub fn gba_bios_call(swi: u32) -> Option<u32> {
-    match swi {
-        0x04 | 0x05 | 0x0B | 0x0C | 0x10..=0x16 | 0x18 => Some(swi),
-        0x06 => Some(0x02), // Halt
-        0x09 => Some(0x06), // Div
-        0x0D => Some(0x08), // Sqrt
-        _ => None,
+/// Carry out a call of the DS BIOS. Returns false for calls that are not there
+/// (they return at once).
+pub fn bios_call<M: MemoryArm7>(cpu: &mut Arm7Tdmi<M>, number: u32) -> bool {
+    match number {
+        // IntrWait, and VBlankIntrWait
+        0x04 | 0x05 => {
+            if number == 0x05 {
+                cpu.gpr[0] = 1;
+                cpu.gpr[1] = 1;
+            }
+            let (discard_old, flags) = (cpu.gpr[0] != 0, cpu.gpr[1] as u16);
+            if !cpu.memory.take_awaited_interrupts(flags) || discard_old {
+                cpu.memory.write_halfword(0x0400_0000 + reg::IME, 1);
+                cpu.wait_for_interrupts(flags);
+            }
+            true
+        }
+        // Halt
+        0x06 => {
+            cpu.halted = true;
+            true
+        }
+        // The same as on the GBA, some with other numbers
+        0x09 => arm7_bios::call(cpu, 0x06),
+        0x0D => arm7_bios::call(cpu, 0x08),
+        0x0B | 0x0C | 0x10..=0x16 | 0x18 => arm7_bios::call(cpu, number),
+        _ => false,
     }
+}
+
+/// Take the interrupts in `flags` out of those at `addr`, where the game's
+/// handler notes them; returns whether there were any
+pub fn take_interrupts<M: MemoryArm7>(memory: &mut M, addr: u32, flags: u16) -> bool {
+    let occurred = memory.read_word(addr);
+    memory.write_word(addr, occurred & !u32::from(flags));
+    occurred & u32::from(flags) != 0
 }
 
 /// A small BIOS: the exception vectors; WaitByLoop (call 3), the one call

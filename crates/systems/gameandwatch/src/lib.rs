@@ -11,7 +11,6 @@
 //! - [`mame`] and [`gw`]: loaders for MAME ROM sets and `.gw` files
 
 pub mod artwork;
-mod audio;
 pub mod cpu;
 mod debugger;
 pub mod games;
@@ -28,8 +27,8 @@ use emu_core::{MountPointInfo, System};
 use serde_json::Value;
 use thiserror::Error;
 
-use audio::Speaker;
 use cpu::{BuzzerSource, Model, Sm5xx};
+use emu_core::apu::speaker::Speaker;
 use handheld::{Handheld, LoadError};
 use input::{buttons, HeldButtons};
 use lcd::{Lcd, CLOCKS_PER_UPDATE};
@@ -165,7 +164,7 @@ impl GameAndWatchSystem {
                 self.cpu.tick();
                 let on = self.cpu.r_pins() & handheld.piezo.r_mask != 0
                     || self.cpu.s_pins() & handheld.piezo.s_mask != 0;
-                self.speaker.push(on);
+                self.speaker.push(on, 1);
                 self.lcd_clocks += 1;
                 if self.lcd_clocks == CLOCKS_PER_UPDATE {
                     self.lcd_clocks = 0;
@@ -211,6 +210,10 @@ fn check_mount_point(id: &str) -> Result<(), GameAndWatchError> {
 
 impl System for GameAndWatchSystem {
     type Error = GameAndWatchError;
+
+    fn frame_rate_hz(&self) -> f64 {
+        FRAME_RATE.frame_rate_hz()
+    }
 
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component, EmulationInfo, Execution};

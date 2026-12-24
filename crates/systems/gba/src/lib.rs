@@ -25,17 +25,19 @@
 //! | 0x0C000000-0x0DFFFFFF | 32MB  | Game Pak ROM (Wait State 2)    |
 //! | 0x0E000000-0x0E00FFFF | 64KB  | Game Pak SRAM                  |
 
+use cartridge::SaveType;
 use emu_core::media::SaveFile;
 use std::borrow::Cow;
 use std::cell::RefCell;
 
-use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7};
+use emu_core::cpu_arm7tdmi::{Access, Arm7Tdmi, MemoryArm7};
 use emu_core::debug::Debugger;
 use emu_core::{types::Frame, MountPointInfo, System};
 use serde_json::Value;
 use thiserror::Error;
 
 pub mod apu;
+mod bios;
 pub mod cartridge;
 pub mod debugger;
 pub mod dma;
@@ -44,6 +46,7 @@ pub mod flash;
 pub mod ppu;
 mod save_state;
 pub mod timers;
+mod wait_states;
 
 #[derive(Debug, Error)]
 pub enum GbaError {
@@ -104,7 +107,10 @@ pub struct GbaBus {
     /// but MemoryArm7::read_byte takes &self.
     flash: RefCell<flash::Flash>,
     /// Detected save type from cartridge header
-    save_type: cartridge::SaveType,
+    save_type: SaveType,
+    /// Whether the ROM tells the save type. Otherwise the first write decides.
+    #[serde(skip)]
+    save_type_known: bool,
     /// Whether an IRQ is currently pending (IE & IF & IME)
     irq_pending: bool,
     /// Interrupt Master Enable (0x04000208)
@@ -127,6 +133,15 @@ pub struct GbaBus {
     pub apu: apu::GbaApu,
     /// HALTCNT halt request - set by bus when game writes HALTCNT, consumed by CPU
     halt_requested: bool,
+    /// The last instruction fetched from the BIOS. Programs read this instead
+    /// of what the BIOS holds.
+    #[serde(default)]
+    bios_latch: u32,
+    /// The last instruction fetched, which is what a read without memory gives
+    #[serde(default)]
+    open_bus: u32,
+    #[serde(default)]
+    wait_states: wait_states::WaitStates,
 }
 
 impl std::fmt::Debug for GbaBus {
@@ -184,6 +199,9 @@ impl GbaBus {
         Self::write_arm_word(&mut bios, 0x90, 0xE8BD_500F);
         // 0x94: SUBS PC, LR, #4             — Return from IRQ (restores CPSR)
         Self::write_arm_word(&mut bios, 0x94, 0xE25E_F004);
+        // What is behind that is never executed, but programs that read the
+        // BIOS after an interrupt find it, as it was fetched
+        Self::write_arm_word(&mut bios, 0x9C, 0xE55E_C002);
 
         Self {
             bios,
@@ -199,7 +217,8 @@ impl GbaBus {
             timers: timers::Timers::new(),
             eeprom: RefCell::new(eeprom::Eeprom::new()),
             flash: RefCell::new(flash::Flash::new(false)),
-            save_type: cartridge::SaveType::None,
+            save_type: SaveType::None,
+            save_type_known: false,
             irq_pending: false,
             ime: false,
             ie: 0,
@@ -209,6 +228,9 @@ impl GbaBus {
             affine_ref_dirty: 0,
             apu: apu::GbaApu::new(),
             halt_requested: false,
+            bios_latch: bios::LATCH_AFTER_START,
+            open_bus: 0,
+            wait_states: wait_states::WaitStates::default(),
         }
     }
 
@@ -225,9 +247,18 @@ impl GbaBus {
         self.rom = data.to_vec();
     }
 
+    /// The cartridge ROM at `addr`, for instructions
+    #[inline]
+    fn rom_bytes<const N: usize>(&self, addr: u32) -> Option<[u8; N]> {
+        if !matches!(addr >> 24, 0x08..=0x0D) {
+            return None;
+        }
+        let offset = (addr & 0x01FF_FFFF) as usize;
+        self.rom.get(offset..)?.first_chunk().copied()
+    }
+
     /// Work with the memory that the cartridge saves to.
     fn with_save_memory<T>(&self, f: impl FnOnce(&[u8]) -> T) -> Option<T> {
-        use cartridge::SaveType;
         match self.save_type {
             SaveType::None => None,
             SaveType::Eeprom => Some(f(self.eeprom.borrow().data())),
@@ -236,9 +267,17 @@ impl GbaBus {
         }
     }
 
+    /// Put empty save memory of `save_type` in the cartridge
+    fn set_save_type(&mut self, save_type: SaveType) {
+        self.save_type = save_type;
+        self.sram.fill(0xFF);
+        let is_128k = save_type == SaveType::Flash128K;
+        self.flash = RefCell::new(flash::Flash::new(is_128k));
+        self.eeprom = RefCell::new(eeprom::Eeprom::new());
+    }
+
     /// Like [`Self::with_save_memory`], to change it
     fn with_save_memory_mut<T>(&mut self, f: impl FnOnce(&mut [u8]) -> T) -> Option<T> {
-        use cartridge::SaveType;
         match self.save_type {
             SaveType::None => None,
             SaveType::Eeprom => Some(f(self.eeprom.get_mut().data_mut())),
@@ -262,13 +301,35 @@ impl GbaBus {
                 bus.flash.borrow().data().len(),
             ]
         };
-        if state.save_type != self.save_type || memories(&state) != memories(self) {
+        // Where the ROM does not tell the save type, it shows up while running
+        let other_type = self.save_type_known && state.save_type != self.save_type;
+        if other_type || memories(&state) != memories(self) {
             return Err("the state is from a different cartridge");
         }
+        state.save_type_known = self.save_type_known;
         state.bios = std::mem::take(&mut self.bios);
         state.rom = std::mem::take(&mut self.rom);
         *self = state;
         Ok(())
+    }
+
+    /// Start over as after the BIOS's start screen. The cartridge and what it
+    /// has saved stay.
+    fn power_on(&mut self) {
+        let old = std::mem::take(self);
+        self.rom = old.rom;
+        self.save_type = old.save_type;
+        self.save_type_known = old.save_type_known;
+        self.sram = old.sram;
+        self.eeprom = old.eeprom;
+        self.eeprom.get_mut().reset_state();
+        self.flash = old.flash;
+        self.flash.get_mut().reset_state();
+        self.keyinput = old.keyinput;
+
+        bios::register_ram_reset(self, bios::ALL_REGISTERS);
+        // POSTFLG: started
+        self.io[0x300] = 1;
     }
 
     /// Clear cartridge ROM
@@ -404,6 +465,13 @@ impl GbaBus {
                 self.update_keypad_irq();
             }
 
+            // WAITCNT: wait states of the cartridge. Bit 15 tells its type.
+            0x04000204..=0x04000205 => {
+                self.io[offset] = if offset == 0x205 { val & 0x5F } else { val };
+                let value = u16::from_le_bytes([self.io[0x204], self.io[0x205]]);
+                self.wait_states.set_waitcnt(value);
+            }
+
             // HALTCNT (0x04000301) - Halt/Stop
             // Stop (bit 7 = 1) is treated as Halt: both wait for an enabled
             // interrupt, and games only enable the wake-up sources before Stop.
@@ -450,11 +518,23 @@ impl GbaBus {
     }
 }
 
+/// Where the save memory of the cartridge starts, if it is SRAM or Flash
+const SAVE_MEMORY: u32 = 0x0E00_0000;
+
+fn is_save_memory(addr: u32) -> bool {
+    matches!(addr, SAVE_MEMORY..=0x0FFF_FFFF)
+}
+
 impl MemoryArm7 for GbaBus {
+    #[inline]
+    fn wait_states(&mut self, addr: u32, size: u32, access: Access, now: u64) -> u32 {
+        self.wait_states.wait(addr, size, access, now)
+    }
+
     fn read_byte(&self, addr: u32) -> u8 {
         match addr {
             // BIOS (0x00000000 - 0x00003FFF)
-            0x00000000..=0x00003FFF => self.bios.get(addr as usize).copied().unwrap_or(0),
+            0x00000000..=0x00003FFF => self.bios_latch.to_le_bytes()[(addr & 3) as usize],
 
             // External WRAM (0x02000000 - 0x0203FFFF, mirrored)
             0x02000000..=0x02FFFFFF => {
@@ -498,7 +578,7 @@ impl MemoryArm7 for GbaBus {
             // Cartridge ROM (0x08000000 - 0x0DFFFFFF, 3 wait state regions)
             0x08000000..=0x0DFFFFFF => {
                 // Check for EEPROM access
-                if self.save_type == cartridge::SaveType::Eeprom
+                if self.save_type == SaveType::Eeprom
                     && eeprom::Eeprom::is_eeprom_address(addr, self.rom.len())
                 {
                     return self.eeprom.borrow_mut().read_bit() as u8;
@@ -517,27 +597,29 @@ impl MemoryArm7 for GbaBus {
                 }
             }
 
-            // Cartridge SRAM / Flash (0x0E000000 - 0x0E00FFFF)
-            0x0E000000..=0x0EFFFFFF => match self.save_type {
-                cartridge::SaveType::Flash64K | cartridge::SaveType::Flash128K => {
+            // Cartridge SRAM / Flash (0x0E000000 - 0x0FFFFFFF, mirrored)
+            SAVE_MEMORY..=0x0FFFFFFF => match self.save_type {
+                SaveType::Flash64K | SaveType::Flash128K => {
                     self.flash.borrow().read((addr & 0xFFFF) as u16)
                 }
-                _ => {
-                    let offset = (addr & 0xFFFF) as usize;
-                    self.sram.get(offset).copied().unwrap_or(0)
-                }
+                SaveType::Sram => self.sram[addr as usize % SRAM_SIZE],
+                _ => 0xFF,
             },
 
             // Unused / open bus
-            _ => 0,
+            _ => self.open_bus.to_le_bytes()[(addr & 3) as usize],
         }
     }
 
     fn read_halfword(&self, addr: u32) -> u16 {
+        // The bus to the save memory is 8 bits wide
+        if is_save_memory(addr) {
+            return u16::from(self.read_byte(addr)) * 0x0101;
+        }
         let addr = addr & !1; // Force alignment
 
         // EEPROM reads: return single bit in bit 0, don't call read_byte twice
-        if self.save_type == cartridge::SaveType::Eeprom
+        if self.save_type == SaveType::Eeprom
             && eeprom::Eeprom::is_eeprom_address(addr, self.rom.len())
         {
             return self.eeprom.borrow_mut().read_bit();
@@ -549,12 +631,36 @@ impl MemoryArm7 for GbaBus {
     }
 
     fn read_word(&self, addr: u32) -> u32 {
+        if is_save_memory(addr) {
+            return u32::from(self.read_byte(addr)) * 0x0101_0101;
+        }
         let addr = addr & !3; // Force alignment
         let b0 = self.read_byte(addr) as u32;
         let b1 = self.read_byte(addr + 1) as u32;
         let b2 = self.read_byte(addr + 2) as u32;
         let b3 = self.read_byte(addr + 3) as u32;
         b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    }
+
+    fn fetch_halfword(&mut self, addr: u32) -> u16 {
+        let value = match self.rom_bytes(addr) {
+            Some(bytes) => u16::from_le_bytes(bytes),
+            None => self.read_halfword(addr),
+        };
+        self.open_bus = u32::from(value) * 0x0001_0001;
+        value
+    }
+
+    fn fetch_word(&mut self, addr: u32) -> u32 {
+        if let Some(bytes) = self.rom_bytes(addr) {
+            self.open_bus = u32::from_le_bytes(bytes);
+        } else if let Some(bytes) = self.bios.get(addr as usize..).and_then(<[u8]>::first_chunk) {
+            self.bios_latch = u32::from_le_bytes(*bytes);
+            self.open_bus = self.bios_latch;
+        } else {
+            self.open_bus = self.read_word(addr);
+        }
+        self.open_bus
     }
 
     fn write_byte(&mut self, addr: u32, val: u8) {
@@ -612,7 +718,7 @@ impl MemoryArm7 for GbaBus {
 
             // Cartridge ROM (writes to EEPROM address range)
             0x08000000..=0x0DFFFFFF => {
-                if self.save_type == cartridge::SaveType::Eeprom
+                if self.save_type == SaveType::Eeprom
                     && eeprom::Eeprom::is_eeprom_address(addr, self.rom.len())
                 {
                     self.eeprom.borrow_mut().write_bit(val as u16);
@@ -620,23 +726,29 @@ impl MemoryArm7 for GbaBus {
             }
 
             // Cartridge SRAM / Flash
-            0x0E000000..=0x0EFFFFFF => match self.save_type {
-                cartridge::SaveType::Flash64K | cartridge::SaveType::Flash128K => {
-                    self.flash.borrow_mut().write((addr & 0xFFFF) as u16, val);
+            SAVE_MEMORY..=0x0FFFFFFF => {
+                let offset = addr as u16;
+                if self.save_type == SaveType::None {
+                    self.save_type = SaveType::from_first_write(offset, val);
                 }
-                _ => {
-                    let offset = (addr & 0xFFFF) as usize;
-                    if offset < self.sram.len() {
-                        self.sram[offset] = val;
+                match self.save_type {
+                    SaveType::Flash64K | SaveType::Flash128K => {
+                        self.flash.borrow_mut().write(offset, val);
                     }
+                    SaveType::Sram => self.sram[offset as usize % SRAM_SIZE] = val,
+                    _ => {}
                 }
-            },
+            }
 
             _ => {}
         }
     }
 
     fn write_halfword(&mut self, addr: u32, val: u16) {
+        if is_save_memory(addr) {
+            // Only one byte fits through its bus: the one for this address
+            return self.write_byte(addr, val.to_le_bytes()[(addr & 1) as usize]);
+        }
         let addr = addr & !1;
         match addr {
             // Palette RAM - halfword writes work normally (no byte-doubling)
@@ -671,7 +783,7 @@ impl MemoryArm7 for GbaBus {
             // Everything else goes through write_byte (safe for non-special regions)
             _ => {
                 // EEPROM writes: single bit per transfer, don't split into two write_byte calls
-                if self.save_type == cartridge::SaveType::Eeprom
+                if self.save_type == SaveType::Eeprom
                     && eeprom::Eeprom::is_eeprom_address(addr, self.rom.len())
                 {
                     self.eeprom.borrow_mut().write_bit(val);
@@ -684,6 +796,9 @@ impl MemoryArm7 for GbaBus {
     }
 
     fn write_word(&mut self, addr: u32, val: u32) {
+        if is_save_memory(addr) {
+            return self.write_byte(addr, val.to_le_bytes()[(addr & 3) as usize]);
+        }
         let addr = addr & !3;
         match addr {
             // Palette RAM - word writes work normally
@@ -757,6 +872,16 @@ impl MemoryArm7 for GbaBus {
             self.iwram[0x7FF8] = new_bios_if as u8;
             self.iwram[0x7FF9] = (new_bios_if >> 8) as u8;
         }
+    }
+
+    fn software_interrupt(cpu: &mut Arm7Tdmi<Self>, number: u32) -> bool {
+        bios::call(cpu, number)
+    }
+
+    fn take_awaited_interrupts(&mut self, flags: u16) -> bool {
+        let occurred = self.read_halfword(bios::INTERRUPT_FLAGS);
+        self.write_halfword(bios::INTERRUPT_FLAGS, occurred & !flags);
+        occurred & flags != 0
     }
 
     fn take_halt_request(&mut self) -> bool {
@@ -1014,7 +1139,7 @@ impl GbaSystem {
         }
 
         // Detect EEPROM size from DMA3 transfers targeting EEPROM addresses
-        if self.cpu.memory.save_type == cartridge::SaveType::Eeprom {
+        if self.cpu.memory.save_type == SaveType::Eeprom {
             if let Some((word_count, dst_addr)) = self.cpu.memory.dma.dma3_transfer_info() {
                 if eeprom::Eeprom::is_eeprom_address(dst_addr, self.cpu.memory.rom.len()) {
                     self.cpu
@@ -1075,6 +1200,10 @@ impl GbaSystem {
 impl System for GbaSystem {
     type Error = GbaError;
 
+    fn frame_rate_hz(&self) -> f64 {
+        emu_core::apu::TimingMode::Gba.cpu_clock_hz() / CYCLES_PER_FRAME as f64
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         EmulationInfo::new(vec![
@@ -1088,10 +1217,9 @@ impl System for GbaSystem {
 
     fn reset(&mut self) {
         self.cpu.reset();
+        self.cpu.memory.power_on();
+        bios::start_program(&mut self.cpu, bios::CARTRIDGE);
         self.ppu.reset();
-        self.cpu.memory.dma.reset();
-        self.cpu.memory.timers.reset();
-        self.cpu.memory.apu.reset();
         self.total_cycles = 0;
         self.scanline = 0;
         self.scanline_cycles = 0;
@@ -1335,63 +1463,30 @@ impl System for GbaSystem {
                 // Parse cartridge header before loading
                 self.header = cartridge::GbaCartridgeHeader::from_bytes(data);
 
-                // Set save type on bus so memory map knows about EEPROM/Flash
-                if let Some(ref header) = self.header {
-                    self.cpu.memory.save_type = header.save_type;
-                    // Initialize Flash with the correct size if needed
-                    match header.save_type {
-                        cartridge::SaveType::Flash128K => {
-                            self.cpu.memory.flash = RefCell::new(flash::Flash::new(true));
-                        }
-                        cartridge::SaveType::Flash64K => {
-                            self.cpu.memory.flash = RefCell::new(flash::Flash::new(false));
-                        }
-                        _ => {}
-                    }
-                }
+                let save_type = self.header.as_ref().map_or(SaveType::None, |h| h.save_type);
+                self.cpu.memory.save_type_known = save_type != SaveType::None;
+                self.cpu.memory.set_save_type(save_type);
 
                 self.save_file.detach();
-                self.cpu.memory.sram.fill(0xFF);
-                self.cpu.memory.eeprom = RefCell::new(eeprom::Eeprom::new());
                 self.cpu.memory.load_rom(data);
                 self.reset();
-
-                // After reset, set PC to ROM entry point
-                // GBA ROMs start at 0x08000000 and have an ARM branch instruction
-                // at the cartridge header. The BIOS normally jumps here after boot.
-                // For now, skip BIOS and jump directly to ROM.
-                self.cpu.gpr[15] = 0x08000000;
-                // Set initial register values (as BIOS would after boot)
-                self.cpu.gpr[0] = 0x08000000; // R0 = entry point (BIOS convention)
-                self.cpu.gpr[1] = 0x000000EA; // R1 = boot mode indicator
-                self.cpu.gpr[13] = 0x03007F00; // SP_usr/sys
-
-                // Switch to System mode (post-BIOS state)
-                self.cpu.cpsr = 0x1F; // System mode, ARM, IRQ+FIQ enabled
-
-                // Initialize banked stack pointers (as the real BIOS does)
-                // SP_irq = 0x03007FA0
-                self.cpu
-                    .set_banked_sp(emu_core::cpu_arm7tdmi::ProcessorMode::Irq, 0x03007FA0);
-                // SP_svc = 0x03007FE0
-                self.cpu.set_banked_sp(
-                    emu_core::cpu_arm7tdmi::ProcessorMode::Supervisor,
-                    0x03007FE0,
-                );
-
-                // Set post-boot I/O register state (as the real BIOS leaves them)
-                self.cpu.memory.io[0x300] = 0x01; // POSTFLG = 1 (boot complete)
-                self.cpu.memory.io[0x088] = 0x00; // SOUNDBIAS low byte
-                self.cpu.memory.io[0x089] = 0x02; // SOUNDBIAS = 0x0200 (default)
 
                 Ok(())
             }
             SAVE_RAM => {
                 let file = &mut self.save_file;
-                self.cpu
-                    .memory
+                let memory = &mut self.cpu.memory;
+                if memory.rom.is_empty() {
+                    return Err(GbaError::NoSaveMemory);
+                }
+                if memory.save_type == SaveType::None {
+                    memory.set_save_type(SaveType::from_file_size(data.len()));
+                }
+                memory
                     .with_save_memory_mut(|ram| file.attach(ram, data))
-                    .ok_or(GbaError::NoSaveMemory)
+                    // A file for what the game may write later
+                    .unwrap_or_else(|| file.attach(&mut [], data));
+                Ok(())
             }
             _ => Err(GbaError::InvalidMountPoint(mount_point_id.to_string())),
         }
@@ -1423,8 +1518,9 @@ impl System for GbaSystem {
 
     fn save_ram_mount(&self) -> Option<&'static str> {
         let memory = &self.cpu.memory;
-        let memory = (!memory.rom.is_empty()).then_some(memory)?;
-        memory.with_save_memory(|_| SAVE_RAM)
+        // Without a known type the game may still turn out to save something
+        let may_save = memory.save_type != SaveType::None || !memory.save_type_known;
+        (!memory.rom.is_empty() && may_save).then_some(SAVE_RAM)
     }
 
     fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
@@ -1466,11 +1562,17 @@ mod tests {
             sys.mount("Cartridge", &rom).unwrap();
             sys
         };
-        assert!(machine(b"").save_ram_mount().is_none());
-        for library in [&b"SRAM_V113"[..], b"FLASH512_V131", b"FLASH1M_V103"] {
+        let libraries: [&[u8]; 5] = [
+            b"", // found out from the first write
+            b"SRAM_V113",
+            b"SRAM_F_V102",
+            b"FLASH512_V131",
+            b"FLASH1M_V103",
+        ];
+        for library in libraries {
             let write = |sys: &mut GbaSystem, val| {
                 let bus = &mut sys.cpu.memory;
-                if !matches!(bus.save_type, cartridge::SaveType::Sram) {
+                if !matches!(bus.save_type, SaveType::Sram) {
                     // Erase the sector, then program one byte
                     for (addr, val) in [
                         (0x5555, 0xAA),
@@ -1539,6 +1641,59 @@ mod tests {
     }
 
     #[test]
+    fn reset_is_the_same_as_power_on() {
+        // Counts in work RAM, with the display and a timer on
+        let mut rom = Vec::new();
+        for word in [
+            0xE3A0_1404u32, // MOV R1, #0x04000000
+            0xE3A0_2B01,    // MOV R2, #0x400
+            0xE1C1_20B0,    // STRH R2, [R1]
+            0xE3A0_3080,    // MOV R3, #0x80
+            0xE281_1C01,    // ADD R1, R1, #0x100
+            0xE1C1_30B2,    // STRH R3, [R1, #2]
+            0xE3A0_4402,    // MOV R4, #0x02000000
+            0xE594_5000,    // loop: LDR R5, [R4]
+            0xE285_5001,    // ADD R5, R5, #1
+            0xE584_5000,    // STR R5, [R4]
+            0xEAFF_FFFB,    // B loop
+        ] {
+            rom.extend(word.to_le_bytes());
+        }
+        rom.resize(0x200, 0);
+        let machine = || {
+            let mut sys = GbaSystem::new();
+            sys.mount("Cartridge", &rom).unwrap();
+            sys
+        };
+        let mut used = machine();
+        used.cpu.memory.write_byte(SAVE_MEMORY, 0x42);
+        for _ in 0..3 {
+            used.step_frame().unwrap();
+        }
+        used.reset();
+        assert_eq!(used.cpu.memory.read_byte(SAVE_MEMORY), 0x42);
+
+        let mut new = machine();
+        new.cpu.memory.write_byte(SAVE_MEMORY, 0x42);
+        for sys in [&mut used, &mut new] {
+            sys.step_frame().unwrap();
+            assert_ne!(sys.cpu.memory.read_word(0x0200_0000), 0);
+        }
+        assert_eq!(used.save_state(), new.save_state());
+    }
+
+    #[test]
+    fn save_memory_has_a_bus_of_one_byte() {
+        let mut bus = GbaBus::new();
+        assert_eq!(bus.read_halfword(SAVE_MEMORY), 0xFFFF);
+        bus.write_word(SAVE_MEMORY + 1, 0x1122_3344);
+        assert_eq!(bus.read_word(SAVE_MEMORY), 0xFFFF_FFFF);
+        assert_eq!(bus.read_word(SAVE_MEMORY + 1), 0x3333_3333);
+        // Mirrored every 32 KB, up to the end of the region
+        assert_eq!(bus.read_byte(0x0FFF_8001), 0x33);
+    }
+
+    #[test]
     fn stop_halts_until_keypad_irq() {
         let mut sys = GbaSystem::new();
         // B . in ROM
@@ -1579,9 +1734,10 @@ mod tests {
             bus.write_halfword(base + 10, 0xB600);
         }
         bus.dma.request_fifo_refill(0b10); // FIFO B only
-                                           // One channel moves 4 words at 2 cycles each
-        assert_eq!(sys.execute_dma(), 8);
+
+        // Two cycles, and 4 words from the external work RAM at 6 + 1 cycles
+        assert_eq!(sys.execute_dma(), 30);
         sys.cpu.memory.dma.request_fifo_refill(0b11);
-        assert_eq!(sys.execute_dma(), 16);
+        assert_eq!(sys.execute_dma(), 60);
     }
 }

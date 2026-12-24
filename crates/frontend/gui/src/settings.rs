@@ -1,13 +1,13 @@
 use crate::display_filter::DisplayFilter;
 use crate::input::{builtin_system_bindings, default_pad_bindings, PlayerBindings, VirtualButton};
 use crate::storage;
+use crate::window_backend::{key_to_string, Key};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 /// Scaling mode for emulator display
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -29,6 +29,16 @@ impl ScalingMode {
             ScalingMode::Stretch => "Stretch",
         }
     }
+}
+
+/// Which panels are open to the right of the picture
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Panels {
+    pub metrics: bool,
+    pub machine: bool,
+    pub controller: bool,
+    pub mounts: bool,
 }
 
 /// Standard controller button mapping (for NES, SNES, GB, etc.)
@@ -270,6 +280,15 @@ impl InputConfig {
         }
     }
 
+    /// Whether a player has bound `key` in `system`
+    pub fn uses_key(&self, system: Option<&str>, key: Key) -> bool {
+        let key = key_to_string(key);
+        (0..4).any(|player| {
+            let bindings = self.resolve(system, player);
+            bindings.keys.values().flatten().any(|bound| *bound == key)
+        })
+    }
+
     /// Effective bindings of `player` (0-3) for `system`. Layers, later wins
     /// per virtual button and device kind:
     /// 1. keyboard mapping (`player1`..`player4`) + default gamepad layout
@@ -327,8 +346,14 @@ pub struct Settings {
     pub display_filter: DisplayFilter,
     #[serde(default = "default_emulation_speed", skip_serializing)] // Runtime only, not saved
     pub emulation_speed: f64, // Speed multiplier: 0.0 (pause), 0.25, 0.5, 1.0, 2.0, 10.0
+    #[serde(default = "default_volume")]
+    pub volume: u8, // Percent
+    #[serde(default)]
+    pub muted: bool,
     #[serde(default)]
     pub scaling_mode: ScalingMode, // How to scale emulator display
+    #[serde(default)]
+    pub panels: Panels,
     #[serde(default)]
     pub square_pixels: bool, // Ignore the shape of the pixels on the original screen
     #[serde(default, skip_serializing)] // Runtime only, not saved
@@ -337,6 +362,9 @@ pub struct Settings {
     pub fullscreen_with_gui: bool, // Fullscreen with GUI overlay
     #[serde(default = "default_log_rate_limit")]
     pub log_rate_limit: usize, // Maximum logs per second per category (default: 60)
+    /// Settings of the machines by system, for the games to come
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub machine: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default, flatten, skip_serializing_if = "HashMap::is_empty")]
     pub extra: HashMap<String, Value>,
 }
@@ -353,6 +381,10 @@ fn default_window_height() -> usize {
     480 // 240 * 2 (default 2x scale)
 }
 
+fn default_volume() -> u8 {
+    100
+}
+
 fn default_emulation_speed() -> f64 {
     1.0 // Normal speed
 }
@@ -366,36 +398,24 @@ impl Default for Settings {
             recent_files: Vec::new(),
             display_filter: DisplayFilter::default(),
             emulation_speed: 1.0,
+            volume: default_volume(),
+            muted: false,
             scaling_mode: ScalingMode::default(),
+            panels: Panels::default(),
             square_pixels: false,
             fullscreen: false,
             fullscreen_with_gui: false,
             log_rate_limit: 60, // Default: 60 logs per second
+            machine: BTreeMap::new(),
             extra: HashMap::new(),
         }
     }
 }
 
 impl Settings {
-    /// config.json next to the executable, like the saves. Where that folder cannot
-    /// be written to, the one in the current directory.
-    pub fn config_path() -> &'static Path {
-        static PATH: OnceLock<PathBuf> = OnceLock::new();
-        PATH.get_or_init(|| {
-            Self::exe_dir()
-                .filter(|dir| storage::is_writable(dir))
-                .unwrap_or_else(Self::working_dir)
-                .join("config.json")
-        })
-    }
-
-    fn exe_dir() -> Option<PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        exe.parent().map(Path::to_path_buf)
-    }
-
-    fn working_dir() -> PathBuf {
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    /// config.json next to the saves
+    pub fn config_path() -> PathBuf {
+        storage::data_dir().join("config.json")
     }
 
     /// Load settings from config.json. Without a file they are the defaults. If the
@@ -403,10 +423,10 @@ impl Settings {
     pub fn load() -> (Self, Option<String>) {
         let path = Self::config_path();
         // Older versions kept the file in the current directory.
-        let old = Self::working_dir().join("config.json");
-        match Self::import(path, &old) {
+        let old = storage::working_dir().join("config.json");
+        match Self::import(&path, &old) {
             Some(settings) => (settings, None),
-            None => Self::load_from(path),
+            None => Self::load_from(&path),
         }
     }
 
@@ -440,7 +460,7 @@ impl Settings {
 
     /// Save settings to config.json immediately
     pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
-        self.save_to(Self::config_path())
+        self.save_to(&Self::config_path())
     }
 
     fn save_to(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {

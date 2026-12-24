@@ -32,7 +32,7 @@ nav_order: 1
    - `.com`/`.exe`/`.img` for PC/DOS
 5. **Start playing!** Use the controls listed in the [Controls](controls.md) section
 
-Alternatively, you can provide a ROM path as an argument:
+You can also drop a game or a project file on the window, or give the path of a ROM as an argument:
 ```bash
 ./hemu path/to/your/game.nes
 ```
@@ -82,4 +82,5 @@ Create ready-to-use floppy or hard disk images (in the GUI: View → Mount Point
 
 ### Other Options
 
-- `--keep-logs`: Preserve debug logging environment variables (for development)
+- `--no-gui`: Run in a plain window without menus and filters
+- `--help`: Show all options. A mistake in an option stops the program with a message

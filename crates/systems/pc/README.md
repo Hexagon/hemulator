@@ -6,7 +6,7 @@ This crate implements IBM PC/XT emulation for the Hemulator project.
 
 ## Current Status
 
-The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`: Program Manager, full-screen MS-DOS Prompt) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Windows 95 OSR2 installs from a hard-disk copy of the WIN95 folder and boots to the desktop. Swedish and other national keyboard layouts work through the guest's KEYB. Sound is limited to simple PC speaker tones. Not yet supported: x87 FPU, sound cards and an ATA/IDE controller.
+The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`: Program Manager, full-screen MS-DOS Prompt) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Windows 95 OSR2 installs from a hard-disk copy of the WIN95 folder and boots to the desktop. Swedish and other national keyboard layouts work through the guest's KEYB. Sound comes from the PC speaker only. Not yet supported: x87 FPU, sound cards and an ATA/IDE controller.
 
 ### What Works
 
@@ -15,7 +15,7 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 - ✅ **Memory** - 640KB conventional plus configurable extended memory (up to 256 MB), 128KB VRAM, 256KB ROM
 - ✅ **BIOS** - Minimal custom BIOS built from assembly
 - ✅ **PIT (8254)** - Complete 8254 from `emu_core::pit_8254`: modes 0-5, BCD, counter latch, read-back of count and status, GATE inputs (counter 2 gate = port 61h bit 0), IRQ 0 on OUT0
-- ✅ **Video Adapters** - CGA, EGA, VGA with multiple modes and runtime switching
+- ✅ **Video Adapters** - CGA, EGA and VGA with their registers and memory
 - ✅ **INT 10h Video BIOS** - Extensive implementation with teletype, cursor control, scrolling, read/write char/attr; all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h, 13h)
 - ✅ **Disk Controller** - Full INT 13h disk I/O (read, write, get params, reset)
 - ✅ **Boot Sector Loading** - Loads from floppy/hard drive with boot priority
@@ -31,23 +31,12 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 
 ### Video Adapter Support
 
-All adapters follow the modular `VideoAdapter` trait:
+The adapters are chips in `emu_core` that know nothing of the PC BIOS:
 
-- **CGA (Color Graphics Adapter)**:
-  - Text: 80x25 (640x400 pixels, 8x16 font)
-  - Graphics: 320x200 4-color, 640x200 2-color
-  - 16-color fixed palette
-  
-- **EGA (Enhanced Graphics Adapter)**:
-  - Text: 80x25 (640x350 pixels, 8x14 font)
-  - Graphics: 640x350 16-color, 320x200 16-color
-  - 64-color palette (6-bit RGB), 16 active colors
-  
-- **VGA (Video Graphics Array)**:
-  - Text: 80x25 (720x400 pixels, 9x16 font using 8x16 font data)
-  - Graphics: 320x200 256-color (Mode 13h), 640x480 16-color
-  - Graphics modes can use 8x8 font for character display
-  - 256-color palette (18-bit RGB)
+- **CGA**: text with 40 or 80 columns and a blinking cursor, 320x200 with four colors from both palettes (and the cyan, red and white one), 640x200 with two colors. The picture is made line by line, so colors, modes and scrolling can change in the middle of it, and the 6845 can be programmed for other formats
+- **EGA**: 256 KB of memory in four planes and an Enhanced Color Display: text with 14-line characters, 320x200, 640x200 and 640x350 with 16 of 64 colors, and the modes of the CGA
+- **VGA**: all of its BIOS modes, 256 colors among them, and modes that programs make by setting the registers
+- Light pens and monochrome monitors are not emulated
 
 The adapters draw on the CPU. The frontend scales and filters the picture on the GPU.
 
@@ -55,9 +44,9 @@ The adapters draw on the CPU. The frontend scales and filters the picture on the
 
 The PC emulator includes authentic IBM PC ROM fonts:
 
-- **8x8 font**: VGA graphics modes, PS/2 systems (256 characters)
-- **8x14 font**: EGA text modes (256 characters)
-- **8x16 font**: CGA and VGA text modes (256 characters)
+- **8x8 font**: CGA text, and graphics modes with 200 lines (256 characters)
+- **8x14 font**: EGA text modes and 640x350 (256 characters)
+- **8x16 font**: VGA text modes and 640x480 (256 characters)
 
 All fonts include complete CP437 (Code Page 437) character set with:
 - Printable ASCII (0x20-0x7E)
@@ -66,7 +55,7 @@ All fonts include complete CP437 (Code Page 437) character set with:
 
 ### What's Missing
 
-- ⏳ **Audio**: PC speaker tones only, as a square wave at the PIT channel 2 frequency sampled once per frame; the speaker data bit (port 61h bit 1) is ignored, so digitized speaker sound does not work. No AdLib or Sound Blaster
+- ⏳ **Audio**: PC speaker, from the timer output and the data bit of port 61h over time, so tones, clicks and digitized sound work. No AdLib or Sound Blaster
 - ⏳ **x87 FPU**: not implemented
 - ⏳ **ATA/IDE controller**: hard disks are reached through INT 13h only
 - ⏳ **Parallel**: No LPT port support
@@ -110,16 +99,20 @@ real PC reaches them, so DOS, TSRs and Windows can hook and chain them:
 
 ### VGA
 
-With the VGA adapter selected, display memory and ports 3B4h-3DAh belong to
-the `emu_core::vga::Vga` chip (four 64KB planes, sequencer, graphics
-controller, CRTC, attribute controller, DAC). The frame is rendered from the
-chip registers alone, so programs that program the VGA directly (mode X,
-split screen, Windows drivers) display correctly.
+Display memory and the ports 3B0h-3BBh and 3C0h-3DFh belong to the adapter:
+`emu_core::cga::Cga` (6845, 16 KB, mode and color registers) or
+`emu_core::vga::Vga`, which is the VGA and, with `Model::Ega`, the EGA (four
+64KB planes, sequencer, graphics controller, CRTC, attribute controller, and
+the DAC of the VGA). The picture comes from the chip alone, so programs that
+set the registers directly (mode X, split screen, Windows drivers) display
+correctly. `VideoAdapterType` selects the adapter.
 
-- `vga_bios.rs`: register tables for BIOS modes 00h-07h and 0Dh-13h, DAC
+- `cga_bios.rs`: the registers of BIOS modes 00h-06h on the CGA.
+- `vga_bios.rs`: register tables for BIOS modes 00h-07h and 0Dh-13h (EGA:
+  00h-06h, 0Dh, 0Eh and 10h), DAC
   palettes (EGA 64-color and the default 256-color palette) and font loading
   into plane 2.
-- `vga_int10.rs`: INT 10h for the VGA: mode set with the BIOS data area,
+- `vga_int10.rs`: INT 10h for the adapters: mode set with the BIOS data area,
   cursor shape emulation and hardware cursor, pages, scrolling, characters in
   text and graphics modes, pixels, palette/DAC (AH=10h), fonts (AH=11h,
   including AL=30h pointers to ROM fonts at F000:A000/B000/C000), AH=12h,
@@ -154,46 +147,11 @@ PcSystem
           ├── 128KB Video Memory
           ├── 256KB ROM Area
           │   └── 64KB BIOS ROM
-          ├── Video Adapter (pluggable)
-          │   ├── SoftwareCgaAdapter
-          │   ├── CgaGraphicsAdapter
-          │   ├── SoftwareEgaAdapter
-          │   └── SoftwareVgaAdapter
+          ├── Video adapter: CGA, EGA or VGA
           ├── Disk Controller
           │   ├── Floppy A: / B:
           │   └── Hard Drive C:
           └── Keyboard
-```
-
-### Video Adapter Architecture
-
-**Location**: `src/video_adapter*.rs`
-
-Follows modular renderer pattern:
-
-```
-PcSystem (state) → VideoAdapter trait → one implementation per adapter
-```
-
-**Benefits**:
-- Easy mode switching at runtime via `set_video_adapter()`
-- Pluggable rendering backends
-- Clean separation of state and rendering
-- Future GPU acceleration support
-
-**API Examples**:
-```rust
-use emu_pc::{PcSystem, SoftwareCgaAdapter, SoftwareEgaAdapter, SoftwareVgaAdapter};
-
-let mut sys = PcSystem::new();
-
-// Switch video adapters at runtime
-sys.set_video_adapter(Box::new(SoftwareEgaAdapter::new()));
-assert_eq!(sys.video_adapter_name(), "Software EGA Adapter");
-
-// Check framebuffer dimensions
-let (width, height) = sys.framebuffer_dimensions();
-assert_eq!((width, height), (640, 350)); // EGA resolution
 ```
 
 ### Memory Map
@@ -246,7 +204,6 @@ The PC crate includes comprehensive tests:
 - Unit and integration tests:
   - CPU tests (8086 instruction set, INT 13h, INT 16h keyboard integration)
   - Video adapter tests (CGA, EGA, VGA modes)
-  - **Video adapter switching tests** (runtime adapter changes)
   - Bus tests (memory access)
   - Disk controller tests
   - Keyboard tests (including peek functionality)
@@ -258,14 +215,14 @@ The PC crate includes comprehensive tests:
 ## Usage Example
 
 ```rust
-use emu_pc::{PcSystem, SoftwareVgaAdapter, BootPriority};
+use emu_pc::{PcSystem, VideoAdapterType, BootPriority};
 use emu_core::System;
 
 // Create system with specific CPU model
 let mut pc = PcSystem::with_cpu_model(emu_pc::PcCpuModel::Intel80286);
 
-// Switch to VGA adapter
-pc.set_video_adapter(Box::new(SoftwareVgaAdapter::new()));
+// Put a VGA in it
+pc.set_video_adapter(VideoAdapterType::Vga);
 
 // Load disk image
 let disk_data = std::fs::read("boot.img")?;
@@ -317,24 +274,26 @@ The PC emulator has a specialized GUI workflow designed for systems with multipl
 PC systems use `.hemu` project files to save complete system configurations. This includes:
 - Mounted disk images (BIOS, Floppy A, Floppy B, Hard Drive)
 - CPU model (8086, 80186, 80286, etc.)
-- Memory size (64KB - 16MB)
+- Memory size (64 KB - 256 MB)
 - Video adapter (CGA, EGA, VGA)
 - Boot priority (Floppy First, Hard Drive First, etc.)
 
 **Example `.hemu` file**:
 ```json
 {
-  "version": 1,
+  "version": 2,
   "system": "pc",
   "mounts": {
     "FloppyA": "images/freedos.img",
     "FloppyB": "images/data.img",
     "HardDrive": "images/hdd.img"
   },
-  "boot_priority": "FloppyFirst",
-  "cpu_model": "Intel8086",
-  "memory_kb": 640,
-  "video_mode": "CGA"
+  "machine": {
+    "boot_priority": "FloppyFirst",
+    "cpu_model": "Intel8086",
+    "memory_kb": 640,
+    "video_mode": "CGA"
+  }
 }
 ```
 
@@ -356,8 +315,8 @@ PC systems use `.hemu` project files to save complete system configurations. Thi
 ### Boot Priority
 
 PC systems can boot from different devices. Set boot priority in:
-- **Property Panel**: "PC Configuration" → "Boot Priority" (coming soon)
-- **.hemu file**: `"boot_priority": "FloppyFirst"` (or `"HardDriveFirst"`, `"FloppyOnly"`, `"HardDriveOnly"`)
+- **Property Panel**: **View → Machine** → "Start from"
+- **.hemu file**, in `machine`: `"boot_priority": "FloppyFirst"` (or `"HardDriveFirst"`, `"FloppyOnly"`, `"HardDriveOnly"`)
 
 ### Workflow Examples
 
@@ -402,12 +361,11 @@ See [User Manual](https://hemulator.56k.guru/user/systems/#pc-dos-ibm-pc-xt) for
 - INT 10h (Video BIOS) extensively implemented (teletype, cursor control, scrolling, character I/O and all standard mode sets)
 - INT 21h (DOS API) is partially implemented (character I/O works; file operations are stubs)
 - Frame-based timing (not cycle-accurate)
-- PC speaker audio is an approximation: one square wave per frame at the PIT channel 2 frequency, port 61h bit 1 ignored
 - No parallel ports. Serial ports have no parity/framing error injection
 - Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR, hardware task switching (286/386 TSS, task gates), 32-bit code/stack segments (D/B bit) and 386 paging (TLB, #PF, CR0.WP, INVLPG). Small Linux 0.8.1 (Linux 2.0) boots to a shell. Virtual-8086 mode (IRETD/task switch entry, IOPL-sensitive instructions, interrupts to ring 0 with the V86 segment frame) and the TSS I/O permission bitmap; BIOS services also work when a V86 monitor reflects them (EMM386 4.49 runs DOS 6.22 with EMS and UMBs). INT 10h called from V86 records its VGA port accesses and the display memory accesses that depend on them (clearing memory after a mode set, font loads into plane 2); when the TSS I/O bitmap traps any of those ports, the register changes are undone and a small 8086 runner in the BIOS ROM (`bios_io.rs`, F000:1880) performs them as IN/OUT and memory instructions, reading mode tables and palettes from ROM (F000:D000-DDFF). Windows 3.1's VDDVGA learns the text mode registers this way; without it `WIN /3` stopped with "Video initialization failed". Not yet: limit checks on ordinary memory operands, Pentium VME, LOADALL, an x87 FPU (ESC raises #NM when CR0.EM is set so OSes can emulate it)
 - Hard disk CHS geometry is derived from the image (FAT BPB, partition table, else 63 sectors/16 heads, up to 1024 cylinders). Disks created by hemulator use LBA-assisted translation (63 sectors, 16-255 heads), so they work up to 2 GB; CMOS reports it as drive type 47. INT 19h loads the boot sector from A: then C:
 - 80386 operand/address-size forms (0x66/0x67) and the 386 0F integer instructions are implemented (`emu_core` `cpu_8086/op386.rs`); real-mode offsets wrap at 64K (no unreal mode), debug registers do not raise #DB
-- VGA (adapter type VGA) uses the planar `emu_core::vga` chip; horizontal pel panning, preset row scan and the monochrome underline are not rendered. The CGA and EGA adapter types still use a flat video buffer
+- The monochrome underline of the EGA and VGA is not rendered. INT 10h calls from V86 mode are only replayed as port accesses for the VGA, not the EGA
 
 ## Performance
 
@@ -422,7 +380,6 @@ The 80386 model runs 32-bit software: 32-bit registers, operand/address-size pre
 ## Future Improvements
 
 **Short Term**:
-- Accurate PC speaker (sample OUT2 and port 61h bit 1 over time)
 - Expand INT 21h DOS API (file I/O, etc.)
 - Additional video modes
 

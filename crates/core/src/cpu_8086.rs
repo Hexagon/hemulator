@@ -44,6 +44,16 @@ pub enum CpuModel {
     IntelPentiumMMX,
 }
 
+impl crate::options::OptionValue for CpuModel {
+    fn choices() -> Vec<Self> {
+        Self::ALL.into()
+    }
+
+    fn label(self) -> String {
+        self.name().into()
+    }
+}
+
 impl CpuModel {
     /// Every model, oldest first (for menus and settings)
     pub const ALL: [CpuModel; 13] = [
@@ -92,6 +102,17 @@ impl CpuModel {
         };
         let wanted = key(text);
         Self::ALL.into_iter().find(|m| key(m.id()) == wanted)
+    }
+
+    /// Address lines of the processor, which decide how much memory it reaches
+    pub fn address_lines(&self) -> u32 {
+        if self.supports_80386_instructions() {
+            32
+        } else if self.supports_80286_instructions() {
+            24
+        } else {
+            20
+        }
     }
 
     /// Returns true if this CPU model supports 80186+ instructions

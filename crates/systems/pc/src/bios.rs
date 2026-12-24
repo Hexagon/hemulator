@@ -176,6 +176,27 @@ mod boot_priority {
         /// Boot from hard drive only
         HardDriveOnly,
     }
+
+    impl emu_core::options::OptionValue for BootPriority {
+        fn choices() -> Vec<Self> {
+            vec![
+                Self::FloppyFirst,
+                Self::HardDriveFirst,
+                Self::FloppyOnly,
+                Self::HardDriveOnly,
+            ]
+        }
+
+        fn label(self) -> String {
+            match self {
+                Self::FloppyFirst => "Floppy, then hard disk",
+                Self::HardDriveFirst => "Hard disk, then floppy",
+                Self::FloppyOnly => "Floppy only",
+                Self::HardDriveOnly => "Hard disk only",
+            }
+            .into()
+        }
+    }
 }
 
 /// Generate a minimal BIOS ROM with interrupt handlers
@@ -401,6 +422,10 @@ pub fn generate_minimal_bios(cpu_model: CpuModel) -> Vec<u8> {
     bios
 }
 
+/// Characters 00h-7Fh of the graphics modes, where every PC BIOS has them. Programs
+/// read them there.
+const GRAPHICS_FONT_OFFSET: usize = 0xFA6E;
+
 /// Character generator tables in ROM (INT 10h AH=11h AL=30h returns
 /// pointers to them; INT 43h / INT 1Fh point at the 8x8 font)
 fn write_rom_fonts(bios: &mut [u8]) {
@@ -413,6 +438,10 @@ fn write_rom_fonts(bios: &mut [u8]) {
         bios[o14..o14 + 14].copy_from_slice(crate::font::get_font_8x14(c));
         let o8 = FONT_8X8_OFFSET as usize + i * 8;
         bios[o8..o8 + 8].copy_from_slice(crate::font::get_font_8x8(c));
+        if c < 0x80 {
+            let graphics = GRAPHICS_FONT_OFFSET + i * 8;
+            bios[graphics..graphics + 8].copy_from_slice(crate::font::get_font_8x8(c));
+        }
     }
 }
 
@@ -606,7 +635,7 @@ pub fn write_post_screen_to_vram(
     write_line(
         24,
         2,
-        "No bootable disk found. Insert disk and reset.",
+        "No bootable disk found. The PC starts when you mount one.",
         header_attr,
     );
 }
@@ -654,6 +683,7 @@ pub fn update_post_screen_mounts(
     floppy_b: bool,
     hard_drive: bool,
     cdrom: bool,
+    bootable: bool,
     boot_priority: BootPriority,
 ) {
     let text_offset = 0x18000;
@@ -712,7 +742,7 @@ pub fn update_post_screen_mounts(
 
     // Update bottom message based on disk availability
     let header_attr = 0x1F;
-    if floppy_a || floppy_b || hard_drive || cdrom {
+    if bootable {
         write_line(
             24,
             2,
@@ -723,7 +753,7 @@ pub fn update_post_screen_mounts(
         write_line(
             24,
             2,
-            "No bootable disk found. Insert disk and reset.",
+            "No bootable disk found. The PC starts when you mount one.",
             header_attr,
         );
     }

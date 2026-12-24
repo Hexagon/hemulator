@@ -179,46 +179,85 @@ fn crc_lookup(crc: u32) -> Option<MapperType> {
     None
 }
 
-/// Heuristic: Codemasters ROMs have a 16-bit checksum at $7FE6 that, when
-/// added to the sum of all other bytes (mod 0x10000), equals 0x10000.
-/// Additionally they do NOT carry a "TMR SEGA" header.
+/// Whether a ROM has the header of Codemasters. It holds a checksum at $7FE6 and
+/// the same number negated at $7FE8. These cartridges can have the header of Sega
+/// too, since the BIOS of export consoles asks for it.
 fn is_codemasters(rom: &[u8]) -> bool {
-    if rom.len() < 0x8000 {
+    let Some(&[a, b, c, d]) = rom.get(0x7FE6..0x7FEA) else {
         return false;
-    }
+    };
+    let checksum = u16::from_le_bytes([a, b]);
+    checksum != 0 && checksum.wrapping_neg() == u16::from_le_bytes([c, d])
+}
 
-    // Must NOT have a standard Sega header
-    let sega_header_offsets: &[usize] = &[0x7FF0, 0x3FF0, 0x1FF0];
-    for &off in sega_header_offsets {
-        if rom.len() > off + 8 && &rom[off..off + 8] == b"TMR SEGA" {
-            return false;
-        }
+/// The ROM without the 512 bytes that some copiers put in front of it
+fn without_copier_header(mut rom: Vec<u8>) -> Vec<u8> {
+    if rom.len() % 0x4000 == 512 {
+        rom.drain(..512);
     }
-
-    // Codemasters checksum at $7FE6-$7FE7 (little-endian)
-    let stored = u16::from_le_bytes([rom[0x7FE6], rom[0x7FE7]]);
-    if stored == 0 {
-        return false;
-    }
-
-    let mut sum: u16 = 0;
-    for (i, &b) in rom.iter().enumerate() {
-        if i != 0x7FE6 && i != 0x7FE7 {
-            sum = sum.wrapping_add(b as u16);
-        }
-    }
-
-    // The stored checksum should be 0x10000 − sum (mod 0x10000)
-    // i.e. sum + stored ≡ 0 (mod 0x10000)
-    sum.wrapping_add(stored) == 0
+    rom
 }
 
 // ---------------------------------------------------------------------------
 // SMS Memory bus
 // ---------------------------------------------------------------------------
 
+/// What the BIOS leaves in port $3E when it starts a cartridge
+const MEMORY_CONTROL_AFTER_BIOS: u8 = 0xAB;
+
 /// RAM on a cartridge with the Sega mapper
 const CART_RAM_SIZE: usize = 0x8000;
+
+/// Registers of the connector of the Game Gear for a cable to another one
+/// (ports $01-$05). Nothing is connected.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct LinkPort {
+    /// Levels of the seven pins that are outputs
+    data: u8,
+    /// Bits 0-6: pins that are inputs. Bit 7 set: pin 6 causes no NMI.
+    direction: u8,
+    /// Last byte sent over the serial line
+    sent: u8,
+    /// Speed (bits 6-7), and whether receiving (5), sending (4) and the interrupt
+    /// for received bytes (3) are on
+    serial_mode: u8,
+}
+
+impl Default for LinkPort {
+    fn default() -> Self {
+        Self {
+            data: 0x7F,
+            direction: 0xFF,
+            sent: 0,
+            serial_mode: 0,
+        }
+    }
+}
+
+impl LinkPort {
+    fn read(&self, port: u8) -> u8 {
+        match port {
+            // Inputs are pulled up
+            1 => self.data & (0x80 | !self.direction) | self.direction & 0x7F,
+            2 => self.direction,
+            3 => self.sent,
+            4 => 0xFF,
+            // Bits 0-2, about bytes on their way, are clear: what is sent goes
+            // nowhere, and nothing comes
+            _ => self.serial_mode,
+        }
+    }
+
+    fn write(&mut self, port: u8, value: u8) {
+        match port {
+            1 => self.data = value,
+            2 => self.direction = value,
+            3 => self.sent = value,
+            5 => self.serial_mode = value & 0xF8,
+            _ => {}
+        }
+    }
+}
 
 /// SMS Memory bus
 ///
@@ -307,16 +346,17 @@ pub struct SmsMemory {
     janggun_control: u8,
 
     // --------------- Controller / memory control ----------------------------
-    /// Controller state
+    /// Buttons of each controller, 0 = pressed: up, down, left, right, 1, 2
     controller_1: u8,
     controller_2: u8,
 
-    /// Memory control register (port $3E)
+    /// Memory control register (port $3E). A set bit turns off: 2 = the
+    /// controller ports, 3 = BIOS, 4 = RAM, 5 = card, 6 = cartridge, 7 = expansion
     memory_control: u8,
 
-    /// I/O port control register (port $3F) — controls TH/TR pin direction and output.
-    /// Bits: TH_B_dir(7) TR_B_dir(6) TH_A_dir(5) TR_A_dir(4) TH_B_out(3) TR_B_out(2) TH_A_out(1) TR_A_out(0)
-    /// Direction: 0 = input (reads from controller), 1 = output (drives from this register).
+    /// I/O port control register (port $3F): direction and level of the TR and TH
+    /// pins of the controller ports. Bits 0-3 are the directions of A TR, A TH,
+    /// B TR and B TH (1 = input), bits 4-7 the levels of those that are outputs.
     io_control: u8,
 
     /// True if this bus is for a Game Gear system
@@ -324,6 +364,9 @@ pub struct SmsMemory {
 
     /// Game Gear Start button state (active low: bit 7 = 0 when pressed)
     gg_start_button: u8,
+
+    #[serde(default)]
+    link_port: LinkPort,
 
     /// Current cycle position within the scanline (set by system, used for H-counter latching)
     cycle_in_scanline: u32,
@@ -376,9 +419,10 @@ impl SmsMemory {
             janggun_control: 0,
             controller_1: 0xFF,
             controller_2: 0xFF,
-            memory_control: 0x08, // Bit 3 set → BIOS disabled by default
-            io_control: 0xFF,     // All pins input, all outputs high
+            memory_control: MEMORY_CONTROL_AFTER_BIOS,
+            io_control: 0xFF, // All pins input, all outputs high
             is_game_gear: false,
+            link_port: LinkPort::default(),
             gg_start_button: 0x80, // Not pressed (active low)
             cycle_in_scanline: 0,
         }
@@ -434,42 +478,21 @@ impl SmsMemory {
         if !self.bios.is_empty() {
             self.memory_control &= !0x08; // Enable BIOS
         } else {
-            self.memory_control |= 0x08;
+            self.memory_control = MEMORY_CONTROL_AFTER_BIOS;
         }
     }
 
     /// Load cartridge ROM (preserves BIOS).
     pub fn load_rom(&mut self, rom: Vec<u8>) {
+        let rom = without_copier_header(rom);
         let mt = detect_mapper(&rom);
         self.num_banks = rom.len().div_ceil(0x4000).max(1);
         self.num_8k_banks = rom.len().div_ceil(0x2000).max(1);
         self.rom = rom;
         self.mapper_type = mt;
 
-        // Reset all mapper state
-        match mt {
-            MapperType::Codemasters => {
-                self.sega_banks = [0, 1, 2];
-                self.codemasters_banks = [0, 1, 0];
-            }
-            MapperType::Nemesis => {
-                let last = self.num_banks.saturating_sub(1);
-                self.sega_banks = [last, 1, 2];
-                self.nemesis_activated = false;
-                self.codemasters_banks = [0, 1, 0];
-            }
-            _ => {
-                self.sega_banks = [0, 1, 2];
-                self.codemasters_banks = [0, 1, 0];
-            }
-        }
-        self.korean_8k_banks = [0, 1, 2, 3];
-        self.msx_banks = [0, 1, 2, 3];
-        self.janggun_banks = [0, 1, 2, 3, 4, 5];
-        self.janggun_control = 0;
         self.cart_ram.clear();
-        self.cart_ram_enabled = false;
-        self.cart_ram_bank = 0;
+        self.power_on();
 
         log(LogCategory::Bus, LogLevel::Info, || {
             format!(
@@ -478,6 +501,35 @@ impl SmsMemory {
                 mt.name()
             )
         });
+    }
+
+    /// The state after the power is switched on. The RAM of the cartridge keeps its
+    /// contents, since there may be a battery.
+    pub fn power_on(&mut self) {
+        let first_bank = match self.mapper_type {
+            MapperType::Nemesis => self.num_banks - 1,
+            _ => 0,
+        };
+        self.sega_banks = [first_bank, 1, 2];
+        self.nemesis_activated = false;
+        self.codemasters_banks = [0, 1, 0];
+        self.korean_8k_banks = [0, 1, 2, 3];
+        self.msx_banks = [0, 1, 2, 3];
+        self.janggun_banks = [0, 1, 2, 3, 4, 5];
+        self.janggun_control = 0;
+        self.cart_ram_enabled = false;
+        self.cart_ram_bank = 0;
+        self.ram.fill(0);
+        self.io_control = 0xFF;
+        self.link_port = LinkPort::default();
+        self.cycle_in_scanline = 0;
+        self.memory_control = MEMORY_CONTROL_AFTER_BIOS;
+        if !self.bios.is_empty() {
+            self.memory_control &= !0x08; // The BIOS runs first
+        } else if !self.is_game_gear {
+            // Programs that write to port $3E take the value from here
+            self.ram[0] = MEMORY_CONTROL_AFTER_BIOS;
+        }
     }
 
     /// Check if BIOS is currently enabled.
@@ -500,22 +552,30 @@ impl SmsMemory {
         self.cycle_in_scanline = cycle;
     }
 
+    /// Level that port $3F puts on a pin, or `None` if the pin is an input.
+    /// Pins: 0 = A TR, 1 = A TH, 2 = B TR, 3 = B TH.
+    fn driven_level(io_control: u8, pin: u8) -> Option<bool> {
+        (io_control & (1 << pin) == 0).then_some(io_control & (0x10 << pin) != 0)
+    }
+
+    /// `value` with a bit replaced by the level of a pin that is an output.
+    ///
+    /// Consoles sold outside of Japan let the CPU read these levels back, which
+    /// is how games find out where they run.
+    fn with_pin(&self, value: u8, bit: u8, pin: u8) -> u8 {
+        match Self::driven_level(self.io_control, pin) {
+            Some(high) => value & !(1 << bit) | (high as u8) << bit,
+            None => value,
+        }
+    }
+
     /// Compute effective TH pin levels from an io_control value.
     /// Returns (th_a_high, th_b_high).
     fn th_levels(io_control: u8) -> (bool, bool) {
-        // TH_A: direction = bit 5, output = bit 1
-        let th_a = if (io_control & 0x20) != 0 {
-            (io_control & 0x02) != 0
-        } else {
-            true // input mode → reads high
-        };
-        // TH_B: direction = bit 7, output = bit 3
-        let th_b = if (io_control & 0x80) != 0 {
-            (io_control & 0x08) != 0
-        } else {
-            true // input mode → reads high
-        };
-        (th_a, th_b)
+        (
+            Self::driven_level(io_control, 1).unwrap_or(true),
+            Self::driven_level(io_control, 3).unwrap_or(true),
+        )
     }
 
     /// Set the Game Gear Start button state (bit 7: 0 = pressed, 0x80 = not pressed).
@@ -960,6 +1020,10 @@ impl SmsMemory {
         if self.is_bios_enabled() && (addr as usize) < self.bios.len() {
             return self.bios[addr as usize];
         }
+        // Without the cartridge, nothing answers
+        if self.memory_control & 0x40 != 0 && addr < 0xC000 {
+            return 0xFF;
+        }
 
         match self.mapper_type {
             MapperType::None => self.read_none(addr),
@@ -1005,11 +1069,10 @@ impl MemoryZ80 for SmsMemory {
                 // Bit 7: Start button (0 = pressed, 1 = not pressed)
                 // Bit 6: Njap (0 = Japanese, 1 = overseas/export)
                 // Bit 5: NNTS (0 = NTSC, 1 = PAL) – always NTSC for GG
-                // Bits 4-0: unused, normally 0x1F
-                0x7F | self.gg_start_button
+                // Bits 4-0: unused
+                0x40 | self.gg_start_button
             }
-            // Game Gear specific: port 0x06 = stereo control (read returns last written)
-            0x06 if self.is_game_gear => 0xFF,
+            0x01..=0x05 if self.is_game_gear => self.link_port.read(port),
             // 0x40-0x7F: V-counter (even ports) / H-counter (odd ports)
             p if (0x40..=0x7F).contains(&p) => {
                 if p & 0x01 == 0 {
@@ -1029,46 +1092,21 @@ impl MemoryZ80 for SmsMemory {
                 }
             }
             // 0xC0-0xFF: Controller ports
-            p if (0xC0..=0xFF).contains(&p) => {
+            p if (0xC0..=0xFF).contains(&p) && self.memory_control & 0x04 == 0 => {
                 if p & 0x01 == 0 {
                     // Port $DC: P1 buttons + P2 Up/Down
-                    self.controller_1
+                    let value = (self.controller_1 & 0x3F) | (self.controller_2 << 6);
+                    self.with_pin(value, 5, 0)
                 } else {
                     // Port $DD: P2 Left/Right/TL/TR + Reset + TH pins
                     // Bits 0-3: P2 Left, Right, Button1, Button2
                     // Bit 4: RESET button (active low, always 1 = not pressed)
                     // Bit 5: unused (always 1)
-                    // Bit 6: TH pin A (depends on io_control direction/output)
-                    // Bit 7: TH pin B (depends on io_control direction/output)
-                    let mut val = self.controller_2 | 0x30; // Bits 4,5 always high
-
-                    // TH pin A (bit 6): if direction bit 5 of io_control is set (output),
-                    // use the output value from bit 1; otherwise input = high (1).
-                    if (self.io_control & 0x20) != 0 {
-                        // TH_A is output — use bit 1 of io_control
-                        if (self.io_control & 0x02) != 0 {
-                            val |= 0x40;
-                        } else {
-                            val &= !0x40;
-                        }
-                    } else {
-                        val |= 0x40; // Input mode: TH reads high
-                    }
-
-                    // TH pin B (bit 7): if direction bit 7 of io_control is set (output),
-                    // use the output value from bit 3; otherwise input = high (1).
-                    if (self.io_control & 0x80) != 0 {
-                        // TH_B is output — use bit 3 of io_control
-                        if (self.io_control & 0x08) != 0 {
-                            val |= 0x80;
-                        } else {
-                            val &= !0x80;
-                        }
-                    } else {
-                        val |= 0x80; // Input mode: TH reads high
-                    }
-
-                    val
+                    // Bits 6-7: TH of port A and B, high unless something pulls them down
+                    let value = ((self.controller_2 >> 2) & 0x0F) | 0xF0;
+                    let value = self.with_pin(value, 3, 2);
+                    let value = self.with_pin(value, 6, 1);
+                    self.with_pin(value, 7, 3)
                 }
             }
             _ => 0xFF,
@@ -1083,6 +1121,10 @@ impl MemoryZ80 for SmsMemory {
 
     fn io_write(&mut self, port: u8, val: u8) {
         match port {
+            0x01..=0x05 if self.is_game_gear => self.link_port.write(port, val),
+            0x06 if self.is_game_gear => self.psg.borrow_mut().set_stereo(val),
+            // The start button cannot be written
+            0x00 if self.is_game_gear => {}
             // 0x00-0x3F: Memory/IO control registers
             // SMS uses partial address decoding: even ports in this range → memory control,
             // odd ports → I/O port control.  Games typically use $3E/$3F explicitly.
@@ -1500,5 +1542,62 @@ mod tests {
 
         // Now 0x0400 must return cartridge data.
         assert_eq!(mem.read(0x0400), 0xDD);
+    }
+
+    #[test]
+    fn region_check_finds_an_export_console() {
+        let mut mem = make_mem(vec![0; 0x8000]);
+        for (written, levels) in [(0xFF, 0xC0), (0xF5, 0xC0), (0x55, 0x00), (0x75, 0x40)] {
+            mem.io_write(0x3F, written);
+            assert_eq!(mem.io_read(0xDD) & 0xC0, levels, "{written:02X}");
+        }
+        // TR as outputs
+        mem.io_write(0x3F, 0xAA);
+        assert_eq!((mem.io_read(0xDC), mem.io_read(0xDD) & 0x0F), (0xDF, 0x07));
+    }
+
+    #[test]
+    fn a_falling_th_latches_the_h_counter() {
+        let mut mem = make_mem(vec![0; 0x8000]);
+        mem.set_cycle_in_scanline(100);
+        mem.io_write(0x3F, 0xF5); // Outputs, high
+        assert_eq!(mem.io_read(0x7F), 0);
+        mem.io_write(0x3F, 0x55);
+        assert_ne!(mem.io_read(0x7F), 0);
+    }
+
+    #[test]
+    fn port_3e_turns_the_cartridge_off() {
+        let mut mem = make_mem(vec![0x12; 0x8000]);
+        mem.write(0xC000, 0x34);
+        mem.io_write(0x3E, 0xEB);
+        assert_eq!((mem.read(0x4000), mem.read(0xC000)), (0xFF, 0x34));
+        mem.io_write(0x3E, 0xAB);
+        assert_eq!(mem.read(0x4000), 0x12);
+        // Controller ports
+        mem.io_write(0x3E, 0xAF);
+        mem.set_controller_1(0);
+        assert_eq!(mem.io_read(0xDC), 0xFF);
+    }
+
+    #[test]
+    fn codemasters_header() {
+        let mut rom = vec![0; 0x10000];
+        rom[0x7FF0..0x7FF8].copy_from_slice(b"TMR SEGA");
+        assert_eq!(detect_mapper(&rom), MapperType::Sega);
+        rom[0x7FE6..0x7FEA].copy_from_slice(&[0x34, 0x12, 0xCC, 0xED]);
+        assert_eq!(detect_mapper(&rom), MapperType::Codemasters);
+        rom[0x7FE8] = 0xCD;
+        assert_eq!(detect_mapper(&rom), MapperType::Sega);
+        assert_eq!(detect_mapper(&rom[..0x7FE8]), MapperType::None);
+    }
+
+    #[test]
+    fn copier_header_is_skipped() {
+        let mut rom = vec![0xEE; 512];
+        rom.resize(512 + 0x8000, 0x11);
+        let mut mem = make_mem(Vec::new());
+        mem.load_rom(rom);
+        assert_eq!((mem.num_banks, mem.read(0)), (2, 0x11));
     }
 }

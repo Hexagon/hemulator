@@ -13,7 +13,7 @@
 
 use crate::bios_io::IoOp;
 use crate::font;
-use emu_core::vga::Vga;
+use emu_core::vga::{Model, Vga};
 
 /// ROM segment holding the tables below
 pub const ROM_SEGMENT: u16 = 0xF000;
@@ -231,6 +231,96 @@ fn table(mode: u8) -> Option<ModeTable> {
     })
 }
 
+/// The modes of the EGA with an Enhanced Color Display
+fn ega_table(mode: u8) -> Option<ModeTable> {
+    // As on the VGA except for the timing, which is all in the first registers
+    let vga = table(mode)?;
+    let (misc, seq, crtc) = match mode {
+        0x00 | 0x01 => (
+            0xA7,
+            [0x03, 0x0B, 0x03, 0x00, 0x03],
+            [
+                0x2D, 0x27, 0x2B, 0x2D, 0x28, 0x6D, 0x6C, 0x1F, 0x00, 0x0D, 0x0B, 0x0C, 0x00, 0x00,
+                0x00, 0x00, 0x5E, 0x2B, 0x5D, 0x14, 0x0F, 0x5E, 0x0A, 0xA3, 0xFF,
+            ],
+        ),
+        0x02 | 0x03 => (
+            0xA7,
+            [0x03, 0x01, 0x03, 0x00, 0x03],
+            [
+                0x5B, 0x4F, 0x53, 0x37, 0x51, 0x5B, 0x6C, 0x1F, 0x00, 0x0D, 0x0B, 0x0C, 0x00, 0x00,
+                0x00, 0x00, 0x5E, 0x2B, 0x5D, 0x28, 0x0F, 0x5E, 0x0A, 0xA3, 0xFF,
+            ],
+        ),
+        0x04 | 0x05 => (
+            0x23,
+            [0x03, 0x0B, 0x03, 0x00, 0x02],
+            [
+                0x37, 0x27, 0x2D, 0x37, 0x30, 0x14, 0x04, 0x11, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0xE1, 0x24, 0xC7, 0x14, 0x00, 0xE0, 0xF0, 0xA2, 0xFF,
+            ],
+        ),
+        0x06 => (
+            0x23,
+            [0x03, 0x01, 0x01, 0x00, 0x06],
+            [
+                0x70, 0x4F, 0x59, 0x2D, 0x5E, 0x06, 0x04, 0x11, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0xE0, 0x23, 0xC7, 0x28, 0x00, 0xDF, 0xEF, 0xC2, 0xFF,
+            ],
+        ),
+        0x0D => (
+            0x23,
+            [0x03, 0x0B, 0x0F, 0x00, 0x06],
+            [
+                0x37, 0x27, 0x2D, 0x37, 0x30, 0x14, 0x04, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0xE1, 0x24, 0xC7, 0x14, 0x00, 0xE0, 0xF0, 0xE3, 0xFF,
+            ],
+        ),
+        0x0E => (
+            0x23,
+            [0x03, 0x01, 0x0F, 0x00, 0x06],
+            [
+                0x70, 0x4F, 0x59, 0x2D, 0x5E, 0x06, 0x04, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0xE0, 0x23, 0xC7, 0x28, 0x00, 0xDF, 0xEF, 0xE3, 0xFF,
+            ],
+        ),
+        0x10 => (
+            0xA7,
+            [0x03, 0x01, 0x0F, 0x00, 0x06],
+            [
+                0x5B, 0x4F, 0x53, 0x37, 0x52, 0x00, 0x6C, 0x1F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x5E, 0x2B, 0x5D, 0x28, 0x0F, 0x5F, 0x0A, 0xE3, 0xFF,
+            ],
+        ),
+        // The others need a monochrome monitor or a VGA
+        _ => return None,
+    };
+    Some(ModeTable {
+        misc,
+        seq,
+        crtc,
+        ..vga
+    })
+}
+
+/// Information about BIOS mode `mode` on the adapter, if its BIOS supports it
+pub fn mode_info_for(model: Model, mode: u8) -> Option<ModeInfo> {
+    let info = mode_info(mode)?;
+    if model == Model::Vga {
+        return Some(info);
+    }
+    ega_table(mode)?;
+    if info.text {
+        return Some(ModeInfo {
+            char_height: 14,
+            width: info.cols as u16 * 8,
+            height: 350,
+            ..info
+        });
+    }
+    Some(info)
+}
+
 /// Information about BIOS mode `mode`, if the VGA BIOS supports it
 pub fn mode_info(mode: u8) -> Option<ModeInfo> {
     let m = |text, cols, rows, ch, width, height, bpp, segment, page_size| ModeInfo {
@@ -352,7 +442,7 @@ pub fn load_font(vga: &mut Vga, height: u8, map: u8) {
     }
 }
 
-/// Program the VGA for BIOS mode `mode`. When `clear` is set the display
+/// Program the adapter for BIOS mode `mode`. When `clear` is set the display
 /// memory is cleared (spaces with attribute 07h in text modes).
 /// Returns `None` for modes the VGA BIOS does not support.
 pub fn set_mode(vga: &mut Vga, mode: u8, clear: bool) -> Option<ModeInfo> {
@@ -375,8 +465,11 @@ pub fn set_mode(vga: &mut Vga, mode: u8, clear: bool) -> Option<ModeInfo> {
 /// Program the registers and DAC for BIOS mode `mode`, leaving display
 /// memory alone (see [`mode_memory_ops`] for the memory part)
 pub fn set_mode_registers(vga: &mut Vga, mode: u8) -> Option<ModeInfo> {
-    let info = mode_info(mode)?;
-    let t = table(mode)?;
+    let info = mode_info_for(vga.model(), mode)?;
+    let t = match vga.model() {
+        Model::Vga => table(mode)?,
+        Model::Ega => ega_table(mode)?,
+    };
     vga.load_registers(t.misc, &t.seq, &t.crtc, &t.attr, &t.gc);
     if mode == 0x13 {
         load_default_256_dac(vga);

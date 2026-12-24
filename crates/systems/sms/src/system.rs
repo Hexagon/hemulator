@@ -63,6 +63,10 @@ pub struct SmsSystem {
     bios_loaded: bool,
     /// Whether this is a Game Gear system
     is_game_gear: bool,
+    /// The PAUSE button is down
+    pause_pressed: bool,
+    /// The PAUSE button went down and the CPU has not seen it
+    nmi_pending: bool,
 
     // Debugging
     /// Instruction tracer for debugging
@@ -99,6 +103,8 @@ impl SmsSystem {
             bios_loaded: false,
             save_file: SaveFile::default(),
             is_game_gear: false,
+            pause_pressed: false,
+            nmi_pending: false,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
         }
@@ -107,7 +113,7 @@ impl SmsSystem {
     /// Create a new Game Gear system
     pub fn new_game_gear() -> Self {
         let vdp = Rc::new(RefCell::new(Vdp::new_game_gear()));
-        let psg = Rc::new(RefCell::new(SmsPsg::new()));
+        let psg = Rc::new(RefCell::new(SmsPsg::new_game_gear()));
 
         let rom = vec![0; 0x8000];
         let memory = SmsMemory::new_game_gear(rom, Rc::clone(&vdp), Rc::clone(&psg));
@@ -124,6 +130,8 @@ impl SmsSystem {
             bios_loaded: false,
             save_file: SaveFile::default(),
             is_game_gear: true,
+            pause_pressed: false,
+            nmi_pending: false,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
         }
@@ -144,16 +152,9 @@ impl SmsSystem {
             )
         });
 
-        // Game Gear is always NTSC; SMS detects from ROM header
-        if !self.is_game_gear {
-            self.timing_mode = Self::detect_timing_mode(&rom_data);
-        }
-        log(LogCategory::CPU, LogLevel::Info, || {
-            format!("SMS: Detected timing mode: {:?}", self.timing_mode)
-        });
-
-        // Update PSG timing
-        self.psg.borrow_mut().set_timing(self.timing_mode);
+        // The header has a region code, but it is the same for America and Europe,
+        // so it does not tell the television standard.
+        self.set_timing(emu_core::apu::TimingMode::Ntsc);
 
         // Load ROM into existing memory (preserves BIOS)
         self.cpu.memory.load_rom(rom_data);
@@ -166,76 +167,31 @@ impl SmsSystem {
         self.reset();
     }
 
-    /// Detect timing mode (PAL/NTSC) from ROM header
-    fn detect_timing_mode(rom_data: &[u8]) -> emu_core::apu::TimingMode {
-        // Check for TMR SEGA header at offset 0x7FF0
-        if rom_data.len() >= 0x7FF0 + 16 {
-            let header_region = &rom_data[0x7FF0..0x7FF0 + 16];
-
-            // Check for "TMR SEGA" signature
-            if &header_region[0..8] == b"TMR SEGA" {
-                // Byte 0x0F (offset 15) contains region code
-                let region = header_region[15];
-
-                // Region code interpretation (upper nibble only):
-                // We look at the upper nibble (region >> 4):
-                //   0x3, 0x5 -> Japan regions (NTSC)
-                //   0x4, 0x6, 0x7 -> Export regions (assumed PAL)
-                //
-                // Note: Export regions could be either PAL (Europe) or NTSC (USA/Brazil).
-                // Without additional metadata, we assume PAL for export regions as a heuristic.
-                // This may cause incorrect timing for USA-region games. Consider manual override
-                // via set_timing() if games run at incorrect speeds.
-
-                match region >> 4 {
-                    0x3 | 0x5 => {
-                        // Japan region - always NTSC
-                        log(LogCategory::CPU, LogLevel::Info, || {
-                            format!(
-                                "SMS: Japan region detected (region byte: 0x{:02X}), using NTSC",
-                                region
-                            )
-                        });
-                        return emu_core::apu::TimingMode::Ntsc;
-                    }
-                    0x4 | 0x6 | 0x7 => {
-                        // Export region - could be PAL or NTSC
-                        // Without additional metadata, assume PAL for European export
-                        log(LogCategory::CPU, LogLevel::Info, || {
-                            format!(
-                                "SMS: Export region detected (region byte: 0x{:02X}), assuming PAL",
-                                region
-                            )
-                        });
-                        return emu_core::apu::TimingMode::Pal;
-                    }
-                    _ => {
-                        log(LogCategory::CPU, LogLevel::Warn, || {
-                            format!(
-                                "SMS: Unknown region code 0x{:02X}, defaulting to NTSC",
-                                region
-                            )
-                        });
-                    }
-                }
-            }
+    /// Insert a cartridge for European (PAL) consoles
+    pub fn mount_european_cartridge(&mut self, data: &[u8]) -> Result<(), SmsError> {
+        self.mount("cartridge", data)?;
+        if !self.is_game_gear {
+            self.set_timing(emu_core::apu::TimingMode::Pal);
         }
-
-        // Default to NTSC if no valid header found
-        log(LogCategory::CPU, LogLevel::Info, || {
-            "SMS: No valid TMR SEGA header found, defaulting to NTSC".to_string()
-        });
-        emu_core::apu::TimingMode::Ntsc
+        Ok(())
     }
 
-    /// Set controller 1 state
+    /// Set the buttons of controller 1, 0 = pressed: up, down, left, right, 1, 2
+    /// from bit 0 up
     pub fn set_controller_1(&mut self, state: u8) {
         self.cpu.memory.set_controller_1(state);
     }
 
-    /// Set controller 2 state
+    /// Set the buttons of controller 2, in the same order
     pub fn set_controller_2(&mut self, state: u8) {
         self.cpu.memory.set_controller_2(state);
+    }
+
+    /// Set the PAUSE button of the Master System, which causes a NMI when it goes
+    /// down. The Game Gear has none.
+    pub fn set_pause_button(&mut self, pressed: bool) {
+        self.nmi_pending |= pressed && !self.pause_pressed && !self.is_game_gear;
+        self.pause_pressed = pressed;
     }
 
     /// Set Game Gear Start button state
@@ -250,22 +206,38 @@ impl Default for SmsSystem {
     }
 }
 
+/// CPU cycles per line, on NTSC and PAL
+const CYCLES_PER_LINE: u64 = 228;
+
+impl SmsSystem {
+    /// Clock of the CPU
+    fn cpu_hz(&self) -> f64 {
+        crate::psg::cpu_hz(self.timing_mode)
+    }
+
+    /// Lines per frame
+    fn lines(&self) -> u64 {
+        match self.timing_mode {
+            emu_core::apu::TimingMode::Pal => 313,
+            _ => 262,
+        }
+    }
+}
+
 impl System for SmsSystem {
     type Error = SmsError;
 
-    fn pixel_aspect(&self, _frame: &Frame) -> f64 {
-        use emu_core::apu::TimingMode;
+    fn frame_rate_hz(&self) -> f64 {
+        self.cpu_hz() / (CYCLES_PER_LINE * self.lines()) as f64
+    }
 
+    fn pixel_aspect(&self, _frame: &Frame) -> f64 {
         if self.is_game_gear {
             // 160x144 pixels on a 4:3 LCD
             return emu_core::pixel_aspect::monitor(160, 144);
         }
         // The CPU runs at two thirds of the speed of the pixels
-        let pixel_hz = match self.timing_mode {
-            TimingMode::Pal => 3_546_894.0 * 1.5,
-            _ => 3_579_545.0 * 1.5,
-        };
-        emu_core::pixel_aspect::television(pixel_hz, self.timing_mode)
+        emu_core::pixel_aspect::television(self.cpu_hz() * 1.5, self.timing_mode)
     }
 
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
@@ -283,6 +255,7 @@ impl System for SmsSystem {
             "SMS: System reset".to_string()
         });
         self.cpu.reset();
+        self.cpu.memory.power_on();
         {
             let mut vdp = self.vdp.borrow_mut();
             vdp.set_pal(matches!(self.timing_mode, emu_core::apu::TimingMode::Pal));
@@ -290,6 +263,7 @@ impl System for SmsSystem {
         }
         self.psg.borrow_mut().reset();
         self.cycles = 0;
+        self.nmi_pending = false;
         self.total_cycles = 0;
 
         log(LogCategory::CPU, LogLevel::Debug, || {
@@ -301,19 +275,7 @@ impl System for SmsSystem {
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
-        // Calculate target cycles and scanlines based on timing mode
-        let (target_cycles, total_scanlines) = match self.timing_mode {
-            emu_core::apu::TimingMode::Ntsc | emu_core::apu::TimingMode::Gba => {
-                // NTSC: 3.579545 MHz / 60 Hz = 59659 cycles/frame
-                // 262 scanlines total
-                (59659_u64, 262_u64)
-            }
-            emu_core::apu::TimingMode::Pal => {
-                // PAL: 3.546894 MHz / 50 Hz = 70938 cycles/frame
-                // 313 scanlines total
-                (70938_u64, 313_u64)
-            }
-        };
+        let target_cycles = CYCLES_PER_LINE * self.lines();
 
         while self.cycles < target_cycles {
             // Log CPU state on first few cycles (using cycles count directly)
@@ -328,6 +290,13 @@ impl System for SmsSystem {
                         ((self.cpu.h as u16) << 8) | self.cpu.l as u16
                     )
                 });
+            }
+
+            if std::mem::take(&mut self.nmi_pending) {
+                let nmi_cycles = self.cpu.nmi();
+                self.cycles += nmi_cycles as u64;
+                self.total_cycles += nmi_cycles as u64;
+                self.psg.borrow_mut().run(nmi_cycles);
             }
 
             // Execute one CPU instruction
@@ -345,15 +314,11 @@ impl System for SmsSystem {
                 }
             }
 
-            // Update VDP scanline based on cycles
-            // Calculate dynamically to avoid cumulative timing drift
-            let current_scanline =
-                (self.cycles * total_scanlines / target_cycles) % total_scanlines;
-            self.vdp.borrow_mut().set_scanline(current_scanline as u16);
+            let scanline = (self.cycles / CYCLES_PER_LINE) % self.lines();
+            self.vdp.borrow_mut().set_scanline(scanline as u16);
 
             // Update cycle-in-scanline on the bus so TH transitions can latch H-counter
-            let cycles_per_scanline = target_cycles / total_scanlines;
-            let cycle_in_scanline = (self.cycles % cycles_per_scanline) as u32;
+            let cycle_in_scanline = (self.cycles % CYCLES_PER_LINE) as u32;
             self.cpu.memory.set_cycle_in_scanline(cycle_in_scanline);
 
             // Check if VDP /INT line is active (any enabled interrupt pending).
@@ -418,6 +383,7 @@ impl System for SmsSystem {
         self.cpu.memory.restore(memory);
         *self.vdp.borrow_mut() = vdp;
         self.cycles = cycles;
+        self.nmi_pending = false;
         self.total_cycles = total_cycles;
         self.timing_mode = timing_mode;
         Ok(())
@@ -1039,19 +1005,26 @@ mod tests {
     }
 
     #[test]
-    fn test_frame_cycle_target() {
-        // Verify the target cycles for one frame matches SMS NTSC specs
-        // SMS NTSC: 3.579545 MHz / 60 Hz ≈ 59659 cycles per frame
-        let target_cycles = 59659;
-        let expected = 3_579_545.0 / 60.0;
+    fn frames_have_whole_lines() {
+        use emu_core::apu::TimingMode;
 
-        // Allow 1 cycle tolerance due to rounding
-        assert!(
-            (target_cycles as f64 - expected).abs() < 1.0,
-            "Target cycles {} should be close to expected {}",
-            target_cycles,
-            expected
-        );
+        for (timing, lines, rate) in [
+            (TimingMode::Ntsc, 262, 59.9227),
+            (TimingMode::Pal, 313, 49.7015),
+        ] {
+            let mut system = SmsSystem::new();
+            // Endless loop
+            system
+                .mount("cartridge", &[0x18, 0xFE].repeat(0x4000))
+                .unwrap();
+            system.set_timing(timing);
+            for _ in 0..10 {
+                system.step_frame().unwrap();
+            }
+            let cycles = 10 * 228 * lines;
+            assert!(system.total_cycles.abs_diff(cycles) < 30);
+            assert!((system.frame_rate_hz() - rate).abs() < 0.001);
+        }
     }
 
     #[test]
@@ -1208,7 +1181,7 @@ mod tests {
 
     #[test]
     fn save_state_continues_exactly() {
-        use emu_core::state_check::check_save_state;
+        use emu_core::state_check::{check_reset, check_save_state};
 
         for rom in [
             &include_bytes!("../../../../test_roms/sms/test_enhanced.sms")[..],
@@ -1238,8 +1211,84 @@ mod tests {
                     system.get_audio_samples(735)
                 }
                 check_save_state(&mut machine(25), &mut machine(7), 25, step).unwrap();
+                let new = || {
+                    let mut system = machine(0);
+                    system.reset();
+                    system
+                };
+                check_reset(new, 25, 25, step).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn game_gear_plays_channels_on_the_chosen_side() {
+        let loudness = |stereo: Option<u8>| {
+            let mut system = SmsSystem::new_game_gear();
+            system
+                .mount("cartridge", &[0x18, 0xFE].repeat(0x4000))
+                .unwrap();
+            // A tone on channel 1
+            for data in [0xA4, 0x0A, 0xB0] {
+                system.cpu.memory.io_write(0x7F, data);
+            }
+            if let Some(stereo) = stereo {
+                system.cpu.memory.io_write(0x06, stereo);
+            }
+            system.step_frame().unwrap();
+            let samples = system.get_audio_samples(735);
+            assert_eq!(samples.len(), 2 * 735);
+            [0, 1].map(|side| {
+                let samples = samples.iter().skip(side).step_by(2);
+                samples.map(|sample| sample.unsigned_abs()).max().unwrap() > 1000
+            })
+        };
+        assert_eq!(loudness(None), [true, true]);
+        assert_eq!(loudness(Some(0x20)), [true, false]);
+        assert_eq!(loudness(Some(0x02)), [false, true]);
+        assert_eq!(loudness(Some(0xDD)), [false, false]);
+    }
+
+    #[test]
+    fn game_gear_registers_are_not_those_of_the_master_system() {
+        let mut system = SmsSystem::new_game_gear();
+        let bus = &mut system.cpu.memory;
+        // Start is not pressed; an NTSC console sold outside Japan
+        assert_eq!(bus.io_read(0x00), 0xC0);
+        // Without a cable the inputs are high, and outputs keep their level
+        assert_eq!(bus.io_read(0x01) & 0x7F, 0x7F);
+        bus.io_write(0x02, 0xF0);
+        bus.io_write(0x01, 0x05);
+        assert_eq!(bus.io_read(0x01) & 0x7F, 0x75);
+        // Nothing is on its way over the cable
+        bus.io_write(0x05, 0x3F);
+        bus.io_write(0x03, 0x12);
+        assert_eq!(
+            [0x02, 0x03, 0x04, 0x05].map(|port| bus.io_read(port)),
+            [0xF0, 0x12, 0xFF, 0x38]
+        );
+        // The controller still answers
+        assert_eq!(bus.io_read(0xDC), 0xFF);
+    }
+
+    #[test]
+    fn reset_returns_to_the_first_banks_and_keeps_saved_data() {
+        let mut system = SmsSystem::new();
+        system.mount("cartridge", &vec![0; 8 * 0x4000]).unwrap();
+        let fresh = system.save_state();
+        for (addr, value) in [(0xFFFC, 0x08), (0x8000, 0x5A), (0xFFFF, 5), (0xFFFD, 3)] {
+            system.cpu.memory.write(addr, value);
+        }
+        system.cpu.memory.io_write(0x3E, 0x40);
+        system.cpu.memory.io_write(0x3F, 0x00);
+        system.reset();
+        assert_eq!(system.cpu.memory.cart_ram()[0], 0x5A);
+        system.cpu.memory.cart_ram_mut().fill(0);
+        let mut fresh = fresh["memory"].clone();
+        let mut reset = system.save_state()["memory"].clone();
+        fresh["cart_ram"].take();
+        reset["cart_ram"].take();
+        assert_eq!(reset, fresh);
     }
 
     #[test]
@@ -1279,68 +1328,70 @@ mod tests {
     }
 
     #[test]
-    fn test_pal_timing_detection() {
-        use emu_core::apu::TimingMode;
+    fn the_second_controller_is_split_over_both_ports() {
         let mut system = SmsSystem::new();
+        let mut ports = |buttons: [u8; 2]| {
+            system.set_controller_1(!buttons[0]);
+            system.set_controller_2(!buttons[1]);
+            let memory = &mut system.cpu.memory;
+            (!memory.io_read(0xDC), !memory.io_read(0xDD) & 0x3F)
+        };
+        assert_eq!(ports([0, 0]), (0, 0));
+        assert_eq!(ports([0x3F, 0]), (0x3F, 0));
+        for (button, expected) in [
+            (0, (0x40, 0)), // Up
+            (1, (0x80, 0)), // Down
+            (2, (0, 0x01)), // Left
+            (3, (0, 0x02)), // Right
+            (4, (0, 0x04)), // 1
+            (5, (0, 0x08)), // 2
+        ] {
+            assert_eq!(ports([0, 1 << button]), expected, "button {button}");
+        }
+    }
 
-        // Create a ROM with PAL region header
+    #[test]
+    fn pause_causes_one_nmi_per_press() {
+        use emu_core::cpu_z80::MemoryZ80;
         let mut rom = vec![0; 0x8000];
-
-        // Add TMR SEGA header at 0x7FF0
-        rom[0x7FF0..0x7FF0 + 8].copy_from_slice(b"TMR SEGA");
-        rom[0x7FFF] = 0x40; // Export region (PAL)
-
-        system.load_rom(rom);
-
-        // Should detect as PAL
-        assert_eq!(system.get_timing(), TimingMode::Pal);
+        rom[..4].copy_from_slice(&[0x31, 0xF0, 0xDF, 0x18]); // LD SP,$DFF0; JR to itself
+        rom[4] = 0xFE;
+        rom[0x66..0x6B].copy_from_slice(&[0x21, 0x00, 0xC1, 0x34, 0xC9]); // INC ($C100); RET
+        for (mut system, expected) in [
+            (SmsSystem::new(), [0, 1, 1, 1, 2]),
+            (SmsSystem::new_game_gear(), [0; 5]),
+        ] {
+            system.mount("cartridge", &rom).unwrap();
+            let counts = [false, true, true, false, true].map(|pressed| {
+                system.set_pause_button(pressed);
+                system.step_frame().unwrap();
+                system.cpu.memory.read(0xC100)
+            });
+            assert_eq!(counts, expected);
+        }
     }
 
     #[test]
-    fn test_ntsc_timing_detection() {
+    fn only_european_cartridges_run_at_50_hz() {
         use emu_core::apu::TimingMode;
-        let mut system = SmsSystem::new();
-
-        // Create a ROM with Japan (NTSC) region header
         let mut rom = vec![0; 0x8000];
+        rom[0x7FF0..0x7FF8].copy_from_slice(b"TMR SEGA");
+        for region in [0x3C, 0x4C] {
+            rom[0x7FFF] = region;
+            let mut system = SmsSystem::new();
+            system.mount("cartridge", &rom).unwrap();
+            assert_eq!(system.get_timing(), TimingMode::Ntsc);
+            system.mount_european_cartridge(&rom).unwrap();
+            assert_eq!(system.get_timing(), TimingMode::Pal);
+            system.reset();
+            assert_eq!(system.get_timing(), TimingMode::Pal);
+            system.mount("cartridge", &rom).unwrap();
+            assert_eq!(system.get_timing(), TimingMode::Ntsc);
 
-        // Add TMR SEGA header at 0x7FF0
-        rom[0x7FF0..0x7FF0 + 8].copy_from_slice(b"TMR SEGA");
-        rom[0x7FFF] = 0x30; // Japan region (NTSC)
-
-        system.load_rom(rom);
-
-        // Should detect as NTSC
-        assert_eq!(system.get_timing(), TimingMode::Ntsc);
-    }
-
-    #[test]
-    fn test_default_timing_no_header() {
-        use emu_core::apu::TimingMode;
-        let mut system = SmsSystem::new();
-
-        // Create a ROM without header
-        let rom = vec![0; 0x8000];
-
-        system.load_rom(rom);
-
-        // Should default to NTSC
-        assert_eq!(system.get_timing(), TimingMode::Ntsc);
-    }
-
-    #[test]
-    fn test_pal_frame_cycles() {
-        // PAL: 3.546894 MHz / 50 Hz ≈ 70938 cycles per frame
-        let target_cycles = 70938;
-        let expected = 3_546_894.0 / 50.0;
-
-        // Allow 1 cycle tolerance due to rounding
-        assert!(
-            (target_cycles as f64 - expected).abs() < 1.0,
-            "PAL target cycles {} should be close to expected {}",
-            target_cycles,
-            expected
-        );
+            let mut game_gear = SmsSystem::new_game_gear();
+            game_gear.mount_european_cartridge(&rom).unwrap();
+            assert_eq!(game_gear.get_timing(), TimingMode::Ntsc);
+        }
     }
 
     #[test]

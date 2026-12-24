@@ -1,7 +1,7 @@
 //! What the ARM7 (ARM7TDMI) sees.
 
 use crate::io::{self, Io, Shared, ARM7, DMA_ARM7};
-use emu_core::cpu_arm7tdmi::MemoryArm7;
+use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7};
 
 /// The ARM7's own work RAM
 const WRAM_SIZE: usize = 64 * 1024;
@@ -146,17 +146,22 @@ impl Arm7Bus {
     }
 }
 
-impl MemoryArm7 for Arm7Bus {
-    // There is no DS BIOS yet. The GBA's built-in calls stand in for the
-    // ARM7 BIOS's.
-    const GBA_BIOS_CALLS: bool = true;
-
-    fn gba_bios_call(&self, swi: u32) -> Option<u32> {
-        io::gba_bios_call(swi)
-    }
-
+impl Arm7Bus {
+    /// Where the BIOS's IntrWait looks for the interrupts that the game's
+    /// handler has seen
     fn bios_irq_flags(&self) -> u32 {
         0x0380_FFF8
+    }
+}
+
+impl MemoryArm7 for Arm7Bus {
+    // There is no DS BIOS yet
+    fn software_interrupt(cpu: &mut Arm7Tdmi<Self>, number: u32) -> bool {
+        io::bios_call(cpu, number)
+    }
+
+    fn take_awaited_interrupts(&mut self, flags: u16) -> bool {
+        io::take_interrupts(self, self.bios_irq_flags(), flags)
     }
 
     fn irq_pending(&self) -> bool {

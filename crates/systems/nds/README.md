@@ -22,8 +22,8 @@ RTC, windows and blending, save states.
 | Save chip | `backup.rs` | EEPROM, FRAM and FLASH on AUXSPI, saved to a file |
 | 2D engines | `gpu.rs` | Display off, graphics and VRAM display; text, affine and extended backgrounds (tiles and bitmaps); sprites (tiles and bitmaps, affine); extended palettes; master brightness |
 
-BIOS calls are carried out by the GBA core's built-in BIOS, under the DS's call
-numbers (Halt is 6 on the DS, Div 9, Sqrt 13). The interrupt vector calls the
+BIOS calls are carried out by the code that the GBA uses too
+(`emu_core::arm7_bios`), under the DS's call numbers (Halt is 6 on the DS, Div 9, Sqrt 13). The interrupt vector calls the
 game's handler at the end of DTCM (ARM9) or at $0380FFFC (ARM7), and IntrWait
 looks for the handler's flags just below it. WaitByLoop (3) runs as the real
 loop in the small BIOS, as games time hardware with it.

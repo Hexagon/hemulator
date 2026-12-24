@@ -2,7 +2,7 @@
 //!
 //! This module wraps the core 8086 CPU with PC-specific initialization and state.
 
-use crate::bus::PcBus;
+use crate::bus::{PcBus, VideoAdapterType};
 use emu_core::cpu_8086::{Cpu8086, CpuModel, Memory8086};
 use emu_core::logging::{log, LogCategory, LogConfig, LogLevel};
 
@@ -142,7 +142,8 @@ impl PcCpu {
     }
 
     /// Create a new PC CPU with a specific CPU model
-    pub fn with_model(bus: PcBus, model: CpuModel) -> Self {
+    pub fn with_model(mut bus: PcBus, model: CpuModel) -> Self {
+        bus.set_address_lines(model.address_lines());
         let mut cpu = Cpu8086::with_model(bus, model);
 
         // IBM PC/XT boots at CS:IP = 0xFFFF:0x0000 (physical address 0xFFFF0)
@@ -175,6 +176,7 @@ impl PcCpu {
     /// Set the CPU model
     pub fn set_model(&mut self, model: CpuModel) {
         self.cpu.set_model(model);
+        self.cpu.memory.set_address_lines(model.address_lines());
     }
 
     /// Set CS register
@@ -450,7 +452,7 @@ impl PcCpu {
         (seg, off)
     }
 
-    fn set_interrupt_vector(&mut self, n: u8, seg: u16, off: u16) {
+    pub(crate) fn set_interrupt_vector(&mut self, n: u8, seg: u16, off: u16) {
         let addr = (n as u32) * 4;
         self.mem_write(addr, off as u8);
         self.mem_write(addr + 1, (off >> 8) as u8);
@@ -689,9 +691,7 @@ impl PcCpu {
         self.cpu.memory.init_cmos();
         self.cpu.memory.rtc.poke(0x0F, 0);
         self.init_bda();
-        if self.cpu.memory.vga_active() {
-            self.vga_set_mode(0x03);
-        }
+        self.vga_set_mode(0x03);
     }
 
     /// Initialize the BIOS Data Area and the Extended BIOS Data Area
@@ -1090,7 +1090,6 @@ impl PcCpu {
     /// - **0x12**: Video subsystem configuration (get/set)
     /// - **0x13**: Write string (with attribute)
     /// - **0x1A**: Display combination code (VGA/MCGA detection)
-    /// - **0x1B**: Get video state information
     ///
     /// # References
     /// - IBM PC BIOS Interface Technical Reference (INT 10h services)
@@ -1104,663 +1103,38 @@ impl PcCpu {
         // Get function code from AH register
         let ah = ((self.cpu.ax >> 8) & 0xFF) as u8;
 
-        // The VGA chip has its own BIOS (modes, planes, DAC)
-        if self.cpu.memory.vga_active() {
-            // Called from V86 mode through the ROM stub: record the port
-            // accesses so a monitor that traps VGA ports sees them
-            let record = self.hle_from_stub && self.cpu.in_v86_mode();
-            let snapshot = record.then(|| self.cpu.memory.vga.registers());
-            if record {
-                self.vga_port_log = Some(Vec::new());
-            }
-            let handled = self.vga_int10h();
-            let log = self.vga_port_log.take().unwrap_or_default();
-            if let Some(snapshot) = snapshot {
-                // The service changed registers directly (later steps may
-                // read them); undo that and perform the recorded accesses
-                // in order, as CPU instructions when the monitor traps any
-                // of the ports
-                self.cpu.memory.vga.set_registers(&snapshot);
-                let trapped = log.iter().any(|op| {
-                    op.port_access()
-                        .is_some_and(|(port, size)| !self.cpu.io_access_allowed(port, size))
-                });
-                if trapped {
-                    self.pending_port_program = Some(log);
-                } else {
-                    self.execute_io_ops(&log);
-                }
-            }
-            if handled {
-                self.simulate_iret();
-                return 51;
+        // TODO: replay for the EGA too, from tables of its modes in the ROM
+        // Called from V86 mode through the ROM stub: record the port
+        // accesses so a monitor that traps VGA ports sees them
+        let record = self.cpu.memory.video_adapter_type() == VideoAdapterType::Vga
+            && self.hle_from_stub
+            && self.cpu.in_v86_mode();
+        let snapshot = record.then(|| self.cpu.memory.vga.registers());
+        if record {
+            self.vga_port_log = Some(Vec::new());
+        }
+        let handled = self.vga_int10h();
+        let log = self.vga_port_log.take().unwrap_or_default();
+        if let Some(snapshot) = snapshot {
+            // The service changed registers directly (later steps may
+            // read them); undo that and perform the recorded accesses
+            // in order, as CPU instructions when the monitor traps any
+            // of the ports
+            self.cpu.memory.vga.set_registers(&snapshot);
+            let trapped = log.iter().any(|op| {
+                op.port_access()
+                    .is_some_and(|(port, size)| !self.cpu.io_access_allowed(port, size))
+            });
+            if trapped {
+                self.pending_port_program = Some(log);
+            } else {
+                self.execute_io_ops(&log);
             }
         }
-
-        let cycles = match ah {
-            0x00 => self.int10h_set_video_mode(),
-            0x01 => self.int10h_set_cursor_shape(),
-            0x02 => self.int10h_set_cursor_position(),
-            0x03 => self.int10h_get_cursor_position(),
-            0x05 => self.int10h_select_active_page(),
-            0x06 => self.int10h_scroll_up(),
-            0x07 => self.int10h_scroll_down(),
-            0x08 => self.int10h_read_char_attr(),
-            0x09 => self.int10h_write_char_attr(),
-            0x0A => self.int10h_write_char_only(),
-            0x0B => self.int10h_set_color_palette(),
-            0x0C => self.int10h_write_pixel(),
-            0x0D => self.int10h_read_pixel(),
-            0x0E => self.int10h_teletype_output(),
-            0x0F => self.int10h_get_video_mode(),
-            0x10 => self.int10h_palette_functions(),
-            0x11 => self.int10h_character_generator(),
-            0x12 => self.int10h_video_subsystem_config(),
-            0x13 => self.int10h_write_string(),
-            0x1A => self.int10h_display_combination(),
-            0x1B => self.int10h_get_video_state(),
-            0xEF => self.int10h_stub_vga_function(0xEF),
-            0xFA => self.int10h_stub_vga_function(0xFA),
-            _ => {
-                // Unsupported function - log and return
-                self.log_stub_interrupt(0x10, Some(ah), "Video BIOS (unsupported subfunction)");
-                51 // Approximate INT instruction timing
-            }
-        };
-
-        // Simulate IRET to return from interrupt
+        if !handled {
+            self.log_stub_interrupt(0x10, Some(ah), "Video BIOS (unsupported subfunction)");
+        }
         self.simulate_iret();
-
-        cycles
-    }
-
-    /// INT 10h, AH=00h: Set video mode
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_set_video_mode(&mut self) -> u32 {
-        // AL contains the mode number
-        // For now, we just acknowledge the mode change
-        // Actual mode switching would be done via the video adapter
-        // Common modes: 0x00-0x03 (text), 0x04-0x06 (CGA graphics), 0x0D-0x13 (VGA)
-        51
-    }
-
-    /// INT 10h, AH=01h: Set cursor shape
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_set_cursor_shape(&mut self) -> u32 {
-        // CH = start scan line, CL = end scan line
-        // We don't render cursor, but acknowledge the call
-        51
-    }
-
-    /// INT 10h, AH=02h: Set cursor position
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_set_cursor_position(&mut self) -> u32 {
-        // BH = page number, DH = row, DL = column
-        // Store cursor position in BIOS data area at 0x40:0x50 + (page * 2)
-        let page = ((self.cpu.bx >> 8) & 0xFF) as u8;
-        let row = ((self.cpu.dx >> 8) & 0xFF) as u8;
-        let col = (self.cpu.dx & 0xFF) as u8;
-
-        // BIOS data area cursor position storage
-        let cursor_addr = 0x450 + (page as u32 * 2);
-        self.mem_write(cursor_addr, col);
-        self.mem_write(cursor_addr + 1, row);
-        51
-    }
-
-    /// INT 10h, AH=03h: Get cursor position
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_get_cursor_position(&mut self) -> u32 {
-        // BH = page number
-        // Returns: DH = row, DL = column, CH/CL = cursor shape
-        let page = ((self.cpu.bx >> 8) & 0xFF) as u8;
-
-        // Read cursor position from BIOS data area
-        let cursor_addr = 0x450 + (page as u32 * 2);
-        let col = self.mem_read(cursor_addr);
-        let row = self.mem_read(cursor_addr + 1);
-
-        self.cpu.dx = ((row as u32) << 8) | (col as u32);
-        self.cpu.cx = 0x0607u32; // Default cursor shape
-        51
-    }
-
-    /// INT 10h, AH=06h: Scroll up window
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_scroll_up(&mut self) -> u32 {
-        // AL = lines to scroll (0 = clear), BH = attribute for blank lines
-        // CH,CL = row,col of upper left, DH,DL = row,col of lower right
-        let lines = (self.cpu.ax & 0xFF) as u8;
-        let attr = ((self.cpu.bx >> 8) & 0xFF) as u8;
-        let top = (self.cpu.cx >> 8) & 0xFF;
-        let left = self.cpu.cx & 0xFF;
-        let bottom = (self.cpu.dx >> 8) & 0xFF;
-        let right = self.cpu.dx & 0xFF;
-
-        if lines == 0 {
-            // Clear window
-            for row in top..=bottom {
-                for col in left..=right {
-                    let offset = (row * 80 + col) * 2;
-                    let video_addr = 0xB8000 + offset;
-                    self.mem_write(video_addr, b' ');
-                    self.mem_write(video_addr + 1, attr);
-                }
-            }
-        } else {
-            // Scroll up by N lines
-            for row in top..=bottom {
-                for col in left..=right {
-                    let offset = (row * 80 + col) * 2;
-                    let video_addr = 0xB8000 + offset;
-
-                    if row + (lines as u32) <= bottom {
-                        // Copy from below
-                        let src_offset = ((row + (lines as u32)) * 80 + col) * 2;
-                        let src_addr = 0xB8000 + src_offset;
-                        let ch = self.mem_read(src_addr);
-                        let at = self.mem_read(src_addr + 1);
-                        self.mem_write(video_addr, ch);
-                        self.mem_write(video_addr + 1, at);
-                    } else {
-                        // Fill with blanks
-                        self.mem_write(video_addr, b' ');
-                        self.mem_write(video_addr + 1, attr);
-                    }
-                }
-            }
-        }
-        51
-    }
-
-    /// INT 10h, AH=07h: Scroll down window
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_scroll_down(&mut self) -> u32 {
-        // AL = lines to scroll (0 = clear), BH = attribute for blank lines
-        // CH,CL = row,col of upper left, DH,DL = row,col of lower right
-        let lines = (self.cpu.ax & 0xFF) as u8;
-        let attr = ((self.cpu.bx >> 8) & 0xFF) as u8;
-        let top = (self.cpu.cx >> 8) & 0xFF;
-        let left = self.cpu.cx & 0xFF;
-        let bottom = (self.cpu.dx >> 8) & 0xFF;
-        let right = self.cpu.dx & 0xFF;
-
-        if lines == 0 {
-            // Clear window
-            for row in top..=bottom {
-                for col in left..=right {
-                    let offset = (row * 80 + col) * 2;
-                    let video_addr = 0xB8000 + offset;
-                    self.mem_write(video_addr, b' ');
-                    self.mem_write(video_addr + 1, attr);
-                }
-            }
-        } else {
-            // Scroll down by N lines (iterate in reverse to avoid overwriting)
-            for row in (top..=bottom).rev() {
-                for col in left..=right {
-                    let offset = (row * 80 + col) * 2;
-                    let video_addr = 0xB8000 + offset;
-
-                    if row >= top + (lines as u32) {
-                        // Copy from above
-                        let src_offset = ((row - (lines as u32)) * 80 + col) * 2;
-                        let src_addr = 0xB8000 + src_offset;
-                        let ch = self.mem_read(src_addr);
-                        let at = self.mem_read(src_addr + 1);
-                        self.mem_write(video_addr, ch);
-                        self.mem_write(video_addr + 1, at);
-                    } else {
-                        // Fill with blanks
-                        self.mem_write(video_addr, b' ');
-                        self.mem_write(video_addr + 1, attr);
-                    }
-                }
-            }
-        }
-        51
-    }
-
-    /// INT 10h, AH=08h: Read character and attribute at cursor
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_read_char_attr(&mut self) -> u32 {
-        // BH = page number
-        // Returns: AL = character, AH = attribute
-        let page = ((self.cpu.bx >> 8) & 0xFF) as u8;
-
-        // Get cursor position
-        let cursor_addr = 0x450 + (page as u32 * 2);
-        let col = self.mem_read(cursor_addr) as u32;
-        let row = self.mem_read(cursor_addr + 1) as u32;
-
-        // Calculate offset in text mode video memory (0xB8000)
-        // Each character is 2 bytes: char + attribute
-        let offset = (row * 80 + col) * 2;
-        let video_addr = 0xB8000 + offset;
-
-        let ch = self.mem_read(video_addr);
-        let attr = self.mem_read(video_addr + 1);
-
-        self.cpu.ax = ((attr as u32) << 8) | (ch as u32);
-        51
-    }
-
-    /// INT 10h, AH=09h: Write character and attribute at cursor
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_write_char_attr(&mut self) -> u32 {
-        // AL = character, BL = attribute, BH = page, CX = count
-        let ch = (self.cpu.ax & 0xFF) as u8;
-        let attr = (self.cpu.bx & 0xFF) as u8;
-        let page = ((self.cpu.bx >> 8) & 0xFF) as u8;
-        let count = self.cpu.cx;
-
-        // Get cursor position
-        let cursor_addr = 0x450 + (page as u32 * 2);
-        let mut col = self.mem_read(cursor_addr) as u32;
-        let row = self.mem_read(cursor_addr + 1) as u32;
-
-        // Write character(s) to video memory
-        for _ in 0..count {
-            let offset = (row * 80 + col) * 2;
-            let video_addr = 0xB8000 + offset;
-
-            self.mem_write(video_addr, ch);
-            self.mem_write(video_addr + 1, attr);
-
-            col += 1;
-            if col >= 80 {
-                break; // Don't wrap to next line
-            }
-        }
-
-        51
-    }
-
-    /// Helper function to scroll the entire screen up by N lines
-    fn scroll_screen_up(&mut self, lines: u32, attr: u8) {
-        // Scroll entire screen (0,0) to (24,79)
-        for row in 0..25 {
-            for col in 0..80 {
-                let offset = (row * 80 + col) * 2;
-                let video_addr = 0xB8000 + offset;
-
-                if row + lines < 25 {
-                    // Copy from below
-                    let src_offset = ((row + lines) * 80 + col) * 2;
-                    let src_addr = 0xB8000 + src_offset;
-                    let ch = self.mem_read(src_addr);
-                    let at = self.mem_read(src_addr + 1);
-                    self.mem_write(video_addr, ch);
-                    self.mem_write(video_addr + 1, at);
-                } else {
-                    // Fill bottom lines with blanks
-                    self.mem_write(video_addr, b' ');
-                    self.mem_write(video_addr + 1, attr);
-                }
-            }
-        }
-    }
-
-    /// INT 10h, AH=0Eh: Teletype output
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_teletype_output(&mut self) -> u32 {
-        // AL = character, BH = page number, BL = foreground color (graphics mode)
-        let ch = (self.cpu.ax & 0xFF) as u8;
-        let page = ((self.cpu.bx >> 8) & 0xFF) as u8;
-
-        // Log printable characters
-        if (0x20..0x7F).contains(&ch) {
-            eprint!("{}", ch as char);
-        } else if ch == 0x0D {
-            eprintln!(); // Carriage return + line feed for stderr
-        }
-
-        // Get cursor position
-        let cursor_addr = 0x450 + (page as u32 * 2);
-        let mut col = self.mem_read(cursor_addr) as u32;
-        let mut row = self.mem_read(cursor_addr + 1) as u32;
-
-        // Handle special characters
-        match ch {
-            0x08 => {
-                // Backspace - ONLY move cursor back, do NOT erase character
-                // DOS/applications handle erasure by outputting: backspace, space, backspace
-                if col > 0 {
-                    col = col.saturating_sub(1);
-                }
-            }
-            0x0A => {
-                // Line feed
-                row += 1;
-                if row >= 25 {
-                    // Scroll screen up by 1 line
-                    self.scroll_screen_up(1, 0x07);
-                    row = 24; // Stay at bottom after scroll
-                }
-            }
-            0x0D => {
-                // Carriage return
-                col = 0;
-            }
-            _ => {
-                // Normal character - write to video memory
-                let offset = (row * 80 + col) * 2;
-                let video_addr = 0xB8000 + offset;
-
-                self.mem_write(video_addr, ch);
-                // Use default attribute (white on black)
-                self.mem_write(video_addr + 1, 0x07);
-
-                col += 1;
-                if col >= 80 {
-                    col = 0;
-                    row += 1;
-                    if row >= 25 {
-                        // Scroll screen up by 1 line
-                        self.scroll_screen_up(1, 0x07);
-                        row = 24; // Stay at bottom after scroll
-                    }
-                }
-            }
-        }
-
-        // Update cursor position
-        self.mem_write(cursor_addr, col as u8);
-        self.mem_write(cursor_addr + 1, row as u8);
-
-        51
-    }
-
-    /// INT 10h, AH=0Fh: Get video mode
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_get_video_mode(&mut self) -> u32 {
-        // Returns: AL = mode, AH = columns, BH = page
-        // Default to mode 3 (80x25 color text)
-        self.cpu.ax = 0x5003u32; // AH=80 columns, AL=mode 3
-        self.cpu.bx &= 0x00FF; // BH=0 (page 0)
-        51
-    }
-
-    /// INT 10h, AH=13h: Write string
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_write_string(&mut self) -> u32 {
-        // AL = write mode, BH = page, BL = attribute
-        // CX = string length, DH/DL = row/column
-        // ES:BP = pointer to string
-        let mode = (self.cpu.ax & 0xFF) as u8;
-        let page = ((self.cpu.bx >> 8) & 0xFF) as u8;
-        let attr = (self.cpu.bx & 0xFF) as u8;
-        let length = self.cpu.cx;
-        let row = (self.cpu.dx >> 8) & 0xFF;
-        let mut col = self.cpu.dx & 0xFF;
-
-        // String address: ES:BP
-        let string_seg = self.cpu.es as u32;
-        let string_off = self.cpu.bp;
-        let string_addr = (string_seg << 4) + string_off;
-
-        // Write string to video memory
-        for i in 0..length {
-            let ch = self.mem_read(string_addr + i);
-
-            let offset = (row * 80 + col) * 2;
-            let video_addr = 0xB8000 + offset;
-
-            self.mem_write(video_addr, ch);
-            self.mem_write(video_addr + 1, attr);
-
-            col += 1;
-            if col >= 80 {
-                break;
-            }
-        }
-
-        // Update cursor position if mode bit 1 is set
-        if mode & 0x02 != 0 {
-            let cursor_addr = 0x450 + (page as u32 * 2);
-            self.mem_write(cursor_addr, col as u8);
-            self.mem_write(cursor_addr + 1, row as u8);
-        }
-
-        51
-    }
-
-    /// INT 10h, AH=05h: Select active video page
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_select_active_page(&mut self) -> u32 {
-        // AL = new page number (0..7 for text mode)
-        // Store active page in BIOS data area at 0x40:0x62
-        let page = (self.cpu.ax & 0xFF) as u8;
-        self.mem_write(0x462, page & 0x07); // Limit to 8 pages
-        51
-    }
-
-    /// INT 10h, AH=0Ah: Write character only at cursor
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_write_char_only(&mut self) -> u32 {
-        // AL = character, BH = page, CX = count
-        // Note: Does NOT write attribute, does NOT advance cursor
-        let ch = (self.cpu.ax & 0xFF) as u8;
-        let page = ((self.cpu.bx >> 8) & 0xFF) as u8;
-        let count = self.cpu.cx;
-
-        // Get cursor position
-        let cursor_addr = 0x450 + (page as u32 * 2);
-        let mut col = self.mem_read(cursor_addr) as u32;
-        let row = self.mem_read(cursor_addr + 1) as u32;
-
-        // Write character(s) to video memory (character bytes only)
-        for _ in 0..count {
-            let offset = (row * 80 + col) * 2;
-            let video_addr = 0xB8000 + offset;
-
-            // Write character only, preserve existing attribute
-            self.mem_write(video_addr, ch);
-
-            col += 1;
-            if col >= 80 {
-                break; // Don't wrap to next line
-            }
-        }
-
-        51
-    }
-
-    /// INT 10h, AH=0Bh: Set color palette (CGA)
-    /// This function controls the CGA color palette and border/background color
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_set_color_palette(&mut self) -> u32 {
-        let bh = ((self.cpu.bx >> 8) & 0xFF) as u8;
-        let bl = (self.cpu.bx & 0xFF) as u8;
-
-        match bh {
-            0x00 => {
-                // Set background/border color (text mode)
-                // BL = color (0-15)
-                // In text mode, this sets the border color
-                // We acknowledge but don't implement actual border color change
-                emu_core::logging::log(LogCategory::Interrupts, LogLevel::Debug, || {
-                    format!(
-                        "INT 10h AH=0Bh BH=00h: Set background/border color to 0x{:02X}",
-                        bl
-                    )
-                });
-            }
-            0x01 => {
-                // Set palette (graphics mode)
-                // BL = palette ID (0 or 1 for CGA 4-color modes)
-                // We acknowledge but don't implement actual palette switching
-                emu_core::logging::log(LogCategory::Interrupts, LogLevel::Debug, || {
-                    format!("INT 10h AH=0Bh BH=01h: Set CGA palette to 0x{:02X}", bl)
-                });
-            }
-            _ => {
-                // Unknown subfunction
-                emu_core::logging::log(LogCategory::Interrupts, LogLevel::Debug, || {
-                    format!("INT 10h AH=0Bh: Unknown BH=0x{:02X}, BL=0x{:02X}", bh, bl)
-                });
-            }
-        }
-
-        51
-    }
-
-    /// INT 10h, AH=0Ch: Write pixel (graphics mode)
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_write_pixel(&mut self) -> u32 {
-        // AL = pixel color, CX = column, DX = row
-        // BH = page number (graphics mode)
-        let color = (self.cpu.ax & 0xFF) as u8;
-        let x = self.cpu.cx;
-        let y = self.cpu.dx;
-        let _page = ((self.cpu.bx >> 8) & 0xFF) as u8;
-
-        // Mode 13h (320x200 256-color): Linear addressing
-        // Each pixel is 1 byte at 0xA0000 + (y * 320 + x)
-        // For other modes, this would require mode-specific calculations
-        if x < 320 && y < 200 {
-            let offset = y * 320 + x;
-            let video_addr = 0xA0000 + offset;
-            self.mem_write(video_addr, color);
-        }
-
-        51
-    }
-
-    /// INT 10h, AH=0Dh: Read pixel (graphics mode)
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_read_pixel(&mut self) -> u32 {
-        // CX = column, DX = row, BH = page number
-        // Returns: AL = pixel color
-        let x = self.cpu.cx;
-        let y = self.cpu.dx;
-        let _page = ((self.cpu.bx >> 8) & 0xFF) as u8;
-
-        // Mode 13h (320x200 256-color): Linear addressing
-        let color = if x < 320 && y < 200 {
-            let offset = y * 320 + x;
-            let video_addr = 0xA0000 + offset;
-            self.mem_read(video_addr)
-        } else {
-            0
-        };
-
-        // Return color in AL
-        self.cpu.ax = (self.cpu.ax & 0xFF00) | (color as u32);
-        51
-    }
-
-    /// INT 10h, AH=10h: Palette/DAC functions
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_palette_functions(&mut self) -> u32 {
-        // AL = subfunction
-        // 00h = Set individual palette register
-        // 01h = Set overscan register
-        // 02h = Set all palette registers
-        // 03h = Toggle intensity/blinking
-        // 10h-13h = DAC color registers
-        let al = (self.cpu.ax & 0xFF) as u8;
-
-        match al {
-            0x03 => {
-                // Toggle intensity/blinking
-                // BL = 0: enable intensive colors
-                // BL = 1: enable blinking
-                // For now, just acknowledge
-                51
-            }
-            _ => {
-                // Other palette functions - stub
-                51
-            }
-        }
-    }
-
-    /// INT 10h, AH=11h: Character generator functions
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_character_generator(&mut self) -> u32 {
-        // AL = subfunction
-        // 00h-04h = Load font
-        // 10h-14h = Load font and program
-        // 20h-24h = Load font and set block
-        // 30h = Get font information
-        // For now, just acknowledge
-        51
-    }
-
-    /// INT 10h, AH=12h: Video subsystem configuration
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_video_subsystem_config(&mut self) -> u32 {
-        // BL = subfunction
-        // 10h = Get EGA info
-        // 20h = Select alternate print screen
-        // 30h = Select scan lines for text modes
-        // 31h = Enable/disable default palette loading
-        // 32h = Enable/disable video addressing
-        // 33h = Enable/disable gray-scale summing
-        // 34h = Enable/disable cursor emulation
-        // 36h = Enable/disable video refresh
-        // For now, just acknowledge
-        51
-    }
-
-    /// INT 10h, AH=1Ah: Display combination code
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_display_combination(&mut self) -> u32 {
-        // AL = subfunction
-        // 00h = Get display combination code
-        // 01h = Set display combination code
-        let al = (self.cpu.ax & 0xFF) as u8;
-
-        match al {
-            0x00 => {
-                // Get display combination code
-                // Return: AL = 1Ah (function supported)
-                //         BL = active display code
-                //         BH = alternate display code
-                self.cpu.ax = (self.cpu.ax & 0xFF00) | 0x1A;
-                self.cpu.bx = 0x0008u32; // VGA with color display
-                51
-            }
-            _ => {
-                // Set display combination - stub
-                51
-            }
-        }
-    }
-
-    /// INT 10h, AH=1Bh: Get video state (VGA BIOS extension)
-    /// Returns a pointer to a video state table
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_get_video_state(&mut self) -> u32 {
-        // ES:DI = pointer to video state table
-        // The table should contain video state information
-        // For simplicity, we return a stub table with basic info
-
-        // Return AL = 0x1B (function supported)
-        self.cpu.ax = (self.cpu.ax & 0xFF00) | 0x1B;
-
-        // Set ES:DI to point to a placeholder in BIOS data area
-        // We'll use a location in conventional RAM that won't interfere
-        self.cpu.es = 0x0040; // BIOS data area
-        self.cpu.di = 0x0100u32; // Offset within BIOS data area
-
-        emu_core::logging::log(LogCategory::Interrupts, LogLevel::Debug, || {
-            "INT 10h AH=1Bh: Get video state (returning stub table)".to_string()
-        });
-
-        51
-    }
-
-    /// INT 10h, AH=EFh or FAh: Undocumented VGA functions
-    /// These are used by QBasic and some other applications
-    #[allow(dead_code)] // Called from handle_int10h
-    fn int10h_stub_vga_function(&mut self, ah: u8) -> u32 {
-        // Just acknowledge and return
-        emu_core::logging::log(LogCategory::Interrupts, LogLevel::Debug, || {
-            format!("INT 10h AH=0x{:02X}: Undocumented VGA function (stub)", ah)
-        });
-
         51
     }
 
@@ -1978,11 +1352,7 @@ impl PcCpu {
         let ch = (self.cpu.dx & 0xFF) as u8;
 
         // Use INT 10h teletype output to display character
-        // Save current AX
-        let saved_ax = self.cpu.ax;
-        self.cpu.ax = (self.cpu.ax & 0xFF00) | (ch as u32);
-        self.int10h_teletype_output();
-        self.cpu.ax = saved_ax;
+        self.vga_teletype(ch, 0x07);
 
         51
     }
@@ -2020,10 +1390,7 @@ impl PcCpu {
             }
         } else {
             // Write character
-            let saved_ax = self.cpu.ax;
-            self.cpu.ax = (self.cpu.ax & 0xFF00) | (dl as u32);
-            self.int10h_teletype_output();
-            self.cpu.ax = saved_ax;
+            self.vga_teletype(dl, 0x07);
         }
 
         51
@@ -2092,10 +1459,7 @@ impl PcCpu {
             }
 
             // Use INT 10h teletype output
-            let saved_ax = self.cpu.ax;
-            self.cpu.ax = (self.cpu.ax & 0xFF00) | (ch as u32);
-            self.int10h_teletype_output();
-            self.cpu.ax = saved_ax;
+            self.vga_teletype(ch, 0x07);
 
             offset += 1;
             if offset > 1000 {
@@ -2688,13 +2052,9 @@ impl PcCpu {
         equipment_flags |= 0b0000_0000_0000_1100;
 
         // Bits 4-5: Initial video mode
-        use crate::bus::VideoAdapterType;
         let video_mode_bits = match video_type {
-            VideoAdapterType::None => 0b00, // Treat as EGA/VGA
-            VideoAdapterType::Mda => 0b11,  // MDA 80x25
-            VideoAdapterType::Cga => 0b10,  // CGA 80x25 color
-            VideoAdapterType::Ega => 0b00,  // EGA
-            VideoAdapterType::Vga => 0b00,  // VGA
+            VideoAdapterType::Cga => 0b10, // 80x25 color
+            VideoAdapterType::Ega | VideoAdapterType::Vga => 0b00,
         };
         equipment_flags |= (video_mode_bits << 4) as u16;
 
@@ -3155,11 +2515,6 @@ impl PcCpu {
         // DL = drive number
         let drive = (self.cpu.dx & 0xFF) as u8;
 
-        eprintln!(
-            "INT 13h AH=08h: Get drive parameters for drive 0x{:02X}",
-            drive
-        );
-
         // Check if drive exists
         let drive_exists = if drive < 0x80 {
             // Floppy drive - check if floppy is mounted
@@ -3173,7 +2528,6 @@ impl PcCpu {
         };
 
         if !drive_exists {
-            eprintln!("INT 13h AH=08h: Drive 0x{:02X} does not exist", drive);
             // Invalid drive - return error
             self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8); // Invalid function
             self.set_carry_flag(true);
@@ -3184,14 +2538,16 @@ impl PcCpu {
         if let Some((cylinders, sectors_per_track, heads)) =
             DiskController::get_drive_params(drive, self.cpu.memory.disk_image(drive))
         {
-            eprintln!(
-                "INT 13h AH=08h: Returning C={}, H={}, S={}",
-                cylinders, heads, sectors_per_track
-            );
-
             // BL = drive type (for floppies)
             if drive < 0x80 {
-                self.cpu.bx = (self.cpu.bx & 0xFF00) | 0x04; // 1.44MB floppy
+                let drive_type = match (cylinders, sectors_per_track) {
+                    (..=42, _) => 0x01, // 360 KB
+                    (_, 15) => 0x02,    // 1.2 MB
+                    (_, ..=9) => 0x03,  // 720 KB
+                    (_, 22..) => 0x06,  // 2.88 MB
+                    _ => 0x04,          // 1.44 MB
+                };
+                self.cpu.bx = (self.cpu.bx & 0xFF00) | drive_type;
             } else {
                 self.cpu.bx &= 0xFF00; // Hard drive
             }
@@ -3649,7 +3005,9 @@ impl PcCpu {
             self.set_carry_flag(false);
         } else {
             // Error: AH = status code, preserve AL, set CF
-            eprintln!("INT 13h AH=0x42: ERROR status=0x{:02X}", status);
+            log(LogCategory::Interrupts, LogLevel::Debug, || {
+                format!("INT 13h AH=42h: error status {status:02X}h")
+            });
             self.cpu.ax = (self.cpu.ax & 0x00FF) | ((status as u32) << 8);
             self.set_carry_flag(true);
         }
@@ -5179,16 +4537,7 @@ impl PcCpu {
 
         // Use INT 10h teletype output to display the character
         // This is a fast path that DOS uses for console output
-        // We directly call int10h_teletype_output() which reads AH=0Eh and AL=character
-        // Save current AX to preserve it across the call
-        let saved_ax = self.cpu.ax;
-
-        // Set up AX for INT 10h AH=0Eh (teletype output), AL=character
-        self.cpu.ax = 0x0E00 | (character as u32);
-        self.int10h_teletype_output();
-
-        // Restore original AX value
-        self.cpu.ax = saved_ax;
+        self.vga_teletype(character, 0x07);
 
         51
     }
@@ -5579,17 +4928,11 @@ impl PcCpu {
     /// Log a notice that a stub interrupt handler was called
     /// This helps identify which interrupts are not fully implemented
     fn log_stub_interrupt(&self, int_num: u8, ah: Option<u8>, description: &str) {
-        if let Some(ah_val) = ah {
-            eprintln!(
-                "NOTICE: Stub interrupt handler called: INT 0x{:02X}, AH=0x{:02X} ({}) at {:04X}:{:04X}",
-                int_num, ah_val, description, self.cpu.cs, self.cpu.ip
-            );
-        } else {
-            eprintln!(
-                "NOTICE: Stub interrupt handler called: INT 0x{:02X} ({}) at {:04X}:{:04X}",
-                int_num, description, self.cpu.cs, self.cpu.ip
-            );
-        }
+        log(LogCategory::Stubs, LogLevel::Info, || {
+            let ah = ah.map_or(String::new(), |ah| format!(", AH={ah:02X}h"));
+            let (cs, ip) = (self.cpu.cs, self.cpu.ip);
+            format!("INT {int_num:02X}h{ah} is a stub ({description}) at {cs:04X}:{ip:04X}")
+        });
     }
 }
 
@@ -6497,277 +5840,6 @@ mod tests {
     }
 
     #[test]
-    fn test_int10h_write_char_only() {
-        let bus = PcBus::new();
-        let mut cpu = PcCpu::new(bus);
-
-        // Move CPU to RAM
-        cpu.cpu.cs = 0x0000;
-        cpu.cpu.ip = 0x1000;
-
-        // Write INT 10h instruction
-        let addr = ((cpu.cpu.cs as u32) << 4) + cpu.cpu.ip;
-        cpu.cpu.memory.write(addr, 0xCD); // INT
-        cpu.cpu.memory.write(addr + 1, 0x10); // 10h
-
-        // Set cursor to known position (row 5, col 10)
-        cpu.cpu.memory.write(0x450, 10); // Column
-        cpu.cpu.memory.write(0x451, 5); // Row
-
-        // Preset some data at position with attributes
-        let video_offset = (5 * 80 + 10) * 2;
-        let video_addr = 0xB8000 + video_offset;
-        cpu.cpu.memory.write(video_addr, b'A'); // Preset char
-        cpu.cpu.memory.write(video_addr + 1, 0x1F); // Preset attribute
-        cpu.cpu.memory.write(video_addr + 2, b'B');
-        cpu.cpu.memory.write(video_addr + 3, 0x2E);
-        cpu.cpu.memory.write(video_addr + 4, b'C');
-        cpu.cpu.memory.write(video_addr + 5, 0x3D);
-
-        // AH=0Ah, AL='X', BH=0 (page), CX=3 (count)
-        cpu.cpu.ax = 0x0A58; // 'X'
-        cpu.cpu.bx = 0x0000;
-        cpu.cpu.cx = 3;
-
-        // Execute INT 10h
-        cpu.step();
-
-        // Verify characters were written without changing attributes
-        assert_eq!(cpu.cpu.memory.read(video_addr), b'X');
-        assert_eq!(cpu.cpu.memory.read(video_addr + 1), 0x1F); // Attribute unchanged
-        assert_eq!(cpu.cpu.memory.read(video_addr + 2), b'X');
-        assert_eq!(cpu.cpu.memory.read(video_addr + 3), 0x2E); // Attribute unchanged
-        assert_eq!(cpu.cpu.memory.read(video_addr + 4), b'X');
-        assert_eq!(cpu.cpu.memory.read(video_addr + 5), 0x3D); // Attribute unchanged
-    }
-
-    #[test]
-    fn test_int10h_write_pixel() {
-        let bus = PcBus::new();
-        let mut cpu = PcCpu::new(bus);
-
-        // Move CPU to RAM
-        cpu.cpu.cs = 0x0000;
-        cpu.cpu.ip = 0x1000;
-
-        // Write INT 10h instruction
-        let addr = ((cpu.cpu.cs as u32) << 4) + cpu.cpu.ip;
-        cpu.cpu.memory.write(addr, 0xCD); // INT
-        cpu.cpu.memory.write(addr + 1, 0x10); // 10h
-
-        // AH=0Ch, AL=14 (color yellow in mode 13h), CX=100 (x), DX=50 (y)
-        cpu.cpu.ax = 0x0C0E; // Color 14
-        cpu.cpu.cx = 100; // X
-        cpu.cpu.dx = 50; // Y
-
-        // Execute INT 10h
-        cpu.step();
-
-        // Verify pixel was written (Mode 13h: 0xA0000 + y*320 + x)
-        let offset = 50 * 320 + 100;
-        let pixel_addr = 0xA0000 + offset;
-        assert_eq!(cpu.cpu.memory.read(pixel_addr), 14);
-    }
-
-    #[test]
-    fn test_int10h_read_pixel() {
-        let bus = PcBus::new();
-        let mut cpu = PcCpu::new(bus);
-
-        // Move CPU to RAM
-        cpu.cpu.cs = 0x0000;
-        cpu.cpu.ip = 0x1000;
-
-        // Write test pixel first
-        let offset = 75 * 320 + 150;
-        let pixel_addr = 0xA0000 + offset;
-        cpu.cpu.memory.write(pixel_addr, 42); // Write color 42
-
-        // Write INT 10h instruction
-        let addr = ((cpu.cpu.cs as u32) << 4) + cpu.cpu.ip;
-        cpu.cpu.memory.write(addr, 0xCD); // INT
-        cpu.cpu.memory.write(addr + 1, 0x10); // 10h
-
-        // AH=0Dh, CX=150 (x), DX=75 (y)
-        cpu.cpu.ax = 0x0D00;
-        cpu.cpu.cx = 150; // X
-        cpu.cpu.dx = 75; // Y
-
-        // Execute INT 10h
-        cpu.step();
-
-        // Verify color was returned in AL
-        assert_eq!(cpu.cpu.ax & 0xFF, 42);
-    }
-
-    #[test]
-    fn test_int10h_scroll_up_clear() {
-        let bus = PcBus::new();
-        let mut cpu = PcCpu::new(bus);
-
-        // Move CPU to RAM
-        cpu.cpu.cs = 0x0000;
-        cpu.cpu.ip = 0x1000;
-
-        // Fill window with test data
-        for row in 5..=10 {
-            for col in 10..=20 {
-                let offset = (row * 80 + col) * 2;
-                let video_addr = 0xB8000 + offset;
-                cpu.cpu.memory.write(video_addr, b'X');
-                cpu.cpu.memory.write(video_addr + 1, 0x07);
-            }
-        }
-
-        // Write INT 10h instruction
-        let addr = ((cpu.cpu.cs as u32) << 4) + cpu.cpu.ip;
-        cpu.cpu.memory.write(addr, 0xCD); // INT
-        cpu.cpu.memory.write(addr + 1, 0x10); // 10h
-
-        // AH=06h, AL=0 (clear), BH=0x1F (attribute), CH,CL=5,10 (top), DH,DL=10,20 (bottom)
-        cpu.cpu.ax = 0x0600; // Clear
-        cpu.cpu.bx = 0x1F00; // Attribute
-        cpu.cpu.cx = 0x050A; // Row 5, Col 10
-        cpu.cpu.dx = 0x0A14; // Row 10, Col 20
-
-        // Execute INT 10h
-        cpu.step();
-
-        // Verify window was cleared with new attribute
-        for row in 5..=10 {
-            for col in 10..=20 {
-                let offset = (row * 80 + col) * 2;
-                let video_addr = 0xB8000 + offset;
-                assert_eq!(cpu.cpu.memory.read(video_addr), b' ');
-                assert_eq!(cpu.cpu.memory.read(video_addr + 1), 0x1F);
-            }
-        }
-    }
-
-    #[test]
-    fn test_int10h_scroll_up_lines() {
-        let bus = PcBus::new();
-        let mut cpu = PcCpu::new(bus);
-
-        // Move CPU to RAM
-        cpu.cpu.cs = 0x0000;
-        cpu.cpu.ip = 0x1000;
-
-        // Fill window with identifiable data (row number as character)
-        for row in 0..=5 {
-            for col in 0..=10 {
-                let offset = (row * 80 + col) * 2;
-                let video_addr = 0xB8000 + offset;
-                cpu.cpu.memory.write(video_addr, b'0' + (row as u8));
-                cpu.cpu.memory.write(video_addr + 1, 0x07);
-            }
-        }
-
-        // Write INT 10h instruction
-        let addr = ((cpu.cpu.cs as u32) << 4) + cpu.cpu.ip;
-        cpu.cpu.memory.write(addr, 0xCD); // INT
-        cpu.cpu.memory.write(addr + 1, 0x10); // 10h
-
-        // AH=06h, AL=2 (scroll 2 lines), BH=0x07, CH,CL=0,0, DH,DL=5,10
-        cpu.cpu.ax = 0x0602; // Scroll 2 lines
-        cpu.cpu.bx = 0x0700;
-        cpu.cpu.cx = 0x0000; // Top-left: 0,0
-        cpu.cpu.dx = 0x050A; // Bottom-right: 5,10
-
-        // Execute INT 10h
-        cpu.step();
-
-        // Verify lines were scrolled up by 2
-        // Row 0 should now contain what was in row 2 ('2')
-        let video_addr = 0xB8000;
-        assert_eq!(cpu.cpu.memory.read(video_addr), b'2');
-
-        // Row 1 should now contain what was in row 3 ('3')
-        let video_addr = 0xB8000 + 80 * 2;
-        assert_eq!(cpu.cpu.memory.read(video_addr), b'3');
-
-        // Rows 4-5 should be filled with spaces
-        let video_addr = 0xB8000 + (4 * 80) * 2;
-        assert_eq!(cpu.cpu.memory.read(video_addr), b' ');
-        let video_addr = 0xB8000 + (5 * 80) * 2;
-        assert_eq!(cpu.cpu.memory.read(video_addr), b' ');
-    }
-
-    #[test]
-    fn test_int10h_scroll_down_lines() {
-        let bus = PcBus::new();
-        let mut cpu = PcCpu::new(bus);
-
-        // Move CPU to RAM
-        cpu.cpu.cs = 0x0000;
-        cpu.cpu.ip = 0x1000;
-
-        // Fill window with identifiable data (row number as character)
-        for row in 0..=5 {
-            for col in 0..=10 {
-                let offset = (row * 80 + col) * 2;
-                let video_addr = 0xB8000 + offset;
-                cpu.cpu.memory.write(video_addr, b'0' + (row as u8));
-                cpu.cpu.memory.write(video_addr + 1, 0x07);
-            }
-        }
-
-        // Write INT 10h instruction
-        let addr = ((cpu.cpu.cs as u32) << 4) + cpu.cpu.ip;
-        cpu.cpu.memory.write(addr, 0xCD); // INT
-        cpu.cpu.memory.write(addr + 1, 0x10); // 10h
-
-        // AH=07h, AL=2 (scroll 2 lines), BH=0x07, CH,CL=0,0, DH,DL=5,10
-        cpu.cpu.ax = 0x0702; // Scroll down 2 lines
-        cpu.cpu.bx = 0x0700;
-        cpu.cpu.cx = 0x0000; // Top-left: 0,0
-        cpu.cpu.dx = 0x050A; // Bottom-right: 5,10
-
-        // Execute INT 10h
-        cpu.step();
-
-        // Verify lines were scrolled down by 2
-        // Rows 0-1 should be filled with spaces
-        let video_addr = 0xB8000;
-        assert_eq!(cpu.cpu.memory.read(video_addr), b' ');
-        let video_addr = 0xB8000 + 80 * 2;
-        assert_eq!(cpu.cpu.memory.read(video_addr), b' ');
-
-        // Row 2 should now contain what was in row 0 ('0')
-        let video_addr = 0xB8000 + (2 * 80) * 2;
-        assert_eq!(cpu.cpu.memory.read(video_addr), b'0');
-
-        // Row 3 should now contain what was in row 1 ('1')
-        let video_addr = 0xB8000 + (3 * 80) * 2;
-        assert_eq!(cpu.cpu.memory.read(video_addr), b'1');
-    }
-
-    #[test]
-    fn test_int10h_display_combination() {
-        let bus = PcBus::new();
-        let mut cpu = PcCpu::new(bus);
-
-        // Move CPU to RAM
-        cpu.cpu.cs = 0x0000;
-        cpu.cpu.ip = 0x1000;
-
-        // Write INT 10h instruction
-        let addr = ((cpu.cpu.cs as u32) << 4) + cpu.cpu.ip;
-        cpu.cpu.memory.write(addr, 0xCD); // INT
-        cpu.cpu.memory.write(addr + 1, 0x10); // 10h
-
-        // AH=1Ah, AL=00h (get display combination)
-        cpu.cpu.ax = 0x1A00;
-
-        // Execute INT 10h
-        cpu.step();
-
-        // Verify function supported (AL=1Ah) and VGA returned
-        assert_eq!(cpu.cpu.ax & 0xFF, 0x1A);
-        assert_eq!(cpu.cpu.bx, 0x0008u32); // VGA with color display
-    }
-
-    #[test]
     fn test_int21h_open_file() {
         let bus = PcBus::new();
         let mut cpu = PcCpu::new(bus);
@@ -7010,8 +6082,6 @@ mod tests {
 
     #[test]
     fn test_int11h_equipment_list() {
-        use crate::bus::VideoAdapterType;
-
         // Test with default configuration (CGA, no floppies)
         let bus = PcBus::new();
         let mut cpu = PcCpu::new(bus);

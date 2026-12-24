@@ -164,9 +164,7 @@ impl Bus<'_> {
 }
 
 impl MemoryArm7 for Bus<'_> {
-    const GBA_BIOS_CALLS: bool = false;
-
-    fn wait_states(&mut self, addr: u32, access: Access, now: u64) -> u32 {
+    fn wait_states(&mut self, addr: u32, _size: u32, access: Access, now: u64) -> u32 {
         self.now = self.start.wrapping_add(now as u32);
         if addr >> 28 == 0 {
             self.flash.wait_states(addr, access, now)
@@ -395,7 +393,7 @@ impl Microcontroller {
         cpu.cpsr = THUMB_STATE;
         cpu.gpr[13] = entry.stack;
         cpu.gpr[14] = entry.link;
-        cpu.gpr[15] = entry.start & !1;
+        cpu.set_pc(entry.start & !1);
         for _ in 0..MAX_INSTRUCTIONS {
             let pc = cpu.pc();
             cpu.step();
@@ -404,7 +402,7 @@ impl Microcontroller {
                     break;
                 };
                 cpu.cycles += clocks as u64;
-                cpu.gpr[15] = cpu.gpr[14] & !1;
+                cpu.set_pc(cpu.gpr[14] & !1);
                 cpu.cpsr = cpu.cpsr & 0xF000_0000 | THUMB_STATE;
             }
         }

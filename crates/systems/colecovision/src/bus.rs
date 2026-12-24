@@ -17,7 +17,7 @@ use crate::psg::ColecoVisionPsg;
 use emu_core::cpu_z80::MemoryZ80;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::tms9918a::Tms9918a;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// Keypad key codes as seen on the controller data lines (active low, bits 0-3),
@@ -111,8 +111,8 @@ pub struct ColecoVisionMemory {
     pub(crate) rom: Vec<u8>,
 
     /// MegaCart: selected 16KB bank at 0xC000-0xFFFF (only for ROMs > 32KB).
-    /// Bank switching is triggered by *reads* of 0xFFC0-0xFFFF, hence a Cell.
-    mega_bank: Cell<usize>,
+    /// Any access of the CPU to 0xFFC0-0xFFFF chooses it.
+    mega_bank: usize,
 
     // Shared components
     vdp: Rc<RefCell<Tms9918a>>,
@@ -136,7 +136,7 @@ impl ColecoVisionMemory {
             bios,
             ram: [0; 0x400],
             rom,
-            mega_bank: Cell::new(0),
+            mega_bank: 0,
             vdp,
             psg,
             controllers: [Controller::default(); 2],
@@ -168,6 +168,16 @@ impl ColecoVisionMemory {
         self.rom.len().div_ceil(0x4000).max(1)
     }
 
+    /// The CPU has accessed `addr`.
+    fn select_bank(&mut self, addr: u16) {
+        if addr >= 0xFFC0 && self.is_megacart() {
+            let banks = self.bank_count();
+            // Power-of-two sized ROMs
+            let mask = banks.next_power_of_two() - 1;
+            self.mega_bank = (addr as usize & 0x3F & mask) % banks;
+        }
+    }
+
     fn read_cartridge(&self, addr: u16) -> u8 {
         let offset = if self.is_megacart() {
             let banks = self.bank_count();
@@ -175,12 +185,7 @@ impl ColecoVisionMemory {
                 // Fixed: last 16KB bank
                 (banks - 1) * 0x4000 + (addr as usize - 0x8000)
             } else {
-                if addr >= 0xFFC0 {
-                    // Reading 0xFFC0-0xFFFF selects the bank (power-of-two sized ROMs)
-                    let mask = banks.next_power_of_two() - 1;
-                    self.mega_bank.set(((addr as usize & 0x3F) & mask) % banks);
-                }
-                self.mega_bank.get() * 0x4000 + (addr as usize - 0xC000)
+                self.mega_bank * 0x4000 + (addr as usize - 0xC000)
             }
         } else {
             addr as usize - 0x8000
@@ -193,7 +198,7 @@ impl ColecoVisionMemory {
         serde_json::json!({
             "ram": self.ram.to_vec(),
             "keypad_mode": self.keypad_mode,
-            "mega_bank": self.mega_bank.get(),
+            "mega_bank": self.mega_bank,
         })
     }
 
@@ -213,7 +218,7 @@ impl ColecoVisionMemory {
             self.keypad_mode = mode;
         }
         if let Some(bank) = state.get("mega_bank").and_then(|v| v.as_u64()) {
-            self.mega_bank.set(bank as usize);
+            self.mega_bank = bank as usize;
         }
 
         Ok(())
@@ -235,17 +240,14 @@ impl ColecoVisionMemory {
 
 impl MemoryZ80 for ColecoVisionMemory {
     fn read(&mut self, addr: u16) -> u8 {
+        self.select_bank(addr);
         self.peek(addr)
     }
 
     fn write(&mut self, addr: u16, value: u8) {
         match addr {
             0x6000..=0x7FFF => self.ram[(addr & 0x3FF) as usize] = value,
-            // MegaCart also switches banks on writes to 0xFFC0-0xFFFF
-            0xFFC0..=0xFFFF if self.is_megacart() => {
-                let _ = self.read_cartridge(addr);
-            }
-            _ => {}
+            _ => self.select_bank(addr),
         }
     }
 

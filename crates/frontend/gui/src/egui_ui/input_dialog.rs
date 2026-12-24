@@ -29,7 +29,7 @@ impl InputDialog {
     pub fn open(&mut self, system: Option<&str>) {
         self.open = true;
         // Systems with their own built-in layout are edited per system
-        self.system_only = matches!(system, Some("n64" | "megadrive" | "colecovision"));
+        self.system_only = matches!(system, Some("n64" | "megadrive" | "colecovision" | "chip8"));
         self.capturing = None;
     }
 

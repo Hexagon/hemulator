@@ -89,16 +89,18 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **DMA/DMC bus conflicts**: DMC DMA is clocked after each instruction, so the halted CPU's repeated $2007/$4016 reads (dmc_dma_during_read4) and DMC DMA during OAM DMA (sprdma_and_dmc_dma) are not emulated. Needs DMC clocking in the bus access path. — `crates/systems/nes/src/lib.rs`, `crates/systems/nes/src/bus.rs`
 - [ ] **Odd-frame dot skip timing** relative to enabling BG (ppu_vbl_nmi 10-even_odd_timing, test 3: a PPUMASK write a few dots after the skip point should still cause the skip). — `crates/systems/nes/src/ppu.rs`
 - [ ] **Scanline rendering granularity**: background/sprite content is rendered per scanline at dot 0 (palette and mask are per dot), so mid-scanline scroll/bank changes take effect on the next line. — `crates/systems/nes/src/ppu.rs`
+- [ ] **Sound of the Sunsoft 5B** and the samples of the Jaleco boards 72, 86 and 92: the registers are ignored. — `crates/systems/nes/src/mappers/board/`
+- [ ] **Flash memory of UNROM 512 (30)**: homebrew that saves to the cartridge cannot. — `crates/systems/nes/src/mappers/board/latch.rs`
 
 ## SNES
 
 ### High
 - [ ] **Super FX: verify with commercial games**: GSU core passes all krom GSU tests, but Star Fox, Stunt Race FX, Yoshi's Island and Doom have not been run yet. — `crates/systems/snes/src/coprocessors/superfx/`
-- [ ] **Forced blank per scanline**: lines rendered while INIDISP bit 7 is set (e.g. via HDMA) are not output black, and VRAM DMA under such an HDMA table loses writes (krom GSU 8bpp demos show a split image although GSU RAM is correct). — `crates/systems/snes/src/ppu.rs`
+- [ ] **VRAM DMA under forced blank**: DMA to VRAM while an HDMA table blanks some lines loses writes (krom GSU 8bpp demos show a split image although GSU RAM is correct). — `crates/systems/snes/src/ppu.rs`
+- [ ] **Offset-per-tile in mode 6**: how the columns and offsets count in high resolution is a guess; the reference emulators do not agree. — `crates/systems/snes/src/ppu/render.rs`
 
 ### Medium
 - [ ] **SPC700 per-access timing**: The SPC700 core executes instructions atomically, so all I/O accesses of an instruction are treated as happening on its last cycle. Exact for the usual `MOV dp,A`/`MOV A,dp` patterns, but read-modify-write or multi-access instructions on $F0-$FF can be off by a cycle or two. — `crates/core/src/cpu_spc700.rs`, `crates/core/src/apu/spc700.rs`
-- [ ] **Multiply/divide hardware timing**: Math unit computes results immediately. Hardware takes 8 cycles (multiply) / 16 cycles (divide). May affect timing-sensitive code. — `crates/systems/snes/src/bus.rs`
 
 ## Atari 2600
 
@@ -125,7 +127,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Boards of recent homebrew**: Souper, Banksets and HALT-banked RAM are refused, and the YM2151 is silent. — `crates/systems/atari7800/src/cartridge.rs`
 
 ### Low
-- [ ] **Difficulty switches**: `Atari7800System::set_switches` has them, but the GUI has no setting. — `crates/frontend/gui/src/main.rs`
 - [ ] **Atari 2600 mode**: a real console also runs 2600 cartridges, when the BIOS finds no signature. — `crates/systems/atari7800/src/bus.rs`
 - [ ] **Inspector tabs**: palettes and display lists, as for the other systems. — `crates/frontend/gui/src/egui_ui/inspector_tabs.rs`
 
@@ -133,7 +134,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 
 ### Low
 - [ ] **Graphic board pen in the GUI**: `Sg1000System::set_pen` takes the pen position, but the frontend does not send the mouse position. `TabManager::emulator_pointer` has it. — `crates/frontend/gui/src/main.rs`
-- [ ] **PAL in the GUI**: `Sg1000System::set_timing` supports PAL machines, but there is no region setting. — `crates/frontend/gui/src/main.rs`
 - [ ] **SF-7000 disk station**: 64 KB RAM, a 765 floppy controller, a second 8255 in strobed mode and an 8251 UART. — `crates/systems/sg1000/src/bus.rs`
 - [ ] **8255 modes 1 and 2**: only plain input and output (mode 0) is implemented. — `crates/core/src/ppi_8255.rs`
 - [ ] **Multi-game cartridges**: cartridges with their own bank registers (such as the Survivors multicart) are not recognized. — `crates/systems/sg1000/src/cartridge.rs`
@@ -143,7 +143,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ### Medium
 - [ ] **Commercial games not tested**: Verified with homebrew demos against BlastEm and Genesis Plus GX only. — `crates/systems/megadrive/src`
 - [ ] **EEPROM saves**: Cartridges with a serial EEPROM (type `$40` in the header, and those that do not declare it) cannot save. — `crates/systems/megadrive/src/cartridge.rs`
-- [ ] **Region and pad in the GUI**: `MegaDriveSystem::set_region` and `set_pad_kind` have no setting. — `crates/frontend/gui/src/main.rs`
 
 ### Low
 - [ ] **Mode 4**: The picture of the Master System mode is not drawn. — `crates/systems/megadrive/src/vdp/render.rs`
@@ -184,7 +183,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [x] **PIT counter latch**: ~~A latched count was only released in latch access mode, so later latches/read-backs returned a stale value (hung Windows 95 hardware detection).~~ Replaced by the complete `emu_core::pit_8254`. — `crates/core/src/pit_8254.rs`
 - [x] **Paging and 32-bit segments**: ~~CR0.PG/CR3 unused; D/B bit ignored.~~ Two-level paging with TLB, #PF/CR2, accessed/dirty bits, CR0.WP and INVLPG; CS.D and SS.B select 32-bit defaults. Linux 2.0 boots. — `crates/core/src/cpu_8086/paging.rs`
 - [x] **Floppy disk controller and DMA**: ~~No FDC or 8237 DMA.~~ `emu_core::fdc_82077` (3F0h-3F7h, IRQ 6) and two `emu_core::dma_8237` controllers with page registers; Linux's floppy driver loads Small Linux's root disk. — `crates/systems/pc/src/bus.rs`
-- [ ] **PC speaker accuracy**: `get_audio_samples` plays one square wave per frame at the PIT channel 2 frequency whenever the gate (port 61h bit 0) is on. Bit 1 (speaker data) is ignored and OUT2 is not sampled over time, so digitized speaker sound and tones shorter than a frame are lost. — `crates/systems/pc/src/lib.rs`, `crates/systems/pc/src/bus.rs`
 - [ ] **x87 FPU**: There is no coprocessor. ESC instructions raise #NM when CR0.EM/TS are set (OSes then emulate the FPU), otherwise they do nothing. Programs that need a 387/486DX FPU without an emulator fail. — `crates/core/src/cpu_8086.rs`
 - [ ] **FDC: deleted data marks, scan commands, data rates**: READ/WRITE DELETED behave like the normal commands, SCAN EQUAL/LOW/HIGH return invalid, and the data rate is not checked against the medium. — `crates/core/src/fdc_82077.rs`
 - [x] **Virtual-8086 mode**: ~~IRETD to VM=1 and V86 interrupt handling are not implemented.~~ IRETD/task switch into V86, IOPL-sensitive instructions, the ring 0 frame with the V86 segments and BIOS services called from V86 work. EMM386 4.49 runs DOS 6.22 in V86 (EMS, UMBs, DOS=HIGH). — `crates/core/src/cpu_8086/pmode.rs`
@@ -203,9 +201,9 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [x] **INT 15h AH=87h used the wrong descriptor offsets**: ~~Source/target bases were read from 1Ah/22h instead of 12h/1Ah and the copy honoured a closed A20 gate.~~ Follows the RBIL layout (with base bits 31-24) and copies with A20 open; EMM386 depends on it. — `crates/systems/pc/src/cpu.rs`
 - [ ] **80286 LOADALL**: Not implemented (used by some HIMEM.SYS versions on 286). — `crates/core/src/cpu_8086.rs`
 - [x] **Planar VGA**: ~~VRAM is flat; map mask, write modes, latches, bit mask and read modes are not applied to CPU accesses (mode 12h/Windows).~~ `emu_core::vga` models the planes and registers; the PC VGA adapter uses it with BIOS modes 00h-13h. — `crates/core/src/vga.rs`
-- [ ] **VGA pel panning / preset row scan / underline**: Attribute register 13h, CRTC 08h and CRTC 14h are stored but not used when rendering (smooth scrolling, monochrome underline). — `crates/core/src/vga.rs`
-- [ ] **INT 10h AH=08h in VGA graphics modes**: Returns 0 instead of matching the glyph under the cursor. — `crates/systems/pc/src/vga_int10.rs`
-- [ ] **EGA adapter uses flat memory**: Only the VGA adapter type uses the planar chip; EGA still renders from the flat buffer. — `crates/systems/pc/src/bus.rs`
+- [ ] **VGA underline**: CRTC register 14h is stored but not used when rendering (monochrome underline). — `crates/core/src/vga.rs`
+- [ ] **INT 10h from V86 mode with an EGA**: The register writes are not replayed as port accesses for the monitor, as they are for the VGA; it needs ROM tables of the EGA modes. — `crates/systems/pc/src/cpu.rs`
+- [ ] **CGA light pen**: Ports 3DBh and 3DCh and the position registers do nothing. — `crates/core/src/cga.rs`
 - [x] **Serial ports**: ~~No 8250/16550 UART on COM1/COM2, so no serial mouse.~~ COM1/COM2 are 16550A UARTs (`emu_core::uart_8250`) on IRQ 4/3 with a Microsoft serial mouse (`emu_core::serial_mouse`) on COM1; INT 14h drives the UART. — `crates/systems/pc/src/serial.rs`
 - [x] **Host mouse not connected in the GUI**: ~~The GUI did not capture the host mouse.~~ Clicking the PC display captures the mouse (SDL relative mode); Ctrl+F10 or focus loss releases it. — `crates/frontend/gui/src/main.rs`
 - [ ] **Mouse capture in `--no-gui` mode**: The plain SDL2 window does not capture the mouse for the PC. — `crates/frontend/gui/src/window_backend/sdl2_backend.rs`
@@ -218,14 +216,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ### Medium
 - [ ] **Manual gamepad-to-player assignment**: Gamepads go to players in connection order; there is no setting to pin a specific controller to a player. — `crates/frontend/gui/src/main.rs` (`apply_controller_input`)
 - [ ] **Raw joysticks without a GameController mapping**: Devices SDL does not recognise as gamepads are opened but cannot be bound (only GameController buttons/axes are bindable). — `crates/frontend/gui/src/input_mapper.rs`
-
-### Low
-- [ ] **CHIP-8 bindings**: It still reads a fixed keyboard layout instead of the generic bindings. — `crates/frontend/gui/src/main.rs`
-
-## CHIP-8
-
-### Medium
-- [ ] **A program that runs past the end of memory stops the emulator**: the opcode fetch indexes memory without wrapping and panics. `test_roms/chip8/test.ch8` does it after a while: its last jump goes to 0x21E, past its end. — `crates/systems/chip8/src/lib.rs`, `test_roms/chip8/test.asm`
 
 ## Reusable crates
 

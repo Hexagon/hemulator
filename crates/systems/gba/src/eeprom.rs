@@ -320,26 +320,16 @@ impl Eeprom {
 
     /// Check if this EEPROM address should be intercepted.
     ///
-    /// For ROMs > 16MB, EEPROM is mapped at 0x0D000000-0x0DFFFFFF.
-    /// For ROMs <= 16MB, EEPROM is at the address just past the ROM end
-    /// (typically 0x0DFFFF00-0x0DFFFFFF for any ROM).
-    ///
-    /// In practice, most games access EEPROM at the very end of each
-    /// wait state region, so we check the top of the 0x0D range.
+    /// It answers in 0x0D000000-0x0DFFFFFF, or with a ROM larger than 16 MB only
+    /// in the last 256 bytes of that.
     pub fn is_eeprom_address(addr: u32, rom_size: usize) -> bool {
-        // EEPROM is accessed in the upper portion of the ROM address space.
-        // For ROMs > 16MB, it occupies wait state 2 (0x0D000000).
-        // For smaller ROMs, it's accessible at the end of any wait state region.
-        //
-        // Most games use DMA3 to access EEPROM at addresses like 0x0DFFFF00.
-        // We intercept any access in 0x0D000000-0x0DFFFFFF that falls outside
-        // the actual ROM data.
-        if (0x0D000000..=0x0DFFFFFF).contains(&addr) {
-            let offset = (addr & 0x01FFFFFF) as usize;
-            // If the address is beyond the ROM, it's EEPROM
-            return offset >= rom_size;
-        }
-        false
+        const LARGEST_ROM_BELOW: usize = 0x0100_0000;
+        let start = if rom_size > LARGEST_ROM_BELOW {
+            0x0DFF_FF00
+        } else {
+            0x0D00_0000
+        };
+        (start..=0x0DFF_FFFF).contains(&addr)
     }
 }
 
@@ -464,5 +454,9 @@ mod tests {
 
         // In-ROM address - not EEPROM
         assert!(!Eeprom::is_eeprom_address(0x08000000, 16 * 1024 * 1024));
+
+        // The ROM fills the rest
+        assert!(Eeprom::is_eeprom_address(0x0DFFFF00, 32 * 1024 * 1024));
+        assert!(!Eeprom::is_eeprom_address(0x0DFFFEFE, 32 * 1024 * 1024));
     }
 }

@@ -16,25 +16,25 @@ If a game does not run as it should, please [report it](https://github.com/Hexag
 
 | System | Status | What Works | What's Missing | Recommended For |
 |--------|--------|------------|----------------|-----------------|
-| **NES** | ✅ Fully Working | Cycle-accurate CPU/PPU/APU, 14 mappers, 84/92 accuracy test ROMs | A few PPU/DMA edge cases | Playing NES games |
+| **NES** | ✅ Fully Working | Cycle-accurate CPU/PPU/APU, 54 mappers, 84/92 accuracy test ROMs | A few PPU/DMA edge cases | Playing NES games |
 | **Atari 2600** | ✅ Fully Working | Cycle-accurate CPU, TIA and RIOT, nearly all cartridge types incl. Pitfall II, Supercharger and ARM-based homebrew (DPC+, CDF), joysticks, paddles, keypads, driving controller, light gun, trackball, NTSC/PAL, save states | A few rare boards and controllers | Playing Atari 2600 games |
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47), all common cartridge types, analog sticks, keypads, 4 players, save states; no BIOS needed | Trackball | Playing Atari 5200 games |
 | **Atari 7800** | 🚧 In Development | 6502C, MARIA with all graphics modes, TIA and POKEY sound, common cartridge types, two-button joysticks, NTSC and PAL, save states; no BIOS needed | Not yet checked with games; High Score Cart, light gun and other controllers, boards of recent homebrew | Trying Atari 7800 games |
-| **CHIP-8** | ✅ Fully Working | Complete CHIP-8/Super-CHIP/XO-CHIP | - | Playing CHIP-8 programs |
+| **CHIP-8** | ✅ Fully Working | CHIP-8, CHIP-48, SUPER-CHIP, XO-CHIP | - | Playing CHIP-8 programs |
 | **Game Boy** | ✅ Fully Working | Cycle-accurate CPU, PPU and APU (Mooneye and blargg tests for this model pass); MBC1/2/3/5/7, MMM01, HuC1, HuC3, camera cartridge; saves and clock on disk, save states | Link cable, MBC6, TAMA5, Super Game Boy | Playing GB games |
 | **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA, colour palettes for games of both kinds, saves and clock on disk, save states | Link cable, infrared port | Playing GBC games |
 | **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), sound, DMA, timers, sprites, blending, save states | Link cable | Most games playable |
 | **Game & Watch** | ✅ Functional | 79 Nintendo and Elektronika handhelds from MAME ROM sets, `.gw` files, melodies, save states | Case artwork, colors of panorama and tabletop games | Playing Game & Watch games |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking, save states | Some edge cases | Playing SMS games |
-| **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, GG I/O ports, save states | Some edge cases | Playing Game Gear games |
+| **Game Gear** | ✅ Fully Working | SMS core, 160×144 viewport, 12-bit CRAM, stereo sound, GG I/O ports, save states | Some edge cases | Playing Game Gear games |
 | **ColecoVision** | ✅ Functional | Z80, TMS9918A, SN76489 audio, keypad, MegaCart, save states; games run with real BIOS | Player 2 keypad, expansion modules, special controllers; BIOS required | Playing ColecoVision games |
 | **C64** | ✅ Functional | Cycle-accurate CPU, VIC-II, SID (6581/8580) and CIAs; 1541 disk drive (D64, G64), tapes (TAP, WAV), cartridges incl. freezers and EasyFlash, REU, GeoRAM, keyboard, 2 joysticks, five PAL/NTSC models, save states | C64 ROMs required; second drive, mouse and paddles, some cartridge types | Playing C64 software |
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves), save states | Disk station, printer, pen for the graphic board | Playing SG-1000 games, SC-3000 BASIC |
 | **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG on one master clock; pads with 3 and 6 buttons, save RAM on disk, bank switching, NTSC and PAL, save states | EEPROM saves, multitap, light guns, Master System mode, Mega-CD and 32X | Playing Mega Drive games and demos |
-| **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips, mosaic | Playing most games with audio |
+| **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips | Playing most games with audio |
 | **N64** | ✅ Functional | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), cartridge and Controller Pak saves on disk, save states; CPU/RSP JIT; n64-systemtest 3721/3721 | Full speed in heavy scenes on slower computers, VI filters, Rumble/Transfer Pak | Playing N64 games on a fast computer |
 | **PS1** | ✅ Functional | MIPS R3000A CPU, GTE and GPU checked with Amidog's and krom's test programs, picture drawn line by line, DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading; BIOS required | Not every game runs yet; no multitap, mouse or light guns, XA emphasis, rumble | Games, demos and homebrew |
-| **PC/DOS** | ✅ Functional | 8086–80386 CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, PC speaker tones, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound cards, ATA controller | Running DOS, Windows 3.1, Windows 95, early Linux |
+| **PC/DOS** | ✅ Functional | 8086–80386 CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, PC speaker, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound cards, ATA controller | Running DOS, Windows 3.1, Windows 95, early Linux |
 
 ## Emulation Methods
 
@@ -65,23 +65,38 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 <a id="nes-nintendo-entertainment-system"></a>
 
 **Status**: ✅ Fully Working  
-**Coverage**: ~90% of all NES games (14 mappers supported); 84 of 92 text-reporting test ROMs from nes-test-roms pass
+**Coverage**: most NES games (54 mappers); 84 of 92 text-reporting test ROMs from nes-test-roms pass
 
-The emulator supports the following NES mappers:
-- **Mapper 0 (NROM)** - Simple games (~10% of games)
-- **Mapper 1 (MMC1/SxROM)** - Tetris, Metroid, The Legend of Zelda (~28% of games)
-- **Mapper 2 (UxROM)** - Mega Man, Castlevania, Contra (~11% of games)
-- **Mapper 3 (CNROM)** - Gradius, Paperboy (~6.4% of games)
-- **Mapper 4 (MMC3/TxROM)** - Super Mario Bros. 3, Mega Man 3-6 (~24% of games)
-- **Mapper 7 (AxROM)** - Battletoads, Marble Madness (~3.1% of games)
-- **Mapper 9 (MMC2/PxROM)** - Mike Tyson's Punch-Out!!
-- **Mapper 10 (MMC4/FxROM)** - Fire Emblem (Japan)
-- **Mapper 11 (Color Dreams)** - Color Dreams and Wisdom Tree games (~1.3% of games)
-- **Mapper 34 (BNROM)** - Deadly Towers, homebrew titles
-- **Mapper 66 (GxROM)** - SMB + Duck Hunt, Doraemon (~1.2% of games)
-- **Mapper 71 (Camerica)** - Fire Hawk, Micro Machines (~0.6% of games)
-- **Mapper 79 (NINA-03/06)** - AVE games like Dudes with Attitude, Pyramid
-- **Mapper 206 (Namco 118)** - Dragon Spirit, Famista (~1.8% of games)
+The emulator supports these cartridge boards:
+
+| Mapper | Board |
+|--------|-------|
+| 0 | NROM, Family BASIC |
+| 1, 155 | MMC1 (SxROM) |
+| 2, 94, 180 | UxROM and its variants |
+| 3, 185 | CNROM, also with copy protection |
+| 4, 118, 119 | MMC3 (TxROM, TxSROM, TQROM) |
+| 5 | MMC5 (ExROM), with its sound |
+| 7 | AxROM |
+| 9, 10 | MMC2 and MMC4 |
+| 11, 144 | Color Dreams |
+| 13 | CPROM |
+| 21, 22, 23, 25 | Konami VRC2 and VRC4 |
+| 24, 26 | Konami VRC6, with its sound |
+| 30 | UNROM 512 (homebrew; saving to flash is missing) |
+| 34 | BNROM |
+| 66, 140 | GxROM, Jaleco JF-11 and JF-14 |
+| 69 | Sunsoft FME-7 (the sound of the 5B is missing) |
+| 70, 152 | Bandai 74161/32 |
+| 71, 232 | Camerica, Quattro |
+| 72, 86, 87, 92, 101 | Jaleco boards with simple logic (samples that some play are missing) |
+| 73, 75 | Konami VRC3 and VRC1 |
+| 76, 88, 95, 154, 206 | Namco 108 family |
+| 78, 97 | Irem and Jaleco boards with simple logic |
+| 79, 113, 146, 148 | NINA-03/06, HES, Sachen |
+| 89, 93, 184 | Sunsoft-1 and Sunsoft-2 |
+
+A cartridge with another board is refused with a message that names its mapper.
 
 **ROM Format**: iNES (.nes files) - automatically detected
 
@@ -95,7 +110,7 @@ The emulator supports the following NES mappers:
 **Known Limitations**:
 - **Timing Model**: CPU, PPU and APU are cycle-accurate (NMI hijacking, OAM DMA alignment, DMC). Background/sprite content is still fetched per scanline, so mid-scanline scroll or bank changes show on the next line
 - **Remaining test ROM failures**: OAMDATA reads during sprite evaluation, DMC DMA bus conflicts, odd-frame dot skip edge case (see TODO.md)
-- **Unsupported Mappers**: Games using mappers beyond the supported 14 will not work (affects ~10% of games)
+- **Unsupported boards**: games with, for example, Namco 129/163, Konami VRC7, Bandai FCG, Taito or Irem G-101/H3001 boards do not start
 
 ### Atari 2600
 
@@ -123,24 +138,17 @@ The emulator supports the following NES mappers:
 ### CHIP-8
 
 **Status**: ✅ Fully Working  
-**Coverage**: Complete CHIP-8, CHIP-8 Hires, Super-CHIP, XO-CHIP, and Mega-CHIP specifications (all opcodes and features implemented)
+**Coverage**: CHIP-8 of the COSMAC VIP (also with two pages, 64x64), CHIP-48, SUPER-CHIP and XO-CHIP
 
-**Program Format**: .ch8 or .c8 files - automatically detected by file size (< 3.5KB for CHIP-8/Super-CHIP, < 64KB for XO-CHIP)
+**Program Format**: .ch8 or .c8 files, up to 65,024 bytes
 
 **Features**:
-- **CHIP-8 Core**: All 35 original opcodes, 64x32 monochrome display, 4KB memory
-- **CHIP-8 Hires**: VIP 2-page mode with 64x64 resolution for Cosmac VIP/Telmac 1800 ROMs
-- **Super-CHIP Extensions**: 128x64 high-resolution mode, 4-direction scrolling, 16x16 sprites, large font, flag registers
-- **XO-CHIP Extensions**: 4-color display with dual bit planes, 64KB extended memory, audio patterns, plane selection
-- **Mega-CHIP Extensions**: Ultra-high 256x192 resolution, advanced graphics capabilities
-- Built-in hexadecimal fonts (5x8 standard, 10x16 large)
-- 16-key hexadecimal keypad
-- Sound and delay timers (60Hz)
-- 16-level stack for subroutines
-- Save states of the whole machine, display included (State → Save State menu)
-- Runs at ~700 instructions per second (original CHIP-8 speed)
+- The right interpreter for each program. The members of the CHIP-8 family treat some instructions differently, and programs depend on it. Known programs are looked up in the [CHIP-8 database](https://github.com/chip-8/chip-8-database), which also gives their speed; for others, the instructions they use decide
+- SUPER-CHIP: 128x64 pixels, scrolling, 16x16 sprites, large digits
+- XO-CHIP: four colors, 64 KB of memory, sampled sound with variable pitch
+- Save states (**State** menu)
 
-**Keyboard Layout**: The 16-key CHIP-8 hex keypad is mapped to QWERTY:
+**Controls**: Arrow keys, Space and Enter, or a gamepad, press the keys that the program uses for directions and buttons. For programs that are not in the database, they are 5, 7, 8, 9 (directions), 6 and 4. The whole hexadecimal keypad is at the left of the keyboard, and everything can be changed in [Input Configuration](controls.md#input-configuration-dialog):
 ```
 CHIP-8 Keypad:     Keyboard Mapping:
 1 2 3 C            1 2 3 4
@@ -149,63 +157,10 @@ CHIP-8 Keypad:     Keyboard Mapping:
 A 0 B F            Z X C V
 ```
 
-**Mode Selection**:
-- Programs automatically run in CHIP-8 mode by default
-- CHIP-8 Hires mode is automatically detected when opcode 0x1260 is at PC=0x200
-- Super-CHIP and XO-CHIP programs can switch modes using specific opcodes
-- Mega-CHIP mode auto-activates when 00FF opcode is used from basic CHIP-8
-- Manual mode selection available via API (for developers)
-- Current mode displayed in debug panel for easy verification
-
-**CHIP-8 Hires Features** (fully implemented):
-- 64x64 pixel high-resolution mode for original VIP hardware
-- Automatic mode detection via opcode 0x1260 at program start
-- Special clear screen opcode 0x0230 for 64x64 display
-- Compatible with ROMs designed for Cosmac VIP and Telmac 1800
-
-**Super-CHIP Features** (fully implemented):
-- High-resolution 128x64 display (switchable with 00FE/00FF)
-- Scrolling: down (00CN), up (00DN), right (00FB), left (00FC)
-- Large 16x16 font sprites for digits 0-9 (FX30)
-- 16x16 sprite drawing in high-res mode (DXY0)
-- RPL flag register save/load (FX75/FX85)
-
-**XO-CHIP Features** (fully implemented):
-- 4-color display using dual bit planes (black, green, red, yellow)
-- Extended 64KB memory addressing
-- Plane selection for multi-color graphics (FN01)
-- Audio pattern buffer (F002) and pitch control (FX3A)
-- Extended I register loading (F000 NNNN)
-- Range save/load opcodes (5XY2/5XY3)
-
-**Mega-CHIP Features** (fully implemented):
-- Ultra-high resolution 256x192 display mode
-- Automatic mode upgrade when 00FF opcode used from basic CHIP-8
-- Full backward compatibility with all standard CHIP-8 opcodes
-- Larger display buffer for advanced graphics and homebrew games
-- Save state support with mode preservation
-
 **Known Limitations**:
-- **Audio**: Audio pattern buffer and pitch are tracked but no actual tone generation
-- **Random Number**: Uses simple pseudo-random generator (not cryptographically secure)
-- **Timing**: Fixed instruction count per frame (not cycle-accurate)
-
-**Technical Details**:
-- 16 8-bit general-purpose registers (V0-VF, where VF is used as flag)
-- Programs loaded at address 0x200
-- XOR-based sprite drawing with collision detection
-- Deterministic behavior for save states and replay
-- Variable memory: 4KB (CHIP-8/Super-CHIP) or 64KB (XO-CHIP)
-- Variable resolution: 64x32 (low-res), 64x64 (hires), 128x64 (high-res), or 256x192 (mega)
-- Debug panel shows current mode and active resolution for easy verification
-
-**Recommended Programs**:
-- Classic CHIP-8 games (Pong, Tetris, Space Invaders, Breakout)
-- VIP 2-page hires ROMs for original Cosmac VIP/Telmac 1800 hardware
-- Super-CHIP games with enhanced graphics
-- XO-CHIP programs with color and audio
-- Mega-CHIP homebrew with advanced graphics
-- Homebrew programs and test ROMs
+- Programs for the Mega-CHIP are not supported
+- Machine code of the COSMAC VIP inside a program (instruction 0NNN) is not run
+- The interpreter runs a number of instructions per frame, whatever each of them would take on the original machine
 
 For more technical information, see [crates/systems/chip8/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/chip8/README.md).
 
@@ -331,10 +286,9 @@ For detailed technical information, see [crates/systems/gba/README.md](https://g
 - **Controller Support**: 2 controller ports
   - I/O ports: 0xDC (port A/B), 0xDD (port B/misc)
   - Full button mapping (Up, Down, Left, Right, Button 1, Button 2)
-- **PAL/NTSC Support**: Automatic timing detection
-  - Detects region from ROM header (TMR SEGA)
-  - NTSC: 60 Hz, 3.579545 MHz, 262 scanlines
-  - PAL: 50 Hz, 3.546894 MHz, 313 scanlines
+- **PAL/NTSC Support**: NTSC, and PAL for files whose name has a European region tag, such as `(Europe)`
+  - NTSC: 59.92 Hz, 3.579545 MHz, 262 scanlines
+  - PAL: 49.70 Hz, 3.546894 MHz, 313 scanlines
   - Frame-based timing with proper cycle counts
 
 **Known Limitations**:
@@ -343,8 +297,8 @@ For detailed technical information, see [crates/systems/gba/README.md](https://g
 
 **Controls**: SMS controller mapped to same keyboard layout as NES:
 - Arrow keys = D-pad
-- Z = Button 1
-- X = Button 2
+- X = Button 1
+- Z = Button 2
 - Enter = Pause button (console)
 - Left Shift = Not used (SMS has no Select button)
 
@@ -356,7 +310,7 @@ For detailed technical information, see [crates/systems/gba/README.md](https://g
 **Technical Details**:
 - Z80 clock speed: ~3.58 MHz (NTSC colorburst frequency)
 - VDP frame rate: ~60 Hz (59.922 Hz actual)
-- Cycles per frame: 59659 (Z80 cycles)
+- Cycles per frame: 59736 (Z80 cycles)
 - Display resolution: 256×192 pixels
 - Color depth: 6-bit RGB (64 total colors: 2 bits per channel)
 - Audio sample rate: 44100 Hz (mixed from PSG channels)
@@ -490,10 +444,11 @@ The arrow keys and buttons for the joystick work at the same time.
 - `.bit` files can only be loaded.
 - In BASIC: `SAVE "NAME"` and `LOAD`. The tape starts over at its end, so a program is found wherever the tape is.
 
+**Settings**: **View → Machine** switches between NTSC (60 Hz) and PAL (50 Hz).
+
 **Known Limitations**:
 - The pen of the Terebi Oekaki graphic board is emulated but cannot be moved yet
 - No SF-7000 disk station or printer, and no menus of multi-game cartridges
-- The machine always runs as NTSC (60 Hz) in the program
 
 For detailed technical information, see [crates/systems/sg1000/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/sg1000/README.md).
 
@@ -514,12 +469,15 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
   - Mode 2-6: Advanced features (offset-per-tile, hi-res 512px)
   - Mode 7: Full rotation/scaling with matrix transformation
 - ✅ **Sprites** - 128 sprites, 4bpp, hardware-accurate overflow limits
+- ✅ **NTSC and PAL** - European cartridges run at 50 Hz, with 224 or 239 lines
 - ✅ **Advanced Graphics**:
   - Window masking (2 independent windows with combination logic)
   - Color math (sub-screen blending, add/subtract/half modes)
   - Mode 7 rotation and scaling
   - Offset-per-tile scrolling (Modes 2, 4, 6)
-  - Hi-res 512px modes (Modes 5-6)
+  - Hi-res 512px modes (Modes 5-6), pseudo hi-res and interlace
+  - Mosaic
+  - Effects that change between lines: Mode 7 floors, split screens in several modes, palette changes
 - ✅ **DMA/HDMA** - Complete 8-channel implementation, all transfer modes
 - ✅ **SPC700 APU + DSP** - Full audio implementation:
   - Complete SPC700 instruction set
@@ -541,12 +499,8 @@ For detailed technical information, see [crates/systems/sg1000/README.md](https:
 - **Enhancement Chips**: 
   - DSP-1 partially implemented (missing some math operations)
   - SA-1, S-DD1, CX4, and others not yet implemented
-- **Forced blank via HDMA**: scanlines are not output black and VRAM DMA under such a table loses writes
-- **Graphics Edge Cases**:
-  - Frame-based rendering: mid-frame register changes take effect on next frame
-  - Most games work correctly, advanced techniques may not render exactly as hardware
-- **Mosaic Effects**: Not implemented ($2106 register stubbed)
-- **Timing**: Frame-based rendering (not cycle-accurate), NTSC only
+- **Forced blank via HDMA**: VRAM DMA under such a table loses writes
+- **Graphics**: a line is drawn at once, so changes in the middle of a line are seen from the next one
 
 **Recommended For**:
 - Playing most SNES games — Super Mario World runs well
@@ -733,7 +687,7 @@ For more technical information, see [crates/systems/ps1/](https://github.com/Hex
   4. **Hard Drive C** - Hard disk drive C: (`.img`, `.vhd`)
   5. **CD-ROM** - CD image (`.iso`)
 - **Disk controller** with INT 13h support (fully implemented)
-  - Floppy geometry from the boot sector: 360 KB, 720 KB, 1.2 MB, 1.44 MB and 2.88 MB
+  - Floppies of 160, 180, 320, 360 and 720 KB, 1.2, 1.44, 1.68 and 2.88 MB, with or without DOS on them
   - Hard drive geometry from the image (boot sector or partition table); new disks up to 2 GB
   - Guest writes are saved to the image file within 2 seconds, and on eject, remount, system/project switch and exit
   - Diskette change line (INT 13h AH=15h/16h), so DOS notices swapped floppies
@@ -757,20 +711,22 @@ The `.hemu` project file format allows you to configure all aspects of the virtu
 Example configuration file:
 ```json
 {
-  "version": 1,
+  "version": 2,
   "system": "pc",
   "mounts": {
     "FloppyA": "dos622_boot.img",
     "HardDrive": "freedos.img"
   },
-  "boot_priority": "FloppyFirst",
-  "cpu_model": "Intel8086",
-  "memory_kb": 640,
-  "video_mode": "CGA"
+  "machine": {
+    "boot_priority": "FloppyFirst",
+    "cpu_model": "Intel8086",
+    "memory_kb": 640,
+    "video_mode": "CGA"
+  }
 }
 ```
 
-**Configuration Options**:
+**Configuration Options** in `machine` (files of version 1 have them beside `mounts`, which also works):
 
 - **`cpu_model`** (optional, default: "Intel8086")
   - Valid values: `"Intel8086"`, `"Intel8088"`, `"Intel80186"`, `"Intel80188"`, `"Intel80286"`, `"Intel80386"`, `"Intel80486"`, `"Intel80486SX"`, `"Intel80486DX2"`, `"Intel80486SX2"`, `"Intel80486DX4"`, `"IntelPentium"`, `"IntelPentiumMMX"` (Windows 95 needs at least `"Intel80386"`)
@@ -784,8 +740,7 @@ Example configuration file:
   - Specifies total system memory in KB
   - If memory_kb <= 640: All memory is conventional (PC/XT compatible)
   - If memory_kb > 640: 640KB conventional + remainder as extended memory
-  - Minimum: 256KB (conventional only)
-  - No maximum for total memory (extended memory can be very large)
+  - From 64 KB to 256 MB (262144)
   - Common configurations:
     - 256KB: Early PC/XT (all conventional)
     - 512KB: Typical PC/XT (all conventional)
@@ -798,18 +753,7 @@ Example configuration file:
 
 - **`video_mode`** (optional, default: "CGA")
   - Valid values: `"CGA"`, `"EGA"`, `"VGA"`
-  - **CGA** (Color Graphics Adapter):
-    - Text mode: 80x25 characters (640x400 pixels)
-    - Graphics modes: 320x200 4-color, 640x200 2-color
-    - 16-color fixed palette
-  - **EGA** (Enhanced Graphics Adapter):
-    - Text mode: 80x25 characters (640x350 pixels, 8x14 font)
-    - Graphics modes: 640x350 16-color, 320x200 16-color
-    - 64-color palette (6-bit RGB), 16 active colors
-  - **VGA** (Video Graphics Array):
-    - Text mode: 80x25 characters (720x400 pixels, 9x16 font)
-    - Graphics modes: 320x200 256-color (Mode 13h), 640x480 16-color
-    - 256-color palette (18-bit RGB)
+  - What each of them can do is under **Display** below
 
 - **`boot_priority`** (optional, default: "FloppyFirst")
   - Valid values: `"FloppyFirst"`, `"HardDriveFirst"`, `"FloppyOnly"`, `"HardDriveOnly"`
@@ -855,8 +799,8 @@ There are two ways to mount disk images and BIOS:
 - 504 MB is a good size for Windows 95; FAT16 allows up to 2 GB.
 - Command line: `./hemu --create-blank-disk hdd.img 504m` (floppies: `360k`, `720k`, `1.2m`, `1.44m`; add `-raw` for an unformatted image)
 
-**CPU and Memory**:
-- View → Machine shows the CPU model and memory size. Pick new values and press **Apply and restart**: the PC restarts with them, and inserted disks stay (with unsaved changes). Saved in the `.hemu` project.
+**Hardware**:
+- **View → Machine** has the CPU, memory, video adapter and boot order. Pick new values and press **Apply and restart**: the PC restarts with them, and inserted disks stay (with unsaved changes). Saved in the `.hemu` project.
 
 **Keyboard Input**:
 - All keyboard keys are passed through to the emulated PC by physical position
@@ -922,30 +866,15 @@ There are two ways to mount disk images and BIOS:
     5. Use DOS commands (DIR, COPY, etc.) to access files on all mounted disks
     6. **FAT32 drives work if DOS supports FAT32** (FreeDOS, MS-DOS 7.x, Windows 95 OSR2+)
   - **Standalone COM/EXE programs**: Can run directly without DOS but have limited file I/O
-- **Display**: CGA, EGA, and VGA adapters implemented with multiple modes
-  - **CGA Support** (Color Graphics Adapter):
-    - Text mode: 80x25 characters (640x400 pixels)
-    - Graphics modes: 320x200 4-color, 640x200 2-color
-    - 16-color fixed palette
-    - Software rendering (CPU-based)
-  - **EGA Support** (Enhanced Graphics Adapter):
-    - Text mode: 80x25 characters (640x350 pixels, 8x14 font)
-    - Graphics modes: 640x350 16-color, 320x200 16-color
-    - 64-color palette (6-bit RGB), 16 active colors
-    - Planar memory organization (4 bit planes)
-    - Software rendering (CPU-based)
-  - **VGA Support** (Video Graphics Array):
-    - Text mode: 80x25 characters (720x400 pixels, 9x16 font)
-    - Graphics modes: 320x200 256-color (Mode 13h), 640x480 16-color
-    - 256-color palette (18-bit RGB: 6 bits per channel)
-    - Mode 13h uses linear addressing (1 byte per pixel)
-    - 640x480x16 uses planar memory (4 bit planes)
-    - Software rendering (CPU-based)
-  - Future: Additional palettes, more VGA modes
+- **Display**: CGA, EGA and VGA, emulated at the level of their registers and memory
+  - **CGA**: text with 40 or 80 columns and a blinking cursor, 320x200 with four colors from both palettes (and the cyan, red and white one), 640x200 with two colors. The picture is made line by line, so colors, modes and scrolling can change in the middle of it, and the 6845 can be programmed for other formats
+  - **EGA**: 256 KB of memory in four planes and an Enhanced Color Display: text with 14-line characters, 320x200, 640x200 and 640x350 with 16 of 64 colors, and the modes of the CGA
+  - **VGA**: all of its BIOS modes, 256 colors among them, and modes that programs make by setting the registers. Smooth scrolling, split screens and palette changes in the middle of the picture work
+  - Light pens and monochrome monitors are not emulated
 - **Input**: Keyboard through the 8042 and the AT BIOS handler (see INT 09h/16h above)
   - Mouse: a Microsoft serial mouse on COM1 (and the built-in INT 33h driver). Click the screen to capture the mouse, Ctrl+F10 releases it
   - No parallel port emulation
-- **Audio**: PC speaker tones only (a square wave at the PIT channel 2 frequency, updated once per frame); digitized speaker sound, AdLib and Sound Blaster are not emulated
+- **Audio**: The PC speaker with tones and digitized sound; AdLib and Sound Blaster are not emulated
 - **Timing**: Frame-based execution; the 8254 PIT (all modes, read-back, GATE inputs) drives INT 08h - not cycle-accurate
 - **Chipset**: 8259 PIC pair, MC146818 CMOS/RTC and 8042 keyboard controller (A20 gate, CPU reset) are emulated. BIOS interrupt vectors can be hooked by DOS and TSRs. With the VGA adapter, all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h and 256-color 13h) work, including programs that program the VGA registers directly. COM1/COM2 are 16550A UARTs (IRQ 4/3, INT 14h) with a Microsoft serial mouse on COM1. An 82077AA floppy controller with 8237 DMA serves protected-mode floppy drivers. MS-DOS 6.22 installs and boots from the hard disk, and Windows 3.1 installs and runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, including the full-screen MS-DOS Prompt); EMM386 runs DOS in virtual-8086 mode with EMS and upper memory. Video BIOS calls made from virtual-8086 mode perform their VGA register and font/clear accesses as real IN/OUT and memory instructions, so V86 monitors such as Windows' VDDVGA can trap them
 - **Hard disks**: The CHS geometry comes from the image (FAT boot sector, partition table, or 63 sectors/16 heads), so existing images up to about 500 MB work, and disks created by hemulator (LBA-assisted geometry) up to 2 GB. MS-DOS 6.22 installs from its floppies and boots from C:
@@ -1002,6 +931,7 @@ The Atari 7800 ProSystem (1986) is a console with a video chip, MARIA, that draw
 - **Cartridges**: Up to 52 KB flat, SuperGame (with RAM or a ninth bank), Activision and Absolute boards
 - **Controllers**: Two joysticks with two buttons, and the console's Reset, Select and Pause
 - **NTSC and PAL**, chosen by the cartridge
+- Difficulty switches, in **View → Machine**
 - **Debugger** and **save states**
 - 320×240 picture (PAL: 320×288)
 
@@ -1009,7 +939,6 @@ The Atari 7800 ProSystem (1986) is a console with a video chip, MARIA, that draw
 - Atari 2600 cartridges do not run in this system; open them as Atari 2600 games instead
 - The High Score Cart and SaveKey are not emulated, so high scores are not kept
 - Light gun, paddles, trackball, keypad and driving controller are not emulated
-- The difficulty switches stay in position B
 - No YM2151 sound, and no Souper, Banksets or HALT-banked RAM cartridges (recent homebrew)
 
 **Controls**: See [Atari 7800 Controller Input](controls.md#atari-7800-controller-input).
@@ -1072,7 +1001,7 @@ Sega Mega Drive / Genesis (1988) — one of the defining 16-bit home consoles.
 - Pads with three and six buttons in both ports
 - Save RAM, kept in `saves/<rom_hash>/saveram.srm`. Another file (`.srm`, `.sav`) can be mounted
 - Bank switching (SSF2 mapper) for ROMs above 4 MB
-- NTSC and PAL; the ROM header decides
+- NTSC and PAL; the ROM header decides, or **View → Machine**, which also has the kind of pads
 - Save states, debugger, tile and palette viewer
 
 **Known Limitations**:

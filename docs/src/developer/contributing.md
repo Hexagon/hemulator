@@ -164,7 +164,7 @@ cargo run --profile release-quick -- --no-gui --system nes
 cargo run --profile release-quick -- --no-gui --benchmark game.sfc
 ```
 
-The `--no-gui` mode supports full audio, controller input, and all systems. It skips the egui UI layer, and with it the display filters. Note that the binary still compiles all systems; for compile-time savings, use per-crate builds above.
+The `--no-gui` mode supports full audio (or none, without a sound device), controller input, saved games and written disks, and all systems. It skips the egui UI layer, and with it the display filters. Note that the binary still compiles all systems; for compile-time savings, use per-crate builds above.
 
 ## Additional Guidelines
 
@@ -263,7 +263,7 @@ If you discover a security vulnerability, please report it privately to the main
 
 Contributions are welcome in the following areas:
 
-- **NES**: Additional mapper implementations (MMC5, VRC6, etc.)
+- **NES**: Additional mapper implementations (Namco 163, VRC7, etc.)
 - **Atari 2600**: Bug fixes for major gameplay issues, improved compatibility
 - **Game Boy**: Bug fixes for major gameplay issues, improved compatibility
 - **N64**: Cartridge save files, game compatibility testing, recompiler performance, VI filters, Rumble Pak

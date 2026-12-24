@@ -6,7 +6,7 @@ This crate implements Nintendo Entertainment System emulation for the Hemulator 
 
 ## Current Status
 
-The NES emulator is **fully working** with ~90%+ game coverage through 14 mapper implementations. 84 of 92 text-reporting test ROMs from christopherpow/nes-test-roms pass (remaining failures are listed in TODO.md).
+The NES emulator is **fully working** with 54 mappers. 84 of 92 text-reporting test ROMs from christopherpow/nes-test-roms pass (remaining failures are listed in TODO.md).
 
 ### What Works
 
@@ -15,7 +15,7 @@ The NES emulator is **fully working** with ~90%+ game coverage through 14 mapper
   - 56 illegal/undocumented opcodes (LAX, SAX, DCP, ISC, SLO, RLA, SRE, RRA)
 - ✅ **PPU (2C02)** - Full PPU emulation with background, sprites, scrolling
 - ✅ **APU (RP2A03)** - Complete audio with all 5 channels
-- ✅ **Mappers** - 15 mappers including complex MMC5
+- ✅ **Mappers** - 54 mappers
 - ✅ **Controllers** - Full input support
 - ✅ **Save States** - The whole machine except the ROM, for all mappers (`src/save_state.rs`); 261 test ROMs go on identically after loading
 - ✅ **Battery saves** - PRG RAM at $6000-$7FFF of cartridges with the battery flag, as the `SaveRam` mount point (8 KB)
@@ -23,23 +23,40 @@ The NES emulator is **fully working** with ~90%+ game coverage through 14 mapper
 
 ### Supported Mappers
 
-The NES emulator supports 15 mappers covering a wide range of NES games:
+| Mapper | Board |
+|--------|-------|
+| 0 | NROM, Family BASIC |
+| 1, 155 | MMC1 (SxROM) |
+| 2, 94, 180 | UxROM and its variants |
+| 3, 185 | CNROM, also with copy protection |
+| 4, 118, 119 | MMC3 (TxROM, TxSROM, TQROM) |
+| 5 | MMC5 (ExROM), with its sound |
+| 7 | AxROM |
+| 9, 10 | MMC2 and MMC4 |
+| 11, 144 | Color Dreams |
+| 13 | CPROM |
+| 21, 22, 23, 25 | Konami VRC2 and VRC4 |
+| 24, 26 | Konami VRC6, with its sound |
+| 30 | UNROM 512 (homebrew; saving to flash is missing) |
+| 34 | BNROM |
+| 66, 140 | GxROM, Jaleco JF-11 and JF-14 |
+| 69 | Sunsoft FME-7 (the sound of the 5B is missing) |
+| 70, 152 | Bandai 74161/32 |
+| 71, 232 | Camerica, Quattro |
+| 72, 86, 87, 92, 101 | Jaleco boards with simple logic (samples that some play are missing) |
+| 73, 75 | Konami VRC3 and VRC1 |
+| 76, 88, 95, 154, 206 | Namco 108 family |
+| 78, 97 | Irem and Jaleco boards with simple logic |
+| 79, 113, 146, 148 | NINA-03/06, HES, Sachen |
+| 89, 93, 184 | Sunsoft-1 and Sunsoft-2 |
 
-- **Mapper 0 (NROM)** - Basic mapper (~10% of games)
-- **Mapper 1 (MMC1/SxROM)** - Tetris, Metroid, Zelda (~28% of games)
-- **Mapper 2 (UxROM)** - Mega Man, Castlevania (~11% of games)
-- **Mapper 3 (CNROM)** - Gradius, Paperboy (~6.4% of games)
-- **Mapper 4 (MMC3/TxROM)** - Super Mario Bros. 3 (~24% of games)
-- **Mapper 5 (MMC5)** - Castlevania 3 (US), Just Breed, Laser Invasion
-- **Mapper 7 (AxROM)** - Battletoads (~3.1% of games)
-- **Mapper 9 (MMC2)** - Punch-Out!!
-- **Mapper 10 (MMC4)** - Fire Emblem (Japan)
-- **Mapper 11 (Color Dreams)** - Color Dreams games (~1.3% of games)
-- **Mapper 34 (BNROM)** - Deadly Towers
-- **Mapper 66 (GxROM)** - SMB + Duck Hunt (~1.2% of games)
-- **Mapper 71 (Camerica)** - Fire Hawk (~0.6% of games)
-- **Mapper 79 (NINA-03/06)** - AVE games
-- **Mapper 206 (Namco 118)** - Dragon Spirit (~1.8% of games)
+A cartridge with another board is refused with a message that names its mapper.
+
+Boards made of simple logic, and the chips by Konami, Sunsoft and Namco, share
+one implementation in `src/mappers/board/`: `banks.rs` has the memory and its
+windows, and each chip only moves them. What MMC5 adds to the background is in
+`src/expansion.rs`. A new board is an entry in `latch.rs` or a
+new chip there.
 
 ## Architecture
 
@@ -201,7 +218,7 @@ The NES crate includes comprehensive tests:
     - Sprite priority and rendering (8 tests)
     - Nametable scrolling (5 tests)
   - APU tests (pulse, triangle, noise, sweep, frame counter)
-  - Mapper tests (all 14 mappers)
+  - Mapper tests
   - PPU tests (rendering, registers, scrolling)
   - System integration tests
 
@@ -339,10 +356,8 @@ The NES emulator includes cycle-accurate PPU timing with the following rendering
 
 ## Future Improvements
 
-- Additional mappers for expansion audio:
-  - VRC6 (Mapper 24) - Konami expansion audio
-  - FME-7 (Mapper 69) - Sunsoft expansion audio
-  - Namcot 106 (Mapper 19) - Namco expansion audio
+- Expansion audio of Sunsoft 5B, Namco 163 and VRC7
+- More boards: Namco 129/163, VRC7, Bandai FCG, Taito, Irem G-101/H3001
 - High-pass and low-pass audio filters for even better sound quality
 
 ## Contributing

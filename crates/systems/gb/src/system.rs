@@ -6,11 +6,15 @@ use crate::{boot, ppu, Model};
 use emu_core::cpu_lr35902::{CpuLr35902, Mode, Registers};
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::types::Frame;
 use emu_core::{MountPointInfo, System};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
+
+/// The clock that all others are divided from
+const CLOCK_HZ: f64 = 4_194_304.0;
 
 /// Mount points
 const CARTRIDGE: &str = "Cartridge";
@@ -289,6 +293,10 @@ impl GbSystem {
 impl System for GbSystem {
     type Error = GbError;
 
+    fn frame_rate_hz(&self) -> f64 {
+        CLOCK_HZ / ppu::FRAME_DOTS as f64
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         let boot_rom = match self.model() {
@@ -375,6 +383,20 @@ impl System for GbSystem {
         self.frame_end = bus.clock;
         self.cpu.memory = bus;
         self.cpu.regs = state.cpu;
+        Ok(())
+    }
+
+    fn machine_options(&self) -> Vec<MachineOption> {
+        vec![MachineOption::new("model", "Model", self.chosen_model())
+            .automatic_is(self.model())
+            .restarts()]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        match id {
+            "model" => self.set_model(parse(id, value)?),
+            _ => return Err(OptionError::unknown_option(id)),
+        }
         Ok(())
     }
 

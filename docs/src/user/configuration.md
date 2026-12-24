@@ -28,7 +28,16 @@ The Inspector helps with troubleshooting compatibility issues, understanding ROM
 
 ### Settings File (`config.json`)
 
-This file stores your preferences. It is in the same directory as the executable, like `saves/` and `screenshots/`. If that directory cannot be written to, the file is in the directory the emulator was started from. Version 0.0.40-2 and older always used the latter; its settings are taken over the first time.
+This file stores your preferences. It is in the data folder, together with `saves/` and `screenshots/`.
+
+**The data folder** is the first of these that can be written to:
+
+1. The folder in the environment variable `HEMU_DATA_DIR` (an absolute path)
+2. The folder with the executable, so a portable copy keeps everything in one place
+3. The user's own, for a copy that is installed for all users: `~/.local/share/hemulator` on Linux (or in `$XDG_DATA_HOME`), `%APPDATA%\Hemulator` on Windows, `~/Library/Application Support/Hemulator` on macOS
+4. The folder the emulator was started from
+
+**Help → Open Data Folder** shows it. Settings that an older version left in the folder it was started from are taken over the first time.
 
 ```json
 {
@@ -158,13 +167,15 @@ A-Z, Space, Enter, LeftShift, RightShift, LeftCtrl, RightCtrl, Up, Down, Left, R
 
 **Project Files (.hemu)**: A project file holds a complete setup, for every system:
 - The system and the files in its mount points. Paths are relative to the project file, so a folder with the project and its files can be moved. Files elsewhere on the disk, with no folder in common, are written with their full path
-- The machine: CPU, memory, video and boot order of the PC; controllers, TV standard and switches of the Atari 2600; model of the Game Boy; model, expansion and joysticks of the C64
+- The machine: everything in **View → Machine**, such as the CPU, memory, video adapter and boot order of the PC
 - Window size and display filter. While a project is open, **View → Filters** changes the filter of the project and not the one in `config.json`
 - Input settings, if the project has its own
 
 Open a project with **File → Open Project**, from the recent files, or with `hemu game.hemu`. **File → Save Project** saves the running system; changes are not saved by themselves. Save states and battery saves belong to the game and are not in the project.
 
 The status bar names what could not be restored, for example a missing file or an unknown CPU. Missing files stay in the project when you save it.
+
+**Settings of the machine**: **View → Machine** shows what can be chosen for the running system: its model or region, controllers, switches and so on. What restarts the machine is applied with **Apply and restart**; media stay inserted. Without a project, Hemulator remembers a choice for the next game on the same system, in `machine` in `config.json`. Choices that depend on the game, such as the controllers of the Atari 2600, and the hardware of the PC are only kept in projects.
 
 **Configuration Files**:
 - `config.json`: Global settings (window size, input mappings, display filter) - mount points no longer saved here

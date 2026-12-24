@@ -13,8 +13,9 @@ use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Error, Value};
 
-/// Version 1 held only the accumulator, so it cannot be loaded.
-const VERSION: u32 = 2;
+/// Version 1 held only the accumulator, and version 2 the mappers of before the
+/// boards shared their parts.
+const VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -182,7 +183,8 @@ mod tests {
 
     #[test]
     fn every_mapper_continues_exactly() {
-        for mapper in [0, 1, 2, 3, 4, 5, 7, 9, 10, 11, 34, 66, 71, 79, 206] {
+        let mappers = (0..=255).filter(|&mapper| crate::mappers::name(mapper as u16) != "Unknown");
+        for mapper in mappers {
             for chr_banks in [0, 4] {
                 let rom = mapper_rom(mapper, 8, chr_banks);
                 check(&rom, 6, 6)

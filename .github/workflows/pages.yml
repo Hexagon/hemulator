@@ -11,6 +11,7 @@ on:
   pull_request:
     branches:
       - main
+      - "feature/**"
     paths:
       - "docs/**"
       - ".github/workflows/pages.yml"
