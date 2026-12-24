@@ -1473,6 +1473,31 @@ impl EmulatorSystem {
         }
     }
 
+    /// The breakpoints, to change them. None on systems without.
+    fn breakpoint_manager_mut(&mut self) -> Option<&mut emu_core::breakpoints::BreakpointManager> {
+        Some(match self {
+            EmulatorSystem::NES(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::GameBoy(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::Atari2600(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::PC(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::SNES(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::N64(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::SMS(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::Chip8(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::ColecoVision(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::SG1000(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::MSX(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::PS1(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::Atari5200(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::Atari7800(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::MegaDrive(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::C64(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::GBA(_) | EmulatorSystem::GameAndWatch(_) | EmulatorSystem::NDS(_) => {
+                return None
+            }
+        })
+    }
+
     /// Get the instruction tracer for dumping trace to file
     fn get_instruction_tracer(&self) -> Option<&emu_core::instruction_tracer::InstructionTracer> {
         match self {
@@ -2431,78 +2456,15 @@ fn apply_debug_options(sys: &mut EmulatorSystem, cli_args: &CliArgs) {
         }
     }
 
-    // Add breakpoints
-    for &addr in &cli_args.breakpoints {
-        match sys {
-            EmulatorSystem::NES(s) => s.add_breakpoint(addr),
-            EmulatorSystem::GameBoy(s) => s.add_breakpoint(addr),
-            EmulatorSystem::GBA(_) => {}
-            EmulatorSystem::Atari2600(s) => s.add_breakpoint(addr),
-            EmulatorSystem::Chip8(s) => s.add_breakpoint(addr),
-            EmulatorSystem::SMS(s) => s.add_breakpoint(addr),
-            EmulatorSystem::SNES(s) => s.add_breakpoint(addr),
-            EmulatorSystem::N64(s) => s.add_breakpoint(addr),
-            EmulatorSystem::PC(s) => s.add_breakpoint(addr),
-            EmulatorSystem::ColecoVision(s) => s.add_breakpoint(addr),
-            EmulatorSystem::SG1000(s) => s.add_breakpoint(addr),
-            EmulatorSystem::MSX(s) => s.add_breakpoint(addr),
-            EmulatorSystem::PS1(s) => s.add_breakpoint(addr),
-            EmulatorSystem::GameAndWatch(_) => {} // Game & Watch breakpoints not yet implemented
-            EmulatorSystem::NDS(_) => {}
-            EmulatorSystem::Atari5200(s) => s.add_breakpoint(addr),
-            EmulatorSystem::Atari7800(s) => s.add_breakpoint(addr),
-            EmulatorSystem::MegaDrive(s) => s.add_breakpoint(addr),
-            EmulatorSystem::C64(s) => s.add_breakpoint(addr),
+    if let Some(manager) = sys.breakpoint_manager_mut() {
+        for &address in &cli_args.breakpoints {
+            manager.add_execute(address);
         }
-    }
-
-    // Add read breakpoints
-    for &addr in &cli_args.read_breakpoints {
-        match sys {
-            EmulatorSystem::NES(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::GameBoy(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::GBA(_) => {}
-            EmulatorSystem::Atari2600(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::Chip8(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::SMS(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::SNES(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::N64(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::PC(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::ColecoVision(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::SG1000(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::MSX(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::PS1(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::GameAndWatch(_) => {}
-            EmulatorSystem::NDS(_) => {}
-            EmulatorSystem::Atari5200(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::Atari7800(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::MegaDrive(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::C64(s) => s.add_read_breakpoint(addr),
+        for &address in &cli_args.read_breakpoints {
+            manager.add_read(address);
         }
-    }
-
-    // Add write breakpoints
-    for &addr in &cli_args.write_breakpoints {
-        match sys {
-            EmulatorSystem::NES(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::GameBoy(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::GBA(_) => {}
-            EmulatorSystem::Atari2600(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::Chip8(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::SMS(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::SNES(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::N64(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::PC(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::ColecoVision(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::SG1000(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::MSX(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::PS1(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::GameAndWatch(_) => {}
-            EmulatorSystem::NDS(_) => {}
-            EmulatorSystem::Atari5200(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::Atari7800(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::MegaDrive(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::C64(s) => s.add_write_breakpoint(addr),
+        for &address in &cli_args.write_breakpoints {
+            manager.add_write(address);
         }
     }
 }
@@ -5213,98 +5175,12 @@ fn main() {
                     }
                 }
                 DebugAction::AddBreakpoint(address, bp_type) => {
-                    if rom_loaded {
-                        match &mut sys {
-                            EmulatorSystem::NES(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            EmulatorSystem::GameBoy(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            EmulatorSystem::Atari2600(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            EmulatorSystem::Chip8(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            EmulatorSystem::SNES(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            EmulatorSystem::N64(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            EmulatorSystem::PC(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            EmulatorSystem::PS1(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            _ => {} // SMS, ColecoVision, SG1000 don't have breakpoint manager yet
-                        }
+                    let manager = sys.breakpoint_manager_mut();
+                    if let (true, Some(manager)) = (rom_loaded, manager) {
+                        manager.add(emu_core::breakpoints::Breakpoint {
+                            address,
+                            breakpoint_type: bp_type,
+                        });
                         let type_str = match bp_type {
                             emu_core::breakpoints::BreakpointType::Execute => "execution",
                             emu_core::breakpoints::BreakpointType::Read => "read",
@@ -5315,31 +5191,22 @@ fn main() {
                             type_str, address
                         ));
                     } else {
-                        egui_app.status_bar.set_message("No ROM loaded".to_string());
+                        let message = if rom_loaded {
+                            "This system has no breakpoints"
+                        } else {
+                            "No ROM loaded"
+                        };
+                        egui_app.status_bar.set_message(message.to_string());
                     }
                 }
                 DebugAction::RemoveBreakpoint(address, bp_type) => {
                     if rom_loaded {
-                        // We need mutable access, so match on each system
-                        let success = match &mut sys {
-                            EmulatorSystem::NES(s) => s.remove_breakpoint_by_type(address, bp_type),
-                            EmulatorSystem::GameBoy(s) => {
-                                s.remove_breakpoint_by_type(address, bp_type)
-                            }
-                            EmulatorSystem::Atari2600(s) => {
-                                s.remove_breakpoint_by_type(address, bp_type)
-                            }
-                            EmulatorSystem::Chip8(s) => {
-                                s.remove_breakpoint_by_type(address, bp_type)
-                            }
-                            EmulatorSystem::SNES(s) => {
-                                s.remove_breakpoint_by_type(address, bp_type)
-                            }
-                            EmulatorSystem::N64(s) => s.remove_breakpoint_by_type(address, bp_type),
-                            EmulatorSystem::PC(s) => s.remove_breakpoint_by_type(address, bp_type),
-                            EmulatorSystem::PS1(s) => s.remove_breakpoint_by_type(address, bp_type),
-                            _ => false, // SMS, ColecoVision, SG1000 don't have breakpoint manager yet
-                        };
+                        let success = sys.breakpoint_manager_mut().is_some_and(|manager| {
+                            manager.remove(&emu_core::breakpoints::Breakpoint {
+                                address,
+                                breakpoint_type: bp_type,
+                            })
+                        });
 
                         if success {
                             let type_str = match bp_type {

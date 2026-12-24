@@ -190,6 +190,7 @@ impl Default for BreakpointManager {
 /// - `remove_breakpoint(address: u32)` - Remove an execution breakpoint
 /// - `remove_breakpoint_by_type(address: u32, bp_type: BreakpointType)` - Remove breakpoint of any type
 /// - `clear_breakpoints()` - Clear all breakpoints
+/// - `breakpoint_manager_mut() -> &mut BreakpointManager` - The breakpoints, to change them
 /// - `get_breakpoints() -> Vec<u32>` - Get all execution breakpoint addresses
 ///
 /// # Example
@@ -239,6 +240,11 @@ macro_rules! impl_breakpoint_methods {
         /// Clear all breakpoints
         pub fn clear_breakpoints(&mut self) {
             self.breakpoint_manager.clear();
+        }
+
+        /// The breakpoints, to change them
+        pub fn breakpoint_manager_mut(&mut self) -> &mut $crate::breakpoints::BreakpointManager {
+            &mut self.breakpoint_manager
         }
 
         /// Get all execution breakpoints
