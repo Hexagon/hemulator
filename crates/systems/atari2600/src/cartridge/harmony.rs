@@ -393,7 +393,7 @@ impl Microcontroller {
         cpu.cpsr = THUMB_STATE;
         cpu.gpr[13] = entry.stack;
         cpu.gpr[14] = entry.link;
-        cpu.gpr[15] = entry.start & !1;
+        cpu.set_pc(entry.start & !1);
         for _ in 0..MAX_INSTRUCTIONS {
             let pc = cpu.pc();
             cpu.step();
@@ -402,7 +402,7 @@ impl Microcontroller {
                     break;
                 };
                 cpu.cycles += clocks as u64;
-                cpu.gpr[15] = cpu.gpr[14] & !1;
+                cpu.set_pc(cpu.gpr[14] & !1);
                 cpu.cpsr = cpu.cpsr & 0xF000_0000 | THUMB_STATE;
             }
         }
