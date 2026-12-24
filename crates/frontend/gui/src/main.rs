@@ -1,6 +1,7 @@
 mod atari2600_input;
 mod audio_out;
 mod c64;
+mod crash;
 pub mod display_filter;
 pub mod egui_ui;
 mod frame_pacing;
@@ -8,6 +9,7 @@ mod hemu_project;
 pub mod input;
 pub mod input_mapper;
 mod loader;
+mod media;
 mod project;
 pub mod rom_detect; // Made public so egui_ui can use rom_detect::SystemType (ROM type metadata for the UI)
 mod save_state;
@@ -20,6 +22,7 @@ pub mod window_backend;
 
 use egui_ui::EguiApp;
 use emu_core::{types::Frame, System};
+use media::{flush_disk_images, MediaFiles};
 use rodio::DeviceSinkBuilder;
 use rom_detect::SystemType;
 use save_state::GameSaves;
@@ -51,6 +54,8 @@ struct RuntimeState {
     missing_mounts: BTreeMap<String, String>,
     /// Files that could not be saved while running
     failed_saves: HashSet<String>,
+    /// The system reported an error, and the user has done nothing about it yet
+    stopped: bool,
 }
 
 impl RuntimeState {
@@ -64,6 +69,7 @@ impl RuntimeState {
             display_filter: None,
             missing_mounts: BTreeMap::new(),
             failed_saves: HashSet::new(),
+            stopped: false,
         }
     }
 
@@ -2327,231 +2333,6 @@ fn create_disk_from_cli(format: &str) -> Result<(Vec<u8>, String), String> {
     Ok((disk, format!("{} {} MB hard disk", kind, mb)))
 }
 
-/// Attach the per-game Controller Pak image (`saves/<rom hash>/controller_pak1.mpk`)
-/// to a running N64 system and persist what the game writes to it.
-///
-/// The pak is a writable mount point, so it is also saved by
-/// [`flush_disk_images`] on exit and before the system is replaced; this
-/// additionally flushes it every [`N64_PAK_FLUSH_INTERVAL`] while running.
-fn sync_n64_controller_pak(
-    sys: &mut EmulatorSystem,
-    rom_hash: Option<&str>,
-    runtime_state: &mut RuntimeState,
-) -> Vec<String> {
-    use emu_n64::CONTROLLER_PAK1_MOUNT as PAK;
-    let mut log = Vec::new();
-    let EmulatorSystem::N64(n64) = sys else {
-        return log;
-    };
-    let Some(hash) = rom_hash else {
-        return log;
-    };
-    if !n64.is_mounted("Cartridge") {
-        return log;
-    }
-    if n64.controller_pak_tag() != Some(hash) {
-        // Same system, another game: save the previous game's pak first.
-        if n64.controller_pak_tag().is_some() {
-            log.extend(flush_disk_images(sys, runtime_state, Some(PAK)));
-        }
-        let EmulatorSystem::N64(n64) = sys else {
-            return log;
-        };
-        let path = GameSaves::saves_dir()
-            .join(hash)
-            .join("controller_pak1.mpk");
-        let image = match fs::read(&path) {
-            Ok(data) if data.len() == emu_n64::CONTROLLER_PAK_SIZE => data,
-            Ok(_) => {
-                log.push(format!(
-                    "Ignoring {}: not a 32 KB Controller Pak image",
-                    path.display()
-                ));
-                return log;
-            }
-            Err(_) => {
-                let blank = emu_n64::ControllerPak::formatted().image().to_vec();
-                let written = path
-                    .parent()
-                    .map(fs::create_dir_all)
-                    .unwrap_or(Ok(()))
-                    .and_then(|_| fs::write(&path, &blank));
-                if let Err(e) = written {
-                    log.push(format!("Failed to create {}: {}", path.display(), e));
-                }
-                blank
-            }
-        };
-        if let Err(e) = n64.mount(PAK, &image) {
-            log.push(format!("Failed to insert Controller Pak: {}", e));
-            return log;
-        }
-        n64.set_controller_pak_tag(Some(hash.to_string()));
-        runtime_state.set_mount(PAK.to_string(), path.to_string_lossy().into_owned());
-        log.push(format!("Controller Pak: {}", path.display()));
-    }
-    log
-}
-
-/// Insert the PS1 memory card in slot 1 from `saves/ps1/memcard1.mcr`
-/// (created formatted on first use) unless the user mounted one, and save
-/// card writes every [`N64_PAK_FLUSH_INTERVAL`] while running. Like a real
-/// card it is shared by all games. Writes are also saved by
-/// [`flush_disk_images`] on exit and before the system is replaced.
-fn sync_ps1_memory_card(sys: &mut EmulatorSystem, runtime_state: &mut RuntimeState) -> Vec<String> {
-    const CARD: &str = "memcard1";
-    let mut log = Vec::new();
-    let EmulatorSystem::PS1(ps1) = sys else {
-        return log;
-    };
-    if runtime_state.get_mount(CARD).is_none() && ps1.is_mounted(CARD) {
-        let path = GameSaves::saves_dir().join("ps1").join("memcard1.mcr");
-        let image = match fs::read(&path) {
-            Ok(data) if data.len() == emu_ps1::memcard::CARD_SIZE => data,
-            Ok(_) => {
-                log.push(format!(
-                    "Ignoring {}: not a 128 KB memory card image",
-                    path.display()
-                ));
-                return log;
-            }
-            Err(_) => {
-                let blank = emu_ps1::memcard::MemoryCard::formatted().image().to_vec();
-                let written = path
-                    .parent()
-                    .map(fs::create_dir_all)
-                    .unwrap_or(Ok(()))
-                    .and_then(|_| fs::write(&path, &blank));
-                if let Err(e) = written {
-                    log.push(format!("Failed to create {}: {}", path.display(), e));
-                }
-                blank
-            }
-        };
-        if let Err(e) = ps1.mount(CARD, &image) {
-            log.push(format!("Failed to insert memory card: {}", e));
-            return log;
-        }
-        runtime_state.set_mount(CARD.to_string(), path.to_string_lossy().into_owned());
-        log.push(format!("Memory card 1: {}", path.display()));
-    }
-    log
-}
-
-/// Give a cartridge with a battery its save file `saves/<ROM hash>/saveram.srm`
-/// unless the user mounted another one, and save its writes every
-/// [`N64_PAK_FLUSH_INTERVAL`] while running. The file is created when the game
-/// first writes to its RAM.
-fn sync_save_ram(
-    sys: &mut EmulatorSystem,
-    rom_hash: Option<&str>,
-    runtime_state: &mut RuntimeState,
-) -> Vec<String> {
-    let mut log = Vec::new();
-    let Some(id) = sys.save_ram_mount() else {
-        return log;
-    };
-    let Some(hash) = rom_hash else {
-        return log;
-    };
-    if !sys.is_mounted(id) {
-        let path = GameSaves::saves_dir()
-            .join(hash)
-            .join(save_state::SAVE_RAM_FILE);
-        // No data leaves the RAM as it is.
-        let loaded = match fs::read(&path) {
-            Ok(data) => sys.mount(id, &data).map(|_| {
-                log.push(format!("Save RAM: {}", path.display()));
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => sys.mount(id, &[]),
-            Err(e) => Err(e.into()),
-        };
-        match loaded {
-            Ok(()) => runtime_state.set_mount(id.to_string(), path.to_string_lossy().into_owned()),
-            Err(e) => {
-                log.push(format!(
-                    "Failed to load {}: {}. This game will not be saved",
-                    path.display(),
-                    e
-                ));
-                // Without a path nothing overwrites the file, and with a
-                // mount it is not tried again.
-                runtime_state.current_mounts.remove(id);
-                let _ = sys.mount(id, &[]);
-            }
-        }
-    }
-    log
-}
-
-fn flush_disk_images(
-    sys: &mut EmulatorSystem,
-    runtime_state: &RuntimeState,
-    only: Option<&str>,
-) -> Vec<String> {
-    let mut log = Vec::new();
-    for mp in sys.mount_points() {
-        if only.is_some_and(|o| o != mp.id) {
-            continue;
-        }
-        if let Some(path) = runtime_state.get_mount(&mp.id) {
-            if let Some(Ok(message) | Err(message)) = save_medium(sys, &mp, Path::new(path)) {
-                log.push(message);
-            }
-        }
-    }
-    log
-}
-
-/// Write one medium to its file if the guest has changed it.
-fn save_medium(
-    sys: &mut EmulatorSystem,
-    mount: &emu_core::MountPointInfo,
-    path: &Path,
-) -> Option<Result<String, String>> {
-    let image = sys.modified_media(&mount.id)?;
-    let written = match sys.modified_ranges(&mount.id) {
-        Some(ranges) => storage::write_ranges(path, &image, &ranges),
-        None => storage::write_atomic(path, &image),
-    };
-    Some(match written {
-        Ok(()) => {
-            sys.mark_media_saved(&mount.id);
-            Ok(format!("Saved {} to {}", mount.name, path.display()))
-        }
-        Err(e) => Err(format!(
-            "Failed to save {} to {}: {}",
-            mount.name,
-            path.display(),
-            e
-        )),
-    })
-}
-
-/// How often changed media are saved while a system runs
-const MEDIA_SAVE_INTERVAL: Duration = Duration::from_secs(2);
-
-/// Save what the guest has written to disks, memory cards and battery RAM, so
-/// that it is not lost if the emulator does not exit normally. Returns new
-/// errors. A file that could not be written is tried again by
-/// [`flush_disk_images`] only.
-fn autosave_media(sys: &mut EmulatorSystem, runtime_state: &mut RuntimeState) -> Vec<String> {
-    let mut errors = Vec::new();
-    for mp in sys.mount_points() {
-        let Some(path) = runtime_state.get_mount(&mp.id).cloned() else {
-            continue;
-        };
-        if runtime_state.failed_saves.contains(&path) {
-            continue;
-        }
-        if let Some(Err(e)) = save_medium(sys, &mp, Path::new(&path)) {
-            errors.push(e);
-            runtime_state.failed_saves.insert(path);
-        }
-    }
-    errors
-}
-
 fn save_state_to_slot(
     sys: &EmulatorSystem,
     rom_hash: Option<&str>,
@@ -3035,7 +2816,34 @@ fn generate_debug_dump(
     Ok(())
 }
 
+/// Connect the queue to the sound device. Without one the emulator keeps running
+/// silently: the queue has no consumer and drops what exceeds its maximum fill.
+fn open_audio(audio: &audio_out::AudioQueue) -> Option<rodio::MixerDeviceSink> {
+    match DeviceSinkBuilder::open_default_sink() {
+        Ok(sink) => {
+            sink.mixer().add(audio.stream());
+            Some(sink)
+        }
+        Err(e) => {
+            eprintln!("Warning: Failed to initialize audio: {e}. Audio will be disabled.");
+            None
+        }
+    }
+}
+
+/// Emulation goes no further: tell why, and do not try it again every frame. That
+/// is done after the next thing the user does, such as a reset or another game.
+fn stop_on_error(error: &dyn std::error::Error, state: &mut RuntimeState, app: &mut EguiApp) {
+    let message = format!("Emulation stopped: {error}");
+    eprintln!("{message}");
+    app.tab_manager.add_log(message.clone());
+    app.status_bar.set_error(message);
+    state.stopped = true;
+}
+
 fn main() {
+    crash::install();
+
     // Parse command-line arguments
     let cli_args = CliArgs::parse();
 
@@ -3484,16 +3292,10 @@ fn main() {
             }
         };
 
-        // Initialize audio output
-        let _stream = match DeviceSinkBuilder::open_default_sink() {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Error: Failed to initialize audio (exiting): {}.", e);
-                std::process::exit(1);
-            }
-        };
         let audio = audio_out::AudioQueue::new();
-        _stream.mixer().add(audio.stream());
+        let _stream = open_audio(&audio);
+        let mut media_files = MediaFiles::new();
+        crash::show_messages();
 
         const SAMPLE_RATE: usize = audio_out::SAMPLE_RATE as usize;
         let mut audio_sample_remainder: f64 = 0.0;
@@ -3503,6 +3305,10 @@ fn main() {
             window.poll_events();
             if !window.is_open() {
                 break;
+            }
+            let update = media_files.update(&mut sys, rom_hash.as_deref(), &mut runtime_state);
+            for line in update.log.iter().chain(&update.errors) {
+                println!("{line}");
             }
 
             let timing = sys.timing();
@@ -3582,6 +3388,9 @@ fn main() {
             }
             last_frame = Instant::now();
         }
+        for line in flush_disk_images(&mut sys, &runtime_state, None) {
+            println!("{line}");
+        }
         return;
     }
     // ===== END NO-GUI MODE =====
@@ -3630,23 +3439,9 @@ fn main() {
         egui_app.status_bar.set_warning(problem);
     }
 
-    // Initialize audio output
-    // Without an audio device the emulator keeps running silently: the queue
-    // has no consumer and drops what exceeds its maximum fill.
     let audio = audio_out::AudioQueue::new();
-    let _stream = match DeviceSinkBuilder::open_default_sink() {
-        Ok(s) => {
-            s.mixer().add(audio.stream());
-            Some(s)
-        }
-        Err(e) => {
-            eprintln!(
-                "Warning: Failed to initialize audio: {}. Audio will be disabled.",
-                e
-            );
-            None
-        }
-    };
+    let _stream = open_audio(&audio);
+    crash::show_messages();
 
     // Timing trackers - reset when ROM is loaded
     let mut emulation_start_time = Instant::now(); // Time when emulation started
@@ -3728,29 +3523,21 @@ fn main() {
     // so cap it to ~30 Hz.
     const INSPECTOR_REFRESH_INTERVAL: Duration = Duration::from_millis(33);
     let mut last_inspector_refresh: Option<Instant> = None;
-    let mut last_media_save = Instant::now();
+    let mut media_files = MediaFiles::new();
     let mut last_window_size = egui_backend.get_size();
 
     // Main event loop with egui
     loop {
-        // PS1: attach the shared memory card and persist card writes
-        for line in sync_ps1_memory_card(&mut sys, &mut runtime_state) {
+        // Save files of the game, and what it has written
+        let update = media_files.update(&mut sys, rom_hash.as_deref(), &mut runtime_state);
+        for line in update.log {
             egui_app.tab_manager.add_log(line);
         }
-
-        // Attach the save file of a cartridge with a battery and persist its writes
-        for line in sync_save_ram(&mut sys, rom_hash.as_deref(), &mut runtime_state) {
-            egui_app.tab_manager.add_log(line);
+        for error in update.errors {
+            egui_app.tab_manager.add_log(error.clone());
+            egui_app.status_bar.set_error(error);
         }
-
-        // N64: attach the game's Controller Pak and persist pak writes
-        for line in sync_n64_controller_pak(&mut sys, rom_hash.as_deref(), &mut runtime_state) {
-            egui_app.tab_manager.add_log(line);
-        }
-
-        // After the files of a new game are attached above
-        if last_media_save.elapsed() >= MEDIA_SAVE_INTERVAL {
-            last_media_save = Instant::now();
+        if update.saved {
             // The window comes back in the size the user gave it. That of an open
             // project belongs to the project.
             let window_size = egui_backend.get_size();
@@ -3762,10 +3549,6 @@ fn main() {
                         eprintln!("Warning: Failed to save settings: {e}");
                     }
                 }
-            }
-            for error in autosave_media(&mut sys, &mut runtime_state) {
-                egui_app.tab_manager.add_log(error.clone());
-                egui_app.status_bar.set_error(error);
             }
         }
 
@@ -4609,6 +4392,7 @@ fn main() {
         let mut project_to_open = None;
         let mut game_to_open = None;
         if let Some(action) = egui_app.menu_bar.take_action() {
+            runtime_state.stopped = false;
             use egui_ui::menu_bar::MenuAction;
             // Actions that replace the running system: save disk writes first.
             if matches!(
@@ -4748,9 +4532,7 @@ fn main() {
                                     .status_bar
                                     .set_message("Stepped one frame".to_string());
                             }
-                            Err(e) => {
-                                eprintln!("Error stepping frame: {:?}", e);
-                            }
+                            Err(e) => stop_on_error(e.as_ref(), &mut runtime_state, &mut egui_app),
                         }
                     }
                 }
@@ -5083,6 +4865,7 @@ fn main() {
 
         // Handle property pane actions
         if let Some(action) = egui_app.property_pane.take_action() {
+            runtime_state.stopped = false;
             use egui_ui::property_pane::PropertyAction;
             match action {
                 PropertyAction::MountFile(mount_id) => {
@@ -5316,6 +5099,7 @@ fn main() {
 
         // Handle tab actions (e.g., create new project)
         if let Some(action) = egui_app.tab_manager.take_action() {
+            runtime_state.stopped = false;
             use egui_ui::TabAction;
             match action {
                 TabAction::SelectCartridge => {
@@ -5379,6 +5163,7 @@ fn main() {
 
         // Handle debug tab actions (pause, resume, step)
         if let Some(debug_action) = egui_app.tab_manager.take_debug_action() {
+            runtime_state.stopped = false;
             use egui_ui::DebugAction;
             match debug_action {
                 DebugAction::Pause => {
@@ -5410,9 +5195,7 @@ fn main() {
                                     .status_bar
                                     .set_message("Stepped one frame".to_string());
                             }
-                            Err(e) => {
-                                eprintln!("Error stepping frame: {:?}", e);
-                            }
+                            Err(e) => stop_on_error(e.as_ref(), &mut runtime_state, &mut egui_app),
                         }
                     }
                 }
@@ -5666,7 +5449,11 @@ fn main() {
             .set_filter(runtime_state.display_filter(&settings));
 
         // Step emulation frame if ROM is loaded, all required mounts are satisfied, and not paused
-        if rom_loaded && sys.has_required_mounts() && settings.emulation_speed > 0.0 {
+        if rom_loaded
+            && sys.has_required_mounts()
+            && settings.emulation_speed > 0.0
+            && !runtime_state.stopped
+        {
             // Reset timing when emulation becomes active or speed changes
             let is_emulation_active = true;
             let speed_changed = (settings.emulation_speed - previous_emulation_speed).abs()
@@ -5723,7 +5510,7 @@ fn main() {
                         audio.push_frame_samples(&audio_samples, samples_per_frame);
                     }
                     Err(e) => {
-                        eprintln!("Emulation error: {}", e);
+                        stop_on_error(e.as_ref(), &mut runtime_state, &mut egui_app);
                         break;
                     }
                 }
@@ -5966,77 +5753,6 @@ fn main() {
     // Persist guest writes to mounted disk images before exiting.
     for line in flush_disk_images(&mut sys, &runtime_state, None) {
         println!("{}", line);
-    }
-}
-
-#[cfg(test)]
-mod disk_flush_tests {
-    use super::*;
-
-    #[test]
-    fn flush_leaves_unmodified_media_alone() {
-        let dir = std::env::temp_dir().join(format!("hemu-flush-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("a.img");
-        let original = vec![0x11u8; 1_474_560];
-        fs::write(&path, &original).unwrap();
-
-        let mut sys = EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new()));
-        let mut state = RuntimeState::new();
-        state.set_mount("FloppyA".into(), path.to_string_lossy().into_owned());
-
-        // Mounting is not a guest write: nothing is flushed, the file is untouched
-        sys.mount("FloppyA", &[0u8; 1_474_560]).unwrap();
-        assert!(flush_disk_images(&mut sys, &state, None).is_empty());
-        assert_eq!(fs::read(&path).unwrap(), original);
-
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// Boots a disk whose boot sector writes "SAVED" to the second sector.
-    #[test]
-    fn autosave_writes_what_the_guest_changed() {
-        #[rustfmt::skip]
-        let code = [
-            0x31, 0xC0, 0x8E, 0xC0,       // ES = 0
-            0xBB, 0x20, 0x7C,             // BX = text
-            0xB8, 0x01, 0x03,             // write one sector
-            0xB9, 0x02, 0x00, 0x31, 0xD2, // C/H/S 0/0/2 on A:
-            0xCD, 0x13, 0xEB, 0xFE,
-        ];
-        let mut image = vec![0u8; 1_474_560];
-        image[..code.len()].copy_from_slice(&code);
-        image[0x20..0x25].copy_from_slice(b"SAVED");
-        image[510..512].copy_from_slice(&[0x55, 0xAA]);
-
-        let dir = storage::test_dir("autosave");
-        let path = dir.join("a.img");
-        fs::write(&path, &image).unwrap();
-        let mut sys = EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new()));
-        let mut state = RuntimeState::new();
-        sys.mount("FloppyA", &image).unwrap();
-        state.set_mount("FloppyA".into(), path.to_string_lossy().into_owned());
-        for _ in 0..600 {
-            sys.step_frame().unwrap();
-            if sys.modified_media("FloppyA").is_some() {
-                break;
-            }
-        }
-        assert_eq!(
-            sys.modified_ranges("FloppyA").unwrap().first(),
-            Some(&(0..0x1_0000))
-        );
-
-        // A file that cannot be written gives one message, not one every time.
-        state.set_mount("FloppyA".into(), dir.to_string_lossy().into_owned());
-        assert_eq!(autosave_media(&mut sys, &mut state).len(), 1);
-        assert!(autosave_media(&mut sys, &mut state).is_empty());
-
-        state.set_mount("FloppyA".into(), path.to_string_lossy().into_owned());
-        assert!(autosave_media(&mut sys, &mut state).is_empty());
-        assert_eq!(&fs::read(&path).unwrap()[512..517], b"SAVED");
-        assert!(sys.modified_media("FloppyA").is_none());
-        fs::remove_dir_all(&dir).unwrap();
     }
 }
 
