@@ -16,21 +16,23 @@ function Msiexec($action, $msi, $expected) {
     Assert ($p.ExitCode -eq $expected) "msiexec $action $(Split-Path $msi -Leaf) gives $expected"
 }
 
-# The names of the installed versions, as Windows Installer knows them
+# The names of the installed versions, as Windows Installer knows them, and whether
+# they are installed for one user (0) or for all (1)
 function Installed {
     $installer = New-Object -ComObject WindowsInstaller.Installer
     $upgradeCode = ([xml](Get-Content "$PSScriptRoot/hemulator.wxs")).Wix.Package.UpgradeCode
     foreach ($product in $installer.RelatedProducts("{$upgradeCode}")) {
-        $installer.ProductInfo($product, 'ProductName')
+        "$($installer.ProductInfo($product, 'ProductName')) ($($installer.ProductInfo($product, 'AssignmentType')))"
     }
 }
 
-# The names in the list of installed apps, with the registry key they come from
+# The names in the list of installed apps. An installation for one user is in HKLM when
+# the installer ran as administrator, as it does in CI.
 function Listed {
     foreach ($root in 'HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node') {
         foreach ($key in Get-ChildItem "$root\Microsoft\Windows\CurrentVersion\Uninstall" -ErrorAction SilentlyContinue) {
             $name = $key.GetValue('DisplayName')
-            if ($name -like 'Hemulator*') { "$name ($root)" }
+            if ($name -like 'Hemulator*') { $name }
         }
     }
 }
@@ -84,8 +86,8 @@ foreach ($version in '0.0.40-10', '0.0.40') {
     }
     $installed, $listed = @(Installed), @(Listed)
     Write-Host "installed: $($installed -join ', '); listed: $($listed -join ', ')"
-    Assert (($installed -join ', ') -eq "Hemulator $version") "only $version is installed"
-    Assert (($listed -join ', ') -eq "Hemulator $version (HKCU:\Software)") "only $version is in the list of apps"
+    Assert (($installed -join ', ') -eq "Hemulator $version (0)") "only $version is installed, for one user"
+    Assert (($listed -join ', ') -eq "Hemulator $version") "only $version is in the list of apps"
 }
 
 Msiexec '/i' $msi['0.0.40-9'] 1603
