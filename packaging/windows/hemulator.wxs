@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Installer for one user: no administrator rights are needed. Build it with build-msi.ps1.
+
+  UpgradeCode must never change: it is how a new version finds the old one. Both
+  architectures share it, so the 64-bit version replaces the 32-bit one and vice versa.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Hemulator $(AppVersion)"
+           Manufacturer="Hexagon"
+           Version="$(MsiVersion)"
+           UpgradeCode="7B0C2E5D-93A6-4B0F-8C5E-2F6D1A7E4C38"
+           Scope="perUser"
+           Compressed="yes">
+    <SummaryInformation Description="Hemulator $(AppVersion)" />
+
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Hemulator is already installed. Uninstall it first if you want to go back to this one." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="HemulatorIcon" SourceFile="$(RepoDir)/assets/icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="HemulatorIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://hemulator.56k.guru" />
+    <Property Id="ARPHELPLINK" Value="https://hemulator.56k.guru/user/troubleshooting/" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Hemulator" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <!-- Components in the user's profile need a registry value as their key path. -->
+    <Feature Id="Main">
+      <Component Id="Program" Directory="INSTALLFOLDER" Guid="3E1D8A52-6F47-4C1B-9B8E-0D5A7C92F164">
+        <RegistryValue Root="HKCU" Key="Software\Hemulator" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        <File Id="HemuExe" Source="$(FilesDir)/hemu.exe" />
+        <File Source="$(FilesDir)/SDL2.dll" />
+        <File Source="$(FilesDir)/LICENSE" />
+        <File Source="$(FilesDir)/README.md" />
+        <!-- Makes hemu.exe keep its data in %APPDATA%\Hemulator, see storage.rs -->
+        <File Source="$(FilesDir)/installed.txt" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+      </Component>
+      <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder" Guid="A4C96F1E-25D8-4E73-B1A0-86F3D2E7B95C">
+        <RegistryValue Root="HKCU" Key="Software\Hemulator" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+        <Shortcut Id="HemulatorShortcut" Name="Hemulator" Target="[INSTALLFOLDER]hemu.exe"
+                  WorkingDirectory="INSTALLFOLDER" Icon="HemulatorIcon" />
+      </Component>
+    </Feature>
+
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(LicenseRtf)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start Hemulator" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <CustomAction Id="StartHemulator" Directory="INSTALLFOLDER" ExeCommand="&quot;[INSTALLFOLDER]hemu.exe&quot;"
+                  Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="StartHemulator"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
+  </Package>
+</Wix>

@@ -33,11 +33,11 @@ This file stores your preferences. It is in the data folder, together with `save
 **The data folder** is the first of these that can be written to:
 
 1. The folder in the environment variable `HEMU_DATA_DIR` (an absolute path)
-2. The folder with the executable, so a portable copy keeps everything in one place
-3. The user's own, for a copy that is installed for all users: `~/.local/share/hemulator` on Linux (or in `$XDG_DATA_HOME`), `%APPDATA%\Hemulator` on Windows, `~/Library/Application Support/Hemulator` on macOS
+2. The folder with the executable, so a portable copy keeps everything in one place. Not used by a copy from the Windows installer (`.msi`)
+3. The user's own, for an installed copy: `~/.local/share/hemulator` on Linux (or in `$XDG_DATA_HOME`), `%APPDATA%\Hemulator` on Windows, `~/Library/Application Support/Hemulator` on macOS
 4. The folder the emulator was started from
 
-**Help → Open Data Folder** shows it. Settings that an older version left in the folder it was started from are taken over the first time.
+**Help → Open Data Folder** shows it. To move from a portable copy to an installed one, copy `config.json`, `saves` and `screenshots` from the old data folder to the new one while Hemulator is closed. Settings that an older version left in the folder it was started from are taken over the first time.
 
 ```json
 {
