@@ -92,7 +92,6 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 - **User Documentation**: `docs/src/user/` - End-user manuals
 - **Guides**: `docs/src/guides/` - One page per task people search for (e.g. running Windows 95), linked from the home page and the system's section in `systems.md`
 - **Developer Documentation**: `docs/src/developer/` - Architecture, contributing, implementation guides
-- **System Documentation**: `docs/src/systems/` - Overview with links to system-specific READMEs
 - **Reference Documentation**: `docs/src/references/` - CPU and hardware technical references
 
 **Repository Documentation**:
@@ -107,7 +106,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 5. **CPU/Hardware references**: Add to `docs/src/references/` with proper frontmatter - [See references index](https://hemulator.56k.guru/references/)
 6. **Always include sources**: Reference datasheets, wikis, and documentation in implementation docs
 
-**Page metadata**: every page needs `title` (short, shown in the menu), `seo_title` (the whole `<title>`, also used in link previews, at most about 60 characters; nothing is added to it, so include "Hemulator" on pages about the program itself) and a unique `description` (at most 155 characters). Link to other pages with relative `.md` links, and to files elsewhere in the repository with full GitHub URLs. ombryt writes `robots.txt`, `sitemap.xml`, `llms.txt`, markdown versions of the pages, canonical links, meta tags and breadcrumb JSON-LD itself; do not add your own. Set `url` in the frontmatter when a file name has a dot in it, since dots become hyphens in addresses.
+**Page metadata**: every page needs `title` (short, shown in the menu), `seo_title` (the whole `<title>`, also used in link previews, at most about 60 characters; nothing is added to it, so include "Hemulator" on pages about the program itself) and a unique `description` (at most 155 characters). Link to other pages with relative `.md` links, and to files elsewhere in the repository with full GitHub URLs. ombryt writes `robots.txt`, `sitemap.xml`, `llms.txt`, `humans.txt`, markdown versions of the pages, canonical links, meta tags and breadcrumb JSON-LD itself; do not add your own. The links to `llms.txt`, `humans.txt` and "Edit this page" are in `docs/src/_includes/footer.html`. Set `url` in the frontmatter when a file name has a dot in it, since dots become hyphens in addresses.
 
 **Documentation Workflow**:
 - Site automatically deploys via GitHub Actions on push to master/main
@@ -121,7 +120,8 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
   3. `crates/systems/<system>/README.md` – the **Current Status** section
   4. System-specific developer status pages where they exist (e.g. `docs/src/developer/n64-status.md`)
 
-  5. When a change alters *how* a component is emulated (interpreter → JIT, HLE → LLE, a stub replaced, firmware handling), update the system's `emulation_info()` (`System` trait, `emu_core::emulation`) and the **Emulation Methods** table in `README.md` and `docs/src/user/systems.md`. The GUI status bar shows `emulation_info()` for the running system.
+  5. For PC BIOS, DOS and mouse services (`crates/systems/pc/src/cpu.rs`, `vga_int10.rs`, `bios_keyboard.rs`): the **Hemulator** lines in `docs/src/references/pc-interrupts.md`. Check them against the code: a function that only returns success or "not supported" is not supported
+  6. When a change alters *how* a component is emulated (interpreter → JIT, HLE → LLE, a stub replaced, firmware handling), update the system's `emulation_info()` (`System` trait, `emu_core::emulation`) and the **Emulation Methods** table in `README.md` and `docs/src/user/systems.md`. The GUI status bar shows `emulation_info()` for the running system.
 
   Status levels: ✅ Fully Working (most games run correctly), ✅ Functional (playable, known gaps), 🚧 In Development (partial, runs some software), ⚠️ Experimental (early, little or nothing runs). Describe status as it is on `main`. In the README and on the site, say what works and what does not: known limitations that matter to the user, not which commercial games were tried in which system or which emulators the result was compared with. How it was verified belongs in the system's own README. Never leave a system described as broken after it has been fixed.
 
