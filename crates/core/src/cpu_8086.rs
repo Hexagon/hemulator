@@ -94,6 +94,17 @@ impl CpuModel {
         Self::ALL.into_iter().find(|m| key(m.id()) == wanted)
     }
 
+    /// Address lines of the processor, which decide how much memory it reaches
+    pub fn address_lines(&self) -> u32 {
+        if self.supports_80386_instructions() {
+            32
+        } else if self.supports_80286_instructions() {
+            24
+        } else {
+            20
+        }
+    }
+
     /// Returns true if this CPU model supports 80186+ instructions
     pub fn supports_80186_instructions(&self) -> bool {
         matches!(

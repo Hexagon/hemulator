@@ -95,6 +95,8 @@ pub struct PcBus {
     boot_drive: u8,
     /// Programmable Interval Timer (8253/8254)
     pub pit: Pit,
+    /// Address bits that the CPU has lines for
+    address_mask: u32,
     /// What was written to port 61h (bit 0 = speaker gate, bit 1 = speaker data)
     port61: u8,
     /// Microsoft Mouse Driver
@@ -194,6 +196,7 @@ impl PcBus {
             boot_sector_loaded: false,
             boot_drive: 0,
             pit,
+            address_mask: 0xF_FFFF,
             port61: 0,
             mouse: Mouse::new(),
             xms,
@@ -518,31 +521,28 @@ impl PcBus {
                 // Read boot sector (first 512 bytes)
                 let boot_sector = &image[0..512];
 
-                // Check for boot signature 0xAA55 at offset 510-511
-                if boot_sector[510] != 0x55 || boot_sector[511] != 0xAA {
-                    println!("Boot sector on drive 0x{:02X} has invalid signature", drive);
+                if !crate::disk::is_bootable(drive, boot_sector) {
+                    log(LogCategory::Bus, LogLevel::Info, || {
+                        format!("Boot sector on drive 0x{drive:02X} is not bootable")
+                    });
                     continue;
                 }
 
                 // Load boot sector to 0x0000:0x7C00 (physical address 0x7C00)
                 self.ram[0x7C00..0x7C00 + 512].copy_from_slice(boot_sector);
 
-                // Debug: Check boot sector signature and first few bytes
-                eprintln!(
-                    "Boot sector loaded: signature={:02X}{:02X}, OEM={}",
-                    self.ram[0x7C00 + 510],
-                    self.ram[0x7C00 + 511],
-                    String::from_utf8_lossy(&self.ram[0x7C00 + 3..0x7C00 + 11])
-                );
-
                 self.boot_sector_loaded = true;
                 self.boot_drive = drive;
-                println!("Loaded boot sector from drive 0x{:02X}", drive);
+                log(LogCategory::Bus, LogLevel::Info, || {
+                    format!("Loaded boot sector from drive 0x{drive:02X}")
+                });
                 return true;
             }
         }
 
-        println!("No bootable disk found");
+        log(LogCategory::Bus, LogLevel::Info, || {
+            "No bootable disk found".to_string()
+        });
         false
     }
 
@@ -1182,14 +1182,7 @@ impl Memory8086 for PcBus {
     }
 
     fn read(&self, addr: u32) -> u8 {
-        // Apply A20 gate masking if A20 is disabled
-        // When A20 is disabled, bit 20 of address is forced to 0
-        // This causes addresses 0x100000-0x10FFFF to wrap to 0x000000-0x00FFFF
-        let effective_addr = if !self.xms.is_a20_enabled() {
-            addr & !0x100000 // Mask off bit 20 when A20 disabled
-        } else {
-            addr
-        };
+        let effective_addr = self.physical_address(addr);
 
         match effective_addr {
             // Conventional memory (640KB)
@@ -1224,21 +1217,14 @@ impl Memory8086 for PcBus {
                 if offset < self.extended_ram.len() {
                     self.extended_ram[offset]
                 } else {
-                    // Beyond allocated extended memory, wrap to low memory
-                    let wrapped = effective_addr & 0xFFFFF;
-                    self.read(wrapped)
+                    0xFF
                 }
             }
         }
     }
 
     fn write(&mut self, addr: u32, val: u8) {
-        // Apply A20 gate masking if A20 is disabled
-        let effective_addr = if !self.xms.is_a20_enabled() {
-            addr & !0x100000 // Mask off bit 20 when A20 disabled
-        } else {
-            addr
-        };
+        let effective_addr = self.physical_address(addr);
 
         match effective_addr {
             // Conventional memory (640KB) - writable
@@ -1279,43 +1265,42 @@ impl Memory8086 for PcBus {
             // Extended memory (starts at 1MB = 0x100000)
             0x100000..=0xFFFFFFFF => {
                 let offset = (effective_addr - 0x100000) as usize;
-                if offset < self.extended_ram.len() {
-                    self.extended_ram[offset] = val;
-                } else {
-                    // Beyond allocated extended memory, wrap to low memory
-                    let wrapped = effective_addr & 0xFFFFF;
-                    self.write(wrapped, val);
+                // Nothing answers above the installed memory
+                if let Some(byte) = self.extended_ram.get_mut(offset) {
+                    *byte = val;
                 }
             }
         }
     }
 }
 
-/// Physical geometry of a floppy medium from its image size
-fn floppy_media_geometry(len: usize) -> FloppyGeometry {
-    let (cylinders, sectors) = match len {
-        163_840 => (40, 8),
-        184_320 => (40, 9),
-        327_680 => (40, 8),
-        368_640 => (40, 9),
-        737_280 => (80, 9),
-        1_228_800 => (80, 15),
-        2_949_120 => (80, 36),
-        _ => (80, 18),
-    };
-    let heads = if matches!(len, 163_840 | 184_320) {
-        1
-    } else {
-        2
-    };
-    FloppyGeometry {
-        cylinders,
-        heads,
-        sectors,
-    }
-}
-
 impl PcBus {
+    /// Number of address lines of the CPU: 20, 24 or 32
+    pub fn set_address_lines(&mut self, lines: u32) {
+        self.address_mask = u32::MAX >> (32 - lines);
+    }
+
+    /// The address that the memory sees: bits that the CPU has no lines for are lost,
+    /// bit 20 is 0 while the A20 gate is closed, and the last 128 KB below the end of
+    /// the address space are the BIOS, where the 286 and later start.
+    fn physical_address(&self, address: u32) -> u32 {
+        const BIOS_SIZE: u32 = 0x20000;
+        let mut address = address & self.address_mask;
+        if !self.xms.is_a20_enabled() {
+            address &= !0x100000;
+        }
+        let end = self.address_mask
+            & if address & 0x100000 == 0 {
+                !0x100000
+            } else {
+                !0
+            };
+        if address > 0xF_FFFF && end - address < BIOS_SIZE {
+            address &= 0xF_FFFF;
+        }
+        address
+    }
+
     fn floppy_image(&mut self, drive: u8) -> Option<&mut Vec<u8>> {
         match drive {
             0 => self.floppy_a.as_mut(),
@@ -1330,7 +1315,7 @@ impl PcBus {
             1 => self.floppy_b.as_ref()?,
             _ => return None,
         };
-        let g = floppy_media_geometry(img.len());
+        let g = crate::disk::floppy_geometry(img);
         if c >= g.cylinders || h >= g.heads || s == 0 || s > g.sectors {
             return None;
         }
@@ -1359,7 +1344,7 @@ impl FdcHost for PcBus {
             1 => self.floppy_b.as_ref()?,
             _ => return None,
         };
-        Some(floppy_media_geometry(img.len()))
+        Some(crate::disk::floppy_geometry(img))
     }
 
     fn read_sector(&mut self, drive: u8, c: u8, h: u8, s: u8, buf: &mut [u8]) -> bool {
@@ -1574,9 +1559,45 @@ mod tests {
     fn test_address_wrapping() {
         let mut bus = PcBus::new();
 
-        // Write beyond 1MB should wrap
+        // The 8086 has 20 address lines
+        bus.xms.set_a20_enabled(true);
         bus.write(0x100000, 0x99);
         assert_eq!(bus.read(0x00000), 0x99);
+        // The 286 has 24, unless the A20 gate is closed
+        bus.set_address_lines(24);
+        bus.write(0x100000, 0x55);
+        assert_eq!((bus.read(0), bus.read(0x100000)), (0x99, 0xFF));
+        bus.xms.set_a20_enabled(false);
+        assert_eq!(bus.read(0x100000), 0x99);
+    }
+
+    #[test]
+    fn nothing_answers_above_the_installed_memory() {
+        let mut bus = PcBus::with_memory_kb(2048);
+        bus.set_address_lines(32);
+        bus.xms.set_a20_enabled(true);
+        bus.write(0x10_0000, 0x12);
+        assert_eq!(bus.read(0x10_0000), 0x12);
+        let low = bus.read(0);
+        for address in [0x30_0000, 0x120_0000, 0x4000_0000] {
+            bus.write(address, 0x34);
+            assert_eq!(bus.read(address), 0xFF);
+        }
+        assert_eq!(bus.read(0), low);
+    }
+
+    #[test]
+    fn the_bios_is_at_the_end_of_the_address_space() {
+        let mut bus = PcBus::new();
+        bus.load_bios(&vec![0xEA; 0x10000]);
+        for (lines, address) in [(24, 0xFF_FFF0), (32, 0xFFFF_FFF0)] {
+            bus.set_address_lines(lines);
+            for a20 in [false, true] {
+                bus.xms.set_a20_enabled(a20);
+                assert_eq!(bus.read(address), 0xEA);
+                assert_eq!(bus.read(address - 0x40000), 0xFF);
+            }
+        }
     }
 
     #[test]

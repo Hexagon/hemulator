@@ -7,7 +7,7 @@ use std::fmt;
 ///
 /// Re-exported from `emu_pc` so the GUI and the PC mount validation use a
 /// single authoritative list and can never drift apart.
-pub use emu_pc::FLOPPY_IMAGE_SIZES;
+use emu_pc::is_floppy_size;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::upper_case_acronyms)]
@@ -276,7 +276,7 @@ pub fn detect_rom_type_with_extension(
                 }
                 // .img and .ima are PC disk image extensions: detect floppy/hard-drive sizes
                 if matches!(ext_lower.as_str(), "img" | "ima") {
-                    if FLOPPY_IMAGE_SIZES.contains(&data.len()) {
+                    if is_floppy_size(data.len()) {
                         return Ok(SystemType::PC);
                     }
                     // Hard drive: >= 1 MB and not a recognised floppy size
@@ -633,7 +633,7 @@ pub fn is_ps1_bios_file(data: &[u8]) -> bool {
 pub fn pc_disk_mount_target(extension: &str, size: usize) -> (&'static str, &'static str) {
     match extension {
         "img" | "ima" => {
-            if FLOPPY_IMAGE_SIZES.contains(&size) {
+            if is_floppy_size(size) {
                 ("FloppyA", "PC floppy A: loaded")
             } else if size >= 1024 * 1024 {
                 ("HardDrive", "PC hard drive loaded")

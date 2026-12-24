@@ -38,29 +38,15 @@ use thiserror::Error;
 
 pub use bios::BootPriority; // Export boot priority
 pub use bus::VideoAdapterType; // Export video adapter type
-pub use disk::{create_blank_floppy, create_blank_hard_drive, FloppyFormat, HardDriveFormat}; // Export disk utilities for GUI
+pub use disk::{
+    create_blank_floppy, create_blank_hard_drive, is_floppy_size, FloppyFormat, HardDriveFormat,
+}; // Export disk utilities for GUI
 pub use disk_image::{
     create_floppy, create_hard_disk, translated_geometry, DiskFilesystem, DiskImageError,
     MAX_HARD_DISK_MB, MIN_HARD_DISK_MB,
 };
 pub use emu_core::cpu_8086::CpuModel as PcCpuModel; // Re-export for external use
 pub use keyboard::*; // Export keyboard scancodes for GUI integration
-
-/// Standard floppy disk image sizes in bytes.
-///
-/// Covers the four PC-compatible floppy densities:
-/// - 360 KB  (5.25", double-density)
-/// - 720 KB  (3.5", double-density)
-/// - 1.2 MB  (5.25", high-density)
-/// - 1.44 MB (3.5", high-density) – most common
-///
-/// Note: 2.88 MB (extended density) is intentionally omitted because the PC
-/// system's floppy mount validation does not support that format (the 2.88 MB
-/// ED drive was very rare in practice and is not emulated by the BIOS).
-///
-/// This constant is the single authoritative list: both `PcSystem::mount()`
-/// and the GUI's ROM-detection logic use it so they can never drift apart.
-pub const FLOPPY_IMAGE_SIZES: &[usize] = &[368_640, 737_280, 1_228_800, 1_474_560];
 
 #[derive(Debug, Error)]
 pub enum PcError {
@@ -885,23 +871,10 @@ impl System for PcSystem {
                 Ok(())
             }
             "FloppyA" => {
-                // Validate floppy size (common formats: 360K, 720K, 1.2M, 1.44M)
-                if !FLOPPY_IMAGE_SIZES.contains(&data.len()) {
-                    eprintln!(
-                        "Warning: Floppy A image size {} is not a standard format",
-                        data.len()
-                    );
-                }
                 self.cpu.bus_mut().mount_floppy_a(data.to_vec());
                 Ok(())
             }
             "FloppyB" => {
-                if !FLOPPY_IMAGE_SIZES.contains(&data.len()) {
-                    eprintln!(
-                        "Warning: Floppy B image size {} is not a standard format",
-                        data.len()
-                    );
-                }
                 self.cpu.bus_mut().mount_floppy_b(data.to_vec());
                 Ok(())
             }

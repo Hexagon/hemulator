@@ -2,13 +2,8 @@
 //!
 //! Provides INT 13h disk I/O services for floppy and hard drives
 
-use std::sync::OnceLock;
-
-/// Check if bus logging is enabled (cached from environment variable)
-fn is_bus_logging_enabled() -> bool {
-    static BUS_LOGGING: OnceLock<bool> = OnceLock::new();
-    *BUS_LOGGING.get_or_init(|| std::env::var("EMU_LOG_BUS").is_ok())
-}
+use emu_core::fdc_82077::FloppyGeometry;
+use emu_core::logging::{log, LogCategory, LogLevel};
 
 /// Parse BIOS Parameter Block (BPB) from a disk image to determine geometry
 /// Returns (sectors_per_track, heads) or None if BPB is invalid
@@ -37,7 +32,7 @@ fn parse_bpb(disk_image: &[u8]) -> Option<(u8, u8)> {
 
 /// Geometry (cylinders, sectors per track, heads) of a disk image.
 ///
-/// Floppies: the boot sector BPB, else the standard format of that size.
+/// Floppies: see [`floppy_geometry`].
 /// Hard disks: a FAT boot sector at LBA 0 ("superfloppy" image), else the
 /// end CHS of the partition table entries (how FDISK left the disk), else a
 /// translated geometry of 16 heads and 63 sectors per track (the usual BIOS
@@ -45,13 +40,8 @@ fn parse_bpb(disk_image: &[u8]) -> Option<(u8, u8)> {
 pub fn disk_geometry(drive: u8, image: &[u8]) -> (u16, u8, u8) {
     let len = image.len() as u64;
     let (spt, heads) = if drive < 0x80 {
-        parse_bpb(image).unwrap_or(match len {
-            368_640 => (9, 2),
-            737_280 => (9, 2),
-            1_228_800 => (15, 2),
-            2_949_120 => (36, 2),
-            _ => (18, 2),
-        })
+        let floppy = floppy_geometry(image);
+        (floppy.sectors, floppy.heads)
     } else {
         fat_boot_sector_geometry(image)
             .or_else(|| partition_table_geometry(image))
@@ -60,6 +50,70 @@ pub fn disk_geometry(drive: u8, image: &[u8]) -> (u16, u8, u8) {
     let per_cylinder = spt as u64 * heads as u64 * 512;
     let cylinders = (len / per_cylinder).clamp(1, 1024) as u16;
     (cylinders, spt, heads)
+}
+
+/// Standard floppy formats: image size, cylinders, heads and sectors per track
+const FLOPPY_FORMATS: [(usize, u8, u8, u8); 9] = [
+    (163_840, 40, 1, 8),
+    (184_320, 40, 1, 9),
+    (327_680, 40, 2, 8),
+    (368_640, 40, 2, 9),
+    (737_280, 80, 2, 9),
+    (1_228_800, 80, 2, 15),
+    (1_474_560, 80, 2, 18),
+    (1_720_320, 80, 2, 21),
+    (2_949_120, 80, 2, 36),
+];
+
+/// Whether an image has the size of a standard floppy format
+pub fn is_floppy_size(size: usize) -> bool {
+    FLOPPY_FORMATS.iter().any(|format| format.0 == size)
+}
+
+/// Geometry of a floppy: from the BIOS parameter block, if the boot sector has one
+/// that fits the disk, else the standard format of that size. Disks for DOS 1.x and
+/// programs that start without DOS have no parameter block.
+pub fn floppy_geometry(image: &[u8]) -> FloppyGeometry {
+    floppy_bpb(image).unwrap_or_else(|| {
+        let format = FLOPPY_FORMATS.iter().find(|f| f.0 == image.len());
+        let &(_, cylinders, heads, sectors) = format.unwrap_or(&FLOPPY_FORMATS[6]);
+        FloppyGeometry {
+            cylinders,
+            heads,
+            sectors,
+        }
+    })
+}
+
+/// Geometry from a parameter block that makes sense for a floppy
+fn floppy_bpb(image: &[u8]) -> Option<FloppyGeometry> {
+    let boot = image.get(..512)?;
+    let word = |at: usize| u16::from_le_bytes([boot[at], boot[at + 1]]) as usize;
+    let (total, sectors, heads) = (word(0x13), word(0x18), word(0x1A));
+    let sound = matches!(boot[0], 0xEB | 0xE9)
+        && word(0x0B) == 512
+        && boot[0x15] >= 0xF0
+        && (1..=36).contains(&sectors)
+        && (1..=2).contains(&heads)
+        && total * 512 <= image.len();
+    if !sound || total % (sectors * heads) != 0 {
+        return None;
+    }
+    let cylinders = total / (sectors * heads);
+    (35..=85).contains(&cylinders).then_some(FloppyGeometry {
+        cylinders: cylinders as u8,
+        heads: heads as u8,
+        sectors: sectors as u8,
+    })
+}
+
+/// Whether the BIOS starts a disk with this boot sector
+pub fn is_bootable(drive: u8, sector: &[u8]) -> bool {
+    let signature = sector[510..512] == [0x55, 0xAA];
+    // Early floppies have no signature. As the AT BIOS, take what is not empty.
+    let program =
+        drive < 0x80 && sector[0] >= 6 && sector[..20].chunks(2).any(|word| word != &sector[..2]);
+    signature || program
 }
 
 /// Geometry from a FAT boot sector at LBA 0 (no partition table)
@@ -211,12 +265,12 @@ impl DiskController {
         // Otherwise use standard CHS formula: LBA = (C × HPC + H) × SPT + (S - 1)
         let lba = if using_linear_addressing {
             // Linear sector addressing (used by SYSLINUX boot sector)
-            if is_bus_logging_enabled() {
-                eprintln!(
+            log(LogCategory::Bus, LogLevel::Debug, || {
+                format!(
                     "Disk read: Using linear addressing for S={} > SPT={}",
                     request.sector, sectors_per_track
-                );
-            }
+                )
+            });
             request.sector as u32 - 1
         } else {
             // Standard CHS addressing (already validated above)
@@ -230,8 +284,8 @@ impl DiskController {
         let offset = (lba * sector_size) as usize;
 
         // Log LBA calculation for debugging
-        if is_bus_logging_enabled() {
-            eprintln!(
+        log(LogCategory::Bus, LogLevel::Debug, || {
+            format!(
                 "Disk read: C={} H={} S={} -> LBA={} offset=0x{:X} (SPT={}, heads={})",
                 request.cylinder,
                 request.head,
@@ -240,8 +294,8 @@ impl DiskController {
                 offset,
                 sectors_per_track,
                 heads
-            );
-        }
+            )
+        });
 
         // Check if read is within bounds
         if offset + (request.count as usize * sector_size as usize) > disk_image.len() {
@@ -253,17 +307,10 @@ impl DiskController {
         let bytes_to_copy = (request.count as usize * sector_size as usize).min(buffer.len());
         buffer[..bytes_to_copy].copy_from_slice(&disk_image[offset..offset + bytes_to_copy]);
 
-        // Log first few bytes of data read
-        if is_bus_logging_enabled() {
-            eprint!("First 128 bytes read:");
-            for (i, &byte) in buffer.iter().enumerate().take(128.min(bytes_to_copy)) {
-                if i % 16 == 0 {
-                    eprint!("\n  {:04X}:", i);
-                }
-                eprint!(" {:02X}", byte);
-            }
-            eprintln!();
-        }
+        log(LogCategory::Bus, LogLevel::Trace, || {
+            let shown = &buffer[..bytes_to_copy.min(128)];
+            format!("First {} bytes read: {shown:02X?}", shown.len())
+        });
 
         self.status = 0x00; // Success
         self.status
@@ -330,12 +377,12 @@ impl DiskController {
         // Otherwise use standard CHS formula: LBA = (C × HPC + H) × SPT + (S - 1)
         let lba = if using_linear_addressing {
             // Linear sector addressing (used by SYSLINUX boot sector)
-            if is_bus_logging_enabled() {
-                eprintln!(
+            log(LogCategory::Bus, LogLevel::Debug, || {
+                format!(
                     "Disk write: Using linear addressing for S={} > SPT={}",
                     request.sector, sectors_per_track
-                );
-            }
+                )
+            });
             request.sector as u32 - 1
         } else {
             // Standard CHS addressing
@@ -942,5 +989,45 @@ mod geometry_tests {
     fn floppy_geometry_from_size_without_bpb() {
         assert_eq!(disk_geometry(0x00, &vec![0u8; 737_280]), (80, 9, 2));
         assert_eq!(disk_geometry(0x00, &vec![0u8; 1_474_560]), (80, 18, 2));
+    }
+
+    #[test]
+    fn floppy_without_parameter_block() {
+        for (size, cylinders, heads, sectors) in FLOPPY_FORMATS {
+            let mut image = vec![0u8; size];
+            // Program code where the parameter block would be
+            image[..0x20].fill(0x90);
+            let expected = FloppyGeometry {
+                cylinders,
+                heads,
+                sectors,
+            };
+            assert_eq!(floppy_geometry(&image), expected);
+        }
+    }
+
+    #[test]
+    fn floppy_parameter_block_wins_when_it_fits() {
+        // A file system of 360 KB in an image of 1.44 MB
+        let mut image = create_blank_floppy(FloppyFormat::Floppy1_44M);
+        let small = crate::create_floppy(FloppyFormat::Floppy360K, crate::DiskFilesystem::Fat, 0);
+        image[..512].copy_from_slice(&small[..512]);
+        let geometry = floppy_geometry(&image);
+        assert_eq!((geometry.cylinders, geometry.sectors), (40, 9));
+        // The same block in an image that is too small
+        assert_eq!(floppy_geometry(&image[..184_320]).heads, 1);
+    }
+
+    #[test]
+    fn floppies_without_signature_can_start() {
+        let mut sector = [0u8; 512];
+        assert!(!is_bootable(0, &sector));
+        sector.fill(0xF6);
+        assert!(!is_bootable(0, &sector));
+        sector[0] = 0xFA;
+        assert!(is_bootable(0, &sector));
+        assert!(!is_bootable(0x80, &sector));
+        sector[510..].copy_from_slice(&[0x55, 0xAA]);
+        assert!(is_bootable(0x80, &sector));
     }
 }

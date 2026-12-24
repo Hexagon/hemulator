@@ -142,7 +142,8 @@ impl PcCpu {
     }
 
     /// Create a new PC CPU with a specific CPU model
-    pub fn with_model(bus: PcBus, model: CpuModel) -> Self {
+    pub fn with_model(mut bus: PcBus, model: CpuModel) -> Self {
+        bus.set_address_lines(model.address_lines());
         let mut cpu = Cpu8086::with_model(bus, model);
 
         // IBM PC/XT boots at CS:IP = 0xFFFF:0x0000 (physical address 0xFFFF0)
@@ -175,6 +176,7 @@ impl PcCpu {
     /// Set the CPU model
     pub fn set_model(&mut self, model: CpuModel) {
         self.cpu.set_model(model);
+        self.cpu.memory.set_address_lines(model.address_lines());
     }
 
     /// Set CS register
@@ -2513,11 +2515,6 @@ impl PcCpu {
         // DL = drive number
         let drive = (self.cpu.dx & 0xFF) as u8;
 
-        eprintln!(
-            "INT 13h AH=08h: Get drive parameters for drive 0x{:02X}",
-            drive
-        );
-
         // Check if drive exists
         let drive_exists = if drive < 0x80 {
             // Floppy drive - check if floppy is mounted
@@ -2531,7 +2528,6 @@ impl PcCpu {
         };
 
         if !drive_exists {
-            eprintln!("INT 13h AH=08h: Drive 0x{:02X} does not exist", drive);
             // Invalid drive - return error
             self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8); // Invalid function
             self.set_carry_flag(true);
@@ -2542,14 +2538,16 @@ impl PcCpu {
         if let Some((cylinders, sectors_per_track, heads)) =
             DiskController::get_drive_params(drive, self.cpu.memory.disk_image(drive))
         {
-            eprintln!(
-                "INT 13h AH=08h: Returning C={}, H={}, S={}",
-                cylinders, heads, sectors_per_track
-            );
-
             // BL = drive type (for floppies)
             if drive < 0x80 {
-                self.cpu.bx = (self.cpu.bx & 0xFF00) | 0x04; // 1.44MB floppy
+                let drive_type = match (cylinders, sectors_per_track) {
+                    (..=42, _) => 0x01, // 360 KB
+                    (_, 15) => 0x02,    // 1.2 MB
+                    (_, ..=9) => 0x03,  // 720 KB
+                    (_, 22..) => 0x06,  // 2.88 MB
+                    _ => 0x04,          // 1.44 MB
+                };
+                self.cpu.bx = (self.cpu.bx & 0xFF00) | drive_type;
             } else {
                 self.cpu.bx &= 0xFF00; // Hard drive
             }
@@ -3007,7 +3005,9 @@ impl PcCpu {
             self.set_carry_flag(false);
         } else {
             // Error: AH = status code, preserve AL, set CF
-            eprintln!("INT 13h AH=0x42: ERROR status=0x{:02X}", status);
+            log(LogCategory::Interrupts, LogLevel::Debug, || {
+                format!("INT 13h AH=42h: error status {status:02X}h")
+            });
             self.cpu.ax = (self.cpu.ax & 0x00FF) | ((status as u32) << 8);
             self.set_carry_flag(true);
         }
@@ -4928,17 +4928,11 @@ impl PcCpu {
     /// Log a notice that a stub interrupt handler was called
     /// This helps identify which interrupts are not fully implemented
     fn log_stub_interrupt(&self, int_num: u8, ah: Option<u8>, description: &str) {
-        if let Some(ah_val) = ah {
-            eprintln!(
-                "NOTICE: Stub interrupt handler called: INT 0x{:02X}, AH=0x{:02X} ({}) at {:04X}:{:04X}",
-                int_num, ah_val, description, self.cpu.cs, self.cpu.ip
-            );
-        } else {
-            eprintln!(
-                "NOTICE: Stub interrupt handler called: INT 0x{:02X} ({}) at {:04X}:{:04X}",
-                int_num, description, self.cpu.cs, self.cpu.ip
-            );
-        }
+        log(LogCategory::Stubs, LogLevel::Info, || {
+            let ah = ah.map_or(String::new(), |ah| format!(", AH={ah:02X}h"));
+            let (cs, ip) = (self.cpu.cs, self.cpu.ip);
+            format!("INT {int_num:02X}h{ah} is a stub ({description}) at {cs:04X}:{ip:04X}")
+        });
     }
 }
 
