@@ -189,8 +189,8 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **80286 LOADALL**: Not implemented (used by some HIMEM.SYS versions on 286). — `crates/core/src/cpu_8086.rs`
 - [x] **Planar VGA**: ~~VRAM is flat; map mask, write modes, latches, bit mask and read modes are not applied to CPU accesses (mode 12h/Windows).~~ `emu_core::vga` models the planes and registers; the PC VGA adapter uses it with BIOS modes 00h-13h. — `crates/core/src/vga.rs`
 - [ ] **VGA pel panning / preset row scan / underline**: Attribute register 13h, CRTC 08h and CRTC 14h are stored but not used when rendering (smooth scrolling, monochrome underline). — `crates/core/src/vga.rs`
-- [ ] **INT 10h AH=08h in VGA graphics modes**: Returns 0 instead of matching the glyph under the cursor. — `crates/systems/pc/src/vga_int10.rs`
-- [ ] **EGA adapter uses flat memory**: Only the VGA adapter type uses the planar chip; EGA still renders from the flat buffer. — `crates/systems/pc/src/bus.rs`
+- [ ] **INT 10h from V86 mode with an EGA**: The register writes are not replayed as port accesses for the monitor, as they are for the VGA; it needs ROM tables of the EGA modes. — `crates/systems/pc/src/cpu.rs`
+- [ ] **CGA light pen**: Ports 3DBh and 3DCh and the position registers do nothing. — `crates/core/src/cga.rs`
 - [x] **Serial ports**: ~~No 8250/16550 UART on COM1/COM2, so no serial mouse.~~ COM1/COM2 are 16550A UARTs (`emu_core::uart_8250`) on IRQ 4/3 with a Microsoft serial mouse (`emu_core::serial_mouse`) on COM1; INT 14h drives the UART. — `crates/systems/pc/src/serial.rs`
 - [x] **Host mouse not connected in the GUI**: ~~The GUI did not capture the host mouse.~~ Clicking the PC display captures the mouse (SDL relative mode); Ctrl+F10 or focus loss releases it. — `crates/frontend/gui/src/main.rs`
 - [ ] **Mouse capture in `--no-gui` mode**: The plain SDL2 window does not capture the mouse for the PC. — `crates/frontend/gui/src/window_backend/sdl2_backend.rs`

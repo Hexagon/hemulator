@@ -9,7 +9,7 @@ use crate::save_state::GameSaves;
 use crate::settings::Settings;
 use crate::{c64, create_system, EmulatorSystem, RuntimeState};
 use emu_core::cpu_8086::CpuModel;
-use emu_pc::{BootPriority, PcSystem, VideoAdapter};
+use emu_pc::{BootPriority, PcSystem, VideoAdapterType};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -102,9 +102,7 @@ pub fn capture(
         project.boot_priority = Some(name_of(&pc.boot_priority()));
         project.cpu_model = Some(name_of(&pc.cpu_model()));
         project.memory_kb = Some(pc.memory_kb());
-        let video = pc.video_adapter_name();
-        let video = ["VGA", "EGA"].into_iter().find(|v| video.contains(v));
-        project.video_mode = Some(video.unwrap_or("CGA").to_string());
+        project.video_mode = Some(pc.video_adapter().name().to_string());
     }
     project.machine = machine(sys, runtime_state.c64_input);
     project
@@ -180,15 +178,14 @@ fn mount_order(id: &str) -> usize {
 fn create_pc(project: &HemuProject, problems: &mut Vec<String>) -> PcSystem {
     let cpu: CpuModel = named("CPU", &project.cpu_model, problems);
     let priority: BootPriority = named("boot priority", &project.boot_priority, problems);
-    let video: Box<dyn VideoAdapter> = match project.video_mode.as_deref() {
-        Some("VGA") => Box::new(emu_pc::SoftwareVgaAdapter::new()),
-        Some("EGA") => Box::new(emu_pc::SoftwareEgaAdapter::new()),
-        Some("CGA") | None => Box::new(emu_pc::SoftwareCgaAdapter::new()),
-        Some(other) => {
-            problems.push(format!("Unknown video mode {other}, using CGA"));
-            Box::new(emu_pc::SoftwareCgaAdapter::new())
-        }
-    };
+    let video = project.video_mode.as_deref().map_or_else(
+        || Some(VideoAdapterType::default()),
+        VideoAdapterType::from_name,
+    );
+    if let (None, Some(other)) = (video, &project.video_mode) {
+        problems.push(format!("Unknown video mode {other}, using CGA"));
+    }
+    let video = video.unwrap_or_default();
     let mut pc = PcSystem::with_config(cpu, project.memory_kb.unwrap_or(640), video);
     pc.set_boot_priority(priority);
     pc
