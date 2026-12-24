@@ -144,16 +144,9 @@ impl SmsSystem {
             )
         });
 
-        // Game Gear is always NTSC; SMS detects from ROM header
-        if !self.is_game_gear {
-            self.timing_mode = Self::detect_timing_mode(&rom_data);
-        }
-        log(LogCategory::CPU, LogLevel::Info, || {
-            format!("SMS: Detected timing mode: {:?}", self.timing_mode)
-        });
-
-        // Update PSG timing
-        self.psg.borrow_mut().set_timing(self.timing_mode);
+        // The header has a region code, but it is the same for America and Europe,
+        // so it does not tell the television standard.
+        self.set_timing(emu_core::apu::TimingMode::Ntsc);
 
         // Load ROM into existing memory (preserves BIOS)
         self.cpu.memory.load_rom(rom_data);
@@ -166,66 +159,13 @@ impl SmsSystem {
         self.reset();
     }
 
-    /// Detect timing mode (PAL/NTSC) from ROM header
-    fn detect_timing_mode(rom_data: &[u8]) -> emu_core::apu::TimingMode {
-        // Check for TMR SEGA header at offset 0x7FF0
-        if rom_data.len() >= 0x7FF0 + 16 {
-            let header_region = &rom_data[0x7FF0..0x7FF0 + 16];
-
-            // Check for "TMR SEGA" signature
-            if &header_region[0..8] == b"TMR SEGA" {
-                // Byte 0x0F (offset 15) contains region code
-                let region = header_region[15];
-
-                // Region code interpretation (upper nibble only):
-                // We look at the upper nibble (region >> 4):
-                //   0x3, 0x5 -> Japan regions (NTSC)
-                //   0x4, 0x6, 0x7 -> Export regions (assumed PAL)
-                //
-                // Note: Export regions could be either PAL (Europe) or NTSC (USA/Brazil).
-                // Without additional metadata, we assume PAL for export regions as a heuristic.
-                // This may cause incorrect timing for USA-region games. Consider manual override
-                // via set_timing() if games run at incorrect speeds.
-
-                match region >> 4 {
-                    0x3 | 0x5 => {
-                        // Japan region - always NTSC
-                        log(LogCategory::CPU, LogLevel::Info, || {
-                            format!(
-                                "SMS: Japan region detected (region byte: 0x{:02X}), using NTSC",
-                                region
-                            )
-                        });
-                        return emu_core::apu::TimingMode::Ntsc;
-                    }
-                    0x4 | 0x6 | 0x7 => {
-                        // Export region - could be PAL or NTSC
-                        // Without additional metadata, assume PAL for European export
-                        log(LogCategory::CPU, LogLevel::Info, || {
-                            format!(
-                                "SMS: Export region detected (region byte: 0x{:02X}), assuming PAL",
-                                region
-                            )
-                        });
-                        return emu_core::apu::TimingMode::Pal;
-                    }
-                    _ => {
-                        log(LogCategory::CPU, LogLevel::Warn, || {
-                            format!(
-                                "SMS: Unknown region code 0x{:02X}, defaulting to NTSC",
-                                region
-                            )
-                        });
-                    }
-                }
-            }
+    /// Insert a cartridge for European (PAL) consoles
+    pub fn mount_european_cartridge(&mut self, data: &[u8]) -> Result<(), SmsError> {
+        self.mount("cartridge", data)?;
+        if !self.is_game_gear {
+            self.set_timing(emu_core::apu::TimingMode::Pal);
         }
-
-        // Default to NTSC if no valid header found
-        log(LogCategory::CPU, LogLevel::Info, || {
-            "SMS: No valid TMR SEGA header found, defaulting to NTSC".to_string()
-        });
-        emu_core::apu::TimingMode::Ntsc
+        Ok(())
     }
 
     /// Set controller 1 state
@@ -1279,53 +1219,26 @@ mod tests {
     }
 
     #[test]
-    fn test_pal_timing_detection() {
+    fn only_european_cartridges_run_at_50_hz() {
         use emu_core::apu::TimingMode;
-        let mut system = SmsSystem::new();
-
-        // Create a ROM with PAL region header
         let mut rom = vec![0; 0x8000];
+        rom[0x7FF0..0x7FF8].copy_from_slice(b"TMR SEGA");
+        for region in [0x3C, 0x4C] {
+            rom[0x7FFF] = region;
+            let mut system = SmsSystem::new();
+            system.mount("cartridge", &rom).unwrap();
+            assert_eq!(system.get_timing(), TimingMode::Ntsc);
+            system.mount_european_cartridge(&rom).unwrap();
+            assert_eq!(system.get_timing(), TimingMode::Pal);
+            system.reset();
+            assert_eq!(system.get_timing(), TimingMode::Pal);
+            system.mount("cartridge", &rom).unwrap();
+            assert_eq!(system.get_timing(), TimingMode::Ntsc);
 
-        // Add TMR SEGA header at 0x7FF0
-        rom[0x7FF0..0x7FF0 + 8].copy_from_slice(b"TMR SEGA");
-        rom[0x7FFF] = 0x40; // Export region (PAL)
-
-        system.load_rom(rom);
-
-        // Should detect as PAL
-        assert_eq!(system.get_timing(), TimingMode::Pal);
-    }
-
-    #[test]
-    fn test_ntsc_timing_detection() {
-        use emu_core::apu::TimingMode;
-        let mut system = SmsSystem::new();
-
-        // Create a ROM with Japan (NTSC) region header
-        let mut rom = vec![0; 0x8000];
-
-        // Add TMR SEGA header at 0x7FF0
-        rom[0x7FF0..0x7FF0 + 8].copy_from_slice(b"TMR SEGA");
-        rom[0x7FFF] = 0x30; // Japan region (NTSC)
-
-        system.load_rom(rom);
-
-        // Should detect as NTSC
-        assert_eq!(system.get_timing(), TimingMode::Ntsc);
-    }
-
-    #[test]
-    fn test_default_timing_no_header() {
-        use emu_core::apu::TimingMode;
-        let mut system = SmsSystem::new();
-
-        // Create a ROM without header
-        let rom = vec![0; 0x8000];
-
-        system.load_rom(rom);
-
-        // Should default to NTSC
-        assert_eq!(system.get_timing(), TimingMode::Ntsc);
+            let mut game_gear = SmsSystem::new_game_gear();
+            game_gear.mount_european_cartridge(&rom).unwrap();
+            assert_eq!(game_gear.get_timing(), TimingMode::Ntsc);
+        }
     }
 
     #[test]

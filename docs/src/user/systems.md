@@ -331,8 +331,7 @@ For detailed technical information, see [crates/systems/gba/README.md](https://g
 - **Controller Support**: 2 controller ports
   - I/O ports: 0xDC (port A/B), 0xDD (port B/misc)
   - Full button mapping (Up, Down, Left, Right, Button 1, Button 2)
-- **PAL/NTSC Support**: Automatic timing detection
-  - Detects region from ROM header (TMR SEGA)
+- **PAL/NTSC Support**: NTSC, and PAL for files whose name has a European region tag, such as `(Europe)`
   - NTSC: 60 Hz, 3.579545 MHz, 262 scanlines
   - PAL: 50 Hz, 3.546894 MHz, 313 scanlines
   - Frame-based timing with proper cycle counts
@@ -343,8 +342,8 @@ For detailed technical information, see [crates/systems/gba/README.md](https://g
 
 **Controls**: SMS controller mapped to same keyboard layout as NES:
 - Arrow keys = D-pad
-- Z = Button 1
-- X = Button 2
+- X = Button 1
+- Z = Button 2
 - Enter = Pause button (console)
 - Left Shift = Not used (SMS has no Select button)
 
