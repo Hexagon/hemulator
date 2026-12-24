@@ -66,7 +66,7 @@ pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let failed = |e: &dyn std::fmt::Display| format!("Failed to load {name}: {e}");
 
-    let mut data = fs::read(&path).map_err(|e| failed(&e))?;
+    let data = fs::read(&path).map_err(|e| failed(&e))?;
     let system = match request.system {
         Some(system) => system,
         None => {
@@ -75,9 +75,6 @@ pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
             detect_rom_type_with_extension(&data, extension, current).map_err(|e| failed(&e))?
         }
     };
-    if system == SystemType::NES {
-        mark_european_nes(&mut data, &name);
-    }
     match system {
         SystemType::C64 => load_c64(&data, &path, request),
         SystemType::PC => load_pc(&data, &path, request, settings),
@@ -135,7 +132,7 @@ fn load_game(
         sys,
         path: path.to_path_buf(),
         mounts,
-        rom_hash: Some(GameSaves::rom_hash(data)),
+        rom_hash: Some(game_hash(system, data, path)),
         message,
     })
 }
@@ -194,19 +191,35 @@ fn load_c64(data: &[u8], path: &Path, request: Request) -> Result<Loaded, String
     })
 }
 
-/// iNES 1.0 headers rarely say whether a cartridge is PAL, so European dumps
-/// would run 20% fast at NTSC speed. When the file name carries a European
-/// tag ("(E)", "(Europe)", "(PAL)"), set the iNES PAL flag (byte 9 bit 0).
-/// NES 2.0 headers state the region themselves and are left alone.
-fn mark_european_nes(data: &mut [u8], name: &str) {
-    let is_ines1 = data.len() > 16 && data[..4] == *b"NES\x1A" && data[7] & 0x0C != 0x08;
-    if is_ines1 && is_european(name) {
-        data[9] |= 1;
+/// Hash of the game in a file, which its saves belong to
+pub fn game_hash(system: SystemType, data: &[u8], path: &Path) -> String {
+    let hash = GameSaves::rom_hash(data);
+    if system == SystemType::NES && is_european(path) {
+        if let Some(former) = former_european_nes_hash(data) {
+            if let Err(e) = GameSaves::adopt(&former, &hash) {
+                eprintln!("Saves of {former} not taken over: {e}");
+            }
+        }
     }
+    hash
 }
 
-/// Whether a file name has a European region tag: "(E)", "(Europe)", "(PAL)"
-pub(crate) fn is_european(name: &str) -> bool {
+/// v0.0.40-4 set the PAL flag in the iNES 1.0 header of European games before
+/// it made the hash, so what was saved with it belongs to this one.
+fn former_european_nes_hash(data: &[u8]) -> Option<String> {
+    let is_ines1 = data.len() > 16 && data[..4] == *b"NES\x1A" && data[7] & 0x0C != 0x08;
+    if !is_ines1 || data[9] & 1 != 0 {
+        return None;
+    }
+    let mut data = data.to_vec();
+    data[9] |= 1;
+    Some(GameSaves::rom_hash(&data))
+}
+
+/// Whether a file name has a European region tag: "(E)", "(Europe)", "(PAL)".
+/// Few images say so themselves; those that do state their region decide.
+pub(crate) fn is_european(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     ["(E)", "(Europe", "(PAL)", "(EU)"]
         .iter()
         .any(|tag| name.contains(tag))
@@ -302,24 +315,41 @@ mod tests {
     use super::*;
     use crate::storage::test_dir;
 
+    /// The region comes from the file name, and leaves the hash alone.
     #[test]
-    fn european_nes_file_runs_at_pal_speed() {
-        let ines = || {
-            let mut d = vec![0u8; 32];
-            d[..4].copy_from_slice(b"NES\x1A");
-            d
-        };
-        let mut d = ines();
-        mark_european_nes(&mut d, "Asterix (E).nes");
-        assert_eq!(d[9] & 1, 1);
-        let mut d = ines();
-        mark_european_nes(&mut d, "Arkanoid (USA).nes");
-        assert_eq!(d[9] & 1, 0);
-        // NES 2.0 states its region in byte 12
-        let mut d = ines();
-        d[7] = 0x08;
-        mark_european_nes(&mut d, "Asterix (E).nes");
-        assert_eq!(d[9] & 1, 0);
+    fn european_nes_game_runs_as_pal_and_keeps_its_saves() {
+        use emu_core::apu::TimingMode;
+        let dir = test_dir("loader-european");
+        let (_, mut data) = sample(SystemType::NES);
+        data[16..32].copy_from_slice(b"loader-european!");
+        let hash = GameSaves::rom_hash(&data);
+        let former = former_european_nes_hash(&data).unwrap();
+        let folders = [&hash, &former].map(|hash| GameSaves::saves_dir().join(hash));
+        folders.iter().for_each(|dir| drop(fs::remove_dir_all(dir)));
+        // Saved with v0.0.40-4
+        GameSaves::default()
+            .save_slot(1, b"state", &former)
+            .unwrap();
+
+        for (name, timing) in [
+            ("Game (USA).nes", TimingMode::Ntsc),
+            ("Game (Europe).nes", TimingMode::Pal),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, &data).unwrap();
+            let loaded = open(request(&path)).unwrap();
+            assert_eq!(loaded.rom_hash.as_ref(), Some(&hash));
+            let EmulatorSystem::NES(nes) = &loaded.sys else {
+                panic!("not a NES");
+            };
+            assert_eq!(nes.timing(), timing);
+            let saves = GameSaves::load(&hash).unwrap();
+            assert_eq!(saves.has_slot(1), timing == TimingMode::Pal);
+        }
+        folders
+            .iter()
+            .for_each(|dir| fs::remove_dir_all(dir).unwrap());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     fn request(path: &Path) -> Request<'_> {

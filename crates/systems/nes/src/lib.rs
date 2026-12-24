@@ -564,6 +564,14 @@ impl NesSystem {
         self.setup_cartridge(cart)
     }
 
+    /// Mount a cartridge whose image is known to be European (see
+    /// [`cartridge::Cartridge::new_european`]).
+    pub fn mount_european_cartridge(&mut self, data: &[u8]) -> Result<(), NesError> {
+        cartridge::Cartridge::new_european(data)
+            .and_then(|cart| self.setup_cartridge(cart))
+            .map_err(|_| NesError::InvalidRom)
+    }
+
     /// Load a mapper-0 (NROM) iNES ROM into CPU memory. This writes PRG ROM
     /// into 0x8000.. and mirrors 16KB banks into 0xC000 when necessary.
     pub fn load_rom_from_path<P: AsRef<std::path::Path>>(

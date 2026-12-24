@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 /// Maximum number of save slots per game
 pub const MAX_SAVE_SLOTS: u8 = 5;
 
+/// Battery RAM of a game, in its folder in [`GameSaves::saves_dir`]
+pub const SAVE_RAM_FILE: &str = "saveram.srm";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SaveSlot {
     pub data: String, // Base64 encoded save state data
@@ -60,6 +63,33 @@ impl GameSaves {
         path.push(rom_hash);
         path.push("states.json");
         path
+    }
+
+    /// Take over what was saved under another hash of the same game, where the
+    /// game has nothing of its own. The old files are kept.
+    pub fn adopt(from: &str, to: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = |hash| Self::saves_dir().join(hash);
+        if !dir(from).is_dir() {
+            return Ok(());
+        }
+        let save_ram = dir(to).join(SAVE_RAM_FILE);
+        if !save_ram.exists() {
+            match fs::read(dir(from).join(SAVE_RAM_FILE)) {
+                Ok(data) => storage::write_atomic(&save_ram, &data)?,
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let mut saves = Self::load(to)?;
+        let own = saves.slots.len();
+        for (slot, mut state) in Self::load(from)?.slots {
+            state.rom_hash = Some(to.to_string());
+            saves.slots.entry(slot).or_insert(state);
+        }
+        if saves.slots.len() > own {
+            saves.save(to)?;
+        }
+        Ok(())
     }
 
     /// Load the saves of a game from disk. Without a file it has none yet.
@@ -239,6 +269,31 @@ mod tests {
         if test_dir.exists() {
             fs::remove_dir_all(&test_dir).unwrap();
         }
+    }
+
+    #[test]
+    fn saves_of_another_hash_fill_only_what_is_missing() {
+        let (from, to) = ("test_adopt_from", "test_adopt_to");
+        let dirs = [from, to].map(|hash| GameSaves::saves_dir().join(hash));
+        dirs.iter().for_each(|dir| drop(fs::remove_dir_all(dir)));
+        GameSaves::adopt(from, to).unwrap();
+        assert!(!dirs[1].exists());
+
+        let mut old = GameSaves::default();
+        old.save_slot(1, b"old 1", from).unwrap();
+        old.save_slot(2, b"old 2", from).unwrap();
+        fs::write(dirs[0].join(SAVE_RAM_FILE), b"old").unwrap();
+        GameSaves::default().save_slot(1, b"own 1", to).unwrap();
+        GameSaves::adopt(from, to).unwrap();
+        let saves = GameSaves::load(to).unwrap();
+        assert_eq!(saves.load_slot(1, to).unwrap(), b"own 1");
+        assert_eq!(saves.load_slot(2, to).unwrap(), b"old 2");
+        assert_eq!(fs::read(dirs[1].join(SAVE_RAM_FILE)).unwrap(), b"old");
+
+        fs::write(dirs[1].join(SAVE_RAM_FILE), b"own").unwrap();
+        GameSaves::adopt(from, to).unwrap();
+        assert_eq!(fs::read(dirs[1].join(SAVE_RAM_FILE)).unwrap(), b"own");
+        dirs.iter().for_each(|dir| fs::remove_dir_all(dir).unwrap());
     }
 
     #[test]

@@ -371,6 +371,14 @@ impl Ppu {
         }
     }
 
+    pub(crate) fn timing(&self) -> TimingMode {
+        self.timing_mode
+    }
+
+    pub(crate) fn set_timing(&mut self, timing: TimingMode) {
+        self.timing_mode = timing;
+    }
+
     /// Whether this PPU, read from a save state, fits the cartridge that
     /// `current` belongs to.
     pub(crate) fn check_restore(
@@ -385,7 +393,6 @@ impl Ppu {
         };
         let fits = self.chr_is_ram == current.chr_is_ram
             && chr_ram.map(<[u8]>::len) == current.chr_is_ram.then_some(current.chr.len())
-            && self.timing_mode == current.timing_mode
             && self.vram.len() == vram
             && self.scanline.get() < self.total_scanlines()
             && self.dot.get() <= 340;
