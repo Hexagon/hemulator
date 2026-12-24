@@ -22,7 +22,10 @@ Verified with the automatic test programs of the VICE project
 | Cartridges and autostart (`C64/`) | 67 of 71 | EAPI flasher, one mixed Ultimax picture, `defaults` (needs the program loaded by name) |
 | 1541 | all but one of `drive/` | `inertia`: the drive head has no mass here |
 
-`cargo run --release -p emu_c64 --example testbench` runs them; see the comment at its top. A cartridge written for this
+Disks with loaders of their own were tried with about thirty freely available demos from 2012 to 2026, many of which decode
+the data while they read it, in step with the drive's cycles. All of them load.
+
+`cargo run --release -p emu_c64 --example testbench` runs the test programs; see the comment at its top. A cartridge written for this
 repository, `test_roms/c64/test.crt`, is the smoke test in `cargo test`, and needs no ROMs.
 
 ## Architecture

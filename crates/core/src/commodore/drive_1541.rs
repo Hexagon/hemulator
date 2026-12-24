@@ -25,7 +25,7 @@
 
 use super::disk::{Disk, HALF_TRACKS};
 use super::serial_bus::Lines;
-use crate::cpu_6502::{Cpu6502, Memory6502, Registers6502};
+use crate::cpu_6502::{writes_overflow, Cpu6502, Memory6502, Registers6502};
 use crate::interrupts_6502::{InterruptBus, InterruptInputs};
 use crate::mos_6522::Mos6522;
 use crate::serde_state::blob;
@@ -491,6 +491,11 @@ impl Memory6502 for DriveBus {
     }
 
     #[inline]
+    fn take_overflow_edge(&self) -> bool {
+        std::mem::take(&mut self.0.borrow_mut().overflow)
+    }
+
+    #[inline]
     fn peek(&self, addr: u16) -> u8 {
         self.0.borrow().peek(addr)
     }
@@ -567,10 +572,9 @@ impl Drive1541 {
         while self.cpu.memory.0.get_mut().cycles + self.cpu.next_instruction_cycles() as u64
             <= self.time
         {
+            let op = self.cpu.memory.peek(self.cpu.pc);
             self.cpu.step_with_interrupts();
-            let board = self.cpu.memory.0.get_mut();
-            if board.overflow {
-                board.overflow = false;
+            if self.cpu.memory.take_overflow_edge() && !writes_overflow(op) {
                 self.cpu.status |= 0x40;
             }
         }
@@ -647,6 +651,11 @@ impl Drive1541 {
     pub fn registers(&self) -> Registers6502 {
         self.cpu.registers()
     }
+
+    /// Read the drive's memory without side effects, for debuggers.
+    pub fn peek(&self, addr: u16) -> u8 {
+        self.cpu.memory.peek(addr)
+    }
 }
 
 /// Save state, without the ROM
@@ -687,5 +696,47 @@ impl<'de> Deserialize<'de> for Drive1541 {
             fraction: state.fraction,
             time: state.time,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fast loaders count on missing a byte that is complete during an ADC or
+    /// the like, as the instruction writes the V flag afterwards.
+    #[test]
+    fn instructions_that_write_v_hide_the_byte_ready_signal() {
+        const PROGRAM: &[u8] = &[
+            0xD8, // CLD
+            0xA9, 0x04, // LDA #$04
+            0x8D, 0x02, 0x1C, // STA $1C02
+            0x8D, 0x00, 0x1C, // STA $1C00: motor on
+            0xA2, 0x00, // LDX #0
+            0xA9, 0x00, // LDA #0
+            0x18, // CLC
+            0x63, 0x10, // loop: RRA ($10,X)
+            0x70, 0x03, // BVS +3
+            0x4C, 0x0E, 0xC0, // JMP loop
+            0xA4, 0x11, // LDY $11
+            0xEA, 0xEA, // NOP, NOP: one round more, which keeps the phase
+            0xE6, 0x20, // INC $20
+            0xD0, 0xF1, // BNE loop
+            0xE6, 0x21, // INC $21
+            0x4C, 0x0E, 0xC0, // JMP loop
+        ];
+        const CYCLES: u64 = 1_000_000;
+
+        let mut rom = [0; ROM_SIZE];
+        rom[..PROGRAM.len()].copy_from_slice(PROGRAM);
+        rom[0x3FFC..0x3FFE].copy_from_slice(&[0x00, 0xC0]);
+        let mut drive = Drive1541::new(&rom, 8, CLOCK as u32);
+        drive.run_until(CYCLES);
+        let seen = u16::from_le_bytes([drive.peek(0x20), drive.peek(0x21)]) as u64;
+        // A byte takes 32 cycles here. The loop has 13, eight of them in RRA,
+        // and those in JMP are too early as well.
+        let bytes = CYCLES / 32;
+        let share = seen * 100 / bytes;
+        assert!((5..=40).contains(&share), "{share}% of the bytes seen");
     }
 }
