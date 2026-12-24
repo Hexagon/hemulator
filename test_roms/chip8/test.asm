@@ -19,4 +19,4 @@ A028  ; Set I = 0x028 (address of '8' sprite - 8 * 5 bytes)
 D015  ; Draw sprite at (V0, V1), height 5
 
 ; Infinite loop
-121E  ; Jump to address 0x21E (this instruction)
+1212  ; Jump to address 0x212 (this instruction)
