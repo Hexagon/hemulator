@@ -312,6 +312,10 @@ impl Default for SnesSystem {
 impl System for SnesSystem {
     type Error = SnesError;
 
+    fn frame_rate_hz(&self) -> f64 {
+        emu_core::apu::TimingMode::Ntsc.frame_rate_hz()
+    }
+
     fn pixel_aspect(&self, frame: &Frame) -> f64 {
         use emu_core::apu::TimingMode;
 

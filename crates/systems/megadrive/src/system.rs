@@ -147,6 +147,13 @@ impl MegaDriveSystem {
         self.hardware().region
     }
 
+    fn master_hz(&self) -> f64 {
+        match self.timing() {
+            TimingMode::Pal => 53_203_424.0,
+            _ => 53_693_175.0,
+        }
+    }
+
     pub fn timing(&self) -> TimingMode {
         if self.region().is_pal() {
             TimingMode::Pal
@@ -248,15 +255,19 @@ impl MegaDriveSystem {
 impl System for MegaDriveSystem {
     type Error = MegaDriveError;
 
-    fn pixel_aspect(&self, frame: &Frame) -> f64 {
-        let master_hz = match self.timing() {
-            TimingMode::Pal => 53_203_424.0,
-            _ => 53_693_175.0,
+    fn frame_rate_hz(&self) -> f64 {
+        let lines = match self.timing() {
+            TimingMode::Pal => 313.0,
+            _ => 262.0,
         };
+        self.master_hz() / (vdp::LINE_CLOCKS as f64 * lines)
+    }
+
+    fn pixel_aspect(&self, frame: &Frame) -> f64 {
         let clocks_per_pixel = if frame.width > 256 { 8.0 } else { 10.0 };
         // Interlaced pictures have the lines of two fields
         let fields = if frame.height > 240 { 2.0 } else { 1.0 };
-        let pixel_hz = master_hz / clocks_per_pixel;
+        let pixel_hz = self.master_hz() / clocks_per_pixel;
         emu_core::pixel_aspect::television(pixel_hz, self.timing()) * fields
     }
 

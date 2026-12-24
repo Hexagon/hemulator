@@ -1184,6 +1184,10 @@ impl GbaSystem {
 impl System for GbaSystem {
     type Error = GbaError;
 
+    fn frame_rate_hz(&self) -> f64 {
+        emu_core::apu::TimingMode::Gba.cpu_clock_hz() / CYCLES_PER_FRAME as f64
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         EmulationInfo::new(vec![

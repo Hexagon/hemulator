@@ -496,6 +496,12 @@ fn first_program(disk: &Disk) -> Option<Vec<u8>> {
 impl System for C64System {
     type Error = C64Error;
 
+    fn frame_rate_hz(&self) -> f64 {
+        let parts = self.model.parts();
+        let cycles = parts.vic.cycles_per_line() as f64 * parts.vic.lines() as f64;
+        parts.clock() as f64 / cycles
+    }
+
     fn pixel_aspect(&self, _frame: &Frame) -> f64 {
         use emu_core::apu::TimingMode;
 

@@ -391,6 +391,12 @@ const SAVE_STATE_VERSION: u64 = 2;
 impl System for N64System {
     type Error = N64Error;
 
+    fn frame_rate_hz(&self) -> f64 {
+        // `frame_cycles` holds a sixtieth of a second, unless it is set lower to
+        // give the CPU less to do
+        60.0
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         let rsp = if self.cpu.bus().rsp().jit_active() {

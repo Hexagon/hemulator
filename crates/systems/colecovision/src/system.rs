@@ -1,7 +1,7 @@
 //! ColecoVision main system implementation
 
 use crate::bus::ColecoVisionMemory;
-use crate::psg::ColecoVisionPsg;
+use crate::psg::{ColecoVisionPsg, CPU_HZ};
 use emu_core::cpu_z80::CpuZ80;
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
@@ -218,11 +218,15 @@ impl Default for ColecoVisionSystem {
 impl System for ColecoVisionSystem {
     type Error = ColecoVisionError;
 
+    fn frame_rate_hz(&self) -> f64 {
+        CPU_HZ / CYCLES_PER_FRAME as f64
+    }
+
     fn pixel_aspect(&self, _frame: &Frame) -> f64 {
         use emu_core::apu::TimingMode;
 
         // The CPU runs at two thirds of the speed of the pixels
-        emu_core::pixel_aspect::television(3_579_545.0 * 1.5, TimingMode::Ntsc)
+        emu_core::pixel_aspect::television(CPU_HZ * 1.5, TimingMode::Ntsc)
     }
 
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
