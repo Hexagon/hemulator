@@ -25,10 +25,11 @@ use emu_core::kbc_8042::Kbc8042;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::media::MediaChanges;
 use emu_core::optical::Disc;
+use emu_core::pci::{self, PciBus};
 use emu_core::pic_8259::DualPic8259;
 use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
 use emu_core::serial_mouse::SerialMouseModel;
-use emu_core::vga::{Model, Vga};
+use emu_core::vga::{gd5446, Model, Vga};
 
 /// Bytes in a sector of a data CD
 const CD_SECTOR: usize = 2048;
@@ -85,6 +86,8 @@ pub enum VideoAdapterType {
     Ega,
     /// Video Graphics Array
     Vga,
+    /// Cirrus Logic GD5446: more colors and pixels, and a blitter
+    Svga,
 }
 
 impl emu_core::options::OptionValue for VideoAdapterType {
@@ -102,13 +105,14 @@ impl emu_core::options::OptionValue for VideoAdapterType {
 }
 
 impl VideoAdapterType {
-    pub const ALL: [Self; 3] = [Self::Cga, Self::Ega, Self::Vga];
+    pub const ALL: [Self; 4] = [Self::Cga, Self::Ega, Self::Vga, Self::Svga];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Cga => "CGA",
             Self::Ega => "EGA",
             Self::Vga => "VGA",
+            Self::Svga => "SVGA",
         }
     }
 
@@ -195,6 +199,11 @@ pub struct PcBus {
     /// IDE channels of the AT: the hard disk on the first (ports 1F0-1F7 and
     /// 3F6, IRQ 14), the CD-ROM drive on the second (170-177 and 376, IRQ 15)
     ata: [AtaChannel; 2],
+    /// The PCI bus of the 486 and later
+    pub(crate) pci: Option<PciBus>,
+    /// Interrupts that are level triggered (ports 4D0h and 4D1h of the PIIX3),
+    /// which only PCI devices would use
+    level_triggered: [u8; 2],
     /// System control port A (0x92): bit 1 = fast A20
     port92: u8,
     /// The FERR# signal of the CPU is latched on IRQ 13 until port F0h is
@@ -288,6 +297,8 @@ impl PcBus {
             dma_page: [0; 16],
             fdc: Fdc82077::new(),
             ata: Default::default(),
+            pci: None,
+            level_triggered: [0; 2],
             port92: 0,
             fpu_error: false,
             fpu_ignore_error: false,
@@ -342,12 +353,32 @@ impl PcBus {
         self.video_adapter_type = adapter_type;
         self.vga = Self::initial_vga(adapter_type);
         self.cga = Self::initial_cga();
+        self.set_pci(self.pci.is_some());
+    }
+
+    /// Give the machine a PCI bus with its devices, or none
+    pub fn set_pci(&mut self, present: bool) {
+        let devices = || crate::pci::devices(self.video_adapter_type);
+        self.pci = present.then(devices);
+        self.level_triggered = [0; 2];
+    }
+
+    /// Where the memory of the SVGA adapter is without banks, if it is anywhere
+    pub fn linear_display(&self) -> Option<u32> {
+        self.pci.as_ref()?.function(crate::pci::DISPLAY)?.bar(0)
+    }
+
+    /// Offset in the display memory of an address where there is no RAM
+    fn linear_offset(&self, address: u32) -> Option<u32> {
+        let offset = address.checked_sub(self.linear_display()?)?;
+        (offset < gd5446::LINEAR_SIZE).then_some(offset)
     }
 
     /// EGA or VGA in the BIOS default text mode (80x25, mode 03h)
     fn initial_vga(adapter: VideoAdapterType) -> Vga {
         let mut vga = Vga::with_model(match adapter {
             VideoAdapterType::Ega => Model::Ega,
+            VideoAdapterType::Svga => Model::Gd5446,
             _ => Model::Vga,
         });
         crate::vga_bios::set_mode(&mut vga, 0x03, true);
@@ -569,6 +600,7 @@ impl PcBus {
         for channel in &mut self.ata {
             channel.reset();
         }
+        self.set_pci(self.pci.is_some());
         self.pit.reset();
         self.port61 = 0;
         self.mouse = Mouse::new(); // Reset mouse state
@@ -1244,6 +1276,8 @@ impl PcBus {
                 // Bit 1 reflects the effective A20 state
                 (self.port92 & !0x03) | if self.xms.is_a20_enabled() { 0x02 } else { 0 }
             }
+            0x4D0 | 0x4D1 if self.pci.is_some() => self.level_triggered[port as usize & 1],
+            0xCFC..=0xCFF => self.pci.as_ref().map_or(0xFF, |pci| pci.read_data(port)),
             _ => 0xFF, // Default for unimplemented ports
         };
 
@@ -1290,6 +1324,12 @@ impl PcBus {
             0x3F0..=0x3F5 | 0x3F7 => {
                 self.fdc.write((port - 0x3F0) as u8, val);
                 self.update_irq_lines();
+            }
+            0x4D0 | 0x4D1 => self.level_triggered[port as usize & 1] = val,
+            0xCFC..=0xCFF => {
+                if let Some(pci) = &mut self.pci {
+                    pci.write_data(port, val);
+                }
             }
             // PIT Channel 0 (system timer)
             0x40 => {
@@ -1406,6 +1446,9 @@ impl Memory8086 for PcBus {
     }
 
     fn io_read_dword(&mut self, port: u16) -> u32 {
+        if let (pci::CONFIG_ADDRESS, Some(bus)) = (port, &self.pci) {
+            return bus.address();
+        }
         // Two words of the data port
         let second = match self.ata_port(port) {
             Some((_, ata::REG_DATA)) => port,
@@ -1416,6 +1459,10 @@ impl Memory8086 for PcBus {
     }
 
     fn io_write_dword(&mut self, port: u16, val: u32) {
+        if let (pci::CONFIG_ADDRESS, Some(bus)) = (port, &mut self.pci) {
+            bus.set_address(val);
+            return;
+        }
         let second = match self.ata_port(port) {
             Some((_, ata::REG_DATA)) => port,
             _ => port.wrapping_add(2),
@@ -1493,7 +1540,12 @@ impl Memory8086 for PcBus {
             // Extended memory (starts at 1MB = 0x100000)
             0x100000..=0xFFFFFFFF => {
                 let offset = (effective_addr - 0x100000) as usize + EXTENDED_RAM;
-                self.ram.get(offset).copied().unwrap_or(0xFF)
+                match self.ram.get(offset) {
+                    Some(byte) => *byte,
+                    None => self
+                        .linear_offset(effective_addr)
+                        .map_or(0xFF, |offset| self.vga.linear_read(offset)),
+                }
             }
         }
     }
@@ -1539,10 +1591,11 @@ impl Memory8086 for PcBus {
             // Extended memory (starts at 1MB = 0x100000)
             0x100000..=0xFFFFFFFF => {
                 let offset = (effective_addr - 0x100000) as usize + EXTENDED_RAM;
-                // Nothing answers above the installed memory
                 if let Some(byte) = self.ram.get_mut(offset) {
                     *byte = val;
                     self.code_watch.written(offset);
+                } else if let Some(offset) = self.linear_offset(effective_addr) {
+                    self.vga.linear_write(offset, val);
                 }
             }
         }

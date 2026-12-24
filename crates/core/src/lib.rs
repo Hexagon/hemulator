@@ -50,6 +50,7 @@ pub mod mos_6532;
 pub mod mos_8726;
 pub mod optical;
 pub mod options;
+pub mod pci;
 pub mod pic_8259;
 pub mod pit_8254;
 pub mod pixel_aspect;

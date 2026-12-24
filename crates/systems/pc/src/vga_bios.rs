@@ -13,6 +13,7 @@
 
 use crate::bios_io::IoOp;
 use crate::font;
+use crate::svga_bios::{self, SvgaMode};
 use emu_core::vga::{Model, Vga};
 
 /// ROM segment holding the tables below
@@ -305,8 +306,13 @@ fn ega_table(mode: u8) -> Option<ModeTable> {
 
 /// Information about BIOS mode `mode` on the adapter, if its BIOS supports it
 pub fn mode_info_for(model: Model, mode: u8) -> Option<ModeInfo> {
+    if model == Model::Gd5446 {
+        if let Some(mode) = SvgaMode::from_number(mode) {
+            return Some(mode.info());
+        }
+    }
     let info = mode_info(mode)?;
-    if model == Model::Vga {
+    if model != Model::Ega {
         return Some(info);
     }
     ega_table(mode)?;
@@ -429,7 +435,6 @@ pub fn load_default_256_dac(vga: &mut Vga) {
 /// Load an 8xN ROM font into character map `map` (0-7) of plane 2
 pub fn load_font(vga: &mut Vga, height: u8, map: u8) {
     let base = (map as usize & 3) * 0x4000 + (map as usize >> 2) * 0x2000;
-    let plane = vga.plane_mut(2);
     for c in 0..=255u8 {
         let glyph: &[u8] = match height {
             8 => font::get_font_8x8(c),
@@ -437,8 +442,9 @@ pub fn load_font(vga: &mut Vga, height: u8, map: u8) {
             _ => font::get_font_8x16(c),
         };
         let off = base + c as usize * 32;
-        plane[off..off + 32].fill(0);
-        plane[off..off + glyph.len()].copy_from_slice(glyph);
+        for line in 0..32 {
+            *vga.plane_byte_mut(2, off + line) = glyph.get(line).copied().unwrap_or(0);
+        }
     }
 }
 
@@ -451,8 +457,8 @@ pub fn set_mode(vga: &mut Vga, mode: u8, clear: bool) -> Option<ModeInfo> {
         vga.clear_memory();
         if info.text {
             for i in (0..0x8000).step_by(2) {
-                vga.plane_mut(0)[i] = 0x20;
-                vga.plane_mut(1)[i] = 0x07;
+                *vga.plane_byte_mut(0, i) = 0x20;
+                *vga.plane_byte_mut(1, i) = 0x07;
             }
         }
     }
@@ -466,9 +472,14 @@ pub fn set_mode(vga: &mut Vga, mode: u8, clear: bool) -> Option<ModeInfo> {
 /// memory alone (see [`mode_memory_ops`] for the memory part)
 pub fn set_mode_registers(vga: &mut Vga, mode: u8) -> Option<ModeInfo> {
     let info = mode_info_for(vga.model(), mode)?;
+    if let Some(svga) = SvgaMode::from_number(mode) {
+        set_mode_registers(vga, svga.base_mode())?;
+        apply(vga, &svga.port_ops());
+        return Some(info);
+    }
     let t = match vga.model() {
-        Model::Vga => table(mode)?,
         Model::Ega => ega_table(mode)?,
+        _ => table(mode)?,
     };
     vga.load_registers(t.misc, &t.seq, &t.crtc, &t.attr, &t.gc);
     if mode == 0x13 {
@@ -478,7 +489,37 @@ pub fn set_mode_registers(vga: &mut Vga, mode: u8) -> Option<ModeInfo> {
     }
     // DAC pixel mask
     vga.io_write(0x3C6, 0xFF);
+    if vga.model() == Model::Gd5446 {
+        apply(vga, &svga_bios::vga_mode_ops(crtc_port(mode)));
+    }
     Some(info)
+}
+
+/// Port of the CRT controller in a mode of the BIOS
+pub fn crtc_port(mode: u8) -> u16 {
+    if mode == 0x07 || mode == 0x0F {
+        0x3B4
+    } else {
+        0x3D4
+    }
+}
+
+/// Perform port accesses that take no data from the memory
+fn apply(vga: &mut Vga, ops: &[IoOp]) {
+    for op in ops {
+        match *op {
+            IoOp::Out8(port, v) => vga.io_write(port, v),
+            IoOp::Out16(port, v) => {
+                let [index, v] = v.to_le_bytes();
+                vga.io_write(port, index);
+                vga.io_write(port + 1, v);
+            }
+            IoOp::In8(port) => {
+                vga.io_read(port);
+            }
+            _ => unreachable!("needs the memory"),
+        }
+    }
 }
 
 /// The display memory part of [`set_mode`] as CPU accesses, to run after
@@ -486,6 +527,13 @@ pub fn set_mode_registers(vga: &mut Vga, mode: u8) -> Option<ModeInfo> {
 /// (spaces with attribute 07h in text modes) and, for text modes, loading
 /// the ROM font into plane 2
 pub fn mode_memory_ops(mode: u8, clear: bool) -> Vec<IoOp> {
+    if SvgaMode::from_number(mode).is_some() {
+        return if clear {
+            svga_bios::clear_ops()
+        } else {
+            Vec::new()
+        };
+    }
     let (Some(info), Some(t)) = (mode_info(mode), table(mode)) else {
         return Vec::new();
     };
@@ -655,7 +703,18 @@ pub fn write_rom_tables(rom: &mut [u8]) {
 /// read, graphics controller, DAC, pixel mask), reading the register data
 /// from the ROM tables of [`write_rom_tables`]. Display memory and font
 /// loading are not port I/O and not included.
-pub fn mode_port_ops(mode: u8) -> Option<Vec<IoOp>> {
+pub fn mode_port_ops(model: Model, mode: u8) -> Option<Vec<IoOp>> {
+    if model == Model::Gd5446 {
+        // From a plain VGA mode, as the chip only adds registers
+        let svga = SvgaMode::from_number(mode);
+        let base = svga.map_or(mode, |svga| svga.base_mode());
+        let mut ops = mode_port_ops(Model::Vga, base)?;
+        ops.extend(match svga {
+            Some(svga) => svga.port_ops(),
+            None => svga_bios::vga_mode_ops(crtc_port(mode)),
+        });
+        return Some(ops);
+    }
     let t = table(mode)?;
     let slot = ROM_MODE_TABLES + mode as u16 * ROM_MODE_SLOT;
     let crtc_base = if t.misc & 1 != 0 { 0x3D0 } else { 0x3B0 };
@@ -735,45 +794,50 @@ mod tests {
         }
     }
 
+    /// Mode numbers of the VGA BIOS
+    const VGA_MODES: [u8; 15] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13,
+    ];
+
+    fn modes(model: Model) -> Vec<u8> {
+        let mut modes = VGA_MODES.to_vec();
+        if model == Model::Gd5446 {
+            modes.extend(svga_bios::MODES.map(|m| m.number));
+        }
+        modes
+    }
+
     #[test]
     fn mode_port_ops_program_the_same_registers_as_set_mode() {
         let mut rom = vec![0u8; 0x10000];
         write_rom_tables(&mut rom);
-        for mode in [
-            0x00u8, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12,
-            0x13,
-        ] {
-            let mut direct = Vga::new();
-            set_mode(&mut direct, 0x12, false);
-            let mut replayed = direct.clone();
-            set_mode(&mut direct, mode, false);
-            replay(&mut replayed, &rom, &mode_port_ops(mode).unwrap());
-            for i in 0..25 {
+        for model in [Model::Vga, Model::Gd5446] {
+            for mode in modes(model) {
+                let mut direct = Vga::with_model(model);
+                set_mode(&mut direct, 0x12, false);
+                if model == Model::Gd5446 {
+                    set_mode(&mut direct, 0x69, false);
+                }
+                let mut replayed = direct.clone();
+                set_mode(&mut direct, mode, false);
+                replay(&mut replayed, &rom, &mode_port_ops(model, mode).unwrap());
+                // The registers that the last access selected differ
+                for vga in [&mut direct, &mut replayed] {
+                    vga.io_read(0x3BA);
+                    vga.io_read(0x3DA);
+                    for port in [0x3C0, 0x3C4, 0x3CE, 0x3B4, 0x3D4] {
+                        vga.io_write(port, 0x20);
+                    }
+                    let (r, g, b) = vga.dac_entry(0);
+                    vga.io_write(0x3C8, 0);
+                    for v in [r, g, b] {
+                        vga.io_write(0x3C9, v);
+                    }
+                }
                 assert_eq!(
-                    replayed.crtc(i),
-                    direct.crtc(i),
-                    "mode {mode:02X} crtc {i:02X}"
-                );
-            }
-            for i in 0..21 {
-                assert_eq!(
-                    replayed.attr(i),
-                    direct.attr(i),
-                    "mode {mode:02X} attr {i:02X}"
-                );
-            }
-            for i in 0..9 {
-                assert_eq!(replayed.gc(i), direct.gc(i), "mode {mode:02X} gc {i}");
-            }
-            for i in 0..5 {
-                assert_eq!(replayed.seq(i), direct.seq(i), "mode {mode:02X} seq {i}");
-            }
-            assert_eq!(replayed.misc(), direct.misc(), "mode {mode:02X} misc");
-            for i in 0..=255u8 {
-                assert_eq!(
-                    replayed.dac_entry(i),
-                    direct.dac_entry(i),
-                    "mode {mode:02X} dac {i}"
+                    replayed.registers(),
+                    direct.registers(),
+                    "{model:?} mode {mode:02X}"
                 );
             }
         }
@@ -781,18 +845,17 @@ mod tests {
 
     #[test]
     fn all_modes_have_expected_resolution() {
-        for mode in [
-            0x00u8, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12,
-            0x13,
-        ] {
-            let mut vga = Vga::new();
-            let info = set_mode(&mut vga, mode, true).unwrap();
-            assert_eq!(
-                vga.resolution(),
-                (info.width as usize, info.height as usize),
-                "mode {mode:02X}"
-            );
-            assert_eq!(vga.is_graphics(), !info.text, "mode {mode:02X}");
+        for model in [Model::Vga, Model::Gd5446] {
+            for mode in modes(model) {
+                let mut vga = Vga::with_model(model);
+                let info = set_mode(&mut vga, mode, true).unwrap();
+                assert_eq!(
+                    vga.resolution(),
+                    (info.width as usize, info.height as usize),
+                    "mode {mode:02X}"
+                );
+                assert_eq!(vga.is_graphics(), !info.text, "mode {mode:02X}");
+            }
         }
         assert!(set_mode(&mut Vga::new(), 0x14, true).is_none());
     }
