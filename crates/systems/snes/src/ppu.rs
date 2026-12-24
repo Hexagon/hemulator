@@ -363,6 +363,10 @@ pub struct Ppu {
     /// of it again.
     #[serde(skip)]
     picture: render::Picture,
+
+    /// Whether the console has PAL. Follows the cartridge.
+    #[serde(skip)]
+    pub(crate) pal: bool,
 }
 
 impl Ppu {
@@ -464,6 +468,7 @@ impl Ppu {
             interlace_field: false,
             counter_latch_flag: Cell::new(false),
             picture: render::Picture::default(),
+            pal: false,
         }
     }
 
@@ -1261,8 +1266,7 @@ impl Ppu {
             0x213F => {
                 // Bit 7: Interlace field (even/odd, toggles each frame)
                 // Bit 6: External latch flag (set by $2137 read, cleared by reading $213F)
-                // Bit 5: PAL mode (1) or NTSC mode (0)
-                // Bit 4: PPU2 master/slave (always 0 on consumer SNES)
+                // Bit 4: PAL (1) or NTSC (0)
                 // Bits 0-3: PPU2 chip version number
                 let field = if self.interlace_field { 0x80 } else { 0x00 };
                 let latch = if self.counter_latch_flag.get() {
@@ -1274,7 +1278,8 @@ impl Ppu {
                 self.counter_latch_flag.set(false);
                 // Reset H/V counter toggle so next $213C/$213D read starts with low byte
                 self.hv_latch_toggle.set(false);
-                field | latch | 0x01 // NTSC, version 1
+                let pal = if self.pal { 0x10 } else { 0x00 };
+                field | latch | pal | 0x01 // Version 1
             }
 
             // $4212 - HVBJOY - H/V-Blank and Joypad Status
@@ -1852,10 +1857,12 @@ mod tests {
         assert_eq!(stat77 & 0x0F, 0x01); // Version 1
 
         // Test STAT78 ($213F) - PPU2 status register
-        // Bit 7: interlace field, bit 6: counter latch flag, bit 5: PAL, bits 0-3: version
+        // Bit 7: interlace field, bit 6: counter latch flag, bit 4: PAL, bits 0-3: version
         let stat78 = ppu.read_register(0x213F);
         assert_eq!(stat78 & 0x0F, 0x01); // Version 1
-        assert_eq!(stat78 & 0x20, 0x00); // NTSC mode
+        assert_eq!(stat78 & 0x10, 0x00); // NTSC mode
+        ppu.pal = true;
+        assert_eq!(ppu.read_register(0x213F) & 0x10, 0x10);
         assert_eq!(stat78 & 0x80, 0x00); // interlace_field starts false
 
         // Interlace field toggles at start of each frame (when vblank ends)

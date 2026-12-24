@@ -108,7 +108,7 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
   - Interlaced sprites (bit 1)
   - Pseudo hi-res (bit 3): 512 pixels per line from the main and the sub screen
   - Mode 7 EXTBG (bit 6): the second background with priorities
-  - 239 lines (bit 2) are **not yet implemented**
+  - 239 lines (bit 2)
 
 - ✅ **Drawn line by line** (`src/ppu/render.rs`)
   - Each line is drawn from the registers and memories as they are when the beam gets there, so all that HDMA and interrupts change between lines is seen
@@ -195,7 +195,7 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
   - Reference: [DSP](https://snes.nesdev.org/wiki/DSP)
 
 #### Timing
-- ✅ **Frame Timing** - NTSC timing implementation
+- ✅ **Frame Timing** - NTSC (262 lines, 60.1 Hz) and PAL (312 lines, 50 Hz), chosen from the country in the header of the ROM
   - **Hardware Specifications** (from https://wiki.superfamicom.org/timing):
     - Master clock: 21.477272 MHz (1.89e9/88 Hz)
     - Scanline: 1364 master cycles (340 dots × 4 master cycles/dot, with dots 323 and 327 being 6 cycles)
@@ -419,9 +419,6 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
 
 
 #### Other Missing Features
-- ❌ **PAL** - NTSC timing only
-- ❌ **Interlace** - No interlace mode support
-- ⚠️ **H/V Counter Reading** - $213C/$213D (OPHCT/OPVCT) not implemented (beam position tracking)
 
 ## Register Implementation Status
 

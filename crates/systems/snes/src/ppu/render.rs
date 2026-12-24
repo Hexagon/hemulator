@@ -17,8 +17,8 @@ use super::{Ppu, VRAM_SIZE};
 use emu_core::types::Frame;
 
 const WIDTH: usize = 256;
-/// Lines of the picture
-const LINES: usize = 224;
+/// Most lines that a picture can have
+const LINES: usize = 239;
 
 const OBJ: usize = 4;
 const BACKDROP: usize = 5;
@@ -36,6 +36,8 @@ pub(super) struct Picture {
     /// the fields differ
     wide: bool,
     interlaced: bool,
+    /// Lines drawn so far
+    lines: usize,
     /// First line of the current row of mosaic blocks, and lines until the
     /// next. A new size waits for the current row to end.
     block_top: usize,
@@ -48,6 +50,7 @@ impl Default for Picture {
             pixels: vec![0xFF00_0000; 2 * WIDTH * 2 * LINES],
             wide: false,
             interlaced: false,
+            lines: 224,
             block_top: 1,
             block_left: 0,
         }
@@ -98,6 +101,15 @@ fn heights(mode: u8, bg3_on_top: bool) -> ([[u8; 2]; 4], [u8; 4]) {
 }
 
 impl Ppu {
+    /// Lines with a picture: 224, or 239 when a program asks for them
+    pub fn visible_lines(&self) -> usize {
+        if self.setini & 0x04 != 0 {
+            LINES
+        } else {
+            224
+        }
+    }
+
     /// Draw line `v` of the picture. The first one is 1: nothing is seen while
     /// the beam is on line 0.
     pub fn render_line(&mut self, v: usize) {
@@ -115,6 +127,7 @@ impl Ppu {
         if row >= LINES {
             return;
         }
+        self.picture.lines = v;
         let interlaced = self.setini & 0x01 != 0;
         self.picture.interlaced |= interlaced;
         let line = if self.screen_display & 0x80 != 0 {
@@ -134,7 +147,7 @@ impl Ppu {
     pub fn picture(&self) -> Frame {
         let columns = if self.picture.wide { 1 } else { 2 };
         let rows = if self.picture.interlaced { 1 } else { 2 };
-        let (width, height) = (2 * WIDTH / columns, 2 * LINES / rows);
+        let (width, height) = (2 * WIDTH / columns, 2 * self.picture.lines / rows);
         let lines = self.picture.pixels.chunks(2 * WIDTH).step_by(rows);
         Frame {
             width: width as u32,
@@ -820,7 +833,7 @@ mod tests {
 
     /// Draw a frame. `change` can write to registers before each line.
     fn draw(ppu: &mut Ppu, mut change: impl FnMut(&mut Ppu, usize)) -> Frame {
-        for v in 1..=LINES {
+        for v in 1..=ppu.visible_lines() {
             change(ppu, v);
             ppu.render_line(v);
         }
