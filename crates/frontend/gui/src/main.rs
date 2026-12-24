@@ -1711,264 +1711,77 @@ struct CliArgs {
     write_breakpoints: Vec<u32>, // List of write breakpoint addresses
 }
 
-impl CliArgs {
-    /// Parse command-line arguments
-    fn parse() -> Self {
-        let mut args = CliArgs::default();
-        let mut arg_iter = env::args().skip(1);
+/// A number after the option `name`
+fn number<T: std::str::FromStr>(name: &str, value: &str) -> Result<T, String> {
+    let number = value.parse();
+    number.map_err(|_| format!("{name} needs a number, not {value}"))
+}
 
-        while let Some(arg) = arg_iter.next() {
+/// An address after the option `name`: 0x8000 or 32768
+fn address(name: &str, value: &str) -> Result<u32, String> {
+    let hex = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"));
+    let address = match hex {
+        Some(digits) => u32::from_str_radix(digits, 16),
+        None => value.parse(),
+    };
+    address.map_err(|_| format!("{name} needs an address such as 0x8000 or 32768, not {value}"))
+}
+
+impl CliArgs {
+    /// Parse the arguments after the name of the program.
+    fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Self, String> {
+        let mut args = CliArgs::default();
+        let mut arguments = arguments.into_iter();
+
+        while let Some(arg) = arguments.next() {
+            let mut value = || {
+                let value = arguments.next();
+                value.ok_or_else(|| format!("{arg} needs a value"))
+            };
             match arg.as_str() {
-                "--help" | "-h" => {
-                    args.show_help = true;
-                }
-                "--version" | "-v" => {
-                    args.show_version = true;
-                }
-                "--benchmark" => {
-                    args.benchmark = true;
-                }
-                "--no-gui" => {
-                    args.no_gui = true;
-                }
-                "--system" | "-S" => {
-                    if let Some(system) = arg_iter.next() {
-                        args.system = Some(system);
-                    } else {
-                        eprintln!("Error: --system requires a value ({}).", system_ids());
-                        std::process::exit(1);
-                    }
-                }
-                "--bios" => {
-                    if let Some(path) = arg_iter.next() {
-                        args.bios_path = Some(path);
-                    } else {
-                        eprintln!("Error: --bios requires a file path.");
-                        std::process::exit(1);
-                    }
-                }
-                "--slot1" => {
-                    args.slot1 = arg_iter.next();
-                }
-                "--slot2" => {
-                    args.slot2 = arg_iter.next();
-                }
-                "--slot3" => {
-                    args.slot3 = arg_iter.next();
-                }
-                "--slot4" => {
-                    args.slot4 = arg_iter.next();
-                }
-                "--slot5" => {
-                    args.slot5 = arg_iter.next();
-                }
-                "--create-blank-disk" => {
-                    if let Some(path) = arg_iter.next() {
-                        if let Some(format) = arg_iter.next() {
-                            args.create_blank_disk = Some((path, format));
-                        }
-                    }
-                }
-                // Logging configuration
-                "--log-level" => {
-                    if let Some(level) = arg_iter.next() {
-                        args.log_level = Some(level);
-                    } else {
-                        eprintln!("Error: --log-level requires a value (e.g., 'debug').");
-                        std::process::exit(1);
-                    }
-                }
-                "--log-cpu" => {
-                    if let Some(level) = arg_iter.next() {
-                        args.log_cpu = Some(level);
-                    } else {
-                        eprintln!("Error: --log-cpu requires a value (e.g., 'debug').");
-                        std::process::exit(1);
-                    }
-                }
-                "--log-bus" => {
-                    if let Some(level) = arg_iter.next() {
-                        args.log_bus = Some(level);
-                    } else {
-                        eprintln!("Error: --log-bus requires a value (e.g., 'debug').");
-                        std::process::exit(1);
-                    }
-                }
-                "--log-ppu" => {
-                    if let Some(level) = arg_iter.next() {
-                        args.log_ppu = Some(level);
-                    } else {
-                        eprintln!("Error: --log-ppu requires a value (e.g., 'debug').");
-                        std::process::exit(1);
-                    }
-                }
-                "--log-apu" => {
-                    if let Some(level) = arg_iter.next() {
-                        args.log_apu = Some(level);
-                    } else {
-                        eprintln!("Error: --log-apu requires a value (e.g., 'debug').");
-                        std::process::exit(1);
-                    }
-                }
-                "--log-interrupts" => {
-                    if let Some(level) = arg_iter.next() {
-                        args.log_interrupts = Some(level);
-                    } else {
-                        eprintln!("Error: --log-interrupts requires a value (e.g., 'debug').");
-                        std::process::exit(1);
-                    }
-                }
-                "--log-stubs" => {
-                    if let Some(level) = arg_iter.next() {
-                        args.log_stubs = Some(level);
-                    } else {
-                        eprintln!("Error: --log-stubs requires a value (e.g., 'debug').");
-                        std::process::exit(1);
-                    }
-                }
-                "--log-file" => {
-                    if let Some(path) = arg_iter.next() {
-                        args.log_file = Some(path);
-                    } else {
-                        eprintln!(
-                            "Error: --log-file requires a file path (e.g., 'debug_trace.log')."
-                        );
-                        std::process::exit(1);
-                    }
-                }
-                "--debug-dump-pc" => {
-                    if let Some(value) = arg_iter.next() {
-                        let pc = if value.starts_with("0x") || value.starts_with("0X") {
-                            u32::from_str_radix(&value[2..], 16)
-                        } else {
-                            value.parse::<u32>()
-                        };
-                        match pc {
-                            Ok(pc_value) => args.debug_dump_pc = Some(pc_value),
-                            Err(_) => {
-                                eprintln!("Error: --debug-dump-pc requires a valid number (hex: 0x8000 or decimal: 32768).");
-                                std::process::exit(1);
-                            }
-                        }
-                    } else {
-                        eprintln!("Error: --debug-dump-pc requires a PC value.");
-                        std::process::exit(1);
-                    }
-                }
-                "--debug-dump-cycles" => {
-                    if let Some(value) = arg_iter.next() {
-                        match value.parse::<u64>() {
-                            Ok(cycles) => args.debug_dump_cycles = Some(cycles),
-                            Err(_) => {
-                                eprintln!("Error: --debug-dump-cycles requires a valid number.");
-                                std::process::exit(1);
-                            }
-                        }
-                    } else {
-                        eprintln!("Error: --debug-dump-cycles requires a cycle count.");
-                        std::process::exit(1);
-                    }
-                }
-                "--debug-dump-file" => {
-                    if let Some(path) = arg_iter.next() {
-                        args.debug_dump_file = Some(path);
-                    } else {
-                        eprintln!("Error: --debug-dump-file requires a file path.");
-                        std::process::exit(1);
-                    }
-                }
-                "--trace-instructions" => {
-                    args.trace_instructions = true;
-                }
-                "--trace-limit" => {
-                    if let Some(value) = arg_iter.next() {
-                        match value.parse::<usize>() {
-                            Ok(limit) => args.trace_limit = Some(limit),
-                            Err(_) => {
-                                eprintln!("Error: --trace-limit requires a valid number.");
-                                std::process::exit(1);
-                            }
-                        }
-                    } else {
-                        eprintln!("Error: --trace-limit requires a number.");
-                        std::process::exit(1);
-                    }
-                }
-                "--trace-dump-file" => {
-                    if let Some(path) = arg_iter.next() {
-                        args.trace_dump_file = Some(path);
-                    } else {
-                        eprintln!("Error: --trace-dump-file requires a file path.");
-                        std::process::exit(1);
-                    }
-                }
-                "--breakpoint" | "-b" => {
-                    if let Some(value) = arg_iter.next() {
-                        let addr = if value.starts_with("0x") || value.starts_with("0X") {
-                            u32::from_str_radix(&value[2..], 16)
-                        } else {
-                            value.parse::<u32>()
-                        };
-                        match addr {
-                            Ok(address) => args.breakpoints.push(address),
-                            Err(_) => {
-                                eprintln!("Error: --breakpoint requires a valid address (hex: 0x8000 or decimal: 32768).");
-                                std::process::exit(1);
-                            }
-                        }
-                    } else {
-                        eprintln!("Error: --breakpoint requires an address.");
-                        std::process::exit(1);
-                    }
-                }
+                "--help" | "-h" => args.show_help = true,
+                "--version" | "-v" => args.show_version = true,
+                "--benchmark" => args.benchmark = true,
+                "--no-gui" => args.no_gui = true,
+                "--system" | "-S" => args.system = Some(value()?),
+                "--bios" => args.bios_path = Some(value()?),
+                "--slot1" => args.slot1 = Some(value()?),
+                "--slot2" => args.slot2 = Some(value()?),
+                "--slot3" => args.slot3 = Some(value()?),
+                "--slot4" => args.slot4 = Some(value()?),
+                "--slot5" => args.slot5 = Some(value()?),
+                "--create-blank-disk" => args.create_blank_disk = Some((value()?, value()?)),
+                "--log-level" => args.log_level = Some(value()?),
+                "--log-cpu" => args.log_cpu = Some(value()?),
+                "--log-bus" => args.log_bus = Some(value()?),
+                "--log-ppu" => args.log_ppu = Some(value()?),
+                "--log-apu" => args.log_apu = Some(value()?),
+                "--log-interrupts" => args.log_interrupts = Some(value()?),
+                "--log-stubs" => args.log_stubs = Some(value()?),
+                "--log-file" => args.log_file = Some(value()?),
+                "--debug-dump-pc" => args.debug_dump_pc = Some(address(&arg, &value()?)?),
+                "--debug-dump-cycles" => args.debug_dump_cycles = Some(number(&arg, &value()?)?),
+                "--debug-dump-file" => args.debug_dump_file = Some(value()?),
+                "--trace-instructions" => args.trace_instructions = true,
+                "--trace-limit" => args.trace_limit = Some(number(&arg, &value()?)?),
+                "--trace-dump-file" => args.trace_dump_file = Some(value()?),
+                "--breakpoint" | "-b" => args.breakpoints.push(address(&arg, &value()?)?),
                 "--read-breakpoint" | "-r" => {
-                    if let Some(value) = arg_iter.next() {
-                        let addr = if value.starts_with("0x") || value.starts_with("0X") {
-                            u32::from_str_radix(&value[2..], 16)
-                        } else {
-                            value.parse::<u32>()
-                        };
-                        match addr {
-                            Ok(address) => args.read_breakpoints.push(address),
-                            Err(_) => {
-                                eprintln!("Error: --read-breakpoint requires a valid address (hex: 0x2000 or decimal: 8192).");
-                                std::process::exit(1);
-                            }
-                        }
-                    } else {
-                        eprintln!("Error: --read-breakpoint requires an address.");
-                        std::process::exit(1);
-                    }
+                    args.read_breakpoints.push(address(&arg, &value()?)?);
                 }
                 "--write-breakpoint" | "-w" => {
-                    if let Some(value) = arg_iter.next() {
-                        let addr = if value.starts_with("0x") || value.starts_with("0X") {
-                            u32::from_str_radix(&value[2..], 16)
-                        } else {
-                            value.parse::<u32>()
-                        };
-                        match addr {
-                            Ok(address) => args.write_breakpoints.push(address),
-                            Err(_) => {
-                                eprintln!("Error: --write-breakpoint requires a valid address (hex: 0x2000 or decimal: 8192).");
-                                std::process::exit(1);
-                            }
-                        }
-                    } else {
-                        eprintln!("Error: --write-breakpoint requires an address.");
-                        std::process::exit(1);
-                    }
+                    args.write_breakpoints.push(address(&arg, &value()?)?);
                 }
-                _ => {
-                    // First non-flag argument is treated as ROM path for backward compatibility
-                    if args.rom_path.is_none() && !arg.starts_with("--") {
-                        args.rom_path = Some(arg);
-                    }
-                }
+                _ if arg.starts_with('-') => return Err(format!("Unknown option {arg}")),
+                _ if args.rom_path.is_none() => args.rom_path = Some(arg),
+                _ => return Err(format!("Only one file can be opened, and {arg} is another")),
             }
         }
-
-        args
+        // The emulation stops there, and not only at the end of a frame.
+        args.breakpoints.extend(args.debug_dump_pc);
+        Ok(args)
     }
 
     /// Print usage information
@@ -2801,7 +2614,10 @@ fn main() {
     crash::install();
 
     // Parse command-line arguments
-    let cli_args = CliArgs::parse();
+    let cli_args = CliArgs::parse(env::args().skip(1)).unwrap_or_else(|e| {
+        eprintln!("Error: {e}. See hemu --help.");
+        std::process::exit(1);
+    });
 
     // Handle --help
     if cli_args.show_help {
@@ -3095,6 +2911,8 @@ fn main() {
             std::process::exit(1);
         }
 
+        const MAX_FRAMES: u32 = 7200;
+        let mut frames = 0;
         let mut total_cycles: u64 = 0;
         let dump_file = cli_args
             .debug_dump_file
@@ -3222,9 +3040,10 @@ fn main() {
                 }
             }
 
-            // Safety limit to prevent infinite loops (can be removed or increased)
-            if total_cycles > 200_000_000 {
-                eprintln!("\nReached cycle limit (200M) without triggering dump.");
+            // An address may never be reached. A number of cycles always is.
+            frames += 1;
+            if frames > MAX_FRAMES && (trigger_cycles.is_none() || total_cycles == 0) {
+                eprintln!("\nNo dump: nothing triggered it in {MAX_FRAMES} frames.");
                 eprintln!(
                     "Current PC: ${:04X}",
                     sys.debugger().map(|d| d.get_cpu_state().pc).unwrap_or(0)
@@ -3376,6 +3195,7 @@ fn main() {
         ));
     }
     egui_app.property_pane.gpu_name = gpu_name;
+    egui_app.show_panels(settings.panels);
     egui_app.menu_bar.square_pixels = settings.square_pixels;
     egui_app.menu_bar.volume = settings.volume;
     egui_app.menu_bar.muted = settings.muted;
@@ -3428,8 +3248,6 @@ fn main() {
     const SPEED_CHANGE_THRESHOLD: f64 = 0.001; // Minimum change to detect speed adjustment
 
     // Debug dump tracking
-    let mut total_cycles: u64 = 0;
-    let mut debug_dump_triggered = false;
 
     // Audio sample rate
     const SAMPLE_RATE: usize = audio_out::SAMPLE_RATE as usize;
@@ -3630,7 +3448,7 @@ fn main() {
             }
 
             egui_app.property_pane.machine_options =
-                if rom_loaded && egui_app.property_pane.machine_visible {
+                if rom_loaded && egui_app.property_pane.panels.machine {
                     machine::options(&sys, runtime_state.c64_input)
                 } else {
                     Vec::new()
@@ -4591,31 +4409,18 @@ fn main() {
                         .status_bar
                         .set_message(format!("Filter: {}", filter.name()));
                 }
-                MenuAction::ToggleMetrics => {
-                    egui_app.property_pane.metrics_visible =
-                        !egui_app.property_pane.metrics_visible;
-                    egui_app.menu_bar.metrics_visible = egui_app.property_pane.metrics_visible;
-                }
-                MenuAction::ToggleMachine => {
-                    egui_app.property_pane.machine_visible =
-                        !egui_app.property_pane.machine_visible;
-                    egui_app.menu_bar.machine_visible = egui_app.property_pane.machine_visible;
-                }
-                MenuAction::ToggleControllerSettings => {
-                    egui_app.property_pane.controller_visible =
-                        !egui_app.property_pane.controller_visible;
-                    egui_app.menu_bar.controller_visible =
-                        egui_app.property_pane.controller_visible;
+                MenuAction::ShowPanels(panels) => {
+                    egui_app.show_panels(panels);
+                    settings.panels = panels;
+                    if let Err(e) = settings.save() {
+                        eprintln!("Warning: Failed to save settings: {e}");
+                    }
                 }
                 MenuAction::ConfigureInput => {
                     let id = sys.system_name().to_string();
                     egui_app
                         .input_dialog
                         .open((id != "pc").then_some(id.as_str()));
-                }
-                MenuAction::ToggleMountPoints => {
-                    egui_app.property_pane.mounts_visible = !egui_app.property_pane.mounts_visible;
-                    egui_app.menu_bar.mounts_visible = egui_app.property_pane.mounts_visible;
                 }
                 MenuAction::Screenshot => {
                     // Take screenshot of current frame
@@ -4680,21 +4485,14 @@ fn main() {
                 MenuAction::About => {
                     egui_app.tab_manager.show_about_tab();
                 }
-                MenuAction::ScalingOriginal => {
-                    settings.scaling_mode = settings::ScalingMode::Original;
+                MenuAction::SetScaling(mode) => {
+                    settings.scaling_mode = mode;
+                    if let Err(e) = settings.save() {
+                        eprintln!("Warning: Failed to save settings: {e}");
+                    }
                     egui_app
                         .status_bar
-                        .set_message("Scaling: Original".to_string());
-                }
-                MenuAction::ScalingFit => {
-                    settings.scaling_mode = settings::ScalingMode::Fit;
-                    egui_app.status_bar.set_message("Scaling: Fit".to_string());
-                }
-                MenuAction::ScalingStretch => {
-                    settings.scaling_mode = settings::ScalingMode::Stretch;
-                    egui_app
-                        .status_bar
-                        .set_message("Scaling: Stretch".to_string());
+                        .set_message(format!("Scaling: {}", mode.name()));
                 }
                 MenuAction::ToggleSquarePixels => {
                     settings.square_pixels = !settings.square_pixels;
@@ -5510,9 +5308,6 @@ fn main() {
                         let pixel_aspect = sys.pixel_aspect(&frame);
                         egui_app.screen.show(frame, pixel_aspect);
 
-                        // Track cycles (approximate - one frame worth)
-                        total_cycles += 1; // This is a placeholder - actual cycle count would depend on system
-
                         // Handle audio for each stepped frame
                         let samples_per_frame_f =
                             (SAMPLE_RATE as f64 / frame_rate) + audio_sample_remainder;
@@ -5524,46 +5319,6 @@ fn main() {
                     Err(e) => {
                         stop_on_error(e.as_ref(), &mut runtime_state, &mut egui_app);
                         break;
-                    }
-                }
-            }
-
-            // Check for debug dump triggers
-            if !debug_dump_triggered {
-                let should_dump = if let (Some(trigger_pc), Some(debugger)) =
-                    (cli_args.debug_dump_pc, sys.debugger())
-                {
-                    let cpu_state = debugger.get_cpu_state();
-                    cpu_state.pc == trigger_pc
-                } else {
-                    false
-                } || if let Some(trigger_cycles) = cli_args.debug_dump_cycles {
-                    total_cycles >= trigger_cycles
-                } else {
-                    false
-                };
-
-                if should_dump {
-                    let dump_file = cli_args
-                        .debug_dump_file
-                        .as_deref()
-                        .unwrap_or("debug_dump.txt");
-                    eprintln!("Debug dump triggered - writing to {}", dump_file);
-                    match generate_debug_dump(
-                        &sys,
-                        dump_file,
-                        total_cycles,
-                        egui_app.screen.frame(),
-                    ) {
-                        Ok(()) => {
-                            eprintln!("Debug dump written successfully to {}", dump_file);
-                            debug_dump_triggered = true;
-                            // Optionally exit after dump
-                            // std::process::exit(0);
-                        }
-                        Err(e) => {
-                            eprintln!("Failed to write debug dump: {}", e);
-                        }
                     }
                 }
             }
@@ -5792,6 +5547,41 @@ mod pixel_aspect_tests {
             let sys = create_system(system, &Settings::default());
             let aspect = sys.pixel_aspect(&Frame::new(320, 240));
             assert!((0.74..1.12).contains(&aspect), "{}", system.name());
+        }
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    fn parse(arguments: &str) -> Result<CliArgs, String> {
+        CliArgs::parse(arguments.split_whitespace().map(String::from))
+    }
+
+    #[test]
+    fn options_and_the_file_are_read() {
+        let args = parse("--no-gui -S pc game.img -b 0x7C00 --debug-dump-pc 32768").unwrap();
+        assert!(args.no_gui);
+        assert_eq!(args.system.as_deref(), Some("pc"));
+        assert_eq!(args.rom_path.as_deref(), Some("game.img"));
+        assert_eq!(args.breakpoints, [0x7C00, 0x8000]);
+        let args = parse("--create-blank-disk a.img 360k").unwrap();
+        assert_eq!(args.create_blank_disk.unwrap().1, "360k");
+    }
+
+    #[test]
+    fn mistakes_are_reported() {
+        for (arguments, expected) in [
+            ("--fullscren game.nes", "--fullscren"),
+            ("--slot2", "--slot2 needs a value"),
+            ("--create-blank-disk a.img", "needs a value"),
+            ("-b 0xZZ", "0xZZ"),
+            ("--trace-limit many", "needs a number"),
+            ("a.nes b.nes", "b.nes"),
+        ] {
+            let error = parse(arguments).err().unwrap();
+            assert!(error.contains(expected), "{arguments}: {error}");
         }
     }
 }

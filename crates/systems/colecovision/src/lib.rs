@@ -831,5 +831,9 @@ mod tests {
         mem.read(0xFFC3);
         assert_eq!(mem.read(0xC000), 3);
         assert_eq!(mem.read(0x8000), 7);
+        mem.peek(0xFFC5);
+        assert_eq!(mem.read(0xC000), 3, "looking does not switch");
+        mem.write(0xFFC5, 0);
+        assert_eq!(mem.read(0xC000), 5);
     }
 }

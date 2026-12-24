@@ -7,7 +7,7 @@ use super::property_pane::PropertyPane;
 use super::status_bar::StatusBarWidget;
 use super::tabs::TabManager;
 use crate::screen::Screen;
-use crate::settings::ScalingMode;
+use crate::settings::{Panels, ScalingMode};
 use egui::{CentralPanel, Context, Panel, Popup};
 use egui_dock::{DockArea, Style};
 
@@ -46,6 +46,12 @@ impl EguiApp {
     pub fn update_recent_files(&mut self, recent_files: Vec<String>) {
         self.tab_manager.recent_files.clone_from(&recent_files);
         self.menu_bar.set_recent_files(recent_files);
+    }
+
+    /// Open these panels to the right, and close the others.
+    pub fn show_panels(&mut self, panels: Panels) {
+        self.property_pane.panels = panels;
+        self.menu_bar.panels = panels;
     }
 
     /// Update whether a system is currently loaded and its name

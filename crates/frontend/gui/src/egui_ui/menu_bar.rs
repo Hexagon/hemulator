@@ -1,6 +1,7 @@
 //! Top menu bar
 
 use crate::display_filter::DisplayFilter;
+use crate::settings::{Panels, ScalingMode};
 use crate::shortcuts::{self, Command};
 use egui::containers::menu::{MenuConfig, SubMenuButton};
 use egui::{PopupCloseBehavior, Ui};
@@ -32,19 +33,14 @@ pub enum MenuAction {
 
     // View menu
     Screenshot,
-    ScalingOriginal,
-    ScalingFit,
-    ScalingStretch,
+    SetScaling(ScalingMode),
     Fullscreen,
     FullscreenWithGui,
     ShowInspector,                   // Toggle Inspector dock visibility
     SetDisplayFilter(DisplayFilter), // Set display filter
     ToggleSquarePixels,
-    ToggleMetrics,            // Toggle Metrics section visibility
-    ToggleMachine,            // Toggle Machine (hardware configuration) section
-    ToggleControllerSettings, // Toggle Controller Settings section visibility
-    ToggleMountPoints,        // Toggle Mount Points section visibility
-    ConfigureInput,           // Open the input (keyboard/gamepad) configuration dialog
+    ShowPanels(Panels), // The panels to the right that are to be open
+    ConfigureInput,     // Open the input (keyboard/gamepad) configuration dialog
 
     // Help menu
     ShowHelp,
@@ -91,10 +87,7 @@ pub struct MenuBar {
     pub muted: bool,
     pub current_filter: DisplayFilter, // Current display filter
     pub square_pixels: bool,
-    pub metrics_visible: bool,     // Metrics section visibility
-    pub machine_visible: bool,     // Machine configuration section visibility
-    pub controller_visible: bool,  // Controller section visibility
-    pub mounts_visible: bool,      // Mount points section visibility
+    pub panels: Panels,
     pub single_mount_system: bool, // Whether system has only one mount point
     /// Hash of the game that the save slots belong to
     pub save_slots_of: Option<String>,
@@ -116,10 +109,7 @@ impl MenuBar {
             muted: false,
             current_filter: DisplayFilter::None,
             square_pixels: false,
-            metrics_visible: false,
-            machine_visible: false,
-            controller_visible: false,
-            mounts_visible: false,
+            panels: Panels::default(),
             single_mount_system: false,
             save_slots_of: None,
             save_slots: None,
@@ -426,7 +416,7 @@ impl MenuBar {
                         .on_hover_text("1:1 pixel mapping, no scaling")
                         .clicked()
                     {
-                        self.pending_action = Some(MenuAction::ScalingOriginal);
+                        self.pending_action = Some(MenuAction::SetScaling(ScalingMode::Original));
                         ui.close();
                     }
                     if ui
@@ -434,7 +424,7 @@ impl MenuBar {
                         .on_hover_text("Scale to fit window, maintain aspect ratio")
                         .clicked()
                     {
-                        self.pending_action = Some(MenuAction::ScalingFit);
+                        self.pending_action = Some(MenuAction::SetScaling(ScalingMode::Fit));
                         ui.close();
                     }
                     if ui
@@ -442,7 +432,7 @@ impl MenuBar {
                         .on_hover_text("Stretch to fill window, ignore aspect ratio")
                         .clicked()
                     {
-                        self.pending_action = Some(MenuAction::ScalingStretch);
+                        self.pending_action = Some(MenuAction::SetScaling(ScalingMode::Stretch));
                         ui.close();
                     }
                     ui.separator();
@@ -521,45 +511,14 @@ impl MenuBar {
                 // Property pane section toggles
                 ui.label(egui::RichText::new("Property Panels").strong());
 
-                let metrics_label = if self.metrics_visible {
-                    "☑ Metrics"
-                } else {
-                    "☐ Metrics"
-                };
-                if ui
-                    .button(metrics_label)
-                    .on_hover_text("Toggle Metrics panel")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::ToggleMetrics);
-                    ui.close();
-                }
-
-                let machine_label = if self.machine_visible {
-                    "☑ Machine"
-                } else {
-                    "☐ Machine"
-                };
-                if ui
-                    .button(machine_label)
-                    .on_hover_text("Toggle Machine panel (CPU, memory)")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::ToggleMachine);
-                    ui.close();
-                }
-
-                let controller_label = if self.controller_visible {
-                    "☑ Controller Settings"
-                } else {
-                    "☐ Controller Settings"
-                };
-                if ui
-                    .button(controller_label)
-                    .on_hover_text("Toggle Controller Settings panel")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::ToggleControllerSettings);
+                let mut panels = self.panels;
+                ui.checkbox(&mut panels.metrics, "Metrics");
+                ui.checkbox(&mut panels.machine, "Machine")
+                    .on_hover_text("Hardware of the running system");
+                ui.checkbox(&mut panels.controller, "Controller Settings");
+                ui.checkbox(&mut panels.mounts, "Mount Points");
+                if panels != self.panels {
+                    self.pending_action = Some(MenuAction::ShowPanels(panels));
                     ui.close();
                 }
 
@@ -569,20 +528,6 @@ impl MenuBar {
                     .clicked()
                 {
                     self.pending_action = Some(MenuAction::ConfigureInput);
-                    ui.close();
-                }
-
-                let mounts_label = if self.mounts_visible {
-                    "☑ Mount Points"
-                } else {
-                    "☐ Mount Points"
-                };
-                if ui
-                    .button(mounts_label)
-                    .on_hover_text("Toggle Mount Points panel")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::ToggleMountPoints);
                     ui.close();
                 }
 
