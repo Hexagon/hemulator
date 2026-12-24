@@ -33,6 +33,7 @@ pub mod disasm_mips_r3000a;
 pub mod disasm_mips_r4300i;
 pub mod disasm_z80;
 pub mod dma_8237;
+pub mod eeprom_93c;
 pub mod emulation;
 pub mod fdc_82077;
 pub mod flash_29f0x0;

@@ -1089,7 +1089,7 @@ mounting the next one, without a reset.
 - VIC-II with all graphics modes and the effects that depend on exact timing: open borders, FLD, FLI, line crunch, sprite multiplexing and stretching, light pen
 - SID 6581 and 8580 with combined waveforms and filters
 - 1541 with its own processor and a magnetic disk surface, so that fast loaders work
-- Cartridges: standard and Ultimax, Ocean, Magic Desk, Simons' BASIC, Epyx FastLoad, Warp Speed, Zaxxon, Dinamic, Fun Play, Super Games, C64 Game System, RGCD, Pagefox, Final Cartridge III, Action Replay, Atomic Power, Retro Replay, Nordic Replay and EasyFlash
+- Cartridges: standard and Ultimax, Ocean, Magic Desk, Simons' BASIC, Epyx FastLoad, Warp Speed, Zaxxon, Dinamic, Fun Play, Super Games, C64 Game System, RGCD, Pagefox, Final Cartridge I to III, COMAL 80, Structured BASIC, Mikro Assembler, MACH 5, Easy Calc, Westermann, Rex Utility, Ross, Dela EP7x8 and EP256, Prophet64, Black Box, Drean, Turtle Graphics II, BMP-Data Turbo 2000, Super Snapshot 5, KCS Power, GMod2, Action Replay, Atomic Power, Retro Replay, Nordic Replay and EasyFlash
 - Memory expansions: REU (128 KB to 16 MB) and GeoRAM
 - Joysticks, paddles and the 1351 mouse, in either control port
 
@@ -1127,5 +1127,5 @@ some look for it only when they start. Click the picture to move the mouse or th
 **Known Limitations**:
 - One disk drive. No 1571 or 1581, and no NIB or P64 images
 - No printer or user port
-- Not all cartridge types: Super Snapshot, GMOD2, Final Cartridge I, KCS Power, Comal 80 and others are refused with a message
+- Not all cartridge types: StarDOS, Magic Formel, MMC Replay and others are refused with a message
 
