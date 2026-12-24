@@ -17,7 +17,7 @@ Hemulator has a PC emulator with its own BIOS and VGA BIOS built in. There are n
 
 **Works**: Windows 95 OSR2 Setup and the desktop, Windows 3.1 in standard and 386 enhanced mode with the MS-DOS Prompt, MS-DOS 6.22, FreeDOS, a serial mouse, 16-color VGA, and national keyboard layouts.
 
-**Does not work yet**: sound cards (only PC speaker tones), an IDE controller and networking. DOS and Windows games have not been tested systematically. If you mainly want to play games from this era, DOSBox-X, 86Box or PCem fit better today.
+**Does not work yet**: sound cards (only PC speaker tones) and networking. DOS and Windows games have not been tested systematically. If you mainly want to play games from this era, DOSBox-X, 86Box or PCem fit better today.
 
 ## What You Need
 
@@ -56,7 +56,7 @@ Put your floppy image next to it as `boot.img`, and open the project with **File
 
 ## Install Windows 95
 
-Setup runs from the hard disk, because DOS in the emulator has no driver for a CD-ROM drive.
+Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. With an ATAPI driver and `MSCDEX` on the floppy it can also run from the CD, which you mount under **CD-ROM Drive**.
 
 1. **Copy the `WIN95` folder into `hdd.img`** while Hemulator is closed.
    - Linux and macOS, with mtools: `mcopy -s -i hdd.img@@32256 WIN95 ::/`

@@ -232,6 +232,31 @@ pub trait Memory8086 {
     /// Write a byte to an I/O port (OUT). Unconnected ports ignore writes.
     fn io_write(&mut self, _port: u16, _val: u8) {}
 
+    /// Read a word from an I/O port. A device with an 8-bit bus sees two byte
+    /// cycles, low port first; one with a 16-bit port has to answer here.
+    fn io_read_word(&mut self, port: u16) -> u16 {
+        let low = self.io_read(port);
+        u16::from_le_bytes([low, self.io_read(port.wrapping_add(1))])
+    }
+
+    fn io_write_word(&mut self, port: u16, val: u16) {
+        let [low, high] = val.to_le_bytes();
+        self.io_write(port, low);
+        self.io_write(port.wrapping_add(1), high);
+    }
+
+    /// Read a dword from an I/O port: two word cycles, unless the port has 32
+    /// bits
+    fn io_read_dword(&mut self, port: u16) -> u32 {
+        let low = self.io_read_word(port) as u32;
+        low | (self.io_read_word(port.wrapping_add(2)) as u32) << 16
+    }
+
+    fn io_write_dword(&mut self, port: u16, val: u32) {
+        self.io_write_word(port, val as u16);
+        self.io_write_word(port.wrapping_add(2), (val >> 16) as u16);
+    }
+
     /// The processor meets a floating point exception that it does not handle
     /// itself (CR0.NE = 0) and activates FERR#. `new` is false when it was
     /// told already. Returns whether IGNNE# is active: the processor then
@@ -897,34 +922,6 @@ impl<M: Memory8086> Cpu8086<M> {
         self.memory.io_write(port, val)
     }
 
-    /// Read a word from an I/O port (two byte cycles, low port first)
-    #[inline]
-    fn io_read_word(&mut self, port: u16) -> u16 {
-        let lo = self.memory.io_read(port) as u16;
-        let hi = self.memory.io_read(port.wrapping_add(1)) as u16;
-        lo | (hi << 8)
-    }
-
-    /// Write a word to an I/O port (two byte cycles, low port first)
-    #[inline]
-    fn io_write_word(&mut self, port: u16, val: u16) {
-        self.memory.io_write(port, val as u8);
-        self.memory.io_write(port.wrapping_add(1), (val >> 8) as u8);
-    }
-
-    /// Read a dword from an I/O port
-    fn io_read_dword(&mut self, port: u16) -> u32 {
-        let lo = self.io_read_word(port) as u32;
-        let hi = self.io_read_word(port.wrapping_add(2)) as u32;
-        lo | (hi << 16)
-    }
-
-    /// Write a dword to an I/O port
-    fn io_write_dword(&mut self, port: u16, val: u32) {
-        self.io_write_word(port, val as u16);
-        self.io_write_word(port.wrapping_add(2), (val >> 16) as u16);
-    }
-
     /// Bytes moved by IN/OUT/INS/OUTS (byte form, or word/dword by operand size)
     pub(crate) fn io_size(&self, word: bool) -> u32 {
         if !word {
@@ -945,9 +942,9 @@ impl<M: Memory8086> Cpu8086<M> {
             let v = self.io_read(port);
             self.ax = (self.ax & 0xFFFF_FF00) | v as u32;
         } else if self.operand_size_override && self.model.supports_80386_instructions() {
-            self.ax = self.io_read_dword(port);
+            self.ax = self.memory.io_read_dword(port);
         } else {
-            let v = self.io_read_word(port);
+            let v = self.memory.io_read_word(port);
             self.ax = (self.ax & 0xFFFF_0000) | v as u32;
         }
     }
@@ -960,9 +957,9 @@ impl<M: Memory8086> Cpu8086<M> {
         if !word {
             self.io_write(port, self.ax as u8);
         } else if self.operand_size_override && self.model.supports_80386_instructions() {
-            self.io_write_dword(port, self.ax);
+            self.memory.io_write_dword(port, self.ax);
         } else {
-            self.io_write_word(port, self.ax as u16);
+            self.memory.io_write_word(port, self.ax as u16);
         }
     }
 

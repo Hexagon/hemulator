@@ -55,7 +55,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 | Chips | Used by | Status in Hemulator |
 |-------|---------|---------------------|
 | [6522, 6526, 6532 and 8726](mos-io-chips.md) | C64, Atari 2600 and 7800 | Complete |
-| [PC chipset, 8255 and RP5C01](pc-chipset.md) | PC, SC-3000, MSX | Interrupts, timer, DMA, serial ports, keyboard, clock, floppy disks. Small gaps |
+| [PC chipset, 8255 and RP5C01](pc-chipset.md) | PC, SC-3000, MSX | Interrupts, timer, DMA, serial ports, keyboard, clock, floppy disks, ATA. Small gaps |
 
 ## Firmware Interfaces
 

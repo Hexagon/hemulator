@@ -170,7 +170,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## Commodore 64
 
 ### Medium
-- [ ] **Few commercial games tested**: Besides the VICE project's test programs, only Street Fighter (tape with a turbo loader, loads each opponent from the tape) has been played. Fast loaders on disk are covered by about thirty demos, but games with copy protection, and games on cartridge, are untested. — `crates/systems/c64/src`
+- [ ] **Few commercial games tested**: Besides the VICE project's test programs, only a handful of games (one tape with a turbo loader, one disk, two single programs) have been started and played for a while, none to the end. Fast loaders on disk are covered by about thirty demos, but games with copy protection, and games on cartridge, are untested. — `crates/systems/c64/src`
 - [ ] **More cartridge types**: Super Snapshot 5, GMOD2, Comal 80, Westermann, Rex, Final Cartridge I, KCS Power, Mach 5, MMC Replay and the clock port are missing. — `crates/systems/c64/src/cartridge/mod.rs`
 
 ### Low
@@ -193,7 +193,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **LOCK prefix #UD**: LOCK on instructions that cannot be locked (or with a register destination) should raise #UD. — `crates/core/src/cpu_8086.rs`
 - [ ] **386 SIB quirk and undefined flags**: With SIB index 100b the 386 still scales the base; undefined flags after shifts, BTx, BSF/BSR, MUL/DIV and #DE differ from the real chip. Visible with `SST386_STRICT=1`. — `crates/core/src/cpu_8086/op386.rs`
 - [x] **Windows 95 first boot**: ~~Looped on INT 5 (BOUND ignored segment overrides) and jumped to 0000:0000 on INT 68h (unused vectors were zero).~~ Fixed: BOUND decoding, all unused vectors point at the BIOS IRET. — `crates/systems/pc/src/cpu.rs`
-- [ ] **Hard disk parameter table vectors**: INT 41h/46h should point at fixed disk parameter tables as on AT BIOSes. — `crates/systems/pc/src/cpu.rs`
+- [ ] **IDE: DMA and more drives**: There is one hard disk and one CD-ROM drive, and data moves with PIO only. Packet commands for changers and multisession discs are missing. — `crates/core/src/ata/`, `crates/systems/pc/src/bus.rs`
 - [x] **PIT counter latch**: ~~A latched count was only released in latch access mode, so later latches/read-backs returned a stale value (hung Windows 95 hardware detection).~~ Replaced by the complete `emu_core::pit_8254`. — `crates/core/src/pit_8254.rs`
 - [x] **Paging and 32-bit segments**: ~~CR0.PG/CR3 unused; D/B bit ignored.~~ Two-level paging with TLB, #PF/CR2, accessed/dirty bits, CR0.WP and INVLPG; CS.D and SS.B select 32-bit defaults. Linux 2.0 boots. — `crates/core/src/cpu_8086/paging.rs`
 - [x] **Floppy disk controller and DMA**: ~~No FDC or 8237 DMA.~~ `emu_core::fdc_82077` (3F0h-3F7h, IRQ 6) and two `emu_core::dma_8237` controllers with page registers; Linux's floppy driver loads Small Linux's root disk. — `crates/systems/pc/src/bus.rs`

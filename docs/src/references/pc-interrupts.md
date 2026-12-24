@@ -567,7 +567,7 @@ To check for a driver, open the file `EMMXXXX0`, or compare the 8 bytes at offse
 | 1Eh | Pointer to the diskette parameter table |
 | 1Fh | Pointer to the 8×8 font for characters 80h-FFh |
 | 40h | The floppy INT 13h, when a hard disk BIOS has taken over INT 13h |
-| 41h / 46h | Pointers to the parameters of hard disk 0 / 1 |
+| 41h / 46h | Pointers to the parameters of hard disk 0 / 1. **Hemulator**: 41h, when a hard disk is mounted |
 | 43h | Pointer to the font of the graphics modes (EGA and later) |
 | 4Ah | Called when the real-time clock alarm goes off |
 

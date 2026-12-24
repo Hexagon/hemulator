@@ -9,7 +9,7 @@ parent: "CPU & Hardware References"
 
 > **Not a specification.** This page documents how Hemulator emulates the chips and how much of them is implemented. For the definition of the real chips, use the sources under [References](#references).
 
-The chips that surround the [CPU](8086.md) of a PC: interrupts, timer, DMA, serial ports, keyboard, clock and floppy disks. Two chips with similar tasks in other machines are here too, the 8255 and the RP5C01.
+The chips that surround the [CPU](8086.md) of a PC: interrupts, timer, DMA, serial ports, keyboard, clock and disks. Two chips with similar tasks in other machines are here too, the 8255 and the RP5C01.
 
 ## Status in Hemulator
 
@@ -22,6 +22,7 @@ The chips that surround the [CPU](8086.md) of a PC: interrupts, timer, DMA, seri
 | 8042 keyboard controller and keyboard | [`Kbc8042`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/kbc_8042.rs) | 60h, 64h | ⚠️ Keys always arrive in scan code set 1, also when a program turns the translation off |
 | MC146818A clock with CMOS RAM | [`Mc146818`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/rtc_mc146818.rs) | 70h-71h | ✅ 128 registers |
 | 82077AA floppy controller | [`Fdc82077`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/fdc_82077.rs) | 3F0h-3F5h, 3F7h | ⚠️ No scan commands. Marks for deleted data are ignored, and the data rate is not compared with the disk |
+| ATA channel with hard disks and ATAPI CD-ROM drives | [`AtaChannel`, `Cdrom`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/ata/mod.rs) | 1F0h-1F7h and 3F6h, 170h-177h and 376h | ✅ PIO commands. No DMA, and times are fixed values |
 | 8255 parallel ports | [`Ppi8255`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/ppi_8255.rs) | Not in the PC; SC-3000 and MSX | ⚠️ Mode 0. Modes 1 and 2 with handshake are missing |
 | RP5C01 clock | [`Rp5c01`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/rtc_rp5c01.rs) | Not in the PC; MSX2 | ✅ The alarm can be set, but its output pin and those with fixed frequencies are missing |
 
@@ -54,6 +55,10 @@ Time and date in BCD or binary, 12 or 24 hours, alarm, and interrupts that are p
 ## 82077AA
 
 Data goes through DMA or through the FIFO. The implemented commands are read, write, read track, verify, format, read ID, seek, recalibrate, sense interrupt and drive status, specify, configure, version, dump registers, lock and perpendicular mode. Commands finish after a short, fixed delay, not after the time of a real drive.
+
+## ATA and ATAPI
+
+A channel has two drives, and every drive sees the writes to its registers. Hard disks have the PIO commands of ATA-3, with addresses as cylinder, head and sector or LBA. Their sectors come from the system through `AtaHost`. CD-ROM drives take packets: read data and raw sectors, table of contents, play audio tracks, eject. `advance` lets time pass, since commands end with an interrupt after a short delay. The PC has a hard disk on the first channel (IRQ 14) and a CD-ROM drive on the second (IRQ 15), from the 80286 on.
 
 ## 8255
 
@@ -98,6 +103,7 @@ fn main() {
 - [8259 PIC](https://wiki.osdev.org/8259_PIC), [I8042 PS/2 Controller](https://wiki.osdev.org/I8042_PS/2_Controller), [CMOS](https://wiki.osdev.org/CMOS), [ISA DMA](https://wiki.osdev.org/ISA_DMA) and [Floppy Disk Controller](https://wiki.osdev.org/Floppy_Disk_Controller) - OSDev Wiki
 - Intel data sheets: 8259A (231468), 8254 (231164), 8237A, 8255A and 82077AA
 - National Semiconductor PC16550D data sheet
+- T10/X3T10 2008D, ATA-3, and SFF-8020i, ATA Packet Interface for CD-ROMs
 - Motorola MC146818A data sheet
 - Ricoh RP5C01 data sheet
 - IBM PC/AT Technical Reference, and PS/2 Hardware Interface Technical Reference

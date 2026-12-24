@@ -35,7 +35,7 @@ If a game does not run as it should, please [report it](https://github.com/Hexag
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips | Playing most games with audio |
 | **N64** | ✅ Functional | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), cartridge and Controller Pak saves on disk, save states; CPU/RSP JIT; n64-systemtest 3721/3721 | Full speed in heavy scenes on slower computers, VI filters, Rumble/Transfer Pak | Playing N64 games on a fast computer |
 | **PS1** | ✅ Functional | MIPS R3000A CPU, GTE and GPU checked with Amidog's and krom's test programs, picture drawn line by line, DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading; BIOS required | Not every game runs yet; no multitap, mouse or light guns, XA emphasis, rumble | Games, demos and homebrew |
-| **PC/DOS** | ✅ Functional | 8086 to Pentium MMX CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, PC speaker, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound cards, ATA controller | Running DOS, Windows 3.1, Windows 95, early Linux |
+| **PC/DOS** | ✅ Functional | 8086 to Pentium MMX CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, IDE hard disk and CD-ROM drive, PC speaker, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | Sound cards, 256-color Super VGA | Running DOS, Windows 3.1, Windows 95, early Linux |
 
 ## Emulation Methods
 
@@ -60,7 +60,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
-| **PC/DOS** | Interpreter (keeps decoded instructions on the 386 and later) | 8086 to Pentium MMX, x87, CGA/EGA/VGA, chipset (PIC, PIT, DMA, FDC, KBC, RTC) | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host |
+| **PC/DOS** | Interpreter (keeps decoded instructions on the 386 and later) | 8086 to Pentium MMX, x87, CGA/EGA/VGA, chipset (PIC, PIT, DMA, FDC, KBC, RTC), IDE with an ATAPI CD-ROM drive | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host |
 
 ### NES (Nintendo Entertainment System)
 
@@ -680,7 +680,7 @@ For more technical information, see [crates/systems/ps1/](https://github.com/Hex
 > Guide: [Run Windows 95 and Windows 3.1](../guides/windows-95-3.1-emulator.md)
 
 **Status**: ✅ Functional (DOS and Windows run; no sound card)  
-**Coverage**: MS-DOS 6.22 (installs and boots from hard disk), FreeDOS, EMM386 (EMS and upper memory), Windows 3.1 in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, Program Manager and full-screen MS-DOS Prompt), Small Linux 0.8.1 (boots to a shell) and Windows 95 OSR2 (Setup from a hard-disk copy of the WIN95 folder, first-run configuration and the desktop). Swedish å/ä/ö verified with FreeDOS KEYB. Not yet: x87 FPU, sound cards, ATA/IDE controller. Games have PC speaker sound only
+**Coverage**: MS-DOS 6.22 (installs and boots from hard disk), FreeDOS, EMM386 (EMS and upper memory), Windows 3.1 in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, Program Manager and full-screen MS-DOS Prompt), Small Linux 0.8.1 (boots to a shell) and Windows 95 OSR2 (Setup from a hard-disk copy of the WIN95 folder, first-run configuration and the desktop). Swedish å/ä/ö verified with FreeDOS KEYB. Not yet: sound cards. Games have PC speaker sound only
 
 **File Formats**: 
 - Executable: COM/EXE (.com, .exe files)
@@ -729,7 +729,7 @@ For more technical information, see [crates/systems/ps1/](https://github.com/Hex
   2. **Floppy A** - Floppy disk drive A: (`.img`, `.ima`)
   3. **Floppy B** - Floppy disk drive B: (`.img`, `.ima`)
   4. **Hard Drive C** - Hard disk drive C: (`.img`, `.vhd`)
-  5. **CD-ROM** - CD image (`.iso`)
+  5. **CD-ROM** - CD image (`.iso`, `.bin`, `.img`, or `.cue` for discs with audio tracks)
 - **Disk controller** with INT 13h support (fully implemented)
   - Floppies of 160, 180, 320, 360 and 720 KB, 1.2, 1.44, 1.68 and 2.88 MB, with or without DOS on them
   - Hard drive geometry from the image (boot sector or partition table); new disks up to 2 GB
@@ -738,6 +738,11 @@ For more technical information, see [crates/systems/ps1/](https://github.com/Hex
   - LBA (Logical Block Address) calculation
   - Read/write operations to disk images (fully functional)
   - Boot sector loading with boot priority (floppy first, hard drive first, etc.)
+- **IDE controller** (80286 and later models)
+  - The hard disk is the first drive of the primary channel (ports 1F0h-1F7h, IRQ 14) and shares its image with INT 13h
+  - An ATAPI CD-ROM drive is the first drive of the secondary channel (ports 170h-177h, IRQ 15). DOS needs a driver for it: any ATAPI driver in `CONFIG.SYS` and `MSCDEX` in `AUTOEXEC.BAT`
+  - Discs can have audio tracks, which are heard together with the PC speaker
+  - Data moves through the processor (PIO); there is no DMA
 - **CGA, EGA and VGA video** (planar VGA with all standard BIOS modes)
 - **Keyboard input** by physical key position; national layouts (å/ä/ö) through the guest's KEYB
 - **8254 PIT**, 8259 PIC pair, CMOS/RTC, 8042 keyboard controller, 16550A serial ports, 82077AA floppy controller with 8237 DMA
@@ -892,8 +897,7 @@ There are two ways to mount disk images and BIOS:
   - **MS-DOS 6.21**: Boots successfully with INT 13h count=0 support
   - DOS can detect system configuration and extended memory properly
   - Network redirector checks return proper "not installed" status
-  - **CD-ROM Drivers**: PCI BIOS support (INT 1Ah AH=B1h) allows CD-ROM drivers to gracefully handle absence of CD-ROM hardware
-    - Drivers like BANANA will detect "no PCI bus" and skip initialization without halting the boot process
+  - **CD-ROM drivers**: ATAPI drivers find the drive on the secondary IDE channel. Works with four drivers of different makers and MSCDEX
 - **DOS Filesystem Support**:
   - ✅ **Full filesystem support available via real DOS - FAT12, FAT16, and FAT32**
   - Mount a DOS boot disk (.img file with DOS installed)
@@ -922,7 +926,7 @@ There are two ways to mount disk images and BIOS:
 - **Timing**: Frame-based execution; the 8254 PIT (all modes, read-back, GATE inputs) drives INT 08h - not cycle-accurate
 - **Chipset**: 8259 PIC pair, MC146818 CMOS/RTC and 8042 keyboard controller (A20 gate, CPU reset) are emulated. BIOS interrupt vectors can be hooked by DOS and TSRs. With the VGA adapter, all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h and 256-color 13h) work, including programs that program the VGA registers directly. COM1/COM2 are 16550A UARTs (IRQ 4/3, INT 14h) with a Microsoft serial mouse on COM1. An 82077AA floppy controller with 8237 DMA serves protected-mode floppy drivers. MS-DOS 6.22 installs and boots from the hard disk, and Windows 3.1 installs and runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, including the full-screen MS-DOS Prompt); EMM386 runs DOS in virtual-8086 mode with EMS and upper memory. Video BIOS calls made from virtual-8086 mode perform their VGA register and font/clear accesses as real IN/OUT and memory instructions, so V86 monitors such as Windows' VDDVGA can trap them
 - **Hard disks**: The CHS geometry comes from the image (FAT boot sector, partition table, or 63 sectors/16 heads), so existing images up to about 500 MB work, and disks created by hemulator (LBA-assisted geometry) up to 2 GB. MS-DOS 6.22 installs from its floppies and boots from C:
-- **386 code**: 32-bit operand and address-size forms work in real and 16-bit protected mode; HIMEM.SYS, DOS=HIGH and SMARTDRV from MS-DOS 6.22 load. 32-bit protected-mode code with paging runs: Small Linux 0.8.1 (Linux 2.0) boots from its two floppies to a shell. There is no x87 FPU; operating systems that emulate it (Linux) work
+- **386 code**: 32-bit operand and address-size forms work in real and 16-bit protected mode; HIMEM.SYS, DOS=HIGH and SMARTDRV from MS-DOS 6.22 load. 32-bit protected-mode code with paging runs: Small Linux 0.8.1 (Linux 2.0) boots from its two floppies to a shell
 
 
 
