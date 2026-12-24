@@ -27,7 +27,7 @@ nav_order: 18
 |-------------|-------|
 | Floppy A:, Floppy B: | `.img`, `.ima`: 160 KB to 2.88 MB, with or without DOS on them |
 | Hard Drive C: | `.img`, `.vhd` |
-| CD-ROM | `.iso` |
+| CD-ROM | `.iso`, `.bin`, `.img`, or `.cue` for discs with audio tracks |
 | BIOS | `.bin`, `.rom`. Optional, one is built in |
 
 Mount files under **View → Mount Points**, or from the [command line](../getting-started.md#pc-xt-slot-based-loading):
@@ -71,6 +71,10 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 
 The picture is made line by line, so colors, modes and scrolling can change in the middle of it.
 
+### Hard Disk and CD-ROM Drive
+
+The 80286 and later models have an IDE controller with the hard disk and an ATAPI CD-ROM drive. DOS needs a driver for the CD-ROM drive: any ATAPI driver in `CONFIG.SYS`, and `MSCDEX` in `AUTOEXEC.BAT`. Audio tracks are heard together with the PC speaker.
+
 ### Keyboard, Mouse and Ports
 
 - **Keyboard**: every key goes to the PC by its position. Load `KEYB` in DOS for a [national layout](../controls.md#national-keyboard-layouts-pc). Hold **Right Ctrl** for the emulator's own shortcuts, see [PC/DOS Keyboard Input](../controls.md#pc-dos-keyboard-input)
@@ -113,9 +117,9 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 ## Known Limitations
 
 - **Sound**: no AdLib or Sound Blaster
-- **Disks**: no ATA/IDE controller, so operating systems must use the BIOS for hard disks. Existing images work up to about 500 MB, and those made by Hemulator up to 2 GB
+- **Disks**: the IDE controller has no DMA. Existing hard disk images work up to about 500 MB, and those made by Hemulator up to 2 GB
 - **Ports**: no parallel port, light pen or PS/2 mouse
-- **Video**: no monochrome adapter. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
+- **Video**: no 256-color Super VGA modes and no monochrome adapter. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
 - **Keyboard**: the Pause key does not pause
 - **Timing** is not cycle-accurate

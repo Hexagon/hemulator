@@ -125,3 +125,14 @@ fn wrong_files_are_rejected() {
     assert!(system.mount("?", &[]).is_err());
     assert!(!system.is_mounted("Disk"));
 }
+
+#[test]
+fn p00_files_are_programs() {
+    let mut file = b"C64File\0".to_vec();
+    file.resize(26, 0);
+    // Long enough to be taken for a T64
+    let program = [&[0x01, 0x08][..], &[0x55; 100]].concat();
+    file.extend(&program);
+    assert_eq!(extract_program(&file).unwrap(), program);
+    assert!(extract_program(&file[..26]).is_err());
+}

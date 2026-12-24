@@ -182,8 +182,8 @@ impl<M: Memory8086> Cpu8086<M> {
                     let port = self.dx as u16;
                     let v = match size {
                         1 => self.io_read(port) as u32,
-                        2 => self.io_read_word(port) as u32,
-                        _ => self.io_read_dword(port),
+                        2 => self.memory.io_read_word(port) as u32,
+                        _ => self.memory.io_read_dword(port),
                     };
                     self.string_write(self.es, di, addr32, size, v);
                     self.di = Self::index_step(self.di, size, down, addr32);
@@ -194,8 +194,8 @@ impl<M: Memory8086> Cpu8086<M> {
                     let v = self.string_read(src_seg, si, addr32, size);
                     match size {
                         1 => self.io_write(port, v as u8),
-                        2 => self.io_write_word(port, v as u16),
-                        _ => self.io_write_dword(port, v),
+                        2 => self.memory.io_write_word(port, v as u16),
+                        _ => self.memory.io_write_dword(port, v),
                     }
                     self.si = Self::index_step(self.si, size, down, addr32);
                 }

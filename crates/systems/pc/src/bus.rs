@@ -15,6 +15,7 @@ use crate::mouse::Mouse;
 use crate::pit::Pit;
 use crate::serial::SerialPort;
 use crate::xms::XmsDriver;
+use emu_core::ata::{self, atapi::Cdrom, AtaChannel, AtaHost, DiskGeometry};
 use emu_core::cga::Cga;
 use emu_core::code_watch::{CodeWatch, PAGE_SIZE};
 use emu_core::cpu_8086::Memory8086;
@@ -23,10 +24,56 @@ use emu_core::fdc_82077::{Fdc82077, FdcHost, FloppyGeometry};
 use emu_core::kbc_8042::Kbc8042;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::media::MediaChanges;
+use emu_core::optical::Disc;
 use emu_core::pic_8259::DualPic8259;
 use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
 use emu_core::serial_mouse::SerialMouseModel;
 use emu_core::vga::{Model, Vga};
+
+/// Bytes in a sector of a data CD
+const CD_SECTOR: usize = 2048;
+
+/// Stands for the device control register of an IDE channel, which is not
+/// next to the others
+const ATA_CONTROL: u8 = 0xFF;
+
+/// The hard disk image as its IDE channel sees it
+struct HardDisk<'a> {
+    image: Option<&'a mut Vec<u8>>,
+    changes: &'a mut MediaChanges,
+}
+
+impl HardDisk<'_> {
+    fn range(lba: u32, length: usize) -> std::ops::Range<usize> {
+        let start = lba as usize * ata::SECTOR;
+        start..start + length
+    }
+}
+
+impl AtaHost for HardDisk<'_> {
+    fn read_sectors(&mut self, _drive: usize, lba: u32, data: &mut [u8]) -> bool {
+        let range = Self::range(lba, data.len());
+        match self.image.as_ref().and_then(|image| image.get(range)) {
+            Some(sectors) => {
+                data.copy_from_slice(sectors);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn write_sectors(&mut self, _drive: usize, lba: u32, data: &[u8]) -> bool {
+        let range = Self::range(lba, data.len());
+        match self.image.as_mut().and_then(|i| i.get_mut(range.clone())) {
+            Some(sectors) => {
+                sectors.copy_from_slice(data);
+                self.changes.mark(range);
+                true
+            }
+            None => false,
+        }
+    }
+}
 
 /// The video adapter of the machine
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -103,8 +150,6 @@ pub struct PcBus {
     media_changes: [MediaChanges; 3],
     /// Hard drive image
     hard_drive: Option<Vec<u8>>,
-    /// CD-ROM drive image (ISO 9660)
-    cdrom: Option<Vec<u8>>,
     /// Disk controller
     disk_controller: DiskController,
     /// Boot priority order
@@ -147,6 +192,9 @@ pub struct PcBus {
     dma_page: [u8; 16],
     /// Floppy disk controller (ports 3F0-3F7, IRQ 6, DMA channel 2)
     pub fdc: Fdc82077,
+    /// IDE channels of the AT: the hard disk on the first (ports 1F0-1F7 and
+    /// 3F6, IRQ 14), the CD-ROM drive on the second (170-177 and 376, IRQ 15)
+    ata: [AtaChannel; 2],
     /// System control port A (0x92): bit 1 = fast A20
     port92: u8,
     /// The FERR# signal of the CPU is latched on IRQ 13 until port F0h is
@@ -219,7 +267,6 @@ impl PcBus {
             floppy_changed: [false; 2],
             media_changes: Default::default(),
             hard_drive: None,
-            cdrom: None,
             disk_controller: DiskController::new(),
             boot_priority: BootPriority::default(),
             boot_sector_loaded: false,
@@ -240,6 +287,7 @@ impl PcBus {
             dma: [Dma8237::new(), Dma8237::new()],
             dma_page: [0; 16],
             fdc: Fdc82077::new(),
+            ata: Default::default(),
             port92: 0,
             fpu_error: false,
             fpu_ignore_error: false,
@@ -262,6 +310,8 @@ impl PcBus {
         bus.ram[0x0001] = 0x00; // offset high byte
         bus.ram[0x0002] = 0x00; // segment low byte
         bus.ram[0x0003] = 0xF0; // segment high byte (F000)
+
+        bus.ata[1].set_cdrom(0);
 
         // A Microsoft serial mouse on COM1, as Windows 3.1 setup expects
         bus.serial[0].attach_mouse(SerialMouseModel::Microsoft);
@@ -373,6 +423,9 @@ impl PcBus {
             self.pic.set_irq(port.irq, port.irq_line());
         }
         self.pic.set_irq(6, self.fdc.irq());
+        for (channel, irq) in self.ata.iter().zip([14, 15]) {
+            self.pic.set_irq(irq, channel.irq());
+        }
         self.pic.set_irq(13, self.fpu_error);
     }
 
@@ -438,6 +491,13 @@ impl PcBus {
             let mut fdc = std::mem::take(&mut self.fdc);
             fdc.advance(ns, self);
             self.fdc = fdc;
+        }
+        for channel in self.ata.iter_mut().filter(|c| c.busy()) {
+            let mut disk = HardDisk {
+                image: self.hard_drive.as_mut(),
+                changes: &mut self.media_changes[2],
+            };
+            channel.advance(ns, &mut disk);
         }
     }
 
@@ -506,6 +566,9 @@ impl PcBus {
         self.fpu_ignore_error = false;
         self.reset_request = false;
         self.disk_controller.reset();
+        for channel in &mut self.ata {
+            channel.reset();
+        }
         self.pit.reset();
         self.port61 = 0;
         self.mouse = Mouse::new(); // Reset mouse state
@@ -649,7 +712,10 @@ impl PcBus {
         other.floppy_a = self.floppy_a.take();
         other.floppy_b = self.floppy_b.take();
         other.hard_drive = self.hard_drive.take();
-        other.cdrom = self.cdrom.take();
+        other.connect_hard_drive();
+        if let Some(disc) = self.cd_drive_mut().take_disc() {
+            other.insert_disc(disc);
+        }
         other.media_changes = std::mem::take(&mut self.media_changes);
         other.boot_priority = self.boot_priority;
         for drive in 0..2u8 {
@@ -705,12 +771,35 @@ impl PcBus {
     pub fn mount_hard_drive(&mut self, data: Vec<u8>) {
         self.hard_drive = Some(data);
         self.media_changes[2].clear();
+        self.connect_hard_drive();
+    }
+
+    /// Connect the hard disk to its IDE channel, or remove it
+    fn connect_hard_drive(&mut self) {
+        let geometry = self.hard_drive.as_deref().map(|image| {
+            let total = (image.len() / ata::SECTOR).min(1 << 28) as u32;
+            // The drive has at most 16 heads. The BIOS shows more of them if
+            // the disk was partitioned with such a translation.
+            let (sectors, heads) = match crate::disk::disk_geometry(0x80, image) {
+                (_, sectors, heads @ 1..=16) => (sectors, heads),
+                _ => (63, 16),
+            };
+            let cylinders = total / (sectors as u32 * heads as u32);
+            DiskGeometry {
+                cylinders: cylinders.clamp(1, 16383) as u16,
+                heads,
+                sectors,
+                total,
+            }
+        });
+        self.ata[0].set_disk(0, geometry);
     }
 
     /// Unmount hard drive
     pub fn unmount_hard_drive(&mut self) {
         self.hard_drive = None;
         self.media_changes[2].clear();
+        self.connect_hard_drive();
     }
 
     /// Get reference to hard drive
@@ -728,25 +817,39 @@ impl PcBus {
         self.hard_drive.as_deref()
     }
 
-    /// Mount CD-ROM drive image (ISO 9660 format)
-    pub fn mount_cdrom(&mut self, data: Vec<u8>) {
-        self.cdrom = Some(data);
+    fn cd_drive(&self) -> &Cdrom {
+        self.ata[1].cdrom(0).expect("the CD-ROM drive is built in")
     }
 
-    /// Unmount CD-ROM drive
-    pub fn unmount_cdrom(&mut self) {
-        self.cdrom = None;
+    fn cd_drive_mut(&mut self) -> &mut Cdrom {
+        self.ata[1]
+            .cdrom_mut(0)
+            .expect("the CD-ROM drive is built in")
     }
 
-    /// Get reference to CD-ROM
-    #[allow(dead_code)]
-    pub fn cdrom(&self) -> Option<&[u8]> {
-        self.cdrom.as_deref()
+    /// Put a disc in the CD-ROM drive
+    pub fn insert_disc(&mut self, disc: Disc) {
+        self.cd_drive_mut().set_disc(Some(disc));
     }
 
-    /// Check if CD-ROM is mounted
+    /// Take the disc out of the CD-ROM drive
+    pub fn eject_disc(&mut self) {
+        self.cd_drive_mut().set_disc(None);
+    }
+
+    /// Whether there is a disc in the CD-ROM drive
     pub fn has_cdrom(&self) -> bool {
-        self.cdrom.is_some()
+        self.cd_drive().disc().is_some()
+    }
+
+    /// `count` stereo frames at 44.1 kHz of the speaker and the CD
+    pub fn audio_samples(&mut self, count: usize) -> Vec<i16> {
+        let speaker = self.pit.speaker_samples(count);
+        let cd = self.cd_drive_mut();
+        speaker
+            .into_iter()
+            .flat_map(|s| cd.audio_frame().map(|c| c.saturating_add(s)))
+            .collect()
     }
 
     /// Get mutable reference to hard drive (for write operations)
@@ -859,13 +962,8 @@ impl PcBus {
                 None
             }
         } else if request.drive >= 0xE0 {
-            // CD-ROM drive (0xE0-0xFF)
-            // Drive 0xE0 is the first CD-ROM drive
-            if request.drive == 0xE0 {
-                self.cdrom.as_deref()
-            } else {
-                None
-            }
+            // A CD-ROM has no cylinders and heads
+            None
         } else {
             // Hard drive (0x80-0xDF)
             if request.drive == 0x80 {
@@ -914,20 +1012,18 @@ impl PcBus {
     }
 
     /// Perform a disk read operation using LBA
+    ///
+    /// The sectors of the CD-ROM (drive E0h) have 2048 bytes.
     pub fn disk_read_lba(&mut self, drive: u8, lba: u32, count: u8, buffer: &mut [u8]) -> u8 {
+        if drive == 0xE0 {
+            return self.cd_read(lba, buffer);
+        }
         let disk_image = if drive < 0x80 {
             // Floppy drive (0x00-0x7F)
             if drive == 0x00 {
                 self.floppy_a.as_deref()
             } else if drive == 0x01 {
                 self.floppy_b.as_deref()
-            } else {
-                None
-            }
-        } else if drive >= 0xE0 {
-            // CD-ROM drive (0xE0-0xFF)
-            if drive == 0xE0 {
-                self.cdrom.as_deref()
             } else {
                 None
             }
@@ -942,6 +1038,21 @@ impl PcBus {
 
         self.disk_controller
             .read_sectors_lba(lba, count, buffer, disk_image)
+    }
+
+    fn cd_read(&self, lba: u32, buffer: &mut [u8]) -> u8 {
+        let Some(disc) = self.cd_drive().disc() else {
+            return 0x80; // Not ready
+        };
+        for (lba, sector) in (lba..).zip(buffer.chunks_mut(CD_SECTOR)) {
+            match disc.read_data(lba) {
+                Ok(data) if lba < disc.leadout() && data.len() >= sector.len() => {
+                    sector.copy_from_slice(&data[..sector.len()])
+                }
+                _ => return 0x04, // Sector not found
+            }
+        }
+        0
     }
 
     /// Perform a disk write operation using LBA
@@ -975,6 +1086,33 @@ impl PcBus {
             self.mark_media_changed(drive, Some(written));
         }
         status
+    }
+
+    /// The IDE channel and register at a port. Machines with an 8-bit bus
+    /// have none.
+    fn ata_port(&self, port: u16) -> Option<(usize, u8)> {
+        if self.address_mask == 0xF_FFFF {
+            return None;
+        }
+        match port {
+            0x1F0..=0x1F7 => Some((0, (port - 0x1F0) as u8)),
+            0x170..=0x177 => Some((1, (port - 0x170) as u8)),
+            0x3F6 => Some((0, ATA_CONTROL)),
+            0x376 => Some((1, ATA_CONTROL)),
+            _ => None,
+        }
+    }
+
+    /// The IDE channel if `port` is its 16-bit data port
+    fn ata_data_port(&mut self, port: u16) -> Option<&mut AtaChannel> {
+        match self.ata_port(port) {
+            Some((channel, ata::REG_DATA)) => {
+                self.advance_devices();
+                self.ports_used = true;
+                Some(&mut self.ata[channel])
+            }
+            _ => None,
+        }
     }
 
     /// Read from an I/O port
@@ -1031,6 +1169,15 @@ impl PcBus {
         }
         if let Some(i) = self.serial.iter().position(|s| s.handles_port(port)) {
             let v = self.serial[i].io_read(port);
+            self.update_irq_lines();
+            return v;
+        }
+        if let Some((channel, register)) = self.ata_port(port) {
+            let channel = &mut self.ata[channel];
+            let v = match register {
+                ATA_CONTROL => channel.alternate_status(),
+                register => channel.read(register),
+            };
             self.update_irq_lines();
             return v;
         }
@@ -1122,6 +1269,15 @@ impl PcBus {
         }
         if let Some(i) = self.serial.iter().position(|s| s.handles_port(port)) {
             self.serial[i].io_write(port, val);
+            self.update_irq_lines();
+            return;
+        }
+        if let Some((channel, register)) = self.ata_port(port) {
+            let channel = &mut self.ata[channel];
+            match register {
+                ATA_CONTROL => channel.write_control(val),
+                register => channel.write(register, val),
+            }
             self.update_irq_lines();
             return;
         }
@@ -1226,6 +1382,46 @@ impl Memory8086 for PcBus {
 
     fn io_write(&mut self, port: u16, val: u8) {
         PcBus::io_write(self, port, val)
+    }
+
+    fn io_read_word(&mut self, port: u16) -> u16 {
+        if let Some(channel) = self.ata_data_port(port) {
+            let v = channel.read_data();
+            self.update_irq_lines();
+            return v;
+        }
+        let low = self.io_read(port);
+        u16::from_le_bytes([low, self.io_read(port.wrapping_add(1))])
+    }
+
+    fn io_write_word(&mut self, port: u16, val: u16) {
+        if let Some(channel) = self.ata_data_port(port) {
+            channel.write_data(val);
+            self.update_irq_lines();
+            return;
+        }
+        let [low, high] = val.to_le_bytes();
+        self.io_write(port, low);
+        self.io_write(port.wrapping_add(1), high);
+    }
+
+    fn io_read_dword(&mut self, port: u16) -> u32 {
+        // Two words of the data port
+        let second = match self.ata_port(port) {
+            Some((_, ata::REG_DATA)) => port,
+            _ => port.wrapping_add(2),
+        };
+        let low = self.io_read_word(port) as u32;
+        low | (self.io_read_word(second) as u32) << 16
+    }
+
+    fn io_write_dword(&mut self, port: u16, val: u32) {
+        let second = match self.ata_port(port) {
+            Some((_, ata::REG_DATA)) => port,
+            _ => port.wrapping_add(2),
+        };
+        self.io_write_word(port, val as u16);
+        self.io_write_word(second, (val >> 16) as u16);
     }
 
     fn fpu_error(&mut self, new: bool) -> bool {
@@ -1479,6 +1675,68 @@ mod tests {
 
     /// Floppy controller + DMA channel 2 read a sector into memory and
     /// raise IRQ 6, the way a protected-mode driver uses them
+    /// Let time pass until IRQ `irq` of the slave is requested
+    fn wait_for_slave_irq(bus: &mut PcBus, irq: u8) {
+        bus.pic.io_write(0xA0, 0x0A); // read IRR
+        for _ in 0..100_000 {
+            bus.tick(100, 100_000_000);
+            if bus.pic.io_read(0xA0) >> (irq - 8) & 1 != 0 {
+                return;
+            }
+        }
+        panic!("no IRQ {irq}");
+    }
+
+    #[test]
+    fn ide_disk_shares_the_image_with_the_bios() {
+        let mut bus = PcBus::new();
+        bus.set_address_lines(32);
+        let mut image = vec![0; 1008 * 512 * 4];
+        image[5 * 512..][..4].copy_from_slice(&[1, 2, 3, 4]);
+        bus.mount_hard_drive(image);
+        let command = |bus: &mut PcBus, lba: u8, command: u8| {
+            for (port, v) in [
+                (0x1F6, 0xE0),
+                (0x1F2, 1),
+                (0x1F3, lba),
+                (0x1F4, 0),
+                (0x1F5, 0),
+                (0x1F7, command),
+            ] {
+                bus.io_write(port, v);
+            }
+        };
+        command(&mut bus, 5, 0x20);
+        wait_for_slave_irq(&mut bus, 14);
+        assert_eq!(bus.io_read(0x1F7), 0x58);
+        assert_eq!(Memory8086::io_read_dword(&mut bus, 0x1F0), 0x0403_0201);
+        for _ in 0..254 {
+            Memory8086::io_read_word(&mut bus, 0x1F0);
+        }
+        assert_eq!(bus.io_read(0x1F7), 0x50);
+
+        command(&mut bus, 6, 0x30);
+        for _ in 0..256 {
+            Memory8086::io_write_word(&mut bus, 0x1F0, 0xBBAA);
+        }
+        wait_for_slave_irq(&mut bus, 14);
+        assert_eq!(bus.hard_drive().unwrap()[6 * 512..][..2], [0xAA, 0xBB]);
+        assert!(bus.modified_disk_image(0x80).is_some());
+    }
+
+    #[test]
+    fn ide_needs_a_16_bit_bus() {
+        let mut bus = PcBus::new();
+        bus.mount_hard_drive(vec![0; 1008 * 512]);
+        assert_eq!(bus.io_read(0x1F7), 0xFF);
+        bus.set_address_lines(24);
+        assert_eq!(bus.io_read(0x1F7), 0x50);
+        // Without a hard disk the first channel is empty
+        bus.unmount_hard_drive();
+        assert_eq!(bus.io_read(0x1F7), 0xFF);
+        assert_eq!([bus.io_read(0x174), bus.io_read(0x175)], [0x14, 0xEB]);
+    }
+
     #[test]
     fn fdc_reads_sector_over_dma_channel_2() {
         let mut bus = PcBus::new();

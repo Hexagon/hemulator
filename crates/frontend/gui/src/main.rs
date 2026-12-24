@@ -296,6 +296,9 @@ impl EmulatorSystem {
                     .map_err(|e| Box::new(e) as Box<dyn std::error::Error>);
             }
         }
+        if let (EmulatorSystem::PC(sys), "CDROM") = (&mut *self, mount_point_id) {
+            return Ok(sys.insert_disc_path(path)?);
+        }
         if mount_point_id.eq_ignore_ascii_case("cartridge") && loader::is_european(path) {
             match self {
                 EmulatorSystem::SMS(sys) => return Ok(sys.mount_european_cartridge(data)?),

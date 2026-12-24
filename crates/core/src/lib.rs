@@ -2,6 +2,7 @@
 
 pub mod apu;
 pub mod arm7_bios;
+pub mod ata;
 pub mod breakpoints;
 pub mod cassette;
 pub mod cga;

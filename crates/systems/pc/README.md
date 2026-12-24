@@ -58,7 +58,7 @@ All fonts include complete CP437 (Code Page 437) character set with:
 ### What's Missing
 
 - ⏳ **Audio**: PC speaker, from the timer output and the data bit of port 61h over time, so tones, clicks and digitized sound work. No AdLib or Sound Blaster
-- ⏳ **ATA/IDE controller**: hard disks are reached through INT 13h only
+- ✅ **IDE**: hard disk (primary master, shared with INT 13h) and ATAPI CD-ROM drive with audio tracks (secondary master), on the 80286 and later. PIO only, no PCI bus master
 - ⏳ **Parallel**: No LPT port support
 - ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1
 - ⏳ **INT 21h**: DOS API functions are mostly stubs
@@ -389,7 +389,6 @@ The 80386 model runs 32-bit software: 32-bit registers, operand/address-size pre
 - Parallel ports (LPT)
 
 **Long Term**:
-- ATA/IDE controller (protected-mode disk drivers)
 - Sound Blaster
 
 ## Contributing
