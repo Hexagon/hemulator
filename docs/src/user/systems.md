@@ -35,7 +35,7 @@ If a game does not run as it should, please [report it](https://github.com/Hexag
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips | Playing most games with audio |
 | **N64** | ✅ Functional | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), cartridge and Controller Pak saves on disk, save states; CPU/RSP JIT; n64-systemtest 3721/3721 | Full speed in heavy scenes on slower computers, VI filters, Rumble/Transfer Pak | Playing N64 games on a fast computer |
 | **PS1** | ✅ Functional | MIPS R3000A CPU, GTE and GPU checked with Amidog's and krom's test programs, picture drawn line by line, DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading; BIOS required | Not every game runs yet; no multitap, mouse or light guns, XA emphasis, rumble | Games, demos and homebrew |
-| **PC/DOS** | ✅ Functional | 8086–80386 CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA and Super VGA (Cirrus Logic GD5446, VESA 2.0), PCI bus on the 486 and later, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, IDE hard disk and CD-ROM drive, PC speaker, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | Sound cards | Running DOS, Windows 3.1, Windows 95, early Linux |
+| **PC/DOS** | ✅ Functional | 8086–80386 CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, IDE hard disk and CD-ROM drive, PC speaker, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | Sound cards, 256-color Super VGA | Running DOS, Windows 3.1, Windows 95, early Linux |
 
 ## Emulation Methods
 
@@ -60,7 +60,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
-| **PC/DOS** | Interpreter (keeps decoded instructions on the 386 and later) | 8086–80386, CGA/EGA/VGA/SVGA (Cirrus GD5446), chipset (PIC, PIT, DMA, FDC, KBC, RTC, PCI), IDE with an ATAPI CD-ROM drive | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host |
+| **PC/DOS** | Interpreter (keeps decoded instructions on the 386 and later) | 8086–80386, CGA/EGA/VGA, chipset (PIC, PIT, DMA, FDC, KBC, RTC), IDE with an ATAPI CD-ROM drive | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host |
 
 ### NES (Nintendo Entertainment System)
 
@@ -743,7 +743,7 @@ For more technical information, see [crates/systems/ps1/](https://github.com/Hex
   - An ATAPI CD-ROM drive is the first drive of the secondary channel (ports 170h-177h, IRQ 15). DOS needs a driver for it: any ATAPI driver in `CONFIG.SYS` and `MSCDEX` in `AUTOEXEC.BAT`
   - Discs can have audio tracks, which are heard together with the PC speaker
   - Data moves through the processor (PIO); there is no DMA
-- **CGA, EGA, VGA and SVGA video**: planar VGA with all standard BIOS modes, and a Cirrus Logic GD5446 with VESA modes up to 1280x1024
+- **CGA, EGA and VGA video** (planar VGA with all standard BIOS modes)
 - **Keyboard input** by physical key position; national layouts (å/ä/ö) through the guest's KEYB
 - **8254 PIT**, 8259 PIC pair, CMOS/RTC, 8042 keyboard controller, 16550A serial ports, 82077AA floppy controller with 8237 DMA
 - **Virtual Machine State Saving**: PC systems use File → Save Project to save VM configuration
@@ -801,7 +801,7 @@ Example configuration file:
   - Most DOS software requires at least 512KB conventional memory
 
 - **`video_mode`** (optional, default: "CGA")
-  - Valid values: `"CGA"`, `"EGA"`, `"VGA"`, `"SVGA"`
+  - Valid values: `"CGA"`, `"EGA"`, `"VGA"`
   - What each of them can do is under **Display** below
 
 - **`boot_priority`** (optional, default: "FloppyFirst")
@@ -873,7 +873,10 @@ There are two ways to mount disk images and BIOS:
   - INT 09h/16h (Keyboard): AT BIOS keyboard handler with the state in the BIOS Data Area; INT 16h 00h-03h, 05h, 09h, 0Ah and 10h-12h. Works with KEYB (verified with FreeDOS KEYB SV). The Pause key does not pause yet
   - INT 1Ah (Time/Date Services): **Time/Date and PCI BIOS functions implemented** ✅
     - AH=00h-05h (Time/Date): Read/Set system clock, RTC time/date ✅
-    - AH=B1h (PCI BIOS): installation check, find device, find class, and reading and writing of the configuration space on the 486 and later. Earlier machines have no PCI bus and answer "not present" ✅
+    - AH=B1h (PCI BIOS): Returns "not present" for PC/XT (no PCI bus) ✅
+      - AL=01h (Installation Check), AL=02h (Find Device), AL=03h (Find Class)
+      - AL=08h-0Dh (Read/Write Configuration Space) all return appropriate errors
+      - This allows CD-ROM drivers and other PCI-aware software to gracefully handle absence of PCI
   - INT 21h (DOS): **Use Real DOS for File Operations** 
     - Character I/O fully functional (AH=01h, 02h, 06h, 07h, 08h, 09h, 0Ah, 0Bh)
     - File I/O stubs present - fallback handler supports device names (CON, NUL, PRN, AUX, etc.) for standalone programs
@@ -911,18 +914,17 @@ There are two ways to mount disk images and BIOS:
     5. Use DOS commands (DIR, COPY, etc.) to access files on all mounted disks
     6. **FAT32 drives work if DOS supports FAT32** (FreeDOS, MS-DOS 7.x, Windows 95 OSR2+)
   - **Standalone COM/EXE programs**: Can run directly without DOS but have limited file I/O
-- **Display**: CGA, EGA, VGA and SVGA, emulated at the level of their registers and memory
+- **Display**: CGA, EGA and VGA, emulated at the level of their registers and memory
   - **CGA**: text with 40 or 80 columns and a blinking cursor, 320x200 with four colors from both palettes (and the cyan, red and white one), 640x200 with two colors. The picture is made line by line, so colors, modes and scrolling can change in the middle of it, and the 6845 can be programmed for other formats
   - **EGA**: 256 KB of memory in four planes and an Enhanced Color Display: text with 14-line characters, 320x200, 640x200 and 640x350 with 16 of 64 colors, and the modes of the CGA
   - **VGA**: all of its BIOS modes, 256 colors among them, and modes that programs make by setting the registers. Smooth scrolling, split screens and palette changes in the middle of the picture work
-  - **SVGA**: a Cirrus Logic GD5446 with 4 MB: everything the VGA does, 640x480, 800x600, 1024x768 and 1280x1024 with 256 colors, high and true color in the lower resolutions, a linear frame buffer, a hardware cursor and a blitter. Programs find its modes through the VESA BIOS extensions 2.0
   - Light pens and monochrome monitors are not emulated
 - **Input**: Keyboard through the 8042 and the AT BIOS handler (see INT 09h/16h above)
   - Mouse: a Microsoft serial mouse on COM1 (and the built-in INT 33h driver). Click the screen to capture the mouse, Ctrl+F10 releases it
   - No parallel port emulation
 - **Audio**: The PC speaker with tones and digitized sound; AdLib and Sound Blaster are not emulated
 - **Timing**: Frame-based execution; the 8254 PIT (all modes, read-back, GATE inputs) drives INT 08h - not cycle-accurate
-- **Chipset**: 8259 PIC pair, MC146818 CMOS/RTC and 8042 keyboard controller (A20 gate, CPU reset) are emulated. BIOS interrupt vectors can be hooked by DOS and TSRs. With the VGA adapter, all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h and 256-color 13h) work, including programs that program the VGA registers directly. The 486 and later have a PCI bus with a host bridge, a PIIX3 and the SVGA adapter. COM1/COM2 are 16550A UARTs (IRQ 4/3, INT 14h) with a Microsoft serial mouse on COM1. An 82077AA floppy controller with 8237 DMA serves protected-mode floppy drivers. MS-DOS 6.22 installs and boots from the hard disk, and Windows 3.1 installs and runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, including the full-screen MS-DOS Prompt); EMM386 runs DOS in virtual-8086 mode with EMS and upper memory. Video BIOS calls made from virtual-8086 mode perform their VGA register and font/clear accesses as real IN/OUT and memory instructions, so V86 monitors such as Windows' VDDVGA can trap them
+- **Chipset**: 8259 PIC pair, MC146818 CMOS/RTC and 8042 keyboard controller (A20 gate, CPU reset) are emulated. BIOS interrupt vectors can be hooked by DOS and TSRs. With the VGA adapter, all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h and 256-color 13h) work, including programs that program the VGA registers directly. COM1/COM2 are 16550A UARTs (IRQ 4/3, INT 14h) with a Microsoft serial mouse on COM1. An 82077AA floppy controller with 8237 DMA serves protected-mode floppy drivers. MS-DOS 6.22 installs and boots from the hard disk, and Windows 3.1 installs and runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`, including the full-screen MS-DOS Prompt); EMM386 runs DOS in virtual-8086 mode with EMS and upper memory. Video BIOS calls made from virtual-8086 mode perform their VGA register and font/clear accesses as real IN/OUT and memory instructions, so V86 monitors such as Windows' VDDVGA can trap them
 - **Hard disks**: The CHS geometry comes from the image (FAT boot sector, partition table, or 63 sectors/16 heads), so existing images up to about 500 MB work, and disks created by hemulator (LBA-assisted geometry) up to 2 GB. MS-DOS 6.22 installs from its floppies and boots from C:
 - **386 code**: 32-bit operand and address-size forms work in real and 16-bit protected mode; HIMEM.SYS, DOS=HIGH and SMARTDRV from MS-DOS 6.22 load. 32-bit protected-mode code with paging runs: Small Linux 0.8.1 (Linux 2.0) boots from its two floppies to a shell
 

@@ -15,7 +15,7 @@ Hemulator has a PC emulator with its own BIOS and VGA BIOS built in. There are n
 
 ## What to Expect
 
-**Works**: Windows 95 OSR2 Setup and the desktop, Windows 3.1 in standard and 386 enhanced mode with the MS-DOS Prompt, MS-DOS 6.22, FreeDOS, a serial mouse, 16-color VGA, Super VGA, and national keyboard layouts.
+**Works**: Windows 95 OSR2 Setup and the desktop, Windows 3.1 in standard and 386 enhanced mode with the MS-DOS Prompt, MS-DOS 6.22, FreeDOS, a serial mouse, 16-color VGA, and national keyboard layouts.
 
 **Does not work yet**: sound cards (only PC speaker tones) and networking. DOS and Windows games have not been tested systematically. If you mainly want to play games from this era, DOSBox-X, 86Box or PCem fit better today.
 
@@ -45,8 +45,6 @@ Windows 95 needs a 386, and both versions should have VGA and some extended memo
   "video_mode": "VGA"
 }
 ```
-
-For more colors in Windows 95, use `"cpu_model": "Intel80486DX2"` and `"video_mode": "SVGA"`. That is a machine with a PCI bus and a Cirrus Logic GD5446, which Windows 95 has a driver for.
 
 Then create the hard disk in the same folder. It gets a partition and a FAT16 file system, so it is ready as C: at once:
 

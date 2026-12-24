@@ -18,11 +18,8 @@ mod dpmi; // DPMI (DOS Protected Mode Interface) driver
 mod font; // Shared IBM PC ROM font data
 mod keyboard;
 mod mouse; // Microsoft Mouse Driver (INT 33h)
-mod pci; // PCI devices and the PCI BIOS
 mod pit; // Programmable Interval Timer (8253/8254)
 mod serial; // COM ports (16550A UARTs) and the serial mouse
-mod svga_bios; // Extended modes of the SVGA adapter
-mod vbe; // INT 10h: VESA and the functions of the SVGA adapter
 mod vga_bios; // VGA BIOS mode tables and mode set
 mod vga_int10; // INT 10h video services
 mod xms; // XMS (Extended Memory Specification) driver
@@ -675,14 +672,7 @@ impl System for PcSystem {
                 }
             },
             C::lle("Video", self.video_adapter().name()),
-            C::lle(
-                "Chipset",
-                if self.cpu.bus().pci.is_some() {
-                    "PIC, PIT, DMA, FDC, KBC, RTC, PCI"
-                } else {
-                    "PIC, PIT, DMA, FDC, KBC, RTC"
-                },
-            ),
+            C::lle("Chipset", "PIC, PIT, DMA, FDC, KBC, RTC"),
             C::lle("Drives", "IDE hard disk, ATAPI CD-ROM"),
             if self.custom_bios.is_some() {
                 C::lle("BIOS", "PC BIOS").with_note("real ROM")
@@ -3146,7 +3136,7 @@ mod freedos_regression {
         // VGA text: characters in plane 0 (odd/even), else the flat buffer
         let cell = |i: usize| {
             if !bus.cga_active() {
-                bus.vga.plane_byte(0, i * 2)
+                bus.vga.plane(0)[i * 2]
             } else {
                 bus.vram()[0x18000 + i * 2]
             }
@@ -3949,7 +3939,7 @@ mod bios_io_tests {
         let mut expected = sys.cpu.bus().vga.clone();
         vga_bios::set_mode(&mut expected, 0x03, true);
 
-        let mut ops = vga_bios::mode_port_ops(emu_core::vga::Model::Vga, 0x03).unwrap();
+        let mut ops = vga_bios::mode_port_ops(0x03).unwrap();
         ops.extend(vga_bios::mode_memory_ops(0x03, true));
         run_program(&mut sys, &ops);
 
@@ -3971,10 +3961,7 @@ mod bios_io_tests {
             assert_eq!(vga.dac_entry(i), expected.dac_entry(i), "dac {i}");
         }
         for p in 0..4 {
-            assert!(
-                (0..0x10000).all(|i| vga.plane_byte(p, i) == expected.plane_byte(p, i)),
-                "plane {p} contents"
-            );
+            assert!(vga.plane(p) == expected.plane(p), "plane {p} contents");
         }
     }
 

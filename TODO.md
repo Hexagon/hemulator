@@ -213,10 +213,9 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [x] **386 I/O permission bitmap**: ~~I/O in protected mode with CPL > IOPL always faults instead of consulting the TSS bitmap.~~ IN/OUT/INS/OUTS above IOPL and in V86 check the bitmap of a 386 TSS. — `crates/core/src/cpu_8086/pmode.rs`
 - [x] **INT 15h AH=87h used the wrong descriptor offsets**: ~~Source/target bases were read from 1Ah/22h instead of 12h/1Ah and the copy honoured a closed A20 gate.~~ Follows the RBIL layout (with base bits 31-24) and copies with A20 open; EMM386 depends on it. — `crates/systems/pc/src/cpu.rs`
 - [ ] **80286 LOADALL**: Not implemented (used by some HIMEM.SYS versions on 286). — `crates/core/src/cpu_8086.rs`
-- [x] **Planar VGA**: ~~VRAM is flat; map mask, write modes, latches, bit mask and read modes are not applied to CPU accesses (mode 12h/Windows).~~ `emu_core::vga` models the planes and registers; the PC VGA adapter uses it with BIOS modes 00h-13h. — `crates/core/src/vga/mod.rs`
-- [ ] **VGA underline**: CRTC register 14h is stored but not used when rendering (monochrome underline). — `crates/core/src/vga/mod.rs`
+- [x] **Planar VGA**: ~~VRAM is flat; map mask, write modes, latches, bit mask and read modes are not applied to CPU accesses (mode 12h/Windows).~~ `emu_core::vga` models the planes and registers; the PC VGA adapter uses it with BIOS modes 00h-13h. — `crates/core/src/vga.rs`
+- [ ] **VGA underline**: CRTC register 14h is stored but not used when rendering (monochrome underline). — `crates/core/src/vga.rs`
 - [ ] **INT 10h from V86 mode with an EGA**: The register writes are not replayed as port accesses for the monitor, as they are for the VGA; it needs ROM tables of the EGA modes. — `crates/systems/pc/src/cpu.rs`
-- [ ] **SVGA BIOS**: VESA functions 4F04h (save state), 4F0Ah (protected mode interface) and 4F15h (DDC) are not supported. — `crates/systems/pc/src/vbe.rs`
 - [ ] **CGA light pen**: Ports 3DBh and 3DCh and the position registers do nothing. — `crates/core/src/cga.rs`
 - [x] **Serial ports**: ~~No 8250/16550 UART on COM1/COM2, so no serial mouse.~~ COM1/COM2 are 16550A UARTs (`emu_core::uart_8250`) on IRQ 4/3 with a Microsoft serial mouse (`emu_core::serial_mouse`) on COM1; INT 14h drives the UART. — `crates/systems/pc/src/serial.rs`
 - [x] **Host mouse not connected in the GUI**: ~~The GUI did not capture the host mouse.~~ Clicking the PC display captures the mouse (SDL relative mode); Ctrl+F10 or focus loss releases it. — `crates/frontend/gui/src/main.rs`

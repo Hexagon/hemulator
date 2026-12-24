@@ -13,11 +13,10 @@ use crate::bios_io::IoOp;
 use crate::cga_bios;
 use crate::cpu::PcCpu;
 use crate::font;
-use crate::svga_bios::SvgaMode;
 use crate::vga_bios::{self, ModeInfo};
 use emu_core::vga::Model;
 
-pub(crate) const BDA_MODE: u32 = 0x449;
+const BDA_MODE: u32 = 0x449;
 const BDA_COLS: u32 = 0x44A;
 const BDA_PAGE_SIZE: u32 = 0x44C;
 const BDA_PAGE_START: u32 = 0x44E;
@@ -50,7 +49,7 @@ fn rom_glyph(ch: u8, height: u32) -> &'static [u8] {
 impl PcCpu {
     /// Record a port access for a possible CPU replay (see
     /// [`crate::bios_io`]); a no-op unless a V86 call is being recorded
-    pub(crate) fn vga_log(&mut self, op: IoOp) {
+    fn vga_log(&mut self, op: IoOp) {
         if let Some(log) = &mut self.vga_port_log {
             log.push(op);
         }
@@ -75,7 +74,7 @@ impl PcCpu {
 
     /// Write attribute controller register `i`: status read to reset the
     /// flip-flop, index, data, then palette address source back on
-    pub(crate) fn vga_set_attr(&mut self, i: usize, v: u8) {
+    fn vga_set_attr(&mut self, i: usize, v: u8) {
         self.cpu.memory.vga.set_attr(i, v);
         let status = self.cpu.memory.vga.io_base() + 0xA;
         self.vga_log(IoOp::In8(status));
@@ -85,7 +84,7 @@ impl PcCpu {
     }
 
     /// Write one DAC entry (write index, then R, G, B)
-    pub(crate) fn vga_set_dac(&mut self, index: u8, r: u8, g: u8, b: u8) {
+    fn vga_set_dac(&mut self, index: u8, r: u8, g: u8, b: u8) {
         self.cpu.memory.vga.set_dac_entry(index, r, g, b);
         self.vga_log(IoOp::Out8(0x3C8, index));
         for c in [r, g, b] {
@@ -116,19 +115,19 @@ impl PcCpu {
         self.vga_log(IoOp::Out8(port, v));
     }
 
-    pub(crate) fn al(&self) -> u8 {
+    fn al(&self) -> u8 {
         self.cpu.ax as u8
     }
     fn ah(&self) -> u8 {
         (self.cpu.ax >> 8) as u8
     }
-    pub(crate) fn bl(&self) -> u8 {
+    fn bl(&self) -> u8 {
         self.cpu.bx as u8
     }
-    pub(crate) fn bh(&self) -> u8 {
+    fn bh(&self) -> u8 {
         (self.cpu.bx >> 8) as u8
     }
-    pub(crate) fn set_al(&mut self, v: u8) {
+    fn set_al(&mut self, v: u8) {
         self.cpu.ax = (self.cpu.ax & !0xFF) | v as u32;
     }
 
@@ -143,11 +142,6 @@ impl PcCpu {
 
     fn is_ega(&self) -> bool {
         self.cpu.memory.vga.model() == Model::Ega && !self.cpu.memory.cga_active()
-    }
-
-    /// Whether the adapter is the GD5446
-    pub(crate) fn is_svga(&self) -> bool {
-        self.cpu.memory.vga.model() == Model::Gd5446 && !self.cpu.memory.cga_active()
     }
 
     /// Information about the current BIOS mode
@@ -287,7 +281,6 @@ impl PcCpu {
                 self.set_al(v);
             }
             0x0E => self.vga_teletype(self.al(), self.bl()),
-            0x4F if self.is_svga() => self.vbe_function(),
             0x0F => {
                 let mode = self.mem_read(BDA_MODE);
                 let cols = self.text_cols() as u8;
@@ -375,8 +368,7 @@ impl PcCpu {
             let Some(info) = vga_bios::set_mode_registers(&mut self.cpu.memory.vga, mode) else {
                 return;
             };
-            let ops =
-                vga_bios::mode_port_ops(self.cpu.memory.vga.model(), mode).unwrap_or_default();
+            let ops = vga_bios::mode_port_ops(mode).unwrap_or_default();
             for op in ops
                 .into_iter()
                 .chain(vga_bios::mode_memory_ops(mode, clear))
@@ -405,7 +397,12 @@ impl PcCpu {
         self.mem_write(BDA_CURSOR_SHAPE, end);
         self.mem_write(BDA_CURSOR_SHAPE + 1, start);
         self.mem_write(BDA_ACTIVE_PAGE, 0);
-        self.set_bda_word(BDA_CRTC_PORT, vga_bios::crtc_port(mode));
+        let crtc_port = if mode == 0x07 || mode == 0x0F {
+            0x3B4
+        } else {
+            0x3D4
+        };
+        self.set_bda_word(BDA_CRTC_PORT, crtc_port);
         const MODE_CONTROL: [u8; 8] = [0x2C, 0x28, 0x2D, 0x29, 0x2A, 0x2E, 0x1E, 0x29];
         self.mem_write(
             BDA_MODE_CONTROL,
@@ -635,15 +632,6 @@ impl PcCpu {
             return None;
         }
         let page_base = page as u32 * info.page_size as u32;
-        if let Some(mode) = SvgaMode::from_number(info.mode) {
-            // The pitch and the start are as programs set them
-            let start = y * self.svga_pitch() + self.svga_start();
-            return Some(if mode.is_planar() {
-                (start + x / 8, 8)
-            } else {
-                (start + x * mode.bytes_per_pixel(), 1)
-            });
-        }
         Some(match info.mode {
             0x04..=0x06 => {
                 let ppb = 8 / info.bpp as u32; // pixels per byte
@@ -664,8 +652,6 @@ impl PcCpu {
         let Some((addr, ppb)) = self.vga_pixel_location(page, x, y) else {
             return;
         };
-        // The memory of a VGA repeats
-        let offset_mask = if info.mode < 0x14 { 0xFFFF } else { 0xF_FFFF };
         if self.cpu.memory.cga_active() {
             let shift = (ppb - 1 - x % ppb) * info.bpp as u32;
             let mask = ((1u8 << info.bpp) - 1) << shift;
@@ -680,26 +666,17 @@ impl PcCpu {
             return;
         }
         let vga = &mut self.cpu.memory.vga;
-        if let Some(mode) = SvgaMode::from_number(info.mode).filter(|m| !m.is_planar()) {
-            // TODO: The functions have 8 bits for a color, which is all of it in
-            // the lowest byte also with more bits per pixel
-            for i in 0..mode.bytes_per_pixel() {
-                let at = (addr + i) as usize;
-                *vga.plane_byte_mut(at & 3, at >> 2) = if i == 0 { color } else { 0 };
-            }
-            return;
-        }
         match info.mode {
             0x13 => {
                 let plane = (addr & 3) as usize;
-                *vga.plane_byte_mut(plane, (addr & !3) as usize & 0xFFFF) = color;
+                vga.plane_mut(plane)[(addr & !3) as usize & 0xFFFF] = color;
             }
             0x04 | 0x05 => {
                 // Odd/even: even bytes in plane 0, odd bytes in plane 1
                 let plane = (addr & 1) as usize;
                 let off = (addr & !1) as usize & 0xFFFF;
                 let shift = (3 - (x % ppb)) * 2;
-                let byte = vga.plane_byte_mut(plane, off);
+                let byte = &mut vga.plane_mut(plane)[off];
                 let v = (color & 3) << shift;
                 if color & 0x80 != 0 {
                     *byte ^= v;
@@ -709,11 +686,11 @@ impl PcCpu {
             }
             _ => {
                 let mask = 0x80u8 >> (x % 8);
-                let off = addr as usize & offset_mask;
+                let off = addr as usize & 0xFFFF;
                 let planes = if info.bpp == 1 { 1 } else { 4 };
                 for p in 0..planes {
                     let set = color & (1 << p) != 0;
-                    let byte = vga.plane_byte_mut(p, off);
+                    let byte = &mut vga.plane_mut(p)[off];
                     if color & 0x80 != 0 {
                         if set {
                             *byte ^= mask;
@@ -733,27 +710,22 @@ impl PcCpu {
         let Some((addr, ppb)) = self.vga_pixel_location(page, x, y) else {
             return 0;
         };
-        // The memory of a VGA repeats
-        let offset_mask = if info.mode < 0x14 { 0xFFFF } else { 0xF_FFFF };
         if self.cpu.memory.cga_active() {
             let shift = (ppb - 1 - x % ppb) * info.bpp as u32;
             return self.cpu.memory.cga.mem_read(addr) >> shift & ((1 << info.bpp) - 1);
         }
         let vga = &self.cpu.memory.vga;
-        if SvgaMode::from_number(info.mode).is_some_and(|m| !m.is_planar()) {
-            return vga.plane_byte(addr as usize & 3, addr as usize >> 2);
-        }
         match info.mode {
-            0x13 => vga.plane_byte((addr & 3) as usize, (addr & !3) as usize & 0xFFFF),
+            0x13 => vga.plane((addr & 3) as usize)[(addr & !3) as usize & 0xFFFF],
             0x04 | 0x05 => {
-                let byte = vga.plane_byte((addr & 1) as usize, (addr & !1) as usize & 0xFFFF);
+                let byte = vga.plane((addr & 1) as usize)[(addr & !1) as usize & 0xFFFF];
                 (byte >> ((3 - (x % ppb)) * 2)) & 3
             }
             _ => {
                 let mask = 0x80u8 >> (x % 8);
                 let planes = if info.bpp == 1 { 1 } else { 4 };
                 (0..planes).fold(0, |v, p| {
-                    if vga.plane_byte(p, addr as usize & offset_mask) & mask != 0 {
+                    if vga.plane(p)[addr as usize & 0xFFFF] & mask != 0 {
                         v | (1 << p)
                     } else {
                         v
@@ -788,11 +760,11 @@ impl PcCpu {
         }
     }
 
-    pub(crate) fn read_linear(&self, seg: u16, off: u32) -> u8 {
+    fn read_linear(&self, seg: u16, off: u32) -> u8 {
         self.mem_read(((seg as u32) << 4) + (off & 0xFFFF))
     }
 
-    pub(crate) fn write_linear(&mut self, seg: u16, off: u32, v: u8) {
+    fn write_linear(&mut self, seg: u16, off: u32, v: u8) {
         self.mem_write(((seg as u32) << 4) + (off & 0xFFFF), v);
     }
 
@@ -961,7 +933,7 @@ impl PcCpu {
                         for row in 0..height.min(32) {
                             let v = self.read_linear(es, bp + c * height + row);
                             let off = base + (((first + c) & 0xFF) as usize) * 32 + row as usize;
-                            *self.cpu.memory.vga.plane_byte_mut(2, off & 0xFFFF) = v;
+                            self.cpu.memory.vga.plane_mut(2)[off & 0xFFFF] = v;
                         }
                     }
                 }
@@ -1040,7 +1012,6 @@ impl PcCpu {
                 self.cpu.bx = 0x0003;
                 self.cpu.cx = 0x0009;
             }
-            0x80..=0xAF if self.is_svga() => self.cirrus_function(self.bl()),
             0x30..=0x36 if !self.is_ega() => self.set_al(0x12),
             _ => {}
         }

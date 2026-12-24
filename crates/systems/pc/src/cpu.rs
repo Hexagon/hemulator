@@ -144,7 +144,6 @@ impl PcCpu {
     /// Create a new PC CPU with a specific CPU model
     pub fn with_model(mut bus: PcBus, model: CpuModel) -> Self {
         bus.set_address_lines(model.address_lines());
-        bus.set_pci(crate::pci::has_pci(model));
         let mut cpu = Cpu8086::with_model(bus, model);
 
         // IBM PC/XT boots at CS:IP = 0xFFFF:0x0000 (physical address 0xFFFF0)
@@ -178,7 +177,6 @@ impl PcCpu {
     pub fn set_model(&mut self, model: CpuModel) {
         self.cpu.set_model(model);
         self.cpu.memory.set_address_lines(model.address_lines());
-        self.cpu.memory.set_pci(crate::pci::has_pci(model));
     }
 
     /// Set CS register
@@ -1124,7 +1122,6 @@ impl PcCpu {
     /// - **0x12**: Video subsystem configuration (get/set)
     /// - **0x13**: Write string (with attribute)
     /// - **0x1A**: Display combination code (VGA/MCGA detection)
-    /// - **0x4F**: VESA functions of the SVGA adapter
     ///
     /// # References
     /// - IBM PC BIOS Interface Technical Reference (INT 10h services)
@@ -1141,10 +1138,8 @@ impl PcCpu {
         // TODO: replay for the EGA too, from tables of its modes in the ROM
         // Called from V86 mode through the ROM stub: record the port
         // accesses so a monitor that traps VGA ports sees them
-        let record = matches!(
-            self.cpu.memory.video_adapter_type(),
-            VideoAdapterType::Vga | VideoAdapterType::Svga
-        ) && self.hle_from_stub
+        let record = self.cpu.memory.video_adapter_type() == VideoAdapterType::Vga
+            && self.hle_from_stub
             && self.cpu.in_v86_mode();
         let snapshot = record.then(|| self.cpu.memory.vga.registers());
         if record {
@@ -2093,7 +2088,7 @@ impl PcCpu {
         // Bits 4-5: Initial video mode
         let video_mode_bits = match video_type {
             VideoAdapterType::Cga => 0b10, // 80x25 color
-            VideoAdapterType::Ega | VideoAdapterType::Vga | VideoAdapterType::Svga => 0b00,
+            VideoAdapterType::Ega | VideoAdapterType::Vga => 0b00,
         };
         equipment_flags |= (video_mode_bits << 4) as u16;
 
@@ -3386,7 +3381,7 @@ impl PcCpu {
     }
 
     /// Set or clear the carry flag
-    pub(crate) fn set_carry_flag(&mut self, value: bool) {
+    fn set_carry_flag(&mut self, value: bool) {
         const FLAG_CF: u32 = 0x0001;
         if value {
             self.cpu.flags |= FLAG_CF;
@@ -3451,10 +3446,7 @@ impl PcCpu {
             0x03 => self.int1ah_set_real_time_clock(),
             0x04 => self.int1ah_read_date(),
             0x05 => self.int1ah_set_date(),
-            0xB1 => {
-                self.pci_bios();
-                51
-            }
+            0xB1 => self.int1ah_pci_bios(),
             _ => {
                 // Unsupported function - log and do nothing
                 self.log_stub_interrupt(
@@ -3543,6 +3535,144 @@ impl PcCpu {
         rtc.poke(7, dx as u8);
         rtc.update_pc_checksum();
         self.set_carry_flag(false);
+        51
+    }
+
+    /// INT 1Ah, AH=B1h - PCI BIOS Services
+    #[allow(dead_code)] // Called from handle_int1ah
+    fn int1ah_pci_bios(&mut self) -> u32 {
+        // Get subfunction from AL register
+        let al = (self.cpu.ax & 0xFF) as u8;
+
+        match al {
+            0x01 => self.int1ah_pci_installation_check(),
+            0x02 => self.int1ah_pci_find_device(),
+            0x03 => self.int1ah_pci_find_class_code(),
+            0x08 => self.int1ah_pci_read_config_byte(),
+            0x09 => self.int1ah_pci_read_config_word(),
+            0x0A => self.int1ah_pci_read_config_dword(),
+            0x0B => self.int1ah_pci_write_config_byte(),
+            0x0C => self.int1ah_pci_write_config_word(),
+            0x0D => self.int1ah_pci_write_config_dword(),
+            _ => {
+                // Unsupported PCI BIOS function - log and return error
+                self.log_stub_interrupt(
+                    0x1A,
+                    Some(0xB1),
+                    &format!("PCI BIOS (unsupported subfunction AL=0x{:02X})", al),
+                );
+                // Set carry flag to indicate error
+                self.set_carry_flag(true);
+                // AH = error code (0x81 = function not supported)
+                self.cpu.ax = (self.cpu.ax & 0x00FF) | 0x8100;
+                51
+            }
+        }
+    }
+
+    /// INT 1Ah, AH=B1h, AL=01h - PCI BIOS Installation Check
+    #[allow(dead_code)] // Called from int1ah_pci_bios
+    fn int1ah_pci_installation_check(&mut self) -> u32 {
+        // Return "PCI BIOS not present" to indicate no PCI bus
+        // This is the correct response for a PC/XT which doesn't have PCI
+
+        // Clear carry flag (function supported)
+        self.set_carry_flag(false);
+
+        // AH = 0x00 (function completed successfully)
+        // But we set specific values to indicate "not present"
+        self.cpu.ax &= 0x00FF;
+
+        // DX should contain "PCI " signature (lower 16 bits of EDX) if present
+        // We return 0 to indicate no PCI BIOS
+        self.cpu.dx = 0x0000u32;
+
+        // BX = PCI BIOS version (0x0000 = not present)
+        self.cpu.bx = 0x0000u32;
+
+        // CX = last PCI bus number (0 = no PCI)
+        self.cpu.cx = 0x0000u32;
+
+        51
+    }
+
+    /// INT 1Ah, AH=B1h, AL=02h - PCI Find Device
+    #[allow(dead_code)] // Called from int1ah_pci_bios
+    fn int1ah_pci_find_device(&mut self) -> u32 {
+        // Return "device not found" since we have no PCI bus
+        self.set_carry_flag(true);
+        // AH = 0x86 (device not found)
+        self.cpu.ax = (self.cpu.ax & 0x00FF) | 0x8600;
+        51
+    }
+
+    /// INT 1Ah, AH=B1h, AL=03h - PCI Find Class Code
+    #[allow(dead_code)] // Called from int1ah_pci_bios
+    fn int1ah_pci_find_class_code(&mut self) -> u32 {
+        // Return "device not found" since we have no PCI bus
+        self.set_carry_flag(true);
+        // AH = 0x86 (device not found)
+        self.cpu.ax = (self.cpu.ax & 0x00FF) | 0x8600;
+        51
+    }
+
+    /// INT 1Ah, AH=B1h, AL=08h - PCI Read Configuration Byte
+    #[allow(dead_code)] // Called from int1ah_pci_bios
+    fn int1ah_pci_read_config_byte(&mut self) -> u32 {
+        // Return error since we have no PCI bus
+        self.set_carry_flag(true);
+        // AH = 0x87 (bad register number)
+        self.cpu.ax = (self.cpu.ax & 0x00FF) | 0x8700;
+        51
+    }
+
+    /// INT 1Ah, AH=B1h, AL=09h - PCI Read Configuration Word
+    #[allow(dead_code)] // Called from int1ah_pci_bios
+    fn int1ah_pci_read_config_word(&mut self) -> u32 {
+        // Return error since we have no PCI bus
+        self.set_carry_flag(true);
+        // AH = 0x87 (bad register number)
+        self.cpu.ax = (self.cpu.ax & 0x00FF) | 0x8700;
+        51
+    }
+
+    /// INT 1Ah, AH=B1h, AL=0Ah - PCI Read Configuration Dword
+    #[allow(dead_code)] // Called from int1ah_pci_bios
+    fn int1ah_pci_read_config_dword(&mut self) -> u32 {
+        // Return error since we have no PCI bus
+        self.set_carry_flag(true);
+        // AH = 0x87 (bad register number)
+        self.cpu.ax = (self.cpu.ax & 0x00FF) | 0x8700;
+        51
+    }
+
+    /// INT 1Ah, AH=B1h, AL=0Bh - PCI Write Configuration Byte
+    #[allow(dead_code)] // Called from int1ah_pci_bios
+    fn int1ah_pci_write_config_byte(&mut self) -> u32 {
+        // Return error since we have no PCI bus
+        self.set_carry_flag(true);
+        // AH = 0x87 (bad register number)
+        self.cpu.ax = (self.cpu.ax & 0x00FF) | 0x8700;
+        51
+    }
+
+    /// INT 1Ah, AH=B1h, AL=0Ch - PCI Write Configuration Word
+    #[allow(dead_code)] // Called from int1ah_pci_bios
+    fn int1ah_pci_write_config_word(&mut self) -> u32 {
+        // Return error since we have no PCI bus
+        self.set_carry_flag(true);
+        // AH = 0x87 (bad register number)
+        self.cpu.ax = (self.cpu.ax & 0x00FF) | 0x8700;
+        51
+    }
+
+    /// INT 1Ah, AH=B1h, AL=0Dh - PCI Write Configuration Dword
+    #[allow(dead_code)] // Called from int1ah_pci_bios
+    fn int1ah_pci_write_config_dword(&mut self) -> u32 {
+        // Return error since we have no PCI bus
+        self.set_carry_flag(true);
+        // AH = 0x87 (bad register number)
+        self.cpu.ax = (self.cpu.ax & 0x00FF) | 0x8700;
         51
     }
 

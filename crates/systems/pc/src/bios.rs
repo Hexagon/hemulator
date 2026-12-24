@@ -434,7 +434,6 @@ pub fn generate_minimal_bios(cpu_model: CpuModel) -> Vec<u8> {
     write_hle_code(&mut bios);
     write_rom_fonts(&mut bios);
     crate::vga_bios::write_rom_tables(&mut bios);
-    crate::svga_bios::write_rom(&mut bios);
 
     bios
 }
