@@ -4,6 +4,8 @@
 mod banks;
 mod fme7;
 mod latch;
+mod mmc1;
+mod mmc2;
 mod namco108;
 #[cfg(test)]
 mod tests;
@@ -16,8 +18,8 @@ use banks::Banks;
 /// What the cartridge does at $6000-$7FFF
 #[derive(Debug, PartialEq, Eq)]
 pub enum Low {
-    /// The usual 8 KB of RAM, if there is any
-    Ram,
+    /// A bank of 8 KB of RAM, if there is any
+    Ram(u8),
     Rom(u8),
     Nothing,
 }
@@ -34,6 +36,8 @@ pub struct Board {
 enum Chip {
     Latch(latch::Latch),
     Fme7(fme7::Fme7),
+    Mmc1(mmc1::Mmc1),
+    Mmc2(mmc2::Mmc2),
     Namco108(namco108::Namco108),
     Vrc1(vrc::Vrc1),
     Vrc3(vrc::Vrc3),
@@ -56,6 +60,8 @@ impl Board {
     pub fn new(cart: Cartridge, ppu: &mut Ppu) -> Result<Self, Cartridge> {
         let (number, submapper) = (cart.mapper, cart.submapper);
         let mut chip = match number {
+            1 | 155 => Chip::Mmc1(Default::default()),
+            9 | 10 => Chip::Mmc2(Default::default()),
             21 | 22 | 23 | 25 => Chip::Vrc4(Default::default()),
             24 | 26 => Chip::Vrc6(Default::default()),
             69 => Chip::Fme7(Default::default()),
@@ -65,10 +71,13 @@ impl Board {
             _ if latch::NUMBERS.contains(&number) => Chip::Latch(Default::default()),
             _ => return Err(cart),
         };
-        let mut banks = Banks::new(cart, latch::Latch::chr_ram(number));
+        let chr_ram = cart.chr_ram_size.unwrap_or(latch::Latch::chr_ram(number));
+        let mut banks = Banks::new(cart, chr_ram);
         ppu.set_mirroring(banks.header_mirroring);
         match &mut chip {
             Chip::Latch(chip) => chip.power_on(number, &mut banks, ppu),
+            Chip::Mmc1(chip) => chip.power_on(submapper, &mut banks, ppu),
+            Chip::Mmc2(chip) => chip.power_on(number, &mut banks, ppu),
             Chip::Namco108(chip) => chip.power_on((number, submapper), &mut banks, ppu),
             Chip::Fme7(chip) => chip.power_on(&mut banks),
             Chip::Vrc1(chip) => chip.power_on(&mut banks),
@@ -119,7 +128,8 @@ impl Board {
     pub fn low(&self, address: u16) -> Low {
         match &self.chip {
             Chip::Fme7(chip) => chip.low(address, &self.banks),
-            _ => Low::Ram,
+            Chip::Mmc1(chip) => chip.low(self.number, &self.banks),
+            _ => Low::Ram(0),
         }
     }
 
@@ -128,17 +138,20 @@ impl Board {
         // The one bit of memory that VRC2 has instead is covered by it
         !matches!(
             self.chip,
-            Chip::Latch(_) | Chip::Namco108(_) | Chip::Vrc1(_)
+            Chip::Latch(_) | Chip::Mmc2(_) | Chip::Namco108(_) | Chip::Vrc1(_)
         )
     }
 
-    pub fn write(&mut self, address: u16, value: u8, ppu: &mut Ppu) {
+    /// `instruction` is the same for all writes of one instruction
+    pub fn write(&mut self, address: u16, value: u8, instruction: u64, ppu: &mut Ppu) {
         let banks = &mut self.banks;
         let board = (self.number, self.submapper);
         match &mut self.chip {
             Chip::Latch(chip) => chip.write(board, address, value, banks, ppu),
             _ if address < 0x8000 => {}
             Chip::Fme7(chip) => chip.write(address, value, banks, ppu),
+            Chip::Mmc1(chip) => chip.write(self.submapper, address, value, instruction, banks, ppu),
+            Chip::Mmc2(chip) => chip.write(self.number, address, value, banks, ppu),
             Chip::Namco108(chip) => chip.write(board, address, value, banks, ppu),
             Chip::Vrc1(chip) => chip.write(address, value, banks, ppu),
             Chip::Vrc3(chip) => chip.write(address, value, banks),
@@ -153,7 +166,21 @@ impl Board {
             Chip::Vrc3(chip) => chip.clock(cycles),
             Chip::Vrc4(chip) => chip.clock(cycles),
             Chip::Vrc6(chip) => chip.clock(cycles),
-            Chip::Latch(_) | Chip::Namco108(_) | Chip::Vrc1(_) => {}
+            _ => {}
+        }
+    }
+
+    /// The PPU reads a byte of the pattern memory
+    pub fn chr_read(&mut self, address: u16) {
+        if let Chip::Mmc2(chip) = &mut self.chip {
+            chip.chr_read(self.number, address);
+        }
+    }
+
+    /// Show the banks that [`Self::chr_read`] has chosen
+    pub fn update_chr(&mut self, ppu: &mut Ppu) {
+        if let Chip::Mmc2(chip) = &mut self.chip {
+            chip.update(&mut self.banks, ppu);
         }
     }
 
@@ -163,7 +190,7 @@ impl Board {
             Chip::Vrc3(chip) => chip.irq,
             Chip::Vrc4(chip) => chip.irq(),
             Chip::Vrc6(chip) => chip.irq(),
-            Chip::Latch(_) | Chip::Namco108(_) | Chip::Vrc1(_) => false,
+            _ => false,
         }
     }
 

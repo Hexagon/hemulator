@@ -6,7 +6,7 @@ This crate implements Nintendo Entertainment System emulation for the Hemulator 
 
 ## Current Status
 
-The NES emulator is **fully working** with 53 mappers. 84 of 92 text-reporting test ROMs from christopherpow/nes-test-roms pass (remaining failures are listed in TODO.md).
+The NES emulator is **fully working** with 54 mappers. 84 of 92 text-reporting test ROMs from christopherpow/nes-test-roms pass (remaining failures are listed in TODO.md).
 
 ### What Works
 
@@ -15,7 +15,7 @@ The NES emulator is **fully working** with 53 mappers. 84 of 92 text-reporting t
   - 56 illegal/undocumented opcodes (LAX, SAX, DCP, ISC, SLO, RLA, SRE, RRA)
 - ✅ **PPU (2C02)** - Full PPU emulation with background, sprites, scrolling
 - ✅ **APU (RP2A03)** - Complete audio with all 5 channels
-- ✅ **Mappers** - 53 mappers; MMC5 is limited
+- ✅ **Mappers** - 54 mappers; MMC5 is limited
 - ✅ **Controllers** - Full input support
 - ✅ **Save States** - The whole machine except the ROM, for all mappers (`src/save_state.rs`); 261 test ROMs go on identically after loading
 - ✅ **Battery saves** - PRG RAM at $6000-$7FFF of cartridges with the battery flag, as the `SaveRam` mount point (8 KB)
@@ -26,7 +26,7 @@ The NES emulator is **fully working** with 53 mappers. 84 of 92 text-reporting t
 | Mapper | Board |
 |--------|-------|
 | 0 | NROM, Family BASIC |
-| 1 | MMC1 (SxROM) |
+| 1, 155 | MMC1 (SxROM) |
 | 2, 94, 180 | UxROM and its variants |
 | 3, 185 | CNROM, also with copy protection |
 | 4, 118, 119 | MMC3 (TxROM, TxSROM, TQROM) |

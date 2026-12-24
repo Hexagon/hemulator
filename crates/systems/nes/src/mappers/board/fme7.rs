@@ -50,7 +50,7 @@ impl Fme7 {
     pub fn low(&self, address: u16, banks: &Banks) -> Low {
         match self.low_bank >> 6 {
             0 | 2 => Low::Rom(banks.prg_byte(self.low_bank as usize & 0x3F, address)),
-            3 => Low::Ram,
+            3 => Low::Ram(0),
             _ => Low::Nothing,
         }
     }

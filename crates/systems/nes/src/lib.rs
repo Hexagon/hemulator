@@ -6,7 +6,7 @@
 //! - **CPU**: Ricoh 2A03 (6502 without decimal mode)
 //! - **PPU**: 2C02 Picture Processing Unit with scanline-based rendering
 //! - **APU**: Audio Processing Unit with 2 pulse channels (expandable)
-//! - **Mappers**: 53 cartridge mappers
+//! - **Mappers**: 54 cartridge mappers
 //! - **Controllers**: Standard NES controller support (D-pad, A, B, Select, Start)
 //! - **Timing**: Both NTSC (1.789773 MHz) and PAL (1.662607 MHz) modes
 //!

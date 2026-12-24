@@ -9,10 +9,7 @@ pub mod board;
 mod camerica;
 mod cnrom;
 mod colordreams;
-mod mmc1;
-mod mmc2;
 mod mmc3;
-mod mmc4;
 mod mmc5;
 mod nrom;
 mod uxrom;
@@ -23,10 +20,7 @@ use board::{Board, Low};
 pub use camerica::Camerica;
 pub use cnrom::Cnrom;
 pub use colordreams::ColorDreams;
-pub use mmc1::Mmc1;
-pub use mmc2::Mmc2;
 pub use mmc3::Mmc3;
-pub use mmc4::Mmc4;
 pub use mmc5::Mmc5;
 pub use nrom::Nrom;
 pub use uxrom::Uxrom;
@@ -38,14 +32,11 @@ use crate::ppu::Ppu;
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum Mapper {
     Nrom(Nrom),
-    Mmc1(Mmc1),
     Uxrom(Uxrom),
     Cnrom(Cnrom),
     Mmc3(Mmc3),
     Mmc5(Box<Mmc5>),
     Axrom(Axrom),
-    Mmc2(Mmc2),
-    Mmc4(Mmc4),
     ColorDreams(ColorDreams),
     Camerica(Camerica),
     Bnrom(Bnrom),
@@ -56,7 +47,7 @@ pub enum Mapper {
 pub fn name(mapper: u16) -> &'static str {
     match mapper {
         0 => "NROM",
-        1 => "MMC1/SxROM",
+        1 | 155 => "MMC1/SxROM",
         2 => "UxROM",
         3 => "CNROM",
         4 => "MMC3/TxROM",
@@ -112,14 +103,11 @@ impl Mapper {
     pub fn from_cart(cart: Cartridge, ppu: &mut Ppu) -> Result<Self, u16> {
         Ok(match cart.mapper {
             0 => Mapper::Nrom(Nrom::new(cart)),
-            1 => Mapper::Mmc1(Mmc1::new(cart, ppu)),
             2 => Mapper::Uxrom(Uxrom::new(cart, ppu)),
             3 => Mapper::Cnrom(Cnrom::new(cart, ppu)),
             4 | 118 | 119 => Mapper::Mmc3(Mmc3::new(cart, ppu)),
             5 => Mapper::Mmc5(Box::new(Mmc5::new(cart, ppu))),
             7 => Mapper::Axrom(Axrom::new(cart, ppu)),
-            9 => Mapper::Mmc2(Mmc2::new(cart, ppu)),
-            10 => Mapper::Mmc4(Mmc4::new(cart, ppu)),
             11 => Mapper::ColorDreams(ColorDreams::new(cart, ppu)),
             34 => Mapper::Bnrom(Bnrom::new(cart, ppu)),
             71 => Mapper::Camerica(Camerica::new(cart, ppu)),
@@ -151,7 +139,7 @@ impl Mapper {
         }
         adopt!(
             prg: Nrom, Uxrom, Axrom, Camerica, Bnrom;
-            prg_chr: Mmc1, Cnrom, Mmc3, Mmc5, Mmc2, Mmc4, ColorDreams
+            prg_chr: Cnrom, Mmc3, Mmc5, ColorDreams
         );
         true
     }
@@ -160,12 +148,9 @@ impl Mapper {
     /// and for boards without CHR banks).
     pub fn refresh_chr(&self, ppu: &mut Ppu) {
         match self {
-            Mapper::Mmc1(m) => m.update_chr_mapping(ppu),
             Mapper::Cnrom(m) => m.update_chr_mapping(ppu),
             Mapper::Mmc3(m) => m.update_chr_mapping(ppu),
             Mapper::Mmc5(m) => m.update_chr_banks(ppu),
-            Mapper::Mmc2(m) => m.update_chr_mapping(ppu),
-            Mapper::Mmc4(m) => m.update_chr_mapping(ppu),
             Mapper::ColorDreams(m) => m.update_chr_mapping(ppu),
             Mapper::Board(m) => m.show_chr(ppu),
             Mapper::Nrom(_)
@@ -180,14 +165,11 @@ impl Mapper {
     pub fn read_prg(&self, addr: u16) -> u8 {
         match self {
             Mapper::Nrom(m) => m.read_prg(addr),
-            Mapper::Mmc1(m) => m.read_prg(addr),
             Mapper::Uxrom(m) => m.read_prg(addr),
             Mapper::Cnrom(m) => m.read_prg(addr),
             Mapper::Mmc3(m) => m.read_prg(addr),
             Mapper::Mmc5(m) => m.read_prg(addr),
             Mapper::Axrom(m) => m.read_prg(addr),
-            Mapper::Mmc2(m) => m.read_prg(addr),
-            Mapper::Mmc4(m) => m.read_prg(addr),
             Mapper::ColorDreams(m) => m.read_prg(addr),
             Mapper::Camerica(m) => m.read_prg(addr),
             Mapper::Bnrom(m) => m.read_prg(addr),
@@ -203,18 +185,15 @@ impl Mapper {
                 // NROM ignores PRG writes
                 let _ = (addr, val, ppu, cpu_cycles);
             }
-            Mapper::Mmc1(m) => m.write_prg(addr, val, ppu, cpu_cycles),
             Mapper::Uxrom(m) => m.write_prg(addr, val, ppu, cpu_cycles),
             Mapper::Cnrom(m) => m.write_prg(addr, val, ppu, cpu_cycles),
             Mapper::Mmc3(m) => m.write_prg(addr, val, ppu, cpu_cycles),
             Mapper::Mmc5(m) => m.write_prg(addr, val, ppu, cpu_cycles),
             Mapper::Axrom(m) => m.write_prg(addr, val, ppu, cpu_cycles),
-            Mapper::Mmc2(m) => m.write_prg(addr, val, ppu, cpu_cycles),
-            Mapper::Mmc4(m) => m.write_prg(addr, val, ppu, cpu_cycles),
             Mapper::ColorDreams(m) => m.write_prg(addr, val, ppu, cpu_cycles),
             Mapper::Camerica(m) => m.write_prg(addr, val, ppu, cpu_cycles),
             Mapper::Bnrom(m) => m.write_prg(addr, val, ppu, cpu_cycles),
-            Mapper::Board(m) => m.write(addr, val, ppu),
+            Mapper::Board(m) => m.write(addr, val, cpu_cycles, ppu),
         }
     }
 
@@ -222,14 +201,11 @@ impl Mapper {
     pub fn prg_rom(&self) -> &[u8] {
         match self {
             Mapper::Nrom(m) => m.prg_rom(),
-            Mapper::Mmc1(m) => m.prg_rom(),
             Mapper::Uxrom(m) => m.prg_rom(),
             Mapper::Cnrom(m) => m.prg_rom(),
             Mapper::Mmc3(m) => m.prg_rom(),
             Mapper::Mmc5(m) => m.prg_rom(),
             Mapper::Axrom(m) => m.prg_rom(),
-            Mapper::Mmc2(m) => m.prg_rom(),
-            Mapper::Mmc4(m) => m.prg_rom(),
             Mapper::ColorDreams(m) => m.prg_rom(),
             Mapper::Camerica(m) => m.prg_rom(),
             Mapper::Bnrom(m) => m.prg_rom(),
@@ -267,7 +243,7 @@ impl Mapper {
     pub fn low(&self, addr: u16) -> Low {
         match self {
             Mapper::Board(m) => m.low(addr),
-            _ => Low::Ram,
+            _ => Low::Ram(0),
         }
     }
 
@@ -289,19 +265,15 @@ impl Mapper {
 
     /// Notify mapper of PPU CHR reads (for MMC2/MMC4 latch switching)
     pub fn notify_chr_read(&mut self, addr: u16) {
-        match self {
-            Mapper::Mmc2(m) => m.notify_chr_read(addr),
-            Mapper::Mmc4(m) => m.notify_chr_read(addr),
-            _ => {}
+        if let Mapper::Board(m) = self {
+            m.chr_read(addr);
         }
     }
 
-    /// Apply pending CHR updates for MMC2/MMC4 after frame rendering
+    /// Show the pattern banks that MMC2/MMC4 have chosen since the last time
     pub fn apply_chr_update(&mut self, ppu: &mut Ppu) {
-        match self {
-            Mapper::Mmc2(m) => m.apply_chr_update(ppu),
-            Mapper::Mmc4(m) => m.apply_chr_update(ppu),
-            _ => {}
+        if let Mapper::Board(m) = self {
+            m.update_chr(ppu);
         }
     }
 
@@ -309,14 +281,11 @@ impl Mapper {
     pub fn mapper_number(&self) -> u16 {
         match self {
             Mapper::Nrom(_) => 0,
-            Mapper::Mmc1(_) => 1,
             Mapper::Uxrom(_) => 2,
             Mapper::Cnrom(_) => 3,
             Mapper::Mmc3(m) => m.number(),
             Mapper::Mmc5(_) => 5,
             Mapper::Axrom(_) => 7,
-            Mapper::Mmc2(_) => 9,
-            Mapper::Mmc4(_) => 10,
             Mapper::ColorDreams(_) => 11,
             Mapper::Bnrom(_) => 34,
             Mapper::Camerica(_) => 71,
@@ -337,7 +306,6 @@ impl Mapper {
     pub fn has_wram(&self) -> bool {
         match self {
             // Mappers with WRAM
-            Mapper::Mmc1(_) => true,
             Mapper::Mmc3(_) => true,
             Mapper::Mmc5(_) => true,
             Mapper::Board(m) => m.has_wram(),
@@ -346,8 +314,6 @@ impl Mapper {
             Mapper::Uxrom(_) => false,
             Mapper::Cnrom(_) => false,
             Mapper::Axrom(_) => false,
-            Mapper::Mmc2(_) => false,
-            Mapper::Mmc4(_) => false,
             Mapper::ColorDreams(_) => false,
             Mapper::Camerica(_) => false,
             Mapper::Bnrom(_) => false,

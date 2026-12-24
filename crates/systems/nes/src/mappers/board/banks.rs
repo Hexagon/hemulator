@@ -21,6 +21,8 @@ pub struct Banks {
     chr_ram_windows: u8,
     /// The pattern memory does not answer
     chr_off: bool,
+    /// The size of the RAM at $6000, which is not here
+    pub ram_size: usize,
     /// How the nametables are connected before the game changes it
     pub header_mirroring: Mirroring,
 }
@@ -45,10 +47,15 @@ impl Banks {
             chr_ram: vec![0; if no_chr_rom { chr_ram } else { 0 }],
             chr_ram_windows: if no_chr_rom { 0xFF } else { 0 },
             chr_off: false,
+            ram_size: cart.ram_size,
             header_mirroring: cart.mirroring,
             prg_rom: cart.prg_rom,
             chr_rom: cart.chr_rom,
         }
+    }
+
+    pub fn has_chr_ram(&self) -> bool {
+        !self.chr_ram.is_empty()
     }
 
     /// Put a bank of 8, 16 or 32 KB at `address`

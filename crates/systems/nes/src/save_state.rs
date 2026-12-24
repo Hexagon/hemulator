@@ -13,8 +13,9 @@ use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Error, Value};
 
-/// Version 1 held only the accumulator, so it cannot be loaded.
-const VERSION: u32 = 2;
+/// Version 1 held only the accumulator, and version 2 the mappers of before the
+/// boards shared their parts.
+const VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
