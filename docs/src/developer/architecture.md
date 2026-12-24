@@ -1,7 +1,7 @@
 ---
 title: "Architecture Overview"
 seo_title: "Hemulator Architecture: Multi-System Emulator in Rust"
-description: "How Hemulator shares CPU, sound, video and storage chips between 18 emulated systems in Rust: crates, traits and the path from ROM to picture."
+description: "How Hemulator shares CPU, sound, video and storage chips between 19 emulated systems in Rust: crates, traits and the path from ROM to picture."
 parent: "Developer Manual"
 nav_order: 1
 ---
@@ -69,8 +69,8 @@ What each one can do is described in [Supported Systems](../user/systems.md).
 |------|---------|
 | Sound (`apu`) | Channels of the [NES](../references/nes-apu.md), [SN76489](../references/sn76489.md), [AY-3-8910](../references/ay-3-8910.md), [SCC](../references/konami-scc.md), [YM2612](../references/ym2612.md), [SID](../references/sid.md), [POKEY](../references/pokey.md), [TIA](../references/tia.md), SPC700 with [S-DSP](../references/s-dsp.md), PC speaker |
 | Video | [TMS9918A](../references/tms9918a.md), [V9938](../references/v9938.md), [CGA, EGA and VGA](../references/vga.md) |
-| I/O | [6522, 6526, 6532, 8726](../references/mos-io-chips.md), and [8259, 8254, 8237, 8250, 8042, MC146818, 82077, ATA, 8255, RP5C01](../references/pc-chipset.md) |
-| Storage | `media` (disk images and written parts), `cassette`, `commodore` (1541 drive), `optical` (CD images) |
+| I/O | [6522, 6526, 6532, 8726](../references/mos-io-chips.md), [8259, 8254, 8237, 8250, 8042, MC146818, 82077, ATA, 8255, RP5C01](../references/pc-chipset.md), [WD2793, 93C EEPROM](../references/storage-chips.md) |
+| Storage | `media` (disk images and written parts), `cassette`, `commodore` (1541 drive), `optical` (CD images), `floppy` and `fat` |
 
 Chips that only one system has, such as the PPU of the NES, are in the crate of that system.
 

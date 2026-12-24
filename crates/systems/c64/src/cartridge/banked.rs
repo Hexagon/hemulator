@@ -30,10 +30,37 @@ pub enum Kind {
     MagicDesk,
     /// RGCD and Hucky
     Rgcd,
+    Westermann,
+    /// Rex Utility
+    Rex,
+    /// Final Cartridge I and II
+    FinalCartridge,
+    /// COMAL 80, the black cartridge from Commodore
+    Comal,
+    /// COMAL 80, the grey cartridge of the American users' group
+    ComalGrey,
+    StructuredBasic,
+    Ross,
+    /// EPROM boards of Dela
+    DelaEp7x8,
+    DelaEp256,
+    MikroAssembler,
+    Prophet64,
+    Mach5,
+    EasyCalc,
+    BlackBox8,
+    BlackBox3,
+    BlackBox4,
+    /// H.E.R.O. from Argentina
+    Drean,
+    TurtleGraphics,
+    BmpDataTurbo,
+    MagicDesk16,
 }
 
 impl Kind {
-    pub fn from_id(id: u16) -> Option<Self> {
+    /// Kind for the type in a CRT file, which some boards share
+    pub fn from_id(id: u16, revision: u8) -> Option<Self> {
         Some(match id {
             0 => Self::Normal,
             4 => Self::SimonsBasic,
@@ -46,7 +73,27 @@ impl Kind {
             17 => Self::Dinamic,
             18 => Self::Zaxxon,
             19 => Self::MagicDesk,
+            11 => Self::Westermann,
+            12 => Self::Rex,
+            13 => Self::FinalCartridge,
+            21 if revision == 1 => Self::ComalGrey,
+            21 => Self::Comal,
+            22 => Self::StructuredBasic,
+            23 => Self::Ross,
+            25 => Self::DelaEp7x8,
+            26 => Self::DelaEp256,
+            28 => Self::MikroAssembler,
+            43 => Self::Prophet64,
+            51 => Self::Mach5,
             57 => Self::Rgcd,
+            59 => Self::EasyCalc,
+            64 => Self::BlackBox8,
+            65 => Self::BlackBox3,
+            66 => Self::BlackBox4,
+            74 => Self::Drean,
+            76 => Self::TurtleGraphics,
+            83 => Self::BmpDataTurbo,
+            85 => Self::MagicDesk16,
             _ => return None,
         })
     }
@@ -65,6 +112,25 @@ impl Kind {
             Self::Zaxxon => "Zaxxon",
             Self::MagicDesk => "Magic Desk",
             Self::Rgcd => "RGCD",
+            Self::Westermann => "Westermann",
+            Self::Rex => "Rex Utility",
+            Self::FinalCartridge => "Final Cartridge",
+            Self::Comal | Self::ComalGrey => "COMAL 80",
+            Self::StructuredBasic => "Structured BASIC",
+            Self::Ross => "Ross",
+            Self::DelaEp7x8 => "Dela EP7x8",
+            Self::DelaEp256 => "Dela EP256",
+            Self::MikroAssembler => "Mikro Assembler",
+            Self::Prophet64 => "Prophet64",
+            Self::Mach5 => "MACH 5",
+            Self::EasyCalc => "Easy Calc",
+            Self::BlackBox8 => "Black Box V8",
+            Self::BlackBox3 => "Black Box V3",
+            Self::BlackBox4 => "Black Box V4",
+            Self::Drean => "Drean",
+            Self::TurtleGraphics => "Turtle Graphics II",
+            Self::BmpDataTurbo => "BMP-Data Turbo 2000",
+            Self::MagicDesk16 => "Magic Desk 16K",
         }
     }
 }
@@ -101,8 +167,30 @@ impl Banked {
             | Kind::GameSystem
             | Kind::Dinamic
             | Kind::MagicDesk
-            | Kind::Rgcd => Mapping::ROM_8K,
-            Kind::SuperGames | Kind::WarpSpeed | Kind::Zaxxon => Mapping::ROM_16K,
+            | Kind::Rgcd
+            | Kind::Rex
+            | Kind::StructuredBasic
+            | Kind::DelaEp7x8
+            | Kind::DelaEp256
+            | Kind::MikroAssembler
+            | Kind::Prophet64
+            | Kind::Mach5
+            | Kind::BlackBox3
+            | Kind::Drean
+            | Kind::TurtleGraphics => Mapping::ROM_8K,
+            Kind::SuperGames
+            | Kind::WarpSpeed
+            | Kind::Zaxxon
+            | Kind::Westermann
+            | Kind::FinalCartridge
+            | Kind::Comal
+            | Kind::ComalGrey
+            | Kind::Ross
+            | Kind::EasyCalc
+            | Kind::BlackBox8
+            | Kind::BlackBox4
+            | Kind::BmpDataTurbo
+            | Kind::MagicDesk16 => Mapping::ROM_16K,
             // Boards with 512 KB appear at $8000 only, others twice
             Kind::Ocean if low.len() >= 64 * BANK_SIZE => Mapping::ROM_8K,
             Kind::Ocean => {
@@ -116,7 +204,7 @@ impl Banked {
                 Mapping::ROM_16K
             }
         };
-        Self {
+        let mut board = Self {
             kind,
             low,
             high,
@@ -126,7 +214,9 @@ impl Banked {
             high_bank: 0,
             locked: false,
             expires: 0,
-        }
+        };
+        board.reset(0);
+        board
     }
 
     pub fn name(&self) -> &'static str {
@@ -137,6 +227,27 @@ impl Banked {
         self.low_bank = bank;
         self.high_bank = bank;
     }
+
+    /// Show or hide the ROM.
+    fn enable(&mut self, on: bool) {
+        self.mapping = if on { self.initial } else { Mapping::OFF };
+    }
+
+    /// Registers that react to reads and writes alike
+    fn io_touched(&mut self, addr: u16) {
+        let first = addr < 0xDF00;
+        match self.kind {
+            Kind::FinalCartridge => self.enable(!first),
+            Kind::StructuredBasic if first => {
+                self.enable(addr & 3 != 3);
+                if addr & 3 != 3 {
+                    self.select(addr as usize >> 1 & 1);
+                }
+            }
+            Kind::TurtleGraphics if first => self.select(1),
+            _ => {}
+        }
+    }
 }
 
 impl Board for Banked {
@@ -146,7 +257,10 @@ impl Board for Banked {
 
     fn reset(&mut self, now: u64) {
         self.mapping = self.initial;
-        self.select(0);
+        self.select(match self.kind {
+            Kind::BlackBox8 => 3,
+            _ => 0,
+        });
         self.locked = false;
         self.expires = now + EPYX_CYCLES;
     }
@@ -189,23 +303,32 @@ impl Board for Banked {
         match self.kind {
             // The last page of the ROM, which switches it on again
             Kind::EpyxFastLoad if addr >= 0xDF00 => self.low(addr),
-            Kind::WarpSpeed => self.low(addr),
+            Kind::WarpSpeed | Kind::FinalCartridge | Kind::MikroAssembler | Kind::Mach5 => {
+                self.low(addr)
+            }
             _ => None,
         }
     }
 
     fn io_accessed(&mut self, addr: u16, _open_bus: u8, now: u64) {
+        self.io_touched(addr);
         let first = addr < 0xDF00;
         match self.kind {
             Kind::SimonsBasic if first => self.mapping = Mapping::ROM_8K,
             Kind::EpyxFastLoad if first => self.expires = now + EPYX_CYCLES,
             Kind::GameSystem if first => self.select(0),
             Kind::Dinamic if first => self.select(addr as usize & 0x0F),
+            Kind::Westermann if !first => self.mapping = Mapping::ROM_8K,
+            Kind::Rex if !first => self.enable(addr & 0xFF >= 0xC0),
+            Kind::Ross if first => self.select(1),
+            Kind::Ross => self.enable(false),
+            Kind::BlackBox4 => self.enable(first),
             _ => {}
         }
     }
 
     fn io_write(&mut self, addr: u16, val: u8, _now: u64) {
+        self.io_touched(addr);
         let first = addr < 0xDF00;
         let val_bank = val as usize;
         match self.kind {
@@ -243,6 +366,51 @@ impl Board for Banked {
                 } else {
                     Mapping::ROM_8K
                 };
+            }
+            Kind::Comal if first => {
+                self.select(val_bank & 7);
+                self.enable(val & 0x40 == 0);
+            }
+            Kind::ComalGrey if first => {
+                self.select(val_bank & 3);
+                self.mapping = Mapping {
+                    game: val & 0x40 != 0,
+                    exrom: val & 0x20 != 0,
+                };
+            }
+            // Every bit is the select line of an EPROM, active low
+            Kind::DelaEp7x8 if first => {
+                self.enable(val != 0xFF);
+                if val != 0xFF {
+                    self.select((!val).ilog2() as usize);
+                }
+            }
+            // The base EPROM, and four groups of eight banks
+            Kind::DelaEp256 if first => {
+                self.enable(val & 0x80 == 0);
+                self.select((3 - (val_bank >> 4 & 3)) * 8 + (val_bank & 7) + 1);
+            }
+            Kind::Prophet64 if !first => {
+                self.select(val_bank & 0x1F);
+                self.enable(val & 0x20 == 0);
+            }
+            Kind::Mach5 | Kind::BmpDataTurbo => self.enable(first),
+            Kind::BlackBox3 => self.enable(!first),
+            Kind::EasyCalc if first => self.high_bank = addr as usize & 1,
+            Kind::BlackBox8 if !first => {
+                self.select(!addr as usize >> 2 & 3);
+                self.mapping = Mapping {
+                    game: addr & 1 != 0,
+                    exrom: addr & 2 != 0,
+                };
+            }
+            Kind::Drean if !first => {
+                self.select(val_bank & 3);
+                self.enable(val & 0x20 == 0);
+            }
+            Kind::MagicDesk16 if first => {
+                self.select(val_bank & 0x7F);
+                self.enable(val & 0x80 == 0);
             }
             Kind::Rgcd if first && !self.locked => {
                 self.select(val_bank & 7);

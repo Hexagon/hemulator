@@ -13,7 +13,7 @@ use std::path::Path;
 
 /// Mount points for the game itself. Save states belong to the first of them
 /// that is used.
-const GAME_MOUNTS: [&str; 5] = ["cartridge", "program", "disc", "disk", "tape"];
+const GAME_MOUNTS: [&str; 6] = ["cartridge", "program", "disc", "disk", "diska", "tape"];
 
 /// A project that has been opened
 pub struct Opened {
