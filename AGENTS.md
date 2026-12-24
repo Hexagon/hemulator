@@ -24,6 +24,7 @@
 - **[SMS](crates/systems/sms/README.md)**: Sega Master System
 - **[ColecoVision](crates/systems/colecovision/README.md)**: ColecoVision
 - **[SG-1000](crates/systems/sg1000/README.md)**: Sega SG-1000 and SC-3000
+- **[MSX](crates/systems/msx/README.md)**: MSX and MSX2
 - **[Game & Watch](crates/systems/gameandwatch/README.md)**: Game & Watch and similar LCD handhelds (Sharp SM5xx)
 - **[Mega Drive](crates/systems/megadrive/README.md)**: Sega Mega Drive / Genesis
 - **[SNES](crates/systems/snes/README.md)**: Super Nintendo Entertainment System
@@ -274,6 +275,7 @@ For system-specific implementation details, see each system's README:
 - **[SMS](crates/systems/sms/README.md)** - Z80 CPU, VDP, PSG
 - **[ColecoVision](crates/systems/colecovision/README.md)** - Z80 CPU, TMS9918A VDP, PSG
 - **[SG-1000](crates/systems/sg1000/README.md)** - Z80 CPU, TMS9918A VDP, PSG, 8255 PPI, cassette
+- **[MSX](crates/systems/msx/README.md)** - Z80 CPU, TMS9918A or V9938 VDP, AY-3-8910, SCC, cartridge mappers
 - **[Game & Watch](crates/systems/gameandwatch/README.md)** - SM5xx CPUs, LCD, MAME ROM sets and .gw files
 - **[Mega Drive](crates/systems/megadrive/README.md)** - M68000 CPU, VDP, YM2612, SN76489
 - **[SNES](crates/systems/snes/README.md)** - PPU modes, memory map

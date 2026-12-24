@@ -144,6 +144,7 @@ cargo test -p emu_n64       # N64
 cargo test -p emu_atari2600 # Atari 2600
 cargo test -p emu_colecovision
 cargo test -p emu_sg1000
+cargo test -p emu_msx
 cargo test -p emu_ps1
 ```
 
