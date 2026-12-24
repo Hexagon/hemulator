@@ -73,10 +73,10 @@ impl Debugger for Chip8System {
         }
 
         // CHIP-8 doesn't have traditional CPU flags, but we can show some useful info
-        state.add_flag("HighRes", self.high_res);
-        state.add_flag("WaitKey", self.waiting_for_key.is_some());
-        state.add_flag("ProgLoaded", self.program_loaded);
-        state.add_flag("DispUpdate", self.display_updated);
+        state.add_flag("HighRes", self.is_high_res());
+        state.add_flag("WaitKey", self.key_wait.is_some());
+        state.add_flag("ProgLoaded", self.is_loaded());
+        state.add_flag("Halted", self.halted);
 
         state
     }

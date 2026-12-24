@@ -20,7 +20,7 @@ If a game does not run as it should, please [report it](https://github.com/Hexag
 | **Atari 2600** | ✅ Fully Working | Cycle-accurate CPU, TIA and RIOT, nearly all cartridge types incl. Pitfall II, Supercharger and ARM-based homebrew (DPC+, CDF), joysticks, paddles, keypads, driving controller, light gun, trackball, NTSC/PAL, save states | A few rare boards and controllers | Playing Atari 2600 games |
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47), all common cartridge types, analog sticks, keypads, 4 players, save states; no BIOS needed | Trackball | Playing Atari 5200 games |
 | **Atari 7800** | 🚧 In Development | 6502C, MARIA with all graphics modes, TIA and POKEY sound, common cartridge types, two-button joysticks, NTSC and PAL, save states; no BIOS needed | Not yet checked with games; High Score Cart, light gun and other controllers, boards of recent homebrew | Trying Atari 7800 games |
-| **CHIP-8** | ✅ Fully Working | Complete CHIP-8/Super-CHIP/XO-CHIP | - | Playing CHIP-8 programs |
+| **CHIP-8** | ✅ Fully Working | CHIP-8, CHIP-48, SUPER-CHIP, XO-CHIP | - | Playing CHIP-8 programs |
 | **Game Boy** | ✅ Fully Working | Cycle-accurate CPU, PPU and APU (Mooneye and blargg tests for this model pass); MBC1/2/3/5/7, MMM01, HuC1, HuC3, camera cartridge; saves and clock on disk, save states | Link cable, MBC6, TAMA5, Super Game Boy | Playing GB games |
 | **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA, colour palettes for games of both kinds, saves and clock on disk, save states | Link cable, infrared port | Playing GBC games |
 | **GBA** | ✅ Functional | ARM7TDMI CPU, PPU (all 6 modes), sound, DMA, timers, sprites, blending, save states | Link cable | Most games playable |
@@ -123,24 +123,17 @@ The emulator supports the following NES mappers:
 ### CHIP-8
 
 **Status**: ✅ Fully Working  
-**Coverage**: Complete CHIP-8, CHIP-8 Hires, Super-CHIP, XO-CHIP, and Mega-CHIP specifications (all opcodes and features implemented)
+**Coverage**: CHIP-8 of the COSMAC VIP (also with two pages, 64x64), CHIP-48, SUPER-CHIP and XO-CHIP
 
-**Program Format**: .ch8 or .c8 files - automatically detected by file size (< 3.5KB for CHIP-8/Super-CHIP, < 64KB for XO-CHIP)
+**Program Format**: .ch8 or .c8 files, up to 65,024 bytes
 
 **Features**:
-- **CHIP-8 Core**: All 35 original opcodes, 64x32 monochrome display, 4KB memory
-- **CHIP-8 Hires**: VIP 2-page mode with 64x64 resolution for Cosmac VIP/Telmac 1800 ROMs
-- **Super-CHIP Extensions**: 128x64 high-resolution mode, 4-direction scrolling, 16x16 sprites, large font, flag registers
-- **XO-CHIP Extensions**: 4-color display with dual bit planes, 64KB extended memory, audio patterns, plane selection
-- **Mega-CHIP Extensions**: Ultra-high 256x192 resolution, advanced graphics capabilities
-- Built-in hexadecimal fonts (5x8 standard, 10x16 large)
-- 16-key hexadecimal keypad
-- Sound and delay timers (60Hz)
-- 16-level stack for subroutines
-- Save states of the whole machine, display included (State → Save State menu)
-- Runs at ~700 instructions per second (original CHIP-8 speed)
+- The right interpreter for each program. The members of the CHIP-8 family treat some instructions differently, and programs depend on it. Known programs are looked up in the [CHIP-8 database](https://github.com/chip-8/chip-8-database), which also gives their speed; for others, the instructions they use decide
+- SUPER-CHIP: 128x64 pixels, scrolling, 16x16 sprites, large digits
+- XO-CHIP: four colors, 64 KB of memory, sampled sound with variable pitch
+- Save states (**State** menu)
 
-**Keyboard Layout**: The 16-key CHIP-8 hex keypad is mapped to QWERTY:
+**Keyboard Layout**: The 16 keys of the hexadecimal keypad are at the left of the keyboard:
 ```
 CHIP-8 Keypad:     Keyboard Mapping:
 1 2 3 C            1 2 3 4
@@ -149,63 +142,10 @@ CHIP-8 Keypad:     Keyboard Mapping:
 A 0 B F            Z X C V
 ```
 
-**Mode Selection**:
-- Programs automatically run in CHIP-8 mode by default
-- CHIP-8 Hires mode is automatically detected when opcode 0x1260 is at PC=0x200
-- Super-CHIP and XO-CHIP programs can switch modes using specific opcodes
-- Mega-CHIP mode auto-activates when 00FF opcode is used from basic CHIP-8
-- Manual mode selection available via API (for developers)
-- Current mode displayed in debug panel for easy verification
-
-**CHIP-8 Hires Features** (fully implemented):
-- 64x64 pixel high-resolution mode for original VIP hardware
-- Automatic mode detection via opcode 0x1260 at program start
-- Special clear screen opcode 0x0230 for 64x64 display
-- Compatible with ROMs designed for Cosmac VIP and Telmac 1800
-
-**Super-CHIP Features** (fully implemented):
-- High-resolution 128x64 display (switchable with 00FE/00FF)
-- Scrolling: down (00CN), up (00DN), right (00FB), left (00FC)
-- Large 16x16 font sprites for digits 0-9 (FX30)
-- 16x16 sprite drawing in high-res mode (DXY0)
-- RPL flag register save/load (FX75/FX85)
-
-**XO-CHIP Features** (fully implemented):
-- 4-color display using dual bit planes (black, green, red, yellow)
-- Extended 64KB memory addressing
-- Plane selection for multi-color graphics (FN01)
-- Audio pattern buffer (F002) and pitch control (FX3A)
-- Extended I register loading (F000 NNNN)
-- Range save/load opcodes (5XY2/5XY3)
-
-**Mega-CHIP Features** (fully implemented):
-- Ultra-high resolution 256x192 display mode
-- Automatic mode upgrade when 00FF opcode used from basic CHIP-8
-- Full backward compatibility with all standard CHIP-8 opcodes
-- Larger display buffer for advanced graphics and homebrew games
-- Save state support with mode preservation
-
 **Known Limitations**:
-- **Audio**: Audio pattern buffer and pitch are tracked but no actual tone generation
-- **Random Number**: Uses simple pseudo-random generator (not cryptographically secure)
-- **Timing**: Fixed instruction count per frame (not cycle-accurate)
-
-**Technical Details**:
-- 16 8-bit general-purpose registers (V0-VF, where VF is used as flag)
-- Programs loaded at address 0x200
-- XOR-based sprite drawing with collision detection
-- Deterministic behavior for save states and replay
-- Variable memory: 4KB (CHIP-8/Super-CHIP) or 64KB (XO-CHIP)
-- Variable resolution: 64x32 (low-res), 64x64 (hires), 128x64 (high-res), or 256x192 (mega)
-- Debug panel shows current mode and active resolution for easy verification
-
-**Recommended Programs**:
-- Classic CHIP-8 games (Pong, Tetris, Space Invaders, Breakout)
-- VIP 2-page hires ROMs for original Cosmac VIP/Telmac 1800 hardware
-- Super-CHIP games with enhanced graphics
-- XO-CHIP programs with color and audio
-- Mega-CHIP homebrew with advanced graphics
-- Homebrew programs and test ROMs
+- Programs for the Mega-CHIP are not supported
+- Machine code of the COSMAC VIP inside a program (instruction 0NNN) is not run
+- The interpreter runs a number of instructions per frame, whatever each of them would take on the original machine
 
 For more technical information, see [crates/systems/chip8/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/chip8/README.md).
 
