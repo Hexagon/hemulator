@@ -141,7 +141,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## MSX / MSX2
 
 ### High
-- [ ] **Disk**: there is no floppy controller (WD2793) or disk ROM slot. Share the floppy formats of the PC through `emu_core`. — `crates/systems/msx/src/bus.rs`
 - [ ] **MSX-MUSIC**: the YM2413 (FM-PAC) is not emulated. — `crates/core/src/apu`
 
 ### Medium
@@ -149,6 +148,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 
 ### Low
 - [ ] **Clock RAM**: the 26 half bytes that BASIC keeps its settings in are not saved to disk. — `crates/systems/msx/src/bus.rs`
+- [ ] **Disk images with whole tracks**: DMK files, for copy-protected disks. `FloppyDrive` works with raw tracks but stores sectors only. — `crates/core/src/floppy/drive.rs`
 - [ ] **Mouse and printer**: not connected. — `crates/systems/msx/src/bus.rs`
 
 ## Mega Drive / Genesis

@@ -12,17 +12,19 @@
 //! | I/O | 8255 PPI | the same, and an RP5C01 clock |
 //!
 //! The chips are components of [`emu_core`]. What is here is how they are
-//! connected ([`bus`]), and the cartridges ([`cartridge`]).
+//! connected ([`bus`]), the cartridges ([`cartridge`]) and the disk interface ([`disk`]).
 
 mod autostart;
 mod bios;
 mod bus;
 mod cartridge;
 mod debugger;
+mod disk;
 mod keyboard;
 mod system;
 mod video;
 
 pub use bios::Region;
 pub use cartridge::Mapper;
+pub use disk::{create_disk, Wiring};
 pub use system::{Model, MsxError, MsxSystem};

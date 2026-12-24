@@ -40,14 +40,14 @@ use thiserror::Error;
 
 pub use bios::BootPriority; // Export boot priority
 pub use bus::VideoAdapterType; // Export video adapter type
-pub use disk::{
-    create_blank_floppy, create_blank_hard_drive, is_floppy_size, FloppyFormat, HardDriveFormat,
-}; // Export disk utilities for GUI
+pub use disk::{create_blank_hard_drive, HardDriveFormat}; // Export disk utilities for GUI
 pub use disk_image::{
-    create_floppy, create_hard_disk, translated_geometry, DiskFilesystem, DiskImageError,
-    MAX_HARD_DISK_MB, MIN_HARD_DISK_MB,
+    create_hard_disk, translated_geometry, DiskImageError, MAX_HARD_DISK_MB, MIN_HARD_DISK_MB,
 };
 pub use emu_core::cpu_8086::CpuModel as PcCpuModel; // Re-export for external use
+pub use emu_core::floppy::{
+    create_blank_floppy, create_floppy, is_floppy_size, DiskFilesystem, FloppyFormat,
+};
 pub use keyboard::*; // Export keyboard scancodes for GUI integration
 
 #[derive(Debug, Error)]
