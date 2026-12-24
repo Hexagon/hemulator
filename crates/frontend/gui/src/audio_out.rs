@@ -58,12 +58,23 @@ const LOW_BAND: f64 = 0.25;
 const HIGH_BAND: f64 = 0.5;
 
 /// Shared state between producer and consumer.
-#[derive(Default)]
 struct Shared {
     /// Interleaved stereo samples not yet taken by the stream.
     samples: VecDeque<i16>,
     /// Stereo frames pushed in total.
     pushed: u64,
+    /// What the output is multiplied with.
+    gain: f32,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            samples: VecDeque::new(),
+            pushed: 0,
+            gain: 1.0,
+        }
+    }
 }
 
 /// Producer side, owned by the emulation loop. Cheap to clone.
@@ -75,6 +86,13 @@ pub struct AudioQueue {
 impl AudioQueue {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Set the volume in percent. The ear hears loudness roughly as a power of
+    /// the amplitude, so half of the scale is a quarter of the amplitude.
+    pub fn set_volume(&self, percent: u8) {
+        let volume = percent.min(100) as f32 / 100.0;
+        self.shared.lock().unwrap().gain = volume * volume;
     }
 
     /// Push interleaved stereo samples.
@@ -139,10 +157,14 @@ pub struct AudioStream {
     fill_frames: u64,
     fill_steps: u64,
     window: Vec<f32>,
+    /// Gain at the end of the last step, and what it is on its way to.
+    gain: f32,
+    target_gain: f32,
 }
 
 impl AudioStream {
     fn new(shared: Arc<Mutex<Shared>>) -> Self {
+        let gain = shared.lock().unwrap().gain;
         // Periodic Hann: two windows overlapping by half sum to exactly 1.
         let window = (0..WINDOW)
             .map(|i| {
@@ -166,6 +188,8 @@ impl AudioStream {
             fill_frames: 0,
             fill_steps: 0,
             window,
+            gain,
+            target_gain: gain,
         }
     }
 
@@ -174,6 +198,7 @@ impl AudioStream {
     fn take_input(&mut self) -> u64 {
         let mut s = self.shared.lock().unwrap();
         let pushed = s.pushed;
+        self.target_gain = s.gain;
         let n = s.samples.len() & !1;
         let mut it = s.samples.drain(..n);
         while let (Some(l), Some(r)) = (it.next(), it.next()) {
@@ -185,6 +210,21 @@ impl AudioStream {
         let new = pushed - self.last_pushed.unwrap_or(pushed);
         self.last_pushed = Some(pushed);
         new
+    }
+
+    /// Multiply the output of a step with the gain. A new gain is reached
+    /// gradually, because a jump would be heard as a click.
+    fn apply_gain(&mut self) {
+        if self.gain == 1.0 && self.target_gain == 1.0 {
+            return;
+        }
+        let frames = self.out.len() / 2;
+        let change = (self.target_gain - self.gain) / frames.max(1) as f32;
+        for (i, frame) in self.out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let gain = self.gain + change * (i + 1) as f32;
+            frame.iter_mut().for_each(|sample| *sample *= gain);
+        }
+        self.gain = self.target_gain;
     }
 
     fn end(&self) -> u64 {
@@ -367,6 +407,7 @@ impl Iterator for AudioStream {
     fn next(&mut self) -> Option<f32> {
         if self.out_pos >= self.out.len() {
             self.step();
+            self.apply_gain();
             self.out_pos = 0;
         }
         let s = self.out[self.out_pos];
@@ -407,6 +448,31 @@ mod tests {
                 [s, s / 2]
             })
             .collect()
+    }
+
+    #[test]
+    fn volume_changes_without_a_click() {
+        let q = AudioQueue::new();
+        let mut stream = q.stream();
+        let mut play = |frames: usize| {
+            (0..frames)
+                .map(|_| {
+                    q.push(&[16384; 2 * FRAME]);
+                    let out: Vec<f32> = stream.by_ref().take(2 * FRAME).collect();
+                    out
+                })
+                .collect::<Vec<_>>()
+                .concat()
+        };
+        assert_eq!(play(60).last(), Some(&0.5));
+        q.set_volume(50);
+        let out = play(10);
+        assert!(out.windows(3).all(|s| (s[2] - s[0]).abs() < 0.002));
+        assert_eq!(out.last(), Some(&0.125));
+        q.set_volume(0);
+        assert_eq!(play(10).last(), Some(&0.0));
+        q.set_volume(100);
+        assert_eq!(play(10).last(), Some(&0.5));
     }
 
     /// Run `seconds` of real time, pushing `per_frame` input frames per

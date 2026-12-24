@@ -16,6 +16,7 @@ pub enum Command {
     Reset,
     /// Pause, or resume if paused
     PauseResume,
+    Mute,
     SaveState(u8),
     LoadState(u8),
     Help,
@@ -54,12 +55,13 @@ const fn ctrl_shift(key: Key, command: Command) -> Shortcut {
     }
 }
 
-const SHORTCUTS: [Shortcut; 18] = [
+const SHORTCUTS: [Shortcut; 19] = [
     ctrl(Key::O, Command::OpenGame),
     ctrl_shift(Key::O, Command::OpenProject),
     ctrl(Key::S, Command::SaveProject),
     ctrl(Key::R, Command::Reset),
     ctrl(Key::P, Command::PauseResume),
+    ctrl(Key::M, Command::Mute),
     ctrl(Key::Key1, Command::SaveState(1)),
     ctrl(Key::Key2, Command::SaveState(2)),
     ctrl(Key::Key3, Command::SaveState(3)),
@@ -129,6 +131,22 @@ pub fn pressed(
         .map(|s| (s.key, s.command))
 }
 
+/// The system runs faster as long as this key is held
+pub const FAST_FORWARD: Key = Key::Tab;
+
+/// Whether [`FAST_FORWARD`] counts with the other keys that are held. On systems
+/// with a keyboard it needs the host key, like the shortcuts.
+pub fn fast_forward(
+    is_down: impl Fn(Key) -> bool,
+    host: Option<Key>,
+    guest_has_keyboard: bool,
+) -> bool {
+    Held::read(is_down, host).matches(
+        &plain(FAST_FORWARD, Command::PauseResume),
+        guest_has_keyboard,
+    )
+}
+
 /// Text for a menu, such as "Ctrl+Shift+O". `host` is the name of the host key if it
 /// has to be held. Empty if the command cannot be reached from the keyboard.
 pub fn label(command: Command, host: Option<&str>) -> String {
@@ -173,6 +191,18 @@ mod tests {
                 .iter()
                 .all(|o| (o.shift, o.key) != (s.shift, s.key)));
         }
+    }
+
+    #[test]
+    fn fast_forward_leaves_other_uses_of_tab_alone() {
+        let host = Some(Key::RightCtrl);
+        let fast = |held: &[Key], guest_has_keyboard| {
+            fast_forward(|key| held.contains(&key), host, guest_has_keyboard)
+        };
+        assert!(fast(&[Key::Tab], false));
+        assert!(!fast(&[Key::Tab, Key::LeftAlt], false));
+        assert!(!fast(&[Key::Tab], true));
+        assert!(fast(&[Key::Tab, Key::RightCtrl], true));
     }
 
     #[test]

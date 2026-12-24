@@ -1,6 +1,7 @@
 use crate::display_filter::DisplayFilter;
 use crate::input::{builtin_system_bindings, default_pad_bindings, PlayerBindings, VirtualButton};
 use crate::storage;
+use crate::window_backend::{key_to_string, Key};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -269,6 +270,15 @@ impl InputConfig {
         }
     }
 
+    /// Whether a player has bound `key` in `system`
+    pub fn uses_key(&self, system: Option<&str>, key: Key) -> bool {
+        let key = key_to_string(key);
+        (0..4).any(|player| {
+            let bindings = self.resolve(system, player);
+            bindings.keys.values().flatten().any(|bound| *bound == key)
+        })
+    }
+
     /// Effective bindings of `player` (0-3) for `system`. Layers, later wins
     /// per virtual button and device kind:
     /// 1. keyboard mapping (`player1`..`player4`) + default gamepad layout
@@ -326,6 +336,10 @@ pub struct Settings {
     pub display_filter: DisplayFilter,
     #[serde(default = "default_emulation_speed", skip_serializing)] // Runtime only, not saved
     pub emulation_speed: f64, // Speed multiplier: 0.0 (pause), 0.25, 0.5, 1.0, 2.0, 10.0
+    #[serde(default = "default_volume")]
+    pub volume: u8, // Percent
+    #[serde(default)]
+    pub muted: bool,
     #[serde(default)]
     pub scaling_mode: ScalingMode, // How to scale emulator display
     #[serde(default)]
@@ -352,6 +366,10 @@ fn default_window_height() -> usize {
     480 // 240 * 2 (default 2x scale)
 }
 
+fn default_volume() -> u8 {
+    100
+}
+
 fn default_emulation_speed() -> f64 {
     1.0 // Normal speed
 }
@@ -365,6 +383,8 @@ impl Default for Settings {
             recent_files: Vec::new(),
             display_filter: DisplayFilter::default(),
             emulation_speed: 1.0,
+            volume: default_volume(),
+            muted: false,
             scaling_mode: ScalingMode::default(),
             square_pixels: false,
             fullscreen: false,
