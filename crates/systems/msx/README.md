@@ -18,9 +18,10 @@ standard asks for, with the most common sizes of memory.
 | Joysticks | Two with two triggers |
 | Cartridges | Two slots, 19 mappers, battery RAM on disk, Sound Cartridge |
 | Cassette | Loads and saves WAV and CAS files (`emu_core::cassette`), starts the first program of a CAS file by itself |
+| Disk (`emu_core::wd2793`, `emu_core::floppy`) | Two drives for sector images, all commands of the controller, National and Philips wiring |
 | BIOS | [C-BIOS and zerobas](assets/README.md) built in, or a real one |
 | Save states | Complete |
-| Disk, MSX-MUSIC (YM2413), mouse, printer | Not implemented |
+| MSX-MUSIC (YM2413), mouse, printer | Not implemented |
 
 ### Known limitations
 
@@ -28,6 +29,9 @@ standard asks for, with the most common sizes of memory.
 - The MSX2 needs the BIOS of a real machine for BASIC. The BASIC that is built into the MSX,
   zerobas, is young: some programs need a real one
 - The tape is not heard
+- Disk images hold sectors only, so copy protection with unusual tracks does not work
+- Disk interfaces with the TC8566AF, such as those of the MSX2+, and hard disks are not emulated
+- The Philips wiring has only been tried with a test, as the free disk ROMs use the other one
 - The V9938 draws a line at a time, so changes in the middle of a line show from the next one
 - The light pen, mouse and digitizer inputs of the V9938 are not connected
 
@@ -53,8 +57,9 @@ $B4-$B5  MSX2: clock
 $FC-$FF  MSX2: bank of the RAM in each page
 ```
 
-The secondary slot register of slot 3 is at $FFFF on the MSX2, and on the MSX with zerobas. Slot 3
-of that one has the RAM in 3-0 and the second ROM of zerobas in 3-2.
+The secondary slot register of slot 3 is at $FFFF on the MSX2, and on the MSX with zerobas or disk
+drives. Slot 3 of that one has the RAM in 3-0 and the second ROM of zerobas in 3-2. The disk
+interface is in 3-1 of both.
 
 ## Cartridges
 
@@ -83,10 +88,20 @@ CAS files hold the bytes and not the signal. They are played at 2400 baud, and r
 are decoded. When the first file on the tape is one that BASIC can load, `src/autostart.rs` types
 `CLOAD` and `RUN`, `BLOAD"CAS:",R` or `RUN"CAS:"`.
 
+## Disks
+
+The drives are connected when the first disk is inserted, since they take memory from BASIC. The
+disk ROM is that of the BIOS in use; the user can mount another one. `src/disk.rs` lists where the
+registers are in the two wirings, and finds which one a ROM uses from the addresses in it.
+
+The WD2793 is emulated byte by byte. `emu_core::floppy::track` makes the track with its marks,
+addresses and checksums from the sectors of the image, and finds the sectors again after a program
+has written or formatted it.
+
 ## Testing
 
 `cargo test -p emu_msx` runs the unit tests, the test ROM in `test_roms/msx` on both machines, and saves
-a BASIC program on a tape to load it in another machine.
+a BASIC program on a tape and a disk to load it in another machine.
 
 Checked by hand against openMSX 19.1 with the same C-BIOS in both (0.29a, the cartridges also with
 0.36):
@@ -96,7 +111,7 @@ Checked by hand against openMSX 19.1 with the same C-BIOS in both (0.29a, the ca
   openMSX published after 19.1 differ, this emulator follows those
 - 105 homebrew ROMs with all common mappers: the same picture, but for random numbers and
   animation phase
-- Tapes: a CAS file saved here loads there
+- Tapes and disks: what is saved here loads there
 - Sound of the PSG and SCC: the same notes, levels and spectrum
 
 Known differences: the phase of the even/odd field flag, S#8 and S#9 after commands other than
@@ -111,4 +126,5 @@ SRCH, and the low bits of S#0 while no fifth sprite is found.
 - *MSX2 Technical Handbook*, ASCII 1987
 - [TMS9918A data manual](http://www.vdp-tester.com/TMS9918A_and_TMS9928A_Data_Manual.pdf)
 - [C-BIOS](https://cbios.github.io/) and [zerobas](https://github.com/andete/zerobas)
+- Western Digital *WD279X-02 Floppy Disk Formatter/Controller Family* data sheet
 - *MSX Technical Data Book*, ASCII 1984: the signal on the tape

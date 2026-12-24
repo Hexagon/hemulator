@@ -276,7 +276,7 @@ pub fn detect_rom_type_with_extension(
             }
             "sg" => return Ok(SystemType::SG1000),
             "sc" => return Ok(SystemType::SC3000),
-            "mx1" | "cas" => return Ok(SystemType::MSX),
+            "mx1" | "cas" | "dsk" | "di1" => return Ok(SystemType::MSX),
             "mx2" => return Ok(SystemType::MSX2),
             // An MSX2 runs the cartridges of both
             "rom" | "bin" if is_msx_rom(data) => {
@@ -570,12 +570,12 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
     // Check if it might be a raw binary
     if data.len().is_multiple_of(1024) {
         return Err(UnsupportedRomError {
-            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas), PS1 (.exe/.psexe/.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
+            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
         });
     }
 
     Err(UnsupportedRomError {
-        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas), PS1 (.exe/.psexe/.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
+        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
             .to_string(),
     })
 }

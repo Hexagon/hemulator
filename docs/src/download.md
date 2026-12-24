@@ -1,24 +1,26 @@
 ---
 title: "Download & Install"
 seo_title: "Download Hemulator for Windows, Linux and Raspberry Pi"
-description: "Download Hemulator for Windows (64/32-bit), Linux (x86-64, i686) and ARM64 such as Raspberry Pi 5. Free and open source, no installer needed."
+description: "Download Hemulator for Windows (64/32-bit), Linux (x86-64, i686) and ARM64 such as Raspberry Pi 5. Free and open source."
 nav_order: 2
 ---
 
 # Download Hemulator
 
-Hemulator is free and open source. There is no installer: unpack the file and start it.
+Hemulator is free and open source.
 
-**[📦 Go to the downloads on GitHub](https://github.com/Hexagon/hemulator/releases)**
+**[📦 Download for Windows (64-bit installer)](https://github.com/Hexagon/hemulator/releases/latest/download/hemu-windows-x86_64.msi)**
 
-Take the **topmost** version in the list. New versions are marked "Pre-release" while Hemulator is under development, and GitHub's "Latest" label can point to a much older one.
+For 32-bit Windows, Linux or a portable copy, choose a file below from the [latest release](https://github.com/Hexagon/hemulator/releases/latest). Newer test versions, marked "Pre-release", are in the [list of all versions](https://github.com/Hexagon/hemulator/releases).
 
 ## Which File?
 
 | Your computer | File |
 |---------------|------|
-| Windows, 64-bit | `hemu-{version}-windows-x86_64.zip` |
-| Windows, 32-bit | `hemu-{version}-windows-i686.zip` |
+| **Windows, 64-bit** | [`hemu-windows-x86_64.msi`](https://github.com/Hexagon/hemulator/releases/latest/download/hemu-windows-x86_64.msi) |
+| Windows, 32-bit | [`hemu-windows-i686.msi`](https://github.com/Hexagon/hemulator/releases/latest/download/hemu-windows-i686.msi) |
+| Windows, portable (64-bit) | `hemu-{version}-windows-x86_64.zip` |
+| Windows, portable (32-bit) | `hemu-{version}-windows-i686.zip` |
 | Debian, Ubuntu, Mint (64-bit) | `hemu_{version}_amd64.deb` |
 | Debian (32-bit) | `hemu_{version}_i386.deb` |
 | Other Linux, 64-bit | `hemu-{version}-linux-x86_64.tar.gz` |
@@ -30,8 +32,12 @@ There is no ready-made version for macOS. You can [build it from source](#build-
 
 ### Windows
 
-1. Unpack the zip file. Keep `SDL2.dll` in the same folder as `hemu.exe`.
-2. Start `hemu.exe`.
+1. Open the `.msi` file and follow the installer. It needs no administrator rights. The file is not signed, so Windows may warn about it: choose **More info** and **Run anyway**.
+2. Start Hemulator from the Start menu.
+
+**To upgrade**, install a newer `.msi`. It replaces the old version and keeps your settings and saved games, and so does uninstalling: they are in a [folder of their own](user/configuration.md#settings-file-config-json).
+
+**The portable version** is a zip file to unpack where you like. Start `hemu.exe`, and keep `SDL2.dll` in the same folder. Settings and saved games stay in that folder too.
 
 ### Linux
 

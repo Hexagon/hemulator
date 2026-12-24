@@ -5,14 +5,15 @@ They are used when no other BIOS is mounted. The files are unchanged.
 
 ## C-BIOS 0.36
 
-<https://cbios.github.io/>, as it comes with openMSX. It runs cartridges, and has no
-BASIC.
+<https://cbios.github.io/>, as it comes with openMSX. It runs cartridges and
+disks, and has no BASIC.
 
 | File | Contents |
 |------|----------|
 | `cbios_main_msx1.rom`, `_eu`, `_jp` | BIOS of the MSX: international, European and Japanese |
 | `cbios_main_msx2.rom`, `_eu`, `_jp` | BIOS of the MSX2 |
 | `cbios_sub_msx2.rom` | Second part of the BIOS of the MSX2 |
+| `cbios_disk.rom` | Disk routines, made by zerobas |
 | `cbios_logo_msx1.rom`, `cbios_logo_msx2.rom` | Start screen |
 
 > Copyright (c) 2002-2005 BouKiCHi.  All rights reserved.  
@@ -54,6 +55,7 @@ BASIC for the MSX, on top of C-BIOS. Its prompt is `ZB` where a real MSX says `O
 |------|----------|
 | `zerobas_main.rom` | `zerobas-main-eu.rom`: C-BIOS and BASIC. `src/bios.rs` changes the byte with the region |
 | `zerobas_sub.rom` | `sub.rom`: more of BASIC |
+| `zerobas_disk.rom` | `disk.rom`: Disk BASIC |
 
 The main ROM contains C-BIOS, under the license above. For the rest:
 

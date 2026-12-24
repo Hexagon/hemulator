@@ -4,6 +4,7 @@ use crate::autostart::Autostart;
 use crate::bios::{BuiltIn, MAIN_SIZE, SUB_SIZE};
 use crate::bus::{buttons, Bus, CPU_HZ};
 use crate::cartridge::{Cartridge, Mapper};
+use crate::disk::{self, Wiring};
 use crate::Region;
 use emu_core::apu::TimingMode;
 use emu_core::cassette::{Cassette, CassetteError};
@@ -23,6 +24,8 @@ use thiserror::Error;
 const SAVE_RAM: &str = "SaveRam";
 const CARTRIDGES: [&str; 2] = ["Cartridge", "Cartridge2"];
 const TAPE: &str = "Tape";
+const DISKS: [&str; 2] = ["DiskA", "DiskB"];
+const DISK_ROM: &str = "DiskROM";
 const BIOS: &str = "BIOS";
 const SUB_ROM: &str = "SubROM";
 
@@ -39,6 +42,8 @@ pub enum MsxError {
     BiosSize { name: &'static str, size: usize },
     #[error("Invalid tape: {0}")]
     InvalidTape(#[from] CassetteError),
+    #[error("The file is empty or too large for a disk with 720 KB")]
+    DiskSize,
     #[error("No cartridge with a battery is inserted")]
     NoSaveRam,
 }
@@ -81,6 +86,29 @@ impl OptionValue for SecondSlot {
     }
 }
 
+/// Disk drives that are connected
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drives {
+    None,
+    One,
+    Two,
+}
+
+impl OptionValue for Drives {
+    fn choices() -> Vec<Self> {
+        vec![Self::None, Self::One, Self::Two]
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::None => "None",
+            Self::One => "One",
+            Self::Two => "Two",
+        }
+        .into()
+    }
+}
+
 /// MSX or MSX2 computer
 pub struct MsxSystem {
     pub(crate) cpu: CpuZ80<Bus>,
@@ -91,6 +119,9 @@ pub struct MsxSystem {
     second_slot: SecondSlot,
     /// Built-in ROM that the user has chosen
     built_in: Option<BuiltIn>,
+    drives: Option<Drives>,
+    /// Drives that there has been a disk for since the machine was made
+    used_drives: Drives,
     autostart: Autostart,
 
     pub instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
@@ -121,6 +152,8 @@ impl MsxSystem {
             mappers: [None; 2],
             second_slot: SecondSlot::Empty,
             built_in: None,
+            drives: None,
+            used_drives: Drives::None,
             autostart: Autostart::default(),
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
@@ -232,6 +265,41 @@ impl MsxSystem {
         let (model, region) = (self.model, self.region);
         let built_in = self.active_built_in();
         self.bus().bios.select(model, region, built_in);
+        let bios = match self.bus().bios.has_zerobas() {
+            true => BuiltIn::Zerobas,
+            false => BuiltIn::CBios,
+        };
+        self.bus().disk.select_rom(bios);
+    }
+
+    /// Drives are there once they are needed, as they take memory from BASIC
+    fn default_drives(&self) -> Drives {
+        match self.used_drives {
+            Drives::None if self.cpu.memory.disk.has_custom_rom() => Drives::One,
+            used => used,
+        }
+    }
+
+    fn active_drives(&self) -> Drives {
+        self.drives.unwrap_or_else(|| self.default_drives())
+    }
+
+    /// Insert a disk. The machine starts from the first one, but later ones do not
+    /// disturb the running program.
+    fn insert_disk(&mut self, drive: usize, data: &[u8]) -> Result<(), MsxError> {
+        let (image, geometry) = disk::load_image(data).ok_or(MsxError::DiskSize)?;
+        let floppy = &mut self.bus().disk.drives[drive];
+        let result = floppy.insert(image, geometry);
+        result.map_err(|_| MsxError::DiskSize)?;
+        let before = self.active_drives();
+        self.used_drives = match (drive, self.used_drives) {
+            (1, _) | (_, Drives::Two) => Drives::Two,
+            _ => Drives::One,
+        };
+        if self.active_drives() != before {
+            self.reset();
+        }
+        Ok(())
     }
 
     /// BASIC starts unless there is a cartridge
@@ -252,7 +320,9 @@ impl MsxSystem {
         let file = self.bus().deck.tape().and_then(Cassette::first_file);
         let has_cartridge = self.has_file(0) || self.has_file(1);
         self.autostart = match file {
-            Some(file) if !has_cartridge => Autostart::tape(file),
+            Some(file) if !has_cartridge && !self.cpu.memory.disk.is_connected() => {
+                Autostart::tape(file)
+            }
             _ => Autostart::default(),
         };
     }
@@ -290,6 +360,7 @@ impl System for MsxSystem {
 
     fn reset(&mut self) {
         self.select_bios();
+        self.bus().disk.drive_count = self.active_drives() as u8;
         self.cpu.reset();
         self.cpu.memory.reset();
         self.prepare_autostart();
@@ -330,7 +401,7 @@ impl System for MsxSystem {
             bios if bios.has_zerobas() => "zerobas",
             _ => "C-BIOS",
         };
-        EmulationInfo::new(vec![
+        let mut components = vec![
             C::processor("CPU", "Zilog Z80A", Interpreter),
             match self.model {
                 Model::Msx => C::lle("Video", "TMS9918A"),
@@ -339,7 +410,11 @@ impl System for MsxSystem {
             C::lle("Audio", audio),
             C::lle("I/O", "8255 PPI, keyboard, joysticks, cassette"),
             C::lle("BIOS", bios),
-        ])
+        ];
+        if self.cpu.memory.disk.is_connected() {
+            components.push(C::lle("Disk", "WD2793"));
+        }
+        EmulationInfo::new(components)
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
@@ -365,6 +440,7 @@ impl System for MsxSystem {
                 self.cpu.memory.advance(cycles);
             }
         }
+        self.cpu.memory.run_disk();
         Ok(self.cpu.memory.video.picture().clone())
     }
 
@@ -388,6 +464,13 @@ impl System for MsxSystem {
         if self.model == Model::Msx {
             let built_in = MachineOption::new("bios", "Built-in BIOS", self.built_in);
             options.push(built_in.automatic_is(self.default_built_in()).restarts());
+        }
+        let drives = MachineOption::new("drives", "Disk drives", self.drives);
+        options.push(drives.automatic_is(self.default_drives()).restarts());
+        let disk = &self.cpu.memory.disk;
+        if disk.has_custom_rom() {
+            let wiring = MachineOption::new("disk", "Disk interface", disk.chosen_wiring);
+            options.push(wiring.automatic_is(disk.detected_wiring()).restarts());
         }
         options
     }
@@ -429,6 +512,20 @@ impl System for MsxSystem {
                     self.reset();
                 }
             }
+            "drives" => {
+                let drives = parse(id, value)?;
+                if drives != self.drives {
+                    self.drives = drives;
+                    self.reset();
+                }
+            }
+            "disk" => {
+                let wiring: Option<Wiring> = parse(id, value)?;
+                if wiring != self.bus().disk.chosen_wiring {
+                    self.bus().disk.chosen_wiring = wiring;
+                    self.reset();
+                }
+            }
             _ => return Err(OptionError::unknown_option(id)),
         }
         Ok(())
@@ -445,6 +542,16 @@ impl System for MsxSystem {
         let mut mounts = vec![
             mount(CARTRIDGES[0], "Cartridge", &cartridge),
             mount(CARTRIDGES[1], "Second cartridge", &cartridge),
+            mount(
+                DISKS[0],
+                "Disk in drive A",
+                &["dsk", "di1", "di2", "360", "720"],
+            ),
+            mount(
+                DISKS[1],
+                "Disk in drive B",
+                &["dsk", "di1", "di2", "360", "720"],
+            ),
             mount(TAPE, "Cassette tape", &["cas", "wav"]),
             mount(SAVE_RAM, "Save RAM", &["sav", "srm"]),
             mount(BIOS, "BIOS and BASIC", &["rom", "bin"]),
@@ -452,6 +559,7 @@ impl System for MsxSystem {
         if self.model == Model::Msx2 {
             mounts.push(mount(SUB_ROM, "Sub ROM", &["rom", "bin"]));
         }
+        mounts.push(mount(DISK_ROM, "Disk ROM", &["rom", "bin"]));
         mounts
     }
 
@@ -462,6 +570,9 @@ impl System for MsxSystem {
             }
             self.insert(slot, data.to_vec());
             return Ok(());
+        }
+        if let Some(drive) = DISKS.iter().position(|id| *id == mount_point_id) {
+            return self.insert_disk(drive, data);
         }
         let check = |name, size| {
             let error = MsxError::BiosSize { name, size };
@@ -491,6 +602,11 @@ impl System for MsxSystem {
                 self.bus().bios.set_sub(Some(data.to_vec()));
                 self.reset();
             }
+            DISK_ROM => {
+                check("disk ROM", disk::ROM_SIZE)?;
+                self.bus().disk.set_rom(Some(data.to_vec()));
+                self.reset();
+            }
             _ => return Err(MsxError::InvalidMountPoint),
         }
         Ok(())
@@ -501,6 +617,10 @@ impl System for MsxSystem {
             self.remove(slot);
             return Ok(());
         }
+        if let Some(drive) = DISKS.iter().position(|id| *id == mount_point_id) {
+            self.bus().disk.drives[drive].eject();
+            return Ok(());
+        }
         match mount_point_id {
             SAVE_RAM => {
                 if let Some(cartridge) = self.battery_mut() {
@@ -508,6 +628,10 @@ impl System for MsxSystem {
                 }
             }
             TAPE => self.bus().deck.eject(),
+            DISK_ROM => {
+                self.bus().disk.set_rom(None);
+                self.reset();
+            }
             BIOS => {
                 self.bus().bios.set_main(None);
                 self.reset();
@@ -525,9 +649,13 @@ impl System for MsxSystem {
         match mount_point_id {
             SAVE_RAM => self.battery().is_some_and(|c| c.is_save_attached()),
             TAPE => self.cpu.memory.deck.has_tape(),
+            DISK_ROM => self.cpu.memory.disk.has_custom_rom(),
             BIOS => self.cpu.memory.bios.has_custom_main(),
             SUB_ROM => self.cpu.memory.bios.has_custom_sub(),
             id => {
+                if let Some(drive) = DISKS.iter().position(|disk| *disk == id) {
+                    return self.cpu.memory.disk.drives[drive].has_disk();
+                }
                 let slot = CARTRIDGES.iter().position(|cartridge| *cartridge == id);
                 slot.is_some_and(|slot| self.has_file(slot))
             }
@@ -542,7 +670,14 @@ impl System for MsxSystem {
         match mount_point_id {
             SAVE_RAM => self.battery()?.unsaved().map(Cow::Borrowed),
             TAPE => self.cpu.memory.deck.modified().map(Cow::Borrowed),
-            _ => None,
+            id => {
+                let drive = DISKS.iter().position(|disk| *disk == id)?;
+                let drive = &self.cpu.memory.disk.drives[drive];
+                drive
+                    .image()
+                    .filter(|_| drive.is_modified())
+                    .map(Cow::Borrowed)
+            }
         }
     }
 
@@ -554,7 +689,11 @@ impl System for MsxSystem {
                 }
             }
             TAPE => self.bus().deck.mark_saved(),
-            _ => {}
+            id => {
+                if let Some(drive) = DISKS.iter().position(|disk| *disk == id) {
+                    self.bus().disk.drives[drive].mark_saved();
+                }
+            }
         }
     }
 
@@ -568,6 +707,7 @@ impl System for MsxSystem {
             "version": 1,
             "region": self.region.value(),
             "bios": self.active_built_in().value(),
+            "drives": self.active_drives().value(),
             "cpu": self.cpu.save_state(),
             "bus": self.cpu.memory.state(),
         })
@@ -583,15 +723,24 @@ impl System for MsxSystem {
         let region = region.unwrap_or(self.region);
         let built_in = state["bios"].as_str().and_then(BuiltIn::from_value);
         let built_in = built_in.unwrap_or_else(|| self.active_built_in());
-        if (region, built_in) != (self.region, self.active_built_in()) {
-            let before = (self.region, self.built_in, self.save_state());
+        let drives = state["drives"].as_str().and_then(Drives::from_value);
+        let drives = drives.unwrap_or_else(|| self.active_drives());
+        let current = (self.region, self.active_built_in(), self.active_drives());
+        if (region, built_in, drives) != current {
+            let settings = (self.region, self.built_in, self.drives);
+            let before = self.save_state();
             self.region = region;
-            self.built_in = Some(built_in);
+            if built_in != current.1 {
+                self.built_in = Some(built_in);
+            }
+            if drives != current.2 {
+                self.drives = Some(drives);
+            }
             self.reset();
             if let Err(error) = self.cpu.memory.set_state(&state["bus"]) {
-                (self.region, self.built_in) = (before.0, before.1);
+                (self.region, self.built_in, self.drives) = settings;
                 self.reset();
-                self.load_state(&before.2)?;
+                self.load_state(&before)?;
                 return Err(error);
             }
         } else {
@@ -744,6 +893,7 @@ mod tests {
                 '0' => press(system, &[39]),
                 ' ' => press(system, &[44]),
                 '"' => press(system, &[225, 52]),
+                '.' => press(system, &[55]),
                 '\n' => press(system, &[40]),
                 _ => unreachable!(),
             }
@@ -789,6 +939,70 @@ mod tests {
             }
             let text = screen(&other);
             assert!(text.contains("123456789"), "{text}");
+        }
+    }
+
+    /// Save a program on a new disk with Disk BASIC, and load it in another machine
+    #[test]
+    fn basic_program_on_a_disk() {
+        // Skip the question for the date
+        let start = |disk: &[u8]| {
+            let mut msx = system(Model::Msx);
+            msx.mount("DiskA", disk).unwrap();
+            run(&mut msx, 500);
+            type_text(&mut msx, "\n");
+            run(&mut msx, 100);
+            msx
+        };
+        let mut msx = start(&disk::create_disk(1));
+        type_text(&mut msx, "10 PRINT 12345678 9\n");
+        type_text(&mut msx, "SAVE \"TEST.BAS\"\n");
+        run(&mut msx, 400);
+        let disk = msx.modified_media("DiskA").unwrap().into_owned();
+        assert_eq!(disk[7 * 512..][..11], *b"TEST    BAS");
+        msx.mark_media_saved("DiskA");
+        assert!(msx.modified_media("DiskA").is_none());
+
+        let mut other = start(&disk);
+        type_text(&mut other, "RUN \"TEST.BAS\"\n");
+        run(&mut other, 400);
+        let text = screen(&other);
+        assert!(text.contains(" 123456789"), "{text}");
+        assert!(other.modified_media("DiskA").is_none());
+
+        // Another disk in the drive does not start the machine again
+        let now = other.get_total_cycles();
+        other.mount("DiskA", &disk::create_disk(2)).unwrap();
+        assert_eq!(other.get_total_cycles(), now);
+        assert!(other.mount("DiskA", &[0; 1_474_560]).is_err());
+        assert!(other.is_mounted("DiskA"));
+
+        let mut third = start(&disk);
+        check_save_state(&mut other, &mut third, 5, step).unwrap();
+        // One without a drive gets one
+        let mut fourth = system(Model::Msx);
+        fourth.load_state(&other.save_state()).unwrap();
+        assert!(fourth.cpu.memory.disk.is_connected());
+    }
+
+    /// Both generations start the program in the boot sector
+    #[test]
+    fn a_disk_starts() {
+        #[rustfmt::skip]
+        let program = [
+            0xD0,             // RET NC, of the first call
+            0x3E, 0x5A,       // LD A,5Ah
+            0x32, 0x00, 0xC8, // LD (0C800h),A
+            0x18, 0xFE,       // JR $
+        ];
+        let mut image = disk::create_disk(1);
+        image[0x1E..][..program.len()].copy_from_slice(&program);
+        for model in [Model::Msx, Model::Msx2] {
+            let mut system = system(model);
+            system.set_machine_option("bios", "CBios").ok();
+            system.mount("DiskA", &image).unwrap();
+            run(&mut system, 600);
+            assert_eq!(system.cpu.memory.peek(0xC800), 0x5A, "{model:?}");
         }
     }
 
