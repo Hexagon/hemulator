@@ -2092,6 +2092,7 @@ fn create_disk_image(
             "tape.wav".to_string(),
             Ok(emu_core::cassette::Cassette::default().to_wav()),
         ),
+        NewDiskKind::Msx => ("disk.dsk".to_string(), Ok(emu_msx::create_disk(serial))),
         NewDiskKind::Commodore => {
             // The two characters tell disks apart, as with NEW in DOS
             let id = [serial, serial >> 8].map(|n| b'A' + (n & 0xFF) as u8 % 26);
@@ -2102,6 +2103,7 @@ fn create_disk_image(
     let (kind_name, extension) = match request.kind {
         NewDiskKind::Cassette => ("Cassette tape", "wav"),
         NewDiskKind::Commodore => ("Disk image", "d64"),
+        NewDiskKind::Msx => ("Disk image", "dsk"),
         _ => ("Disk image", "img"),
     };
     let image = match image {
@@ -4373,8 +4375,8 @@ fn main() {
                                 "nes", "unf", "gb", "gbc", "gba", "bin", "a26", "a52", "a78",
                                 "car", "rom", "smc", "sfc", "z64", "n64", "v64", "com", "exe",
                                 "sms", "gg", "ch8", "c8", "col", "sg", "sc", "mx1", "mx2", "cas",
-                                "gw", "mgw", "zip", "md", "gen", "smd", "prg", "p00", "t64", "d64",
-                                "g64", "tap", "crt",
+                                "dsk", "gw", "mgw", "zip", "md", "gen", "smd", "prg", "p00", "t64",
+                                "d64", "g64", "tap", "crt",
                             ],
                         )
                         .add_filter("NES ROMs", &["nes", "unf"])
@@ -4394,7 +4396,10 @@ fn main() {
                         .add_filter("Game Gear ROMs", &["gg"])
                         .add_filter("ColecoVision ROMs", &["col", "bin"])
                         .add_filter("SG-1000 ROMs", &["sg", "sc", "bin"])
-                        .add_filter("MSX ROMs and tapes", &["rom", "mx1", "mx2", "cas", "bin"])
+                        .add_filter(
+                            "MSX ROMs, tapes and disks",
+                            &["rom", "mx1", "mx2", "cas", "dsk", "bin"],
+                        )
                         .add_filter("CHIP-8 Programs", &["ch8", "c8"])
                         .add_filter("Game & Watch ROMs", &["zip", "gw", "mgw"])
                         .add_filter("PC Executables", &["com", "exe", "bin"])

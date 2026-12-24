@@ -19,7 +19,8 @@ use emu_core::cga::Cga;
 use emu_core::code_watch::{CodeWatch, PAGE_SIZE};
 use emu_core::cpu_8086::Memory8086;
 use emu_core::dma_8237::{Dma8237, DmaTransfer};
-use emu_core::fdc_82077::{Fdc82077, FdcHost, FloppyGeometry};
+use emu_core::fdc_82077::{Fdc82077, FdcHost};
+use emu_core::floppy::{floppy_geometry, FloppyGeometry};
 use emu_core::kbc_8042::Kbc8042;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::media::MediaChanges;
@@ -1394,7 +1395,7 @@ impl PcBus {
             1 => self.floppy_b.as_ref()?,
             _ => return None,
         };
-        let g = crate::disk::floppy_geometry(img);
+        let g = floppy_geometry(img);
         if c >= g.cylinders || h >= g.heads || s == 0 || s > g.sectors {
             return None;
         }
@@ -1423,7 +1424,7 @@ impl FdcHost for PcBus {
             1 => self.floppy_b.as_ref()?,
             _ => return None,
         };
-        Some(crate::disk::floppy_geometry(img))
+        Some(floppy_geometry(img))
     }
 
     fn read_sector(&mut self, drive: u8, c: u8, h: u8, s: u8, buf: &mut [u8]) -> bool {

@@ -37,6 +37,14 @@ pub enum NewDiskKind {
     Cassette,
     /// Formatted 1541 disk, which has nothing to choose either
     Commodore,
+    /// Formatted MSX disk with 720 KB, also without a choice
+    Msx,
+}
+
+impl NewDiskKind {
+    fn has_choices(self) -> bool {
+        matches!(self, Self::HardDisk { .. } | Self::Floppy(_))
+    }
 }
 
 /// A disk image the user asked for in the "New disk" dialog
@@ -71,6 +79,7 @@ fn creatable_disk(mount_id: &str) -> Option<NewDiskKind> {
         "FloppyA" | "FloppyB" => Some(NewDiskKind::Floppy(FloppyFormat::Floppy1_44M)),
         "Tape" => Some(NewDiskKind::Cassette),
         "Disk" => Some(NewDiskKind::Commodore),
+        "DiskA" | "DiskB" => Some(NewDiskKind::Msx),
         _ => None,
     }
 }
@@ -612,7 +621,7 @@ impl PropertyPane {
                                     kind,
                                     formatted: true,
                                 };
-                                if matches!(kind, NewDiskKind::Cassette | NewDiskKind::Commodore) {
+                                if !kind.has_choices() {
                                     self.pending_action = Some(PropertyAction::CreateDisk(request));
                                 } else {
                                     self.new_disk = Some(NewDiskDialog {
@@ -675,7 +684,7 @@ impl PropertyPane {
                             });
                         ui.checkbox(&mut req.formatted, "Format (FAT12)");
                     }
-                    NewDiskKind::Cassette | NewDiskKind::Commodore => {}
+                    NewDiskKind::Cassette | NewDiskKind::Commodore | NewDiskKind::Msx => {}
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {

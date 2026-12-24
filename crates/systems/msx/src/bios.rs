@@ -55,6 +55,8 @@ impl OptionValue for BuiltIn {
     }
 }
 
+/// Size of a page of the address space
+pub const PAGE: usize = 0x4000;
 /// Size of the main ROM: the BIOS and BASIC
 pub const MAIN_SIZE: usize = 0x8000;
 /// Size of the second ROM of the MSX2

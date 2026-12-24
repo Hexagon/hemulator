@@ -11,8 +11,8 @@
 //! | 2 | Second cartridge | Second cartridge |
 //! | 3 | 64 KB RAM | 3-0 second BIOS, 3-2 512 KB RAM with a mapper |
 //!
-//! With zerobas the slot 3 of the MSX is expanded too: 3-0 RAM, 3-2 the rest of
-//! BASIC.
+//! With disk drives or zerobas the slot 3 of the MSX is expanded too: 3-0 RAM, 3-2 the
+//! rest of BASIC. The disk interface is in 3-1 of both.
 //!
 //! | Port | Device |
 //! |------|--------|
@@ -23,8 +23,9 @@
 //! | B4h-B5h | MSX2: clock |
 //! | FCh-FFh | MSX2: banks of the RAM |
 
-use crate::bios::Bios;
+use crate::bios::{Bios, PAGE};
 use crate::cartridge::{Cartridge, State as CartridgeState};
+use crate::disk::DiskInterface;
 use crate::keyboard::KEYS;
 use crate::video::Video;
 use crate::{Model, Region};
@@ -43,7 +44,6 @@ use serde_json::{json, Value};
 
 /// CPU clock
 pub const CPU_HZ: f64 = 3_579_545.0;
-const PAGE: usize = 0x4000;
 
 /// Lines of a joystick, see [`Bus::joysticks`]
 pub mod buttons {
@@ -79,6 +79,7 @@ pub enum Device {
     MainRom,
     SubRom,
     Cartridge(usize),
+    Disk,
     Ram,
 }
 
@@ -90,6 +91,7 @@ pub struct Bus {
     model: Model,
     pub bios: Bios,
     pub cartridges: [Option<Cartridge>; 2],
+    pub disk: DiskInterface,
     ram: Ram,
     /// Bank of the RAM in each page
     ram_banks: [u8; 4],
@@ -128,6 +130,7 @@ impl Bus {
             model,
             bios: Bios::new(model, region),
             cartridges: [None, None],
+            disk: DiskInterface::default(),
             ram: Ram(vec![0; model.ram_size()]),
             ram_banks: [0; 4],
             subslots: 0,
@@ -160,6 +163,7 @@ impl Bus {
         for cartridge in self.cartridges.iter_mut().flatten() {
             cartridge.reset();
         }
+        self.disk.reset();
         self.video.reset(self.bios.is_50_hz());
         self.ppi = Ppi8255::new();
         self.psg.reset();
@@ -206,17 +210,25 @@ impl Bus {
         self.pages = std::array::from_fn(|page| {
             let slot = slots >> (page * 2) & 3;
             let subslot = subslots >> (page * 2) & 3;
+            let has_disk = self.disk.is_connected() && matches!(page, 1 | 2);
+            let disk = if has_disk {
+                Device::Disk
+            } else {
+                Device::Nothing
+            };
             match (slot, self.model) {
                 (0, _) => Device::MainRom,
                 (1 | 2, _) => Device::Cartridge(slot as usize - 1),
                 (_, Model::Msx) if !self.is_expanded() => Device::Ram,
                 (_, Model::Msx) => match subslot {
                     0 => Device::Ram,
+                    1 => disk,
                     2 => Device::SubRom,
                     _ => Device::Nothing,
                 },
                 (_, Model::Msx2) => match subslot {
                     0 => Device::SubRom,
+                    1 => disk,
                     2 => Device::Ram,
                     _ => Device::Nothing,
                 },
@@ -231,7 +243,7 @@ impl Bus {
 
     /// Slot 3 is four slots
     fn is_expanded(&self) -> bool {
-        self.model == Model::Msx2 || self.bios.has_zerobas()
+        self.model == Model::Msx2 || self.bios.has_zerobas() || self.disk.is_connected()
     }
 
     /// The register at FFFFh is that of the slot in the last page
@@ -263,6 +275,7 @@ impl Bus {
             Device::MainRom => self.read_rom(address),
             Device::SubRom => self.bios.sub.get(address as usize).copied().unwrap_or(0xFF),
             Device::Ram => self.ram.0[self.ram_address(address)],
+            Device::Disk => self.disk.peek(address),
             Device::Cartridge(slot) => match &self.cartridges[slot] {
                 Some(cartridge) => cartridge.peek(address),
                 None => 0xFF,
@@ -338,6 +351,13 @@ impl Bus {
         }
     }
 
+    /// Let the disk drives run until now
+    pub fn run_disk(&mut self) {
+        if self.disk.is_connected() {
+            self.disk.run((self.now as f64 * CYCLE_US * 1000.0) as u64);
+        }
+    }
+
     fn clock(&mut self) -> Option<&mut Rp5c01> {
         let clock = self.clock.as_mut()?;
         let cycles = self.now - self.clock_time;
@@ -395,6 +415,7 @@ impl Bus {
             "ram_banks": self.ram_banks,
             "subslots": self.subslots,
             "cartridges": cartridges.map(|c| c.as_ref().map(|c| c.state())),
+            "disk": self.disk.is_connected().then(|| self.disk.state()),
             "video": self.video.state(),
             "ppi": self.ppi,
             "psg": self.psg,
@@ -417,6 +438,7 @@ impl Bus {
             return Err(Error::custom("the RAM has another size"));
         }
         let saved = <[Option<CartridgeState>; 2]>::deserialize(&state["cartridges"])?;
+        let disk = Option::deserialize(&state["disk"])?;
         let ppi = Deserialize::deserialize(&state["ppi"])?;
         let psg = Deserialize::deserialize(&state["psg"])?;
         let clock = Option::<Rp5c01>::deserialize(&state["clock"])?;
@@ -443,6 +465,9 @@ impl Bus {
             }
         }
         self.video.set_state(&state["video"])?;
+        if let Some(disk) = disk {
+            self.disk.restore(disk);
+        }
         self.ram = ram;
         self.ram_banks = Deserialize::deserialize(&state["ram_banks"])?;
         self.subslots = Deserialize::deserialize(&state["subslots"])?;
@@ -470,13 +495,17 @@ impl Bus {
 
 impl MemoryZ80 for Bus {
     fn read(&mut self, address: u16) -> u8 {
-        if let Device::Cartridge(slot) = self.pages[address as usize / PAGE] {
-            return match &mut self.cartridges[slot] {
+        match self.pages[address as usize / PAGE] {
+            Device::Cartridge(slot) => match &mut self.cartridges[slot] {
                 Some(cartridge) => cartridge.read(address),
                 None => 0xFF,
-            };
+            },
+            Device::Disk if self.disk.is_register(address) => {
+                self.run_disk();
+                self.disk.read(address)
+            }
+            _ => self.peek(address),
         }
-        self.peek(address)
     }
 
     fn write(&mut self, address: u16, value: u8) {
@@ -498,6 +527,10 @@ impl MemoryZ80 for Bus {
                 if let Some(cartridge) = &mut self.cartridges[slot] {
                     cartridge.write(address, value);
                 }
+            }
+            Device::Disk if self.disk.is_register(address) => {
+                self.run_disk();
+                self.disk.write(address, value);
             }
             _ => {}
         }
