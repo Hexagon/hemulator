@@ -38,7 +38,7 @@ repository, `test_roms/c64/test.crt`, is the smoke test in `cargo test`, and nee
 | CIA | `emu_core::mos_6526` | 6526 and 8521, reusable |
 | Memory map | `memory.rs` | The PLA |
 | Bus | `hardware.rs` | The clock: a CPU access advances all chips by one cycle, or more while the VIC has the bus |
-| Cartridges | `cartridge/` | CRT files; banked ROMs, freezers, Final Cartridge III, EasyFlash, Pagefox |
+| Cartridges | `cartridge/` | CRT files; banked ROMs, freezers, EasyFlash, GMod2, Pagefox |
 | Expansions | `expansion.rs` | REU with its DMA controller, GeoRAM |
 | Tape | `datasette.rs`, `emu_core::cassette` | TAP and WAV, playing and recording |
 | Disk drive | `emu_core::commodore` | 1541 with a 6502, two 6522 (`emu_core::mos_6522`) and a surface of flux changes (`gcr`, `disk`), reusable |

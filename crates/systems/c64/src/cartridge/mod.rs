@@ -7,6 +7,7 @@
 //!
 //! - [`banked`]: ROM with a bank register
 //! - [`freezer`]: with a button that stops the running program
+//! - [`plain_freezer`]: the same, but simpler
 //! - [`writable`]: flash memory or RAM
 //!
 //! # References
@@ -16,13 +17,15 @@
 
 mod banked;
 mod freezer;
+mod plain_freezer;
 mod writable;
 
 use banked::{Banked, Kind};
 use freezer::{FinalCartridge, Freezer, Model};
+use plain_freezer::PlainFreezer;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use writable::{EasyFlash, Pagefox};
+use writable::{EasyFlash, Gmod2, Pagefox};
 
 const BANK_SIZE: usize = 0x2000;
 
@@ -153,6 +156,8 @@ enum AnyBoard {
     FinalCartridge(FinalCartridge),
     EasyFlash(Box<EasyFlash>),
     Pagefox(Pagefox),
+    PlainFreezer(PlainFreezer),
+    Gmod2(Gmod2),
 }
 
 /// Call a method of whatever board there is.
@@ -164,6 +169,8 @@ macro_rules! board {
             AnyBoard::FinalCartridge($board) => $call,
             AnyBoard::EasyFlash($board) => $call,
             AnyBoard::Pagefox($board) => $call,
+            AnyBoard::PlainFreezer($board) => $call,
+            AnyBoard::Gmod2($board) => $call,
         }
     };
 }
@@ -220,17 +227,23 @@ impl Cartridge {
         let id = word(0x16);
         let revision = data[0x1A];
         let freezer = |model, images| AnyBoard::Freezer(Freezer::new(model, images));
+        let plain = |kind, images| AnyBoard::PlainFreezer(PlainFreezer::new(kind, images));
         let board = match id {
             1 => freezer(Model::ActionReplay, images),
+            2 => plain(plain_freezer::Kind::KcsPower, images),
             3 => AnyBoard::FinalCartridge(FinalCartridge::new(images)),
             9 => freezer(Model::AtomicPower, images),
+            20 => plain(plain_freezer::Kind::SuperSnapshot5, images),
+            30 => plain(plain_freezer::Kind::ActionReplay4, images),
             32 => AnyBoard::EasyFlash(Box::new(EasyFlash::new(images))),
+            35 => plain(plain_freezer::Kind::ActionReplay3, images),
             36 if revision == 1 => freezer(Model::NordicReplay, images),
             36 => freezer(Model::RetroReplay, images),
             53 => AnyBoard::Pagefox(Pagefox::new(images)),
+            60 => AnyBoard::Gmod2(Gmod2::new(images)),
             _ => {
-                let kind =
-                    Kind::from_id(id).ok_or_else(|| CrtError::Unsupported(id, name.clone()))?;
+                let kind = Kind::from_id(id, revision)
+                    .ok_or_else(|| CrtError::Unsupported(id, name.clone()))?;
                 let lines = Mapping {
                     exrom: data[0x18] != 0,
                     game: data[0x19] != 0,
@@ -273,12 +286,28 @@ impl Cartridge {
             AnyBoard::FinalCartridge(_) => "Final Cartridge III",
             AnyBoard::EasyFlash(_) => "EasyFlash",
             AnyBoard::Pagefox(_) => "Pagefox",
+            AnyBoard::PlainFreezer(board) => board.name(),
+            AnyBoard::Gmod2(_) => "GMod2",
         }
     }
 
     /// Title from the file
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// What a game has saved on the cartridge, if it can
+    pub fn save_data(&self) -> Option<Vec<u8>> {
+        match &self.board {
+            AnyBoard::Gmod2(board) => Some(board.save_data()),
+            _ => None,
+        }
+    }
+
+    pub fn load_save_data(&mut self, data: &[u8]) {
+        if let AnyBoard::Gmod2(board) = &mut self.board {
+            board.load_save_data(data);
+        }
     }
 
     /// Lines that the cartridge drives now
@@ -500,6 +529,73 @@ mod tests {
     }
 
     #[test]
+    fn boards_with_other_registers() {
+        use Mapping as M;
+        let bytes = |b: u16| [vec![b as u8; 0x2000], vec![b as u8 | 0x80; 0x2000]].concat();
+        let large: Vec<_> = (0..4).map(|b| (b, 0x8000, bytes(b))).collect();
+        let small: Vec<_> = (0..33u16)
+            .map(|b| (b, 0x8000, vec![b as u8; 0x2000]))
+            .collect();
+        // Type and revision, chips, accesses (with a value for writes), then
+        // the bank and the lines
+        type Access = (u16, Option<u8>);
+        type Chip = (u16, u16, Vec<u8>);
+        type Case<'a> = (u16, u8, &'a [Chip], &'a [Access], u8, M);
+        let cases: [Case; 22] = [
+            (11, 0, &large[..1], &[(0xDF00, None)], 0, M::ROM_8K),
+            (12, 0, &small[..1], &[(0xDF80, None)], 0, M::OFF),
+            (
+                12,
+                0,
+                &small[..1],
+                &[(0xDF80, None), (0xDFC0, None)],
+                0,
+                M::ROM_8K,
+            ),
+            (13, 0, &large[..1], &[(0xDE00, Some(0))], 0, M::OFF),
+            (
+                13,
+                0,
+                &large[..1],
+                &[(0xDE00, None), (0xDF00, None)],
+                0,
+                M::ROM_16K,
+            ),
+            (21, 0, &large, &[(0xDE00, Some(0x02))], 2, M::ROM_16K),
+            (21, 0, &large, &[(0xDE00, Some(0x43))], 3, M::OFF),
+            (21, 1, &large, &[(0xDE00, Some(0x41))], 1, M::ROM_8K),
+            (21, 1, &large, &[(0xDE00, Some(0x21))], 1, M::ULTIMAX),
+            (22, 0, &small[..2], &[(0xDE02, None)], 1, M::ROM_8K),
+            (23, 0, &large[..2], &[(0xDE00, None)], 1, M::ROM_16K),
+            (25, 0, &small[..8], &[(0xDE00, Some(0xF7))], 3, M::ROM_8K),
+            (26, 0, &small, &[(0xDE00, Some(0x38))], 1, M::ROM_8K),
+            (26, 0, &small, &[(0xDE00, Some(0x0F))], 32, M::ROM_8K),
+            (43, 0, &small[..32], &[(0xDF00, Some(0x11))], 17, M::ROM_8K),
+            (51, 0, &small[..1], &[(0xDF00, Some(0))], 0, M::OFF),
+            (64, 0, &large, &[], 3, M::ROM_16K),
+            (64, 0, &large, &[(0xDF09, Some(0))], 1, M::ROM_8K),
+            (65, 0, &small[..1], &[(0xDE00, Some(0))], 0, M::OFF),
+            (74, 0, &small[..4], &[(0xDFFF, Some(2))], 2, M::ROM_8K),
+            (76, 0, &small[..2], &[(0xDE00, None)], 1, M::ROM_8K),
+            (85, 0, &large, &[(0xDE00, Some(3))], 3, M::ROM_16K),
+        ];
+        for (id, revision, chips, accesses, bank, lines) in cases {
+            let mut file = crt(id, 0, 0, chips);
+            file[0x1A] = revision;
+            let mut cartridge = Cartridge::from_crt(&file).unwrap();
+            for &(addr, val) in accesses {
+                match val {
+                    Some(val) => cartridge.io_write(addr, val, 0),
+                    None => cartridge.io_accessed(addr, 0xFF, 0),
+                }
+            }
+            let name = cartridge.kind();
+            assert_eq!(cartridge.low(0x8000), Some(bank), "{name} {accesses:X?}");
+            assert_eq!(cartridge.mapping(), lines, "{name} {accesses:X?}");
+        }
+    }
+
+    #[test]
     fn epyx_disappears() {
         let file = crt(10, 0, 1, &[(0, 0x8000, vec![5; 0x2000])]);
         let mut epyx = Cartridge::from_crt(&file).unwrap();
@@ -525,6 +621,77 @@ mod tests {
             Cartridge::from_crt(&file),
             Err(CrtError::Unsupported(99, _))
         ));
+    }
+
+    #[test]
+    fn plain_freezers() {
+        let chips: Vec<_> = (0..4u16)
+            .map(|b| {
+                let banks = [vec![b as u8; 0x2000], vec![b as u8 | 0x80; 0x2000]];
+                (b, 0x8000, banks.concat())
+            })
+            .collect();
+        let press = |cartridge: &mut Cartridge| {
+            cartridge.press_freeze();
+            assert!(cartridge.nmi_line());
+            for _ in 0..3 {
+                cartridge.watch(true);
+            }
+            assert_eq!(cartridge.mapping(), Mapping::ULTIMAX);
+        };
+
+        let mut snapshot = Cartridge::from_crt(&crt(20, 1, 0, &chips)).unwrap();
+        // RAM at $8000 and ROM at $E000 from the start
+        assert_eq!(snapshot.mapping(), Mapping::ULTIMAX);
+        snapshot.low_write(0x8123, 0x55, 0);
+        assert_eq!(snapshot.low(0x8123), Some(0x55));
+        snapshot.io_write(0xDE00, 0x16, 0);
+        assert_eq!(snapshot.mapping(), Mapping::ROM_16K);
+        let read = |c: &Cartridge| (c.low(0x8123), c.high(0xA000), c.io_peek(0xDE00));
+        assert_eq!(read(&snapshot), (Some(3), Some(0x83), Some(3)));
+        snapshot.io_write(0xDE00, 0x09, 0);
+        assert_eq!(
+            (snapshot.mapping(), snapshot.io_peek(0xDE00)),
+            (Mapping::OFF, None)
+        );
+        snapshot.io_write(0xDE00, 0x02, 0);
+        assert_eq!(snapshot.mapping(), Mapping::OFF);
+        press(&mut snapshot);
+        assert!(snapshot.nmi_line());
+        snapshot.io_write(0xDE00, 0x03, 0);
+        assert!(!snapshot.nmi_line());
+
+        let mut power = Cartridge::from_crt(&crt(2, 0, 0, &chips[..1])).unwrap();
+        for (addr, write, lines, status) in [
+            (0xDE00, false, Mapping::ROM_8K, 0x40),
+            (0xDE02, false, Mapping::OFF, 0xC0),
+            (0xDE80, true, Mapping::ROM_16K, 0),
+            (0xDE02, true, Mapping::ULTIMAX, 0x80),
+        ] {
+            if write {
+                power.io_write(addr, 0, 0);
+            } else {
+                power.io_accessed(addr, 0, 0);
+            }
+            assert_eq!(power.mapping(), lines);
+            assert_eq!(power.io_peek(0xDF80), Some(status));
+        }
+        power.io_write(0xDF7F, 0x33, 0);
+        assert_eq!(power.io_peek(0xDF7F), Some(0x33));
+        press(&mut power);
+
+        let mut replay = Cartridge::from_crt(&crt(30, 0, 1, &chips)).unwrap();
+        assert_eq!(replay.low(0x8000), Some(1));
+        replay.io_write(0xDE00, 0x18, 0);
+        assert_eq!(replay.mapping(), Mapping::ROM_16K);
+        assert_eq!(
+            (replay.high(0xA000), replay.io_peek(0xDF00)),
+            (Some(2), Some(2))
+        );
+        replay.io_write(0xDE00, 0x06, 0);
+        replay.io_write(0xDE00, 0x08, 0);
+        assert_eq!(replay.mapping(), Mapping::OFF);
+        press(&mut replay);
     }
 
     #[test]
