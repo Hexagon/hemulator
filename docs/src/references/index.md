@@ -1,81 +1,36 @@
 ---
 title: "CPU & Hardware References"
 seo_title: "CPU and Hardware References for Emulator Developers"
-description: "Technical references for emulator developers: 6502, Z80, 65C816, SPC700, LR35902 (SM83), VR4300, 8080, 8086-80386, Atari TIA and PC interrupts."
+description: "Technical references for emulator developers: 6502, Z80, 65C816, SPC700, LR35902 (SM83), VR4300, 8080, 8086 to Pentium, TIA and PC interrupts."
 has_children: true
 nav_order: 5
 ---
 
-# Technical References
+# CPU & Hardware References
 
-This section contains detailed technical documentation for the CPU and hardware components implemented in Hemulator.
+These pages describe the chips that Hemulator emulates, for those who write an emulator or program the old machines. Each one has tables of registers, instructions and timing, the special cases, and links to the sources. The section **Status in Hemulator** says how much is implemented, how it was checked and what is missing.
 
-## CPU References
+## CPUs
 
-Hemulator implements several CPU architectures as reusable components. Each CPU has comprehensive documentation including instruction sets, addressing modes, and implementation notes.
+| CPU | Used by | Status in Hemulator |
+|-----|---------|---------------------|
+| [6502](6502.md) | NES, Atari 2600, 5200 and 7800, C64 | Complete, every bus cycle exact |
+| [65C816](65c816.md) | SNES | All instructions. A few cycle counts and rare cases differ |
+| [8080](8080.md) | No system yet | Runs programs, but some flags are wrong |
+| [8086 to Pentium MMX](8086.md) | PC | Protected mode, paging, x87 and MMX. Segment limits are not checked everywhere |
+| [LR35902 (SM83)](lr35902.md) | Game Boy, Game Boy Color | Complete, with exact cycle counts |
+| [VR4300 (MIPS R4300i)](mips-r4300i.md) | Nintendo 64 | Complete instruction set, recompiler. Memory timing is estimated |
+| [SPC700](spc700.md) | SNES sound | Complete, except `SLEEP` and `STOP` |
+| [Z80](z80.md) | Master System, Game Gear, SG-1000, SC-3000, ColecoVision, Mega Drive | Complete, undocumented parts included |
 
-### Available CPU Documentation
+Hemulator also has cores for the 68000 (Mega Drive), ARM7TDMI (Game Boy Advance, Nintendo DS) and MIPS R3000A (PlayStation), which have no page here yet.
 
-- [6502 CPU](6502.md) - MOS 6502 (NES, Atari 2600, Apple II)
-- [65C816 CPU](65c816.md) - WDC 65C816 (SNES, Apple IIGS)
-- [8080 CPU](8080.md) - Intel 8080 (foundation for Z80)
-- [8086 CPU](8086.md) - Intel 8086/80186/80286/80386 (PC/XT)
-- [LR35902 CPU](lr35902.md) - Sharp LR35902 (Game Boy)
-- [VR4300 CPU](mips-r4300i.md) - NEC VR4300 / MIPS R4300i (Nintendo 64)
-- [SPC700 CPU](spc700.md) - Sony SPC700 (SNES Audio)
-- [Z80 CPU](z80.md) - Zilog Z80 (Sega Master System, Game Gear)
+## Other Hardware
 
-## Hardware Component References
-
-- [TIA (Television Interface Adapter)](tia.md) - Atari 2600 video/audio chip
+- [TIA](tia.md) - the video and sound chip of the Atari 2600, with all registers
 - [PC Interrupts](pc-interrupts.md) - BIOS, DOS and hardware interrupts, with the services the built-in PC BIOS supports
-- [SPC700 IPL Protocol](spc700-ipl-protocol.md) - SNES audio processor boot protocol
+- [SPC700 IPL Protocol](spc700-ipl-protocol.md) - how the SNES starts its sound processor and sends a program to it
 
-## Implementation Guidelines
+## Contributing
 
-For guidelines on implementing new CPU components or systems, see:
-
-- [Architecture Overview](../developer/architecture.md)
-- [Contributing Guide](../developer/contributing.md)
-
-## External Resources
-
-The implementation of these CPUs references numerous external sources:
-
-### 6502 Resources
-- [6502.org](http://www.6502.org/) - Official MOS 6502 documentation
-- [NESDev Wiki](https://www.nesdev.org/) - NES-specific 6502 details
-- [Obelisk 6502 Reference](http://www.obelisk.me.uk/6502/) - Comprehensive instruction reference
-
-### Z80 Resources
-- [Z80 CPU User Manual](http://www.zilog.com/docs/z80/um0080.pdf) - Official Zilog documentation
-- [ClrHome Z80 Reference](http://clrhome.org/table/) - Instruction timing and flags
-
-### 8086 Resources
-- [Intel 80186/80188/80386 Programmer's Reference Manual](https://www.intel.com/)
-- [x86 Instruction Set Reference](https://www.felixcloutier.com/x86/)
-- [OSDev Wiki](https://wiki.osdev.org/) - PC hardware documentation
-
-### MIPS Resources
-- [MIPS R4000 Microprocessor User's Manual](https://www.cs.cmu.edu/afs/cs/academic/class/15740-f97/public/doc/mips-isa.pdf)
-- [N64 Development Wiki](https://n64brew.dev/)
-
-### Game Boy Resources
-- [Pan Docs](https://gbdev.io/pandocs/) - Comprehensive Game Boy technical reference
-- [Game Boy CPU Manual](http://marc.rawer.de/Gameboy/Docs/GBCPUman.pdf)
-
-### SNES Resources
-- [Super Famicom Development Wiki](https://wiki.superfamicom.org/)
-- [65816 Programming Manual](http://www.westerndesigncenter.com/wdc/documentation/w65c816s.pdf)
-- [Anomie's SNES Documents](https://www.romhacking.net/documents/226/)
-
-## Contributing References
-
-When implementing CPU features or fixing bugs, please:
-
-1. **Add references** to the appropriate CPU documentation file
-2. **Document sources** used for implementation decisions
-3. **Include links** to datasheets, manuals, or technical documents
-4. **Update test cases** based on official documentation
-
-See the [Contributing Guide](../developer/contributing.md) for more information.
+Corrections are welcome, both of the pages and of the code: use "Edit this page" at the bottom, or see the [Contributing Guide](../developer/contributing.md). Give a source for technical claims. [Architecture Overview](../developer/architecture.md) shows how the chips are put together into systems.

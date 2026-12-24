@@ -34,7 +34,7 @@ If a game does not run as it should, please [report it](https://github.com/Hexag
 | **SNES** | ✅ Functional | CPU, all PPU modes 0-7, sprites, DMA/HDMA, clock-accurate SPC700+S-DSP stereo audio, Super FX (GSU) | SA-1 and other enhancement chips | Playing most games with audio |
 | **N64** | ✅ Functional | LLE CPU, RSP, pixel-accurate RDP, audio, controllers (keyboard + analog gamepad), cartridge and Controller Pak saves on disk, save states; CPU/RSP JIT; n64-systemtest 3721/3721 | Full speed in heavy scenes on slower computers, VI filters, Rumble/Transfer Pak | Playing N64 games on a fast computer |
 | **PS1** | ✅ Functional | MIPS R3000A CPU, GTE and GPU checked with Amidog's and krom's test programs, picture drawn line by line, DMA, timers, CD-ROM (CUE/BIN/ISO), pad/DualShock, memory cards, SPU audio with CD-DA/XA, MDEC video decoder, save states, PS-X EXE side-loading; BIOS required | Not every game runs yet; no multitap, mouse or light guns, XA emphasis, rumble | Games, demos and homebrew |
-| **PC/DOS** | ✅ Functional | 8086–80386 CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, PC speaker, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound cards, ATA controller | Running DOS, Windows 3.1, Windows 95, early Linux |
+| **PC/DOS** | ✅ Functional | 8086 to Pentium MMX CPU (protected mode, paging, virtual-8086 mode), CGA/EGA/VGA, keyboard with national layouts (å/ä/ö via KEYB), serial mouse, floppy controller, PC speaker, disk images created and saved from the GUI; MS-DOS 6.22, FreeDOS, EMM386, Windows 3.1 (standard and 386 enhanced mode), Small Linux, Windows 95 (Setup and desktop) | x87 FPU, sound cards, ATA controller | Running DOS, Windows 3.1, Windows 95, early Linux |
 
 ## Emulation Methods
 
@@ -58,7 +58,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
-| **PC/DOS** | Interpreter | 8086–80386, CGA/EGA/VGA, chipset (PIC, PIT, DMA, FDC, KBC, RTC) | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host |
+| **PC/DOS** | Interpreter | 8086 to Pentium MMX, x87, CGA/EGA/VGA, chipset (PIC, PIT, DMA, FDC, KBC, RTC) | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host |
 
 ### NES (Nintendo Entertainment System)
 
@@ -646,7 +646,7 @@ For more technical information, see [crates/systems/ps1/](https://github.com/Hex
 - Hard drives: Disk images (.img, .vhd files)
 
 **Features**:
-- **8086/80186/80286/80386 CPU core** with comprehensive instruction set
+- **8086 to Pentium MMX CPU core**, see the [status and reference page](../references/8086.md)
   - **8086/8088**: All base instructions (MOV, arithmetic, logical, control flow, stack, flags)
   - **80186/80188**: PUSHA/POPA, BOUND, PUSH immediate, IMUL immediate, INS/OUTS, ENTER/LEAVE
   - **80286/80386**: Protected mode (descriptor tables, protection checks, interrupt/call gates, privilege levels, exceptions, task switching), 32-bit segments, paging and virtual-8086 mode (EMM386 works)

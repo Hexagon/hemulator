@@ -46,7 +46,7 @@ Hemulator is built on a modular architecture that separates reusable emulation c
 │  ┌──────────────────────────────────────────────────────────┐  │
 │  │  • Window Management (SDL2)                              │  │
 │  │  • Audio Playback (rodio)                                │  │
-│  │  • Input Handling (keyboard, future gamepad support)     │  │
+│  │  • Input Handling (keyboard, mouse, gamepads)            │  │
 │  │  • Settings Management (config.json)                     │  │
 │  │  • Screen (scaling and filters on the GPU)               │  │
 │  │  • Save State Management                                 │  │
@@ -64,11 +64,11 @@ Hemulator is built on a modular architecture that separates reusable emulation c
 ┌────────────────────┴───────────────────────────────────────────┐
 │                      Core Components                           │
 │  ┌──────────────────────────────────────────────────────────┐  │
-│  │  • CPU Implementations (6502, Z80, LR35902, 65C816,      │  │
-│  │    MIPS R4300i, 8086, 8080)                              │  │
+│  │  • CPU Implementations (6502, Z80, 68000, ARM7TDMI,      │  │
+│  │    VR4300, 8086 and more)                                │  │
 │  │  • Audio Components (APU channels, envelopes, mixers)    │  │
 │  │  • Graphics Utilities (ZBuffer, ColorOps, palettes)      │  │
-│  │  • Common Traits (System, Cpu, Renderer, AudioChip)      │  │
+│  │  • Common Traits (System, Renderer, AudioChip, Debugger) │  │
 │  │  • Data Structures (Frame, AudioSample)                  │  │
 │  └──────────────────────────────────────────────────────────┘  │
 └────────────────────────────────────────────────────────────────┘
@@ -82,42 +82,27 @@ The core module provides reusable components that multiple systems can share.
 
 Hemulator implements several CPU architectures as generic components:
 
-- **`cpu_6502`**: MOS 6502 (NES, Atari 2600, Apple II, Commodore 64)
-  - Complete instruction set with all addressing modes
-  - Hardware interrupt support (NMI, IRQ)
-  - Generic `Memory6502` trait for system-specific memory implementations
-  
-- **`cpu_65c816`**: WDC 65C816 (SNES, Apple IIGS)
-  - 16-bit extension of 6502
-  - 256/256 opcodes implemented (100% complete)
-  - 8/16-bit mode switching, 24-bit address space
-  
-- **`cpu_lr35902`**: Sharp LR35902 (Game Boy, Game Boy Color)
-  - Z80-like CPU with Game Boy-specific modifications
-  - 8-bit and 16-bit register operations
-  
-- **`cpu_z80`**: Zilog Z80 (SG-1000, SC-3000, Master System, Game Gear, ColecoVision)
-  - Shadow registers and index registers
-  - Multiple interrupt modes
-  
-- **`cpu_vr4300`**: NEC VR4300 / MIPS R4300i (Nintendo 64), with TLB, caches and FPU
-  - 64-bit MIPS III RISC processor
-  - Complete instruction set including FPU operations
-  
-- **`cpu_8086`**: Intel 8086 (IBM PC, PC XT)
-  - Segment-based memory addressing
-  - Complete instruction set with ModR/M addressing
-  - Range-based interrupt priority system (hardware, BIOS, OS handlers)
-  
-- **`cpu_8080`**: Intel 8080 (Space Invaders, CP/M systems)
-  - Foundation for Z80
-  - I/O port support
+| Module | CPU | Used by | Reference |
+|--------|-----|---------|-----------|
+| `cpu_6502` | 6502, with the variants 2A03, 6507, 6510 and 6502C | NES, Atari 2600, 5200, 7800, C64 and its 1541 | [6502](https://hemulator.56k.guru/references/6502/) |
+| `cpu_65c816` | WDC 65C816 | SNES | [65C816](https://hemulator.56k.guru/references/65c816/) |
+| `cpu_spc700` | Sony SPC700 | SNES sound | [SPC700](https://hemulator.56k.guru/references/spc700/) |
+| `cpu_lr35902` | Sharp LR35902 (SM83) | Game Boy, Game Boy Color | [LR35902](https://hemulator.56k.guru/references/lr35902/) |
+| `cpu_z80` | Zilog Z80 | SG-1000, SC-3000, Master System, Game Gear, ColecoVision, Mega Drive | [Z80](https://hemulator.56k.guru/references/z80/) |
+| `cpu_68000` | Motorola 68000 | Mega Drive | |
+| `cpu_arm7tdmi` | ARM7TDMI, and ARM946E-S (ARMv5TE) | Game Boy Advance, Nintendo DS, ARM boards of the Atari 2600 | |
+| `cpu_mips_r3000a` | MIPS R3000A | PlayStation | |
+| `cpu_vr4300` | NEC VR4300 / MIPS R4300i with TLB, caches and FPU; block engine and recompiler | Nintendo 64 | [VR4300](https://hemulator.56k.guru/references/mips-r4300i/) |
+| `cpu_8086` | Intel 8086 to Pentium MMX, with protected mode, paging and `x87` | PC | [8086](https://hemulator.56k.guru/references/8086/) |
+| `cpu_8080` | Intel 8080 | No system yet | [8080](https://hemulator.56k.guru/references/8080/) |
+
+The reference pages say how complete each core is and how it was checked.
 
 Each CPU implementation follows the same pattern:
-1. Generic memory trait (e.g., `Memory6502`, `MemoryMips`)
-2. CPU struct with registers and state
-3. Instruction execution with cycle-accurate timing
-4. Comprehensive unit tests
+1. A trait for its memory (such as `Memory6502` or `MemoryZ80`), which the system implements on its bus
+2. A struct with the registers that is generic over the trait
+3. A function `step` that runs one instruction and returns its cycles. Several cores also report every bus cycle, so that the other chips keep up within an instruction
+4. Unit tests, and for most of them a comparison with the SingleStepTests suite
 
 For implementation details, see `crates/core/src/cpu_*.rs`
 
@@ -337,11 +322,6 @@ For implementation examples, see:
   - `save_ram_mount()`: the mount point for the RAM that a battery keeps, if the inserted cartridge can save. The frontend gives it `saves/<rom hash>/saveram.srm`
   - Save state serialization
 
-- **`Cpu` trait**: Generic CPU interface
-  - `step()`: Execute one instruction
-  - `reset()`: Reset CPU state
-  - Register access methods
-
 - **`Renderer` trait**: Graphics rendering interface
   - `get_frame()`: Get current framebuffer
   - `clear()`, `reset()`, `resize()`: Renderer operations
@@ -393,7 +373,7 @@ The GUI frontend provides a unified interface to all systems.
 
 - **Window Management**: SDL2 for cross-platform windowing and OpenGL context
 - **Audio Playback**: rodio for cross-platform audio
-- **Input**: Keyboard (with configurable mappings)
+- **Input**: Keyboard (with configurable mappings), mouse and gamepads
 - **Settings**: Persistent configuration (config.json)
 - **Save States**: Per-ROM state management
 - **Screen**: Scaling and display filters on the GPU
@@ -492,8 +472,8 @@ Each system implements its own memory bus with the appropriate Memory trait:
 - **Atari 2600**: `Memory6502` trait
   - 128 bytes RIOT RAM, TIA registers, cartridge; the RIOT is `emu_core::mos_6532`
   
-- **N64**: `MemoryMips` trait
-  - 4MB RDRAM, PIF, SP memory, RDP registers, cartridge ROM
+- **N64**: `Vr4300Bus` trait
+  - 8MB RDRAM, PIF, SP memory, RDP registers, cartridge ROM
 
 ## Testing Strategy
 
@@ -612,7 +592,6 @@ For user-facing controls and features, see the [User Manual](https://hemulator.5
 
 - **Pluggable Renderers**: Adopt renderer pattern for PPU-based systems (NES, GB, SNES)
 - **Audio Mixing**: Unified audio mixing architecture
-- **Input Abstraction**: Generic input system with gamepad support
 - **Network**: Link cable emulation, netplay support
 
 ## Related Documentation
