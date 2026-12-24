@@ -386,6 +386,8 @@ pub struct Sdl2EguiBackend {
     waited_for: Option<sdl2::event::Event>,
     /// When the user interface wants to be drawn again if nothing happens
     repaint_after: Duration,
+    /// Tab does not move the keyboard focus in the user interface
+    pub tab_is_shortcut: bool,
     /// Files that were dropped on the window
     dropped_files: Vec<PathBuf>,
     /// Scan code that each key was pressed with
@@ -556,6 +558,7 @@ impl Sdl2EguiBackend {
             sdl2_key_events: Vec::new(),
             waited_for: None,
             repaint_after: Duration::ZERO,
+            tab_is_shortcut: false,
             dropped_files: Vec::new(),
             key_scancodes: std::collections::HashMap::new(),
             consumed_keys: std::collections::HashSet::new(),
@@ -592,7 +595,11 @@ impl Sdl2EguiBackend {
 
     /// Begin an egui frame
     pub fn begin_frame(&mut self) {
-        let raw_input = self.egui_input.take();
+        let mut raw_input = self.egui_input.take();
+        if self.tab_is_shortcut {
+            let is_tab = |event: &egui::Event| matches!(event, egui::Event::Key { key, .. } if *key == egui::Key::Tab);
+            raw_input.events.retain(|event| !is_tab(event));
+        }
         self.egui_ctx.begin_pass(raw_input);
     }
 
@@ -966,6 +973,12 @@ impl Sdl2EguiBackend {
     pub fn consume_key(&mut self, key: Key) {
         self.keys_down.remove(&key);
         self.keys_pressed.remove(&key);
+        self.hide_key_events(key);
+    }
+
+    /// Like [`Self::consume_key`], but [`WindowBackend::is_key_down`] still tells
+    /// when the key is released
+    pub fn hide_key_events(&mut self, key: Key) {
         if let Some(&scancode) = self.key_scancodes.get(&key) {
             self.sdl2_key_events
                 .retain(|event| *event != (scancode, true));

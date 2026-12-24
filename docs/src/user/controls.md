@@ -286,6 +286,7 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 - Step - Run one frame while paused
 - Eject Cartridge - For systems with a single slot
 - Speed - 25%, 50%, 100%, 200% or 400%
+- Sound - Volume, and Mute (Ctrl+M). Both are remembered
 - Save State - Slot 1-5 (Ctrl+1 to Ctrl+5)
 - Load State - Slot 1-5 (Ctrl+Shift+1 to Ctrl+Shift+5)
 
@@ -314,6 +315,8 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 | Ctrl+S | Save the project |
 | Ctrl+R | Reset |
 | Ctrl+P | Pause or resume |
+| Ctrl+M | Mute |
+| Tab (hold) | Run at 400% |
 | Ctrl+1 to Ctrl+5 | Save state in slot 1-5 |
 | Ctrl+Shift+1 to Ctrl+Shift+5 | Load state from slot 1-5 |
 | F1 | User manual |
@@ -321,11 +324,11 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 | F11 | Next filter |
 | Right Ctrl+F11 | Fullscreen with menus, without menus, off |
 
-On the PC, C64 and SC-3000 hold **Right Ctrl** (the host modifier) instead of Ctrl, also for F1 and F4. There F11 goes to the emulated computer; pick filters in the View menu.
+On the PC, C64 and SC-3000 hold **Right Ctrl** (the host modifier) instead of Ctrl, also for F1 and F4, and together with Tab. There F11 goes to the emulated computer; pick filters in the View menu.
 
 ### Emulation Speed Control
 
-Access speed control through the **Emulation** menu or press **Ctrl+P** to pause/resume.
+Access speed control through the **Emulation** menu or press **Ctrl+P** to pause/resume. Hold **Tab** to run at 400% for as long as you like, unless Tab is bound to a button of the game.
 
 Available speed options in the Emulation menu:
 - **25%**: Quarter speed for analyzing difficult sections
@@ -334,7 +337,7 @@ Available speed options in the Emulation menu:
 - **200%**: Double speed for skipping slow parts
 - **400%**: Ultra fast for grinding or replaying sections quickly
 
-The emulator always starts at 100%.
+The emulator always starts at 100%, and resumes at the speed it had before a pause.
 
 ### Display Filters (F11)
 

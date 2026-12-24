@@ -2,7 +2,8 @@
 
 use crate::display_filter::DisplayFilter;
 use crate::shortcuts::{self, Command};
-use egui::Ui;
+use egui::containers::menu::{MenuConfig, SubMenuButton};
+use egui::{PopupCloseBehavior, Ui};
 
 /// Actions that can be triggered from the menu
 #[derive(Debug, Clone, PartialEq)]
@@ -21,8 +22,11 @@ pub enum MenuAction {
     Pause,
     Resume,
     Step,
-    SaveState(u8),  // Slot 1-5
-    LoadState(u8),  // Slot 1-5
+    SaveState(u8), // Slot 1-5
+    LoadState(u8), // Slot 1-5
+    /// Volume in percent, and whether the user is done with the slider
+    SetVolume(u8, bool),
+    ToggleMute,
     SetSpeed(i32),  // Speed percentage (25, 50, 100, 200, 400)
     EjectCartridge, // Eject cartridge/ROM when single mount point
 
@@ -74,12 +78,17 @@ const SYSTEMS: [(&str, &str); 19] = [
     ("PC", "IBM PC/XT Compatible"),
 ];
 
+/// Speed in percent while the key for it is held
+pub const FAST_FORWARD_SPEED: i32 = 400;
+
 pub struct MenuBar {
     pub pending_action: Option<MenuAction>,
     pub recent_files: Vec<String>, // List of recent files to display
     pub system_loaded: bool,       // Whether a system is currently loaded
     pub rom_loaded: bool,          // Whether a ROM is mounted
     pub current_speed: i32,        // Current emulation speed percentage
+    pub volume: u8,                // In percent
+    pub muted: bool,
     pub current_filter: DisplayFilter, // Current display filter
     pub square_pixels: bool,
     pub metrics_visible: bool,     // Metrics section visibility
@@ -99,6 +108,8 @@ impl MenuBar {
             system_loaded: false,
             rom_loaded: false,
             current_speed: 100,
+            volume: 100,
+            muted: false,
             current_filter: DisplayFilter::None,
             square_pixels: false,
             metrics_visible: false,
@@ -143,7 +154,11 @@ impl MenuBar {
             Command::SaveProject | Command::Reset | Command::PauseResume | Command::Screenshot => {
                 self.system_loaded
             }
-            Command::OpenGame | Command::OpenProject | Command::Help | Command::NextFilter => true,
+            Command::OpenGame
+            | Command::OpenProject
+            | Command::Help
+            | Command::NextFilter
+            | Command::Mute => true,
         };
         if !enabled {
             return;
@@ -155,6 +170,7 @@ impl MenuBar {
             Command::Reset => MenuAction::Reset,
             Command::PauseResume if self.current_speed == 0 => MenuAction::Resume,
             Command::PauseResume => MenuAction::Pause,
+            Command::Mute => MenuAction::ToggleMute,
             Command::SaveState(slot) => MenuAction::SaveState(slot),
             Command::LoadState(slot) => MenuAction::LoadState(slot),
             Command::Help => MenuAction::ShowHelp,
@@ -326,7 +342,7 @@ impl MenuBar {
                     ui.menu_button(format!("Speed ({}%)", self.current_speed), |ui| {
                         for speed in [25, 50, 100, 200, 400] {
                             let label = if speed == self.current_speed {
-                                format!("► {}%", speed)
+                                format!("> {}%", speed)
                             } else {
                                 format!("  {}%", speed)
                             };
@@ -334,6 +350,34 @@ impl MenuBar {
                                 self.pending_action = Some(MenuAction::SetSpeed(speed));
                                 ui.close();
                             }
+                        }
+                        ui.separator();
+                        let modifier = self.shortcut_host_key.as_deref();
+                        let modifier = modifier.map(|key| format!("{key}+")).unwrap_or_default();
+                        ui.label(format!("Hold {modifier}Tab for {FAST_FORWARD_SPEED}%"));
+                    });
+
+                    ui.separator();
+
+                    // The menu stays open while the slider is used
+                    let config =
+                        MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+                    let title = if self.muted {
+                        "Sound (muted)".to_string()
+                    } else {
+                        format!("Sound ({}%)", self.volume)
+                    };
+                    SubMenuButton::new(title).config(config).ui(ui, |ui| {
+                        let mut volume = self.volume;
+                        let slider = egui::Slider::new(&mut volume, 0..=100).suffix("%");
+                        let response = ui.add(slider);
+                        if response.changed() || response.drag_stopped() {
+                            let done = !response.dragged();
+                            self.pending_action = Some(MenuAction::SetVolume(volume, done));
+                        }
+                        let mute = self.item("Mute", Command::Mute).selected(self.muted);
+                        if ui.add(mute).clicked() {
+                            self.pending_action = Some(MenuAction::ToggleMute);
                         }
                     });
 

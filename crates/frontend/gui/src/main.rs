@@ -3191,6 +3191,7 @@ fn main() {
         };
 
         let audio = audio_out::AudioQueue::new();
+        audio.set_volume(if settings.muted { 0 } else { settings.volume });
         let _stream = open_audio(&audio);
         let mut media_files = MediaFiles::new();
         crash::show_messages();
@@ -3318,6 +3319,8 @@ fn main() {
     }
     egui_app.property_pane.gpu_name = gpu_name;
     egui_app.menu_bar.square_pixels = settings.square_pixels;
+    egui_app.menu_bar.volume = settings.volume;
+    egui_app.menu_bar.muted = settings.muted;
     // Initialize menu bar display filter state from settings
     egui_app.menu_bar.current_filter = runtime_state.display_filter(&settings);
     egui_app.status_bar.set_message(status_message.clone());
@@ -3332,6 +3335,7 @@ fn main() {
     }
 
     let audio = audio_out::AudioQueue::new();
+    audio.set_volume(if settings.muted { 0 } else { settings.volume });
     let _stream = open_audio(&audio);
     crash::show_messages();
 
@@ -3361,6 +3365,8 @@ fn main() {
 
     // Track emulation speed changes to reset timing
     let mut previous_emulation_speed = settings.emulation_speed;
+    let mut resume_speed = 1.0; // The speed before the pause
+    let mut fast_forward = false;
     const SPEED_CHANGE_THRESHOLD: f64 = 0.001; // Minimum change to detect speed adjustment
 
     // Debug dump tracking
@@ -4287,6 +4293,28 @@ fn main() {
             }
         }
 
+        // Tab makes the system run faster while it is held, unless a game uses the key
+        let free = rom_loaded
+            && !egui_backend.egui_ctx().egui_wants_keyboard_input()
+            && !egui_app.input_dialog.is_capturing()
+            && (needs_host_key || {
+                let input = runtime_state.input(&settings);
+                !input.uses_key(Some(sys.system_name()), shortcuts::FAST_FORWARD)
+            });
+        egui_backend.tab_is_shortcut = free;
+        if free
+            && egui_backend.is_key_pressed(shortcuts::FAST_FORWARD, false)
+            && shortcuts::fast_forward(
+                |key| egui_backend.is_key_down(key),
+                string_to_key(host_key),
+                needs_host_key,
+            )
+        {
+            egui_backend.hide_key_events(shortcuts::FAST_FORWARD);
+            fast_forward = true;
+        }
+        fast_forward &= egui_backend.is_key_down(shortcuts::FAST_FORWARD);
+
         // Handle menu actions
         let mut project_to_open = None;
         let mut game_to_open = None;
@@ -4413,8 +4441,9 @@ fn main() {
                 }
                 MenuAction::Resume => {
                     if rom_loaded {
-                        settings.emulation_speed = 1.0;
-                        egui_app.property_pane.emulation_speed_percent = 100;
+                        settings.emulation_speed = resume_speed;
+                        egui_app.property_pane.emulation_speed_percent =
+                            (resume_speed * 100.0) as i32;
                         egui_app.status_bar.set_message("Resumed".to_string());
                     } else {
                         egui_app.status_bar.set_message("No ROM loaded".to_string());
@@ -4460,6 +4489,31 @@ fn main() {
                     egui_app
                         .status_bar
                         .set_message(format!("Speed set to {}%", speed));
+                }
+                action @ (MenuAction::SetVolume(..) | MenuAction::ToggleMute) => {
+                    let mut done = true;
+                    if let MenuAction::SetVolume(volume, last) = action {
+                        settings.volume = volume;
+                        settings.muted = false;
+                        done = last;
+                    } else {
+                        settings.muted = !settings.muted;
+                    }
+                    let volume = if settings.muted { 0 } else { settings.volume };
+                    audio.set_volume(volume);
+                    egui_app.menu_bar.volume = settings.volume;
+                    egui_app.menu_bar.muted = settings.muted;
+                    let message = if settings.muted {
+                        "Sound muted".to_string()
+                    } else {
+                        format!("Volume {volume}%")
+                    };
+                    egui_app.status_bar.set_message(message);
+                    if done {
+                        if let Err(e) = settings.save() {
+                            eprintln!("Warning: Failed to save settings: {}", e);
+                        }
+                    }
                 }
                 MenuAction::EjectCartridge => {
                     // Find the first required mount point and eject it
@@ -4956,6 +5010,10 @@ fn main() {
         // Handle emulation speed changes from property pane
         settings.emulation_speed = (egui_app.property_pane.emulation_speed_percent as f64) / 100.0;
 
+        if settings.emulation_speed > 0.0 {
+            resume_speed = settings.emulation_speed;
+        }
+
         // Display filter is now managed via menu, not property pane
 
         // Handle log rate limit changes
@@ -5086,8 +5144,9 @@ fn main() {
                 }
                 DebugAction::Resume => {
                     if rom_loaded {
-                        settings.emulation_speed = 1.0;
-                        egui_app.property_pane.emulation_speed_percent = 100;
+                        settings.emulation_speed = resume_speed;
+                        egui_app.property_pane.emulation_speed_percent =
+                            (resume_speed * 100.0) as i32;
                         egui_app.status_bar.set_message("Resumed".to_string());
                     } else {
                         egui_app.status_bar.set_message("No ROM loaded".to_string());
@@ -5368,13 +5427,19 @@ fn main() {
         {
             // Reset timing when emulation becomes active or speed changes
             let is_emulation_active = true;
-            let speed_changed = (settings.emulation_speed - previous_emulation_speed).abs()
-                > SPEED_CHANGE_THRESHOLD;
+            let emulation_speed = if fast_forward {
+                let fast = egui_ui::menu_bar::FAST_FORWARD_SPEED as f64 / 100.0;
+                settings.emulation_speed.max(fast)
+            } else {
+                settings.emulation_speed
+            };
+            let speed_changed =
+                (emulation_speed - previous_emulation_speed).abs() > SPEED_CHANGE_THRESHOLD;
 
             if (!was_emulation_active && is_emulation_active) || speed_changed {
                 emulation_start_time = Instant::now();
                 total_emulated_time = Duration::ZERO;
-                previous_emulation_speed = settings.emulation_speed;
+                previous_emulation_speed = emulation_speed;
             }
             was_emulation_active = is_emulation_active;
 
@@ -5387,7 +5452,6 @@ fn main() {
 
             // Calculate how many frames we need to emulate to catch up
             // Emulation speed affects the target emulated time, not the frame count
-            let emulation_speed = settings.emulation_speed;
             let desired_emulated_time_secs = time_since_start.as_secs_f64() * emulation_speed;
             let current_emulated_time_secs = total_emulated_time.as_secs_f64();
             let time_diff_secs = (desired_emulated_time_secs - current_emulated_time_secs).max(0.0);
