@@ -442,16 +442,10 @@ fn blocks_match_single_steps() {
     b.cop0.compare = 3000;
     a.blocks.enabled = false;
     let mut budget = 1;
-    #[allow(unused_mut, unused_variables)]
-    let mut waited = false;
     while b.cycles < 500_000 {
-        if !waited && b.cycles > 20_000 {
-            // Install what the compiler thread has been asked for, so the
-            // rest runs native code.
-            waited = true;
-            #[cfg(vr4300_jit)]
-            b.blocks.collect_native(true);
-        }
+        // Native code as soon as a block is hot enough to be compiled.
+        #[cfg(vr4300_jit)]
+        b.blocks.collect_native(true);
         budget = budget % 13 + 1;
         if b.run_block(budget).is_none() {
             b.step();
@@ -477,6 +471,83 @@ fn blocks_match_single_steps() {
     a.flush_dcache();
     b.flush_dcache();
     assert!(a.bus.0 == b.bus.0, "memory");
+}
+
+/// FPU loads, stores and register moves in blocks (native where the
+/// recompiler is built) match single steps: with 64-bit registers, with
+/// odd registers as upper halves (Status.FR clear), and with coprocessor 1
+/// disabled (every one of them raises an exception).
+#[test]
+fn fpu_moves_in_blocks_match_single_steps() {
+    let cop1 = |fmt: u32, rt: u32, fs: u32| (0x11 << 26) | (fmt << 21) | (rt << 16) | (fs << 11);
+    let code = [
+        i_type(0x0F, 0, 8, 0x8010),  // 0: lui r8, 0x8010
+        i_type(0x09, 0, 9, 2000),    // 1: addiu r9, r0, 2000
+        cop1(4, 9, 1),               // 2: mtc1 r9, f1
+        cop1(4, 8, 2),               // 3: mtc1 r8, f2
+        cop1(5, 8, 3),               // 4: dmtc1 r8, f3
+        i_type(0x39, 8, 1, 0),       // 5: swc1 f1, 0(r8)
+        i_type(0x39, 8, 2, 4),       // 6: swc1 f2, 4(r8)
+        i_type(0x3D, 8, 3, 8),       // 7: sdc1 f3, 8(r8)
+        i_type(0x31, 8, 5, 4),       // 8: lwc1 f5, 4(r8)
+        i_type(0x31, 8, 4, 0),       // 9: lwc1 f4, 0(r8)
+        i_type(0x35, 8, 7, 8),       // 10: ldc1 f7, 8(r8)
+        cop1(0, 10, 5),              // 11: mfc1 r10, f5
+        cop1(0, 11, 4),              // 12: mfc1 r11, f4
+        cop1(1, 12, 7),              // 13: dmfc1 r12, f7
+        cop1(0, 0, 1),               // 14: mfc1 r0, f1
+        r_type(13, 10, 13, 0, 0x21), // 15: addu r13, r13, r10
+        i_type(0x09, 8, 8, 16),      // 16: addiu r8, r8, 16
+        i_type(0x09, 9, 9, 0xFFFF),  // 17: addiu r9, r9, -1
+        i_type(0x05, 9, 0, 0xFFF0),  // 18: bne r9, r0, 2
+        cop1(4, 13, 9),              // 19: mtc1 r13, f9 (delay)
+        i_type(0x04, 0, 0, 0xFFFF),  // 20: b .
+        NOP,
+    ];
+    for status in [0x3400_0000u64, 0x3000_0000, 0x1000_0000] {
+        let mut a = cpu_with(&code);
+        let mut b = cpu_with(&code);
+        for cpu in [&mut a, &mut b] {
+            cpu.cop0.status = status;
+            cpu.update_mode();
+            for (i, r) in cpu.fpu.fpr.iter_mut().enumerate() {
+                *r = 0x1111_1111_2222_2222 * (i as u64 + 1);
+            }
+        }
+        a.blocks.enabled = false;
+        let mut budget = 1;
+        while b.cycles < 300_000 {
+            // Native code as soon as the loop is hot enough to be compiled.
+            #[cfg(vr4300_jit)]
+            b.blocks.collect_native(true);
+            budget = budget % 13 + 1;
+            if b.run_block(budget).is_none() {
+                b.step();
+            }
+            while a.cycles < b.cycles {
+                a.step();
+            }
+            assert_eq!(a.cycles, b.cycles, "cycles at pc {:X}", b.pc);
+            assert_eq!(a.gpr, b.gpr, "registers at pc {:X}", b.pc);
+            assert_eq!(a.fpu.fpr, b.fpu.fpr, "FPU registers at pc {:X}", b.pc);
+            assert_eq!(
+                (a.pc, a.next_pc, a.next_in_delay, a.cur_pc, a.cur_in_delay),
+                (b.pc, b.next_pc, b.next_in_delay, b.cur_pc, b.cur_in_delay)
+            );
+            assert_eq!(
+                (a.cop0.count, a.cop0.cause, a.cop0.epc, a.cop0.status),
+                (b.cop0.count, b.cop0.cause, b.cop0.epc, b.cop0.status)
+            );
+        }
+        if status & (1 << 29) != 0 {
+            assert_eq!(b.gpr[9], 0, "loop finished");
+            #[cfg(vr4300_jit)]
+            assert!(b.blocks.native_blocks() > 0, "recompiler used");
+        }
+        a.flush_dcache();
+        b.flush_dcache();
+        assert!(a.bus.0 == b.bus.0, "memory");
+    }
 }
 
 /// A branch in the delay slot of a jump: its target is relative to the outer
