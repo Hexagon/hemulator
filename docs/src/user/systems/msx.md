@@ -1,7 +1,7 @@
 ---
 title: "MSX and MSX2"
 seo_title: "MSX and MSX2 Emulator: Cartridges and BIOS | Hemulator"
-description: "MSX and MSX2 in Hemulator: cartridges and mappers, the built-in BIOS, keyboard, regions and known limitations."
+description: "MSX and MSX2 in Hemulator: cartridges and mappers, tapes, the built-in BIOS and BASIC, keyboard and known limitations."
 parent: "Supported Systems"
 nav_order: 17
 ---
@@ -14,11 +14,18 @@ A computer of each of the first two MSX generations. The MSX has a TMS9918A, an 
 
 ## Files
 
-`.rom`, `.bin`, `.mx1` and `.mx2`. Cartridges start an MSX2, which runs those for both generations, except `.mx1` files, which start an MSX. You can also pick the machine with **File > New Project** and mount a cartridge in it, or start with `--system msx` or `--system msx2`.
+`.rom`, `.bin`, `.mx1` and `.mx2`. Cartridges start an MSX2, which runs those for both generations, except `.mx1` files, which start an MSX. So do tapes in `.cas` files. You can also pick the machine with **File > New Project** and mount a cartridge in it, or start with `--system msx` or `--system msx2`.
 
 ## BIOS
 
-None is needed, the free [C-BIOS](https://cbios.sourceforge.net/) is built in. It runs cartridges but has no BASIC. For BASIC, and the few cartridges that use it, mount the 32 KB BIOS of a real machine under **Mount Points > BIOS and BASIC**, and for an MSX2 also its 16 KB sub ROM.
+None is needed. The free [C-BIOS](https://cbios.github.io/) is built in and runs cartridges. Without a cartridge the MSX starts [zerobas](https://github.com/andete/zerobas), a free BASIC that is young, so not all programs run in it. Its prompt is `ZB` instead of `Ok`. Choose between them under **View → Machine → Built-in BIOS**. For BASIC on the MSX2, for cartridges written in BASIC, and for programs that zerobas does not run, mount the 32 KB BIOS of a real machine under **Mount Points > BIOS and BASIC**, and for an MSX2 also its 16 KB sub ROM.
+
+## Tape
+
+Open a `.cas` file, and its first program is loaded and started by itself, at the speed of a real tape. Or mount a `.cas` or `.wav` file under **Mount Points > Cassette tape**, or create a blank tape with **New...**. The tape runs while a program loads or saves, so there are no buttons to press.
+
+- In BASIC: `CSAVE "NAME"` and `CLOAD`, `RUN"CAS:"` for programs saved as text, and `BLOAD"CAS:",R` for machine code. The tape starts over at its end, so a program is found wherever the tape is.
+- What you save is added to the end of the file.
 
 ## Cartridges
 
@@ -52,7 +59,7 @@ Keys are mapped by position. These have other names:
 
 ## Known Limitations
 
-- No tape, disk drive, MSX-MUSIC, mouse or printer yet
+- No disk drive, MSX-MUSIC, mouse or printer yet
 - The settings in the clock chip of the MSX2 are lost when the emulator closes
 - No MSX2+ or turbo R
 
