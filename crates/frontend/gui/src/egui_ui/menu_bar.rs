@@ -44,6 +44,7 @@ pub enum MenuAction {
 
     // Help menu
     ShowHelp,
+    OpenDataFolder,
     About,
 }
 
@@ -567,6 +568,14 @@ impl MenuBar {
                     .clicked()
                 {
                     self.pending_action = Some(MenuAction::ShowHelp);
+                    ui.close();
+                }
+                if ui
+                    .button("Open Data Folder")
+                    .on_hover_text("The folder with settings, saved games and screenshots")
+                    .clicked()
+                {
+                    self.pending_action = Some(MenuAction::OpenDataFolder);
                     ui.close();
                 }
                 ui.separator();

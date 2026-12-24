@@ -1653,9 +1653,7 @@ fn save_screenshot(frame: &Frame, system_name: &str) -> Result<String, Box<dyn s
     let filename = format!("{}{:03}.png", now.format("%Y%m%d%H%M%S"), random);
 
     // Create screenshots directory structure
-    let screenshots_dir = Settings::config_path()
-        .with_file_name("screenshots")
-        .join(system_name);
+    let screenshots_dir = storage::data_dir().join("screenshots").join(system_name);
     fs::create_dir_all(&screenshots_dir)?;
 
     let filepath = screenshots_dir.join(&filename);
@@ -2093,6 +2091,9 @@ impl CliArgs {
             "  -w, --write-breakpoint <ADDR> Set write breakpoint at address (can be used multiple times)"
         );
         eprintln!("                           Breaks when memory at address is written. Useful for tracking variable changes.");
+        eprintln!();
+        eprintln!("Environment:");
+        eprintln!("  HEMU_DATA_DIR            Folder for config.json, saves and screenshots");
         eprintln!();
         eprintln!("Disk formats:");
         eprintln!("  360k, 720k, 1.2m, 1.44m  Floppy disks, FAT12-formatted");
@@ -4887,6 +4888,17 @@ fn main() {
                     }
                 }
 
+                MenuAction::OpenDataFolder => {
+                    let dir = storage::data_dir();
+                    match open::that(dir) {
+                        Ok(()) => egui_app
+                            .status_bar
+                            .set_message(format!("Data folder: {}", dir.display())),
+                        Err(e) => egui_app
+                            .status_bar
+                            .set_error(format!("Cannot open {}: {e}", dir.display())),
+                    }
+                }
                 MenuAction::About => {
                     egui_app.tab_manager.show_about_tab();
                 }
