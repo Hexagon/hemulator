@@ -49,4 +49,4 @@ The trackball is not emulated; games that use it can be played with an analog st
 
 **Does it run Atari 400/800 games?** No. The computers have the same chips, but another memory layout and operating system.
 
-More details: [Atari 5200 in Supported Systems](../user/systems.md#atari-5200).
+More details: [Atari 5200 in Supported Systems](../user/systems/atari-5200.md).

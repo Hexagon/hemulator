@@ -1,0 +1,33 @@
+---
+title: "Emulation Methods"
+seo_title: "How Hemulator Emulates Each System: LLE, HLE, JIT"
+description: "Which parts of each system Hemulator emulates at low level (LLE), high level (HLE) or not yet, and where it uses a JIT recompiler."
+parent: "Supported Systems"
+nav_order: 20
+---
+
+# Emulation Methods
+
+How each system is emulated. **LLE** (low-level): the hardware is modelled and the original code and firmware run on it. **HLE** (high-level): the emulator implements a component's behaviour or firmware itself. **Stub**: not emulated yet. **Interpreter / JIT**: how guest code is executed (JIT recompiles hot code to native code). The GUI shows the same information for the running system in the status bar (hover for details) and under Metrics in the property pane.
+
+| System | CPU execution | Emulated at low level | High level / not yet emulated |
+|--------|---------------|-----------------------|-------------------------------|
+| **NES** | Interpreter | 2A03 CPU (cycle-accurate), PPU, APU, mappers | – |
+| **Game Boy / Game Boy Color** | Interpreter | LR35902, PPU (dot by dot), APU, timer, DMA, bank controllers | HLE boot ROM (sets the state after it, no logo) unless a real one is mounted |
+| **GBA** | Interpreter | ARM7TDMI, PPU, APU, DMA | HLE BIOS (SWI calls implemented by the emulator) |
+| **Nintendo DS** | Interpreter | ARM946E-S (ARMv5TE, CP15) and ARM7TDMI, 2D engines, IPC, timers, DMA, cartridge bus, save chip | HLE BIOS (GBA SWI calls); cartridges start without the BIOS or firmware |
+| **CHIP-8** | Interpreter | CHIP-8 VM (no real hardware) | – |
+| **SMS / Game Gear** | Interpreter | Z80, VDP, SN76489 | Real BIOS optional; built-in HLE BIOS otherwise |
+| **Game & Watch** | Interpreter | SM500, SM5A, SM510, SM511 or SM512 with divider, buzzer or melody generator; LCD segments | – |
+| **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
+| **SG-1000 / SC-3000** | Interpreter | Z80, TMS9918A, SN76489AN, 8255 PPI (SC-3000) | – |
+| **MSX / MSX2** | Interpreter | Z80A, TMS9918A or V9938 (with its commands), AY-3-8910 or YM2149, 8255 PPI, RP5C01 clock, cartridge mappers, Konami SCC, cassette; built-in C-BIOS and zerobas or a real BIOS | – |
+| **Atari 2600** | Interpreter | 6507, TIA, RIOT (cycle-accurate), cartridge hardware incl. DPC and the ARM7TDMI of DPC+/CDF | HLE Supercharger BIOS (loads are instant) and DPC+/CDF driver |
+| **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
+| **Atari 7800** | Interpreter | 6502C, MARIA, TIA sound, RIOT, POKEY on cartridges, real BIOS (optional) | Without a BIOS, cartridges start at once |
+| **C64** | Interpreter | 6510, VIC-II, SID, CIAs (cycle-accurate), 1541 with its own 6502, real KERNAL, BASIC and character ROMs (required) | HLE disk loading (first program only) without a 1541 ROM |
+| **Mega Drive** | Interpreter | 68000 (with prefetch), Z80, VDP (each memory access in its slot), YM2612, SN76489, pads with three and six buttons | – |
+| **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
+| **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
+| **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
+| **PC/DOS** | Interpreter (keeps decoded instructions on the 386 and later) | 8086 to Pentium MMX, x87, CGA/EGA/VGA, chipset (PIC, PIT, DMA, FDC, KBC, RTC), IDE with an ATAPI CD-ROM drive | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host |

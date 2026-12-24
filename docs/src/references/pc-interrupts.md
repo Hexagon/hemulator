@@ -11,7 +11,7 @@ parent: "CPU & Hardware References"
 
 A compact list of the interrupts that DOS programs, boot loaders and emulators use, with registers. `CF` is the carry flag; unless noted, a set CF means an error and AH holds the error code.
 
-The lines marked **Hemulator** say what the built-in BIOS of the [PC emulator](../user/systems.md#pcdos-ibm-pcxt) supports.
+The lines marked **Hemulator** say what the built-in BIOS of the [PC emulator](../user/systems/pc.md) supports.
 
 <!-- toc -->
 

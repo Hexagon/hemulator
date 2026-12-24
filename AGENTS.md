@@ -91,7 +91,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 
 **Documentation Organization**:
 - **User Documentation**: `docs/src/user/` - End-user manuals
-- **Guides**: `docs/src/guides/` - One page per task people search for (e.g. running Windows 95), linked from the home page and the system's section in `systems.md`
+- **Guides**: `docs/src/guides/` - One page per task people search for (e.g. running Windows 95), linked from the home page and the system's page
 - **Developer Documentation**: `docs/src/developer/` - Architecture, contributing, implementation guides
 - **Reference Documentation**: `docs/src/references/` - CPU and hardware technical references
 
@@ -103,7 +103,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 1. **User-facing content**: Update `docs/src/user/` - [See user manual structure](https://hemulator.56k.guru/user/)
 2. **Developer content**: Update `docs/src/developer/` - [See developer guides](https://hemulator.56k.guru/developer/)
 3. **System-specific implementation**: Update `crates/systems/*/README.md` - Keep repository-specific technical details here
-4. **System overview**: Update `docs/src/user/systems.md` - [User-facing system information](https://hemulator.56k.guru/user/systems/)
+4. **System pages**: Update `docs/src/user/systems/<system>.md`, one page for each system, and its row in the overview `docs/src/user/systems.md` - [User-facing system information](https://hemulator.56k.guru/user/systems/). See **System pages** below
 5. **CPU/Hardware references**: Add to `docs/src/references/` with proper frontmatter - [See references index](https://hemulator.56k.guru/references/)
 6. **Always include sources**: Reference datasheets, wikis, and documentation in implementation docs
 
@@ -117,17 +117,25 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 
 - **Keep system status up to date (REQUIRED)**: Whenever a change alters what a system can do (games or OSes that now run, test-ROM pass counts, a status level change, a limitation fixed or found), update the status in **all** of these places in the same PR:
   1. `README.md` – the **System Status** table
-  2. `docs/src/user/systems.md` – the overview table at the top **and** the system's section (`**Status**`, `**Coverage**`, `**Known Limitations**`), plus the "Status last reviewed" date
+  2. `docs/src/user/systems/<system>.md` – `**Status**`, **What Works** and **Known Limitations**, and its files, BIOS and settings when they change. Then the system's row in the overview `docs/src/user/systems.md` (status, BIOS, main gaps) plus the "Status last reviewed" date, and **What Runs Today** in `docs/src/index.md` when the status level changes
   3. `crates/systems/<system>/README.md` – the **Current Status** section
   4. System-specific developer status pages where they exist (e.g. `docs/src/developer/n64-status.md`)
 
   5. For PC BIOS, DOS and mouse services (`crates/systems/pc/src/cpu.rs`, `vga_int10.rs`, `bios_keyboard.rs`): the **Hemulator** lines in `docs/src/references/pc-interrupts.md`. Check them against the code: a function that only returns success or "not supported" is not supported
   6. For the CPUs and chips that have a page in `docs/src/references/`: its **Status in Hemulator** section, and the overview in `docs/src/references/index.md`. The page is both documentation of the chip and a record of what is implemented, so a fixed or newly found deviation changes its table in the same PR. State only what was checked, and how: run the chip's SingleStepTests suite where there is one (see [Testing](https://hemulator.56k.guru/developer/contributing/#testing)). A trait or constructor that changes also changes the Rust example on the page. The pages are not specifications but the documentation of Hemulator and its degree of implementation: keep the notice **Not a specification** at the top of each, and give a new CPU or chip in `emu_core` a page of the same form
-  7. When a change alters *how* a component is emulated (interpreter → JIT, HLE → LLE, a stub replaced, firmware handling), update the system's `emulation_info()` (`System` trait, `emu_core::emulation`) and the **Emulation Methods** table in `README.md` and `docs/src/user/systems.md`. The GUI status bar shows `emulation_info()` for the running system.
+  7. When a change alters *how* a component is emulated (interpreter → JIT, HLE → LLE, a stub replaced, firmware handling), update the system's `emulation_info()` (`System` trait, `emu_core::emulation`) and the **Emulation Methods** table in `README.md` and `docs/src/user/systems/emulation-methods.md`. The GUI status bar shows `emulation_info()` for the running system.
 
   Status levels: ✅ Fully Working (most games run correctly), ✅ Functional (playable, known gaps), 🚧 In Development (partial, runs some software), ⚠️ Experimental (early, little or nothing runs). Describe status as it is on `main`. In the README and on the site, say what works and what does not: known limitations that matter to the user, not which commercial games were tried in which system or which emulators the result was compared with. How it was verified belongs in the system's own README. Never leave a system described as broken after it has been fixed.
 
-- **Keep track of known limitations**: Document known limitations and missing features in the documentation site under each system's "Known Limitations" section. When making changes related to a system, review and update its limitations list if any are fixed.
+- **System pages** (`docs/src/user/systems/`): the overview is for choosing a system, and the system's page is for using it. Keep them that way:
+  - The overview has one short row per system. Details go on the system's page, never in the overview
+  - A page is for players: what to open, which BIOS is needed, settings, what works and what does not. Say each thing once. Registers, opcodes, timing figures and test results go in the system's README, keys in `docs/src/user/controls.md`
+  - Rewrite the text that a change makes wrong instead of adding a line about the change. No "recent improvements" lists; those belong in `CHANGELOG.md`
+  - Use the same headings in all pages where they apply: Files, BIOS, What Works, Known Limitations, Controls
+  - **A new system is not finished without** its page (copy the frontmatter of another one), a row in the overview, a row in `emulation-methods.md`, and its place in `README.md` and `docs/src/index.md`. This also holds for systems in development
+  - Do not rename pages or remove the `<a id>` anchors in the overview: other sites and older versions link to them
+
+- **Keep track of known limitations**: Document known limitations and missing features in the documentation site, in the "Known Limitations" section of the system's page. When making changes related to a system, review and update its limitations list if any are fixed.
 
 - **Document development references**: All technical references, datasheets, wikis, and documentation used during system development MUST be tracked in each system's README.md "References" section. When implementing or debugging system features, add references to the sources consulted. This helps future developers understand the technical basis for implementation decisions and locate authoritative documentation. See PC and SMS READMEs for examples of well-documented reference sections.
 

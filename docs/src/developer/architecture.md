@@ -80,7 +80,7 @@ Chips that only one system has, such as the PPU of the NES, are in the crate of 
 - **A system implements the `System` trait.** The frontend knows nothing else about it. `step_frame` runs until the next picture is done. Other functions mount cartridges and disks, save and load states, list the settings of the machine, and give the frame rate and the shape of a pixel.
 - **Sound chips** implement `AudioChip`, or have functions of their own when they need finer control of the time.
 - **The debugger** in the frontend uses the `Debugger` trait, which gives registers, memory and disassembly.
-- **Time** is counted in the clock of the machine. How fine the steps are depends on the system: many run the video chip along with every bus cycle, others after each instruction or line. [Emulation Methods](../user/systems.md#emulation-methods) lists what is emulated at a low level.
+- **Time** is counted in the clock of the machine. How fine the steps are depends on the system: many run the video chip along with every bus cycle, others after each instruction or line. [Emulation Methods](../user/systems/emulation-methods.md) lists what is emulated at a low level.
 
 ## From ROM to Picture
 

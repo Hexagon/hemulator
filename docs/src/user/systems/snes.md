@@ -1,0 +1,41 @@
+---
+title: "SNES"
+seo_title: "SNES Emulator: Status and Enhancement Chips | Hemulator"
+description: "Super Nintendo in Hemulator: graphics modes, sound, Super FX and other enhancement chips, saves, and known limitations."
+parent: "Supported Systems"
+nav_order: 2
+---
+
+# SNES
+
+**Status**: ✅ Functional
+
+Most SNES games run, with sound. Games that need an enhancement chip other than Super FX may not, see below.
+
+## Files
+
+`.smc` and `.sfc`. LoROM, HiROM and ExHiROM cartridges are recognized by themselves. No BIOS is needed.
+
+## What Works
+
+- **CPU**: the complete 65C816
+- **Graphics**: all modes 0-7 with rotation and scaling, 128 sprites with the limits of the console, windows, color math, mosaic, offset-per-tile scrolling, high resolution and interlace. Settings can change between lines, which gives Mode 7 floors and split screens
+- **Sound**: SPC700 and a clock-accurate S-DSP, with echo, noise and pitch modulation
+- **DMA and HDMA**: all 8 channels and transfer modes
+- **Super FX** (Mario Chip 1, GSU-1 and GSU-2): complete
+- **NTSC and PAL**: European cartridges run at 50 Hz, with 224 or 239 lines
+- **Battery saves**, also on Super FX and SA-1 boards, kept in `saves/<rom_hash>/saveram.srm`
+- Save states
+
+## Known Limitations
+
+- **DSP-1** is incomplete: some of its math operations are missing
+- **SA-1, S-DD1, CX4** and other enhancement chips are not emulated
+- A line is drawn at once, so changes in the middle of a line are seen from the next one
+- Forced blank set through HDMA: a DMA to video RAM under such a table loses writes
+
+## Controls
+
+All 12 buttons work, see [Controls](../controls.md).
+
+For technical details, see [crates/systems/snes/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/snes/README.md).

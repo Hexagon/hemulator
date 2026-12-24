@@ -306,7 +306,7 @@ NES ROM DB: Overriding mirroring Vertical -> Horizontal for CRC32 0x12345678 (TL
 
 ## Known Limitations
 
-See [User Manual](https://hemulator.56k.guru/user/systems/#nes-nintendo-entertainment-system) for user-facing limitations.
+See [User Manual](https://hemulator.56k.guru/user/systems/nes/) for user-facing limitations.
 
 **Technical Limitations**:
 - MMC2/MMC4 latch switching happens per-scanline (improved from per-frame)
@@ -373,13 +373,13 @@ When adding NES features:
 
 1. **Mappers**: Add to `src/mappers/`, implement `Mapper` trait
 2. **Tests**: Add unit tests for new functionality
-3. **Documentation**: Update this README and [User Manual](https://hemulator.56k.guru/user/systems/)
+3. **Documentation**: Update this README and [User Manual](https://hemulator.56k.guru/user/systems/nes/)
 4. **Known Limitations**: Update limitations when features are added
 
 ## References
 
 - **Architecture**: [ARCHITECTURE.md](../../../ARCHITECTURE.md)
-- **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems/#nes-nintendo-entertainment-system)
+- **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems/nes/)
 - **Contributing**: [Contributing Guide](https://hemulator.56k.guru/developer/contributing/)
 - **NESDev Wiki**: https://www.nesdev.org/
 
