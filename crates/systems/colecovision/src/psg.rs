@@ -6,7 +6,7 @@
 use emu_core::apu::{Sn76489Adapter, Sn76489Variant, TimingMode};
 
 /// ColecoVision CPU clock frequency (Hz). The ColecoVision was NTSC-only.
-const CPU_HZ: f64 = 3_579_545.0;
+pub const CPU_HZ: f64 = 3_579_545.0;
 
 /// ColecoVision PSG (Texas Instruments SN76489).
 pub struct ColecoVisionPsg(Sn76489Adapter);

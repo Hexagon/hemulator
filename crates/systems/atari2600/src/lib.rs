@@ -186,6 +186,11 @@ impl Atari2600System {
 impl System for Atari2600System {
     type Error = Atari2600Error;
 
+    fn frame_rate_hz(&self) -> f64 {
+        // Programs count the lines themselves; most come close to the standard
+        self.standard().frame_rate()
+    }
+
     fn pixel_aspect(&self, _frame: &Frame) -> f64 {
         use emu_core::apu::TimingMode;
 

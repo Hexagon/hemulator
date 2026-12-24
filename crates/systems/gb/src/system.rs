@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
 
+/// The clock that all others are divided from
+const CLOCK_HZ: f64 = 4_194_304.0;
+
 /// Mount points
 const CARTRIDGE: &str = "Cartridge";
 pub const SAVE_RAM: &str = "SaveRam";
@@ -288,6 +291,10 @@ impl GbSystem {
 
 impl System for GbSystem {
     type Error = GbError;
+
+    fn frame_rate_hz(&self) -> f64 {
+        CLOCK_HZ / ppu::FRAME_DOTS as f64
+    }
 
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};

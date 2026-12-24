@@ -171,6 +171,11 @@ impl Atari7800System {
 impl System for Atari7800System {
     type Error = Atari7800Error;
 
+    fn frame_rate_hz(&self) -> f64 {
+        let standard = self.standard();
+        standard.clock() / (maria::LINE_CLOCKS as f64 * standard.lines() as f64)
+    }
+
     fn pixel_aspect(&self, _frame: &Frame) -> f64 {
         use emu_core::apu::TimingMode;
 

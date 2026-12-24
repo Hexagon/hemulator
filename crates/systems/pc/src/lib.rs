@@ -415,7 +415,7 @@ impl PcSystem {
         for (address, value) in (0xB8000..).zip(text) {
             bus.write(address, value);
         }
-        bus.advance_video(1_000_000_000 / 60);
+        bus.advance_video((1e9 / FRAME_RATE_HZ) as u64);
         self.frame()
     }
 
@@ -595,8 +595,15 @@ pub struct DebugInfo {
     pub cycles: u64,
 }
 
+/// Pictures per second, whatever the video adapter sends to the monitor
+const FRAME_RATE_HZ: f64 = 60.0;
+
 impl System for PcSystem {
     type Error = PcError;
+
+    fn frame_rate_hz(&self) -> f64 {
+        FRAME_RATE_HZ
+    }
 
     fn pixel_aspect(&self, frame: &Frame) -> f64 {
         emu_core::pixel_aspect::monitor(frame.width, frame.height)
@@ -637,9 +644,8 @@ impl System for PcSystem {
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
         // Calculate cycles per frame based on CPU speed
-        // At 60 Hz: cycles_per_frame = (cpu_speed_mhz * 1_000_000) / 60
         let cpu_speed_mhz = self.cpu_speed_mhz();
-        let cycles_per_frame = ((cpu_speed_mhz * 1_000_000.0) / 60.0) as u32;
+        let cycles_per_frame = ((cpu_speed_mhz * 1_000_000.0) / FRAME_RATE_HZ) as u32;
         let cpu_hz = (cpu_speed_mhz * 1_000_000.0) as u64;
 
         // Boot delay: Wait at POST screen for 5 seconds before loading boot sector

@@ -206,22 +206,38 @@ impl Default for SmsSystem {
     }
 }
 
+/// CPU cycles per line, on NTSC and PAL
+const CYCLES_PER_LINE: u64 = 228;
+
+impl SmsSystem {
+    /// Clock of the CPU
+    fn cpu_hz(&self) -> f64 {
+        crate::psg::cpu_hz(self.timing_mode)
+    }
+
+    /// Lines per frame
+    fn lines(&self) -> u64 {
+        match self.timing_mode {
+            emu_core::apu::TimingMode::Pal => 313,
+            _ => 262,
+        }
+    }
+}
+
 impl System for SmsSystem {
     type Error = SmsError;
 
-    fn pixel_aspect(&self, _frame: &Frame) -> f64 {
-        use emu_core::apu::TimingMode;
+    fn frame_rate_hz(&self) -> f64 {
+        self.cpu_hz() / (CYCLES_PER_LINE * self.lines()) as f64
+    }
 
+    fn pixel_aspect(&self, _frame: &Frame) -> f64 {
         if self.is_game_gear {
             // 160x144 pixels on a 4:3 LCD
             return emu_core::pixel_aspect::monitor(160, 144);
         }
         // The CPU runs at two thirds of the speed of the pixels
-        let pixel_hz = match self.timing_mode {
-            TimingMode::Pal => 3_546_894.0 * 1.5,
-            _ => 3_579_545.0 * 1.5,
-        };
-        emu_core::pixel_aspect::television(pixel_hz, self.timing_mode)
+        emu_core::pixel_aspect::television(self.cpu_hz() * 1.5, self.timing_mode)
     }
 
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
@@ -259,19 +275,7 @@ impl System for SmsSystem {
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
-        // Calculate target cycles and scanlines based on timing mode
-        let (target_cycles, total_scanlines) = match self.timing_mode {
-            emu_core::apu::TimingMode::Ntsc | emu_core::apu::TimingMode::Gba => {
-                // NTSC: 3.579545 MHz / 60 Hz = 59659 cycles/frame
-                // 262 scanlines total
-                (59659_u64, 262_u64)
-            }
-            emu_core::apu::TimingMode::Pal => {
-                // PAL: 3.546894 MHz / 50 Hz = 70938 cycles/frame
-                // 313 scanlines total
-                (70938_u64, 313_u64)
-            }
-        };
+        let target_cycles = CYCLES_PER_LINE * self.lines();
 
         while self.cycles < target_cycles {
             // Log CPU state on first few cycles (using cycles count directly)
@@ -310,15 +314,11 @@ impl System for SmsSystem {
                 }
             }
 
-            // Update VDP scanline based on cycles
-            // Calculate dynamically to avoid cumulative timing drift
-            let current_scanline =
-                (self.cycles * total_scanlines / target_cycles) % total_scanlines;
-            self.vdp.borrow_mut().set_scanline(current_scanline as u16);
+            let scanline = (self.cycles / CYCLES_PER_LINE) % self.lines();
+            self.vdp.borrow_mut().set_scanline(scanline as u16);
 
             // Update cycle-in-scanline on the bus so TH transitions can latch H-counter
-            let cycles_per_scanline = target_cycles / total_scanlines;
-            let cycle_in_scanline = (self.cycles % cycles_per_scanline) as u32;
+            let cycle_in_scanline = (self.cycles % CYCLES_PER_LINE) as u32;
             self.cpu.memory.set_cycle_in_scanline(cycle_in_scanline);
 
             // Check if VDP /INT line is active (any enabled interrupt pending).
@@ -1005,19 +1005,26 @@ mod tests {
     }
 
     #[test]
-    fn test_frame_cycle_target() {
-        // Verify the target cycles for one frame matches SMS NTSC specs
-        // SMS NTSC: 3.579545 MHz / 60 Hz ≈ 59659 cycles per frame
-        let target_cycles = 59659;
-        let expected = 3_579_545.0 / 60.0;
+    fn frames_have_whole_lines() {
+        use emu_core::apu::TimingMode;
 
-        // Allow 1 cycle tolerance due to rounding
-        assert!(
-            (target_cycles as f64 - expected).abs() < 1.0,
-            "Target cycles {} should be close to expected {}",
-            target_cycles,
-            expected
-        );
+        for (timing, lines, rate) in [
+            (TimingMode::Ntsc, 262, 59.9227),
+            (TimingMode::Pal, 313, 49.7015),
+        ] {
+            let mut system = SmsSystem::new();
+            // Endless loop
+            system
+                .mount("cartridge", &[0x18, 0xFE].repeat(0x4000))
+                .unwrap();
+            system.set_timing(timing);
+            for _ in 0..10 {
+                system.step_frame().unwrap();
+            }
+            let cycles = 10 * 228 * lines;
+            assert!(system.total_cycles.abs_diff(cycles) < 30);
+            assert!((system.frame_rate_hz() - rate).abs() < 0.001);
+        }
     }
 
     #[test]
@@ -1335,21 +1342,6 @@ mod tests {
             game_gear.mount_european_cartridge(&rom).unwrap();
             assert_eq!(game_gear.get_timing(), TimingMode::Ntsc);
         }
-    }
-
-    #[test]
-    fn test_pal_frame_cycles() {
-        // PAL: 3.546894 MHz / 50 Hz ≈ 70938 cycles per frame
-        let target_cycles = 70938;
-        let expected = 3_546_894.0 / 50.0;
-
-        // Allow 1 cycle tolerance due to rounding
-        assert!(
-            (target_cycles as f64 - expected).abs() < 1.0,
-            "PAL target cycles {} should be close to expected {}",
-            target_cycles,
-            expected
-        );
     }
 
     #[test]

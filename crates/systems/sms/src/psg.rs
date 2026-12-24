@@ -33,6 +33,14 @@ const CPU_HZ_NTSC: f64 = 3_579_545.0;
 /// SMS PAL CPU clock rate (Hz).
 const CPU_HZ_PAL: f64 = 3_546_894.0;
 
+/// Clock of the CPU in Hz
+pub fn cpu_hz(timing: TimingMode) -> f64 {
+    match timing {
+        TimingMode::Pal => CPU_HZ_PAL,
+        _ => CPU_HZ_NTSC,
+    }
+}
+
 /// SMS PSG with proper CPU-cycle-based audio generation.
 pub struct SmsPsg(Sn76489Adapter);
 

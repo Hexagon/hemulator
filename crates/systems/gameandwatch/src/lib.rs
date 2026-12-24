@@ -211,6 +211,10 @@ fn check_mount_point(id: &str) -> Result<(), GameAndWatchError> {
 impl System for GameAndWatchSystem {
     type Error = GameAndWatchError;
 
+    fn frame_rate_hz(&self) -> f64 {
+        FRAME_RATE.frame_rate_hz()
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component, EmulationInfo, Execution};
         let (chip, sound) = match &self.handheld {

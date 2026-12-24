@@ -48,6 +48,7 @@ pub use debugger::DebugInfo;
 pub const DISPLAY_WIDTH: usize = gtia::FRAME_WIDTH;
 pub const DISPLAY_HEIGHT: usize = gtia::FRAME_HEIGHT;
 
+const COLOR_CLOCK_HZ: f64 = 3_579_545.0;
 const SAVE_STATE_VERSION: u64 = 2;
 
 #[derive(Debug, Error)]
@@ -190,11 +191,16 @@ impl Atari5200System {
 impl System for Atari5200System {
     type Error = Atari5200Error;
 
+    fn frame_rate_hz(&self) -> f64 {
+        let cycles = antic::CYCLES_PER_LINE as f64 * antic::LINES_PER_FRAME as f64;
+        COLOR_CLOCK_HZ / 2.0 / cycles
+    }
+
     fn pixel_aspect(&self, _frame: &Frame) -> f64 {
         use emu_core::apu::TimingMode;
 
         // Two pixels for each color clock
-        emu_core::pixel_aspect::television(2.0 * 3_579_545.0, TimingMode::Ntsc)
+        emu_core::pixel_aspect::television(2.0 * COLOR_CLOCK_HZ, TimingMode::Ntsc)
     }
 
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {

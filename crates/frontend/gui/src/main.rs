@@ -1063,32 +1063,25 @@ impl EmulatorSystem {
         }
     }
 
-    fn timing(&self) -> emu_core::apu::TimingMode {
+    fn frame_rate_hz(&self) -> f64 {
         match self {
-            EmulatorSystem::NES(sys) => sys.timing(),
-            EmulatorSystem::GameBoy(_) => emu_core::apu::TimingMode::Ntsc,
-            EmulatorSystem::GBA(_) => emu_core::apu::TimingMode::Gba,
-            EmulatorSystem::Atari2600(sys) => match sys.standard() {
-                emu_atari2600::television::Standard::Ntsc => emu_core::apu::TimingMode::Ntsc,
-                _ => emu_core::apu::TimingMode::Pal,
-            },
-            EmulatorSystem::PC(_) => emu_core::apu::TimingMode::Ntsc,
-            EmulatorSystem::SNES(_) => emu_core::apu::TimingMode::Ntsc,
-            EmulatorSystem::N64(_) => emu_core::apu::TimingMode::Ntsc,
-            EmulatorSystem::SMS(sys) => sys.get_timing(),
-            EmulatorSystem::Chip8(_) => emu_core::apu::TimingMode::Ntsc,
-            EmulatorSystem::ColecoVision(_) => emu_core::apu::TimingMode::Ntsc,
-            EmulatorSystem::SG1000(sys) => sys.timing(),
-            EmulatorSystem::PS1(sys) => sys.timing(),
-            EmulatorSystem::GameAndWatch(_) => emu_core::apu::TimingMode::Ntsc,
-            EmulatorSystem::Atari5200(_) => emu_core::apu::TimingMode::Ntsc,
-            EmulatorSystem::Atari7800(sys) => match sys.standard() {
-                emu_atari7800::maria::Standard::Ntsc => emu_core::apu::TimingMode::Ntsc,
-                emu_atari7800::maria::Standard::Pal => emu_core::apu::TimingMode::Pal,
-            },
-            EmulatorSystem::MegaDrive(sys) => sys.timing(),
-            EmulatorSystem::C64(sys) if sys.model().is_pal() => emu_core::apu::TimingMode::Pal,
-            EmulatorSystem::C64(_) => emu_core::apu::TimingMode::Ntsc,
+            EmulatorSystem::NES(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::GameBoy(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::GBA(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::Atari2600(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::PC(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::SNES(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::N64(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::SMS(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::Chip8(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::ColecoVision(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::SG1000(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::GameAndWatch(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::Atari5200(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::Atari7800(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::MegaDrive(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::C64(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::PS1(sys) => sys.timing().frame_rate_hz(),
         }
     }
 
@@ -3216,8 +3209,7 @@ fn main() {
                 println!("{line}");
             }
 
-            let timing = sys.timing();
-            let frame_rate = timing.frame_rate_hz();
+            let frame_rate = sys.frame_rate_hz();
             let target_frame_duration = Duration::from_secs_f64(1.0 / frame_rate);
 
             match sys.step_frame() {
@@ -3523,8 +3515,7 @@ fn main() {
 
             // Update target FPS from system timing
             if rom_loaded {
-                let timing = sys.timing();
-                egui_app.property_pane.target_fps = timing.frame_rate_hz() as f32;
+                egui_app.property_pane.target_fps = sys.frame_rate_hz() as f32;
             }
 
             // Update mount points from current system
@@ -5391,8 +5382,7 @@ fn main() {
             let time_since_start = emulation_start_time.elapsed();
 
             // Get target frame time
-            let timing = sys.timing();
-            let frame_rate = timing.frame_rate_hz();
+            let frame_rate = sys.frame_rate_hz();
             let target_frame_duration = Duration::from_secs_f64(1.0 / frame_rate);
 
             // Calculate how many frames we need to emulate to catch up

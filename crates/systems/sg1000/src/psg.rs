@@ -6,7 +6,7 @@
 use emu_core::apu::{Sn76489Adapter, Sn76489Variant, TimingMode};
 
 /// CPU and PSG clock frequency (Hz)
-const CPU_HZ: f64 = 3_579_545.0;
+pub const CPU_HZ: f64 = 3_579_545.0;
 
 /// SG-1000 PSG (Texas Instruments SN76489).
 pub struct Sg1000Psg(Sn76489Adapter);

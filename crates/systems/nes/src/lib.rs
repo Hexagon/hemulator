@@ -563,6 +563,10 @@ pub enum NesError {
 impl System for NesSystem {
     type Error = NesError;
 
+    fn frame_rate_hz(&self) -> f64 {
+        self.timing.frame_rate_hz()
+    }
+
     fn pixel_aspect(&self, _frame: &Frame) -> f64 {
         let pixel_hz = match self.timing {
             TimingMode::Pal => 26_601_712.5 / 5.0,

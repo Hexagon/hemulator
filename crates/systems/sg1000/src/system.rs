@@ -256,9 +256,13 @@ impl Sg1000System {
 impl System for Sg1000System {
     type Error = Sg1000Error;
 
+    fn frame_rate_hz(&self) -> f64 {
+        crate::psg::CPU_HZ / self.cycles_per_frame() as f64
+    }
+
     fn pixel_aspect(&self, _frame: &Frame) -> f64 {
         // The CPU runs at two thirds of the speed of the pixels
-        emu_core::pixel_aspect::television(3_579_545.0 * 1.5, self.timing)
+        emu_core::pixel_aspect::television(crate::psg::CPU_HZ * 1.5, self.timing)
     }
 
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {

@@ -469,6 +469,11 @@ pub struct InspectorData {
 impl System for Chip8System {
     type Error = Chip8Error;
 
+    fn frame_rate_hz(&self) -> f64 {
+        // The timers count at this speed
+        60.0
+    }
+
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         EmulationInfo::new(vec![C::processor(

@@ -315,19 +315,44 @@ mod tests {
     use super::*;
     use crate::storage::test_dir;
 
+    /// What the clocks of each system give, by documentation of its video chip
+    #[test]
+    fn systems_run_at_their_own_speed() {
+        for (system, rate) in [
+            (SystemType::NES, 60.0988),
+            (SystemType::GameBoy, 59.7275),
+            (SystemType::GBA, 59.7275),
+            (SystemType::Atari2600, 59.9227),
+            (SystemType::Atari5200, 59.9227),
+            (SystemType::Atari7800, 59.9584),
+            (SystemType::PC, 60.0),
+            (SystemType::SNES, 60.0988),
+            (SystemType::N64, 60.0),
+            (SystemType::SMS, 59.9227),
+            (SystemType::SG1000, 59.9227),
+            (SystemType::ColecoVision, 59.9227),
+            (SystemType::MegaDrive, 59.9227),
+            (SystemType::C64, 50.1245),
+            (SystemType::Chip8, 60.0),
+        ] {
+            let hz = crate::create_system(system, &Settings::default()).frame_rate_hz();
+            assert!((hz - rate).abs() < 0.001, "{system:?} runs at {hz} Hz");
+        }
+    }
+
     /// The region comes from the file name, and leaves the hash alone.
     #[test]
     fn european_master_system_game_runs_as_pal() {
-        use emu_core::apu::TimingMode;
         let dir = test_dir("loader-european-sms");
         let (_, data) = sample(SystemType::SMS);
-        for (name, timing) in [
-            ("Game (USA, Europe).sms", TimingMode::Ntsc),
-            ("Game (Europe).sms", TimingMode::Pal),
+        for (name, rate) in [
+            ("Game (USA, Europe).sms", 59.92),
+            ("Game (Europe).sms", 49.70),
         ] {
             let path = dir.join(name);
             fs::write(&path, &data).unwrap();
-            assert_eq!(open(request(&path)).unwrap().sys.timing(), timing);
+            let hz = open(request(&path)).unwrap().sys.frame_rate_hz();
+            assert!((hz - rate).abs() < 0.01, "{name} runs at {hz} Hz");
         }
         fs::remove_dir_all(dir).unwrap();
     }

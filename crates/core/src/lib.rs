@@ -114,6 +114,13 @@ pub trait System {
     /// Emulate until a frame is produced and return a framebuffer.
     fn step_frame(&mut self) -> Result<types::Frame, Self::Error>;
 
+    /// How many frames of [`Self::step_frame`] there are in a second, computed
+    /// from the clocks of the system. The speed of the emulation and the number
+    /// of samples per frame follow from it.
+    fn frame_rate_hz(&self) -> f64 {
+        apu::TimingMode::Ntsc.frame_rate_hz()
+    }
+
     /// Width of a pixel of `frame` divided by its height, on the screen that
     /// the system was made for. See [`pixel_aspect`].
     fn pixel_aspect(&self, _frame: &types::Frame) -> f64 {
