@@ -208,6 +208,57 @@ const MEMORY_CONTROL_AFTER_BIOS: u8 = 0xAB;
 /// RAM on a cartridge with the Sega mapper
 const CART_RAM_SIZE: usize = 0x8000;
 
+/// Registers of the connector of the Game Gear for a cable to another one
+/// (ports $01-$05). Nothing is connected.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct LinkPort {
+    /// Levels of the seven pins that are outputs
+    data: u8,
+    /// Bits 0-6: pins that are inputs. Bit 7 set: pin 6 causes no NMI.
+    direction: u8,
+    /// Last byte sent over the serial line
+    sent: u8,
+    /// Speed (bits 6-7), and whether receiving (5), sending (4) and the interrupt
+    /// for received bytes (3) are on
+    serial_mode: u8,
+}
+
+impl Default for LinkPort {
+    fn default() -> Self {
+        Self {
+            data: 0x7F,
+            direction: 0xFF,
+            sent: 0,
+            serial_mode: 0,
+        }
+    }
+}
+
+impl LinkPort {
+    fn read(&self, port: u8) -> u8 {
+        match port {
+            // Inputs are pulled up
+            1 => self.data & (0x80 | !self.direction) | self.direction & 0x7F,
+            2 => self.direction,
+            3 => self.sent,
+            4 => 0xFF,
+            // Bits 0-2, about bytes on their way, are clear: what is sent goes
+            // nowhere, and nothing comes
+            _ => self.serial_mode,
+        }
+    }
+
+    fn write(&mut self, port: u8, value: u8) {
+        match port {
+            1 => self.data = value,
+            2 => self.direction = value,
+            3 => self.sent = value,
+            5 => self.serial_mode = value & 0xF8,
+            _ => {}
+        }
+    }
+}
+
 /// SMS Memory bus
 ///
 /// Memory Map:
@@ -314,6 +365,9 @@ pub struct SmsMemory {
     /// Game Gear Start button state (active low: bit 7 = 0 when pressed)
     gg_start_button: u8,
 
+    #[serde(default)]
+    link_port: LinkPort,
+
     /// Current cycle position within the scanline (set by system, used for H-counter latching)
     cycle_in_scanline: u32,
 }
@@ -368,6 +422,7 @@ impl SmsMemory {
             memory_control: MEMORY_CONTROL_AFTER_BIOS,
             io_control: 0xFF, // All pins input, all outputs high
             is_game_gear: false,
+            link_port: LinkPort::default(),
             gg_start_button: 0x80, // Not pressed (active low)
             cycle_in_scanline: 0,
         }
@@ -466,6 +521,7 @@ impl SmsMemory {
         self.cart_ram_bank = 0;
         self.ram.fill(0);
         self.io_control = 0xFF;
+        self.link_port = LinkPort::default();
         self.cycle_in_scanline = 0;
         self.memory_control = MEMORY_CONTROL_AFTER_BIOS;
         if !self.bios.is_empty() {
@@ -1013,11 +1069,10 @@ impl MemoryZ80 for SmsMemory {
                 // Bit 7: Start button (0 = pressed, 1 = not pressed)
                 // Bit 6: Njap (0 = Japanese, 1 = overseas/export)
                 // Bit 5: NNTS (0 = NTSC, 1 = PAL) – always NTSC for GG
-                // Bits 4-0: unused, normally 0x1F
-                0x7F | self.gg_start_button
+                // Bits 4-0: unused
+                0x40 | self.gg_start_button
             }
-            // Game Gear specific: port 0x06 = stereo control (read returns last written)
-            0x01..=0x06 if self.is_game_gear => 0xFF,
+            0x01..=0x05 if self.is_game_gear => self.link_port.read(port),
             // 0x40-0x7F: V-counter (even ports) / H-counter (odd ports)
             p if (0x40..=0x7F).contains(&p) => {
                 if p & 0x01 == 0 {
@@ -1066,8 +1121,10 @@ impl MemoryZ80 for SmsMemory {
 
     fn io_write(&mut self, port: u8, val: u8) {
         match port {
-            // TODO: link port and stereo sound of the Game Gear
-            0x00..=0x06 if self.is_game_gear => {}
+            0x01..=0x05 if self.is_game_gear => self.link_port.write(port, val),
+            0x06 if self.is_game_gear => self.psg.borrow_mut().set_stereo(val),
+            // The start button cannot be written
+            0x00 if self.is_game_gear => {}
             // 0x00-0x3F: Memory/IO control registers
             // SMS uses partial address decoding: even ports in this range → memory control,
             // odd ports → I/O port control.  Games typically use $3E/$3F explicitly.
