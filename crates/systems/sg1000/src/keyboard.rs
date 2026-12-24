@@ -3,16 +3,15 @@
 //! 64 keys in a matrix of 7 rows and 12 columns. The eighth row holds the two
 //! joysticks. RESET is not part of the matrix: it is wired to the Z80 NMI.
 
-/// Matrix position: row (0-6) and column (0-7 on PPI port A, 8-11 on port B)
-type Position = (u8, u8);
+use emu_core::key_matrix::{Key, KeyMatrix};
 
 /// USB HID usage (and SDL scancode) of the key used as RESET: Pause
 const RESET_USAGE: u32 = 72;
 
 /// Keys by USB HID usage, which are also the SDL scancodes. Keys that exist on
 /// both keyboards have the same legend, the others are placed where they are
-/// easy to find.
-const KEYS: [(u32, Position); 68] = [
+/// easy to find. Columns 0-7 are on PPI port A, 8-11 on port B.
+const KEYS: [Key; 68] = [
     // A-Z
     (4, (0, 2)),
     (5, (4, 3)),
@@ -86,36 +85,33 @@ const KEYS: [(u32, Position); 68] = [
 ];
 
 /// Pressed keys
-#[derive(Debug, Clone, Default)]
-pub struct Keyboard {
-    /// USB HID usages of the pressed keys. Two host keys can share a matrix
-    /// position, so the matrix is derived from this.
-    pressed: Vec<u32>,
+#[derive(Debug, Clone)]
+pub struct Keyboard(KeyMatrix);
+
+impl Default for Keyboard {
+    fn default() -> Self {
+        Self(KeyMatrix::new(&KEYS))
+    }
 }
 
 impl Keyboard {
     /// Press or release a key, given by its USB HID usage
     pub fn key_event(&mut self, usage: u32, pressed: bool) {
-        self.pressed.retain(|&u| u != usage);
-        if pressed {
-            self.pressed.push(usage);
-        }
+        self.0.key_event(usage, pressed);
     }
 
     pub fn release_all(&mut self) {
-        self.pressed.clear();
+        self.0.release_all();
     }
 
     /// The RESET key is down
     pub fn reset_pressed(&self) -> bool {
-        self.pressed.contains(&RESET_USAGE)
+        self.0.is_pressed(RESET_USAGE)
     }
 
     /// Columns of a matrix row, active low
     pub fn row(&self, row: u8) -> u16 {
-        KEYS.iter()
-            .filter(|(usage, (r, _))| *r == row && self.pressed.contains(usage))
-            .fold(0x0FFF, |columns, (_, (_, column))| columns & !(1 << column))
+        0x0FFF & !self.0.row(row)
     }
 }
 

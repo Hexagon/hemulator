@@ -1,0 +1,97 @@
+# MSX and MSX2 Emulator
+
+Emulates a computer of each of the first two generations of the MSX standard (1983 and 1985).
+`Model` selects the machine. They are not copies of one manufacturer's model but have what the
+standard asks for, with the most common sizes of memory.
+
+## Current Status
+
+| Component | Status |
+|-----------|--------|
+| Z80A (`emu_core::cpu_z80`) | Complete, with the wait state that the MSX inserts into each opcode fetch |
+| TMS9918A / TMS9929A (`emu_core::tms9918a`) | All modes, drawn per line, with border |
+| V9938 (`emu_core::v9938`) | All modes, sprite modes 1 and 2, all commands with their timing, line interrupt, scrolling, interlace, 192 and 212 lines, 50 and 60 Hz |
+| AY-3-8910 / YM2149 (`emu_core::apu::ay_3_8910`) | Complete, incl. the I/O ports |
+| Konami SCC and SCC-I (`emu_core::apu::scc`) | Complete, incl. the test register |
+| 8255 PPI, key click, keyboard | Complete; no ghost keys |
+| RP5C01 clock (`emu_core::rtc_rp5c01`), MSX2 | Complete; its memory is not kept on disk |
+| Joysticks | Two with two triggers |
+| Cartridges | Two slots, 19 mappers, battery RAM on disk, Sound Cartridge |
+| BIOS | [C-BIOS](assets/README.md) built in, or a real one |
+| Save states | Complete |
+| Cassette, disk, MSX-MUSIC (YM2413), mouse, printer | Not implemented |
+
+### Known limitations
+
+- Cartridges with a battery are not recognized: choose the mapper with save RAM
+- BASIC needs the BIOS of a real machine, since C-BIOS has none
+- The V9938 draws a line at a time, so changes in the middle of a line show from the next one
+- The light pen, mouse and digitizer inputs of the V9938 are not connected
+
+## Machines
+
+| | MSX | MSX2 |
+|---|---|---|
+| CPU | Z80A, 3.579545 MHz | the same |
+| Video | TMS9918A, 16 KB | V9938, 128 KB |
+| Sound | AY-3-8910 | YM2149 |
+| RAM | 64 KB in slot 3 | 512 KB with a mapper in slot 3-2 |
+| BIOS | Slot 0 | Slot 0, sub ROM in slot 3-0 |
+| Cartridges | Slots 1 and 2 | the same |
+
+### I/O ports
+
+```
+$90-$91  Printer (not connected)
+$98-$9B  VDP
+$A0-$A2  PSG: register, write, read
+$A8-$AB  PPI: slots, keyboard, cassette and key click
+$B4-$B5  MSX2: clock
+$FC-$FF  MSX2: bank of the RAM in each page
+```
+
+The secondary slot register of slot 3 is at $FFFF on the MSX2.
+
+## Cartridges
+
+A cartridge does not say what mapper it has. `Mapper::detect` counts the writes to the bank
+registers of each kind that the program contains, which tells the ones without extra hardware
+apart. The others, such as those with a battery, have to be chosen; there is no list of games.
+
+| Mapper | Banks | Extra |
+|--------|-------|-------|
+| `Plain`, `PlainBasic` | None, up to 64 KB | |
+| `Simple8`, `Simple16` | 8 or 16 KB, homebrew | |
+| `Konami`, `KonamiScc`, `KonamiDac` | 8 KB | SCC, or a D/A converter |
+| `Ascii8`, `Ascii8Sram2`/`8`/`32` | 8 KB | 2, 8 or 32 KB battery RAM |
+| `Ascii16`, `Ascii16Sram2`/`8` | 16 KB | 2 or 8 KB battery RAM |
+| `GameMaster2` | 8 KB | 8 KB battery RAM |
+| `RType`, `CrossBlaim`, `HarryFox` | 16 KB, one board each | |
+| `Synthesizer` | None | D/A converter |
+| `SoundCartridge` | 128 KB RAM | SCC-I |
+
+## Testing
+
+`cargo test -p emu_msx` runs the unit tests and the test ROM in `test_roms/msx` on both machines.
+
+Checked by hand against openMSX 19.1 with C-BIOS 0.29a in both:
+
+- 120 random V9938 screens (all modes, sprites and commands): the same picture and video RAM
+- The time that commands and interrupts take: within 0.5 %. Where the V9938 measurements that
+  openMSX published after 19.1 differ, this emulator follows those
+- 105 homebrew ROMs with all common mappers: the same picture, but for random numbers and
+  animation phase
+- Sound of the PSG and SCC: the same notes, levels and spectrum
+
+Known differences: the phase of the even/odd field flag, S#8 and S#9 after commands other than
+SRCH, and the low bits of S#0 while no fifth sprite is found.
+
+## References
+
+- [openMSX](https://openmsx.org/): reference for comparisons, and its documents on
+  [VDP command timing](https://github.com/openMSX/openMSX/tree/master/doc/internal)
+- [MSX Assembly Page](https://map.grauw.nl/resources/): I/O ports, slots, V9938 and SCC documents
+- *V9938 MSX-VIDEO Technical Data Book*, ASCII/Yamaha 1985
+- *MSX2 Technical Handbook*, ASCII 1987
+- [TMS9918A data manual](http://www.vdp-tester.com/TMS9918A_and_TMS9928A_Data_Manual.pdf)
+- [C-BIOS](https://cbios.sourceforge.net/)

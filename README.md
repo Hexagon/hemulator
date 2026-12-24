@@ -29,6 +29,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **Game & Watch** | ✅ Functional | 79 Nintendo and Elektronika handhelds from MAME ROM sets, and `.gw` files; picture, sound, melodies and save states. No case artwork |
 | **ColecoVision** | ✅ Functional | Games run with the real BIOS (required); keypad, MegaCart cartridges, save states. No Player 2 keypad or expansion modules |
 | **SG-1000 / SC-3000** | ✅ Fully Working | Joysticks, PAUSE, cartridge RAM and banked homebrew; SC-3000 computer with keyboard and tape (BASIC loads and saves). No disk station or printer |
+| **MSX / MSX2** | ✅ Functional | Cartridges for both generations with 19 mappers, SCC sound, save RAM on disk, keyboard, two joysticks, 50 and 60 Hz. No BIOS needed, but BASIC needs a real one. No tape, disk or MSX-MUSIC yet |
 | **Atari 2600** | ✅ Fully Working | TIA emulated clock by clock; nearly all cartridge types, incl. Pitfall II (DPC), Supercharger and ARM-based homebrew (DPC+, CDF); joysticks, paddles and trackball (mouse), keypads, light gun; NTSC and PAL |
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47); all common cartridge types; no BIOS needed; analog sticks, keypads, 4 players |
 | **Atari 7800** | 🚧 In Development | CPU, MARIA (all graphics modes), TIA and POKEY sound, common cartridge types, NTSC and PAL, save states; no BIOS needed. Checked with our own test programs only, not yet with games |
@@ -60,6 +61,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **Game & Watch** | Interpreter | SM500, SM5A, SM510, SM511 or SM512 with divider, buzzer or melody generator; LCD segments | – |
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
 | **SG-1000 / SC-3000** | Interpreter | Z80, TMS9918A, SN76489AN, 8255 PPI (SC-3000) | – |
+| **MSX / MSX2** | Interpreter | Z80A, TMS9918A or V9938 (with its commands), AY-3-8910 or YM2149, 8255 PPI, RP5C01 clock, cartridge mappers, Konami SCC; built-in C-BIOS or a real BIOS | – |
 | **Atari 2600** | Interpreter | 6507, TIA, RIOT (cycle-accurate), cartridge hardware incl. DPC and the ARM7TDMI of DPC+/CDF | HLE Supercharger BIOS (loads are instant) and DPC+/CDF driver |
 | **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
 | **Atari 7800** | Interpreter | 6502C, MARIA, TIA sound, RIOT, POKEY on cartridges, real BIOS (optional) | Without a BIOS, cartridges start at once |
@@ -156,6 +158,7 @@ hemulator/
 │   │   ├── sms/           # Sega Master System
 │   │   ├── colecovision/  # ColecoVision
 │   │   ├── sg1000/        # Sega SG-1000
+│   │   ├── msx/           # MSX and MSX2
 │   │   ├── atari2600/     # Atari 2600
 │   │   ├── atari5200/     # Atari 5200
 │   │   ├── atari7800/     # Atari 7800

@@ -21,6 +21,7 @@ This document describes the overall architecture of the Hemulator multi-system c
 - **[SMS](https://github.com/Hexagon/hemulator/blob/main/crates/systems/sms/README.md)**: Sega Master System implementation
 - **[ColecoVision](https://github.com/Hexagon/hemulator/blob/main/crates/systems/colecovision/README.md)**: ColecoVision implementation
 - **[SG-1000](https://github.com/Hexagon/hemulator/blob/main/crates/systems/sg1000/README.md)**: Sega SG-1000 and SC-3000 implementation
+- **[MSX](https://github.com/Hexagon/hemulator/blob/main/crates/systems/msx/README.md)**: MSX and MSX2 implementation
 - **[Game & Watch](https://github.com/Hexagon/hemulator/blob/main/crates/systems/gameandwatch/README.md)**: Game & Watch (Sharp SM5xx) implementation
 - **[Mega Drive](https://github.com/Hexagon/hemulator/blob/main/crates/systems/megadrive/README.md)**: Sega Mega Drive / Genesis implementation
 - **[SNES](https://github.com/Hexagon/hemulator/blob/main/crates/systems/snes/README.md)**: Super Nintendo Entertainment System implementation
@@ -96,7 +97,7 @@ Hemulator implements several CPU architectures as generic components:
   - Z80-like CPU with Game Boy-specific modifications
   - 8-bit and 16-bit register operations
   
-- **`cpu_z80`**: Zilog Z80 (SG-1000, SC-3000, Master System, Game Gear, ColecoVision)
+- **`cpu_z80`**: Zilog Z80 (SG-1000, SC-3000, MSX, Master System, Game Gear, ColecoVision)
   - Shadow registers and index registers
   - Multiple interrupt modes
   
@@ -242,6 +243,7 @@ impl Debugger for MySystem {
 | **SMS** | ✅ Complete | Z80 shadow registers, interrupt modes |
 | **ColecoVision** | ✅ Complete | BIOS region, Z80 full state |
 | **SG-1000** | ✅ Complete | Z80 full state |
+| **MSX** | ✅ Complete | Z80 full state, regions of the selected slots |
 | **Game & Watch** | ✅ Complete | Chip and LCD state |
 | **N64** | ✅ Complete | 32 GPRs, CP0 registers, MIPS disassembly |
 | **PC** | ✅ Complete | BDA/EBDA regions, segment addressing, mode-specific regions |
