@@ -166,3 +166,29 @@ fn games_save_on_the_cartridge() {
     emu_core::state_check::check_save_file(new, write).unwrap();
     assert!(C64System::new().save_ram_mount().is_none());
 }
+
+#[test]
+fn breakpoints_stop_inside_a_frame() {
+    // Without ROMs, an Ultimax cartridge with INX, NOP, JMP $E000 at $E000
+    let mut rom = vec![0; 0x2000];
+    rom[..5].copy_from_slice(&[0xE8, 0xEA, 0x4C, 0x00, 0xE0]);
+    rom[0x1FFC..0x1FFE].copy_from_slice(&[0x00, 0xE0]);
+    let mut file = b"C64 CARTRIDGE   \0\0\0\x40\x01\x00\x00\x00\x01\x00".to_vec();
+    file.resize(0x40, 0);
+    file.extend(b"CHIP\0\0\x20\x10\0\0\0\0\xE0\0\x20\0");
+    file.extend(rom);
+    let mut system = C64System::new();
+    system.mount("Cartridge", &file).unwrap();
+    system.add_breakpoint(0xE001);
+    system.step_frame().unwrap();
+    let first = system.cpu.x;
+    for n in 1..5 {
+        assert_eq!(system.check_breakpoint(), Some(0xE001));
+        system.step_frame().unwrap();
+        assert_eq!(system.cpu.x, first.wrapping_add(n));
+    }
+    system.remove_breakpoint(0xE001);
+    let frames = system.hardware_mut().vic.frames();
+    system.step_frame().unwrap();
+    assert_eq!(system.hardware_mut().vic.frames(), frames + 1);
+}

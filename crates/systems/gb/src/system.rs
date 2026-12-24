@@ -334,7 +334,7 @@ impl System for GbSystem {
             self.frame_end += ppu::FRAME_DOTS;
         }
         while self.cpu.memory.clock < self.frame_end {
-            if self.breakpoint_manager.is_enabled() && self.check_breakpoint().is_some() {
+            if self.breakpoint_manager.stops_at(self.cpu.regs.pc as u32) {
                 break;
             }
             self.step();

@@ -582,7 +582,12 @@ impl System for C64System {
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
-        self.run_frame();
+        loop {
+            let pc = self.cpu.pc as u32;
+            if self.breakpoint_manager.stops_at(pc) || self.step_program() {
+                break;
+            }
+        }
         let hardware = self.cpu.memory.hardware();
         let pixels = hardware.vic.frame();
         Ok(Frame {

@@ -5467,6 +5467,15 @@ fn main() {
                         audio_sample_remainder = samples_per_frame_f - samples_per_frame as f64;
                         let audio_samples = sys.get_audio_samples(samples_per_frame);
                         audio.push_frame_samples(&audio_samples, samples_per_frame);
+
+                        if let Some(pc) = sys.check_breakpoint() {
+                            settings.emulation_speed = 0.0;
+                            egui_app.property_pane.emulation_speed_percent = 0;
+                            egui_app
+                                .status_bar
+                                .set_message(format!("Paused at the breakpoint at ${pc:04X}"));
+                            break;
+                        }
                     }
                     Err(e) => {
                         stop_on_error(e.as_ref(), &mut runtime_state, &mut egui_app);
