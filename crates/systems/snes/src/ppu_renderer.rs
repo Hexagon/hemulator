@@ -42,7 +42,7 @@ use crate::ppu::Ppu;
 /// - Frame-based rendering (256x224 resolution)
 /// - PPU state rendering (background layers, sprites)
 pub trait SnesPpuRenderer: Renderer {
-    /// Render a complete frame using PPU state
+    /// Take over the picture that the PPU has drawn
     ///
     /// # Arguments
     /// * `ppu` - PPU chip state (registers, VRAM, CGRAM)
@@ -93,9 +93,8 @@ impl Renderer for SoftwareSnesPpuRenderer {
 
 impl SnesPpuRenderer for SoftwareSnesPpuRenderer {
     fn render_frame(&mut self, ppu: &mut Ppu) {
-        // Delegate to the PPU's existing render logic and copy the result
-        let rendered = ppu.render_frame();
-        self.framebuffer = rendered;
+        // The PPU has drawn it line by line
+        self.framebuffer = ppu.picture();
     }
 }
 
