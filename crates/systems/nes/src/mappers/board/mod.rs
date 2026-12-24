@@ -6,6 +6,7 @@ mod fme7;
 mod latch;
 mod mmc1;
 mod mmc2;
+mod mmc5;
 mod namco108;
 #[cfg(test)]
 mod tests;
@@ -20,6 +21,7 @@ use banks::Banks;
 pub enum Low {
     /// A bank of 8 KB of RAM, if there is any
     Ram(u8),
+    ReadOnlyRam(u8),
     Rom(u8),
     Nothing,
 }
@@ -38,6 +40,7 @@ enum Chip {
     Fme7(fme7::Fme7),
     Mmc1(mmc1::Mmc1),
     Mmc2(mmc2::Mmc2),
+    Mmc5(Box<mmc5::Mmc5>),
     Namco108(namco108::Namco108),
     Vrc1(vrc::Vrc1),
     Vrc3(vrc::Vrc3),
@@ -61,6 +64,7 @@ impl Board {
         let (number, submapper) = (cart.mapper, cart.submapper);
         let mut chip = match number {
             1 | 155 => Chip::Mmc1(Default::default()),
+            5 => Chip::Mmc5(Default::default()),
             9 | 10 => Chip::Mmc2(Default::default()),
             21 | 22 | 23 | 25 => Chip::Vrc4(Default::default()),
             24 | 26 => Chip::Vrc6(Default::default()),
@@ -78,6 +82,7 @@ impl Board {
             Chip::Latch(chip) => chip.power_on(number, &mut banks, ppu),
             Chip::Mmc1(chip) => chip.power_on(submapper, &mut banks, ppu),
             Chip::Mmc2(chip) => chip.power_on(number, &mut banks, ppu),
+            Chip::Mmc5(chip) => chip.power_on(&mut banks, ppu),
             Chip::Namco108(chip) => chip.power_on((number, submapper), &mut banks, ppu),
             Chip::Fme7(chip) => chip.power_on(&mut banks),
             Chip::Vrc1(chip) => chip.power_on(&mut banks),
@@ -111,6 +116,9 @@ impl Board {
 
     pub fn show_chr(&self, ppu: &mut Ppu) {
         self.banks.show_chr(ppu);
+        if let Chip::Mmc5(chip) = &self.chip {
+            chip.connect(&self.banks, ppu);
+        }
     }
 
     pub fn store_chr_ram(&mut self, ppu: &Ppu) {
@@ -129,7 +137,31 @@ impl Board {
         match &self.chip {
             Chip::Fme7(chip) => chip.low(address, &self.banks),
             Chip::Mmc1(chip) => chip.low(self.number, &self.banks),
+            Chip::Mmc5(chip) => chip.ram(address).unwrap_or(Low::Nothing),
             _ => Low::Ram(0),
+        }
+    }
+
+    /// The RAM that is at an address in the program area, if any
+    pub fn ram_in_program(&self, address: u16) -> Option<Low> {
+        match &self.chip {
+            Chip::Mmc5(chip) => chip.ram(address),
+            _ => None,
+        }
+    }
+
+    /// A read below $6000
+    pub fn read_register(&mut self, address: u16, ppu: &Ppu) -> Option<u8> {
+        match &mut self.chip {
+            Chip::Mmc5(chip) => chip.read(address, ppu),
+            _ => None,
+        }
+    }
+
+    /// The PPU begins a line of the picture, or has stopped drawing
+    pub fn line(&mut self, drawing: bool) {
+        if let Chip::Mmc5(chip) = &mut self.chip {
+            chip.line(drawing);
         }
     }
 
@@ -148,6 +180,7 @@ impl Board {
         let board = (self.number, self.submapper);
         match &mut self.chip {
             Chip::Latch(chip) => chip.write(board, address, value, banks, ppu),
+            Chip::Mmc5(chip) => chip.write(address, value, banks, ppu),
             _ if address < 0x8000 => {}
             Chip::Fme7(chip) => chip.write(address, value, banks, ppu),
             Chip::Mmc1(chip) => chip.write(self.submapper, address, value, instruction, banks, ppu),
@@ -187,6 +220,7 @@ impl Board {
     pub fn irq(&self) -> bool {
         match &self.chip {
             Chip::Fme7(chip) => chip.irq,
+            Chip::Mmc5(chip) => chip.irq(),
             Chip::Vrc3(chip) => chip.irq,
             Chip::Vrc4(chip) => chip.irq(),
             Chip::Vrc6(chip) => chip.irq(),
@@ -197,6 +231,7 @@ impl Board {
     /// The mean level of the chip's own sound during a number of CPU cycles
     pub fn sound(&mut self, cycles: u32) -> f64 {
         match &mut self.chip {
+            Chip::Mmc5(chip) => chip.sound(cycles),
             Chip::Vrc6(chip) => chip.sound(cycles),
             _ => 0.0,
         }

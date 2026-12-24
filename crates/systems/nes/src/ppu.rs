@@ -43,11 +43,13 @@
 //! - **$2007 (PPUDATA)**: VRAM data read/write (with buffering)
 
 use crate::cartridge::Mirroring;
+use crate::expansion::{Expansion, RAM_START, TABLE_MEMORY};
 use emu_core::apu::TimingMode;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::types::Frame;
 use std::cell::{Cell, RefCell};
 use std::fmt;
+use std::rc::Rc;
 
 // 2C02 NES master palette (RGB), packed as 0xFFRRGGBB.
 // This is a commonly used approximation; exact values vary by decoder.
@@ -261,6 +263,9 @@ pub struct Ppu {
     #[serde(skip)]
     chr_read_callback: RefCell<Option<Box<dyn FnMut(u16)>>>,
     suppress_a12: Cell<bool>,
+    /// What the cartridge adds to how the background is made
+    #[serde(skip)]
+    pub(crate) expansion: Option<Expansion>,
     oam_addr: Cell<u8>,
     /// Track if we're in the first frame after reset (for register locking)
     /// Registers $2000, $2001, $2005, $2006 are write-protected during first frame
@@ -357,6 +362,7 @@ impl Ppu {
             a12_callback: RefCell::new(None),
             chr_read_callback: RefCell::new(None),
             suppress_a12: Cell::new(false),
+            expansion: None,
             oam_addr: Cell::new(0),
             first_frame_after_reset: Cell::new(true),
             // Cycle-accurate timing state - start at pre-render scanline
@@ -391,7 +397,9 @@ impl Ppu {
         current: &Ppu,
         chr_ram: Option<&[u8]>,
     ) -> Result<(), &'static str> {
-        let vram = if self.mirroring == Mirroring::FourScreen {
+        let vram = if current.expansion.is_some() {
+            TABLE_MEMORY
+        } else if self.mirroring == Mirroring::FourScreen {
             0x1000
         } else {
             0x800
@@ -460,7 +468,7 @@ impl Ppu {
             },
             Mirroring::SingleScreenLower => 0,
             Mirroring::SingleScreenUpper => 1,
-            Mirroring::PerTable(screens) => screens[table as usize] as u16 & 1,
+            Mirroring::PerTable(screens) => screens[table as usize] as u16,
         };
 
         let addr = (physical_table * 0x0400 + offset) as usize;
@@ -488,6 +496,25 @@ impl Ppu {
         }
 
         self.mirroring = mirroring;
+    }
+
+    /// Let the cartridge take part in making the background
+    pub(crate) fn expand(&mut self, chr_rom: Rc<[u8]>) {
+        self.vram.resize(TABLE_MEMORY, 0);
+        self.expansion = Some(Expansion {
+            chr_rom,
+            ..Default::default()
+        });
+    }
+
+    /// The patterns that the background is made of
+    fn background_chr(&self) -> &[u8] {
+        match &self.expansion {
+            Some(expansion) if self.ctrl & 0x20 != 0 && !expansion.background.is_empty() => {
+                &expansion.background
+            }
+            _ => &self.chr,
+        }
     }
 
     #[inline(always)]
@@ -696,7 +723,14 @@ impl Ppu {
         if let Some(cb) = &mut *self.chr_read_callback.borrow_mut() {
             cb(addr as u16);
         }
-        self.chr.get(addr).copied().unwrap_or(0)
+        let from_background =
+            matches!(&self.expansion, Some(expansion) if expansion.data_from_background);
+        let patterns = if from_background {
+            self.background_chr()
+        } else {
+            &self.chr
+        };
+        patterns.get(addr).copied().unwrap_or(0)
     }
 
     /// Fast CHR fetch for rendering hot path - skips callbacks when suppress_a12 is true.
@@ -1084,7 +1118,10 @@ impl Ppu {
                 } else if addr < 0x3F00 {
                     // Nametable VRAM space with mirroring
                     let idx = self.map_nametable_addr(addr);
-                    self.vram[idx] = val;
+                    // The screens after the RAM of the cartridge are no memory
+                    if self.expansion.is_none() || idx < RAM_START + 0x400 {
+                        self.vram[idx] = val;
+                    }
                 } else {
                     // Palette RAM: $3F00-$3FFF with 32-byte mirroring
                     // (addr is already masked to 0x3FFF, so this handles $3F00-$3FFF)
@@ -1378,6 +1415,8 @@ impl Ppu {
             let pixel_offset_in_first_tile = fine_x_val as usize;
 
             let mut screen_x = 0u32;
+            let mut column = 0;
+            let patterns = self.background_chr();
 
             while screen_x < width {
                 // Calculate tile coordinates
@@ -1397,7 +1436,7 @@ impl Ppu {
                 let attr_byte = self.vram[self.map_nametable_addr(attr_addr)];
                 let quadrant = ((ty % 4) / 2) * 2 + ((tx % 4) / 2);
                 let shift = (quadrant * 2) as u8;
-                let palette_idx = (attr_byte >> shift) & 0x03;
+                let mut palette_idx = (attr_byte >> shift) & 0x03;
 
                 // Calculate CHR addresses for this tile
                 let tile_chr_addr = bg_pattern_base + (tile_index as usize) * 16;
@@ -1416,8 +1455,17 @@ impl Ppu {
 
                 // Fetch CHR pattern data once for the tile (optimized - no callbacks during fetch).
                 // This happens AFTER the callback so that any CHR bank switching takes effect.
-                let lo = self.chr_fetch_fast(tile_chr_addr + fine_y_in_tile);
-                let hi = self.chr_fetch_fast(tile_chr_addr + fine_y_in_tile + 8);
+                let plane = |address: usize| patterns.get(address).copied().unwrap_or(0);
+                let mut lo = plane(tile_chr_addr + fine_y_in_tile);
+                let mut hi = plane(tile_chr_addr + fine_y_in_tile + 8);
+                if let Some(expansion) = &self.expansion {
+                    let place = (column, y as usize);
+                    let tile = (tile_addr as usize, tile_index, fine_y_in_tile);
+                    if let Some(line) = expansion.tile(&self.vram, place, tile) {
+                        (lo, hi, palette_idx) = line;
+                    }
+                }
+                column += 1;
 
                 // Render 8 pixels from this tile (or remaining pixels if less than 8)
                 let start_pixel = if screen_x == 0 {

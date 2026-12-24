@@ -76,7 +76,7 @@ The emulator supports these cartridge boards:
 | 2, 94, 180 | UxROM and its variants |
 | 3, 185 | CNROM, also with copy protection |
 | 4, 118, 119 | MMC3 (TxROM, TxSROM, TQROM) |
-| 5 | MMC5 (ExROM), limited: see below |
+| 5 | MMC5 (ExROM), with its sound |
 | 7 | AxROM |
 | 9, 10 | MMC2 and MMC4 |
 | 11, 144 | Color Dreams |
@@ -111,7 +111,6 @@ A cartridge with another board is refused with a message that names its mapper.
 - **Timing Model**: CPU, PPU and APU are cycle-accurate (NMI hijacking, OAM DMA alignment, DMC). Background/sprite content is still fetched per scanline, so mid-scanline scroll or bank changes show on the next line
 - **Remaining test ROM failures**: OAMDATA reads during sprite evaluation, DMC DMA bus conflicts, odd-frame dot skip edge case (see TODO.md)
 - **Unsupported boards**: games with, for example, Namco 129/163, Konami VRC7, Bandai FCG, Taito or Irem G-101/H3001 boards do not start
-- **MMC5**: only the bank switching, without interrupts, extra attributes and split screen; most of its games do not run correctly
 
 ### Atari 2600
 

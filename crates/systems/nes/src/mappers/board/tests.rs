@@ -487,3 +487,129 @@ fn mmc2_and_mmc4_choose_patterns_by_the_tiles_that_are_read() {
         assert_eq!(banks_after(0x1FEF), [2, 4]);
     }
 }
+
+#[test]
+fn mmc5_has_four_sizes_of_program_and_pattern_banks() {
+    let mut machine = Machine::new(5, 0, 256, 256);
+    assert_eq!(machine.prg()[3], 31, "starts with the last bank");
+    machine.write(&[
+        (0x5114, 0x85),
+        (0x5115, 0x8A),
+        (0x5116, 0x8D),
+        (0x5117, 0x96),
+    ]);
+    for (mode, prg) in [
+        (0, [20, 21, 22, 23]),
+        (1, [10, 11, 22, 23]),
+        (2, [10, 11, 13, 22]),
+        (3, [5, 10, 13, 22]),
+    ] {
+        machine.write(&[(0x5100, mode)]);
+        assert_eq!(machine.prg(), prg, "mode {mode}");
+    }
+    for register in 0..12 {
+        machine.write(&[(0x5120 + register, 16 + register as u8)]);
+    }
+    for (mode, chr, background) in [
+        (0, [184, 191], [216, 223]),
+        (1, [76, 95], [108, 111]),
+        (2, [34, 47], [50, 55]),
+        (3, [16, 23], [24, 27]),
+    ] {
+        machine.write(&[(0x5101, mode)]);
+        let chr_ends = [machine.chr()[0], machine.chr()[7]];
+        assert_eq!(chr_ends, chr, "mode {mode}");
+        let shown = &machine.ppu.expansion.as_ref().unwrap().background;
+        let ends = [shown[0], shown[0x1C00]];
+        assert_eq!(ends, background, "background in mode {mode}");
+    }
+}
+
+#[test]
+fn mmc5_has_ram_in_the_program_area() {
+    let mut machine = Machine::new(5, 0, 256, 256);
+    machine.write(&[(0x5100, 3), (0x5113, 5), (0x5114, 0x02), (0x5115, 0x82)]);
+    assert_eq!(machine.board.low(0x6000), Low::ReadOnlyRam(5));
+    machine.write(&[(0x5102, 2), (0x5103, 1)]);
+    assert_eq!(machine.board.low(0x6000), Low::Ram(5));
+    assert_eq!(machine.board.ram_in_program(0x8000), Some(Low::Ram(2)));
+    assert_eq!(machine.board.ram_in_program(0xA000), None);
+    // 16 KB of RAM is two banks, and there is never RAM at the end
+    machine.write(&[(0x5100, 1), (0x5115, 0x04), (0x5117, 0x00)]);
+    assert_eq!(machine.board.ram_in_program(0xA000), Some(Low::Ram(5)));
+    assert_eq!(machine.board.ram_in_program(0xE000), None);
+}
+
+#[test]
+fn mmc5_counts_lines_and_multiplies() {
+    let mut machine = Machine::new(5, 0, 256, 256);
+    let read = |board: &mut Board, address| board.read_register(address, &machine.ppu);
+    let board = &mut machine.board;
+    board.write(
+        0x5203,
+        3,
+        1,
+        &mut Ppu::new(vec![], Mirroring::Vertical, TimingMode::Ntsc),
+    );
+    for _ in 0..3 {
+        board.line(true);
+    }
+    assert_eq!(read(board, 0x5204), Some(0x40));
+    board.line(true);
+    assert!(!board.irq(), "not turned on");
+    assert_eq!(read(board, 0x5204), Some(0xC0));
+    assert_eq!(read(board, 0x5204), Some(0x40), "a read acknowledges");
+    board.line(false);
+    assert_eq!(read(board, 0x5204), Some(0));
+
+    machine.write(&[(0x5204, 0x80), (0x5205, 200), (0x5206, 123)]);
+    let board = &mut machine.board;
+    for _ in 0..4 {
+        board.line(true);
+    }
+    assert!(board.irq());
+    let product = [0x5205, 0x5206].map(|address| board.read_register(address, &machine.ppu));
+    assert_eq!(product, [Some(0x18), Some(0x60)]);
+}
+
+#[test]
+fn mmc5_makes_nametables_of_its_ram_or_of_one_tile() {
+    let mut machine = Machine::new(5, 0, 32, 8);
+    machine.ppu.clear_first_frame_lock();
+    let read = |machine: &mut Machine, address: u16| {
+        machine.ppu.write_register(0x2006, (address >> 8) as u8);
+        machine.ppu.write_register(0x2006, address as u8);
+        machine.ppu.read_register(0x2007);
+        machine.ppu.read_register(0x2007)
+    };
+    // The RAM and the fill, then the two screens of the console
+    machine.write(&[(0x5104, 2), (0x5C21, 0x77), (0x5104, 0), (0x5105, 0x4E)]);
+    machine.write(&[(0x5106, 0x33), (0x5107, 2)]);
+    assert_eq!(read(&mut machine, 0x2021), 0x77);
+    assert_eq!(read(&mut machine, 0x2421), 0x33);
+    assert_eq!(read(&mut machine, 0x27C1), 0xAA);
+    // The program cannot write to the fill
+    machine.ppu.write_register(0x2006, 0x24);
+    machine.ppu.write_register(0x2006, 0x21);
+    machine.ppu.write_register(0x2007, 0x99);
+    assert_eq!(read(&mut machine, 0x2421), 0x33);
+    // As ordinary memory it is not a nametable
+    machine.write(&[(0x5104, 2)]);
+    assert_eq!(read(&mut machine, 0x2021), 0);
+    let value = machine.board.read_register(0x5C21, &machine.ppu);
+    assert_eq!(value, Some(0x77));
+}
+
+#[test]
+fn mmc5_has_two_pulses_and_a_level() {
+    let mut machine = Machine::new(5, 0, 32, 8);
+    assert_eq!(machine.board.sound(100), 0.0);
+    machine.write(&[(0x5015, 1), (0x5000, 0xBF), (0x5002, 49), (0x5003, 0)]);
+    let levels: Vec<f64> = (0..800).map(|_| machine.board.sound(1)).collect();
+    let on = levels.iter().filter(|&&level| level > 0.0).count();
+    assert_eq!(on, 400);
+    let status = machine.board.read_register(0x5015, &machine.ppu);
+    assert_eq!(status, Some(1));
+    machine.write(&[(0x5015, 0), (0x5011, 255)]);
+    assert_eq!(machine.board.sound(10), 0.5);
+}
