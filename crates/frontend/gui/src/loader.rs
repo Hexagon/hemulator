@@ -551,6 +551,10 @@ mod tests {
         let loaded = open(request(&path)).unwrap();
         assert_eq!(loaded.sys.system_type(), SystemType::MSX);
         assert!(file_of(&loaded, "Tape").is_some());
+        let path = dir.join("a.dsk");
+        fs::write(&path, emu_msx::create_disk(1)).unwrap();
+        let loaded = open(request(&path)).unwrap();
+        assert!(file_of(&loaded, "DiskA").is_some());
         fs::remove_dir_all(dir).unwrap();
     }
 

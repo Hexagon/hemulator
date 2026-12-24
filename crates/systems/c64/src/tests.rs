@@ -136,3 +136,33 @@ fn p00_files_are_programs() {
     assert_eq!(extract_program(&file).unwrap(), program);
     assert!(extract_program(&file[..26]).is_err());
 }
+
+#[test]
+fn games_save_on_the_cartridge() {
+    let new = || {
+        let mut file = b"C64 CARTRIDGE   \0\0\0\x40\x01\x00\x00\x3C\x00\x01".to_vec();
+        file.resize(0x40, 0);
+        file.extend(b"CHIP\0\0\x20\x10\0\x02\0\0\x80\0\x20\0");
+        file.resize(0x40 + 0x2010, 0);
+        let mut system = C64System::new();
+        system.mount("Cartridge", &file).unwrap();
+        system
+    };
+    let write = |system: &mut C64System, val: u8| {
+        let cartridge = system.hardware_mut().cartridge.as_mut().unwrap();
+        // Allow writes, then write a word to address 5
+        for (bits, count) in [
+            (0b10011 << 8, 13),
+            ((0b101 << 10 | 5) << 16 | val as u32, 29),
+        ] {
+            for n in (0..count).rev() {
+                let data = 0x40 | ((bits >> n & 1) as u8 * 0x10);
+                cartridge.io_write(0xDE00, data, 0);
+                cartridge.io_write(0xDE00, data | 0x20, 0);
+            }
+            cartridge.io_write(0xDE00, 0, 0);
+        }
+    };
+    emu_core::state_check::check_save_file(new, write).unwrap();
+    assert!(C64System::new().save_ram_mount().is_none());
+}

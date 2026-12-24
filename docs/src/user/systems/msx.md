@@ -1,7 +1,7 @@
 ---
 title: "MSX and MSX2"
 seo_title: "MSX and MSX2 Emulator: Cartridges and BIOS | Hemulator"
-description: "MSX and MSX2 in Hemulator: cartridges and mappers, tapes, the built-in BIOS and BASIC, keyboard and known limitations."
+description: "MSX and MSX2 in Hemulator: cartridges and mappers, tapes, disks, the built-in BIOS and BASIC, keyboard and known limitations."
 parent: "Supported Systems"
 nav_order: 17
 ---
@@ -14,7 +14,7 @@ A computer of each of the first two MSX generations. The MSX has a TMS9918A, an 
 
 ## Files
 
-`.rom`, `.bin`, `.mx1` and `.mx2`. Cartridges start an MSX2, which runs those for both generations, except `.mx1` files, which start an MSX. So do tapes in `.cas` files. You can also pick the machine with **File > New Project** and mount a cartridge in it, or start with `--system msx` or `--system msx2`.
+`.rom`, `.bin`, `.mx1` and `.mx2`. Cartridges start an MSX2, which runs those for both generations, except `.mx1` files, which start an MSX. So do tapes in `.cas` files and disks in `.dsk` files. You can also pick the machine with **File > New Project** and mount a cartridge in it, or start with `--system msx` or `--system msx2`.
 
 ## BIOS
 
@@ -26,6 +26,15 @@ Open a `.cas` file, and its first program is loaded and started by itself, at th
 
 - In BASIC: `CSAVE "NAME"` and `CLOAD`, `RUN"CAS:"` for programs saved as text, and `BLOAD"CAS:",R` for machine code. The tape starts over at its end, so a program is found wherever the tape is.
 - What you save is added to the end of the file.
+
+## Disks
+
+Open a `.dsk` file, or mount it under **Mount Points > Disk in drive A** or **B**. Images of 360 and 720 KB work. The machine starts from the first disk; after that you can change disks while a program runs. **New...** makes an empty, formatted disk. What is written is saved in the file.
+
+- In BASIC, press Enter when it asks for the date. Then use `FILES`, `RUN "NAME.BAS"`, `SAVE "NAME.BAS"` and `CALL FORMAT`.
+- Disks that start by themselves, such as games and MSX-DOS 1, do so on both the MSX and the MSX2.
+- **View → Machine → Disk drives** connects one, two or no drives. A few programs need the memory that a drive takes.
+- The disk ROM is built in. With **Mount Points > Disk ROM** you can use that of a real interface with 16 KB that has a WD2793.
 
 ## Cartridges
 
@@ -59,7 +68,8 @@ Keys are mapped by position. These have other names:
 
 ## Known Limitations
 
-- No disk drive, MSX-MUSIC, mouse or printer yet
+- Copy-protected disks with unusual tracks do not work, as `.dsk` files do not have them
+- No MSX-MUSIC, mouse or printer yet
 - The settings in the clock chip of the MSX2 are lost when the emulator closes
 - No MSX2+ or turbo R
 

@@ -1,6 +1,7 @@
 //! Cartridges with memory that programs can write to
 
 use super::{read_bank, Board, Images, Mapping, BANK_SIZE};
+use emu_core::eeprom_93c::Eeprom93c;
 use emu_core::flash_29f0x0::{Flash, Model};
 use emu_core::serde_state::blob;
 use serde::{Deserialize, Serialize};
@@ -184,6 +185,78 @@ impl Board for Pagefox {
     fn io_write(&mut self, addr: u16, val: u8, _now: u64) {
         if (0xDE80..0xDF00).contains(&addr) {
             self.register = val;
+        }
+    }
+}
+
+/// GMod2: 512 KB of flash memory and an EEPROM of 2 KB for the saves of games
+///
+/// Register at $DE00: bit 0-5 bank, bit 6 switches the ROM off and selects the
+/// EEPROM, whose data and clock inputs are bit 4 and 5. Its output is bit 7 of
+/// reads. Bit 7 allows writes to the flash memory, which only tools for the
+/// cartridge do. They are not supported.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Gmod2 {
+    #[serde(with = "blob")]
+    rom: Vec<u8>,
+    eeprom: Eeprom93c,
+    register: u8,
+}
+
+impl Gmod2 {
+    pub fn new(images: Images) -> Self {
+        Self {
+            rom: images.low,
+            eeprom: Eeprom93c::new_93c86(),
+            register: 0,
+        }
+    }
+
+    fn is_eeprom_selected(&self) -> bool {
+        self.register & 0x40 != 0
+    }
+
+    /// Contents of the EEPROM
+    pub fn save_data(&self) -> Vec<u8> {
+        self.eeprom.save().collect()
+    }
+
+    pub fn load_save_data(&mut self, data: &[u8]) {
+        self.eeprom.load(data);
+    }
+}
+
+impl Board for Gmod2 {
+    fn mapping(&self) -> Mapping {
+        if self.is_eeprom_selected() {
+            Mapping::OFF
+        } else {
+            Mapping::ROM_8K
+        }
+    }
+
+    fn reset(&mut self, now: u64) {
+        self.io_write(0xDE00, 0, now);
+    }
+
+    #[inline]
+    fn low(&self, addr: u16) -> Option<u8> {
+        Some(read_bank(&self.rom, self.register as usize & 0x3F, addr))
+    }
+
+    fn high(&self, _addr: u16) -> Option<u8> {
+        None
+    }
+
+    fn io_peek(&self, addr: u16) -> Option<u8> {
+        (addr < 0xDF00 && self.is_eeprom_selected()).then(|| (self.eeprom.output() as u8) << 7)
+    }
+
+    fn io_write(&mut self, addr: u16, val: u8, _now: u64) {
+        if addr < 0xDF00 {
+            self.register = val;
+            let [select, clock, data] = [0x40, 0x20, 0x10].map(|bit| val & bit != 0);
+            self.eeprom.set_pins(select, clock, data);
         }
     }
 }

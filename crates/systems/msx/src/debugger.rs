@@ -29,6 +29,7 @@ impl Debugger for MsxSystem {
                     Device::Cartridge(0) => "Cartridge",
                     Device::Cartridge(_) => "Cartridge 2",
                     Device::Ram => "RAM",
+                    Device::Disk => "Disk ROM",
                 };
                 let start = page * 0x4000;
                 MemoryRegion::new(
