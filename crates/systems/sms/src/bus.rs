@@ -307,7 +307,7 @@ pub struct SmsMemory {
     janggun_control: u8,
 
     // --------------- Controller / memory control ----------------------------
-    /// Controller state
+    /// Buttons of each controller, 0 = pressed: up, down, left, right, 1, 2
     controller_1: u8,
     controller_2: u8,
 
@@ -1032,7 +1032,7 @@ impl MemoryZ80 for SmsMemory {
             p if (0xC0..=0xFF).contains(&p) => {
                 if p & 0x01 == 0 {
                     // Port $DC: P1 buttons + P2 Up/Down
-                    self.controller_1
+                    (self.controller_1 & 0x3F) | (self.controller_2 << 6)
                 } else {
                     // Port $DD: P2 Left/Right/TL/TR + Reset + TH pins
                     // Bits 0-3: P2 Left, Right, Button1, Button2
@@ -1040,7 +1040,7 @@ impl MemoryZ80 for SmsMemory {
                     // Bit 5: unused (always 1)
                     // Bit 6: TH pin A (depends on io_control direction/output)
                     // Bit 7: TH pin B (depends on io_control direction/output)
-                    let mut val = self.controller_2 | 0x30; // Bits 4,5 always high
+                    let mut val = ((self.controller_2 >> 2) & 0x0F) | 0x30; // Bits 4,5 always high
 
                     // TH pin A (bit 6): if direction bit 5 of io_control is set (output),
                     // use the output value from bit 1; otherwise input = high (1).

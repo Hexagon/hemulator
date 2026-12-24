@@ -603,9 +603,11 @@ impl EmulatorSystem {
                 if state & 0x01 != 0 {
                     sms_state &= !0x20;
                 } // A -> Button 2
-                  // Game Gear Start button (active-low on port 0x00 bit 7)
-                if sys.is_game_gear() {
-                    sys.set_gg_start_button(state & 0x08 != 0);
+                if port == 0 {
+                    // START on the Game Gear, PAUSE on the Master System
+                    let start = state & 0x08 != 0;
+                    sys.set_gg_start_button(start);
+                    sys.set_pause_button(start);
                 }
                 if port == 0 {
                     sys.set_controller_1(sms_state);

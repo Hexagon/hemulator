@@ -63,6 +63,10 @@ pub struct SmsSystem {
     bios_loaded: bool,
     /// Whether this is a Game Gear system
     is_game_gear: bool,
+    /// The PAUSE button is down
+    pause_pressed: bool,
+    /// The PAUSE button went down and the CPU has not seen it
+    nmi_pending: bool,
 
     // Debugging
     /// Instruction tracer for debugging
@@ -99,6 +103,8 @@ impl SmsSystem {
             bios_loaded: false,
             save_file: SaveFile::default(),
             is_game_gear: false,
+            pause_pressed: false,
+            nmi_pending: false,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
         }
@@ -124,6 +130,8 @@ impl SmsSystem {
             bios_loaded: false,
             save_file: SaveFile::default(),
             is_game_gear: true,
+            pause_pressed: false,
+            nmi_pending: false,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
         }
@@ -168,14 +176,22 @@ impl SmsSystem {
         Ok(())
     }
 
-    /// Set controller 1 state
+    /// Set the buttons of controller 1, 0 = pressed: up, down, left, right, 1, 2
+    /// from bit 0 up
     pub fn set_controller_1(&mut self, state: u8) {
         self.cpu.memory.set_controller_1(state);
     }
 
-    /// Set controller 2 state
+    /// Set the buttons of controller 2, in the same order
     pub fn set_controller_2(&mut self, state: u8) {
         self.cpu.memory.set_controller_2(state);
+    }
+
+    /// Set the PAUSE button of the Master System, which causes a NMI when it goes
+    /// down. The Game Gear has none.
+    pub fn set_pause_button(&mut self, pressed: bool) {
+        self.nmi_pending |= pressed && !self.pause_pressed && !self.is_game_gear;
+        self.pause_pressed = pressed;
     }
 
     /// Set Game Gear Start button state
@@ -230,6 +246,7 @@ impl System for SmsSystem {
         }
         self.psg.borrow_mut().reset();
         self.cycles = 0;
+        self.nmi_pending = false;
         self.total_cycles = 0;
 
         log(LogCategory::CPU, LogLevel::Debug, || {
@@ -268,6 +285,13 @@ impl System for SmsSystem {
                         ((self.cpu.h as u16) << 8) | self.cpu.l as u16
                     )
                 });
+            }
+
+            if std::mem::take(&mut self.nmi_pending) {
+                let nmi_cycles = self.cpu.nmi();
+                self.cycles += nmi_cycles as u64;
+                self.total_cycles += nmi_cycles as u64;
+                self.psg.borrow_mut().run(nmi_cycles);
             }
 
             // Execute one CPU instruction
@@ -358,6 +382,7 @@ impl System for SmsSystem {
         self.cpu.memory.restore(memory);
         *self.vdp.borrow_mut() = vdp;
         self.cycles = cycles;
+        self.nmi_pending = false;
         self.total_cycles = total_cycles;
         self.timing_mode = timing_mode;
         Ok(())
@@ -1216,6 +1241,50 @@ mod tests {
 
         let result = system.load_state(&invalid_state);
         assert!(result.is_err(), "Should reject state from different system");
+    }
+
+    #[test]
+    fn the_second_controller_is_split_over_both_ports() {
+        let mut system = SmsSystem::new();
+        let mut ports = |buttons: [u8; 2]| {
+            system.set_controller_1(!buttons[0]);
+            system.set_controller_2(!buttons[1]);
+            let memory = &mut system.cpu.memory;
+            (!memory.io_read(0xDC), !memory.io_read(0xDD) & 0x3F)
+        };
+        assert_eq!(ports([0, 0]), (0, 0));
+        assert_eq!(ports([0x3F, 0]), (0x3F, 0));
+        for (button, expected) in [
+            (0, (0x40, 0)), // Up
+            (1, (0x80, 0)), // Down
+            (2, (0, 0x01)), // Left
+            (3, (0, 0x02)), // Right
+            (4, (0, 0x04)), // 1
+            (5, (0, 0x08)), // 2
+        ] {
+            assert_eq!(ports([0, 1 << button]), expected, "button {button}");
+        }
+    }
+
+    #[test]
+    fn pause_causes_one_nmi_per_press() {
+        use emu_core::cpu_z80::MemoryZ80;
+        let mut rom = vec![0; 0x8000];
+        rom[..4].copy_from_slice(&[0x31, 0xF0, 0xDF, 0x18]); // LD SP,$DFF0; JR to itself
+        rom[4] = 0xFE;
+        rom[0x66..0x6B].copy_from_slice(&[0x21, 0x00, 0xC1, 0x34, 0xC9]); // INC ($C100); RET
+        for (mut system, expected) in [
+            (SmsSystem::new(), [0, 1, 1, 1, 2]),
+            (SmsSystem::new_game_gear(), [0; 5]),
+        ] {
+            system.mount("cartridge", &rom).unwrap();
+            let counts = [false, true, true, false, true].map(|pressed| {
+                system.set_pause_button(pressed);
+                system.step_frame().unwrap();
+                system.cpu.memory.read(0xC100)
+            });
+            assert_eq!(counts, expected);
+        }
     }
 
     #[test]
