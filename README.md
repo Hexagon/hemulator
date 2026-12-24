@@ -4,7 +4,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 
 ## Features
 
-- 🎮 **Multiple Systems**: 18 emulated platforms — see [System Status](#system-status) for details
+- 🎮 **Multiple Systems**: 19 emulated platforms — see [System Status](#system-status) for details
 - 💾 **Save States**: 5 slots per game with menu-based save/load (Ctrl+1-5 / Ctrl+Shift+1-5)
 - 🕹️ **Gamepads**: Xbox, PlayStation, Switch and other SDL GameController pads for up to 4 players, analog sticks included; remap keys and buttons per system in View → Input Configuration
 - ⚙️ **Persistent Settings**: Customizable controls, window scaling, and project files
@@ -22,6 +22,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **Game Boy** | ✅ Fully Working | CPU, picture and sound emulated cycle by cycle; passes the Mooneye and blargg tests for this model; nearly all cartridge types, saves and clock on disk |
 | **Game Boy Color** | ✅ Functional | Same core with double speed, HDMA and colours; saves and clock on disk. No link cable or infrared port |
 | **GBA** | ✅ Functional | Most games working; ARM7TDMI CPU, PPU, Flash/EEPROM/SRAM saves, save states |
+| **Nintendo DS** | 🚧 In Development | Both CPUs, 2D graphics (backgrounds and sprites), cartridge, saves and buttons. New Super Mario Bros. reaches its title menu. No 3D, sound or touch screen yet |
 | **CHIP-8** | ✅ Fully Working | CHIP-8, CHIP-48, SUPER-CHIP and XO-CHIP, found out per program |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking; ~90% game compatibility |
 | **Game Gear** | ✅ Fully Working | SMS-compatible; 160×144 viewport, 12-bit CRAM, GG I/O ports |
@@ -53,6 +54,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **NES** | Interpreter | 2A03 CPU (cycle-accurate), PPU, APU, mappers | – |
 | **Game Boy / Game Boy Color** | Interpreter | LR35902, PPU (dot by dot), APU, timer, DMA, bank controllers | HLE boot ROM (sets the state after it, no logo) unless a real one is mounted |
 | **GBA** | Interpreter | ARM7TDMI, PPU, APU, DMA | HLE BIOS (SWI calls implemented by the emulator) |
+| **Nintendo DS** | Interpreter | ARM946E-S (ARMv5TE, CP15) and ARM7TDMI, 2D engines, IPC, timers, DMA, cartridge bus, save chip | HLE BIOS (GBA SWI calls); cartridges start without the BIOS or firmware |
 | **CHIP-8** | Interpreter | CHIP-8 VM (no real hardware) | – |
 | **SMS / Game Gear** | Interpreter | Z80, VDP, SN76489 | Real BIOS optional; built-in HLE BIOS otherwise |
 | **Game & Watch** | Interpreter | SM500, SM5A, SM510, SM511 or SM512 with divider, buzzer or melody generator; LCD segments | – |
@@ -149,6 +151,7 @@ hemulator/
 │   │   ├── nes/           # Nintendo Entertainment System
 │   │   ├── gb/            # Game Boy / Game Boy Color
 │   │   ├── gba/           # Game Boy Advance
+│   │   ├── nds/           # Nintendo DS
 │   │   ├── chip8/         # CHIP-8 variants
 │   │   ├── sms/           # Sega Master System
 │   │   ├── colecovision/  # ColecoVision

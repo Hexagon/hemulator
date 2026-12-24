@@ -31,13 +31,15 @@ pub enum SystemType {
     Atari7800,
     MegaDrive,
     C64,
+    NDS,
 }
 
 impl SystemType {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::NES,
         Self::GameBoy,
         Self::GBA,
+        Self::NDS,
         Self::Atari2600,
         Self::Atari5200,
         Self::Atari7800,
@@ -78,6 +80,7 @@ impl SystemType {
             Self::C64 => "C64",
             Self::Chip8 => "CHIP-8",
             Self::GameAndWatch => "Game & Watch",
+            Self::NDS => "Nintendo DS",
         }
     }
 
@@ -103,6 +106,7 @@ impl SystemType {
             Self::C64 => "c64",
             Self::Chip8 => "chip8",
             Self::GameAndWatch => "gameandwatch",
+            Self::NDS => "nds",
         }
     }
 
@@ -124,6 +128,7 @@ impl SystemType {
             "genesis" | "md" | "gen" => Self::MegaDrive,
             "commodore64" => Self::C64,
             "gamewatch" | "gw" => Self::GameAndWatch,
+            "ds" | "nintendods" => Self::NDS,
             id => return Self::ALL.into_iter().find(|system| system.id() == id),
         })
     }
@@ -224,6 +229,7 @@ pub fn detect_rom_type_with_extension(
                     })
                 };
             }
+            "nds" => return Ok(SystemType::NDS),
             "a52" => return Ok(SystemType::Atari5200),
             "a78" => return Ok(SystemType::Atari7800),
             "md" | "gen" | "smd" => return Ok(SystemType::MegaDrive),

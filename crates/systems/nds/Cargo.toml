@@ -1,0 +1,12 @@
+[package]
+name = "emu_nds"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+emu_core = { path = "../../core" }
+serde_json = "1.0"
+thiserror = "1.0"
+
+[lints]
+workspace = true

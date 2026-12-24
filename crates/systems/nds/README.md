@@ -1,0 +1,101 @@
+# Nintendo DS Implementation
+
+The Nintendo DS (2004) is a handheld with two 256×192 screens, one above the
+other; the lower one is a touch screen.
+
+## Current Status
+
+🚧 Both CPUs, the 2D engines, the cartridge and its save chip. New Super Mario
+Bros. reaches its title screen and menu. `emu_nds` draws both screens in a
+frame with a hinge between them. Both CPUs run on the GBA's CPU core
+(`emu_core::cpu_arm7tdmi`): the ARM7TDMI as it is, and the ARM946E-S with the
+core's ARMv5TE instructions turned on. Not there yet: 3D, sound, the touch
+screen and the rest of the ARM7's SPI bus (firmware, power management), the
+RTC, windows and blending, save states.
+
+| Part | Where | Done |
+|------|-------|------|
+| ARM9 | `arm9.rs` | Memory map, CP15 (TCMs, high vectors, wait for interrupt), divider and square root, VRAM banks |
+| ARM7 | `arm7.rs` | Memory map, shared work RAM as WRAMCNT gives it, HALTCNT |
+| Both | `io.rs` | IME/IE/IF, DISPSTAT and VCOUNT with their interrupts, IPCSYNC and the IPC FIFOs, timers (prescalers, cascade), DMA (at once, VBlank, cartridge), keys, a small BIOS |
+| Cartridge | `card.rs` | ROMCTRL and the data port: data read ($B7) and chip ID ($B8); its DMA and interrupt |
+| Save chip | `backup.rs` | EEPROM, FRAM and FLASH on AUXSPI, saved to a file |
+| 2D engines | `gpu.rs` | Display off, graphics and VRAM display; text, affine and extended backgrounds (tiles and bitmaps); sprites (tiles and bitmaps, affine); extended palettes; master brightness |
+
+BIOS calls are carried out by the code that the GBA uses too
+(`emu_core::arm7_bios`), under the DS's call numbers (Halt is 6 on the DS, Div 9, Sqrt 13). The interrupt vector calls the
+game's handler at the end of DTCM (ARM9) or at $0380FFFC (ARM7), and IntrWait
+looks for the handler's flags just below it. WaitByLoop (3) runs as the real
+loop in the small BIOS, as games time hardware with it.
+
+## Boot
+
+There is no BIOS, so the cartridge starts as the BIOS leaves it:
+
+- The ARM9 program (header words $20 offset, $24 entry, $28 RAM address, $2C
+  size) and the ARM7 program ($30-$3C) are copied to RAM.
+- The first $170 bytes of the header are copied to $027FFE00.
+- The ARM9 starts in System mode with its stacks in DTCM ($03002F7C, IRQ
+  $03003F80, Supervisor $03003FC0), high vectors, DTCM at $03000000 and ITCM
+  at 0, both on.
+- The ARM7 starts in System mode with its stacks at $0380FF00, IRQ $0380FFB0
+  and Supervisor $0380FFDC.
+- Shared work RAM is all the ARM7's (WRAMCNT 3), both screens and engines are
+  on (POWCNT1 $820F) and POSTFLG is 1.
+- The chip ID, the header and secure area checksums and other values that the
+  BIOS and firmware leave are at $027FF800 and $027FFC00.
+
+The CPUs take turns every 64 ARM7 cycles (263 lines a frame), close enough for
+their handshakes through IPCSYNC; the ARM9 gets twice the cycles of the ARM7.
+
+## Saves
+
+The save chip is not named in the header. A save file tells its kind by its
+size; without one the chip reads blank until the game's first write, whose
+length tells how many address bytes the chip takes (1: 512-byte EEPROM, 2:
+8 or 64 KB EEPROM or FRAM, 3: FLASH).
+
+## ARM9 (ARM946E-S, 67.03 MHz)
+
+| Address | |
+|---|---|
+| 0 | 32 KB ITCM, mirrored up to the size in CP15 9,1,1 |
+| DTCM base | 16 KB DTCM, where CP15 9,1,0 puts it |
+| $02000000 | 4 MB main RAM (shared with the ARM7), mirrored |
+| $03000000 | 32 KB shared work RAM, mirrored (all the ARM9's at power on) |
+| $04000000 | I/O; engine B's registers at $04001000 |
+| $05000000 | 2 KB palettes (engine B's at $05000400) |
+| $06000000 | VRAM banks, where VRAMCNT puts them |
+| $07000000 | 2 KB OAM (engine B's at $07000400) |
+| $FFFF0000 | BIOS: exception vectors only |
+
+CP15 has the ID, cache type and TCM size registers, the control register (high
+vectors, TCMs on and off), the TCM regions, and wait for interrupt. Caches, the
+write buffer and the protection unit are not emulated.
+
+## ARM7 (ARM7TDMI, 33.51 MHz)
+
+| Address | |
+|---|---|
+| $02000000 | 4 MB main RAM (shared with the ARM9), mirrored |
+| $03000000 | Shared work RAM as WRAMCNT gives it, else ARM7 work RAM |
+| $03800000 | 64 KB ARM7 work RAM, mirrored |
+| 0 | BIOS: exception vectors only |
+| $04000000 | I/O |
+
+The ARM7 runs 560,190 cycles a frame (59.8261 Hz).
+
+## Picture
+
+| Part | Size (pixels) |
+|------|---------------|
+| Frame | 288 × 472 |
+| Each screen | 256 × 192, 16 pixels from the sides |
+| Between the screens | 64 rows: hinge, speaker holes, power and charge lights |
+
+Without a cartridge the screens are dark. Which engine is on which screen is
+POWCNT1 bit 15 (engine A on top after boot).
+
+## References
+
+- [GBATEK: Nintendo DS](https://problemkaputt.de/gbatek.htm) (memory map, I/O, CP15, VRAM, 2D engines, cartridge header)

@@ -1,0 +1,766 @@
+//! Nintendo DS: the shell, both CPUs and the 2D graphics.
+//!
+//! [`NdsSystem`] draws the two screens in a frame with the hinge between
+//! them. Both CPUs run on the GBA's CPU core (`emu_core::cpu_arm7tdmi`): the
+//! ARM7TDMI as it is, the ARM946E-S with its ARMv5TE instructions turned on
+//! and the CP15 of [`arm9`]. [`io`] has the interrupts, the IPC registers
+//! between the CPUs, DMA and display status; [`gpu`] the VRAM and the two 2D
+//! engines.
+//!
+//! Without a BIOS, the cartridge starts as the BIOS would leave it: the ARM9
+//! and ARM7 programs named by the header are copied to their RAM addresses
+//! and run from their entry points. Not there yet: sprites, 3D, sound,
+//! timers, input, the touch screen, the cartridge bus and saves.
+
+pub mod arm7;
+pub mod arm9;
+pub mod backup;
+pub mod card;
+pub mod gpu;
+pub mod io;
+
+use arm7::Arm7Bus;
+use arm9::Arm9Bus;
+use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7, ProcessorMode};
+use emu_core::emulation::{Component, EmulationInfo, Execution};
+use emu_core::types::Frame;
+use emu_core::{MountPointInfo, System};
+use io::Shared;
+use serde_json::Value;
+use std::borrow::Cow;
+use std::sync::Arc;
+use thiserror::Error;
+
+/// Width of one screen
+pub const SCREEN_WIDTH: u32 = gpu::WIDTH as u32;
+/// Height of one screen
+pub const SCREEN_HEIGHT: u32 = gpu::HEIGHT as u32;
+/// Shell at the sides of the screens
+const SIDE: u32 = 16;
+/// Shell above the upper and below the lower screen
+const EDGE: u32 = 12;
+/// Rows between the screens
+const GAP: u32 = 64;
+/// Width of the whole picture
+pub const FRAME_WIDTH: u32 = SCREEN_WIDTH + 2 * SIDE;
+/// Height of the whole picture
+pub const FRAME_HEIGHT: u32 = 2 * EDGE + 2 * SCREEN_HEIGHT + GAP;
+
+/// First row of the upper screen
+const TOP_SCREEN: u32 = EDGE;
+/// First row of the lower screen
+const BOTTOM_SCREEN: u32 = EDGE + SCREEN_HEIGHT + GAP;
+
+const SHELL: u32 = 0xFFD9DADF;
+const SHELL_SHADE: u32 = 0xFFB9BBC2;
+const BEZEL: u32 = 0xFF2A2C31;
+const SCREEN_OFF: u32 = 0xFF1B2026;
+const POWER_LED: u32 = 0xFF3BE05A;
+const CHARGE_LED: u32 = 0xFFE0A23B;
+const SPEAKER: u32 = 0xFF6E7179;
+
+/// Mount point of the cartridge
+const CARTRIDGE: &str = "Cartridge";
+/// Mount point of the save chip's file
+pub const SAVE_RAM: &str = "SaveRam";
+
+#[derive(Debug, Error)]
+pub enum NdsError {
+    #[error("invalid mount point: {0}")]
+    InvalidMountPoint(String),
+    #[error("not a DS cartridge: {0} bytes is too small for the header")]
+    TooSmall(usize),
+    #[error("the {0} program named by the header is not in the cartridge")]
+    NoProgram(&'static str),
+}
+
+/// ARM7 clock (33.513982 MHz) divided by the frame rate (59.8261 Hz)
+pub const ARM7_CYCLES_PER_FRAME: u64 = 560_190;
+/// Lines of a frame, visible or not
+const LINES: u16 = 263;
+/// The ARM9 runs at twice the ARM7's clock
+const ARM9_CLOCK_RATIO: u64 = 2;
+/// Clock of the ARM7
+const ARM7_CLOCK_HZ: f64 = 33_513_982.0;
+
+/// ARM7 cycles that each CPU runs before the other one's turn. The CPUs
+/// answer each other through the IPC registers within microseconds at boot.
+const SLICE: u64 = 64;
+/// Main RAM, shared by both CPUs
+const MAIN_RAM_SIZE: usize = 4 * 1024 * 1024;
+/// Where the BIOS leaves a copy of the cartridge header
+const HEADER_COPY: u32 = 0x027F_FE00;
+
+/// Color of a BGR555 value
+fn bgr555(c: u16) -> u32 {
+    let expand = |v: u16| {
+        let v = u32::from(v & 0x1F);
+        v << 3 | v >> 2
+    };
+    0xFF00_0000 | expand(c) << 16 | expand(c >> 5) << 8 | expand(c >> 10)
+}
+
+/// ID that the cartridge chip answers with: maker $C2 and its size in MB
+/// minus 1
+fn cartridge_chip_id(size: usize) -> u32 {
+    let megabytes = size.div_ceil(1024 * 1024).max(1) as u32;
+    0xC2 | (megabytes - 1).min(0xFF) << 8
+}
+
+/// Word of a cartridge header
+fn header_word(rom: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(rom[offset..offset + 4].try_into().unwrap())
+}
+
+/// The DS, as far as it goes
+#[derive(Debug)]
+pub struct NdsSystem {
+    cartridge: Option<Arc<[u8]>>,
+    arm9: Arm7Tdmi<Arm9Bus>,
+    arm7: Arm7Tdmi<Arm7Bus>,
+    /// The upper and the lower screen's pictures
+    screens: [Vec<u32>; 2],
+}
+
+impl Default for NdsSystem {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NdsSystem {
+    pub fn new() -> Self {
+        Self {
+            cartridge: None,
+            arm9: Arm7Tdmi::new(Arm9Bus::new(Shared::new(MAIN_RAM_SIZE))),
+            arm7: Arm7Tdmi::new(Arm7Bus::new()),
+            screens: [
+                vec![SCREEN_OFF; gpu::WIDTH * gpu::HEIGHT],
+                vec![SCREEN_OFF; gpu::WIDTH * gpu::HEIGHT],
+            ],
+        }
+    }
+
+    /// Buttons held, 1 = pressed: A, B, Select, Start, Right, Left, Up,
+    /// Down, R, L from bit 0 (as on the GBA), and X and Y
+    pub fn set_buttons(&mut self, buttons: u16, x: bool, y: bool) {
+        let shared = &mut self.arm9.memory.shared;
+        shared.keys = !buttons & 0x3FF;
+        shared.ext_keys = u8::from(!x) | u8::from(!y) << 1;
+    }
+
+    /// The ARM9 CPU, the main one
+    pub fn arm9(&self) -> &Arm7Tdmi<Arm9Bus> {
+        &self.arm9
+    }
+
+    /// The ARM7 CPU
+    pub fn arm7(&self) -> &Arm7Tdmi<Arm7Bus> {
+        &self.arm7
+    }
+
+    /// Look at the ARM7 with main RAM and shared work RAM lent to it, as it
+    /// sees them when it runs
+    pub fn with_arm7<R>(&mut self, f: impl FnOnce(&Arm7Tdmi<Arm7Bus>) -> R) -> R {
+        self.swap_shared();
+        let result = f(&self.arm7);
+        self.swap_shared();
+        result
+    }
+
+    /// Run one ARM9 instruction, for debugging; returns its cycles
+    pub fn step_arm9(&mut self) -> u32 {
+        self.arm9.step()
+    }
+
+    /// Run one ARM7 instruction, for debugging; returns its cycles
+    pub fn step_arm7(&mut self) -> u32 {
+        self.swap_shared();
+        let cycles = self.arm7.step();
+        self.swap_shared();
+        cycles
+    }
+
+    /// Main RAM, from $02000000
+    pub fn main_ram(&self) -> &[u8] {
+        self.arm9.memory.main_ram()
+    }
+
+    /// Silence: there is no sound yet
+    pub fn generate_audio_samples(&mut self, count: usize) -> Vec<i16> {
+        vec![0; count]
+    }
+
+    /// The upper (0) and lower (1) screen's pictures
+    pub fn screen(&self, lower: bool) -> &[u32] {
+        &self.screens[usize::from(lower)]
+    }
+
+    /// Lend main RAM and the IPC registers to the ARM7, or take them back
+    fn swap_shared(&mut self) {
+        std::mem::swap(&mut self.arm9.memory.shared, &mut self.arm7.memory.shared);
+    }
+
+    /// Run the ARM7 with main RAM lent to it
+    fn run_arm7(&mut self, cycles: u64) {
+        self.swap_shared();
+        let end = self.arm7.get_state().cycles + cycles;
+        while self.arm7.get_state().cycles < end {
+            self.arm7.step();
+        }
+        self.swap_shared();
+    }
+
+    /// Hand the interrupts that the IPC registers raised to the CPUs
+    fn deliver_ipc_irqs(&mut self) {
+        let shared = &mut self.arm9.memory.shared;
+        let (to9, to7) = (
+            shared.ipc.take_irqs(io::ARM9),
+            shared.ipc.take_irqs(io::ARM7),
+        );
+        self.arm9.memory.io.iflags |= to9;
+        self.arm7.memory.io.iflags |= to7;
+        // The end of a cartridge transfer goes to the CPU that has the bus,
+        // if it asked for it in AUXSPICNT
+        if shared.card.take_done() {
+            let arm7_has_card = self.arm9.memory.io.reg16(io::reg::EXMEMCNT) & 0x800 != 0;
+            let io = if arm7_has_card {
+                &mut self.arm7.memory.io
+            } else {
+                &mut self.arm9.memory.io
+            };
+            if io.reg16(io::reg::AUXSPICNT) & 0x4000 != 0 {
+                io.iflags |= io::irq::CARD_DONE;
+            }
+        }
+    }
+
+    /// Draw both engines' pictures onto the screens POWCNT1 gives them
+    fn render(&mut self) {
+        let bus = &self.arm9.memory;
+        let a = gpu::render(false, &bus.io.regs, &bus.palette, &bus.oam, &bus.vram);
+        let b = gpu::render(true, &bus.io.regs, &bus.palette, &bus.oam, &bus.vram);
+        let a_on_top = bus.io.reg16(0x304) & 0x8000 != 0;
+        self.screens = if a_on_top { [a, b] } else { [b, a] };
+    }
+
+    /// Power on: clear the RAM, and start the cartridge as the BIOS would
+    fn power_on(&mut self) -> Result<(), NdsError> {
+        let blank = || vec![SCREEN_OFF; gpu::WIDTH * gpu::HEIGHT];
+        self.screens = [blank(), blank()];
+        // The save chip stays, as on a cartridge
+        let mut backup = std::mem::take(&mut self.arm9.memory.shared.backup);
+        backup.deselect();
+        self.arm9 = Arm7Tdmi::new(Arm9Bus::new(Shared::new(MAIN_RAM_SIZE)));
+        self.arm9.memory.shared.backup = backup;
+        self.arm7 = Arm7Tdmi::new(Arm7Bus::new());
+        let Some(rom) = self.cartridge.take() else {
+            return Ok(());
+        };
+        let loaded = self.boot(&rom);
+        self.cartridge = Some(rom);
+        loaded
+    }
+
+    /// Start a cartridge as the BIOS would leave it
+    fn boot(&mut self, rom: &Arc<[u8]>) -> Result<(), NdsError> {
+        self.arm9.memory.shared.card = card::Card::new(rom.clone(), cartridge_chip_id(rom.len()));
+        // ARM9 program and the header copy, then the TCMs turned on
+        let arm9_entry = header_word(rom, 0x24);
+        let (address, program) = Self::program(rom, 0x20, "ARM9")?;
+        for (i, &byte) in program.iter().enumerate() {
+            let addr = address.wrapping_add(i as u32);
+            self.arm9.memory.write_byte(addr, byte);
+        }
+        for (i, &byte) in rom[..0x170].iter().enumerate() {
+            self.arm9.memory.write_byte(HEADER_COPY + i as u32, byte);
+        }
+        // What else the BIOS and firmware leave in main RAM: the chip ID
+        // (twice), the header and secure area checksums, and that the
+        // console started from the cartridge
+        let chip_id = cartridge_chip_id(rom.len());
+        let crc16 = |at: usize| u16::from_le_bytes([rom[at], rom[at + 1]]);
+        for base in [0x027F_F800u32, 0x027F_FC00] {
+            let mem = &mut self.arm9.memory;
+            mem.write_word(base, chip_id);
+            mem.write_word(base + 4, chip_id);
+            mem.write_halfword(base + 8, crc16(0x15E));
+            mem.write_halfword(base + 0xA, crc16(0x6C));
+        }
+        self.arm9.memory.write_halfword(0x027F_F850, 0x5835);
+        self.arm9.memory.write_halfword(0x027F_FC10, 0x5835);
+        self.arm9.memory.write_halfword(0x027F_FC30, 0xFFFF);
+        self.arm9.memory.write_halfword(0x027F_FC40, 1);
+        self.arm9.memory.boot_setup();
+        let mut state = self.arm9.get_state();
+        state.cpsr = 0x1F | 0xC0; // System mode, interrupts off
+        state.gpr[13] = 0x0300_2F7C;
+        state.gpr[15] = arm9_entry;
+        state.pipeline_flushed = true;
+        self.arm9.set_state(&state);
+        self.arm9.set_banked_sp(ProcessorMode::Irq, 0x0300_3F80);
+        self.arm9
+            .set_banked_sp(ProcessorMode::Supervisor, 0x0300_3FC0);
+
+        // ARM7 program, which can be in main RAM too
+        let entry = header_word(rom, 0x34);
+        let (address, program) = Self::program(rom, 0x30, "ARM7")?;
+        self.swap_shared();
+        for (i, &byte) in program.iter().enumerate() {
+            self.arm7
+                .memory
+                .write_byte(address.wrapping_add(i as u32), byte);
+        }
+        self.swap_shared();
+        let mut state = self.arm7.get_state();
+        state.cpsr = 0x1F | 0xC0; // System mode, interrupts off
+        state.gpr[13] = 0x0380_FF00;
+        state.gpr[15] = entry;
+        state.pipeline_flushed = true;
+        self.arm7.set_state(&state);
+        self.arm7.set_banked_sp(ProcessorMode::Irq, 0x0380_FFB0);
+        self.arm7
+            .set_banked_sp(ProcessorMode::Supervisor, 0x0380_FFDC);
+        Ok(())
+    }
+
+    /// RAM address and bytes of the program whose header entry (offset,
+    /// entry, RAM address, size) is at `at`
+    fn program<'a>(
+        rom: &'a [u8],
+        at: usize,
+        cpu: &'static str,
+    ) -> Result<(u32, &'a [u8]), NdsError> {
+        let offset = header_word(rom, at) as usize;
+        let address = header_word(rom, at + 8);
+        let size = header_word(rom, at + 12) as usize;
+        let program = offset
+            .checked_add(size)
+            .and_then(|end| rom.get(offset..end))
+            .ok_or(NdsError::NoProgram(cpu))?;
+        Ok((address, program))
+    }
+
+    /// Run one frame, a line at a time
+    fn run_frame(&mut self) {
+        let per_line = ARM7_CYCLES_PER_FRAME / u64::from(LINES);
+        for line in 0..LINES {
+            self.arm9.memory.shared.vcount = line;
+            if line == io::VISIBLE_LINES {
+                self.render();
+                self.arm9.memory.dma_event(io::timing::VBLANK);
+                self.swap_shared();
+                self.arm7.memory.dma_event(io::timing::VBLANK);
+                self.swap_shared();
+            }
+            self.arm9.memory.io.line_irqs(line);
+            self.arm7.memory.io.line_irqs(line);
+            // Both CPUs' timers count at the ARM7's clock
+            self.arm9.memory.io.run_timers(per_line);
+            self.arm7.memory.io.run_timers(per_line);
+            self.deliver_ipc_irqs();
+
+            let mut left = per_line;
+            while left > 0 {
+                let slice = left.min(SLICE);
+                left -= slice;
+                let end = self.arm9.get_state().cycles + slice * ARM9_CLOCK_RATIO;
+                while self.arm9.get_state().cycles < end {
+                    self.arm9.step();
+                }
+                self.deliver_ipc_irqs();
+                self.run_arm7(slice);
+                self.deliver_ipc_irqs();
+            }
+        }
+    }
+
+    fn draw(&self) -> Frame {
+        let mut frame = Frame::new(FRAME_WIDTH, FRAME_HEIGHT);
+        for y in 0..FRAME_HEIGHT {
+            for x in 0..FRAME_WIDTH {
+                frame.pixels[(y * FRAME_WIDTH + x) as usize] = shell(x, y, SCREEN_OFF);
+            }
+        }
+        for (screen, top) in self.screens.iter().zip([TOP_SCREEN, BOTTOM_SCREEN]) {
+            for (row, line) in screen.as_chunks::<{ gpu::WIDTH }>().0.iter().enumerate() {
+                let start = ((top + row as u32) * FRAME_WIDTH + SIDE) as usize;
+                frame.pixels[start..start + gpu::WIDTH].copy_from_slice(line);
+            }
+        }
+        frame
+    }
+}
+
+/// Color of the picture at a place, with `screen` on both screens
+fn shell(x: u32, y: u32, screen: u32) -> u32 {
+    let in_screen = |top: u32| {
+        (SIDE..SIDE + SCREEN_WIDTH).contains(&x) && (top..top + SCREEN_HEIGHT).contains(&y)
+    };
+    let in_bezel = |top: u32| {
+        (SIDE - 3..SIDE + SCREEN_WIDTH + 3).contains(&x)
+            && (top - 3..top + SCREEN_HEIGHT + 3).contains(&y)
+    };
+    if in_screen(TOP_SCREEN) || in_screen(BOTTOM_SCREEN) {
+        return screen;
+    }
+    if in_bezel(TOP_SCREEN) || in_bezel(BOTTOM_SCREEN) {
+        return BEZEL;
+    }
+    // Rounded outer corners
+    let r = 10;
+    let cx = if x < r {
+        r - x
+    } else {
+        (x + r + 1).saturating_sub(FRAME_WIDTH)
+    };
+    let cy = if y < r {
+        r - y
+    } else {
+        (y + r + 1).saturating_sub(FRAME_HEIGHT)
+    };
+    if cx * cx + cy * cy > r * r {
+        return 0xFF000000;
+    }
+    let gap_top = TOP_SCREEN + SCREEN_HEIGHT + 3;
+    let gap_bottom = BOTTOM_SCREEN - 3;
+    if (gap_top..gap_bottom).contains(&y) {
+        return hinge(x, y - gap_top);
+    }
+    SHELL
+}
+
+/// Color between the screens, `y` counted from the bezel of the upper one
+fn hinge(x: u32, y: u32) -> u32 {
+    let height = BOTTOM_SCREEN - 3 - (TOP_SCREEN + SCREEN_HEIGHT + 3);
+    let middle = height / 2;
+    // The hinge: a cylinder across the whole width, lit from above
+    let band = 10;
+    if y + band / 2 >= middle && y < middle + band / 2 {
+        let t = y + band / 2 - middle;
+        let light = [0xF0, 0xE6, 0xDA, 0xCE, 0xC2, 0xB6, 0xAA, 0x9E, 0x92, 0x86];
+        let v = light[t as usize % light.len()];
+        // Knuckles at both ends
+        let knuckle = !(40..FRAME_WIDTH - 40).contains(&x);
+        let v = if knuckle { v - 0x18 } else { v };
+        return 0xFF00_0000 | v << 16 | v << 8 | (v + 6).min(0xFF);
+    }
+    // Seams on both sides of the hinge
+    if y + band / 2 + 1 == middle || y == middle + band / 2 {
+        return SHELL_SHADE;
+    }
+    // Speaker holes left and right of the upper screen's lower edge
+    let row = middle / 2 - 4;
+    for hole_x in [SIDE + 8, FRAME_WIDTH - SIDE - 8 - 3 * 6] {
+        if (row..row + 9).contains(&y) && (hole_x..hole_x + 18).contains(&x) {
+            let (dx, dy) = (x - hole_x, y - row);
+            if dx % 6 < 2 && dy % 4 < 2 {
+                return SPEAKER;
+            }
+        }
+    }
+    // Power and charge lights below the hinge, on the right
+    let led_y = middle + band / 2 + 8;
+    let led = |lx: u32| (lx..lx + 4).contains(&x) && (led_y..led_y + 3).contains(&y);
+    if led(FRAME_WIDTH - 40) {
+        return POWER_LED;
+    }
+    if led(FRAME_WIDTH - 32) {
+        return CHARGE_LED;
+    }
+    SHELL
+}
+
+impl System for NdsSystem {
+    type Error = NdsError;
+
+    fn reset(&mut self) {
+        // The cartridge was checked when it was mounted
+        let _ = self.power_on();
+    }
+
+    fn step_frame(&mut self) -> Result<Frame, Self::Error> {
+        if self.cartridge.is_some() {
+            self.run_frame();
+        }
+        Ok(self.draw())
+    }
+
+    fn frame_rate_hz(&self) -> f64 {
+        ARM7_CLOCK_HZ / ARM7_CYCLES_PER_FRAME as f64
+    }
+
+    fn get_total_cycles(&self) -> u64 {
+        self.arm9.get_state().cycles
+    }
+
+    fn save_state(&self) -> Value {
+        Value::Null
+    }
+
+    fn load_state(&mut self, _v: &Value) -> Result<(), serde_json::Error> {
+        Ok(())
+    }
+
+    fn mount_points(&self) -> Vec<MountPointInfo> {
+        vec![
+            MountPointInfo {
+                id: CARTRIDGE.to_string(),
+                name: "Cartridge".to_string(),
+                extensions: vec!["nds".to_string()],
+                required: false,
+            },
+            MountPointInfo {
+                id: SAVE_RAM.to_string(),
+                name: "Save".to_string(),
+                extensions: vec!["sav".to_string(), "srm".to_string()],
+                required: false,
+            },
+        ]
+    }
+
+    fn save_ram_mount(&self) -> Option<&'static str> {
+        self.cartridge.is_some().then_some(SAVE_RAM)
+    }
+
+    fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
+        if mount_point_id != SAVE_RAM {
+            return None;
+        }
+        self.arm9.memory.shared.backup.modified().map(Cow::Borrowed)
+    }
+
+    fn mark_media_saved(&mut self, mount_point_id: &str) {
+        if mount_point_id == SAVE_RAM {
+            self.arm9.memory.shared.backup.mark_saved();
+        }
+    }
+
+    fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Self::Error> {
+        if mount_point_id == SAVE_RAM {
+            self.arm9.memory.shared.backup.attach(data);
+            return Ok(());
+        }
+        if mount_point_id != CARTRIDGE {
+            return Err(NdsError::InvalidMountPoint(mount_point_id.to_string()));
+        }
+        // Another game: its own save goes in next
+        self.arm9.memory.shared.backup.detach();
+        if data.len() < 0x200 {
+            return Err(NdsError::TooSmall(data.len()));
+        }
+        let old = self.cartridge.replace(data.into());
+        if let Err(e) = self.power_on() {
+            self.cartridge = old;
+            let _ = self.power_on();
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
+        if mount_point_id == SAVE_RAM {
+            self.arm9.memory.shared.backup.detach();
+            return Ok(());
+        }
+        if mount_point_id != CARTRIDGE {
+            return Err(NdsError::InvalidMountPoint(mount_point_id.to_string()));
+        }
+        self.cartridge = None;
+        let _ = self.power_on();
+        Ok(())
+    }
+
+    fn is_mounted(&self, mount_point_id: &str) -> bool {
+        match mount_point_id {
+            CARTRIDGE => self.cartridge.is_some(),
+            SAVE_RAM => self.arm9.memory.shared.backup.is_attached(),
+            _ => false,
+        }
+    }
+
+    fn emulation_info(&self) -> EmulationInfo {
+        EmulationInfo::new(vec![
+            Component::processor("CPU", "ARM946E-S", Execution::Interpreter)
+                .with_note("the GBA's core with ARMv5TE; GBA BIOS calls stand in"),
+            Component::processor("CPU", "ARM7TDMI", Execution::Interpreter)
+                .with_note("the GBA's core; GBA BIOS calls stand in"),
+            Component::lle("Video", "2D engines A and B")
+                .with_note("backgrounds only: no sprites, effects or 3D yet"),
+            Component::stub("Video", "3D engine"),
+            Component::stub("Audio", "16-channel sound"),
+        ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn color(frame: &Frame, x: u32, y: u32) -> u32 {
+        frame.pixels[(y * frame.width + x) as usize]
+    }
+
+    /// A cartridge with these ARM9 and ARM7 programs
+    fn cartridge(arm9: &[u32], arm7: &[u32]) -> Vec<u8> {
+        let mut rom = vec![0u8; 0x1000];
+        for (program, at, offset, address) in [
+            (arm9, 0x20, 0x400, 0x0200_4000u32),
+            (arm7, 0x30, 0x200, 0x0238_0000),
+        ] {
+            for (i, word) in program.iter().enumerate() {
+                rom[offset + i * 4..offset + i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+            }
+            let size = 4 * program.len() as u32;
+            for (i, value) in [offset as u32, address, address, size]
+                .into_iter()
+                .enumerate()
+            {
+                rom[at + 4 * i..at + 4 * i + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        rom
+    }
+
+    #[test]
+    fn two_screens_with_the_hinge_between() {
+        let mut sys = NdsSystem::new();
+        let frame = sys.step_frame().unwrap();
+        assert_eq!((frame.width, frame.height), (FRAME_WIDTH, FRAME_HEIGHT));
+        for top in [TOP_SCREEN, BOTTOM_SCREEN] {
+            for (x, y) in [(0, 0), (255, 0), (0, 191), (255, 191), (128, 96)] {
+                assert_eq!(color(&frame, SIDE + x, top + y), SCREEN_OFF);
+            }
+        }
+        // Neither screen nor shell color in the middle of the hinge
+        let middle =
+            TOP_SCREEN + SCREEN_HEIGHT + 3 + (BOTTOM_SCREEN - TOP_SCREEN - SCREEN_HEIGHT - 6) / 2;
+        let hinge = color(&frame, FRAME_WIDTH / 2, middle);
+        assert!(![SCREEN_OFF, SHELL, BEZEL].contains(&hinge));
+        assert!(frame.pixels.contains(&POWER_LED));
+    }
+
+    #[test]
+    fn both_cpus_run_the_cartridge_programs() {
+        let mut rom = cartridge(
+            &[
+                0xE16F_0F12, // clz r0, r2 (ARMv5 only): 32
+                0xE3A0_1402, // mov r1, #0x02000000
+                0xE581_0004, // str r0, [r1, #4]
+                0xEAFF_FFFE, // b .
+            ],
+            &[
+                0xE3A0_0012, // mov r0, #0x12
+                0xE3A0_1402, // mov r1, #0x02000000
+                0xE581_0000, // str r0, [r1]
+                0xEAFF_FFFE, // b .
+            ],
+        );
+        let mut sys = NdsSystem::new();
+        sys.mount(CARTRIDGE, &rom).unwrap();
+        assert_eq!(sys.arm7().pc(), 0x0238_0000);
+        sys.step_frame().unwrap();
+        assert_eq!(sys.main_ram()[0], 0x12);
+        assert_eq!(sys.main_ram()[4], 32);
+        assert!(sys.get_total_cycles() >= ARM7_CYCLES_PER_FRAME * 2);
+        assert_eq!(sys.arm7().pc() & !7, 0x0238_000C & !7);
+        assert_eq!(sys.arm9().pc() & !7, 0x0200_400C & !7);
+        // The BIOS leaves a copy of the header at the end of main RAM
+        assert_eq!(sys.main_ram()[0x3F_FE20], 0x00);
+        assert_eq!(sys.main_ram()[0x3F_FE21], 0x04);
+
+        // A header that points past the end is refused
+        rom[0x3C..0x40].copy_from_slice(&0x10_0000u32.to_le_bytes());
+        assert!(sys.mount(CARTRIDGE, &rom).is_err());
+        assert!(sys.is_mounted(CARTRIDGE));
+    }
+
+    #[test]
+    fn a_program_fills_the_upper_screen_red() {
+        // VRAM display from bank A, filled with red by a loop
+        let arm9 = [
+            0xE3A0_0301, // mov r0, #0x04000000
+            0xE3A0_1802, // mov r1, #0x20000: DISPCNT VRAM display, bank A
+            0xE580_1000, // str r1, [r0]
+            0xE3A0_1080, // mov r1, #0x80: bank A as LCDC
+            0xE5C0_1240, // strb r1, [r0, #0x240]
+            0xE3A0_0406, // mov r0, #0x06000000
+            0xE280_0502, // add r0, r0, #0x00800000
+            0xE3A0_101F, // mov r1, #0x1F: red
+            0xE3A0_2B60, // mov r2, #0x18000: 256 x 192 pixels
+            0xE0C0_10B2, // strh r1, [r0], #2
+            0xE252_2001, // subs r2, r2, #1
+            0x1AFF_FFFC, // bne the strh
+            0xEAFF_FFFE, // b .
+        ];
+        let mut sys = NdsSystem::new();
+        sys.mount(CARTRIDGE, &cartridge(&arm9, &[0xEAFF_FFFE]))
+            .unwrap();
+        sys.step_frame().unwrap();
+        let frame = sys.step_frame().unwrap();
+        // Engine A is on the upper screen; engine B shows nothing: white
+        assert_eq!(color(&frame, SIDE, TOP_SCREEN), 0xFFFF_0000);
+        assert_eq!(color(&frame, SIDE + 255, TOP_SCREEN + 191), 0xFFFF_0000);
+        assert_eq!(color(&frame, SIDE, BOTTOM_SCREEN), 0xFFFF_FFFF);
+    }
+
+    #[test]
+    fn vblank_interrupt_reaches_the_arm9_handler() {
+        // The handler at $02004100 counts in r9 and acknowledges IF
+        let mut arm9 = vec![
+            0xE3A0_0301, // mov r0, #0x04000000
+            0xE3A0_1008, // mov r1, #8: VBlank IRQ in DISPSTAT
+            0xE580_1004, // str r1, [r0, #4]
+            0xE3A0_1001, // mov r1, #1
+            0xE580_1210, // str r1, [r0, #0x210]: IE VBlank
+            0xE580_1208, // str r1, [r0, #0x208]: IME
+            0xE59F_1014, // ldr r1, [pc, #20]: handler address
+            0xE3A0_2403, // mov r2, #0x03000000: DTCM
+            0xE282_2C3F, // add r2, r2, #0x3F00
+            0xE582_10FC, // str r1, [r2, #0xFC]: DTCM + $3FFC
+            0xE321_F01F, // msr cpsr_c, #0x1F: IRQs on, System mode
+            0xEAFF_FFFE, // b .
+            0xE1A0_0000, // nop
+            0x0200_4100, // handler address
+        ];
+        arm9.resize(0x40, 0xE1A0_0000);
+        arm9.extend_from_slice(&[
+            0xE289_9001, // add r9, r9, #1
+            0xE3A0_0301, // mov r0, #0x04000000
+            0xE3A0_1001, // mov r1, #1
+            0xE580_1214, // str r1, [r0, #0x214]: acknowledge
+            0xE12F_FF1E, // bx lr
+        ]);
+        let mut sys = NdsSystem::new();
+        sys.mount(CARTRIDGE, &cartridge(&arm9, &[0xEAFF_FFFE]))
+            .unwrap();
+        for _ in 0..3 {
+            sys.step_frame().unwrap();
+        }
+        assert_eq!(sys.arm9().get_state().gpr[9], 3);
+    }
+
+    #[test]
+    fn bios_calls_have_the_numbers_of_the_ds() {
+        let program = [
+            0xE3A0_0064, // mov r0, #100
+            0xE3A0_1007, // mov r1, #7
+            0xEF09_0000, // swi Div
+            0xE1A0_4000, // mov r4, r0
+            0xE3A0_0051, // mov r0, #81
+            0xEF0D_0000, // swi Sqrt
+            0xE3A0_2402, // mov r2, #0x02000000
+            0xE582_0008, // str r0, [r2, #8]
+            0xE582_400C, // str r4, [r2, #12]
+            0xE582_1010, // str r1, [r2, #16]
+            0xEF06_0000, // swi Halt
+            0xE582_1014, // str r1, [r2, #20]: never
+        ];
+        let mut sys = NdsSystem::new();
+        sys.mount(CARTRIDGE, &cartridge(&program, &[0xEAFF_FFFE]))
+            .unwrap();
+        sys.step_frame().unwrap();
+        let words = [8, 12, 16, 20].map(|at| sys.main_ram()[at]);
+        assert_eq!(words, [9, 14, 2, 0]);
+    }
+}

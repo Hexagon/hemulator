@@ -1,6 +1,7 @@
 //! Core emulator primitives and traits.
 
 pub mod apu;
+pub mod arm7_bios;
 pub mod breakpoints;
 pub mod cassette;
 pub mod cga;

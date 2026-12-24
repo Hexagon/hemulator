@@ -24,6 +24,7 @@ emu_colecovision = { path = "../../systems/colecovision" }
 emu_sg1000 = { path = "../../systems/sg1000" }
 emu_ps1 = { path = "../../systems/ps1" }
 emu_gameandwatch = { path = "../../systems/gameandwatch" }
+emu_nds = { path = "../../systems/nds" }
 emu_megadrive = { path = "../../systems/megadrive" }
 emu_c64 = { path = "../../systems/c64" }
 rodio = "0.23"
