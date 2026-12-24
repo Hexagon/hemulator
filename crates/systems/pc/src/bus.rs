@@ -16,6 +16,7 @@ use crate::pit::Pit;
 use crate::serial::SerialPort;
 use crate::xms::XmsDriver;
 use emu_core::cga::Cga;
+use emu_core::code_watch::{CodeWatch, PAGE_SIZE};
 use emu_core::cpu_8086::Memory8086;
 use emu_core::dma_8237::{Dma8237, DmaTransfer};
 use emu_core::fdc_82077::{Fdc82077, FdcHost, FloppyGeometry};
@@ -72,12 +73,17 @@ impl VideoAdapterType {
     }
 }
 
+/// Where the memory above 1 MB begins in the RAM array
+const EXTENDED_RAM: usize = 0xA0000;
+
 /// PC memory bus
 pub struct PcBus {
-    /// Main RAM (640KB)
+    /// Conventional memory, and from [`EXTENDED_RAM`] the memory above 1 MB
     ram: Vec<u8>,
-    /// Extended RAM (above 1MB) - for systems with >640KB total memory
-    extended_ram: Vec<u8>,
+    /// Size of the conventional memory (640 KB at most)
+    conventional_size: usize,
+    /// Which RAM the CPU has decoded instructions from
+    code_watch: CodeWatch,
     /// Video RAM (128KB)
     vram: Vec<u8>,
     /// ROM area (256KB) - includes BIOS
@@ -155,6 +161,10 @@ pub struct PcBus {
     /// Emulated time since power-on in nanoseconds (drives the port 61h
     /// refresh toggle)
     elapsed_ns: u64,
+    /// Time that the devices besides the PIT have not been told of yet
+    waiting_ns: u64,
+    /// A port was used since the devices were advanced
+    ports_used: bool,
 }
 
 impl PcBus {
@@ -192,14 +202,14 @@ impl PcBus {
         let mut dpmi = DpmiDriver::new();
         dpmi.install();
 
-        let ram = vec![0; ram_size];
-        let extended_ram = vec![0; extended_ram_size]; // Initialize with 0x00 (was 0xFF - potential bug!)
+        let ram = vec![0; EXTENDED_RAM + extended_ram_size];
         let vram = vec![0; 0x20000]; // 128KB
         let rom = vec![0; 0x40000]; // 256KB
 
         let mut bus = Self {
+            code_watch: CodeWatch::new(ram.len()),
             ram,
-            extended_ram,
+            conventional_size: ram_size,
             vram,
             rom,
             executable: None,
@@ -236,6 +246,8 @@ impl PcBus {
             reset_request: false,
             rtc_ns_remainder: 0,
             elapsed_ns: 0,
+            waiting_ns: 0,
+            ports_used: false,
         };
 
         // Initialize Interrupt Vector Table (IVT) in low RAM
@@ -259,14 +271,14 @@ impl PcBus {
 
     /// Get the total system memory in KB (conventional + extended)
     pub fn memory_kb(&self) -> u32 {
-        let conventional_kb = (self.ram.len() / 1024) as u32;
+        let conventional_kb = (self.conventional_size / 1024) as u32;
         let extended_kb = self.xms.total_extended_memory_kb();
         conventional_kb + extended_kb
     }
 
     /// Get the size of conventional memory in KB (max 640KB)
     pub fn conventional_memory_kb(&self) -> u32 {
-        (self.ram.len() / 1024) as u32
+        (self.conventional_size / 1024) as u32
     }
 
     /// Get the size of extended memory in KB (above 1MB)
@@ -401,26 +413,38 @@ impl PcBus {
         if let Some(ns) = total.checked_div(cpu_hz) {
             self.rtc_ns_remainder = total - ns * cpu_hz;
             self.elapsed_ns += ns;
-            self.rtc.advance(ns);
-            self.advance_video(ns);
-            self.kbc.advance(ns);
-            for port in &mut self.serial {
-                port.advance(ns);
-            }
-            if self.fdc.busy() {
-                let mut fdc = std::mem::take(&mut self.fdc);
-                fdc.advance(ns, self);
-                self.fdc = fdc;
-            }
+            self.waiting_ns += ns;
         }
-        self.kbc.refill();
+        // The other devices need no exact time unless their ports are used
+        const STEP_NS: u64 = 1000;
+        if self.waiting_ns >= STEP_NS || self.ports_used {
+            self.ports_used = false;
+            self.advance_devices();
+            self.kbc.refill();
+        }
         self.update_irq_lines();
+    }
+
+    /// Let the time that has passed reach the devices
+    fn advance_devices(&mut self) {
+        let ns = std::mem::take(&mut self.waiting_ns);
+        self.rtc.advance(ns);
+        self.advance_video(ns);
+        self.kbc.advance(ns);
+        for port in &mut self.serial {
+            port.advance(ns);
+        }
+        if self.fdc.busy() {
+            let mut fdc = std::mem::take(&mut self.fdc);
+            fdc.advance(ns, self);
+            self.fdc = fdc;
+        }
     }
 
     /// Fill the CMOS configuration bytes the way an AT BIOS setup would
     pub fn init_cmos(&mut self, fpu: bool) {
-        let base_kb = (self.ram.len() / 1024).min(640) as u16;
-        let ext_kb = (self.extended_ram.len() / 1024).min(0xFFFF) as u16;
+        let base_kb = (self.conventional_size / 1024).min(640) as u16;
+        let ext_kb = ((self.ram.len() - EXTENDED_RAM) / 1024).min(0xFFFF) as u16;
         // 0x10: floppy types (high nibble A:, low nibble B:): 4 = 1.44MB
         self.rtc.poke(0x10, 0x44);
         // 0x12: hard disk types (F = see 0x19/0x1A)
@@ -467,6 +491,7 @@ impl PcBus {
     pub fn reset(&mut self) {
         // Clear RAM but preserve ROM and executable
         self.ram.fill(0);
+        self.code_watch.all_written();
         self.vram.fill(0);
         self.vga = Self::initial_vga(self.video_adapter_type);
         self.cga = Self::initial_cga();
@@ -530,7 +555,9 @@ impl PcBus {
 
         // Load boot sector to 0x0000:0x7C00 (physical address 0x7C00)
         let boot_sector = boot_sector.to_vec();
-        self.ram[0x7C00..0x7C00 + 512].copy_from_slice(&boot_sector);
+        for (address, byte) in (0x7C00..).zip(boot_sector) {
+            Memory8086::write(self, address, byte);
+        }
         self.boot_sector_loaded = true;
         self.boot_drive = drive;
         log(LogCategory::Bus, LogLevel::Info, || {
@@ -609,7 +636,7 @@ impl PcBus {
     /// Read a byte from RAM at the given offset (for testing)
     #[cfg(test)]
     pub fn read_ram(&self, offset: usize) -> u8 {
-        if offset < self.ram.len() {
+        if offset < self.conventional_size {
             self.ram[offset]
         } else {
             0xFF
@@ -993,6 +1020,8 @@ impl PcBus {
     /// - IBM VGA Technical Reference Manual
     /// - IBM PC/XT Technical Reference Manual
     pub fn io_read(&mut self, port: u16) -> u8 {
+        self.advance_devices();
+        self.ports_used = true;
         if Self::is_video_port(port) {
             return if self.cga_active() {
                 self.cga.io_read(port)
@@ -1081,6 +1110,8 @@ impl PcBus {
 
     /// Write to an I/O port
     pub fn io_write(&mut self, port: u16, val: u8) {
+        self.advance_devices();
+        self.ports_used = true;
         if Self::is_video_port(port) {
             if self.cga_active() {
                 self.cga.io_write(port, val);
@@ -1207,6 +1238,32 @@ impl Memory8086 for PcBus {
         false
     }
 
+    fn ram(&self) -> &[u8] {
+        &self.ram
+    }
+
+    fn ram_mut(&mut self) -> &mut [u8] {
+        &mut self.ram
+    }
+
+    fn ram_page(&self, addr: u32) -> Option<u32> {
+        let address = self.physical_address(addr) as usize;
+        let (offset, end) = match address {
+            0..=0x9FFFF => (address, self.conventional_size),
+            0x10_0000.. => (address - 0x10_0000 + EXTENDED_RAM, self.ram.len()),
+            _ => return None,
+        };
+        (offset + PAGE_SIZE <= end).then_some(offset as u32)
+    }
+
+    fn ram_map_version(&self) -> u32 {
+        self.xms.is_a20_enabled() as u32
+    }
+
+    fn code_watch(&mut self) -> Option<&mut CodeWatch> {
+        Some(&mut self.code_watch)
+    }
+
     fn read(&self, addr: u32) -> u8 {
         let effective_addr = self.physical_address(addr);
 
@@ -1214,7 +1271,7 @@ impl Memory8086 for PcBus {
             // Conventional memory (640KB)
             0x00000..=0x9FFFF => {
                 let offset = effective_addr as usize;
-                if offset < self.ram.len() {
+                if offset < self.conventional_size {
                     self.ram[offset]
                 } else {
                     0xFF
@@ -1239,12 +1296,8 @@ impl Memory8086 for PcBus {
             }
             // Extended memory (starts at 1MB = 0x100000)
             0x100000..=0xFFFFFFFF => {
-                let offset = (effective_addr - 0x100000) as usize;
-                if offset < self.extended_ram.len() {
-                    self.extended_ram[offset]
-                } else {
-                    0xFF
-                }
+                let offset = (effective_addr - 0x100000) as usize + EXTENDED_RAM;
+                self.ram.get(offset).copied().unwrap_or(0xFF)
             }
         }
     }
@@ -1256,16 +1309,15 @@ impl Memory8086 for PcBus {
             // Conventional memory (640KB) - writable
             0x00000..=0x9FFFF => {
                 let offset = effective_addr as usize;
-                if offset < self.ram.len() {
+                if offset < self.conventional_size {
                     self.ram[offset] = val;
+                    self.code_watch.written(offset);
                 } else {
                     // Debug: log when write is out of bounds
                     log(LogCategory::Bus, LogLevel::Debug, || {
                         format!(
-                            "!!! RAM write out of bounds: addr=0x{:08X}, offset={}, ram.len()={}",
-                            addr,
-                            offset,
-                            self.ram.len()
+                            "!!! RAM write out of bounds: addr=0x{:08X}, offset={}, ram size={}",
+                            addr, offset, self.conventional_size
                         )
                     });
                 }
@@ -1290,10 +1342,11 @@ impl Memory8086 for PcBus {
             }
             // Extended memory (starts at 1MB = 0x100000)
             0x100000..=0xFFFFFFFF => {
-                let offset = (effective_addr - 0x100000) as usize;
+                let offset = (effective_addr - 0x100000) as usize + EXTENDED_RAM;
                 // Nothing answers above the installed memory
-                if let Some(byte) = self.extended_ram.get_mut(offset) {
+                if let Some(byte) = self.ram.get_mut(offset) {
                     *byte = val;
+                    self.code_watch.written(offset);
                 }
             }
         }

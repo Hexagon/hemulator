@@ -651,7 +651,15 @@ impl System for PcSystem {
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         EmulationInfo::new(vec![
-            C::processor("CPU", self.cpu.model().name(), Interpreter),
+            {
+                let model = self.cpu.model();
+                let cpu = C::processor("CPU", model.name(), Interpreter);
+                if model.supports_80386_instructions() {
+                    cpu.with_note("keeps decoded instructions")
+                } else {
+                    cpu
+                }
+            },
             C::lle("Video", self.video_adapter().name()),
             C::lle("Chipset", "PIC, PIT, DMA, FDC, KBC, RTC"),
             if self.custom_bios.is_some() {
@@ -777,6 +785,9 @@ impl System for PcSystem {
 
         self.cpu.bus_mut().pit.start_frame();
         let mut cycles_this_frame = 0u32;
+        // Devices and interrupts wait this long at most
+        const BATCHES_PER_SECOND: u64 = 100_000;
+        let batch = (cpu_hz / BATCHES_PER_SECOND).max(16) as u32;
 
         // Execute until we've completed a frame (or CPU is halted waiting for input)
         while cycles_this_frame < cycles_per_frame {
@@ -789,11 +800,10 @@ impl System for PcSystem {
                 // HLT: time keeps running until the next hardware interrupt.
                 // Without this the PIT never ticks and a HLT in an idle loop
                 // (e.g. DOS waiting for input) hangs the machine.
-                const HLT_IDLE_CYCLES: u32 = 16;
-                cycles_this_frame += HLT_IDLE_CYCLES;
-                self.cycles += HLT_IDLE_CYCLES as u64;
-                self.frame_cycles += HLT_IDLE_CYCLES as u64;
-                self.cpu.bus_mut().tick(HLT_IDLE_CYCLES, cpu_hz);
+                cycles_this_frame += batch;
+                self.cycles += batch as u64;
+                self.frame_cycles += batch as u64;
+                self.cpu.bus_mut().tick(batch, cpu_hz);
                 self.cpu.service_interrupts();
                 continue;
             }
@@ -806,7 +816,15 @@ impl System for PcSystem {
                 None
             };
 
-            let cycles = self.cpu.step();
+            let mut cycles = 0;
+            if pc_before.is_none() {
+                cycles = self
+                    .cpu
+                    .run(batch.min(cycles_per_frame - cycles_this_frame));
+            }
+            if cycles == 0 {
+                cycles = self.cpu.step();
+            }
             cycles_this_frame += cycles;
             self.cycles += cycles as u64;
             self.frame_cycles += cycles as u64;

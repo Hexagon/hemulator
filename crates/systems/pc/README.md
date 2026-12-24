@@ -11,7 +11,8 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 ### What Works
 
 - ✅ **CPU (8086)** - Complete instruction set from `emu_core::cpu_8086`
-- ✅ **CPU Model Selection** - 8086, 8088, 80186, 80188, 80286 and 80386 (protected mode, paging, virtual-8086 mode, task switching). 486 and Pentium models can be selected too: the 386 core with a higher clock and the added integer instructions (XADD, CMPXCHG, BSWAP, CPUID, RDTSC, CMPXCHG8B)
+- ✅ **CPU Model Selection** - 8086, 8088, 80186, 80188, 80286 and 80386 (protected mode, paging, virtual-8086 mode, task switching). 486 and Pentium models can be selected too: the 386 core with the clock counts of those processors and the added integer instructions (XADD, CMPXCHG, BSWAP, CPUID, RDTSC, CMPXCHG8B)
+- ✅ **Fast execution on the 386 and later** - `Cpu8086::run` (`emu_core` `cpu_8086/fast/`) decodes instructions in RAM once into blocks and executes them until the memory is written. Instructions it does not handle go to `Cpu8086::step`, the same core instruction by instruction. The devices get their time in steps of 10 µs, or when their ports are used
 - ✅ **x87 FPU** - `emu_core::x87` in the 486DX and Pentium models: all 387 instructions with 80-bit results, precision and rounding control, masked and unmasked exceptions (#MF, or IRQ 13 with port F0h). Tests compare it bit for bit with the FPU of an Intel host. MMX on the Pentium MMX shares its registers
 - ✅ **Memory** - 640KB conventional plus configurable extended memory (up to 256 MB), 128KB VRAM, 256KB ROM
 - ✅ **BIOS** - Minimal custom BIOS built from assembly
