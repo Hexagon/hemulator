@@ -1,6 +1,6 @@
 ---
 title: "Troubleshooting"
-seo_title: "Troubleshooting"
+seo_title: "Hemulator Troubleshooting"
 description: "Fixes for common problems in Hemulator: ROMs that do not load, sound problems, save states, settings and slow emulation."
 parent: "User Manual"
 nav_order: 7

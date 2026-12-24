@@ -1,6 +1,6 @@
 ---
 title: "Download & Install"
-seo_title: "Download for Windows, Linux and Raspberry Pi"
+seo_title: "Download Hemulator for Windows, Linux and Raspberry Pi"
 description: "Download Hemulator for Windows (64/32-bit), Linux (x86-64, i686) and ARM64 such as Raspberry Pi 5. Free and open source, no installer needed."
 nav_order: 2
 ---

@@ -1,6 +1,6 @@
 ---
 title: "Guides"
-seo_title: "Guides: Windows 95, Atari 5200, Sega SC-3000"
+seo_title: "Hemulator Guides: Windows 95, Atari 5200, Sega SC-3000"
 description: "Step-by-step guides for Hemulator: run Windows 95 and 3.1 without BIOS files, play Atari 5200 games, and use Sega SC-3000 BASIC with tapes."
 has_children: true
 nav_order: 4

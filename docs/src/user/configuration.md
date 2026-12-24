@@ -1,6 +1,6 @@
 ---
 title: "Configuration"
-seo_title: "Configuration, Mount Points and Project Files"
+seo_title: "Hemulator Configuration, Mount Points and Project Files"
 description: "Hemulator settings: config.json, the Inspector debugging panel, mounting disks and cartridges, and .hemu project files."
 parent: "User Manual"
 nav_order: 3

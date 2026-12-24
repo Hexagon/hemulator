@@ -1,6 +1,6 @@
 ---
 title: "Contributing"
-seo_title: "Contributing"
+seo_title: "Contributing to Hemulator"
 description: "How to build Hemulator from source, run its checks, debug emulated systems and send a pull request."
 parent: "Developer Manual"
 nav_order: 2
