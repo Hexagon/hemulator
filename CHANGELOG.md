@@ -2,6 +2,51 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.40-5](https://github.com/Hexagon/hemulator/releases/tag/v0.0.40-5) - 2026-12-24
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.40-5 -->
+
+### What's Changed
+#### New features
+* Atari 2600: ARM code in DPC+ and CDF cartridges takes time by @Hexagon in https://github.com/Hexagon/hemulator/pull/839
+* Installed copies save games, settings and screenshots in the user's folder by @Hexagon in https://github.com/Hexagon/hemulator/pull/894
+* PC: CGA and EGA adapters with their registers, memory and graphics modes by @Hexagon in https://github.com/Hexagon/hemulator/pull/897
+* VGA: smooth scrolling, right split line and changes in the middle of the picture by @Hexagon in https://github.com/Hexagon/hemulator/pull/898
+* CHIP-8: keys can be chosen, and gamepads work by @Hexagon in https://github.com/Hexagon/hemulator/pull/903
+* NES: 38 more cartridge boards, and three that did not work by @Hexagon in https://github.com/Hexagon/hemulator/pull/904
+* Add the Nintendo DS: both CPUs, 2D graphics, cartridge and saves by @Oliodh in https://github.com/Hexagon/hemulator/pull/906
+* NES: MMC5 with interrupts, tile attributes, split screen and sound by @Hexagon in https://github.com/Hexagon/hemulator/pull/907
+* Window: fullscreen without menus, rests when idle, files can be dropped by @Hexagon in https://github.com/Hexagon/hemulator/pull/908
+* Volume, mute and fast forward by @Hexagon in https://github.com/Hexagon/hemulator/pull/910
+* Machine settings: one list for all systems, with video adapter and boot order for the PC by @Hexagon in https://github.com/Hexagon/hemulator/pull/915
+* Save states: the menu shows times and empty slots, and each slot has its own file by @Hexagon in https://github.com/Hexagon/hemulator/pull/917
+#### Bug fixes
+* NES: European games keep their save files and save states by @Hexagon in https://github.com/Hexagon/hemulator/pull/840
+* CHIP-8: programs that run past the end of memory no longer stop the emulator by @Hexagon in https://github.com/Hexagon/hemulator/pull/841
+* SMS and Game Gear: right background color, sprites cut off at the edges by @Hexagon in https://github.com/Hexagon/hemulator/pull/884
+* Master System: American games run at the right speed by @Hexagon in https://github.com/Hexagon/hemulator/pull/885
+* Master System: working second controller and PAUSE button by @Hexagon in https://github.com/Hexagon/hemulator/pull/886
+* Master System: games find an export console by @Hexagon in https://github.com/Hexagon/hemulator/pull/887
+* Master System: Codemasters cartridges are recognised by @Hexagon in https://github.com/Hexagon/hemulator/pull/888
+* GBA: BIOS calls give the right results and cannot crash by @Hexagon in https://github.com/Hexagon/hemulator/pull/889
+* ARM7 processor: all instructions behave as on the hardware by @Hexagon in https://github.com/Hexagon/hemulator/pull/890
+* GBA: working Reset, and save memory for more cartridges by @Hexagon in https://github.com/Hexagon/hemulator/pull/892
+* SNES, N64, Master System: Reset starts the machine again by @Hexagon in https://github.com/Hexagon/hemulator/pull/893
+* Saving with --no-gui, and errors and crashes the user can see by @Hexagon in https://github.com/Hexagon/hemulator/pull/896
+* PC speaker: steady tones, short sounds and digitized sound by @Hexagon in https://github.com/Hexagon/hemulator/pull/900
+* PC: old floppy formats, boot disks without DOS, and nothing above the installed memory by @Hexagon in https://github.com/Hexagon/hemulator/pull/901
+* CHIP-8: each program runs with the interpreter it was written for by @Hexagon in https://github.com/Hexagon/hemulator/pull/902
+* NES: MMC1 with large programs and RAM, MMC2/MMC4 latches, MMC3 with pattern RAM by @Hexagon in https://github.com/Hexagon/hemulator/pull/905
+* Every system runs at its own speed by @Hexagon in https://github.com/Hexagon/hemulator/pull/909
+* Game Gear: stereo sound, link port registers and region by @Hexagon in https://github.com/Hexagon/hemulator/pull/911
+* SNES: the picture is drawn line by line by @Hexagon in https://github.com/Hexagon/hemulator/pull/912
+* SNES: PAL cartridges run at 50 Hz, and pictures of 239 lines by @Hexagon in https://github.com/Hexagon/hemulator/pull/913
+* GBA: memory takes the time it takes on the hardware by @Hexagon in https://github.com/Hexagon/hemulator/pull/914
+* PC: the start screen stays until there is a disk to start from by @Hexagon in https://github.com/Hexagon/hemulator/pull/916
+* Scaling and open panels are remembered, and mistakes on the command line are reported by @Hexagon in https://github.com/Hexagon/hemulator/pull/918
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.40-4...v0.0.40-5
+
 ## [v0.0.40-4](https://github.com/Hexagon/hemulator/releases/tag/v0.0.40-4) - 2026-12-23
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
