@@ -457,6 +457,21 @@ impl SnesBus {
         Ok(())
     }
 
+    /// Switch the power off and on. The cartridge with its saved data stays, and
+    /// so do the buttons that are held.
+    pub fn power_on(&mut self) {
+        let mut bus = Self::new();
+        if self.spc700.is_some() {
+            bus.enable_spc700();
+        }
+        bus.controller_state = self.controller_state;
+        bus.cartridge = self.cartridge.take();
+        if let Some(cartridge) = &mut bus.cartridge {
+            cartridge.power_on();
+        }
+        *self = bus;
+    }
+
     pub fn unload_cartridge(&mut self) {
         log(LogCategory::Bus, LogLevel::Info, || {
             "SNES Bus: Unloading cartridge".to_string()

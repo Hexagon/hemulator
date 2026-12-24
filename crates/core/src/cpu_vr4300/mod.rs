@@ -318,6 +318,10 @@ impl<B: Vr4300Bus> Vr4300<B> {
         self.gpr = [0; 32];
         self.hi = 0;
         self.lo = 0;
+        self.cur_pc = 0;
+        self.cur_in_delay = false;
+        self.delay_branch = None;
+        self.exception_raised = false;
         self.cop0 = Cop0::new();
         self.tlb = Tlb::new();
         self.fpu = Fpu::new();

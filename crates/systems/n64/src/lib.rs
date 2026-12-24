@@ -417,8 +417,8 @@ impl System for N64System {
     }
 
     fn reset(&mut self) {
+        self.cpu.bus_mut().power_on();
         self.cpu.reset();
-        self.cpu.bus_mut().rdp_mut().reset();
         self.current_cycles = 0;
     }
 
@@ -804,6 +804,33 @@ mod tests {
         assert!(count(&other) > before.max(1000));
         assert!(sys.save_state() == other.save_state());
         assert_eq!(other.modified_media(SAVE_RAM).unwrap().len(), 0x8000);
+    }
+
+    #[test]
+    fn reset_is_like_power_on_with_the_same_save() {
+        use emu_core::state_check::compare;
+
+        let rom = rom(&COUNTER);
+        let mut reset = booted(&rom);
+        for _ in 0..3 {
+            reset.step_frame().unwrap();
+        }
+        reset.reset();
+        let save = reset.modified_media(SAVE_RAM).unwrap().to_vec();
+        assert_ne!(save[..4], [0xFF; 4]);
+        reset.mark_media_saved(SAVE_RAM);
+
+        let mut fresh = N64System::new_for_test();
+        fresh.mount("Cartridge", &rom).unwrap();
+        fresh.mount(SAVE_RAM, &save).unwrap();
+        compare("after reset", &fresh.save_state(), &reset.save_state()).unwrap();
+
+        for sys in [&mut fresh, &mut reset] {
+            sys.cpu.bus_mut().configure_rdram();
+            sys.step_frame().unwrap();
+            sys.step_frame().unwrap();
+        }
+        compare("later", &fresh.save_state(), &reset.save_state()).unwrap();
     }
 
     #[test]

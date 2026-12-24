@@ -155,6 +155,16 @@ impl Cartridge {
         })
     }
 
+    /// The state after the power is switched on. Only what the battery keeps stays.
+    pub fn power_on(&mut self) {
+        let saved = self.with_save_ram(<[u8]>::to_vec);
+        self.ram.fill(0);
+        self.chip = Self::detect_chip(&self.rom, self.mapping_mode).1;
+        if let Some(saved) = saved {
+            self.with_save_ram_mut(|ram| ram.copy_from_slice(&saved));
+        }
+    }
+
     /// Work with the RAM that the battery keeps. `None` without such RAM.
     pub fn with_save_ram<T>(&self, f: impl FnOnce(&[u8]) -> T) -> Option<T> {
         if !self.has_battery {
