@@ -9,7 +9,7 @@
 //! block instructions. The core agrees with all of the SingleStepTests Z80 suite
 //! (registers, flags, memory, I/O and cycle counts).
 //!
-//! For detailed CPU reference documentation, see: `docs/references/cpu_z80.md`
+//! For detailed CPU reference documentation, see: `docs/src/references/z80.md`
 
 // Z80 Flag bits
 const FLAG_S: u8 = 0b10000000; // Sign

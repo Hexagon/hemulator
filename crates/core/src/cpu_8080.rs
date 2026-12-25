@@ -5,7 +5,7 @@
 //!
 //! The 8080 is the foundation for the Z80 and Game Boy CPUs.
 //!
-//! For detailed CPU reference documentation, see: `docs/references/cpu_8080.md`
+//! For detailed CPU reference documentation, see: `docs/src/references/8080.md`
 
 use crate::cpu_8080_common;
 

@@ -85,6 +85,8 @@
 Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; harness: `cargo test -p emu_nes --release testrom_harness -- --ignored` with `NES_TESTROMS=<rom>`).
 
 ### Medium
+- [ ] **Sound within a frame** (#952, high): `get_audio_samples` makes the sound of a frame at its end, so DMC and `$4011` samples are not heard right. — `crates/systems/nes/src/apu.rs`
+- [ ] **Sound channels** (#953): periods of pulse and noise, silence by the sweep target, level of a stopped triangle. — `crates/core/src/apu/`
 - [ ] **OAMDATA ($2004) reads during sprite evaluation**: $FF on dots 1–64 is implemented; dots 65–256 should return the OAM byte being evaluated and dots 257–340 $FF. — `crates/systems/nes/src/ppu.rs`
 - [ ] **DMA/DMC bus conflicts**: DMC DMA is clocked after each instruction, so the halted CPU's repeated $2007/$4016 reads (dmc_dma_during_read4) and DMC DMA during OAM DMA (sprdma_and_dmc_dma) are not emulated. Needs DMC clocking in the bus access path. — `crates/systems/nes/src/lib.rs`, `crates/systems/nes/src/bus.rs`
 - [ ] **Odd-frame dot skip timing** relative to enabling BG (ppu_vbl_nmi 10-even_odd_timing, test 3: a PPUMASK write a few dots after the skip point should still cause the skip). — `crates/systems/nes/src/ppu.rs`

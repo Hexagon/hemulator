@@ -15,7 +15,9 @@ This section contains documentation for developers contributing to Hemulator or 
 ## Getting Started
 
 - **[Architecture Overview](architecture.md)** - High-level system architecture and design patterns
-- **[Contributing Guide](contributing.md)** - Development workflow, pre-commit checks, and contribution guidelines
+- **[Contributing Guide](contributing.md)** - Building, checks, tests and documentation
+- **[N64 Status](n64-status.md)** - What works in the Nintendo 64 emulation, test results and known gaps
+- **[CPU & Hardware References](../references/index.md)** - The chips, and how much of each is implemented
 
 ## Additional Resources
 

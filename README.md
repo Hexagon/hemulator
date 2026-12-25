@@ -38,7 +38,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio; Super FX (GSU). No SA-1 or other enhancement chips |
 | **N64** | ✅ Functional | LLE CPU/RSP/pixel-accurate RDP + audio with JIT for CPU and RSP, passes n64-systemtest 3721/3721; save states, cartridge and Controller Pak saves on disk; heavy 3D scenes can run below full speed. No Rumble Pak or Transfer Pak |
 | **PS1** | ✅ Functional | CPU, GTE and GPU pass Amidog's and krom's test programs; discs (CUE/BIN/ISO) with CD audio and XA, FMV, pads incl. DualShock, memory cards, save states. Needs a BIOS. Not every game runs yet; no multitap, mouse, light guns or rumble |
-| **PC/DOS** | ✅ Functional | 8086–80386 CPU; MS-DOS 6.22 and FreeDOS boot, Windows 3.1 runs in standard and 386 enhanced mode (DOS prompt included), EMM386 works, Small Linux 0.8.1 boots to a shell, Windows 95 OSR2 installs and boots to the desktop; national keyboard layouts (å/ä/ö) via KEYB, serial mouse, x87 FPU, IDE hard disk and CD-ROM drive with audio tracks; no sound card (PC speaker tones only) |
+| **PC/DOS** | ✅ Functional | 8086 to Pentium MMX CPU; MS-DOS 6.22 and FreeDOS boot, Windows 3.1 runs in standard and 386 enhanced mode (DOS prompt included), EMM386 works, Small Linux 0.8.1 boots to a shell, Windows 95 OSR2 installs and boots to the desktop; national keyboard layouts (å/ä/ö) via KEYB, serial mouse, x87 FPU, IDE hard disk and CD-ROM drive with audio tracks; no sound card (PC speaker tones only) |
 
 **Legend:**
 - ✅ Fully Working - Production ready
@@ -70,7 +70,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
-| **PC/DOS** | Interpreter (keeps decoded instructions on the 386 and later) | 8086–80386, CGA/EGA/VGA, chipset (PIC, PIT, DMA, FDC, KBC, RTC), IDE with an ATAPI CD-ROM drive | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host |
+| **PC/DOS** | Interpreter (keeps decoded instructions on the 386 and later) | 8086 to Pentium MMX, x87, CGA/EGA/VGA, chipset (PIC, PIT, DMA, FDC, KBC, RTC), IDE with an ATAPI CD-ROM drive | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host |
 
 ## Documentation
 

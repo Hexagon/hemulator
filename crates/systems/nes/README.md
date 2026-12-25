@@ -354,6 +354,13 @@ The NES emulator includes cycle-accurate PPU timing with the following rendering
 - **Sprite Pre-filtering**: Build per-scanline sprite lists to avoid checking all 64 sprites (5-10% improvement, requires careful timing preservation for sprite overflow flag)
 - **PPU Tick Batching**: Batch multiple PPU ticks when no timing events pending (5-10% improvement, requires careful preservation of exact event timing)
 
+## Known Limitations of the Sound
+
+- The sound of a frame is made at its end, so samples from the DMC or `$4011` are not heard right ([#952](https://github.com/Hexagon/hemulator/issues/952))
+- Small errors in the periods, the sweep and the triangle ([#953](https://github.com/Hexagon/hemulator/issues/953))
+
+The [reference page](https://hemulator.56k.guru/references/nes-apu/) has the details.
+
 ## Future Improvements
 
 - Expansion audio of Sunsoft 5B, Namco 163 and VRC7

@@ -9,7 +9,7 @@
 //! - Additional addressing modes
 //! - New instructions for 16-bit operations
 //!
-//! For detailed CPU reference documentation, see: `docs/references/cpu_65c816.md`
+//! For detailed CPU reference documentation, see: `docs/src/references/65c816.md`
 
 use crate::logging::{log, LogCategory, LogLevel};
 

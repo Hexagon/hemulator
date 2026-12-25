@@ -5,7 +5,7 @@
 //!
 //! Supports multiple CPU models: 8086, 80186, 80286, and their variants.
 //!
-//! For detailed CPU reference documentation, see: `docs/references/cpu_8086.md`
+//! For detailed CPU reference documentation, see: `docs/src/references/8086.md`
 
 #![allow(clippy::unnecessary_cast)] // Many casts are intentional for clarity
 
