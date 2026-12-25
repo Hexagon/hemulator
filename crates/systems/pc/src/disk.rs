@@ -434,7 +434,7 @@ impl DiskController {
     /// Returns: (cylinders, sectors_per_track, heads) or None if invalid drive
     #[allow(dead_code)]
     pub fn get_drive_params(drive: u8, image: Option<&[u8]>) -> Option<(u16, u8, u8)> {
-        if drive > 0x80 {
+        if drive > 0x81 {
             return None;
         }
         Some(match image {

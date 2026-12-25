@@ -41,6 +41,7 @@ The [system list](user/systems.md) has the details: what works, which files you 
 - **Gamepads**: Xbox, PlayStation, Switch and other pads for up to 4 players, [remappable per system](user/controls.md)
 - **CRT filters**: scanlines, phosphor and full CRT
 - **Disk images**: create floppies and hard disks for the PC, and save changes back to them
+- **Shared folder**: use a folder on your computer as a drive in DOS and Windows
 - **Debugging tools**: disassembly, memory, tile and palette viewers, breakpoints and [instruction traces](user/advanced.md)
 - **Openness about accuracy**: the status bar shows whether each part is emulated at low or high level
 

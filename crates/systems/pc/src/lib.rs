@@ -21,6 +21,7 @@ mod mouse; // Microsoft Mouse Driver (INT 33h)
 mod pci; // PCI devices and the PCI BIOS
 mod pit; // Programmable Interval Timer (8253/8254)
 mod serial; // COM ports (16550A UARTs) and the serial mouse
+mod shared_folder; // A folder of the host as a hard disk
 #[cfg(test)]
 mod smoke_tests;
 mod sound_bank; // Instruments for General MIDI
@@ -32,7 +33,7 @@ mod xms; // XMS (Extended Memory Specification) driver
 
 use bios::generate_minimal_bios;
 use bus::PcBus;
-use cpu::PcCpu;
+use cpu::{PcCpu, BDA_HARD_DRIVE_COUNT};
 use emu_core::optical::Disc;
 use emu_core::options::{parse, MachineOption, OptionError, OptionValue};
 use emu_core::{
@@ -41,6 +42,7 @@ use emu_core::{
     MountPointInfo, System,
 };
 use serde_json::Value;
+use shared_folder::SharedFolder;
 use std::borrow::Cow;
 use thiserror::Error;
 
@@ -55,10 +57,13 @@ pub use emu_core::cpu_8086::CpuModel as PcCpuModel; // Re-export for external us
 pub use emu_core::floppy::{
     create_blank_floppy, create_floppy, is_floppy_size, DiskFilesystem, FloppyFormat,
 };
-pub use keyboard::*; // Export keyboard scancodes for GUI integration
+pub use keyboard::*;
+pub use shared_folder::SyncReport; // Export keyboard scancodes for GUI integration
 
 #[derive(Debug, Error)]
 pub enum PcError {
+    #[error("{0}")]
+    Folder(String),
     #[error("No executable loaded")]
     NoExecutable,
     #[error("Invalid executable format")]
@@ -82,11 +87,25 @@ pub struct PcSystem {
     breakpoint_manager: emu_core::breakpoints::BreakpointManager,
     /// Host keys currently down (turns key events into scan code bytes)
     host_keyboard: keyboard::HostKeyboard,
+    /// Whether the PC still writes to its disks
+    folder_wait: FolderWait,
     /// The BIOS ROM image that was mounted instead of the built-in BIOS
     custom_bios: Option<Vec<u8>>,
     /// What is plugged into the game port
     joysticks: [Option<Joystick>; 2],
 }
+
+/// Waiting for the PC to stop writing before its files are saved in the folder
+#[derive(Debug, Default)]
+struct FolderWait {
+    /// Number of writes when last looked at
+    writes: u64,
+    /// How many times there were more
+    count: u32,
+}
+
+/// Mount point of the second hard disk, which also takes a folder
+pub const FOLDER_MOUNT: &str = "HardDrive2";
 
 /// A joystick for the game port
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -176,6 +195,7 @@ impl PcSystem {
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
             host_keyboard: keyboard::HostKeyboard::new(),
+            folder_wait: FolderWait::default(),
             custom_bios: None,
             joysticks: [None; 2],
         }
@@ -233,9 +253,8 @@ impl PcSystem {
             next.cpu.bus_mut().load_bios(&bios);
             next.custom_bios = Some(bios);
         }
-        if next.cpu.bus().hard_drive().is_some() {
-            next.cpu.bus_mut().write(0x475, 1);
-        }
+        let hard_drives = next.cpu.bus().hard_drive_count();
+        next.cpu.bus_mut().write(BDA_HARD_DRIVE_COUNT, hard_drives);
         next.update_post_screen();
         *self = next;
     }
@@ -438,6 +457,33 @@ impl PcSystem {
         Ok(())
     }
 
+    /// Mount a folder of the host as the second hard drive, D: in DOS and Windows
+    /// when the first one has one partition. Returns messages about files that are
+    /// not on it.
+    pub fn mount_folder(&mut self, path: &std::path::Path) -> Result<Vec<String>, PcError> {
+        let (folder, image, skipped) = SharedFolder::open(path).map_err(PcError::Folder)?;
+        self.cpu.bus_mut().mount_shared_folder(folder, image);
+        self.folder_wait = FolderWait::default();
+        Ok(skipped)
+    }
+
+    /// Save in the mounted folder what the PC has written to it. Without `now`,
+    /// wait until the PC has stopped writing: call it every few seconds.
+    pub fn save_folder(&mut self, now: bool) -> SyncReport {
+        let bus = self.cpu.bus_mut();
+        let writes = bus.disk_writes();
+        let wait = &mut self.folder_wait;
+        // Not for ever: another disk or a program may never stop
+        const MAX_WAITS: u32 = 5;
+        if !now && wait.writes != writes && wait.count < MAX_WAITS {
+            wait.writes = writes;
+            wait.count += 1;
+            return SyncReport::default();
+        }
+        *wait = FolderWait { writes, count: 0 };
+        bus.sync_shared_folder()
+    }
+
     /// Trigger boot sector loading (called before first execution or on reset)
     fn ensure_boot_sector_loaded(&mut self) {
         self.cpu.bus_mut().load_boot_sector();
@@ -467,7 +513,7 @@ impl PcSystem {
         // Get mount status first (immutable borrows)
         let floppy_a = self.cpu.bus().floppy_a().is_some();
         let floppy_b = self.cpu.bus().floppy_b().is_some();
-        let hard_drive = self.cpu.bus().hard_drive().is_some();
+        let hard_drives = [0, 1].map(|i| self.cpu.bus().hard_drive(i).is_some());
         let cdrom = self.cpu.bus().has_cdrom();
         let bootable = self.cpu.bus().boot_disk().is_some();
         let boot_priority = self.cpu.bus().boot_priority();
@@ -488,7 +534,7 @@ impl PcSystem {
             vram,
             floppy_a,
             floppy_b,
-            hard_drive,
+            hard_drives,
             cdrom,
             bootable,
             boot_priority,
@@ -516,14 +562,15 @@ impl PcSystem {
         self.frame()
     }
 
-    /// BIOS drive number of a writable mount point (A:, B:, C:)
-    fn writable_drive(mount_point_id: &str) -> Option<u8> {
-        match mount_point_id {
-            "FloppyA" => Some(0x00),
-            "FloppyB" => Some(0x01),
-            "HardDrive" => Some(0x80),
-            _ => None,
+    /// Mount points of the disks that can be written to
+    const DISKS: [&str; 4] = ["FloppyA", "FloppyB", "HardDrive", FOLDER_MOUNT];
+
+    /// Place in [`Self::DISKS`] of a disk with an image to save. A folder has none.
+    fn image_slot(&self, mount_point_id: &str) -> Option<usize> {
+        if mount_point_id == FOLDER_MOUNT && self.cpu.bus().shared_folder().is_some() {
+            return None;
         }
+        Self::DISKS.iter().position(|id| *id == mount_point_id)
     }
 
     /// Get a reference to floppy A disk image (for saving)
@@ -538,7 +585,7 @@ impl PcSystem {
 
     /// Get a reference to hard drive disk image (for saving)
     pub fn get_hard_drive(&self) -> Option<&[u8]> {
-        self.cpu.bus().hard_drive()
+        self.cpu.bus().hard_drive(0)
     }
 
     /// Read BDA (BIOS Data Area) values for displaying system information
@@ -1027,6 +1074,12 @@ impl System for PcSystem {
                 required: false,
             },
             MountPointInfo {
+                id: FOLDER_MOUNT.to_string(),
+                name: "Hard Drive D:".to_string(),
+                extensions: vec!["img".to_string(), "vhd".to_string()],
+                required: false,
+            },
+            MountPointInfo {
                 id: "CDROM".to_string(),
                 name: "CD-ROM Drive".to_string(),
                 extensions: ["iso", "cue", "bin", "img"].map(String::from).to_vec(),
@@ -1038,7 +1091,7 @@ impl System for PcSystem {
     /// Mount a disk image with validation
     ///
     /// # Arguments
-    /// * `mount_point_id` - The mount point identifier ("BIOS", "FloppyA", "FloppyB", "HardDrive")
+    /// * `mount_point_id` - The mount point identifier ("BIOS", "FloppyA", "FloppyB", "HardDrive", "HardDrive2")
     /// * `data` - The disk image data
     ///
     /// # Examples
@@ -1069,17 +1122,13 @@ impl System for PcSystem {
                 self.cpu.bus_mut().mount_floppy_b(data.to_vec());
                 Ok(())
             }
-            "HardDrive" => {
+            "HardDrive" | FOLDER_MOUNT => {
                 // Validate hard drive size (minimum 1MB)
                 if data.len() < 1024 * 1024 {
                     return Err(PcError::InvalidExecutable);
                 }
-                self.cpu.bus_mut().mount_hard_drive(data.to_vec());
-
-                // Update BIOS Data Area (BDA) at 0x0040:0x0075 to reflect hard drive count
-                // This is CRITICAL for DOS to detect the drive
-                self.cpu.bus_mut().write(0x475, 1); // 1 hard drive installed
-
+                let index = (mount_point_id == FOLDER_MOUNT) as usize;
+                self.cpu.bus_mut().mount_hard_drive(index, data.to_vec());
                 Ok(())
             }
             "CDROM" => {
@@ -1100,19 +1149,19 @@ impl System for PcSystem {
     fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
         self.cpu
             .bus()
-            .modified_disk_image(Self::writable_drive(mount_point_id)?)
+            .modified_disk_image(self.image_slot(mount_point_id)?)
             .map(Cow::Borrowed)
     }
 
     fn modified_ranges(&self, mount_point_id: &str) -> Option<Vec<std::ops::Range<usize>>> {
         self.cpu
             .bus()
-            .modified_disk_ranges(Self::writable_drive(mount_point_id)?)
+            .modified_disk_ranges(self.image_slot(mount_point_id)?)
     }
 
     fn mark_media_saved(&mut self, mount_point_id: &str) {
-        if let Some(drive) = Self::writable_drive(mount_point_id) {
-            self.cpu.bus_mut().mark_disk_saved(drive);
+        if let Some(slot) = self.image_slot(mount_point_id) {
+            self.cpu.bus_mut().mark_disk_saved(slot);
         }
     }
 
@@ -1134,13 +1183,9 @@ impl System for PcSystem {
                 self.cpu.bus_mut().unmount_floppy_b();
                 Ok(())
             }
-            "HardDrive" => {
-                self.cpu.bus_mut().unmount_hard_drive();
-
-                // Update BIOS Data Area (BDA) at 0x0040:0x0075 to reflect no hard drives
-                // This is CRITICAL for DOS to stop seeing a non-existent drive
-                self.cpu.bus_mut().write(0x475, 0); // 0 hard drives installed
-
+            "HardDrive" | FOLDER_MOUNT => {
+                let index = (mount_point_id == FOLDER_MOUNT) as usize;
+                self.cpu.bus_mut().unmount_hard_drive(index);
                 Ok(())
             }
             "CDROM" => {
@@ -1156,7 +1201,8 @@ impl System for PcSystem {
             "BIOS" => true, // BIOS always mounted (has default)
             "FloppyA" => self.cpu.bus().floppy_a().is_some(),
             "FloppyB" => self.cpu.bus().floppy_b().is_some(),
-            "HardDrive" => self.cpu.bus().hard_drive().is_some(),
+            "HardDrive" => self.cpu.bus().hard_drive(0).is_some(),
+            FOLDER_MOUNT => self.cpu.bus().hard_drive(1).is_some(),
             "CDROM" => self.cpu.bus().has_cdrom(),
             _ => false,
         }
@@ -1314,7 +1360,7 @@ mod tests {
         let sys = PcSystem::new();
         let mps = sys.mount_points();
 
-        assert_eq!(mps.len(), 5);
+        assert_eq!(mps.len(), 6);
 
         // Check BIOS mount point
         assert_eq!(mps[0].id, "BIOS");
@@ -1333,10 +1379,13 @@ mod tests {
         assert_eq!(mps[3].id, "HardDrive");
         assert!(!mps[3].required);
 
+        // Check the second hard drive
+        assert_eq!(mps[4].id, FOLDER_MOUNT);
+
         // Check CD-ROM
-        assert_eq!(mps[4].id, "CDROM");
-        assert!(!mps[4].required);
-        assert!(mps[4].extensions.contains(&"iso".to_string()));
+        assert_eq!(mps[5].id, "CDROM");
+        assert!(!mps[5].required);
+        assert!(mps[5].extensions.contains(&"iso".to_string()));
     }
 
     #[test]
@@ -3342,7 +3391,7 @@ mod freedos_regression {
         assert_eq!(sys.cpu_model(), CpuModel::Intel80386);
         assert_eq!(sys.memory_kb(), 8192);
         assert_eq!(sys.boot_priority(), BootPriority::HardDriveFirst);
-        assert_eq!(sys.cpu.bus().hard_drive(), Some(&hd[..]));
+        assert_eq!(sys.cpu.bus().hard_drive(0), Some(&hd[..]));
         assert_eq!(sys.modified_media("FloppyA").map(Cow::into_owned), floppy);
         assert!(sys.modified_media("HardDrive").is_none());
     }

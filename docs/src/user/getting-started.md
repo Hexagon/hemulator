@@ -64,7 +64,7 @@ For PC/XT emulation, you can specify disk images for specific drive slots:
 - `--slot2 <file>`: Floppy Drive A:
 - `--slot3 <file>`: Floppy Drive B:
 - `--slot4 <file>`: Hard Drive C:
-- `--slot5 <file>`: Reserved for future use
+- `--slot5 <file or folder>`: Hard Drive D:, an image or [a folder on your computer](systems/pc.md#use-a-folder-as-drive-d)
 
 ### Creating Disk Images
 

@@ -17,6 +17,7 @@ pub enum InputConfigSource {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PropertyAction {
     MountFile(String),                 // Mount point ID
+    MountFolder(String),               // Mount point ID
     EjectFile(String),                 // Mount point ID
     ConfigureInput,                    // Open input configuration dialog
     SetInputSource(InputConfigSource), // Switch between global/project input config
@@ -77,7 +78,7 @@ struct NewDiskDialog {
 /// Mount points that can take a newly created disk image or tape
 fn creatable_disk(mount_id: &str) -> Option<NewDiskKind> {
     match mount_id {
-        "HardDrive" => Some(NewDiskKind::HardDisk { size_mb: 504 }),
+        "HardDrive" | "HardDrive2" => Some(NewDiskKind::HardDisk { size_mb: 504 }),
         "FloppyA" | "FloppyB" => Some(NewDiskKind::Floppy(FloppyFormat::Floppy1_44M)),
         "Tape" => Some(NewDiskKind::Cassette),
         "Disk" => Some(NewDiskKind::Commodore),
@@ -609,6 +610,19 @@ impl PropertyPane {
                             .clicked()
                         {
                             self.pending_action = Some(PropertyAction::MountFile(mount.id.clone()));
+                        }
+                        if mount.id == emu_pc::FOLDER_MOUNT
+                            && ui
+                                .button("Folder...")
+                                .on_hover_text(format!(
+                                    "Use a folder on this computer as {}. \
+                                     What the PC changes is saved in it",
+                                    mount.name
+                                ))
+                                .clicked()
+                        {
+                            let action = PropertyAction::MountFolder(mount.id.clone());
+                            self.pending_action = Some(action);
                         }
                         if let Some(kind) = creatable_disk(&mount.id) {
                             if ui

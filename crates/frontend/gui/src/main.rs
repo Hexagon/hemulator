@@ -1957,7 +1957,7 @@ struct CliArgs {
     slot2: Option<String>,     // FloppyA
     slot3: Option<String>,     // FloppyB
     slot4: Option<String>,     // HardDrive
-    slot5: Option<String>,     // Reserved for future use
+    slot5: Option<String>,     // HardDrive2: an image or a folder
     create_blank_disk: Option<(String, String)>, // (path, format)
     show_help: bool,           // Show help message
     show_version: bool,        // Show version
@@ -2090,7 +2090,8 @@ impl CliArgs {
         eprintln!("  --slot2 <file>           Load file into slot 2 (Floppy A for PC)");
         eprintln!("  --slot3 <file>           Load file into slot 3 (Floppy B for PC)");
         eprintln!("  --slot4 <file>           Load file into slot 4 (Hard Drive for PC)");
-        eprintln!("  --slot5 <file>           Load file into slot 5 (reserved)");
+        eprintln!("  --slot5 <file or folder> Second Hard Drive for PC. A folder becomes a disk");
+        eprintln!("                           with its files, and gets what the PC changes");
         eprintln!("  --create-blank-disk <path> <format>");
         eprintln!("                           Create a ready-to-use disk image: 360k, 720k,");
         eprintln!("                           1.2m, 1.44m (FAT12) or 8m-2g (FAT16 hard disk,");
@@ -3120,11 +3121,14 @@ fn main() {
             ("FloppyA", cli_args.slot2.as_ref()),
             ("FloppyB", cli_args.slot3.as_ref()),
             ("HardDrive", cli_args.slot4.as_ref()),
+            (emu_pc::FOLDER_MOUNT, cli_args.slot5.as_ref()),
         ] {
             let Some(file) = file else { continue };
-            let mounted = fs::read(file).map_err(Into::into);
-            match mounted.and_then(|data| sys.mount(id, &data)) {
-                Ok(()) => {
+            match media::insert(&mut sys, id, Path::new(file)) {
+                Ok((_, messages)) => {
+                    for message in messages {
+                        eprintln!("{message}");
+                    }
                     runtime_state.set_mount(id.to_string(), file.clone());
                     println!("Loaded {id} from: {file}");
                 }
@@ -3133,11 +3137,6 @@ fn main() {
                     load_failed = true;
                 }
             }
-        }
-
-        // Slot 5: Reserved for future use
-        if cli_args.slot5.is_some() {
-            eprintln!("Warning: Slot 5 is reserved for future use and will be ignored");
         }
 
         // Save settings if any slot was loaded
@@ -4972,6 +4971,34 @@ fn main() {
                                         .set_message(format!("Error reading file: {}", e));
                                 }
                             }
+                        }
+                    }
+                }
+                PropertyAction::MountFolder(mount_id) => {
+                    let folder = rfd::FileDialog::new()
+                        .set_title("Folder for the hard drive")
+                        .pick_folder();
+                    if let Some(path) = folder {
+                        for line in flush_disk_images(&mut sys, &runtime_state, None) {
+                            egui_app.tab_manager.add_log(line);
+                        }
+                        match media::insert(&mut sys, &mount_id, &path) {
+                            Ok((_, skipped)) => {
+                                let folder = path.to_string_lossy().into_owned();
+                                let mut message = format!("Mounted {folder}");
+                                if !skipped.is_empty() {
+                                    let count = skipped.len();
+                                    message += &format!(". {count} files left out, see the log");
+                                }
+                                egui_app.tab_manager.add_log(message.clone());
+                                for line in skipped {
+                                    egui_app.tab_manager.add_log(line);
+                                }
+                                egui_app.status_bar.set_message(message);
+                                runtime_state.set_mount(mount_id, folder);
+                                update_tab_mount_info(&mut egui_app, &sys, &runtime_state);
+                            }
+                            Err(e) => egui_app.status_bar.set_error(e),
                         }
                     }
                 }

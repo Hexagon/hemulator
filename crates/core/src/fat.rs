@@ -1,6 +1,8 @@
-//! Empty FAT12 and FAT16 file systems
+//! FAT12 and FAT16 file systems: formatting here, files in [`volume`]
 //!
 //! Reference: Microsoft "FAT: General Overview of On-Disk Format" 1.03 (BPB layout)
+
+pub mod volume;
 
 /// Bytes per sector
 const SECTOR: usize = 512;
