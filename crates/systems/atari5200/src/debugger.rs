@@ -1,9 +1,9 @@
 //! Atari 5200 debugger: disassembly, memory and chip state.
 
-use crate::antic::VBLANK_LINE;
 use crate::Atari5200System;
-use emu_core::cpu_6502::Memory6502;
-use emu_core::debug::{CpuRegister, CpuState, Debugger, DisassembledInstruction, MemoryRegion};
+use emu_core::atari8::antic::VBLANK_LINE;
+use emu_core::atari8::machine;
+use emu_core::debug::{CpuState, Debugger, DisassembledInstruction, MemoryRegion};
 use emu_core::disasm_6502;
 
 /// Chip state for the debug panel
@@ -35,20 +35,20 @@ impl Atari5200System {
     pub fn debug_info(&self) -> DebugInfo {
         let h = self.cpu.memory.hardware();
         DebugInfo {
-            cartridge: h.cartridge.as_ref().map(|c| CartridgeInfo {
+            cartridge: h.board.cartridge.as_ref().map(|c| CartridgeInfo {
                 size: c.size(),
                 mapper: c.mapper().name(),
                 banks: c.banks().to_vec(),
             }),
-            scanline: h.antic.scanline(),
-            cycle: h.antic.cycle(),
-            in_vblank: h.antic.scanline() >= VBLANK_LINE || h.antic.in_vblank(),
-            display_list: h.antic.display_list(),
-            display_list_instruction: h.antic.instruction(),
-            dma_control: h.antic.dma_control(),
-            colors: *h.gtia.colors(),
-            priority: h.gtia.priority(),
-            positions: h.gtia.positions(),
+            scanline: h.chips.antic.scanline(),
+            cycle: h.chips.antic.cycle(),
+            in_vblank: h.chips.antic.scanline() >= VBLANK_LINE || h.chips.antic.in_vblank(),
+            display_list: h.chips.antic.display_list(),
+            display_list_instruction: h.chips.antic.instruction(),
+            dma_control: h.chips.antic.dma_control(),
+            colors: *h.chips.gtia.colors(),
+            priority: h.chips.gtia.priority(),
+            positions: h.chips.gtia.positions(),
         }
     }
 
@@ -67,15 +67,7 @@ impl Debugger for Atari5200System {
     }
 
     fn read_memory(&self, address: u32, length: usize) -> Option<Vec<u8>> {
-        if address > 0xFFFF {
-            return None;
-        }
-        let end = (address as usize + length).min(0x10000);
-        Some(
-            (address as usize..end)
-                .map(|a| self.cpu.memory.peek(a as u16))
-                .collect(),
-        )
+        self.cpu.memory.hardware().read_memory(address, length)
     }
 
     fn get_memory_regions(&self) -> Vec<MemoryRegion> {
@@ -95,24 +87,7 @@ impl Debugger for Atari5200System {
     }
 
     fn get_cpu_state(&self) -> CpuState {
-        let cpu = &self.cpu;
-        let mut state = CpuState::new(cpu.pc as u32);
-        state.add_register(CpuRegister::new_16bit("PC", cpu.pc));
-        for (name, value) in [("A", cpu.a), ("X", cpu.x), ("Y", cpu.y), ("SP", cpu.sp)] {
-            state.add_register(CpuRegister::new_8bit(name, value));
-        }
-        for (name, bit) in [
-            ("N", 7),
-            ("V", 6),
-            ("B", 4),
-            ("D", 3),
-            ("I", 2),
-            ("Z", 1),
-            ("C", 0),
-        ] {
-            state.add_flag(name, cpu.status >> bit & 1 != 0);
-        }
-        state
+        machine::cpu_state(&self.cpu)
     }
 
     emu_core::impl_debugger_execution_history!();

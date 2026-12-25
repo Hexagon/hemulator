@@ -139,6 +139,7 @@ enum EmulatorSystem {
     GameAndWatch(Box<emu_gameandwatch::GameAndWatchSystem>),
     NDS(Box<emu_nds::NdsSystem>),
     Atari5200(Box<emu_atari5200::Atari5200System>),
+    Atari800(Box<emu_atari800::Atari800System>),
     Atari7800(Box<emu_atari7800::Atari7800System>),
     MegaDrive(Box<emu_megadrive::MegaDriveSystem>),
     C64(Box<emu_c64::C64System>),
@@ -199,6 +200,9 @@ impl EmulatorSystem {
             EmulatorSystem::Atari5200(sys) => sys
                 .step_frame()
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
+            EmulatorSystem::Atari800(sys) => sys
+                .step_frame()
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
             EmulatorSystem::Atari7800(sys) => sys
                 .step_frame()
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
@@ -230,6 +234,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.reset(),
             EmulatorSystem::NDS(sys) => sys.reset(),
             EmulatorSystem::Atari5200(sys) => sys.reset(),
+            EmulatorSystem::Atari800(sys) => sys.reset(),
             EmulatorSystem::Atari7800(sys) => sys.reset(),
             EmulatorSystem::MegaDrive(sys) => sys.reset(),
             EmulatorSystem::C64(sys) => sys.reset(),
@@ -255,6 +260,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.debugger(),
             EmulatorSystem::NDS(sys) => sys.debugger(),
             EmulatorSystem::Atari5200(sys) => sys.debugger(),
+            EmulatorSystem::Atari800(sys) => sys.debugger(),
             EmulatorSystem::Atari7800(sys) => sys.debugger(),
             EmulatorSystem::MegaDrive(sys) => sys.debugger(),
             EmulatorSystem::C64(_) => None,
@@ -280,6 +286,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.get_total_cycles(),
             EmulatorSystem::NDS(sys) => sys.get_total_cycles(),
             EmulatorSystem::Atari5200(sys) => sys.get_total_cycles(),
+            EmulatorSystem::Atari800(sys) => sys.get_total_cycles(),
             EmulatorSystem::Atari7800(sys) => sys.get_total_cycles(),
             EmulatorSystem::MegaDrive(sys) => sys.get_total_cycles(),
             EmulatorSystem::C64(sys) => sys.get_total_cycles(),
@@ -380,6 +387,9 @@ impl EmulatorSystem {
             EmulatorSystem::Atari5200(sys) => sys
                 .mount(mount_point_id, data)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
+            EmulatorSystem::Atari800(sys) => sys
+                .mount(mount_point_id, data)
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
             EmulatorSystem::Atari7800(sys) => sys
                 .mount(mount_point_id, data)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
@@ -412,6 +422,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.mount_points(),
             EmulatorSystem::NDS(sys) => sys.mount_points(),
             EmulatorSystem::Atari5200(sys) => sys.mount_points(),
+            EmulatorSystem::Atari800(sys) => sys.mount_points(),
             EmulatorSystem::Atari7800(sys) => sys.mount_points(),
             EmulatorSystem::MegaDrive(sys) => sys.mount_points(),
             EmulatorSystem::C64(sys) => sys.mount_points(),
@@ -472,6 +483,9 @@ impl EmulatorSystem {
             EmulatorSystem::Atari5200(sys) => sys
                 .unmount(mount_point_id)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
+            EmulatorSystem::Atari800(sys) => sys
+                .unmount(mount_point_id)
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
             EmulatorSystem::Atari7800(sys) => sys
                 .unmount(mount_point_id)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
@@ -504,6 +518,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.is_mounted(mount_point_id),
             EmulatorSystem::NDS(sys) => sys.is_mounted(mount_point_id),
             EmulatorSystem::Atari5200(sys) => sys.is_mounted(mount_point_id),
+            EmulatorSystem::Atari800(sys) => sys.is_mounted(mount_point_id),
             EmulatorSystem::Atari7800(sys) => sys.is_mounted(mount_point_id),
             EmulatorSystem::MegaDrive(sys) => sys.is_mounted(mount_point_id),
             EmulatorSystem::C64(sys) => sys.is_mounted(mount_point_id),
@@ -540,6 +555,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.emulation_info(),
             EmulatorSystem::NDS(sys) => sys.emulation_info(),
             EmulatorSystem::Atari5200(sys) => sys.emulation_info(),
+            EmulatorSystem::Atari800(sys) => sys.emulation_info(),
             EmulatorSystem::Atari7800(sys) => sys.emulation_info(),
             EmulatorSystem::MegaDrive(sys) => sys.emulation_info(),
             EmulatorSystem::C64(sys) => sys.emulation_info(),
@@ -564,6 +580,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.pixel_aspect(frame),
             EmulatorSystem::NDS(sys) => sys.pixel_aspect(frame),
             EmulatorSystem::Atari5200(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::Atari800(sys) => sys.pixel_aspect(frame),
             EmulatorSystem::Atari7800(sys) => sys.pixel_aspect(frame),
             EmulatorSystem::MegaDrive(sys) => sys.pixel_aspect(frame),
             EmulatorSystem::C64(sys) => sys.pixel_aspect(frame),
@@ -589,6 +606,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.supports_save_states(),
             EmulatorSystem::NDS(sys) => sys.supports_save_states(),
             EmulatorSystem::Atari5200(sys) => sys.supports_save_states(),
+            EmulatorSystem::Atari800(sys) => sys.supports_save_states(),
             EmulatorSystem::Atari7800(sys) => sys.supports_save_states(),
             EmulatorSystem::MegaDrive(sys) => sys.supports_save_states(),
             EmulatorSystem::C64(_) => true,
@@ -614,6 +632,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.save_state(),
             EmulatorSystem::NDS(sys) => sys.save_state(),
             EmulatorSystem::Atari5200(sys) => sys.save_state(),
+            EmulatorSystem::Atari800(sys) => sys.save_state(),
             EmulatorSystem::Atari7800(sys) => sys.save_state(),
             EmulatorSystem::MegaDrive(sys) => sys.save_state(),
             EmulatorSystem::C64(sys) => sys.save_state(),
@@ -639,6 +658,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.load_state(state),
             EmulatorSystem::NDS(sys) => sys.load_state(state),
             EmulatorSystem::Atari5200(sys) => sys.load_state(state),
+            EmulatorSystem::Atari800(sys) => sys.load_state(state),
             EmulatorSystem::Atari7800(sys) => sys.load_state(state),
             EmulatorSystem::MegaDrive(sys) => sys.load_state(state),
             EmulatorSystem::C64(sys) => sys.load_state(state),
@@ -717,6 +737,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(_) => {} // uses set_pad
             EmulatorSystem::NDS(_) => {}
             EmulatorSystem::Atari5200(sys) => sys.set_digital_controller(port, state),
+            EmulatorSystem::Atari800(sys) => sys.set_controller(port, state),
             EmulatorSystem::Atari7800(_) => {} // uses set_pad
             EmulatorSystem::MegaDrive(_) => {} // uses set_pad
             EmulatorSystem::C64(_) => {}       // see apply_c64_input
@@ -738,6 +759,7 @@ impl EmulatorSystem {
             | EmulatorSystem::PC(_) => 2,
             EmulatorSystem::Atari2600(sys) => atari2600_input::player_count(sys),
             EmulatorSystem::C64(sys) => c64::player_count(sys),
+            EmulatorSystem::Atari800(sys) => sys.controller_ports(),
             EmulatorSystem::GameBoy(_) | EmulatorSystem::GBA(_) => 1,
             EmulatorSystem::PS1(_) => 2,
             EmulatorSystem::Saturn(_) => 2,
@@ -1139,6 +1161,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => Some(u32::from(sys.cpu().pc())),
             EmulatorSystem::NDS(sys) => Some(sys.arm9().pc()),
             EmulatorSystem::Atari5200(_) => None,
+            EmulatorSystem::Atari800(sys) => sys.debugger().map(|d| d.get_cpu_state().pc),
             EmulatorSystem::Atari7800(_) => None,
             EmulatorSystem::MegaDrive(_) => None,
             EmulatorSystem::C64(sys) => sys.debugger().map(|d| d.get_cpu_state().pc),
@@ -1165,6 +1188,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(_) => Some(0.033), // Watch crystal (32.768 kHz)
             EmulatorSystem::NDS(_) => Some(67.03),    // ARM946E-S (67.03 MHz)
             EmulatorSystem::Atari5200(_) => Some(1.79), // Atari 5200 6502C (1.79 MHz)
+            EmulatorSystem::Atari800(_) => Some(1.79), // Atari 800 6502C (1.79 MHz)
             EmulatorSystem::Atari7800(_) => Some(1.79), // Atari 7800 6502C (1.79 MHz)
             EmulatorSystem::MegaDrive(_) => Some(7.67), // M68000 (7.67 MHz NTSC)
             EmulatorSystem::C64(_) => Some(0.985),    // MOS 6510 (0.985 MHz PAL)
@@ -1198,6 +1222,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::NDS(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::Atari5200(_) => emu_nes::RuntimeStats::default(),
+            EmulatorSystem::Atari800(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::Atari7800(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::MegaDrive(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::C64(_) => emu_nes::RuntimeStats::default(),
@@ -1223,6 +1248,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.machine_options(),
             EmulatorSystem::NDS(sys) => sys.machine_options(),
             EmulatorSystem::Atari5200(sys) => sys.machine_options(),
+            EmulatorSystem::Atari800(sys) => sys.machine_options(),
             EmulatorSystem::Atari7800(sys) => sys.machine_options(),
             EmulatorSystem::MegaDrive(sys) => sys.machine_options(),
             EmulatorSystem::C64(sys) => sys.machine_options(),
@@ -1252,6 +1278,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.set_machine_option(id, value),
             EmulatorSystem::NDS(sys) => sys.set_machine_option(id, value),
             EmulatorSystem::Atari5200(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::Atari800(sys) => sys.set_machine_option(id, value),
             EmulatorSystem::Atari7800(sys) => sys.set_machine_option(id, value),
             EmulatorSystem::MegaDrive(sys) => sys.set_machine_option(id, value),
             EmulatorSystem::C64(sys) => sys.set_machine_option(id, value),
@@ -1276,6 +1303,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.frame_rate_hz(),
             EmulatorSystem::NDS(sys) => sys.frame_rate_hz(),
             EmulatorSystem::Atari5200(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::Atari800(sys) => sys.frame_rate_hz(),
             EmulatorSystem::Atari7800(sys) => sys.frame_rate_hz(),
             EmulatorSystem::MegaDrive(sys) => sys.frame_rate_hz(),
             EmulatorSystem::C64(sys) => sys.frame_rate_hz(),
@@ -1302,6 +1330,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.generate_audio_samples(count),
             EmulatorSystem::NDS(sys) => sys.generate_audio_samples(count),
             EmulatorSystem::Atari5200(sys) => sys.get_audio_samples(count),
+            EmulatorSystem::Atari800(sys) => sys.get_audio_samples(count),
             EmulatorSystem::Atari7800(sys) => sys.get_audio_samples(count),
             EmulatorSystem::MegaDrive(sys) => sys.get_audio_samples(count),
             EmulatorSystem::C64(sys) => sys.get_audio_samples(count),
@@ -1340,6 +1369,7 @@ impl EmulatorSystem {
                 emu_nds::FRAME_HEIGHT as usize,
             ),
             EmulatorSystem::Atari5200(_) => (336, 240), // ANTIC with overscan
+            EmulatorSystem::Atari800(_) => (336, 240),  // ANTIC with overscan
             EmulatorSystem::Atari7800(sys) => sys.display_size(),
             EmulatorSystem::MegaDrive(_) => (320, 224), // Mega Drive standard resolution
             EmulatorSystem::C64(sys) => sys.resolution(),
@@ -1387,6 +1417,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(_) => SystemType::GameAndWatch,
             EmulatorSystem::NDS(_) => SystemType::NDS,
             EmulatorSystem::Atari5200(_) => SystemType::Atari5200,
+            EmulatorSystem::Atari800(_) => SystemType::Atari800,
             EmulatorSystem::Atari7800(_) => SystemType::Atari7800,
             EmulatorSystem::MegaDrive(_) => SystemType::MegaDrive,
             EmulatorSystem::C64(_) => SystemType::C64,
@@ -1420,6 +1451,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.modified_media(mount_id),
             EmulatorSystem::NDS(sys) => sys.modified_media(mount_id),
             EmulatorSystem::Atari5200(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::Atari800(sys) => sys.modified_media(mount_id),
             EmulatorSystem::Atari7800(sys) => sys.modified_media(mount_id),
             EmulatorSystem::MegaDrive(sys) => sys.modified_media(mount_id),
             EmulatorSystem::C64(sys) => sys.modified_media(mount_id),
@@ -1446,6 +1478,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.save_ram_mount(),
             EmulatorSystem::NDS(sys) => sys.save_ram_mount(),
             EmulatorSystem::Atari5200(sys) => sys.save_ram_mount(),
+            EmulatorSystem::Atari800(sys) => sys.save_ram_mount(),
             EmulatorSystem::Atari7800(sys) => sys.save_ram_mount(),
             EmulatorSystem::MegaDrive(sys) => sys.save_ram_mount(),
             EmulatorSystem::C64(sys) => sys.save_ram_mount(),
@@ -1472,6 +1505,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.modified_ranges(mount_id),
             EmulatorSystem::NDS(sys) => sys.modified_ranges(mount_id),
             EmulatorSystem::Atari5200(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::Atari800(sys) => sys.modified_ranges(mount_id),
             EmulatorSystem::Atari7800(sys) => sys.modified_ranges(mount_id),
             EmulatorSystem::MegaDrive(sys) => sys.modified_ranges(mount_id),
             EmulatorSystem::C64(sys) => sys.modified_ranges(mount_id),
@@ -1498,6 +1532,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(sys) => sys.mark_media_saved(mount_id),
             EmulatorSystem::NDS(sys) => sys.mark_media_saved(mount_id),
             EmulatorSystem::Atari5200(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::Atari800(sys) => sys.mark_media_saved(mount_id),
             EmulatorSystem::Atari7800(sys) => sys.mark_media_saved(mount_id),
             EmulatorSystem::MegaDrive(sys) => sys.mark_media_saved(mount_id),
             EmulatorSystem::C64(sys) => sys.mark_media_saved(mount_id),
@@ -1508,7 +1543,10 @@ impl EmulatorSystem {
     /// emulator then need the host key.
     fn has_keyboard(&self) -> bool {
         match self {
-            EmulatorSystem::PC(_) | EmulatorSystem::C64(_) | EmulatorSystem::MSX(_) => true,
+            EmulatorSystem::PC(_)
+            | EmulatorSystem::C64(_)
+            | EmulatorSystem::MSX(_)
+            | EmulatorSystem::Atari800(_) => true,
             EmulatorSystem::SG1000(sys) => sys.model() == emu_sg1000::Model::Sc3000,
             _ => false,
         }
@@ -1535,6 +1573,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(_) => None,
             EmulatorSystem::NDS(_) => None,
             EmulatorSystem::Atari5200(sys) => sys.check_breakpoint(),
+            EmulatorSystem::Atari800(sys) => sys.check_breakpoint(),
             EmulatorSystem::Atari7800(sys) => sys.check_breakpoint(),
             EmulatorSystem::MegaDrive(sys) => sys.check_breakpoint(),
             EmulatorSystem::C64(sys) => sys.check_breakpoint(),
@@ -1561,6 +1600,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(_) => Vec::new(),
             EmulatorSystem::NDS(_) => Vec::new(),
             EmulatorSystem::Atari5200(sys) => sys.get_breakpoint_manager().get_all(),
+            EmulatorSystem::Atari800(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::Atari7800(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::MegaDrive(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::C64(sys) => sys.get_breakpoint_manager().get_all(),
@@ -1584,6 +1624,7 @@ impl EmulatorSystem {
             EmulatorSystem::PS1(sys) => sys.breakpoint_manager_mut(),
             EmulatorSystem::Saturn(sys) => sys.breakpoint_manager_mut(),
             EmulatorSystem::Atari5200(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::Atari800(sys) => sys.breakpoint_manager_mut(),
             EmulatorSystem::Atari7800(sys) => sys.breakpoint_manager_mut(),
             EmulatorSystem::MegaDrive(sys) => sys.breakpoint_manager_mut(),
             EmulatorSystem::C64(sys) => sys.breakpoint_manager_mut(),
@@ -1613,6 +1654,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(_) => None,
             EmulatorSystem::NDS(_) => None,
             EmulatorSystem::Atari5200(sys) => Some(sys.get_instruction_tracer()),
+            EmulatorSystem::Atari800(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::Atari7800(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::MegaDrive(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::C64(sys) => Some(sys.get_instruction_tracer()),
@@ -1641,6 +1683,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(_) => None,
             EmulatorSystem::NDS(_) => None,
             EmulatorSystem::Atari5200(sys) => Some(sys.get_instruction_tracer_mut()),
+            EmulatorSystem::Atari800(sys) => Some(sys.get_instruction_tracer_mut()),
             EmulatorSystem::Atari7800(sys) => Some(sys.get_instruction_tracer_mut()),
             EmulatorSystem::MegaDrive(sys) => Some(sys.get_instruction_tracer_mut()),
             EmulatorSystem::C64(sys) => Some(sys.get_instruction_tracer_mut()),
@@ -1765,6 +1808,9 @@ fn create_system(system: SystemType, settings: &Settings) -> EmulatorSystem {
         SystemType::NDS => EmulatorSystem::NDS(Box::new(emu_nds::NdsSystem::new())),
         SystemType::Atari5200 => {
             EmulatorSystem::Atari5200(Box::new(create_atari5200_system(settings)))
+        }
+        SystemType::Atari800 => {
+            EmulatorSystem::Atari800(Box::new(emu_atari800::Atari800System::new()))
         }
         SystemType::Atari7800 => {
             EmulatorSystem::Atari7800(Box::new(emu_atari7800::Atari7800System::new()))
@@ -2229,6 +2275,10 @@ fn create_disk_image(
             "tape.wav".to_string(),
             Ok(emu_core::cassette::Cassette::default().to_wav()),
         ),
+        NewDiskKind::Atari => (
+            "disk.atr".to_string(),
+            Ok(emu_atari800::Atari800System::blank_disk()),
+        ),
         NewDiskKind::Msx => ("disk.dsk".to_string(), Ok(emu_msx::create_disk(serial))),
         NewDiskKind::Commodore => {
             // The two characters tell disks apart, as with NEW in DOS
@@ -2241,6 +2291,7 @@ fn create_disk_image(
         NewDiskKind::Cassette => ("Cassette tape", "wav"),
         NewDiskKind::Commodore => ("Disk image", "d64"),
         NewDiskKind::Msx => ("Disk image", "dsk"),
+        NewDiskKind::Atari => ("Disk image", "atr"),
         _ => ("Disk image", "img"),
     };
     let image = match image {
@@ -2545,6 +2596,12 @@ fn apply_debug_options(sys: &mut EmulatorSystem, cli_args: &CliArgs) {
             }
             EmulatorSystem::NDS(_) => {}
             EmulatorSystem::Atari5200(s) => {
+                s.set_instruction_tracing(true);
+                if let Some(limit) = cli_args.trace_limit {
+                    s.get_instruction_tracer_mut().set_max_history(limit);
+                }
+            }
+            EmulatorSystem::Atari800(s) => {
                 s.set_instruction_tracing(true);
                 if let Some(limit) = cli_args.trace_limit {
                     s.get_instruction_tracer_mut().set_max_history(limit);
@@ -3315,6 +3372,11 @@ fn main() {
                     msx_sys.key_event(scancode, pressed);
                 }
             }
+            if let EmulatorSystem::Atari800(atari_sys) = &mut sys {
+                for &(scancode, pressed) in window.get_sdl2_key_events() {
+                    atari_sys.key_event(scancode, pressed);
+                }
+            }
             if let EmulatorSystem::C64(c64_sys) = &mut sys {
                 let keys: Vec<_> = window
                     .get_sdl2_key_events()
@@ -3746,6 +3808,9 @@ fn main() {
                 }
                 EmulatorSystem::NDS(_) => SystemDebugInfo::new("Nintendo DS".to_string()),
                 EmulatorSystem::Atari5200(s) => SystemDebugInfo::from_atari5200(&s.debug_info()),
+                EmulatorSystem::Atari800(s) => {
+                    SystemDebugInfo::from_debugger(sys.display_name(), s.as_ref())
+                }
                 EmulatorSystem::Atari7800(s) => SystemDebugInfo::from_atari7800(&s.debug_info()),
                 EmulatorSystem::MegaDrive(s) => {
                     if let Some(debugger) = s.debugger() {
@@ -3834,6 +3899,10 @@ fn main() {
                     let debugger: &dyn Debugger = s.as_ref();
                     Some(create_enhanced_debug_state("Atari 5200", debugger, &sys))
                 }
+                EmulatorSystem::Atari800(s) => {
+                    let debugger: &dyn Debugger = s.as_ref();
+                    Some(create_enhanced_debug_state("Atari 800", debugger, &sys))
+                }
                 EmulatorSystem::Atari7800(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
                     Some(create_enhanced_debug_state("Atari 7800", debugger, &sys))
@@ -3872,6 +3941,7 @@ fn main() {
                     EmulatorSystem::GameAndWatch(s) => Some(s.as_ref()),
                     EmulatorSystem::NDS(_) => None,
                     EmulatorSystem::Atari5200(s) => Some(s.as_ref()),
+                    EmulatorSystem::Atari800(s) => Some(s.as_ref()),
                     EmulatorSystem::Atari7800(s) => Some(s.as_ref()),
                     EmulatorSystem::MegaDrive(s) => Some(s.as_ref()),
                     EmulatorSystem::C64(s) => Some(s.as_ref()),
@@ -4464,7 +4534,7 @@ fn main() {
                                 "car", "rom", "smc", "sfc", "z64", "n64", "v64", "com", "exe",
                                 "sms", "gg", "ch8", "c8", "col", "sg", "sc", "mx1", "mx2", "cas",
                                 "dsk", "gw", "mgw", "zip", "md", "gen", "smd", "prg", "p00", "t64",
-                                "d64", "g64", "tap", "crt",
+                                "d64", "g64", "tap", "crt", "xex", "atr", "xfd", "obx",
                             ],
                         )
                         .add_filter("NES ROMs", &["nes", "unf"])
@@ -4472,6 +4542,13 @@ fn main() {
                         .add_filter("GBA ROMs", &["gba"])
                         .add_filter("Atari 2600 ROMs", &["a26", "bin"])
                         .add_filter("Atari 5200 ROMs", &["a52", "car", "bin", "rom"])
+                        .add_filter(
+                            "Atari 8-bit programs, disks, tapes and cartridges",
+                            &[
+                                "xex", "atr", "xfd", "cas", "car", "com", "exe", "obx", "rom",
+                                "bin",
+                            ],
+                        )
                         .add_filter("Atari 7800 ROMs", &["a78", "bin", "rom"])
                         .add_filter("Mega Drive ROMs", &["md", "gen", "smd", "bin"])
                         .add_filter(
@@ -5514,6 +5591,16 @@ fn main() {
                     msx_sys.release_all_keys();
                 }
             }
+            if let EmulatorSystem::Atari800(atari_sys) = &mut sys {
+                for &(scancode, pressed) in egui_backend.get_sdl2_key_events() {
+                    if !(pressed && egui_wants_input) {
+                        atari_sys.key_event(scancode as u32, pressed);
+                    }
+                }
+                if egui_backend.take_keyboard_focus_lost() {
+                    atari_sys.release_all_keys();
+                }
+            }
             if let EmulatorSystem::C64(c64_sys) = &mut sys {
                 let input_cfg = runtime_state.input(&settings);
                 let keys = egui_backend.get_sdl2_key_events().to_vec();
@@ -5557,6 +5644,7 @@ fn main() {
             EmulatorSystem::Atari2600(s) => atari2600_input::uses_mouse(s),
             EmulatorSystem::C64(s) => c64::uses_mouse(s),
             EmulatorSystem::MSX(s) => s.uses_mouse(),
+            EmulatorSystem::Atari800(s) => s.uses_mouse(),
             _ => false,
         };
         let mouse_allowed = egui_app.property_pane.mouse_enabled
@@ -5605,6 +5693,18 @@ fn main() {
                 msx_sys.move_mouse(x, y);
                 let [left, right, _] = egui_backend.mouse_buttons();
                 msx_sys.set_mouse_buttons(left, right);
+            } else if let EmulatorSystem::Atari800(atari_sys) = &mut sys {
+                // Both paddles of a pair: one for each axis
+                let (dx, dy) = egui_backend.take_mouse_motion();
+                let scale = egui_app.property_pane.mouse_sensitivity;
+                let buttons = egui_backend.mouse_buttons();
+                for (paddle, motion) in [dx, dy].into_iter().enumerate() {
+                    let steps = (motion as f32 * scale * 0.5).round() as i32;
+                    atari_sys.turn_paddle(paddle, steps);
+                    if buttons[paddle] {
+                        atari_sys.press_paddle_button(paddle);
+                    }
+                }
             } else if let EmulatorSystem::Atari2600(atari_sys) = &mut sys {
                 let (dx, dy) = egui_backend.take_mouse_motion();
                 let scale = egui_app.property_pane.mouse_sensitivity;
@@ -5706,6 +5806,7 @@ mod pixel_aspect_tests {
             (S::MegaDrive, 320, 448, 64.0 / 35.0),
             (S::Atari2600, 320, 228, 6.0 / 7.0),
             (S::Atari5200, 336, 240, 6.0 / 7.0),
+            (S::Atari800, 336, 240, 6.0 / 7.0),
             (S::Atari7800, 320, 240, 6.0 / 7.0),
             (S::PC, 320, 200, 5.0 / 6.0),
             (S::PC, 720, 400, 20.0 / 27.0),

@@ -13,7 +13,7 @@ POKEY makes the sound of Atari's 8-bit computers and the Atari 5200, and also sc
 
 ## Status in Hemulator
 
-The chip is `Pokey` in [`crates/core/src/apu/pokey.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/apu/pokey.rs). The Atari 5200 and 7800 use it.
+The chip is `Pokey` in [`crates/core/src/apu/pokey.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/apu/pokey.rs). The Atari 5200, 7800 and 400/800 use it.
 
 | Feature | Status |
 |---------|--------|
@@ -23,10 +23,11 @@ The chip is `Pokey` in [`crates/core/src/apu/pokey.rs`](https://github.com/Hexag
 | Keyboard scan with debounce, shift, control and break | ✅ |
 | Potentiometers, slow and fast scan | ✅ |
 | Serial output with its timing and interrupts | ✅ |
-| Serial input | ❌ Nothing is ever received, `SERIN` reads $FF |
+| Serial input, clocked by timer 4 or by the line | ✅ |
+| Clock on the serial connector | ❌ No system needs it |
 | Louder channels compress each other in the mix | ✅ Approximate curve |
 
-**Checked with**: Acid5200 1.2 on the Atari 5200. All 47 tests of the whole console pass, POKEY's among them, most of them exact to the cycle.
+**Checked with**: Acid800 1.2 on the Atari 800XL and Acid5200 1.2 on the Atari 5200. All 57 and 47 tests of the whole systems pass, POKEY's among them, most of them exact to the cycle. Serial input and output are checked with emulated disk drives and tapes on the Atari 800.
 
 ## Timing
 
@@ -38,6 +39,10 @@ One call of `tick` is a machine cycle at 1.79 MHz. A timer that runs out reloads
 | 1.79 MHz, 16 bits (two channels linked) | N + 7 |
 | 64 kHz | (N + 1) × 28 |
 | 15 kHz | (N + 1) × 114 |
+
+## Serial Port
+
+`set_serial_input` sets the level of the data line, and `take_serial_output` returns a byte with its length in cycles when it has been sent. A byte has a start bit, eight data bits from the lowest, and a stop bit.
 
 ## Registers
 
@@ -87,6 +92,6 @@ fn main() {
 ## References
 
 - [Altirra Hardware Reference Manual](https://www.virtualdub.org/downloads/Altirra%20Hardware%20Reference%20Manual.pdf) - Avery Lee, chapter 5
-- [Acid5200](https://www.virtualdub.org/altirra.html) - test program
+- [Acid800 and Acid5200](https://www.virtualdub.org/altirra.html) - test program
 - POKEY chip specification C012294, Atari, 1982
-- READMEs of the [Atari 5200](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari5200/README.md) and [Atari 7800](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari7800/README.md)
+- READMEs of the [Atari 5200](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari5200/README.md), [Atari 7800](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari7800/README.md) and [Atari 800](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari800/README.md)

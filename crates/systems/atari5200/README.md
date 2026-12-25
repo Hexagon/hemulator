@@ -22,15 +22,16 @@ Atari 400/800 home computers. NTSC only, as it was never sold elsewhere.
 | Part | Where | Notes |
 |------|-------|-------|
 | CPU, 6502C | `emu_core::cpu_6502` | `CYCLE_EXACT` memory: every bus cycle, dummy ones included, goes through the bus |
-| ANTIC | `antic.rs` | Display list, playfield, DMA schedule, NMI, WSYNC; one step per machine cycle |
-| GTIA | `gtia.rs` | Two color clocks per machine cycle; colors, players, missiles, priority, collisions |
+| ANTIC | `emu_core::atari8::antic` | Display list, playfield, DMA schedule, NMI, WSYNC; one step per machine cycle |
+| GTIA | `emu_core::atari8::gtia` | Two color clocks per machine cycle; colors, players, missiles, priority, collisions |
 | POKEY | `emu_core::apu::pokey` | Reusable: polynomial counters, timers, IRQ, serial output timing, keyboard scan, pots, audio |
-| Bus | `bus.rs` | Memory map, and the clock: a CPU access advances all chips by one cycle, or more while ANTIC has the bus |
+| Clock | `emu_core::atari8::machine` | A CPU access advances all chips by one cycle, or more while ANTIC has the bus |
+| Bus | `bus.rs` | Memory map |
 | Cartridges | `cartridge.rs` | Mapper detection and bank switching |
 | Controllers | `controller.rs` | Analog stick, fire buttons, keypad matrix |
 | Debugger | `debugger.rs` | Disassembly, memory regions, registers |
 
-The chips are independent of the console, so that an Atari 800 can use them.
+The chips are shared with the [Atari 800](../atari800/README.md).
 
 ## Memory Map
 

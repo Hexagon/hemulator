@@ -117,6 +117,23 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Supercharger tape as sound**: loads are instant from decoded images; WAV recordings and the original BIOS are not supported. — `crates/systems/atari2600/src/cartridge/supercharger.rs`
 - [ ] **Player 2 keypad keys**: a second keypad (Basic Programming, Brain Games) has no default keys. — `crates/frontend/gui/src/input.rs`
 
+## Atari 400/800, XL and XE
+
+### High
+- [ ] **Check with games**: only test programs (Acid800, our own) and programs made with cc65 have been run, all with the built-in OS. Compare games, demos and the original ROMs with another emulator or a computer. — `crates/systems/atari800/src/`
+
+### Medium
+- [ ] **Protected disks**: `.atx` images, with the position of each sector, double and missing sectors. The drive then has to turn. — `crates/systems/atari800/src/disk.rs`
+- [ ] **Turbo tapes**: the chunks `pwms`, `pwmc`, `pwmd` and `pwml` are refused. — `crates/systems/atari800/src/tape.rs`
+- [ ] **PAL colors**: the palette is that of NTSC. — `crates/core/src/atari8/gtia.rs`
+
+### Low
+- [ ] **Recording on tape**: the serial output goes nowhere while the motor runs. — `crates/systems/atari800/src/serial.rs`
+- [ ] **High-speed drives**: commands of the Happy, Speedy and US Doubler, and other speeds than 19200 bits per second. — `crates/systems/atari800/src/serial.rs`
+- [ ] **Rare cartridges**: AST, aDawliah, The!Cart and Atrax boards with swapped address lines. Also the flash memory of Atarimax and others, which cannot be written. — `crates/systems/atari800/src/cartridge.rs`
+- [ ] **Artifact colors**: only pairs of pixels are looked at, not the signal. — `crates/systems/atari800/src/system.rs`
+- [ ] **Light pen, printer, 850 interface**. — `crates/core/src/atari8/antic.rs`, `crates/systems/atari800/src/serial.rs`
+
 ## Atari 7800
 
 ### High
