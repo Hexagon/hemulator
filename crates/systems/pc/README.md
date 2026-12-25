@@ -18,8 +18,9 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 - ✅ **BIOS** - Minimal custom BIOS built from assembly
 - ✅ **PIT (8254)** - Complete 8254 from `emu_core::pit_8254`: modes 0-5, BCD, counter latch, read-back of count and status, GATE inputs (counter 2 gate = port 61h bit 0), IRQ 0 on OUT0
 - ✅ **Video Adapters** - CGA, EGA, VGA and SVGA (Cirrus Logic GD5446) with their registers and memory
+- ✅ **3D card** - 3dfx Voodoo Graphics or Voodoo2 (`emu_core::voodoo`) on the PCI bus, option `accelerator`
 - ✅ **INT 10h Video BIOS** - Extensive implementation with teletype, cursor control, scrolling, read/write char/attr; all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h, 13h), and VESA BIOS extensions 2.0 with the SVGA
-- ✅ **PCI** - `emu_core::pci` with configuration mechanism 1 and the PCI BIOS (INT 1Ah AH=B1h) on the 486 and later: host bridge, PIIX3 with its IDE function, and the SVGA adapter
+- ✅ **PCI** - `emu_core::pci` with configuration mechanism 1 and the PCI BIOS (INT 1Ah AH=B1h) on the 486 and later: host bridge, PIIX3 with its IDE function, the SVGA adapter and the 3D card
 - ✅ **Disk Controller** - Full INT 13h disk I/O (read, write, get params, reset)
 - ✅ **Boot Sector Loading** - Loads from floppy/hard drive with boot priority
 - ✅ **Keyboard** - Host keys by physical position as MF-II set-1 scan codes (all 102/105 keys incl. ISO `<>`, keypad, cursor block, F11/F12, Pause/Break, Japanese keys) through the 8042
@@ -40,6 +41,7 @@ The adapters are chips in `emu_core` that know nothing of the PC BIOS:
 - **EGA**: 256 KB of memory in four planes and an Enhanced Color Display: text with 14-line characters, 320x200, 640x200 and 640x350 with 16 of 64 colors, and the modes of the CGA
 - **VGA**: all of its BIOS modes, 256 colors among them, and modes that programs make by setting the registers
 - **SVGA**: a Cirrus Logic GD5446 with 4 MB: everything the VGA does, 640x480, 800x600, 1024x768 and 1280x1024 with 256 colors, high and true color in the lower resolutions, a linear frame buffer, a hardware cursor and a blitter. Programs find its modes through the VESA BIOS extensions 2.0
+- **3dfx Voodoo Graphics or Voodoo2** beside the video adapter: full-screen 3D for Glide and Direct3D programs. 3dfx's drivers for DOS and Windows 95 work. While the card has the monitor (`fbiInit0` bit 0), `PcBus::render` takes the picture from it
 - Light pens and monochrome monitors are not emulated
 
 The adapters draw on the CPU. The frontend scales and filters the picture on the GPU.
@@ -167,6 +169,7 @@ PcSystem
           ├── 256KB ROM Area
           │   └── 64KB BIOS ROM
           ├── Video adapter: CGA, EGA, VGA or SVGA
+          ├── 3D card: none, Voodoo Graphics or Voodoo2
           ├── Disk Controller
           │   ├── Floppy A: / B:
           │   └── Hard Drive C:
@@ -409,7 +412,7 @@ The 80386 model runs 32-bit software: 32-bit registers, operand/address-size pre
 
 When adding PC features:
 
-1. **Video Adapters**: The chips are in `emu_core` (`cga`, `vga`, `vga::gd5446`), their BIOS in `src/cga_bios.rs`, `src/vga_bios.rs`, `src/svga_bios.rs`, `src/vbe.rs` and `src/vga_int10.rs`
+1. **Video Adapters**: The chips are in `emu_core` (`cga`, `vga`, `vga::gd5446`, `voodoo`), their BIOS in `src/cga_bios.rs`, `src/vga_bios.rs`, `src/svga_bios.rs`, `src/vbe.rs` and `src/vga_int10.rs`
 2. **BIOS Interrupts**: Add the service to `src/cpu.rs` (`dispatch_hle`), and its number to `HLE_SERVICES` in `src/bios.rs` so that it gets a ROM stub
 3. **Tests**: Add unit tests for new functionality
 4. **Documentation**: Update this README, the [User Manual](https://hemulator.56k.guru/user/systems/pc/) and, for BIOS and DOS services, the **Hemulator** lines in [PC Interrupts](../../../docs/src/references/pc-interrupts.md)
@@ -440,6 +443,7 @@ When adding PC features:
 - **IBM PC/AT Technical Reference**: port 61h refresh-request toggle (bit 4), fixed-disk parameter table / CMOS type 47; Ralf Brown INT 13h AH=08h (ES:DI only for floppies), INT 19h bootstrap
 - **IBM VGA Technical Reference** (PS/2 Hardware Interface Technical Reference, Video Subsystem): registers, memory organization, BIOS mode parameter tables
 - **Cirrus Logic CL-GD5446 Technical Reference Manual**: extension registers, blitter, hardware cursor
+- **3dfx SST-1 High Performance Graphics Engine for 3D Game Acceleration** (revision 1.61) and **Voodoo2 Graphics High Performance Graphics Engine for 3D Game Acceleration** (revision 1.16): registers, pixel pipeline, command FIFO; **ICS5342 GENDAC** data sheet (`emu_core::voodoo`)
 - **VESA BIOS Extension (VBE) Core Functions 2.0**
 - **PCI BIOS Specification 2.1** and **PCI Local Bus Specification 2.1**: configuration space
 - **FreeVGA project** (http://www.osdever.net/FreeVGA/vga/vga.htm): sequencer, graphics controller, CRTC and attribute controller details

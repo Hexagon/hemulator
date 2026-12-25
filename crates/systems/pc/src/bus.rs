@@ -35,6 +35,7 @@ use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
 use emu_core::serial_mouse::SerialMouseModel;
 use emu_core::sound_blaster::{SoundBlaster, SoundHost};
 use emu_core::vga::{gd5446, Model, Vga};
+use emu_core::voodoo::{self, Voodoo};
 use emu_dialup::{Access, Provider};
 use std::collections::BTreeSet;
 
@@ -185,6 +186,29 @@ impl ModemType {
     }
 }
 
+/// The 3D card beside the video adapter. It needs a machine with PCI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AcceleratorType {
+    #[default]
+    None,
+    /// 3dfx Voodoo Graphics with 4 MB
+    Voodoo,
+    /// 3dfx Voodoo2 with 12 MB
+    Voodoo2,
+}
+
+impl AcceleratorType {
+    pub const ALL: [Self; 3] = [Self::None, Self::Voodoo, Self::Voodoo2];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Voodoo => "3dfx Voodoo",
+            Self::Voodoo2 => "3dfx Voodoo2",
+        }
+    }
+}
+
 impl emu_core::options::OptionValue for ModemType {
     fn choices() -> Vec<Self> {
         vec![Self::None, Self::Sportster28800, Self::Sportster56K]
@@ -214,6 +238,20 @@ impl emu_core::options::OptionValue for NetworkAccess {
             Self::LocalNetwork => "Internet and local network",
         }
         .into()
+    }
+}
+
+impl emu_core::options::OptionValue for AcceleratorType {
+    fn choices() -> Vec<Self> {
+        Self::ALL.into()
+    }
+
+    fn label(self) -> String {
+        self.name().into()
+    }
+
+    fn value(self) -> String {
+        format!("{self:?}")
     }
 }
 
@@ -306,6 +344,10 @@ pub struct PcBus {
     pub game_port: GamePort,
     /// The PCI bus of the 486 and later
     pub(crate) pci: Option<PciBus>,
+    /// 3D card on the PCI bus
+    voodoo: Option<Box<Voodoo>>,
+    /// Where its memory is, while it answers
+    voodoo_address: Option<u32>,
     /// Interrupts that are level triggered (ports 4D0h and 4D1h of the PIIX3),
     /// which only PCI devices would use
     level_triggered: [u8; 2],
@@ -409,6 +451,8 @@ impl PcBus {
             sound_accesses: 0,
             game_port: GamePort::default(),
             pci: None,
+            voodoo: None,
+            voodoo_address: None,
             level_triggered: [0; 2],
             port92: 0,
             fpu_error: false,
@@ -469,9 +513,66 @@ impl PcBus {
 
     /// Give the machine a PCI bus with its devices, or none
     pub fn set_pci(&mut self, present: bool) {
-        let devices = || crate::pci::devices(self.video_adapter_type);
+        let card = self.voodoo.as_ref().map(|card| card.pci_function());
+        let devices = || crate::pci::devices(self.video_adapter_type, card);
         self.pci = present.then(devices);
+        self.pci_configured();
         self.level_triggered = [0; 2];
+    }
+
+    /// Tell the devices about a change in their configuration space
+    pub(crate) fn pci_configured(&mut self) {
+        let function = self
+            .pci
+            .as_ref()
+            .and_then(|pci| pci.function(crate::pci::ACCELERATOR));
+        self.voodoo_address = function.and_then(|function| function.bar(0));
+        if let (Some(card), Some(function)) = (&mut self.voodoo, function) {
+            card.configured(function.read_dword(voodoo::INIT_ENABLE as u8));
+        }
+    }
+
+    /// Bring registers of the configuration space that devices change up to
+    /// date before they are read
+    pub(crate) fn refresh_pci(&mut self) {
+        let function = self
+            .pci
+            .as_mut()
+            .and_then(|pci| pci.function_mut(crate::pci::ACCELERATOR));
+        if let (Some(card), Some(function)) = (&self.voodoo, function) {
+            function.set(voodoo::CONFIG_STATUS, &card.status().to_le_bytes());
+        }
+    }
+
+    pub fn accelerator(&self) -> AcceleratorType {
+        match self.voodoo.as_ref().map(|card| card.model()) {
+            None => AcceleratorType::None,
+            Some(voodoo::Model::Graphics) => AcceleratorType::Voodoo,
+            Some(voodoo::Model::Voodoo2) => AcceleratorType::Voodoo2,
+        }
+    }
+
+    /// Put in another 3D card, or none
+    pub fn set_accelerator(&mut self, card_type: AcceleratorType) {
+        let card = |model| Some(Box::new(Voodoo::new(model)));
+        self.voodoo = match card_type {
+            AcceleratorType::None => None,
+            AcceleratorType::Voodoo => card(voodoo::Model::Graphics),
+            AcceleratorType::Voodoo2 => card(voodoo::Model::Voodoo2),
+        };
+        self.set_pci(self.pci.is_some());
+    }
+
+    /// The 3D card if the monitor shows its picture
+    fn displayed_card(&self) -> Option<&Voodoo> {
+        self.voodoo.as_deref().filter(|card| card.drives_display())
+    }
+
+    /// Offset in the memory of the 3D card
+    #[inline]
+    fn voodoo_offset(&self, address: u32) -> Option<u32> {
+        let offset = address.checked_sub(self.voodoo_address?)?;
+        (offset < voodoo::MEMORY_WINDOW).then_some(offset)
     }
 
     /// Where the memory of the SVGA adapter is without banks, if it is anywhere
@@ -522,9 +623,11 @@ impl PcBus {
         }
     }
 
-    /// The picture of the video adapter: width and height
+    /// The picture on the monitor: width and height
     pub fn render(&self, pixels: &mut Vec<u32>) -> (usize, usize) {
-        if self.cga_active() {
+        if let Some(card) = self.displayed_card() {
+            card.render(pixels)
+        } else if self.cga_active() {
             self.cga.render(pixels)
         } else {
             self.vga.picture(pixels)
@@ -532,7 +635,9 @@ impl PcBus {
     }
 
     pub fn resolution(&self) -> (usize, usize) {
-        if self.cga_active() {
+        if let Some(card) = self.displayed_card() {
+            card.resolution()
+        } else if self.cga_active() {
             (emu_core::cga::WIDTH, emu_core::cga::HEIGHT)
         } else {
             self.vga.resolution()
@@ -650,6 +755,9 @@ impl PcBus {
                 changes: &mut self.media_changes[2],
             };
             channel.advance(ns, &mut disk);
+        }
+        if let Some(card) = &mut self.voodoo {
+            card.advance(ns);
         }
         if let Some(mut sound) = self.sound.take() {
             sound.advance(ns, self);
@@ -801,7 +909,8 @@ impl PcBus {
         for channel in &mut self.ata {
             channel.reset();
         }
-        self.set_pci(self.pci.is_some());
+        // Also resets the PCI devices
+        self.set_accelerator(self.accelerator());
         self.set_sound_card(self.sound_card());
         self.pit.reset();
         self.port61 = 0;
@@ -1520,7 +1629,10 @@ impl PcBus {
                 (self.port92 & !0x03) | if self.xms.is_a20_enabled() { 0x02 } else { 0 }
             }
             0x4D0 | 0x4D1 if self.pci.is_some() => self.level_triggered[port as usize & 1],
-            0xCFC..=0xCFF => self.pci.as_ref().map_or(0xFF, |pci| pci.read_data(port)),
+            0xCFC..=0xCFF => {
+                self.refresh_pci();
+                self.pci.as_ref().map_or(0xFF, |pci| pci.read_data(port))
+            }
             _ => 0xFF, // Default for unimplemented ports
         };
 
@@ -1577,6 +1689,7 @@ impl PcBus {
             0xCFC..=0xCFF => {
                 if let Some(pci) = &mut self.pci {
                     pci.write_data(port, val);
+                    self.pci_configured();
                 }
             }
             // PIT Channel 0 (system timer)
@@ -1790,9 +1903,12 @@ impl Memory8086 for PcBus {
                 let offset = (effective_addr - 0x100000) as usize + EXTENDED_RAM;
                 match self.ram.get(offset) {
                     Some(byte) => *byte,
-                    None => self
-                        .linear_offset(effective_addr)
-                        .map_or(0xFF, |offset| self.vga.linear_read(offset)),
+                    None => match (&self.voodoo, self.voodoo_offset(effective_addr)) {
+                        (Some(card), Some(offset)) => card.read(offset),
+                        _ => self
+                            .linear_offset(effective_addr)
+                            .map_or(0xFF, |offset| self.vga.linear_read(offset)),
+                    },
                 }
             }
         }
@@ -1842,6 +1958,10 @@ impl Memory8086 for PcBus {
                 if let Some(byte) = self.ram.get_mut(offset) {
                     *byte = val;
                     self.code_watch.written(offset);
+                } else if let Some(offset) = self.voodoo_offset(effective_addr) {
+                    if let Some(card) = &mut self.voodoo {
+                        card.write(offset, val);
+                    }
                 } else if let Some(offset) = self.linear_offset(effective_addr) {
                     self.vga.linear_write(offset, val);
                 }

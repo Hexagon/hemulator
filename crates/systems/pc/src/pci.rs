@@ -1,8 +1,8 @@
 //! PCI devices of the machine and the PCI BIOS (INT 1Ah AH=B1h)
 //!
 //! From the 486 the machine has the Intel 430VX chipset: a host bridge and the
-//! PIIX3 with an ISA bridge and the IDE channels. The SVGA adapter is on the
-//! bus too.
+//! PIIX3 with an ISA bridge and the IDE channels. The SVGA adapter and the 3D
+//! card are on the bus too.
 //!
 //! The registers for shadow memory and interrupt routing keep their values
 //! but have no effect: no device uses a PCI interrupt.
@@ -22,9 +22,13 @@ const HOST_BRIDGE: u8 = function_number(0, 0);
 const ISA_BRIDGE: u8 = function_number(7, 0);
 const IDE: u8 = function_number(7, 1);
 pub const DISPLAY: u8 = function_number(8, 0);
+pub const ACCELERATOR: u8 = function_number(9, 0);
 
 /// Where the BIOS maps the display memory
 const DISPLAY_ADDRESS: u32 = 0xE000_0000;
+
+/// Same for the 3D card
+const ACCELERATOR_ADDRESS: u32 = 0xE200_0000;
 
 const INTEL: u16 = 0x8086;
 const CIRRUS: u16 = 0x1013;
@@ -43,7 +47,7 @@ pub fn has_pci(model: CpuModel) -> bool {
 }
 
 /// The devices as the BIOS leaves them
-pub fn devices(video: VideoAdapterType) -> PciBus {
+pub fn devices(video: VideoAdapterType, accelerator: Option<Function>) -> PciBus {
     let identity = |vendor, device, class| Identity {
         vendor,
         device,
@@ -81,6 +85,12 @@ pub fn devices(video: VideoAdapterType) -> PciBus {
         display.set(0x10, &(DISPLAY_ADDRESS | 8).to_le_bytes());
         functions.push((DISPLAY, display));
     }
+    if let Some(mut card) = accelerator {
+        card.set_writable(0x04, &[0x02]);
+        card.set(0x04, &[0x02]);
+        card.set(0x10, &(ACCELERATOR_ADDRESS | 8).to_le_bytes());
+        functions.push((ACCELERATOR, card));
+    }
     PciBus::new(functions)
 }
 
@@ -94,6 +104,7 @@ impl PcCpu {
     /// does if the machine has no PCI.
     pub(crate) fn pci_bios(&mut self) {
         let result = self.pci_function();
+        self.cpu.memory.pci_configured();
         let status = result.err().unwrap_or(0);
         self.set_carry_flag(result.is_err());
         self.cpu.ax = self.cpu.ax & 0xFFFF_00FF | (status as u32) << 8;
@@ -105,6 +116,7 @@ impl PcCpu {
         let id = (self.cpu.cx & 0xFFFF) << 16 | self.cpu.dx & 0xFFFF;
         let class = self.cpu.cx & 0xFF_FFFF;
         let bus: &mut PcBus = &mut self.cpu.memory;
+        bus.refresh_pci();
         let pci = bus.pci.as_mut().ok_or(UNSUPPORTED)?;
         match function {
             0x01 => {
@@ -153,6 +165,7 @@ impl PcCpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bus::AcceleratorType;
     use emu_core::cpu_8086::Memory8086;
     use emu_core::pci::{CONFIG_ADDRESS, CONFIG_DATA};
 
@@ -209,5 +222,64 @@ mod tests {
         bus.io_write_dword(CONFIG_ADDRESS, config | 0x04);
         bus.io_write_word(CONFIG_DATA, 0x0001);
         assert_eq!(bus.read(0xC000_0123), 0xFF);
+    }
+
+    #[test]
+    fn the_3d_card_is_on_the_bus() {
+        for (card, id) in [
+            (AcceleratorType::Voodoo, 0x0001_121A),
+            (AcceleratorType::Voodoo2, 0x0002_121A),
+        ] {
+            let mut cpu = machine(CpuModel::IntelPentiumMMX);
+            let config = 0x8000_0000 | (ACCELERATOR as u32) << 8;
+            let bus = &mut cpu.cpu.memory;
+            bus.io_write_dword(CONFIG_ADDRESS, config);
+            assert_eq!(bus.io_read_dword(CONFIG_DATA), !0);
+            bus.set_accelerator(card);
+            bus.io_write_dword(CONFIG_ADDRESS, config);
+            assert_eq!(bus.io_read_dword(CONFIG_DATA), id);
+            // The BIOS has given it an address with 16 MB
+            bus.io_write_dword(CONFIG_ADDRESS, config | 0x10);
+            assert_eq!(bus.io_read_dword(CONFIG_DATA), ACCELERATOR_ADDRESS | 8);
+            bus.io_write_dword(CONFIG_DATA, !0);
+            assert_eq!(bus.io_read_dword(CONFIG_DATA), 0xFF00_0008);
+            // It can move, and is not at the old address then
+            bus.io_write_dword(CONFIG_DATA, 0xD000_0000);
+            assert_eq!(bus.read(ACCELERATOR_ADDRESS), 0xFF);
+            assert_ne!(bus.read(0xD000_0000) & 0x3F, 0);
+            assert_eq!(bus.accelerator(), card);
+        }
+    }
+
+    /// The card takes over the monitor when a program switches VGA off
+    #[test]
+    fn the_3d_card_shows_its_picture() {
+        let mut cpu = machine(CpuModel::IntelPentiumMMX);
+        let bus = &mut cpu.cpu.memory;
+        bus.set_accelerator(AcceleratorType::Voodoo);
+        let vga = bus.resolution();
+        // initEnable: writes to the init registers and the FIFO
+        bus.io_write_dword(CONFIG_ADDRESS, 0x8000_0040 | (ACCELERATOR as u32) << 8);
+        bus.io_write_dword(CONFIG_DATA, 3);
+        let mut write = |offset: u32, value: u32| {
+            for (at, byte) in (ACCELERATOR_ADDRESS + offset..).zip(value.to_le_bytes()) {
+                bus.write(at, byte);
+            }
+        };
+        // fbiInit1 with 640 pixels per line and videoDimensions, then a pixel
+        // in red. fbiInit0 switches the monitor over.
+        write(0x214, 0xA << 4);
+        write(0x20C, 480 << 16 | 639);
+        write(0x40_0000 + 2048 * 2 + 4, 0xF800);
+        write(0x210, 0x411);
+        let mut pixels = Vec::new();
+        assert_eq!(bus.render(&mut pixels), (640, 480));
+        assert_eq!(bus.resolution(), (640, 480));
+        assert_eq!(pixels[640 * 2 + 2], 0xFFFF_0000);
+        assert_eq!(pixels[640 * 2 + 3], 0xFF00_0000);
+        // Back to the video adapter with a reset
+        bus.reset();
+        assert_eq!(bus.resolution(), vga);
+        assert_eq!(bus.accelerator(), AcceleratorType::Voodoo);
     }
 }

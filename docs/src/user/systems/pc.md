@@ -49,7 +49,7 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 
 ## Hardware Settings
 
-**View → Machine** has the processor, memory, video adapter, sound card, modem and boot order. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
+**View → Machine** has the processor, memory, video adapter, 3D card, sound card, modem and boot order. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
 
 ### Processor
 
@@ -71,6 +71,15 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 - **SVGA**: a Cirrus Logic GD5446 with 4 MB. It does everything the VGA does, and up to 1280x1024 with 256 colors, high and true color, and has a blitter and a hardware cursor. DOS programs find its modes through the VESA BIOS extensions 2.0, and Windows 95 has a driver for it
 
 The picture is made line by line, so colors, modes and scrolling can change in the middle of it.
+
+### 3D Card
+
+Choose a card under **3D card** in **View → Machine**. It is beside the video adapter and takes over the picture while a program uses it, so it only works in full screen. It needs a 486 or later, for the PCI bus.
+
+- **3dfx Voodoo**: 4 MB, up to 640x480 with a depth buffer
+- **3dfx Voodoo2**: 12 MB, up to 800x600 with a depth buffer, and two textures at a time
+
+Install 3dfx's driver for the card in Windows 95, and then the version of DirectX that the driver asks for. Direct3D and Glide programs work with both cards. Windows 98, 2000 and XP have not been tested; 3dfx's drivers for 2000 and XP have no Direct3D for these cards. DOS programs for Glide need `GLIDE2X.OVL` for the same card, which comes with the game or the driver. The [reference page](../../references/voodoo.md) lists what is implemented.
 
 ### Sound
 
@@ -104,7 +113,7 @@ The guide shows [how to set it up in Windows](../../guides/windows-95-3.1-emulat
 
 ### PCI Bus
 
-The 486 and later models have a PCI bus with a host bridge, a PIIX3 and the SVGA adapter, and the PCI BIOS (INT 1Ah, AH=B1h).
+The 486 and later models have a PCI bus with a host bridge, a PIIX3, the SVGA adapter and the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
 
 ### Hard Disk and CD-ROM Drive
 
@@ -145,6 +154,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX` |
 | `memory_kb` | `640` | 256 to 262144 (256 MB) |
 | `video_mode` | `CGA` | `CGA`, `EGA`, `VGA`, `SVGA` |
+| `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
 | `sound_card` | `None` | `None`, `SoundBlaster16` |
 | `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |
 | `network_access` | `Internet` | `Internet`, `LocalNetwork` (internet and local network) |
@@ -155,6 +165,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 ## Known Limitations
 
 - **Sound**: recording is silent. Music for the Roland MT-32 plays with the wrong instruments, and the Gravis Ultrasound is not emulated
+- **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs that calculate much with the x87 need a fast computer with the Pentium models
 - **Network**: no network adapter, only the modem. Its provider has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
 - **Disks**: the IDE controller has no DMA. Existing hard disk images work up to about 500 MB, and those made by Hemulator up to 2 GB
 - **Ports**: no parallel port, light pen or PS/2 mouse
