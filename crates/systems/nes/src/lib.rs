@@ -79,6 +79,8 @@ pub mod ppu_renderer;
 pub mod rom_db;
 mod save_state;
 #[cfg(test)]
+mod smoke_tests;
+#[cfg(test)]
 mod testrom_harness;
 
 // Re-export only the inspector-facing PPU types so the GUI doesn't accidentally
@@ -1486,7 +1488,7 @@ mod tests {
     }
 
     #[test]
-    fn test_nes_smoke_test_rom() {
+    fn smoke_graphics() {
         // Load the test ROM
         let test_rom = include_bytes!("../../../../test_roms/nes/test.nes");
 

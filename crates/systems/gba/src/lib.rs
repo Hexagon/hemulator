@@ -45,6 +45,8 @@ pub mod eeprom;
 pub mod flash;
 pub mod ppu;
 mod save_state;
+#[cfg(test)]
+mod smoke_tests;
 pub mod timers;
 mod wait_states;
 

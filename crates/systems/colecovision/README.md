@@ -202,8 +202,8 @@ Test ROM and smoke tests are now implemented:
 - Built using Python ROM generator (`build_rom.py`)
 
 **Smoke Tests** (`crates/systems/colecovision/src/lib.rs`):
-- `smoke_test_colecovision` - Manual VDP initialization test (passing)
-- `smoke_test_colecovision_manual` - Direct VDP rendering test (passing)
+- `smoke_graphics` - The test ROM draws its picture
+- `smoke_sound` and `smoke_controls` - in `smoke_tests.rs`
 - Donkey Kong and Space Fury run with the real BIOS
 - Unit tests for VDP address wrapping, save states, sprite transparency
 

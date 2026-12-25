@@ -252,12 +252,31 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 - For N64: Install Rust, then `cargo +stable install nust64`
 - See `test_roms/README.md` for detailed instructions and specifications.
 
-**Smoke tests**:
-- Each system crate should include smoke tests using its test ROM when practical.
-- Smoke tests verify basic functionality: ROM loading, execution, and frame rendering.
-- Tests should check frame dimensions and pixel data for expected patterns.
-- **Exception**: N64 smoke tests removed as simple test ROMs don't work in known-good emulators. Use n64-systemtest for manual testing instead.
-- See existing smoke tests in `crates/systems/*/src/lib.rs` for examples.
+## Smoke tests and the level of testing
+
+Every system is tested about equally much in CI. `cargo test --workspace` runs all of it.
+
+**Required**: three smoke tests with these names, anywhere in the system crate. `crates/core/tests/smoke_tests.rs` fails when a system lacks one.
+
+| Test | A program on the whole machine... | The test checks |
+| --- | --- | --- |
+| `smoke_graphics` | draws a known picture | the frame size, and the colors of pixels at known places |
+| `smoke_sound` | plays a steady tone | the frequency, with `emu_core::sound_check::assert_tone` |
+| `smoke_controls` | reads the controller or keyboard | that a press through the public API changes the picture or the memory, and that other buttons do not |
+
+- The emulated CPU must run the program. Writing to the video or sound chip from the test is a unit test, not a smoke test.
+- Use the ROM in `test_roms/<system>/`, or a few lines of machine code with comments in the test (see `smoke_tests.rs` in the NES, GBA and N64 crates).
+- "More than one color" or "not silent" is too weak: such a test passes with a broken picture or a wrong pitch.
+- Load files with `include_bytes!`, so that a missing file is an error. A test must never skip itself.
+- A part that is not emulated yet is listed with its reason in `MISSING` in `crates/core/tests/smoke_tests.rs`. Remove it there when the part works.
+
+**Expected** where the system has the feature: save states and reset with `emu_core::state_check` (`check_save_state`, `check_reset`), save files with `check_save_file`, each kind of media, and a unit test for each bug fix.
+
+**Free accuracy suites** (such as Acid800) run in CI when the license allows it and they are fast enough. Suites that need files from outside the repository are `#[ignore]` with the reason.
+
+**Time**: at most 3 seconds for a smoke test and 10 seconds for any other test, in a debug build on one core. Run fewer frames before you leave out a check.
+
+There is no target for code coverage. Look at it to find untested parts: `cargo llvm-cov -p emu_nes`.
 
 ## Cross-Platform Notes
 

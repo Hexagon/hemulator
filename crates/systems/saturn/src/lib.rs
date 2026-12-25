@@ -560,7 +560,7 @@ mod tests {
     /// The test disc checks the CPUs, the DMA and DSP of the SCU, the SMPC, the
     /// CD block, the backup RAM and the sound CPU, and draws with both VDPs.
     #[test]
-    fn test_disc_passes_and_draws() {
+    fn smoke_graphics() {
         let mut sys = with_test_disc();
         let frame = run(&mut sys, 100);
         assert_eq!(long(&sys, 0x0603_0014), 0x600D_CAFE, "not finished");
@@ -578,8 +578,25 @@ mod tests {
         assert_eq!(at(270, 180), at(271, 181));
         // The window of RBG0 begins at 200, 20
         assert_ne!(at(200, 40), at(199, 40));
+    }
 
-        // Tone of the SCSP: 441 Hz
+    /// The pad moves the last sprite of the test disc.
+    #[test]
+    fn smoke_controls() {
+        let mut sys = with_test_disc();
+        let before = run(&mut sys, 100);
+        assert!(run(&mut sys, 4).pixels == before.pixels, "nothing moves");
+        sys.pad_mut(0).unwrap().buttons = smpc::button::RIGHT;
+        run(&mut sys, 8);
+        sys.pad_mut(0).unwrap().buttons = 0;
+        assert!(run(&mut sys, 4).pixels != before.pixels, "it moved");
+    }
+
+    /// The test disc plays 441 Hz on the SCSP.
+    #[test]
+    fn smoke_sound() {
+        let mut sys = with_test_disc();
+        run(&mut sys, 100);
         let mut left = Vec::new();
         for _ in 0..30 {
             let count = sys.audio_buffered_frames();

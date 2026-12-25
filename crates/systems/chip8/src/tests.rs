@@ -186,7 +186,7 @@ fn collisions() {
 }
 
 #[test]
-fn waiting_for_a_key() {
+fn smoke_controls() {
     let mut system = machine(Chip8Mode::Chip8, &[0xF30A, 0x6401, 0x1204]);
     let mut frame = |down| {
         system.set_key(0xB, down);
@@ -201,7 +201,7 @@ fn waiting_for_a_key() {
 }
 
 #[test]
-fn sound_follows_the_timer() {
+fn smoke_sound() {
     let mut system = machine(Chip8Mode::Chip8, &[0x6003, 0xF018, 0x1204]);
     let heard = (0..6).map(|_| {
         system.step_frame().unwrap();
@@ -415,7 +415,7 @@ fn memory_and_stack_wrap_around() {
 }
 
 #[test]
-fn smoke_test() {
+fn smoke_graphics() {
     let test_rom_path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../test_roms/chip8/test.ch8"
@@ -425,10 +425,26 @@ fn smoke_test() {
     system.mount("Program", &rom_data).unwrap();
 
     // The program ends in a loop, so it can run for any time
-    for _ in 0..1000 {
-        let frame = system.step_frame().expect("Frame execution failed");
+    let mut frame = system.step_frame().unwrap();
+    for _ in 1..1000 {
+        frame = system.step_frame().unwrap();
         assert_eq!((frame.width, frame.height), (64, 32));
     }
-    assert!(!lit(&system, 0).is_empty());
+    // The digits 0 at (10, 10) and 8 at (20, 10)
+    let digits = [
+        (10, [0xF0, 0x90, 0x90, 0x90, 0xF0]),
+        (20, [0xF0, 0x90, 0xF0, 0x90, 0xF0]),
+    ];
+    for y in 0..32 {
+        for x in 0..64 {
+            let expected = digits.iter().any(|(left, rows)| {
+                (*left..left + 8).contains(&x)
+                    && (10..15).contains(&y)
+                    && rows[y - 10] & 0x80 >> (x - left) != 0
+            });
+            let is_lit = frame.pixels[y * 64 + x] != frame.pixels[0];
+            assert_eq!(is_lit, expected, "{x}, {y}");
+        }
+    }
     assert_eq!(system.pc, 0x212);
 }

@@ -16,6 +16,8 @@ pub mod bios;
 mod bus;
 mod debugger;
 mod psg;
+#[cfg(test)]
+mod smoke_tests;
 mod system;
 mod vdp;
 

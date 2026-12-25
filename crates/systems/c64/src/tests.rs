@@ -26,7 +26,7 @@ fn sprite_column(system: &mut C64System) -> usize {
 }
 
 #[test]
-fn test_rom_passes_on_every_model() {
+fn smoke_graphics() {
     for model in Model::ALL {
         let mut system = with_test_cartridge(model);
         assert_eq!(ram(&system)[2], ALL_CHECKS, "{}", model.name());
@@ -48,7 +48,7 @@ fn test_rom_passes_on_every_model() {
 }
 
 #[test]
-fn joystick_and_keyboard() {
+fn smoke_controls() {
     let mut system = with_test_cartridge(Model::default());
     let start = sprite_column(&mut system);
     system.set_controller(0, 1 << 3); // the first controller is in port 2
@@ -71,7 +71,7 @@ fn joystick_and_keyboard() {
 }
 
 #[test]
-fn sound_has_the_frequency_of_the_tone() {
+fn smoke_sound() {
     let mut system = with_test_cartridge(Model::default());
     system.get_audio_samples(100_000);
     for _ in 0..25 {

@@ -62,7 +62,7 @@ Both ROMs use the standard SMS format:
 ## Testing
 
 Smoke tests for these ROMs are included in `crates/systems/sms/src/system.rs`:
-- `smoke_test_sms()`: Tests the basic checkerboard ROM
+- `smoke_graphics()`: Tests the basic checkerboard ROM
 - `test_enhanced_rom()`: Tests the multi-color band ROM
 
 Run tests with:

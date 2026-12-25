@@ -2,6 +2,7 @@
 
 use crate::{Atari800System, Model};
 use emu_core::debug::Debugger;
+use emu_core::sound_check::assert_tone;
 use emu_core::System;
 
 const PROGRAM: &[u8] = include_bytes!("../../../../test_roms/atari800/test.xex");
@@ -54,7 +55,7 @@ fn type_keys(system: &mut Atari800System, keys: &[u32]) {
 }
 
 #[test]
-fn test_program() {
+fn smoke_graphics() {
     let mut system = system("Atari800");
     system.mount("Program", PROGRAM).unwrap();
     let pixels = run(&mut system, 160);
@@ -197,7 +198,7 @@ fn cartridge_starts() {
 }
 
 #[test]
-fn joystick_moves_the_player() {
+fn smoke_controls() {
     let mut system = system("Atari800Xl");
     system.mount("Program", PROGRAM).unwrap();
     run(&mut system, 160);
@@ -205,6 +206,20 @@ fn joystick_moves_the_player() {
     assert!(before == run(&mut system, 1));
     system.set_controller(0, 1 << 7);
     assert!(before != run(&mut system, 10));
+}
+
+#[test]
+fn smoke_sound() {
+    let mut system = system("Atari800Xl");
+    system.mount("Program", PROGRAM).unwrap();
+    run(&mut system, 160);
+    let mut samples = Vec::new();
+    for _ in 0..20 {
+        system.step_frame().unwrap();
+        samples.extend(system.get_audio_samples(735));
+    }
+    // 1789773 / 28 / 2 / ($48 + 1)
+    assert_tone(&samples, 1, 44_100, 437.8);
 }
 
 #[test]

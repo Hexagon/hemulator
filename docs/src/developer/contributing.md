@@ -136,7 +136,7 @@ The `--no-gui` mode supports full audio (or none, without a sound device), contr
 
 ## Testing
 
-`cargo test` runs the unit tests and the free test programs in [`test_roms/`](https://github.com/Hexagon/hemulator/tree/main/test_roms). Add a test for what you fix or add. Do not put commercial games, BIOS files or other copyrighted material in the repository or in an issue.
+`cargo test` runs the unit tests and the free test programs in [`test_roms/`](https://github.com/Hexagon/hemulator/tree/main/test_roms). Add a test for what you fix or add. Every system has the tests `smoke_graphics`, `smoke_sound` and `smoke_controls`; [AGENTS.md](https://github.com/Hexagon/hemulator/blob/main/AGENTS.md#smoke-tests-and-the-level-of-testing) says what a new system needs. Do not put commercial games, BIOS files or other copyrighted material in the repository or in an issue.
 
 ### CPU Tests
 
