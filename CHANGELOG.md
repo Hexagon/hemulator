@@ -2,6 +2,19 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.42](https://github.com/Hexagon/hemulator/releases/tag/v0.0.42) - 2026-12-25
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.42 -->
+
+### What's Changed
+#### New features
+* Add the Sega Saturn: both CPUs, video, sound, discs and saves, no BIOS needed by @Hexagon in https://github.com/Hexagon/hemulator/pull/964
+#### Other changes
+* PC: Super VGA adapter (Cirrus GD5446) and PCI bus by @Hexagon in https://github.com/Hexagon/hemulator/pull/963
+* PC: Sound Blaster 16 with OPL3, and a game port for gamepads by @Hexagon in https://github.com/Hexagon/hemulator/pull/965
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.41...v0.0.42
+
 ## [v0.0.41](https://github.com/Hexagon/hemulator/releases/tag/v0.0.41) - 2026-12-25
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.41 -->
