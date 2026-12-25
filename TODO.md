@@ -216,6 +216,8 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **VGA underline**: CRTC register 14h is stored but not used when rendering (monochrome underline). — `crates/core/src/vga/mod.rs`
 - [ ] **INT 10h from V86 mode with an EGA**: The register writes are not replayed as port accesses for the monitor, as they are for the VGA; it needs ROM tables of the EGA modes. — `crates/systems/pc/src/cpu.rs`
 - [ ] **SVGA BIOS**: VESA functions 4F04h (save state), 4F0Ah (protected mode interface) and 4F15h (DDC) are not supported. — `crates/systems/pc/src/vbe.rs`
+- [ ] **Sound Blaster 16 ADPCM and recording**: Compressed samples play as silence, and recording returns silence. — `crates/core/src/sound_blaster.rs`
+- [ ] **MIDI instruments**: The MPU-401 accepts MIDI in UART mode, but nothing plays it. — `crates/core/src/sound_blaster.rs`
 - [ ] **CGA light pen**: Ports 3DBh and 3DCh and the position registers do nothing. — `crates/core/src/cga.rs`
 - [x] **Serial ports**: ~~No 8250/16550 UART on COM1/COM2, so no serial mouse.~~ COM1/COM2 are 16550A UARTs (`emu_core::uart_8250`) on IRQ 4/3 with a Microsoft serial mouse (`emu_core::serial_mouse`) on COM1; INT 14h drives the UART. — `crates/systems/pc/src/serial.rs`
 - [x] **Host mouse not connected in the GUI**: ~~The GUI did not capture the host mouse.~~ Clicking the PC display captures the mouse (SDL relative mode); Ctrl+F10 or focus loss releases it. — `crates/frontend/gui/src/main.rs`

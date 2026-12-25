@@ -30,6 +30,7 @@ use emu_core::pci::{self, PciBus};
 use emu_core::pic_8259::DualPic8259;
 use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
 use emu_core::serial_mouse::SerialMouseModel;
+use emu_core::sound_blaster::{SoundBlaster, SoundHost};
 use emu_core::vga::{gd5446, Model, Vga};
 
 /// Bytes in a sector of a data CD
@@ -125,6 +126,39 @@ impl VideoAdapterType {
     }
 }
 
+/// The sound card of the machine
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SoundCardType {
+    /// Only the speaker
+    #[default]
+    None,
+    /// Creative Sound Blaster 16 at port 220h, with IRQ 5 and DMA channels 1
+    /// and 5
+    SoundBlaster16,
+}
+
+impl SoundCardType {
+    pub const ALL: [Self; 2] = [Self::None, Self::SoundBlaster16];
+}
+
+impl emu_core::options::OptionValue for SoundCardType {
+    fn choices() -> Vec<Self> {
+        Self::ALL.into()
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::None => "None",
+            Self::SoundBlaster16 => "Sound Blaster 16",
+        }
+        .into()
+    }
+
+    fn value(self) -> String {
+        format!("{self:?}")
+    }
+}
+
 /// Where the memory above 1 MB begins in the RAM array
 const EXTENDED_RAM: usize = 0xA0000;
 
@@ -200,6 +234,8 @@ pub struct PcBus {
     /// IDE channels of the AT: the hard disk on the first (ports 1F0-1F7 and
     /// 3F6, IRQ 14), the CD-ROM drive on the second (170-177 and 376, IRQ 15)
     ata: [AtaChannel; 2],
+    /// The sound card, if there is one
+    sound: Option<Box<SoundBlaster>>,
     /// The PCI bus of the 486 and later
     pub(crate) pci: Option<PciBus>,
     /// Interrupts that are level triggered (ports 4D0h and 4D1h of the PIIX3),
@@ -298,6 +334,7 @@ impl PcBus {
             dma_page: [0; 16],
             fdc: Fdc82077::new(),
             ata: Default::default(),
+            sound: None,
             pci: None,
             level_triggered: [0; 2],
             port92: 0,
@@ -459,6 +496,12 @@ impl PcBus {
             self.pic.set_irq(irq, channel.irq());
         }
         self.pic.set_irq(13, self.fpu_error);
+        if let Some(sound) = &self.sound {
+            let irq = sound.irq();
+            for line in [5, 7, 9, 10] {
+                self.pic.set_irq(line, irq == Some(line));
+            }
+        }
     }
 
     fn sync_a20_from_kbc(&mut self) {
@@ -531,6 +574,50 @@ impl PcBus {
             };
             channel.advance(ns, &mut disk);
         }
+        if let Some(mut sound) = self.sound.take() {
+            sound.advance(ns, self);
+            self.sound = Some(sound);
+        }
+    }
+
+    pub fn sound_card(&self) -> SoundCardType {
+        match self.sound {
+            Some(_) => SoundCardType::SoundBlaster16,
+            None => SoundCardType::None,
+        }
+    }
+
+    /// Put in another sound card, or none
+    pub fn set_sound_card(&mut self, card: SoundCardType) {
+        self.sound = match card {
+            SoundCardType::None => None,
+            SoundCardType::SoundBlaster16 => Some(Box::default()),
+        };
+    }
+
+    /// Read a port of the sound card
+    fn read_sound(&mut self, port: u16) -> Option<u8> {
+        let sound = self.sound.as_mut()?;
+        Some(match port {
+            0x220..=0x22F => sound.read(port as u8),
+            0x388..=0x38B => sound.read_fm(),
+            0x330 | 0x331 => sound.read_mpu(port as u8),
+            _ => return None,
+        })
+    }
+
+    /// Write a port of the sound card; whether it is one
+    fn write_sound(&mut self, port: u16, v: u8) -> bool {
+        let Some(sound) = self.sound.as_mut() else {
+            return false;
+        };
+        match port {
+            0x220..=0x22F => sound.write(port as u8, v),
+            0x388..=0x38B => sound.write_fm(port as u8 & 3, v),
+            0x330 | 0x331 => sound.write_mpu(port as u8, v),
+            _ => return false,
+        }
+        true
     }
 
     /// Fill the CMOS configuration bytes the way an AT BIOS setup would
@@ -602,6 +689,7 @@ impl PcBus {
             channel.reset();
         }
         self.set_pci(self.pci.is_some());
+        self.set_sound_card(self.sound_card());
         self.pit.reset();
         self.port61 = 0;
         self.mouse = Mouse::new(); // Reset mouse state
@@ -875,14 +963,24 @@ impl PcBus {
         self.cd_drive().disc().is_some()
     }
 
-    /// `count` stereo frames at 44.1 kHz of the speaker and the CD
+    /// `count` stereo frames at 44.1 kHz of the speaker, the CD and the sound
+    /// card
     pub fn audio_samples(&mut self, count: usize) -> Vec<i16> {
         let speaker = self.pit.speaker_samples(count);
-        let cd = self.cd_drive_mut();
-        speaker
-            .into_iter()
-            .flat_map(|s| cd.audio_frame().map(|c| c.saturating_add(s)))
-            .collect()
+        let mut samples = Vec::with_capacity(count * 2);
+        for speaker in speaker {
+            let cd = self.cd_drive_mut().audio_frame();
+            let frame = match &mut self.sound {
+                // The drive is connected to the card
+                Some(sound) => sound.output(cd),
+                None => cd,
+            };
+            samples.extend(frame.map(|v| v.saturating_add(speaker)));
+        }
+        if let Some(sound) = &mut self.sound {
+            sound.limit_waiting(count * 2);
+        }
+        samples
     }
 
     /// Get mutable reference to hard drive (for write operations)
@@ -1214,6 +1312,10 @@ impl PcBus {
             self.update_irq_lines();
             return v;
         }
+        if let Some(v) = self.read_sound(port) {
+            self.update_irq_lines();
+            return v;
+        }
         let value = match port {
             // DMA controllers and page registers
             0x00..=0x0F => self.dma[0].read(port as u8),
@@ -1313,6 +1415,10 @@ impl PcBus {
                 ATA_CONTROL => channel.write_control(val),
                 register => channel.write(register, val),
             }
+            self.update_irq_lines();
+            return;
+        }
+        if self.write_sound(port, val) {
             self.update_irq_lines();
             return;
         }
@@ -1654,6 +1760,14 @@ impl PcBus {
         (off + 512 <= img.len()).then_some(off)
     }
 
+    /// Take a cycle of a DMA channel (0-7): its physical address and direction
+    fn dma_cycle(&mut self, channel: u8) -> Option<(u32, DmaTransfer)> {
+        let controller = &mut self.dma[channel as usize / 4];
+        let kind = controller.transfer_type(channel as usize & 3);
+        let (address, _) = controller.next_address(channel as usize & 3)?;
+        Some((self.dma_physical(channel as usize, address), kind))
+    }
+
     /// Physical address of a DMA cycle on `channel` (0-7)
     fn dma_physical(&self, channel: usize, addr: u16) -> u32 {
         const PAGE_PORT: [usize; 8] = [0x7, 0x3, 0x1, 0x2, 0xF, 0xB, 0x9, 0xA];
@@ -1663,6 +1777,34 @@ impl PcBus {
         } else {
             (page & 0xFE) << 16 | (addr as u32) << 1
         }
+    }
+}
+
+impl SoundHost for PcBus {
+    fn dma_read(&mut self, channel: u8) -> Option<u16> {
+        let (address, kind) = self.dma_cycle(channel)?;
+        let mut v = 0;
+        if kind == DmaTransfer::Read {
+            v = Memory8086::read(self, address) as u16;
+            if channel > 3 {
+                v |= (Memory8086::read(self, address + 1) as u16) << 8;
+            }
+        }
+        Some(v)
+    }
+
+    fn dma_write(&mut self, channel: u8, v: u16) -> bool {
+        let Some((address, kind)) = self.dma_cycle(channel) else {
+            return false;
+        };
+        if kind == DmaTransfer::Write {
+            let [low, high] = v.to_le_bytes();
+            Memory8086::write(self, address, low);
+            if channel > 3 {
+                Memory8086::write(self, address + 1, high);
+            }
+        }
+        true
     }
 }
 
@@ -2067,5 +2209,48 @@ mod tests {
         assert_eq!(bus.read(0xB8124), 0x42);
         bus.write(0xA0000, 0x43);
         assert_eq!(bus.read(0xA0000), 0xFF);
+    }
+
+    /// A block of samples through DMA channel 1, with IRQ 5 at the end
+    #[test]
+    fn sound_blaster_plays_from_memory() {
+        let mut bus = PcBus::new();
+        bus.set_sound_card(SoundCardType::SoundBlaster16);
+        for address in 0x12000..0x12100 {
+            Memory8086::write(&mut bus, address, 0xFF);
+        }
+        let writes = [
+            // DMA: channel 1, read, single, from 12000h, 256 bytes
+            (0x0C, 0),
+            (0x0B, 0x49),
+            (0x02, 0x00),
+            (0x02, 0x20),
+            (0x83, 0x01),
+            (0x03, 0xFF),
+            (0x03, 0x00),
+            (0x0A, 0x01),
+            // DSP: speaker on, 10000 Hz, 256 bytes
+            (0x22C, 0xD1),
+            (0x22C, 0x40),
+            (0x22C, 156),
+            (0x22C, 0x14),
+            (0x22C, 0xFF),
+            (0x22C, 0x00),
+        ];
+        for (port, v) in writes {
+            bus.io_write(port, v);
+        }
+        // OCW3 of the PIC: read the requests
+        bus.io_write(0x20, 0x0A);
+        bus.tick(20_000, 1_000_000);
+        assert_eq!(bus.io_read(0x20) & 0x20, 0, "still playing");
+        bus.tick(10_000, 1_000_000);
+        assert_eq!(bus.io_read(0x20) & 0x20, 0x20, "done");
+        // The application acknowledges it at the card
+        bus.io_read(0x22E);
+        assert_eq!(bus.io_read(0x20) & 0x20, 0);
+        let sound = bus.sound.as_mut().unwrap();
+        let loudest = (0..1000).map(|_| sound.output([0; 2])[0]).max().unwrap();
+        assert!(loudest > 1000, "{loudest}");
     }
 }

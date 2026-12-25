@@ -58,7 +58,7 @@ Each system has its own page, with the files you can open, settings and known li
 |--------|--------|------|-----------|
 | <a id="c64-commodore-64"></a>**[Commodore 64](systems/c64.md)** | ✅ Functional | **Yes** (ROMs) | Second drive, printer, some cartridge types |
 | <a id="msx-and-msx2"></a>**[MSX and MSX2](systems/msx.md)** | ✅ Functional | Only for BASIC on the MSX2 | Printer |
-| <a id="pc-dos-ibm-pc-xt"></a><a id="pcdos-ibm-pcxt"></a>**[PC (DOS and Windows)](systems/pc.md)** | ✅ Functional | Optional | Sound cards |
+| <a id="pc-dos-ibm-pc-xt"></a><a id="pcdos-ibm-pcxt"></a>**[PC (DOS and Windows)](systems/pc.md)** | ✅ Functional | Optional | Networking, MIDI instruments |
 | <a id="chip-8"></a>**[CHIP-8](systems/chip-8.md)** | ✅ Fully Working | No | Mega-CHIP |
 
 ## See Also

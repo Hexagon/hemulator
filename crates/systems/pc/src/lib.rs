@@ -42,6 +42,7 @@ use std::borrow::Cow;
 use thiserror::Error;
 
 pub use bios::BootPriority; // Export boot priority
+pub use bus::SoundCardType;
 pub use bus::VideoAdapterType; // Export video adapter type
 pub use disk::{create_blank_hard_drive, HardDriveFormat}; // Export disk utilities for GUI
 pub use disk_image::{
@@ -206,10 +207,11 @@ impl PcSystem {
 
     /// Rebuild the machine with another CPU, memory size and video adapter, as
     /// when the owner of a real PC swaps parts and switches it on again. A BIOS
-    /// ROM, inserted media (with their unsaved changes) and the boot priority
-    /// are kept.
+    /// ROM, inserted media (with their unsaved changes), the sound card and the
+    /// boot priority are kept.
     pub fn reconfigure(&mut self, cpu_model: CpuModel, memory_kb: u32, video: VideoAdapterType) {
         let mut next = PcSystem::with_config(cpu_model, memory_kb, video);
+        next.set_sound_card(self.sound_card());
         self.cpu.bus_mut().move_media_to(next.cpu.bus_mut());
         if let Some(bios) = self.custom_bios.take() {
             next.cpu.bus_mut().load_bios(&bios);
@@ -369,6 +371,15 @@ impl PcSystem {
     /// ```
     pub fn set_video_adapter(&mut self, adapter: VideoAdapterType) {
         self.cpu.bus_mut().set_video_adapter_type(adapter);
+    }
+
+    pub fn sound_card(&self) -> SoundCardType {
+        self.cpu.bus().sound_card()
+    }
+
+    /// Put in another sound card, or none
+    pub fn set_sound_card(&mut self, card: SoundCardType) {
+        self.cpu.bus_mut().set_sound_card(card);
     }
 
     /// The video adapter of the machine
@@ -664,7 +675,7 @@ impl System for PcSystem {
 
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
-        EmulationInfo::new(vec![
+        let mut components = vec![
             {
                 let model = self.cpu.model();
                 let cpu = C::processor("CPU", model.name(), Interpreter);
@@ -692,7 +703,11 @@ impl System for PcSystem {
             },
             C::hle("XMS/DPMI", "XMS and DPMI host")
                 .with_note("built-in drivers; HIMEM.SYS and EMM386 from DOS also work"),
-        ])
+        ];
+        if self.sound_card() == SoundCardType::SoundBlaster16 {
+            components.insert(3, C::lle("Sound card", "Sound Blaster 16, YMF262 (OPL3)"));
+        }
+        EmulationInfo::new(components)
     }
 
     fn reset(&mut self) {
@@ -909,6 +924,9 @@ impl System for PcSystem {
             MachineOption::new("video_mode", "Video adapter", self.video_adapter())
                 .restarts()
                 .per_game(),
+            MachineOption::new("sound_card", "Sound card", self.sound_card())
+                .restarts()
+                .per_game(),
             MachineOption::new("boot_priority", "Start from", self.boot_priority())
                 .restarts()
                 .per_game(),
@@ -919,17 +937,23 @@ impl System for PcSystem {
         let mut cpu_model = self.cpu_model();
         let mut memory = MemorySize(self.memory_kb());
         let mut video = self.video_adapter();
+        let mut sound = self.sound_card();
         let mut priority = self.boot_priority();
         match id {
             "cpu_model" => cpu_model = parse(id, value)?,
             "memory_kb" => memory = parse(id, value)?,
             "video_mode" => video = parse(id, value)?,
+            "sound_card" => sound = parse(id, value)?,
             "boot_priority" => priority = parse(id, value)?,
             _ => return Err(OptionError::unknown_option(id)),
         }
         let before = (self.cpu_model(), self.memory_kb(), self.video_adapter());
-        if (cpu_model, memory.0, video) != before || priority != self.boot_priority() {
+        if (cpu_model, memory.0, video) != before
+            || sound != self.sound_card()
+            || priority != self.boot_priority()
+        {
             self.set_boot_priority(priority);
+            self.set_sound_card(sound);
             self.reconfigure(cpu_model, memory.0, video);
         }
         Ok(())
@@ -3322,6 +3346,7 @@ mod freedos_regression {
             ("cpu_model", "Intel80486"),
             ("memory_kb", "16384"),
             ("video_mode", "vga"),
+            ("sound_card", "SoundBlaster16"),
             ("boot_priority", "HardDriveFirst"),
         ] {
             sys.set_machine_option(id, value).unwrap();
@@ -3334,7 +3359,16 @@ mod freedos_regression {
         let kept: Vec<u8> = (0xFE000..0xFE010).map(|a| sys.cpu.bus().read(a)).collect();
         assert_eq!(kept, bios);
         let values: Vec<String> = sys.machine_options().into_iter().map(|o| o.value).collect();
-        assert_eq!(values, ["Intel80486", "16384", "VGA", "HardDriveFirst"]);
+        assert_eq!(
+            values,
+            [
+                "Intel80486",
+                "16384",
+                "VGA",
+                "SoundBlaster16",
+                "HardDriveFirst"
+            ]
+        );
         assert!(sys.set_machine_option("memory_kb", "4000000000").is_err());
         assert!(sys.set_machine_option("cpu_model", "Z80").is_err());
         assert!(sys.set_machine_option("color", "red").is_err());

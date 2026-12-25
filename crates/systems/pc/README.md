@@ -6,7 +6,7 @@ This crate implements IBM PC/XT emulation for the Hemulator project.
 
 ## Current Status
 
-The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`: Program Manager, full-screen MS-DOS Prompt) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Windows 95 OSR2 installs from a hard-disk copy of the WIN95 folder and boots to the desktop. Swedish and other national keyboard layouts work through the guest's KEYB. Sound comes from the PC speaker only. Not yet supported: sound cards and an ATA/IDE controller.
+The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`: Program Manager, full-screen MS-DOS Prompt) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Windows 95 OSR2 installs from a hard-disk copy of the WIN95 folder and boots to the desktop. Swedish and other national keyboard layouts work through the guest's KEYB. Sound comes from the PC speaker and a Sound Blaster 16.
 
 ### What Works
 
@@ -59,7 +59,7 @@ All fonts include complete CP437 (Code Page 437) character set with:
 
 ### What's Missing
 
-- ⏳ **Audio**: PC speaker, from the timer output and the data bit of port 61h over time, so tones, clicks and digitized sound work. No AdLib or Sound Blaster
+- ✅ **Audio**: PC speaker, from the timer output and the data bit of port 61h over time, so tones, clicks and digitized sound work. The `sound_card` option adds a Sound Blaster 16 (CT1745 mixer, DSP 4.05) with OPL3 music: port 220h, IRQ 5, DMA 1 and 5, AdLib ports 388h. Digitized sound with 8 and 16 bits up to 44.1 kHz, CD audio through its mixer. Compressed (ADPCM) samples and recording are silent, and the MPU-401 at 330h accepts MIDI without playing it (`emu_core::sound_blaster`, `emu_core::apu::ymf262`)
 - ✅ **IDE**: hard disk (primary master, shared with INT 13h) and ATAPI CD-ROM drive with audio tracks (secondary master), on the 80286 and later. PIO only, no PCI bus master
 - ⏳ **Parallel**: No LPT port support
 - ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1
@@ -395,9 +395,6 @@ The 80386 model runs 32-bit software: 32-bit registers, operand/address-size pre
 **Medium Term**:
 - More complete DOS compatibility
 - Parallel ports (LPT)
-
-**Long Term**:
-- Sound Blaster
 
 ## Contributing
 

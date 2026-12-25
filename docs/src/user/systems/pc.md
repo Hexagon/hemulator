@@ -10,7 +10,7 @@ nav_order: 18
 
 > Guide: [Run Windows 95 and Windows 3.1](../../guides/windows-95-3.1-emulator.md)
 
-**Status**: ✅ Functional (DOS and Windows run; no sound card)
+**Status**: ✅ Functional (DOS and Windows run)
 
 ## What Runs
 
@@ -49,7 +49,7 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 
 ## Hardware Settings
 
-**View → Machine** has the processor, memory, video adapter and boot order. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
+**View → Machine** has the processor, memory, video adapter, sound card and boot order. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
 
 ### Processor
 
@@ -72,19 +72,26 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 
 The picture is made line by line, so colors, modes and scrolling can change in the middle of it.
 
+### Sound
+
+The PC speaker plays tones and digitized sound. Choose **Sound Blaster 16** under **View → Machine** for a sound card with OPL3 music (AdLib). It is at port 220h with IRQ 5 and DMA channels 1 and 5, and has an MPU-401 at 330h. DOS programs find it with this line in `AUTOEXEC.BAT`:
+
+```
+SET BLASTER=A220 I5 D1 H5 P330 T6
+```
+
 ### PCI Bus
 
 The 486 and later models have a PCI bus with a host bridge, a PIIX3 and the SVGA adapter, and the PCI BIOS (INT 1Ah, AH=B1h).
 
 ### Hard Disk and CD-ROM Drive
 
-The 80286 and later models have an IDE controller with the hard disk and an ATAPI CD-ROM drive. DOS needs a driver for the CD-ROM drive: any ATAPI driver in `CONFIG.SYS`, and `MSCDEX` in `AUTOEXEC.BAT`. Audio tracks are heard together with the PC speaker.
+The 80286 and later models have an IDE controller with the hard disk and an ATAPI CD-ROM drive. DOS needs a driver for the CD-ROM drive: any ATAPI driver in `CONFIG.SYS`, and `MSCDEX` in `AUTOEXEC.BAT`. Audio tracks are heard together with the PC speaker, or through the mixer of the sound card.
 
 ### Keyboard, Mouse and Ports
 
 - **Keyboard**: every key goes to the PC by its position. Load `KEYB` in DOS for a [national layout](../controls.md#national-keyboard-layouts-pc). Hold **Right Ctrl** for the emulator's own shortcuts, see [PC/DOS Keyboard Input](../controls.md#pc-dos-keyboard-input)
 - **Mouse**: a Microsoft serial mouse on COM1, with a built-in driver for DOS (INT 33h). Click the picture to capture it, and press Ctrl+F10 to release it
-- **Sound**: the PC speaker, with tones and digitized sound
 - **Serial ports**: COM1 and COM2
 
 ## Project Files
@@ -115,13 +122,15 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX` |
 | `memory_kb` | `640` | 256 to 262144 (256 MB) |
 | `video_mode` | `CGA` | `CGA`, `EGA`, `VGA`, `SVGA` |
+| `sound_card` | `None` | `None`, `SoundBlaster16` |
 | `boot_priority` | `FloppyFirst` | `FloppyFirst`, `HardDriveFirst`, `FloppyOnly`, `HardDriveOnly` |
 
 Files of version 1 have the settings beside `mounts`, which also works. Other systems have project files too, see [Configuration](../configuration.md#mount-points-and-project-files).
 
 ## Known Limitations
 
-- **Sound**: no AdLib or Sound Blaster
+- **Sound**: compressed samples (ADPCM) and recording are silent, and nothing plays the MIDI that the MPU-401 receives
+- **Network**: no network adapter
 - **Disks**: the IDE controller has no DMA. Existing hard disk images work up to about 500 MB, and those made by Hemulator up to 2 GB
 - **Ports**: no parallel port, light pen or PS/2 mouse
 - **Video**: no monochrome adapter. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
