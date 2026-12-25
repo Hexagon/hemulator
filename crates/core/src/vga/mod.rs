@@ -64,6 +64,11 @@ pub const PLANE_SIZE: usize = 0x10000;
 /// Duration of one scan line at the 25.175 MHz dot clock (800 dots), in ns
 const VGA_LINE_NS: u64 = 31_778;
 
+/// CRTC register 11h: 0 clears the retrace interrupt and holds it clear
+const RETRACE_IRQ_CLEAR: u8 = 0x10;
+/// CRTC register 11h: 0 lets the interrupt out
+const RETRACE_IRQ_DISABLE: u8 = 0x20;
+
 /// Which adapter the chip is
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Model {
@@ -116,6 +121,8 @@ pub struct Vga {
     dac_pending: [u8; 3],
     /// Time into the current frame (for status bits)
     frame_ns: u64,
+    /// The vertical retrace interrupt has happened
+    retrace_irq: bool,
     /// Character/cursor blink counter (frames)
     blink_counter: u32,
     /// Start address and preset row scan as they were at the last vertical retrace
@@ -229,6 +236,7 @@ impl Vga {
             dac_reading: false,
             dac_pending: [0; 3],
             frame_ns: 0,
+            retrace_irq: false,
             blink_counter: 0,
             latched: (0, 0),
             drawing: Picture::default(),
@@ -360,6 +368,9 @@ impl Vga {
     pub fn set_crtc(&mut self, i: usize, value: u8) {
         if let Some(r) = self.crtc.get_mut(i) {
             *r = value;
+        }
+        if i == 0x11 && value & RETRACE_IRQ_CLEAR == 0 {
+            self.retrace_irq = false;
         }
     }
 
@@ -550,6 +561,10 @@ impl Vga {
         if line == self.vretrace_start() {
             self.latched = self.start_registers();
         }
+        // The latch is set when the picture ends, unless it is held clear
+        if line + 1 == self.vertical_display() && self.crtc[0x11] & RETRACE_IRQ_CLEAR != 0 {
+            self.retrace_irq = true;
+        }
         let (width, height) = self.resolution();
         let repeat = self.lines_per_row();
         // An interlaced picture is drawn in one pass
@@ -574,6 +589,12 @@ impl Vga {
             // Every row is drawn again in the next one
             self.shown.clone_from(&self.drawing);
         }
+    }
+
+    /// Interrupt output: a picture has ended, and CRTC register 11h lets the
+    /// program know
+    pub fn irq(&self) -> bool {
+        self.retrace_irq && self.crtc[0x11] & RETRACE_IRQ_DISABLE == 0
     }
 
     /// The last picture that the monitor has shown as a whole
@@ -643,8 +664,9 @@ impl Vga {
         match port {
             0x3C0 => self.attr_index,
             0x3C1 => self.attr[(self.attr_index & 0x1F) as usize % 21],
-            // Input status 0: bit 4 = switch sense (color monitor)
-            0x3C2 => 0x10,
+            // Input status 0: bit 4 = switch sense (color monitor), bit 7 = the
+            // retrace interrupt waits
+            0x3C2 => 0x10 | (self.retrace_irq as u8) << 7,
             0x3C3 => self.enable,
             0x3C4 => self.seq_index,
             0x3C5 => self
@@ -767,7 +789,7 @@ impl Vga {
                     }
                     return;
                 }
-                self.crtc[i] = value;
+                self.set_crtc(i, value);
             }
             p if p == base + 0xA => self.feature = value,
             _ => {}
@@ -1126,7 +1148,6 @@ impl Vga {
             out.fill(0xFF00_0000);
             return;
         }
-        // TODO: underline location (CRTC 14h) for monochrome attributes
         if self.draw_packed(y, start, out) {
             return self.draw_cursor(y, out);
         }
@@ -1196,8 +1217,11 @@ impl Vga {
                 && !cursor_disabled
                 && char_addr == cursor_loc
                 && (cursor_start..=cursor_end).contains(&(row.scan as u8));
-            let bits = if cursor { 0xFF } else { glyph };
-            let ninth = cursor || line_graphics && (0xC0..=0xDF).contains(&ch) && bits & 1 != 0;
+            // Attribute 01h, which a color text mode shows as blue
+            let underline = at & 0x77 == 0x01 && row.scan == (self.crtc[0x14] & 0x1F) as u32;
+            let solid = cursor || underline;
+            let bits = if solid { 0xFF } else { glyph };
+            let ninth = solid || line_graphics && (0xC0..=0xDF).contains(&ch) && bits & 1 != 0;
             for d in 0..dots {
                 let on = if d < 8 {
                     (bits >> (7 - d)) & 1 != 0
@@ -1515,6 +1539,55 @@ mod tests {
         assert_eq!(v.render(&mut px), (720, 400));
         assert_eq!(red(px[0]), 0x3E); // fg 0xE -> palette 0x3E
         assert_eq!(red(px[1]), 0x01); // bg 1 -> palette 0x01
+    }
+
+    #[test]
+    fn text_with_an_underline() {
+        let mut v = Vga::new();
+        v.load_registers(0x67, &MODE03_SEQ, &MODE03_CRTC, &MODE03_ATTR, &MODE03_GC);
+        for i in 0..64u8 {
+            v.set_dac_entry(i, i, 0, 0);
+        }
+        v.set_crtc(0x0A, 0x20);
+        // Attributes 01h (underlined) and 02h
+        v.mem_write(0xB8001, 0x01);
+        v.mem_write(0xB8003, 0x02);
+        let mut px = Vec::new();
+        let mut line = |v: &Vga, y: usize| {
+            v.render(&mut px);
+            [0, 8, 9].map(|x| red(px[y * 720 + x]))
+        };
+        assert_eq!(line(&v, 13), [0, 0, 0], "location 1Fh is outside the row");
+        v.set_crtc(0x14, 13);
+        assert_eq!(line(&v, 13), [1, 1, 0]);
+        assert_eq!(line(&v, 12), [0, 0, 0]);
+    }
+
+    #[test]
+    fn interrupt_at_the_end_of_a_picture() {
+        let mut v = mode13();
+        let set = |v: &mut Vga, value: u8| {
+            v.io_write(0x3D4, 0x11);
+            v.io_write(0x3D5, value);
+        };
+        let frame = VGA_LINE_NS * 449;
+        v.advance(frame);
+        assert!(!v.irq(), "the BIOS holds it clear");
+        set(&mut v, 0x1E);
+        v.advance(VGA_LINE_NS * 399);
+        assert!(!v.irq());
+        v.advance(VGA_LINE_NS);
+        assert!(v.irq());
+        assert_eq!(v.io_read(0x3C2) & 0x80, 0x80);
+        set(&mut v, 0x3E);
+        assert!(!v.irq(), "disabled, but still waiting");
+        assert_eq!(v.io_read(0x3C2) & 0x80, 0x80);
+        set(&mut v, 0x0E);
+        set(&mut v, 0x1E);
+        assert!(!v.irq(), "cleared");
+        assert_eq!(v.io_read(0x3C2) & 0x80, 0);
+        v.advance(frame);
+        assert!(v.irq());
     }
 
     #[test]

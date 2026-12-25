@@ -115,6 +115,12 @@ impl<F: FilterFloat> DcBlockFilter<F> {
         }
     }
 
+    /// Go on as if the input had been at this level for a long time.
+    pub fn settle(&mut self, input: F) {
+        self.prev_in = input;
+        self.prev_out = F::default();
+    }
+
     /// Process one sample, returning the high-pass filtered output.
     #[inline]
     pub fn process(&mut self, input: F) -> F {

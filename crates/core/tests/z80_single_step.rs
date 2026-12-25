@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, VecDeque};
 struct TestMemory {
     ram: Vec<u8>,
     inputs: VecDeque<u8>,
-    outputs: Vec<(u8, u8)>,
+    outputs: Vec<(u16, u8)>,
 }
 
 impl MemoryZ80 for TestMemory {
@@ -22,10 +22,10 @@ impl MemoryZ80 for TestMemory {
     fn write(&mut self, addr: u16, value: u8) {
         self.ram[addr as usize] = value;
     }
-    fn io_read(&mut self, _port: u8) -> u8 {
+    fn io_read(&mut self, _port: u16) -> u8 {
         self.inputs.pop_front().unwrap_or(0xFF)
     }
-    fn io_write(&mut self, port: u8, value: u8) {
+    fn io_write(&mut self, port: u16, value: u8) {
         self.outputs.push((port, value));
     }
 }
@@ -41,11 +41,11 @@ fn cells(state: &Value) -> impl Iterator<Item = (u16, u8)> + '_ {
 }
 
 /// Port accesses of a test in one direction: `"r"` or `"w"`
-fn ports<'a>(test: &'a Value, direction: &'a str) -> impl Iterator<Item = (u8, u8)> + 'a {
+fn ports<'a>(test: &'a Value, direction: &'a str) -> impl Iterator<Item = (u16, u8)> + 'a {
     let ports = test["ports"].as_array().into_iter().flatten();
     ports
         .filter(move |port| port[2] == direction)
-        .map(|port| (number(&port[0]) as u8, number(&port[1]) as u8))
+        .map(|port| (number(&port[0]), number(&port[1]) as u8))
 }
 
 fn set_up(test: &Value) -> CpuZ80<TestMemory> {

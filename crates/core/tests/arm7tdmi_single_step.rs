@@ -150,6 +150,7 @@ fn to_cpu(state: &[u32; 39]) -> CpuState {
         spsr_und: state[36],
         pipeline_flushed: false,
         pipeline: Some([state[37], state[38]]),
+        pipeline_aborts: [false; 2],
         halted: false,
         intr_wait_flags: 0,
         cycles: 0,

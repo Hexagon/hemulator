@@ -75,6 +75,9 @@ pub struct CpuState {
     /// The fetched instructions, unless `pipeline_flushed`. Not in older states.
     #[serde(default)]
     pub pipeline: Option<[u32; 2]>,
+    /// The memory has refused these fetches
+    #[serde(default)]
+    pub pipeline_aborts: [bool; 2],
     pub halted: bool,
     pub intr_wait_flags: u16,
     pub cycles: u64,
@@ -108,12 +111,9 @@ const MODE_MASK: u32 = 0x1F;
 const VECTOR_RESET: u32 = 0x00000000;
 const VECTOR_UNDEFINED: u32 = 0x00000004;
 const VECTOR_SWI: u32 = 0x00000008;
-#[allow(dead_code)] // Called when prefetch abort occurs
 const VECTOR_PREFETCH_ABORT: u32 = 0x0000000C;
-#[allow(dead_code)] // Called when data abort occurs
 const VECTOR_DATA_ABORT: u32 = 0x00000010;
 const VECTOR_IRQ: u32 = 0x00000018;
-#[allow(dead_code)] // Called when FIQ occurs
 const VECTOR_FIQ: u32 = 0x0000001C;
 
 // ARM condition codes (bits 31:28 of instruction)
@@ -223,6 +223,21 @@ pub trait MemoryArm7 {
 
     /// Write a word (32-bit) to memory
     fn write_word(&mut self, addr: u32, val: u32);
+
+    /// The memory can refuse an access, see [`Self::take_abort`]
+    const ABORTS: bool = false;
+
+    /// Whether the memory has refused an access (the ABORT input) since the last
+    /// call. Only asked with [`Self::ABORTS`]. What a refused read returns does
+    /// not matter, and a refused write must not change anything.
+    fn take_abort(&mut self) -> bool {
+        false
+    }
+
+    /// Whether a fast interrupt (the FIQ input) is requested
+    fn fiq_pending(&self) -> bool {
+        false
+    }
 
     /// Check if an IRQ is pending (active and not masked by hardware)
     fn irq_pending(&self) -> bool {
@@ -383,6 +398,8 @@ pub struct Arm7Tdmi<M: MemoryArm7> {
     /// The next two instructions. They are fetched before the current one is
     /// executed, so it is too late for that one to change them.
     pipeline: [u32; 2],
+    /// The memory has refused these fetches
+    pipeline_aborts: [bool; 2],
     /// Whether the last bus cycle was a store, so that the next instruction
     /// fetch is not a sequential one
     after_store: bool,
@@ -432,6 +449,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             spsr_und: 0,
             pipeline_flushed: true,
             pipeline: [0; 2],
+            pipeline_aborts: [false; 2],
             after_store: false,
             halted: false,
             intr_wait_flags: 0,
@@ -528,6 +546,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             spsr_und: self.spsr_und,
             pipeline_flushed: self.pipeline_flushed,
             pipeline: Some(self.pipeline),
+            pipeline_aborts: self.pipeline_aborts,
             halted: self.halted,
             intr_wait_flags: self.intr_wait_flags,
             cycles: self.cycles,
@@ -553,6 +572,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         self.spsr_und = state.spsr_und;
         self.pipeline_flushed = state.pipeline_flushed || state.pipeline.is_none();
         self.pipeline = state.pipeline.unwrap_or_default();
+        self.pipeline_aborts = state.pipeline_aborts;
         self.after_store = false;
         self.halted = state.halted;
         self.intr_wait_flags = state.intr_wait_flags;
@@ -828,12 +848,8 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         // The BIOS returns with SUBS PC, LR, #4 → PC = LR - 4 = next_instruction_addr
         // enter_exception computes: LR = PC.wrapping_sub(lr_offset)
         // We need LR = PC + 4, so lr_offset = -4 (wrapping)
-        let isr_addr = self.memory.read_word(0x03FF_FFFC);
         log(LogCategory::Interrupts, LogLevel::Debug, || {
-            format!(
-                "ARM7: IRQ handler: PC={:08X} ISR=[03FFFFFC]={:08X}",
-                self.gpr[15], isr_addr
-            )
+            format!("ARM7: IRQ handler: PC={:08X}", self.gpr[15])
         });
         self.enter_exception(VECTOR_IRQ, ProcessorMode::Irq, (-4i32) as u32);
     }
@@ -847,7 +863,6 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     /// Handle a Fast Interrupt Request (FIQ)
-    #[allow(dead_code)] // Called when FIQ exception occurs
     fn handle_fiq(&mut self) {
         // FIQ uses same return address convention as IRQ
         // LR_fiq = next_instruction_addr + 4
@@ -859,32 +874,83 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     /// Handle a Prefetch Abort exception
-    #[allow(dead_code)] // Called when instruction fetch fails
     fn handle_prefetch_abort(&mut self) {
         // Prefetch Abort: LR_abt = aborted_instruction_addr + 4
-        // gpr[15] already = instruction_addr + 4, so lr_offset = 0
+        // gpr[15] is the address of the instruction
         // Return with SUBS PC, LR, #4 to retry the aborted instruction
         log(LogCategory::CPU, LogLevel::Debug, || {
             format!("ARM7: Prefetch Abort at PC={:08X}", self.gpr[15])
         });
-        self.enter_exception(VECTOR_PREFETCH_ABORT, ProcessorMode::Abort, 0);
+        self.enter_exception(VECTOR_PREFETCH_ABORT, ProcessorMode::Abort, (-4i32) as u32);
     }
 
-    /// Handle a Data Abort exception
-    #[allow(dead_code)] // Called when memory access faults
-    fn handle_data_abort(&mut self) {
+    /// Handle a Data Abort exception of `instr`. `before` is the state when it
+    /// began.
+    ///
+    /// The instruction loads nothing, but the base register keeps its write-back,
+    /// which the handler has to undo to run the instruction again.
+    // The chip can have loaded some registers of an LDM before the abort.
+    fn handle_data_abort(&mut self, instr: u32, before: &CpuState) {
+        let base = self.written_back_base(instr, before);
+        let cycles = self.cycles;
+        self.set_state(before);
+        self.cycles = cycles;
+        if let Some((register, value)) = base {
+            self.gpr[register] = value;
+        }
         // Data Abort: LR_abt = faulting_instruction_addr + 8
-        // gpr[15] = instruction_addr + 4, need LR = instruction_addr + 8
-        // So lr_offset = -4 (wrapping subtract adds 4)
+        // gpr[15] is the address of the instruction
         // Return with SUBS PC, LR, #8 to retry the faulting instruction
         log(LogCategory::CPU, LogLevel::Debug, || {
             format!("ARM7: Data Abort at PC={:08X}", self.gpr[15])
         });
-        self.enter_exception(VECTOR_DATA_ABORT, ProcessorMode::Abort, (-4i32) as u32);
+        self.enter_exception(VECTOR_DATA_ABORT, ProcessorMode::Abort, (-8i32) as u32);
+    }
+
+    /// The base register that `instr`, a load or store, has changed, and its value
+    fn written_back_base(&self, instr: u32, before: &CpuState) -> Option<(usize, u32)> {
+        let is_thumb = before.cpsr & FLAG_T != 0;
+        let (register, list) = if is_thumb {
+            match instr >> 12 {
+                0b1011 => (13, (instr & 0x1FF).count_ones()),
+                0b1100 => (instr as usize >> 8 & 7, (instr & 0xFF).count_ones()),
+                _ => return None,
+            }
+        } else {
+            let is_block = instr >> 25 & 7 == 0b100;
+            let is_single = instr >> 26 & 3 == 0b01;
+            let is_halfword = instr >> 25 & 7 == 0 && instr & 0x90 == 0x90 && instr & 0x60 != 0;
+            // Bit 21 is write-back, which a transfer before the offset always has
+            let is_written = instr & 1 << 21 != 0 || !is_block && instr & 1 << 24 == 0;
+            if !(is_block || is_single || is_halfword) || !is_written {
+                return None;
+            }
+            let list = if is_block { instr & 0xFFFF } else { 0 };
+            (instr as usize >> 16 & 15, list.count_ones())
+        };
+        let is_load = instr & if is_thumb { 1 << 11 } else { 1 << 20 } != 0;
+        let value = if is_load && list > 0 {
+            // The load may have replaced the base. POP and LDMIA go up.
+            let size = 4 * list;
+            if is_thumb || instr & 1 << 23 != 0 {
+                before.gpr[register].wrapping_add(size)
+            } else {
+                before.gpr[register].wrapping_sub(size)
+            }
+        } else if is_load && instr as usize >> 12 & 15 == register {
+            before.gpr[register]
+        } else {
+            self.gpr[register]
+        };
+        Some((register, value))
     }
 
     /// Check and handle pending interrupts
     fn check_interrupts(&mut self) -> bool {
+        if self.cpsr & FLAG_F == 0 && self.memory.fiq_pending() {
+            self.handle_fiq();
+            return true;
+        }
         // Check IRQ: must be enabled (I flag clear) and pending from hardware
         if self.cpsr & FLAG_I == 0 && self.memory.irq_pending() {
             log(LogCategory::Interrupts, LogLevel::Debug, || {
@@ -1084,13 +1150,19 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     /// Fetch the instruction at `addr`.
     #[inline]
     fn fetch(&mut self, addr: u32, access: Access) -> u32 {
-        if self.is_thumb() {
+        let instruction = if self.is_thumb() {
             self.bus_cycle(addr, 2, access);
             self.memory.fetch_halfword(addr & !1).into()
         } else {
             self.bus_cycle(addr, 4, access);
             self.memory.fetch_word(addr & !3)
+        };
+        if M::ABORTS {
+            // The abort only counts if the instruction is executed
+            let abort = self.memory.take_abort();
+            self.pipeline_aborts = [self.pipeline_aborts[1], abort];
         }
+        instruction
     }
 
     /// Take the next instruction out of the pipeline, and fetch the one at
@@ -1244,7 +1316,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         // Wake from halt when (IE & IF) != 0 — independent of IME and CPSR I flag
         // On real hardware, HALT exits on this condition; the IRQ vector only fires
         // if IME=1 and I=0 (checked separately by check_interrupts).
-        if self.halted && self.memory.halt_irq_pending() {
+        if self.halted && (self.memory.halt_irq_pending() || self.memory.fiq_pending()) {
             self.halted = false;
         }
 
@@ -1282,13 +1354,38 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         }
 
         self.fill_pipeline();
+        if M::ABORTS {
+            self.step_with_aborts();
+        } else {
+            self.execute();
+        }
+
+        (self.cycles - start_cycles) as u32
+    }
+
+    #[inline]
+    fn execute(&mut self) {
         if self.is_thumb() {
             self.step_thumb();
         } else {
             self.step_arm();
         }
+    }
 
-        (self.cycles - start_cycles) as u32
+    /// Execute an instruction with a memory that can refuse its accesses
+    fn step_with_aborts(&mut self) {
+        if self.pipeline_aborts[0] {
+            self.handle_prefetch_abort();
+            self.cycles += 1; // And two to fill the pipeline
+            return;
+        }
+        let before = self.get_state();
+        let instr = self.pipeline[0];
+        self.execute();
+        if self.memory.take_abort() {
+            self.handle_data_abort(instr, &before);
+            self.cycles += 1;
+        }
     }
 
     // =========================================================================
@@ -3720,8 +3817,8 @@ mod tests {
         assert_eq!(cpu.gpr[15], VECTOR_PREFETCH_ABORT);
         // SPSR should save old CPSR
         assert_eq!(cpu.get_spsr(), old_cpsr);
-        // LR should be PC (aborted instruction addr + 4, with lr_offset=0)
-        assert_eq!(cpu.gpr[14], 0x2000);
+        // LR should be the address of the instruction + 4
+        assert_eq!(cpu.gpr[14], 0x2000 + 4);
         // IRQ should be disabled
         assert!(cpu.cpsr & FLAG_I != 0);
         // Should be in ARM state
@@ -3735,7 +3832,8 @@ mod tests {
         cpu.cpsr = 0x10; // User mode, ARM state
         let old_cpsr = cpu.cpsr;
 
-        cpu.handle_data_abort();
+        let before = cpu.get_state();
+        cpu.handle_data_abort(0xE1A0_0000, &before);
 
         // Should have switched to Abort mode
         assert_eq!(cpu.current_mode(), ProcessorMode::Abort);
@@ -3743,8 +3841,8 @@ mod tests {
         assert_eq!(cpu.gpr[15], VECTOR_DATA_ABORT);
         // SPSR should save old CPSR
         assert_eq!(cpu.get_spsr(), old_cpsr);
-        // LR should be PC + 4 (faulting instruction addr + 8, with lr_offset=-4)
-        assert_eq!(cpu.gpr[14], 0x3000 + 4);
+        // LR should be the address of the instruction + 8
+        assert_eq!(cpu.gpr[14], 0x3000 + 8);
         // IRQ should be disabled
         assert!(cpu.cpsr & FLAG_I != 0);
         // Should be in ARM state
@@ -3791,5 +3889,151 @@ mod tests {
         assert_eq!(cpu.gpr[13], 0x3000);
         assert_eq!(cpu.gpr[14], 0x4000);
         assert_eq!(cpu.gpr[8], 0xBBBB);
+    }
+
+    /// Memory that refuses accesses from $8000 on, and can request an FIQ
+    struct GuardedMemory {
+        mem: TestMemory,
+        abort: std::cell::Cell<bool>,
+        fiq: bool,
+    }
+
+    impl GuardedMemory {
+        fn allows(&self, addr: u32) -> bool {
+            let allowed = addr < 0x8000;
+            self.abort.set(self.abort.get() || !allowed);
+            allowed
+        }
+    }
+
+    impl MemoryArm7 for GuardedMemory {
+        const ABORTS: bool = true;
+
+        fn take_abort(&mut self) -> bool {
+            self.abort.take()
+        }
+        fn fiq_pending(&self) -> bool {
+            self.fiq
+        }
+        fn read_byte(&self, addr: u32) -> u8 {
+            self.allows(addr);
+            self.mem.read_byte(addr)
+        }
+        fn read_halfword(&self, addr: u32) -> u16 {
+            self.allows(addr);
+            self.mem.read_halfword(addr)
+        }
+        fn read_word(&self, addr: u32) -> u32 {
+            self.allows(addr);
+            self.mem.read_word(addr)
+        }
+        fn write_byte(&mut self, addr: u32, val: u8) {
+            if self.allows(addr) {
+                self.mem.write_byte(addr, val);
+            }
+        }
+        fn write_halfword(&mut self, addr: u32, val: u16) {
+            if self.allows(addr) {
+                self.mem.write_halfword(addr, val);
+            }
+        }
+        fn write_word(&mut self, addr: u32, val: u32) {
+            if self.allows(addr) {
+                self.mem.write_word(addr, val);
+            }
+        }
+    }
+
+    /// A CPU in user mode at $1000 with these instructions, and with 1 to 7 in
+    /// R1 to R7
+    fn guarded(code: &[u32]) -> Arm7Tdmi<GuardedMemory> {
+        let mut mem = TestMemory::new();
+        for (i, &instruction) in code.iter().enumerate() {
+            mem.write_word(0x1000 + 4 * i as u32, instruction);
+        }
+        let mut cpu = Arm7Tdmi::new(GuardedMemory {
+            mem,
+            abort: Default::default(),
+            fiq: false,
+        });
+        cpu.switch_mode(ProcessorMode::User);
+        cpu.cpsr = MODE_USER;
+        for i in 1..8 {
+            cpu.gpr[i] = i as u32;
+        }
+        cpu.set_pc(0x1000);
+        cpu
+    }
+
+    #[test]
+    fn fiq_comes_before_irq_and_can_be_masked() {
+        let mut cpu = guarded(&[0xE1A0_0000; 4]);
+        cpu.step();
+        cpu.memory.fiq = true;
+        cpu.step();
+        assert_eq!(cpu.current_mode(), ProcessorMode::Fiq);
+        assert_eq!((cpu.gpr[14], cpu.pc()), (0x1008, VECTOR_FIQ));
+        assert_eq!(cpu.cpsr & (FLAG_I | FLAG_F), FLAG_I | FLAG_F);
+        cpu.step();
+        assert_eq!(cpu.pc(), VECTOR_FIQ + 4, "masked now");
+    }
+
+    #[test]
+    fn refused_loads_and_stores_keep_the_registers() {
+        // The base is R1 or SP. (instruction, its value after the abort)
+        let base = 0x7FF8;
+        for (instruction, written_back) in [
+            (0xE591_2010, base),        // LDR R2,[R1,#16]
+            (0xE5B1_2010, base + 16),   // LDR R2,[R1,#16]!
+            (0xE5A1_2010, base + 16),   // STR R2,[R1,#16]!
+            (0xE1F1_21B0, base + 0x10), // LDRH R2,[R1,#16]!
+            (0xE8B1_00FC, base + 24),   // LDMIA R1!,{R2-R7}
+            (0xE8B1_00FE, base + 28),   // LDMIA R1!,{R1-R7}
+            (0xE8B1_80FC, base + 28),   // LDMIA R1!,{R2-R7,PC}
+            (0xE8A1_00FC, base + 24),   // STMIA R1!,{R2-R7}
+            (0xE1C1_21D0, base),        // LDRSB R2,[R1,#16]
+        ] {
+            let mut cpu = guarded(&[instruction]);
+            cpu.gpr[1] = base;
+            cpu.step();
+            let name = format!("{instruction:08X}");
+            assert_eq!(cpu.current_mode(), ProcessorMode::Abort, "{name}");
+            assert_eq!((cpu.gpr[14], cpu.pc()), (0x1008, 0x10), "{name}");
+            assert_eq!(cpu.spsr_abt, MODE_USER, "{name}");
+            assert_eq!(cpu.gpr[1], written_back, "{name}");
+            assert_eq!(cpu.gpr[2..8], [2, 3, 4, 5, 6, 7], "{name}");
+            assert_eq!(cpu.memory.mem.read_word(0x8008), 0, "{name}");
+        }
+        // The same in Thumb state: POP {R2-R5}
+        let mut cpu = guarded(&[0xBC3C]);
+        cpu.cpsr |= FLAG_T;
+        cpu.gpr[13] = base;
+        cpu.step();
+        assert_eq!((cpu.gpr[14], cpu.pc()), (0x1008, 0x10));
+        assert_eq!(cpu.gpr[2..6], [2, 3, 4, 5]);
+        assert_eq!(cpu.usr_r13_r14[0], base + 16);
+    }
+
+    #[test]
+    fn a_refused_instruction_only_aborts_if_it_is_reached() {
+        // At $7FFC: B $1000, so that $8000 is fetched but not executed
+        let mut cpu = guarded(&[0xE1A0_0000; 4]);
+        cpu.memory.mem.write_word(0x7FFC, 0xEAFF_E3FF);
+        cpu.set_pc(0x7FFC);
+        cpu.step();
+        assert_eq!(
+            (cpu.pc(), cpu.current_mode()),
+            (0x1000, ProcessorMode::User)
+        );
+        cpu.step();
+        assert_eq!(cpu.pc(), 0x1004);
+        // And with a NOP there
+        cpu.memory.mem.write_word(0x7FFC, 0xE1A0_0000);
+        cpu.set_pc(0x7FFC);
+        cpu.step();
+        assert_eq!(cpu.pc(), 0x8000);
+        cpu.step();
+        assert_eq!(cpu.current_mode(), ProcessorMode::Abort);
+        assert_eq!((cpu.gpr[14], cpu.pc()), (0x8004, VECTOR_PREFETCH_ABORT));
     }
 }

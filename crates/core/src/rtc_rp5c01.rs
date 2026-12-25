@@ -23,6 +23,15 @@ const TEST_REGISTER: u8 = 14;
 const RESET_REGISTER: u8 = 15;
 /// In the mode register: the clock runs
 const TIMER_ENABLE: u8 = 0x08;
+/// In the mode register: the alarm reaches the output pin
+const ALARM_ENABLE: u8 = 0x04;
+/// In the reset register: these pulses do not reach the output pin
+const NO_16_HZ: u8 = 0x04;
+const NO_1_HZ: u8 = 0x08;
+
+fn no_pulses() -> u8 {
+    NO_16_HZ | NO_1_HZ
+}
 
 /// Bits that exist in the blocks
 const MASKS: [[u8; BLOCK]; 4] = [
@@ -42,6 +51,9 @@ pub struct Rp5c01 {
     fraction: u64,
     /// Ticks since the last second
     ticks: u32,
+    /// The bits of the reset register that turn pulses off
+    #[serde(default = "no_pulses")]
+    pulses: u8,
 }
 
 impl Rp5c01 {
@@ -54,6 +66,7 @@ impl Rp5c01 {
             test: 0,
             fraction: 0,
             ticks: 0,
+            pulses: no_pulses(),
         };
         // 24 hours, and the count of years since the last leap year
         clock.blocks[ALARM][10] = 1;
@@ -94,6 +107,7 @@ impl Rp5c01 {
             MODE_REGISTER => self.mode = value,
             TEST_REGISTER => self.test = value,
             RESET_REGISTER => {
+                self.pulses = value & no_pulses();
                 if value & 1 != 0 {
                     self.blocks[ALARM][2..9].fill(0);
                 }
@@ -107,6 +121,19 @@ impl Rp5c01 {
                 self.blocks[block][register] = value & MASKS[block][register];
             }
         }
+    }
+
+    /// Level of the output pin ALARM: low during the minute of the alarm, and
+    /// for half of each pulse of 16 Hz or 1 Hz that is turned on
+    pub fn alarm_pin(&self) -> bool {
+        let pulse = |off: u8, hz: u64| {
+            let period = TICK_HZ / hz;
+            self.pulses & off == 0 && self.ticks as u64 % period < period / 2
+        };
+        // Minute, hour, day of the week and day
+        let alarm =
+            self.mode & ALARM_ENABLE != 0 && self.blocks[TIME][2..9] == self.blocks[ALARM][2..9];
+        !(alarm || pulse(NO_16_HZ, 16) || pulse(NO_1_HZ, 1))
     }
 
     fn block(&self) -> usize {
@@ -280,6 +307,37 @@ mod tests {
         clock.write(5, 3);
         clock.advance(2 * SECOND);
         assert_eq!(time(&mut clock)[4..6], [0, 0]);
+    }
+
+    #[test]
+    fn the_output_pin_has_the_alarm_and_pulses() {
+        let mut clock = clock(1986, 1, 1);
+        // The alarm at 00:00 on day 2, which is weekday 0
+        clock.write(MODE_REGISTER, 1 | TIMER_ENABLE);
+        clock.write(RESET_REGISTER, 0x0D);
+        clock.write(7, 2);
+        clock.advance(2 * SECOND);
+        assert!(clock.alarm_pin(), "not enabled");
+        clock.write(MODE_REGISTER, TIMER_ENABLE | ALARM_ENABLE);
+        assert!(!clock.alarm_pin());
+        clock.advance(59 * SECOND);
+        assert!(!clock.alarm_pin());
+        clock.advance(SECOND);
+        assert!(clock.alarm_pin());
+
+        let mut falls = |register: u8| {
+            clock.write(RESET_REGISTER, register);
+            let mut before = clock.alarm_pin();
+            let mut falls = 0;
+            for _ in 0..400 {
+                clock.advance(SECOND / 100);
+                let now = clock.alarm_pin();
+                falls += (before && !now) as u32;
+                before = now;
+            }
+            falls
+        };
+        assert_eq!([falls(0x0C), falls(0x08), falls(0x04)], [0, 64, 4]);
     }
 
     #[test]

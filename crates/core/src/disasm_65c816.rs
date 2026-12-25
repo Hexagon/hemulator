@@ -131,6 +131,8 @@ fn decode_instruction(opcode: u8, memory: &[u8], m_flag: bool, x_flag: bool) -> 
         0x2B => ("PLD".to_string(), 1),
         0x48 => ("PHA".to_string(), 1),
         0x4B => ("PHK".to_string(), 1),
+        0x1B => ("TCS".to_string(), 1),
+        0x3B => ("TSC".to_string(), 1),
         0x5B => ("TCD".to_string(), 1),
         0x68 => ("PLA".to_string(), 1),
         0x7B => ("TDC".to_string(), 1),
@@ -413,7 +415,15 @@ fn decode_instruction(opcode: u8, memory: &[u8], m_flag: bool, x_flag: bool) -> 
         0xCE => (format!("DEC ${:04X}", get_u16(1)), 3),
         0xDE => (format!("DEC ${:04X},X", get_u16(1)), 3),
 
-        _ => (format!("??? ${:02X}", opcode), 1),
+        // Direct indirect, for all eight
+        0x12 => (format!("ORA (${:02X})", get_u8(1)), 2),
+        0x32 => (format!("AND (${:02X})", get_u8(1)), 2),
+        0x52 => (format!("EOR (${:02X})", get_u8(1)), 2),
+        0x72 => (format!("ADC (${:02X})", get_u8(1)), 2),
+        0x92 => (format!("STA (${:02X})", get_u8(1)), 2),
+        0xB2 => (format!("LDA (${:02X})", get_u8(1)), 2),
+        0xD2 => (format!("CMP (${:02X})", get_u8(1)), 2),
+        0xF2 => (format!("SBC (${:02X})", get_u8(1)), 2),
     }
 }
 
@@ -490,5 +500,17 @@ mod tests {
         let instr = disassemble_65c816(&memory, 0x8000).unwrap();
         assert_eq!(instr.mnemonic, "CMP $FFFFFF");
         assert_eq!(instr.len(), 4);
+    }
+
+    #[test]
+    fn direct_indirect_and_the_stack_pointer() {
+        for (bytes, expected) in [
+            ([0xB2, 0x10], "LDA ($10)"),
+            ([0x92, 0x10], "STA ($10)"),
+            ([0x1B, 0x00], "TCS"),
+            ([0x3B, 0x00], "TSC"),
+        ] {
+            assert_eq!(disassemble_65c816(&bytes, 0).unwrap().mnemonic, expected);
+        }
     }
 }

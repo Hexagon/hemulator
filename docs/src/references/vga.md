@@ -24,8 +24,8 @@ The three color adapters of the IBM PC are emulated from their registers. The pi
 | Split screen, panning, preset row | - | ✅ | ✅ |
 | 256 colors, chained and unchained | - | - | ✅ |
 | Timing of lines from the registers | ✅ | ✅ | ⚠️ Always 31.78 µs per line |
-| Underlined text | - | ❌ | ❌ |
-| Interrupt at the vertical retrace | - | ❌ | ❌ |
+| Underlined text | - | ✅ | ✅ |
+| Interrupt at the vertical retrace | - | ✅ IRQ 9 | ✅ IRQ 9 |
 | Light pen | ❌ | ❌ | ❌ |
 | Composite colors, snow | ❌ | - | - |
 
