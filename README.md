@@ -84,7 +84,9 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 
 ### For Users
 
-Download the latest release from the [Releases](https://github.com/Hexagon/hemulator/releases) page.
+**Windows**: download and run the [installer](https://github.com/Hexagon/hemulator/releases/latest/download/hemu-windows-x86_64.msi). A newer one upgrades the installed version.
+
+Linux packages, portable Windows versions and 32-bit versions are on the [Releases](https://github.com/Hexagon/hemulator/releases) page.
 
 ### For Developers
 
