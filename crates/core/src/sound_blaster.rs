@@ -11,16 +11,20 @@
 //! - The CT1745 mixer with volumes for each source, and which interrupt and DMA
 //!   channels the card uses
 //! - The YMF262 at its own ports and at those of the first bank
-//! - The MPU-401 in UART mode
+//! - ADPCM with 4, 2.6 and 2 bits
+//! - The MPU-401 in UART mode and the MIDI commands of the DSP, with a
+//!   synthesizer on the connector of the card (Wave Blaster) if the system puts
+//!   one there
 //!
-//! Not implemented: sound input, which is silent; ADPCM, which plays silence for
-//! the right time; tone controls; the signal processor (ASP); and MIDI devices
-//! on the MPU-401.
+//! Not implemented: sound input, which is silent; tone controls; the signal
+//! processor (ASP); and MIDI input.
 //!
 //! References: Creative Labs, Sound Blaster Series Hardware Programming Guide,
 //! second edition (1996).
 
+use crate::apu::creative_adpcm::{Decoder, Format};
 use crate::apu::ymf262::{self, Ymf262};
+use crate::midi::{self, Synth};
 use std::collections::VecDeque;
 
 /// Stereo frames per second of the output
@@ -79,8 +83,8 @@ enum Kind {
         wide: bool,
         signed: bool,
     },
-    /// Compressed bytes, which are not decoded, with frames in a byte
-    Packed(u32),
+    /// ADPCM
+    Packed(Format),
     /// Silence without DMA
     Silence,
 }
@@ -113,8 +117,15 @@ struct Dsp {
     previous: [i16; 2],
     /// Time since the last frame, as a part of [`OUTPUT_RATE`]
     phase: u32,
-    /// Frames until the next byte of packed sound
-    wait: u32,
+    adpcm: Decoder,
+    /// The next byte of packed sound is a sample as it is
+    reference: bool,
+    /// The byte of packed sound that is played, and the samples left in it
+    packed: (u8, u32),
+    /// All bytes go to the MIDI connector until the reset
+    midi: bool,
+    /// A byte for the connector
+    midi_output: Option<u8>,
     irq_8: bool,
     irq_16: bool,
 }
@@ -135,7 +146,11 @@ impl Dsp {
             frame: [0; 2],
             previous: [0; 2],
             phase: 0,
-            wait: 0,
+            adpcm: Decoder::default(),
+            reference: false,
+            packed: (0, 0),
+            midi: false,
+            midi_output: None,
             irq_8: false,
             irq_16: false,
         }
@@ -145,10 +160,16 @@ impl Dsp {
         if v & 1 != 0 {
             self.resetting = true;
         } else if self.resetting {
-            *self = Self {
-                test: self.test,
-                ..Self::new()
-            };
+            if self.midi {
+                // This only ends the MIDI mode
+                self.midi = false;
+                self.resetting = false;
+            } else {
+                *self = Self {
+                    test: self.test,
+                    ..Self::new()
+                };
+            }
             self.output.push_back(0xAA);
         }
     }
@@ -172,6 +193,10 @@ impl Dsp {
 
     fn write_command(&mut self, v: u8) {
         if self.resetting {
+            return;
+        }
+        if self.midi {
+            self.midi_output = Some(v);
             return;
         }
         let command = match self.command {
@@ -208,21 +233,41 @@ impl Dsp {
         match command {
             0x10 => {
                 self.transfer = None;
-                self.set_frame([(first as i16 - 0x80) << 8; 2]);
+                self.set_byte(first);
             }
             0x14 | 0x15 => self.start(plain, false, word, false),
-            0x16 | 0x17 => self.start(Kind::Packed(4), false, word, false),
-            0x74 | 0x75 => self.start(Kind::Packed(2), false, word, false),
-            0x76 | 0x77 => self.start(Kind::Packed(3), false, word, false),
+            0x16 | 0x17 => {
+                self.start(Kind::Packed(Format::Bits2), false, word, false);
+                self.reference = command & 1 != 0;
+            }
+            0x74 | 0x75 => {
+                self.start(Kind::Packed(Format::Bits4), false, word, false);
+                self.reference = command & 1 != 0;
+            }
+            0x76 | 0x77 => {
+                self.start(Kind::Packed(Format::Bits2_6), false, word, false);
+                self.reference = command & 1 != 0;
+            }
             0x1C | 0x90 => self.start(plain, false, block, true),
-            0x1F => self.start(Kind::Packed(4), false, block, true),
-            0x7D => self.start(Kind::Packed(2), false, block, true),
-            0x7F => self.start(Kind::Packed(3), false, block, true),
+            0x1F => {
+                self.start(Kind::Packed(Format::Bits2), false, block, true);
+                self.reference = true;
+            }
+            0x7D => {
+                self.start(Kind::Packed(Format::Bits4), false, block, true);
+                self.reference = true;
+            }
+            0x7F => {
+                self.start(Kind::Packed(Format::Bits2_6), false, block, true);
+                self.reference = true;
+            }
             0x91 => self.start(plain, false, block, false),
             0x20 => self.output.push_back(0x80),
             0x24 => self.start(input, false, word, false),
             0x2C | 0x98 => self.start(input, false, block, true),
             0x99 => self.start(input, false, block, false),
+            0x34..=0x37 => self.midi = true,
+            0x38 => self.midi_output = Some(first),
             0x40 => self.rate = (1_000_000 / (256 - first as u32)).clamp(4000, 45_454),
             0x41 | 0x42 => {
                 self.rate = (u16::from_be_bytes([first, second]) as u32).clamp(4000, 45_454);
@@ -269,7 +314,8 @@ impl Dsp {
     }
 
     fn start(&mut self, kind: Kind, stereo: bool, length: u32, automatic: bool) {
-        self.wait = 0;
+        self.packed.1 = 0;
+        self.reference = false;
         self.transfer = Some(Transfer {
             kind,
             stereo,
@@ -288,6 +334,11 @@ impl Dsp {
         }
     }
 
+    /// An unsigned sample for both sides
+    fn set_byte(&mut self, v: u8) {
+        self.set_frame([(v as i16 - 0x80) << 8; 2]);
+    }
+
     fn set_frame(&mut self, frame: [i16; 2]) {
         self.previous = std::mem::replace(&mut self.frame, frame);
     }
@@ -299,6 +350,10 @@ impl Dsp {
             return;
         };
         let channel = channels[transfer.kind.is_wide() as usize];
+        if let Kind::Packed(format) = transfer.kind {
+            self.next_packed(format, transfer, host, channel);
+            return;
+        }
         let count = if transfer.stereo { 2 } else { 1 };
         let mut frame = [0; 2];
         for sample in frame.iter_mut().take(count) {
@@ -326,17 +381,7 @@ impl Dsp {
                         return;
                     }
                 }
-                Kind::Packed(frames) => {
-                    if self.wait > 0 {
-                        self.wait -= 1;
-                        return;
-                    }
-                    if host.dma_read(channel).is_none() {
-                        return;
-                    }
-                    self.wait = frames - 1;
-                }
-                Kind::Silence => {}
+                Kind::Packed(_) | Kind::Silence => {}
             }
             transfer.left -= 1;
             if transfer.left == 0 {
@@ -359,6 +404,45 @@ impl Dsp {
         if self.transfer.is_some() {
             self.transfer = Some(transfer);
         }
+    }
+
+    /// The next sample of ADPCM. The block ends when the last one in its last
+    /// byte has been played.
+    fn next_packed(
+        &mut self,
+        format: Format,
+        mut transfer: Transfer,
+        host: &mut dyn SoundHost,
+        channel: u8,
+    ) {
+        if self.packed.1 == 0 {
+            if transfer.left == 0 {
+                self.irq_8 = true;
+                transfer.left = transfer.length;
+                self.transfer = transfer.automatic.then_some(transfer);
+                if !transfer.automatic {
+                    self.previous = self.frame;
+                    return;
+                }
+            }
+            let Some(byte) = host.dma_read(channel) else {
+                self.previous = self.frame;
+                return;
+            };
+            transfer.left -= 1;
+            self.transfer = Some(transfer);
+            if std::mem::take(&mut self.reference) {
+                self.adpcm = Decoder::new(byte as u8);
+                self.set_byte(byte as u8);
+                return;
+            }
+            self.packed = (byte as u8, format.samples_in_byte());
+        }
+        let (byte, left) = self.packed;
+        self.packed.1 -= 1;
+        let index = format.samples_in_byte() - left;
+        let sample = self.adpcm.decode(format, byte, index);
+        self.set_byte(sample);
     }
 
     /// The sound for the next output frame
@@ -401,7 +485,7 @@ const INTERRUPT_STATUS: usize = 0x82;
 struct Mixer {
     index: u8,
     registers: Vec<u8>,
-    /// Factors for voice, FM and CD, with the master volume: 65536 is 1
+    /// Factors for voice, FM and MIDI, and CD, with the master volume: 65536 is 1
     gains: [[i32; 2]; 3],
 }
 
@@ -421,10 +505,13 @@ impl Mixer {
 
     fn reset(&mut self) {
         self.registers[..INTERRUPT].fill(0);
-        // -14 dB. The CD is silent on a real card until a program turns it
-        // up.
-        for volume in [MASTER, VOICE, FM, CD] {
-            self.registers[volume..volume + 2].fill(0xC0);
+        // A real card starts at -14 dB for each of these, and the CD at silence.
+        // Its drivers turn them up when the computer starts, and few programs do
+        // it themselves, so this starts where the drivers leave it: the sources
+        // at their loudest, and 6 dB of room for their sum.
+        self.registers[MASTER..MASTER + 2].fill(0xE0);
+        for volume in [VOICE, FM, CD] {
+            self.registers[volume..volume + 2].fill(0xF8);
         }
         self.registers[OUTPUT_SWITCHES] = 0x1F;
         self.registers[0x3D] = 0x15;
@@ -554,6 +641,8 @@ pub struct SoundBlaster {
     mixer: Mixer,
     fm: Ymf262,
     mpu: Mpu401,
+    /// What plays the MIDI
+    synth: Option<Box<Synth>>,
     /// The last two samples of the FM chip and the time since the second
     fm_frames: [[i16; 2]; 2],
     fm_phase: f64,
@@ -575,10 +664,24 @@ impl SoundBlaster {
             mixer: Mixer::new(),
             fm: Ymf262::new(),
             mpu: Mpu401::default(),
+            synth: None,
             fm_frames: [[0; 2]; 2],
             fm_phase: 0.0,
             time: 0,
             queue: VecDeque::new(),
+        }
+    }
+
+    /// Put a synthesizer on the MIDI connector of the card. Its volume is that
+    /// of the FM chip.
+    pub fn connect_synth(&mut self, synth: Synth) {
+        const { assert!(midi::SAMPLE_RATE == OUTPUT_RATE) };
+        self.synth = Some(Box::new(synth));
+    }
+
+    fn write_midi(&mut self, v: u8) {
+        if let Some(synth) = &mut self.synth {
+            synth.write(v);
         }
     }
 
@@ -614,7 +717,12 @@ impl SoundBlaster {
             port::MIXER_DATA => self.mixer.write(v),
             port::RESET => self.dsp.write_reset(v),
             port::FM_ADDRESS_MONO | port::FM_DATA_MONO => self.write_fm(offset & 1, v),
-            port::WRITE => self.dsp.write_command(v),
+            port::WRITE => {
+                self.dsp.write_command(v);
+                if let Some(v) = self.dsp.midi_output.take() {
+                    self.write_midi(v);
+                }
+            }
             _ => {}
         }
     }
@@ -643,9 +751,10 @@ impl SoundBlaster {
     }
 
     pub fn write_mpu(&mut self, offset: u8, v: u8) {
-        // Nothing is connected that hears the data
         if offset & 1 != 0 {
             self.mpu.command(v);
+        } else if self.mpu.uart {
+            self.write_midi(v);
         }
     }
 
@@ -665,10 +774,14 @@ impl SoundBlaster {
         while self.time >= 1_000_000_000 {
             self.time -= 1_000_000_000;
             let voice = self.dsp.advance(host, self.mixer.dma_channels());
-            let fm = self.fm_frame();
+            let mut music = self.fm_frame();
+            if let Some(synth) = &mut self.synth {
+                let frame = synth.sample();
+                music = [0, 1].map(|side| music[side] + (frame[side] * 32_768.0) as i32);
+            }
             let frame = std::array::from_fn(|side| {
                 let v = voice[side] as i64 * self.mixer.gains[0][side] as i64
-                    + fm[side] as i64 * self.mixer.gains[1][side] as i64;
+                    + music[side] as i64 * self.mixer.gains[1][side] as i64;
                 (v >> 16).clamp(i16::MIN as i64, i16::MAX as i64) as i16
             });
             if self.queue.len() == QUEUE {
@@ -712,6 +825,9 @@ impl SoundBlaster {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::midi::soundfont::{build, generator};
+    use crate::midi::SoundFont;
+    use std::sync::Arc;
 
     /// Memory that both channels read in order
     #[derive(Default)]
@@ -782,6 +898,8 @@ mod tests {
     }
 
     const MS: u64 = 1_000_000;
+    /// A frame of the output, a little more than its time
+    const FRAME: u64 = 22_676;
 
     #[test]
     fn the_dsp_answers() {
@@ -909,6 +1027,92 @@ mod tests {
         mixer(&mut card, 0x30, 0xF8);
         mixer(&mut card, 0x36, 0xF8);
         assert_eq!(card.output([1234, 0])[0], 1234);
+    }
+
+    #[test]
+    fn unpacks_adpcm_and_goes_on_in_the_next_block() {
+        let mut card = card();
+        // The reference byte, then two samples in a byte at the output rate
+        let mut memory = Memory::new(vec![0x80, 0x77, 0x7D, 0x81, 0x10]);
+        command(&mut card, &[0x41, 0xAC, 0x44, 0x75, 2, 0]);
+        // The interrupt comes after the last sample, not with the last byte
+        card.advance(FRAME * 5, &mut memory);
+        assert_eq!((memory.at, card.irq()), (3, None));
+        card.advance(FRAME, &mut memory);
+        assert_eq!((memory.at, card.irq()), (3, Some(5)));
+        card.read(port::READ_STATUS);
+        command(&mut card, &[0x74, 1, 0]);
+        card.advance(FRAME * 6, &mut memory);
+        assert_eq!(card.irq(), Some(5));
+        let expected = [128, 135, 150, 180, 136, 136, 132, 138, 144, 146, 146];
+        let samples: Vec<_> = frames(&mut card, 12)
+            .iter()
+            .map(|f| (f[0] >> 8) + 128)
+            .collect();
+        assert_eq!(samples[1..], expected);
+    }
+
+    #[test]
+    fn repeats_blocks_of_adpcm() {
+        for (start, stop, in_byte) in [(0x7D, 0xDA, 2), (0x7F, 0xDA, 3), (0x1F, 0xDA, 4)] {
+            let mut card = card();
+            let mut memory = Memory::new(vec![0x80; 1000]);
+            command(&mut card, &[0x41, 0xAC, 0x44, 0x48, 9, 0, start]);
+            let mut interrupts = 0;
+            for _ in 0..1 + in_byte * 40 {
+                card.advance(FRAME, &mut memory);
+                interrupts += card.irq().is_some() as u32;
+                card.read(port::READ_STATUS);
+            }
+            assert_eq!((interrupts, memory.at), (4, 41));
+            command(&mut card, &[stop]);
+            card.advance(FRAME * 100, &mut memory);
+            assert_eq!(memory.at, 50);
+            assert!(card.dsp.transfer.is_none());
+        }
+    }
+
+    #[test]
+    fn midi_reaches_the_synthesizer() {
+        let wave = build::Wave {
+            pcm: &[20_000; 100],
+            loops: (10, 90),
+            key: 60,
+        };
+        let zone = [(generator::SAMPLE_MODES, 1), (generator::SAMPLE, 0)];
+        let file = build::bank(&[(0, 0)], &[], &[&zone], &[wave]);
+        let synth = Synth::new(Arc::new(SoundFont::new(file, None).unwrap()));
+        let mut card = card();
+        card.connect_synth(synth);
+        let play = |card: &mut SoundBlaster| {
+            card.advance(10 * MS, &mut Memory::default());
+            frames(card, 441)[400][0]
+        };
+        const NOTE: [u8; 3] = [0x90, 60, 127];
+        // Not before the UART mode
+        NOTE.iter().for_each(|&v| card.write_mpu(0, v));
+        assert_eq!(play(&mut card), 0);
+        card.write_mpu(1, 0x3F);
+        // No reverb, which would go on
+        [0xB0, 91, 0].iter().for_each(|&v| card.write_mpu(0, v));
+        NOTE.iter().for_each(|&v| card.write_mpu(0, v));
+        assert!(play(&mut card) > 1000);
+        // System reset
+        card.write_mpu(0, 0xFF);
+        play(&mut card);
+        play(&mut card);
+        assert!(play(&mut card).abs() < 10);
+        // The DSP has a command for a byte, and a mode
+        for v in NOTE {
+            command(&mut card, &[0x38, v]);
+        }
+        assert!(play(&mut card) > 1000);
+        command(&mut card, &[0x35, 0x80, 60, 0]);
+        card.write(port::RESET, 1);
+        card.write(port::RESET, 0);
+        assert_eq!(card.read(port::READ_DATA), 0xAA);
+        command(&mut card, &[0xE1]);
+        assert_eq!(card.read(port::READ_DATA), 4);
     }
 
     #[test]
