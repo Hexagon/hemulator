@@ -62,7 +62,7 @@ foreach ($version in '0.0.40-9', '0.0.40-10', '0.0.40') {
 }
 
 Msiexec '/i' $msi['0.0.40-9'] 0
-foreach ($name in 'hemu.exe', 'SDL2.dll', 'LICENSE', 'README.md', 'installed.txt') {
+foreach ($name in 'hemu.exe', 'SDL2.dll', 'LICENSE', 'THIRD-PARTY-LICENSES.txt', 'README.md', 'installed.txt') {
     Assert (Test-Path "$program\$name") "$name is installed"
 }
 Assert (Test-Path $shortcut) 'the Start menu has a shortcut'

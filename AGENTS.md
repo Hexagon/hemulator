@@ -11,13 +11,14 @@
 **Documentation Site Structure**:
 - **User Manual** (`docs/src/user/`): [Getting Started](https://hemulator.56k.guru/user/getting-started/), [Controls](https://hemulator.56k.guru/user/controls/), [Configuration](https://hemulator.56k.guru/user/configuration/), [Save States](https://hemulator.56k.guru/user/save-states/), [Supported Systems](https://hemulator.56k.guru/user/systems/), [Advanced Features](https://hemulator.56k.guru/user/advanced/), [Troubleshooting](https://hemulator.56k.guru/user/troubleshooting/)
 - **Developer Guides** (`docs/src/developer/`): [Architecture Overview](https://hemulator.56k.guru/developer/architecture/), [Contributing Guide](https://hemulator.56k.guru/developer/contributing/), [N64 Status](https://hemulator.56k.guru/developer/n64-status/)
-- **CPU/Hardware References** (`docs/src/references/`): [6502](https://hemulator.56k.guru/references/6502/), [65C816](https://hemulator.56k.guru/references/65c816/), [8080](https://hemulator.56k.guru/references/8080/), [8086](https://hemulator.56k.guru/references/8086/), [LR35902](https://hemulator.56k.guru/references/lr35902/), [Z80](https://hemulator.56k.guru/references/z80/), [MIPS R4300i](https://hemulator.56k.guru/references/mips-r4300i/), [68000](https://hemulator.56k.guru/references/68000/), [ARM7TDMI](https://hemulator.56k.guru/references/arm7tdmi/), [R3000A](https://hemulator.56k.guru/references/r3000a/), [SPC700](https://hemulator.56k.guru/references/spc700/), [SPC700 IPL Protocol](https://hemulator.56k.guru/references/spc700-ipl-protocol/), [TIA](https://hemulator.56k.guru/references/tia/), [TMS9918A](https://hemulator.56k.guru/references/tms9918a/), [V9938](https://hemulator.56k.guru/references/v9938/), [CGA, EGA and VGA](https://hemulator.56k.guru/references/vga/), [SN76489](https://hemulator.56k.guru/references/sn76489/), [AY-3-8910](https://hemulator.56k.guru/references/ay-3-8910/), [Konami SCC](https://hemulator.56k.guru/references/konami-scc/), [YM2413](https://hemulator.56k.guru/references/ym2413/), [YM2612](https://hemulator.56k.guru/references/ym2612/), [SID](https://hemulator.56k.guru/references/sid/), [POKEY](https://hemulator.56k.guru/references/pokey/), [NES APU](https://hemulator.56k.guru/references/nes-apu/), [S-DSP](https://hemulator.56k.guru/references/s-dsp/), [MOS I/O chips](https://hemulator.56k.guru/references/mos-io-chips/), [PC chipset](https://hemulator.56k.guru/references/pc-chipset/), [WD2793 and 93C EEPROM](https://hemulator.56k.guru/references/storage-chips/), [PC Interrupts](https://hemulator.56k.guru/references/pc-interrupts/)
+- **CPU/Hardware References** (`docs/src/references/`): [6502](https://hemulator.56k.guru/references/6502/), [65C816](https://hemulator.56k.guru/references/65c816/), [8080](https://hemulator.56k.guru/references/8080/), [8086](https://hemulator.56k.guru/references/8086/), [LR35902](https://hemulator.56k.guru/references/lr35902/), [Z80](https://hemulator.56k.guru/references/z80/), [MIPS R4300i](https://hemulator.56k.guru/references/mips-r4300i/), [68000](https://hemulator.56k.guru/references/68000/), [ARM7TDMI](https://hemulator.56k.guru/references/arm7tdmi/), [R3000A](https://hemulator.56k.guru/references/r3000a/), [SPC700](https://hemulator.56k.guru/references/spc700/), [SPC700 IPL Protocol](https://hemulator.56k.guru/references/spc700-ipl-protocol/), [TIA](https://hemulator.56k.guru/references/tia/), [TMS9918A](https://hemulator.56k.guru/references/tms9918a/), [V9938](https://hemulator.56k.guru/references/v9938/), [CGA, EGA and VGA](https://hemulator.56k.guru/references/vga/), [SN76489](https://hemulator.56k.guru/references/sn76489/), [AY-3-8910](https://hemulator.56k.guru/references/ay-3-8910/), [Konami SCC](https://hemulator.56k.guru/references/konami-scc/), [YM2413](https://hemulator.56k.guru/references/ym2413/), [YM2612](https://hemulator.56k.guru/references/ym2612/), [SID](https://hemulator.56k.guru/references/sid/), [POKEY](https://hemulator.56k.guru/references/pokey/), [ANTIC and GTIA](https://hemulator.56k.guru/references/antic-gtia/), [NES APU](https://hemulator.56k.guru/references/nes-apu/), [S-DSP](https://hemulator.56k.guru/references/s-dsp/), [MOS I/O chips](https://hemulator.56k.guru/references/mos-io-chips/), [PC chipset](https://hemulator.56k.guru/references/pc-chipset/), [WD2793 and 93C EEPROM](https://hemulator.56k.guru/references/storage-chips/), [PC Interrupts](https://hemulator.56k.guru/references/pc-interrupts/)
 
 **System-Specific Implementation Details**:
 - **[NES](crates/systems/nes/README.md)**: Nintendo Entertainment System
 - **[Game Boy](crates/systems/gb/README.md)**: Game Boy / Game Boy Color
 - **[Atari 2600](crates/systems/atari2600/README.md)**: Atari 2600
 - **[Atari 5200](crates/systems/atari5200/README.md)**: Atari 5200
+- **[Atari 800](crates/systems/atari800/README.md)**: Atari 400/800, XL and XE
 - **[Atari 7800](crates/systems/atari7800/README.md)**: Atari 7800
 - **[C64](crates/systems/c64/README.md)**: Commodore 64
 - **[CHIP-8](crates/systems/chip8/README.md)**: CHIP-8 / Super-CHIP / XO-CHIP / Mega-CHIP
@@ -228,6 +229,8 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 
 - **Permissions & safety**:
   - Agents must not add or distribute ROMs or other copyrighted game data.
+  - Check `git status` for stray files before committing. A game under another extension, such as `.md`, passes `.gitignore`.
+  - Screenshots of Microsoft products: whole and unaltered except for size, never cropped, covered or part of a composite, and with "used with permission from Microsoft" below them ([Microsoft's terms](https://www.microsoft.com/en-us/legal/intellectualproperty/copyright/permissions)).
   - Agents may run tests that do not require ROMs; for ROM-based tests, maintainers must provide legal test ROMs off-repo.
   - **Exception**: Simple test ROMs created from scratch for smoke testing are allowed and required.
 
@@ -251,12 +254,31 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 - For N64: Install Rust, then `cargo +stable install nust64`
 - See `test_roms/README.md` for detailed instructions and specifications.
 
-**Smoke tests**:
-- Each system crate should include smoke tests using its test ROM when practical.
-- Smoke tests verify basic functionality: ROM loading, execution, and frame rendering.
-- Tests should check frame dimensions and pixel data for expected patterns.
-- **Exception**: N64 smoke tests removed as simple test ROMs don't work in known-good emulators. Use n64-systemtest for manual testing instead.
-- See existing smoke tests in `crates/systems/*/src/lib.rs` for examples.
+## Smoke tests and the level of testing
+
+Every system is tested about equally much in CI. `cargo test --workspace` runs all of it.
+
+**Required**: three smoke tests with these names, anywhere in the system crate. `crates/core/tests/smoke_tests.rs` fails when a system lacks one.
+
+| Test | A program on the whole machine... | The test checks |
+| --- | --- | --- |
+| `smoke_graphics` | draws a known picture | the frame size, and the colors of pixels at known places |
+| `smoke_sound` | plays a steady tone | the frequency, with `emu_core::sound_check::assert_tone` |
+| `smoke_controls` | reads the controller or keyboard | that a press through the public API changes the picture or the memory, and that other buttons do not |
+
+- The emulated CPU must run the program. Writing to the video or sound chip from the test is a unit test, not a smoke test.
+- Use the ROM in `test_roms/<system>/`, or a few lines of machine code with comments in the test (see `smoke_tests.rs` in the NES, GBA and N64 crates).
+- "More than one color" or "not silent" is too weak: such a test passes with a broken picture or a wrong pitch.
+- Load files with `include_bytes!`, so that a missing file is an error. A test must never skip itself.
+- A part that is not emulated yet is listed with its reason in `MISSING` in `crates/core/tests/smoke_tests.rs`. Remove it there when the part works.
+
+**Expected** where the system has the feature: save states and reset with `emu_core::state_check` (`check_save_state`, `check_reset`), save files with `check_save_file`, each kind of media, and a unit test for each bug fix.
+
+**Free accuracy suites** (such as Acid800) run in CI when the license allows it and they are fast enough. Suites that need files from outside the repository are `#[ignore]` with the reason.
+
+**Time**: at most 3 seconds for a smoke test and 10 seconds for any other test, in a debug build on one core. Run fewer frames before you leave out a check.
+
+There is no target for code coverage. Look at it to find untested parts: `cargo llvm-cov -p emu_nes`.
 
 ## Cross-Platform Notes
 
@@ -279,6 +301,7 @@ For system-specific implementation details, see each system's README:
 - **[Nintendo DS](crates/systems/nds/README.md)** - ARM9 and ARM7, 2D engines, cartridge, saves
 - **[Atari 2600](crates/systems/atari2600/README.md)** - TIA, RIOT, cartridges
 - **[Atari 5200](crates/systems/atari5200/README.md)** - 6502C CPU, ANTIC, GTIA, POKEY
+- **[Atari 800](crates/systems/atari800/README.md)** - 6502C CPU, ANTIC, GTIA, POKEY, PIA, disks, tapes, cartridges
 - **[Atari 7800](crates/systems/atari7800/README.md)** - 6502C CPU, MARIA, TIA sound, RIOT, cartridges
 - **[C64](crates/systems/c64/README.md)** - 6510 CPU, VIC-II, SID, CIA
 - **[CHIP-8](crates/systems/chip8/README.md)** - VM architecture, display modes
@@ -346,18 +369,19 @@ For implementing system-specific components (PPU, mappers, etc.), see the corres
 ## Release Packaging
 
 When building release artifacts:
-- **Include**: Executable (`hemu` or `hemu.exe`), `LICENSE`, `README.md`
+- **Include**: Executable (`hemu` or `hemu.exe`), `LICENSE`, `THIRD-PARTY-LICENSES.txt`, `README.md`
   - Windows: Also include `SDL2.dll` (generated by bundled SDL2 feature)
+- **Third-party licenses**: `packaging/licenses/make.py` writes `THIRD-PARTY-LICENSES.txt`. The Rust libraries come from cargo-about, which stops CI and the release at a license that is not in `about.toml`. Everything else is listed by hand in `packaging/licenses/third-party.txt`: when you build in a ROM, a font or data by others, or port code, add its license there in the same PR. Do not take code from projects under the GPL or LGPL
 - **Exclude**: All other files (source code, build artifacts, config files, saves)
 - **Platforms**: Windows (.msi installer + portable .zip), Linux (binary + .deb package)
 - **Architectures**: 64-bit (x86_64/amd64) and 32-bit (i686/i386); Linux also aarch64/arm64
 - **Documentation**: The complete user manual and documentation is available at https://hemulator.56k.guru
 - **Naming**: 
-  - Windows 64-bit: `hemu-{version}-windows-x86_64.zip` containing `hemu.exe`, `SDL2.dll`, `LICENSE`, `README.md`
-  - Windows 32-bit: `hemu-{version}-windows-i686.zip` containing `hemu.exe`, `SDL2.dll`, `LICENSE`, `README.md`
+  - Windows 64-bit: `hemu-{version}-windows-x86_64.zip` containing `hemu.exe`, `SDL2.dll`, `LICENSE`, `THIRD-PARTY-LICENSES.txt`, `README.md`
+  - Windows 32-bit: `hemu-{version}-windows-i686.zip` containing `hemu.exe`, `SDL2.dll`, `LICENSE`, `THIRD-PARTY-LICENSES.txt`, `README.md`
   - Windows installers: `hemu-windows-x86_64.msi` and `hemu-windows-i686.msi`. No version in the name, so that `releases/latest/download/hemu-windows-x86_64.msi` always works
-  - Linux 64-bit binary: `hemu-{version}-linux-x86_64.tar.gz` containing `hemu`, `LICENSE`, `README.md`
-  - Linux 32-bit binary: `hemu-{version}-linux-i686.tar.gz` containing `hemu`, `LICENSE`, `README.md`
+  - Linux 64-bit binary: `hemu-{version}-linux-x86_64.tar.gz` containing `hemu`, `LICENSE`, `THIRD-PARTY-LICENSES.txt`, `README.md`
+  - Linux 32-bit binary: `hemu-{version}-linux-i686.tar.gz` containing `hemu`, `LICENSE`, `THIRD-PARTY-LICENSES.txt`, `README.md`
   - Debian package 64-bit: `hemu_{version}_amd64.deb` with proper packaging structure
   - Debian package 32-bit: `hemu_{version}_i386.deb` with proper packaging structure
   - Linux ARM64: `hemu-{version}-linux-aarch64.tar.gz` and `hemu_{version}_arm64.deb`

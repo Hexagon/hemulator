@@ -141,15 +141,21 @@ fn acid5200_passes() {
     assert!(screen.contains("Passed: 47 Failed: 0"), "{screen}");
 }
 
-#[test]
-fn smoke_test_rom() {
+/// The test ROM after 11 frames, with the last of them
+fn boot_test_rom() -> (Atari5200System, Frame) {
     let rom = include_bytes!("../../../../test_roms/atari5200/test.a52");
     let mut sys = Atari5200System::new();
     sys.mount("Cartridge", rom).unwrap();
-    let mut frame = sys.step_frame().unwrap();
     for _ in 0..10 {
-        frame = sys.step_frame().unwrap();
+        sys.step_frame().unwrap();
     }
+    let frame = sys.step_frame().unwrap();
+    (sys, frame)
+}
+
+#[test]
+fn smoke_graphics() {
+    let (sys, frame) = boot_test_rom();
     assert_eq!(sys.read_memory(0x3FFF, 1).unwrap(), [0xA5]);
     let pixel = |x: usize, y: usize| frame.pixels[y * DISPLAY_WIDTH + x];
     let palette = gtia::palette();
@@ -160,15 +166,30 @@ fn smoke_test_rom() {
         let y = 8 * bar + 50;
         assert_eq!(pixel(0, y), palette[bar * 16 + 6], "color bar {bar}");
     }
-    // The stick moves the player, and POKEY plays
+}
+
+/// The stick moves the player.
+#[test]
+fn smoke_controls() {
+    let (mut sys, mut frame) = boot_test_rom();
+    let player = gtia::palette()[0x1A];
+    assert_eq!(frame.pixels[168], player);
     let mut controller = Controller::default();
     controller.set_stick(-1.0, 0.0);
     sys.set_controller(0, controller);
-    sys.get_audio_samples(735);
     for _ in 0..4 {
         frame = sys.step_frame().unwrap();
     }
-    assert_ne!(frame.pixels[168], palette[0x1A]);
+    assert_ne!(frame.pixels[168], player);
+}
+
+#[test]
+fn smoke_sound() {
+    let (mut sys, _) = boot_test_rom();
+    sys.get_audio_samples(735);
+    for _ in 0..4 {
+        sys.step_frame().unwrap();
+    }
     let samples = sys.get_audio_samples(735);
     let (min, max) = (samples.iter().min().unwrap(), samples.iter().max().unwrap());
     assert!(max - min > 1000, "{min}..{max}");

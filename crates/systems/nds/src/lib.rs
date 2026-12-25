@@ -676,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn a_program_fills_the_upper_screen_red() {
+    fn smoke_graphics() {
         // VRAM display from bank A, filled with red by a loop
         let arm9 = [
             0xE3A0_0301, // mov r0, #0x04000000
@@ -702,6 +702,27 @@ mod tests {
         assert_eq!(color(&frame, SIDE, TOP_SCREEN), 0xFFFF_0000);
         assert_eq!(color(&frame, SIDE + 255, TOP_SCREEN + 191), 0xFFFF_0000);
         assert_eq!(color(&frame, SIDE, BOTTOM_SCREEN), 0xFFFF_FFFF);
+    }
+
+    #[test]
+    fn smoke_controls() {
+        let arm9 = [
+            0xE3A0_0301, // mov r0, #0x04000000
+            0xE280_0E13, // add r0, r0, #0x130: KEYINPUT
+            0xE3A0_2402, // mov r2, #0x02000000
+            0xE1D0_10B0, // loop: ldrh r1, [r0]
+            0xE582_1000, // str r1, [r2]
+            0xEAFF_FFFC, // b loop
+        ];
+        let mut sys = NdsSystem::new();
+        sys.mount(CARTRIDGE, &cartridge(&arm9, &[0xEAFF_FFFE]))
+            .unwrap();
+        // Nothing, A, Start and Down, L
+        for buttons in [0u16, 1 << 0, 1 << 3 | 1 << 7, 1 << 9] {
+            sys.set_buttons(buttons, false, false);
+            sys.step_frame().unwrap();
+            assert_eq!(sys.main_ram()[..2], (!buttons & 0x3FF).to_le_bytes());
+        }
     }
 
     #[test]

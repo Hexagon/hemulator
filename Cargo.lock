@@ -854,6 +854,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "emu_atari800"
+version = "0.1.0"
+dependencies = [
+ "emu_core",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "emu_c64"
 version = "0.1.0"
 dependencies = [
@@ -942,6 +952,7 @@ dependencies = [
  "emu_atari2600",
  "emu_atari5200",
  "emu_atari7800",
+ "emu_atari800",
  "emu_c64",
  "emu_chip8",
  "emu_colecovision",

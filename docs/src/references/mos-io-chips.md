@@ -1,11 +1,11 @@
 ---
-title: "MOS 6522, 6526, 6532, 8726"
-seo_title: "MOS 6522 VIA, 6526 CIA and 6532 RIOT Emulation"
-description: "How Hemulator emulates the MOS 6522 VIA, 6526 CIA, 6532 RIOT and 8726 REC: timers, ports, registers, revisions, test results and known gaps."
+title: "MOS 6520, 6522, 6526, 6532, 8726"
+seo_title: "MOS 6520 PIA, 6522 VIA, 6526 CIA, 6532 RIOT Emulation"
+description: "How Hemulator emulates the MOS 6520 PIA, 6522 VIA, 6526 CIA, 6532 RIOT and 8726 REC: timers, ports, registers, test results and known gaps."
 parent: "CPU & Hardware References"
 ---
 
-# MOS 6522, 6526, 6532 and 8726 in Hemulator
+# MOS 6520, 6522, 6526, 6532 and 8726 in Hemulator
 
 > **Not a specification.** This page documents how Hemulator emulates the chips and how much of them is implemented. For the definition of the real chips, use the sources under [References](#references).
 
@@ -15,12 +15,32 @@ The I/O chips around the [6502](6502.md) in the Commodore and Atari machines. Al
 
 | Chip | Type | Used by | Status |
 |------|------|---------|--------|
+| 6520 PIA | [`Mos6520`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/mos_6520.rs) | Atari 400/800, XL and XE | ✅ Complete. The 6820 and 6821 are the same |
 | 6522 VIA | [`Mos6522`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/mos_6522.rs) | 1541 disk drive of the C64, two of them | ✅ Complete |
 | 6526 CIA | [`Mos6526`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/mos_6526.rs) | C64, two of them | ✅ Complete. In a corner case of the serial port, the interrupt is a cycle off |
 | 6532 RIOT | [`Mos6532`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/mos_6532.rs) | Atari 2600 and 7800 | ✅ Complete |
 | 8726 REC | [`Mos8726`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/mos_8726.rs) | RAM expansions of the C64 | ✅ Complete, 128 KB to 16 MB |
 
-**Checked with**: the test programs of the VICE project, whose results come from real machines. 184 of 188 for the 6526 pass; the four are one test of the serial port on both chips and both revisions. Those of the disk drive pass but for one that has nothing to do with the 6522. The 6532 has unit tests, and the timer tests of the 2600. See the READMEs of the [C64](https://github.com/Hexagon/hemulator/blob/main/crates/systems/c64/README.md) and [Atari 2600](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari2600/README.md).
+**Checked with**: the test programs of the VICE project, whose results come from real machines. 184 of 188 for the 6526 pass; the four are one test of the serial port on both chips and both revisions. Those of the disk drive pass but for one that has nothing to do with the 6522. The 6520 passes the two PIA tests of Acid800 on the Atari 800XL. The 6532 has unit tests, and the timer tests of the 2600. See the READMEs of the [C64](https://github.com/Hexagon/hemulator/blob/main/crates/systems/c64/README.md) and [Atari 2600](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari2600/README.md).
+
+## 6520 PIA
+
+Two ports with two lines each. C1 is an input that can interrupt; C2 can also be an output.
+
+| Register | Contents |
+|----------|----------|
+| 0 | Port A, or its direction when bit 2 of register 1 is 0 |
+| 1 | Control of A |
+| 2, 3 | The same for B |
+
+| Bit of the control register | Meaning |
+|-----|---------|
+| 0, 1 | C1: interrupt on, rising edge instead of falling |
+| 2 | The port instead of its direction |
+| 3-5 | C2. With bit 5 = 0 an input, with interrupt in bit 3 and edge in bit 4. With bit 5 = 1 an output: a handshake, a pulse, or with bit 4 the level of bit 3 |
+| 6, 7 | Flags of C2 and C1. A read of the port clears them |
+
+A write to port B, but a read of port A, starts the handshake. In the Atari computers, the two address lines are swapped, so both ports come first.
 
 ## 6522 VIA
 

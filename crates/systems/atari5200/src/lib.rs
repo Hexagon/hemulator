@@ -5,8 +5,8 @@
 //! with the machine cycle:
 //!
 //! - **CPU**: 6502C at 1.79 MHz ([`emu_core::cpu_6502`])
-//! - **[`antic`]**: display list processor, playfield and DMA
-//! - **[`gtia`]**: colors, player/missile graphics, collisions
+//! - **[`antic`](emu_core::atari8::antic)**: display list processor, playfield and DMA
+//! - **[`gtia`](emu_core::atari8::gtia)**: colors, player/missile graphics, collisions
 //! - **POKEY**: sound, timers, keypad and analog sticks
 //!   ([`emu_core::apu::pokey`])
 //! - **[`cartridge`]**: 4 KB to 512 KB, with the known bank switching boards
@@ -26,16 +26,15 @@
 //! let frame = system.step_frame().unwrap(); // 336x240 pixels
 //! ```
 
-pub mod antic;
 mod bus;
 pub mod cartridge;
 pub mod controller;
 mod debugger;
-pub mod gtia;
 
 use bus::{Atari5200Bus, Hardware, BIOS_SIZE};
 use cartridge::{Cartridge, CartridgeError};
 use controller::{Controller, Key};
+use emu_core::atari8::{antic, gtia, machine};
 use emu_core::cpu_6502::Cpu6502;
 use emu_core::{types::Frame, MountPointInfo, System};
 use serde::{Deserialize, Serialize};
@@ -90,7 +89,7 @@ impl Default for Atari5200System {
 impl Atari5200System {
     pub fn new() -> Self {
         let mut system = Self {
-            cpu: Cpu6502::new(Atari5200Bus::new()),
+            cpu: Cpu6502::new(Atari5200Bus::new(bus::hardware())),
             palette: gtia::palette(),
             bios_loaded: false,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
@@ -106,12 +105,12 @@ impl Atari5200System {
 
     /// Get mono audio samples (44.1 kHz)
     pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
-        self.hardware_mut().pokey.take_samples(count)
+        self.hardware_mut().chips.pokey.take_samples(count)
     }
 
     /// Set the state of a controller (port 0-3)
     pub fn set_controller(&mut self, port: usize, controller: Controller) {
-        self.hardware_mut().set_controller(port, controller);
+        bus::set_controller(self.hardware_mut(), port, controller);
     }
 
     /// Set a controller from a digital pad: bit 0 bottom fire, 1 top fire,
@@ -142,49 +141,6 @@ impl Atari5200System {
         self.breakpoint_manager
             .should_break_execute(pc)
             .then_some(pc)
-    }
-
-    /// Execute one instruction and the interrupt sequence that follows it, if
-    /// any.
-    fn step_cpu(&mut self) {
-        const BRK: u8 = 0x00;
-        const CLI: u8 = 0x58;
-        const SEI: u8 = 0x78;
-        const PLP: u8 = 0x28;
-        const IRQ_DISABLE: u8 = 0x04;
-
-        let pc = self.cpu.pc;
-        let op = emu_core::cpu_6502::Memory6502::peek(&self.cpu.memory, pc);
-        let status_before = self.cpu.status;
-        if op == BRK {
-            self.hardware_mut().begin_sequence();
-            self.cpu.step();
-            self.hardware_mut().end_sequence();
-            return;
-        }
-        let cycles = self.cpu.step();
-
-        // The interrupt lines are sampled in the next to last cycle, but a
-        // taken branch within a page has already done it one cycle earlier.
-        let taken_branch = op & 0x1F == 0x10 && cycles == 3;
-        // These change the I flag only after it has been looked at
-        let status = if matches!(op, CLI | SEI | PLP) {
-            status_before
-        } else {
-            self.cpu.status
-        };
-        let hardware = self.hardware_mut();
-        let (nmi, irq) = hardware.sampled_interrupts(1 + taken_branch as u8);
-        if nmi {
-            hardware.acknowledge_nmi();
-            hardware.begin_sequence();
-            self.cpu.trigger_nmi();
-            self.hardware_mut().end_sequence();
-        } else if irq && status & IRQ_DISABLE == 0 {
-            hardware.begin_sequence();
-            self.cpu.trigger_irq_unmasked();
-            self.hardware_mut().end_sequence();
-        }
     }
 }
 
@@ -219,20 +175,20 @@ impl System for Atari5200System {
     }
 
     fn reset(&mut self) {
-        self.cpu.memory.reset();
+        bus::reset(self.hardware_mut());
         self.cpu.reset();
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
-        let frame = self.cpu.memory.hardware().antic.frames();
-        while self.cpu.memory.hardware().antic.frames() == frame {
+        let frame = self.cpu.memory.hardware().chips.antic.frames();
+        while self.cpu.memory.hardware().chips.antic.frames() == frame {
             if self.instruction_tracer.is_enabled() {
                 self.trace_instruction();
             }
-            self.step_cpu();
+            machine::step_cpu(&mut self.cpu);
         }
         let hardware = self.cpu.memory.hardware();
-        let pixels = hardware.gtia.frame().iter();
+        let pixels = hardware.chips.gtia.frame().iter();
         Ok(Frame {
             pixels: pixels.map(|&c| self.palette[c as usize]).collect(),
             width: DISPLAY_WIDTH as u32,
@@ -266,7 +222,7 @@ impl System for Atari5200System {
         }
         let cpu = CpuRegisters::deserialize(&v["cpu"])?;
         let hardware = Hardware::deserialize(&v["hardware"])?;
-        self.cpu.memory.restore(hardware);
+        bus::restore(self.hardware_mut(), hardware);
         self.cpu.a = cpu.a;
         self.cpu.x = cpu.x;
         self.cpu.y = cpu.y;
@@ -304,10 +260,10 @@ impl System for Atari5200System {
                 if data.len() != BIOS_SIZE {
                     return Err(Atari5200Error::InvalidBios(data.len()));
                 }
-                self.hardware_mut().set_bios(Some(data));
+                self.hardware_mut().board.set_bios(Some(data));
                 self.bios_loaded = true;
             }
-            "Cartridge" => self.hardware_mut().cartridge = Some(Cartridge::new(data)?),
+            "Cartridge" => self.hardware_mut().board.cartridge = Some(Cartridge::new(data)?),
             other => return Err(Atari5200Error::InvalidMountPoint(other.to_string())),
         }
         self.reset();
@@ -317,10 +273,10 @@ impl System for Atari5200System {
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
         match mount_point_id {
             "BIOS" => {
-                self.hardware_mut().set_bios(None);
+                self.hardware_mut().board.set_bios(None);
                 self.bios_loaded = false;
             }
-            "Cartridge" => self.hardware_mut().cartridge = None,
+            "Cartridge" => self.hardware_mut().board.cartridge = None,
             other => return Err(Atari5200Error::InvalidMountPoint(other.to_string())),
         }
         // Removing the cartridge cuts the power
@@ -331,7 +287,7 @@ impl System for Atari5200System {
     fn is_mounted(&self, mount_point_id: &str) -> bool {
         match mount_point_id {
             "BIOS" => self.bios_loaded,
-            "Cartridge" => self.cpu.memory.hardware().cartridge.is_some(),
+            "Cartridge" => self.cpu.memory.hardware().board.cartridge.is_some(),
             _ => false,
         }
     }

@@ -120,7 +120,7 @@ fn frames_go_on_when_the_cpu_is_jammed() {
 }
 
 #[test]
-fn playfield_test_rom() {
+fn smoke_graphics() {
     let frame = run(&mut system(test_rom!("test")), 10);
     assert_eq!((frame.width, frame.height), (320, 228));
     // Playfield $AA in every register: every pixel is four columns, doubled
@@ -171,7 +171,7 @@ fn standard_follows_the_game() {
 }
 
 #[test]
-fn sound() {
+fn smoke_sound() {
     // AUDC0 = 4 (square wave), AUDF0 = 15, AUDV0 = 15, then loop
     let mut code = vec![0xA9, 0x04, 0x85, 0x15, 0xA9, 0x0F, 0x85, 0x17, 0x85, 0x19];
     code.extend([0x4C, 0x0A, 0xF0]);
@@ -184,7 +184,7 @@ fn sound() {
 }
 
 #[test]
-fn controllers_and_switches_reach_the_program() {
+fn smoke_controls() {
     // LDA SWCHA, STA $80, LDA SWCHB, STA $81, LDA INPT4, STA $82, JMP
     let mut s = system(&program(&[
         0xAD, 0x80, 0x02, 0x85, 0x80, 0xAD, 0x82, 0x02, 0x85, 0x81, 0xA5, 0x0C, 0x85, 0x82, 0x4C,

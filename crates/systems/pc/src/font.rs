@@ -1,8 +1,8 @@
-//! IBM PC ROM Font Data
+//! Fonts of the PC's video adapters
 //!
 //! This module provides complete IBM PC-compatible font data for use across
-//! all video adapters (CGA, EGA, VGA). The fonts are based on the original
-//! IBM PC ROM fonts and provide complete coverage of the ASCII table (0x00-0xFF).
+//! all video adapters (CGA, EGA, VGA). The fonts have
+//! all 256 characters of code page 437.
 //!
 //! # Font Formats
 //!
@@ -23,8 +23,9 @@
 //!
 //! # Source
 //!
-//! Font data is based on the IBM PC BIOS ROM fonts, which are in the public
-//! domain due to clean-room implementation and historical software preservation.
+//! The fonts of the VGA BIOS that QEMU and Bochs use (`vgafonts.h` in
+//! <https://github.com/qemu/vgabios>). They come from `fntcol16.zip` by Joseph Gil,
+//! and "the individual fonts are public domain". The glyphs look like IBM's.
 
 /// Get the 8x8 font glyph for a character code (VGA graphics mode, PS/2)
 ///
@@ -274,5 +275,22 @@ mod tests {
         assert!(top_right.iter().any(|&b| b != 0x00));
         assert!(bottom_left.iter().any(|&b| b != 0x00));
         assert!(bottom_right.iter().any(|&b| b != 0x00));
+    }
+
+    /// Every character has a glyph of its own, also the accented ones. The
+    /// exceptions are the three blank ones: 00h, 20h and FFh.
+    #[test]
+    fn every_character_has_its_own_glyph() {
+        fn check<const N: usize>(font: &[[u8; N]; 256]) {
+            for (code, glyph) in font.iter().enumerate() {
+                let is_blank = matches!(code, 0x00 | 0x20 | 0xFF);
+                assert_eq!(glyph.iter().all(|&row| row == 0), is_blank, "{code:02X}");
+                let same = font.iter().filter(|&other| other == glyph).count();
+                assert_eq!(same, if is_blank { 3 } else { 1 }, "{code:02X}");
+            }
+        }
+        check(&FONT_8X8);
+        check(&FONT_8X14);
+        check(&FONT_8X16);
     }
 }

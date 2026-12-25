@@ -666,7 +666,7 @@ mod tests {
     }
 
     #[test]
-    fn smoke_test_sms() {
+    fn smoke_graphics() {
         // Load the test ROM
         let rom = include_bytes!("../../../../test_roms/sms/test.sms");
         let mut system = SmsSystem::new();
@@ -1526,7 +1526,7 @@ mod tests {
     ///
     /// ROM source: https://github.com/sverx/SMSTestSuite
     #[test]
-    fn smoke_test_sms_test_suite() {
+    fn sms_test_suite_draws() {
         let rom = include_bytes!("../../../../test_roms/sms/SMSTestSuite.sms");
         let mut system = SmsSystem::new();
         system.load_rom(rom.to_vec());

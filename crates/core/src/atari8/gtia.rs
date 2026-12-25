@@ -32,7 +32,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
-use crate::antic::{AN_BACKGROUND, AN_PLAYFIELD};
+use super::antic::{AN_BACKGROUND, AN_PLAYFIELD};
 
 /// Visible width in high resolution pixels (color clocks $2C-$D3)
 pub const FRAME_WIDTH: usize = 336;
@@ -137,6 +137,9 @@ pub struct Gtia {
     collisions: [[u8; 4]; 4],
     /// Trigger lines (true = pressed) and latches
     triggers: [bool; 4],
+    /// Console keys: bits 0-2 pull the CONSOL lines low
+    #[serde(default)]
+    console_keys: u8,
     trigger_latch: [bool; 4],
     pal: bool,
 
@@ -174,6 +177,7 @@ impl Gtia {
             sizem: 0,
             collisions: [[0; 4]; 4],
             triggers: [false; 4],
+            console_keys: 0,
             trigger_latch: [false; 4],
             pal: false,
             delayed: VecDeque::new(),
@@ -188,6 +192,7 @@ impl Gtia {
     pub fn reset(&mut self) {
         *self = Self {
             triggers: self.triggers,
+            console_keys: self.console_keys,
             pal: self.pal,
             ..Self::new()
         };
@@ -209,6 +214,16 @@ impl Gtia {
         for (latch, pressed) in self.trigger_latch.iter_mut().zip(self.triggers) {
             *latch = pressed || (*latch && self.gractl & GRACTL_LATCH_TRIGGERS != 0);
         }
+    }
+
+    /// Hold the console keys: bit 0 Start, 1 Select, 2 Option.
+    pub fn set_console_keys(&mut self, keys: u8) {
+        self.console_keys = keys & 0x07;
+    }
+
+    /// Use the PAL version of the chip.
+    pub fn set_pal(&mut self, pal: bool) {
+        self.pal = pal;
     }
 
     /// The four output lines written through CONSOL
@@ -238,7 +253,7 @@ impl Gtia {
             0x10..=0x13 => !self.trigger_latch[reg & 3] as u8,
             0x14 if self.pal => 0x01,
             // A line that is driven low reads as 0
-            0x1F => !self.consol & 0x0F,
+            0x1F => !(self.consol | self.console_keys) & 0x0F,
             _ => 0x0F,
         }
     }
@@ -529,6 +544,7 @@ impl Gtia {
 /// the color burst. The colors are decoded from that signal, with the step
 /// adjusted (as with the console's trimmer) so hue 15 is close to hue 1. TV
 /// sets show the burst phase itself, hue 1, as gold.
+// TODO: PAL colors, whose hues have other phases
 pub fn palette() -> Vec<u32> {
     const HUE_STEP: f32 = 25.7;
     const HUE_1_PHASE: f32 = 165.0;

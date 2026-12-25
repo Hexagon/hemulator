@@ -3214,6 +3214,13 @@ impl TabManager {
                         "https://github.com/Hexagon/hemulator/blob/main/LICENSE",
                     );
                 });
+                ui.horizontal(|ui| {
+                    ui.label("📄 Third-party licenses:");
+                    ui.hyperlink_to(
+                        "third-party.txt",
+                        "https://github.com/Hexagon/hemulator/blob/main/packaging/licenses/third-party.txt",
+                    );
+                });
             });
     }
 

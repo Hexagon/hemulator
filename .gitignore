@@ -49,6 +49,7 @@ debug_log*¨
 debug_run.txt
 *.txt
 !packaging/windows/installed.txt
+!packaging/licenses/third-party.txt
 
 # Backup files
 *.backup

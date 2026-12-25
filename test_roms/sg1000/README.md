@@ -41,7 +41,7 @@ The test ROM uses the standard SG-1000 format:
 ## Testing
 
 Smoke tests for this ROM are included in `crates/systems/sg1000/src/lib.rs`:
-- `smoke_test_sg1000()`: Tests the checkerboard ROM
+- `smoke_graphics()`: Tests the checkerboard ROM
 
 Run tests with:
 ```bash

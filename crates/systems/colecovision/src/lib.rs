@@ -15,6 +15,8 @@
 mod bus;
 mod debugger;
 mod psg;
+#[cfg(test)]
+mod smoke_tests;
 mod system;
 
 pub use system::ColecoVisionSystem;
@@ -481,7 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn smoke_test_colecovision_manual() {
+    fn graphics_mode_2_first_row() {
         use emu_core::cpu_z80::MemoryZ80;
 
         // Create a simple test by manually writing to VDP through the system
@@ -573,7 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn smoke_test_colecovision_with_rom_execution() {
+    fn smoke_graphics() {
         // This test uses the actual test BIOS and ROM to verify proper Z80 execution
         let mut system = ColecoVisionSystem::new();
 
@@ -628,12 +630,12 @@ mod tests {
     }
 
     #[test]
-    fn smoke_test_colecovision() {
+    fn graphics_mode_2_colors() {
         use emu_core::cpu_z80::MemoryZ80;
 
         // Note: This is a simplified smoke test that manually initializes the VDP
         // for testing VDP functionality without requiring ROM execution.
-        // For ROM execution tests, see smoke_test_colecovision_with_rom_execution
+        // For ROM execution tests, see smoke_graphics
 
         let mut system = ColecoVisionSystem::new();
 

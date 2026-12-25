@@ -271,6 +271,11 @@ fn bios_files(system: SystemType) -> Option<BiosFiles> {
             ],
             0x800..=0x800,
         ),
+        // The built-in one runs nearly everything, but not all
+        SystemType::Atari800 => (
+            &["atarixl.rom", "atariosb.rom", "atariosa.rom"],
+            0x2800..=0x4000,
+        ),
         // Only if chosen: it does nothing for the games, and does not start
         // homebrew without a signature
         SystemType::Atari7800 => (&[], 0x1000..=0x4000),
@@ -359,6 +364,7 @@ mod tests {
             (SystemType::GBA, 59.7275),
             (SystemType::Atari2600, 59.9227),
             (SystemType::Atari5200, 59.9227),
+            (SystemType::Atari800, 59.9227),
             (SystemType::Atari7800, 59.9584),
             (SystemType::PC, 60.0),
             (SystemType::SNES, 60.0988),
@@ -466,6 +472,10 @@ mod tests {
                 "a.a26"
             }
             SystemType::Atari5200 => "a.a52",
+            SystemType::Atari800 => {
+                data[..6].copy_from_slice(&[0xFF, 0xFF, 0x00, 0x20, 0x00, 0x20]);
+                "a.xex"
+            }
             SystemType::Atari7800 => "a.a78",
             SystemType::PC => {
                 data.resize(1_474_560, 0);
@@ -581,6 +591,15 @@ mod tests {
         fs::write(&path, emu_msx::create_disk(1)).unwrap();
         let loaded = open(request(&path)).unwrap();
         assert!(file_of(&loaded, "DiskA").is_some());
+        let path = dir.join("a.atr");
+        fs::write(&path, emu_atari800::Atari800System::blank_disk()).unwrap();
+        let loaded = open(request(&path)).unwrap();
+        assert!(file_of(&loaded, "Disk1").is_some());
+        let path = dir.join("b.cas");
+        let tape = include_bytes!("../../../../test_roms/atari800/test.cas");
+        fs::write(&path, tape).unwrap();
+        let loaded = open(request(&path)).unwrap();
+        assert!(file_of(&loaded, "Cassette").is_some());
         fs::remove_dir_all(dir).unwrap();
     }
 

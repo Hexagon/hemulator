@@ -11,7 +11,7 @@ has_children: true
 
 Each system has its own page, with the files you can open, settings and known limitations. If a game does not run as it should, please [report it](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml).
 
-*Status last reviewed: December 24, 2026.*
+*Status last reviewed: December 25, 2026.*
 
 ✅ **Fully Working**: most games run correctly. ✅ **Functional**: playable, with known gaps. 🚧 **In Development**: runs some software.
 
@@ -57,6 +57,7 @@ Each system has its own page, with the files you can open, settings and known li
 
 | System | Status | Needs BIOS | Main gaps |
 |--------|--------|------|-----------|
+| <a id="atari-800"></a>**[Atari 400/800, XL and XE](systems/atari-800.md)** | 🚧 In Development | Optional | Not yet checked with games; protected disks, turbo tapes |
 | <a id="c64-commodore-64"></a>**[Commodore 64](systems/c64.md)** | ✅ Functional | **Yes** (ROMs) | Second drive, printer, some cartridge types |
 | <a id="msx-and-msx2"></a>**[MSX and MSX2](systems/msx.md)** | ✅ Functional | Only for BASIC on the MSX2 | Printer |
 | <a id="pc-dos-ibm-pc-xt"></a><a id="pcdos-ibm-pcxt"></a>**[PC (DOS and Windows)](systems/pc.md)** | ✅ Functional | Optional | Networking, MIDI instruments |

@@ -1,0 +1,60 @@
+//! Sound and controls of the whole console. The picture is `smoke_graphics` in `lib.rs`.
+
+use crate::bus::buttons;
+use crate::ColecoVisionSystem;
+use emu_core::cpu_z80::MemoryZ80;
+use emu_core::sound_check::assert_tone;
+use emu_core::System;
+
+/// Plays 440 Hz and keeps the port of controller 1 at $6000
+#[rustfmt::skip]
+const PROGRAM: [u8; 22] = [
+    0xF3,             // DI
+    0x3E, 0x8E, 0xD3, 0xFF, // period $0FE for channel 0
+    0x3E, 0x0F, 0xD3, 0xFF,
+    0x3E, 0x90, 0xD3, 0xFF, // full volume
+    0xD3, 0xC0,       // read the joystick, not the keypad
+    // loop:
+    0xDB, 0xFC,       // IN A,($FC)
+    0x32, 0x00, 0x60, // LD ($6000),A
+    0x18, 0xF9,       // JR loop
+];
+
+fn system() -> ColecoVisionSystem {
+    let mut bios = vec![0; 0x2000];
+    bios[..3].copy_from_slice(&[0xC3, 0x00, 0x80]); // JP $8000
+    let mut cartridge = vec![0; 0x8000];
+    cartridge[..PROGRAM.len()].copy_from_slice(&PROGRAM);
+    let mut system = ColecoVisionSystem::new();
+    system.load_bios(bios);
+    system.load_cartridge(cartridge);
+    system
+}
+
+#[test]
+fn smoke_sound() {
+    let mut system = system();
+    let mut samples = Vec::new();
+    for _ in 0..30 {
+        system.step_frame().unwrap();
+        samples.extend(system.get_audio_samples(735));
+    }
+    // 3579545 / 32 / $FE, after the start
+    assert_tone(&samples[10 * 735..], 1, 44_100, 440.4);
+}
+
+#[test]
+fn smoke_controls() {
+    let mut system = system();
+    // Lines of the port, 0 = pressed: up, right, down, left, and the left fire button
+    for (pressed, line) in [
+        (0, 0),
+        (buttons::UP, 1 << 0),
+        (buttons::RIGHT, 1 << 1),
+        (buttons::DOWN | buttons::FIRE_LEFT, 1 << 2 | 1 << 6),
+    ] {
+        system.set_controller(1, pressed);
+        system.step_frame().unwrap();
+        assert_eq!(!system.cpu.memory.read(0x6000) & 0x4F, line);
+    }
+}

@@ -34,6 +34,8 @@ mod debugger;
 mod ppu;
 pub mod ppu_renderer;
 mod save_state;
+#[cfg(test)]
+mod smoke_tests;
 
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
@@ -745,7 +747,7 @@ mod tests {
     }
 
     #[test]
-    fn test_snes_smoke_test_rom() {
+    fn smoke_graphics() {
         // Load the test ROM
         let test_rom = include_bytes!("../../../../test_roms/snes/test.sfc");
 

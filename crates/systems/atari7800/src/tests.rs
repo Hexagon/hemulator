@@ -119,7 +119,7 @@ fn debugger_does_not_disturb_the_machine() {
 
 /// See `test_roms/atari7800/test.s` for the picture.
 #[test]
-fn smoke_test_rom() {
+fn smoke_graphics() {
     let mut sys = boot_test_rom();
     let frame = run(&mut sys, 10);
     let palette = maria::palette(Standard::Ntsc);
@@ -141,16 +141,30 @@ fn smoke_test_rom() {
     // Characters in the second zone
     let text = |x: usize| (0..8).any(|y| at(&frame, x, TOP + 16 + y) == palette[0x0F]);
     assert!((64..80).any(text));
+}
 
-    // The joystick moves the box, and the TIA plays
+/// The joystick moves the box.
+#[test]
+fn smoke_controls() {
+    let mut sys = boot_test_rom();
+    let border = maria::palette(Standard::Ntsc)[0x46];
+    // The left edge of the box, see above
+    let edge = |frame: &Frame| frame.pixels[(24 + 5 * 16) * DISPLAY_WIDTH + 2 * 72];
+    assert_eq!(edge(&run(&mut sys, 10)), border);
     let right = Controller {
         right: true,
         ..Default::default()
     };
     sys.set_controller(0, right);
+    assert_ne!(edge(&run(&mut sys, 9)), border);
+}
+
+#[test]
+fn smoke_sound() {
+    let mut sys = boot_test_rom();
+    run(&mut sys, 10);
     sys.get_audio_samples(10_000);
-    let frame = run(&mut sys, 9);
-    assert_ne!(at(&frame, 2 * 72, TOP + 5 * 16), palette[0x46]);
+    run(&mut sys, 9);
     let samples = sys.get_audio_samples(735);
     let (min, max) = (samples.iter().min().unwrap(), samples.iter().max().unwrap());
     assert!(max - min > 1000, "{min}..{max}");

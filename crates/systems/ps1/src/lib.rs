@@ -36,6 +36,8 @@ pub mod mdec;
 pub mod memcard;
 pub mod pad;
 pub mod sio;
+#[cfg(test)]
+mod smoke_tests;
 pub mod spu;
 mod timers;
 pub mod xa;
@@ -935,7 +937,7 @@ mod tests {
     }
 
     #[test]
-    fn test_ps1_smoke_test_exe() {
+    fn smoke_graphics() {
         // test_roms/ps1/test.exe: CPU checks, then a blue screen with a green
         // centre box (red on failure) and "PASS" on the debug TTY.
         let exe = include_bytes!("../../../../test_roms/ps1/test.exe");

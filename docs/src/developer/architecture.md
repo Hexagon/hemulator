@@ -39,7 +39,7 @@ The systems do not depend on each other or on the frontend, so each can be built
 | `emu_gb`, `hemu_gba`, `emu_nds` | Game Boy and Game Boy Color, Game Boy Advance, Nintendo DS |
 | `emu_gameandwatch` | Game & Watch |
 | `emu_sg1000`, `emu_sms`, `emu_megadrive`, `emu_saturn` | SG-1000 and SC-3000, Master System and Game Gear, Mega Drive, Saturn |
-| `emu_atari2600`, `emu_atari5200`, `emu_atari7800` | Atari 2600, 5200, 7800 |
+| `emu_atari2600`, `emu_atari5200`, `emu_atari7800`, `emu_atari800` | Atari 2600, 5200, 7800, 400/800 with XL and XE |
 | `emu_colecovision`, `emu_c64`, `emu_ps1` | ColecoVision, Commodore 64, PlayStation |
 | `emu_pc`, `emu_chip8` | PC, CHIP-8 |
 
@@ -51,7 +51,7 @@ What each one can do is described in [Supported Systems](../user/systems.md).
 
 | Module in `emu_core` | CPU | Used by |
 |----------------------|-----|---------|
-| `cpu_6502` | [6502](../references/6502.md), with the variants 2A03, 6507, 6510 and 6502C | NES, Atari 2600, 5200, 7800, C64 |
+| `cpu_6502` | [6502](../references/6502.md), with the variants 2A03, 6507, 6510 and 6502C | NES, Atari 2600, 5200, 7800, 400/800, C64 |
 | `cpu_65c816` | [65C816](../references/65c816.md) | SNES |
 | `cpu_spc700` | [SPC700](../references/spc700.md) | SNES sound |
 | `cpu_lr35902` | [LR35902](../references/lr35902.md) | Game Boy, Game Boy Color |

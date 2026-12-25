@@ -10,6 +10,8 @@
 //! - access registers with [`Pokey::read`] and [`Pokey::write`] (the low four
 //!   address bits);
 //! - feed the inputs with [`Pokey::set_pot`] and [`Pokey::set_keys`];
+//! - connect the serial port with [`Pokey::set_serial_input`] and
+//!   [`Pokey::take_serial_output`];
 //! - sample the interrupt line with [`Pokey::irq_line`] and take audio with
 //!   [`Pokey::take_samples`].
 //!
@@ -51,6 +53,7 @@ mod irq {
     pub const TIMER4: u8 = 0x04;
     pub const SEROUT_DONE: u8 = 0x08;
     pub const SEROUT_READY: u8 = 0x10;
+    pub const SERIN_READY: u8 = 0x20;
     pub const KEYBOARD: u8 = 0x40;
     pub const BREAK: u8 = 0x80;
 }
@@ -63,6 +66,9 @@ pub const POT_MAX: u8 = 228;
 /// 78 cycles before their next pulse, which takes two more to reach the timers.
 const FIRST_TICK_64KHZ: u8 = 21;
 const FIRST_TICK_15KHZ: u8 = 80;
+
+/// Cycles from the output clock until the shift register moves
+const SEROUT_DELAY: u8 = 2;
 
 /// Upper limit of buffered audio (about a quarter of a second).
 const MAX_SAMPLES: usize = 11025;
@@ -91,6 +97,19 @@ pub struct KeyMatrix {
     pub control: bool,
     pub shift: bool,
     pub brk: bool,
+}
+
+/// A byte sent through the serial output
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SerialByte {
+    pub data: u8,
+    /// Machine cycles for its ten bits, which tell the baud rate
+    pub cycles: u32,
+}
+
+/// Level of a serial line without a signal
+fn idle() -> bool {
+    true
 }
 
 /// POKEY chip
@@ -146,6 +165,38 @@ pub struct Pokey {
     serout_shift: u16,
     serout_bits: u8,
     serout_clock: bool,
+    /// Cycles until the output shift register moves, 0 = idle
+    #[serde(default)]
+    serout_delay: u8,
+    /// Byte in the output shift register, and cycles since its start bit
+    #[serde(default)]
+    serout_data: u8,
+    #[serde(default)]
+    serout_cycles: u32,
+    #[serde(default)]
+    sent: Option<SerialByte>,
+
+    /// Level of the serial input line
+    #[serde(default = "idle")]
+    serin_level: bool,
+    #[serde(default)]
+    serin: u8,
+    #[serde(default)]
+    serin_shift: u16,
+    /// Bits until the byte in the shift register is complete, 0 = idle
+    #[serde(default)]
+    serin_bits: u8,
+    /// Asynchronous receive has seen a start bit, so its timers run
+    #[serde(default)]
+    serin_running: bool,
+    #[serde(default)]
+    serin_clock: bool,
+
+    /// Level of the console speaker, and cycles in this sample that it was on
+    #[serde(default)]
+    speaker: bool,
+    #[serde(default)]
+    speaker_cycles: u32,
 
     /// Sum of the channel levels, updated when an input changes
     level: u8,
@@ -207,6 +258,18 @@ impl Pokey {
             serout_shift: 0x3FF,
             serout_bits: 0,
             serout_clock: false,
+            serout_delay: 0,
+            serout_data: 0,
+            serout_cycles: 0,
+            sent: None,
+            serin_level: true,
+            serin: 0,
+            serin_shift: 0,
+            serin_bits: 0,
+            serin_running: false,
+            serin_clock: false,
+            speaker: false,
+            speaker_cycles: 0,
             level: 0,
             sample_sum: 0,
             sample_cycles: 0,
@@ -223,6 +286,7 @@ impl Pokey {
         let fresh = Self {
             pot_position: self.pot_position,
             matrix: self.matrix,
+            serin_level: self.serin_level,
             sample_step: self.sample_step,
             samples: std::mem::take(&mut self.samples),
             last_sample: self.last_sample,
@@ -240,6 +304,24 @@ impl Pokey {
     /// Set the keys that are down.
     pub fn set_keys(&mut self, matrix: KeyMatrix) {
         self.matrix = matrix;
+    }
+
+    /// Set the level of the serial input line: high is a 1 bit, or no signal.
+    #[inline]
+    pub fn set_serial_input(&mut self, level: bool) {
+        self.serin_level = level;
+    }
+
+    /// Take the last byte that has left the serial output completely.
+    #[inline]
+    pub fn take_serial_output(&mut self) -> Option<SerialByte> {
+        self.sent.take()
+    }
+
+    /// Set the level of a speaker that a program drives directly. It is not
+    /// part of the chip, but it is mixed with its sound.
+    pub fn set_speaker(&mut self, level: bool) {
+        self.speaker = level;
     }
 
     /// Level of the interrupt output (true = interrupt requested).
@@ -269,12 +351,13 @@ impl Pokey {
             0x0E => self.irq_status(),
             0x0F => {
                 let held = matches!(self.key_state, KeyState::Down | KeyState::DebounceUp);
-                // Bit 4: serial input line (idle high), bit 1: input not busy
-                0x13 | self.skstat_errors
+                0x01 | self.skstat_errors
+                    | (self.serin_level as u8) << 4
+                    | if self.serin_bits > 0 { 0 } else { 0x02 }
                     | if held { 0 } else { 0x04 }
                     | if self.shift_latch { 0 } else { 0x08 }
             }
-            // SERIN ($0D): nothing is ever received
+            0x0D => self.serin,
             _ => 0xFF,
         }
     }
@@ -339,6 +422,11 @@ impl Pokey {
             self.clock15 = FIRST_TICK_15KHZ;
             self.serout = None;
             self.serout_bits = 0;
+            self.serout_delay = 0;
+            self.serin_bits = 0;
+        }
+        if val & 0x10 == 0 || self.init_mode() {
+            self.serin_running = false;
         }
         if val & 0x70 == 0 {
             self.serout_clock = false;
@@ -375,7 +463,20 @@ impl Pokey {
         self.noise5 = self.noise5 << 1 | self.poly5 >> 4;
         self.noise17 = self.noise17 << 1 | (!self.poly17 >> 8 & 1) as u8;
 
+        // Asynchronous receive starts its timers with the start bit
+        if !self.serin_level && !self.serin_running && self.skctl & 0x10 != 0 && !self.init_mode() {
+            self.serin_running = true;
+            self.serin_clock = false;
+            self.serin_bits = 0;
+        }
+        if self.serout_delay > 0 {
+            self.serout_delay -= 1;
+            if self.serout_delay == 0 {
+                self.shift_serial_output();
+            }
+        }
         self.tick_timers(tick64, tick15);
+        self.serout_cycles += 1;
 
         if self.allpot != 0 {
             let fast = self.skctl & 0x04 != 0;
@@ -389,6 +490,7 @@ impl Pokey {
         }
 
         self.sample_sum += self.level as u32;
+        self.speaker_cycles += self.speaker as u32;
         self.sample_cycles += 1;
         self.sample_phase += self.sample_step;
         if self.sample_phase >= 1.0 {
@@ -456,7 +558,7 @@ impl Pokey {
             if link34 { reload & 4 != 0 } else { slow },
         ];
         // Asynchronous receive holds timers 3 and 4 while waiting for a start bit
-        let async_hold = self.skctl & 0x10 != 0;
+        let async_hold = self.skctl & 0x10 != 0 && !self.serin_running;
         if self.stimer == 0 {
             for (i, t) in self.timers.iter_mut().enumerate() {
                 if !enable[i] || (async_hold && i >= 2) {
@@ -494,6 +596,9 @@ impl Pokey {
             self.resync -= 1;
             if self.resync == 0 {
                 reload |= 0x03;
+                // They do not fire if they have just run out
+                self.timers[0].delay = 0;
+                self.timers[1].delay = 0;
             }
         }
         if reload != 0 {
@@ -556,8 +661,48 @@ impl Pokey {
         if serial_timer.is_some_and(|t| fired & 1 << t != 0) {
             self.serout_clock = !self.serout_clock;
             if self.serout_clock {
-                self.shift_serial_output();
+                self.serout_delay = SEROUT_DELAY;
             }
+        }
+        // Serial input clock: timer 4 the same way. Its first pulse after the
+        // start of asynchronous receive is in the middle of the start bit.
+        let input_clocked = self.skctl & 0x30 != 0;
+        if input_clocked && fired & 0x08 != 0 && !self.init_mode() {
+            self.serin_clock = !self.serin_clock;
+            if self.serin_clock {
+                self.shift_serial_input();
+            }
+        }
+    }
+
+    /// Take one bit from the serial input.
+    fn shift_serial_input(&mut self) {
+        if self.serin_bits == 0 {
+            if self.serin_level {
+                self.serin_running = false;
+                return;
+            }
+            // Eight data bits and the stop bit follow
+            self.serin_bits = 9;
+            return;
+        }
+        self.serin_shift = self.serin_shift >> 1 | (self.serin_level as u16) << 8;
+        self.serin_bits -= 1;
+        if self.serin_bits > 0 {
+            return;
+        }
+        self.serin_running = false;
+        self.serin = self.serin_shift as u8;
+        if !self.serin_level {
+            // Framing error: no stop bit
+            self.skstat_errors &= !0x80;
+        }
+        if self.irqen & irq::SERIN_READY != 0 {
+            if self.irqst & irq::SERIN_READY == 0 {
+                // Overrun: the previous byte was not acknowledged
+                self.skstat_errors &= !0x20;
+            }
+            self.irqst &= !irq::SERIN_READY;
         }
     }
 
@@ -567,6 +712,11 @@ impl Pokey {
             self.serout_bits -= 1;
             if self.serout_bits > 0 {
                 self.serout_shift = self.serout_shift >> 1 | 0x200;
+            } else {
+                self.sent = Some(SerialByte {
+                    data: self.serout_data,
+                    cycles: self.serout_cycles,
+                });
             }
         }
         if self.serout_bits == 0 {
@@ -574,6 +724,8 @@ impl Pokey {
                 // Start bit, eight data bits (LSB first), stop bit
                 self.serout_shift = 0x200 | (byte as u16) << 1;
                 self.serout_bits = 10;
+                self.serout_data = byte;
+                self.serout_cycles = 0;
                 self.irqst &= !(irq::SEROUT_READY & self.irqen);
             }
         }
@@ -653,12 +805,14 @@ impl Pokey {
 
     fn finish_sample(&mut self) {
         let level = self.sample_sum as f32 / self.sample_cycles as f32;
+        let speaker = self.speaker_cycles as f32 / self.sample_cycles as f32;
         self.sample_sum = 0;
+        self.speaker_cycles = 0;
         self.sample_cycles = 0;
         // The mixed output saturates: it is close to linear within one
         // channel's range, and two channels at full volume are only about
         // 1.5 times as loud as one.
-        let mixed = 1.0 - (-level / 21.64).exp();
+        let mixed = 1.0 - (-level / 21.64).exp() + 0.3 * speaker;
         // The output is unipolar; remove the DC offset like the coupling
         // capacitor in the real audio path.
         self.dc += (mixed - self.dc) * 0.002;

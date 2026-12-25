@@ -1,7 +1,7 @@
 ---
 title: "Home"
 seo_title: "Hemulator: Free Multi-System Emulator for Windows and Linux"
-description: "Free, open source emulator for 20 systems in one program: NES, SNES, Game Boy, GBA, Atari 5200, SC-3000, a PC that runs Windows 95, and more."
+description: "Free, open source emulator for 22 systems in one program: NES, SNES, Game Boy, GBA, Atari 5200, SC-3000, a PC that runs Windows 95, and more."
 nav_order: 1
 ---
 
@@ -9,13 +9,15 @@ nav_order: 1
 <img src="/img/icon.png" alt="" width="120" height="120">
 </p>
 
-# Hemulator: One Emulator for 20 Systems
+# Hemulator: One Emulator for 21 Systems
 
 Hemulator is a free, open source emulator for Windows and Linux. One program covers Nintendo, Sega and Atari consoles, home computers, and a PC that runs DOS, Windows 3.1 and Windows 95. Nearly all of them are playable; the [system list](user/systems.md) says what works and what is missing.
 
 **[📦 Download for Windows](https://github.com/Hexagon/hemulator/releases/latest/download/hemu-windows-x86_64.msi)** | **[Linux and other downloads](download.md)** | **[🎮 Getting Started](user/getting-started.md)** | **[📋 Supported Systems](user/systems.md)**
 
 ![The Windows 95 desktop running in Hemulator](/img/windows-95-desktop.png)
+
+*Microsoft Windows 95 screenshot used with permission from Microsoft.*
 
 ## What Runs Today
 
@@ -101,6 +103,18 @@ We are grateful to all these communities and resources that make emulation devel
 
 Hemulator is open source software. See the [LICENSE](https://github.com/Hexagon/hemulator/blob/main/LICENSE) file for details.
 
+It has some free software by others built in, under their own licenses. `THIRD-PARTY-LICENSES.txt` in each download has the full texts, also for the Rust libraries. The main ones:
+
+- [Altirra](https://www.virtualdub.org/altirra.html) replacement ROMs for the [Atari 5200](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari5200/assets/README.md) and [Atari 800](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari800/assets/README.md), by Avery Lee
+- [C-BIOS](https://cbios.github.io/) and [zerobas](https://github.com/andete/zerobas) for the [MSX](https://github.com/Hexagon/hemulator/blob/main/crates/systems/msx/assets/README.md)
+- Code from [parallel-rdp](https://github.com/Themaister/parallel-rdp) (MIT) and [ares](https://github.com/ares-emulator/ares) (ISC) for the [N64](https://github.com/Hexagon/hemulator/blob/main/crates/systems/n64/README.md)
+- The list of Game & Watch games from [MAME](https://github.com/mamedev/mame) (BSD 3-Clause)
+- Program data from the [CHIP-8 database](https://github.com/chip-8/chip-8-database) (MIT)
+
 ## Educational Purpose
 
-This emulator is for educational purposes. Users must provide their own legally obtained ROM files. The project does not include or distribute any copyrighted game data.
+This emulator is for educational purposes. Users must provide their own legally obtained ROM files. The project does not include or distribute any commercial games.
+
+## Trademarks
+
+Hemulator is an independent project. It is not affiliated with, sponsored by or endorsed by Nintendo, Sega, Sony, Atari, Commodore, Microsoft or any other company named on this site. Product names and trademarks belong to their owners and are used only to say what Hemulator is compatible with. Screenshots show software that belongs to its respective owners.

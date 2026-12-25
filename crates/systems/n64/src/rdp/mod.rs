@@ -21,7 +21,7 @@
 //!   `Renderer::load_tile*` -> [`texture`]
 //! - `blender_lut.dat` is parallel-rdp's `blender_lut` table (`luts.hpp`).
 //!
-//! parallel-rdp's copyright and MIT licence notice: `LICENSE-parallel-rdp.txt`.
+//! parallel-rdp's copyright and MIT licence notice: `packaging/licenses/third-party.txt`.
 //!
 //! The DPC command interface (registers, XBUS) lives in [`super::dpc`].
 

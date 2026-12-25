@@ -368,20 +368,39 @@ mod tests {
     }
 
     #[test]
-    fn runs_a_program_with_picture_and_sound() {
+    fn smoke_sound() {
         let mut system = system();
-        system.set_buttons(buttons::A);
-        let mut frame = system.step_frame().unwrap();
+        system.step_frame().unwrap();
         let sound = system.generate_audio_samples(734);
-        assert_eq!((frame.width, frame.height), system.resolution());
         assert!(sound.iter().any(|s| *s > 1000) && sound.iter().any(|s| *s < -1000));
+    }
+
+    #[test]
+    fn smoke_controls() {
+        // The program reads the buttons once, at its start.
+        let row = |pressed| {
+            let mut system = system();
+            system.set_buttons(pressed);
+            for _ in 0..4 {
+                system.step_frame().unwrap();
+            }
+            system.cpu().ram()[0x10]
+        };
+        assert_eq!(row(0), 0);
+        assert_eq!(row(buttons::A), 0b1000, "jump is on S1, K4");
+    }
+
+    #[test]
+    fn smoke_graphics() {
+        let mut system = system();
+        let mut frame = system.step_frame().unwrap();
+        assert_eq!((frame.width, frame.height), system.resolution());
         for _ in 0..3 {
             frame = system.step_frame().unwrap();
         }
         assert_eq!(frame.pixels[0], 0xFF00_0000, "segment on");
         assert_eq!(frame.pixels[frame.width as usize - 1], 0xFFFF_FFFF);
         assert_eq!(*frame.pixels.last().unwrap(), 0xFFFF_FFFF);
-        assert_eq!(system.cpu().ram()[0x10], 0b1000, "jump is on S1, K4");
     }
 
     #[test]
