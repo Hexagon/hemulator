@@ -17,6 +17,8 @@ Hemulator is a free, open source emulator for Windows and Linux. One program cov
 
 ![The Windows 95 desktop running in Hemulator](/img/windows-95-desktop.png)
 
+*Microsoft Windows 95 screenshot used with permission from Microsoft.*
+
 ## What Runs Today
 
 | Status | Systems |
@@ -101,6 +103,17 @@ We are grateful to all these communities and resources that make emulation devel
 
 Hemulator is open source software. See the [LICENSE](https://github.com/Hexagon/hemulator/blob/main/LICENSE) file for details.
 
+It has some free software by others built in, under their own licenses:
+
+- [Altirra](https://www.virtualdub.org/altirra.html) replacement ROMs for the [Atari 5200](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari5200/assets/README.md) and [Atari 800](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari800/assets/README.md), by Avery Lee
+- [C-BIOS](https://cbios.github.io/) and [zerobas](https://github.com/andete/zerobas) for the [MSX](https://github.com/Hexagon/hemulator/blob/main/crates/systems/msx/assets/README.md)
+- Code from [parallel-rdp](https://github.com/Themaister/parallel-rdp) (MIT) and [ares](https://github.com/ares-emulator/ares) (ISC) for the [N64](https://github.com/Hexagon/hemulator/blob/main/crates/systems/n64/README.md)
+- Program data from the [CHIP-8 database](https://github.com/chip-8/chip-8-database) (MIT)
+
 ## Educational Purpose
 
-This emulator is for educational purposes. Users must provide their own legally obtained ROM files. The project does not include or distribute any copyrighted game data.
+This emulator is for educational purposes. Users must provide their own legally obtained ROM files. The project does not include or distribute any commercial games.
+
+## Trademarks
+
+Hemulator is an independent project. It is not affiliated with, sponsored by or endorsed by Nintendo, Sega, Sony, Atari, Commodore, Microsoft or any other company named on this site. Product names and trademarks belong to their owners and are used only to say what Hemulator is compatible with. Screenshots show software that belongs to its respective owners.

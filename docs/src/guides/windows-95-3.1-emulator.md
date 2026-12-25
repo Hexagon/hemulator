@@ -13,6 +13,8 @@ Hemulator has a PC emulator with its own BIOS and VGA BIOS built in. There are n
 
 ![The Windows 95 desktop running in Hemulator](/img/windows-95-desktop.png)
 
+*Microsoft Windows 95 screenshot used with permission from Microsoft.*
+
 ## What to Expect
 
 **Works**: Windows 95 OSR2 Setup and the desktop, Windows 3.1 in standard and 386 enhanced mode with the MS-DOS Prompt, MS-DOS 6.22, FreeDOS, a serial mouse, 16-color VGA, Super VGA, Sound Blaster 16, a gamepad as joystick, DirectX games that draw with the processor, and national keyboard layouts.
@@ -83,6 +85,8 @@ Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. W
 3. **Start Windows** with `WIN`. `WIN /3` forces 386 enhanced mode and `WIN /S` standard mode.
 
 ![Windows 3.1 in 386 enhanced mode in Hemulator](/img/windows-31-enhanced-mode.png)
+
+*Microsoft Windows 3.1 screenshot used with permission from Microsoft.*
 
 ## Tips
 
