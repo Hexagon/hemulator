@@ -1,10 +1,14 @@
+<p align="center">
+  <img src="assets/banner.jpg" alt="Hemulator: one emulator for 22 systems, written in Rust" width="100%">
+</p>
+
 # Hemulator — Multi-System Console Emulator
 
-A cross-platform, multi-system console emulator written in Rust. **NES emulation is fully working** with ~90% game coverage. **GBA emulation is functional** with most games working. **PC emulation is functional**: MS-DOS, Windows 3.1 and Windows 95 run. 21 systems are supported in various stages of development — see [System Status](#system-status) below.
+A cross-platform, multi-system console emulator written in Rust. **NES emulation is fully working** with ~90% game coverage. **GBA emulation is functional** with most games working. **PC emulation is functional**: MS-DOS, Windows 3.1 and Windows 95 run. 22 systems are supported in various stages of development — see [System Status](#system-status) below.
 
 ## Features
 
-- 🎮 **Multiple Systems**: 20 emulated platforms — see [System Status](#system-status) for details
+- 🎮 **Multiple Systems**: 22 emulated systems — see [System Status](#system-status) for details
 - 💾 **Save States**: 5 slots per game with menu-based save/load (Ctrl+1-5 / Ctrl+Shift+1-5)
 - 🕹️ **Gamepads**: Xbox, PlayStation, Switch and other SDL GameController pads for up to 4 players, analog sticks included; remap keys and buttons per system in View → Input Configuration
 - ⚙️ **Persistent Settings**: Customizable controls, window scaling, and project files

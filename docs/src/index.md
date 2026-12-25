@@ -1,7 +1,7 @@
 ---
 title: "Home"
 seo_title: "Hemulator: Free Multi-System Emulator for Windows and Linux"
-description: "Free, open source emulator for 21 systems in one program: NES, SNES, Game Boy, GBA, Atari 5200, SC-3000, a PC that runs Windows 95, and more."
+description: "Free, open source emulator for 22 systems in one program: NES, SNES, Game Boy, GBA, Atari 5200, SC-3000, a PC that runs Windows 95, and more."
 nav_order: 1
 ---
 
