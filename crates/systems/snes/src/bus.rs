@@ -25,6 +25,9 @@ struct DmaChannel {
     hdma_table: u16,
     /// $43xA - HDMA line counter (HDMA only)
     hdma_line: u8,
+    /// $43xB, also seen at $43xF - keeps its value but does nothing
+    #[serde(default)]
+    unused: u8,
 }
 
 /// HDMA channel state (runtime state, not registers)
@@ -68,6 +71,7 @@ impl Default for DmaChannel {
             hdma_bank: 0xFF,
             hdma_table: 0xFFFF,
             hdma_line: 0xFF,
+            unused: 0xFF,
         }
     }
 }
@@ -1196,6 +1200,22 @@ impl Default for SnesBus {
 impl Memory65c816 for SnesBus {
     fn read(&self, addr: u32) -> u8 {
         self.accumulate_access_cycles(addr);
+        let value = self.read_mapped(addr);
+        self.open_bus.set(value);
+        value
+    }
+
+    fn write(&mut self, addr: u32, val: u8) {
+        self.accumulate_access_cycles(addr);
+        self.open_bus.set(val);
+        self.write_mapped(addr, val);
+    }
+}
+
+/// What answers at each address
+impl SnesBus {
+    /// Bits that nothing drives come from `open_bus`, the last value on the bus
+    fn read_mapped(&self, addr: u32) -> u8 {
         let bank = (addr >> 16) as u8;
         let offset = (addr & 0xFFFF) as u16;
 
@@ -1211,27 +1231,14 @@ impl Memory65c816 for SnesBus {
                         let cur = self.wram_port_addr.get();
                         let a = (cur as usize) & 0x1FFFF;
                         let v = self.wram[a];
-                        self.open_bus.set(v);
                         // Auto-increment (wrap at 128KB)
                         let next = (cur + 1) & 0x1FFFF;
                         self.wram_port_addr.set(next);
                         v
                     }
-                    0x2181 => {
-                        let v = (self.wram_port_addr.get() & 0xFF) as u8;
-                        self.open_bus.set(v);
-                        v
-                    }
-                    0x2182 => {
-                        let v = ((self.wram_port_addr.get() >> 8) & 0xFF) as u8;
-                        self.open_bus.set(v);
-                        v
-                    }
-                    0x2183 => {
-                        let v = ((self.wram_port_addr.get() >> 16) & 0x01) as u8;
-                        self.open_bus.set(v);
-                        v
-                    }
+                    0x2181 => (self.wram_port_addr.get() & 0xFF) as u8,
+                    0x2182 => ((self.wram_port_addr.get() >> 8) & 0xFF) as u8,
+                    0x2183 => ((self.wram_port_addr.get() >> 16) & 0x01) as u8,
 
                     // $2140-$2143 - APUIO0-3 - APU Communication Ports
                     // Main CPU reads what SPC700 has written (apu_out ports)
@@ -1264,100 +1271,56 @@ impl Memory65c816 for SnesBus {
                         // Bit 7: NMI enable
                         // Bits 5-4: H/V timer IRQ enable mode
                         // Bit 0: Auto-joypad read enable
-                        let v = (if self.ppu.nmi_enable { 0x80 } else { 0x00 })
+                        (if self.ppu.nmi_enable { 0x80 } else { 0x00 })
                             | ((self.hv_irq_mode & 0x03) << 4)
-                            | (if self.auto_joypad_enable { 0x01 } else { 0x00 });
-                        self.open_bus.set(v);
-                        v
+                            | (if self.auto_joypad_enable { 0x01 } else { 0x00 })
                     }
                     // $4201 - WRIO (readback)
-                    0x4201 => {
-                        let v = self.wrio;
-                        self.open_bus.set(v);
-                        v
-                    }
+                    0x4201 => self.wrio,
                     // $4202/$4203 - WRMPYA/WRMPYB (readback)
-                    0x4202 => {
-                        let v = self.wrmpya;
-                        self.open_bus.set(v);
-                        v
-                    }
-                    0x4203 => {
-                        let v = self.wrmpyb;
-                        self.open_bus.set(v);
-                        v
-                    }
+                    0x4202 => self.wrmpya,
+                    0x4203 => self.wrmpyb,
                     // $4204-$4206 - WRDIVL/WRDIVH/WRDIVB (readback)
-                    0x4204 => {
-                        let v = (self.wrdiv & 0xFF) as u8;
-                        self.open_bus.set(v);
-                        v
-                    }
-                    0x4205 => {
-                        let v = ((self.wrdiv >> 8) & 0xFF) as u8;
-                        self.open_bus.set(v);
-                        v
-                    }
-                    0x4206 => {
-                        let v = self.wrdivb;
-                        self.open_bus.set(v);
-                        v
-                    }
+                    0x4204 => (self.wrdiv & 0xFF) as u8,
+                    0x4205 => ((self.wrdiv >> 8) & 0xFF) as u8,
+                    0x4206 => self.wrdivb,
                     // $4207-$420A - HTIMEL/HTIMEH/VTIMEL/VTIMEH
-                    0x4207 => {
-                        let v = (self.htime & 0xFF) as u8;
-                        self.open_bus.set(v);
-                        v
-                    }
-                    0x4208 => {
-                        let v = ((self.htime >> 8) & 0xFF) as u8;
-                        self.open_bus.set(v);
-                        v
-                    }
-                    0x4209 => {
-                        let v = (self.vtime & 0xFF) as u8;
-                        self.open_bus.set(v);
-                        v
-                    }
-                    0x420A => {
-                        let v = ((self.vtime >> 8) & 0xFF) as u8;
-                        self.open_bus.set(v);
-                        v
-                    }
+                    0x4207 => (self.htime & 0xFF) as u8,
+                    0x4208 => ((self.htime >> 8) & 0xFF) as u8,
+                    0x4209 => (self.vtime & 0xFF) as u8,
+                    0x420A => ((self.vtime >> 8) & 0xFF) as u8,
                     // $420D - MEMSEL
-                    0x420D => {
-                        let v = self.memsel;
-                        self.open_bus.set(v);
-                        v
-                    }
+                    0x420D => self.memsel,
                     // $4210 - RDNMI - NMI Flag (read and clear)
                     0x4210 => {
                         // Bit 7: NMI flag (set at start of VBlank if NMI enabled)
+                        // Bits 4-6: open bus
                         // Bits 0-3: CPU version (return 2 for 65C816)
                         // Reading this register clears the NMI flag
                         let nmi_flag = if self.ppu.nmi_flag.get() { 0x80 } else { 0x00 };
                         self.ppu.clear_nmi_flag();
                         // Hot path optimization: Remove trace logging from RDNMI reads
                         // This register is read frequently during NMI handling
-                        nmi_flag | 0x02 // CPU version 2
+                        nmi_flag | (self.open_bus.get() & 0x70) | 0x02 // CPU version 2
                     }
                     // $4211 - TIMEUP - IRQ Flag (read and clear)
                     0x4211 => {
-                        // Bit 7: IRQ flag
+                        // Bit 7: IRQ flag, the others are open bus
                         // Reading this register clears the IRQ flag
                         let irq = if self.irq_flag.get() { 0x80 } else { 0x00 };
                         self.irq_flag.set(false); // Clear IRQ flag on read
                         log(LogCategory::Interrupts, LogLevel::Debug, || {
                             format!("SNES Bus: Read $4211 TIMEUP = ${:02X}", irq)
                         });
-                        irq
+                        irq | (self.open_bus.get() & 0x7F)
                     }
                     // $4212 - HVBJOY - H/V Blank and Joypad Status
                     0x4212 => {
                         // Bit 7: VBlank flag (set during VBlank period)
                         // Bit 6: HBlank flag
+                        // Bits 1-5: open bus
                         // Bit 0: Auto-joypad read in progress (0 = finished)
-                        let mut val = 0u8;
+                        let mut val = self.open_bus.get() & 0x3E;
                         if self.is_in_vblank() {
                             val |= 0x80;
                         }
@@ -1375,37 +1338,18 @@ impl Memory65c816 for SnesBus {
                         val
                     }
                     // $4213 - RDIO - Programmable I/O port (read)
-                    0x4213 => {
-                        let v = self.wrio;
-                        self.open_bus.set(v);
-                        v
-                    }
+                    0x4213 => self.wrio,
                     // $4214-$4215 - RDDIVL/RDDIVH - Division quotient (read)
-                    0x4214 => {
-                        let v = (self.div_quotient & 0xFF) as u8;
-                        self.open_bus.set(v);
-                        v
-                    }
-                    0x4215 => {
-                        let v = ((self.div_quotient >> 8) & 0xFF) as u8;
-                        self.open_bus.set(v);
-                        v
-                    }
+                    0x4214 => (self.div_quotient & 0xFF) as u8,
+                    0x4215 => ((self.div_quotient >> 8) & 0xFF) as u8,
                     // $4216-$4217 - RDMPYL/RDMPYH (product) / RDMPY (remainder) low/high
-                    0x4216 => {
-                        let v = (self.math_4216 & 0xFF) as u8;
-                        self.open_bus.set(v);
-                        v
-                    }
-                    0x4217 => {
-                        let v = ((self.math_4216 >> 8) & 0xFF) as u8;
-                        self.open_bus.set(v);
-                        v
-                    }
+                    0x4216 => (self.math_4216 & 0xFF) as u8,
+                    0x4217 => ((self.math_4216 >> 8) & 0xFF) as u8,
                     // $4016 - JOYSER0 - Controller 1 Serial Data
                     0x4016 => {
                         // Bit 0: Serial data for controller 1
-                        // Bits 1-7: Open bus (typically 0)
+                        // Bit 1: second data line, 0 without a multitap
+                        // Bits 2-7: open bus
                         // Button order: B, Y, Select, Start, Up, Down, Left, Right, A, X, L, R
                         // B is at bit 15 (MSB), read MSB first per hardware serial protocol
                         let v = if self.controller_strobe {
@@ -1420,13 +1364,14 @@ impl Memory65c816 for SnesBus {
                             self.controller_shift[0].set((cur << 1) | 1);
                             bit
                         };
-                        self.open_bus.set(v);
-                        v
+                        v | (self.open_bus.get() & 0xFC)
                     }
                     // $4017 - JOYSER1 - Controller 2 Serial Data
                     0x4017 => {
                         // Bit 0: Serial data for controller 2
-                        // Bits 1-4: Not used (0x1E if nothing connected)
+                        // Bit 1: second data line, 0 without a multitap
+                        // Bits 2-4: always 1
+                        // Bits 5-7: open bus
                         // Button order: B, Y, Select, Start, Up, Down, Left, Right, A, X, L, R
                         let v = if self.controller_strobe {
                             ((self.controller_state[1] >> 15) & 1) as u8
@@ -1438,8 +1383,7 @@ impl Memory65c816 for SnesBus {
                             self.controller_shift[1].set((cur << 1) | 1);
                             bit
                         };
-                        self.open_bus.set(v);
-                        v
+                        v | 0x1C | (self.open_bus.get() & 0xE0)
                     }
                     // $4218-$421F - JOYxL/JOYxH - Auto-joypad read (only valid when auto-read enabled)
                     0x4218 => {
@@ -1478,16 +1422,13 @@ impl Memory65c816 for SnesBus {
                     0x421E => 0, // JOY4L
                     0x421F => 0, // JOY4H
                     // $420C - HDMAEN - HDMA Enable (read)
-                    0x420C => {
-                        let v = self.hdma_enable;
-                        self.open_bus.set(v);
-                        v
-                    }
+                    0x420C => self.hdma_enable,
                     // $43x0-$43xA - DMA channel registers (read)
                     0x4300..=0x437F => {
                         let ch = ((offset - 0x4300) >> 4) as usize & 7;
                         let reg = (offset & 0x0F) as usize;
-                        let v = match reg {
+
+                        match reg {
                             0x0 => self.dma_channels[ch].control,
                             0x1 => self.dma_channels[ch].b_addr,
                             0x2 => (self.dma_channels[ch].a_addr & 0xFF) as u8,
@@ -1499,10 +1440,9 @@ impl Memory65c816 for SnesBus {
                             0x8 => (self.dma_channels[ch].hdma_table & 0xFF) as u8,
                             0x9 => ((self.dma_channels[ch].hdma_table >> 8) & 0xFF) as u8,
                             0xA => self.dma_channels[ch].hdma_line,
-                            _ => 0xFF, // Open bus for unused registers
-                        };
-                        self.open_bus.set(v);
-                        v
+                            0xB | 0xF => self.dma_channels[ch].unused,
+                            _ => self.open_bus.get(),
+                        }
                     }
                     // Expansion area claimed by a cartridge chip (Super FX $3000-$34FF)
                     0x2000..=0x5FFF
@@ -1511,9 +1451,7 @@ impl Memory65c816 for SnesBus {
                             .as_ref()
                             .is_some_and(|cart| cart.chip_maps_address(addr)) =>
                     {
-                        let v = self.cartridge.as_ref().map_or(0, |cart| cart.read(addr));
-                        self.open_bus.set(v);
-                        v
+                        self.cartridge.as_ref().map_or(0, |cart| cart.read(addr))
                     }
                     // Other hardware registers
                     0x2000..=0x5FFF => {
@@ -1557,8 +1495,7 @@ impl Memory65c816 for SnesBus {
         }
     }
 
-    fn write(&mut self, addr: u32, val: u8) {
-        self.accumulate_access_cycles(addr);
+    fn write_mapped(&mut self, addr: u32, val: u8) {
         let bank = (addr >> 16) as u8;
         let offset = (addr & 0xFFFF) as u16;
 
@@ -1581,25 +1518,21 @@ impl Memory65c816 for SnesBus {
 
                     // $2180-$2183 - WRAM access port
                     0x2180 => {
-                        self.open_bus.set(val);
                         let cur = self.wram_port_addr.get();
                         let a = (cur as usize) & 0x1FFFF;
                         self.wram[a] = val;
                         self.wram_port_addr.set((cur + 1) & 0x1FFFF);
                     }
                     0x2181 => {
-                        self.open_bus.set(val);
                         let cur = self.wram_port_addr.get();
                         self.wram_port_addr.set((cur & !0xFF) | (val as u32));
                     }
                     0x2182 => {
-                        self.open_bus.set(val);
                         let cur = self.wram_port_addr.get();
                         self.wram_port_addr
                             .set((cur & !(0xFF << 8)) | ((val as u32) << 8));
                     }
                     0x2183 => {
-                        self.open_bus.set(val);
                         let cur = self.wram_port_addr.get();
                         self.wram_port_addr
                             .set((cur & !(1 << 16)) | (((val as u32) & 1) << 16));
@@ -1781,7 +1714,6 @@ impl Memory65c816 for SnesBus {
                     0x2101..=0x213F => self.ppu.write_register(offset, val),
                     // $4200 - NMITIMEN - Interrupt Enable and Joypad Request
                     0x4200 => {
-                        self.open_bus.set(val);
                         log(LogCategory::Interrupts, LogLevel::Trace, || {
                             format!(
                                 "SNES Bus: [PC=${:06X}] write $4200 (NMITIMEN) = 0x{:02X}",
@@ -1848,17 +1780,14 @@ impl Memory65c816 for SnesBus {
                     }
                     // $4201 - WRIO - Programmable I/O port
                     0x4201 => {
-                        self.open_bus.set(val);
                         self.wrio = val;
                     }
                     // $4202 - WRMPYA - Multiplicand A
                     0x4202 => {
-                        self.open_bus.set(val);
                         self.wrmpya = val;
                     }
                     // $4203 - WRMPYB - Multiplicand B (write triggers multiplication)
                     0x4203 => {
-                        self.open_bus.set(val);
                         self.wrmpyb = val;
                         // Hardware multiply takes 8 CPU cycles.
                         // CPU cycle = 6-12 master cycles depending on speed.
@@ -1870,16 +1799,13 @@ impl Memory65c816 for SnesBus {
                     }
                     // $4204-$4205 - WRDIVL/WRDIVH - Dividend
                     0x4204 => {
-                        self.open_bus.set(val);
                         self.wrdiv = (self.wrdiv & 0xFF00) | (val as u16);
                     }
                     0x4205 => {
-                        self.open_bus.set(val);
                         self.wrdiv = (self.wrdiv & 0x00FF) | ((val as u16) << 8);
                     }
                     // $4206 - WRDIVB - Divisor (write triggers division)
                     0x4206 => {
-                        self.open_bus.set(val);
                         self.wrdivb = val;
                         // Hardware divide takes 16 CPU cycles.
                         // Use 16 * 8 = 128 master cycles as a reasonable average.
@@ -1895,29 +1821,23 @@ impl Memory65c816 for SnesBus {
                     }
                     // $4207-$420A - H/V timer registers
                     0x4207 => {
-                        self.open_bus.set(val);
                         self.htime = (self.htime & 0xFF00) | (val as u16);
                     }
                     0x4208 => {
-                        self.open_bus.set(val);
                         self.htime = (self.htime & 0x00FF) | ((val as u16) << 8);
                     }
                     0x4209 => {
-                        self.open_bus.set(val);
                         self.vtime = (self.vtime & 0xFF00) | (val as u16);
                     }
                     0x420A => {
-                        self.open_bus.set(val);
                         self.vtime = (self.vtime & 0x00FF) | ((val as u16) << 8);
                     }
                     // $420D - MEMSEL
                     0x420D => {
-                        self.open_bus.set(val);
                         self.memsel = val;
                     }
                     // $4016 - JOYWR - Controller Strobe
                     0x4016 => {
-                        self.open_bus.set(val);
                         // Bit 0: Controller strobe (1 = latch, 0 = shift)
                         let old_strobe = self.controller_strobe;
                         self.controller_strobe = (val & 1) != 0;
@@ -1936,7 +1856,6 @@ impl Memory65c816 for SnesBus {
                     }
                     // $420B - MDMAEN - DMA Enable
                     0x420B => {
-                        self.open_bus.set(val);
                         // Each bit enables a DMA channel
                         if val != 0 {
                             log(LogCategory::Bus, LogLevel::Info, || {
@@ -1952,7 +1871,6 @@ impl Memory65c816 for SnesBus {
                     }
                     // $420C - HDMAEN - HDMA Enable
                     0x420C => {
-                        self.open_bus.set(val);
                         self.hdma_enable = val;
                         if val != 0 {
                             log(LogCategory::Bus, LogLevel::Info, || {
@@ -1999,7 +1917,8 @@ impl Memory65c816 for SnesBus {
                                         | ((val as u16) << 8);
                             }
                             0xA => self.dma_channels[ch].hdma_line = val,
-                            _ => {} // Unused registers, ignore writes
+                            0xB | 0xF => self.dma_channels[ch].unused = val,
+                            _ => {} // Nothing there
                         }
                     }
                     // Expansion area claimed by a cartridge chip (Super FX $3000-$34FF)
@@ -2042,6 +1961,46 @@ impl Memory65c816 for SnesBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bits_that_nothing_drives_keep_the_last_value_of_the_bus() {
+        let mut bus = SnesBus::new();
+        // Reads and writes of RAM reach the bus too
+        for value in [0xFF, 0x42, 0x00] {
+            for write in [false, true] {
+                let mut after = |address| {
+                    bus.write(0x7E2000, value);
+                    if !write {
+                        bus.write(0x7E2001, !value);
+                        assert_eq!(bus.read(0x7E2000), value);
+                    }
+                    bus.read(address)
+                };
+                assert_eq!(after(0x4210) & 0x7F, value & 0x70 | 2);
+                assert_eq!(after(0x4211), value & 0x7F);
+                assert_eq!(after(0x4212) & 0x3E, value & 0x3E);
+                assert_eq!(after(0x4016) & 0xFE, value & 0xFC);
+                assert_eq!(after(0x4017) & 0xFE, value & 0xE0 | 0x1C);
+                assert_eq!(after(0x437C), value);
+                assert_eq!(after(0x5000), value);
+            }
+        }
+    }
+
+    #[test]
+    fn dma_channels_have_an_unused_register_that_is_seen_twice() {
+        let mut bus = SnesBus::new();
+        bus.write(0x431B, 0x5A);
+        bus.write(0x432F, 0xA5);
+        for (address, value) in [
+            (0x431B, 0x5A),
+            (0x431F, 0x5A),
+            (0x432B, 0xA5),
+            (0x430B, 0xFF),
+        ] {
+            assert_eq!(bus.read(address), value, "{address:04X}");
+        }
+    }
 
     #[test]
     fn test_controller_registers() {
