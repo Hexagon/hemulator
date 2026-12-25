@@ -19,8 +19,10 @@ pub struct EguiApp {
     pub status_bar: StatusBarWidget,
     pub dock_layout: DockLayout,
     pub input_dialog: InputDialog,
-    /// Fullscreen without menus: they come when the pointer is at the top
+    /// Without menus: they come when the pointer is at the top
     pub picture_only: bool,
+    /// The menus never come (`--no-gui`)
+    pub no_gui: bool,
     menu_called: bool,
 
     /// Picture of the emulated system
@@ -37,6 +39,7 @@ impl EguiApp {
             dock_layout: DockLayout::new(),
             input_dialog: InputDialog::default(),
             picture_only: false,
+            no_gui: false,
             menu_called: false,
             screen: Screen::default(),
         }
@@ -94,7 +97,7 @@ impl EguiApp {
             self.menu_called =
                 pointer.is_some_and(|y| y < near) || self.menu_called && Popup::is_any_open(ctx);
         }
-        let show_menu = !self.picture_only || self.menu_called;
+        let show_menu = !self.picture_only || self.menu_called && !self.no_gui;
 
         ctx.root_ui(|ui| {
             // Top menu bar
