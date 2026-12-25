@@ -6,6 +6,7 @@ use crate::cpu_8086::ArrayMemory;
 use crate::cpu_8086::{Cpu8086, CpuModel, Memory8086, FLAG_AF, FLAG_CF, FLAG_OF, FLAG_SF, FLAG_ZF};
 
 use super::physical_address;
+use crate::cpu_8086::SEG_SS;
 
 #[test]
 fn test_mov_immediate_16bit() {
@@ -324,7 +325,7 @@ fn test_push_pop_fs() {
     cpu.step();
     assert_eq!(cpu.sp, 0xFFFC, "SP should decrease by 2");
     assert_eq!(
-        cpu.read_u16(cpu.ss, cpu.sp as u16),
+        cpu.read_u16(SEG_SS, cpu.sp as u16),
         0x1234,
         "FS value should be on stack"
     );
@@ -358,7 +359,7 @@ fn test_push_pop_gs() {
     cpu.step();
     assert_eq!(cpu.sp, 0xFFFC, "SP should decrease by 2");
     assert_eq!(
-        cpu.read_u16(cpu.ss, cpu.sp as u16),
+        cpu.read_u16(SEG_SS, cpu.sp as u16),
         0xABCD,
         "GS value should be on stack"
     );

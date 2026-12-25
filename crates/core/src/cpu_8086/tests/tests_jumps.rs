@@ -3,6 +3,7 @@
 //! This module contains tests for control flow instructions
 
 use crate::cpu_8086::ArrayMemory;
+use crate::cpu_8086::SEG_SS;
 use crate::cpu_8086::{Cpu8086, Memory8086, FLAG_ZF};
 
 #[test]
@@ -104,7 +105,7 @@ fn test_call_near() {
 
     // Stack should contain return address (0x0013 - after the CALL instruction)
     assert_eq!(cpu.sp, old_sp - 2);
-    let return_addr = cpu.read_u16(cpu.ss, cpu.sp as u16);
+    let return_addr = cpu.read_u16(SEG_SS, cpu.sp as u16);
     assert_eq!(return_addr, 0x0013);
 }
 
@@ -216,8 +217,8 @@ fn test_call_far() {
 
     // Stack should contain old CS and IP
     assert_eq!(cpu.sp, old_sp - 4);
-    let return_ip = cpu.read_u16(cpu.ss, (old_sp - 4) as u16); // IP is pushed last
-    let return_cs = cpu.read_u16(cpu.ss, (old_sp - 2) as u16); // CS is pushed first
+    let return_ip = cpu.read_u16(SEG_SS, (old_sp - 4) as u16); // IP is pushed last
+    let return_cs = cpu.read_u16(SEG_SS, (old_sp - 2) as u16); // CS is pushed first
     assert_eq!(return_ip, 0x0015); // After CALL instruction
     assert_eq!(return_cs, 0x2000);
 }

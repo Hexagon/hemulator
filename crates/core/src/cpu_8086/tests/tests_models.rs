@@ -245,3 +245,155 @@ fn icebp_is_a_debug_exception() {
     cpu.step();
     assert_eq!((vector(&cpu), stack(&cpu, 0)), (Some(1), 1));
 }
+
+#[test]
+fn opcodes_of_later_models_are_undefined() {
+    // MOVSX, MOVZX, BSF, BSR, BT, BTS, BTR, BTC, SHLD, SHRD, SETO, PUSH FS, LSS
+    for second in [
+        0xBE, 0xB6, 0xBC, 0xBD, 0xA3, 0xAB, 0xB3, 0xBB, 0xA4, 0xAC, 0x90, 0xA0, 0xB2,
+    ] {
+        let program = [0x0F, second, 0x07, 0x01];
+        for (model, expected) in [
+            (CpuModel::Intel80186, Some(6)),
+            (CpuModel::Intel80286, Some(6)),
+            (CpuModel::Intel80386, None),
+        ] {
+            let mut cpu = cpu_with(model, &program);
+            cpu.step();
+            assert_eq!(vector(&cpu), expected, "{model:?} 0F {second:02X}");
+        }
+        // POP CS
+        let mut cpu = cpu_with(CpuModel::Intel8086, &program);
+        cpu.memory.write_u16(0x2100, 0x1234);
+        cpu.step();
+        assert_eq!((cpu.cs, cpu.ip, cpu.sp), (0x1234, 1, 0x102));
+    }
+    for (prefix, model) in [
+        (0x64, CpuModel::Intel80286),
+        (0x65, CpuModel::Intel80286),
+        (0x66, CpuModel::Intel80286),
+        (0x67, CpuModel::Intel80286),
+    ] {
+        let mut cpu = cpu_with(model, &[prefix, 0x90]);
+        cpu.step();
+        assert_eq!(vector(&cpu), Some(6), "{prefix:02X}");
+    }
+}
+
+#[test]
+fn operands_have_to_be_inside_the_segment_from_the_80286() {
+    // A word at offset FFFFh with MOV AX,[BX], MOV [BX],AX, PUSH AX, and
+    // MOVSW from there
+    for (program, expected) in [
+        (&[0x8Bu8, 0x07][..], 13),
+        (&[0x89, 0x07], 13),
+        (&[0x50], 12),
+        (&[0xF3, 0xA5], 13),
+    ] {
+        for model in [
+            CpuModel::Intel80286,
+            CpuModel::Intel80386,
+            CpuModel::IntelPentium,
+        ] {
+            let mut cpu = cpu_with(model, program);
+            (cpu.ds, cpu.es) = (0x400, 0x400);
+            (cpu.ax, cpu.bx, cpu.cx) = (0x1234, 0xFFFF, 2);
+            (cpu.si, cpu.di) = (0xFFFD, 0x10);
+            if expected == 12 {
+                // Pushed to FFFFh, but the frame of the exception fits
+                cpu.sp = 1;
+                cpu.step();
+                assert!(cpu.is_shutdown(), "{model:?}");
+                continue;
+            }
+            cpu.step();
+            assert_eq!(vector(&cpu), Some(expected), "{model:?} {program:02X?}");
+            assert_eq!(stack(&cpu, 0), 0, "restarts at the instruction");
+            assert_eq!(cpu.ax, 0x1234);
+            if program[0] == 0xF3 {
+                // The first word was copied
+                assert_eq!((cpu.cx, cpu.si, cpu.di), (1, 0xFFFF, 0x12));
+            }
+        }
+        // Wraps to offset 0
+        let mut cpu = cpu_with(CpuModel::Intel8086, program);
+        cpu.sp = 0x101;
+        cpu.step();
+        assert_eq!(vector(&cpu), None);
+    }
+}
+
+/// A CPU in protected mode with one data segment, in DS, of the access rights
+/// `rights` and the limit 0FFFh at the linear address 20000h
+fn cpu_with_segment(rights: u8, program: &[u8]) -> Cpu8086<ArrayMemory> {
+    let mut cpu = cpu_with(CpuModel::Intel80386, program);
+    let stack = pmode::SegmentCache::real_mode(cpu.ss, false);
+    let code = pmode::SegmentCache::real_mode(cpu.cs, true);
+    cpu.protected_mode_mut().msw |= 1;
+    cpu.on_cr0_written(false);
+    cpu.seg_cache[SEG_SS] = stack;
+    cpu.seg_cache[SEG_CS] = code;
+    cpu.ds = 8;
+    cpu.seg_cache[SEG_DS] = pmode::SegmentCache {
+        selector: 8,
+        base: 0x2_0000,
+        limit: 0xFFF,
+        access: rights,
+        flags: 0,
+        valid: true,
+        real_mode: false,
+    };
+    cpu
+}
+
+#[test]
+fn limits_and_rights_of_descriptors_are_checked() {
+    let (read, write) = ([0x8B, 0x07], [0x89, 0x07]);
+    // Data, read-only data, data that grows down, code, unreadable code
+    for (rights, offset, can_read, can_write) in [
+        (0x93, 0x0FFE, true, true),
+        (0x93, 0x0FFF, false, false),
+        (0x91, 0x0FFE, true, false),
+        (0x97, 0x0FFF, false, false),
+        (0x97, 0x1000, true, true),
+        (0x97, 0xFFFE, true, true),
+        (0x97, 0xFFFF, false, false),
+        (0x9B, 0x0000, true, false),
+        (0x99, 0x0000, false, false),
+    ] {
+        for (program, is_allowed) in [(&read, can_read), (&write, can_write)] {
+            let mut cpu = cpu_with_segment(rights, program);
+            (cpu.ax, cpu.bx) = (0x55AA, offset);
+            cpu.memory.write_u16(0x2_0000 + offset, 0x1234);
+            let ip = cpu.ip;
+            cpu.step();
+            // There is no interrupt table: a fault ends in a shutdown
+            assert_eq!(
+                cpu.is_shutdown(),
+                !is_allowed,
+                "{rights:02X} {offset:04X} {program:02X?}"
+            );
+            let stored = cpu.memory.read_u16(0x2_0000 + offset);
+            let expected = if !is_allowed {
+                (0x55AA, 0x1234)
+            } else if program == &read {
+                (0x1234, 0x1234)
+            } else {
+                (0x55AA, 0x55AA)
+            };
+            assert_eq!((cpu.ax as u16, stored), expected);
+            assert_eq!(cpu.ip != ip, is_allowed);
+        }
+    }
+}
+
+/// "Unreal mode": the limit of a load in protected mode stays in real mode
+#[test]
+fn real_mode_keeps_the_limit_of_protected_mode() {
+    let mut cpu = cpu_with(CpuModel::Intel80386, &[0x67, 0x8A, 0x03]); // MOV AL,[EBX]
+    cpu.seg_cache[SEG_DS].limit = u32::MAX;
+    cpu.bx = 0x2_0000;
+    cpu.memory.load_program(0x2_0000, &[0x77]);
+    cpu.step();
+    assert_eq!(cpu.ax & 0xFF, 0x77);
+}

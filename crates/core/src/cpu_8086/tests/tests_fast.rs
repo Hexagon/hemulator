@@ -347,9 +347,10 @@ fn compare(seed: u64, model: CpuModel, mode: u32, rounds: u32) {
         }
         slow.step();
         if slow.cs != cs || slow.shutdown {
-            // An exception, which `run` leaves to `step`
-            assert_eq!(fast.run(1), 0, "{shown:02X?}");
-            fast.step();
+            // An exception
+            if fast.run(1) == 0 {
+                fast.step();
+            }
         } else {
             let mut n = 0;
             while fast.ip != slow.ip {

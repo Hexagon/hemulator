@@ -12,7 +12,7 @@
 //!
 //! Reference: Intel 80386 Programmer's Reference Manual, chapter 12.
 
-use super::pmode::IntSource;
+use super::pmode::{IntSource, SEG_CS};
 use super::{Cpu8086, Memory8086, FLAG_TF};
 
 /// DR6: #DB because of TF
@@ -36,7 +36,7 @@ impl<M: Memory8086> Cpu8086<M> {
     pub(crate) fn step_debugging(&mut self) -> u32 {
         let resume = self.flags & FLAG_RF;
         if resume == 0 {
-            let at = self.seg_linear(self.cs, self.ip);
+            let at = self.linear(SEG_CS, self.ip);
             let hit = self.matching_breakpoints(at, |kind| kind == ON_EXECUTION);
             if hit != 0 {
                 self.segment_override = None;
@@ -54,6 +54,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
         let cycles = self.step_inner();
         self.segment_override = None;
+        self.check_next_ip();
         let trap = std::mem::take(&mut self.debug_trap);
         if self.pending_fault.is_some() {
             // The instruction starts again after the fault
