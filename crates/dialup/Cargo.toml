@@ -14,7 +14,13 @@ smoltcp = { version = "0.14", default-features = false, features = [
     "proto-ipv4",
     "socket-tcp",
 ] }
-ureq = { version = "3", default-features = false, features = ["gzip", "rustls"] }
+# ring, since aws-lc needs more tools to build on Windows
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3", default-features = false, features = [
+    "gzip",
+    "rustls-no-provider",
+    "rustls-webpki-roots",
+] }
 
 [lints]
 workspace = true

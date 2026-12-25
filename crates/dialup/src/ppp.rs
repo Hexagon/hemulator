@@ -38,6 +38,7 @@ mod code {
     pub const PROTOCOL_REJECT: u8 = 8;
     pub const ECHO_REQUEST: u8 = 9;
     pub const ECHO_REPLY: u8 = 10;
+    pub const DISCARD_REQUEST: u8 = 11;
 }
 
 /// Add a byte to the frame check sequence
@@ -414,7 +415,8 @@ impl Ppp {
                 self.send(protocol::LCP, code::ECHO_REPLY, id, &reply);
             }
             // Answers, and the request to be ignored
-            1..=11 => {}
+            code::CONFIGURE_ACK..=code::CONFIGURE_REJECT
+            | code::TERMINATE_ACK..=code::DISCARD_REQUEST => {}
             _ => {
                 let id = self.new_id();
                 self.send(protocol::LCP, code::CODE_REJECT, id, data);

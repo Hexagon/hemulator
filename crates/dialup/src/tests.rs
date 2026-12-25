@@ -130,7 +130,7 @@ impl Computer {
 fn a_download_comes_through_whole_at_the_speed_of_the_line() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let content: Vec<u8> = (0..40_000u32).map(|i| (i * i >> 7) as u8).collect();
+    let content: Vec<u8> = (0..40_000u32).map(|i| ((i * i) >> 7) as u8).collect();
     let sent = content.clone();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();

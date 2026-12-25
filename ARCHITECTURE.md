@@ -332,6 +332,10 @@ For implementation examples, see:
   - `clear()`, `reset()`, `resize()`: Renderer operations
   - Optional hardware acceleration
 
+## Internet Provider (`crates/dialup/`)
+
+`emu_dialup::Provider` is a `PhoneLine` for `emu_core::modem::Modem`: it answers the call, speaks PPP and passes the traffic of the emulated computer on through ordinary sockets. It is a crate of its own because it needs TCP and TLS libraries that no other system should have to build. Any system with a serial port can use it.
+
 ## System Implementations (`crates/systems/`)
 
 Each system crate combines core components with system-specific logic.

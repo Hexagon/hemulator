@@ -10,6 +10,7 @@
 //! - RFC 1945 (HTTP/1.0), RFC 9112 (HTTP/1.1)
 
 use crate::access::Access;
+use rustls::crypto::CryptoProvider;
 use std::collections::HashSet;
 use std::io::{self, ErrorKind, Read};
 use std::net::ToSocketAddrs;
@@ -18,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use ureq::config::Config;
 use ureq::http::{Request, Uri};
+use ureq::tls::TlsConfig;
 use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use ureq::{Agent, Body, Error};
@@ -64,6 +66,14 @@ struct Shared {
 
 pub struct WebServer(Arc<Shared>);
 
+/// The cryptography of ring. rustls would rather have aws-lc, for key exchanges
+/// that quantum computers cannot break, but that needs a C compiler and NASM on
+/// Windows.
+#[allow(deprecated)]
+fn cryptography() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 impl WebServer {
     pub fn new(access: Access) -> Self {
         let config = Config::builder()
@@ -72,6 +82,11 @@ impl WebServer {
             .max_redirects(0)
             // It would look names up itself, past the check of the addresses
             .proxy(None)
+            .tls_config(
+                TlsConfig::builder()
+                    .unversioned_rustls_crypto_provider(cryptography())
+                    .build(),
+            )
             .user_agent("")
             .accept("")
             .timeout_connect(Some(Duration::from_secs(20)))

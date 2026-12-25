@@ -366,9 +366,9 @@ impl Modem {
         let registers = &self.settings.registers;
         if byte == registers[s::RETURN] {
             let line = std::mem::take(&mut self.command);
-            if line.starts_with("AT") {
+            if let Some(commands) = line.strip_prefix("AT") {
                 self.last_command.clone_from(&line);
-                self.execute(&line[2..]);
+                self.execute(commands);
             }
         } else if byte == registers[s::BACKSPACE] {
             if self.command.len() > 2 {
