@@ -162,7 +162,7 @@ Uses reusable components from `emu_core::apu`:
 - Record a ROM as a WAV file: `NES_GAME=rom.nes NES_FRAMES=600 NES_WAV=out.wav cargo test -p emu_nes --release audio_capture -- --ignored`
 - Reference: Mednafen, `mednafen -sound.driver dummy -soundrecord ref.wav rom.nes` under `xvfb-run`, stopped with SIGINT. The two machines differ by about 30 ppm in speed, so compare in windows of half a second, each with its own shift
 - Small programs written for this: a 700 Hz square wave through `$4011`, a looping DPCM sample, and one note at a time on the other channels. Against Mednafen the correlation of the waveforms is 0.99 or better (before: no correlation for the first two)
-- `apu_mixer` of `nes-test-roms`, which cancels each channel with the DMC and should be nearly silent between its beeps: the pulse and DMC tests are 36 dB below the beep (before: as loud as the beep). The triangle test is 14 dB below, as in Mednafen; the console cancels better in the recordings that come with the tests
+- `apu_mixer` of `nes-test-roms`, which cancels each channel with the DMC and should be nearly silent between its beeps: the pulse and DMC tests are 32 dB or more below the beep (before: as loud as the beep). The triangle test is 13 to 18 dB below, about as in Mednafen; the console cancels better in the recordings that come with the tests
 - Not emulated: the filters of the console's audio output (high-pass at 90 and 440 Hz, low-pass at 14 kHz)
 
 
