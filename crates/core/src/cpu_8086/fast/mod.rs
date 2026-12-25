@@ -393,6 +393,10 @@ impl<M: Memory8086> Cpu8086<M> {
                 self.drop_changed_blocks(blocks);
                 from = None;
             }
+            if blocks.blocks.len() - blocks.free.len() >= MAX_BLOCKS {
+                *blocks = Blocks::default();
+                from = None;
+            }
             let Some(mut n) = self.find_block(blocks) else {
                 return cycles;
             };
@@ -492,9 +496,6 @@ impl<M: Memory8086> Cpu8086<M> {
 
     #[cold]
     fn new_block(&mut self, blocks: &mut Blocks<M>, key: u64) -> Option<u32> {
-        if blocks.blocks.len() - blocks.free.len() >= MAX_BLOCKS {
-            *blocks = Blocks::default();
-        }
         let offset = key as u32 as usize;
         let page = offset / PAGE_SIZE;
         let block = self.decode_block(key)?;

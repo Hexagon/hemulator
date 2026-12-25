@@ -483,3 +483,22 @@ fn interrupts_are_accepted_between_sti_and_cli() {
     }
     panic!("no chance for an interrupt");
 }
+
+#[test]
+fn a_full_store_of_blocks_starts_over() {
+    // More jumps to the next instruction than there is room for blocks
+    const JUMPS: u32 = 140_000;
+    let mut cpu = cpu(true, CpuModel::Intel80386);
+    protect(&mut cpu, true);
+    for i in 0..JUMPS {
+        cpu.memory.write(0x10000 + i * 2, 0xEB);
+    }
+    let end = 0x10000 + JUMPS * 2;
+    cpu.memory.write(end, 0xF4);
+    cpu.ip = 0x10000;
+    while cpu.ip != end {
+        if cpu.run(1_000_000) == 0 {
+            cpu.step();
+        }
+    }
+}
