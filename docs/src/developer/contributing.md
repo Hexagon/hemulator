@@ -117,22 +117,22 @@ cargo test -p hemu_gba      # The only one with another prefix
 
 These commands compile only `emu_core` and the target system. [Architecture Overview](architecture.md#crates) lists the crates.
 
-### Run With Visual Output (No egui Overlay)
+### Run With Only the Picture
 
-When you need a running window to see rendered frames, use the `--no-gui` flag. This uses a plain SDL2 window without the egui interface, giving faster startup and reduced overhead:
+When you need a running window to see rendered frames, use the `--no-gui` flag. It shows the picture without menus and panels:
 
 ```bash
-# Run a ROM with no GUI overlay (SDL2 window only)
+# Run a ROM
 cargo run --profile release-quick -- --no-gui game.nes
 
-# Start a clean system (no ROM)
-cargo run --profile release-quick -- --no-gui --system nes
+# Start a system that runs without a game
+cargo run --profile release-quick -- --no-gui --system pc
 
-# No-GUI + benchmark mode (uncapped FPS)
+# As fast as possible, with the speed in the terminal
 cargo run --profile release-quick -- --no-gui --benchmark game.sfc
 ```
 
-The `--no-gui` mode supports full audio (or none, without a sound device), controller input, saved games and written disks, and all systems. It skips the egui UI layer, and with it the display filters. Note that the binary still compiles all systems; for compile-time savings, use per-crate builds above.
+It is the same window and main loop as with the GUI, so sound, controls, shortcuts, filters and saves work the same. It needs OpenGL 3.2 like the GUI. Messages go to the terminal, and the exit code is 1 if there is nothing to run or the emulation stops with an error. Note that the binary still compiles all systems; for compile-time savings, use per-crate builds above.
 
 ## Testing
 

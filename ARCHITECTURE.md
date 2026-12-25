@@ -399,7 +399,7 @@ System → Frame → Screen → texture → persistence → filter → window
 
 A filter is one GLSL function, `vec3 effect(vec2 p)`, and an entry in `DisplayFilter` (`display_filter.rs`). The menu, the shortcut and the settings follow from that. If a filter does not compile on a GPU, the picture is shown without it.
 
-The systems themselves draw on the CPU. Their video chips depend on timing within a frame, which the CPU emulates exactly, and the picture is small. `--no-gui` has no filters; SDL scales the picture there.
+The systems themselves draw on the CPU. Their video chips depend on timing within a frame, which the CPU emulates exactly, and the picture is small. `--no-gui` uses the same window and main loop, with the menus and panels left out.
 
 ## Renderer Architecture
 
