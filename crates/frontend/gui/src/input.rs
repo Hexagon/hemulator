@@ -268,6 +268,8 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
             StickUp, StickDown, StickLeft, StickRight, A, B, Start, Select, Y, Num1, Num2, Num3,
             Num4, Num5, Num6, Num7, Num8, Num9, NumStar, Num0, NumPound,
         ]),
+        // PC joystick: A, B, X and Y = buttons 1-4
+        "pc" => v.extend([StickUp, StickDown, StickLeft, StickRight, A, B, X, Y]),
         "colecovision" => v.extend([
             A, B, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, NumStar, Num0, NumPound,
         ]),
@@ -671,6 +673,29 @@ pub fn builtin_system_bindings(system: &str, player: usize) -> PlayerBindings {
             .pad(A, vec![PadInput::button("a")])
             .pad(B, vec![PadInput::button("b")])
             .pad(X, vec![PadInput::button("y")]),
+        // PC: a joystick on the game port, the d-pad moves it all the way. The
+        // keyboard belongs to the PC, so no keys unless the user binds some.
+        "pc" => {
+            let mut b = PlayerBindings::default()
+                .pad(Up, vec![PadInput::button("dpup")])
+                .pad(Down, vec![PadInput::button("dpdown")])
+                .pad(Left, vec![PadInput::button("dpleft")])
+                .pad(Right, vec![PadInput::button("dpright")])
+                .pad(
+                    A,
+                    vec![PadInput::button("a"), PadInput::axis("righttrigger", true)],
+                )
+                .pad(
+                    B,
+                    vec![PadInput::button("b"), PadInput::axis("lefttrigger", true)],
+                )
+                .pad(X, vec![PadInput::button("x")])
+                .pad(Y, vec![PadInput::button("y")]);
+            for button in [A, B, X, Y, L, R, Select, Start, Up, Down, Left, Right] {
+                b.keys.insert(button, vec![]);
+            }
+            b
+        }
         // Atari 5200: the analog stick is on the left stick and the d-pad
         // moves it all the way. The keypad keys games ask for most are on the
         // free buttons. Reset has no pad button, to avoid accidents.

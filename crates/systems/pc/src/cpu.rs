@@ -785,8 +785,9 @@ impl PcCpu {
         // Bits 6-7: Number of floppy drives - 1
         // Bits 9-11: Number of serial ports (2)
         // Bits 14-15: Number of parallel printers (1)
+        // Bit 12: Game port
         // Bit 1: Math coprocessor
-        let equipment_word: u16 = 0b0100_0100_0010_0001 // LPT1, COM1+2, Floppy, CGA
+        let equipment_word: u16 = 0b0101_0100_0010_0001 // LPT1, game port, COM1+2, Floppy, CGA
             | (self.cpu.has_fpu() as u16) << 1;
         self.mem_write(0x410, (equipment_word & 0xFF) as u8);
         self.mem_write(0x411, ((equipment_word >> 8) & 0xFF) as u8);
@@ -2109,8 +2110,8 @@ impl PcCpu {
         // Bits 9-11: Number of serial ports (COM1 and COM2)
         equipment_flags |= 0b0000_0100_0000_0000;
 
-        // Bit 12: Game adapter - not installed
-        // equipment_flags |= 0b0001_0000_0000_0000; // Not set
+        // Bit 12: Game port
+        equipment_flags |= 0b0001_0000_0000_0000;
 
         // Bit 13: Serial printer - not installed
         // equipment_flags |= 0b0010_0000_0000_0000; // Not set
@@ -3692,6 +3693,7 @@ impl PcCpu {
             0x24 => self.int15h_a20_gate_control(),
             0x41 => self.int15h_wait_on_external_event(),
             0x4F => self.int15h_keyboard_intercept(),
+            0x84 => self.int15h_joystick(),
             0x86 => self.int15h_wait(),
             0x87 => self.int15h_extended_memory_block_move(),
             0x88 => self.int15h_get_extended_memory_size(),
@@ -3779,6 +3781,43 @@ impl PcCpu {
         // AH = 0 (success)
         self.cpu.ax &= 0x00FF;
 
+        51
+    }
+
+    /// INT 15h, AH=84h - Joystick Support
+    fn int15h_joystick(&mut self) -> u32 {
+        let port = &self.cpu.memory.game_port;
+        match self.cpu.dx as u16 {
+            // Buttons, bits 4-7 as on the port
+            0 => {
+                let buttons = !port.buttons() << 4;
+                self.cpu.ax = self.cpu.ax & 0xFFFF_FF00 | buttons as u32;
+                self.set_carry_flag(false);
+            }
+            // Positions: the BIOS measures with timer 0, which counts down by
+            // two, and divides by 16. 0 = no joystick
+            1 => {
+                let position = |axis| {
+                    let ns = port.axis_time(axis).unwrap_or(0);
+                    (ns * 1_193_182 * 2 / 16 / 1_000_000_000) as u32
+                };
+                let [ax, bx, cx, dx] = [0, 1, 2, 3].map(position);
+                let cpu = &mut self.cpu;
+                for (register, value) in [
+                    (&mut cpu.ax, ax),
+                    (&mut cpu.bx, bx),
+                    (&mut cpu.cx, cx),
+                    (&mut cpu.dx, dx),
+                ] {
+                    *register = *register & 0xFFFF_0000 | value;
+                }
+                self.set_carry_flag(false);
+            }
+            _ => {
+                self.cpu.ax = self.cpu.ax & 0xFFFF_00FF | 0x8600;
+                self.set_carry_flag(true);
+            }
+        }
         51
     }
 
@@ -7275,5 +7314,45 @@ mod tests {
 
         // Stack should not have been modified (no FAR CALL was made)
         assert_eq!(cpu.cpu.sp, 0xFFFE, "Stack pointer should be unchanged");
+    }
+
+    #[test]
+    fn joystick_services() {
+        use crate::Joystick;
+        let mut sys = crate::PcSystem::new();
+        let right = Joystick {
+            x: 1.0,
+            y: 0.0,
+            buttons: [true, false, true, true],
+        };
+        let up = Joystick {
+            x: 0.0,
+            y: -1.0,
+            buttons: [false, true, false, false],
+        };
+        sys.set_joystick(0, Some(right));
+        assert_eq!(sys.cpu.bus_mut().io_read(0x201), 0x20);
+        sys.set_joystick(1, Some(up));
+        let cpu = &mut sys.cpu;
+        cpu.cpu.dx = 0;
+        cpu.int15h_joystick();
+        assert_eq!(cpu.cpu.ax & 0xFF, 0x60);
+        cpu.cpu.dx = 1;
+        cpu.int15h_joystick();
+        let regs = [cpu.cpu.ax, cpu.cpu.bx, cpu.cpu.cx, cpu.cpu.dx];
+        assert_eq!(regs.map(|r| r as u16), [167, 85, 85, 3]);
+    }
+
+    #[test]
+    fn game_port_measures_time() {
+        let mut sys = crate::PcSystem::new();
+        sys.set_joystick(0, Some(Default::default()));
+        let bus = sys.cpu.bus_mut();
+        bus.io_write(0x201, 0);
+        assert_eq!(bus.io_read(0x201), 0xFF);
+        bus.tick(560, 1_000_000);
+        assert_eq!(bus.io_read(0x201), 0xFF);
+        bus.tick(30, 1_000_000);
+        assert_eq!(bus.io_read(0x201), 0xFC);
     }
 }

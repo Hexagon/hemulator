@@ -291,7 +291,7 @@ DX is the port (0 = COM1).
 
 An E820h entry is a 64-bit base, a 64-bit length and a 32-bit type (1 = usable, 2 = reserved).
 
-**Hemulator**: 24h, 4Fh, 87h, 88h, C0h, E801h and E820h. 86h returns at once, without waiting. E820h returns only the low half of "SMAP" in EAX, so programs that compare all of it do not accept the answer. There is no PS/2 mouse; the emulated mouse is a serial one on COM1.
+**Hemulator**: 24h, 4Fh, 84h, 87h, 88h, C0h, E801h and E820h. 86h returns at once, without waiting. E820h returns only the low half of "SMAP" in EAX, so programs that compare all of it do not accept the answer. There is no PS/2 mouse; the emulated mouse is a serial one on COM1.
 
 ## INT 16h - Keyboard
 

@@ -653,7 +653,7 @@ impl EmulatorSystem {
             EmulatorSystem::GameBoy(_) => {}
             EmulatorSystem::GBA(_) | EmulatorSystem::SNES(_) | EmulatorSystem::N64(_) => {}
             EmulatorSystem::Atari2600(_) => {} // uses set_pad
-            EmulatorSystem::PC(_) => {}        // PC doesn't use controller input
+            EmulatorSystem::PC(_) => {}        // uses set_pad
             EmulatorSystem::SMS(sys) => {
                 // SMS has 2 controller ports
                 // Remap from NES-format (active-high) to SMS port $DC format (active-low)
@@ -734,7 +734,8 @@ impl EmulatorSystem {
             | EmulatorSystem::ColecoVision(_)
             | EmulatorSystem::SG1000(_)
             | EmulatorSystem::MSX(_)
-            | EmulatorSystem::MegaDrive(_) => 2,
+            | EmulatorSystem::MegaDrive(_)
+            | EmulatorSystem::PC(_) => 2,
             EmulatorSystem::Atari2600(sys) => atari2600_input::player_count(sys),
             EmulatorSystem::C64(sys) => c64::player_count(sys),
             EmulatorSystem::GameBoy(_) | EmulatorSystem::GBA(_) => 1,
@@ -744,8 +745,6 @@ impl EmulatorSystem {
             EmulatorSystem::GameAndWatch(_) => 2,
             EmulatorSystem::Chip8(_) => 1,
             EmulatorSystem::NDS(_) => 1,
-            // PC uses keyboard/mouse.
-            EmulatorSystem::PC(_) => 0,
         }
     }
 
@@ -959,6 +958,16 @@ impl EmulatorSystem {
                 sys.set_buttons(sys.buttons() & !port_mask | pressed);
             }
             EmulatorSystem::Atari2600(sys) => atari2600_input::apply(sys, port, pad),
+            EmulatorSystem::PC(sys) => {
+                let (x, y) = pad.stick();
+                let full = |b: V| pad.pressed(b) as i8 as f32;
+                let joystick = emu_pc::Joystick {
+                    x: x + full(V::Right) - full(V::Left),
+                    y: -y + full(V::Down) - full(V::Up),
+                    buttons: [V::A, V::B, V::X, V::Y].map(|b| pad.pressed(b)),
+                };
+                sys.set_joystick(port, connected.then_some(joystick));
+            }
             EmulatorSystem::Atari5200(sys) => {
                 use emu_atari5200::controller::{Controller, Key, KEYPAD};
                 let (x, y) = pad.stick();
@@ -1661,7 +1670,11 @@ fn apply_controller_input(
         let state = input_mapper::read_pad_state(window, &bindings, pad, input.bindings.deadzone);
         // Ports beyond the first count as plugged in when a gamepad is
         // assigned to them (matters for systems that detect controllers)
-        sys.set_pad(port, &state, port == 0 || pad.is_some());
+        let connected = match sys {
+            EmulatorSystem::PC(_) => bindings.keys.values().any(|keys| !keys.is_empty()),
+            _ => port == 0,
+        };
+        sys.set_pad(port, &state, connected || pad.is_some());
     }
 }
 
@@ -3320,9 +3333,8 @@ fn main() {
                     &keys,
                     true,
                 );
-            } else if !matches!(&sys, EmulatorSystem::PC(_)) {
-                apply_controller_input(&mut sys, &window, runtime_state.input(&settings));
             } else {
+                apply_controller_input(&mut sys, &window, runtime_state.input(&settings));
                 if let EmulatorSystem::PC(pc_sys) = &mut sys {
                     for &(scancode, pressed) in window.get_sdl2_key_events() {
                         pc_sys.key_event_sdl2(scancode, pressed);
@@ -5511,14 +5523,15 @@ fn main() {
                 if egui_backend.take_keyboard_focus_lost() {
                     c64_sys.release_all_keys();
                 }
-            } else if !matches!(&sys, EmulatorSystem::PC(_)) {
-                // For non-PC systems, use standard controller mapping (always update, even if egui has focus)
+            } else {
+                // Always update, even if egui has focus
                 let input_cfg = runtime_state.input(&settings);
                 // While a binding is captured the press must not reach the game
                 if !egui_app.input_dialog.is_capturing() {
                     apply_controller_input(&mut sys, &egui_backend, input_cfg);
                 }
-            } else if let EmulatorSystem::PC(pc_sys) = &mut sys {
+            }
+            if let EmulatorSystem::PC(pc_sys) = &mut sys {
                 // PC keys go to the emulated keyboard by physical position, in
                 // order. Presses only while egui does not want the keyboard;
                 // releases always, so no key stays down in the guest.

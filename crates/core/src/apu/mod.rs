@@ -66,6 +66,7 @@ pub mod wave;
 mod yamaha_fm;
 pub mod ym2413;
 pub mod ym2612;
+pub mod ymf262;
 
 pub use audio_chip::AudioChip;
 pub use ay_3_8910::{Ay38910, AyPort, AyVariant};

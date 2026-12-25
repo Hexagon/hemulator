@@ -42,6 +42,7 @@ use std::borrow::Cow;
 use thiserror::Error;
 
 pub use bios::BootPriority; // Export boot priority
+pub use bus::SoundCardType;
 pub use bus::VideoAdapterType; // Export video adapter type
 pub use disk::{create_blank_hard_drive, HardDriveFormat}; // Export disk utilities for GUI
 pub use disk_image::{
@@ -80,6 +81,18 @@ pub struct PcSystem {
     host_keyboard: keyboard::HostKeyboard,
     /// The BIOS ROM image that was mounted instead of the built-in BIOS
     custom_bios: Option<Vec<u8>>,
+    /// What is plugged into the game port
+    joysticks: [Option<Joystick>; 2],
+}
+
+/// A joystick for the game port
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Joystick {
+    /// -1.0 (left) to 1.0
+    pub x: f32,
+    /// -1.0 (up) to 1.0
+    pub y: f32,
+    pub buttons: [bool; 4],
 }
 
 /// Memory of the machine in KB
@@ -161,6 +174,7 @@ impl PcSystem {
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
             host_keyboard: keyboard::HostKeyboard::new(),
             custom_bios: None,
+            joysticks: [None; 2],
         }
     }
 
@@ -206,10 +220,11 @@ impl PcSystem {
 
     /// Rebuild the machine with another CPU, memory size and video adapter, as
     /// when the owner of a real PC swaps parts and switches it on again. A BIOS
-    /// ROM, inserted media (with their unsaved changes) and the boot priority
-    /// are kept.
+    /// ROM, inserted media (with their unsaved changes), the sound card and the
+    /// boot priority are kept.
     pub fn reconfigure(&mut self, cpu_model: CpuModel, memory_kb: u32, video: VideoAdapterType) {
         let mut next = PcSystem::with_config(cpu_model, memory_kb, video);
+        next.set_sound_card(self.sound_card());
         self.cpu.bus_mut().move_media_to(next.cpu.bus_mut());
         if let Some(bios) = self.custom_bios.take() {
             next.cpu.bus_mut().load_bios(&bios);
@@ -369,6 +384,32 @@ impl PcSystem {
     /// ```
     pub fn set_video_adapter(&mut self, adapter: VideoAdapterType) {
         self.cpu.bus_mut().set_video_adapter_type(adapter);
+    }
+
+    pub fn sound_card(&self) -> SoundCardType {
+        self.cpu.bus().sound_card()
+    }
+
+    /// Put in another sound card, or none
+    pub fn set_sound_card(&mut self, card: SoundCardType) {
+        self.cpu.bus_mut().set_sound_card(card);
+    }
+
+    /// Plug joystick 0 or 1 into the game port, or take it out. The second one
+    /// has two buttons, which are buttons 3 and 4 of the port: the first one
+    /// only has them when it is alone.
+    pub fn set_joystick(&mut self, index: usize, joystick: Option<Joystick>) {
+        self.joysticks[index] = joystick;
+        let port = &mut self.cpu.bus_mut().game_port;
+        for (stick, joystick) in self.joysticks.iter().enumerate() {
+            port.set_axis(stick * 2, joystick.map(|j| j.x));
+            port.set_axis(stick * 2 + 1, joystick.map(|j| j.y));
+        }
+        let mut buttons = self.joysticks[0].map_or([false; 4], |j| j.buttons);
+        if let Some(second) = self.joysticks[1] {
+            buttons[2..].copy_from_slice(&second.buttons[..2]);
+        }
+        port.set_buttons((0..4).fold(0, |bits, i| bits | (buttons[i] as u8) << i));
     }
 
     /// The video adapter of the machine
@@ -664,7 +705,7 @@ impl System for PcSystem {
 
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
-        EmulationInfo::new(vec![
+        let mut components = vec![
             {
                 let model = self.cpu.model();
                 let cpu = C::processor("CPU", model.name(), Interpreter);
@@ -684,6 +725,7 @@ impl System for PcSystem {
                 },
             ),
             C::lle("Drives", "IDE hard disk, ATAPI CD-ROM"),
+            C::lle("Game port", "Two joysticks"),
             if self.custom_bios.is_some() {
                 C::lle("BIOS", "PC BIOS").with_note("real ROM")
             } else {
@@ -692,7 +734,11 @@ impl System for PcSystem {
             },
             C::hle("XMS/DPMI", "XMS and DPMI host")
                 .with_note("built-in drivers; HIMEM.SYS and EMM386 from DOS also work"),
-        ])
+        ];
+        if self.sound_card() == SoundCardType::SoundBlaster16 {
+            components.insert(3, C::lle("Sound card", "Sound Blaster 16, YMF262 (OPL3)"));
+        }
+        EmulationInfo::new(components)
     }
 
     fn reset(&mut self) {
@@ -909,6 +955,9 @@ impl System for PcSystem {
             MachineOption::new("video_mode", "Video adapter", self.video_adapter())
                 .restarts()
                 .per_game(),
+            MachineOption::new("sound_card", "Sound card", self.sound_card())
+                .restarts()
+                .per_game(),
             MachineOption::new("boot_priority", "Start from", self.boot_priority())
                 .restarts()
                 .per_game(),
@@ -919,17 +968,23 @@ impl System for PcSystem {
         let mut cpu_model = self.cpu_model();
         let mut memory = MemorySize(self.memory_kb());
         let mut video = self.video_adapter();
+        let mut sound = self.sound_card();
         let mut priority = self.boot_priority();
         match id {
             "cpu_model" => cpu_model = parse(id, value)?,
             "memory_kb" => memory = parse(id, value)?,
             "video_mode" => video = parse(id, value)?,
+            "sound_card" => sound = parse(id, value)?,
             "boot_priority" => priority = parse(id, value)?,
             _ => return Err(OptionError::unknown_option(id)),
         }
         let before = (self.cpu_model(), self.memory_kb(), self.video_adapter());
-        if (cpu_model, memory.0, video) != before || priority != self.boot_priority() {
+        if (cpu_model, memory.0, video) != before
+            || sound != self.sound_card()
+            || priority != self.boot_priority()
+        {
             self.set_boot_priority(priority);
+            self.set_sound_card(sound);
             self.reconfigure(cpu_model, memory.0, video);
         }
         Ok(())
@@ -3322,6 +3377,7 @@ mod freedos_regression {
             ("cpu_model", "Intel80486"),
             ("memory_kb", "16384"),
             ("video_mode", "vga"),
+            ("sound_card", "SoundBlaster16"),
             ("boot_priority", "HardDriveFirst"),
         ] {
             sys.set_machine_option(id, value).unwrap();
@@ -3334,7 +3390,16 @@ mod freedos_regression {
         let kept: Vec<u8> = (0xFE000..0xFE010).map(|a| sys.cpu.bus().read(a)).collect();
         assert_eq!(kept, bios);
         let values: Vec<String> = sys.machine_options().into_iter().map(|o| o.value).collect();
-        assert_eq!(values, ["Intel80486", "16384", "VGA", "HardDriveFirst"]);
+        assert_eq!(
+            values,
+            [
+                "Intel80486",
+                "16384",
+                "VGA",
+                "SoundBlaster16",
+                "HardDriveFirst"
+            ]
+        );
         assert!(sys.set_machine_option("memory_kb", "4000000000").is_err());
         assert!(sys.set_machine_option("cpu_model", "Z80").is_err());
         assert!(sys.set_machine_option("color", "red").is_err());
@@ -3467,6 +3532,37 @@ mod chipset_tests {
         sys.cpu.set_registers(&regs);
         sys.cpu.unhalt();
         sys
+    }
+
+    #[test]
+    fn programs_measure_the_joystick_by_polling() {
+        // CLI; XOR CX,CX; MOV DX,201h; OUT DX,AL;
+        // L: IN AL,DX; INC CX; TEST AL,1; JNZ L; JMP $
+        let program = [
+            0xFA, 0x31, 0xC9, 0xBA, 0x01, 0x02, 0xEE, 0xEC, 0x41, 0xA8, 0x01, 0x75, 0xFA, 0xEB,
+            0xFE,
+        ];
+        for model in [CpuModel::Intel8086, CpuModel::Intel80486DX2] {
+            let count = |x| {
+                let mut sys = system_with_program(model, &program);
+                sys.set_joystick(
+                    0,
+                    Some(Joystick {
+                        x,
+                        ..Default::default()
+                    }),
+                );
+                let _ = sys.step_frame();
+                (sys.cpu.get_registers().cx & 0xFFFF) as f32
+            };
+            let (left, middle, right) = (count(-1.0), count(0.0), count(1.0));
+            assert!(
+                left > 0.0 && middle > left * 4.0,
+                "{model:?}: {left} {middle}"
+            );
+            let ratio = right / middle;
+            assert!((1.85..2.05).contains(&ratio), "{model:?}: {middle} {right}");
+        }
     }
 
     #[test]
