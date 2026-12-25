@@ -69,6 +69,10 @@ pub struct CpuSpc700<M: MemorySpc700> {
     pub psw: u8,
     /// Total cycles executed
     pub cycles: u64,
+    /// Stopped by `SLEEP` or `STOP`. Only a reset starts the CPU again, as the
+    /// SNES has nothing connected to its interrupt input.
+    #[serde(default)]
+    pub stopped: bool,
     /// Memory interface
     pub memory: M,
 }
@@ -84,6 +88,7 @@ impl<M: MemorySpc700> CpuSpc700<M> {
             pc: 0xFFC0, // IPL ROM start address
             psw: 0,
             cycles: 0,
+            stopped: false,
             memory,
         }
     }
@@ -97,10 +102,16 @@ impl<M: MemorySpc700> CpuSpc700<M> {
         self.psw = 0;
         self.pc = 0xFFC0; // IPL ROM start
         self.cycles = 0;
+        self.stopped = false;
     }
 
-    /// Execute one instruction and return the number of cycles it took
+    /// Execute one instruction and return the number of cycles it took. A
+    /// stopped CPU only lets time pass.
     pub fn step(&mut self) -> u8 {
+        if self.stopped {
+            self.cycles += 2;
+            return 2;
+        }
         let pc_before = self.pc;
         let opcode = self.fetch_byte();
 
@@ -519,20 +530,12 @@ impl<M: MemorySpc700> CpuSpc700<M> {
                 4
             }
 
-            // SLEEP - halt CPU until interrupt
-            0xEF => {
-                // For now, just NOP
-                log(LogCategory::Bus, LogLevel::Debug, || {
-                    "SPC700: SLEEP instruction executed".to_string()
+            // SLEEP and STOP - the CPU does nothing more until a reset
+            0xEF | 0xFF => {
+                log(LogCategory::APU, LogLevel::Debug, || {
+                    format!("SPC700: stopped by opcode ${opcode:02X}")
                 });
-                3
-            }
-
-            // STOP - halt CPU and oscillator
-            0xFF => {
-                log(LogCategory::Bus, LogLevel::Debug, || {
-                    "SPC700: STOP instruction executed".to_string()
-                });
+                self.stopped = true;
                 3
             }
 

@@ -61,8 +61,12 @@ pub struct Cpu8080<M: Memory8080> {
     pub memory: M,
     /// Interrupt enabled flag
     pub inte: bool,
+    /// Set by `EI`: interrupts are enabled when the next instruction is done
+    pub ei_pending: bool,
     /// Halted flag
     pub halted: bool,
+    /// Bytes that an interrupting device puts on the data bus, last one first
+    interrupt_bytes: Option<[u8; 3]>,
 }
 
 // Flag bit positions
@@ -89,7 +93,9 @@ impl<M: Memory8080> Cpu8080<M> {
             cycles: 0,
             memory,
             inte: false,
+            ei_pending: false,
             halted: false,
+            interrupt_bytes: None,
         }
     }
 
@@ -107,31 +113,64 @@ impl<M: Memory8080> Cpu8080<M> {
         self.flags = 0b00000010;
         self.cycles = 0;
         self.inte = false;
+        self.ei_pending = false;
         self.halted = false;
+        self.interrupt_bytes = None;
     }
 
     /// Execute one instruction and return cycles consumed
     pub fn step(&mut self) -> u32 {
         if self.halted {
+            self.cycles += 4;
             return 4; // HLT consumes cycles
         }
 
+        let enable_interrupts = std::mem::take(&mut self.ei_pending);
         let opcode = self.read_pc();
-        self.execute(opcode)
+        let cycles = self.execute(opcode);
+        // `DI` right after `EI` leaves them disabled, and another `EI` delays more
+        if enable_interrupts && !matches!(opcode, 0xF3 | 0xFB) {
+            self.inte = true;
+        }
+        self.cycles += cycles as u64;
+        cycles
     }
 
-    /// Trigger an interrupt (RST instruction to vector)
-    pub fn interrupt(&mut self, vector: u8) {
-        if self.inte {
-            self.halted = false;
-            self.inte = false;
-            self.push_u16(self.pc);
-            self.pc = (vector & 0x38) as u16; // RST 0-7
+    /// Request an interrupt from a device that answers with an RST instruction.
+    ///
+    /// `vector` is the address to call: 0x00, 0x08 ... 0x38. Returns the cycles
+    /// taken, or 0 when the CPU does not accept interrupts now.
+    pub fn interrupt(&mut self, vector: u8) -> u32 {
+        self.interrupt_with([0xC7 | (vector & 0x38), 0, 0])
+    }
+
+    /// Request an interrupt from a device that puts `instruction` on the data
+    /// bus. Unused bytes are ignored.
+    ///
+    /// The bytes replace those that the CPU would fetch, and PC stays where it
+    /// is, so that a `CALL` returns to the interrupted program. Returns the
+    /// cycles taken, or 0 when the CPU does not accept interrupts now.
+    pub fn interrupt_with(&mut self, instruction: [u8; 3]) -> u32 {
+        if !self.inte {
+            return 0;
         }
+        self.halted = false;
+        self.inte = false;
+        let [opcode, low, high] = instruction;
+        self.interrupt_bytes = Some([high, low, opcode]);
+        let opcode = self.read_pc();
+        let cycles = self.execute(opcode);
+        self.interrupt_bytes = None;
+        self.cycles += cycles as u64;
+        cycles
     }
 
     // Helper methods
     fn read_pc(&mut self) -> u8 {
+        if let Some([high, low, first]) = self.interrupt_bytes {
+            self.interrupt_bytes = Some([0, high, low]);
+            return first;
+        }
         let val = self.memory.read(self.pc);
         self.pc = self.pc.wrapping_add(1);
         val
@@ -198,8 +237,9 @@ impl<M: Memory8080> Cpu8080<M> {
     }
 
     fn update_flags_ac_sub(&mut self, a: u8, b: u8, borrow: u8) {
-        // For subtraction, AC is set if borrow from bit 4
-        self.set_flag(FLAG_AC, (a & 0x0F) < ((b & 0x0F) + borrow));
+        // The chip adds the inverted operand, so AC is set when there is no
+        // borrow from bit 4
+        self.set_flag(FLAG_AC, (a & 0x0F) >= ((b & 0x0F) + borrow));
     }
 
     // Arithmetic operations
@@ -224,9 +264,9 @@ impl<M: Memory8080> Cpu8080<M> {
     }
 
     fn ana(&mut self, val: u8) {
-        self.a &= val;
         self.set_flag(FLAG_C, false);
         self.set_flag(FLAG_AC, ((self.a | val) & 0x08) != 0); // Special AC behavior for AND
+        self.a &= val;
         self.update_flags_szp(self.a);
     }
 
@@ -268,8 +308,8 @@ impl<M: Memory8080> Cpu8080<M> {
     /// Execute a single instruction
     fn execute(&mut self, opcode: u8) -> u32 {
         match opcode {
-            // NOP
-            0x00 => 4,
+            // NOP, and its undocumented copies
+            0x00 | 0x08 | 0x10 | 0x18 | 0x20 | 0x28 | 0x30 | 0x38 => 4,
 
             // LXI B,d16 / LXI D,d16 / LXI H,d16 / LXI SP,d16
             0x01 => {
@@ -571,7 +611,7 @@ impl<M: Memory8080> Cpu8080<M> {
             }
 
             // MOV instructions (0x40-0x7F except 0x76)
-            0x40..=0x7F if opcode != 0x76 => {
+            0x40..=0x75 | 0x77..=0x7F => {
                 let dst = (opcode >> 3) & 0x07;
                 let src = opcode & 0x07;
                 let val = match src {
@@ -726,7 +766,8 @@ impl<M: Memory8080> Cpu8080<M> {
             }
             0xF1 => {
                 let val = self.pop_u16();
-                self.flags = (val as u8) | 0x02;
+                // Bits 1, 3 and 5 are fixed
+                self.flags = (val as u8 & 0xD7) | 0x02;
                 self.a = (val >> 8) as u8;
                 10
             }
@@ -789,8 +830,8 @@ impl<M: Memory8080> Cpu8080<M> {
                 10
             }
 
-            // JMP
-            0xC3 => {
+            // JMP, and its undocumented copy
+            0xC3 | 0xCB => {
                 self.pc = self.read_pc_u16();
                 10
             }
@@ -824,7 +865,9 @@ impl<M: Memory8080> Cpu8080<M> {
                 4
             }
             0xFB => {
-                self.inte = true;
+                // No interrupts until the next instruction is done, see `step`
+                self.inte = false;
+                self.ei_pending = true;
                 4
             }
 
@@ -978,8 +1021,8 @@ impl<M: Memory8080> Cpu8080<M> {
                 11
             }
 
-            // RET
-            0xC9 => {
+            // RET, and its undocumented copy
+            0xC9 | 0xD9 => {
                 self.pc = self.pop_u16();
                 10
             }
@@ -996,8 +1039,8 @@ impl<M: Memory8080> Cpu8080<M> {
                 5
             }
 
-            // CALL
-            0xCD => {
+            // CALL, and its undocumented copies
+            0xCD | 0xDD | 0xED | 0xFD => {
                 let addr = self.read_pc_u16();
                 self.push_u16(self.pc);
                 self.pc = addr;
@@ -1012,11 +1055,6 @@ impl<M: Memory8080> Cpu8080<M> {
                 self.set_hl(de);
                 4
             }
-
-            _ => {
-                // Unknown opcode - treat as NOP
-                4
-            }
         }
     }
 }
@@ -1028,5 +1066,90 @@ impl<M: Memory8080> crate::Cpu for Cpu8080<M> {
 
     fn step(&mut self) -> u32 {
         self.step()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Ram(Vec<u8>);
+
+    impl Memory8080 for Ram {
+        fn read(&self, addr: u16) -> u8 {
+            self.0[addr as usize]
+        }
+        fn write(&mut self, addr: u16, val: u8) {
+            self.0[addr as usize] = val;
+        }
+    }
+
+    fn cpu_with(program: &[u8]) -> Cpu8080<Ram> {
+        let mut ram = vec![0; 0x10000];
+        ram[0x100..0x100 + program.len()].copy_from_slice(program);
+        let mut cpu = Cpu8080::new(Ram(ram));
+        cpu.pc = 0x100;
+        cpu.sp = 0x2000;
+        cpu
+    }
+
+    #[test]
+    fn auxiliary_carry_is_set_without_a_borrow() {
+        let mut cpu = cpu_with(&[0xD6, 0x01, 0xD6, 0x01]); // SUI 1, twice
+        cpu.a = 0x11;
+        cpu.step();
+        assert_eq!((cpu.a, cpu.flags & FLAG_AC), (0x10, FLAG_AC));
+        cpu.step();
+        assert_eq!((cpu.a, cpu.flags & FLAG_AC), (0x0F, 0));
+    }
+
+    #[test]
+    fn auxiliary_carry_of_and_uses_the_old_accumulator() {
+        let mut cpu = cpu_with(&[0xE6, 0x01]); // ANI 1
+        cpu.a = 0x08;
+        cpu.step();
+        assert_eq!((cpu.a, cpu.flags & FLAG_AC), (0, FLAG_AC));
+    }
+
+    #[test]
+    fn pop_psw_cannot_change_the_fixed_flags() {
+        let mut cpu = cpu_with(&[0xF1, 0xF1]); // POP PSW, twice
+        cpu.memory.0[0x2000..0x2004].copy_from_slice(&[0xFF, 0x12, 0x00, 0x34]);
+        cpu.step();
+        assert_eq!((cpu.a, cpu.flags), (0x12, 0xD7));
+        cpu.step();
+        assert_eq!((cpu.a, cpu.flags), (0x34, 0x02));
+    }
+
+    #[test]
+    fn interrupts_wait_for_the_instruction_after_ei() {
+        let mut cpu = cpu_with(&[0xFB, 0x00]); // EI, NOP
+        cpu.step();
+        assert_eq!(cpu.interrupt(0x08), 0);
+        cpu.step();
+        assert_eq!(cpu.interrupt(0x08), 11);
+        assert_eq!((cpu.pc, cpu.inte), (0x08, false));
+        assert_eq!(cpu.memory.0[0x1FFE..0x2000], [0x02, 0x01]);
+    }
+
+    #[test]
+    fn di_after_ei_leaves_interrupts_disabled() {
+        let mut cpu = cpu_with(&[0xFB, 0xF3, 0x00]); // EI, DI, NOP
+        for _ in 0..3 {
+            cpu.step();
+        }
+        assert!(!cpu.inte);
+    }
+
+    #[test]
+    fn device_can_supply_a_call() {
+        let mut cpu = cpu_with(&[0xFB, 0x76]); // EI, HLT
+        cpu.step();
+        cpu.step();
+        assert!(cpu.halted);
+        assert_eq!(cpu.interrupt_with([0xCD, 0x34, 0x12]), 17);
+        assert_eq!((cpu.pc, cpu.halted), (0x1234, false));
+        // The return address is after HLT
+        assert_eq!(cpu.memory.0[0x1FFE..0x2000], [0x02, 0x01]);
     }
 }
