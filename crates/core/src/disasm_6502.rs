@@ -855,12 +855,62 @@ fn get_instruction(opcode: u8) -> Instruction {
             bytes: 1,
         },
 
-        // Unknown/illegal opcodes - treat as single-byte NOP
-        _ => Instruction {
-            mnemonic: "???",
-            mode: Implied,
-            bytes: 1,
+        _ => undocumented_instruction(opcode),
+    }
+}
+
+/// The opcodes that MOS did not document, with their most common names. They
+/// follow the pattern of the documented ones: bits 2-4 are the addressing mode.
+fn undocumented_instruction(opcode: u8) -> Instruction {
+    use AddressingMode::*;
+
+    let mode = match opcode {
+        0x02 | 0x12 | 0x22 | 0x32 | 0x42 | 0x52 | 0x62 | 0x72 | 0x92 | 0xB2 | 0xD2 | 0xF2 => {
+            Implied
+        }
+        // These use Y in place of X, as STX and LDX do
+        0x97 | 0xB7 => ZeroPageY,
+        0x9E | 0x9F | 0xBF => AbsoluteY,
+        _ => match opcode & 0x1F {
+            0x00 | 0x02 | 0x09 | 0x0B => Immediate,
+            0x03 => IndirectX,
+            0x13 => IndirectY,
+            0x04 | 0x07 => ZeroPage,
+            0x14 | 0x17 => ZeroPageX,
+            0x0C | 0x0F => Absolute,
+            0x1C | 0x1F => AbsoluteX,
+            0x1B => AbsoluteY,
+            _ => Implied,
         },
+    };
+    let mnemonic = match opcode {
+        0x02 | 0x12 | 0x22 | 0x32 | 0x42 | 0x52 | 0x62 | 0x72 | 0x92 | 0xB2 | 0xD2 | 0xF2 => "JAM",
+        0x0B | 0x2B => "ANC",
+        0x4B => "ALR",
+        0x6B => "ARR",
+        0x8B => "ANE",
+        0xAB => "LXA",
+        0xCB => "SBX",
+        0xEB => "SBC",
+        0x93 | 0x9F => "SHA",
+        0x9B => "TAS",
+        0x9C => "SHY",
+        0x9E => "SHX",
+        0xBB => "LAS",
+        _ if opcode & 0x03 == 0x03 => {
+            ["SLO", "RLA", "SRE", "RRA", "SAX", "LAX", "DCP", "ISC"][(opcode >> 5) as usize]
+        }
+        _ => "NOP",
+    };
+    let bytes = match mode {
+        Implied => 1,
+        Absolute | AbsoluteX | AbsoluteY => 3,
+        _ => 2,
+    };
+    Instruction {
+        mnemonic,
+        mode,
+        bytes,
     }
 }
 
@@ -951,7 +1001,7 @@ fn format_operand(mode: AddressingMode, operand_bytes: &[u8]) -> String {
                 if offset >= 0 {
                     format!("+${:02X}", offset)
                 } else {
-                    format!("-${:02X}", -offset)
+                    format!("-${:02X}", offset.unsigned_abs())
                 }
             } else {
                 "+$??".to_string()
@@ -1060,6 +1110,53 @@ mod tests {
         assert_eq!(instr_neg.mnemonic, "BCC -$10");
         // Target = 0x8000 + 2 + (-16) = 0x7FF2
         assert_eq!(instr_neg.comment, Some("-> $7FF2".to_string()));
+    }
+
+    #[test]
+    fn undocumented_opcodes() {
+        let text = |bytes: &[u8]| disassemble_6502(bytes, 0).unwrap().mnemonic;
+        assert_eq!(text(&[0xA7, 0x12]), "LAX $12");
+        assert_eq!(text(&[0xB7, 0x12]), "LAX $12,Y");
+        assert_eq!(text(&[0xBF, 0x34, 0x12]), "LAX $1234,Y");
+        assert_eq!(text(&[0x97, 0x12]), "SAX $12,Y");
+        assert_eq!(text(&[0x03, 0x12]), "SLO ($12,X)");
+        assert_eq!(text(&[0xDB, 0x34, 0x12]), "DCP $1234,Y");
+        assert_eq!(text(&[0xFF, 0x34, 0x12]), "ISC $1234,X");
+        assert_eq!(text(&[0x9C, 0x34, 0x12]), "SHY $1234,X");
+        assert_eq!(text(&[0x9E, 0x34, 0x12]), "SHX $1234,Y");
+        assert_eq!(text(&[0x93, 0x12]), "SHA ($12),Y");
+        assert_eq!(text(&[0xCB, 0x12]), "SBX #$12");
+        assert_eq!(text(&[0x80, 0x12]), "NOP #$12");
+        assert_eq!(text(&[0x0C, 0x34, 0x12]), "NOP $1234");
+        assert_eq!(text(&[0x1C, 0x34, 0x12]), "NOP $1234,X");
+        assert_eq!(text(&[0x34, 0x12]), "NOP $12,X");
+        assert_eq!(text(&[0x1A]), "NOP");
+        assert_eq!(text(&[0x02]), "JAM");
+    }
+
+    #[test]
+    fn longest_branch_backwards() {
+        let branch = disassemble_6502(&[0xD0, 0x80], 0x8000).unwrap();
+        assert_eq!(branch.mnemonic, "BNE -$80");
+    }
+
+    /// The length has to be the one that the CPU uses, or everything after is wrong
+    #[test]
+    fn lengths_agree_with_the_cpu() {
+        use crate::cpu_6502::{ArrayMemory, Cpu6502};
+        for opcode in 0..=255u8 {
+            // Those that change PC
+            if opcode & 0x1F == 0x10 || matches!(opcode, 0x00 | 0x20 | 0x40 | 0x4C | 0x60 | 0x6C) {
+                continue;
+            }
+            let mut memory = ArrayMemory::new();
+            memory.load_program(0x1000, &[opcode, 0, 0]);
+            let mut cpu = Cpu6502::new(memory);
+            cpu.pc = 0x1000;
+            cpu.step();
+            let length = disassemble_6502(&[opcode, 0, 0], 0).unwrap().len();
+            assert_eq!(cpu.pc as usize, 0x1000 + length, "opcode {opcode:02X}");
+        }
     }
 
     #[test]

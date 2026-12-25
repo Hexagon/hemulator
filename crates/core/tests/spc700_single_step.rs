@@ -49,6 +49,7 @@ fn run_opcode(path: &std::path::Path) -> (usize, Option<String>) {
         for cell in initial["ram"].as_array().unwrap() {
             cpu.memory.0[cell[0].as_u64().unwrap() as usize] = cell[1].as_u64().unwrap() as u8;
         }
+        cpu.stopped = false;
         let cycles = cpu.step() as usize;
 
         let mut errors = Vec::new();
@@ -73,7 +74,8 @@ fn run_opcode(path: &std::path::Path) -> (usize, Option<String>) {
             }
         }
         let want_cycles = case["cycles"].as_array().unwrap().len();
-        if cycles != want_cycles {
+        // For SLEEP and STOP the suite shows how the CPU waits, up to 7 cycles
+        if cycles != want_cycles && !cpu.stopped {
             errors.push(format!("cycles: got {cycles}, want {want_cycles}"));
         }
         if !errors.is_empty() {
@@ -100,10 +102,6 @@ fn spc700_single_step_suite() {
     };
     let mut failed = Vec::new();
     for opcode in 0..=0xFFu32 {
-        // SLEEP and STOP halt the CPU; the suite has no meaningful cases.
-        if opcode == 0xEF || opcode == 0xFF {
-            continue;
-        }
         let path = std::path::Path::new(&dir).join(format!("{opcode:02x}.json"));
         let (failures, first) = run_opcode(&path);
         if failures > 0 {
