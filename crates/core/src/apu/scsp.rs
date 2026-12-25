@@ -1061,6 +1061,38 @@ mod tests {
         assert_eq!(right, 0);
     }
 
+    /// Values of 24 bits are in two words, the low bits in the first.
+    #[test]
+    fn dsp_registers_can_be_written() {
+        let mut chip = Scsp::new();
+        chip.write16(0xC04, 0x12); // TEMP 1
+        chip.write16(0xC06, 0x8034);
+        assert_eq!(chip.dsp.temp[1], 0x80_3412u32 as i32 | !0xFF_FFFF);
+        assert_eq!(chip.read16(0xC04), 0x12);
+        assert_eq!(chip.read16(0xC06), 0x8034);
+        chip.write16(0xE08, 0x56); // MEMS 2
+        chip.write16(0xE0A, 0x1234);
+        assert_eq!(chip.dsp.memory[2], 0x12_3456);
+        chip.write16(0xEC6, 0x4321); // EFREG 3
+        assert_eq!(chip.read16(0xEC6), 0x4321);
+    }
+
+    /// A step starts an access to the memory, and the next one ends it.
+    #[test]
+    fn dsp_memory_access_takes_a_step() {
+        let mut chip = Scsp::new();
+        chip.ram[0x100..0x102].copy_from_slice(&0x1234u16.to_be_bytes());
+        chip.write16(0x780, 0x80); // address 0
+                                   // Step 1: read the table without conversion
+        chip.write16(0x80C, 0xA000);
+        chip.write16(0x80E, 0x0100);
+        // Steps 2 and 3: store what has been read in MEMS 0 and 1
+        chip.write16(0x812, 0x0020);
+        chip.write16(0x81A, 0x0021);
+        chip.run_sample([0; 2]);
+        assert_eq!(chip.dsp.memory[..2], [0, 0x12_3400]);
+    }
+
     #[test]
     fn dma_fills_registers() {
         let mut chip = Scsp::new();
@@ -1068,7 +1100,8 @@ mod tests {
         chip.write16(0x412, 0x1000);
         chip.write16(0x414, 0x0700);
         chip.write16(0x416, 0x1004);
-        assert_eq!(chip.read16(0x700), 0x1234);
+        // Coefficients have 13 bits.
+        assert_eq!(chip.read16(0x700), 0x1230);
         assert_eq!(chip.read16(0x702), 0x5678);
         assert_eq!(chip.read16(0x416) & 0x1000, 0);
         assert_ne!(chip.read16(0x420) & interrupt::DMA_END, 0);

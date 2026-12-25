@@ -454,3 +454,72 @@ fn write_info(hw: &mut Hardware, addr: u32, info: &FileInfo) {
     bytes[32..34].copy_from_slice(&blocks.to_be_bytes());
     write_bytes(hw, addr, &bytes);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn service(hw: &mut Hardware, cpu: &mut Sh2, addr: u32, arguments: [u32; 4]) -> u32 {
+        cpu.r[4..8].copy_from_slice(&arguments);
+        cpu.pc = addr + 2;
+        assert!(call(hw, cpu, SERVICE));
+        cpu.r[0]
+    }
+
+    #[test]
+    fn program_sets_the_interrupt_priorities() {
+        let mut hw = Hardware::new(0);
+        let mut cpu = Sh2::new(false);
+        prepare_memory(&mut hw);
+        cpu.r[15] = 0x0600_2000;
+        let table = 0x0601_0000;
+        for source in 0..32 {
+            hw.write32(table + source * 4, 0x00F0_FFFF);
+        }
+        hw.write32(table + 4, 0x0030_0002);
+        service(&mut hw, &mut cpu, 0x280, [table, 0, 0, 0]);
+        hw.write32(variable::INTERRUPT_MASK, 0);
+        enter_interrupt(&mut hw, &mut cpu, 1);
+        assert_eq!(cpu.sr & 0xF0, 0x30);
+        assert_eq!(hw.read32(variable::INTERRUPT_MASK), 2);
+        leave_interrupt(&mut hw, &mut cpu);
+        assert_eq!(hw.read32(variable::INTERRUPT_MASK), 0);
+    }
+
+    #[test]
+    fn backup_errors() {
+        let mut hw = Hardware::new(0);
+        let mut cpu = Sh2::new(false);
+        let status = [0, 0, 0x0601_0000, 0];
+        cpu.r[4..8].copy_from_slice(&[1, 0, 0x0601_0000, 0]);
+        assert_eq!(
+            call_backup(&mut hw, &mut cpu, 0x38C),
+            backup_error::NO_DEVICE
+        );
+        cpu.r[4..8].copy_from_slice(&status);
+        for i in 0..BLOCK_SIZE {
+            hw.backup.write(i, 0);
+        }
+        assert_eq!(
+            call_backup(&mut hw, &mut cpu, 0x38C),
+            backup_error::NOT_FORMATTED
+        );
+        call_backup(&mut hw, &mut cpu, 0x388);
+        assert_eq!(call_backup(&mut hw, &mut cpu, 0x38C), 0);
+        assert_eq!(hw.read32(0x0601_0000), SIZE as u32);
+    }
+
+    /// Some discs have a smaller number in the header.
+    #[test]
+    fn whole_first_file_is_loaded() {
+        let mut image = include_bytes!("../../../../test_roms/saturn/test.iso").to_vec();
+        image[0xF4..0xF8].copy_from_slice(&16u32.to_be_bytes());
+        let start = u32::from_be_bytes(image[0xF0..0xF4].try_into().unwrap());
+        let disc = emu_core::optical::Disc::from_iso(Box::new(image)).unwrap();
+        let mut hw = Hardware::new(0);
+        hw.cd.set_disc(Some(disc));
+        load_program(&mut hw).unwrap();
+        let later = (16..1024).any(|i| hw.read8(start + i) != 0);
+        assert!(later);
+    }
+}

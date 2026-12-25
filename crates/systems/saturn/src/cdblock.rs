@@ -31,6 +31,7 @@ mod status {
     pub const PAUSE: u8 = 0x01;
     pub const PLAY: u8 = 0x03;
     pub const SEEK: u8 = 0x04;
+    pub const SCAN: u8 = 0x05;
     pub const NO_DISC: u8 = 0x07;
     /// Report without a command
     pub const PERIODIC: u8 = 0x20;
@@ -40,6 +41,10 @@ mod status {
 /// Numbers of selectors (filter and partition) and of sectors in the buffer
 const SELECTORS: usize = 24;
 const BUFFER_SECTORS: usize = 200;
+/// Sectors that are played between two jumps while scanning, and the length of
+/// a jump
+const SCAN_PLAYED: u8 = 3;
+const SCAN_JUMP: u32 = 100;
 /// No connection to a filter
 const NOT_CONNECTED: u8 = 0xFF;
 /// Clock cycles for a command
@@ -201,6 +206,9 @@ pub struct CdBlock {
     play_start: u32,
     play_end: u32,
     playing_file: bool,
+    scan_backward: bool,
+    /// Sectors played since the last jump
+    scan_count: u8,
     /// Time to the next sector or report, in units of clock cycles * 75
     sector_time: i64,
     single_speed: bool,
@@ -213,6 +221,9 @@ pub struct CdBlock {
     get_length: u8,
     put_length: u8,
     calculated_size: u32,
+    /// Result of a search for a sector: its place in the partition, the
+    /// partition, and its address
+    found: (u16, u8, u32),
 
     transfer: Transfer,
     transferred_words: u32,
@@ -246,6 +257,8 @@ impl CdBlock {
             play_start: LBA_OFFSET,
             play_end: 0,
             playing_file: false,
+            scan_backward: false,
+            scan_count: 0,
             sector_time: 0,
             single_speed: false,
             filters: std::array::from_fn(Filter::new),
@@ -255,6 +268,7 @@ impl CdBlock {
             get_length: 0,
             put_length: 0,
             calculated_size: 0,
+            found: (0, 0, 0),
             transfer: Transfer::None,
             transferred_words: 0,
             directory: Vec::new(),
@@ -437,6 +451,7 @@ impl CdBlock {
         match self.status {
             status::SEEK => self.status = status::PLAY,
             status::PLAY => self.play_sector(),
+            status::SCAN => self.scan_sector(),
             _ => {}
         }
         if !self.command_active {
@@ -508,6 +523,22 @@ impl CdBlock {
         if self.fad >= self.play_end {
             self.end_of_play();
         }
+    }
+
+    /// Play a few sectors, then jump.
+    fn scan_sector(&mut self) {
+        self.play_sector();
+        self.scan_count += 1;
+        if self.status != status::SCAN || self.scan_count < SCAN_PLAYED {
+            return;
+        }
+        self.scan_count = 0;
+        self.fad = if self.scan_backward {
+            let back = self.fad.saturating_sub(SCAN_JUMP + SCAN_PLAYED as u32);
+            back.max(LBA_OFFSET)
+        } else {
+            self.fad + SCAN_JUMP
+        };
     }
 
     fn end_of_play(&mut self) {
@@ -641,9 +672,18 @@ impl CdBlock {
                 self.seek((c1 as u32 & 0xFF) << 16 | c2 as u32);
                 None
             }
-            // Fast forward and backward: only the state changes
-            // TODO: Jump over sectors while scanning
-            0x12 => None,
+            0x12 if low > 1 => self.reject(),
+            0x12 => {
+                if self.disc.is_some() {
+                    self.status = status::SCAN;
+                    self.scan_backward = low == 1;
+                    self.scan_count = 0;
+                    if self.play_end == 0 {
+                        self.play_end = self.leadout();
+                    }
+                }
+                None
+            }
             0x20 => {
                 let words = if low == 0 {
                     self.subcode_q()
@@ -772,12 +812,28 @@ impl CdBlock {
                 }
                 None => self.reject(),
             },
-            // TODO: Search for a sector by its address (Execute FAD Search)
-            0x55 => {
-                events |= hirq::SELECTOR_DONE;
-                None
+            // Search for the last sector up to an address
+            0x55 => match self.range(selector, c2, 0xFFFF) {
+                Some(range) => {
+                    let limit = (c3 as u32 & 0xFF) << 16 | c4 as u32;
+                    let sectors = &self.partitions[selector];
+                    let best = range
+                        .filter(|&i| sectors[i].fad <= limit)
+                        .max_by_key(|&i| (sectors[i].fad, std::cmp::Reverse(i)));
+                    self.found = match best {
+                        Some(i) => (i as u16, selector as u8, sectors[i].fad),
+                        None => (0xFFFF, selector as u8, 0),
+                    };
+                    events |= hirq::SELECTOR_DONE;
+                    None
+                }
+                None => self.reject(),
+            },
+            0x56 => {
+                let (place, partition, fad) = self.found;
+                let high = (partition as u16) << 8 | (fad >> 16) as u16;
+                Some(self.short_reply(0, [place, high, fad as u16]))
             }
-            0x56 => Some(self.short_reply(0, [0; 3])),
             0x60 => {
                 let put = (c2 >> 8) as u8;
                 if low < 4 {
@@ -1355,6 +1411,50 @@ mod tests {
         assert_eq!(command(&mut cd, [0x5400, 1, 0x0500, 0])[1], 161);
         // More sectors than there are
         assert_eq!(command(&mut cd, [0x6100, 0, 0x0500, 3])[0] >> 8, 0xFF);
+    }
+
+    #[test]
+    fn searches_for_an_address() {
+        let mut cd = with_disc();
+        command(&mut cd, [0x3000, 0, 0x0200, 0]);
+        command(&mut cd, [0x1080, 160, 0x0080, 5]);
+        for _ in 0..HZ / 10 / 1000 {
+            cd.advance(1000, HZ);
+        }
+        command(&mut cd, [0x5500, 0, 0x0200, 162]);
+        let found = command(&mut cd, [0x5600, 0, 0, 0]);
+        assert_eq!(found[1..], [2, 0x0200, 162]);
+        command(&mut cd, [0x5500, 1, 0x0200, 500]);
+        assert_eq!(command(&mut cd, [0x5600, 0, 0, 0])[1..], [4, 0x0200, 164]);
+        // Before the first one, and in an empty partition
+        command(&mut cd, [0x5500, 0, 0x0200, 159]);
+        assert_eq!(command(&mut cd, [0x5600, 0, 0, 0])[1], 0xFFFF);
+        assert_eq!(command(&mut cd, [0x5500, 0, 0x0300, 160])[0] >> 8, 0xFF);
+    }
+
+    #[test]
+    fn scanning_jumps() {
+        let mut cd = CdBlock::new();
+        let image = vec![0u8; 2048 * 1000];
+        cd.set_disc(Some(Disc::from_iso(Box::new(image)).unwrap()));
+        let sectors = |cd: &mut CdBlock, count: u32| {
+            for _ in 0..count * 100 {
+                cd.advance(HZ / 7500 + 1, HZ);
+            }
+        };
+        command(&mut cd, [0x1080, 200, 0x0080, 800]);
+        command(&mut cd, [0x1200, 0, 0, 0]);
+        sectors(&mut cd, 12);
+        assert_eq!(cd.status, status::SCAN);
+        assert!((500..620).contains(&cd.fad), "{}", cd.fad);
+        command(&mut cd, [0x1201, 0, 0, 0]);
+        sectors(&mut cd, 30);
+        assert!((150..260).contains(&cd.fad), "{}", cd.fad);
+        // Forward to the end
+        command(&mut cd, [0x1200, 0, 0, 0]);
+        sectors(&mut cd, 40);
+        assert_eq!(cd.status, status::PAUSE);
+        assert_eq!(command(&mut cd, [0x1202, 0, 0, 0])[0] >> 8, 0xFF);
     }
 
     #[test]

@@ -8,8 +8,9 @@
 //! to [`Sh2::run`].
 //!
 //! # Not modelled
-//! - The cache. Reads always see what is in memory, and instructions are fetched
-//!   without wait states. The data array can be used as RAM.
+//! - Contents of the cache. It has tags, for the time that memory takes, but reads
+//!   always see what is in memory. The data array can be used as RAM.
+//! - Stalls of the pipeline, such as the use of a value right after its load.
 //! - The serial interface and the user break controller, whose registers only
 //!   keep what is written.
 //! - Address errors: the low bits of a misaligned address are ignored.
@@ -37,9 +38,21 @@ pub trait Sh2Bus {
         self.read16(addr)
     }
 
-    /// Clock cycles that a data access takes in addition to the instruction
-    fn wait_states(&self, _addr: u32) -> u32 {
+    /// Clock cycles that the bus needs to read 1, 2, 4 or 16 bytes, where 16 are
+    /// a line of the cache
+    fn read_time(&self, _addr: u32, _bytes: u32) -> u32 {
         0
+    }
+
+    /// Clock cycles that the bus needs to write 1, 2 or 4 bytes. The CPU goes on
+    /// meanwhile, but has to wait with its next access.
+    fn write_time(&self, _addr: u32, _bytes: u32) -> u32 {
+        0
+    }
+
+    /// Clock cycles for a unit of 1, 2 or 4 bytes that the DMA controller moves
+    fn dma_time(&self, source: u32, destination: u32, bytes: u32) -> u32 {
+        self.read_time(source, bytes) + self.write_time(destination, bytes)
     }
 
     /// An instruction that the CPU does not have. Return true if it was handled,
@@ -220,6 +233,17 @@ struct DmaChannel {
     control: u32,
     vector: u32,
     request: u8,
+    /// Clock at which a transfer ends. Its data has been moved before.
+    end: Option<u64>,
+}
+
+impl DmaChannel {
+    fn finish(&mut self) {
+        if self.end.take().is_some() {
+            self.count = 0;
+            self.control |= 2;
+        }
+    }
 }
 
 /// An interrupt of a peripheral on the chip
@@ -227,6 +251,111 @@ struct DmaChannel {
 struct InternalInterrupt {
     level: u8,
     vector: u8,
+}
+
+/// Bits of the cache control register CCR
+mod ccr {
+    pub const ENABLE: u8 = 0x01;
+    pub const NO_INSTRUCTION_FILL: u8 = 0x02;
+    pub const NO_DATA_FILL: u8 = 0x04;
+    pub const TWO_WAYS: u8 = 0x08;
+    pub const PURGE: u8 = 0x10;
+}
+
+/// Clock cycles for registers of the timers and the interrupt controller
+const PERIPHERAL_TIME: u64 = 10;
+
+const NO_LINE: u32 = u32::MAX;
+
+/// Which lines of memory are in the cache: 64 sets of four, with 16 bytes each
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CacheTags {
+    control: u8,
+    /// Addresses of the lines, or [`NO_LINE`]
+    #[serde(with = "big_array")]
+    lines: [u32; 256],
+    /// Ways of each set from the last to the first used, with 2 bits each
+    #[serde(with = "big_array")]
+    order: [u8; 64],
+    /// Line of the last instruction
+    last: u32,
+}
+
+impl CacheTags {
+    fn new() -> Self {
+        Self {
+            control: 0,
+            lines: [NO_LINE; 256],
+            order: [0b11_10_01_00; 64],
+            last: NO_LINE,
+        }
+    }
+
+    fn purge(&mut self) {
+        self.lines = [NO_LINE; 256];
+        self.order = [0b11_10_01_00; 64];
+        self.last = NO_LINE;
+    }
+
+    fn purge_line(&mut self, addr: u32) {
+        let line = addr & 0x1FFF_FFF0;
+        let set = (addr >> 4 & 63) as usize * 4;
+        for tag in &mut self.lines[set..set + 4] {
+            if *tag == line {
+                *tag = NO_LINE;
+            }
+        }
+        self.last = NO_LINE;
+    }
+
+    /// Write to the address array: the tag of a way.
+    fn write_tag(&mut self, addr: u32) {
+        let valid = addr & 4 != 0;
+        let way = (self.control >> 6) as usize;
+        self.lines[(addr >> 4 & 63) as usize * 4 + way] =
+            if valid { addr & 0x1FFF_FFF0 } else { NO_LINE };
+        self.last = NO_LINE;
+    }
+
+    /// Look for the line of an address, and take it in. Returns true when it was
+    /// there.
+    #[inline]
+    fn access(&mut self, addr: u32, no_fill: u8) -> bool {
+        let line = addr & 0x1FFF_FFF0;
+        let set = (addr >> 4 & 63) as usize;
+        let tags: &mut [u32; 4] = (&mut self.lines[set * 4..set * 4 + 4])
+            .try_into()
+            .expect("four ways");
+        let two_ways = self.control & ccr::TWO_WAYS != 0;
+        let order = self.order[set];
+        let found = (0..4).find(|&way| tags[way] == line && (way >= 2 || !two_ways));
+        let way = match found {
+            Some(way) => way,
+            None if self.control & no_fill != 0 => return false,
+            None => {
+                // The one that has not been used for the longest time
+                let way = (0..4)
+                    .rev()
+                    .map(|i| (order >> (i * 2) & 3) as usize)
+                    .find(|&way| way >= 2 || !two_ways)
+                    .unwrap_or(3);
+                if tags[way] == self.last {
+                    self.last = NO_LINE;
+                }
+                tags[way] = line;
+                way
+            }
+        };
+        // Move it to the front
+        let mut position = 0;
+        while order >> position & 3 != way as u8 {
+            position += 2;
+        }
+        let before = order & ((1 << position) - 1);
+        let after = (order as u16 >> (position + 2) << (position + 2)) as u8;
+        self.order[set] = after | before << 2 | way as u8;
+        found.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -266,7 +395,9 @@ pub struct Sh2 {
     vectors: [u16; 4],
     vector_watchdog: u16,
     interrupt_control: u16,
-    cache_control: u8,
+    cache: CacheTags,
+    /// Clock at which the last write ends
+    bus_free: u64,
     /// Registers of the bus controller and others without a function here
     #[serde(with = "big_array")]
     other: [u8; 0x200],
@@ -308,7 +439,8 @@ impl Sh2 {
             vectors: [0; 4],
             vector_watchdog: 0,
             interrupt_control: 0,
-            cache_control: 0,
+            cache: CacheTags::new(),
+            bus_free: 0,
             other: [0; 0x200],
             data_array: vec![0; 0x1000],
         }
@@ -374,11 +506,70 @@ impl Sh2 {
 
     #[inline(always)]
     fn fetch<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32) -> u16 {
-        if addr >> 29 == 6 {
-            let i = addr as usize & 0xFFE;
-            return u16::from_be_bytes([self.data_array[i], self.data_array[i + 1]]);
+        if addr & !15 != self.cache.last {
+            if let Some(opcode) = self.fetch_line(bus, addr) {
+                return opcode;
+            }
         }
         bus.fetch(addr & 0x07FF_FFFE)
+    }
+
+    /// Fetch from another line than the last time, or without the cache.
+    fn fetch_line<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32) -> Option<u16> {
+        match addr >> 29 {
+            0 if self.cache.control & ccr::ENABLE != 0 => {
+                if self.cache.access(addr, ccr::NO_INSTRUCTION_FILL) {
+                    self.cache.last = addr & !15;
+                } else if self.cache.control & ccr::NO_INSTRUCTION_FILL != 0 {
+                    self.wait_for_read(bus, addr, 4);
+                } else {
+                    self.wait_for_read(bus, addr, 16);
+                    self.cache.last = addr & !15;
+                }
+                None
+            }
+            4 | 6 => {
+                let i = addr as usize & 0xFFE;
+                Some(u16::from_be_bytes([
+                    self.data_array[i],
+                    self.data_array[i + 1],
+                ]))
+            }
+            _ => {
+                // Two instructions at a time
+                if addr & 2 == 0 {
+                    self.wait_for_read(bus, addr, 4);
+                }
+                None
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn wait_for_read<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32, bytes: u32) {
+        let time = bus.read_time(addr & 0x07FF_FFFF, bytes);
+        self.cycles = self.cycles.max(self.bus_free) + time as u64;
+    }
+
+    /// The program reads data from outside of the chip.
+    #[inline(always)]
+    fn read_external<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32, bytes: u32) {
+        if addr >> 29 == 0 && self.cache.control & ccr::ENABLE != 0 {
+            if self.cache.access(addr, ccr::NO_DATA_FILL) {
+                return;
+            }
+            if self.cache.control & ccr::NO_DATA_FILL == 0 {
+                return self.wait_for_read(bus, addr, 16);
+            }
+        }
+        self.wait_for_read(bus, addr, bytes);
+    }
+
+    #[inline(always)]
+    fn write_external<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32, bytes: u32) {
+        let time = bus.write_time(addr & 0x07FF_FFFF, bytes);
+        self.cycles = self.cycles.max(self.bus_free);
+        self.bus_free = self.cycles + time as u64;
     }
 
     // --- Exceptions ---
@@ -436,12 +627,11 @@ impl Sh2 {
     #[inline(always)]
     pub fn load32<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32) -> u32 {
         if addr >> 29 <= 1 {
-            let addr = addr & 0x07FF_FFFC;
-            self.cycles += bus.wait_states(addr) as u64;
-            return bus.read32(addr);
+            self.read_external(bus, addr, 4);
+            return bus.read32(addr & 0x07FF_FFFC);
         }
         match addr >> 29 {
-            6 => {
+            4 | 6 => {
                 let i = addr as usize & 0xFFC;
                 let bytes = &self.data_array[i..i + 4];
                 bytes.iter().fold(0, |v, &b| v << 8 | b as u32)
@@ -454,12 +644,11 @@ impl Sh2 {
     #[inline(always)]
     pub fn load16<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32) -> u16 {
         if addr >> 29 <= 1 {
-            let addr = addr & 0x07FF_FFFE;
-            self.cycles += bus.wait_states(addr) as u64;
-            return bus.read16(addr);
+            self.read_external(bus, addr, 2);
+            return bus.read16(addr & 0x07FF_FFFE);
         }
         match addr >> 29 {
-            6 => {
+            4 | 6 => {
                 let i = addr as usize & 0xFFE;
                 u16::from_be_bytes([self.data_array[i], self.data_array[i + 1]])
             }
@@ -471,12 +660,11 @@ impl Sh2 {
     #[inline(always)]
     pub fn load8<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32) -> u8 {
         if addr >> 29 <= 1 {
-            let addr = addr & 0x07FF_FFFF;
-            self.cycles += bus.wait_states(addr) as u64;
-            return bus.read8(addr);
+            self.read_external(bus, addr, 1);
+            return bus.read8(addr & 0x07FF_FFFF);
         }
         match addr >> 29 {
-            6 => self.data_array[addr as usize & 0xFFF],
+            4 | 6 => self.data_array[addr as usize & 0xFFF],
             7 => self.read_register8(addr),
             _ => 0,
         }
@@ -485,15 +673,16 @@ impl Sh2 {
     #[inline(always)]
     pub fn store32<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32, val: u32) {
         if addr >> 29 <= 1 {
-            let addr = addr & 0x07FF_FFFC;
-            self.cycles += bus.wait_states(addr) as u64;
-            return bus.write32(addr, val);
+            self.write_external(bus, addr, 4);
+            return bus.write32(addr & 0x07FF_FFFC, val);
         }
         match addr >> 29 {
-            6 => {
+            4 | 6 => {
                 let i = addr as usize & 0xFFC;
                 self.data_array[i..i + 4].copy_from_slice(&val.to_be_bytes());
             }
+            2 | 5 => self.cache.purge_line(addr),
+            3 => self.cache.write_tag(addr),
             7 => self.write_register32(bus, addr & !3, val),
             _ => {}
         }
@@ -502,15 +691,15 @@ impl Sh2 {
     #[inline(always)]
     pub fn store16<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32, val: u16) {
         if addr >> 29 <= 1 {
-            let addr = addr & 0x07FF_FFFE;
-            self.cycles += bus.wait_states(addr) as u64;
-            return bus.write16(addr, val);
+            self.write_external(bus, addr, 2);
+            return bus.write16(addr & 0x07FF_FFFE, val);
         }
         match addr >> 29 {
-            6 => {
+            4 | 6 => {
                 let i = addr as usize & 0xFFE;
                 self.data_array[i..i + 2].copy_from_slice(&val.to_be_bytes());
             }
+            2 | 5 => self.cache.purge_line(addr),
             7 => self.write_register16(bus, addr & !1, val),
             _ => {}
         }
@@ -519,12 +708,12 @@ impl Sh2 {
     #[inline(always)]
     pub fn store8<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32, val: u8) {
         if addr >> 29 <= 1 {
-            let addr = addr & 0x07FF_FFFF;
-            self.cycles += bus.wait_states(addr) as u64;
-            return bus.write8(addr, val);
+            self.write_external(bus, addr, 1);
+            return bus.write8(addr & 0x07FF_FFFF, val);
         }
         match addr >> 29 {
-            6 => self.data_array[addr as usize & 0xFFF] = val,
+            4 | 6 => self.data_array[addr as usize & 0xFFF] = val,
+            2 | 5 => self.cache.purge_line(addr),
             7 => self.write_register8(addr, val),
             _ => {}
         }
@@ -538,7 +727,14 @@ impl Sh2 {
         let before = (self.timer.status, self.watchdog.control);
         self.timer.advance(clocks);
         self.watchdog.advance(clocks);
-        if before != (self.timer.status, self.watchdog.control) {
+        let mut changed = before != (self.timer.status, self.watchdog.control);
+        for channel in &mut self.dma {
+            if channel.end.is_some_and(|end| end <= self.cycles) {
+                channel.finish();
+                changed = true;
+            }
+        }
+        if changed {
             self.update_internal_interrupt();
         }
     }
@@ -584,6 +780,10 @@ impl Sh2 {
         if addr < 0xFFFF_FE00 {
             return 0;
         }
+        if addr & 0x100 == 0 {
+            // Behind a slower bus
+            self.cycles += PERIPHERAL_TIME;
+        }
         match addr & 0x1FF {
             0x010..=0x019 => {
                 self.update_timers();
@@ -614,7 +814,7 @@ impl Sh2 {
                 self.watchdog.counter
             }
             0x083 => self.watchdog.reset | 0x1F,
-            0x092 => self.cache_control & 0xCF,
+            0x092 => self.cache.control,
             0x060..=0x069 | 0x0E0..=0x0E5 => {
                 let word = self.read_register16(addr & !1);
                 word.to_be_bytes()[addr as usize & 1]
@@ -652,8 +852,11 @@ impl Sh2 {
             }
             0x071 | 0x072 => self.dma[(addr as usize & 3) - 1].request = val & 3,
             0x092 => {
-                // Way purge happens at once
-                self.cache_control = val & !0x10;
+                self.cache.control = val & !ccr::PURGE & !0x20;
+                if val & ccr::PURGE != 0 {
+                    self.cache.purge();
+                }
+                self.cache.last = NO_LINE;
             }
             0x060..=0x069 | 0x0E0..=0x0E5 => {
                 let mut bytes = self.read_register16(addr & !1).to_be_bytes();
@@ -741,6 +944,9 @@ impl Sh2 {
         if addr < 0xFFFF_FE00 {
             return 0;
         }
+        if self.dma.iter().any(|channel| channel.end.is_some()) {
+            self.update_timers();
+        }
         let divider = &self.divider;
         match addr & 0x1FF {
             0x100 | 0x120 => divider.divisor,
@@ -808,6 +1014,7 @@ impl Sh2 {
             0x11C | 0x13C => divider.low = val,
             offset @ 0x180..=0x19F => {
                 let channel = &mut self.dma[offset as usize >> 4 & 1];
+                channel.finish();
                 match offset & 0xC {
                     0x0 => channel.source = val,
                     0x4 => channel.destination = val,
@@ -836,13 +1043,13 @@ impl Sh2 {
         }
     }
 
-    /// Run the channels that are enabled. A transfer happens at once, and the
-    /// CPU waits for it.
+    /// Run the channels that are enabled. A transfer happens at once, but its end
+    /// is seen after the time that it takes.
     fn run_dma<B: Sh2Bus>(&mut self, bus: &mut B) {
         for i in 0..2 {
             let mut channel = self.dma[i];
             // Master enable without errors, channel enable without end flag
-            if self.dma_operation & 7 != 1 || channel.control & 3 != 1 {
+            if self.dma_operation & 7 != 1 || channel.control & 3 != 1 || channel.end.is_some() {
                 continue;
             }
             // Only requests by the program itself
@@ -871,27 +1078,32 @@ impl Sh2 {
             if size == 3 {
                 count = count.next_multiple_of(4);
             }
+            let mut time = 0;
             for _ in 0..count {
+                let (from, to) = (channel.source, channel.destination);
+                let (source, destination) = (from & 0x07FF_FFFF, to & 0x07FF_FFFF);
+                time += bus.dma_time(source, destination, width);
                 match width {
+                    // Not through the cache
                     1 => {
-                        let val = self.load8(bus, channel.source);
-                        self.store8(bus, channel.destination, val);
+                        let val = bus.read8(source);
+                        bus.write8(destination, val);
                     }
                     2 => {
-                        let val = self.load16(bus, channel.source);
-                        self.store16(bus, channel.destination, val);
+                        let val = bus.read16(source & !1);
+                        bus.write16(destination & !1, val);
                     }
                     _ => {
-                        let val = self.load32(bus, channel.source);
-                        self.store32(bus, channel.destination, val);
+                        let val = bus.read32(source & !3);
+                        bus.write32(destination & !3, val);
                     }
                 }
-                self.cycles += 1;
-                channel.source = channel.source.wrapping_add(source_step);
-                channel.destination = channel.destination.wrapping_add(destination_step);
+                channel.source = from.wrapping_add(source_step);
+                channel.destination = to.wrapping_add(destination_step);
             }
-            channel.count = 0;
-            channel.control |= 2;
+            // One after the other on the bus
+            let start = self.dma[i ^ 1].end.unwrap_or(0).max(self.cycles);
+            channel.end = Some(start + time as u64);
             self.dma[i] = channel;
         }
         self.update_internal_interrupt();
@@ -1279,7 +1491,6 @@ impl Sh2 {
                 };
                 self.mach = (sum >> 32) as u32;
                 self.macl = sum as u32;
-                self.cycles += 2;
             }
             _ => self.undefined(bus, op),
         }
@@ -1309,7 +1520,6 @@ impl Sh2 {
                 self.mach = (sum >> 32) as u32;
                 self.macl = sum as u32;
             }
-            self.cycles += 2;
             return;
         }
         match op & 0xFF {
@@ -1430,7 +1640,7 @@ impl Sh2 {
 mod tests {
     use super::*;
 
-    struct Ram(Vec<u8>, u8);
+    struct Ram(Vec<u8>, u8, u32);
 
     impl Sh2Bus for Ram {
         fn read8(&mut self, addr: u32) -> u8 {
@@ -1453,13 +1663,16 @@ mod tests {
             self.write16(addr, (val >> 16) as u16);
             self.write16(addr + 2, val as u16);
         }
+        fn read_time(&self, _addr: u32, _bytes: u32) -> u32 {
+            self.2
+        }
         fn interrupt_level(&mut self, _is_slave: bool) -> u8 {
             self.1
         }
     }
 
     fn machine(program: &[u16]) -> (Sh2, Ram) {
-        let mut ram = Ram(vec![0; 0x10000], 0);
+        let mut ram = Ram(vec![0; 0x10000], 0, 0);
         ram.write32(0, 0x1000);
         ram.write32(4, 0x8000);
         for (i, &op) in program.iter().enumerate() {
@@ -1621,8 +1834,49 @@ mod tests {
         cpu.store32(&mut ram, 0xFFFF_FFB0, 1);
         assert_eq!(ram.read32(0x3000), 0x1234_5678);
         assert_eq!(ram.read32(0x3004), 0x9ABC_DEF0);
+        assert_eq!(cpu.load32(&mut ram, 0xFFFF_FF8C) & 2, 2);
         cpu.step(&mut ram);
         assert_eq!(cpu.sr & SR_I, 0x30);
+    }
+
+    #[test]
+    fn cache_saves_time() {
+        let (mut cpu, mut ram) = machine(&[]);
+        ram.2 = 10;
+        let time = |cpu: &mut Sh2, ram: &mut Ram, addr: u32| {
+            let start = cpu.cycles;
+            cpu.load32(ram, addr);
+            cpu.cycles - start
+        };
+        // Off, and then with a purge
+        assert_eq!(time(&mut cpu, &mut ram, 0x100), 10);
+        assert_eq!(time(&mut cpu, &mut ram, 0x100), 10);
+        cpu.store8(&mut ram, 0xFFFF_FE92, 0x11);
+        assert_eq!(time(&mut cpu, &mut ram, 0x100), 10);
+        assert_eq!(time(&mut cpu, &mut ram, 0x10C), 0);
+        assert_eq!(time(&mut cpu, &mut ram, 0x2000_0100), 10, "not cached");
+        // The fifth line of a set takes the place of the oldest one
+        for i in 1..4 {
+            time(&mut cpu, &mut ram, 0x100 + i * 0x400);
+        }
+        assert_eq!(time(&mut cpu, &mut ram, 0x100), 0);
+        assert_eq!(time(&mut cpu, &mut ram, 0x1100), 10);
+        assert_eq!(time(&mut cpu, &mut ram, 0x100), 0);
+        assert_eq!(time(&mut cpu, &mut ram, 0x500), 10);
+        // Associative purge
+        cpu.store32(&mut ram, 0x4000_0100, 0);
+        assert_eq!(time(&mut cpu, &mut ram, 0x100), 10);
+    }
+
+    #[test]
+    fn instructions_are_fetched_in_lines() {
+        let (mut cpu, mut ram) = machine(&[9; 16]);
+        ram.2 = 10;
+        cpu.store8(&mut ram, 0xFFFF_FE92, 0x11);
+        (0..8).for_each(|_| cpu.step(&mut ram));
+        assert_eq!(cpu.cycles, 18);
+        cpu.step(&mut ram);
+        assert_eq!(cpu.cycles, 29);
     }
 
     #[test]
@@ -1633,7 +1887,8 @@ mod tests {
         cpu.store8(&mut ram, 0xFFFF_FE15, 0x10);
         cpu.store8(&mut ram, 0xFFFF_FE11, 0x01);
         let start = cpu.cycles;
-        cpu.run(&mut ram, start + 8 * 0x18);
+        // Reading the counter also takes time.
+        cpu.run(&mut ram, start + 8 * 0x18 - PERIPHERAL_TIME);
         let count = cpu.load16(&mut ram, 0xFFFF_FE12);
         assert_eq!(count, 8, "starts again at the match");
         assert_eq!(cpu.load8(&mut ram, 0xFFFF_FE11), 0x09);
