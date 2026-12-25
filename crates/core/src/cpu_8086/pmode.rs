@@ -791,6 +791,25 @@ impl<M: Memory8086> Cpu8086<M> {
         self.sp = self.merge_sp(sp);
     }
 
+    /// Do a transfer of control as a whole or not at all: after a fault at
+    /// any step (such as a page fault when the return address is pushed) the
+    /// registers are those from before, so that the instruction can be
+    /// restarted. A task switch is the exception, it may fault in the new task.
+    fn transfer(&mut self, steps: impl FnOnce(&mut Self)) {
+        let segments: [u16; 6] = std::array::from_fn(|i| self.seg_value(i));
+        let (caches, dirty, task) = (self.seg_cache, self.cache_dirty, self.tr_cache);
+        let (ip, sp, flags) = (self.ip, self.sp, self.flags);
+        steps(self);
+        if self.pending_fault.is_none() || self.tr_cache.base != task.base {
+            return;
+        }
+        for (idx, v) in segments.into_iter().enumerate() {
+            self.set_seg_value(idx, v);
+        }
+        (self.seg_cache, self.cache_dirty) = (caches, dirty);
+        (self.ip, self.sp, self.flags) = (ip, sp, flags);
+    }
+
     /// After returning to an outer level, null data segment registers the
     /// new level may not use
     fn invalidate_outer_segments(&mut self) {
@@ -820,6 +839,10 @@ impl<M: Memory8086> Cpu8086<M> {
     /// the current IP; for exceptions the caller has already rolled IP back to
     /// the faulting instruction.
     pub(crate) fn deliver_interrupt(&mut self, vector: u8, error: Option<u16>, src: IntSource) {
+        self.transfer(|cpu| cpu.deliver_interrupt_steps(vector, error, src));
+    }
+
+    fn deliver_interrupt_steps(&mut self, vector: u8, error: Option<u16>, src: IntSource) {
         if !self.in_protected_mode() {
             self.deliver_real_mode(vector);
             return;
@@ -1064,6 +1087,10 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// CALL far. Return address is the current IP.
     pub(crate) fn far_call(&mut self, sel: u16, offset: u32, op32: bool) {
+        self.transfer(|cpu| cpu.far_call_steps(sel, offset, op32));
+    }
+
+    fn far_call_steps(&mut self, sel: u16, offset: u32, op32: bool) {
         if !self.protected_segmentation() {
             let cs = self.cs;
             let ip = self.ip;
@@ -1205,6 +1232,10 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// RETF [imm16]
     pub(crate) fn far_return(&mut self, imm: u16, op32: bool) {
+        self.transfer(|cpu| cpu.far_return_steps(imm, op32));
+    }
+
+    fn far_return_steps(&mut self, imm: u16, op32: bool) {
         let size = if op32 { 4 } else { 2 };
         let new_ip = self.stack_peek(0, op32);
         let new_cs = self.stack_peek(size, op32) as u16;
@@ -1270,6 +1301,10 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// IRET / IRETD
     pub(crate) fn interrupt_return(&mut self, op32: bool) {
+        self.transfer(|cpu| cpu.interrupt_return_steps(op32));
+    }
+
+    fn interrupt_return_steps(&mut self, op32: bool) {
         let size = if op32 { 4 } else { 2 };
         let new_ip = self.stack_peek(0, op32);
         let new_cs = self.stack_peek(size, op32) as u16;

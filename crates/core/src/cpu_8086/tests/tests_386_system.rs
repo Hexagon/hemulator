@@ -267,6 +267,52 @@ fn page_fault_reports_cr2_and_error_code_and_restarts_cleanly() {
     assert_eq!(cpu.ax, 5, "EAX unchanged by the faulting instruction");
 }
 
+/// The second push of a transfer hits a page that is not there. The system
+/// loads the page and restarts the instruction, which has to find CS and the
+/// stack as they were.
+#[test]
+fn page_fault_in_a_far_call_leaves_cs_alone() {
+    let mut cpu = paged(&[]);
+    // Another flat code segment
+    cpu.memory.load(GDT + 0x28, &desc(0, 0xFFFFF, 0x9A, 0xC));
+    cpu.sp = 0x4_1004;
+    let (ip, caches) = (cpu.ip, cpu.seg_cache);
+    cpu.far_call(0x28, 0x1234, true);
+    assert!(cpu.pending_fault.is_some());
+    assert_eq!((cpu.cs, cpu.ip, cpu.sp), (0x08, ip, 0x4_1004));
+    assert_eq!(cpu.seg_cache, caches);
+
+    // With the page there it goes through
+    cpu.pending_fault = None;
+    cpu.memory.w32(PT0 + 0x40 * 4, 0x4_0003);
+    cpu.far_call(0x28, 0x1234, true);
+    assert!(cpu.pending_fault.is_none());
+    assert_eq!((cpu.cs, cpu.ip, cpu.sp), (0x28, 0x1234, 0x4_0FFC));
+    assert_eq!(cpu.memory.r32(0x4_0FFC), ip);
+}
+
+/// A return address that starts on a page which is there and ends on one
+/// that is not
+#[test]
+fn page_fault_in_a_far_return_leaves_cs_alone() {
+    let mut cpu = paged(&[]);
+    cpu.memory.w32(PT0 + 0x42 * 4, 0);
+    cpu.memory.w32(0x4_1FFC, 0x1234);
+    for interrupt in [false, true] {
+        cpu.pending_fault = None;
+        cpu.sp = 0x4_1FFC;
+        let ip = cpu.ip;
+        if interrupt {
+            cpu.interrupt_return(true);
+        } else {
+            cpu.far_return(0, true);
+        }
+        let fault = cpu.pending_fault.expect("page fault");
+        assert_eq!(fault.vector, 14);
+        assert_eq!((cpu.cs, cpu.ip, cpu.sp), (0x08, ip, 0x4_1FFC));
+    }
+}
+
 #[test]
 fn write_to_read_only_page_faults_with_wp() {
     let cpu = paged(&[
