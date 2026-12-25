@@ -167,6 +167,17 @@ static ROM_DATA_DATABASE: &[RomDbEntry] = &[
         None,                      // No timing override
         Some("BF9093"),            // Board type
     ),
+    // Micro Machines (USA) (Unl) - same board and same header error ($70 for
+    // $71). The race scrolls sideways over two nametables and waits for a
+    // sprite 0 hit on a tile of the right one, so with horizontal mirroring
+    // the hit never comes and the first race freezes (issue #584).
+    RomDbEntry::new(
+        0x9235B57B,                // CRC32 of PRG-ROM (256 KB, CHR-RAM board)
+        Some(71),                  // Camerica
+        Some(Mirroring::Vertical), // Hardwired on the board
+        None,                      // No timing override
+        Some("BF9093"),            // Board type
+    ),
 ];
 
 /// Calculate CRC32 checksum of the ROM data without header: PRG-ROM followed
@@ -229,6 +240,10 @@ mod tests {
         assert_eq!(crc, calculate_crc32(&joined));
         // Bee 52 is found by its data CRC alone
         let e = lookup_rom_data(0x6C93377C).expect("Bee 52 entry");
+        assert_eq!(e.mapper, Some(71));
+        assert_eq!(e.mirroring, Some(Mirroring::Vertical));
+        // and so is Micro Machines
+        let e = lookup_rom_data(0x9235B57B).expect("Micro Machines entry");
         assert_eq!(e.mapper, Some(71));
         assert_eq!(e.mirroring, Some(Mirroring::Vertical));
     }
