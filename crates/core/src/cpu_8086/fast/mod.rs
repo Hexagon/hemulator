@@ -326,6 +326,7 @@ impl<M: Memory8086> Cpu8086<M> {
             // Interrupts come after the instruction that follows STI, so that has
             // to be executed alone: CLI may come next.
             || self.irq_inhibit
+            || self.is_debugging()
         {
             return 0;
         }

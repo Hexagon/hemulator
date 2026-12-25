@@ -258,7 +258,10 @@ impl<M: Memory8086> Cpu8086<M> {
                 _ => {
                     // Not a string instruction: the repeat prefix is ignored
                     self.ip = self.ip.wrapping_sub(1) & self.code_ip_mask();
-                    return self.step_inner();
+                    self.has_ignored_rep = true;
+                    let cycles = self.step_inner();
+                    self.has_ignored_rep = false;
+                    return cycles;
                 }
             }
         }

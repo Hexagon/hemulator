@@ -79,7 +79,7 @@ fn test_iret_instruction() {
     // Check that IP, CS, FLAGS were popped
     assert_eq!(cpu.ip, 0x5678);
     assert_eq!(cpu.cs, 0x1234);
-    assert_eq!(cpu.flags, 0x0202);
+    assert_eq!(cpu.flags, 0xF202); // Bits 12-15 are always 1 on the 8086
     assert_eq!(cpu.sp, 0xFFFE); // Stack pointer restored
 }
 

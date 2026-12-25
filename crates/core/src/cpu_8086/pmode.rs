@@ -48,7 +48,7 @@
 //!   the instruction pages for CALL, JMP, RET, IRET, INT, LAR, LSL, VERR
 //! - OSDev Wiki: Global Descriptor Table, Interrupt Descriptor Table
 
-use super::{Cpu8086, Memory8086, FLAG_IF, FLAG_TF};
+use super::{debug, Cpu8086, Memory8086, FLAG_IF, FLAG_TF};
 use crate::cpu_8086::CpuModel;
 
 /// Segment register indices (x86 encoding)
@@ -452,7 +452,10 @@ impl<M: Memory8086> Cpu8086<M> {
         let Some(first) = self.pending_fault.take() else {
             return;
         };
-        self.ip = self.instruction_start_ip;
+        // Until the 80188, a divide error returns to the next instruction
+        if first.vector != 0 || self.model.supports_80286_instructions() {
+            self.ip = self.instruction_start_ip;
+        }
         self.sp = self.instruction_start_sp;
         if self.paging() && !self.keep_string_progress {
             // Faults restart the instruction with its original register state
@@ -585,6 +588,8 @@ impl<M: Memory8086> Cpu8086<M> {
     pub(crate) fn load_segment(&mut self, idx: usize, sel: u16) -> bool {
         if idx == SEG_SS {
             self.irq_inhibit = true;
+            // Nor does a single step come between the loads of SS and SP
+            self.debug_trap &= !debug::DR6_SINGLE_STEP;
         }
         if self.in_v86_mode() {
             self.set_seg_value(idx, sel);
@@ -648,6 +653,8 @@ impl<M: Memory8086> Cpu8086<M> {
         self.seg_cache[idx] = d.to_cache(sel);
         if idx == SEG_SS {
             self.irq_inhibit = true;
+            // Nor does a single step come between the loads of SS and SP
+            self.debug_trap &= !debug::DR6_SINGLE_STEP;
         }
         true
     }
@@ -839,6 +846,8 @@ impl<M: Memory8086> Cpu8086<M> {
     /// the current IP; for exceptions the caller has already rolled IP back to
     /// the faulting instruction.
     pub(crate) fn deliver_interrupt(&mut self, vector: u8, error: Option<u16>, src: IntSource) {
+        // The handler is not single-stepped
+        self.debug_trap &= !debug::DR6_SINGLE_STEP;
         self.transfer(|cpu| cpu.deliver_interrupt_steps(vector, error, src));
     }
 
@@ -1327,8 +1336,8 @@ impl<M: Memory8086> Cpu8086<M> {
             self.sp = self.merge_sp(self.sp.wrapping_add(size * 3));
             self.ip = if op32 { new_ip } else { new_ip & 0xFFFF };
             self.commit_cs_real(new_cs);
-            let keep = if op32 { 0 } else { 0xFFFF_0000 };
-            self.flags = (self.flags & keep) | (new_flags & !keep);
+            self.write_flags_popf(new_flags, op32);
+            self.flags |= new_flags & FLAG_RF & if op32 { u32::MAX } else { 0 };
             return;
         }
         if self.flags & FLAG_NT != 0 {
@@ -1399,7 +1408,9 @@ impl<M: Memory8086> Cpu8086<M> {
         // Flags: IOPL only at CPL 0, IF only when CPL <= IOPL
         let mut mask: u32 = if op32 { 0x0024_7FD5 } else { 0x7FD5 };
         // VM is only set by the IRETD path above (CPL 0)
-        mask &= !FLAG_VM;
+        if op32 {
+            mask |= FLAG_RF;
+        }
         if cpl > 0 {
             mask &= !FLAG_IOPL;
         }
@@ -1455,8 +1466,16 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// POPF semantics for the new FLAGS value
     pub(crate) fn write_flags_popf(&mut self, value: u32, op32: bool) {
+        if !self.model.supports_80286_instructions() {
+            self.flags = value & 0x0FD5 | 0xF002;
+            return;
+        }
         let mut mask: u32 = if op32 { 0x0024_7FD5 } else { 0x7FD5 };
-        mask &= !(FLAG_VM | FLAG_RF);
+        if !self.model.supports_80386_instructions() && !self.in_protected_mode() {
+            // The 80286 keeps IOPL and NT clear in real mode, which programs use to
+            // tell it from the 80386
+            mask &= !(FLAG_IOPL | FLAG_NT);
+        }
         // AC exists from the 486, ID (CPUID present) from the Pentium; the
         // bits stay clear on older CPUs, which is how software tells them apart
         if !self.model.supports_80486_instructions() {

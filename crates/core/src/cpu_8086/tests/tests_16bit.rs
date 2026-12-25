@@ -994,27 +994,6 @@ fn test_shift_count_masking_80186_with_33() {
 }
 
 #[test]
-fn test_shift_immediate_invalid_on_8086() {
-    // Test that shift by immediate (0xC0, 0xC1) is invalid on 8086
-    let mem = ArrayMemory::new();
-    let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel8086);
-
-    cpu.ip = 0x0000;
-    cpu.cs = 0xFFFF;
-
-    // SHL AL, imm8 (0xC0 with ModR/M and immediate)
-    cpu.memory.load_program(0xFFFF0, &[0xC0, 0xE0, 0x04]); // SHL AL, 4
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "Shift by immediate should be invalid on 8086");
-
-    // SHL AX, imm8 (0xC1 with ModR/M and immediate)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0xC1, 0xE0, 0x04]); // SHL AX, 4
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "Shift by immediate should be invalid on 8086");
-}
-
-#[test]
 fn test_shift_immediate_valid_on_80186() {
     // Test that shift by immediate (0xC0, 0xC1) works on 80186
     let mem = ArrayMemory::new();

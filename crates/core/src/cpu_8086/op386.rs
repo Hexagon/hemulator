@@ -603,7 +603,6 @@ impl<M: Memory8086> Cpu8086<M> {
                     };
                     self.debug_regs[idx] = v;
                 }
-                // TODO: debug registers are stored but breakpoints (#DB) are not raised
                 22
             }
             // MOV r32, TRx / MOV TRx, r32 (386 test registers TR6/TR7)

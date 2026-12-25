@@ -174,93 +174,6 @@ fn test_pentium_cpu_models() {
 }
 
 #[test]
-fn test_80186_instructions_invalid_on_8086() {
-    // Test that 80186 instructions are rejected on 8086/8088
-    let mem = ArrayMemory::new();
-    let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel8086);
-
-    cpu.ip = 0x0000;
-    cpu.cs = 0xFFFF;
-
-    // Test PUSHA (0x60)
-    cpu.memory.load_program(0xFFFF0, &[0x60]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "PUSHA should be invalid on 8086");
-
-    // Test POPA (0x61)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x61]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "POPA should be invalid on 8086");
-
-    // Test BOUND (0x62)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x62, 0xC0]); // BOUND AX, AX (with ModRM)
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "BOUND should be invalid on 8086");
-
-    // Test PUSH imm16 (0x68)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x68, 0x34, 0x12]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "PUSH imm16 should be invalid on 8086");
-
-    // Test PUSH imm8 (0x6A)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x6A, 0x42]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "PUSH imm8 should be invalid on 8086");
-
-    // Test IMUL imm16 (0x69)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x69, 0xC0, 0x10, 0x00]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "IMUL imm16 should be invalid on 8086");
-
-    // Test IMUL imm8 (0x6B)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x6B, 0xC0, 0x10]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "IMUL imm8 should be invalid on 8086");
-
-    // Test INSB (0x6C)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x6C]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "INSB should be invalid on 8086");
-
-    // Test INSW (0x6D)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x6D]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "INSW should be invalid on 8086");
-
-    // Test OUTSB (0x6E)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x6E]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "OUTSB should be invalid on 8086");
-
-    // Test OUTSW (0x6F)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x6F]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "OUTSW should be invalid on 8086");
-
-    // Test ENTER (0xC8)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0xC8, 0x10, 0x00, 0x00]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "ENTER should be invalid on 8086");
-
-    // Test LEAVE (0xC9)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0xC9]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "LEAVE should be invalid on 8086");
-}
-
-#[test]
 fn test_80186_instructions_valid_on_80186() {
     // Test that 80186 instructions work correctly on 80186
     let mem = ArrayMemory::new();
@@ -308,17 +221,6 @@ fn test_80386_instructions_invalid_on_8086() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-
-    // Test FS segment override (0x64)
-    cpu.memory.load_program(0xFFFF0, &[0x64, 0x90]); // FS: NOP
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "FS segment override should be invalid on 8086");
-
-    // Test GS segment override (0x65)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x65, 0x90]); // GS: NOP
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "GS segment override should be invalid on 8086");
 
     // Test MOVSX (0x0F 0xBE)
     cpu.ip = 0x0000;

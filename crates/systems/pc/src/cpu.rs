@@ -2163,9 +2163,10 @@ impl PcCpu {
         self.mem_write(flags_addr + 1, ((self.cpu.flags >> 8) & 0xFF) as u8);
         self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | sp;
 
-        // Clear IF flag to prevent nested interrupts (standard x86 INT behavior)
+        // Clear IF and TF, as INT does: no nested interrupts or single steps
         const FLAG_IF: u32 = 0x0200;
-        self.cpu.flags &= !FLAG_IF;
+        const FLAG_TF: u32 = 0x0100;
+        self.cpu.flags &= !(FLAG_IF | FLAG_TF);
 
         // Push CS
         let sp = (self.cpu.sp as u16).wrapping_sub(2) as u32;

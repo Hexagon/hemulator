@@ -915,7 +915,7 @@ fn test_repne_scasb() {
 #[test]
 fn test_div_by_zero_exception_saves_faulting_ip() {
     let mem = ArrayMemory::new();
-    let mut cpu = Cpu8086::new(mem);
+    let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel80286);
 
     // Setup: INT 0 vector points to a simple IRET at 0x1000:0x0000
     cpu.memory.write_u16(0x0000, 0x0000); // IP = 0x0000
@@ -964,7 +964,7 @@ fn test_div_by_zero_exception_saves_faulting_ip() {
 #[test]
 fn test_div_overflow_exception_saves_faulting_ip() {
     let mem = ArrayMemory::new();
-    let mut cpu = Cpu8086::new(mem);
+    let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel80286);
 
     // Setup: INT 0 vector points to a simple IRET at 0x1000:0x0000
     cpu.memory.write_u16(0x0000, 0x0000); // IP = 0x0000
