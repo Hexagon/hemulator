@@ -451,6 +451,29 @@ fn replace(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     result
 }
 
+/// Leave out the scripts that an old browser would take for its own: data in
+/// JSON, and modules
+fn without_new_scripts(page: &str) -> String {
+    let lower = page.to_ascii_lowercase();
+    let mut result = String::with_capacity(page.len());
+    let mut at = 0;
+    while let Some(start) = lower[at..].find("<script").map(|n| at + n) {
+        let Some(tag_end) = lower[start..].find('>').map(|n| start + n) else {
+            break;
+        };
+        let end = lower[tag_end..]
+            .find("</script>")
+            .map_or(page.len(), |n| tag_end + n + "</script>".len());
+        let tag = &lower[start..tag_end];
+        let is_new = ["json", "module", "importmap", "speculationrules"]
+            .iter()
+            .any(|kind| tag.contains("type=") && tag.contains(kind));
+        result += &page[at..if is_new { start } else { end }];
+        at = end;
+    }
+    result + &page[at..]
+}
+
 /// Make a page fit for an old browser: links without encryption, and the
 /// characters of Windows instead of UTF-8
 fn simplify(page: &[u8], parameters: &str, is_html: bool) -> Vec<u8> {
@@ -459,6 +482,11 @@ fn simplify(page: &[u8], parameters: &str, is_html: bool) -> Vec<u8> {
     let is_unicode = !parameters.contains("charset") || parameters.contains("utf-8");
     let Some(text) = std::str::from_utf8(&page).ok().filter(|_| is_unicode) else {
         return page;
+    };
+    let text = if is_html {
+        &without_new_scripts(text)
+    } else {
+        text
     };
     let mut result = Vec::with_capacity(text.len());
     for character in text.chars() {
@@ -626,5 +654,17 @@ mod tests {
         let twin = |location| is_secure_twin(location, "a.b", "/");
         assert!(twin("https://a.b") && twin("https://A.b:443/"));
         assert!(!twin("https://www.a.b/") && !twin("http://a.b/") && !twin("https://a.b/x"));
+    }
+
+    #[test]
+    fn scripts_that_are_too_new() {
+        let page = "a<script>1</script>b<SCRIPT type=\"application/ld+json\">{}</SCRIPT>c\
+                    <script src=x type=module></script>d<script type=text/javascript>2</script>";
+        assert_eq!(
+            without_new_scripts(page),
+            "a<script>1</script>bcd<script type=text/javascript>2</script>"
+        );
+        assert_eq!(without_new_scripts("a<script type=module>x"), "a");
+        assert_eq!(without_new_scripts("a<script"), "a<script");
     }
 }

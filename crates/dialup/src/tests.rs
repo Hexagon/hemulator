@@ -230,6 +230,9 @@ fn the_text_dialog() {
     );
     assert!(write(&mut provider, "x\r").contains("incorrect"));
     let answer = write(&mut provider, "hemulator\rhemulator\r");
+    assert!(answer.ends_with("\r\nhemulator> "), "{answer}");
+    assert!(write(&mut provider, "slip\r").ends_with("exit\r\nhemulator> "));
+    let answer = write(&mut provider, "ppp\r");
     assert!(answer.ends_with("\r\nStarting PPP\r\n"), "{answer}");
     provider.advance(1);
     assert!(read(&mut provider).starts_with("~\u{FF}}#"), "PPP begins");

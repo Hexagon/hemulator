@@ -71,6 +71,8 @@ struct Login {
     user: Option<Vec<u8>>,
     line: Vec<u8>,
     tries: u32,
+    /// Name and password were right: commands come next
+    logged_in: bool,
     /// Hang up when everything is sent
     ending: bool,
 }
@@ -91,12 +93,15 @@ impl Login {
         }
     }
 
-    /// Take a character. True when the caller has logged in.
+    /// Take a character. True when the caller has logged in and asks for PPP.
     fn receive(&mut self, byte: u8) -> bool {
         match byte {
             b'\r' if self.greeted => {
                 let line = std::mem::take(&mut self.line);
                 self.say("\r\n");
+                if self.logged_in {
+                    return self.command(&line);
+                }
                 let Some(user) = self.user.take() else {
                     if line.is_empty() {
                         self.say("Username: ");
@@ -107,10 +112,9 @@ impl Login {
                     return false;
                 };
                 if ACCOUNT.is_right(&user, &line) {
-                    self.say("\r\nYour address is ");
-                    self.say(&ACCOUNT.caller.to_string());
-                    self.say("\r\nStarting PPP\r\n");
-                    return true;
+                    self.logged_in = true;
+                    self.say(PROMPT);
+                    return false;
                 }
                 self.tries += 1;
                 if self.tries == 3 {
@@ -135,7 +139,32 @@ impl Login {
         }
         false
     }
+
+    /// Execute a command. True when it was `ppp`.
+    fn command(&mut self, line: &[u8]) -> bool {
+        match line.to_ascii_lowercase().trim_ascii() {
+            b"ppp" => {
+                self.say("Your address is ");
+                self.say(&ACCOUNT.caller.to_string());
+                self.say("\r\nStarting PPP\r\n");
+                return true;
+            }
+            b"exit" | b"logout" | b"quit" => {
+                self.say("Goodbye\r\n");
+                self.ending = true;
+            }
+            b"" => self.say(PROMPT),
+            _ => {
+                self.say("Commands: ppp, exit\r\n");
+                self.say(PROMPT);
+            }
+        }
+        false
+    }
 }
+
+/// What the text dialog says when it waits for a command
+const PROMPT: &str = "hemulator> ";
 
 /// The internet provider
 pub struct Provider {
@@ -195,12 +224,13 @@ impl PhoneLine for Provider {
         match &mut self.session {
             Session::Idle => {}
             Session::Login(login) => {
-                let logged_in = login.receive(byte);
+                let asked = login.receive(byte);
                 // Windows does not wait for the dialog
-                if logged_in || byte == PPP_FLAG {
+                if asked || byte == PPP_FLAG {
                     let out = std::mem::take(&mut login.out);
+                    let logged_in = login.logged_in;
                     self.start_ppp(logged_in, out);
-                    if !logged_in {
+                    if !asked {
                         self.receive(byte);
                     }
                 }
