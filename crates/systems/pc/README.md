@@ -46,7 +46,7 @@ The adapters draw on the CPU. The frontend scales and filters the picture on the
 
 ### Font Support
 
-The PC emulator includes authentic IBM PC ROM fonts:
+The PC emulator includes the public domain fonts of the VGA BIOS of QEMU and Bochs, which look like IBM's:
 
 - **8x8 font**: CGA text, and graphics modes with 200 lines (256 characters)
 - **8x14 font**: EGA text modes and 640x350 (256 characters)

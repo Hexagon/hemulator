@@ -89,3 +89,18 @@ jobs:
 
       - name: Run security audit
         run: cargo audit
+
+  licenses:
+    name: Third-party licenses
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # Fails if a library has a license that is not accepted
+      - name: Collect the licenses
+        run: python3 packaging/licenses/make.py THIRD-PARTY-LICENSES.txt

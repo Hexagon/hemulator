@@ -1,4 +1,5 @@
-# Builds the Windows installer from a folder with hemu.exe, SDL2.dll, LICENSE and README.md.
+# Builds the Windows installer from a folder with hemu.exe, SDL2.dll, LICENSE,
+# THIRD-PARTY-LICENSES.txt and README.md.
 #
 # Needs WiX 5 (from version 6 on, WiX has a maintenance fee):
 #   dotnet tool install --global wix --version 5.0.2
@@ -16,7 +17,7 @@ $msiVersion = & "$PSScriptRoot/msi-version.ps1" $Version
 $staging = Join-Path ([IO.Path]::GetTempPath()) "hemu-msi-$([Guid]::NewGuid())"
 New-Item -ItemType Directory $staging | Out-Null
 try {
-    foreach ($name in 'hemu.exe', 'SDL2.dll', 'LICENSE', 'README.md') {
+    foreach ($name in 'hemu.exe', 'SDL2.dll', 'LICENSE', 'THIRD-PARTY-LICENSES.txt', 'README.md') {
         Copy-Item (Join-Path $FilesDir $name) $staging
     }
     Copy-Item "$PSScriptRoot/installed.txt" $staging

@@ -193,7 +193,7 @@ Contributions are welcome! Please see:
 
 ## License
 
-MIT License - see the [LICENSE](LICENSE) file for details.
+MIT License - see the [LICENSE](LICENSE) file for details. What is built in from others is listed in [third-party.txt](packaging/licenses/third-party.txt).
 
 ## Project Maintainers
 
