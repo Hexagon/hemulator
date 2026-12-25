@@ -23,6 +23,8 @@ pub enum DisplayFilter {
     Ibm5151,
     /// Color CRT monitor with shadow mask (C64, Amiga)
     Commodore1702,
+    /// Sharp color PC monitor of the 1990s
+    VgaMonitor,
     /// Early reflective black and white LCD
     SharpLcd,
     /// Black and white TV of the 1950s
@@ -41,12 +43,13 @@ pub enum Persistence {
 
 impl DisplayFilter {
     /// All filters in menu order
-    pub const ALL: [DisplayFilter; 7] = [
+    pub const ALL: [DisplayFilter; 8] = [
         DisplayFilter::None,
         DisplayFilter::PhosphorPersistence,
         DisplayFilter::SonyTrinitron,
         DisplayFilter::Ibm5151,
         DisplayFilter::Commodore1702,
+        DisplayFilter::VgaMonitor,
         DisplayFilter::SharpLcd,
         DisplayFilter::RcaVictor,
     ];
@@ -59,6 +62,7 @@ impl DisplayFilter {
             DisplayFilter::SonyTrinitron => "Sony Trinitron",
             DisplayFilter::Ibm5151 => "IBM 5151",
             DisplayFilter::Commodore1702 => "Commodore 1702",
+            DisplayFilter::VgaMonitor => "VGA Monitor",
             DisplayFilter::SharpLcd => "Sharp LCD",
             DisplayFilter::RcaVictor => "RCA Victor",
         }
@@ -72,6 +76,7 @@ impl DisplayFilter {
             DisplayFilter::SonyTrinitron => "Sharp color CRT with vertical stripes",
             DisplayFilter::Ibm5151 => "Green monochrome PC monitor",
             DisplayFilter::Commodore1702 => "Soft color CRT monitor",
+            DisplayFilter::VgaMonitor => "Sharp PC monitor with a weak glow",
             DisplayFilter::SharpLcd => "Slow black and white LCD",
             DisplayFilter::RcaVictor => "Old black and white television",
         }
@@ -102,6 +107,7 @@ impl DisplayFilter {
             DisplayFilter::SonyTrinitron => include_str!("screen/shaders/sony_trinitron.glsl"),
             DisplayFilter::Ibm5151 => include_str!("screen/shaders/ibm5151.glsl"),
             DisplayFilter::Commodore1702 => include_str!("screen/shaders/commodore1702.glsl"),
+            DisplayFilter::VgaMonitor => include_str!("screen/shaders/vga_monitor.glsl"),
             DisplayFilter::SharpLcd => include_str!("screen/shaders/sharp_lcd.glsl"),
             DisplayFilter::RcaVictor => include_str!("screen/shaders/rca_victor.glsl"),
         }
@@ -132,7 +138,7 @@ mod tests {
         assert_eq!(
             names.join(" "),
             "\"None\" \"PhosphorPersistence\" \"SonyTrinitron\" \"Ibm5151\" \
-             \"Commodore1702\" \"SharpLcd\" \"RcaVictor\""
+             \"Commodore1702\" \"VgaMonitor\" \"SharpLcd\" \"RcaVictor\""
         );
     }
 }
