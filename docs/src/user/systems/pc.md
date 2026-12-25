@@ -83,11 +83,13 @@ Install 3dfx's driver for the card in Windows 95, and then the version of Direct
 
 ### Sound
 
-The PC speaker plays tones and digitized sound. Choose **Sound Blaster 16** under **View → Machine** for a sound card with OPL3 music (AdLib). It is at port 220h with IRQ 5 and DMA channels 1 and 5, and has an MPU-401 at 330h. DOS programs find it with this line in `AUTOEXEC.BAT`:
+The PC speaker plays tones and digitized sound. Choose **Sound Blaster 16** under **View → Machine** for a sound card with OPL3 music (AdLib) and General MIDI. It is at port 220h with IRQ 5 and DMA channels 1 and 5, and has an MPU-401 at 330h. DOS programs find it with this line in `AUTOEXEC.BAT`:
 
 ```
 SET BLASTER=A220 I5 D1 H5 P330 T6
 ```
+
+Music often sounds best with **General MIDI**. Choose that in the setup program of the game, with port 330h. The instruments are built in.
 
 ### PCI Bus
 
@@ -140,7 +142,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 
 ## Known Limitations
 
-- **Sound**: compressed samples (ADPCM) and recording are silent, and nothing plays the MIDI that the MPU-401 receives
+- **Sound**: recording is silent. Music for the Roland MT-32 plays with the wrong instruments, and the Gravis Ultrasound is not emulated
 - **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs that calculate much with the x87 need a fast computer with the Pentium models
 - **Network**: no network adapter
 - **Disks**: the IDE controller has no DMA. Existing hard disk images work up to about 500 MB, and those made by Hemulator up to 2 GB

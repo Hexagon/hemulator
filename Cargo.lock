@@ -1049,6 +1049,8 @@ dependencies = [
  "emu_core",
  "serde",
  "serde_json",
+ "symphonia-codec-vorbis",
+ "symphonia-core",
  "thiserror 1.0.69",
 ]
 

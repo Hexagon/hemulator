@@ -1,6 +1,7 @@
 //! Picture, sound and keyboard of the whole computer
 
-use crate::PcSystem;
+use crate::{PcSystem, SoundCardType};
+use emu_core::cpu_8086::CpuModel;
 use emu_core::cpu_8086::Memory8086;
 use emu_core::sound_check::assert_tone;
 use emu_core::types::Frame;
@@ -58,6 +59,56 @@ fn smoke_sound() {
     }
     // 1193182 / 2712, after the start
     assert_tone(&samples[15 * 2 * 735..], 2, 44_100, 440.0);
+}
+
+/// Bytes to the data port of the MPU-401 in UART mode
+#[test]
+fn smoke_midi() {
+    let mut system = boot(&[
+        0x31, 0xC0, 0x8E, 0xD8, 0xFC, // XOR AX,AX; MOV DS,AX; CLD
+        0xBA, 0x31, 0x03, 0xB0, 0x3F, 0xEE, // MOV DX,331h; MOV AL,3Fh; OUT DX,AL
+        0x4A, // DEC DX
+        0xBE, 0x1A, 0x7C, 0xB9, 0x05, 0x00, // MOV SI,7C1Ah; MOV CX,5
+        0xAC, 0xEE, 0xE2, 0xFC, // LODSB; OUT DX,AL; LOOP to the LODSB
+        0xEB, 0xFE, 0x90, 0x90, // JMP $
+        0xC0, 79, // program change: ocarina
+        0x90, 69, 127, // A of 440 Hz
+    ]);
+    system.set_sound_card(SoundCardType::SoundBlaster16);
+    let mut samples = Vec::new();
+    for _ in 0..40 {
+        run(&mut system, 1);
+        samples.extend(system.get_audio_samples(735));
+    }
+    assert_tone(&samples[25 * 2 * 735..], 2, 44_100, 440.0);
+}
+
+/// Doom and others wait for a timer of the FM chip by reading its status 100
+/// times, also on fast processors
+#[test]
+fn programs_find_the_fm_chip() {
+    for model in [
+        CpuModel::Intel8086,
+        CpuModel::Intel80386,
+        CpuModel::Intel80486DX2,
+        CpuModel::IntelPentiumMMX,
+    ] {
+        let mut system = boot(&[
+            0x31, 0xC0, 0x8E, 0xD8, // XOR AX,AX; MOV DS,AX
+            0xBA, 0x88, 0x03, // MOV DX,388h
+            0xB0, 0x02, 0xEE, 0x42, 0xB0, 0xFF, 0xEE, 0x4A, // timer 1: 80 us
+            0xB0, 0x04, 0xEE, 0x42, 0xB0, 0x21, 0xEE, 0x4A, // start it
+            0xB9, 0x64, 0x00, // MOV CX,100
+            0xEC, 0xE2, 0xFD, // IN AL,DX; LOOP to the IN
+            0xEC, 0xA2, 0x00, 0x06, // IN AL,DX; MOV [0600h],AL
+            0xEB, 0xFE, // JMP $
+        ]);
+        system.set_cpu_model(model);
+        system.set_sound_card(SoundCardType::SoundBlaster16);
+        run(&mut system, 3);
+        let status = system.cpu.bus().read(0x600);
+        assert_eq!(status & 0xE0, 0xC0, "{model:?}");
+    }
 }
 
 #[test]

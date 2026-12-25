@@ -14,6 +14,7 @@ use crate::keyboard::Keyboard;
 use crate::mouse::Mouse;
 use crate::pit::Pit;
 use crate::serial::SerialPort;
+use crate::sound_bank;
 use crate::xms::XmsDriver;
 use emu_core::ata::{self, atapi::Cdrom, AtaChannel, AtaHost, DiskGeometry};
 use emu_core::cga::Cga;
@@ -280,6 +281,8 @@ pub struct PcBus {
     ata: [AtaChannel; 2],
     /// The sound card, if there is one
     sound: Option<Box<SoundBlaster>>,
+    /// Accesses to its ports that the processor has not waited for yet
+    sound_accesses: u32,
     /// Game port (201h)
     pub game_port: GamePort,
     /// The PCI bus of the 486 and later
@@ -386,6 +389,7 @@ impl PcBus {
             fdc: Fdc82077::new(),
             ata: Default::default(),
             sound: None,
+            sound_accesses: 0,
             game_port: GamePort::default(),
             pci: None,
             voodoo: None,
@@ -713,19 +717,35 @@ impl PcBus {
     pub fn set_sound_card(&mut self, card: SoundCardType) {
         self.sound = match card {
             SoundCardType::None => None,
-            SoundCardType::SoundBlaster16 => Some(Box::default()),
+            SoundCardType::SoundBlaster16 => {
+                let mut card = Box::<SoundBlaster>::default();
+                card.connect_synth(sound_bank::synth());
+                Some(card)
+            }
         };
+    }
+
+    /// Cycles that the processor has waited for the ports of the sound card. The
+    /// ISA bus takes about a microsecond, however fast the processor is, and
+    /// programs count on that: they read the status of the FM chip 100 times or
+    /// so to wait for its timer of 80 us when they look for the card.
+    pub fn take_wait_cycles(&mut self, cpu_hz: u64) -> u32 {
+        // The instruction itself has 8 already
+        let cycles = ((cpu_hz / 1_000_000) as u32).saturating_sub(8);
+        std::mem::take(&mut self.sound_accesses) * cycles
     }
 
     /// Read a port of the sound card
     fn read_sound(&mut self, port: u16) -> Option<u8> {
         let sound = self.sound.as_mut()?;
-        Some(match port {
+        let v = match port {
             0x220..=0x22F => sound.read(port as u8),
             0x388..=0x38B => sound.read_fm(),
             0x330 | 0x331 => sound.read_mpu(port as u8),
             _ => return None,
-        })
+        };
+        self.sound_accesses += 1;
+        Some(v)
     }
 
     /// Write a port of the sound card; whether it is one
@@ -739,6 +759,7 @@ impl PcBus {
             0x330 | 0x331 => sound.write_mpu(port as u8, v),
             _ => return false,
         }
+        self.sound_accesses += 1;
         true
     }
 

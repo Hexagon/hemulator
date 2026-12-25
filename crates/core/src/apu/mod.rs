@@ -38,6 +38,7 @@
 
 pub mod audio_chip;
 pub mod ay_3_8910;
+pub mod creative_adpcm;
 pub mod dmc;
 pub mod dsp;
 pub mod envelope;

@@ -435,6 +435,53 @@ mod tests {
 
     #[test]
     #[ignore = "needs a display with OpenGL"]
+    fn color_monitors_keep_bright_colors() {
+        with_gl(|gl| {
+            for filter in [
+                DisplayFilter::SonyTrinitron,
+                DisplayFilter::Commodore1702,
+                DisplayFilter::VgaMonitor,
+            ] {
+                for color in [0xFFFFFF, 0xE0A040, 0x40C0F0] {
+                    let picture = frame(320, 240, |_, _| color);
+                    let out = show(gl, filter, &picture, [1280, 960]);
+                    // Darker corners take the same part of every channel
+                    let kept = [16, 8, 0]
+                        .map(|shift| mean(&out, shift, true) / mean(&picture, shift, true));
+                    println!("{} {color:06X}: {kept:.3?}", filter.name());
+                    let least = kept.iter().copied().fold(f32::MAX, f32::min);
+                    let most = kept.iter().copied().fold(0.0, f32::max);
+                    assert!((0.9..1.1).contains(&most), "{}", filter.name());
+                    // Trinitron has more vivid colors on purpose
+                    if filter != DisplayFilter::SonyTrinitron {
+                        assert!(most - least < 0.05, "{}", filter.name());
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "needs a display with OpenGL"]
+    fn small_text_is_readable_on_a_vga_monitor() {
+        with_gl(|gl| {
+            // A black stroke, one pixel wide, on white
+            let picture = frame(640, 480, |x, _| if x == 320 { 0 } else { 0xFFFFFF });
+            for scale in [1, 2, 3] {
+                let size = [640 * scale, 480 * scale];
+                let out = show(gl, DisplayFilter::VgaMonitor, &picture, size);
+                let row = (240 * size[0]) as usize;
+                let green = |x: i32| out.pixels[row + x as usize] >> 8 & 0xFF;
+                let stroke = green(320 * scale + scale / 2);
+                let paper = green(310 * scale);
+                println!("scale {scale}: {stroke} on {paper}");
+                assert!(stroke < 100 && paper > 230, "{stroke} on {paper}");
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "needs a display with OpenGL"]
     fn afterglow_reduces_flicker_and_fades_out() {
         with_gl(|gl| {
             let white = frame(4, 4, |_, _| 0xFFFFFF);
