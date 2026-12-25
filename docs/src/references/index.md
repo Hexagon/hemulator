@@ -17,7 +17,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 | CPU | Used by | Status in Hemulator |
 |-----|---------|---------------------|
 | [6502](6502.md) | NES, Atari 2600, 5200 and 7800, C64 | Complete, every bus cycle exact |
-| [65C816](65c816.md) | SNES | All instructions. A few cycle counts and rare cases differ |
+| [65C816](65c816.md) | SNES | All instructions, with exact cycle counts |
 | [68000](68000.md) | Mega Drive, Saturn sound | Complete, every bus cycle exact. No bus errors |
 | [8080](8080.md) | No system yet | Runs programs, but some flags are wrong |
 | [8086 to Pentium MMX](8086.md) | PC | Protected mode, paging, x87 and MMX. Segment limits are not checked everywhere |
