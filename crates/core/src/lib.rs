@@ -39,6 +39,7 @@ pub mod fat;
 pub mod fdc_82077;
 pub mod flash_29f0x0;
 pub mod floppy;
+pub mod game_port;
 pub mod graphics;
 pub mod gte;
 pub mod instruction_tracer;

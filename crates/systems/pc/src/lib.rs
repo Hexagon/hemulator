@@ -81,6 +81,18 @@ pub struct PcSystem {
     host_keyboard: keyboard::HostKeyboard,
     /// The BIOS ROM image that was mounted instead of the built-in BIOS
     custom_bios: Option<Vec<u8>>,
+    /// What is plugged into the game port
+    joysticks: [Option<Joystick>; 2],
+}
+
+/// A joystick for the game port
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Joystick {
+    /// -1.0 (left) to 1.0
+    pub x: f32,
+    /// -1.0 (up) to 1.0
+    pub y: f32,
+    pub buttons: [bool; 4],
 }
 
 /// Memory of the machine in KB
@@ -162,6 +174,7 @@ impl PcSystem {
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
             host_keyboard: keyboard::HostKeyboard::new(),
             custom_bios: None,
+            joysticks: [None; 2],
         }
     }
 
@@ -380,6 +393,23 @@ impl PcSystem {
     /// Put in another sound card, or none
     pub fn set_sound_card(&mut self, card: SoundCardType) {
         self.cpu.bus_mut().set_sound_card(card);
+    }
+
+    /// Plug joystick 0 or 1 into the game port, or take it out. The second one
+    /// has two buttons, which are buttons 3 and 4 of the port: the first one
+    /// only has them when it is alone.
+    pub fn set_joystick(&mut self, index: usize, joystick: Option<Joystick>) {
+        self.joysticks[index] = joystick;
+        let port = &mut self.cpu.bus_mut().game_port;
+        for (stick, joystick) in self.joysticks.iter().enumerate() {
+            port.set_axis(stick * 2, joystick.map(|j| j.x));
+            port.set_axis(stick * 2 + 1, joystick.map(|j| j.y));
+        }
+        let mut buttons = self.joysticks[0].map_or([false; 4], |j| j.buttons);
+        if let Some(second) = self.joysticks[1] {
+            buttons[2..].copy_from_slice(&second.buttons[..2]);
+        }
+        port.set_buttons((0..4).fold(0, |bits, i| bits | (buttons[i] as u8) << i));
     }
 
     /// The video adapter of the machine
@@ -695,6 +725,7 @@ impl System for PcSystem {
                 },
             ),
             C::lle("Drives", "IDE hard disk, ATAPI CD-ROM"),
+            C::lle("Game port", "Two joysticks"),
             if self.custom_bios.is_some() {
                 C::lle("BIOS", "PC BIOS").with_note("real ROM")
             } else {
@@ -3501,6 +3532,37 @@ mod chipset_tests {
         sys.cpu.set_registers(&regs);
         sys.cpu.unhalt();
         sys
+    }
+
+    #[test]
+    fn programs_measure_the_joystick_by_polling() {
+        // CLI; XOR CX,CX; MOV DX,201h; OUT DX,AL;
+        // L: IN AL,DX; INC CX; TEST AL,1; JNZ L; JMP $
+        let program = [
+            0xFA, 0x31, 0xC9, 0xBA, 0x01, 0x02, 0xEE, 0xEC, 0x41, 0xA8, 0x01, 0x75, 0xFA, 0xEB,
+            0xFE,
+        ];
+        for model in [CpuModel::Intel8086, CpuModel::Intel80486DX2] {
+            let count = |x| {
+                let mut sys = system_with_program(model, &program);
+                sys.set_joystick(
+                    0,
+                    Some(Joystick {
+                        x,
+                        ..Default::default()
+                    }),
+                );
+                let _ = sys.step_frame();
+                (sys.cpu.get_registers().cx & 0xFFFF) as f32
+            };
+            let (left, middle, right) = (count(-1.0), count(0.0), count(1.0));
+            assert!(
+                left > 0.0 && middle > left * 4.0,
+                "{model:?}: {left} {middle}"
+            );
+            let ratio = right / middle;
+            assert!((1.85..2.05).contains(&ratio), "{model:?}: {middle} {right}");
+        }
     }
 
     #[test]

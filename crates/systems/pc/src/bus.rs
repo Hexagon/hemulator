@@ -22,6 +22,7 @@ use emu_core::cpu_8086::Memory8086;
 use emu_core::dma_8237::{Dma8237, DmaTransfer};
 use emu_core::fdc_82077::{Fdc82077, FdcHost};
 use emu_core::floppy::{floppy_geometry, FloppyGeometry};
+use emu_core::game_port::GamePort;
 use emu_core::kbc_8042::Kbc8042;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::media::MediaChanges;
@@ -236,6 +237,8 @@ pub struct PcBus {
     ata: [AtaChannel; 2],
     /// The sound card, if there is one
     sound: Option<Box<SoundBlaster>>,
+    /// Game port (201h)
+    pub game_port: GamePort,
     /// The PCI bus of the 486 and later
     pub(crate) pci: Option<PciBus>,
     /// Interrupts that are level triggered (ports 4D0h and 4D1h of the PIIX3),
@@ -335,6 +338,7 @@ impl PcBus {
             fdc: Fdc82077::new(),
             ata: Default::default(),
             sound: None,
+            game_port: GamePort::default(),
             pci: None,
             level_triggered: [0; 2],
             port92: 0,
@@ -559,6 +563,7 @@ impl PcBus {
         self.rtc.advance(ns);
         self.advance_video(ns);
         self.kbc.advance(ns);
+        self.game_port.advance(ns);
         for port in &mut self.serial {
             port.advance(ns);
         }
@@ -1320,6 +1325,8 @@ impl PcBus {
             // DMA controllers and page registers
             0x00..=0x0F => self.dma[0].read(port as u8),
             0xC0..=0xDF => self.dma[1].read(((port - 0xC0) >> 1) as u8),
+            // The adapter does not look at the lowest address lines; programs use 201h
+            0x200..=0x207 => self.game_port.read(),
             0x80..=0x8F => self.dma_page[(port - 0x80) as usize],
             // Floppy disk controller
             0x3F0..=0x3F5 | 0x3F7 => {
@@ -1425,6 +1432,7 @@ impl PcBus {
         match port {
             // DMA controllers and page registers
             0x00..=0x0F => self.dma[0].write(port as u8, val),
+            0x200..=0x207 => self.game_port.write(),
             0xC0..=0xDF => self.dma[1].write(((port - 0xC0) >> 1) as u8, val),
             0x80..=0x8F => self.dma_page[(port - 0x80) as usize] = val,
             // Floppy disk controller

@@ -63,6 +63,7 @@ All fonts include complete CP437 (Code Page 437) character set with:
 - ✅ **IDE**: hard disk (primary master, shared with INT 13h) and ATAPI CD-ROM drive with audio tracks (secondary master), on the 80286 and later. PIO only, no PCI bus master
 - ⏳ **Parallel**: No LPT port support
 - ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1
+- ✅ **Game port**: two joysticks at ports 200h-207h (`emu_core::game_port`), and INT 15h AH=84h. The second one uses the lines of buttons 3 and 4 of the first
 - ⏳ **INT 21h**: DOS API functions are mostly stubs
 
 ## Architecture

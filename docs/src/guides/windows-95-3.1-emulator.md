@@ -15,9 +15,9 @@ Hemulator has a PC emulator with its own BIOS and VGA BIOS built in. There are n
 
 ## What to Expect
 
-**Works**: Windows 95 OSR2 Setup and the desktop, Windows 3.1 in standard and 386 enhanced mode with the MS-DOS Prompt, MS-DOS 6.22, FreeDOS, a serial mouse, 16-color VGA, Super VGA, and national keyboard layouts.
+**Works**: Windows 95 OSR2 Setup and the desktop, Windows 3.1 in standard and 386 enhanced mode with the MS-DOS Prompt, MS-DOS 6.22, FreeDOS, a serial mouse, 16-color VGA, Super VGA, Sound Blaster 16, a gamepad as joystick, DirectX games that draw with the processor, and national keyboard layouts.
 
-**Does not work yet**: networking. DOS and Windows games have not been tested systematically. If you mainly want to play games from this era, DOSBox-X, 86Box or PCem fit better today.
+**Does not work yet**: networking, MIDI music and 3D acceleration. DOS and Windows games have not been tested systematically. If you mainly want to play games from this era, DOSBox-X, 86Box or PCem fit better today.
 
 ## What You Need
 
@@ -56,6 +56,8 @@ hemu --create-blank-disk hdd.img 504m
 
 Put your floppy image next to it as `boot.img`, and open the project with **File → Open Project**. The hardware can also be changed in **View → Machine**.
 
+For games, add `"sound_card": "SoundBlaster16"` and use 32 MB of memory (`"memory_kb": 32768`). `"cpu_model": "IntelPentiumMMX"` is the fastest processor, but it needs a fast computer. Choose the hardware before you install, so that Setup finds it.
+
 ## Install Windows 95
 
 Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. With an ATAPI driver and `MSCDEX` on the floppy it can also run from the CD, which you mount under **CD-ROM Drive**.
@@ -85,6 +87,7 @@ Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. W
 ## Tips
 
 - **Mouse**: click the screen to capture the mouse, and press **Ctrl+F10** to release it. It is a Microsoft serial mouse on COM1, which both versions of Windows find by themselves.
+- **Gamepad**: it is a joystick for the PC. Calibrate it under **Control Panel → Joystick** in Windows 95.
 - **Function keys** go to the emulated PC. Hold **Right Ctrl** to use Hemulator's own shortcuts.
 - **Keyboard layout**: choose it in Windows Setup. In DOS, load `KEYB`, for example `KEYB SV`. See [National Keyboard Layouts](../user/controls.md#national-keyboard-layouts-pc).
 - **Your changes** are written to `hdd.img` within 2 seconds. Shut Windows down before you exit, as on a real PC. Keep a copy of the file after a successful installation.

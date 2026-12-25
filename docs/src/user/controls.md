@@ -279,6 +279,20 @@ Up to four controllers are supported. The keypads of players 2-4 have no keyboar
 
 Two joysticks are supported. Reset, Select and Pause are on the console and belong to player 1.
 
+### PC Joystick
+
+A gamepad is a joystick on the game port of the PC. The keyboard belongs to the PC, so the joystick has no keys by default; bind some in the Input Configuration dialog if you want to.
+
+| PC | Gamepad |
+|----|---------|
+| Joystick | Left stick or D-pad |
+| Button 1 | A (bottom) or right trigger |
+| Button 2 | B (right) or left trigger |
+| Button 3 | X (left) |
+| Button 4 | Y (top) |
+
+The second gamepad is joystick 2, which has two buttons. It takes the place of buttons 3 and 4 of the first one. Many DOS games ask you to calibrate the joystick before you play.
+
 ### User Interface
 
 The emulator features a menu bar at the top and a status bar at the bottom of the window:

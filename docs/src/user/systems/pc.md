@@ -92,6 +92,7 @@ The 80286 and later models have an IDE controller with the hard disk and an ATAP
 
 - **Keyboard**: every key goes to the PC by its position. Load `KEYB` in DOS for a [national layout](../controls.md#national-keyboard-layouts-pc). Hold **Right Ctrl** for the emulator's own shortcuts, see [PC/DOS Keyboard Input](../controls.md#pc-dos-keyboard-input)
 - **Mouse**: a Microsoft serial mouse on COM1, with a built-in driver for DOS (INT 33h). Click the picture to capture it, and press Ctrl+F10 to release it
+- **Gamepad**: a gamepad is a joystick with four buttons on the [game port](../controls.md#pc-joystick), and a second one is joystick 2. In Windows 95, calibrate it under **Control Panel → Joystick** first
 - **Serial ports**: COM1 and COM2
 
 ## Project Files
