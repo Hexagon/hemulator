@@ -140,8 +140,11 @@ fn breakpoint_stops_and_continues() {
     let pc = system.get_cpu_state().pc;
     system.add_breakpoint(pc);
     system.set_breakpoints_enabled(true);
-    run(&mut system, 3);
+    run(&mut system, 1);
     assert_eq!(system.check_breakpoint(), Some(pc));
+    let stopped = system.get_total_cycles();
+    run(&mut system, 1);
+    assert!(system.get_total_cycles() > stopped);
 }
 
 #[test]
