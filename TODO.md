@@ -85,8 +85,9 @@
 Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; harness: `cargo test -p emu_nes --release testrom_harness -- --ignored` with `NES_TESTROMS=<rom>`).
 
 ### Medium
+- [ ] **Unused APUs in the core** (#953): `Rp2a03Apu` and `Rp2a07Apu` are not used by any system and lack the sweep units. Move the APU of the NES there or remove them. — `crates/core/src/apu/`
 - [ ] **OAMDATA ($2004) reads during sprite evaluation**: $FF on dots 1–64 is implemented; dots 65–256 should return the OAM byte being evaluated and dots 257–340 $FF. — `crates/systems/nes/src/ppu.rs`
-- [ ] **DMA/DMC bus conflicts**: DMC DMA is clocked after each instruction, so the halted CPU's repeated $2007/$4016 reads (dmc_dma_during_read4) and DMC DMA during OAM DMA (sprdma_and_dmc_dma) are not emulated. Needs DMC clocking in the bus access path. — `crates/systems/nes/src/lib.rs`, `crates/systems/nes/src/bus.rs`
+- [ ] **DMA/DMC bus conflicts**: DMC DMA is clocked after each instruction and always takes 4 cycles, so the halted CPU's repeated $2007/$4016 reads (dmc_dma_during_read4) and the shorter DMC DMA during OAM DMA (sprdma_and_dmc_dma) are not emulated. Needs DMC clocking in the bus access path. — `crates/systems/nes/src/lib.rs`, `crates/systems/nes/src/bus.rs`
 - [ ] **Odd-frame dot skip timing** relative to enabling BG (ppu_vbl_nmi 10-even_odd_timing, test 3: a PPUMASK write a few dots after the skip point should still cause the skip). — `crates/systems/nes/src/ppu.rs`
 - [ ] **Scanline rendering granularity**: background/sprite content is rendered per scanline at dot 0 (palette and mask are per dot), so mid-scanline scroll/bank changes take effect on the next line. — `crates/systems/nes/src/ppu.rs`
 - [ ] **Sound of the Sunsoft 5B** and the samples of the Jaleco boards 72, 86 and 92: the registers are ignored. — `crates/systems/nes/src/mappers/board/`
@@ -138,6 +139,16 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **8255 modes 1 and 2**: only plain input and output (mode 0) is implemented. — `crates/core/src/ppi_8255.rs`
 - [ ] **Multi-game cartridges**: cartridges with their own bank registers (such as the Survivors multicart) are not recognized. — `crates/systems/sg1000/src/cartridge.rs`
 
+## MSX / MSX2
+
+### Medium
+- [ ] **Recognize save RAM**: the mappers with a battery must be chosen by hand. A program that selects a bank beyond its ROM and writes there has it. — `crates/systems/msx/src/cartridge.rs`
+
+### Low
+- [ ] **Clock RAM**: the 26 half bytes that BASIC keeps its settings in are not saved to disk. — `crates/systems/msx/src/bus.rs`
+- [ ] **Disk images with whole tracks**: DMK files, for copy-protected disks. `FloppyDrive` works with raw tracks but stores sectors only. — `crates/core/src/floppy/drive.rs`
+- [ ] **Printer**: port 91h goes nowhere; it says that it is busy. — `crates/systems/msx/src/bus.rs`
+
 ## Mega Drive / Genesis
 
 ### Medium
@@ -174,9 +185,9 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## Commodore 64
 
 ### Medium
-- [ ] **Few commercial games tested**: Besides the VICE project's test programs, only Street Fighter (tape with a turbo loader, loads each opponent from the tape) has been played. Games on disk with copy protection or fast loaders, and on cartridge, are untested. — `crates/systems/c64/src`
-- [ ] **Mouse and paddles**: The SID reads its two potentiometers, but nothing sets them. — `crates/systems/c64/src/hardware.rs`
-- [ ] **More cartridge types**: Super Snapshot 5, GMOD2, Comal 80, Westermann, Rex, Final Cartridge I, KCS Power, Mach 5, MMC Replay and the clock port are missing. — `crates/systems/c64/src/cartridge/mod.rs`
+- [ ] **Few commercial games tested**: Besides the VICE project's test programs, only a handful of games (one tape with a turbo loader, one disk, two single programs) have been started and played for a while, none to the end. Fast loaders on disk are covered by about thirty demos, but games with copy protection, and games on cartridge, are untested. — `crates/systems/c64/src`
+- [ ] **Flash memory of the GMod2**: Tools that write games to the cartridge do not work. Saves in its EEPROM do. — `crates/systems/c64/src/cartridge/writable.rs`
+- [ ] **More cartridge types**: Dela EP64, Rex EP256, Silverrock, Kingsoft, StarDOS, MMC Replay and the clock port are missing. — `crates/systems/c64/src/cartridge/mod.rs`
 
 ### Low
 - [ ] **Mode changes within a character**: Changes of the graphics mode in $D011/$D016 differ from the real chip by a few pixels (VICII/videomode, modesplit). — `crates/systems/c64/src/vic.rs`
@@ -198,11 +209,12 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **LOCK prefix #UD**: LOCK on instructions that cannot be locked (or with a register destination) should raise #UD. — `crates/core/src/cpu_8086.rs`
 - [ ] **386 SIB quirk and undefined flags**: With SIB index 100b the 386 still scales the base; undefined flags after shifts, BTx, BSF/BSR, MUL/DIV and #DE differ from the real chip. Visible with `SST386_STRICT=1`. — `crates/core/src/cpu_8086/op386.rs`
 - [x] **Windows 95 first boot**: ~~Looped on INT 5 (BOUND ignored segment overrides) and jumped to 0000:0000 on INT 68h (unused vectors were zero).~~ Fixed: BOUND decoding, all unused vectors point at the BIOS IRET. — `crates/systems/pc/src/cpu.rs`
-- [ ] **Hard disk parameter table vectors**: INT 41h/46h should point at fixed disk parameter tables as on AT BIOSes. — `crates/systems/pc/src/cpu.rs`
+- [ ] **IDE: DMA and more drives**: There is one hard disk and one CD-ROM drive, and data moves with PIO only. Packet commands for changers and multisession discs are missing. — `crates/core/src/ata/`, `crates/systems/pc/src/bus.rs`
 - [x] **PIT counter latch**: ~~A latched count was only released in latch access mode, so later latches/read-backs returned a stale value (hung Windows 95 hardware detection).~~ Replaced by the complete `emu_core::pit_8254`. — `crates/core/src/pit_8254.rs`
 - [x] **Paging and 32-bit segments**: ~~CR0.PG/CR3 unused; D/B bit ignored.~~ Two-level paging with TLB, #PF/CR2, accessed/dirty bits, CR0.WP and INVLPG; CS.D and SS.B select 32-bit defaults. Linux 2.0 boots. — `crates/core/src/cpu_8086/paging.rs`
 - [x] **Floppy disk controller and DMA**: ~~No FDC or 8237 DMA.~~ `emu_core::fdc_82077` (3F0h-3F7h, IRQ 6) and two `emu_core::dma_8237` controllers with page registers; Linux's floppy driver loads Small Linux's root disk. — `crates/systems/pc/src/bus.rs`
-- [ ] **x87 FPU**: There is no coprocessor. ESC instructions raise #NM when CR0.EM/TS are set (OSes then emulate the FPU), otherwise they do nothing. Programs that need a 387/486DX FPU without an emulator fail. — `crates/core/src/cpu_8086.rs`
+- [ ] **x86 core: faster still**: `Cpu8086::run` hands x87, MMX, CMPXCHG/XADD, IRET, POPF and privilege changes to `step`, one at a time, and joins only 32-bit CMP/TEST with the jump after it. A recompiler (Cranelift, as for the VR4300) or hardware virtualization would be the next step if games need more than a Pentium 166. — `crates/core/src/cpu_8086/fast/`
+- [ ] **Coprocessor for the 8086 to 486SX**: The x87 FPU (`emu_core::x87`) is on with the 486DX and Pentium models. `Cpu8086::set_fpu_fitted` can add it to the others, but the machine settings do not offer it, and it always behaves as a 387 (the 8087 and 287 have projective infinity and other small differences). — `crates/systems/pc/src/lib.rs`, `crates/core/src/x87/`
 - [ ] **FDC: deleted data marks, scan commands, data rates**: READ/WRITE DELETED behave like the normal commands, SCAN EQUAL/LOW/HIGH return invalid, and the data rate is not checked against the medium. — `crates/core/src/fdc_82077.rs`
 - [x] **Virtual-8086 mode**: ~~IRETD to VM=1 and V86 interrupt handling are not implemented.~~ IRETD/task switch into V86, IOPL-sensitive instructions, the ring 0 frame with the V86 segments and BIOS services called from V86 work. EMM386 4.49 runs DOS 6.22 in V86 (EMS, UMBs, DOS=HIGH). — `crates/core/src/cpu_8086/pmode.rs`
 - [x] **Video BIOS port I/O from V86 mode**: ~~INT 10h programmed the VGA directly, so Windows 3.1's VDDVGA never saw mode sets it ran in a VM ("Video initialization failed" from `WIN /3`).~~ Port and font/clear accesses are recorded and, when the I/O bitmap traps them, replayed by the ROM runner as CPU instructions. Windows 3.1 runs in 386 enhanced mode. — `crates/systems/pc/src/bios_io.rs`
@@ -225,7 +237,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **CGA light pen**: Ports 3DBh and 3DCh and the position registers do nothing. — `crates/core/src/cga.rs`
 - [x] **Serial ports**: ~~No 8250/16550 UART on COM1/COM2, so no serial mouse.~~ COM1/COM2 are 16550A UARTs (`emu_core::uart_8250`) on IRQ 4/3 with a Microsoft serial mouse (`emu_core::serial_mouse`) on COM1; INT 14h drives the UART. — `crates/systems/pc/src/serial.rs`
 - [x] **Host mouse not connected in the GUI**: ~~The GUI did not capture the host mouse.~~ Clicking the PC display captures the mouse (SDL relative mode); Ctrl+F10 or focus loss releases it. — `crates/frontend/gui/src/main.rs`
-- [ ] **Mouse capture in `--no-gui` mode**: The plain SDL2 window does not capture the mouse for the PC. — `crates/frontend/gui/src/window_backend/sdl2_backend.rs`
+- [ ] **Mouse capture in `--no-gui` mode**: The plain SDL2 window does not capture the mouse for the PC and the C64. — `crates/frontend/gui/src/window_backend/sdl2_backend.rs`
 - [ ] **INT 14h without ROM stub cannot wait**: When INT 14h is intercepted inline (no BIOS POST), transmit/receive time out at once instead of polling for the BDA timeout. — `crates/systems/pc/src/cpu.rs`
 - [ ] **UART parity/framing errors**: The emulated wire never corrupts data, so LSR parity/framing error bits are never set. — `crates/core/src/uart_8250.rs`
 - [ ] **8042 translation off**: Host keys are always delivered as scan code set 1; with translation disabled the CPU should see set 2. — `crates/core/src/kbc_8042.rs`

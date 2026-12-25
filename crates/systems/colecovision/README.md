@@ -181,7 +181,7 @@ Unit tests now cover:
 ## References
 
 ### Technical Documentation
-- [TMS9918A Datasheet](http://www.vdp-tester.com/TMS9918A_and_TMS9928A_Data_Manual.pdf)
+- [TMS9918A Datasheet](https://map.grauw.nl/resources/video/texasinstruments_tms9918.pdf)
 - [ColecoVision Tech Specs](http://www.atarihq.com/danb/files/CV-Tech.txt)
 - [Z80 CPU User Manual](http://www.zilog.com/docs/z80/um0080.pdf)
 - [SN76489 Datasheet](http://www.smspower.org/maxim/Documents/SN76489)

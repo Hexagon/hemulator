@@ -24,6 +24,6 @@ pub use property_pane::{InputConfigSource, PropertyAction};
 pub use tabs::{
     Atari2600TileData, C64InspectorData, CartridgeData, Chip8TileData, ColecoVisionTileData,
     DebugAction, GbTileData, GbaTileData, MegaDriveTileData, MountInfo, N64RdpData, N64ViData,
-    NesTileData, PcBdaData, Ps1GpuData, Sg1000TileData, SmsTileData, SnesTileData, SystemTileData,
-    Tab, TabAction,
+    NesTileData, PcBdaData, Ps1GpuData, SmsTileData, SnesTileData, SystemTileData, Tab, TabAction,
+    VdpTileData,
 };

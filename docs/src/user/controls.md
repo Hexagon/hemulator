@@ -1,6 +1,6 @@
 ---
 title: "Controls"
-seo_title: "Controls, Gamepads and Keyboard Mapping"
+seo_title: "Hemulator Controls, Gamepads and Keyboard Mapping"
 description: "Default keyboard and gamepad controls for every system in Hemulator, how to remap them, and how to use national keyboard layouts in DOS."
 parent: "User Manual"
 nav_order: 2
@@ -115,7 +115,7 @@ PS1 uses a DualShock in port 1 (port 2 is connected when a gamepad is assigned t
 
 In the input configuration dialog the face buttons use SNES names: B = Cross, A = Circle, Y = Square, X = Triangle, L/R = L1/R1.
 
-**Mouse Support**: Mouse input is available for systems that support it (PC, and Atari 2600 games with paddles, a driving controller, a trackball or a mouse). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement.
+**Mouse Support**: Mouse input is available for systems that support it (PC, Atari 2600 games with paddles, a driving controller, a trackball or a mouse, the C64 with a mouse or paddles, and the MSX with a mouse; choose it in the Machine section of the property pane). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement.
 
 ### PC/DOS Keyboard Input
 
@@ -123,7 +123,7 @@ In the input configuration dialog the face buttons use SNES names: B = Cross, A 
 
 When running PC/DOS programs, the emulator provides full keyboard passthrough by default. This means all keyboard keys are sent directly to the emulated PC, allowing you to type and use DOS programs naturally.
 
-#### Host Modifier Key (PC, C64 and SC-3000)
+#### Host Modifier Key (PC, C64, SC-3000 and MSX)
 
 <a id="host-modifier-key-pc-system-only"></a>
 
@@ -174,7 +174,16 @@ The Player 2 keypad is not mapped yet.
 | Player 2 joystick / A / B | Joystick, left button, right button | Default: I/J/K/L, U, O |
 | Player 1 Start | PAUSE button on the console | SG-1000 only. Default: Enter |
 
-The SC-3000 also has its [keyboard](systems.md#sg-1000-and-sc-3000), which works at the same time as the joystick keys.
+The SC-3000 also has its [keyboard](systems/sg-1000.md#sc-3000-keyboard), which works at the same time as the joystick keys.
+
+### MSX Input
+
+| Key | Action | Notes |
+|-----|--------|-------|
+| Player 1 joystick / A / B | Joystick in port 1, trigger A, trigger B | Default: arrows, Z, X |
+| Player 2 joystick / A / B | Joystick in port 2, trigger A, trigger B | Default: I/J/K/L, U, O |
+
+The [keyboard](systems/msx.md#keyboard) works at the same time. The arrow keys are also the cursor keys.
 
 ### C64 Input
 
@@ -184,7 +193,13 @@ The SC-3000 also has its [keyboard](systems.md#sg-1000-and-sc-3000), which works
 | Player 1 B | Space bar | Default: X |
 | Player 2 directions / A | Joystick in port 1 | Default: I/J/K/L and U |
 
-All other keys are the [keyboard of the C64](systems.md#c64-commodore-64). **View → Machine** swaps the ports.
+All other keys are the [keyboard of the C64](systems/c64.md#keyboard). **View → Machine** swaps the ports.
+
+With a **1351 mouse** or **paddles** in a port (**View → Machine → Control port 1** and **2**), click the picture to
+move them with your mouse, and press Ctrl+F10 to release it:
+
+- **Mouse**: both buttons work. The player's directions move it too, and A and B are its buttons.
+- **Paddles**: your mouse turns the first paddle, with the left button to fire. Directions left and right turn it at a speed that depends on how far a stick is moved, and A fires. A pair of paddles belongs to two players.
 
 ### Game & Watch Input
 
@@ -337,7 +352,7 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 | F11 | Next filter |
 | Right Ctrl+F11 | Fullscreen with menus, without menus, off |
 
-On the PC, C64 and SC-3000 hold **Right Ctrl** (the host modifier) instead of Ctrl, also for F1 and F4, and together with Tab. There F11 goes to the emulated computer; pick filters in the View menu.
+On the PC, C64, SC-3000 and MSX hold **Right Ctrl** (the host modifier) instead of Ctrl, also for F1 and F4, and together with Tab. There F11 goes to the emulated computer; pick filters in the View menu.
 
 ### Emulation Speed Control
 
@@ -380,7 +395,7 @@ Without a filter the picture has sharp pixels. In a window that is not a whole m
 
 <a id="screenshots-f4"></a>
 
-Press **F4** (**Right Ctrl + F4** on the PC, C64 and SC-3000) to capture the current frame and save it as a PNG image. Without a filter the image has the resolution of the system. With a filter it looks as in the window and has the same size.
+Press **F4** (**Right Ctrl + F4** on the PC, C64, SC-3000 and MSX) to capture the current frame and save it as a PNG image. Without a filter the image has the resolution of the system. With a filter it looks as in the window and has the same size.
 
 Screenshots are automatically saved to:
 ```

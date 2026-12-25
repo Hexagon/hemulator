@@ -7,6 +7,8 @@ parent: "CPU & Hardware References"
 
 # SPC700 IPL Boot ROM and Upload Protocol
 
+> **Not a specification.** This page documents the protocol as it runs in Hemulator. For the definition, use the sources under [References](#references).
+
 When the SNES starts, the audio CPU (SPC700) runs a 64-byte boot ROM, the IPL (Initial Program Loader). The IPL waits for the main CPU to send a program through four I/O ports, stores it in audio RAM and jumps to it. This page explains the handshake, shows a working upload routine and annotates every instruction of the ROM.
 
 ## The Ports
@@ -153,7 +155,7 @@ $FFFE: C0 FF      reset vector = $FFC0
 - Run the SPC700 often enough while the main CPU polls $2140. A game that hangs on a black screen at start is often stuck in one of these wait loops.
 - Bits 4 and 5 of $F1 clear the values that the SPC700 reads from the ports, not the ones it has written.
 
-Hemulator runs the original IPL code on its [SPC700 core](spc700.md), together with a [65C816](65c816.md). See the [SNES status](../user/systems.md#snes-super-nintendo-entertainment-system).
+Hemulator runs the original IPL code on its [SPC700 core](spc700.md), together with a [65C816](65c816.md). See the [SNES status](../user/systems/snes.md).
 
 ## References
 

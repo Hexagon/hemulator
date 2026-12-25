@@ -1,7 +1,7 @@
 ---
 title: "Home"
 seo_title: "Hemulator: Free Multi-System Emulator for Windows and Linux"
-description: "Free, open source emulator for 19 systems in one program: NES, SNES, Game Boy, GBA, Atari 5200, SC-3000, a PC that runs Windows 95, and more."
+description: "Free, open source emulator for 20 systems in one program: NES, SNES, Game Boy, GBA, Atari 5200, SC-3000, a PC that runs Windows 95, and more."
 nav_order: 1
 ---
 
@@ -9,11 +9,11 @@ nav_order: 1
 <img src="/img/icon.png" alt="" width="120" height="120">
 </p>
 
-# Hemulator: One Emulator for 19 Systems
+# Hemulator: One Emulator for 20 Systems
 
 Hemulator is a free, open source emulator for Windows and Linux. One program covers Nintendo, Sega and Atari consoles, home computers, and a PC that runs DOS, Windows 3.1 and Windows 95. Nearly all of them are playable; the [system list](user/systems.md) says what works and what is missing.
 
-**[📦 Download](download.md)** | **[🎮 Getting Started](user/getting-started.md)** | **[📋 Supported Systems](user/systems.md)**
+**[📦 Download for Windows](https://github.com/Hexagon/hemulator/releases/latest/download/hemu-windows-x86_64.msi)** | **[Linux and other downloads](download.md)** | **[🎮 Getting Started](user/getting-started.md)** | **[📋 Supported Systems](user/systems.md)**
 
 ![The Windows 95 desktop running in Hemulator](/img/windows-95-desktop.png)
 
@@ -22,8 +22,8 @@ Hemulator is a free, open source emulator for Windows and Linux. One program cov
 | Status | Systems |
 |--------|---------|
 | ✅ Fully working | NES, Game Boy, Atari 2600, Atari 5200, Master System, Game Gear, SG-1000 / SC-3000, CHIP-8 |
-| ✅ Functional, with known gaps | SNES, Game Boy Color, Game Boy Advance, ColecoVision, C64, Mega Drive, N64, PlayStation, Game & Watch, PC (DOS, Windows 3.1, Windows 95) |
-| 🚧 In development | Atari 7800, Saturn |
+| ✅ Functional, with known gaps | SNES, Game Boy Color, Game Boy Advance, ColecoVision, C64, MSX and MSX2, Mega Drive, N64, PlayStation, Game & Watch, PC (DOS, Windows 3.1, Windows 95) |
+| 🚧 In development | Atari 7800, Nintendo DS, Saturn |
 
 The [system list](user/systems.md) has the details: what works, which files you can open and what is missing.
 
@@ -46,7 +46,7 @@ The [system list](user/systems.md) has the details: what works, which files you 
 
 Hemulator is written in Rust, with CPUs and chips as reusable parts.
 
-- **[CPU and hardware references](references/index.md)**: 6502, Z80, 65C816, LR35902 (SM83), SPC700, VR4300, x86, TIA and more
+- **[CPU and hardware references](references/index.md)**: how Hemulator emulates each CPU, sound, video and I/O chip, and how much of it is implemented
 - **[SPC700 boot ROM and upload protocol](references/spc700-ipl-protocol.md)**, **[PC interrupt list](references/pc-interrupts.md)**, **[TIA registers](references/tia.md)**
 - **[Architecture](developer/architecture.md)** and **[how to contribute](developer/contributing.md)**
 - [Source code on GitHub](https://github.com/Hexagon/hemulator), [bug reports](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml) and [feature requests](https://github.com/Hexagon/hemulator/issues/new?template=feature_request.yml)

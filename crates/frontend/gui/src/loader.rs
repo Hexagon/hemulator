@@ -110,10 +110,16 @@ fn load_game(
     let game_point = if is_bios {
         bios_point
     } else {
+        // A cartridge slot, unless the file is for another one, such as a tape
+        let extension = path.extension().unwrap_or_default().to_string_lossy();
+        let takes_file = |p: &emu_core::MountPointInfo| {
+            let mut extensions = p.extensions.iter();
+            extensions.any(|e| e.eq_ignore_ascii_case(&extension))
+        };
         let games = points
             .iter()
             .filter(|p| project::game_mount(&p.id).is_some());
-        games.min_by_key(|p| project::game_mount(&p.id))
+        games.min_by_key(|p| (!takes_file(p), project::game_mount(&p.id)))
     };
     let game_point = game_point.ok_or("this system takes no games")?;
 
@@ -268,6 +274,8 @@ fn bios_files(system: SystemType) -> Option<BiosFiles> {
         // Only if chosen: it does nothing for the games, and does not start
         // homebrew without a signature
         SystemType::Atari7800 => (&[], 0x1000..=0x4000),
+        // Only if chosen: C-BIOS is built in
+        SystemType::MSX | SystemType::MSX2 => (&[], 0x8000..=0x8000),
         SystemType::SMS => (
             &["bios.sms", "sms.rom", "sms.bin", "bios.rom", "bios.bin"],
             1..=0x4_0000,
@@ -357,6 +365,8 @@ mod tests {
             (SystemType::N64, 60.0),
             (SystemType::SMS, 59.9227),
             (SystemType::SG1000, 59.9227),
+            (SystemType::MSX, 59.9227),
+            (SystemType::MSX2, 59.9227),
             (SystemType::ColecoVision, 59.9227),
             (SystemType::MegaDrive, 59.9227),
             (SystemType::C64, 50.1245),
@@ -470,6 +480,11 @@ mod tests {
             SystemType::GameGear => "a.gg",
             SystemType::SG1000 => "a.sg",
             SystemType::SC3000 => "a.sc",
+            SystemType::MSX => "a.mx1",
+            SystemType::MSX2 => {
+                data[..4].copy_from_slice(b"AB\x10\x40");
+                "a.rom"
+            }
             SystemType::MegaDrive => {
                 data[0x100..0x104].copy_from_slice(b"SEGA");
                 "a.md"
@@ -551,6 +566,21 @@ mod tests {
             });
             assert!(file_of(&loaded.unwrap(), "BIOS").unwrap().ends_with(used));
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_kind_of_file_selects_the_mount() {
+        let dir = test_dir("loader-tape");
+        let path = dir.join("a.CAS");
+        fs::write(&path, emu_core::cassette::cas::SIGNATURE).unwrap();
+        let loaded = open(request(&path)).unwrap();
+        assert_eq!(loaded.sys.system_type(), SystemType::MSX);
+        assert!(file_of(&loaded, "Tape").is_some());
+        let path = dir.join("a.dsk");
+        fs::write(&path, emu_msx::create_disk(1)).unwrap();
+        let loaded = open(request(&path)).unwrap();
+        assert!(file_of(&loaded, "DiskA").is_some());
         fs::remove_dir_all(dir).unwrap();
     }
 

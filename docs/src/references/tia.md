@@ -7,11 +7,26 @@ parent: "CPU & Hardware References"
 
 # TIA (Television Interface Adapter)
 
-The Television Interface Adapter (TIA) is the custom chip in the Atari 2600 that handles all video and audio generation. Unlike modern systems with framebuffers, the TIA generates video signals in real-time, scanline by scanline—a technique known as "racing the beam."
+> **Not a specification.** This page documents how Hemulator emulates the chip and how much of it is implemented. For the definition of the real chip, use the sources under [References](#references).
 
-**Related Documentation**:
-- [Atari 2600 System README](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari2600/README.md)
-- [CPU 6502 Reference](6502.md) (the 6507 is a pin-compatible subset)
+The Television Interface Adapter (TIA) makes the picture and the sound of the Atari 2600. It has no video memory: it keeps the graphics for one line, and the program changes them while the television draws. The Atari 7800 uses the same chip for sound, and for 2600 games.
+
+## Status in Hemulator
+
+The video part is in [`crates/systems/atari2600/src/tia/`](https://github.com/Hexagon/hemulator/tree/main/crates/systems/atari2600/src/tia) and works one color clock at a time. The sound part is `emu_core::apu::tia`, which the [Atari 2600](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari2600/README.md) and [Atari 7800](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari7800/README.md) share.
+
+| Feature | Status |
+|---------|--------|
+| Playfield, players, missiles, ball, colors, priority, collisions | ✅ |
+| Object positions as counters, with resets and `HMOVE` at any time | ✅ |
+| Delay from a register write until it is seen | ✅ |
+| Resizing or resetting an object while it is drawn | ⚠️ Follows the circuit, but is not confirmed on a real console in every case |
+| Sound from the shift registers, with the two volumes mixed as in the console | ✅ |
+| Paddles, triggers and latches | ✅ |
+| NTSC, PAL and SECAM colors | ✅ |
+| 2600 games on the Atari 7800 | ❌ Run them as Atari 2600 games instead |
+
+How the result has been verified is described in the [README of the system](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari2600/README.md).
 
 ## Overview
 
@@ -20,13 +35,13 @@ The Television Interface Adapter (TIA) is the custom chip in the Atari 2600 that
 | Specification | NTSC | PAL |
 |---------------|------|-----|
 | **Visible Resolution** | 160×192 | 160×228 |
-| **Total Scanlines** | 262 | 312 |
+| **Total Scanlines** (decided by the program) | 262 | 312 |
 | **Color Clocks/Scanline** | 228 | 228 |
 | **Visible Color Clocks** | 160 | 160 |
 | **HBLANK Clocks** | 68 | 68 |
 | **Frame Rate** | ~60 Hz | ~50 Hz |
 | **Color Clock Frequency** | 3.579545 MHz | 3.546894 MHz |
-| **CPU Clock** | ~1.19 MHz | ~1.19 MHz |
+| **CPU Clock** | 1.193 MHz | 1.182 MHz |
 | **CPU Cycles/Scanline** | 76 | 76 |
 
 ### Graphics Objects
@@ -62,7 +77,7 @@ PAL has 104 colors, as hues 0, 1, 14 and 15 are gray. SECAM has 8 colors, chosen
 | $00 | VSYNC | D1 | Vertical sync (set D1 for 3 scanlines) |
 | $01 | VBLANK | D1,D6,D7 | Vertical blank: D1=enable, D6=latch inputs, D7=dump paddles |
 | $02 | WSYNC | - | Wait for horizontal sync (halts CPU until scanline end) |
-| $03 | RSYNC | - | Reset horizontal sync counter (not typically used) |
+| $03 | RSYNC | - | Reset horizontal sync counter (for testing the chip) |
 
 #### Player Size and Copies (NUSIZ)
 
@@ -129,7 +144,9 @@ PAL has 104 colors, as hues 0, 1, 14 and 15 are gray. SECAM has 8 colors, chosen
 | $13 | RESM1 | Reset Missile 1 position to current beam |
 | $14 | RESBL | Reset Ball position to current beam |
 
-These are **strobe registers**: writing any value triggers the reset. Position is set based on the current horizontal beam position when the write occurs.
+These are **strobe registers**: writing any value triggers the reset. The object then appears a little after the beam: a player 5 and a missile or the ball 4 color clocks after the end of the write. After a write in the horizontal blank the player is at pixel 3 and the others at pixel 2. Since the CPU can only write every third color clock, `HMOVE` makes the fine adjustment.
+
+The reset does not start the main copy on the same line, so a new position is first seen on the next line. Copies 2 and 3 can appear at once.
 
 #### Audio Registers
 
@@ -245,7 +262,7 @@ Each scanline consists of 228 color clocks:
 - **Color clocks 0-67**: Horizontal blank (68 clocks)
 - **Color clocks 68-227**: Visible pixels (160 clocks)
 
-The CPU executes ~76 cycles per scanline (228 ÷ 3).
+The CPU runs 76 cycles per scanline (228 ÷ 3).
 
 ### Vertical Timing (NTSC Standard)
 
@@ -255,11 +272,11 @@ A standard NTSC frame consists of 262 scanlines:
 - **Scanlines 40-231**: Visible area (192 scanlines)
 - **Scanlines 232-261**: Overscan (30 scanlines)
 
-Note: Games may use non-standard timing. The emulator uses VSYNC transitions for frame detection.
+The program decides all of this. Many games have a few lines more or less, so Hemulator starts a new frame when VSYNC ends, and does not count to 262.
 
 ### WSYNC Behavior
 
-Writing to WSYNC ($02) halts the CPU until the end of the current scanline. This is critical for "racing the beam" techniques where code must execute at precise horizontal positions.
+Writing to WSYNC ($02) stops the CPU until the next scanline starts. It is how a program finds a known horizontal position. The CPU stops at its next read cycle.
 
 ### HMOVE Timing
 
@@ -292,7 +309,7 @@ From front to back:
 - Left half of playfield uses COLUP0 (Player 0 color)
 - Right half of playfield uses COLUP1 (Player 1 color)
 - The ball keeps the color COLUPF
-- Has no effect together with playfield priority
+- Has no effect together with playfield priority: the playfield then uses COLUPF
 
 ## Playfield Encoding
 
@@ -311,6 +328,7 @@ PF2: D0 D1 D2 D3 D4 D5 D6 D7  (8 bits, LSB first)
 
 ## References
 
-- [problemkaputt.de 2k6specs](https://problemkaputt.de/2k6specs.htm) - Comprehensive TIA specification
-- [Stella Programmer's Guide](https://alienbill.com/2600/101/docs/stella.html) - Classic programming reference
-- [AtariAge TIA Hardware Notes](https://www.atariage.com/2600/programming/index.html) - Community documentation
+- [TIA Hardware Notes](https://www.atarihq.com/danb/files/TIA_HW_Notes.txt) - Andrew Towers, how the counters and `HMOVE` work
+- [Stella Programmer's Guide](https://alienbill.com/2600/101/docs/stella.html) - Steve Wright, the original manual
+- [2k6specs](https://problemkaputt.de/2k6specs.htm) - Nocash Atari 2600 specifications
+- [6502 CPU Reference](6502.md) - the CPU of the Atari 2600, in a smaller package (6507)

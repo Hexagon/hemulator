@@ -20,6 +20,9 @@
 //!
 //! - **RP2A03**: NES NTSC audio chip
 //! - **RP2A07**: NES PAL audio chip
+//! - **AY-3-8910 / YM2149**: MSX and many other computers
+//! - **SCC / SCC+**: Konami's wavetable chip on MSX cartridges
+//! - **YM2413 (OPLL)**: FM synthesizer of MSX-MUSIC
 //! - **AudioChip trait**: Common interface for pluggable audio chips
 //!
 //! ## Timing Support
@@ -36,6 +39,7 @@
 //! - Custom audio synthesizers using similar waveform generation
 
 pub mod audio_chip;
+pub mod ay_3_8910;
 pub mod dmc;
 pub mod dsp;
 pub mod envelope;
@@ -48,6 +52,8 @@ pub mod pokey;
 pub mod pulse;
 pub mod rp2a03;
 pub mod rp2a07;
+pub mod sampler;
+pub mod scc;
 pub mod scsp;
 pub mod sn76489;
 pub mod spc700;
@@ -57,9 +63,12 @@ pub mod tia;
 pub mod timing;
 pub mod triangle;
 pub mod wave;
+mod yamaha_fm;
+pub mod ym2413;
 pub mod ym2612;
 
 pub use audio_chip::AudioChip;
+pub use ay_3_8910::{Ay38910, AyPort, AyVariant};
 pub use dmc::DmcChannel;
 pub use dsp::Dsp;
 pub use envelope::Envelope;
@@ -71,6 +80,8 @@ pub use pokey::Pokey;
 pub use pulse::PulseChannel;
 pub use rp2a03::Rp2a03Apu;
 pub use rp2a07::Rp2a07Apu;
+pub use sampler::{Sampler, SAMPLE_HZ};
+pub use scc::{Scc, SccMode};
 pub use sn76489::{Sn76489Adapter, Sn76489Psg, Sn76489Variant};
 pub use spc700::Spc700;
 pub use sweep::SweepUnit;

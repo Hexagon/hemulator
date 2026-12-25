@@ -1,8 +1,10 @@
-//! Keyboard matrix and joysticks, as seen by CIA 1
+//! Keyboard matrix and control ports, as seen by CIA 1
 //!
 //! The keyboard is a matrix of 8 by 8 contacts between the two ports of
 //! CIA 1. Joystick 2 is connected to port A as well, and joystick 1 to
 //! port B, which is why it "types". RESTORE is wired to the NMI line.
+
+use crate::controller::{parallel, ControlPort, OPEN};
 
 /// Contact of a key: port A line and port B line
 type Contact = (u8, u8);
@@ -157,8 +159,8 @@ const KEYS: &[(u32, Contact, bool)] = &[
 pub struct Inputs {
     /// Pressed keys: a bit for every port B line, by port A line
     keys: [u8; 8],
-    /// Joystick switches in ports 1 and 2: up, down, left, right, fire
-    pub joysticks: [u8; 2],
+    /// Controllers in ports 1 and 2
+    pub ports: [ControlPort; 2],
     pub restore: bool,
     /// Keys of the host's keyboard that are down, by USB HID usage
     pressed: Vec<u32>,
@@ -202,11 +204,22 @@ impl Inputs {
         self.restore = false;
     }
 
+    /// What the SID's potentiometer inputs are connected to, given the levels
+    /// that CIA 1 has on port A
+    pub fn pots(&self, port_a: u8) -> [u8; 2] {
+        let port = |n: usize| match port_a >> (6 + n) & 1 {
+            0 => [OPEN; 2],
+            _ => self.ports[n].pots(),
+        };
+        let (first, second) = (port(0), port(1));
+        std::array::from_fn(|axis| parallel(first[axis], second[axis]))
+    }
+
     /// Levels on the lines of ports A and B, given what CIA 1 drives. A
     /// pressed key connects two lines, and a low level wins.
     pub fn levels(&self, port_a: u8, port_b: u8) -> (u8, u8) {
-        let mut a = port_a & !(self.joysticks[1] & 0x1F);
-        let mut b = port_b & !(self.joysticks[0] & 0x1F);
+        let mut a = port_a & !(self.ports[1].switches & 0x1F);
+        let mut b = port_b & !(self.ports[0].switches & 0x1F);
         if self.keys == [0; 8] {
             return (a, b);
         }
@@ -234,6 +247,7 @@ impl Inputs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controller::ControllerKind;
 
     #[test]
     fn host_keys() {
@@ -279,7 +293,19 @@ mod tests {
         inputs.set_key(6, 2, true);
         assert_eq!(inputs.levels(0xBF, 0xFF).1, 0xDB);
         inputs.release_all_keys();
-        inputs.joysticks = [0x10, 0x01];
+        inputs.ports[0].switches = 0x10;
+        inputs.ports[1].switches = 0x01;
         assert_eq!(inputs.levels(0xFF, 0xFF), (0xFE, 0xEF));
+    }
+
+    #[test]
+    fn port_a_selects_the_paddles() {
+        let mut inputs = Inputs::default();
+        inputs.ports[1].set_kind(ControllerKind::Paddles);
+        inputs.ports[1].turn_paddle(0, 1.0);
+        assert_eq!(inputs.pots(0x3F), [OPEN; 2]);
+        assert_eq!(inputs.pots(0x7F), [OPEN; 2]);
+        assert_eq!(inputs.pots(0xBF), [0, 127]);
+        assert_eq!(inputs.pots(0xFF), [0, 127]);
     }
 }

@@ -254,7 +254,7 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
         ]),
         // Start = Pause button on the SG-1000
         "sms" | "gamegear" | "sg1000" => v.extend([A, B, Start]),
-        "c64" | "sc3000" => v.extend([A, B]),
+        "c64" | "sc3000" | "msx" | "msx2" => v.extend([A, B]),
         // Atari 2600: A = fire, B/X = extra buttons of the Booster Grip and
         // Genesis pad, Select and Start = switches Select and Reset
         "atari2600" => v.extend([

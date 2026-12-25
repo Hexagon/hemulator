@@ -11,6 +11,10 @@ use std::sync::OnceLock;
 /// Environment variable that names the folder for [`data_dir`]
 const DATA_DIR_VARIABLE: &str = "HEMU_DATA_DIR";
 
+/// The Windows installer puts this file next to the program
+/// (packaging/windows/installed.txt)
+const INSTALLED_MARKER: &str = "installed.txt";
+
 /// The folder with config.json, `saves` and `screenshots`: the one named by the
 /// environment variable, else the one of the program (a portable copy), else the
 /// user's own (an installed copy), else the current one. The first that can be
@@ -21,11 +25,18 @@ pub fn data_dir() -> &'static Path {
         let program = std::env::current_exe().ok();
         first_writable([
             folder_from_variable(DATA_DIR_VARIABLE),
-            program.as_deref().and_then(Path::parent).map(PathBuf::from),
+            program.as_deref().and_then(portable_dir),
             user_data_dir(),
         ])
         .unwrap_or_else(working_dir)
     })
+}
+
+/// The folder of the program, unless an installer put it there: its folder can
+/// often be written to as well, but belongs to the installer.
+fn portable_dir(program: &Path) -> Option<PathBuf> {
+    let dir = program.parent()?;
+    (!dir.join(INSTALLED_MARKER).exists()).then(|| dir.to_path_buf())
 }
 
 pub fn working_dir() -> PathBuf {
@@ -153,6 +164,16 @@ mod tests {
         assert_eq!(first_writable(folders), Some(new.clone()));
         assert_eq!(fs::read_dir(&new).unwrap().count(), 0);
         assert_eq!(first_writable([None, Some(file.join("x"))]), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_installed_copy_does_not_keep_data_with_the_program() {
+        let dir = test_dir("installed");
+        let program = dir.join("hemu.exe");
+        assert_eq!(portable_dir(&program), Some(dir.clone()));
+        fs::write(dir.join(INSTALLED_MARKER), []).unwrap();
+        assert_eq!(portable_dir(&program), None);
         fs::remove_dir_all(dir).unwrap();
     }
 

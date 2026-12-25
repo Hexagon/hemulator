@@ -208,9 +208,8 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
     - Effective CPU speed: ~3.58 MHz (for IO operations)
     - WRAM Refresh: 40 master cycle pause at ~536 master cycles into each scanline
   - **Implementation**:
-    - Uses approximate CPU cycle counts for timing (~89,342 cycles/frame, ~341 cycles/scanline)
-    - CPU cycles are abstract units returned by the 65C816 core
-    - Timing is tuned for game compatibility rather than hardware accuracy
+    - Every memory access of the CPU takes 6, 8 or 12 master cycles by address and $420D, and internal cycles take 6
+    - The 65C816 core gives too few internal cycles in some cases (direct page not aligned, indexed reads, 16-bit read-modify-write), so the CPU runs slightly too fast. See the [65C816 reference page](https://hemulator.56k.guru/references/65c816/)
   - Reference: [Timing](https://wiki.superfamicom.org/timing), [SNESdev Timing](https://snes.nesdev.org/wiki/Timing)
 
 - ✅ **VBlank/NMI**
@@ -331,8 +330,8 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
   - Implemented operations: multiply, inverse, gyrate (2D rotation), distance, radius, range, project (3D projection), polar to cartesian
   - **Incomplete operations**:
     - Attitude (sin/cos) - only partial implementation, missing full 3x3 rotation matrix
-    - Target - coordinate transformation not implemented
-    - Rotate - 3D rotation not implemented
+    - Target - simplified, without the projection state
+    - Rotate - two-dimensional rotation only
   - Both LoROM and HiROM memory mappings supported
   - Save state support included
   - Reference: [DSP-1](https://snes.nesdev.org/wiki/DSP-1), [SNESLab DSP1](https://sneslab.net/wiki/DSP1)
@@ -372,7 +371,7 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
 ### Enhancement Chip Roadmap
 
 **Current Status**
-- ⚠️ **DSP-1** - Partially implemented (missing Attitude/Target/Rotate)
+- ⚠️ **DSP-1** - Partially implemented (Attitude and Target simplified)
 - ✅ **Super FX (GSU)** - Complete core, passes the krom GSU test suite, runs Doom
 
 **Priority 1 - Complete Existing Chips**
@@ -409,7 +408,7 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
 
 **Known Issues:**
 - DSP-1 Attitude command incomplete (missing full 3x3 rotation matrix)
-- DSP-1 Target and Rotate commands not implemented
+- DSP-1 Target command simplified, Parameter command (0x02) missing
 - Games heavily relying on these commands may malfunction
 
 **References:**
@@ -518,9 +517,8 @@ cargo test --package emu_snes
 
 ### Commercial Game Testing
 Games known to work:
-- ✅ **Super Mario World** - Full support with Mode 1, sprites, scrolling (no audio)
+- ✅ **Super Mario World** - Full support with Mode 1, sprites, scrolling
 - ✅ **F-Zero** - Now works with Mode 7 rotation/scaling
-- ⚠️ **Donkey Kong Country** - Graphics work (no audio)
 - 🔧 **Tales of Phantasia** - ExHiROM support implemented, should work (not tested)
 - ✅ **Pilotwings** - Should work with DSP-1 support (not tested)
 - ✅ **Super Mario Kart** - Should work with DSP-1 support (not tested)
@@ -564,7 +562,7 @@ cargo run -- game.sfc --log-bus debug
    - ✅ **Hardware-accurate ADSR envelopes** with exponential curves
    - ✅ **All 5 GAIN modes** implemented
    - ✅ **Linear interpolation** between DSP output samples for smooth audio
-   - ❌ Echo/reverb effects not implemented
+   - ✅ Echo, noise and pitch modulation
    - Current status: Audio works with high quality and hardware accuracy
 
 2. **Timing** - The picture is drawn line by line, not dot by dot
@@ -576,8 +574,8 @@ cargo run -- game.sfc --log-bus debug
 3. **Enhancement Chips** - Most chips not yet implemented
    - DSP-1 is partially implemented with known limitations:
      - Attitude command (0x08) incomplete - missing full rotation matrix
-     - Target command (0x20) not implemented
-     - Rotate command (0x24) not implemented
+     - Target command (0x20) simplified
+     - Parameter command (0x02) missing
    - SA-1 partially implemented with missing features:
      - DMA engine not functional
      - VLBP (Variable-Length Bit Processing) not implemented

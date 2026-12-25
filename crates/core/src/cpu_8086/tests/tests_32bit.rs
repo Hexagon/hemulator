@@ -1719,25 +1719,28 @@ fn test_cmpxchg8b() {
     cpu.ds = 0x1000;
     cpu.bx = 0x0100;
 
-    // Test equal case: DX:AX == [BX]
-    cpu.ax = 0x5678; // Low word
-    cpu.dx = 0x1234; // High word
-    cpu.bx = 0x0100;
-    cpu.cx = 0xCDEF; // New high word
-                     // bx already set above
+    for (at, v) in [
+        (0x10100, 0x5678),
+        (0x10102, 0x1234),
+        (0x10104, 1),
+        (0x10106, 2),
+    ] {
+        cpu.memory.write_u16(at, v);
+    }
+    cpu.ax = 0x1234_5678;
+    cpu.dx = 0x0002_0001;
+    cpu.cx = 0xCDEF_0123;
 
-    // Write matching value to memory
-    cpu.memory.write_u16(0x10100, 0x5678);
-    cpu.memory.write_u16(0x10102, 0x1234);
-
-    // CMPXCHG8B [BX] (0x0F 0xC7 with ModR/M, reg field must be 1)
-    // ModR/M: mod=00 (memory), reg=001 (required for CMPXCHG8B), rm=111 ([BX])
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0xC7, 0x0F]);
+    // CMPXCHG8B [BX], twice: equal, and then not
+    cpu.memory
+        .load_program(0xFFFF0, &[0x0F, 0xC7, 0x0F, 0x0F, 0xC7, 0x0F]);
     cpu.step();
-
-    assert!(cpu.get_flag(FLAG_ZF), "ZF should be set when equal");
-    // Memory should now contain BX (low word) - wait, I need to fix this
-    // Actually in my implementation I use CX:BX, let me check...
+    assert!(cpu.get_flag(FLAG_ZF));
+    assert_eq!(cpu.memory.read_u16(0x10100), 0x0100);
+    assert_eq!(cpu.memory.read_u16(0x10106), 0xCDEF);
+    cpu.step();
+    assert!(!cpu.get_flag(FLAG_ZF));
+    assert_eq!((cpu.ax, cpu.dx), (0x0100, 0xCDEF_0123));
 }
 
 #[test]
@@ -1784,7 +1787,7 @@ fn test_cpuid() {
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0xA2]);
     cpu.step();
 
-    assert_eq!(cpu.ax, 0x0543, "Family 5, Model 4, Stepping 3");
+    assert_eq!(cpu.ax, 0x052C, "Family 5, model 2");
     assert_eq!(cpu.dx & 0x0001, 0x0001, "FPU should be present");
 }
 
@@ -1906,17 +1909,16 @@ fn test_emms() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[0] = 0x1234567890ABCDEF;
-    cpu.mmx_regs[7] = 0xFEDCBA9876543210;
+    cpu.fpu.set_mmx(0, 0x1234567890ABCDEF);
+    cpu.fpu.set_mmx(7, 0xFEDCBA9876543210);
 
     // EMMS (0x0F 0x77)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0x77]);
     cpu.step();
 
-    // All MMX registers should be cleared
-    for (i, reg) in cpu.mmx_regs.iter().enumerate().take(8) {
-        assert_eq!(*reg, 0, "MMX register {} should be cleared", i);
-    }
+    // All registers are empty; their contents stay
+    assert_eq!(cpu.fpu.tag_word(), 0xFFFF);
+    assert_eq!(cpu.fpu.mmx(7), 0xFEDCBA9876543210);
 }
 
 #[test]
@@ -1932,7 +1934,7 @@ fn test_movd_reg_to_mm() {
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0x6E, 0xC0]);
     cpu.step();
 
-    assert_eq!(cpu.mmx_regs[0], 0x1234, "MM0 should contain value from AX");
+    assert_eq!(cpu.fpu.mmx(0), 0x1234, "MM0 should contain value from AX");
 }
 
 #[test]
@@ -1942,7 +1944,7 @@ fn test_movd_mm_to_reg() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[1] = 0xABCD;
+    cpu.fpu.set_mmx(1, 0xABCD);
 
     // MOVD EAX, MM1 (0x0F 0x7E with ModR/M 0xC8 for MM1, EAX)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0x7E, 0xC8]);
@@ -1958,13 +1960,13 @@ fn test_movq_mm_to_mm() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[2] = 0x1234567890ABCDEF;
+    cpu.fpu.set_mmx(2, 0x1234567890ABCDEF);
 
     // MOVQ MM0, MM2 (0x0F 0x6F with ModR/M 0xC2)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0x6F, 0xC2]);
     cpu.step();
 
-    assert_eq!(cpu.mmx_regs[0], 0x1234567890ABCDEF, "MM0 should equal MM2");
+    assert_eq!(cpu.fpu.mmx(0), 0x1234567890ABCDEF, "MM0 should equal MM2");
 }
 
 #[test]
@@ -1974,15 +1976,15 @@ fn test_paddb() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[0] = 0x0102030405060708;
-    cpu.mmx_regs[1] = 0x0F0E0D0C0B0A0908;
+    cpu.fpu.set_mmx(0, 0x0102030405060708);
+    cpu.fpu.set_mmx(1, 0x0F0E0D0C0B0A0908);
 
     // PADDB MM0, MM1 (0x0F 0xFC with ModR/M 0xC1)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0xFC, 0xC1]);
     cpu.step();
 
     // Each byte should add independently with wraparound
-    assert_eq!(cpu.mmx_regs[0], 0x1010101010101010);
+    assert_eq!(cpu.fpu.mmx(0), 0x1010101010101010);
 }
 
 #[test]
@@ -1992,15 +1994,15 @@ fn test_paddw() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[0] = 0x0001000200030004;
-    cpu.mmx_regs[1] = 0x000F000E000D000C;
+    cpu.fpu.set_mmx(0, 0x0001000200030004);
+    cpu.fpu.set_mmx(1, 0x000F000E000D000C);
 
     // PADDW MM0, MM1 (0x0F 0xFD with ModR/M 0xC1)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0xFD, 0xC1]);
     cpu.step();
 
     // Each word should add independently
-    assert_eq!(cpu.mmx_regs[0], 0x0010001000100010);
+    assert_eq!(cpu.fpu.mmx(0), 0x0010001000100010);
 }
 
 #[test]
@@ -2010,15 +2012,15 @@ fn test_paddd() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[0] = 0x0000000100000002;
-    cpu.mmx_regs[1] = 0x0000000F0000000E;
+    cpu.fpu.set_mmx(0, 0x0000000100000002);
+    cpu.fpu.set_mmx(1, 0x0000000F0000000E);
 
     // PADDD MM0, MM1 (0x0F 0xFE with ModR/M 0xC1)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0xFE, 0xC1]);
     cpu.step();
 
     // Each dword should add independently
-    assert_eq!(cpu.mmx_regs[0], 0x0000001000000010);
+    assert_eq!(cpu.fpu.mmx(0), 0x0000001000000010);
 }
 
 #[test]
@@ -2028,15 +2030,15 @@ fn test_psubb() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[0] = 0x1010101010101010;
-    cpu.mmx_regs[1] = 0x0102030405060708;
+    cpu.fpu.set_mmx(0, 0x1010101010101010);
+    cpu.fpu.set_mmx(1, 0x0102030405060708);
 
     // PSUBB MM0, MM1 (0x0F 0xF8 with ModR/M 0xC1)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0xF8, 0xC1]);
     cpu.step();
 
     // Each byte should subtract independently
-    assert_eq!(cpu.mmx_regs[0], 0x0F0E0D0C0B0A0908);
+    assert_eq!(cpu.fpu.mmx(0), 0x0F0E0D0C0B0A0908);
 }
 
 #[test]
@@ -2046,15 +2048,15 @@ fn test_psubd() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[0] = 0x0000001000000010;
-    cpu.mmx_regs[1] = 0x0000000100000002;
+    cpu.fpu.set_mmx(0, 0x0000001000000010);
+    cpu.fpu.set_mmx(1, 0x0000000100000002);
 
     // PSUBD MM0, MM1 (0x0F 0xFA with ModR/M 0xC1)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0xFA, 0xC1]);
     cpu.step();
 
     // Each dword should subtract independently
-    assert_eq!(cpu.mmx_regs[0], 0x0000000F0000000E);
+    assert_eq!(cpu.fpu.mmx(0), 0x0000000F0000000E);
 }
 
 #[test]
@@ -2064,15 +2066,15 @@ fn test_psubw() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[0] = 0x0010001000100010;
-    cpu.mmx_regs[1] = 0x0001000200030004;
+    cpu.fpu.set_mmx(0, 0x0010001000100010);
+    cpu.fpu.set_mmx(1, 0x0001000200030004);
 
     // PSUBW MM0, MM1 (0x0F 0xF9 with ModR/M 0xC1)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0xF9, 0xC1]);
     cpu.step();
 
     // Each word should subtract independently
-    assert_eq!(cpu.mmx_regs[0], 0x000F000E000D000C);
+    assert_eq!(cpu.fpu.mmx(0), 0x000F000E000D000C);
 }
 
 #[test]
@@ -2082,14 +2084,14 @@ fn test_pand() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[0] = 0xFFFFFFFF00000000;
-    cpu.mmx_regs[1] = 0xFF00FF00FF00FF00;
+    cpu.fpu.set_mmx(0, 0xFFFFFFFF00000000);
+    cpu.fpu.set_mmx(1, 0xFF00FF00FF00FF00);
 
     // PAND MM0, MM1 (0x0F 0xDB with ModR/M 0xC1)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0xDB, 0xC1]);
     cpu.step();
 
-    assert_eq!(cpu.mmx_regs[0], 0xFF00FF0000000000);
+    assert_eq!(cpu.fpu.mmx(0), 0xFF00FF0000000000);
 }
 
 #[test]
@@ -2099,14 +2101,14 @@ fn test_por() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[0] = 0xFF00FF0000000000;
-    cpu.mmx_regs[1] = 0x00FF00FF00000000;
+    cpu.fpu.set_mmx(0, 0xFF00FF0000000000);
+    cpu.fpu.set_mmx(1, 0x00FF00FF00000000);
 
     // POR MM0, MM1 (0x0F 0xEB with ModR/M 0xC1)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0xEB, 0xC1]);
     cpu.step();
 
-    assert_eq!(cpu.mmx_regs[0], 0xFFFFFFFF00000000);
+    assert_eq!(cpu.fpu.mmx(0), 0xFFFFFFFF00000000);
 }
 
 #[test]
@@ -2116,14 +2118,14 @@ fn test_pxor() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[0] = 0xFF00FF00FF00FF00;
-    cpu.mmx_regs[1] = 0x0F0F0F0F0F0F0F0F;
+    cpu.fpu.set_mmx(0, 0xFF00FF00FF00FF00);
+    cpu.fpu.set_mmx(1, 0x0F0F0F0F0F0F0F0F);
 
     // PXOR MM0, MM1 (0x0F 0xEF with ModR/M 0xC1)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0xEF, 0xC1]);
     cpu.step();
 
-    assert_eq!(cpu.mmx_regs[0], 0xF00FF00FF00FF00F);
+    assert_eq!(cpu.fpu.mmx(0), 0xF00FF00FF00FF00F);
 }
 
 #[test]
@@ -2133,13 +2135,13 @@ fn test_pxor_zero() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[0] = 0x1234567890ABCDEF;
+    cpu.fpu.set_mmx(0, 0x1234567890ABCDEF);
 
     // PXOR MM0, MM0 (common way to zero a register)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0xEF, 0xC0]);
     cpu.step();
 
-    assert_eq!(cpu.mmx_regs[0], 0, "PXOR with itself should zero register");
+    assert_eq!(cpu.fpu.mmx(0), 0, "PXOR with itself should zero register");
 }
 
 #[test]
@@ -2149,8 +2151,8 @@ fn test_pcmpeqb() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[0] = 0x0102030405060708;
-    cpu.mmx_regs[1] = 0x0102FF0405FF0708;
+    cpu.fpu.set_mmx(0, 0x0102030405060708);
+    cpu.fpu.set_mmx(1, 0x0102FF0405FF0708);
 
     // PCMPEQB MM0, MM1 (0x0F 0x74 with ModR/M 0xC1)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0x74, 0xC1]);
@@ -2158,7 +2160,7 @@ fn test_pcmpeqb() {
 
     // Bytes that are equal get 0xFF, different get 0x00
     // Bytes 0,1,3,4,6,7 equal, bytes 2,5 different
-    assert_eq!(cpu.mmx_regs[0], 0xFFFF00FFFF00FFFF);
+    assert_eq!(cpu.fpu.mmx(0), 0xFFFF00FFFF00FFFF);
 }
 
 #[test]
@@ -2168,15 +2170,15 @@ fn test_pcmpeqw() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[0] = 0x0001000200030004;
-    cpu.mmx_regs[1] = 0x0001FFFF00030004;
+    cpu.fpu.set_mmx(0, 0x0001000200030004);
+    cpu.fpu.set_mmx(1, 0x0001FFFF00030004);
 
     // PCMPEQW MM0, MM1 (0x0F 0x75 with ModR/M 0xC1)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0x75, 0xC1]);
     cpu.step();
 
     // Words that are equal get 0xFFFF, different get 0x0000
-    assert_eq!(cpu.mmx_regs[0], 0xFFFF0000FFFFFFFF);
+    assert_eq!(cpu.fpu.mmx(0), 0xFFFF0000FFFFFFFF);
 }
 
 #[test]
@@ -2186,8 +2188,8 @@ fn test_pcmpeqd() {
 
     cpu.ip = 0x0000;
     cpu.cs = 0xFFFF;
-    cpu.mmx_regs[0] = 0x1234567812345678;
-    cpu.mmx_regs[1] = 0x12345678ABCDEF01;
+    cpu.fpu.set_mmx(0, 0x1234567812345678);
+    cpu.fpu.set_mmx(1, 0x12345678ABCDEF01);
 
     // PCMPEQD MM0, MM1 (0x0F 0x76 with ModR/M 0xC1)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0x76, 0xC1]);
@@ -2196,7 +2198,7 @@ fn test_pcmpeqd() {
     // Dwords that are equal get 0xFFFFFFFF, different get 0x00000000
     // High dword: 0x12345678 == 0x12345678 -> 0xFFFFFFFF
     // Low dword: 0x12345678 != 0xABCDEF01 -> 0x00000000
-    assert_eq!(cpu.mmx_regs[0], 0xFFFFFFFF00000000);
+    assert_eq!(cpu.fpu.mmx(0), 0xFFFFFFFF00000000);
 }
 
 #[test]
@@ -2235,7 +2237,8 @@ fn test_mmx_memory_operations() {
     cpu.step();
 
     assert_eq!(
-        cpu.mmx_regs[0], 0xDEF09ABC56781234,
+        cpu.fpu.mmx(0),
+        0xDEF09ABC56781234,
         "MM0 should load from memory"
     );
 
@@ -2252,4 +2255,23 @@ fn test_mmx_memory_operations() {
     assert_eq!(cpu.memory.read_u16(0x10202), 0x5678);
     assert_eq!(cpu.memory.read_u16(0x10204), 0x9ABC);
     assert_eq!(cpu.memory.read_u16(0x10206), 0xDEF0);
+}
+
+#[test]
+fn cmpxchg_and_xadd_have_32_bit_forms() {
+    let mut cpu = Cpu8086::with_model(ArrayMemory::new(), CpuModel::Intel80486);
+    cpu.cs = 0xFFFF;
+    cpu.ip = 0;
+    cpu.ax = 0x0001_0000;
+    cpu.bx = 0x0001_0000;
+    cpu.cx = 0x8000_0000;
+    // cmpxchg ebx,ecx / xadd ebx,ecx
+    cpu.memory
+        .load_program(0xFFFF0, &[0x66, 0x0F, 0xB1, 0xCB, 0x66, 0x0F, 0xC1, 0xCB]);
+    cpu.step();
+    assert!(cpu.get_flag(FLAG_ZF));
+    assert_eq!(cpu.bx, 0x8000_0000);
+    cpu.step();
+    assert_eq!((cpu.bx, cpu.cx), (0, 0x8000_0000));
+    assert!(cpu.get_flag(FLAG_CF) && cpu.get_flag(FLAG_OF) && cpu.get_flag(FLAG_ZF));
 }

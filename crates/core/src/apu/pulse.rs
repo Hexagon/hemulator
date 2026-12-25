@@ -74,6 +74,18 @@ impl PulseChannel {
         sample
     }
 
+    /// Clock the timer for one CPU cycle of the 2A03: the sequence advances
+    /// every `2 * (timer_reload + 1)` cycles. A new period is used from the
+    /// next step on, so write `timer_reload` and leave the timer alone.
+    pub fn clock_2a03(&mut self) {
+        if self.timer > 1 {
+            self.timer -= 1;
+        } else {
+            self.timer = (self.timer_reload + 1) * 2;
+            self.phase = (self.phase + 1) & 7;
+        }
+    }
+
     /// Determine if the current phase should output 1 based on duty cycle
     pub fn duty_output(&self) -> bool {
         // NES/RP2A03 duty patterns indexed by (duty, phase)
@@ -285,5 +297,21 @@ mod tests {
             (initial_phase + 1) & 7,
             "phase must advance on the 8193rd clock (first timer expiry)"
         );
+    }
+
+    #[test]
+    fn the_2a03_steps_every_two_cycles_of_the_period() {
+        let mut pulse = PulseChannel::new();
+        pulse.timer_reload = 8;
+        let mut steps = Vec::new();
+        let mut phase = pulse.phase;
+        for cycle in 0..100 {
+            pulse.clock_2a03();
+            if pulse.phase != phase {
+                phase = pulse.phase;
+                steps.push(cycle);
+            }
+        }
+        assert_eq!(steps, [0, 18, 36, 54, 72, 90]);
     }
 }

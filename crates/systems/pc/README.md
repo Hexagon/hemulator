@@ -6,12 +6,14 @@ This crate implements IBM PC/XT emulation for the Hemulator project.
 
 ## Current Status
 
-The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`: Program Manager, full-screen MS-DOS Prompt) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Windows 95 OSR2 installs from a hard-disk copy of the WIN95 folder and boots to the desktop. Swedish and other national keyboard layouts work through the guest's KEYB. Sound comes from the PC speaker only. Not yet supported: x87 FPU, sound cards and an ATA/IDE controller.
+The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 6.22 installs and boots from hard disk, FreeDOS boots, Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`: Program Manager, full-screen MS-DOS Prompt) and Small Linux 0.8.1 boots to a shell. EMM386 runs DOS in virtual-8086 mode. Windows 95 OSR2 installs from a hard-disk copy of the WIN95 folder and boots to the desktop. Swedish and other national keyboard layouts work through the guest's KEYB. Sound comes from the PC speaker only. Not yet supported: sound cards and an ATA/IDE controller.
 
 ### What Works
 
 - ✅ **CPU (8086)** - Complete instruction set from `emu_core::cpu_8086`
-- ✅ **CPU Model Selection** - 8086, 8088, 80186, 80188, 80286 and 80386 (protected mode, paging, virtual-8086 mode, task switching). 486 and Pentium models can be selected too: the 386 core with a higher clock and the main added integer instructions (XADD, CMPXCHG, BSWAP, CPUID, RDTSC), but no FPU
+- ✅ **CPU Model Selection** - 8086, 8088, 80186, 80188, 80286 and 80386 (protected mode, paging, virtual-8086 mode, task switching). 486 and Pentium models can be selected too: the 386 core with the clock counts of those processors and the added integer instructions (XADD, CMPXCHG, BSWAP, CPUID, RDTSC, CMPXCHG8B)
+- ✅ **Fast execution on the 386 and later** - `Cpu8086::run` (`emu_core` `cpu_8086/fast/`) decodes instructions in RAM once into blocks and executes them until the memory is written. Instructions it does not handle go to `Cpu8086::step`, the same core instruction by instruction. The devices get their time in steps of 10 µs, or when their ports are used
+- ✅ **x87 FPU** - `emu_core::x87` in the 486DX and Pentium models: all 387 instructions with 80-bit results, precision and rounding control, masked and unmasked exceptions (#MF, or IRQ 13 with port F0h). Tests compare it bit for bit with the FPU of an Intel host. MMX on the Pentium MMX shares its registers
 - ✅ **Memory** - 640KB conventional plus configurable extended memory (up to 256 MB), 128KB VRAM, 256KB ROM
 - ✅ **BIOS** - Minimal custom BIOS built from assembly
 - ✅ **PIT (8254)** - Complete 8254 from `emu_core::pit_8254`: modes 0-5, BCD, counter latch, read-back of count and status, GATE inputs (counter 2 gate = port 61h bit 0), IRQ 0 on OUT0
@@ -56,8 +58,7 @@ All fonts include complete CP437 (Code Page 437) character set with:
 ### What's Missing
 
 - ⏳ **Audio**: PC speaker, from the timer output and the data bit of port 61h over time, so tones, clicks and digitized sound work. No AdLib or Sound Blaster
-- ⏳ **x87 FPU**: not implemented
-- ⏳ **ATA/IDE controller**: hard disks are reached through INT 13h only
+- ✅ **IDE**: hard disk (primary master, shared with INT 13h) and ATAPI CD-ROM drive with audio tracks (secondary master), on the 80286 and later. PIO only, no PCI bus master
 - ⏳ **Parallel**: No LPT port support
 - ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1
 - ⏳ **INT 21h**: DOS API functions are mostly stubs
@@ -351,7 +352,7 @@ screenshot. Without it every key goes to the guest.
 
 ## Known Limitations
 
-See [User Manual](https://hemulator.56k.guru/user/systems/#pc-dos-ibm-pc-xt) for user-facing limitations.
+See [User Manual](https://hemulator.56k.guru/user/systems/pc/) for user-facing limitations.
 
 **Technical Limitations**:
 - **No save states**: PC systems don't use save states like ROM-based consoles
@@ -362,7 +363,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems/#pc-dos-ibm-pc-xt) for
 - INT 21h (DOS API) is partially implemented (character I/O works; file operations are stubs)
 - Frame-based timing (not cycle-accurate)
 - No parallel ports. Serial ports have no parity/framing error injection
-- Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR, hardware task switching (286/386 TSS, task gates), 32-bit code/stack segments (D/B bit) and 386 paging (TLB, #PF, CR0.WP, INVLPG). Small Linux 0.8.1 (Linux 2.0) boots to a shell. Virtual-8086 mode (IRETD/task switch entry, IOPL-sensitive instructions, interrupts to ring 0 with the V86 segment frame) and the TSS I/O permission bitmap; BIOS services also work when a V86 monitor reflects them (EMM386 4.49 runs DOS 6.22 with EMS and UMBs). INT 10h called from V86 records its VGA port accesses and the display memory accesses that depend on them (clearing memory after a mode set, font loads into plane 2); when the TSS I/O bitmap traps any of those ports, the register changes are undone and a small 8086 runner in the BIOS ROM (`bios_io.rs`, F000:1880) performs them as IN/OUT and memory instructions, reading mode tables and palettes from ROM (F000:D000-DDFF). Windows 3.1's VDDVGA learns the text mode registers this way; without it `WIN /3` stopped with "Video initialization failed". Not yet: limit checks on ordinary memory operands, Pentium VME, LOADALL, an x87 FPU (ESC raises #NM when CR0.EM is set so OSes can emulate it)
+- Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR, hardware task switching (286/386 TSS, task gates), 32-bit code/stack segments (D/B bit) and 386 paging (TLB, #PF, CR0.WP, INVLPG). Small Linux 0.8.1 (Linux 2.0) boots to a shell. Virtual-8086 mode (IRETD/task switch entry, IOPL-sensitive instructions, interrupts to ring 0 with the V86 segment frame) and the TSS I/O permission bitmap; BIOS services also work when a V86 monitor reflects them (EMM386 4.49 runs DOS 6.22 with EMS and UMBs). INT 10h called from V86 records its VGA port accesses and the display memory accesses that depend on them (clearing memory after a mode set, font loads into plane 2); when the TSS I/O bitmap traps any of those ports, the register changes are undone and a small 8086 runner in the BIOS ROM (`bios_io.rs`, F000:1880) performs them as IN/OUT and memory instructions, reading mode tables and palettes from ROM (F000:D000-DDFF). Windows 3.1's VDDVGA learns the text mode registers this way; without it `WIN /3` stopped with "Video initialization failed". Not yet: limit checks on ordinary memory operands, Pentium VME, LOADALL. The [8086 reference page](https://hemulator.56k.guru/references/8086/) lists what each CPU model does and lacks
 - Hard disk CHS geometry is derived from the image (FAT BPB, partition table, else 63 sectors/16 heads, up to 1024 cylinders). Disks created by hemulator use LBA-assisted translation (63 sectors, 16-255 heads), so they work up to 2 GB; CMOS reports it as drive type 47. INT 19h loads the boot sector from A: then C:
 - 80386 operand/address-size forms (0x66/0x67) and the 386 0F integer instructions are implemented (`emu_core` `cpu_8086/op386.rs`); real-mode offsets wrap at 64K (no unreal mode), debug registers do not raise #DB
 - The monochrome underline of the EGA and VGA is not rendered. INT 10h calls from V86 mode are only replayed as port accesses for the VGA, not the EGA
@@ -375,7 +376,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems/#pc-dos-ibm-pc-xt) for
 
 ## 32-bit (80386) Support Status
 
-The 80386 model runs 32-bit software: 32-bit registers, operand/address-size prefixes, SIB addressing, the 386 0F instructions, 32-bit code and stack segments, paging and virtual-8086 mode. Small Linux 0.8.1, Windows 3.1 in 386 enhanced mode and Windows 95 run on it. The real-mode instruction set is checked against the SingleStepTests 80386 suite (`crates/core/src/cpu_8086/tests/tests_sst386.rs`, ignored by default). Missing: x87 FPU, real-mode segment-limit #GP/#SS, LOCK #UD, debug-register #DB.
+The 80386 model runs 32-bit software: 32-bit registers, operand/address-size prefixes, SIB addressing, the 386 0F instructions, 32-bit code and stack segments, paging and virtual-8086 mode. Small Linux 0.8.1, Windows 3.1 in 386 enhanced mode and Windows 95 run on it. The real-mode instruction set is checked against the SingleStepTests 80386 suite (`crates/core/src/cpu_8086/tests/tests_sst386.rs`, ignored by default). 93% of 368,300 sampled cases agree (2026-12-24). Missing: real-mode segment-limit #GP/#SS, LOCK #UD, debug-register #DB. An x87 FPU can be added to the 386 (`set_fpu_fitted`) and is part of the 486DX and Pentium models.
 
 ## Future Improvements
 
@@ -388,23 +389,21 @@ The 80386 model runs 32-bit software: 32-bit registers, operand/address-size pre
 - Parallel ports (LPT)
 
 **Long Term**:
-- x87 FPU (Windows 95 apps and DOS games that require one)
-- ATA/IDE controller (protected-mode disk drivers)
 - Sound Blaster
 
 ## Contributing
 
 When adding PC features:
 
-1. **Video Adapters**: Add to `src/video_adapter*.rs`
-2. **BIOS Interrupts**: Add to `src/bios.rs` (when created)
+1. **Video Adapters**: The chips are in `emu_core` (`cga`, `vga`), their BIOS in `src/cga_bios.rs`, `src/vga_bios.rs` and `src/vga_int10.rs`
+2. **BIOS Interrupts**: Add the service to `src/cpu.rs` (`dispatch_hle`), and its number to `HLE_SERVICES` in `src/bios.rs` so that it gets a ROM stub
 3. **Tests**: Add unit tests for new functionality
-4. **Documentation**: Update this README and [User Manual](https://hemulator.56k.guru/user/systems/)
+4. **Documentation**: Update this README, the [User Manual](https://hemulator.56k.guru/user/systems/pc/) and, for BIOS and DOS services, the **Hemulator** lines in [PC Interrupts](../../../docs/src/references/pc-interrupts.md)
 
 ## References
 
 - **Architecture**: [ARCHITECTURE.md](../../../ARCHITECTURE.md)
-- **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems/#pc-dos-ibm-pc-xt)
+- **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems/pc/)
 - **Contributing**: [Contributing Guide](https://hemulator.56k.guru/developer/contributing/)
 - **CPU Reference**: [8086 CPU Reference](https://hemulator.56k.guru/references/8086/)
 - **SingleStepTests 80386**: per-instruction tests captured from a real 386EX (https://github.com/SingleStepTests/80386), MOO format (https://github.com/dbalsom/moo). Run with `SST386_DIR=... cargo test -p emu_core --release sst386 -- --ignored` (see `crates/core/src/cpu_8086/tests/tests_sst386.rs`)

@@ -1,0 +1,50 @@
+---
+title: "Saturn"
+seo_title: "Sega Saturn Emulator Without BIOS: Status | Hemulator"
+description: "Sega Saturn in Hemulator: what is emulated so far, supported disc images, the optional BIOS, saves and known limitations."
+parent: "Supported Systems"
+nav_order: 10
+---
+
+# Sega Saturn
+
+**Status**: 🚧 In Development
+
+The hardware that games use is emulated, but it has only been checked with small test programs so far. Please [report](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml) how games run.
+
+The Sega Saturn (1994) has two 32-bit CPUs that share the work, one video chip that draws sprites and polygons, and another one for up to five scrolling and rotating backgrounds.
+
+## Files
+
+`.cue` with its `.bin` files, `.iso`, or a `.bin`/`.img` with the whole disc. A disc is recognized by its header, whatever its extension. Use the `.cue` file for games with CD audio.
+
+## BIOS
+
+Not needed. Without one, Hemulator starts the disc directly and answers the calls to the BIOS itself. A real BIOS (512 KB) can be mounted, chosen with `--bios`, or put next to the game as `saturn_bios.bin`.
+
+## What Works
+
+- **CPUs**: Two SH-2 @ 26.9 or 28.6 MHz with their timers, DMA and division unit
+- **SCU**: Three DMA channels, timers, interrupts and the DSP
+- **VDP1**: Sprites, scaled and distorted sprites, polygons and lines, with Gouraud shading, half transparency, mesh and clipping
+- **VDP2**: Four scrolling and two rotating backgrounds with zoom, line and column scroll, windows, mosaic, color calculation, color offset, line colors and shadows
+- **Sound**: 68EC000 and SCSP with 32 voices, frequency modulation, envelopes, its effect DSP, and CD audio
+- **Region and TV standard** from the disc
+- **Controllers**: Two control pads. Move the analog stick to change to a 3D Control Pad
+- **Saves**: The internal memory of 32 KB, with one file for each game
+- **RAM cartridge** of 4 MB, always inserted
+- **Debugger** and **save states**
+
+## Known Limitations
+
+- The caches of the CPUs are not emulated, and memory delays are estimates, so timing differs from a console
+- Without a BIOS there is no CD player and no screen for the settings and saves
+- No MPEG card, backup memory cartridge or other cartridges
+- Mouse, racing wheel, light gun, keyboard and multitap are not emulated
+- Fast forward and rewind of CD audio do not move
+
+## Controls
+
+See [Saturn Controller Input](../controls.md#saturn-controller-input).
+
+For technical details, see [crates/systems/saturn/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/saturn/README.md).

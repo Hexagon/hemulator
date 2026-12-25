@@ -22,7 +22,10 @@ Verified with the automatic test programs of the VICE project
 | Cartridges and autostart (`C64/`) | 67 of 71 | EAPI flasher, one mixed Ultimax picture, `defaults` (needs the program loaded by name) |
 | 1541 | all but one of `drive/` | `inertia`: the drive head has no mass here |
 
-`cargo run --release -p emu_c64 --example testbench` runs them; see the comment at its top. A cartridge written for this
+Disks with loaders of their own were tried with about thirty freely available demos from 2012 to 2026, many of which decode
+the data while they read it, in step with the drive's cycles. All of them load.
+
+`cargo run --release -p emu_c64 --example testbench` runs the test programs; see the comment at its top. A cartridge written for this
 repository, `test_roms/c64/test.crt`, is the smoke test in `cargo test`, and needs no ROMs.
 
 ## Architecture
@@ -35,11 +38,12 @@ repository, `test_roms/c64/test.crt`, is the smoke test in `cargo test`, and nee
 | CIA | `emu_core::mos_6526` | 6526 and 8521, reusable |
 | Memory map | `memory.rs` | The PLA |
 | Bus | `hardware.rs` | The clock: a CPU access advances all chips by one cycle, or more while the VIC has the bus |
-| Cartridges | `cartridge/` | CRT files; banked ROMs, freezers, Final Cartridge III, EasyFlash, Pagefox |
+| Cartridges | `cartridge/` | CRT files; banked ROMs, freezers, EasyFlash, GMod2, Pagefox |
 | Expansions | `expansion.rs` | REU with its DMA controller, GeoRAM |
 | Tape | `datasette.rs`, `emu_core::cassette` | TAP and WAV, playing and recording |
 | Disk drive | `emu_core::commodore` | 1541 with a 6502, two 6522 (`emu_core::mos_6522`) and a surface of flux changes (`gcr`, `disk`), reusable |
 | Keyboard, joysticks | `keyboard.rs` | Matrix with ghosting, keys by USB HID usage |
+| Control ports | `controller.rs` | Joystick, paddles and the 1351 mouse |
 | Automatic start | `autostart.rs`, `media.rs` | Types the commands, recognises ROMs and file kinds |
 | Debugger | `debugger.rs` | Disassembly, memory regions, registers |
 
@@ -97,8 +101,7 @@ Without a 1541 ROM, the first program of a disk is put into memory directly.
 
 ## Known Limitations
 
-See `TODO.md` for the list. In short: one disk drive, no mouse or paddles, no user port, some cartridge
-types missing.
+See `TODO.md` for the list. In short: one disk drive, no user port, some cartridge types missing.
 
 ## References
 

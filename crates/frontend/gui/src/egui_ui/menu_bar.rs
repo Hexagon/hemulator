@@ -49,7 +49,7 @@ pub enum MenuAction {
 }
 
 /// Systems of the New Project menu: name and description
-const SYSTEMS: [(&str, &str); 20] = [
+const SYSTEMS: [(&str, &str); 22] = [
     ("NES", "Nintendo Entertainment System"),
     ("Game Boy", "Game Boy / Game Boy Color"),
     ("GBA", "Game Boy Advance"),
@@ -64,6 +64,8 @@ const SYSTEMS: [(&str, &str); 20] = [
     ("ColecoVision", "ColecoVision"),
     ("SG-1000", "Sega SG-1000"),
     ("SC-3000", "Sega SC-3000 home computer"),
+    ("MSX", "MSX home computer"),
+    ("MSX2", "MSX2 home computer"),
     ("CHIP-8", "CHIP-8 / Super-CHIP / XO-CHIP"),
     (
         "Game & Watch",

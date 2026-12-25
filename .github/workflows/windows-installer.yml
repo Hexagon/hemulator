@@ -1,0 +1,62 @@
+name: Windows installer
+
+# Builds the MSI and installs, upgrades and uninstalls it on Windows.
+
+on:
+  pull_request:
+    branches: [ main, 'feature/**' ]
+    paths:
+      - 'packaging/windows/**'
+      - 'crates/frontend/gui/src/storage.rs'
+      - '.github/workflows/windows-installer.yml'
+      - '.github/workflows/release.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # The cache is made by ci.yml
+      - name: Restore Cargo build
+        uses: actions/cache/restore@v6
+        with:
+          path: target
+          key: ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-build-
+
+      - name: Install WiX
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add --global WixToolset.UI.wixext/5.0.2
+
+      # See release.yml
+      - name: Pre-create target deps directory
+        shell: bash
+        run: mkdir -p target/release-quick/deps
+
+      - name: Build
+        run: cargo build -p emu_gui --profile release-quick
+
+      - name: Collect files
+        run: |
+          New-Item -ItemType Directory package | Out-Null
+          Copy-Item target/release-quick/hemu.exe, target/release-quick/SDL2.dll, LICENSE, README.md package/
+
+      - name: Install, upgrade and uninstall
+        run: packaging/windows/test-msi.ps1 -FilesDir package
+
+      - name: Build MSI to try
+        run: packaging/windows/build-msi.ps1 -Version 0.0.1-1 -Arch x86_64 -FilesDir package -Output hemu-windows-x86_64.msi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hemu-windows-x86_64-test
+          path: hemu-windows-x86_64.msi

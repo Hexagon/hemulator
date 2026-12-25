@@ -318,12 +318,16 @@ impl Hardware {
         self.vic_bank = (!self.cia2.port_a() as u16 & 3) << 14;
     }
 
-    /// Connect keyboard and joysticks to CIA 1.
+    /// Connect the keyboard and the control ports to the chips.
     pub fn update_inputs(&mut self) {
         let (a, b) = self.inputs.levels(self.cia1.port_a(), self.cia1.port_b());
         self.cia1.set_port_a(a);
         self.cia1.set_port_b(b);
         self.vic.set_light_pen(b & 0x10 == 0);
+        let pots = self.inputs.pots(self.cia1.port_a());
+        for (n, pot) in pots.into_iter().enumerate() {
+            self.sid.set_pot(n, pot);
+        }
     }
 
     // --- Bus ---

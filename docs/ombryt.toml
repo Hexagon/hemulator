@@ -7,6 +7,8 @@ author = { name = "Hexagon", url = "https://github.com/Hexagon" }
 [build]
 theme = "docs"
 strict_links = true
+repo_url = "https://github.com/Hexagon/hemulator/blob/main"
 
 [metas]
 image = "/img/social-card.png"
+humans = true

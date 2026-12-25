@@ -25,6 +25,8 @@ pub enum SystemType {
     ColecoVision,
     SG1000,
     SC3000,
+    MSX,
+    MSX2,
     PS1,
     Saturn,
     GameAndWatch,
@@ -36,7 +38,7 @@ pub enum SystemType {
 }
 
 impl SystemType {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 23] = [
         Self::NES,
         Self::GameBoy,
         Self::GBA,
@@ -51,6 +53,8 @@ impl SystemType {
         Self::GameGear,
         Self::SG1000,
         Self::SC3000,
+        Self::MSX,
+        Self::MSX2,
         Self::MegaDrive,
         Self::PS1,
         Self::Saturn,
@@ -76,6 +80,8 @@ impl SystemType {
             Self::GameGear => "Game Gear",
             Self::SG1000 => "SG-1000",
             Self::SC3000 => "SC-3000",
+            Self::MSX => "MSX",
+            Self::MSX2 => "MSX2",
             Self::MegaDrive => "Mega Drive",
             Self::PS1 => "PS1",
             Self::Saturn => "Saturn",
@@ -103,6 +109,8 @@ impl SystemType {
             Self::GameGear => "gamegear",
             Self::SG1000 => "sg1000",
             Self::SC3000 => "sc3000",
+            Self::MSX => "msx",
+            Self::MSX2 => "msx2",
             Self::MegaDrive => "megadrive",
             Self::PS1 => "ps1",
             Self::Saturn => "saturn",
@@ -276,6 +284,15 @@ pub fn detect_rom_type_with_extension(
             }
             "sg" => return Ok(SystemType::SG1000),
             "sc" => return Ok(SystemType::SC3000),
+            "mx1" | "cas" | "dsk" | "di1" => return Ok(SystemType::MSX),
+            "mx2" => return Ok(SystemType::MSX2),
+            // An MSX2 runs the cartridges of both
+            "rom" | "bin" if is_msx_rom(data) => {
+                return Ok(match preferred_system {
+                    Some(SystemType::MSX) => SystemType::MSX,
+                    _ => SystemType::MSX2,
+                });
+            }
             "a26" => {
                 return Ok(SystemType::Atari2600);
             }
@@ -564,12 +581,12 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
     // Check if it might be a raw binary
     if data.len().is_multiple_of(1024) {
         return Err(UnsupportedRomError {
-            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), PS1 (.exe/.psexe/.cue/.bin/.iso), Saturn (.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
+            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Saturn (.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
         });
     }
 
     Err(UnsupportedRomError {
-        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), PS1 (.exe/.psexe/.cue/.bin/.iso), Saturn (.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
+        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Saturn (.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
             .to_string(),
     })
 }
@@ -679,6 +696,28 @@ pub fn pc_disk_mount_target(extension: &str, size: usize) -> (&'static str, &'st
     }
 }
 
+/// Whether the file is an MSX cartridge: "AB" and the addresses of its routines,
+/// at the start or, for a ROM that begins at 0000h, 16 KB in.
+fn is_msx_rom(data: &[u8]) -> bool {
+    data.len() >= 0x2000
+        && [0, 0x4000].iter().any(|&start| {
+            let Some(header) = data.get(start..start + 10) else {
+                return false;
+            };
+            // INIT, STATEMENT, DEVICE and TEXT, 0 if there is none
+            let mut routines = header[2..]
+                .as_chunks()
+                .0
+                .iter()
+                .map(|address| u16::from_le_bytes(*address))
+                .filter(|address| *address != 0)
+                .peekable();
+            header.starts_with(b"AB")
+                && routines.peek().is_some()
+                && routines.all(|address| (0x4000..0xC000).contains(&address))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -688,6 +727,26 @@ mod tests {
         let mut data = vec![0u8; 1024];
         data[0..4].copy_from_slice(b"NES\x1A");
         assert_eq!(detect_rom_type(&data).unwrap(), SystemType::NES);
+    }
+
+    #[test]
+    fn msx_cartridges_are_found_by_their_header() {
+        let detect = |data: &[u8], extension, current| {
+            detect_rom_type_with_extension(data, Some(extension), current).unwrap()
+        };
+        for start in [0, 0x4000] {
+            let mut data = vec![0u8; 0x8000];
+            data[start..start + 4].copy_from_slice(b"AB\x10\x40");
+            assert_eq!(detect(&data, "rom", None), SystemType::MSX2);
+            assert_eq!(detect(&data, "bin", None), SystemType::MSX2);
+            let current = Some(SystemType::MSX);
+            assert_eq!(detect(&data, "rom", current), SystemType::MSX);
+            assert_eq!(detect(&data, "mx1", None), SystemType::MSX);
+            // Text that begins the same way
+            data[start + 2..start + 4].copy_from_slice(b"CD");
+            data[start + 4..start + 6].copy_from_slice(b"\xFF\xFF");
+            assert_ne!(detect(&data, "rom", None), SystemType::MSX2);
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 ---
 title: "Getting Started"
-seo_title: "Getting Started: Load Your First Game"
+seo_title: "Getting Started with Hemulator: Load Your First Game"
 description: "Start Hemulator, open a ROM, and see which file types work for NES, SNES, N64, Game Boy, PS1, Atari, Sega and PC, plus the command-line options."
 parent: "User Manual"
 nav_order: 1
@@ -10,7 +10,7 @@ nav_order: 1
 
 ## First Run
 
-1. **Launch the emulator**: Double-click `hemu` (or `hemu.exe` on Windows)
+1. **Launch the emulator**: Choose Hemulator in the Start menu on Windows (or double-click `hemu.exe` in a portable copy), or run `hemu` on Linux
 2. **The start page appears** with buttons to open a game or a project, and the files you used last
 3. **Load a game**: Click **Open Game...** or press **Ctrl+O** to open the file browser
 4. **Select your game file**:
@@ -29,6 +29,7 @@ nav_order: 1
    - `.ch8`/`.c8` for CHIP-8/Super-CHIP/XO-CHIP
    - `.col` for ColecoVision
    - `.sg` for SG-1000 and `.sc` for SC-3000
+   - `.rom`/`.mx1`/`.mx2`, `.cas` and `.dsk` for MSX and MSX2
    - `.zip` (MAME ROM set) or `.gw` for Game & Watch
    - `.com`/`.exe`/`.img` for PC/DOS
 5. **Start playing!** Use the controls listed in the [Controls](controls.md) section

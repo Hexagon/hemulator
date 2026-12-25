@@ -12,7 +12,7 @@
 //!
 //! Optional: `SST386_FILTER=66` (only files whose name starts with it),
 //! `SST386_VERBOSE=n` (print the first n failures of each file),
-//! `SST386_MAX=n` (tests per file).
+//! `SST386_MAX=n` (tests per file), `SST386_FAST=1` (use `Cpu8086::run`).
 //!
 //! Each test is one instruction followed by HLT. The initial registers and
 //! RAM are loaded, the instruction is run, and the final registers (with the
@@ -21,21 +21,48 @@
 //! injected HLT at the target, so the run stops there and counts the HLT as
 //! executed.
 
+use crate::code_watch::CodeWatch;
 use crate::cpu_8086::{Cpu8086, CpuModel, Memory8086};
 use std::collections::HashMap;
 use std::io::Read;
 
 struct SparseMem {
     data: HashMap<u32, u8>,
+    /// Instead of `data`, for `Cpu8086::run` (`SST386_FAST`)
+    ram: Vec<u8>,
+    watch: CodeWatch,
 }
 
 impl Memory8086 for SparseMem {
     fn read(&self, addr: u32) -> u8 {
         // the 386EX in the capture rig decodes 24 address lines
-        *self.data.get(&(addr & 0xFF_FFFF)).unwrap_or(&0)
+        match self.ram.get((addr & 0xFF_FFFF) as usize) {
+            Some(v) => *v,
+            None => *self.data.get(&(addr & 0xFF_FFFF)).unwrap_or(&0),
+        }
     }
     fn write(&mut self, addr: u32, val: u8) {
-        self.data.insert(addr & 0xFF_FFFF, val);
+        match self.ram.get_mut((addr & 0xFF_FFFF) as usize) {
+            Some(v) => {
+                *v = val;
+                self.watch.written((addr & 0xFF_FFFF) as usize);
+            }
+            None => {
+                self.data.insert(addr & 0xFF_FFFF, val);
+            }
+        }
+    }
+    fn ram(&self) -> &[u8] {
+        &self.ram
+    }
+    fn ram_mut(&mut self) -> &mut [u8] {
+        &mut self.ram
+    }
+    fn ram_page(&self, addr: u32) -> Option<u32> {
+        Some(addr & 0xFF_F000)
+    }
+    fn code_watch(&mut self) -> Option<&mut CodeWatch> {
+        Some(&mut self.watch)
     }
 }
 
@@ -222,9 +249,11 @@ fn undefined_flags(name: &str) -> u32 {
 }
 
 /// Run one test; returns a description of the first difference
-fn run_test(t: &Test, file_masks: &[Option<u32>; 20]) -> Result<(), String> {
+fn run_test(t: &Test, file_masks: &[Option<u32>; 20], ram: &mut Vec<u8>) -> Result<(), String> {
     let mut mem = SparseMem {
         data: HashMap::new(),
+        watch: CodeWatch::new(ram.len()),
+        ram: std::mem::take(ram),
     };
     for &(a, v) in &t.init.ram {
         mem.write(a, v);
@@ -243,7 +272,9 @@ fn run_test(t: &Test, file_masks: &[Option<u32>; 20]) -> Result<(), String> {
     let hlt_at = start.wrapping_add(t.bytes.len() as u32 - 1);
     let mut steps = 0;
     loop {
-        cpu.step();
+        if cpu.run(1) == 0 {
+            cpu.step();
+        }
         steps += 1;
         if cpu.is_halted() || cpu.is_shutdown() {
             break;
@@ -293,6 +324,11 @@ fn run_test(t: &Test, file_masks: &[Option<u32>; 20]) -> Result<(), String> {
             diffs.push(format!("ram[{:06X}]: got {:02X} want {:02X}", a, got, v));
         }
     }
+    // Clear what the test used, for the next one
+    for &(a, _) in t.init.ram.iter().chain(&t.fina.ram) {
+        cpu.memory.write(a, 0);
+    }
+    *ram = std::mem::take(&mut cpu.memory.ram);
     if diffs.is_empty() {
         Ok(())
     } else {
@@ -356,6 +392,10 @@ fn run_suite() {
         })
         .collect();
     files.sort();
+    let mut ram = match std::env::var("SST386_FAST") {
+        Ok(_) => vec![0; 1 << 24],
+        Err(_) => Vec::new(),
+    };
     let (mut total, mut failed) = (0usize, 0usize);
     let mut bad_files = Vec::new();
     for path in files {
@@ -369,8 +409,10 @@ fn run_suite() {
             .take(max)
         {
             count += 1;
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_test(t, &masks)))
-                .unwrap_or_else(|_| Err("panic".into()));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_test(t, &masks, &mut ram)
+            }))
+            .unwrap_or_else(|_| Err("panic".into()));
             if let Err(e) = r {
                 fails += 1;
                 if shown < verbose {

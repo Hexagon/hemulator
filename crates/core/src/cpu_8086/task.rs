@@ -155,7 +155,7 @@ impl<M: Memory8086> Cpu8086<M> {
         if let Some(cr3) = cr3 {
             if self.paging() {
                 self.cr3 = cr3;
-                self.tlb.flush();
+                self.flush_tlb();
             }
         }
         self.ip = regs[0];

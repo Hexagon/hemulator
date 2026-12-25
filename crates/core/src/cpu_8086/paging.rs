@@ -83,6 +83,18 @@ pub(crate) enum Access {
 }
 
 impl<M: Memory8086> Cpu8086<M> {
+    /// Drop every cached translation
+    pub(crate) fn flush_tlb(&mut self) {
+        self.tlb.flush();
+        self.fast.flush_pages();
+    }
+
+    /// Drop the translation of the page holding `lin`
+    pub(crate) fn flush_tlb_page(&mut self, lin: u32) {
+        self.tlb.flush_page(lin);
+        self.fast.flush_page(lin);
+    }
+
     /// Paging is enabled (CR0.PG with CR0.PE)
     #[inline]
     pub(crate) fn paging(&self) -> bool {

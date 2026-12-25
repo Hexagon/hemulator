@@ -9,7 +9,7 @@
 //! block instructions. The core agrees with all of the SingleStepTests Z80 suite
 //! (registers, flags, memory, I/O and cycle counts).
 //!
-//! For detailed CPU reference documentation, see: `docs/references/cpu_z80.md`
+//! For detailed CPU reference documentation, see: `docs/src/references/z80.md`
 
 // Z80 Flag bits
 const FLAG_S: u8 = 0b10000000; // Sign
@@ -99,6 +99,12 @@ pub struct CpuZ80<M: MemoryZ80> {
     /// (visible through the X/Y flags of SCF/CCF)
     pub q: u8,
 
+    /// Wait states that the machine inserts in every M1 cycle (1 on the MSX).
+    /// They are part of the T-states that the instructions return.
+    pub m1_wait: u32,
+    /// M1 cycles of the current instruction
+    m1_cycles: u32,
+
     /// Memory interface
     pub memory: M,
 }
@@ -168,6 +174,8 @@ impl<M: MemoryZ80> CpuZ80<M> {
             interrupts_deferred: false,
             wz: 0,
             q: 0,
+            m1_wait: 0,
+            m1_cycles: 0,
             memory,
         }
     }
@@ -218,6 +226,7 @@ impl<M: MemoryZ80> CpuZ80<M> {
             let opcode = self.fetch_opcode();
             self.execute(opcode)
         };
+        let cycles = cycles + self.take_m1_waits();
         self.cycles += cycles as u64;
         cycles
     }
@@ -253,6 +262,7 @@ impl<M: MemoryZ80> CpuZ80<M> {
         };
         self.pc = target;
         self.wz = target;
+        let cycles = cycles + self.take_m1_waits();
         self.cycles += cycles as u64;
         cycles
     }
@@ -269,8 +279,9 @@ impl<M: MemoryZ80> CpuZ80<M> {
         self.push_u16(self.pc);
         self.pc = 0x0066;
         self.wz = 0x0066;
-        self.cycles += 11;
-        11
+        let cycles = 11 + self.take_m1_waits();
+        self.cycles += cycles as u64;
+        cycles
     }
 
     /// The registers and interrupt state for a save state (without the memory)
@@ -343,8 +354,14 @@ impl<M: MemoryZ80> CpuZ80<M> {
 
     // ── Memory access ─────────────────────────────────────────────────────────
 
+    /// Wait states of the M1 cycles since the last call
+    fn take_m1_waits(&mut self) -> u32 {
+        std::mem::take(&mut self.m1_cycles) * self.m1_wait
+    }
+
     /// Increment the low 7 bits of the refresh register (once per M1 cycle)
     fn refresh(&mut self) {
+        self.m1_cycles += 1;
         self.r = (self.r & 0x80) | (self.r.wrapping_add(1) & 0x7F);
     }
 
@@ -1557,6 +1574,20 @@ mod tests {
             assert_eq!(cpu.interrupt(0xFF), 0);
         }
         assert_eq!(cpu.pc, 3);
+    }
+
+    #[test]
+    fn test_m1_wait_states() {
+        // NOP; LD (IX+1),2; SET 0,(IX+1); NOP
+        let program = [0x00, 0xDD, 0x36, 1, 2, 0xDD, 0xCB, 1, 0xC6, 0x00];
+        let times = |wait| {
+            let mut cpu = CpuZ80::new(TestMemory::with_program(&program));
+            cpu.ix = 0x8000;
+            cpu.m1_wait = wait;
+            [0; 4].map(|_| cpu.step())
+        };
+        assert_eq!(times(0), [4, 19, 23, 4]);
+        assert_eq!(times(1), [5, 21, 25, 5]);
     }
 
     #[test]

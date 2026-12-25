@@ -1,13 +1,13 @@
 ---
 title: "N64 Status"
-seo_title: "N64 Emulator Status: RSP, RDP and Recompiler"
+seo_title: "Hemulator N64 Status: RSP, RDP and Recompiler"
 description: "What works in Hemulator's low-level N64 emulation: VR4300 and RSP recompilers, pixel-accurate RDP, audio, test ROM results and known gaps."
 parent: "Developer Manual"
 nav_order: 3
 ---
 # N64 Emulator Development Status
 
-**Last Updated**: December 23, 2026  
+**Last Updated**: December 24, 2026  
 **Status**: Functional. CPU, RSP and RDP low-level emulated; n64-systemtest passes 3721/3721  
 **ROM Tested**: n64-systemtest (all pass), krom RDP test ROMs (match reference captures in shape), homebrew demos (see the [system README](https://github.com/Hexagon/hemulator/blob/main/crates/systems/n64/README.md))
 
@@ -29,7 +29,7 @@ For detailed implementation information, see:
 - ✅ **VI** - Software scanout (640x480 raster, scaling, interlace, half-line interrupts)
 - ✅ **ISViewer** - Debug text output (used by n64-systemtest)
 - ✅ **Cartridge Loading** - Z64/N64/V64 formats with byte-order conversion
-- ✅ **Save States** - the whole machine; loading is bit-exact (picture, sound and RDRAM of Donkey Kong 64 are the same with and without reloading)
+- ✅ **Save States** - the whole machine; loading is bit-exact (picture, sound and RDRAM are the same with and without reloading)
 
 **RSP (Reality Signal Processor)** — low-level emulation (ported from ares):
 - ✅ Scalar unit with branch delay slots, COP0 (SP + DPC registers), BREAK/halt
@@ -56,7 +56,7 @@ For detailed implementation information, see:
 
 **Save System**:
 - ✅ **EEPROM** - 4Kbit/16Kbit on joybus channel 4 (PIF command list parsed like hardware: padding, skips, error flags)
-- ✅ **Controllers** - PIF latches the joybus list on SI write and runs it on every SI read (fixes frozen input in libultra games such as Donkey Kong 64); empty ports report no device
+- ✅ **Controllers** - PIF latches the joybus list on SI write and runs it on every SI read; empty ports report no device
 - ✅ **SRAM** - 32 KB, and 96 KB in three banks
 - ✅ **Flash RAM** - MX29L1100/MX29L1101 command model
 - ✅ **Cartridge saves on disk** - stored per game by the GUI (`saves/<rom hash>/saveram.srm`)
@@ -65,10 +65,10 @@ For detailed implementation information, see:
 
 ### ⏳ Known Gaps
 
-- ⚠️ **Timing** - CPU stalls for cache misses and uncached reads, and the time the RDP needs per command, are estimates (`cpu_vr4300/mod.rs`, `rdp/timing.rs`): Donkey Kong 64 divides by zero when a picture takes less than one video frame; n64-systemtest timing/cycle/CP0-hazard builds fail a few tests
+- ⚠️ **Timing** - CPU stalls for cache misses and uncached reads, and the time the RDP needs per command, are estimates (`cpu_vr4300/mod.rs`, `rdp/timing.rs`); games can depend on a picture taking longer than one video frame. The timing, cycle and CP0-hazard builds of n64-systemtest fail 5 tests
 - ⚠️ **PI bus timing** - reads always succeed, also with BSD timings that are too fast for a real ROM; the demo of MGC 2011 uses that to detect emulators
 - ⚠️ **VI filters** - anti-alias/divot/dither filters and gamma are not applied at scanout
-- ⚠️ **Speed** - CPU and RSP use recompilers on x86-64/AArch64; the RDP rasterizes on worker threads. Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 35 fps (measured December 23, 2026 on a slow 4-core cloud VM, 2.1 GHz). FPU, vector unit and multiply/divide still go through the interpreter. On hosts that emulate below real time, the GUI drops the backlog and presents every frame
+- ⚠️ **Speed** - CPU and RSP use recompilers on x86-64/AArch64; the RDP rasterizes on worker threads. Full speed in most scenes, but heavy 3D scenes can fall to about 35 fps on a slow computer (measured December 23, 2026 on a 4-core cloud VM, 2.1 GHz). FPU, vector unit and multiply/divide still go through the interpreter. On hosts that emulate below real time, the GUI drops the backlog and presents every frame
 
 ## Testing
 
@@ -108,10 +108,10 @@ cargo run --release -p emu_n64 --example n64_headless -- rom.z64 600 out.ppm
 - ares N64 core (ISC) - behavioural reference for RSP, DPC, PI, RDRAM/RI, VI
 
 **Major Milestones**:
-- **December 2026**: Memory and RDP timing (Donkey Kong 64 playable after the opening story), background RSP recompiler, status Functional
+- **December 2026**: Memory and RDP timing, background RSP recompiler, status Functional
 - **December 2026**: Complete save states, cartridge saves on disk
 - **December 2026**: Recompilers for the RSP and VR4300 (Cranelift), gamepads with analog stick, Controller Pak saved per game
-- **December 2026**: Threaded RDP (worker threads, line-interleaved bands, RDRAM page fence); bit-identical output, Donkey Kong 64 intro 66 → 83 fps headless
+- **December 2026**: Threaded RDP (worker threads, line-interleaved bands, RDRAM page fence); bit-identical output
 - **December 2026**: M3 - pixel-accurate software RDP replaces the OpenGL/HLE renderer; n64-systemtest 3721/3721
 - **December 2026**: M2 - RSP LLE replaces RSP HLE
 - **December 2026**: M1 - new VR4300 core, RDRAM/RI/PI models, IPL3 boot

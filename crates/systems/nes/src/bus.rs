@@ -249,13 +249,8 @@ impl NesBus {
     }
 
     /// Sound of the console and the cartridge
-    pub fn generate_samples(&mut self, count: usize) -> Vec<i16> {
-        let mapper = &self.mapper;
-        self.apu.borrow_mut().generate_samples(count, |cycles| {
-            mapper
-                .as_ref()
-                .map_or(0.0, |mapper| mapper.borrow_mut().sound(cycles))
-        })
+    pub fn take_samples(&mut self, count: usize) -> Vec<i16> {
+        self.apu.borrow_mut().take_samples(count)
     }
 
     /// Get mapper number for debug info
@@ -448,15 +443,21 @@ impl NesBus {
         v
     }
 
-    /// Run the APU frame sequencer until `cycles` CPU cycles of the current
-    /// instruction have elapsed.
+    /// Run the APU, and the sound of the cartridge with it, until `cycles` CPU
+    /// cycles of the current instruction have elapsed.
     pub fn run_apu_to(&self, cycles: u32) {
         let done = self.apu_cycles_done.get();
         if cycles > done {
             let mut apu = self.apu.borrow_mut();
+            let mapper = &self.mapper;
+            let mut cartridge = |cycles| {
+                mapper
+                    .as_ref()
+                    .map_or(0.0, |mapper| mapper.borrow_mut().sound(cycles))
+            };
             for c in done + 1..=cycles {
                 let was = apu.irq_pending();
-                apu.clock_irq(1);
+                apu.clock(&mut cartridge);
                 if !was && apu.irq_pending() && self.irq_assert_cycle.get().is_none() {
                     // The frame IRQ raised by sequencer step c reaches the CPU's
                     // poll one cycle later (calibrated against

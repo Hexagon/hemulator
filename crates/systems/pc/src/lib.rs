@@ -27,6 +27,7 @@ mod xms; // XMS (Extended Memory Specification) driver
 use bios::generate_minimal_bios;
 use bus::PcBus;
 use cpu::PcCpu;
+use emu_core::optical::Disc;
 use emu_core::options::{parse, MachineOption, OptionError, OptionValue};
 use emu_core::{
     cpu_8086::{CpuModel, Memory8086},
@@ -39,14 +40,14 @@ use thiserror::Error;
 
 pub use bios::BootPriority; // Export boot priority
 pub use bus::VideoAdapterType; // Export video adapter type
-pub use disk::{
-    create_blank_floppy, create_blank_hard_drive, is_floppy_size, FloppyFormat, HardDriveFormat,
-}; // Export disk utilities for GUI
+pub use disk::{create_blank_hard_drive, HardDriveFormat}; // Export disk utilities for GUI
 pub use disk_image::{
-    create_floppy, create_hard_disk, translated_geometry, DiskFilesystem, DiskImageError,
-    MAX_HARD_DISK_MB, MIN_HARD_DISK_MB,
+    create_hard_disk, translated_geometry, DiskImageError, MAX_HARD_DISK_MB, MIN_HARD_DISK_MB,
 };
 pub use emu_core::cpu_8086::CpuModel as PcCpuModel; // Re-export for external use
+pub use emu_core::floppy::{
+    create_blank_floppy, create_floppy, is_floppy_size, DiskFilesystem, FloppyFormat,
+};
 pub use keyboard::*; // Export keyboard scancodes for GUI integration
 
 #[derive(Debug, Error)]
@@ -57,6 +58,8 @@ pub enum PcError {
     InvalidExecutable,
     #[error("Invalid mount point: {0}")]
     InvalidMountPoint(String),
+    #[error("{0}")]
+    Disc(String),
 }
 
 /// PC system state
@@ -377,7 +380,15 @@ impl PcSystem {
 
     /// Sound of the PC speaker during the last frame, as `count` samples
     pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
-        self.cpu.bus_mut().pit.speaker_samples(count)
+        self.cpu.bus_mut().audio_samples(count)
+    }
+
+    /// Open a disc image from a path (.cue with its BIN files, .bin, .img
+    /// or .iso) and put it in the CD-ROM drive
+    pub fn insert_disc_path(&mut self, path: &std::path::Path) -> Result<(), PcError> {
+        let disc = Disc::open(path).map_err(|e| PcError::Disc(e.to_string()))?;
+        self.cpu.bus_mut().insert_disc(disc);
+        Ok(())
     }
 
     /// Trigger boot sector loading (called before first execution or on reset)
@@ -651,9 +662,18 @@ impl System for PcSystem {
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         EmulationInfo::new(vec![
-            C::processor("CPU", self.cpu.model().name(), Interpreter),
+            {
+                let model = self.cpu.model();
+                let cpu = C::processor("CPU", model.name(), Interpreter);
+                if model.supports_80386_instructions() {
+                    cpu.with_note("keeps decoded instructions")
+                } else {
+                    cpu
+                }
+            },
             C::lle("Video", self.video_adapter().name()),
             C::lle("Chipset", "PIC, PIT, DMA, FDC, KBC, RTC"),
+            C::lle("Drives", "IDE hard disk, ATAPI CD-ROM"),
             if self.custom_bios.is_some() {
                 C::lle("BIOS", "PC BIOS").with_note("real ROM")
             } else {
@@ -777,6 +797,9 @@ impl System for PcSystem {
 
         self.cpu.bus_mut().pit.start_frame();
         let mut cycles_this_frame = 0u32;
+        // Devices and interrupts wait this long at most
+        const BATCHES_PER_SECOND: u64 = 100_000;
+        let batch = (cpu_hz / BATCHES_PER_SECOND).max(16) as u32;
 
         // Execute until we've completed a frame (or CPU is halted waiting for input)
         while cycles_this_frame < cycles_per_frame {
@@ -789,11 +812,10 @@ impl System for PcSystem {
                 // HLT: time keeps running until the next hardware interrupt.
                 // Without this the PIT never ticks and a HLT in an idle loop
                 // (e.g. DOS waiting for input) hangs the machine.
-                const HLT_IDLE_CYCLES: u32 = 16;
-                cycles_this_frame += HLT_IDLE_CYCLES;
-                self.cycles += HLT_IDLE_CYCLES as u64;
-                self.frame_cycles += HLT_IDLE_CYCLES as u64;
-                self.cpu.bus_mut().tick(HLT_IDLE_CYCLES, cpu_hz);
+                cycles_this_frame += batch;
+                self.cycles += batch as u64;
+                self.frame_cycles += batch as u64;
+                self.cpu.bus_mut().tick(batch, cpu_hz);
                 self.cpu.service_interrupts();
                 continue;
             }
@@ -806,7 +828,15 @@ impl System for PcSystem {
                 None
             };
 
-            let cycles = self.cpu.step();
+            let mut cycles = 0;
+            if pc_before.is_none() {
+                cycles = self
+                    .cpu
+                    .run(batch.min(cycles_per_frame - cycles_this_frame));
+            }
+            if cycles == 0 {
+                cycles = self.cpu.step();
+            }
             cycles_this_frame += cycles;
             self.cycles += cycles as u64;
             self.frame_cycles += cycles as u64;
@@ -924,7 +954,7 @@ impl System for PcSystem {
             MountPointInfo {
                 id: "CDROM".to_string(),
                 name: "CD-ROM Drive".to_string(),
-                extensions: vec!["iso".to_string(), "cue".to_string()],
+                extensions: ["iso", "cue", "bin", "img"].map(String::from).to_vec(),
                 required: false,
             },
         ]
@@ -978,12 +1008,14 @@ impl System for PcSystem {
                 Ok(())
             }
             "CDROM" => {
-                // Mount CD-ROM (ISO 9660 format)
-                // Minimum size check: at least 32KB for ISO 9660 system area
+                // At least the 32 KB system area of ISO 9660. A CUE sheet
+                // has to be opened by path (insert_disc_path).
                 if data.len() < 32 * 1024 {
                     return Err(PcError::InvalidExecutable);
                 }
-                self.cpu.bus_mut().mount_cdrom(data.to_vec());
+                let disc = Disc::from_image(Box::new(data.to_vec()))
+                    .map_err(|e| PcError::Disc(e.to_string()))?;
+                self.cpu.bus_mut().insert_disc(disc);
                 Ok(())
             }
             _ => Err(PcError::InvalidMountPoint(mount_point_id.to_string())),
@@ -1037,7 +1069,7 @@ impl System for PcSystem {
                 Ok(())
             }
             "CDROM" => {
-                self.cpu.bus_mut().unmount_cdrom();
+                self.cpu.bus_mut().eject_disc();
                 Ok(())
             }
             _ => Err(PcError::InvalidMountPoint(mount_point_id.to_string())),
@@ -1119,6 +1151,38 @@ mod tests {
 
         let mut sys2 = PcSystem::new();
         assert!(sys2.load_state(&state).is_ok()); // Should be a no-op
+    }
+
+    #[test]
+    fn coprocessor_errors_are_irq_13() {
+        let mut sys = PcSystem::with_config(CpuModel::Intel80486, 640, VideoAdapterType::Vga);
+        let mut image = vec![0u8; 1_474_560];
+        // Take over INT 2 (0000:7C40), divide by zero and count in [7D00h]
+        let code: &[u8] = &[
+            0xFB, 0x31, 0xC0, 0x8E, 0xD8, // sti / xor ax,ax / mov ds,ax
+            0xC7, 0x06, 0x08, 0x00, 0x40, 0x7C, // mov word [8],7C40h
+            0xA3, 0x0A, 0x00, // mov [10],ax
+            0xC7, 0x06, 0x02, 0x7D, 0x7B, 0x03, // mov word [7D02h],037Bh
+            0xD9, 0x2E, 0x02, 0x7D, // fldcw [7D02h]
+            0xD9, 0xE8, 0xD9, 0xEE, 0xDE, 0xF9, // fld1 / fldz / fdivp
+            0x9B, // wait
+            0xFE, 0x06, 0x01, 0x7D, // inc byte [7D01h]
+            0xEB, 0xFE, // jmp $
+        ];
+        image[..code.len()].copy_from_slice(code);
+        // fnclex / inc byte [7D00h] / iret
+        image[0x40..0x47].copy_from_slice(&[0xDB, 0xE2, 0xFE, 0x06, 0x00, 0x7D, 0xCF]);
+        image[0x100..0x104].fill(0);
+        image[510..512].copy_from_slice(&[0x55, 0xAA]);
+        sys.mount("FloppyA", &image).unwrap();
+        for _ in 0..320 {
+            sys.step_frame().unwrap();
+        }
+        assert_eq!(sys.cpu.bus().read_ram(0x7D00), 1, "handler ran once");
+        assert_eq!(sys.cpu.bus().read_ram(0x7D01), 1, "program went on");
+        // INT 11h and the CMOS report the coprocessor
+        assert_eq!(sys.cpu.bus().read_ram(0x410) & 2, 2);
+        assert_eq!(sys.cpu.bus().rtc.peek(0x14) & 2, 2);
     }
 
     #[test]
@@ -1285,7 +1349,7 @@ mod tests {
 
         // Mount CD-ROM
         let iso_data = vec![0xAA; 2048]; // One sector
-        bus.mount_cdrom(iso_data);
+        bus.insert_disc(Disc::from_image(Box::new(iso_data)).unwrap());
 
         // Try to write to CD-ROM (should fail with write protect error)
         let request = DiskRequest {

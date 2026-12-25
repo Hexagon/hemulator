@@ -133,6 +133,7 @@ enum EmulatorSystem {
     Chip8(Box<emu_chip8::Chip8System>),
     ColecoVision(Box<emu_colecovision::ColecoVisionSystem>),
     SG1000(Box<emu_sg1000::Sg1000System>),
+    MSX(Box<emu_msx::MsxSystem>),
     PS1(Box<emu_ps1::Ps1System>),
     Saturn(Box<emu_saturn::SaturnSystem>),
     GameAndWatch(Box<emu_gameandwatch::GameAndWatchSystem>),
@@ -180,6 +181,9 @@ impl EmulatorSystem {
             EmulatorSystem::SG1000(sys) => sys
                 .step_frame()
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
+            EmulatorSystem::MSX(sys) => sys
+                .step_frame()
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
             EmulatorSystem::PS1(sys) => sys
                 .step_frame()
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
@@ -220,6 +224,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.reset(),
             EmulatorSystem::ColecoVision(sys) => sys.reset(),
             EmulatorSystem::SG1000(sys) => sys.reset(),
+            EmulatorSystem::MSX(sys) => sys.reset(),
             EmulatorSystem::PS1(sys) => sys.reset(),
             EmulatorSystem::Saturn(sys) => sys.reset(),
             EmulatorSystem::GameAndWatch(sys) => sys.reset(),
@@ -244,6 +249,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.debugger(),
             EmulatorSystem::ColecoVision(sys) => sys.debugger(),
             EmulatorSystem::SG1000(sys) => sys.debugger(),
+            EmulatorSystem::MSX(sys) => sys.debugger(),
             EmulatorSystem::PS1(sys) => sys.debugger(),
             EmulatorSystem::Saturn(sys) => sys.debugger(),
             EmulatorSystem::GameAndWatch(sys) => sys.debugger(),
@@ -268,6 +274,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.get_total_cycles(),
             EmulatorSystem::ColecoVision(sys) => sys.get_total_cycles(),
             EmulatorSystem::SG1000(sys) => sys.get_total_cycles(),
+            EmulatorSystem::MSX(sys) => sys.get_total_cycles(),
             EmulatorSystem::PS1(sys) => sys.get_total_cycles(),
             EmulatorSystem::Saturn(sys) => sys.get_total_cycles(),
             EmulatorSystem::GameAndWatch(sys) => sys.get_total_cycles(),
@@ -300,6 +307,9 @@ impl EmulatorSystem {
             return sys
                 .insert_disc_path(path)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>);
+        }
+        if let (EmulatorSystem::PC(sys), "CDROM") = (&mut *self, mount_point_id) {
+            return Ok(sys.insert_disc_path(path)?);
         }
         if mount_point_id.eq_ignore_ascii_case("cartridge") && loader::is_european(path) {
             match self {
@@ -352,6 +362,9 @@ impl EmulatorSystem {
             EmulatorSystem::SG1000(sys) => sys
                 .mount(mount_point_id, data)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
+            EmulatorSystem::MSX(sys) => sys
+                .mount(mount_point_id, data)
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
             EmulatorSystem::PS1(sys) => sys
                 .mount(mount_point_id, data)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
@@ -393,6 +406,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.mount_points(),
             EmulatorSystem::ColecoVision(sys) => sys.mount_points(),
             EmulatorSystem::SG1000(sys) => sys.mount_points(),
+            EmulatorSystem::MSX(sys) => sys.mount_points(),
             EmulatorSystem::PS1(sys) => sys.mount_points(),
             EmulatorSystem::Saturn(sys) => sys.mount_points(),
             EmulatorSystem::GameAndWatch(sys) => sys.mount_points(),
@@ -440,6 +454,9 @@ impl EmulatorSystem {
             EmulatorSystem::SG1000(sys) => sys
                 .unmount(mount_point_id)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
+            EmulatorSystem::MSX(sys) => sys
+                .unmount(mount_point_id)
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
             EmulatorSystem::PS1(sys) => sys
                 .unmount(mount_point_id)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>),
@@ -481,6 +498,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.is_mounted(mount_point_id),
             EmulatorSystem::ColecoVision(sys) => sys.is_mounted(mount_point_id),
             EmulatorSystem::SG1000(sys) => sys.is_mounted(mount_point_id),
+            EmulatorSystem::MSX(sys) => sys.is_mounted(mount_point_id),
             EmulatorSystem::PS1(sys) => sys.is_mounted(mount_point_id),
             EmulatorSystem::Saturn(sys) => sys.is_mounted(mount_point_id),
             EmulatorSystem::GameAndWatch(sys) => sys.is_mounted(mount_point_id),
@@ -516,6 +534,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.emulation_info(),
             EmulatorSystem::ColecoVision(sys) => sys.emulation_info(),
             EmulatorSystem::SG1000(sys) => sys.emulation_info(),
+            EmulatorSystem::MSX(sys) => sys.emulation_info(),
             EmulatorSystem::PS1(sys) => sys.emulation_info(),
             EmulatorSystem::Saturn(sys) => sys.emulation_info(),
             EmulatorSystem::GameAndWatch(sys) => sys.emulation_info(),
@@ -539,6 +558,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.pixel_aspect(frame),
             EmulatorSystem::ColecoVision(sys) => sys.pixel_aspect(frame),
             EmulatorSystem::SG1000(sys) => sys.pixel_aspect(frame),
+            EmulatorSystem::MSX(sys) => sys.pixel_aspect(frame),
             EmulatorSystem::PS1(sys) => sys.pixel_aspect(frame),
             EmulatorSystem::Saturn(sys) => sys.pixel_aspect(frame),
             EmulatorSystem::GameAndWatch(sys) => sys.pixel_aspect(frame),
@@ -563,6 +583,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.supports_save_states(),
             EmulatorSystem::ColecoVision(sys) => sys.supports_save_states(),
             EmulatorSystem::SG1000(sys) => sys.supports_save_states(),
+            EmulatorSystem::MSX(sys) => sys.supports_save_states(),
             EmulatorSystem::PS1(sys) => sys.supports_save_states(),
             EmulatorSystem::Saturn(sys) => sys.supports_save_states(),
             EmulatorSystem::GameAndWatch(sys) => sys.supports_save_states(),
@@ -587,6 +608,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.save_state(),
             EmulatorSystem::ColecoVision(sys) => sys.save_state(),
             EmulatorSystem::SG1000(sys) => sys.save_state(),
+            EmulatorSystem::MSX(sys) => sys.save_state(),
             EmulatorSystem::PS1(sys) => sys.save_state(),
             EmulatorSystem::Saturn(sys) => sys.save_state(),
             EmulatorSystem::GameAndWatch(sys) => sys.save_state(),
@@ -611,6 +633,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.load_state(state),
             EmulatorSystem::ColecoVision(sys) => sys.load_state(state),
             EmulatorSystem::SG1000(sys) => sys.load_state(state),
+            EmulatorSystem::MSX(sys) => sys.load_state(state),
             EmulatorSystem::PS1(sys) => sys.load_state(state),
             EmulatorSystem::Saturn(sys) => sys.load_state(state),
             EmulatorSystem::GameAndWatch(sys) => sys.load_state(state),
@@ -687,6 +710,8 @@ impl EmulatorSystem {
                     sys.set_pause_button(state & 0x08 != 0);
                 }
             }
+            // The bits are those of the SG-1000, without a button to pause
+            EmulatorSystem::MSX(sys) => sys.set_controller(port, state & 0xF3),
             EmulatorSystem::PS1(_) => {}          // uses set_pad
             EmulatorSystem::Saturn(_) => {}       // uses set_pad
             EmulatorSystem::GameAndWatch(_) => {} // uses set_pad
@@ -708,9 +733,10 @@ impl EmulatorSystem {
             | EmulatorSystem::Atari7800(_)
             | EmulatorSystem::ColecoVision(_)
             | EmulatorSystem::SG1000(_)
-            | EmulatorSystem::MegaDrive(_)
-            | EmulatorSystem::C64(_) => 2,
+            | EmulatorSystem::MSX(_)
+            | EmulatorSystem::MegaDrive(_) => 2,
             EmulatorSystem::Atari2600(sys) => atari2600_input::player_count(sys),
+            EmulatorSystem::C64(sys) => c64::player_count(sys),
             EmulatorSystem::GameBoy(_) | EmulatorSystem::GBA(_) => 1,
             EmulatorSystem::PS1(_) => 2,
             EmulatorSystem::Saturn(_) => 2,
@@ -1095,6 +1121,7 @@ impl EmulatorSystem {
             EmulatorSystem::SG1000(sys) => {
                 sys.debugger().map(|debugger| debugger.get_cpu_state().pc)
             }
+            EmulatorSystem::MSX(sys) => sys.debugger().map(|debugger| debugger.get_cpu_state().pc),
             EmulatorSystem::PS1(_) => {
                 // R3000A CPU - PC can be exposed here later
                 None
@@ -1123,6 +1150,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(_) => Some(0.0007), // CHIP-8 runs at ~700 instructions/sec (~0.7 kHz)
             EmulatorSystem::ColecoVision(_) => Some(3.58), // ColecoVision Z80A (3.579545 MHz NTSC)
             EmulatorSystem::SG1000(_) => Some(3.58),  // SG-1000 Z80A (3.579545 MHz NTSC)
+            EmulatorSystem::MSX(_) => Some(3.58),     // MSX Z80A (3.579545 MHz)
             EmulatorSystem::PS1(_) => Some(33.87),    // PS1 R3000A (33.8688 MHz)
             EmulatorSystem::Saturn(_) => Some(28.64), // SH-2 (28.64 MHz)
             EmulatorSystem::GameAndWatch(_) => Some(0.033), // Watch crystal (32.768 kHz)
@@ -1155,6 +1183,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::ColecoVision(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::SG1000(_) => emu_nes::RuntimeStats::default(),
+            EmulatorSystem::MSX(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::PS1(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::Saturn(_) => emu_nes::RuntimeStats::default(),
             EmulatorSystem::GameAndWatch(_) => emu_nes::RuntimeStats::default(),
@@ -1179,6 +1208,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.machine_options(),
             EmulatorSystem::ColecoVision(sys) => sys.machine_options(),
             EmulatorSystem::SG1000(sys) => sys.machine_options(),
+            EmulatorSystem::MSX(sys) => sys.machine_options(),
             EmulatorSystem::PS1(sys) => sys.machine_options(),
             EmulatorSystem::Saturn(sys) => sys.machine_options(),
             EmulatorSystem::GameAndWatch(sys) => sys.machine_options(),
@@ -1207,6 +1237,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.set_machine_option(id, value),
             EmulatorSystem::ColecoVision(sys) => sys.set_machine_option(id, value),
             EmulatorSystem::SG1000(sys) => sys.set_machine_option(id, value),
+            EmulatorSystem::MSX(sys) => sys.set_machine_option(id, value),
             EmulatorSystem::PS1(sys) => sys.set_machine_option(id, value),
             EmulatorSystem::Saturn(sys) => sys.set_machine_option(id, value),
             EmulatorSystem::GameAndWatch(sys) => sys.set_machine_option(id, value),
@@ -1231,6 +1262,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.frame_rate_hz(),
             EmulatorSystem::ColecoVision(sys) => sys.frame_rate_hz(),
             EmulatorSystem::SG1000(sys) => sys.frame_rate_hz(),
+            EmulatorSystem::MSX(sys) => sys.frame_rate_hz(),
             EmulatorSystem::Saturn(sys) => sys.frame_rate_hz(),
             EmulatorSystem::GameAndWatch(sys) => sys.frame_rate_hz(),
             EmulatorSystem::NDS(sys) => sys.frame_rate_hz(),
@@ -1255,6 +1287,7 @@ impl EmulatorSystem {
             EmulatorSystem::SMS(sys) => sys.get_audio_samples(count),
             EmulatorSystem::ColecoVision(sys) => sys.get_audio_samples(count),
             EmulatorSystem::SG1000(sys) => sys.get_audio_samples(count),
+            EmulatorSystem::MSX(sys) => sys.get_audio_samples(count),
             EmulatorSystem::PS1(sys) => sys.get_audio_samples(count),
             EmulatorSystem::Saturn(sys) => sys.get_audio_samples(count),
             EmulatorSystem::GameAndWatch(sys) => sys.generate_audio_samples(count),
@@ -1285,8 +1318,9 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(_) => (64, 32),
             EmulatorSystem::ColecoVision(_) => (256, 192), // TMS9918A resolution
             EmulatorSystem::SG1000(_) => (256, 192),       // TMS9918A resolution
-            EmulatorSystem::PS1(_) => (320, 240),          // PS1 standard resolution
-            EmulatorSystem::Saturn(_) => (320, 224),       // Most games
+            EmulatorSystem::MSX(sys) => sys.resolution(),
+            EmulatorSystem::PS1(_) => (320, 240), // PS1 standard resolution
+            EmulatorSystem::Saturn(_) => (320, 224), // Most games
             EmulatorSystem::GameAndWatch(sys) => {
                 // Size of the artwork
                 let (width, height) = sys.resolution();
@@ -1335,6 +1369,10 @@ impl EmulatorSystem {
                 emu_sg1000::Model::Sg1000 => SystemType::SG1000,
                 emu_sg1000::Model::Sc3000 => SystemType::SC3000,
             },
+            EmulatorSystem::MSX(sys) => match sys.model() {
+                emu_msx::Model::Msx => SystemType::MSX,
+                emu_msx::Model::Msx2 => SystemType::MSX2,
+            },
             EmulatorSystem::PS1(_) => SystemType::PS1,
             EmulatorSystem::Saturn(_) => SystemType::Saturn,
             EmulatorSystem::GameAndWatch(_) => SystemType::GameAndWatch,
@@ -1367,6 +1405,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.modified_media(mount_id),
             EmulatorSystem::ColecoVision(sys) => sys.modified_media(mount_id),
             EmulatorSystem::SG1000(sys) => sys.modified_media(mount_id),
+            EmulatorSystem::MSX(sys) => sys.modified_media(mount_id),
             EmulatorSystem::PS1(sys) => sys.modified_media(mount_id),
             EmulatorSystem::Saturn(sys) => sys.modified_media(mount_id),
             EmulatorSystem::GameAndWatch(sys) => sys.modified_media(mount_id),
@@ -1392,6 +1431,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.save_ram_mount(),
             EmulatorSystem::ColecoVision(sys) => sys.save_ram_mount(),
             EmulatorSystem::SG1000(sys) => sys.save_ram_mount(),
+            EmulatorSystem::MSX(sys) => sys.save_ram_mount(),
             EmulatorSystem::PS1(sys) => sys.save_ram_mount(),
             EmulatorSystem::Saturn(sys) => sys.save_ram_mount(),
             EmulatorSystem::GameAndWatch(sys) => sys.save_ram_mount(),
@@ -1417,6 +1457,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.modified_ranges(mount_id),
             EmulatorSystem::ColecoVision(sys) => sys.modified_ranges(mount_id),
             EmulatorSystem::SG1000(sys) => sys.modified_ranges(mount_id),
+            EmulatorSystem::MSX(sys) => sys.modified_ranges(mount_id),
             EmulatorSystem::PS1(sys) => sys.modified_ranges(mount_id),
             EmulatorSystem::Saturn(sys) => sys.modified_ranges(mount_id),
             EmulatorSystem::GameAndWatch(sys) => sys.modified_ranges(mount_id),
@@ -1442,6 +1483,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.mark_media_saved(mount_id),
             EmulatorSystem::ColecoVision(sys) => sys.mark_media_saved(mount_id),
             EmulatorSystem::SG1000(sys) => sys.mark_media_saved(mount_id),
+            EmulatorSystem::MSX(sys) => sys.mark_media_saved(mount_id),
             EmulatorSystem::PS1(sys) => sys.mark_media_saved(mount_id),
             EmulatorSystem::Saturn(sys) => sys.mark_media_saved(mount_id),
             EmulatorSystem::GameAndWatch(sys) => sys.mark_media_saved(mount_id),
@@ -1457,7 +1499,7 @@ impl EmulatorSystem {
     /// emulator then need the host key.
     fn has_keyboard(&self) -> bool {
         match self {
-            EmulatorSystem::PC(_) | EmulatorSystem::C64(_) => true,
+            EmulatorSystem::PC(_) | EmulatorSystem::C64(_) | EmulatorSystem::MSX(_) => true,
             EmulatorSystem::SG1000(sys) => sys.model() == emu_sg1000::Model::Sc3000,
             _ => false,
         }
@@ -1478,6 +1520,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.check_breakpoint(),
             EmulatorSystem::ColecoVision(sys) => sys.check_breakpoint(),
             EmulatorSystem::SG1000(sys) => sys.check_breakpoint(),
+            EmulatorSystem::MSX(sys) => sys.check_breakpoint(),
             EmulatorSystem::PS1(sys) => sys.check_breakpoint(),
             EmulatorSystem::Saturn(sys) => sys.check_breakpoint(),
             EmulatorSystem::GameAndWatch(_) => None,
@@ -1503,6 +1546,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::ColecoVision(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::SG1000(sys) => sys.get_breakpoint_manager().get_all(),
+            EmulatorSystem::MSX(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::PS1(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::Saturn(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::GameAndWatch(_) => Vec::new(),
@@ -1512,6 +1556,32 @@ impl EmulatorSystem {
             EmulatorSystem::MegaDrive(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::C64(sys) => sys.get_breakpoint_manager().get_all(),
         }
+    }
+
+    /// The breakpoints, to change them. None on systems without.
+    fn breakpoint_manager_mut(&mut self) -> Option<&mut emu_core::breakpoints::BreakpointManager> {
+        Some(match self {
+            EmulatorSystem::NES(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::GameBoy(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::Atari2600(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::PC(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::SNES(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::N64(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::SMS(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::Chip8(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::ColecoVision(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::SG1000(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::MSX(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::PS1(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::Saturn(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::Atari5200(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::Atari7800(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::MegaDrive(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::C64(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::GBA(_) | EmulatorSystem::GameAndWatch(_) | EmulatorSystem::NDS(_) => {
+                return None
+            }
+        })
     }
 
     /// Get the instruction tracer for dumping trace to file
@@ -1528,6 +1598,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::ColecoVision(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::SG1000(sys) => Some(sys.get_instruction_tracer()),
+            EmulatorSystem::MSX(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::PS1(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::Saturn(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::GameAndWatch(_) => None,
@@ -1555,6 +1626,7 @@ impl EmulatorSystem {
             EmulatorSystem::Chip8(sys) => Some(sys.get_instruction_tracer_mut()),
             EmulatorSystem::ColecoVision(sys) => Some(sys.get_instruction_tracer_mut()),
             EmulatorSystem::SG1000(sys) => Some(sys.get_instruction_tracer_mut()),
+            EmulatorSystem::MSX(sys) => Some(sys.get_instruction_tracer_mut()),
             EmulatorSystem::PS1(sys) => Some(sys.get_instruction_tracer_mut()),
             EmulatorSystem::Saturn(sys) => Some(sys.get_instruction_tracer_mut()),
             EmulatorSystem::GameAndWatch(_) => None,
@@ -1623,7 +1695,7 @@ fn apply_c64_input(
     } else {
         Vec::new()
     };
-    for player in 0..2 {
+    for player in 0..c64::player_count(sys) {
         let mut bindings = input.resolve(Some("c64"), player);
         if !is_joystick || !typing {
             bindings.keys.clear();
@@ -1641,6 +1713,7 @@ fn system_ids() -> String {
 
 /// Create a system without media.
 fn create_system(system: SystemType, settings: &Settings) -> EmulatorSystem {
+    use emu_msx::MsxSystem;
     use emu_sg1000::{Model, Sg1000System};
     let mut sys = match system {
         SystemType::NES => EmulatorSystem::NES(Box::default()),
@@ -1664,6 +1737,8 @@ fn create_system(system: SystemType, settings: &Settings) -> EmulatorSystem {
         SystemType::SC3000 => {
             EmulatorSystem::SG1000(Box::new(Sg1000System::with_model(Model::Sc3000)))
         }
+        SystemType::MSX => EmulatorSystem::MSX(Box::new(MsxSystem::new(emu_msx::Model::Msx))),
+        SystemType::MSX2 => EmulatorSystem::MSX(Box::new(MsxSystem::new(emu_msx::Model::Msx2))),
         SystemType::PS1 => EmulatorSystem::PS1(Box::new(emu_ps1::Ps1System::new())),
         SystemType::Saturn => {
             let mut sys = emu_saturn::SaturnSystem::new();
@@ -1981,7 +2056,7 @@ impl CliArgs {
         eprintln!();
         eprintln!("Instruction Tracing Options:");
         eprintln!("  --trace-instructions     Enable instruction tracing");
-        eprintln!("                           Supported for all systems: NES, Game Boy, GBA, Atari 2600, SMS, SNES, CHIP-8, N64, ColecoVision, SG-1000, and PC.");
+        eprintln!("                           Supported for all systems: NES, Game Boy, GBA, Atari 2600, SMS, SNES, CHIP-8, N64, ColecoVision, SG-1000, MSX, and PC.");
         eprintln!(
             "  --trace-limit <N>        Max instructions to keep in trace buffer (default: 10,000)"
         );
@@ -2141,6 +2216,7 @@ fn create_disk_image(
             "tape.wav".to_string(),
             Ok(emu_core::cassette::Cassette::default().to_wav()),
         ),
+        NewDiskKind::Msx => ("disk.dsk".to_string(), Ok(emu_msx::create_disk(serial))),
         NewDiskKind::Commodore => {
             // The two characters tell disks apart, as with NEW in DOS
             let id = [serial, serial >> 8].map(|n| b'A' + (n & 0xFF) as u8 % 26);
@@ -2151,6 +2227,7 @@ fn create_disk_image(
     let (kind_name, extension) = match request.kind {
         NewDiskKind::Cassette => ("Cassette tape", "wav"),
         NewDiskKind::Commodore => ("Disk image", "d64"),
+        NewDiskKind::Msx => ("Disk image", "dsk"),
         _ => ("Disk image", "img"),
     };
     let image = match image {
@@ -2432,6 +2509,12 @@ fn apply_debug_options(sys: &mut EmulatorSystem, cli_args: &CliArgs) {
                     s.get_instruction_tracer_mut().set_max_history(limit);
                 }
             }
+            EmulatorSystem::MSX(s) => {
+                s.set_instruction_tracing(true);
+                if let Some(limit) = cli_args.trace_limit {
+                    s.get_instruction_tracer_mut().set_max_history(limit);
+                }
+            }
             EmulatorSystem::PS1(s) => {
                 s.set_instruction_tracing(true);
                 if let Some(limit) = cli_args.trace_limit {
@@ -2475,78 +2558,15 @@ fn apply_debug_options(sys: &mut EmulatorSystem, cli_args: &CliArgs) {
         }
     }
 
-    // Add breakpoints
-    for &addr in &cli_args.breakpoints {
-        match sys {
-            EmulatorSystem::NES(s) => s.add_breakpoint(addr),
-            EmulatorSystem::GameBoy(s) => s.add_breakpoint(addr),
-            EmulatorSystem::GBA(_) => {}
-            EmulatorSystem::Atari2600(s) => s.add_breakpoint(addr),
-            EmulatorSystem::Chip8(s) => s.add_breakpoint(addr),
-            EmulatorSystem::SMS(s) => s.add_breakpoint(addr),
-            EmulatorSystem::SNES(s) => s.add_breakpoint(addr),
-            EmulatorSystem::N64(s) => s.add_breakpoint(addr),
-            EmulatorSystem::PC(s) => s.add_breakpoint(addr),
-            EmulatorSystem::ColecoVision(s) => s.add_breakpoint(addr),
-            EmulatorSystem::SG1000(s) => s.add_breakpoint(addr),
-            EmulatorSystem::PS1(s) => s.add_breakpoint(addr),
-            EmulatorSystem::Saturn(s) => s.add_breakpoint(addr),
-            EmulatorSystem::GameAndWatch(_) => {} // Game & Watch breakpoints not yet implemented
-            EmulatorSystem::NDS(_) => {}
-            EmulatorSystem::Atari5200(s) => s.add_breakpoint(addr),
-            EmulatorSystem::Atari7800(s) => s.add_breakpoint(addr),
-            EmulatorSystem::MegaDrive(s) => s.add_breakpoint(addr),
-            EmulatorSystem::C64(s) => s.add_breakpoint(addr),
+    if let Some(manager) = sys.breakpoint_manager_mut() {
+        for &address in &cli_args.breakpoints {
+            manager.add_execute(address);
         }
-    }
-
-    // Add read breakpoints
-    for &addr in &cli_args.read_breakpoints {
-        match sys {
-            EmulatorSystem::NES(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::GameBoy(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::GBA(_) => {}
-            EmulatorSystem::Atari2600(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::Chip8(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::SMS(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::SNES(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::N64(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::PC(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::ColecoVision(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::SG1000(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::PS1(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::Saturn(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::GameAndWatch(_) => {}
-            EmulatorSystem::NDS(_) => {}
-            EmulatorSystem::Atari5200(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::Atari7800(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::MegaDrive(s) => s.add_read_breakpoint(addr),
-            EmulatorSystem::C64(s) => s.add_read_breakpoint(addr),
+        for &address in &cli_args.read_breakpoints {
+            manager.add_read(address);
         }
-    }
-
-    // Add write breakpoints
-    for &addr in &cli_args.write_breakpoints {
-        match sys {
-            EmulatorSystem::NES(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::GameBoy(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::GBA(_) => {}
-            EmulatorSystem::Atari2600(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::Chip8(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::SMS(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::SNES(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::N64(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::PC(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::ColecoVision(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::SG1000(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::PS1(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::Saturn(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::GameAndWatch(_) => {}
-            EmulatorSystem::NDS(_) => {}
-            EmulatorSystem::Atari5200(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::Atari7800(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::MegaDrive(s) => s.add_write_breakpoint(addr),
-            EmulatorSystem::C64(s) => s.add_write_breakpoint(addr),
+        for &address in &cli_args.write_breakpoints {
+            manager.add_write(address);
         }
     }
 }
@@ -3277,6 +3297,11 @@ fn main() {
                     sg1000_sys.key_event(scancode, pressed);
                 }
             }
+            if let EmulatorSystem::MSX(msx_sys) = &mut sys {
+                for &(scancode, pressed) in window.get_sdl2_key_events() {
+                    msx_sys.key_event(scancode, pressed);
+                }
+            }
             if let EmulatorSystem::C64(c64_sys) = &mut sys {
                 let keys: Vec<_> = window
                     .get_sdl2_key_events()
@@ -3622,7 +3647,8 @@ fn main() {
             let has_required_mount = mount_points
                 .iter()
                 .any(|mp| mp.required && sys.is_mounted(&mp.id));
-            egui_app.menu_bar.rom_loaded = has_required_mount;
+            // An MSX has a game without needing any
+            egui_app.menu_bar.rom_loaded = has_required_mount || rom_hash.is_some();
             let slots_of = rom_hash.as_ref().filter(|_| sys.supports_save_states());
             if slots_of != egui_app.menu_bar.save_slots_of.as_ref() {
                 egui_app.menu_bar.save_slots_of = slots_of.cloned();
@@ -3672,6 +3698,13 @@ fn main() {
                     }
                 }
                 EmulatorSystem::SG1000(s) => {
+                    if let Some(debugger) = s.debugger() {
+                        SystemDebugInfo::from_debugger(sys.display_name(), debugger)
+                    } else {
+                        SystemDebugInfo::new(sys.display_name().to_string())
+                    }
+                }
+                EmulatorSystem::MSX(s) => {
                     if let Some(debugger) = s.debugger() {
                         SystemDebugInfo::from_debugger(sys.display_name(), debugger)
                     } else {
@@ -3770,6 +3803,14 @@ fn main() {
                         &sys,
                     ))
                 }
+                EmulatorSystem::MSX(s) => {
+                    let debugger: &dyn Debugger = s.as_ref();
+                    Some(create_enhanced_debug_state(
+                        sys.display_name(),
+                        debugger,
+                        &sys,
+                    ))
+                }
                 EmulatorSystem::PS1(_) => None,
                 EmulatorSystem::Saturn(_) => None,
                 EmulatorSystem::GameAndWatch(s) => {
@@ -3813,6 +3854,7 @@ fn main() {
                     EmulatorSystem::Chip8(s) => Some(s.as_ref()),
                     EmulatorSystem::ColecoVision(s) => Some(s.as_ref()),
                     EmulatorSystem::SG1000(s) => Some(s.as_ref()),
+                    EmulatorSystem::MSX(s) => Some(s.as_ref()),
                     EmulatorSystem::PS1(_) => None,
                     EmulatorSystem::Saturn(_) => None,
                     EmulatorSystem::GameAndWatch(s) => Some(s.as_ref()),
@@ -4149,10 +4191,21 @@ fn main() {
                 }
                 EmulatorSystem::SG1000(s) => {
                     let sg_data = s.get_tile_viewer_data();
-                    let tile_data = egui_ui::SystemTileData::SG1000(egui_ui::Sg1000TileData {
+                    let tile_data = egui_ui::SystemTileData::Vdp(egui_ui::VdpTileData {
+                        system: sys.display_name(),
                         vram: sg_data.vram,
                         palette: sg_data.palette,
                         registers: sg_data.registers,
+                    });
+                    egui_app.tab_manager.update_system_tile_data(tile_data);
+                }
+                EmulatorSystem::MSX(s) => {
+                    let (vram, palette, registers) = s.video_memory();
+                    let tile_data = egui_ui::SystemTileData::Vdp(egui_ui::VdpTileData {
+                        system: sys.display_name(),
+                        vram: vram.to_vec(),
+                        palette,
+                        registers: registers.to_vec(),
                     });
                     egui_app.tab_manager.update_system_tile_data(tile_data);
                 }
@@ -4397,9 +4450,9 @@ fn main() {
                             &[
                                 "nes", "unf", "gb", "gbc", "gba", "bin", "a26", "a52", "a78",
                                 "car", "rom", "smc", "sfc", "z64", "n64", "v64", "com", "exe",
-                                "sms", "gg", "ch8", "c8", "col", "sg", "sc", "gw", "mgw", "zip",
-                                "md", "gen", "smd", "prg", "p00", "t64", "d64", "g64", "tap",
-                                "crt",
+                                "sms", "gg", "ch8", "c8", "col", "sg", "sc", "mx1", "mx2", "cas",
+                                "dsk", "gw", "mgw", "zip", "md", "gen", "smd", "prg", "p00", "t64",
+                                "d64", "g64", "tap", "crt",
                             ],
                         )
                         .add_filter("NES ROMs", &["nes", "unf"])
@@ -4419,6 +4472,10 @@ fn main() {
                         .add_filter("Game Gear ROMs", &["gg"])
                         .add_filter("ColecoVision ROMs", &["col", "bin"])
                         .add_filter("SG-1000 ROMs", &["sg", "sc", "bin"])
+                        .add_filter(
+                            "MSX ROMs, tapes and disks",
+                            &["rom", "mx1", "mx2", "cas", "dsk", "bin"],
+                        )
                         .add_filter("CHIP-8 Programs", &["ch8", "c8"])
                         .add_filter("Game & Watch ROMs", &["zip", "gw", "mgw"])
                         .add_filter("PC Executables", &["com", "exe", "bin"])
@@ -5229,109 +5286,12 @@ fn main() {
                     }
                 }
                 DebugAction::AddBreakpoint(address, bp_type) => {
-                    if rom_loaded {
-                        match &mut sys {
-                            EmulatorSystem::NES(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            EmulatorSystem::GameBoy(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            EmulatorSystem::Atari2600(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            EmulatorSystem::Chip8(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            EmulatorSystem::SNES(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            EmulatorSystem::N64(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            EmulatorSystem::PC(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            EmulatorSystem::PS1(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            EmulatorSystem::Saturn(s) => match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => {
-                                    s.add_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Read => {
-                                    s.add_read_breakpoint(address)
-                                }
-                                emu_core::breakpoints::BreakpointType::Write => {
-                                    s.add_write_breakpoint(address)
-                                }
-                            },
-                            _ => {} // SMS, ColecoVision, SG1000 don't have breakpoint manager yet
-                        }
+                    let manager = sys.breakpoint_manager_mut();
+                    if let (true, Some(manager)) = (rom_loaded, manager) {
+                        manager.add(emu_core::breakpoints::Breakpoint {
+                            address,
+                            breakpoint_type: bp_type,
+                        });
                         let type_str = match bp_type {
                             emu_core::breakpoints::BreakpointType::Execute => "execution",
                             emu_core::breakpoints::BreakpointType::Read => "read",
@@ -5342,34 +5302,22 @@ fn main() {
                             type_str, address
                         ));
                     } else {
-                        egui_app.status_bar.set_message("No ROM loaded".to_string());
+                        let message = if rom_loaded {
+                            "This system has no breakpoints"
+                        } else {
+                            "No ROM loaded"
+                        };
+                        egui_app.status_bar.set_message(message.to_string());
                     }
                 }
                 DebugAction::RemoveBreakpoint(address, bp_type) => {
                     if rom_loaded {
-                        // We need mutable access, so match on each system
-                        let success = match &mut sys {
-                            EmulatorSystem::NES(s) => s.remove_breakpoint_by_type(address, bp_type),
-                            EmulatorSystem::GameBoy(s) => {
-                                s.remove_breakpoint_by_type(address, bp_type)
-                            }
-                            EmulatorSystem::Atari2600(s) => {
-                                s.remove_breakpoint_by_type(address, bp_type)
-                            }
-                            EmulatorSystem::Chip8(s) => {
-                                s.remove_breakpoint_by_type(address, bp_type)
-                            }
-                            EmulatorSystem::SNES(s) => {
-                                s.remove_breakpoint_by_type(address, bp_type)
-                            }
-                            EmulatorSystem::N64(s) => s.remove_breakpoint_by_type(address, bp_type),
-                            EmulatorSystem::PC(s) => s.remove_breakpoint_by_type(address, bp_type),
-                            EmulatorSystem::PS1(s) => s.remove_breakpoint_by_type(address, bp_type),
-                            EmulatorSystem::Saturn(s) => {
-                                s.remove_breakpoint_by_type(address, bp_type)
-                            }
-                            _ => false, // SMS, ColecoVision, SG1000 don't have breakpoint manager yet
-                        };
+                        let success = sys.breakpoint_manager_mut().is_some_and(|manager| {
+                            manager.remove(&emu_core::breakpoints::Breakpoint {
+                                address,
+                                breakpoint_type: bp_type,
+                            })
+                        });
 
                         if success {
                             let type_str = match bp_type {
@@ -5497,6 +5445,15 @@ fn main() {
                         audio_sample_remainder = samples_per_frame_f - samples_per_frame as f64;
                         let audio_samples = sys.get_audio_samples(samples_per_frame);
                         audio.push_frame_samples(&audio_samples, samples_per_frame);
+
+                        if let Some(pc) = sys.check_breakpoint() {
+                            settings.emulation_speed = 0.0;
+                            egui_app.property_pane.emulation_speed_percent = 0;
+                            egui_app
+                                .status_bar
+                                .set_message(format!("Paused at the breakpoint at ${pc:04X}"));
+                            break;
+                        }
                     }
                     Err(e) => {
                         stop_on_error(e.as_ref(), &mut runtime_state, &mut egui_app);
@@ -5535,6 +5492,16 @@ fn main() {
                     sg1000_sys.release_all_keys();
                 }
             }
+            if let EmulatorSystem::MSX(msx_sys) = &mut sys {
+                for &(scancode, pressed) in egui_backend.get_sdl2_key_events() {
+                    if !(pressed && egui_wants_input) {
+                        msx_sys.key_event(scancode as u32, pressed);
+                    }
+                }
+                if egui_backend.take_keyboard_focus_lost() {
+                    msx_sys.release_all_keys();
+                }
+            }
             if let EmulatorSystem::C64(c64_sys) = &mut sys {
                 let input_cfg = runtime_state.input(&settings);
                 let keys = egui_backend.get_sdl2_key_events().to_vec();
@@ -5570,11 +5537,13 @@ fn main() {
             was_emulation_active = false;
         }
 
-        // Mouse capture for the emulated PC mouse and Atari 2600 paddles and balls: click
-        // the display to capture, Ctrl+F10 to release
+        // Mouse capture for the emulated mouse of the PC, C64 and MSX and for paddles and balls:
+        // click the display to capture, Ctrl+F10 to release
         let has_mouse = match &sys {
             EmulatorSystem::PC(_) => true,
             EmulatorSystem::Atari2600(s) => atari2600_input::uses_mouse(s),
+            EmulatorSystem::C64(s) => c64::uses_mouse(s),
+            EmulatorSystem::MSX(s) => s.uses_mouse(),
             _ => false,
         };
         let mouse_allowed = egui_app.property_pane.mouse_enabled
@@ -5616,12 +5585,25 @@ fn main() {
                 }
                 let [left, right, middle] = egui_backend.mouse_buttons();
                 pc_sys.mouse_buttons(left, right, middle);
+            } else if let EmulatorSystem::MSX(msx_sys) = &mut sys {
+                let (dx, dy) = egui_backend.take_mouse_motion();
+                let scale = egui_app.property_pane.mouse_sensitivity;
+                let [x, y] = [dx, dy].map(|motion| (motion as f32 * scale).round() as i32);
+                msx_sys.move_mouse(x, y);
+                let [left, right, _] = egui_backend.mouse_buttons();
+                msx_sys.set_mouse_buttons(left, right);
             } else if let EmulatorSystem::Atari2600(atari_sys) = &mut sys {
                 let (dx, dy) = egui_backend.take_mouse_motion();
                 let scale = egui_app.property_pane.mouse_sensitivity;
                 let motion = [dx as f32 * scale, dy as f32 * scale];
                 let button = egui_backend.mouse_buttons()[0];
                 atari2600_input::apply_mouse(atari_sys, motion, button);
+            } else if let EmulatorSystem::C64(c64_sys) = &mut sys {
+                let (dx, dy) = egui_backend.take_mouse_motion();
+                let scale = egui_app.property_pane.mouse_sensitivity;
+                let motion = [dx as f32 * scale, dy as f32 * scale];
+                let [left, right, _] = egui_backend.mouse_buttons();
+                c64::apply_mouse(c64_sys, motion, [left, right], runtime_state.c64_input);
             }
         }
 
@@ -5703,6 +5685,9 @@ mod pixel_aspect_tests {
             (S::SMS, 256, 192, 8.0 / 7.0),
             (S::ColecoVision, 256, 192, 8.0 / 7.0),
             (S::SG1000, 256, 192, 8.0 / 7.0),
+            (S::MSX, 272, 240, 8.0 / 7.0),
+            (S::MSX2, 544, 240, 4.0 / 7.0),
+            (S::MSX2, 544, 480, 8.0 / 7.0),
             (S::MegaDrive, 320, 224, 32.0 / 35.0),
             (S::MegaDrive, 256, 224, 8.0 / 7.0),
             (S::MegaDrive, 320, 448, 64.0 / 35.0),

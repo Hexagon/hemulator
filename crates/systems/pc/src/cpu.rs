@@ -269,6 +269,12 @@ impl PcCpu {
         });
     }
 
+    /// Execute instructions for about `budget` clock cycles. Returns the
+    /// cycles used, 0 when the next instruction needs [`Self::step`].
+    pub fn run(&mut self, budget: u32) -> u32 {
+        self.cpu.run(budget)
+    }
+
     /// Execute one instruction
     pub fn step(&mut self) -> u32 {
         // Check if the next instruction is a BIOS/DOS interrupt we need to handle
@@ -673,6 +679,7 @@ impl PcCpu {
         for v in 0x71..=0x77 {
             self.set_interrupt_vector(v, BIOS_SEG, SLAVE_EOI_HANDLER);
         }
+        self.set_interrupt_vector(0x75, BIOS_SEG, IRQ13_HANDLER);
         // Data pointers rather than code
         self.set_interrupt_vector(0x1D, 0, 0);
         // INT 79h stays zero: copy-protection schemes test it (SeaBIOS
@@ -685,13 +692,36 @@ impl PcCpu {
         self.set_interrupt_vector(0x43, BIOS_SEG, FONT_8X8_OFFSET);
 
         // Interrupt controllers: vectors 08h/70h; IRQ 0, 1, 2 (cascade) and
-        // 6 enabled on the master, IRQ 8 on the slave
-        self.cpu.memory.pic.init_pc_at(0xB8, 0xFE);
+        // 6 enabled on the master, IRQ 8, 13 and 14 on the slave
+        self.cpu.memory.pic.init_pc_at(0xB8, 0x9E);
 
-        self.cpu.memory.init_cmos();
+        self.cpu.memory.init_cmos(self.cpu.has_fpu());
         self.cpu.memory.rtc.poke(0x0F, 0);
         self.init_bda();
+        self.set_hard_disk_table();
         self.vga_set_mode(0x03);
+    }
+
+    /// The parameter table of the hard disk, which INT 41h points at. It is
+    /// in the extended BIOS data area, as on real machines.
+    fn set_hard_disk_table(&mut self) {
+        const EBDA: u16 = 0x9FC0;
+        const TABLE: u16 = 0x3D;
+        let Some(image) = self.cpu.memory.hard_drive() else {
+            return;
+        };
+        let (cylinders, sectors, heads) = crate::disk::disk_geometry(0x80, image);
+        let [low, high] = cylinders.to_le_bytes();
+        let control = if heads > 8 { 0x08 } else { 0 };
+        // No write precompensation; the landing zone is the last cylinder
+        let table = [
+            low, high, heads, 0, 0, 0xFF, 0xFF, 0, control, 0, 0, 0, low, high, sectors, 0,
+        ];
+        let base = ((EBDA as u32) << 4) + TABLE as u32;
+        for (address, byte) in (base..).zip(table) {
+            self.mem_write(address, byte);
+        }
+        self.set_interrupt_vector(0x41, EBDA, TABLE);
     }
 
     /// Initialize the BIOS Data Area and the Extended BIOS Data Area
@@ -753,7 +783,9 @@ impl PcCpu {
         // Bits 6-7: Number of floppy drives - 1
         // Bits 9-11: Number of serial ports (2)
         // Bits 14-15: Number of parallel printers (1)
-        let equipment_word: u16 = 0b0100_0100_0010_0001; // LPT1, COM1+2, Floppy, CGA
+        // Bit 1: Math coprocessor
+        let equipment_word: u16 = 0b0100_0100_0010_0001 // LPT1, COM1+2, Floppy, CGA
+            | (self.cpu.has_fpu() as u16) << 1;
         self.mem_write(0x410, (equipment_word & 0xFF) as u8);
         self.mem_write(0x411, ((equipment_word >> 8) & 0xFF) as u8);
 
@@ -2045,8 +2077,10 @@ impl PcCpu {
             equipment_flags |= 0b0000_0000_0000_0001;
         }
 
-        // Bit 1: Math coprocessor - not emulated
-        // equipment_flags |= 0b0000_0000_0000_0010; // Not set
+        // Bit 1: Math coprocessor
+        if self.cpu.has_fpu() {
+            equipment_flags |= 0b0000_0000_0000_0010;
+        }
 
         // Bits 2-3: System RAM (always 11 for 64K+)
         equipment_flags |= 0b0000_0000_0000_1100;
@@ -2973,8 +3007,9 @@ impl PcCpu {
             self.mem_read(dap_addr + 11),
         ]);
 
-        // Read sectors using LBA
-        let buffer_size = (num_sectors as usize) * 512;
+        // Read sectors using LBA. Those of a CD-ROM have 2048 bytes.
+        let sector_size = if drive >= 0xE0 { 2048 } else { 512 };
+        let buffer_size = (num_sectors as usize) * sector_size;
         let mut buffer = vec![0u8; buffer_size];
 
         // Perform LBA read
@@ -7321,6 +7356,19 @@ mod tests {
         assert_eq!(cpu.cpu.memory.read(0x46C), 1, "tick count incremented");
         assert_eq!((cpu.cpu.cs, cpu.cpu.ip), (0, 0x1002));
         assert_eq!(cpu.cpu.sp, 0xFFFE, "stack balanced");
+    }
+
+    #[test]
+    fn int_41h_points_at_the_hard_disk_parameters() {
+        let mut bus = PcBus::new();
+        bus.mount_hard_drive(vec![0; 1008 * 512 * 100]);
+        let mut cpu = PcCpu::with_model(bus, CpuModel::Intel80386);
+        cpu.bios_post();
+        let table = cpu.read_word_linear(0x41 * 4) as u32
+            + ((cpu.read_word_linear(0x41 * 4 + 2) as u32) << 4);
+        assert_eq!(cpu.read_word_linear(table), 100);
+        assert_eq!(cpu.mem_read(table + 2), 16);
+        assert_eq!(cpu.mem_read(table + 14), 63);
     }
 
     #[test]

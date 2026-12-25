@@ -949,6 +949,7 @@ dependencies = [
  "emu_gameandwatch",
  "emu_gb",
  "emu_megadrive",
+ "emu_msx",
  "emu_n64",
  "emu_nds",
  "emu_nes",
@@ -976,6 +977,16 @@ dependencies = [
 
 [[package]]
 name = "emu_megadrive"
+version = "0.1.0"
+dependencies = [
+ "emu_core",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "emu_msx"
 version = "0.1.0"
 dependencies = [
  "emu_core",

@@ -85,4 +85,4 @@ The tests use `test_roms/gb/test.gb`, `test_roms/gbc/test.gbc` and small program
 
 - [Pan Docs](https://gbdev.io/pandocs/)
 - [LR35902 reference](../../../docs/src/references/lr35902.md)
-- [User Manual](https://hemulator.56k.guru/user/systems/#game-boy--game-boy-color)
+- [User Manual](https://hemulator.56k.guru/user/systems/game-boy/)

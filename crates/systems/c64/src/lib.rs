@@ -15,6 +15,7 @@
 
 mod autostart;
 pub mod cartridge;
+pub mod controller;
 pub mod datasette;
 mod debugger;
 pub mod expansion;
@@ -26,12 +27,14 @@ pub mod vic;
 
 use autostart::{Autostart, Device};
 use cartridge::Cartridge;
+use controller::ControlPort;
 use emu_core::apu::mos_6581::Model as SidModel;
 use emu_core::cassette::CassetteError;
 use emu_core::commodore::disk::{Disk, DiskError};
 use emu_core::commodore::drive_1541::{self, Drive1541};
 use emu_core::commodore::t64;
 use emu_core::cpu_6502::{Cpu6502, Registers6502};
+use emu_core::media::SaveFile;
 use emu_core::mos_6526::Revision;
 use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::{types::Frame, MountPointInfo, System};
@@ -46,6 +49,7 @@ pub use debugger::DebugInfo;
 pub use expansion::ExpansionKind;
 pub use hardware::Parts;
 
+const SAVE_RAM: &str = "SaveRam";
 const SAVE_STATE_VERSION: u64 = 2;
 
 #[derive(Debug, Error)]
@@ -62,6 +66,8 @@ pub enum C64Error {
     InvalidTape(CassetteError),
     #[error("Invalid mount point: {0}")]
     InvalidMountPoint(String),
+    #[error("The cartridge cannot save anything")]
+    NoSaves,
 }
 
 /// Machine variant
@@ -148,6 +154,8 @@ pub struct C64System {
     /// Changed disk and tape, to be saved
     modified_disk: Option<Vec<u8>>,
     modified_tape: Option<Vec<u8>>,
+    /// What games have saved on the cartridge
+    save_file: SaveFile,
     /// A disk has been in the drive since the machine was switched on.
     disk_used: bool,
     instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
@@ -180,6 +188,7 @@ impl C64System {
             spare_disk: None,
             modified_disk: None,
             modified_tape: None,
+            save_file: SaveFile::default(),
             disk_used: false,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
@@ -288,9 +297,25 @@ impl C64System {
     /// port 1 is control port 1): bit 0 up, 1 down, 2 left, 3 right, 4 fire.
     pub fn set_controller(&mut self, port: usize, state: u8) {
         let hardware = self.hardware_mut();
-        if let Some(joystick) = hardware.inputs.joysticks.iter_mut().rev().nth(port) {
-            *joystick = state & 0x1F;
+        if let Some(port) = hardware.inputs.ports.iter_mut().rev().nth(port) {
+            port.switches = state & 0x1F;
         }
+        hardware.update_inputs();
+    }
+
+    fn cartridge_saves(&self) -> Option<Vec<u8>> {
+        self.cpu.memory.hardware().cartridge.as_ref()?.save_data()
+    }
+
+    /// The controller in control port 1 or 2 (`port` 0 or 1)
+    pub fn control_port(&self, port: usize) -> ControlPort {
+        self.cpu.memory.hardware().inputs.ports[port & 1].clone()
+    }
+
+    /// Plug something into a control port, move it or press its buttons.
+    pub fn set_control_port(&mut self, port: usize, controller: ControlPort) {
+        let hardware = self.hardware_mut();
+        hardware.inputs.ports[port & 1] = controller;
         hardware.update_inputs();
     }
 
@@ -481,14 +506,14 @@ fn check_rom(data: &[u8], size: usize) -> Result<Vec<u8>, C64Error> {
 
 /// Get a PRG file out of the other kinds of files.
 fn extract_program(data: &[u8]) -> Result<Vec<u8>, C64Error> {
-    if let Some(entries) = t64::read(data) {
+    // P00 files wrap a PRG with a 26-byte header. It begins like that of a T64.
+    let data = if let Some(rest) = data.strip_prefix(b"C64File\0") {
+        rest.get(18..).unwrap_or(&[])
+    } else if let Some(entries) = t64::read(data) {
         let first = entries.into_iter().next();
         return first.map(|e| e.program).ok_or(C64Error::InvalidProgram);
-    }
-    // P00 files wrap a PRG with a 26-byte header
-    let data = match data.strip_prefix(b"C64File\0") {
-        Some(rest) => rest.get(18..).unwrap_or(&[]),
-        None => data,
+    } else {
+        data
     };
     if data.len() > 2 {
         Ok(data.to_vec())
@@ -557,7 +582,12 @@ impl System for C64System {
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
-        self.run_frame();
+        loop {
+            let pc = self.cpu.pc as u32;
+            if self.breakpoint_manager.stops_at(pc) || self.step_program() {
+                break;
+            }
+        }
         let hardware = self.cpu.memory.hardware();
         let pixels = hardware.vic.frame();
         Ok(Frame {
@@ -607,6 +637,8 @@ impl System for C64System {
         vec![
             MachineOption::new("model", "Model", self.model()).restarts(),
             MachineOption::new("expansion", "Memory expansion", self.expansion()).restarts(),
+            MachineOption::new("port1", "Control port 1", self.control_port(0).kind()).per_game(),
+            MachineOption::new("port2", "Control port 2", self.control_port(1).kind()).per_game(),
         ]
     }
 
@@ -623,6 +655,12 @@ impl System for C64System {
                 if expansion != self.expansion() {
                     self.set_expansion(expansion);
                 }
+            }
+            "port1" | "port2" => {
+                let port = (id == "port2") as usize;
+                let mut controller = self.control_port(port);
+                controller.set_kind(parse(id, value)?);
+                self.set_control_port(port, controller);
             }
             _ => return Err(OptionError::unknown_option(id)),
         }
@@ -641,6 +679,7 @@ impl System for C64System {
             point("Disk", "Disk (drive 8)", &["d64", "g64"]),
             point("Tape", "Tape", &["tap", "wav"]),
             point("Cartridge", "Cartridge", &["crt", "bin"]),
+            point(SAVE_RAM, "Cartridge saves", &["srm", "sav", "bin"]),
             point("KERNAL", "KERNAL ROM", &["rom", "bin"]),
             point("BASIC", "BASIC ROM", &["rom", "bin"]),
             point("Characters", "Character ROM", &["rom", "bin"]),
@@ -678,6 +717,15 @@ impl System for C64System {
                     result => result?,
                 };
                 self.hardware_mut().cartridge = Some(cartridge);
+                self.save_file.detach();
+            }
+            SAVE_RAM => {
+                let mut saves = self.cartridge_saves().ok_or(C64Error::NoSaves)?;
+                self.save_file.attach(&mut saves, data);
+                if let Some(cartridge) = &mut self.hardware_mut().cartridge {
+                    cartridge.load_save_data(&saves);
+                }
+                return Ok(());
             }
             "KERNAL" => {
                 let kernal = match data.len() {
@@ -717,7 +765,14 @@ impl System for C64System {
                 self.spare_disk = self.remove_disk();
                 self.hardware_mut().drive = None;
             }
-            "Cartridge" => self.hardware_mut().cartridge = None,
+            "Cartridge" => {
+                self.hardware_mut().cartridge = None;
+                self.save_file.detach();
+            }
+            SAVE_RAM => {
+                self.save_file.detach();
+                return Ok(());
+            }
             "KERNAL" => self.hardware_mut().roms.kernal = Vec::new(),
             "BASIC" => self.hardware_mut().roms.basic = Vec::new(),
             "Characters" => self.hardware_mut().roms.characters = vec![0; 0x1000],
@@ -737,6 +792,7 @@ impl System for C64System {
             "Tape" => hardware.datasette.has_tape(),
             "Drive" => hardware.drive.is_some(),
             "Cartridge" => hardware.cartridge.is_some(),
+            SAVE_RAM => self.save_file.is_attached(),
             "KERNAL" => !hardware.roms.kernal.is_empty(),
             "BASIC" => !hardware.roms.basic.is_empty(),
             "Characters" => hardware.roms.characters.iter().any(|&b| b != 0),
@@ -744,8 +800,16 @@ impl System for C64System {
         }
     }
 
+    fn save_ram_mount(&self) -> Option<&'static str> {
+        self.cartridge_saves().map(|_| SAVE_RAM)
+    }
+
     fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
         match mount_point_id {
+            SAVE_RAM => self
+                .cartridge_saves()
+                .filter(|saves| self.save_file.is_outdated(saves))
+                .map(Cow::Owned),
             "Disk" => self.modified_disk.as_deref().map(Cow::Borrowed),
             "Tape" => self.modified_tape.as_deref().map(Cow::Borrowed),
             _ => None,
@@ -754,6 +818,11 @@ impl System for C64System {
 
     fn mark_media_saved(&mut self, mount_point_id: &str) {
         match mount_point_id {
+            SAVE_RAM => {
+                if let Some(saves) = self.cartridge_saves() {
+                    self.save_file.mark_saved(&saves);
+                }
+            }
             "Disk" => self.modified_disk = None,
             "Tape" => self.modified_tape = None,
             _ => {}

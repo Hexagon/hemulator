@@ -23,16 +23,10 @@
 //! datasheet (1994), sections 5-8 (registers, command set, result phase
 //! sector/head/cylinder rules); OSDev wiki "Floppy Disk Controller".
 
+use crate::floppy::FloppyGeometry;
+
 /// Sector size code 2 = 512 bytes (the only size the PC media use)
 const SECTOR: usize = 512;
-
-/// Disk geometry of a drive's medium
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FloppyGeometry {
-    pub cylinders: u8,
-    pub heads: u8,
-    pub sectors: u8,
-}
 
 /// What the controller needs from the system: the media in the drives and
 /// a DMA channel.

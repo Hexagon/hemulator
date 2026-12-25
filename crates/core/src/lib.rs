@@ -2,9 +2,11 @@
 
 pub mod apu;
 pub mod arm7_bios;
+pub mod ata;
 pub mod breakpoints;
 pub mod cassette;
 pub mod cga;
+pub mod code_watch;
 pub mod commodore;
 pub mod cpu_6502;
 pub mod cpu_65c816;
@@ -33,14 +35,18 @@ pub mod disasm_mips_r4300i;
 pub mod disasm_sh2;
 pub mod disasm_z80;
 pub mod dma_8237;
+pub mod eeprom_93c;
 pub mod emulation;
+pub mod fat;
 pub mod fdc_82077;
 pub mod flash_29f0x0;
+pub mod floppy;
 pub mod graphics;
 pub mod gte;
 pub mod instruction_tracer;
 pub mod interrupts_6502;
 pub mod kbc_8042;
+pub mod key_matrix;
 pub mod logging;
 pub mod media;
 pub mod mos_6522;
@@ -56,12 +62,16 @@ pub mod ppi_8255;
 pub mod ppu;
 pub mod renderer;
 pub mod rtc_mc146818;
+pub mod rtc_rp5c01;
 pub mod serde_state;
 pub mod serial_mouse;
 pub mod state_check;
 pub mod tms9918a;
 pub mod uart_8250;
+pub mod v9938;
 pub mod vga;
+pub mod wd2793;
+pub mod x87;
 pub mod types {
     use serde::{Deserialize, Serialize};
 
