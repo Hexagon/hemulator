@@ -209,7 +209,7 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
     - WRAM Refresh: 40 master cycle pause at ~536 master cycles into each scanline
   - **Implementation**:
     - Every memory access of the CPU takes 6, 8 or 12 master cycles by address and $420D, and internal cycles take 6
-    - The 65C816 core gives too few internal cycles in some cases (direct page not aligned, indexed reads, 16-bit read-modify-write), so the CPU runs slightly too fast. See the [65C816 reference page](https://hemulator.56k.guru/references/65c816/)
+    - The cycle counts of the 65C816 core agree with the SingleStepTests suite. See the [65C816 reference page](https://hemulator.56k.guru/references/65c816/)
   - Reference: [Timing](https://wiki.superfamicom.org/timing), [SNESdev Timing](https://snes.nesdev.org/wiki/Timing)
 
 - ✅ **VBlank/NMI**

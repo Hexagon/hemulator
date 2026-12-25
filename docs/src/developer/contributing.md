@@ -147,12 +147,13 @@ The [SingleStepTests](https://github.com/SingleStepTests) suites have the exact 
 SPC700_SST_DIR=spc700/v1 cargo test --release -p emu_core --test spc700_single_step
 SST386_DIR=80386/v1_ex_real_mode cargo test --release -p emu_core sst386 -- --ignored --nocapture
 
+W65C816_SST_DIR=65816/v1 cargo test --release -p emu_core --test w65c816_single_step -- --ignored
 Z80_SST_DIR=z80/v1 cargo test --release -p emu_core --test z80_single_step -- --ignored
 ARM7_SST_DIR=ARM7TDMI/v1 cargo test --release -p emu_core --test arm7tdmi_single_step -- --ignored
 cargo run --release -p emu_core --example m68000_tests -- m68000/v1
 ```
 
-The [reference page](../references/index.md) of each CPU says how much of its suite agrees. There is no test in the repository yet that runs the suites for the 6502, 65C816, 8080, 8088 and LR35902 ([issue #943](https://github.com/Hexagon/hemulator/issues/943)).
+The [reference page](../references/index.md) of each CPU says how much of its suite agrees. There is no test in the repository yet that runs the suites for the 6502, 8080, 8088 and LR35902 ([issue #943](https://github.com/Hexagon/hemulator/issues/943)).
 
 ## Documentation
 
