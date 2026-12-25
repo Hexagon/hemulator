@@ -29,7 +29,7 @@ BASIC was sold on a cartridge, so you need an image of one, such as BASIC Level 
 RUN
 ```
 
-**Escape** is the BREAK key and stops the program. Keys are placed as on the original keyboard, so `"` is **Shift+2** and `(` is **Shift+8**. The [key table](../user/systems.md#sg-1000-and-sc-3000) has the special keys, such as FUNC and GRAPH.
+**Escape** is the BREAK key and stops the program. Keys are placed as on the original keyboard, so `"` is **Shift+2** and `(` is **Shift+8**. The [key table](../user/systems/sg-1000.md#sc-3000-keyboard) has the special keys, such as FUNC and GRAPH.
 
 ## Load and Save Tapes
 
@@ -54,4 +54,4 @@ Cartridge games, homebrew and BASIC run with picture and sound. The CPU core pas
 
 **Not emulated**: the SF-7000 disk station, the printer, and moving the pen of the Terebi Oekaki graphic board. The machine always runs at 60 Hz.
 
-More details: [SG-1000 and SC-3000 in Supported Systems](../user/systems.md#sg-1000-and-sc-3000).
+More details: [SG-1000 and SC-3000 in Supported Systems](../user/systems/sg-1000.md).

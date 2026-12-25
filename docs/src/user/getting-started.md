@@ -10,7 +10,7 @@ nav_order: 1
 
 ## First Run
 
-1. **Launch the emulator**: Double-click `hemu` (or `hemu.exe` on Windows)
+1. **Launch the emulator**: Choose Hemulator in the Start menu on Windows (or double-click `hemu.exe` in a portable copy), or run `hemu` on Linux
 2. **The start page appears** with buttons to open a game or a project, and the files you used last
 3. **Load a game**: Click **Open Game...** or press **Ctrl+O** to open the file browser
 4. **Select your game file**:

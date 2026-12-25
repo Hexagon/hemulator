@@ -13,7 +13,7 @@ nav_order: 1
 
 Hemulator is a free, open source emulator for Windows and Linux. One program covers Nintendo, Sega and Atari consoles, home computers, and a PC that runs DOS, Windows 3.1 and Windows 95. Nearly all of them are playable; the [system list](user/systems.md) says what works and what is missing.
 
-**[📦 Download](download.md)** | **[🎮 Getting Started](user/getting-started.md)** | **[📋 Supported Systems](user/systems.md)**
+**[📦 Download for Windows](https://github.com/Hexagon/hemulator/releases/latest/download/hemu-windows-x86_64.msi)** | **[Linux and other downloads](download.md)** | **[🎮 Getting Started](user/getting-started.md)** | **[📋 Supported Systems](user/systems.md)**
 
 ![The Windows 95 desktop running in Hemulator](/img/windows-95-desktop.png)
 
@@ -23,7 +23,7 @@ Hemulator is a free, open source emulator for Windows and Linux. One program cov
 |--------|---------|
 | ✅ Fully working | NES, Game Boy, Atari 2600, Atari 5200, Master System, Game Gear, SG-1000 / SC-3000, CHIP-8 |
 | ✅ Functional, with known gaps | SNES, Game Boy Color, Game Boy Advance, ColecoVision, C64, MSX and MSX2, Mega Drive, N64, PlayStation, Game & Watch, PC (DOS, Windows 3.1, Windows 95) |
-| 🚧 In development | Atari 7800 |
+| 🚧 In development | Atari 7800, Nintendo DS |
 
 The [system list](user/systems.md) has the details: what works, which files you can open and what is missing.
 
