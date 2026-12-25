@@ -1,16 +1,16 @@
 ---
 title: "Saturn"
 seo_title: "Sega Saturn Emulator Without BIOS: Status | Hemulator"
-description: "Sega Saturn in Hemulator: what is emulated so far, supported disc images, the optional BIOS, saves and known limitations."
+description: "Sega Saturn in Hemulator: what works, supported disc images, the optional BIOS, saves and known limitations."
 parent: "Supported Systems"
 nav_order: 10
 ---
 
 # Sega Saturn
 
-**Status**: 🚧 In Development
+**Status**: ✅ Functional
 
-The hardware that games use is emulated, but it has only been checked with small test programs so far. Please [report](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml) how games run.
+The hardware that games use is emulated, and homebrew games in 2D and 3D run with and without a BIOS. Few commercial games have been tried. Please [report](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml) how games run.
 
 The Sega Saturn (1994) has two 32-bit CPUs that share the work, one video chip that draws sprites and polygons, and another one for up to five scrolling and rotating backgrounds.
 
@@ -24,7 +24,7 @@ Not needed. Without one, Hemulator starts the disc directly and answers the call
 
 ## What Works
 
-- **CPUs**: Two SH-2 @ 26.9 or 28.6 MHz with their timers, DMA and division unit
+- **CPUs**: Two SH-2 @ 26.9 or 28.6 MHz with their timers, DMA, division unit and the timing of cache and memory
 - **SCU**: Three DMA channels, timers, interrupts and the DSP
 - **VDP1**: Sprites, scaled and distorted sprites, polygons and lines, with Gouraud shading, half transparency, mesh and clipping
 - **VDP2**: Four scrolling and two rotating backgrounds with zoom, line and column scroll, windows, mosaic, color calculation, color offset, line colors and shadows
@@ -37,11 +37,10 @@ Not needed. Without one, Hemulator starts the disc directly and answers the call
 
 ## Known Limitations
 
-- The caches of the CPUs are not emulated, and memory delays are estimates, so timing differs from a console
-- Without a BIOS there is no CD player and no screen for the settings and saves
+- The caches of the CPUs affect the timing, but never return old data as on a console
+- Without a BIOS there is no CD player, no screen for the settings and saves, and no built-in font, which a few homebrew programs use
 - No MPEG card, backup memory cartridge or other cartridges
 - Mouse, racing wheel, light gun, keyboard and multitap are not emulated
-- Fast forward and rewind of CD audio do not move
 
 ## Controls
 

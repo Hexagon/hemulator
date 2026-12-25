@@ -33,6 +33,9 @@ mod variable {
     /// Handlers for the vectors of the SCU, from vector 0
     pub const HANDLERS: u32 = 0x0600_0900;
     pub const SEMAPHORES: u32 = 0x0600_0B00;
+    /// What is blocked while an interrupt of the SCU is handled, for each of
+    /// them: the status register, and a mask for the SCU
+    pub const PRIORITIES: u32 = 0x0600_0980;
 }
 
 /// Code in the memory: return from an exception, stop, and return
@@ -47,7 +50,8 @@ const VECTORS: [u32; 2] = [0x0600_0000, 0x0600_0400];
 
 /// Errors of the backup services
 mod backup_error {
-    pub const NOT_FORMATTED: u32 = 1;
+    pub const NO_DEVICE: u32 = 1;
+    pub const NOT_FORMATTED: u32 = 2;
     pub const FULL: u32 = 4;
     pub const NOT_FOUND: u32 = 5;
     pub const EXISTS: u32 = 6;
@@ -109,11 +113,8 @@ fn load_program(hw: &mut Hardware) -> Option<u32> {
             boot_code[at + 3],
         ])
     };
-    let (stack, slave_stack, start, size) =
-        (number(0xE8), number(0xEC), number(0xF0), number(0xF4));
-    if size != 0 {
-        file.truncate(size as usize);
-    }
+    // The BIOS loads the whole file, also when the header has a size at 0xF4.
+    let (stack, slave_stack, start) = (number(0xE8), number(0xEC), number(0xF0));
     write_bytes(hw, BOOT_ADDRESS, &boot_code);
     write_bytes(hw, start, &file);
     hw.write32(variable::SLAVE_STACK, slave_stack);
@@ -149,6 +150,9 @@ fn prepare_memory(hw: &mut Hardware) {
     ] {
         hw.write32(0x0600_0000 + service, service);
     }
+    for source in 0..32 {
+        hw.write32(variable::PRIORITIES + source * 4, default_priority(source));
+    }
     hw.write32(variable::CLOCK, 0);
     hw.write32(variable::INTERRUPT_MASK, u32::MAX);
     hw.write32(variable::BACKUP_SERVICES, 0);
@@ -160,6 +164,17 @@ fn default_vector(is_slave: bool, vector: u32) -> u32 {
         4 | 6 | 9 | 10 => STOP,
         0x40..=0x4D | 0x50..=0x5F if !is_slave => INTERRUPT_ENTRY + (vector - 0x40) * 4,
         _ => IGNORE,
+    }
+}
+
+/// An interrupt blocks those that are not more important than itself.
+fn default_priority(source: u32) -> u32 {
+    match source {
+        0..=7 => (0xF0 - source * 0x10) << 16 | 0xFFFF << source & 0xFFFF,
+        8 => 0x0080_FF80,
+        9..=19 => 0x0070_FE00,
+        20..=23 => 0x0040_F000,
+        _ => 0x0010_8000,
     }
 }
 
@@ -194,7 +209,10 @@ pub fn call(hw: &mut Hardware, cpu: &mut Sh2, opcode: u16) -> bool {
     let (a, b) = (cpu.r[4], cpu.r[5]);
     match addr {
         0x280 => {
-            // Table of priorities. TODO: Use it for the masks of the interrupts
+            for i in 0..32 {
+                let val = hw.read32(a.wrapping_add(i * 4));
+                hw.write32(variable::PRIORITIES + i * 4, val);
+            }
         }
         0x300 => {
             let handler = if b == 0 { RETURN } else { b };
@@ -280,19 +298,13 @@ fn enter_interrupt(hw: &mut Hardware, cpu: &mut Sh2, source: u32) {
         let stack = cpu.r[15];
         cpu.store32(hw, stack, val);
     }
-    let (level, masked) = match source {
-        // SMPC and pad interrupts are equal
-        8 => (8, 7),
-        0..=7 => (15 - source, source),
-        // DMA, drawing and external interrupts
-        _ => (7, 9),
-    };
-    let mask = mask | u32::MAX << masked;
+    let priority = hw.read32(variable::PRIORITIES + source * 4);
+    let mask = mask | priority as i16 as u32;
     hw.write32(variable::INTERRUPT_MASK, mask);
     hw.scu.write_register(0xA0, mask);
     cpu.pr = INTERRUPT_EXIT;
     cpu.pc = hw.read32(variable::HANDLERS + (0x40 + source) * 4);
-    cpu.set_sr(level << 4);
+    cpu.set_sr(priority >> 16);
     cpu.cycles += 33;
 }
 
@@ -321,7 +333,7 @@ fn call_backup(hw: &mut Hardware, cpu: &mut Sh2, addr: u32) -> u32 {
     let [a, b, c, d] = [cpu.r[4], cpu.r[5], cpu.r[6], cpu.r[7]];
     // The date services have no device
     if addr < 0x3A4 && a != 0 {
-        return backup_error::NOT_FORMATTED;
+        return backup_error::NO_DEVICE;
     }
     let result = match addr {
         // Select a partition
@@ -441,4 +453,73 @@ fn write_info(hw: &mut Hardware, addr: u32, info: &FileInfo) {
     let blocks = Backup::blocks_for(info.size) as u16;
     bytes[32..34].copy_from_slice(&blocks.to_be_bytes());
     write_bytes(hw, addr, &bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn service(hw: &mut Hardware, cpu: &mut Sh2, addr: u32, arguments: [u32; 4]) -> u32 {
+        cpu.r[4..8].copy_from_slice(&arguments);
+        cpu.pc = addr + 2;
+        assert!(call(hw, cpu, SERVICE));
+        cpu.r[0]
+    }
+
+    #[test]
+    fn program_sets_the_interrupt_priorities() {
+        let mut hw = Hardware::new(0);
+        let mut cpu = Sh2::new(false);
+        prepare_memory(&mut hw);
+        cpu.r[15] = 0x0600_2000;
+        let table = 0x0601_0000;
+        for source in 0..32 {
+            hw.write32(table + source * 4, 0x00F0_FFFF);
+        }
+        hw.write32(table + 4, 0x0030_0002);
+        service(&mut hw, &mut cpu, 0x280, [table, 0, 0, 0]);
+        hw.write32(variable::INTERRUPT_MASK, 0);
+        enter_interrupt(&mut hw, &mut cpu, 1);
+        assert_eq!(cpu.sr & 0xF0, 0x30);
+        assert_eq!(hw.read32(variable::INTERRUPT_MASK), 2);
+        leave_interrupt(&mut hw, &mut cpu);
+        assert_eq!(hw.read32(variable::INTERRUPT_MASK), 0);
+    }
+
+    #[test]
+    fn backup_errors() {
+        let mut hw = Hardware::new(0);
+        let mut cpu = Sh2::new(false);
+        let status = [0, 0, 0x0601_0000, 0];
+        cpu.r[4..8].copy_from_slice(&[1, 0, 0x0601_0000, 0]);
+        assert_eq!(
+            call_backup(&mut hw, &mut cpu, 0x38C),
+            backup_error::NO_DEVICE
+        );
+        cpu.r[4..8].copy_from_slice(&status);
+        for i in 0..BLOCK_SIZE {
+            hw.backup.write(i, 0);
+        }
+        assert_eq!(
+            call_backup(&mut hw, &mut cpu, 0x38C),
+            backup_error::NOT_FORMATTED
+        );
+        call_backup(&mut hw, &mut cpu, 0x388);
+        assert_eq!(call_backup(&mut hw, &mut cpu, 0x38C), 0);
+        assert_eq!(hw.read32(0x0601_0000), SIZE as u32);
+    }
+
+    /// Some discs have a smaller number in the header.
+    #[test]
+    fn whole_first_file_is_loaded() {
+        let mut image = include_bytes!("../../../../test_roms/saturn/test.iso").to_vec();
+        image[0xF4..0xF8].copy_from_slice(&16u32.to_be_bytes());
+        let start = u32::from_be_bytes(image[0xF0..0xF4].try_into().unwrap());
+        let disc = emu_core::optical::Disc::from_iso(Box::new(image)).unwrap();
+        let mut hw = Hardware::new(0);
+        hw.cd.set_disc(Some(disc));
+        load_program(&mut hw).unwrap();
+        let later = (16..1024).any(|i| hw.read8(start + i) != 0);
+        assert!(later);
+    }
 }

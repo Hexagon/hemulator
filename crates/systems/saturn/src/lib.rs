@@ -603,9 +603,7 @@ mod tests {
             left.extend(sys.get_audio_samples(count).chunks(2).map(|both| both[0]));
             sys.step_frame().unwrap();
         }
-        let rising = left.windows(2).filter(|w| w[0] <= 0 && w[1] > 0).count();
-        let tone = rising as f64 * 44100.0 / left.len() as f64;
-        assert!((tone - 441.0).abs() < 6.0, "{tone} Hz");
+        emu_core::sound_check::assert_tone(&left, 1, 44_100, 441.0);
     }
 
     #[test]

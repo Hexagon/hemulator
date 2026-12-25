@@ -278,6 +278,16 @@ impl Timer {
     }
 }
 
+/// Memory access of the DSP. It takes place one step after the instruction.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+enum Access {
+    #[default]
+    None,
+    /// Address, and whether the word is linear
+    Read(usize, bool),
+    Write(usize, u16),
+}
+
 /// The effect processor: 128 steps per sample
 #[derive(Clone, Serialize, Deserialize)]
 struct Dsp {
@@ -296,6 +306,14 @@ struct Dsp {
     effect: [i16; 16],
     /// Counts down with every sample
     ring_position: u16,
+    /// Registers that keep their values from step to step
+    accumulator: i32,
+    input: i32,
+    fraction: i32,
+    y_register: i32,
+    address_register: u32,
+    read: i32,
+    access: Access,
 }
 
 impl Dsp {
@@ -311,6 +329,13 @@ impl Dsp {
             external: [0; 2],
             effect: [0; 16],
             ring_position: 0,
+            accumulator: 0,
+            input: 0,
+            fraction: 0,
+            y_register: 0,
+            address_register: 0,
+            read: 0,
+            access: Access::None,
         }
     }
 
@@ -345,125 +370,130 @@ impl Dsp {
         sign_extend(result as i32, 24) >> exponent.min(11)
     }
 
+    /// Run the program for a sample.
     fn run(&mut self, ram: &mut [u8], ring_base: u32, ring_words: u32) {
-        self.effect = [0; 16];
-        let mut accumulator = 0i32;
-        let mut read = 0i32;
-        let mut fraction = 0i32;
-        let mut y_register = 0i32;
-        let mut address_register = 0u32;
-        let ring = self.ring_position as usize;
-        for step in 0..self.length {
-            let op = &self.program[step * 4..step * 4 + 4];
-            let bits =
-                |word: usize, shift: u32, bits: u32| op[word] as usize >> shift & ((1 << bits) - 1);
-            let flag = |word: usize, shift: u32| op[word] >> shift & 1 != 0;
+        // The step after the last one ends its memory access. The empty steps
+        // that follow give the same as the last of them alone.
+        let end = (self.length + 1).min(127);
+        for step in 0..end {
+            self.step(step, ram, ring_base, ring_words);
+        }
+        self.step(127, ram, ring_base, ring_words);
 
-            let source = bits(1, 6, 6);
-            let mut input = match source {
-                0x00..=0x1F => self.memory[source],
-                0x20..=0x2F => self.mix[source - 0x20] << 4,
-                0x30 | 0x31 => (self.external[source - 0x30] as i32) << 8,
-                _ => 0,
-            };
-            input = sign_extend(input, 24);
-            if flag(1, 5) {
-                let target = bits(1, 0, 5);
-                self.memory[target] = read;
-                if source == target {
-                    input = read;
-                }
-            }
-
-            let temp = self.temp[(bits(0, 8, 7) + ring) & 0x7F];
-            let mut b = if flag(2, 0) { accumulator } else { temp };
-            if flag(2, 2) {
-                b = -b;
-            }
-            if flag(2, 1) {
-                b = 0;
-            }
-            let x = if flag(1, 15) { input } else { temp };
-            let y = match bits(1, 13, 2) {
-                0 => fraction,
-                1 => self.coefficients[bits(3, 9, 6)] as i32 >> 3,
-                2 => y_register >> 11,
-                _ => y_register >> 4 & 0xFFF,
-            };
-            if flag(2, 3) {
-                y_register = input;
-            }
-
-            let shift = bits(2, 4, 2);
-            let shifted = match shift {
-                0 => accumulator.clamp(-0x80_0000, 0x7F_FFFF),
-                1 => (accumulator * 2).clamp(-0x80_0000, 0x7F_FFFF),
-                2 => sign_extend(accumulator * 2, 24),
-                _ => sign_extend(accumulator, 24),
-            };
-            let product = (x as i64 * sign_extend(y, 13) as i64) >> 12;
-            accumulator = sign_extend((product as i32).wrapping_add(b), 26);
-
-            if flag(0, 7) {
-                self.temp[(bits(0, 0, 7) + ring) & 0x7F] = shifted;
-            }
-            if flag(2, 6) {
-                fraction = if shift == 3 {
-                    shifted & 0xFFF
-                } else {
-                    shifted >> 11 & 0x1FFF
-                };
-            }
-
-            // The memory takes part in every second step
-            let (write_memory, read_memory) = (flag(2, 14), flag(2, 13));
-            if (write_memory || read_memory) && step & 1 != 0 {
-                let mut addr = self.addresses[bits(3, 2, 5)] as u32;
-                let table = flag(2, 15);
-                if !table {
-                    addr += ring as u32;
-                }
-                if flag(3, 1) {
-                    addr += address_register;
-                }
-                if flag(3, 0) {
-                    addr += 1;
-                }
-                addr &= if table { 0xFFFF } else { ring_words - 1 };
-                let addr = ((addr + ring_base) as usize * 2) & (RAM_SIZE - 2);
-                let linear = flag(3, 15);
-                if read_memory {
-                    let val = u16::from_be_bytes([ram[addr], ram[addr + 1]]);
-                    read = if linear {
-                        (val as i16 as i32) << 8
-                    } else {
-                        Self::unpack(val)
-                    };
-                }
-                if write_memory {
-                    let val = if linear {
-                        (shifted >> 8) as u16
-                    } else {
-                        Self::pack(shifted)
-                    };
-                    ram[addr..addr + 2].copy_from_slice(&val.to_be_bytes());
-                }
-            }
-            if flag(2, 7) {
-                address_register = if shift == 3 {
-                    shifted >> 12
-                } else {
-                    input >> 16
-                } as u32
-                    & 0xFFF;
-            }
-            if flag(2, 12) {
-                let effect = &mut self.effect[bits(2, 8, 4)];
-                *effect = effect.saturating_add((shifted >> 8) as i16);
-            }
+        if self.ring_position == 0 {
+            self.ring_position = ring_words as u16;
         }
         self.ring_position = self.ring_position.wrapping_sub(1);
         self.mix = [0; 16];
+    }
+
+    #[inline]
+    fn step(&mut self, step: usize, ram: &mut [u8], ring_base: u32, ring_words: u32) {
+        let op: [u16; 4] = std::array::from_fn(|i| self.program[step * 4 + i]);
+        let bits =
+            |word: usize, shift: u32, bits: u32| op[word] as usize >> shift & ((1 << bits) - 1);
+        let flag = |word: usize, shift: u32| op[word] >> shift & 1 != 0;
+        let ring = self.ring_position as usize;
+
+        let source = bits(1, 6, 6);
+        match source {
+            0x00..=0x1F => self.input = self.memory[source],
+            0x20..=0x2F => self.input = self.mix[source - 0x20] << 4,
+            0x30 | 0x31 => self.input = (self.external[source - 0x30] as i32) << 8,
+            // Keeps the last value
+            _ => {}
+        }
+        let input = sign_extend(self.input, 24);
+        let y = match bits(1, 13, 2) {
+            0 => self.fraction,
+            1 => self.coefficients[bits(3, 9, 6)] as i32 >> 3,
+            // The register before this step changes it
+            2 => self.y_register >> 11 & 0x1FFF,
+            _ => self.y_register >> 4 & 0xFFF,
+        };
+        if flag(2, 3) {
+            self.y_register = input;
+        }
+
+        let shift = bits(2, 4, 2);
+        let accumulator = self.accumulator;
+        let shifted = match shift {
+            0 => accumulator.clamp(-0x80_0000, 0x7F_FFFF),
+            1 => (accumulator * 2).clamp(-0x80_0000, 0x7F_FFFF),
+            2 => sign_extend(accumulator * 2, 24),
+            _ => sign_extend(accumulator, 24),
+        };
+        if flag(2, 6) {
+            self.fraction = if shift == 3 {
+                shifted & 0xFFF
+            } else {
+                shifted >> 11 & 0x1FFF
+            };
+        }
+
+        let temp = self.temp[(bits(0, 8, 7) + ring) & 0x7F];
+        let mut b = if flag(2, 0) { accumulator } else { temp };
+        if flag(2, 2) {
+            b = -b;
+        }
+        if flag(2, 1) {
+            b = 0;
+        }
+        let x = if flag(1, 15) { input } else { temp };
+        let product = (x as i64 * sign_extend(y, 13) as i64) >> 12;
+        self.accumulator = sign_extend((product as i32).wrapping_add(b), 26);
+
+        if flag(2, 12) {
+            self.effect[bits(2, 8, 4)] = (shifted >> 8) as i16;
+        }
+        if flag(0, 7) {
+            self.temp[(bits(0, 0, 7) + ring) & 0x7F] = shifted;
+        }
+        if flag(1, 5) {
+            self.memory[bits(1, 0, 5)] = self.read;
+        }
+
+        match std::mem::take(&mut self.access) {
+            Access::None => {}
+            Access::Read(addr, linear) => {
+                let val = u16::from_be_bytes([ram[addr], ram[addr + 1]]);
+                self.read = if linear {
+                    (val as i16 as i32) << 8
+                } else {
+                    Self::unpack(val)
+                };
+            }
+            Access::Write(addr, val) => ram[addr..addr + 2].copy_from_slice(&val.to_be_bytes()),
+        }
+        let (write_memory, read_memory) = (flag(2, 14), flag(2, 13));
+        if write_memory || read_memory {
+            let mut addr = self.addresses[bits(3, 2, 5)].wrapping_add(op[3] & 1) as u32;
+            if flag(3, 1) {
+                addr = addr.wrapping_add(sign_extend(self.address_register as i32, 12) as u32);
+            }
+            let table = flag(2, 15);
+            if !table {
+                addr = addr.wrapping_add(ring as u32);
+            }
+            addr &= if table { 0xFFFF } else { ring_words - 1 };
+            let addr = ((addr + ring_base) as usize * 2) & (RAM_SIZE - 2);
+            let linear = flag(3, 8);
+            self.access = if read_memory {
+                Access::Read(addr, linear)
+            } else if linear {
+                Access::Write(addr, (shifted >> 8) as u16)
+            } else {
+                Access::Write(addr, Self::pack(shifted))
+            };
+        }
+        if flag(2, 7) {
+            self.address_register = if shift == 3 {
+                shifted >> 12
+            } else {
+                input >> 16
+            } as u32
+                & 0xFFF;
+        }
     }
 }
 
@@ -575,19 +605,19 @@ impl Scsp {
 
     pub fn read16(&mut self, offset: u32) -> u16 {
         let word = offset as usize >> 1;
-        // Values of 24 and 20 bits in two words
+        // Values of 24 and 20 bits in two words, the low bits first
         let split = |val: i32, low_bits: u32| {
             if word & 1 == 0 {
-                (val >> low_bits) as u16
-            } else {
                 val as u16 & ((1 << low_bits) - 1)
+            } else {
+                (val >> low_bits) as u16
             }
         };
         match offset & 0xFFE {
             0x000..=0x3FE => self.slots[word >> 4].regs[word & 15],
             0x400..=0x42E => self.read_common(word & 0x1F),
             0x600..=0x67E => self.stack[word & 0x3F] as u16,
-            0x700..=0x77E => self.dsp.coefficients[word & 0x3F],
+            0x700..=0x77E => self.dsp.coefficients[word & 0x3F] & !7,
             0x780..=0x7BE => self.dsp.addresses[word & 0x1F],
             0x800..=0xBFE => self.dsp.program[word & 0x1FF],
             0xC00..=0xDFE => split(self.dsp.temp[word >> 1 & 0x7F], 8),
@@ -642,6 +672,16 @@ impl Scsp {
 
     pub fn write16(&mut self, offset: u32, val: u16) {
         let word = offset as usize >> 1;
+        // The low bits of a value with 24 or 20 bits come first
+        let join = |target: &mut i32, bits: u32, low_bits: u32| {
+            let low_mask = (1 << low_bits) - 1;
+            let joined = if word & 1 == 0 {
+                *target & !low_mask | val as i32 & low_mask
+            } else {
+                *target & low_mask | (val as i32) << low_bits
+            };
+            *target = sign_extend(joined, bits);
+        };
         match offset & 0xFFE {
             0x000..=0x3FE => {
                 self.slots[word >> 4].regs[word & 15] = val;
@@ -658,6 +698,10 @@ impl Scsp {
                 self.dsp.program[word & 0x1FF] = val;
                 self.dsp.update_length();
             }
+            0xC00..=0xDFE => join(&mut self.dsp.temp[word >> 1 & 0x7F], 24, 8),
+            0xE00..=0xE7E => join(&mut self.dsp.memory[word >> 1 & 0x1F], 24, 8),
+            0xE80..=0xEBE => join(&mut self.dsp.mix[word >> 1 & 0xF], 20, 4),
+            0xEC0..=0xEDE => self.dsp.effect[word & 0xF] = val as i16,
             _ => {}
         }
     }
@@ -1017,6 +1061,38 @@ mod tests {
         assert_eq!(right, 0);
     }
 
+    /// Values of 24 bits are in two words, the low bits in the first.
+    #[test]
+    fn dsp_registers_can_be_written() {
+        let mut chip = Scsp::new();
+        chip.write16(0xC04, 0x12); // TEMP 1
+        chip.write16(0xC06, 0x8034);
+        assert_eq!(chip.dsp.temp[1], 0x80_3412u32 as i32 | !0xFF_FFFF);
+        assert_eq!(chip.read16(0xC04), 0x12);
+        assert_eq!(chip.read16(0xC06), 0x8034);
+        chip.write16(0xE08, 0x56); // MEMS 2
+        chip.write16(0xE0A, 0x1234);
+        assert_eq!(chip.dsp.memory[2], 0x12_3456);
+        chip.write16(0xEC6, 0x4321); // EFREG 3
+        assert_eq!(chip.read16(0xEC6), 0x4321);
+    }
+
+    /// A step starts an access to the memory, and the next one ends it.
+    #[test]
+    fn dsp_memory_access_takes_a_step() {
+        let mut chip = Scsp::new();
+        chip.ram[0x100..0x102].copy_from_slice(&0x1234u16.to_be_bytes());
+        chip.write16(0x780, 0x80); // address 0
+                                   // Step 1: read the table without conversion
+        chip.write16(0x80C, 0xA000);
+        chip.write16(0x80E, 0x0100);
+        // Steps 2 and 3: store what has been read in MEMS 0 and 1
+        chip.write16(0x812, 0x0020);
+        chip.write16(0x81A, 0x0021);
+        chip.run_sample([0; 2]);
+        assert_eq!(chip.dsp.memory[..2], [0, 0x12_3400]);
+    }
+
     #[test]
     fn dma_fills_registers() {
         let mut chip = Scsp::new();
@@ -1024,7 +1100,8 @@ mod tests {
         chip.write16(0x412, 0x1000);
         chip.write16(0x414, 0x0700);
         chip.write16(0x416, 0x1004);
-        assert_eq!(chip.read16(0x700), 0x1234);
+        // Coefficients have 13 bits.
+        assert_eq!(chip.read16(0x700), 0x1230);
         assert_eq!(chip.read16(0x702), 0x5678);
         assert_eq!(chip.read16(0x416) & 0x1000, 0);
         assert_ne!(chip.read16(0x420) & interrupt::DMA_END, 0);

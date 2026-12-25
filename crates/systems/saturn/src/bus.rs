@@ -234,8 +234,17 @@ impl Hardware {
 
     fn start_hblank(&mut self) {
         self.vdp2.set_position(self.line, true);
-        if self.line < self.vdp2.visible_lines() {
+        let (visible, lines) = (self.vdp2.visible_lines(), self.vdp2.lines_per_field());
+        if self.line < visible {
             self.vdp2.draw_line(self.line, &self.vdp1);
+            self.vdp1.finish_line();
+        } else if self.line == visible {
+            let cycles = self.line_cycles() * (lines - 1 - visible) as u64;
+            self.vdp1.start_vblank(cycles as u32);
+        } else if self.line == lines - 1 {
+            // The vertical blank interrupt has ended before the last line, and
+            // gives the program some time before the framebuffers change.
+            self.vdp1.start_field();
         }
         self.scu.request(source::HBLANK_IN);
         self.slave_level = self.slave_level.max(SLAVE_HBLANK);
@@ -252,10 +261,11 @@ impl Hardware {
         self.line += 1;
         if self.line >= self.vdp2.lines_per_field() {
             self.line = 0;
+            self.vdp2.start_field();
+        }
+        if self.line == self.vdp2.lines_per_field() - 1 {
             self.in_vblank = false;
             self.slave_level = 0;
-            self.vdp1.start_field();
-            self.vdp2.start_field();
             self.scu.start_picture();
             self.scu.request(source::VBLANK_OUT);
             self.trigger(Trigger::VBlankOut);
@@ -314,7 +324,10 @@ impl Hardware {
         if channel.mode & 0x100 != 0 {
             saved.destination = destination & ADDRESS_MASK;
         }
-        self.scu.finish_dma(index, total / 4 + 16);
+        // The sound chip is slow, and the others take a word at a time.
+        let slow = destination >> 21 == 0x05A0_0000 >> 21 || source >> 21 == 0x05A0_0000 >> 21;
+        self.scu
+            .finish_dma(index, if slow { total * 13 / 2 } else { total / 2 } + 16);
     }
 
     /// Returns the addresses after the data.
@@ -421,6 +434,34 @@ fn dma_count(channel: usize, count: u32) -> u32 {
     }
 }
 
+/// Clock cycles to read outside of the fast memory. The SCU always reads 32 bits
+/// from the chips behind it.
+fn slow_read_time(addr: u32, bytes: u32) -> u32 {
+    let (words, longs) = (bytes.div_ceil(2), bytes.div_ceil(4));
+    match addr >> 20 {
+        0x02 | 0x03 => 7 * words,
+        0x00..=0x1F => 8 * words,
+        0x58 => 16 * longs,
+        0x5A | 0x5B => 48 * longs,
+        0x5C | 0x5D => 28 * longs,
+        // SCU registers, and the VDP2
+        0x5F if addr >> 16 & 15 == 14 => 8,
+        _ => 40 * longs,
+    }
+}
+
+fn slow_write_time(addr: u32, bytes: u32) -> u32 {
+    let (words, second) = (bytes.div_ceil(2), (bytes == 4) as u32);
+    match addr >> 20 {
+        0x02 | 0x03 => 7 * words,
+        0x00..=0x1F => 8 * words,
+        0x5A | 0x5B => 18 + second * 14,
+        0x5C | 0x5D => 10 + second,
+        0x5E | 0x5F => 4 + second,
+        _ => 8 * words,
+    }
+}
+
 /// Sound and video chips, which have a bus with 16 bits
 fn is_b_bus(addr: u32) -> bool {
     (0x05A0_0000..0x05FC_0000).contains(&addr)
@@ -441,15 +482,35 @@ impl Sh2Bus for Hardware {
     }
 
     #[inline]
-    fn wait_states(&self, addr: u32) -> u32 {
-        let uncached = addr >> 29 != 0;
-        match addr >> 24 & 7 {
-            6 | 7 if uncached => 5,
-            6 | 7 => 1,
-            4 | 5 => 8,
-            _ if uncached => 8,
-            _ => 2,
+    fn read_time(&self, addr: u32, bytes: u32) -> u32 {
+        match addr >> 20 {
+            // Synchronous memory reads a line as fast as a word.
+            0x60..=0x7F => 7,
+            _ => slow_read_time(addr, bytes),
         }
+    }
+
+    #[inline]
+    fn write_time(&self, addr: u32, bytes: u32) -> u32 {
+        match addr >> 20 {
+            0x60..=0x7F => 4,
+            _ => slow_write_time(addr, bytes),
+        }
+    }
+
+    fn dma_time(&self, source: u32, destination: u32, bytes: u32) -> u32 {
+        let fast = |addr: u32| addr >> 20 >= 0x60;
+        let read = if fast(source) {
+            6
+        } else {
+            slow_read_time(source, bytes)
+        };
+        let write = match destination >> 20 {
+            0x60..=0x7F => 3,
+            0x5C..=0x5F => 6,
+            _ => slow_write_time(destination, bytes),
+        };
+        read + write
     }
 
     fn undefined_instruction(&mut self, cpu: &mut Sh2, opcode: u16) -> bool {
@@ -534,6 +595,8 @@ impl Sh2Bus for Hardware {
                     self.backup.write((index & 0xFFFF) >> 1, val);
                 }
             }
+            // Only words signal the other CPU
+            0x10..=0x1F => {}
             0x5A | 0x5B => self.sound.bus().write8(sound_address(addr), val),
             0x5C if addr & 0x8_0000 == 0 => {
                 self.vdp1.vram[index & (vdp1::VRAM_SIZE - 1)] = val;
@@ -680,6 +743,15 @@ mod tests {
         hw.write16(0x05F0_0002, 0x7FFF);
         assert_eq!(hw.read16(0x05F0_0002), 0x7FFF);
         assert_eq!(hw.read32(0x25FE_00C8), 4);
+    }
+
+    #[test]
+    fn only_words_signal_the_other_cpu() {
+        let mut hw = Hardware::new(0);
+        hw.write8(0x2100_0000, 0xFF);
+        assert_eq!(hw.captures, [false; 2]);
+        hw.write16(0x2100_0000, 0xFFFF);
+        assert_eq!(hw.captures, [false, true]);
     }
 
     fn fill(hw: &mut Hardware, addr: u32, count: u32) {

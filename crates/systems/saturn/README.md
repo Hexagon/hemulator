@@ -7,11 +7,19 @@ microcontroller for pads and resets (SMPC), and a CD block with its own CPU.
 
 ## Current Status
 
-🚧 In development. All of the chips above are emulated, but **no games have been
-run yet, and no original BIOS has been tried**. Verified with:
+✅ Functional. Homebrew games and demos run with the built-in replacement of the
+BIOS and with the American/European and Japanese BIOS. Few commercial games have
+been tried. Verified with:
 
 - **`cargo test -p emu_saturn`** and the tests of `cpu_sh2` and `apu::scsp` in
   `emu_core`.
+- **Sixteen homebrew programs and demos**, among them 3D games made with SGL and
+  Jo Engine, a sample program of Sega's, and a demo that computes its 3D models
+  on the DSP of the SCSP. Pictures every 100 frames for 2000 frames, and the
+  loudness and tone of the sound, follow Mednafen.
+- **Times**: a test program measures instructions, cache misses, DMA, and reads
+  and writes of each chip with the free-running timer. The results are within
+  about one cycle of Mednafen's, except `MUL.L` (two cycles less here).
 - **`test_roms/saturn/test.iso`**: our own test disc. Its ten tests pass, here
   and in Yabause 0.9.15 (software renderer). The pictures of both are the same
   dot by dot, except for the brightness of Gouraud shading (one or two levels of
@@ -26,9 +34,9 @@ run yet, and no original BIOS has been tried**. Verified with:
 | Part | Where | Notes |
 |------|-------|-------|
 | CPUs, SH7604 | `emu_core::cpu_sh2` | Interpreter with division unit, DMA channels, timers and interrupt controller |
-| Bus | `bus.rs` | Memory map, SCU DMA, wait states, and the timing of all other chips |
+| Bus | `bus.rs` | Memory map, SCU DMA, times of memory and chips, and the timing of all other chips |
 | SCU | `scu.rs`, `scu_dsp.rs` | Interrupts, DMA triggers, timers; DSP |
-| VDP1 | `vdp1.rs` | Draws the whole list when it starts, and reports the end after an estimated time |
+| VDP1 | `vdp1.rs` | Draws the list command by command, each with an estimated time |
 | VDP2 | `vdp2.rs` | Draws a line of the picture at its end |
 | Sound | `sound.rs`, `emu_core::cpu_68000`, `emu_core::apu::scsp` | 32 slots, DSP, timers, CD audio |
 | SMPC | `smpc.rs` | Commands, pads, clock and settings (HLE) |
@@ -90,13 +98,14 @@ Region and television standard come from the disc header.
 
 ## Known Limitations
 
-- The caches are not emulated: reads always see the memory. Wait states are
-  estimates, and CPUs and DMA do not wait for each other.
+- The caches have tags but no data: they decide how long an access takes, but
+  reads always see the memory. CPUs and DMA do not wait for each other, and there
+  are no stalls of the pipeline.
 - VDP2 access cycles (CYCxx) are not checked, so a background that a console
   could not read in time is shown.
-- Fast forward and rewind of the CD do not move, and *Execute FAD Search* finds
-  nothing. No R-W subcode, no MPEG card.
-- The priority table of BIOS service `$280` is ignored.
+- No R-W subcode, no MPEG card.
+- The replacement BIOS does not leave a font in the VDP2 memory, which a few
+  homebrew programs rely on.
 - One fixed 4 MB RAM cartridge (ID `$5C`), no backup cartridge.
 - Only the control pad and the 3D Control Pad.
 - SCSP slots are all computed at once for a sample. MIDI output goes nowhere.
@@ -110,6 +119,8 @@ from it:
 
 - [Yabause](https://github.com/Yabause/yabause) (SCU, SMPC, CD block, VDPs, BIOS
   services)
+- [Mednafen](https://mednafen.github.io/) (reference for pictures, sound and times;
+  SCSP DSP, VDP1 frame changes, CD block)
 - [MAME](https://github.com/mamedev/mame) (`saturn`, `scsp`, `scspdsp`, `sh2`)
 
 Official documentation of the hardware:
