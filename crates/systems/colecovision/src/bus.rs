@@ -122,6 +122,8 @@ pub struct ColecoVisionMemory {
     controllers: [Controller; 2],
     /// Controller mode: true = keypad/right fire, false = joystick/left fire
     keypad_mode: bool,
+    /// Cycles that the sound chip has held the CPU
+    wait_states: u32,
 }
 
 impl ColecoVisionMemory {
@@ -141,6 +143,7 @@ impl ColecoVisionMemory {
             psg,
             controllers: [Controller::default(); 2],
             keypad_mode: false,
+            wait_states: 0,
         }
     }
 
@@ -236,6 +239,12 @@ impl ColecoVisionMemory {
             _ => 0xFF,
         }
     }
+
+    fn write_psg(&mut self, value: u8) {
+        let mut psg = self.psg.borrow_mut();
+        psg.write(value);
+        self.wait_states += psg.clocks_to_ready();
+    }
 }
 
 impl MemoryZ80 for ColecoVisionMemory {
@@ -251,7 +260,9 @@ impl MemoryZ80 for ColecoVisionMemory {
         }
     }
 
-    fn io_read(&mut self, port: u8) -> u8 {
+    fn io_read(&mut self, port: u16) -> u8 {
+        // Only the lower address lines are connected
+        let port = port as u8;
         match port & 0xE0 {
             0xA0 => {
                 if port & 1 == 0 {
@@ -273,7 +284,13 @@ impl MemoryZ80 for ColecoVisionMemory {
         }
     }
 
-    fn io_write(&mut self, port: u8, value: u8) {
+    fn take_wait_states(&mut self) -> u32 {
+        std::mem::take(&mut self.wait_states)
+    }
+
+    fn io_write(&mut self, port: u16, value: u8) {
+        // Only the lower address lines are connected
+        let port = port as u8;
         match port & 0xE0 {
             0x80 => self.keypad_mode = true,
             0xA0 => {
@@ -284,7 +301,7 @@ impl MemoryZ80 for ColecoVisionMemory {
                 }
             }
             0xC0 => self.keypad_mode = false,
-            0xE0 => self.psg.borrow_mut().write(value),
+            0xE0 => self.write_psg(value),
             _ => {
                 log(LogCategory::Bus, LogLevel::Debug, || {
                     format!(

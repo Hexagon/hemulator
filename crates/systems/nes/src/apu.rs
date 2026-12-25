@@ -38,10 +38,11 @@
 //! takes them. See `docs/src/references/nes-apu.md`.
 
 use emu_core::apu::{
-    DmcChannel, Envelope, NoiseChannel, PulseChannel, Sampler, TimingMode, TriangleChannel,
-    LENGTH_TABLE, SAMPLE_HZ,
+    DcBlockFilter, DmcChannel, Envelope, LowPassFilter, NoiseChannel, PulseChannel, Sampler,
+    TimingMode, TriangleChannel, LENGTH_TABLE, SAMPLE_HZ,
 };
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::options::OptionValue;
 use std::cell::Cell;
 
 /// NES-specific sweep unit for pulse channels.
@@ -188,6 +189,9 @@ pub struct APU {
     /// The samples made so far, and the one that is being made
     #[serde(default)]
     sampler: Sampler,
+    /// The filters behind the mixer. The frontend chooses them, not the game.
+    #[serde(skip)]
+    filters: OutputFilters,
     /// CPU cycles of the sample that is being made
     #[serde(default)]
     sample_cycles: u32,
@@ -196,6 +200,79 @@ pub struct APU {
     mix_key: u32,
     #[serde(skip)]
     mix_level: f32,
+}
+
+/// The analog filters of a console between the mixer and the audio output
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutputFilter {
+    /// The mixer as it is, without its DC part
+    #[default]
+    Off,
+    /// High-pass at 90 and 440 Hz, low-pass at 14 kHz
+    Nes,
+    /// High-pass at 37 Hz. The rest depends on the television.
+    Famicom,
+}
+
+impl OptionValue for OutputFilter {
+    fn choices() -> Vec<Self> {
+        vec![Self::Off, Self::Nes, Self::Famicom]
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Off => "Off (full range)",
+            Self::Nes => "NES (less bass)",
+            Self::Famicom => "Famicom",
+        }
+        .into()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct OutputFilters {
+    kind: OutputFilter,
+    high_pass: Vec<DcBlockFilter>,
+    low_pass: Option<LowPassFilter>,
+}
+
+impl OutputFilters {
+    /// `level` is that of the mixer at the moment, so that nothing thumps
+    fn new(kind: OutputFilter, level: f32) -> Self {
+        let step = |hz: f32| 2.0 * std::f32::consts::PI * hz / SAMPLE_HZ as f32;
+        let high_pass: &[f32] = match kind {
+            OutputFilter::Off => &[],
+            OutputFilter::Nes => &[90.0, 440.0],
+            OutputFilter::Famicom => &[37.0],
+        };
+        let mut high_pass: Vec<_> = high_pass
+            .iter()
+            .map(|&hz| DcBlockFilter::new(1.0 / (1.0 + step(hz))))
+            .collect();
+        if let Some(first) = high_pass.first_mut() {
+            first.settle(level);
+        }
+        let low_pass = (kind == OutputFilter::Nes).then(|| {
+            let step = step(14_000.0);
+            LowPassFilter::new(step / (1.0 + step))
+        });
+        Self {
+            kind,
+            high_pass,
+            low_pass,
+        }
+    }
+
+    fn process(&mut self, level: f32) -> f32 {
+        let level = self
+            .high_pass
+            .iter_mut()
+            .fold(level, |level, filter| filter.process(level));
+        match &mut self.low_pass {
+            Some(filter) => filter.process(level),
+            None => level,
+        }
+    }
 }
 
 impl APU {
@@ -223,6 +300,7 @@ impl APU {
             irq_inhibit: true, // Default is inhibited
             irq_pending: Cell::new(false),
             sampler: Sampler::default(),
+            filters: OutputFilters::default(),
             sample_cycles: 0,
             mix_key: 0,
             mix_level: 0.0,
@@ -231,6 +309,21 @@ impl APU {
         let silence = apu.level();
         apu.sampler.settle(silence);
         apu
+    }
+
+    pub fn output_filter(&self) -> OutputFilter {
+        self.filters.kind
+    }
+
+    pub fn set_output_filter(&mut self, filter: OutputFilter) {
+        if filter == self.filters.kind {
+            return;
+        }
+        let level = self.level();
+        self.filters = OutputFilters::new(filter, level);
+        // The high-pass filters leave no DC part
+        let is_off = filter == OutputFilter::Off;
+        self.sampler.settle(if is_off { level } else { 0.0 });
     }
 
     pub(crate) fn timing(&self) -> TimingMode {
@@ -604,8 +697,11 @@ impl APU {
             let cycles = std::mem::take(&mut self.sample_cycles);
             let added = cartridge(cycles) * cycles as f64;
             self.sampler.add_sum(added as f32, 0);
+            let filters = &mut self.filters;
             self.sampler
-                .finish_sample(self.timing.cpu_clock_hz() / SAMPLE_HZ);
+                .finish_filtered_sample(self.timing.cpu_clock_hz() / SAMPLE_HZ, |level| {
+                    filters.process(level)
+                });
         }
     }
 
@@ -1543,5 +1639,36 @@ mod tests {
         assert_eq!(apu.sampler.len(), 734);
         assert_eq!(apu.take_samples(733).len(), 733);
         assert_eq!(apu.sampler.len(), 1);
+    }
+
+    #[test]
+    fn the_filters_of_a_console_can_be_heard() {
+        // Loudness of the triangle at 55.9 kHz / (period + 1), in tenths of
+        // that without a filter
+        let loudness = |filter, period: u16| {
+            let mut apu = APU::new();
+            apu.set_output_filter(filter);
+            for (register, value) in [
+                (0x4015, 0x04),
+                (0x4008, 0xFF),
+                (0x400A, period as u8),
+                (0x400B, (period >> 8) as u8),
+            ] {
+                apu.write_register(register, value);
+            }
+            let samples = apu.generate_samples(8000, |_| 0.0);
+            let heard = samples[4000..].iter();
+            heard.map(|&s| (s as f64).powi(2)).sum::<f64>().sqrt()
+        };
+        let relative = |filter, period| {
+            (loudness(filter, period) / loudness(OutputFilter::Off, period) * 10.0).round() as i32
+        };
+        // 40 Hz, 440 Hz and 3.5 kHz
+        let [low, middle, high] = [1397, 126, 15];
+        assert_eq!(relative(OutputFilter::Famicom, low), 7);
+        assert_eq!(relative(OutputFilter::Famicom, high), 10);
+        assert_eq!(relative(OutputFilter::Nes, low), 1);
+        assert_eq!(relative(OutputFilter::Nes, middle), 7);
+        assert!(relative(OutputFilter::Nes, high) >= 9);
     }
 }

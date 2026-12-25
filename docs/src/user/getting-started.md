@@ -85,5 +85,12 @@ Create ready-to-use floppy or hard disk images (in the GUI: View → Mount Point
 
 ### Other Options
 
-- `--no-gui`: Run in a plain window without menus and filters
+- `--no-gui`: Show only the picture, without menus and panels. The [keyboard shortcuts](controls.md) work as usual, and messages go to the terminal. The program ends with an error if the game cannot be opened
+- `--fullscreen` or `-f`: Start in fullscreen. With `--no-gui` the menus do not come when the mouse is at the top of the screen
+
+```bash
+# Start a game in fullscreen with nothing but the picture
+./hemu --no-gui --fullscreen game.nes
+```
+
 - `--help`: Show all options. A mistake in an option stops the program with a message

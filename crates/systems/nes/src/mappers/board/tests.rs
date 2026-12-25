@@ -489,6 +489,35 @@ fn mmc2_and_mmc4_choose_patterns_by_the_tiles_that_are_read() {
 }
 
 #[test]
+fn mmc2_and_mmc4_change_banks_after_the_tile_that_chooses() {
+    for mapper in [9, 10] {
+        // Every byte is the number of its 4 KB bank
+        let mut cart = cart(mapper, 0, 128, 128);
+        cart.chr_rom = (0..0x20000).map(|i| (i / 0x1000) as u8).collect();
+        let mut machine = Machine::with(cart);
+        machine.write(&[(0xB000, 1), (0xC000, 2), (0xD000, 3), (0xE000, 4)]);
+        let mut bank_of = |address| machine.board.chr_read(address);
+        for (address, bank) in [
+            (0x0000, 2),
+            (0x0FD8, 2),
+            (0x0000, 1),
+            (0x0FE8, 1),
+            (0x0000, 2),
+            (0x1FD8, 4),
+            (0x1000, 3),
+        ] {
+            assert_eq!(
+                bank_of(address),
+                Some(bank),
+                "mapper {mapper}, {address:04X}"
+            );
+        }
+    }
+    let mut other = Machine::new(1, 0, 128, 128);
+    assert_eq!(other.board.chr_read(0x0FD8), None);
+}
+
+#[test]
 fn mmc5_has_four_sizes_of_program_and_pattern_banks() {
     let mut machine = Machine::new(5, 0, 256, 256);
     assert_eq!(machine.prg()[3], 31, "starts with the last bank");

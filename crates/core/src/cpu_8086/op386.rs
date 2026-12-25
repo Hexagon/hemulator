@@ -36,12 +36,12 @@ impl<M: Memory8086> Cpu8086<M> {
     /// Push a dword on the stack
     pub(crate) fn push_u32(&mut self, v: u32) {
         self.sp = self.merge_sp(self.sp.wrapping_sub(4));
-        self.write_u32(self.ss, self.sp_off(), v);
+        self.write_u32(SEG_SS, self.sp_off(), v);
     }
 
     /// Pop a dword from the stack
     pub(crate) fn pop_u32(&mut self) -> u32 {
-        let v = self.read_u32(self.ss, self.sp_off());
+        let v = self.read_u32(SEG_SS, self.sp_off());
         self.sp = self.merge_sp(self.sp.wrapping_add(4));
         v
     }
@@ -66,10 +66,10 @@ impl<M: Memory8086> Cpu8086<M> {
         for _ in 1..level {
             bp = (bp & !ptr_mask) | (bp.wrapping_sub(width) & ptr_mask);
             if op32 {
-                let v = self.read_u32(self.ss, bp & ptr_mask);
+                let v = self.read_u32(SEG_SS, bp & ptr_mask);
                 self.push_u32(v);
             } else {
-                let v = self.read_u16(self.ss, bp & ptr_mask);
+                let v = self.read_u16(SEG_SS, bp & ptr_mask);
                 self.push(v);
             }
         }
@@ -92,7 +92,7 @@ impl<M: Memory8086> Cpu8086<M> {
     /// Effective address of a memory ModR/M operand honouring the address
     /// size. The offset is returned as 32 bits; memory accesses still wrap
     /// at 64K (no 32-bit segment limits yet).
-    fn ea(&mut self, modbits: u8, rm: u8) -> (u16, u32) {
+    fn ea(&mut self, modbits: u8, rm: u8) -> (usize, u32) {
         if self.addr32() {
             let (seg, off, _) = self.calc_effective_address_32(modbits, rm);
             (seg, off)
@@ -127,7 +127,7 @@ impl<M: Memory8086> Cpu8086<M> {
         }
     }
 
-    fn mem_read(&mut self, seg: u16, off: u32, op32: bool) -> u32 {
+    fn mem_read(&mut self, seg: usize, off: u32, op32: bool) -> u32 {
         if op32 {
             self.read_u32(seg, off)
         } else {
@@ -135,7 +135,7 @@ impl<M: Memory8086> Cpu8086<M> {
         }
     }
 
-    fn mem_write(&mut self, seg: u16, off: u32, v: u32, op32: bool) {
+    fn mem_write(&mut self, seg: usize, off: u32, v: u32, op32: bool) {
         if op32 {
             self.write_u32(seg, off, v);
         } else {
@@ -287,7 +287,11 @@ impl<M: Memory8086> Cpu8086<M> {
             // POP r/m32
             0x8F if op32 => {
                 let modrm = self.fetch_u8();
-                let (modbits, _, rm) = Self::decode_modrm(modrm);
+                let (modbits, reg, rm) = Self::decode_modrm(modrm);
+                if reg != 0 {
+                    self.raise_ud();
+                    return Some(2);
+                }
                 let v = self.pop_u32();
                 self.write_rm32(modbits, rm, v);
                 5
@@ -321,7 +325,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 } else {
                     self.fetch_u16() as u32
                 };
-                let seg = self.get_segment_with_override(self.ds);
+                let seg = self.get_segment_with_override(SEG_DS);
                 match opcode {
                     0xA0 => {
                         let v = self.read(seg, off);
@@ -550,7 +554,7 @@ impl<M: Memory8086> Cpu8086<M> {
     /// Two-byte opcodes implemented here (both operand sizes). The 0F byte
     /// has been fetched; the second byte is only consumed when handled.
     fn exec_386_0f(&mut self) -> Option<u32> {
-        let op2 = self.read(self.cs, self.ip);
+        let op2 = self.read(SEG_CS, self.ip);
         let op32 = self.op32();
         let handled = matches!(
             op2,
@@ -603,7 +607,6 @@ impl<M: Memory8086> Cpu8086<M> {
                     };
                     self.debug_regs[idx] = v;
                 }
-                // TODO: debug registers are stored but breakpoints (#DB) are not raised
                 22
             }
             // MOV r32, TRx / MOV TRx, r32 (386 test registers TR6/TR7)
@@ -639,7 +642,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 2
             }
             0xA1 | 0xA9 => {
-                let v = self.read_u16(self.ss, self.sp_off());
+                let v = self.read_u16(SEG_SS, self.sp_off());
                 let idx = if op2 == 0xA1 { SEG_FS } else { SEG_GS };
                 if self.load_segment(idx, v) {
                     self.sp = self.merge_sp(self.sp.wrapping_add(4));
@@ -790,7 +793,7 @@ impl<M: Memory8086> Cpu8086<M> {
         if !self.model.supports_80486_instructions() {
             return None;
         }
-        let op2 = self.read(self.cs, self.ip);
+        let op2 = self.read(SEG_CS, self.ip);
         if !matches!(op2, 0xB0 | 0xB1 | 0xC0 | 0xC1 | 0xC7..=0xCF)
             || op2 == 0xC7 && !self.model.supports_pentium_instructions()
         {
@@ -939,7 +942,7 @@ impl<M: Memory8086> Cpu8086<M> {
         self.bit_op_mem(seg, off, n, action);
     }
 
-    fn bit_op_mem(&mut self, seg: u16, off: u32, n: u32, action: u8) {
+    fn bit_op_mem(&mut self, seg: usize, off: u32, n: u32, action: u8) {
         let op32 = self.op32();
         let v = self.mem_read(seg, off, op32);
         let (r, old) = Self::apply_bit(v, n, action);

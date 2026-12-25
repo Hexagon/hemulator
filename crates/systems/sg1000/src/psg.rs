@@ -27,6 +27,12 @@ impl Sg1000Psg {
         self.0.write(data);
     }
 
+    /// CPU cycles that the CPU has to wait after a write: the READY output of the
+    /// chip is connected to its WAIT input.
+    pub fn clocks_to_ready(&self) -> u32 {
+        self.0.clocks_to_ready()
+    }
+
     /// Advance the chip by a number of CPU cycles.
     pub fn run(&mut self, cycles: u32) {
         self.0.run(cycles);

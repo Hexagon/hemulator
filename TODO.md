@@ -85,7 +85,6 @@
 Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; harness: `cargo test -p emu_nes --release testrom_harness -- --ignored` with `NES_TESTROMS=<rom>`).
 
 ### Medium
-- [ ] **Unused APUs in the core** (#953): `Rp2a03Apu` and `Rp2a07Apu` are not used by any system and lack the sweep units. Move the APU of the NES there or remove them. — `crates/core/src/apu/`
 - [ ] **OAMDATA ($2004) reads during sprite evaluation**: $FF on dots 1–64 is implemented; dots 65–256 should return the OAM byte being evaluated and dots 257–340 $FF. — `crates/systems/nes/src/ppu.rs`
 - [ ] **DMA/DMC bus conflicts**: DMC DMA is clocked after each instruction and always takes 4 cycles, so the halted CPU's repeated $2007/$4016 reads (dmc_dma_during_read4) and the shorter DMC DMA during OAM DMA (sprdma_and_dmc_dma) are not emulated. Needs DMC clocking in the bus access path. — `crates/systems/nes/src/lib.rs`, `crates/systems/nes/src/bus.rs`
 - [ ] **Odd-frame dot skip timing** relative to enabling BG (ppu_vbl_nmi 10-even_odd_timing, test 3: a PPUMASK write a few dots after the skip point should still cause the skip). — `crates/systems/nes/src/ppu.rs`
@@ -153,7 +152,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ### Low
 - [ ] **Graphic board pen in the GUI**: `Sg1000System::set_pen` takes the pen position, but the frontend does not send the mouse position. `TabManager::emulator_pointer` has it. — `crates/frontend/gui/src/main.rs`
 - [ ] **SF-7000 disk station**: 64 KB RAM, a 765 floppy controller, a second 8255 in strobed mode and an 8251 UART. — `crates/systems/sg1000/src/bus.rs`
-- [ ] **8255 modes 1 and 2**: only plain input and output (mode 0) is implemented. — `crates/core/src/ppi_8255.rs`
 - [ ] **Multi-game cartridges**: cartridges with their own bank registers (such as the Survivors multicart) are not recognized. — `crates/systems/sg1000/src/cartridge.rs`
 
 ## MSX / MSX2
@@ -221,9 +219,10 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [x] **PIT reload value 0**: ~~A reload of 0 should mean 65536, but in mode 3 the counter reloads to 0 and fires an interrupt on every PIT tick.~~ Modes 2 and 3 now wrap through 0xFFFF; IRQ 0 runs at 18.2 Hz. — `crates/systems/pc/src/pit.rs`
 - [x] **Timer IRQ bypasses IVT**: ~~The hardware timer calls the emulated tick handler and far-calls INT 1Ch directly instead of vectoring through the INT 08h entry in the IVT (no FLAGS pushed, DOS/TSR hooks on INT 08h never run).~~ IRQs go through the 8259 PIC and the IVT/IDT; BIOS handlers are hookable ROM code. — `crates/systems/pc/src/cpu.rs`
 - [x] **Hardware task switching**: ~~JMP/CALL to a TSS or task gate, task gates in the IDT and IRET with NT set raised #GP.~~ 286 and 386 TSS switches, task gates and nested-task IRET work. — `crates/core/src/cpu_8086/task.rs`
-- [ ] **Segment limit checks**: Memory operands are not checked against segment limits/rights in protected or real mode (descriptor loads, gates and control transfers are). A word access at offset FFFFh in real mode should raise #GP/#SS (13/12); this is most of the remaining SingleStepTests 80386 real-mode failures. — `crates/core/src/cpu_8086/pmode.rs`
-- [ ] **LOCK prefix #UD**: LOCK on instructions that cannot be locked (or with a register destination) should raise #UD. — `crates/core/src/cpu_8086.rs`
-- [ ] **386 SIB quirk and undefined flags**: With SIB index 100b the 386 still scales the base; undefined flags after shifts, BTx, BSF/BSR, MUL/DIV and #DE differ from the real chip. Visible with `SST386_STRICT=1`. — `crates/core/src/cpu_8086/op386.rs`
+- [x] **Segment limit checks**: ~~Memory operands were not checked against segment limits and rights.~~ From the 80286 on, operands, stack, code and jumps are checked, in `step` and `run`. — `crates/core/src/cpu_8086/segmentation.rs`
+- [x] **LOCK prefix #UD**: ~~LOCK on instructions that cannot be locked did not raise #UD.~~ From the 386 on it does. — `crates/core/src/cpu_8086.rs`
+- [ ] **386 undefined flags**: Undefined flags after shifts, BTx, BSF/BSR, MUL/DIV and #DE differ from the real chip. Visible with `SST386_STRICT=1`. — `crates/core/src/cpu_8086/op386.rs`
+- [ ] **8086 FE /2 to /7**: These undocumented forms do 8-bit variants of CALL, JMP and PUSH on the 8086. The core ignores them. — `crates/core/src/cpu_8086.rs`
 - [x] **Windows 95 first boot**: ~~Looped on INT 5 (BOUND ignored segment overrides) and jumped to 0000:0000 on INT 68h (unused vectors were zero).~~ Fixed: BOUND decoding, all unused vectors point at the BIOS IRET. — `crates/systems/pc/src/cpu.rs`
 - [ ] **IDE: DMA and more drives**: There is one hard disk and one CD-ROM drive, and data moves with PIO only. Packet commands for changers and multisession discs are missing. — `crates/core/src/ata/`, `crates/systems/pc/src/bus.rs`
 - [x] **PIT counter latch**: ~~A latched count was only released in latch access mode, so later latches/read-backs returned a stale value (hung Windows 95 hardware detection).~~ Replaced by the complete `emu_core::pit_8254`. — `crates/core/src/pit_8254.rs`
@@ -231,7 +230,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [x] **Floppy disk controller and DMA**: ~~No FDC or 8237 DMA.~~ `emu_core::fdc_82077` (3F0h-3F7h, IRQ 6) and two `emu_core::dma_8237` controllers with page registers; Linux's floppy driver loads Small Linux's root disk. — `crates/systems/pc/src/bus.rs`
 - [ ] **x86 core: faster still**: `Cpu8086::run` hands x87, MMX, CMPXCHG/XADD, IRET, POPF and privilege changes to `step`, one at a time (3D programs in Windows 95 spend most of the time on that), and joins only 32-bit CMP/TEST with the jump after it. A recompiler (Cranelift, as for the VR4300) or hardware virtualization would be the next step if games need more than a Pentium 166. — `crates/core/src/cpu_8086/fast/`
 - [ ] **Coprocessor for the 8086 to 486SX**: The x87 FPU (`emu_core::x87`) is on with the 486DX and Pentium models. `Cpu8086::set_fpu_fitted` can add it to the others, but the machine settings do not offer it, and it always behaves as a 387 (the 8087 and 287 have projective infinity and other small differences). — `crates/systems/pc/src/lib.rs`, `crates/core/src/x87/`
-- [ ] **FDC: deleted data marks, scan commands, data rates**: READ/WRITE DELETED behave like the normal commands, SCAN EQUAL/LOW/HIGH return invalid, and the data rate is not checked against the medium. — `crates/core/src/fdc_82077.rs`
 - [x] **Virtual-8086 mode**: ~~IRETD to VM=1 and V86 interrupt handling are not implemented.~~ IRETD/task switch into V86, IOPL-sensitive instructions, the ring 0 frame with the V86 segments and BIOS services called from V86 work. EMM386 4.49 runs DOS 6.22 in V86 (EMS, UMBs, DOS=HIGH). — `crates/core/src/cpu_8086/pmode.rs`
 - [x] **Video BIOS port I/O from V86 mode**: ~~INT 10h programmed the VGA directly, so Windows 3.1's VDDVGA never saw mode sets it ran in a VM ("Video initialization failed" from `WIN /3`).~~ Port and font/clear accesses are recorded and, when the I/O bitmap traps them, replayed by the ROM runner as CPU instructions. Windows 3.1 runs in 386 enhanced mode. — `crates/systems/pc/src/bios_io.rs`
 - [ ] **Video BIOS graphics-mode output from V86 mode**: Pixel writes (INT 10h AH=0Ch) and text drawn in graphics modes still write the planes directly instead of through the CPU, invisible to a V86 monitor that virtualizes video memory (windowed DOS graphics under Windows). — `crates/systems/pc/src/vga_int10.rs`
@@ -242,13 +240,11 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Windows 3.1 tutorial reports "Invalid TrueType Font Detected"**: The Windows tutorial started from Setup fails with this error in standard mode; likely a CPU instruction or flag result the TrueType rasterizer depends on. — `crates/core/src/cpu_8086.rs`
 - [x] **Shift stays down in DOS (FreeDOS key_press/key_release)**: ~~After Shift+key, later keys stayed shifted.~~ The BIOS ignored 0xAA (Left Shift break) as a keyboard self-test reply; fixed in the new INT 09h handler. After exiting Windows 3.1 it is likely the same cause but not re-verified. — `crates/systems/pc/src/bios_keyboard.rs`
 - [ ] **BIOS Pause and SysReq keys**: Pause is recognised but does not hold the CPU in INT 09h until the next key, and SysReq does not call INT 15h AH=85h. — `crates/systems/pc/src/bios_keyboard.rs`
-- [ ] **Keyboard scan code set 2/3 without 8042 translation**: The host keyboard always delivers set 1; a guest that turns translation off (some Linux setups) gets set 1 codes anyway. — `crates/core/src/kbc_8042.rs`
-- [ ] **Debug register breakpoints**: DR0-DR7 are stored but never raise #DB. — `crates/core/src/cpu_8086/op386.rs`
+- [ ] **Debug registers, the rest**: DR0-DR7 stop on instructions, data and task switches, but not on I/O ports (CR4.DE, Pentium), and the general detect flag (DR7.GD) has no effect. — `crates/core/src/cpu_8086/debug.rs`
 - [x] **386 I/O permission bitmap**: ~~I/O in protected mode with CPL > IOPL always faults instead of consulting the TSS bitmap.~~ IN/OUT/INS/OUTS above IOPL and in V86 check the bitmap of a 386 TSS. — `crates/core/src/cpu_8086/pmode.rs`
 - [x] **INT 15h AH=87h used the wrong descriptor offsets**: ~~Source/target bases were read from 1Ah/22h instead of 12h/1Ah and the copy honoured a closed A20 gate.~~ Follows the RBIL layout (with base bits 31-24) and copies with A20 open; EMM386 depends on it. — `crates/systems/pc/src/cpu.rs`
 - [ ] **80286 LOADALL**: Not implemented (used by some HIMEM.SYS versions on 286). — `crates/core/src/cpu_8086.rs`
 - [x] **Planar VGA**: ~~VRAM is flat; map mask, write modes, latches, bit mask and read modes are not applied to CPU accesses (mode 12h/Windows).~~ `emu_core::vga` models the planes and registers; the PC VGA adapter uses it with BIOS modes 00h-13h. — `crates/core/src/vga/mod.rs`
-- [ ] **VGA underline**: CRTC register 14h is stored but not used when rendering (monochrome underline). — `crates/core/src/vga/mod.rs`
 - [ ] **INT 10h from V86 mode with an EGA**: The register writes are not replayed as port accesses for the monitor, as they are for the VGA; it needs ROM tables of the EGA modes. — `crates/systems/pc/src/cpu.rs`
 - [ ] **SVGA BIOS**: VESA functions 4F04h (save state), 4F0Ah (protected mode interface) and 4F15h (DDC) are not supported. — `crates/systems/pc/src/vbe.rs`
 - [ ] **Sound Blaster 16 ADPCM and recording**: Compressed samples play as silence, and recording returns silence. — `crates/core/src/sound_blaster.rs`
@@ -258,10 +254,8 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **CGA light pen**: Ports 3DBh and 3DCh and the position registers do nothing. — `crates/core/src/cga.rs`
 - [x] **Serial ports**: ~~No 8250/16550 UART on COM1/COM2, so no serial mouse.~~ COM1/COM2 are 16550A UARTs (`emu_core::uart_8250`) on IRQ 4/3 with a Microsoft serial mouse (`emu_core::serial_mouse`) on COM1; INT 14h drives the UART. — `crates/systems/pc/src/serial.rs`
 - [x] **Host mouse not connected in the GUI**: ~~The GUI did not capture the host mouse.~~ Clicking the PC display captures the mouse (SDL relative mode); Ctrl+F10 or focus loss releases it. — `crates/frontend/gui/src/main.rs`
-- [ ] **Mouse capture in `--no-gui` mode**: The plain SDL2 window does not capture the mouse for the PC and the C64. — `crates/frontend/gui/src/window_backend/sdl2_backend.rs`
 - [ ] **INT 14h without ROM stub cannot wait**: When INT 14h is intercepted inline (no BIOS POST), transmit/receive time out at once instead of polling for the BDA timeout. — `crates/systems/pc/src/cpu.rs`
 - [ ] **UART parity/framing errors**: The emulated wire never corrupts data, so LSR parity/framing error bits are never set. — `crates/core/src/uart_8250.rs`
-- [ ] **8042 translation off**: Host keys are always delivered as scan code set 1; with translation disabled the CPU should see set 2. — `crates/core/src/kbc_8042.rs`
 
 ## Frontend input
 
@@ -275,7 +269,7 @@ Goal: publish parts that are useful to other projects. On hold: do not split any
 
 ### Low
 - [ ] **1. PC support chips as one crate**: 8259 PIC, 8254 PIT, 8237 DMA, 82077 FDC, 8042 keyboard controller, 8250 UART, MC146818 RTC and 8255 PPI. They do not depend on the rest of `emu_core`. Before publishing: review the public API, put `serde` behind a feature. — `crates/core/src/`
-- [ ] **2. x86 CPU**: first fix the failing 80386 SingleStepTests (a sample of every 8th real-mode file on 2026-12-23: 18,736 of 221,800 failed), then remove the dependency on `emu_core::logging`. — `crates/core/src/cpu_8086.rs`, `crates/core/src/cpu_8086/`
+- [ ] **2. x86 CPU**: remove the dependency on `emu_core::logging`. — `crates/core/src/cpu_8086.rs`, `crates/core/src/cpu_8086/`
 - [ ] **3. VR4300 CPU (maybe)**: small audience; keep the Cranelift recompiler optional. — `crates/core/src/cpu_vr4300/`
 
 Not planned for publishing, since crates.io already has several alternatives: Z80, 6502, 65C816, SPC700, SN76489, CD image reading.

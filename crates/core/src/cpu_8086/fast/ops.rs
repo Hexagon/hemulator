@@ -45,6 +45,17 @@ const fn width_mask(w: u32) -> u32 {
     }
 }
 
+/// The count that decides CF after SHL and SHR: two or three times the size of
+/// a byte gives the same CF as once
+#[inline(always)]
+fn carry_count<const W: u32>(count: u32) -> u32 {
+    if W == 1 && count > 8 && count.is_multiple_of(8) {
+        8
+    } else {
+        count
+    }
+}
+
 /// Evaluate to `Some(v)`, or leave the instruction to `step`
 macro_rules! get {
     ($e:expr) => {
@@ -103,8 +114,8 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     #[inline(always)]
-    pub(super) fn address(&self, op: &Op) -> u32 {
-        self.fast.seg[op.seg as usize & 7].wrapping_add(self.offset(op))
+    pub(super) fn address(&self, op: &Op) -> Place {
+        Place::new(op.seg as usize, self.offset(op))
     }
 
     // ------------------------------------------------------------------
@@ -222,7 +233,7 @@ impl<M: Memory8086> Cpu8086<M> {
     /// Let `step` execute the instruction here
     pub(super) fn slow(&mut self, op: &Op) -> Flow {
         let start = self.ip;
-        self.ip = start.wrapping_add(op.at as u32) & self.ip_mask_fast();
+        self.ip = start.wrapping_add(op.at as u32);
         self.fast_leave();
         let interrupts = self.flags & FLAG_IF;
         // `run` counts these cycles
@@ -238,7 +249,7 @@ impl<M: Memory8086> Cpu8086<M> {
             || self.flags & FLAG_IF & !interrupts != 0
         {
             // `ip` is the next instruction already
-            self.ip = self.ip.wrapping_sub(op.next as u32) & self.ip_mask_fast();
+            self.ip = self.ip.wrapping_sub(op.next as u32);
             return STOP;
         }
         self.fast.code_changed |= self.memory.code_watch().is_some_and(|w| w.has_changes());
@@ -249,8 +260,8 @@ impl<M: Memory8086> Cpu8086<M> {
     /// the instruction pointer
     pub(super) fn slow_inline(&mut self, op: &Op) -> Flow {
         let start = self.ip;
-        self.ip = start.wrapping_add(op.at as u32) & self.ip_mask_fast();
-        let expected = start.wrapping_add(op.next as u32) & self.ip_mask_fast();
+        self.ip = start.wrapping_add(op.at as u32);
+        let expected = start.wrapping_add(op.next as u32);
         self.fast_leave();
         let (cycles, tsc, cs) = (self.cycles, self.tsc, self.cs);
         let handler = (self.protected_mode.msw, self.flags & !0xFFF);
@@ -348,7 +359,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
     pub(super) fn xlat(&mut self, op: &Op) -> Flow {
         let at = self.fast.r[3].wrapping_add(self.fast.r[AX] & 0xFF) & op.mask;
-        let v = get!(self.load::<1>(self.fast.seg[op.seg as usize & 7].wrapping_add(at)));
+        let v = get!(self.load::<1>(Place::new(op.seg as usize, at)));
         self.set_reg::<1>(0, v);
         NEXT
     }
@@ -493,7 +504,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 r
             }
             5 => {
-                let cf = v >> (count - 1) & 1;
+                let cf = v >> (carry_count::<W>(count) - 1) & 1;
                 let r = v >> count;
                 self.set_cf_of(cf, (r >> top ^ r >> (top - 1)) & 1);
                 self.set_result::<W>(r);
@@ -508,7 +519,7 @@ impl<M: Memory8086> Cpu8086<M> {
             }
             _ => {
                 let wide = (v as u64) << count;
-                let cf = (wide >> bits) as u32 & 1;
+                let cf = ((v as u64) << carry_count::<W>(count) >> bits) as u32 & 1;
                 let r = wide as u32 & mask;
                 self.set_cf_of(cf, cf ^ r >> top & 1);
                 self.set_result::<W>(r);
@@ -735,7 +746,7 @@ impl<M: Memory8086> Cpu8086<M> {
         let n = sign_extend::<W>(self.reg::<W>(op.reg)) as i32;
         let step = if W == 2 { (n >> 4) * 2 } else { (n >> 5) * 4 };
         let offset = self.offset(op).wrapping_add(step as u32) & op.mask;
-        let at = self.fast.seg[op.seg as usize & 7].wrapping_add(offset);
+        let at = Place::new(op.seg as usize, offset);
         let bit = n as u32 & (W * 8 - 1);
         if OP == 0 {
             let v = get!(self.load::<W>(at));
@@ -863,8 +874,11 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     #[inline(always)]
-    pub(super) fn stack_top(&self, n: u32) -> u32 {
-        self.fast.seg[SEG_SS].wrapping_add(self.fast.r[SP].wrapping_add(n) & self.fast.stack_mask)
+    pub(super) fn stack_top(&self, n: u32) -> Place {
+        Place::new(
+            SEG_SS,
+            self.fast.r[SP].wrapping_add(n) & self.fast.stack_mask,
+        )
     }
 
     #[inline(always)]
@@ -910,12 +924,8 @@ impl<M: Memory8086> Cpu8086<M> {
     /// PUSHA
     pub(super) fn push_all<const W: u32>(&mut self, _: &Op) -> Flow {
         // Both ends first, so that nothing is written if one is missing
-        if self
-            .probe(self.stack_top(0u32.wrapping_sub(W)), true)
-            .is_none()
-            || self
-                .probe(self.stack_top(0u32.wrapping_sub(8 * W)), true)
-                .is_none()
+        if !self.may_write::<W>(self.stack_top(0u32.wrapping_sub(W)))
+            || !self.may_write::<W>(self.stack_top(0u32.wrapping_sub(8 * W)))
         {
             return BAIL;
         }
@@ -958,7 +968,7 @@ impl<M: Memory8086> Cpu8086<M> {
     pub(super) fn leave<const W: u32>(&mut self, _: &Op) -> Flow {
         let m = self.fast.stack_mask;
         let bp = self.fast.r[BP];
-        let v = get!(self.load::<W>(self.fast.seg[SEG_SS].wrapping_add(bp & m)));
+        let v = get!(self.load::<W>(Place::new(SEG_SS, bp & m)));
         self.fast.r[SP] = self.fast.r[SP] & !m | bp.wrapping_add(W) & m;
         self.set_reg::<W>(5, v);
         NEXT
@@ -968,6 +978,19 @@ impl<M: Memory8086> Cpu8086<M> {
     // Control transfer: `imm` is relative to the start of the block, and
     // `reg` is 2 when the target is in another page
     // ------------------------------------------------------------------
+
+    /// Whether a jump to `to` stays inside the segment. If not, `step` raises
+    /// the fault.
+    #[inline(always)]
+    fn may_jump(&self, to: u32) -> bool {
+        (to as u64) < self.fast.code_end
+    }
+
+    /// The same for the target of [`Self::jump_relative`]
+    #[inline(always)]
+    fn may_jump_relative(&self, to: u32, mask: u32) -> bool {
+        self.may_jump(self.ip.wrapping_add(to) & mask)
+    }
 
     #[inline(always)]
     fn jump_relative(&mut self, to: u32, mask: u32, link: usize) -> Flow {
@@ -983,6 +1006,9 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     pub(super) fn jmp(&mut self, op: &Op) -> Flow {
+        if !self.may_jump_relative(op.imm, op.mask) {
+            return BAIL;
+        }
         self.jump_relative(op.imm, op.mask, op.reg as usize)
     }
 
@@ -994,9 +1020,12 @@ impl<M: Memory8086> Cpu8086<M> {
     #[inline(always)]
     fn branch(&mut self, op: &Op, taken: bool) -> Flow {
         if taken {
+            if !self.may_jump_relative(op.imm, op.mask) {
+                return BAIL;
+            }
             self.jump_relative(op.imm, op.mask, op.reg as usize)
         } else {
-            self.jump_relative(op.next as u32, self.ip_mask_fast(), op.scale as usize)
+            self.jump_relative(op.next as u32, u32::MAX, op.scale as usize)
         }
     }
 
@@ -1016,6 +1045,9 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// LOOPNE (0), LOOPE (1), LOOP (2), JCXZ (3) with a count of W bytes
     pub(super) fn loop_cx<const OP: u32, const W: u32>(&mut self, op: &Op) -> Flow {
+        if !self.may_jump_relative(op.imm, op.mask) {
+            return BAIL;
+        }
         let mut count = self.reg::<W>(1);
         if OP == 3 {
             return self.branch(op, count == 0);
@@ -1033,7 +1065,10 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     pub(super) fn call<const W: u32>(&mut self, op: &Op) -> Flow {
-        let back = self.ip.wrapping_add(op.next as u32) & self.ip_mask_fast();
+        if !self.may_jump_relative(op.imm, op.mask) {
+            return BAIL;
+        }
+        let back = self.ip.wrapping_add(op.next as u32);
         put!(self.push_value::<W>(back));
         self.jump_relative(op.imm, op.mask, op.reg as usize)
     }
@@ -1046,30 +1081,46 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     pub(super) fn jmp_reg<const W: u32>(&mut self, op: &Op) -> Flow {
-        self.jump_to(self.reg::<W>(op.rm))
+        let to = self.reg::<W>(op.rm);
+        if !self.may_jump(to) {
+            return BAIL;
+        }
+        self.jump_to(to)
     }
 
     pub(super) fn jmp_mem<const W: u32>(&mut self, op: &Op) -> Flow {
         let to = get!(self.load::<W>(self.address(op)));
+        if !self.may_jump(to) {
+            return BAIL;
+        }
         self.jump_to(to)
     }
 
     pub(super) fn call_reg<const W: u32>(&mut self, op: &Op) -> Flow {
         let to = self.reg::<W>(op.rm);
-        let back = self.ip.wrapping_add(op.next as u32) & self.ip_mask_fast();
+        if !self.may_jump(to) {
+            return BAIL;
+        }
+        let back = self.ip.wrapping_add(op.next as u32);
         put!(self.push_value::<W>(back));
         self.jump_to(to)
     }
 
     pub(super) fn call_mem<const W: u32>(&mut self, op: &Op) -> Flow {
         let to = get!(self.load::<W>(self.address(op)));
-        let back = self.ip.wrapping_add(op.next as u32) & self.ip_mask_fast();
+        if !self.may_jump(to) {
+            return BAIL;
+        }
+        let back = self.ip.wrapping_add(op.next as u32);
         put!(self.push_value::<W>(back));
         self.jump_to(to)
     }
 
     pub(super) fn ret<const W: u32>(&mut self, op: &Op) -> Flow {
         let to = get!(self.load::<W>(self.stack_top(0)));
+        if !self.may_jump(to) {
+            return BAIL;
+        }
         self.fast.r[SP] = self.moved_sp(W + op.imm);
         self.jump_to(to)
     }
@@ -1108,13 +1159,13 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     #[inline(always)]
-    fn source<const A32: bool>(&self, op: &Op) -> u32 {
-        self.fast.seg[op.seg as usize & 7].wrapping_add(self.index::<A32>(SI))
+    fn source<const A32: bool>(&self, op: &Op) -> Place {
+        Place::new(op.seg as usize, self.index::<A32>(SI))
     }
 
     #[inline(always)]
-    fn target<const A32: bool>(&self) -> u32 {
-        self.fast.seg[SEG_ES].wrapping_add(self.index::<A32>(DI))
+    fn target<const A32: bool>(&self) -> Place {
+        Place::new(SEG_ES, self.index::<A32>(DI))
     }
 
     #[inline(always)]
@@ -1232,7 +1283,16 @@ impl<M: Memory8086> Cpu8086<M> {
         rounds: u32,
     ) -> u32 {
         let (from, to) = (self.source::<A32>(op), self.target::<A32>());
-        let mut room = 0x1000 - (to & 0xFFF);
+        let left = |ends: &[u64; 8], at: Place| {
+            let left = ends[at.segment].saturating_sub(at.offset as u64);
+            left.min(0x1000) as u32
+        };
+        let mut room = left(&self.fast.write_end, to);
+        if OP == 0 {
+            room = room.min(left(&self.fast.read_end, from));
+        }
+        let (from, to) = (self.linear_of(from), self.linear_of(to));
+        room = room.min(0x1000 - (to & 0xFFF));
         if OP == 0 {
             room = room.min(0x1000 - (from & 0xFFF));
         }

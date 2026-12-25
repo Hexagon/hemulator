@@ -65,6 +65,8 @@ pub struct Sg1000Memory {
     controllers: [u8; 2],
     /// CPU cycle counter, for the timing of the tape
     pub(crate) now: u64,
+    /// Cycles that the sound chip has held the CPU
+    wait_states: u32,
 }
 
 impl Sg1000Memory {
@@ -81,6 +83,7 @@ impl Sg1000Memory {
             recorder: Recorder::default(),
             controllers: [0; 2],
             now: 0,
+            wait_states: 0,
         }
     }
 
@@ -233,6 +236,12 @@ impl Sg1000Memory {
             0xFF
         }
     }
+
+    fn write_psg(&mut self, value: u8) {
+        let mut psg = self.psg.borrow_mut();
+        psg.write(value);
+        self.wait_states += psg.clocks_to_ready();
+    }
 }
 
 impl MemoryZ80 for Sg1000Memory {
@@ -251,7 +260,9 @@ impl MemoryZ80 for Sg1000Memory {
         }
     }
 
-    fn io_read(&mut self, port: u8) -> u8 {
+    fn io_read(&mut self, port: u16) -> u8 {
+        // Only the lower address lines are connected
+        let port = port as u8;
         match self.model {
             Model::Sg1000 => match port {
                 0x80..=0xBF => self.read_vdp(port),
@@ -268,10 +279,16 @@ impl MemoryZ80 for Sg1000Memory {
         }
     }
 
-    fn io_write(&mut self, port: u8, value: u8) {
+    fn take_wait_states(&mut self) -> u32 {
+        std::mem::take(&mut self.wait_states)
+    }
+
+    fn io_write(&mut self, port: u16, value: u8) {
+        // Only the lower address lines are connected
+        let port = port as u8;
         match self.model {
             Model::Sg1000 => match port {
-                0x40..=0x7F => self.psg.borrow_mut().write(value),
+                0x40..=0x7F => self.write_psg(value),
                 0x80..=0xBF => self.write_vdp(port, value),
                 _ => log(LogCategory::Bus, LogLevel::Debug, || {
                     format!("SG-1000: Write ${value:02X} to unmapped port ${port:02X}")
@@ -279,7 +296,7 @@ impl MemoryZ80 for Sg1000Memory {
             },
             Model::Sc3000 => {
                 if port & 0x80 == 0 {
-                    self.psg.borrow_mut().write(value);
+                    self.write_psg(value);
                 }
                 if port & 0x40 == 0 {
                     self.write_vdp(port, value);

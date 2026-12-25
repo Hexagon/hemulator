@@ -130,8 +130,14 @@ impl<'a> Differences<'a> {
         }
     }
 
+    #[allow(dead_code)] // Not every runner needs it
     pub fn register(&mut self, name: &str, got: impl Into<u64>) {
         self.value(name, got.into(), number(&self.expected[name]));
+    }
+
+    #[allow(dead_code)] // Not every runner needs it
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
     }
 
     pub fn finish(self) -> String {

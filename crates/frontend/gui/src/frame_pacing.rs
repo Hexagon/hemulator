@@ -39,6 +39,15 @@ pub fn step_another(stepped: usize, frames_behind: usize, spent: Duration) -> bo
     stepped == 0 || spent + spent / stepped as u32 <= STEP_BUDGET
 }
 
+/// Time to emulate between two pictures when the speed is measured. Long, so that
+/// drawing them hardly counts.
+const BENCHMARK_BUDGET: Duration = Duration::from_millis(100);
+
+/// [`step_another`] when the speed is measured: there is always a frame to run.
+pub fn step_another_in_benchmark(spent: Duration) -> bool {
+    spent < BENCHMARK_BUDGET
+}
+
 /// Emulated time to continue from after an iteration: `emulated`, or the
 /// wall-clock target `desired` when the backlog exceeds [`MAX_LAG`].
 pub fn drop_backlog(emulated: Duration, desired: Duration) -> Duration {

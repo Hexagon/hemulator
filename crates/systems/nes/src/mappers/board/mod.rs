@@ -203,10 +203,14 @@ impl Board {
         }
     }
 
-    /// The PPU reads a byte of the pattern memory
-    pub fn chr_read(&mut self, address: u16) {
-        if let Chip::Mmc2(chip) = &mut self.chip {
-            chip.chr_read(self.number, address);
+    /// The PPU reads a byte of the pattern memory. Gives the byte if the chip can
+    /// change banks between two reads, else the PPU has it already.
+    pub fn chr_read(&mut self, address: u16) -> Option<u8> {
+        match &mut self.chip {
+            Chip::Mmc2(chip) if !self.banks.has_chr_ram() => {
+                Some(chip.chr_read(self.number, address, &self.banks))
+            }
+            _ => None,
         }
     }
 

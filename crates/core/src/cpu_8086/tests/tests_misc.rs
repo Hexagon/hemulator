@@ -3,7 +3,7 @@
 //! This module contains tests for system instructions, I/O, segment operations,
 //! string operations, BCD arithmetic, and other special instructions
 
-use crate::cpu_8086::ArrayMemory;
+use crate::cpu_8086::{ArrayMemory, SEG_DS};
 use crate::cpu_8086::{Cpu8086, CpuModel, Memory8086, FLAG_CF, FLAG_DF, FLAG_IF, FLAG_ZF};
 
 #[test]
@@ -207,13 +207,13 @@ fn test_effective_address_no_displacement() {
 
     // mod=00, rm=000: [BX+SI]
     let (seg, offset, bytes) = cpu.calc_effective_address(0b00, 0b000);
-    assert_eq!(seg, 0x1000);
+    assert_eq!(seg, SEG_DS);
     assert_eq!(offset, 0x0120); // BX + SI
     assert_eq!(bytes, 0);
 
     // mod=00, rm=111: [BX]
     let (seg, offset, bytes) = cpu.calc_effective_address(0b00, 0b111);
-    assert_eq!(seg, 0x1000);
+    assert_eq!(seg, SEG_DS);
     assert_eq!(offset, 0x0100); // BX
     assert_eq!(bytes, 0);
 }
@@ -230,7 +230,7 @@ fn test_effective_address_direct() {
 
     // mod=00, rm=110: Direct address (16-bit displacement)
     let (seg, offset, bytes) = cpu.calc_effective_address(0b00, 0b110);
-    assert_eq!(seg, 0x1000);
+    assert_eq!(seg, SEG_DS);
     assert_eq!(offset, 0x1234);
     assert_eq!(bytes, 2);
 }
@@ -248,7 +248,7 @@ fn test_effective_address_8bit_displacement() {
 
     // mod=01, rm=100: [SI+disp8]
     let (seg, offset, bytes) = cpu.calc_effective_address(0b01, 0b100);
-    assert_eq!(seg, 0x1000);
+    assert_eq!(seg, SEG_DS);
     assert_eq!(offset, 0x0110); // SI + 0x10
     assert_eq!(bytes, 1);
 }
@@ -267,7 +267,7 @@ fn test_effective_address_16bit_displacement() {
 
     // mod=10, rm=001: [BX+DI+disp16]
     let (seg, offset, bytes) = cpu.calc_effective_address(0b10, 0b001);
-    assert_eq!(seg, 0x1000);
+    assert_eq!(seg, SEG_DS);
     assert_eq!(offset, 0x1250); // BX + DI + 0x1000
     assert_eq!(bytes, 2);
 }
@@ -915,7 +915,7 @@ fn test_repne_scasb() {
 #[test]
 fn test_div_by_zero_exception_saves_faulting_ip() {
     let mem = ArrayMemory::new();
-    let mut cpu = Cpu8086::new(mem);
+    let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel80286);
 
     // Setup: INT 0 vector points to a simple IRET at 0x1000:0x0000
     cpu.memory.write_u16(0x0000, 0x0000); // IP = 0x0000
@@ -964,7 +964,7 @@ fn test_div_by_zero_exception_saves_faulting_ip() {
 #[test]
 fn test_div_overflow_exception_saves_faulting_ip() {
     let mem = ArrayMemory::new();
-    let mut cpu = Cpu8086::new(mem);
+    let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel80286);
 
     // Setup: INT 0 vector points to a simple IRET at 0x1000:0x0000
     cpu.memory.write_u16(0x0000, 0x0000); // IP = 0x0000

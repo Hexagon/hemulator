@@ -172,12 +172,12 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
   - **Run only that system's benchmarks**: `cargo bench -p emu_nes`
   - This compiles `emu_core` + the target system only — skipping egui, SDL2, and all other systems.
 
-  When you need a running window (visual output), build and run the full binary with `--no-gui` to skip the egui overlay:
+  When you need a running window (visual output), build and run the full binary with `--no-gui` to see only the picture:
   ```bash
   cargo run --profile release-quick -- --no-gui game.nes
-  cargo run --profile release-quick -- --no-gui --system nes
+  cargo run --profile release-quick -- --no-gui --system pc
   ```
-  The `--no-gui` flag uses a plain SDL2 window with no egui initialization, giving faster startup and reduced overhead while still providing audio and controller input.
+  The `--no-gui` flag hides the menus and panels. It is the same window and main loop as with the GUI, so filters, shortcuts, mouse and saves work, and messages go to the terminal. The program ends with exit code 1 if there is nothing to run or the emulation stops with an error.
 
 - **Pre-commit checks** (REQUIRED before committing any code):
   1. **Formatting**: `cargo fmt --all -- --check` - Must pass with no diff

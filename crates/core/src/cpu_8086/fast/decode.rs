@@ -388,6 +388,7 @@ impl<M: Memory8086> Cpu8086<M> {
         Some(Block {
             ops,
             key,
+            len: at as u32,
             pieces: CodeWatch::mask(offset, at),
             generation: 0,
             links: [Cell::new((NO_BLOCK, 0)), Cell::new((NO_BLOCK, 0))],
@@ -719,7 +720,7 @@ impl<M: Memory8086> Cpu8086<M> {
             }
             0xCF | 0x9D => self.by_step(true),
             0x8F => {
-                if self.mod_rm(code, op, &p)? {
+                if self.mod_rm(code, op, &p)? && op.reg == 0 {
                     alone(by_word!(w, pop_reg), clocks.pop)
                 } else {
                     self.by_step(false)
@@ -794,7 +795,9 @@ impl<M: Memory8086> Cpu8086<M> {
                 let kind = op.reg;
                 let cycles = clocks.shift + if kind == 2 || kind == 3 { 7 } else { 0 };
                 match (opcode & 0xFE == 0xD2, register) {
-                    (false, _) if op.imm == 0 => simple(Self::nop, 0, 0),
+                    (false, true) if op.imm == 0 => simple(Self::nop, 0, 0),
+                    // The memory is accessed all the same
+                    (false, false) if op.imm == 0 => return Some(self.by_step(false)),
                     (false, true) => alone(shifts!(kind, bw, shift_reg_imm), cycles),
                     (false, false) => alone(shifts!(kind, bw, shift_mem_imm), cycles + 2),
                     (true, true) => alone(shifts!(kind, bw, shift_reg_cl), cycles + 3),
@@ -1166,6 +1169,10 @@ impl<M: Memory8086> Cpu8086<M> {
                 op.scale = sib >> 6;
                 op.index = sib >> 3 & 7;
                 if op.index == 4 {
+                    if op.scale != 0 && self.model == CpuModel::Intel80386 {
+                        // See `missing_index`
+                        return None;
+                    }
                     op.index = ZERO;
                     op.scale = 0;
                 }

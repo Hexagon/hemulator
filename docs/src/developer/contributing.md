@@ -117,22 +117,22 @@ cargo test -p hemu_gba      # The only one with another prefix
 
 These commands compile only `emu_core` and the target system. [Architecture Overview](architecture.md#crates) lists the crates.
 
-### Run With Visual Output (No egui Overlay)
+### Run With Only the Picture
 
-When you need a running window to see rendered frames, use the `--no-gui` flag. This uses a plain SDL2 window without the egui interface, giving faster startup and reduced overhead:
+When you need a running window to see rendered frames, use the `--no-gui` flag. It shows the picture without menus and panels:
 
 ```bash
-# Run a ROM with no GUI overlay (SDL2 window only)
+# Run a ROM
 cargo run --profile release-quick -- --no-gui game.nes
 
-# Start a clean system (no ROM)
-cargo run --profile release-quick -- --no-gui --system nes
+# Start a system that runs without a game
+cargo run --profile release-quick -- --no-gui --system pc
 
-# No-GUI + benchmark mode (uncapped FPS)
+# As fast as possible, with the speed in the terminal
 cargo run --profile release-quick -- --no-gui --benchmark game.sfc
 ```
 
-The `--no-gui` mode supports full audio (or none, without a sound device), controller input, saved games and written disks, and all systems. It skips the egui UI layer, and with it the display filters. Note that the binary still compiles all systems; for compile-time savings, use per-crate builds above.
+It is the same window and main loop as with the GUI, so sound, controls, shortcuts, filters and saves work the same. It needs OpenGL 3.2 like the GUI. Messages go to the terminal, and the exit code is 1 if there is nothing to run or the emulation stops with an error. Note that the binary still compiles all systems; for compile-time savings, use per-crate builds above.
 
 ## Testing
 
@@ -149,6 +149,7 @@ SST386_DIR=80386/v1_ex_real_mode cargo test --release -p emu_core sst386 -- --ig
 
 I8080_SST_DIR=8080/v1/full/core cargo test --release -p emu_core --test i8080_single_step -- --ignored --nocapture
 MOS6502_SST_DIR=65x02/6502/v1 NES6502_SST_DIR=65x02/nes6502/v1 cargo test --release -p emu_core --test mos6502_single_step -- --ignored --nocapture
+I8088_SST_DIR=8088/v2 cargo test --release -p emu_core --test i8088_single_step -- --ignored --nocapture
 SM83_SST_DIR=sm83/v1 cargo test --release -p emu_core --test lr35902_single_step -- --ignored --nocapture
 W65C816_SST_DIR=65816/v1 cargo test --release -p emu_core --test w65c816_single_step -- --ignored
 Z80_SST_DIR=z80/v1 cargo test --release -p emu_core --test z80_single_step -- --ignored
@@ -156,7 +157,7 @@ ARM7_SST_DIR=ARM7TDMI/v1 cargo test --release -p emu_core --test arm7tdmi_single
 cargo run --release -p emu_core --example m68000_tests -- m68000/v1
 ```
 
-The [reference page](../references/index.md) of each CPU says how much of its suite agrees. There is no test in the repository yet that runs the suite for the 8088 ([issue #943](https://github.com/Hexagon/hemulator/issues/943)).
+The [reference page](../references/index.md) of each CPU says how much of its suite agrees.
 
 ## Documentation
 

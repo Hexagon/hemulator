@@ -445,6 +445,20 @@ fn lar_lsl_verr_verw() {
 }
 
 #[test]
+fn lar_gives_the_high_bits_of_the_limit() {
+    let mut cpu = boot_pm(CpuModel::Intel80386);
+    let mut code = SETUP0.to_vec();
+    code.extend_from_slice(&[
+        0xBB, 0x10, 0x00, // MOV BX,10
+        0x66, 0x0F, 0x02, 0xC3, // LAR EAX,EBX
+    ]);
+    cpu.memory.load(CODE0, &code);
+    cpu.memory.load(GDT + 0x10 + 6, &[0x12]); // Limit 2xxxxh, AVL
+    run(&mut cpu, 7);
+    assert_eq!(cpu.ax, 0x0012_9300);
+}
+
+#[test]
 fn arpl_adjusts_rpl() {
     let mut cpu = boot_pm(CpuModel::Intel80286);
     let mut code = SETUP0.to_vec();

@@ -41,7 +41,7 @@ $E000, get 8 KB work RAM.
 
 - **CPU**: Z80A at 3.579545 MHz, 228 cycles per line
 - **Video**: TMS9918A, 256×192, 16 KB video RAM. Its interrupt is wired to /INT
-- **Sound**: SN76489AN, three tones and noise
+- **Sound**: SN76489AN, three tones and noise. A write stops the CPU until the chip is ready
 - **RAM**: 1 KB (SG-1000) or 2 KB (SC-3000)
 
 ### Memory map

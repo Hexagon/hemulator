@@ -216,27 +216,15 @@ mod tests {
     }
 
     impl WindowBackend for FakeWindow {
-        fn is_open(&self) -> bool {
-            true
-        }
         fn is_key_down(&self, key: Key) -> bool {
             self.keys.contains(&key)
         }
         fn is_key_pressed(&self, key: Key, _: bool) -> bool {
             self.keys.contains(&key)
         }
-        fn update_with_buffer(
-            &mut self,
-            _: &[u32],
-            _: usize,
-            _: usize,
-        ) -> Result<(), Box<dyn std::error::Error>> {
-            Ok(())
-        }
         fn get_size(&self) -> (usize, usize) {
             (0, 0)
         }
-        fn poll_events(&mut self) {}
         fn name(&self) -> &str {
             "fake"
         }

@@ -19,7 +19,7 @@ use emu_core::ata::{self, atapi::Cdrom, AtaChannel, AtaHost, DiskGeometry};
 use emu_core::cga::Cga;
 use emu_core::code_watch::{CodeWatch, PAGE_SIZE};
 use emu_core::cpu_8086::Memory8086;
-use emu_core::dma_8237::{Dma8237, DmaTransfer};
+use emu_core::dma_8237::{Dma8237, DmaTransfer, SoftwareCycle};
 use emu_core::fdc_82077::{Fdc82077, FdcHost};
 use emu_core::floppy::{floppy_geometry, FloppyGeometry};
 use emu_core::game_port::GamePort;
@@ -34,6 +34,7 @@ use emu_core::serial_mouse::SerialMouseModel;
 use emu_core::sound_blaster::{SoundBlaster, SoundHost};
 use emu_core::vga::{gd5446, Model, Vga};
 use emu_core::voodoo::{self, Voodoo};
+use std::collections::BTreeSet;
 
 /// Bytes in a sector of a data CD
 const CD_SECTOR: usize = 2048;
@@ -266,6 +267,10 @@ pub struct PcBus {
     /// DMA controllers: 8-bit channels 0-3 (ports 00-0F) and 16-bit
     /// channels 4-7 (ports C0-DF, word addresses)
     pub dma: [Dma8237; 2],
+    /// Offsets of the sectors in floppy A and B that a program has written as
+    /// deleted data. The images have no place for these marks, so they last
+    /// until the disk is removed.
+    deleted_sectors: [BTreeSet<usize>; 2],
     /// DMA page registers (ports 80-8F)
     dma_page: [u8; 16],
     /// Floppy disk controller (ports 3F0-3F7, IRQ 6, DMA channel 2)
@@ -376,6 +381,7 @@ impl PcBus {
             cga: Self::initial_cga(),
             serial: [SerialPort::new(0x3F8, 4), SerialPort::new(0x2F8, 3)],
             dma: [Dma8237::new(), Dma8237::new()],
+            deleted_sectors: Default::default(),
             dma_page: [0; 16],
             fdc: Fdc82077::new(),
             ata: Default::default(),
@@ -605,10 +611,13 @@ impl PcBus {
             self.pic.set_irq(irq, channel.irq());
         }
         self.pic.set_irq(13, self.fpu_error);
-        if let Some(sound) = &self.sound {
-            let irq = sound.irq();
-            for line in [5, 7, 9, 10] {
-                self.pic.set_irq(line, irq == Some(line));
+        // The EGA and VGA use IRQ 2 of the slot, which is IRQ 9 on an AT
+        let video = !self.cga_active() && self.vga.irq();
+        let sound = self.sound.as_ref().and_then(|sound| sound.irq());
+        self.pic.set_irq(9, video || sound == Some(9));
+        if self.sound.is_some() {
+            for line in [5, 7, 10] {
+                self.pic.set_irq(line, sound == Some(line));
             }
         }
     }
@@ -964,6 +973,7 @@ impl PcBus {
     pub fn mount_floppy_a(&mut self, data: Vec<u8>) {
         self.floppy_a = Some(data);
         self.fdc.media_changed(0);
+        self.deleted_sectors[0].clear();
         self.floppy_changed[0] = true;
         self.media_changes[0].clear();
     }
@@ -972,6 +982,7 @@ impl PcBus {
     pub fn unmount_floppy_a(&mut self) {
         self.floppy_a = None;
         self.fdc.media_changed(0);
+        self.deleted_sectors[0].clear();
         self.floppy_changed[0] = true;
         self.media_changes[0].clear();
     }
@@ -985,6 +996,7 @@ impl PcBus {
     pub fn mount_floppy_b(&mut self, data: Vec<u8>) {
         self.floppy_b = Some(data);
         self.fdc.media_changed(1);
+        self.deleted_sectors[1].clear();
         self.floppy_changed[1] = true;
         self.media_changes[1].clear();
     }
@@ -993,6 +1005,7 @@ impl PcBus {
     pub fn unmount_floppy_b(&mut self) {
         self.floppy_b = None;
         self.fdc.media_changed(1);
+        self.deleted_sectors[1].clear();
         self.floppy_changed[1] = true;
         self.media_changes[1].clear();
     }
@@ -1143,6 +1156,10 @@ impl PcBus {
 
     /// Bytes of the disk in `drive` were written; without a range any of them.
     fn mark_media_changed(&mut self, drive: u8, written: Option<std::ops::Range<usize>>) {
+        if let (Some(marks), Some(range)) = (self.deleted_sectors.get_mut(drive as usize), &written)
+        {
+            marks.retain(|sector| !range.contains(sector));
+        }
         if let Some(i) = Self::media_slot(drive) {
             match written {
                 Some(range) => self.media_changes[i].mark(range),
@@ -1218,8 +1235,19 @@ impl PcBus {
             }
         };
 
-        self.disk_controller
-            .read_sectors(request, buffer, disk_image)
+        let status = self
+            .disk_controller
+            .read_sectors(request, buffer, disk_image);
+        self.select_floppy_rate(request.drive);
+        status
+    }
+
+    /// The BIOS leaves the floppy controller at the data rate of the disk it
+    /// has used, which programs with their own driver may rely on
+    fn select_floppy_rate(&mut self, drive: u8) {
+        if let Some(geometry) = FdcHost::geometry(self, drive) {
+            self.fdc.write(7, Fdc82077::data_rate_for(geometry));
+        }
     }
 
     /// Perform a disk write operation
@@ -1253,6 +1281,7 @@ impl PcBus {
             let written = self.disk_controller.last_write();
             self.mark_media_changed(request.drive, Some(written));
         }
+        self.select_floppy_rate(request.drive);
         status
     }
 
@@ -1543,9 +1572,9 @@ impl PcBus {
         }
         match port {
             // DMA controllers and page registers
-            0x00..=0x0F => self.dma[0].write(port as u8, val),
+            0x00..=0x0F => self.write_dma(0, port as u8, val),
             0x200..=0x207 => self.game_port.write(),
-            0xC0..=0xDF => self.dma[1].write(((port - 0xC0) >> 1) as u8, val),
+            0xC0..=0xDF => self.write_dma(1, ((port - 0xC0) >> 1) as u8, val),
             0x80..=0x8F => self.dma_page[(port - 0x80) as usize] = val,
             // Floppy disk controller
             0x3F0..=0x3F5 | 0x3F7 => {
@@ -1888,6 +1917,39 @@ impl PcBus {
         (off + 512 <= img.len()).then_some(off)
     }
 
+    fn write_dma(&mut self, controller: usize, register: u8, value: u8) {
+        self.dma[controller].write(register, value);
+        let first = controller * 4;
+        while let Some(cycle) = self.dma[controller].software_cycle() {
+            match cycle {
+                SoftwareCycle::Copy { from, to } => {
+                    let from = self.dma_physical(first, from);
+                    let to = self.dma_physical(first + 1, to);
+                    let low = Memory8086::read(self, from);
+                    self.dma[controller].set_temporary(low);
+                    Memory8086::write(self, to, low);
+                    if controller == 1 {
+                        let high = Memory8086::read(self, from + 1);
+                        Memory8086::write(self, to + 1, high);
+                    }
+                }
+                // Nothing drives the bus, so memory gets ones
+                SoftwareCycle::Channel {
+                    channel,
+                    address,
+                    transfer: DmaTransfer::Write,
+                } => {
+                    let to = self.dma_physical(first + channel, address);
+                    Memory8086::write(self, to, 0xFF);
+                    if controller == 1 {
+                        Memory8086::write(self, to + 1, 0xFF);
+                    }
+                }
+                SoftwareCycle::Channel { .. } => {}
+            }
+        }
+    }
+
     /// Take a cycle of a DMA channel (0-7): its physical address and direction
     fn dma_cycle(&mut self, channel: u8) -> Option<(u32, DmaTransfer)> {
         let controller = &mut self.dma[channel as usize / 4];
@@ -1965,6 +2027,23 @@ impl FdcHost for PcBus {
         true
     }
 
+    fn deleted_mark(&self, drive: u8, c: u8, h: u8, s: u8) -> bool {
+        self.floppy_offset(drive, c, h, s)
+            .is_some_and(|offset| self.deleted_sectors[drive as usize].contains(&offset))
+    }
+
+    fn set_deleted_mark(&mut self, drive: u8, c: u8, h: u8, s: u8, deleted: bool) {
+        let Some(offset) = self.floppy_offset(drive, c, h, s) else {
+            return;
+        };
+        let marks = &mut self.deleted_sectors[drive as usize];
+        if deleted {
+            marks.insert(offset);
+        } else {
+            marks.remove(&offset);
+        }
+    }
+
     fn dma_transfer(&mut self, buf: &mut [u8], to_memory: bool) -> Option<(usize, bool)> {
         // The floppy controller uses 8-bit channel 2
         if !self.dma[0].channel_ready(2) {
@@ -1997,8 +2076,6 @@ impl FdcHost for PcBus {
 mod tests {
     use super::*;
 
-    /// Floppy controller + DMA channel 2 read a sector into memory and
-    /// raise IRQ 6, the way a protected-mode driver uses them
     /// Let time pass until IRQ `irq` of the slave is requested
     fn wait_for_slave_irq(bus: &mut PcBus, irq: u8) {
         bus.pic.io_write(0xA0, 0x0A); // read IRR

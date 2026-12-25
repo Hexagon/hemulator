@@ -2163,9 +2163,10 @@ impl PcCpu {
         self.mem_write(flags_addr + 1, ((self.cpu.flags >> 8) & 0xFF) as u8);
         self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | sp;
 
-        // Clear IF flag to prevent nested interrupts (standard x86 INT behavior)
+        // Clear IF and TF, as INT does: no nested interrupts or single steps
         const FLAG_IF: u32 = 0x0200;
-        self.cpu.flags &= !FLAG_IF;
+        const FLAG_TF: u32 = 0x0100;
+        self.cpu.flags &= !(FLAG_IF | FLAG_TF);
 
         // Push CS
         let sp = (self.cpu.sp as u16).wrapping_sub(2) as u32;
@@ -4025,11 +4026,19 @@ impl PcCpu {
         //         ES:DI = filled with entry
         //         CF = clear on success, set on error
 
-        // Note: In 16-bit real mode BIOS, we can't verify the full 32-bit EDX signature (0x534D4150)
-        // The caller (boot loader) is responsible for setting up the full 32-bit registers
-        // We'll trust that if they called E820h, they set EDX correctly
+        const SMAP: u32 = 0x534D_4150;
+        const ENTRY_SIZE: u32 = 20;
+        // The call needs the 32-bit registers of a 386
+        if !self.cpu.model().supports_80386_instructions()
+            || self.cpu.dx != SMAP
+            || self.cpu.cx < ENTRY_SIZE
+        {
+            self.cpu.ax = (self.cpu.ax & 0xFFFF_00FF) | 0x8600; // AH = 86h (not supported)
+            self.set_carry_flag(true);
+            return 51;
+        }
 
-        // Get continuation index from BX (lower 16 bits of EBX)
+        // Continuation value
         let entry_index = self.cpu.bx;
 
         // Get memory sizes from bus
@@ -4109,10 +4118,8 @@ impl PcCpu {
         self.mem_write(buffer_addr + 18, ((entry_type >> 16) & 0xFF) as u8);
         self.mem_write(buffer_addr + 19, ((entry_type >> 24) & 0xFF) as u8);
 
-        // Set return values (16-bit registers, caller manages 32-bit EAX/ECX)
-        // EAX should be 0x534D4150 ('SMAP'), we set lower 16 bits
-        self.cpu.ax = 0x4150u32; // Lower 16 bits of 'SMAP' (0x534D4150)
-        self.cpu.cx = 20; // Bytes written (basic 20-byte format)
+        self.cpu.ax = SMAP;
+        self.cpu.cx = ENTRY_SIZE; // Bytes written
 
         // Set continuation value (0 if last entry, next index otherwise)
         if is_last {
@@ -4520,88 +4527,14 @@ impl PcCpu {
         // Skip the INT 2Fh instruction (2 bytes: 0xCD 0x2F)
         self.cpu.ip = self.cpu.ip.wrapping_add(2);
 
-        // Get function code from AH register
-        let ah = ((self.cpu.ax >> 8) & 0xFF) as u8;
-
-        match ah {
-            0x11 => self.int2fh_network_installation_check(),
-            0x16 => self.int2fh_dpmi_installation_check(),
-            0x43 => self.int2fh_xms_installation_check(),
-            _ => {
-                // Unsupported function - log and return
-                self.log_stub_interrupt(
-                    0x2F,
-                    Some(ah),
-                    "Multiplex Interrupt (unsupported subfunction)",
-                );
-                51
-            }
-        }
-    }
-
-    /// INT 2Fh, AH=11h - Network Redirector / Installation Check
-    #[allow(dead_code)] // Called from handle_int2fh
-    fn int2fh_network_installation_check(&mut self) -> u32 {
-        // AL contains subfunction
-        // This is used by DOS to check for network redirector
-        // We don't support networking, so return "not installed"
-        // AL = 0xFF means "not installed"
-        self.cpu.ax = (self.cpu.ax & 0xFF00) | 0xFFu32;
+        // Without an operating system there is nobody who answers, and then the
+        // registers stay as they are. For the checks of the network redirector
+        // (1100h), Windows (1600h), DPMI (1687h) and XMS (4300h) that means "not
+        // there". The BIOS must not claim otherwise: it has no code for programs
+        // to call at the entry point of a DPMI host or an XMS driver.
+        let function = ((self.cpu.ax >> 8) & 0xFF) as u8;
+        self.log_stub_interrupt(0x2F, Some(function), "Multiplex Interrupt (no handler)");
         51
-    }
-
-    /// INT 2Fh, AH=43h - XMS Installation Check
-    #[allow(dead_code)] // Called from handle_int2fh
-    fn int2fh_xms_installation_check(&mut self) -> u32 {
-        let al = (self.cpu.ax & 0xFF) as u8;
-
-        match al {
-            0x00 => {
-                // XMS installation check
-                if self.cpu.memory.xms.is_installed() {
-                    self.cpu.ax = 0x80 << 8; // AL = 0x80 = installed
-                } else {
-                    self.cpu.ax = 0x00u32; // Not installed
-                }
-                51
-            }
-            0x10 => {
-                // Get XMS driver address
-                // Return ES:BX pointing to XMS driver entry point in BIOS ROM
-                // The entry point is at F000:E010 in the BIOS ROM
-                self.cpu.es = 0xF000; // BIOS segment
-                self.cpu.bx = 0xE010u32; // Offset of XMS entry point
-                51
-            }
-            _ => 51,
-        }
-    }
-
-    /// INT 2Fh, AH=16h - DPMI Installation Check
-    #[allow(dead_code)] // Called from handle_int2fh
-    fn int2fh_dpmi_installation_check(&mut self) -> u32 {
-        let al = (self.cpu.ax & 0xFF) as u8;
-
-        match al {
-            0x00 => {
-                // DPMI installation check
-                if self.cpu.memory.dpmi.is_installed() {
-                    // DPMI is installed
-                    self.cpu.ax = 0x0000u32; // AX = 0 (supported)
-                    self.cpu.bx = 0x0001u32; // BX = flags (bit 0 = 32-bit support)
-                    self.cpu.cx = self.cpu.memory.dpmi.processor_type() as u32; // Processor type
-                    self.cpu.dx = self.cpu.memory.dpmi.version() as u32; // DPMI version (BCD)
-
-                    // Entry point in ES:DI
-                    self.cpu.es = self.cpu.memory.dpmi.entry_segment();
-                    self.cpu.di = self.cpu.memory.dpmi.entry_offset() as u32;
-                } else {
-                    self.cpu.ax = 0x8001u32; // Not supported
-                }
-                51
-            }
-            _ => 51,
-        }
     }
 
     /// Handle INT 31h - DPMI services
@@ -6308,29 +6241,58 @@ mod tests {
         assert!(!cpu.get_carry_flag());
     }
 
-    #[test]
-    fn test_int2fh_network_installation_check() {
-        // Test INT 2Fh AH=11h (Network Installation Check)
-        let bus = PcBus::new();
-        let mut cpu = PcCpu::new(bus);
-
-        // Move CPU to RAM
-        cpu.cpu.cs = 0x0000;
+    /// Run one INT instruction in RAM
+    fn run_int(cpu: &mut PcCpu, number: u8) {
+        cpu.cpu.cs = 0;
         cpu.cpu.ip = 0x1000;
-
-        // Write INT 2Fh instruction
-        let addr = ((cpu.cpu.cs as u32) << 4) + cpu.cpu.ip;
-        cpu.cpu.memory.write(addr, 0xCD); // INT
-        cpu.cpu.memory.write(addr + 1, 0x2F); // 2Fh
-
-        // Setup registers for AH=11h
-        cpu.cpu.ax = 0x1100; // AH=11h, AL=00
-
-        // Execute INT 2Fh
+        cpu.cpu.memory.write(0x1000, 0xCD);
+        cpu.cpu.memory.write(0x1001, number);
         cpu.step();
+        assert_eq!(cpu.cpu.ip, 0x1002);
+    }
 
-        // AL should be 0xFF (not installed)
-        assert_eq!(cpu.cpu.ax & 0xFF, 0xFF);
+    #[test]
+    fn int2fh_finds_nothing_without_an_operating_system() {
+        let mut cpu = PcCpu::new(PcBus::new());
+        for function in [0x1100, 0x1600, 0x1687, 0x4300] {
+            (cpu.cpu.ax, cpu.cpu.bx, cpu.cpu.di) = (function, 0x1234, 0x5678);
+            run_int(&mut cpu, 0x2F);
+            let after = (cpu.cpu.ax, cpu.cpu.bx, cpu.cpu.di);
+            assert_eq!(after, (function, 0x1234, 0x5678));
+        }
+    }
+
+    #[test]
+    fn int15h_e820_gives_the_memory_map_to_32_bit_programs() {
+        const SMAP: u32 = 0x534D_4150;
+        let ask = |cpu: &mut PcCpu, entry, signature, size| {
+            cpu.cpu.ax = 0xE820;
+            cpu.cpu.bx = entry;
+            cpu.cpu.cx = size;
+            cpu.cpu.dx = signature;
+            cpu.cpu.es = 0;
+            cpu.cpu.di = 0x2000;
+            run_int(cpu, 0x15);
+            !cpu.get_carry_flag()
+        };
+        let mut cpu = PcCpu::with_model(PcBus::new(), CpuModel::Intel80386);
+        let (mut entry, mut kinds) = (0, vec![]);
+        loop {
+            assert!(ask(&mut cpu, entry, SMAP, 20));
+            assert_eq!((cpu.cpu.ax, cpu.cpu.cx), (SMAP, 20));
+            kinds.push(cpu.cpu.memory.read(0x2010));
+            entry = cpu.cpu.bx;
+            if entry == 0 {
+                break;
+            }
+        }
+        assert!(kinds.starts_with(&[1, 2]), "{kinds:?}");
+        // Wrong signature, too small a buffer, and a CPU without 32-bit registers
+        assert!(!ask(&mut cpu, 0, 0x4150, 20));
+        assert_eq!(cpu.cpu.ax, 0x8620);
+        assert!(!ask(&mut cpu, 0, SMAP, 19));
+        let mut old = PcCpu::with_model(PcBus::new(), CpuModel::Intel80286);
+        assert!(!ask(&mut old, 0, SMAP, 20));
     }
 
     #[test]

@@ -71,7 +71,7 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     /// Effective address of a ModR/M memory operand
-    pub(crate) fn operand_address(&mut self, modbits: u8, rm: u8) -> (u16, u32) {
+    pub(crate) fn operand_address(&mut self, modbits: u8, rm: u8) -> (usize, u32) {
         let (segment, offset, _) =
             if self.address_size_override && self.model.supports_80386_instructions() {
                 self.calc_effective_address_32(modbits, rm)
@@ -132,14 +132,14 @@ impl<M: Memory8086> Cpu8086<M> {
                     return 2;
                 }
                 if !control {
-                    self.fpu.note_operand((segment, offset));
+                    self.fpu.note_operand((self.seg_value(segment), offset));
                 }
                 self.fpu.load(opcode, modrm, &data[..size as usize], layout);
             }
             Access::Store(size) => {
                 let before = self.fpu.clone();
                 if !control {
-                    self.fpu.note_operand((segment, offset));
+                    self.fpu.note_operand((self.seg_value(segment), offset));
                 }
                 let mut data = [0u8; MAX_OPERAND];
                 if self.fpu.store(opcode, modrm, &mut data, layout) {
@@ -155,7 +155,7 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     /// Read bytes of one operand
-    fn read_block(&mut self, segment: u16, offset: u32, data: &mut [u8]) {
+    fn read_block(&mut self, segment: usize, offset: u32, data: &mut [u8]) {
         if data.len() == 2 {
             data.copy_from_slice(&self.read_u16(segment, offset).to_le_bytes());
             return;
@@ -172,7 +172,7 @@ impl<M: Memory8086> Cpu8086<M> {
         }
     }
 
-    fn write_block(&mut self, segment: u16, offset: u32, data: &[u8]) {
+    fn write_block(&mut self, segment: usize, offset: u32, data: &[u8]) {
         let mut at = 0;
         for part in data.chunks(4) {
             let to = self.offset_add(offset, at);

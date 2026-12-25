@@ -267,7 +267,7 @@ fn run_test(t: &Test, file_masks: &[Option<u32>; 20], ram: &mut Vec<u8>) -> Resu
     cpu.flags = (cpu.flags & FLAG_BITS) | 0x2;
     cpu.reset_segment_caches();
 
-    let lin = |cpu: &Cpu8086<SparseMem>| ((cpu.cs as u32) << 4).wrapping_add(cpu.ip & 0xFFFF);
+    let lin = |cpu: &Cpu8086<SparseMem>| ((cpu.cs as u32) << 4).wrapping_add(cpu.ip);
     let start = lin(&cpu);
     let hlt_at = start.wrapping_add(t.bytes.len() as u32 - 1);
     let mut steps = 0;

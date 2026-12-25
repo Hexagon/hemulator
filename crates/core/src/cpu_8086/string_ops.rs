@@ -27,38 +27,6 @@ impl<M: Memory8086> Cpu8086<M> {
         }
     }
 
-    fn string_linear(&self, seg: u16, offset: u32, addr32: bool) -> u32 {
-        let off = if addr32 { offset } else { offset & 0xFFFF };
-        self.seg_base(seg).wrapping_add(off) & self.address_mask()
-    }
-
-    fn string_read(&mut self, seg: u16, offset: u32, addr32: bool, size: u32) -> u32 {
-        let mut v = 0u32;
-        for i in 0..size {
-            let off = offset.wrapping_add(i);
-            let lin = self.string_linear(seg, off, addr32);
-            let b = if self.paging() {
-                self.paged_read8(lin, false)
-            } else {
-                self.memory.read(lin)
-            };
-            v |= (b as u32) << (8 * i);
-        }
-        v
-    }
-
-    fn string_write(&mut self, seg: u16, offset: u32, addr32: bool, size: u32, v: u32) {
-        for i in 0..size {
-            let off = offset.wrapping_add(i);
-            let lin = self.string_linear(seg, off, addr32);
-            if self.paging() {
-                self.paged_write8(lin, (v >> (8 * i)) as u8, false);
-            } else {
-                self.memory.write(lin, (v >> (8 * i)) as u8);
-            }
-        }
-    }
-
     /// Flags of `a - b` at the given size (CMPS/SCAS)
     fn string_compare_flags(&mut self, a: u32, b: u32, size: u32) {
         match size {
@@ -124,7 +92,7 @@ impl<M: Memory8086> Cpu8086<M> {
         if is_io && !self.check_io_access(self.dx as u16, size) {
             return 14;
         }
-        let src_seg = self.get_segment_with_override(self.ds);
+        let src_seg = self.get_segment_with_override(SEG_DS);
         let down = self.get_flag(FLAG_DF);
         let compares = matches!(op, 0xA6 | 0xA7 | 0xAE | 0xAF);
         let acc_mask = match size {
@@ -151,30 +119,30 @@ impl<M: Memory8086> Cpu8086<M> {
             let before = (self.si, self.di, self.ax, self.flags);
             match op {
                 0xA4 | 0xA5 => {
-                    let v = self.string_read(src_seg, si, addr32, size);
-                    self.string_write(self.es, di, addr32, size, v);
+                    let v = self.read_operand(src_seg, si, size);
+                    self.write_operand(SEG_ES, di, size, v);
                     self.si = Self::index_step(self.si, size, down, addr32);
                     self.di = Self::index_step(self.di, size, down, addr32);
                 }
                 0xA6 | 0xA7 => {
-                    let a = self.string_read(src_seg, si, addr32, size);
-                    let b = self.string_read(self.es, di, addr32, size);
+                    let a = self.read_operand(src_seg, si, size);
+                    let b = self.read_operand(SEG_ES, di, size);
                     self.string_compare_flags(a, b, size);
                     self.si = Self::index_step(self.si, size, down, addr32);
                     self.di = Self::index_step(self.di, size, down, addr32);
                 }
                 0xAA | 0xAB => {
                     let v = self.ax & acc_mask;
-                    self.string_write(self.es, di, addr32, size, v);
+                    self.write_operand(SEG_ES, di, size, v);
                     self.di = Self::index_step(self.di, size, down, addr32);
                 }
                 0xAC | 0xAD => {
-                    let v = self.string_read(src_seg, si, addr32, size);
+                    let v = self.read_operand(src_seg, si, size);
                     self.ax = (self.ax & !acc_mask) | v;
                     self.si = Self::index_step(self.si, size, down, addr32);
                 }
                 0xAE | 0xAF => {
-                    let b = self.string_read(self.es, di, addr32, size);
+                    let b = self.read_operand(SEG_ES, di, size);
                     self.string_compare_flags(self.ax & acc_mask, b, size);
                     self.di = Self::index_step(self.di, size, down, addr32);
                 }
@@ -185,13 +153,13 @@ impl<M: Memory8086> Cpu8086<M> {
                         2 => self.memory.io_read_word(port) as u32,
                         _ => self.memory.io_read_dword(port),
                     };
-                    self.string_write(self.es, di, addr32, size, v);
+                    self.write_operand(SEG_ES, di, size, v);
                     self.di = Self::index_step(self.di, size, down, addr32);
                 }
                 _ => {
                     // 0x6E / 0x6F OUTS
                     let port = self.dx as u16;
-                    let v = self.string_read(src_seg, si, addr32, size);
+                    let v = self.read_operand(src_seg, si, size);
                     match size {
                         1 => self.io_write(port, v as u8),
                         2 => self.memory.io_write_word(port, v as u16),
@@ -258,7 +226,10 @@ impl<M: Memory8086> Cpu8086<M> {
                 _ => {
                     // Not a string instruction: the repeat prefix is ignored
                     self.ip = self.ip.wrapping_sub(1) & self.code_ip_mask();
-                    return self.step_inner();
+                    self.has_ignored_rep = true;
+                    let cycles = self.step_inner();
+                    self.has_ignored_rep = false;
+                    return cycles;
                 }
             }
         }

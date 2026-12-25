@@ -432,13 +432,13 @@ fn sixteen_bit_data_segment_keeps_16_bit_stack() {
     let cpu = flat32(&[
         0x66, 0xB8, 0x28, 0x00, // mov ax,28h
         0x8E, 0xD0, // mov ss,ax
-        0xBC, 0x02, 0x00, 0x01, 0x00, // mov esp,10002h
+        0xBC, 0x04, 0x00, 0x01, 0x00, // mov esp,10004h
         0x6A, 0x7F, // push 7Fh
         0x6A, 0x7E, // push 7Eh (wraps below 0)
     ]);
     assert!(!cpu.stack32());
-    assert_eq!(cpu.sp & 0xFFFF, 0xFFFA);
-    assert_eq!(cpu.memory.r32(0x4_0000 + 0xFFFA), 0x7E);
+    assert_eq!(cpu.sp & 0xFFFF, 0xFFFC);
+    assert_eq!(cpu.memory.r32(0x4_0000 + 0xFFFC), 0x7E);
 }
 
 #[test]

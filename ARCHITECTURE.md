@@ -127,7 +127,6 @@ Reusable audio building blocks:
 
 - **Audio Chip Implementations**:
   - `Sn76489Psg`, `Ay38910`, `Scc`, `Ym2612`, `Sid`, `Pokey`, `TiaAudio`, `Dsp` (SNES), `Speaker` (PC). See the [reference pages](https://hemulator.56k.guru/references/)
-  - `Rp2a03Apu`, `Rp2a07Apu`: NTSC and PAL sound of the NES. Not used: the NES has its own in `crates/systems/nes/src/apu.rs`, built from the parts above
 
 - **AudioChip Trait**: Common interface for pluggable audio systems
 
@@ -400,7 +399,7 @@ System → Frame → Screen → texture → persistence → filter → window
 
 A filter is one GLSL function, `vec3 effect(vec2 p)`, and an entry in `DisplayFilter` (`display_filter.rs`). The menu, the shortcut and the settings follow from that. If a filter does not compile on a GPU, the picture is shown without it.
 
-The systems themselves draw on the CPU. Their video chips depend on timing within a frame, which the CPU emulates exactly, and the picture is small. `--no-gui` has no filters; SDL scales the picture there.
+The systems themselves draw on the CPU. Their video chips depend on timing within a frame, which the CPU emulates exactly, and the picture is small. `--no-gui` uses the same window and main loop, with the menus and panels left out.
 
 ## Renderer Architecture
 

@@ -8,6 +8,7 @@
 //! - Clipboard integration via SDL2's clipboard API
 //! - Cursor integration via SDL2's system cursor API
 
+use crate::window_backend::sdl2_keys::key_of_event;
 use crate::window_backend::{Key, WindowBackend};
 use egui_glow::glow;
 use sdl2::controller::GameController;
@@ -723,7 +724,7 @@ impl Sdl2EguiBackend {
                         }
                         self.consumed_keys.remove(&scancode);
                     }
-                    if let Some(key) = keycode.and_then(sdl_keycode_to_key) {
+                    if let Some(key) = key_of_event(keycode, scancode) {
                         self.keys_down.insert(key);
                         if !repeat {
                             self.keys_pressed.insert(key);
@@ -739,10 +740,8 @@ impl Sdl2EguiBackend {
                 sdl2::event::Event::KeyUp {
                     keycode, scancode, ..
                 } => {
-                    if let Some(keycode) = keycode {
-                        if let Some(key) = sdl_keycode_to_key(keycode) {
-                            self.keys_down.remove(&key);
-                        }
+                    if let Some(key) = key_of_event(keycode, scancode) {
+                        self.keys_down.remove(&key);
                     }
                     if let Some(scancode) = scancode {
                         if self.consumed_keys.remove(&scancode) {
@@ -997,6 +996,14 @@ impl Sdl2EguiBackend {
         std::mem::take(&mut self.keyboard_focus_lost)
     }
 
+    /// Present pictures at once instead of with the screen, to measure speed
+    pub fn disable_vsync(&self) {
+        let video = self.window.subsystem();
+        if let Err(e) = video.gl_set_swap_interval(sdl2::video::SwapInterval::Immediate) {
+            eprintln!("Warning: could not disable vsync ({e})");
+        }
+    }
+
     /// Toggle fullscreen mode
     pub fn set_fullscreen(&mut self, fullscreen: bool) -> Result<(), Box<dyn Error>> {
         if fullscreen {
@@ -1148,26 +1155,8 @@ impl Sdl2EguiBackend {
 }
 
 impl WindowBackend for Sdl2EguiBackend {
-    fn is_open(&self) -> bool {
-        true
-    }
-
-    fn poll_events(&mut self) {
-        // Events are polled in handle_events
-    }
-
     fn name(&self) -> &str {
         "SDL2 + egui"
-    }
-
-    fn update_with_buffer(
-        &mut self,
-        _buffer: &[u32],
-        _width: usize,
-        _height: usize,
-    ) -> Result<(), Box<dyn Error>> {
-        // Buffer rendering is handled by egui texture updates now
-        Ok(())
     }
 
     fn is_key_down(&self, key: Key) -> bool {
@@ -1207,76 +1196,5 @@ impl WindowBackend for Sdl2EguiBackend {
 
     fn gamepad_axis_value(&self, pad: u32, axis: u8) -> i16 {
         self.get_gamepad_axis(pad, axis)
-    }
-}
-
-// Helper function to convert SDL2 keycode to our Key enum
-fn sdl_keycode_to_key(keycode: sdl2::keyboard::Keycode) -> Option<Key> {
-    use sdl2::keyboard::Keycode;
-    match keycode {
-        Keycode::F1 => Some(Key::F1),
-        Keycode::F2 => Some(Key::F2),
-        Keycode::F3 => Some(Key::F3),
-        Keycode::F4 => Some(Key::F4),
-        Keycode::F5 => Some(Key::F5),
-        Keycode::F6 => Some(Key::F6),
-        Keycode::F7 => Some(Key::F7),
-        Keycode::F8 => Some(Key::F8),
-        Keycode::F9 => Some(Key::F9),
-        Keycode::F10 => Some(Key::F10),
-        Keycode::F11 => Some(Key::F11),
-        Keycode::F12 => Some(Key::F12),
-        Keycode::Num0 => Some(Key::Key0),
-        Keycode::Num1 => Some(Key::Key1),
-        Keycode::Num2 => Some(Key::Key2),
-        Keycode::Num3 => Some(Key::Key3),
-        Keycode::Num4 => Some(Key::Key4),
-        Keycode::Num5 => Some(Key::Key5),
-        Keycode::Num6 => Some(Key::Key6),
-        Keycode::Num7 => Some(Key::Key7),
-        Keycode::Num8 => Some(Key::Key8),
-        Keycode::Num9 => Some(Key::Key9),
-        Keycode::A => Some(Key::A),
-        Keycode::B => Some(Key::B),
-        Keycode::C => Some(Key::C),
-        Keycode::D => Some(Key::D),
-        Keycode::E => Some(Key::E),
-        Keycode::F => Some(Key::F),
-        Keycode::G => Some(Key::G),
-        Keycode::H => Some(Key::H),
-        Keycode::I => Some(Key::I),
-        Keycode::J => Some(Key::J),
-        Keycode::K => Some(Key::K),
-        Keycode::L => Some(Key::L),
-        Keycode::M => Some(Key::M),
-        Keycode::N => Some(Key::N),
-        Keycode::O => Some(Key::O),
-        Keycode::P => Some(Key::P),
-        Keycode::Q => Some(Key::Q),
-        Keycode::R => Some(Key::R),
-        Keycode::S => Some(Key::S),
-        Keycode::T => Some(Key::T),
-        Keycode::U => Some(Key::U),
-        Keycode::V => Some(Key::V),
-        Keycode::W => Some(Key::W),
-        Keycode::X => Some(Key::X),
-        Keycode::Y => Some(Key::Y),
-        Keycode::Z => Some(Key::Z),
-        Keycode::Up => Some(Key::Up),
-        Keycode::Down => Some(Key::Down),
-        Keycode::Left => Some(Key::Left),
-        Keycode::Right => Some(Key::Right),
-        Keycode::Escape => Some(Key::Escape),
-        Keycode::Return => Some(Key::Enter),
-        Keycode::Space => Some(Key::Space),
-        Keycode::Tab => Some(Key::Tab),
-        Keycode::Backspace => Some(Key::Backspace),
-        Keycode::LShift => Some(Key::LeftShift),
-        Keycode::RShift => Some(Key::RightShift),
-        Keycode::LCtrl => Some(Key::LeftCtrl),
-        Keycode::RCtrl => Some(Key::RightCtrl),
-        Keycode::LAlt => Some(Key::LeftAlt),
-        Keycode::RAlt => Some(Key::RightAlt),
-        _ => None,
     }
 }
