@@ -49,7 +49,7 @@ const fn width_mask(w: u32) -> u32 {
 /// a byte gives the same CF as once
 #[inline(always)]
 fn carry_count<const W: u32>(count: u32) -> u32 {
-    if W == 1 && count > 8 && count % 8 == 0 {
+    if W == 1 && count > 8 && count.is_multiple_of(8) {
         8
     } else {
         count
