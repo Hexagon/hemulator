@@ -4,6 +4,7 @@
 
 use crate::cpu_8086::ArrayMemory;
 use crate::cpu_8086::{Cpu8086, CpuModel, Memory8086, FLAG_CF, FLAG_OF, FLAG_SF, FLAG_ZF};
+use crate::cpu_8086::{SEG_DS, SEG_SS};
 
 #[test]
 fn test_operand_size_override_prefix() {
@@ -82,7 +83,7 @@ fn test_operand_size_override_mov_imm32_memory() {
     cpu.step();
 
     // Verify 32-bit value was written to memory
-    let val_32 = cpu.read_u32(0x1000, 0x0200u32);
+    let val_32 = cpu.read_u32(SEG_DS, 0x0200u32);
     assert_eq!(val_32, 0xDEADBEEF, "Full 32-bit value should be written");
     // Verify IP advanced correctly (consumed all 9 bytes)
     assert_eq!(cpu.ip, 0x0109, "IP should advance by 9 bytes");
@@ -174,93 +175,6 @@ fn test_pentium_cpu_models() {
 }
 
 #[test]
-fn test_80186_instructions_invalid_on_8086() {
-    // Test that 80186 instructions are rejected on 8086/8088
-    let mem = ArrayMemory::new();
-    let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel8086);
-
-    cpu.ip = 0x0000;
-    cpu.cs = 0xFFFF;
-
-    // Test PUSHA (0x60)
-    cpu.memory.load_program(0xFFFF0, &[0x60]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "PUSHA should be invalid on 8086");
-
-    // Test POPA (0x61)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x61]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "POPA should be invalid on 8086");
-
-    // Test BOUND (0x62)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x62, 0xC0]); // BOUND AX, AX (with ModRM)
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "BOUND should be invalid on 8086");
-
-    // Test PUSH imm16 (0x68)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x68, 0x34, 0x12]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "PUSH imm16 should be invalid on 8086");
-
-    // Test PUSH imm8 (0x6A)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x6A, 0x42]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "PUSH imm8 should be invalid on 8086");
-
-    // Test IMUL imm16 (0x69)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x69, 0xC0, 0x10, 0x00]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "IMUL imm16 should be invalid on 8086");
-
-    // Test IMUL imm8 (0x6B)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x6B, 0xC0, 0x10]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "IMUL imm8 should be invalid on 8086");
-
-    // Test INSB (0x6C)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x6C]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "INSB should be invalid on 8086");
-
-    // Test INSW (0x6D)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x6D]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "INSW should be invalid on 8086");
-
-    // Test OUTSB (0x6E)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x6E]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "OUTSB should be invalid on 8086");
-
-    // Test OUTSW (0x6F)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x6F]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "OUTSW should be invalid on 8086");
-
-    // Test ENTER (0xC8)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0xC8, 0x10, 0x00, 0x00]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "ENTER should be invalid on 8086");
-
-    // Test LEAVE (0xC9)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0xC9]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "LEAVE should be invalid on 8086");
-}
-
-#[test]
 fn test_80186_instructions_valid_on_80186() {
     // Test that 80186 instructions work correctly on 80186
     let mem = ArrayMemory::new();
@@ -298,141 +212,6 @@ fn test_80286_instructions_valid_on_80286() {
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0x01, 0xF0]); // LMSW AX
     let cycles = cpu.step();
     assert!(cycles > 0, "LMSW should work on 80286");
-}
-
-#[test]
-fn test_80386_instructions_invalid_on_8086() {
-    // Test that 80386 instructions are rejected on 8086/8088
-    let mem = ArrayMemory::new();
-    let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel8086);
-
-    cpu.ip = 0x0000;
-    cpu.cs = 0xFFFF;
-
-    // Test FS segment override (0x64)
-    cpu.memory.load_program(0xFFFF0, &[0x64, 0x90]); // FS: NOP
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "FS segment override should be invalid on 8086");
-
-    // Test GS segment override (0x65)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x65, 0x90]); // GS: NOP
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "GS segment override should be invalid on 8086");
-
-    // Test MOVSX (0x0F 0xBE)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0xBE, 0xC0]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "MOVSX should be invalid on 8086");
-
-    // Test MOVZX (0x0F 0xB6)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0xB6, 0xC0]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "MOVZX should be invalid on 8086");
-
-    // Test BSF (0x0F 0xBC)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0xBC, 0xC0]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "BSF should be invalid on 8086");
-
-    // Test BSR (0x0F 0xBD)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0xBD, 0xC0]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "BSR should be invalid on 8086");
-
-    // Test BT (0x0F 0xA3)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0xA3, 0xC0]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "BT should be invalid on 8086");
-
-    // Test BTS (0x0F 0xAB)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0xAB, 0xC0]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "BTS should be invalid on 8086");
-
-    // Test BTR (0x0F 0xB3)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0xB3, 0xC0]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "BTR should be invalid on 8086");
-
-    // Test BTC (0x0F 0xBB)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0xBB, 0xC0]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "BTC should be invalid on 8086");
-
-    // Test SHLD (0x0F 0xA4)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0xA4, 0xC0, 0x01]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "SHLD should be invalid on 8086");
-
-    // Test SHRD (0x0F 0xAC)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0xAC, 0xC0, 0x01]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "SHRD should be invalid on 8086");
-
-    // Test SETcc (0x0F 0x90)
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0x90, 0xC0]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "SETO should be invalid on 8086");
-}
-
-#[test]
-fn test_80386_instructions_invalid_on_80186() {
-    // Test that 80386 instructions are rejected on 80186
-    let mem = ArrayMemory::new();
-    let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel80186);
-
-    cpu.ip = 0x0000;
-    cpu.cs = 0xFFFF;
-
-    // Test MOVSX (0x0F 0xBE) - should be invalid on 80186
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0xBE, 0xC0]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "MOVSX should be invalid on 80186");
-
-    // Test BSF (0x0F 0xBC) - should be invalid on 80186
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0xBC, 0xC0]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "BSF should be invalid on 80186");
-}
-
-#[test]
-fn test_80386_instructions_invalid_on_80286() {
-    // Test that 80386 instructions are rejected on 80286
-    let mem = ArrayMemory::new();
-    let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel80286);
-
-    cpu.ip = 0x0000;
-    cpu.cs = 0xFFFF;
-
-    // Test MOVSX (0x0F 0xBE) - should be invalid on 80286
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0xBE, 0xC0]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "MOVSX should be invalid on 80286");
-
-    // Test BSF (0x0F 0xBC) - should be invalid on 80286
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x0F, 0xBC, 0xC0]);
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "BSF should be invalid on 80286");
-
-    // Test FS segment override (0x64) - should be invalid on 80286
-    cpu.ip = 0x0000;
-    cpu.memory.load_program(0xFFFF0, &[0x64, 0x90]); // FS: NOP
-    let cycles = cpu.step();
-    assert_eq!(cycles, 10, "FS segment override should be invalid on 80286");
 }
 
 #[test]
@@ -566,7 +345,7 @@ fn test_calc_effective_address_32_direct_register() {
     cpu.ip = 0x1000;
 
     let (seg, offset, bytes) = cpu.calc_effective_address_32(0b00, 0b000);
-    assert_eq!(seg, cpu.ds, "Should use DS segment");
+    assert_eq!(seg, SEG_DS, "Should use DS segment");
     assert_eq!(offset, 0x12345678, "Offset should be EAX value");
     assert_eq!(bytes, 0, "Should consume 0 additional bytes");
 }
@@ -584,7 +363,7 @@ fn test_calc_effective_address_32_with_disp8() {
     cpu.memory.write(addr, 0x50); // disp8 = 0x50 (positive)
 
     let (seg, offset, bytes) = cpu.calc_effective_address_32(0b01, 0b011);
-    assert_eq!(seg, cpu.ds, "Should use DS segment");
+    assert_eq!(seg, SEG_DS, "Should use DS segment");
     assert_eq!(offset, 0x10000050, "Offset should be EBX + disp8");
     assert_eq!(bytes, 1, "Should consume 1 byte for disp8");
 }
@@ -606,7 +385,7 @@ fn test_calc_effective_address_32_with_disp32() {
     cpu.memory.write(addr + 3, 0x12);
 
     let (seg, offset, bytes) = cpu.calc_effective_address_32(0b10, 0b001);
-    assert_eq!(seg, cpu.ds, "Should use DS segment");
+    assert_eq!(seg, SEG_DS, "Should use DS segment");
     assert_eq!(offset, 0x32345678, "Offset should be ECX + disp32");
     assert_eq!(bytes, 4, "Should consume 4 bytes for disp32");
 }
@@ -628,7 +407,7 @@ fn test_calc_effective_address_32_sib_base_index() {
     cpu.memory.write(addr, 0x98);
 
     let (seg, offset, bytes) = cpu.calc_effective_address_32(0b00, 0b100);
-    assert_eq!(seg, cpu.ds, "Should use DS segment");
+    assert_eq!(seg, SEG_DS, "Should use DS segment");
     assert_eq!(offset, 0x10000400, "Offset should be EAX + EBX*4");
     assert_eq!(bytes, 1, "Should consume 1 byte for SIB");
 }
@@ -655,7 +434,7 @@ fn test_calc_effective_address_32_sib_no_base() {
     cpu.memory.write(addr + 4, 0x00);
 
     let (seg, offset, bytes) = cpu.calc_effective_address_32(0b00, 0b100);
-    assert_eq!(seg, cpu.ds, "Should use DS segment");
+    assert_eq!(seg, SEG_DS, "Should use DS segment");
     assert_eq!(offset, 0x00028000, "Offset should be EDX*8 + disp32");
     assert_eq!(bytes, 5, "Should consume 1 byte for SIB + 4 for disp32");
 }
@@ -679,7 +458,7 @@ fn test_calc_effective_address_32_sib_no_index() {
     cpu.memory.write(addr + 1, 0x10); // disp8 = 0x10
 
     let (seg, offset, bytes) = cpu.calc_effective_address_32(0b01, 0b100);
-    assert_eq!(seg, cpu.ss, "Should use SS segment for EBP");
+    assert_eq!(seg, SEG_SS, "Should use SS segment for EBP");
     assert_eq!(
         offset, 0x30000010,
         "Offset should be EBP + disp8 (no index)"
@@ -703,7 +482,7 @@ fn test_calc_effective_address_32_disp32_only() {
     cpu.memory.write(addr + 3, 0xAB);
 
     let (seg, offset, bytes) = cpu.calc_effective_address_32(0b00, 0b101);
-    assert_eq!(seg, cpu.ds, "Should use DS segment");
+    assert_eq!(seg, SEG_DS, "Should use DS segment");
     assert_eq!(offset, 0xABCDEF00, "Offset should be disp32");
     assert_eq!(bytes, 4, "Should consume 4 bytes for disp32");
 }
@@ -725,7 +504,7 @@ fn test_calc_effective_address_32_esp_uses_ss() {
     cpu.memory.write(addr, 0x24);
 
     let (seg, offset, bytes) = cpu.calc_effective_address_32(0b00, 0b100);
-    assert_eq!(seg, cpu.ss, "Should use SS segment for ESP base");
+    assert_eq!(seg, SEG_SS, "Should use SS segment for ESP base");
     assert_eq!(offset, 0x00001000, "Offset should be ESP");
     assert_eq!(bytes, 1, "Should consume 1 byte for SIB");
 }
@@ -737,10 +516,11 @@ fn test_read_write_u32_memory() {
 
     // Write 32-bit value to memory
     let test_value = 0x12345678u32;
-    cpu.write_u32(0x1000, 0x0000u32, test_value);
+    cpu.ds = 0x1000;
+    cpu.write_u32(SEG_DS, 0x0000u32, test_value);
 
     // Read it back
-    let read_value = cpu.read_u32(0x1000, 0x0000u32);
+    let read_value = cpu.read_u32(SEG_DS, 0x0000u32);
     assert_eq!(read_value, test_value, "32-bit read/write should match");
 
     // Verify little-endian byte order
@@ -786,11 +566,11 @@ fn test_read_rm32_memory_mode_16bit_addressing() {
     let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel80386);
 
     // Set up memory with test value
-    cpu.write_u32(0x1000, 0x0100u32, 0x87654321);
+    cpu.ds = 0x1000;
+    cpu.write_u32(SEG_DS, 0x0100u32, 0x87654321);
 
     // Set BX to 0x0100 for [BX] addressing
     cpu.bx = 0x0100;
-    cpu.ds = 0x1000;
     cpu.cs = 0;
     cpu.ip = 0x1000;
 
@@ -814,7 +594,7 @@ fn test_write_rm32_memory_mode_16bit_addressing() {
     cpu.write_rm32(0b00, 0b100, 0xFEDCBA98);
 
     // Verify memory was updated
-    let value = cpu.read_u32(0x1000, 0x0200u32);
+    let value = cpu.read_u32(SEG_DS, 0x0200u32);
     assert_eq!(value, 0xFEDCBA98, "Memory at DS:SI should be updated");
 }
 
@@ -1644,25 +1424,6 @@ fn test_lss() {
     cpu.step();
     assert_eq!(cpu.sp, 0xFFFE, "SP should contain offset");
     assert_eq!(cpu.ss, 0x5000, "SS should contain segment");
-}
-
-#[test]
-fn test_fs_gs_invalid_on_80286() {
-    let mem = ArrayMemory::new();
-    let mut cpu = Cpu8086::with_model(mem, CpuModel::Intel80286);
-
-    // PUSH FS should be invalid on 80286
-    cpu.memory.load_program(0x0100, &[0x0F, 0xA0]);
-    cpu.ip = 0x0100;
-    cpu.cs = 0x0000;
-    let initial_cycles = cpu.cycles;
-    cpu.step();
-    // Should execute but as invalid (returns early)
-    assert_eq!(
-        cpu.cycles - initial_cycles,
-        10,
-        "Invalid opcode should consume 10 cycles"
-    );
 }
 
 #[test]

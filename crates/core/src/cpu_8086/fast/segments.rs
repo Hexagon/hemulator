@@ -13,7 +13,7 @@ impl<M: Memory8086> Cpu8086<M> {
     /// Read with supervisor rights, as the processor reads its tables
     fn load_system(&mut self, lin: u32) -> Option<u32> {
         let user = std::mem::take(&mut self.fast.user);
-        let v = self.load::<4>(lin);
+        let v = self.load_linear::<4>(lin);
         self.fast.user = user;
         v
     }
@@ -86,6 +86,7 @@ impl<M: Memory8086> Cpu8086<M> {
         self.set_seg_value(idx, cache.selector);
         self.seg_cache[idx] = cache;
         self.fast.seg[idx] = cache.base;
+        self.fast_enter_limits(idx);
         if idx != SEG_SS {
             return NEXT;
         }
@@ -133,8 +134,7 @@ impl<M: Memory8086> Cpu8086<M> {
     /// LES, LDS, LSS, LFS, LGS: the segment register is in `rm`
     pub(super) fn load_far_pointer<const W: u32>(&mut self, op: &Op) -> Flow {
         let at = self.address(op);
-        let (Some(offset), Some(sel)) = (self.load::<W>(at), self.load::<2>(at.wrapping_add(W)))
-        else {
+        let (Some(offset), Some(sel)) = (self.load::<W>(at), self.load::<2>(at.plus(W))) else {
             return BAIL;
         };
         let Some(cache) = self.data_segment(op.rm as usize, sel as u16) else {
@@ -145,7 +145,12 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     /// The cache of CS for a transfer to `sel` at the same privilege level
-    fn code_segment(&mut self, sel: u16, returning: bool) -> Option<SegmentCache> {
+    fn code_segment(&mut self, sel: u16, ip: u32, returning: bool) -> Option<SegmentCache> {
+        let cache = self.find_code_segment(sel, returning)?;
+        (ip <= cache.limit).then_some(cache)
+    }
+
+    fn find_code_segment(&mut self, sel: u16, returning: bool) -> Option<SegmentCache> {
         if self.in_v86_mode() {
             return Some(SegmentCache::v86(sel, true));
         }
@@ -177,6 +182,7 @@ impl<M: Memory8086> Cpu8086<M> {
         self.cs = cache.selector;
         self.seg_cache[SEG_CS] = cache;
         self.fast.seg[SEG_CS] = cache.base;
+        self.fast_enter_limits(SEG_CS);
         self.fast.mode =
             self.fast.mode & !MODE_CODE32 | if self.code32() { MODE_CODE32 } else { 0 };
         self.ip = ip;
@@ -185,14 +191,14 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     fn far_transfer<const W: u32, const CALL: bool>(&mut self, op: &Op, sel: u16, ip: u32) -> Flow {
-        let Some(cache) = self.code_segment(sel, false) else {
+        let Some(cache) = self.code_segment(sel, ip, false) else {
             return BAIL;
         };
         if CALL {
-            let back = self.ip.wrapping_add(op.next as u32) & self.ip_mask_fast();
+            let back = self.ip.wrapping_add(op.next as u32);
             // The lower address first: it is the one more likely to fail
             let (low, high) = (self.stack_top(0u32.wrapping_sub(2 * W)), self.cs as u32);
-            if self.probe(low, true).is_none() {
+            if !self.may_write::<W>(low) {
                 return BAIL;
             }
             if self.push_value::<W>(high) == BAIL {
@@ -211,7 +217,7 @@ impl<M: Memory8086> Cpu8086<M> {
     /// JMP or CALL m16:16 and m16:32
     pub(super) fn far_indirect<const W: u32, const CALL: bool>(&mut self, op: &Op) -> Flow {
         let at = self.address(op);
-        match (self.load::<W>(at), self.load::<2>(at.wrapping_add(W))) {
+        match (self.load::<W>(at), self.load::<2>(at.plus(W))) {
             (Some(ip), Some(sel)) => self.far_transfer::<W, CALL>(op, sel as u16, ip),
             _ => BAIL,
         }
@@ -225,7 +231,7 @@ impl<M: Memory8086> Cpu8086<M> {
         ) else {
             return BAIL;
         };
-        let Some(cache) = self.code_segment(sel as u16, true) else {
+        let Some(cache) = self.code_segment(sel as u16, ip, true) else {
             return BAIL;
         };
         self.fast.r[4] = self.moved_sp(2 * W + op.imm);

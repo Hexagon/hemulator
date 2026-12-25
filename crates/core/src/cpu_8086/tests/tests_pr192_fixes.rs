@@ -5,7 +5,7 @@
 //! 2. Operand size override for PUSH/POP operations
 //! 3. LOOP/LOOPZ/LOOPNZ with 32-bit ECX register
 
-use crate::cpu_8086::ArrayMemory;
+use crate::cpu_8086::{ArrayMemory, SEG_SS};
 use crate::cpu_8086::{Cpu8086, CpuModel, Memory8086, FLAG_ZF};
 
 /// Test that REP MOVSB preserves upper 16 bits of ECX
@@ -420,7 +420,7 @@ fn test_pushf_32bit_with_override() {
     assert_eq!(cpu.sp, 0x00FC, "SP should be decremented by 4");
 
     // Verify 32-bit flags value was pushed to stack
-    let flags_val = cpu.read_u32(0x1000, 0x00FCu32);
+    let flags_val = cpu.read_u32(SEG_SS, 0x00FCu32);
     assert_eq!(flags_val, 0x12345678, "Full 32-bit EFLAGS should be pushed");
 }
 
@@ -435,7 +435,7 @@ fn test_popf_32bit_with_override() {
     cpu.flags = 0x00000000; // Clear flags
 
     // Write 32-bit flags to stack
-    cpu.write_u32(0x1000, 0x00FCu32, 0x12345678);
+    cpu.write_u32(SEG_SS, 0x00FCu32, 0x12345678);
 
     // 0x66 0x9D = POPFD (with operand size override)
     cpu.memory.load_program(0xFFFF0, &[0x66, 0x9D]);
@@ -464,14 +464,14 @@ fn test_call_32bit_with_override() {
     cpu.cs = 0x0000;
 
     // 0x66 0xE8 offset32 = CALL near with 32-bit offset
-    // offset = 0x12345678 (little-endian: 78 56 34 12)
+    // offset = 0x5678 (little-endian: 78 56 00 00), inside the 64 KB of the segment
     cpu.memory
-        .load_program(0x0200, &[0x66, 0xE8, 0x78, 0x56, 0x34, 0x12]);
+        .load_program(0x0200, &[0x66, 0xE8, 0x78, 0x56, 0x00, 0x00]);
 
     cpu.step();
 
     // Verify return address (IP after instruction) was pushed as 32-bit
-    let ret_addr = cpu.read_u32(0x1000, 0x00FCu32);
+    let ret_addr = cpu.read_u32(SEG_SS, 0x00FCu32);
     assert_eq!(
         ret_addr, 0x00000206,
         "32-bit return address should be pushed"
@@ -479,7 +479,7 @@ fn test_call_32bit_with_override() {
     assert_eq!(cpu.sp, 0x00FC, "SP should be decremented by 4");
 
     // Verify IP was updated
-    let target = 0x0206u32.wrapping_add(0x12345678);
+    let target = 0x0206u32 + 0x5678;
     assert_eq!(cpu.ip, target, "IP should be updated with 32-bit offset");
 }
 
@@ -494,7 +494,7 @@ fn test_ret_32bit_with_override() {
     cpu.cs = 0x0000;
 
     // Push a 32-bit return address to stack
-    cpu.write_u32(0x1000, 0x00FCu32, 0x00001234);
+    cpu.write_u32(SEG_SS, 0x00FCu32, 0x00001234);
 
     // 0x66 0xC3 = RET near (32-bit)
     cpu.memory.load_program(0xFFFF0, &[0x66, 0xC3]);

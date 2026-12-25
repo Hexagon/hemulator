@@ -169,6 +169,8 @@ impl<M: Memory8086> Cpu8086<M> {
             new_flags |= FLAG_NT;
         }
         self.flags = new_flags | 0x0002;
+        // The local breakpoints belong to the old task
+        self.debug_regs[7] &= !0x155;
         self.ax = regs[2];
         self.cx = regs[3];
         self.dx = regs[4];
