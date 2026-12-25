@@ -17,9 +17,9 @@ Hemulator has a PC emulator with its own BIOS and VGA BIOS built in. There are n
 
 ## What to Expect
 
-**Works**: Windows 95 OSR2 Setup and the desktop, Windows 3.1 in standard and 386 enhanced mode with the MS-DOS Prompt, MS-DOS 6.22, FreeDOS, a serial mouse, 16-color VGA, Super VGA, Sound Blaster 16, a gamepad as joystick, DirectX games that draw with the processor, and national keyboard layouts.
+**Works**: Windows 95 OSR2 Setup and the desktop, Windows 3.1 in standard and 386 enhanced mode with the MS-DOS Prompt, MS-DOS 6.22, FreeDOS, a serial mouse, 16-color VGA, Super VGA, Sound Blaster 16, a gamepad as joystick, DirectX games, 3D with an emulated 3dfx Voodoo or Voodoo2, and national keyboard layouts.
 
-**Does not work yet**: networking and 3D acceleration. DOS and Windows games have not been tested systematically. If you mainly want to play games from this era, DOSBox-X, 86Box or PCem fit better today.
+**Does not work yet**: networking. DOS and Windows games have not been tested systematically. If you mainly want to play games from this era, DOSBox-X, 86Box or PCem fit better today.
 
 ## What You Need
 
@@ -77,6 +77,18 @@ Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. W
    `/is` skips the ScanDisk check at the start.
 4. **Follow Setup.** It takes close to two hours at normal speed. Choose 200% or 400% in the **Emulation** menu if your computer can keep up.
 5. **When Setup restarts the PC**, eject the floppy so that it starts from the hard disk. The first start takes several minutes and asks for a time zone and a printer; you can cancel the printer.
+
+## Add a 3D Card
+
+Windows 95 supports the emulated 3dfx cards with 3dfx's own drivers, which are not included.
+
+1. **Install Windows first**, on a machine with SVGA (see above). Shut it down.
+2. **Copy the driver** for Windows 95 into a folder in `hdd.img`, and the DirectX setup too.
+3. **Choose the card** in **View → Machine → 3D card**, or with `"accelerator": "Voodoo2"` in the project file (`"Voodoo"` is the first model). Press **Apply and restart**.
+4. **Windows finds a PCI Multimedia Video Device.** Press **Next**, then **Other Locations...**, and type the folder of the driver. If it asks for a disk, type the same folder again.
+5. **Install DirectX** after the restart. The readme of the driver says which version: 5 or later for the Voodoo, and 7 for the last Voodoo2 driver.
+
+Direct3D and Glide programs then use the card in full screen.
 
 ## Install Windows 3.1
 
