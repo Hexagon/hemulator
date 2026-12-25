@@ -74,11 +74,13 @@ The picture is made line by line, so colors, modes and scrolling can change in t
 
 ### Sound
 
-The PC speaker plays tones and digitized sound. Choose **Sound Blaster 16** under **View → Machine** for a sound card with OPL3 music (AdLib). It is at port 220h with IRQ 5 and DMA channels 1 and 5, and has an MPU-401 at 330h. DOS programs find it with this line in `AUTOEXEC.BAT`:
+The PC speaker plays tones and digitized sound. Choose **Sound Blaster 16** under **View → Machine** for a sound card with OPL3 music (AdLib) and General MIDI. It is at port 220h with IRQ 5 and DMA channels 1 and 5, and has an MPU-401 at 330h. DOS programs find it with this line in `AUTOEXEC.BAT`:
 
 ```
 SET BLASTER=A220 I5 D1 H5 P330 T6
 ```
+
+Music often sounds best with **General MIDI**. Choose that in the setup program of the game, with port 330h. The instruments are built in.
 
 ### PCI Bus
 
@@ -130,7 +132,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 
 ## Known Limitations
 
-- **Sound**: compressed samples (ADPCM) and recording are silent, and nothing plays the MIDI that the MPU-401 receives
+- **Sound**: recording is silent. Music for the Roland MT-32 plays with the wrong instruments, and the Gravis Ultrasound is not emulated
 - **Network**: no network adapter
 - **Disks**: the IDE controller has no DMA. Existing hard disk images work up to about 500 MB, and those made by Hemulator up to 2 GB
 - **Ports**: no parallel port, light pen or PS/2 mouse

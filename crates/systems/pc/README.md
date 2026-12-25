@@ -59,7 +59,7 @@ All fonts include complete CP437 (Code Page 437) character set with:
 
 ### What's Missing
 
-- ✅ **Audio**: PC speaker, from the timer output and the data bit of port 61h over time, so tones, clicks and digitized sound work. The `sound_card` option adds a Sound Blaster 16 (CT1745 mixer, DSP 4.05) with OPL3 music: port 220h, IRQ 5, DMA 1 and 5, AdLib ports 388h. Digitized sound with 8 and 16 bits up to 44.1 kHz, CD audio through its mixer. Compressed (ADPCM) samples and recording are silent, and the MPU-401 at 330h accepts MIDI without playing it (`emu_core::sound_blaster`, `emu_core::apu::ymf262`)
+- ✅ **Audio**: PC speaker, from the timer output and the data bit of port 61h over time, so tones, clicks and digitized sound work. The `sound_card` option adds a Sound Blaster 16 (CT1745 mixer, DSP 4.05) with OPL3 music: port 220h, IRQ 5, DMA 1 and 5, AdLib ports 388h. Digitized sound with 8 and 16 bits up to 44.1 kHz, Creative ADPCM with 4, 2.6 and 2 bits as in the firmware of the DSP, CD audio through its mixer. A General MIDI synthesizer (`emu_core::midi`) is on the MIDI connector of the card, as a Wave Blaster would be, and plays what comes to the MPU-401 at 330h in UART mode and to the MIDI commands of the DSP. Its instruments are in `assets/gm.bank` ([origin](assets/README.md)). The mixer starts where the drivers of the card leave it, louder than a card without them. Each port access takes 1 µs, as on the ISA bus. Recording is silent (`emu_core::sound_blaster`, `emu_core::apu::ymf262`, `emu_core::apu::creative_adpcm`). The synthesizer was compared with FluidSynth playing the original FluidR3 bank: all programs and kits, and whole pieces of music
 - ✅ **IDE**: hard disk (primary master, shared with INT 13h) and ATAPI CD-ROM drive with audio tracks (secondary master), on the 80286 and later. PIO only, no PCI bus master
 - ⏳ **Parallel**: No LPT port support
 - ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1
@@ -408,6 +408,8 @@ When adding PC features:
 
 ## References
 
+- **Sound Blaster Series Hardware Programming Guide**, second edition (Creative Labs, 1996), and the [disassembled firmware of DSP 2.02](https://github.com/schlae/sb-firmware) for ADPCM
+- **SoundFont Technical Specification** 2.04 and **General MIDI System Level 1**, for the synthesizer
 - **Architecture**: [ARCHITECTURE.md](../../../ARCHITECTURE.md)
 - **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems/pc/)
 - **Contributing**: [Contributing Guide](https://hemulator.56k.guru/developer/contributing/)
