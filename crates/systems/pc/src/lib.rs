@@ -15,7 +15,7 @@ mod debugger; // PC debugger implementation
 mod disk;
 mod disk_image; // Partitioned/formatted hard disk and floppy images
 mod dpmi; // DPMI (DOS Protected Mode Interface) driver
-mod font; // Shared IBM PC ROM font data
+mod font; // Fonts of the video adapters
 mod keyboard;
 mod mouse; // Microsoft Mouse Driver (INT 33h)
 mod pci; // PCI devices and the PCI BIOS

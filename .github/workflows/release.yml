@@ -66,14 +66,26 @@ jobs:
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: packaging/windows
 
       - name: Check that the version works for the Windows installer
         shell: pwsh
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: ./packaging/windows/msi-version.ps1 $env:VERSION
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # Before the tag is made, so that a library with a license that is not
+      # accepted stops the release. See packaging/licenses/about.toml.
+      - name: Collect third-party licenses
+        run: python3 packaging/licenses/make.py THIRD-PARTY-LICENSES.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: licenses
+          path: THIRD-PARTY-LICENSES.txt
+          retention-days: 7
 
       - name: Create tag (manual run)
         if: github.event_name == 'workflow_dispatch'
@@ -143,13 +155,17 @@ jobs:
       - name: Build release binary
         run: cargo build --release -p emu_gui --target ${{ matrix.target.rust_target }} ${{ matrix.target.arch == 'i686' && '--features sdl2/use-bindgen' || '' }}
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
+
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force release-package | Out-Null
           Copy-Item target/${{ matrix.target.rust_target }}/release/hemu.exe release-package/
           Copy-Item target/${{ matrix.target.rust_target }}/release/SDL2.dll release-package/
-          Copy-Item LICENSE, README.md release-package/
+          Copy-Item LICENSE, THIRD-PARTY-LICENSES.txt, README.md release-package/
           Compress-Archive -Path release-package/* -DestinationPath "hemu-$env:TAG-windows-${{ matrix.target.arch }}.zip"
 
       # No version in the file name, so that the site can link to
@@ -237,12 +253,16 @@ jobs:
       - name: Build release binary
         run: cargo build --release -p emu_gui --target ${{ matrix.target.rust_target }} ${{ matrix.target.arch == 'i686' && '--features sdl2/use-bindgen' || '' }}
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
+
       - name: Package tarball
         run: |
           BIN=target/${{ matrix.target.rust_target }}/release/hemu
           strip "$BIN"
           mkdir -p release-package
-          cp "$BIN" LICENSE README.md release-package/
+          cp "$BIN" LICENSE THIRD-PARTY-LICENSES.txt README.md release-package/
           tar -czf "hemu-$TAG-linux-${{ matrix.target.arch }}.tar.gz" -C release-package .
 
       - name: Package .deb
@@ -251,7 +271,7 @@ jobs:
           mkdir -p deb-package/DEBIAN deb-package/usr/bin deb-package/usr/share/doc/hemu deb-package/usr/share/licenses/hemu
           install -m 755 target/${{ matrix.target.rust_target }}/release/hemu deb-package/usr/bin/hemu
           cp README.md deb-package/usr/share/doc/hemu/
-          cp LICENSE deb-package/usr/share/licenses/hemu/
+          cp LICENSE THIRD-PARTY-LICENSES.txt deb-package/usr/share/licenses/hemu/
           cat > deb-package/DEBIAN/control << EOF
           Package: hemu
           Version: ${VERSION}

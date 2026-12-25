@@ -49,6 +49,8 @@ jobs:
         run: |
           New-Item -ItemType Directory package | Out-Null
           Copy-Item target/release-quick/hemu.exe, target/release-quick/SDL2.dll, LICENSE, README.md package/
+          # The release has the full list, see packaging/licenses/make.py
+          Copy-Item packaging/licenses/third-party.txt package/THIRD-PARTY-LICENSES.txt
 
       - name: Install, upgrade and uninstall
         run: packaging/windows/test-msi.ps1 -FilesDir package

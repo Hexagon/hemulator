@@ -103,11 +103,12 @@ We are grateful to all these communities and resources that make emulation devel
 
 Hemulator is open source software. See the [LICENSE](https://github.com/Hexagon/hemulator/blob/main/LICENSE) file for details.
 
-It has some free software by others built in, under their own licenses:
+It has some free software by others built in, under their own licenses. `THIRD-PARTY-LICENSES.txt` in each download has the full texts, also for the Rust libraries. The main ones:
 
 - [Altirra](https://www.virtualdub.org/altirra.html) replacement ROMs for the [Atari 5200](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari5200/assets/README.md) and [Atari 800](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari800/assets/README.md), by Avery Lee
 - [C-BIOS](https://cbios.github.io/) and [zerobas](https://github.com/andete/zerobas) for the [MSX](https://github.com/Hexagon/hemulator/blob/main/crates/systems/msx/assets/README.md)
 - Code from [parallel-rdp](https://github.com/Themaister/parallel-rdp) (MIT) and [ares](https://github.com/ares-emulator/ares) (ISC) for the [N64](https://github.com/Hexagon/hemulator/blob/main/crates/systems/n64/README.md)
+- The list of Game & Watch games from [MAME](https://github.com/mamedev/mame) (BSD 3-Clause)
 - Program data from the [CHIP-8 database](https://github.com/chip-8/chip-8-database) (MIT)
 
 ## Educational Purpose

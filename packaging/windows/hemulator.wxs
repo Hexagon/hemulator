@@ -38,6 +38,7 @@
         <File Id="HemuExe" Source="$(FilesDir)/hemu.exe" />
         <File Source="$(FilesDir)/SDL2.dll" />
         <File Source="$(FilesDir)/LICENSE" />
+        <File Source="$(FilesDir)/THIRD-PARTY-LICENSES.txt" />
         <File Source="$(FilesDir)/README.md" />
         <!-- Makes hemu.exe keep its data in %APPDATA%\Hemulator, see storage.rs -->
         <File Source="$(FilesDir)/installed.txt" />
