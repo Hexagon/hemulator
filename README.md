@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.jpg" alt="Hemulator: one emulator for 21 systems, written in Rust" width="100%">
+</p>
+
 # Hemulator — Multi-System Console Emulator
 
 A cross-platform, multi-system console emulator written in Rust. **NES emulation is fully working** with ~90% game coverage. **GBA emulation is functional** with most games working. **PC emulation is functional**: MS-DOS, Windows 3.1 and Windows 95 run. 21 systems are supported in various stages of development — see [System Status](#system-status) below.
