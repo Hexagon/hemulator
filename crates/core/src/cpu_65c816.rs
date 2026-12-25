@@ -196,9 +196,9 @@ impl<M: Memory65c816> Cpu65c816<M> {
     /// 1. Push PC (and PBR in native mode)
     /// 2. Push status register
     /// 3. Set I flag
-    /// 4. Clear D flag (in native mode)
+    /// 4. Clear D flag
     /// 5. Load PC from NMI vector
-    /// 6. Set PBR to 0 (in native mode)
+    /// 6. Set PBR to 0
     pub fn trigger_nmi(&mut self) {
         // NMI is non-maskable and always triggers, even if already in an NMI handler.
         // The in_nmi flag is kept for tracking purposes but doesn't prevent NMI.
@@ -217,33 +217,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             format!("65C816: NMI triggered at ${:02X}:{:04X}", self.pbr, self.pc)
         });
 
-        // Save current state
-        if self.emulation {
-            // Emulation mode: 6502-compatible behavior
-            self.push_word(self.pc);
-            self.push_byte(self.status);
-            self.status |= FLAG_IRQ_DISABLE;
-
-            // Load NMI vector from $FFFA-$FFFB
-            self.pc = self.read_word(0xFFFA);
-            self.cycles += 7;
-        } else {
-            // Native mode: full 24-bit context save
-            self.push_byte(self.pbr);
-            self.push_word(self.pc);
-            self.push_byte(self.status);
-            self.status |= FLAG_IRQ_DISABLE;
-            self.status &= !FLAG_DECIMAL;
-
-            // Load NMI vector from $FFEA-$FFEB
-            let nmi_vector = self.read_word(0xFFEA);
-            log(LogCategory::Interrupts, LogLevel::Debug, || {
-                format!("65C816: NMI vector read from $FFEA = ${:04X}", nmi_vector)
-            });
-            self.pc = nmi_vector;
-            self.pbr = 0;
-            self.cycles += 8;
-        }
+        self.interrupt(0xFFFA, 0xFFEA, false);
     }
 
     /// Trigger a maskable interrupt request (IRQ)
@@ -263,29 +237,33 @@ impl<M: Memory65c816> Cpu65c816<M> {
             return;
         }
 
-        // Save current state
-        if self.emulation {
-            // Emulation mode: 6502-compatible behavior
-            self.push_word(self.pc);
-            self.push_byte(self.status);
-            self.status |= FLAG_IRQ_DISABLE;
+        self.interrupt(0xFFFE, 0xFFEE, false);
+    }
 
-            // Load IRQ vector from $FFFE-$FFFF
-            self.pc = self.read_word(0xFFFE);
+    /// Push the state and go on at a vector in bank 0, for BRK, COP, NMI and IRQ
+    ///
+    /// PBR is pushed only in native mode, but cleared in both. In emulation mode
+    /// the pushed B flag tells an instruction (`software`) from an NMI or IRQ.
+    fn interrupt(&mut self, emulation_vector: u32, native_vector: u32, software: bool) {
+        let (vector, status) = if self.emulation {
             self.cycles += 7;
+            let status = if software {
+                self.status | FLAG_BREAK
+            } else {
+                self.status & !FLAG_BREAK
+            };
+            (emulation_vector, status)
         } else {
-            // Native mode: full 24-bit context save
             self.push_byte(self.pbr);
-            self.push_word(self.pc);
-            self.push_byte(self.status);
-            self.status |= FLAG_IRQ_DISABLE;
-            self.status &= !FLAG_DECIMAL;
-
-            // Load IRQ vector from $FFEE-$FFEF
-            self.pc = self.read_word(0xFFEE);
-            self.pbr = 0;
             self.cycles += 8;
-        }
+            (native_vector, self.status)
+        };
+        self.push_word(self.pc);
+        self.push_byte(status);
+        self.status |= FLAG_IRQ_DISABLE;
+        self.status &= !FLAG_DECIMAL;
+        self.pc = self.read_word(vector);
+        self.pbr = 0;
     }
 
     /// Execute a single instruction and return cycles consumed
@@ -321,56 +299,14 @@ impl<M: Memory65c816> Cpu65c816<M> {
         match opcode {
             // BRK - Force Break
             0x00 => {
-                if self.emulation {
-                    // Emulation mode: 6502-compatible behavior
-                    // Push PC+1 (return address after BRK signature byte)
-                    self.push_word(self.pc.wrapping_add(1));
-                    // Push status with B flag set (to distinguish from IRQ)
-                    self.push_byte(self.status | FLAG_BREAK);
-                    // Set I flag to disable interrupts, clear D flag
-                    self.status |= FLAG_IRQ_DISABLE;
-                    self.status &= !FLAG_DECIMAL;
-                    // Load IRQ/BRK vector from $FFFE-$FFFF
-                    self.pc = self.read_word(0xFFFE);
-                    self.cycles += 7;
-                } else {
-                    // Native mode: full 24-bit context save
-                    // Order: PBR, PC, Status
-                    self.push_byte(self.pbr);
-                    self.push_word(self.pc.wrapping_add(1));
-                    self.push_byte(self.status);
-                    // Set I flag to disable interrupts, clear D flag
-                    self.status |= FLAG_IRQ_DISABLE;
-                    self.status &= !FLAG_DECIMAL;
-                    // Load BRK vector from $FFE6-$FFE7
-                    self.pc = self.read_word(0xFFE6);
-                    self.pbr = 0;
-                    self.cycles += 8;
-                }
+                self.fetch_byte(); // Skip signature byte
+                self.interrupt(0xFFFE, 0xFFE6, true);
             }
 
             // COP - Coprocessor
             0x02 => {
                 self.fetch_byte(); // Skip signature byte
-                if self.emulation {
-                    // Emulation mode
-                    self.push_word(self.pc);
-                    self.push_byte(self.status);
-                    self.status |= FLAG_IRQ_DISABLE;
-                    self.status &= !FLAG_DECIMAL;
-                    self.pc = self.read_word(0xFFF4);
-                    self.cycles += 7;
-                } else {
-                    // Native mode: PBR, PC, Status order
-                    self.push_byte(self.pbr);
-                    self.push_word(self.pc);
-                    self.push_byte(self.status);
-                    self.status |= FLAG_IRQ_DISABLE;
-                    self.status &= !FLAG_DECIMAL;
-                    self.pc = self.read_word(0xFFE4);
-                    self.pbr = 0;
-                    self.cycles += 8;
-                }
+                self.interrupt(0xFFF4, 0xFFE4, true);
             }
 
             // ORA - OR with Accumulator
@@ -391,14 +327,14 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x05 => {
                 // ORA direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 | val;
                     self.c = (self.c & 0xFF00) | result as u16;
                     self.set_zn_8(result);
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.c |= val;
                     self.set_zn_16(self.c);
                 }
@@ -430,7 +366,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.c |= val;
                     self.set_zn_16(self.c);
                     self.cycles += 5;
@@ -440,7 +376,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                 // ORA (dp,X)
                 let dp_byte = self.fetch_byte();
                 let dp = self.dp_indexed_x_addr(dp_byte);
-                let ptr_addr = self.read_word_dp_wrapped(dp) as u32;
+                let ptr_addr = self.read_dp_x_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -458,7 +394,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x1D => {
                 // ORA absolute,X
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.x as u32;
+                let addr = self.indexed_read_addr(base, self.x);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 | val;
@@ -475,7 +411,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x19 => {
                 // ORA absolute,Y
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
+                let addr = self.indexed_read_addr(base, self.y);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 | val;
@@ -491,9 +427,9 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x11 => {
                 // ORA (dp),Y
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let base = self.read_word(dp) as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
+                let dp = self.dp_addr();
+                let base = self.read_dp_pointer(dp) as u32;
+                let addr = self.indexed_read_addr(base, self.y);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 | val;
@@ -509,8 +445,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x12 => {
                 // ORA (dp)
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let ptr_addr = self.read_word(dp) as u32;
+                let dp = self.dp_addr();
+                let ptr_addr = self.read_dp_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -527,10 +463,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x07 => {
                 // ORA [dp] indirect long
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let addr = (bank << 16) | (hi << 8) | lo;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -566,10 +502,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x17 => {
                 // ORA [dp],Y indirect long indexed
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let base = (bank << 16) | (hi << 8) | lo;
                 let addr = base + self.y as u32;
                 if self.is_8bit_a() {
@@ -608,7 +544,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x03 => {
                 // ORA stack relative
                 let offset = self.fetch_byte() as u32;
-                let addr = (self.s as u32).wrapping_add(offset);
+                let addr = (self.s as u32 + offset) & 0xFFFF;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 | val;
@@ -616,7 +552,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.c |= val;
                     self.set_zn_16(self.c);
                     self.cycles += 5;
@@ -625,8 +561,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x13 => {
                 // ORA (sr,S),Y
                 let offset = self.fetch_byte() as u32;
-                let ptr = (self.s as u32).wrapping_add(offset);
-                let base = self.read_word(ptr) as u32;
+                let ptr = (self.s as u32 + offset) & 0xFFFF;
+                let base = self.read_word_bank0(ptr) as u32;
                 let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -668,7 +604,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x06 => {
                 // ASL direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     if val & 0x80 != 0 {
@@ -681,16 +617,16 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 5;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     if val & 0x8000 != 0 {
                         self.status |= FLAG_CARRY;
                     } else {
                         self.status &= !FLAG_CARRY;
                     }
                     let result = val << 1;
-                    self.write_word(addr, result);
+                    self.write_word_bank0(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 6;
+                    self.cycles += 7;
                 }
             }
             0x0E => {
@@ -717,7 +653,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     let result = val << 1;
                     self.write_word(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 7;
+                    self.cycles += 8;
                 }
             }
             0x16 => {
@@ -736,16 +672,16 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 6;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     if val & 0x8000 != 0 {
                         self.status |= FLAG_CARRY;
                     } else {
                         self.status &= !FLAG_CARRY;
                     }
                     let result = val << 1;
-                    self.write_word(addr, result);
+                    self.write_word_bank0(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 7;
+                    self.cycles += 8;
                 }
             }
             0x1E => {
@@ -773,7 +709,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     let result = val << 1;
                     self.write_word(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 8;
+                    self.cycles += 9;
                 }
             }
 
@@ -801,7 +737,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x25 => {
                 // AND direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 & val;
@@ -809,7 +745,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 3;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.c &= val;
                     self.set_zn_16(self.c);
                     self.cycles += 4;
@@ -842,7 +778,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.c &= val;
                     self.set_zn_16(self.c);
                     self.cycles += 5;
@@ -851,7 +787,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x3D => {
                 // AND absolute,X
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.x as u32;
+                let addr = self.indexed_read_addr(base, self.x);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 & val;
@@ -868,7 +804,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x39 => {
                 // AND absolute,Y
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
+                let addr = self.indexed_read_addr(base, self.y);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 & val;
@@ -884,9 +820,9 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x31 => {
                 // AND (dp),Y
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let base = self.read_word(dp) as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
+                let dp = self.dp_addr();
+                let base = self.read_dp_pointer(dp) as u32;
+                let addr = self.indexed_read_addr(base, self.y);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 & val;
@@ -904,7 +840,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                 // AND (dp,X)
                 let dp_byte = self.fetch_byte();
                 let dp = self.dp_indexed_x_addr(dp_byte);
-                let ptr_addr = self.read_word_dp_wrapped(dp) as u32;
+                let ptr_addr = self.read_dp_x_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -921,8 +857,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x32 => {
                 // AND (dp)
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let ptr_addr = self.read_word(dp) as u32;
+                let dp = self.dp_addr();
+                let ptr_addr = self.read_dp_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -939,10 +875,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x27 => {
                 // AND [dp] indirect long
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let addr = (bank << 16) | (hi << 8) | lo;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -978,10 +914,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x37 => {
                 // AND [dp],Y indirect long indexed
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let base = (bank << 16) | (hi << 8) | lo;
                 let addr = base + self.y as u32;
                 if self.is_8bit_a() {
@@ -1020,7 +956,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x23 => {
                 // AND stack relative
                 let offset = self.fetch_byte() as u32;
-                let addr = (self.s as u32).wrapping_add(offset);
+                let addr = (self.s as u32 + offset) & 0xFFFF;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 & val;
@@ -1028,7 +964,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.c &= val;
                     self.set_zn_16(self.c);
                     self.cycles += 5;
@@ -1037,8 +973,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x33 => {
                 // AND (sr,S),Y
                 let offset = self.fetch_byte() as u32;
-                let ptr = (self.s as u32).wrapping_add(offset);
-                let base = self.read_word(ptr) as u32;
+                let ptr = (self.s as u32 + offset) & 0xFFFF;
+                let base = self.read_word_bank0(ptr) as u32;
                 let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -1083,7 +1019,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x26 => {
                 // ROL direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let carry_in = if self.status & FLAG_CARRY != 0 { 1 } else { 0 };
@@ -1097,7 +1033,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 5;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     let carry_in = if self.status & FLAG_CARRY != 0 { 1 } else { 0 };
                     let result = (val << 1) | carry_in;
                     if val & 0x8000 != 0 {
@@ -1105,9 +1041,9 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     } else {
                         self.status &= !FLAG_CARRY;
                     }
-                    self.write_word(addr, result);
+                    self.write_word_bank0(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 6;
+                    self.cycles += 7;
                 }
             }
             0x2E => {
@@ -1136,7 +1072,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     }
                     self.write_word(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 7;
+                    self.cycles += 8;
                 }
             }
             0x36 => {
@@ -1156,7 +1092,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 6;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     let carry_in = if self.status & FLAG_CARRY != 0 { 1 } else { 0 };
                     let result = (val << 1) | carry_in;
                     if val & 0x8000 != 0 {
@@ -1164,9 +1100,9 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     } else {
                         self.status &= !FLAG_CARRY;
                     }
-                    self.write_word(addr, result);
+                    self.write_word_bank0(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 7;
+                    self.cycles += 8;
                 }
             }
             0x3E => {
@@ -1196,7 +1132,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     }
                     self.write_word(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 8;
+                    self.cycles += 9;
                 }
             }
 
@@ -1248,7 +1184,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x45 => {
                 // EOR direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 ^ val;
@@ -1256,7 +1192,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 3;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.c ^= val;
                     self.set_zn_16(self.c);
                     self.cycles += 4;
@@ -1289,7 +1225,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.c ^= val;
                     self.set_zn_16(self.c);
                     self.cycles += 5;
@@ -1298,7 +1234,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x5D => {
                 // EOR absolute,X
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.x as u32;
+                let addr = self.indexed_read_addr(base, self.x);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 ^ val;
@@ -1315,7 +1251,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x59 => {
                 // EOR absolute,Y
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
+                let addr = self.indexed_read_addr(base, self.y);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 ^ val;
@@ -1331,9 +1267,9 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x51 => {
                 // EOR (dp),Y
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let base = self.read_word(dp) as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
+                let dp = self.dp_addr();
+                let base = self.read_dp_pointer(dp) as u32;
+                let addr = self.indexed_read_addr(base, self.y);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 ^ val;
@@ -1351,7 +1287,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                 // EOR (dp,X)
                 let dp_byte = self.fetch_byte();
                 let dp = self.dp_indexed_x_addr(dp_byte);
-                let ptr_addr = self.read_word_dp_wrapped(dp) as u32;
+                let ptr_addr = self.read_dp_x_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -1368,8 +1304,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x52 => {
                 // EOR (dp)
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let ptr_addr = self.read_word(dp) as u32;
+                let dp = self.dp_addr();
+                let ptr_addr = self.read_dp_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -1386,10 +1322,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x47 => {
                 // EOR [dp] indirect long
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let addr = (bank << 16) | (hi << 8) | lo;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -1425,10 +1361,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x57 => {
                 // EOR [dp],Y indirect long indexed
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let base = (bank << 16) | (hi << 8) | lo;
                 let addr = base + self.y as u32;
                 if self.is_8bit_a() {
@@ -1467,7 +1403,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x43 => {
                 // EOR stack relative
                 let offset = self.fetch_byte() as u32;
-                let addr = (self.s as u32).wrapping_add(offset);
+                let addr = (self.s as u32 + offset) & 0xFFFF;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 ^ val;
@@ -1475,7 +1411,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.c ^= val;
                     self.set_zn_16(self.c);
                     self.cycles += 5;
@@ -1484,8 +1420,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x53 => {
                 // EOR (sr,S),Y
                 let offset = self.fetch_byte() as u32;
-                let ptr = (self.s as u32).wrapping_add(offset);
-                let base = self.read_word(ptr) as u32;
+                let ptr = (self.s as u32 + offset) & 0xFFFF;
+                let base = self.read_word_bank0(ptr) as u32;
                 let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -1527,7 +1463,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x46 => {
                 // LSR direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     if val & 1 != 0 {
@@ -1540,16 +1476,16 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 5;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     if val & 1 != 0 {
                         self.status |= FLAG_CARRY;
                     } else {
                         self.status &= !FLAG_CARRY;
                     }
                     let result = val >> 1;
-                    self.write_word(addr, result);
+                    self.write_word_bank0(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 6;
+                    self.cycles += 7;
                 }
             }
             0x4E => {
@@ -1576,7 +1512,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     let result = val >> 1;
                     self.write_word(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 7;
+                    self.cycles += 8;
                 }
             }
             0x56 => {
@@ -1595,16 +1531,16 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 6;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     if val & 1 != 0 {
                         self.status |= FLAG_CARRY;
                     } else {
                         self.status &= !FLAG_CARRY;
                     }
                     let result = val >> 1;
-                    self.write_word(addr, result);
+                    self.write_word_bank0(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 7;
+                    self.cycles += 8;
                 }
             }
             0x5E => {
@@ -1632,7 +1568,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     let result = val >> 1;
                     self.write_word(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 8;
+                    self.cycles += 9;
                 }
             }
 
@@ -1663,13 +1599,13 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x65 => {
                 // ADC direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.adc_8(val);
                     self.cycles += 3;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.adc_16(val);
                     self.cycles += 4;
                 }
@@ -1696,7 +1632,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.adc_8(val);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.adc_16(val);
                     self.cycles += 5;
                 }
@@ -1704,7 +1640,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x7D => {
                 // ADC absolute,X
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.x as u32;
+                let addr = self.indexed_read_addr(base, self.x);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.adc_8(val);
@@ -1718,7 +1654,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x79 => {
                 // ADC absolute,Y
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
+                let addr = self.indexed_read_addr(base, self.y);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.adc_8(val);
@@ -1731,9 +1667,9 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x71 => {
                 // ADC (dp),Y
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let base = self.read_word(dp) as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
+                let dp = self.dp_addr();
+                let base = self.read_dp_pointer(dp) as u32;
+                let addr = self.indexed_read_addr(base, self.y);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.adc_8(val);
@@ -1748,7 +1684,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                 // ADC (dp,X)
                 let dp_byte = self.fetch_byte();
                 let dp = self.dp_indexed_x_addr(dp_byte);
-                let ptr_addr = self.read_word_dp_wrapped(dp) as u32;
+                let ptr_addr = self.read_dp_x_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -1762,8 +1698,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x72 => {
                 // ADC (dp)
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let ptr_addr = self.read_word(dp) as u32;
+                let dp = self.dp_addr();
+                let ptr_addr = self.read_dp_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -1777,10 +1713,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x67 => {
                 // ADC [dp] indirect long
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let addr = (bank << 16) | (hi << 8) | lo;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -1810,10 +1746,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x77 => {
                 // ADC [dp],Y indirect long indexed
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let base = (bank << 16) | (hi << 8) | lo;
                 let addr = base + self.y as u32;
                 if self.is_8bit_a() {
@@ -1846,13 +1782,13 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x63 => {
                 // ADC stack relative
                 let offset = self.fetch_byte() as u32;
-                let addr = (self.s as u32).wrapping_add(offset);
+                let addr = (self.s as u32 + offset) & 0xFFFF;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.adc_8(val);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.adc_16(val);
                     self.cycles += 5;
                 }
@@ -1860,8 +1796,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x73 => {
                 // ADC (sr,S),Y
                 let offset = self.fetch_byte() as u32;
-                let ptr = (self.s as u32).wrapping_add(offset);
-                let base = self.read_word(ptr) as u32;
+                let ptr = (self.s as u32 + offset) & 0xFFFF;
+                let base = self.read_word_bank0(ptr) as u32;
                 let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -1911,7 +1847,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x66 => {
                 // ROR direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let carry_in = if self.status & FLAG_CARRY != 0 {
@@ -1929,7 +1865,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 5;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     let carry_in = if self.status & FLAG_CARRY != 0 {
                         0x8000
                     } else {
@@ -1941,9 +1877,9 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     } else {
                         self.status &= !FLAG_CARRY;
                     }
-                    self.write_word(addr, result);
+                    self.write_word_bank0(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 6;
+                    self.cycles += 7;
                 }
             }
             0x6E => {
@@ -1980,7 +1916,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     }
                     self.write_word(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 7;
+                    self.cycles += 8;
                 }
             }
             0x76 => {
@@ -2004,7 +1940,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 6;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     let carry_in = if self.status & FLAG_CARRY != 0 {
                         0x8000
                     } else {
@@ -2016,9 +1952,9 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     } else {
                         self.status &= !FLAG_CARRY;
                     }
-                    self.write_word(addr, result);
+                    self.write_word_bank0(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 7;
+                    self.cycles += 8;
                 }
             }
             0x7E => {
@@ -2056,7 +1992,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     }
                     self.write_word(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 8;
+                    self.cycles += 9;
                 }
             }
 
@@ -2069,11 +2005,11 @@ impl<M: Memory65c816> Cpu65c816<M> {
             // STY - Store Y Register
             0x84 => {
                 // STY direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_xy() {
                     self.write(addr, (self.y & 0xFF) as u8);
                 } else {
-                    self.write_word(addr, self.y);
+                    self.write_word_bank0(addr, self.y);
                 }
                 self.cycles += if self.is_8bit_xy() { 3 } else { 4 };
             }
@@ -2091,11 +2027,11 @@ impl<M: Memory65c816> Cpu65c816<M> {
             // STA - Store Accumulator
             0x85 => {
                 // STA direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     self.write(addr, (self.c & 0xFF) as u8);
                 } else {
-                    self.write_word(addr, self.c);
+                    self.write_word_bank0(addr, self.c);
                 }
                 self.cycles += if self.is_8bit_a() { 3 } else { 4 };
             }
@@ -2126,7 +2062,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                 // STA (dp,X)
                 let dp_byte = self.fetch_byte();
                 let dp = self.dp_indexed_x_addr(dp_byte);
-                let ptr_addr = self.read_word_dp_wrapped(dp) as u32;
+                let ptr_addr = self.read_dp_x_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     self.write(addr, (self.c & 0xFF) as u8);
@@ -2138,8 +2074,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x91 => {
                 // STA (dp),Y
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let base = self.read_word(dp) as u32;
+                let dp = self.dp_addr();
+                let base = self.read_dp_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
                 if self.is_8bit_a() {
                     self.write(addr, (self.c & 0xFF) as u8);
@@ -2151,8 +2087,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x92 => {
                 // STA (dp)
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let ptr_addr = self.read_word(dp) as u32;
+                let dp = self.dp_addr();
+                let ptr_addr = self.read_dp_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     self.write(addr, (self.c & 0xFF) as u8);
@@ -2164,10 +2100,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x87 => {
                 // STA [dp] indirect long
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let addr = (bank << 16) | (hi << 8) | lo;
                 if self.is_8bit_a() {
                     self.write(addr, (self.c & 0xFF) as u8);
@@ -2193,10 +2129,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x97 => {
                 // STA [dp],Y indirect long indexed
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let base = (bank << 16) | (hi << 8) | lo;
                 let addr = base + self.y as u32;
                 if self.is_8bit_a() {
@@ -2225,20 +2161,20 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x83 => {
                 // STA stack relative
                 let offset = self.fetch_byte() as u32;
-                let addr = (self.s as u32).wrapping_add(offset);
+                let addr = (self.s as u32 + offset) & 0xFFFF;
                 if self.is_8bit_a() {
                     self.write(addr, (self.c & 0xFF) as u8);
                     self.cycles += 4;
                 } else {
-                    self.write_word(addr, self.c);
+                    self.write_word_bank0(addr, self.c);
                     self.cycles += 5;
                 }
             }
             0x93 => {
                 // STA (sr,S),Y
                 let offset = self.fetch_byte() as u32;
-                let ptr = (self.s as u32).wrapping_add(offset);
-                let base = self.read_word(ptr) as u32;
+                let ptr = (self.s as u32 + offset) & 0xFFFF;
+                let base = self.read_word_bank0(ptr) as u32;
                 let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
                 if self.is_8bit_a() {
                     self.write(addr, (self.c & 0xFF) as u8);
@@ -2268,18 +2204,18 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.write(addr, (self.c & 0xFF) as u8);
                     self.cycles += 4;
                 } else {
-                    self.write_word(addr, self.c);
+                    self.write_word_bank0(addr, self.c);
                     self.cycles += 5;
                 }
             }
 
             0x86 => {
                 // STX direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_xy() {
                     self.write(addr, (self.x & 0xFF) as u8);
                 } else {
-                    self.write_word(addr, self.x);
+                    self.write_word_bank0(addr, self.x);
                 }
                 self.cycles += if self.is_8bit_xy() { 3 } else { 4 };
             }
@@ -2297,12 +2233,12 @@ impl<M: Memory65c816> Cpu65c816<M> {
             // STZ - Store Zero
             0x64 => {
                 // STZ direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     self.write(addr, 0);
                     self.cycles += 3;
                 } else {
-                    self.write_word(addr, 0);
+                    self.write_word_bank0(addr, 0);
                     self.cycles += 4;
                 }
             }
@@ -2314,7 +2250,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.write(addr, 0);
                     self.cycles += 4;
                 } else {
-                    self.write_word(addr, 0);
+                    self.write_word_bank0(addr, 0);
                     self.cycles += 5;
                 }
             }
@@ -2379,7 +2315,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0x24 => {
                 // BIT direct page - sets Z, N, V flags
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 & val;
@@ -2401,7 +2337,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     }
                     self.cycles += 3;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     let result = self.c & val;
                     if result == 0 {
                         self.status |= FLAG_ZERO;
@@ -2489,7 +2425,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     }
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     let result = self.c & val;
                     if result == 0 {
                         self.status |= FLAG_ZERO;
@@ -2512,7 +2448,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0x3C => {
                 // BIT abs,X - sets Z, N, V flags
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.x as u32;
+                let addr = self.indexed_read_addr(base, self.x);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = (self.c & 0xFF) as u8 & val;
@@ -2629,13 +2565,13 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xA4 => {
                 // LDY direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_xy() {
                     let val = self.read(addr);
                     self.y = (self.y & 0xFF00) | val as u16;
                     self.set_zn_8(val);
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.y = val;
                     self.set_zn_16(val);
                 }
@@ -2673,13 +2609,13 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xA5 => {
                 // LDA direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.c = (self.c & 0xFF00) | val as u16;
                     self.set_zn_8(val);
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.c = val;
                     self.set_zn_16(val);
                 }
@@ -2702,7 +2638,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0xBD => {
                 // LDA absolute,X
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.x as u32;
+                let addr = self.indexed_read_addr(base, self.x);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.c = (self.c & 0xFF00) | val as u16;
@@ -2720,7 +2656,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                 // LDA (dp,X)
                 let dp_byte = self.fetch_byte();
                 let dp = self.dp_indexed_x_addr(dp_byte);
-                let ptr_addr = self.read_word_dp_wrapped(dp) as u32;
+                let ptr_addr = self.read_dp_x_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -2736,9 +2672,9 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xB1 => {
                 // LDA (dp),Y
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let base = self.read_word(dp) as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
+                let dp = self.dp_addr();
+                let base = self.read_dp_pointer(dp) as u32;
+                let addr = self.indexed_read_addr(base, self.y);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.c = (self.c & 0xFF00) | val as u16;
@@ -2753,8 +2689,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xB2 => {
                 // LDA (dp)
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let ptr_addr = self.read_word(dp) as u32;
+                let dp = self.dp_addr();
+                let ptr_addr = self.read_dp_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -2770,10 +2706,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xA7 => {
                 // LDA [dp] indirect long
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let addr = (bank << 16) | (hi << 8) | lo;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -2807,10 +2743,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xB7 => {
                 // LDA [dp],Y indirect long indexed
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let base = (bank << 16) | (hi << 8) | lo;
                 let addr = base + self.y as u32;
                 if self.is_8bit_a() {
@@ -2847,14 +2783,14 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0xA3 => {
                 // LDA stack relative
                 let offset = self.fetch_byte() as u32;
-                let addr = (self.s as u32).wrapping_add(offset);
+                let addr = (self.s as u32 + offset) & 0xFFFF;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.c = (self.c & 0xFF00) | val as u16;
                     self.set_zn_8(val);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.c = val;
                     self.set_zn_16(val);
                     self.cycles += 5;
@@ -2863,8 +2799,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0xB3 => {
                 // LDA (sr,S),Y
                 let offset = self.fetch_byte() as u32;
-                let ptr = (self.s as u32).wrapping_add(offset);
-                let base = self.read_word(ptr) as u32;
+                let ptr = (self.s as u32 + offset) & 0xFFFF;
+                let base = self.read_word_bank0(ptr) as u32;
                 let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -2881,7 +2817,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0xB9 => {
                 // LDA absolute,Y
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
+                let addr = self.indexed_read_addr(base, self.y);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.c = (self.c & 0xFF00) | val as u16;
@@ -2904,7 +2840,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(val);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.c = val;
                     self.set_zn_16(val);
                     self.cycles += 5;
@@ -2928,13 +2864,13 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xA6 => {
                 // LDX direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_xy() {
                     let val = self.read(addr);
                     self.x = (self.x & 0xFF00) | val as u16;
                     self.set_zn_8(val);
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.x = val;
                     self.set_zn_16(val);
                 }
@@ -2957,7 +2893,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0xBE => {
                 // LDX absolute,Y
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
+                let addr = self.indexed_read_addr(base, self.y);
                 if self.is_8bit_xy() {
                     let val = self.read(addr);
                     self.x = (self.x & 0xFF00) | val as u16;
@@ -2980,7 +2916,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(val);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.x = val;
                     self.set_zn_16(val);
                     self.cycles += 5;
@@ -2998,7 +2934,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(val);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.y = val;
                     self.set_zn_16(val);
                     self.cycles += 5;
@@ -3007,7 +2943,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0xBC => {
                 // LDY absolute,X
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.x as u32;
+                let addr = self.indexed_read_addr(base, self.x);
                 if self.is_8bit_xy() {
                     let val = self.read(addr);
                     self.y = (self.y & 0xFF00) | val as u16;
@@ -3030,7 +2966,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.write(addr, (self.y & 0xFF) as u8);
                     self.cycles += 4;
                 } else {
-                    self.write_word(addr, self.y);
+                    self.write_word_bank0(addr, self.y);
                     self.cycles += 5;
                 }
             }
@@ -3044,7 +2980,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.write(addr, (self.x & 0xFF) as u8);
                     self.cycles += 4;
                 } else {
-                    self.write_word(addr, self.x);
+                    self.write_word_bank0(addr, self.x);
                     self.cycles += 5;
                 }
             }
@@ -3097,13 +3033,13 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xC5 => {
                 // CMP direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.compare_8((self.c & 0xFF) as u8, val);
                     self.cycles += 3;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.compare_16(self.c, val);
                     self.cycles += 4;
                 }
@@ -3130,7 +3066,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.compare_8((self.c & 0xFF) as u8, val);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.compare_16(self.c, val);
                     self.cycles += 5;
                 }
@@ -3138,7 +3074,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0xDD => {
                 // CMP absolute,X
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.x as u32;
+                let addr = self.indexed_read_addr(base, self.x);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.compare_8((self.c & 0xFF) as u8, val);
@@ -3152,7 +3088,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0xD9 => {
                 // CMP absolute,Y
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
+                let addr = self.indexed_read_addr(base, self.y);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.compare_8((self.c & 0xFF) as u8, val);
@@ -3165,9 +3101,9 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xD1 => {
                 // CMP (dp),Y
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let base = self.read_word(dp) as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
+                let dp = self.dp_addr();
+                let base = self.read_dp_pointer(dp) as u32;
+                let addr = self.indexed_read_addr(base, self.y);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.compare_8((self.c & 0xFF) as u8, val);
@@ -3182,7 +3118,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                 // CMP (dp,X)
                 let dp_byte = self.fetch_byte();
                 let dp = self.dp_indexed_x_addr(dp_byte);
-                let ptr_addr = self.read_word_dp_wrapped(dp) as u32;
+                let ptr_addr = self.read_dp_x_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -3196,8 +3132,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xD2 => {
                 // CMP (dp)
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let ptr_addr = self.read_word(dp) as u32;
+                let dp = self.dp_addr();
+                let ptr_addr = self.read_dp_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -3211,10 +3147,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xC7 => {
                 // CMP [dp] indirect long
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let addr = (bank << 16) | (hi << 8) | lo;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -3244,10 +3180,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xD7 => {
                 // CMP [dp],Y indirect long indexed
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let base = (bank << 16) | (hi << 8) | lo;
                 let addr = base + self.y as u32;
                 if self.is_8bit_a() {
@@ -3280,13 +3216,13 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0xC3 => {
                 // CMP stack relative
                 let offset = self.fetch_byte() as u32;
-                let addr = (self.s as u32).wrapping_add(offset);
+                let addr = (self.s as u32 + offset) & 0xFFFF;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.compare_8((self.c & 0xFF) as u8, val);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.compare_16(self.c, val);
                     self.cycles += 5;
                 }
@@ -3294,8 +3230,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0xD3 => {
                 // CMP (sr,S),Y
                 let offset = self.fetch_byte() as u32;
-                let ptr = (self.s as u32).wrapping_add(offset);
-                let base = self.read_word(ptr) as u32;
+                let ptr = (self.s as u32 + offset) & 0xFFFF;
+                let base = self.read_word_bank0(ptr) as u32;
                 let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -3311,13 +3247,13 @@ impl<M: Memory65c816> Cpu65c816<M> {
             // CPX/CPY additional modes
             0xE4 => {
                 // CPX direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_xy() {
                     let val = self.read(addr);
                     self.compare_8((self.x & 0xFF) as u8, val);
                     self.cycles += 3;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.compare_16(self.x, val);
                     self.cycles += 4;
                 }
@@ -3337,13 +3273,13 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xC4 => {
                 // CPY direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_xy() {
                     let val = self.read(addr);
                     self.compare_8((self.y & 0xFF) as u8, val);
                     self.cycles += 3;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.compare_16(self.y, val);
                     self.cycles += 4;
                 }
@@ -3365,19 +3301,19 @@ impl<M: Memory65c816> Cpu65c816<M> {
             // DEC - Decrement Memory
             0xC6 => {
                 // DEC direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = val.wrapping_sub(1);
                     self.write(addr, result);
                     self.set_zn_8(result);
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     let result = val.wrapping_sub(1);
-                    self.write_word(addr, result);
+                    self.write_word_bank0(addr, result);
                     self.set_zn_16(result);
                 }
-                self.cycles += if self.is_8bit_a() { 5 } else { 6 };
+                self.cycles += if self.is_8bit_a() { 5 } else { 7 };
             }
 
             // CLD - Clear Decimal Mode
@@ -3415,13 +3351,13 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xE5 => {
                 // SBC direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.sbc_8(val);
                     self.cycles += 3;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.sbc_16(val);
                     self.cycles += 4;
                 }
@@ -3448,7 +3384,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.sbc_8(val);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.sbc_16(val);
                     self.cycles += 5;
                 }
@@ -3456,7 +3392,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0xFD => {
                 // SBC absolute,X
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.x as u32;
+                let addr = self.indexed_read_addr(base, self.x);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.sbc_8(val);
@@ -3470,7 +3406,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0xF9 => {
                 // SBC absolute,Y
                 let base = self.fetch_word() as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
+                let addr = self.indexed_read_addr(base, self.y);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.sbc_8(val);
@@ -3483,9 +3419,9 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xF1 => {
                 // SBC (dp),Y
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let base = self.read_word(dp) as u32;
-                let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
+                let dp = self.dp_addr();
+                let base = self.read_dp_pointer(dp) as u32;
+                let addr = self.indexed_read_addr(base, self.y);
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.sbc_8(val);
@@ -3500,7 +3436,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                 // SBC (dp,X)
                 let dp_byte = self.fetch_byte();
                 let dp = self.dp_indexed_x_addr(dp_byte);
-                let ptr_addr = self.read_word_dp_wrapped(dp) as u32;
+                let ptr_addr = self.read_dp_x_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -3514,8 +3450,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xF2 => {
                 // SBC (dp)
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let ptr_addr = self.read_word(dp) as u32;
+                let dp = self.dp_addr();
+                let ptr_addr = self.read_dp_pointer(dp) as u32;
                 let addr = ((self.dbr as u32) << 16) + ptr_addr;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -3529,10 +3465,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xE7 => {
                 // SBC [dp] indirect long
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let addr = (bank << 16) | (hi << 8) | lo;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -3562,10 +3498,10 @@ impl<M: Memory65c816> Cpu65c816<M> {
             }
             0xF7 => {
                 // SBC [dp],Y indirect long indexed
-                let dp = self.fetch_byte() as u32 + self.d as u32;
+                let dp = self.dp_addr();
                 let lo = self.read(dp) as u32;
-                let hi = self.read(dp + 1) as u32;
-                let bank = self.read(dp + 2) as u32;
+                let hi = self.read((dp + 1) & 0xFFFF) as u32;
+                let bank = self.read((dp + 2) & 0xFFFF) as u32;
                 let base = (bank << 16) | (hi << 8) | lo;
                 let addr = base + self.y as u32;
                 if self.is_8bit_a() {
@@ -3598,13 +3534,13 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0xE3 => {
                 // SBC stack relative
                 let offset = self.fetch_byte() as u32;
-                let addr = (self.s as u32).wrapping_add(offset);
+                let addr = (self.s as u32 + offset) & 0xFFFF;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     self.sbc_8(val);
                     self.cycles += 4;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     self.sbc_16(val);
                     self.cycles += 5;
                 }
@@ -3612,8 +3548,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0xF3 => {
                 // SBC (sr,S),Y
                 let offset = self.fetch_byte() as u32;
-                let ptr = (self.s as u32).wrapping_add(offset);
-                let base = self.read_word(ptr) as u32;
+                let ptr = (self.s as u32 + offset) & 0xFFFF;
+                let base = self.read_word_bank0(ptr) as u32;
                 let addr = ((self.dbr as u32) << 16) + base + self.y as u32;
                 if self.is_8bit_a() {
                     let val = self.read(addr);
@@ -3629,19 +3565,19 @@ impl<M: Memory65c816> Cpu65c816<M> {
             // INC - Increment Memory
             0xE6 => {
                 // INC direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let result = val.wrapping_add(1);
                     self.write(addr, result);
                     self.set_zn_8(result);
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     let result = val.wrapping_add(1);
-                    self.write_word(addr, result);
+                    self.write_word_bank0(addr, result);
                     self.set_zn_16(result);
                 }
-                self.cycles += if self.is_8bit_a() { 5 } else { 6 };
+                self.cycles += if self.is_8bit_a() { 5 } else { 7 };
             }
             0xEE => {
                 // INC absolute
@@ -3657,7 +3593,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     let result = val.wrapping_add(1);
                     self.write_word(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 7;
+                    self.cycles += 8;
                 }
             }
             0xF6 => {
@@ -3671,11 +3607,11 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 6;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     let result = val.wrapping_add(1);
-                    self.write_word(addr, result);
+                    self.write_word_bank0(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 7;
+                    self.cycles += 8;
                 }
             }
             0xFE => {
@@ -3693,7 +3629,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     let result = val.wrapping_add(1);
                     self.write_word(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 8;
+                    self.cycles += 9;
                 }
             }
 
@@ -3712,7 +3648,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     let result = val.wrapping_sub(1);
                     self.write_word(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 7;
+                    self.cycles += 8;
                 }
             }
             0xD6 => {
@@ -3726,11 +3662,11 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.set_zn_8(result);
                     self.cycles += 6;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     let result = val.wrapping_sub(1);
-                    self.write_word(addr, result);
+                    self.write_word_bank0(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 7;
+                    self.cycles += 8;
                 }
             }
             0xDE => {
@@ -3748,7 +3684,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     let result = val.wrapping_sub(1);
                     self.write_word(addr, result);
                     self.set_zn_16(result);
-                    self.cycles += 8;
+                    self.cycles += 9;
                 }
             }
 
@@ -3898,7 +3834,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                 // JMP (absolute indirect)
                 let ptr = self.fetch_word() as u32;
                 let lo = self.read(ptr) as u16;
-                let hi = self.read(ptr.wrapping_add(1)) as u16;
+                let hi = self.read((ptr + 1) & 0xFFFF) as u16;
                 self.pc = (hi << 8) | lo;
                 self.cycles += 5;
             }
@@ -3918,8 +3854,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
                 // JMP [absolute indirect long]
                 let ptr = self.fetch_word() as u32;
                 let lo = self.read(ptr) as u16;
-                let hi = self.read(ptr + 1) as u16;
-                let bank = self.read(ptr + 2);
+                let hi = self.read((ptr + 1) & 0xFFFF) as u16;
+                let bank = self.read((ptr + 2) & 0xFFFF);
                 self.pc = (hi << 8) | lo;
                 self.pbr = bank;
                 self.cycles += 6;
@@ -4124,8 +4060,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             0xD4 => {
                 // PEI - Push Effective Indirect (DP Indirect)
                 // Uses native 16-bit stack even in emulation mode.
-                let dp = self.fetch_byte() as u32 + self.d as u32;
-                let val = self.read_word(dp);
+                let dp = self.dp_addr();
+                let val = self.read_word_bank0(dp);
                 self.push_byte_native(((val >> 8) & 0xFF) as u8);
                 self.push_byte_native((val & 0xFF) as u8);
                 self.emulation_constrain_s();
@@ -4245,7 +4181,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
             // TSB/TRB - Test and Set/Reset Bits
             0x04 => {
                 // TSB direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let a = (self.c & 0xFF) as u8;
@@ -4257,14 +4193,14 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.write(addr, val | a);
                     self.cycles += 5;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     if (val & self.c) == 0 {
                         self.status |= FLAG_ZERO;
                     } else {
                         self.status &= !FLAG_ZERO;
                     }
-                    self.write_word(addr, val | self.c);
-                    self.cycles += 6;
+                    self.write_word_bank0(addr, val | self.c);
+                    self.cycles += 7;
                 }
             }
             0x0C => {
@@ -4288,12 +4224,12 @@ impl<M: Memory65c816> Cpu65c816<M> {
                         self.status &= !FLAG_ZERO;
                     }
                     self.write_word(addr, val | self.c);
-                    self.cycles += 7;
+                    self.cycles += 8;
                 }
             }
             0x14 => {
                 // TRB direct page
-                let addr = self.fetch_byte() as u32 + self.d as u32;
+                let addr = self.dp_addr();
                 if self.is_8bit_a() {
                     let val = self.read(addr);
                     let a = (self.c & 0xFF) as u8;
@@ -4305,14 +4241,14 @@ impl<M: Memory65c816> Cpu65c816<M> {
                     self.write(addr, val & !a);
                     self.cycles += 5;
                 } else {
-                    let val = self.read_word(addr);
+                    let val = self.read_word_bank0(addr);
                     if (val & self.c) == 0 {
                         self.status |= FLAG_ZERO;
                     } else {
                         self.status &= !FLAG_ZERO;
                     }
-                    self.write_word(addr, val & !self.c);
-                    self.cycles += 6;
+                    self.write_word_bank0(addr, val & !self.c);
+                    self.cycles += 7;
                 }
             }
             0x1C => {
@@ -4336,7 +4272,7 @@ impl<M: Memory65c816> Cpu65c816<M> {
                         self.status &= !FLAG_ZERO;
                     }
                     self.write_word(addr, val & !self.c);
-                    self.cycles += 7;
+                    self.cycles += 8;
                 }
             }
 
@@ -4436,7 +4372,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
             // BCD mode: correct each nibble after digit-by-digit addition
             let lo = (a & 0xF) as u16 + (val & 0xF) as u16 + carry_in;
             let lo_bcd = if lo > 9 { lo + 6 } else { lo };
-            let carry_lo = lo_bcd >> 4;
+            // 1 at most, also with digits above 9
+            let carry_lo = u16::from(lo > 9);
 
             let hi_a = ((a >> 4) & 0xF) as u16;
             let hi_b = ((val >> 4) & 0xF) as u16;
@@ -4726,13 +4663,13 @@ impl<M: Memory65c816> Cpu65c816<M> {
     /// Read a byte from memory
     #[inline]
     fn read(&self, addr: u32) -> u8 {
-        self.memory.read(addr)
+        self.memory.read(addr & 0xFF_FFFF)
     }
 
     /// Write a byte to memory
     #[inline]
     fn write(&mut self, addr: u32, val: u8) {
-        self.memory.write(addr, val);
+        self.memory.write(addr & 0xFF_FFFF, val);
     }
 
     /// Read a 16-bit word from memory
@@ -4742,8 +4679,49 @@ impl<M: Memory65c816> Cpu65c816<M> {
         (hi << 8) | lo
     }
 
-    /// Read a 16-bit pointer from a direct-page address, with emulation-mode page wrapping.
+    /// Read a 16-bit word from the direct page or the stack, which wraps at the
+    /// end of bank 0
+    fn read_word_bank0(&self, addr: u32) -> u16 {
+        let lo = self.read(addr & 0xFFFF) as u16;
+        let hi = self.read((addr + 1) & 0xFFFF) as u16;
+        (hi << 8) | lo
+    }
+
+    /// Write a 16-bit word to the direct page or the stack, which wraps at the
+    /// end of bank 0
+    fn write_word_bank0(&mut self, addr: u32, val: u16) {
+        self.write(addr & 0xFFFF, val as u8);
+        self.write((addr + 1) & 0xFFFF, (val >> 8) as u8);
+    }
+
+    /// Count the extra cycle of every direct page access when the low byte of
+    /// D is not zero
+    #[inline]
+    fn dp_penalty(&mut self) {
+        if self.d & 0xFF != 0 {
+            self.cycles += 1;
+        }
+    }
+
+    /// Fetch a direct page operand and compute its address in bank 0
+    fn dp_addr(&mut self) -> u32 {
+        self.dp_penalty();
+        (self.fetch_byte() as u32 + self.d as u32) & 0xFFFF
+    }
+
+    /// Compute the address of an indexed read in the data bank
     ///
+    /// Reads take one more cycle when the index registers are 16 bits wide or
+    /// the index moves the address to another page. Writes always take it, so
+    /// their fixed cycle count includes it.
+    fn indexed_read_addr(&mut self, base: u32, index: u16) -> u32 {
+        let indexed = base + index as u32;
+        if !self.is_8bit_xy() || (base ^ indexed) & 0xFF00 != 0 {
+            self.cycles += 1;
+        }
+        ((self.dbr as u32) << 16) + indexed
+    }
+
     /// Compute the `(dp,X)` indirect base address.
     ///
     /// In emulation mode (`E=1`) with `DL=$00` (direct-page low byte is zero),
@@ -4753,7 +4731,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
     ///
     /// In all other cases (native mode, or `DL≠$00` in emulation mode) the three
     /// components are simply added modulo 16 bits.
-    fn dp_indexed_x_addr(&self, dp_byte: u8) -> u32 {
+    fn dp_indexed_x_addr(&mut self, dp_byte: u8) -> u32 {
+        self.dp_penalty();
         if self.emulation && (self.d & 0xFF) == 0 {
             let ptr_index = dp_byte.wrapping_add(self.x as u8) as u32;
             (self.d as u32 + ptr_index) & 0xFFFF
@@ -4768,7 +4747,8 @@ impl<M: Memory65c816> Cpu65c816<M> {
     /// 8 bits before `D` is added — matching 6502 zero-page indexed behaviour.
     ///
     /// In all other cases the three components are simply added modulo 16 bits.
-    fn dp_indexed_y_addr(&self, dp_byte: u8) -> u32 {
+    fn dp_indexed_y_addr(&mut self, dp_byte: u8) -> u32 {
+        self.dp_penalty();
         if self.emulation && (self.d & 0xFF) == 0 {
             let index = dp_byte.wrapping_add(self.y as u8) as u32;
             (self.d as u32 + index) & 0xFFFF
@@ -4777,18 +4757,34 @@ impl<M: Memory65c816> Cpu65c816<M> {
         }
     }
 
-    /// In 6502 emulation mode (E=1) the `(dp,X)` indirect pointer read wraps within the
-    /// direct page: the high byte is fetched from the same page as the low byte (the upper
-    /// 8 bits of `addr` are kept fixed, and only the lower 8 bits increment with wrap).
-    /// This mirrors the 6502 zero-page indexed indirect wrap behaviour.
-    fn read_word_dp_wrapped(&self, addr: u32) -> u16 {
-        let lo = self.read(addr) as u16;
-        let hi_addr = if self.emulation {
-            (addr & 0xFF00) | ((addr + 1) & 0xFF)
+    /// Read the pointer of `(dp)` and `(dp),Y`
+    ///
+    /// In emulation mode it wraps within the page, as on the 6502, when the low
+    /// byte of D is zero.
+    fn read_dp_pointer(&self, addr: u32) -> u16 {
+        if self.emulation && self.d & 0xFF == 0 {
+            self.read_word_in_page(addr)
         } else {
-            addr + 1
-        };
-        let hi = self.read(hi_addr) as u16;
+            self.read_word_bank0(addr)
+        }
+    }
+
+    /// Read the pointer of `(dp,X)`
+    ///
+    /// In emulation mode it wraps within the page whatever D is. That is a bug
+    /// of the chip when the low byte of D is not zero.
+    fn read_dp_x_pointer(&self, addr: u32) -> u16 {
+        if self.emulation {
+            self.read_word_in_page(addr)
+        } else {
+            self.read_word_bank0(addr)
+        }
+    }
+
+    /// Read a 16-bit word whose second byte comes from the same page as the first
+    fn read_word_in_page(&self, addr: u32) -> u16 {
+        let lo = self.read(addr) as u16;
+        let hi = self.read((addr & 0xFF00) | ((addr + 1) & 0xFF)) as u16;
         (hi << 8) | lo
     }
 
@@ -5915,5 +5911,116 @@ mod tests {
         // Verify reset clears stopped state
         cpu.reset();
         assert!(!cpu.stopped, "Reset should clear stopped state");
+    }
+
+    /// A CPU at $01:8000 with a program there
+    fn cpu_with_program(emulation: bool, status: u8, program: &[u8]) -> Cpu65c816<ArrayMemory> {
+        let mut mem = ArrayMemory::new();
+        for (i, byte) in program.iter().enumerate() {
+            mem.write(0x01_8000 + i as u32, *byte);
+        }
+        let mut cpu = Cpu65c816::new(mem);
+        cpu.pbr = 1;
+        cpu.pc = 0x8000;
+        cpu.emulation = emulation;
+        cpu.status = status;
+        cpu
+    }
+
+    #[test]
+    fn test_direct_page_not_aligned_takes_one_more_cycle() {
+        // LDA $10 / LDA $10,X / PEI ($10)
+        for (program, cycles) in [([0xA5, 0x10], 3), ([0xB5, 0x10], 4), ([0xD4, 0x10], 6)] {
+            for (d, extra) in [(0x0200, 0), (0x0201, 1)] {
+                let mut cpu = cpu_with_program(false, FLAG_MEMORY | FLAG_INDEX, &program);
+                cpu.d = d;
+                assert_eq!(
+                    cpu.step(),
+                    cycles + extra,
+                    "{program:02X?} with D = {d:04X}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_indexed_read_cycles() {
+        let read = [0xBD, 0xF0, 0x20]; // LDA $20F0,X
+        let write = [0x9D, 0xF0, 0x20]; // STA $20F0,X
+        let cycles = |program: &[u8], status, x| {
+            let mut cpu = cpu_with_program(false, status, program);
+            cpu.x = x;
+            cpu.step()
+        };
+        assert_eq!(cycles(&read, FLAG_MEMORY | FLAG_INDEX, 0x01), 4);
+        assert_eq!(cycles(&read, FLAG_MEMORY | FLAG_INDEX, 0x10), 5); // next page
+        assert_eq!(cycles(&read, FLAG_MEMORY, 0x01), 5); // 16-bit index
+        assert_eq!(cycles(&write, FLAG_MEMORY | FLAG_INDEX, 0x01), 5);
+        assert_eq!(cycles(&write, FLAG_MEMORY, 0x10), 5);
+    }
+
+    #[test]
+    fn test_read_modify_write_16bit_takes_two_more_cycles() {
+        // INC $10 / ASL $2000 / ROR $2000,X / TSB $10
+        for (program, cycles) in [
+            ([0xE6, 0x10, 0x00], 5),
+            ([0x0E, 0x00, 0x20], 6),
+            ([0x7E, 0x00, 0x20], 7),
+            ([0x04, 0x10, 0x00], 5),
+        ] {
+            assert_eq!(
+                cpu_with_program(false, FLAG_MEMORY, &program).step(),
+                cycles
+            );
+            assert_eq!(cpu_with_program(false, 0, &program).step(), cycles + 2);
+        }
+    }
+
+    #[test]
+    fn test_direct_page_and_stack_wrap_in_bank_0() {
+        // LDA $FF / LDA $01,S with the word at $FFFF and $0000
+        for program in [[0xA5, 0xFF], [0xA3, 0x01]] {
+            let mut cpu = cpu_with_program(false, 0, &program);
+            cpu.d = 0xFF00;
+            cpu.s = 0xFFFE;
+            cpu.memory.write(0x00_FFFF, 0x34);
+            cpu.memory.write(0x00_0000, 0x12);
+            cpu.memory.write(0x01_0000, 0x99);
+            cpu.step();
+            assert_eq!(cpu.c, 0x1234, "{program:02X?}");
+        }
+    }
+
+    #[test]
+    fn test_adc_decimal_digits_above_9() {
+        // $0F + $0F: the low digit carries 1, although 15 + 15 + 6 is over 32
+        let mut cpu = cpu_with_program(false, FLAG_MEMORY | FLAG_DECIMAL, &[0x69, 0x0F]);
+        cpu.c = 0x0F;
+        cpu.step();
+        assert_eq!(cpu.c, 0x14);
+    }
+
+    #[test]
+    fn test_interrupts_in_emulation_mode_clear_pbr_and_d() {
+        for (vector, program, b) in [
+            (0xFFFE, [0x00, 0x00], FLAG_BREAK), // BRK
+            (0xFFF4, [0x02, 0x00], FLAG_BREAK), // COP
+            (0xFFFA, [0xEA, 0xEA], 0),          // NMI
+            (0xFFFE, [0xEA, 0xEA], 0),          // IRQ
+        ] {
+            let status = FLAG_MEMORY | FLAG_BREAK | FLAG_DECIMAL;
+            let mut cpu = cpu_with_program(true, status, &program);
+            cpu.memory.write(vector + 1, 0x90);
+            if b != 0 {
+                cpu.step();
+            } else if vector == 0xFFFA {
+                cpu.trigger_nmi();
+            } else {
+                cpu.trigger_irq();
+            }
+            assert_eq!((cpu.pbr, cpu.pc), (0, 0x9000));
+            assert_eq!(cpu.status & FLAG_DECIMAL, 0);
+            assert_eq!(cpu.memory.read(0x01FD), FLAG_MEMORY | FLAG_DECIMAL | b);
+        }
     }
 }
