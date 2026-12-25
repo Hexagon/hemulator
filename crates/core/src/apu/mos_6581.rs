@@ -726,6 +726,8 @@ struct Mixer {
     damping: f32,
     /// Way of every voice: 0 or 1
     filtered: [f32; 3],
+    /// The external input goes through the filter (1) or past it (0)
+    external_filtered: f32,
     direct: [f32; 3],
     cutoff: f32,
     low: f32,
@@ -758,6 +760,9 @@ pub struct Sid {
     /// Results of the measurement that is going on
     #[serde(default)]
     pot_results: [Option<u8>; 2],
+    /// Level at the audio input
+    #[serde(default)]
+    external: f32,
 
     // Filter state
     low: f32,
@@ -794,6 +799,7 @@ impl Sid {
             pots: [0xFF; 2],
             pot_counter: 0,
             pot_results: [None; 2],
+            external: 0.0,
             low: 0.0,
             band: 0.0,
             ext_low: 0.0,
@@ -838,6 +844,12 @@ impl Sid {
     /// Position of a potentiometer (0 X, 1 Y)
     pub fn set_pot(&mut self, pot: usize, val: u8) {
         self.pot_input[pot & 1] = val;
+    }
+
+    /// Level at the audio input EXT IN, which is mixed with the voices. A voice
+    /// at full volume goes from -0.5 to 0.5.
+    pub fn set_external_input(&mut self, level: f32) {
+        self.external = level;
     }
 
     /// One clock cycle.
@@ -915,7 +927,8 @@ impl Sid {
     #[inline]
     fn mix(&mut self) -> f32 {
         let mixer = &self.mixer;
-        let (mut filtered, mut direct) = (0.0f32, 0.0f32);
+        let mut filtered = self.external * mixer.external_filtered;
+        let mut direct = self.external * (1.0 - mixer.external_filtered);
         for n in 0..3 {
             let wave = self.tables.wave[self.oscillators[n].output as usize & 0xFFF];
             let envelope = self.tables.envelope[self.envelopes[n].counter as usize];
@@ -958,6 +971,7 @@ impl Sid {
             mixer_offset,
             damping,
             filtered: std::array::from_fn(|n| gain(routing >> n & 1 != 0)),
+            external_filtered: gain(routing & 8 != 0),
             direct: std::array::from_fn(|n| {
                 let silent = n == 2 && mode & 0x80 != 0;
                 gain(routing >> n & 1 == 0 && !silent)
@@ -1165,5 +1179,32 @@ mod tests {
         };
         let (low_pass, high_pass) = (level(0x10), level(0x40));
         assert!(low_pass * 5 < high_pass, "{low_pass}, {high_pass}");
+    }
+
+    #[test]
+    fn external_input_is_mixed_and_filtered() {
+        // Loudness of a square wave of 4 kHz at the input
+        let loudness = |routing: u8, mode: u8| {
+            let mut sid = Sid::new(Model::Mos8580, 985_248);
+            sid.write(0x17, routing);
+            sid.write(0x18, mode);
+            for cycle in 0..40_000u32 {
+                let high = cycle / 123 % 2 == 0;
+                sid.set_external_input(if high { 0.5 } else { -0.5 });
+                sid.tick();
+            }
+            let samples = sid.take_samples(usize::MAX);
+            let heard = &samples[samples.len() / 2..];
+            heard.iter().map(|&s| (s as i32).abs()).sum::<i32>() / heard.len() as i32
+        };
+        let direct = loudness(0x00, 0x0F);
+        assert!(direct > 2000, "{direct}");
+        let silent = loudness(0x00, 0x00);
+        assert!(silent < 100, "volume 0: {silent}");
+        // The low-pass filter at its lowest frequency
+        let filtered = loudness(0x08, 0x1F);
+        assert!(filtered < direct / 10, "{filtered} of {direct}");
+        let voices_filtered = loudness(0x07, 0x1F);
+        assert!(voices_filtered.abs_diff(direct) < 20, "{voices_filtered}");
     }
 }

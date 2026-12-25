@@ -163,7 +163,7 @@ Uses reusable components from `emu_core::apu`:
 - Reference: Mednafen, `mednafen -sound.driver dummy -soundrecord ref.wav rom.nes` under `xvfb-run`, stopped with SIGINT. The two machines differ by about 30 ppm in speed, so compare in windows of half a second, each with its own shift
 - Small programs written for this: a 700 Hz square wave through `$4011`, a looping DPCM sample, and one note at a time on the other channels. Against Mednafen the correlation of the waveforms is 0.99 or better (before: no correlation for the first two)
 - `apu_mixer` of `nes-test-roms`, which cancels each channel with the DMC and should be nearly silent between its beeps: the pulse and DMC tests are 32 dB or more below the beep (before: as loud as the beep). The triangle test is 13 to 18 dB below, about as in Mednafen; the console cancels better in the recordings that come with the tests
-- Not emulated: the filters of the console's audio output (high-pass at 90 and 440 Hz, low-pass at 14 kHz)
+- **Audio filter** setting: the filters of the audio output of the NES (high-pass at 90 and 440 Hz, low-pass at 14 kHz) or the Famicom (high-pass at 37 Hz). Off from the start
 
 
 ### Mapper System
@@ -362,7 +362,6 @@ The NES emulator includes cycle-accurate PPU timing with the following rendering
 ## Known Limitations of the Sound
 
 - A read of the DMC always takes 4 CPU cycles and happens after the instruction, so the repeated reads of `$2007` and `$4016` while the DMC takes the bus are not emulated
-- The filters of the console's audio output are not emulated
 
 The [reference page](https://hemulator.56k.guru/references/nes-apu/) has the details.
 
@@ -370,7 +369,6 @@ The [reference page](https://hemulator.56k.guru/references/nes-apu/) has the det
 
 - Expansion audio of Sunsoft 5B, Namco 163 and VRC7
 - More boards: Namco 129/163, VRC7, Bandai FCG, Taito, Irem G-101/H3001
-- High-pass and low-pass audio filters for even better sound quality
 
 ## Contributing
 

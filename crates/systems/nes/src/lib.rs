@@ -89,11 +89,13 @@ pub use ppu::{Sprite0Config, Sprite0Status};
 
 use crate::bus::Bus;
 use crate::cartridge::Mirroring;
+use apu::OutputFilter;
 use bus::NesBus;
 use cpu::NesCpu;
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::media::SaveFile;
+use emu_core::options::{self, MachineOption, OptionError};
 use emu_core::{apu::TimingMode, types::Frame, MountPointInfo, System};
 use ppu::Ppu;
 use ppu_renderer::{NesPpuRenderer, SoftwareNesPpuRenderer};
@@ -307,6 +309,11 @@ impl NesSystem {
         } else {
             vec![0; count]
         }
+    }
+
+    fn output_filter(&self) -> OutputFilter {
+        let bus = self.cpu.bus();
+        bus.map_or_else(OutputFilter::default, |b| b.apu.borrow().output_filter())
     }
 
     /// Set timing mode (NTSC/PAL)
@@ -526,6 +533,7 @@ impl NesSystem {
         let mut nb = NesBus::new(ppu);
         // Set APU timing to match cartridge
         nb.apu.borrow_mut().set_timing(cart.timing);
+        nb.apu.borrow_mut().set_output_filter(self.output_filter());
         let (timing, has_battery) = (cart.timing, cart.has_battery);
         nb.install_cart(cart).map_err(NesError::UnsupportedMapper)?;
 
@@ -931,6 +939,24 @@ impl System for NesSystem {
     fn supports_save_states(&self) -> bool {
         // Only support save states when a cartridge is loaded
         self.cartridge_loaded
+    }
+
+    fn machine_options(&self) -> Vec<MachineOption> {
+        let filter = self.output_filter();
+        vec![MachineOption::new("audio_filter", "Audio filter", filter)]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        match id {
+            "audio_filter" => {
+                let filter = options::parse(id, value)?;
+                if let Some(bus) = self.cpu.bus_mut() {
+                    bus.apu.borrow_mut().set_output_filter(filter);
+                }
+                Ok(())
+            }
+            _ => Err(OptionError::unknown_option(id)),
+        }
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {

@@ -32,15 +32,22 @@ pub trait MemoryZ80 {
     /// Write a byte to memory
     fn write(&mut self, addr: u16, val: u8);
 
-    /// Read from I/O port
-    fn io_read(&mut self, port: u8) -> u8 {
+    /// Read from an I/O port. All 16 address lines carry something: the upper
+    /// eight are A or B, by the instruction. Most machines only use the lower.
+    fn io_read(&mut self, port: u16) -> u8 {
         let _ = port;
         0xFF
     }
 
-    /// Write to I/O port
-    fn io_write(&mut self, port: u8, val: u8) {
+    /// Write to an I/O port, see [`Self::io_read`]
+    fn io_write(&mut self, port: u16, val: u8) {
         let _ = (port, val);
+    }
+
+    /// T-states that devices have added with the /WAIT line since the last call.
+    /// The CPU asks after each instruction.
+    fn take_wait_states(&mut self) -> u32 {
+        0
     }
 }
 
@@ -102,6 +109,9 @@ pub struct CpuZ80<M: MemoryZ80> {
     /// Wait states that the machine inserts in every M1 cycle (1 on the MSX).
     /// They are part of the T-states that the instructions return.
     pub m1_wait: u32,
+
+    /// What is left of the instruction that a device supplies in IM 0
+    supplied: Option<[u8; 4]>,
     /// M1 cycles of the current instruction
     m1_cycles: u32,
 
@@ -175,6 +185,7 @@ impl<M: MemoryZ80> CpuZ80<M> {
             wz: 0,
             q: 0,
             m1_wait: 0,
+            supplied: None,
             m1_cycles: 0,
             memory,
         }
@@ -226,7 +237,12 @@ impl<M: MemoryZ80> CpuZ80<M> {
             let opcode = self.fetch_opcode();
             self.execute(opcode)
         };
-        let cycles = cycles + self.take_m1_waits();
+        self.finish_step(cycles)
+    }
+
+    /// Add the wait states to the cycles of an instruction, and count them all
+    fn finish_step(&mut self, cycles: u32) -> u32 {
+        let cycles = cycles + self.take_m1_waits() + self.memory.take_wait_states();
         self.cycles += cycles as u64;
         cycles
     }
@@ -240,10 +256,21 @@ impl<M: MemoryZ80> CpuZ80<M> {
     /// `data` is the byte on the data bus (used in IM 0 and IM 2).
     ///
     /// # Interrupt Modes
-    /// - **IM 0**: the device supplies an instruction; only RST is supported
+    /// - **IM 0**: `data` is the first byte of an instruction, usually RST. A
+    ///   longer one needs [`Self::interrupt_with`].
     /// - **IM 1**: jump to $0038
     /// - **IM 2**: vectored, the table address is formed from I and `data`
     pub fn interrupt(&mut self, data: u8) -> u32 {
+        self.interrupt_with([data, 0, 0, 0])
+    }
+
+    /// Like [`Self::interrupt`], from a device that can put a whole instruction
+    /// on the data bus for IM 0. Unused bytes are ignored.
+    ///
+    /// The bytes replace those that the CPU would fetch, and PC stays where it
+    /// is, so that a CALL returns to the interrupted program.
+    pub fn interrupt_with(&mut self, instruction: [u8; 4]) -> u32 {
+        let data = instruction[0];
         if !self.iff1 || self.interrupts_deferred {
             return 0;
         }
@@ -251,20 +278,25 @@ impl<M: MemoryZ80> CpuZ80<M> {
         self.halted = false;
         self.iff1 = false;
         self.iff2 = false;
+        if self.im == 0 {
+            self.supplied = Some(instruction);
+            let opcode = self.fetch_opcode();
+            // The acknowledge cycle has two wait states of its own
+            let cycles = self.execute(opcode) + 2;
+            self.supplied = None;
+            return self.finish_step(cycles);
+        }
         self.q = 0;
         self.refresh();
         self.push_u16(self.pc);
 
         let (target, cycles) = match self.im {
-            0 => ((data & 0x38) as u16, 13),
             2 => (self.read_u16(u16::from_be_bytes([self.i, data])), 19),
             _ => (0x0038, 13),
         };
         self.pc = target;
         self.wz = target;
-        let cycles = cycles + self.take_m1_waits();
-        self.cycles += cycles as u64;
-        cycles
+        self.finish_step(cycles)
     }
 
     /// Trigger a non-maskable interrupt: jump to $0066 with IFF1 cleared.
@@ -279,9 +311,7 @@ impl<M: MemoryZ80> CpuZ80<M> {
         self.push_u16(self.pc);
         self.pc = 0x0066;
         self.wz = 0x0066;
-        let cycles = 11 + self.take_m1_waits();
-        self.cycles += cycles as u64;
-        cycles
+        self.finish_step(11)
     }
 
     /// The registers and interrupt state for a save state (without the memory)
@@ -373,6 +403,10 @@ impl<M: MemoryZ80> CpuZ80<M> {
 
     /// Read an operand byte
     fn fetch(&mut self) -> u8 {
+        if let Some([first, rest @ ..]) = self.supplied {
+            self.supplied = Some([rest[0], rest[1], rest[2], 0]);
+            return first;
+        }
         let val = self.memory.read(self.pc);
         self.pc = self.pc.wrapping_add(1);
         val
@@ -875,14 +909,15 @@ impl<M: MemoryZ80> CpuZ80<M> {
                 (3, 2) => {
                     let port = self.fetch();
                     self.wz = u16::from_be_bytes([self.a, port.wrapping_add(1)]);
-                    self.memory.io_write(port, self.a);
+                    self.memory
+                        .io_write(u16::from_be_bytes([self.a, port]), self.a);
                     11
                 }
                 // IN A,(n)
                 (3, 3) => {
                     let port = self.fetch();
                     self.wz = u16::from_be_bytes([self.a, port]).wrapping_add(1);
-                    self.a = self.memory.io_read(port);
+                    self.a = self.memory.io_read(u16::from_be_bytes([self.a, port]));
                     11
                 }
                 // EX (SP),HL
@@ -1174,7 +1209,7 @@ impl<M: MemoryZ80> CpuZ80<M> {
             // IN r,(C); field 6 only sets the flags
             (1, 0) => {
                 self.wz = self.bc().wrapping_add(1);
-                let val = self.memory.io_read(self.c);
+                let val = self.memory.io_read(self.bc());
                 if y != 6 {
                     self.set_reg8(y, Index::Hl, val);
                 }
@@ -1185,7 +1220,7 @@ impl<M: MemoryZ80> CpuZ80<M> {
             (1, 1) => {
                 self.wz = self.bc().wrapping_add(1);
                 let val = if y == 6 { 0 } else { self.reg8(y, Index::Hl) };
-                self.memory.io_write(self.c, val);
+                self.memory.io_write(self.bc(), val);
                 12
             }
             // SBC HL,rr / ADC HL,rr
@@ -1310,7 +1345,7 @@ impl<M: MemoryZ80> CpuZ80<M> {
             _ => {
                 let (val, sum) = if operation == 2 {
                     self.wz = self.bc().wrapping_add(step);
-                    let val = self.memory.io_read(self.c);
+                    let val = self.memory.io_read(self.bc());
                     self.memory.write(hl, val);
                     self.b = self.b.wrapping_sub(1);
                     (val, val as u16 + (self.wz & 0xFF))
@@ -1318,7 +1353,7 @@ impl<M: MemoryZ80> CpuZ80<M> {
                     let val = self.memory.read(hl);
                     self.b = self.b.wrapping_sub(1);
                     self.wz = self.bc().wrapping_add(step);
-                    self.memory.io_write(self.c, val);
+                    self.memory.io_write(self.bc(), val);
                     (val, val as u16 + self.l as u16)
                 };
                 self.set_flags(
@@ -1409,13 +1444,62 @@ mod tests {
         cpu.im = 0;
         cpu.iff1 = true; // Enable interrupts
 
-        // Trigger interrupt with RST 0x10 (vector 0x10)
-        cpu.interrupt(0x10);
+        // The device supplies RST 0x10
+        cpu.interrupt(0xD7);
 
         assert_eq!(cpu.pc, 0x0010); // Should jump to RST vector
         assert!(!cpu.iff1); // Interrupts should be disabled
         assert!(!cpu.iff2);
         assert_eq!(cpu.sp, 0xFFFC); // Stack should have PC pushed
+    }
+
+    #[test]
+    fn a_device_can_supply_a_long_instruction() {
+        let mut cpu = CpuZ80::new(TestMemory::new());
+        cpu.reset();
+        (cpu.pc, cpu.sp, cpu.im, cpu.iff1) = (0x1234, 0xFFFE, 0, true);
+        // CALL $5678 returns to the interrupted program
+        assert_eq!(cpu.interrupt_with([0xCD, 0x78, 0x56, 0]), 19);
+        assert_eq!((cpu.pc, cpu.sp, cpu.iff1), (0x5678, 0xFFFC, false));
+        assert_eq!(cpu.memory.ram[0xFFFC..0xFFFE], [0x34, 0x12]);
+        // With a prefix: LD IX,$ABCD. Then the program goes on.
+        cpu.iff1 = true;
+        cpu.interrupt_with([0xDD, 0x21, 0xCD, 0xAB]);
+        assert_eq!((cpu.ix, cpu.pc), (0xABCD, 0x5678));
+        cpu.memory.ram[0x5678] = 0x3C; // INC A
+        cpu.a = 1;
+        cpu.step();
+        assert_eq!((cpu.a, cpu.pc), (2, 0x5679));
+    }
+
+    #[test]
+    fn ports_have_16_bits() {
+        struct Ports([u8; 8], Vec<(u16, u8)>);
+        impl MemoryZ80 for Ports {
+            fn read(&mut self, addr: u16) -> u8 {
+                self.0[addr as usize & 7]
+            }
+            fn write(&mut self, _addr: u16, _val: u8) {}
+            fn io_read(&mut self, port: u16) -> u8 {
+                (port >> 8) as u8 + 1
+            }
+            fn io_write(&mut self, port: u16, val: u8) {
+                self.1.push((port, val));
+            }
+            fn take_wait_states(&mut self) -> u32 {
+                self.1.len() as u32 * 10
+            }
+        }
+        // OUT (n),A; OUT (C),D; IN A,(n); IN E,(C)
+        let program = [0xD3, 0xFE, 0xED, 0x51, 0xDB, 0xFE, 0xED, 0x58];
+        let mut cpu = CpuZ80::new(Ports(program, Vec::new()));
+        (cpu.a, cpu.b, cpu.c, cpu.d) = (0x12, 0x34, 0x56, 0x78);
+        assert_eq!(cpu.step(), 11 + 10);
+        cpu.step();
+        assert_eq!(cpu.memory.1, [(0x12FE, 0x12), (0x3456, 0x78)]);
+        cpu.step();
+        cpu.step();
+        assert_eq!((cpu.a, cpu.e), (0x13, 0x35));
     }
 
     #[test]
@@ -1749,7 +1833,7 @@ mod tests {
             fn write(&mut self, a: u16, v: u8) {
                 self.0[a as usize] = v;
             }
-            fn io_read(&mut self, _port: u8) -> u8 {
+            fn io_read(&mut self, _port: u16) -> u8 {
                 0x42
             }
         }

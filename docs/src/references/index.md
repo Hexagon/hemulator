@@ -21,7 +21,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 | [68000](68000.md) | Mega Drive, Saturn sound | Complete, every bus cycle exact. No bus errors |
 | [8080](8080.md) | No system yet | Complete, with exact cycle counts |
 | [8086 to Pentium MMX](8086.md) | PC | Protected mode, paging, x87 and MMX. No cache or prefetch queue |
-| [ARM7TDMI](arm7tdmi.md) | Game Boy Advance, Nintendo DS, Atari 2600 cartridges | All instructions, and those of ARMv5TE. No FIQ or aborts |
+| [ARM7TDMI](arm7tdmi.md) | Game Boy Advance, Nintendo DS, Atari 2600 cartridges | All instructions, and those of ARMv5TE. No caches |
 | [LR35902 (SM83)](lr35902.md) | Game Boy, Game Boy Color | Complete, with exact cycle counts |
 | [R3000A and GTE](r3000a.md) | PlayStation | All instructions and commands. Memory timing is fixed |
 | [VR4300 (MIPS R4300i)](mips-r4300i.md) | Nintendo 64 | Complete instruction set, recompiler. Memory timing is estimated |
@@ -35,14 +35,14 @@ The section **Status in Hemulator** on each page says what works, how it was che
 |------|---------|---------------------|
 | [AY-3-8910 and YM2149](ay-3-8910.md) | MSX | Complete |
 | [Konami SCC and SCC+](konami-scc.md) | MSX cartridges | Complete |
-| [NES APU (2A03)](nes-apu.md) | NES | All channels, clocked with the CPU. The filters of the audio output are missing |
+| [NES APU (2A03)](nes-apu.md) | NES | All channels, clocked with the CPU. Filters of the audio output as an option |
 | [POKEY](pokey.md) | Atari 5200, 7800 and 400/800 | Complete, except the clock on the serial connector |
 | [S-DSP](s-dsp.md) | SNES | Complete, exact to the bit |
 | [SCSP (YMF292)](scsp.md) | Saturn | Complete, except MIDI output and the times of single slots |
-| [SID](sid.md) | C64 | Complete, except external input. The filter is a model |
-| [SN76489](sn76489.md) | SG-1000, ColecoVision, Master System, Game Gear, Mega Drive | Complete, except the READY pin |
+| [SID](sid.md) | C64 | Complete. The filter is a model |
+| [SN76489](sn76489.md) | SG-1000, ColecoVision, Master System, Game Gear, Mega Drive | Complete |
 | [YM2413](ym2413.md) | MSX-MUSIC | Complete, but drums and some instruments may sound wrong |
-| [YM2612](ym2612.md) | Mega Drive | Complete, except the IRQ pin and most test bits |
+| [YM2612](ym2612.md) | Mega Drive | Complete, except some test bits |
 
 ## Video
 

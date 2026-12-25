@@ -186,6 +186,8 @@ impl NesBus {
         state.ppu.set_timing(self.ppu.timing());
         let timing = self.apu.borrow().timing();
         state.apu.borrow_mut().set_timing(timing);
+        let filter = self.apu.borrow().output_filter();
+        state.apu.borrow_mut().set_output_filter(filter);
         if state.wram.len() != self.wram.len() {
             return Err("the state has another amount of cartridge RAM");
         }

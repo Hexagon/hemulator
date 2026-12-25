@@ -22,6 +22,9 @@ use crate::apu::sampler::{Sampler, SAMPLE_HZ};
 use crate::apu::{AudioChip, TimingMode};
 use serde::{Deserialize, Serialize};
 
+/// Input clocks that the chip takes to load a byte, with its READY output low
+pub const WRITE_CLOCKS: u32 = 32;
+
 /// Input clocks per step of the tone and noise counters
 const PRESCALER: u32 = 16;
 
@@ -88,6 +91,9 @@ pub struct Sn76489Psg {
 
     // Input clocks since the counters last moved
     prescaler: u8,
+
+    /// Input clocks until the READY output is high again
+    busy: u8,
 }
 
 impl Default for Sn76489Psg {
@@ -118,11 +124,13 @@ impl Sn76489Psg {
             latched_reg: 0,
             timing_mode,
             prescaler: 0,
+            busy: 0,
         }
     }
 
-    /// Write a byte to the PSG
+    /// Write a byte to the PSG, which the chip needs [`WRITE_CLOCKS`] for
     pub fn write(&mut self, data: u8) {
+        self.busy = WRITE_CLOCKS as u8;
         let latch = data & 0x80 != 0;
         if latch {
             self.latched_reg = (data >> 4) & 0x07;
@@ -213,6 +221,12 @@ impl Sn76489Psg {
             .sum()
     }
 
+    /// Input clocks until the READY output is high: the chip still loads the last
+    /// write. Some machines connect it to the WAIT input of the CPU.
+    pub fn clocks_to_ready(&self) -> u32 {
+        self.busy as u32
+    }
+
     /// Input clocks until the output level can change
     pub fn clocks_to_step(&self) -> u32 {
         PRESCALER - self.prescaler as u32
@@ -220,6 +234,7 @@ impl Sn76489Psg {
 
     /// Advance at most [`Self::clocks_to_step`] input clocks
     pub fn advance(&mut self, clocks: u32) {
+        self.busy = self.busy.saturating_sub(clocks as u8);
         self.prescaler += clocks as u8;
         if self.prescaler as u32 >= PRESCALER {
             self.prescaler = 0;
@@ -254,6 +269,7 @@ impl Sn76489Psg {
         // Keep a corrupted or hand-edited state within the hardware's ranges
         psg.prescaler = psg.prescaler.min(PRESCALER as u8 - 1);
         psg.latched_reg &= 0x07;
+        psg.busy = psg.busy.min(WRITE_CLOCKS as u8);
         *self = psg;
         Ok(())
     }
@@ -337,6 +353,11 @@ impl Sn76489Adapter {
     /// Write a byte to the PSG.
     pub fn write(&mut self, data: u8) {
         self.psg.write(data);
+    }
+
+    /// See [`Sn76489Psg::clocks_to_ready`]
+    pub fn clocks_to_ready(&self) -> u32 {
+        self.psg.clocks_to_ready()
     }
 
     /// Set timing mode (NTSC/PAL).
@@ -508,6 +529,19 @@ mod tests {
     // -------------------------------------------------------------------------
     // Sn76489Adapter tests
     // -------------------------------------------------------------------------
+
+    #[test]
+    fn a_write_takes_32_clocks() {
+        let mut psg = Sn76489Psg::new(TimingMode::Ntsc);
+        assert_eq!(psg.clocks_to_ready(), 0);
+        psg.write(0x9F);
+        psg.advance(10);
+        assert_eq!(psg.clocks_to_ready(), WRITE_CLOCKS - 10);
+        for _ in 0..3 {
+            psg.advance(psg.clocks_to_step());
+        }
+        assert_eq!(psg.clocks_to_ready(), 0);
+    }
 
     #[test]
     fn test_adapter_generate_samples_length() {

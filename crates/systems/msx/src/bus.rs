@@ -558,7 +558,9 @@ impl MemoryZ80 for Bus {
         }
     }
 
-    fn io_read(&mut self, port: u8) -> u8 {
+    fn io_read(&mut self, port: u16) -> u8 {
+        // Only the lower address lines are connected
+        let port = port as u8;
         match port {
             // TODO: a printer. Without one the line says busy.
             0x90 => 0xFF,
@@ -588,7 +590,9 @@ impl MemoryZ80 for Bus {
         }
     }
 
-    fn io_write(&mut self, port: u8, value: u8) {
+    fn io_write(&mut self, port: u16, value: u8) {
+        // Only the lower address lines are connected
+        let port = port as u8;
         match port {
             0x7C | 0x7D => {
                 self.run_sound();
