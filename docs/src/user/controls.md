@@ -174,7 +174,7 @@ The Player 2 keypad is not mapped yet.
 | Player 2 joystick / A / B | Joystick, left button, right button | Default: I/J/K/L, U, O |
 | Player 1 Start | PAUSE button on the console | SG-1000 only. Default: Enter |
 
-The SC-3000 also has its [keyboard](systems.md#sg-1000-and-sc-3000), which works at the same time as the joystick keys.
+The SC-3000 also has its [keyboard](systems/sg-1000.md#sc-3000-keyboard), which works at the same time as the joystick keys.
 
 ### MSX Input
 
@@ -183,7 +183,7 @@ The SC-3000 also has its [keyboard](systems.md#sg-1000-and-sc-3000), which works
 | Player 1 joystick / A / B | Joystick in port 1, trigger A, trigger B | Default: arrows, Z, X |
 | Player 2 joystick / A / B | Joystick in port 2, trigger A, trigger B | Default: I/J/K/L, U, O |
 
-The [keyboard](systems.md#msx-and-msx2) works at the same time. The arrow keys are also the cursor keys.
+The [keyboard](systems/msx.md#keyboard) works at the same time. The arrow keys are also the cursor keys.
 
 ### C64 Input
 
@@ -193,7 +193,7 @@ The [keyboard](systems.md#msx-and-msx2) works at the same time. The arrow keys a
 | Player 1 B | Space bar | Default: X |
 | Player 2 directions / A | Joystick in port 1 | Default: I/J/K/L and U |
 
-All other keys are the [keyboard of the C64](systems.md#c64-commodore-64). **View → Machine** swaps the ports.
+All other keys are the [keyboard of the C64](systems/c64.md#keyboard). **View → Machine** swaps the ports.
 
 With a **1351 mouse** or **paddles** in a port (**View → Machine → Control port 1** and **2**), click the picture to
 move them with your mouse, and press Ctrl+F10 to release it:

@@ -20,7 +20,7 @@ Save states are stored in `saves/<rom_hash>/state1.json` to `state5.json` in the
 - **Important**: Save states do NOT include ROM/cartridge data - they only save emulator state
 
 **Save State Support by System**:
-- **All consoles, handhelds, the C64, the SC-3000 and the MSX**: Supported. A state holds the whole machine, so the game goes on exactly where it was saved
+- **All consoles, handhelds, the C64, the SC-3000 and the MSX**: Supported, except on the Nintendo DS. A state holds the whole machine, so the game goes on exactly where it was saved
 - States saved with version 0.0.40-2 or older cannot be loaded for NES, SNES and CHIP-8. They lacked most of the machine, so loading them broke the running game
 - States saved with version 0.0.40-1 or older cannot be loaded for Game Boy and Game Boy Color, whose emulation was rewritten in 0.0.40-2
 - **PC/DOS**: Not supported - PC systems use **Project files** (.hemu) instead

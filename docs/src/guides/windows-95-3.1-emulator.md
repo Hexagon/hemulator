@@ -96,4 +96,4 @@ Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. W
 | "No bootable disk" | Check that the floppy image is a boot disk, and that it is mounted as Floppy A: |
 | The PC starts Setup again after the restart | Eject the floppy |
 
-Other problems: [report them on GitHub](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml). The full list of what the PC emulator supports is in [Supported Systems](../user/systems.md#pcdos-ibm-pcxt).
+Other problems: [report them on GitHub](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml). The full list of what the PC emulator supports is in [Supported Systems](../user/systems/pc.md).

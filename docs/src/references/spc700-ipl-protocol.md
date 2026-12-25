@@ -153,7 +153,7 @@ $FFFE: C0 FF      reset vector = $FFC0
 - Run the SPC700 often enough while the main CPU polls $2140. A game that hangs on a black screen at start is often stuck in one of these wait loops.
 - Bits 4 and 5 of $F1 clear the values that the SPC700 reads from the ports, not the ones it has written.
 
-Hemulator runs the original IPL code on its [SPC700 core](spc700.md), together with a [65C816](65c816.md). See the [SNES status](../user/systems.md#snes-super-nintendo-entertainment-system).
+Hemulator runs the original IPL code on its [SPC700 core](spc700.md), together with a [65C816](65c816.md). See the [SNES status](../user/systems/snes.md).
 
 ## References
 
