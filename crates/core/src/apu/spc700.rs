@@ -107,6 +107,13 @@ const IPL_ROM: [u8; 64] = [
     0xC0, 0xFF, // $FFFE: (Reset vector points to $FFC0)
 ];
 
+/// Value of the test register after a reset: timers run, RAM can be written
+const TEST_DEFAULT: u8 = 0x0A;
+
+fn default_test_register() -> u8 {
+    TEST_DEFAULT
+}
+
 /// SPC700 memory implementation
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Spc700Memory {
@@ -122,6 +129,17 @@ struct Spc700Memory {
     /// Bit 1: Timer 1 enable
     /// Bit 0: Timer 0 enable
     control: u8,
+    /// Test register ($F0)
+    /// Bit 0: Stops the timers
+    /// Bit 1: RAM can be written
+    /// Bit 2: Stops the CPU
+    /// Bit 3: The timers run
+    /// Bits 4-7: Wait states, not emulated
+    #[serde(default = "default_test_register")]
+    test: u8,
+    /// Whether the CPU has set its P flag. The test register is locked then.
+    #[serde(skip)]
+    is_test_locked: bool,
     /// Communication ports (shared with main CPU)
     /// These are written by main CPU, read by SPC700
     cpuio: [u8; 4],
@@ -151,6 +169,8 @@ impl Spc700Memory {
         Self {
             ram: Box::new([0; 0x10000]),
             control: 0x80, // IPL ROM enabled by default
+            test: TEST_DEFAULT,
+            is_test_locked: false,
             cpuio: [0; 4],
             apu_out: [0; 4], // IPL ROM will write $AA/$BB signature
             timer_divisor: [0; 3],
@@ -172,6 +192,12 @@ impl Spc700Memory {
         }
     }
 
+    fn write_ram(&mut self, addr: u16, val: u8) {
+        if self.test & 0x02 != 0 {
+            self.ram[addr as usize] = val;
+        }
+    }
+
     /// Run the DSP for one clock (it reads samples from and writes the echo
     /// buffer to APU RAM). Returns a stereo sample every 32 clocks.
     fn step_dsp(&mut self) -> Option<(i16, i16)> {
@@ -186,12 +212,13 @@ impl Spc700Memory {
     /// ($FA-$FC, 0 = 256) it resets and the 4-bit output counter increments.
     /// Reference: fullsnes "SNES APU Timers"
     fn tick_timers(&mut self, cycles: u32) {
+        let is_running = self.test & 0x09 == 0x08;
         for timer in 0..3 {
             let period: u16 = if timer == 2 { 16 } else { 128 };
             self.timer_prescaler[timer] += cycles as u16;
             while self.timer_prescaler[timer] >= period {
                 self.timer_prescaler[timer] -= period;
-                if self.control & (1 << timer) == 0 {
+                if !is_running || self.control & (1 << timer) == 0 {
                     continue;
                 }
                 self.timer_internal[timer] = self.timer_internal[timer].wrapping_add(1);
@@ -287,7 +314,7 @@ impl MemorySpc700 for Spc700Memory {
             // IPL ROM region - writes ALWAYS go to RAM regardless of ROM enable
             // Reference: fullsnes "ROM at FFC0h-FFFFh (0=RAM, 1=ROM) (writes do always go to RAM)"
             0xFFC0..=0xFFFF => {
-                self.ram[addr as usize] = val;
+                self.write_ram(addr, val);
             }
             // Communication ports (SPC700 writes, main CPU reads)
             // Reference: fullsnes "I/O Ports (writes are also passed to RAM)"
@@ -295,7 +322,7 @@ impl MemorySpc700 for Spc700Memory {
                 let port = (addr - CPUIO0) as usize;
                 self.apu_out[port] = val;
                 // Writes also go to RAM (fullsnes: "writes are also passed to RAM")
-                self.ram[addr as usize] = val;
+                self.write_ram(addr, val);
                 // Log port writes for debugging (reduced to Debug level to avoid spam)
                 log(LogCategory::APU, LogLevel::Debug, || {
                     format!("SPC700: Write port $F{} = ${:02X} (apu_out now: ${:02X} ${:02X} ${:02X} ${:02X})", 
@@ -305,7 +332,7 @@ impl MemorySpc700 for Spc700Memory {
             // Control register
             // Reference: fullsnes "I/O Ports (writes are also passed to RAM)"
             CONTROL_REG => {
-                self.ram[addr as usize] = val; // Writes also go to RAM
+                self.write_ram(addr, val); // Writes also go to RAM
                 let old_control = self.control;
                 self.control = val;
                 // Log IPL ROM enable/disable
@@ -354,23 +381,23 @@ impl MemorySpc700 for Spc700Memory {
             }
             // DSP address register
             DSP_ADDR => {
-                self.ram[addr as usize] = val; // Writes also go to RAM
-                                               // Store full 8-bit value; bit 7 is checked on DSP_DATA writes
-                                               // Reference: fullsnes "80h..FFh are read-only mirrors"
+                self.write_ram(addr, val); // Writes also go to RAM
+                                           // Store full 8-bit value; bit 7 is checked on DSP_DATA writes
+                                           // Reference: fullsnes "80h..FFh are read-only mirrors"
                 self.dsp_addr = val;
             }
             // DSP data register
             DSP_DATA => {
-                self.ram[addr as usize] = val; // Writes also go to RAM
-                                               // Block writes when DSP address bit 7 is set (read-only mirror region)
-                                               // Reference: bsnes/ares writeIO: case 0xf3: if(io.dspAddr & 0x80) break;
+                self.write_ram(addr, val); // Writes also go to RAM
+                                           // Block writes when DSP address bit 7 is set (read-only mirror region)
+                                           // Reference: bsnes/ares writeIO: case 0xf3: if(io.dspAddr & 0x80) break;
                 if self.dsp_addr & 0x80 == 0 {
                     self.dsp.write_register(self.dsp_addr, val);
                 }
             }
             // Timer divisors
             TIMER0 => {
-                self.ram[addr as usize] = val; // Writes also go to RAM
+                self.write_ram(addr, val); // Writes also go to RAM
                 self.timer_divisor[0] = val;
                 log(LogCategory::APU, LogLevel::Info, || {
                     format!(
@@ -381,7 +408,7 @@ impl MemorySpc700 for Spc700Memory {
                 });
             }
             TIMER1 => {
-                self.ram[addr as usize] = val; // Writes also go to RAM
+                self.write_ram(addr, val); // Writes also go to RAM
                 self.timer_divisor[1] = val;
                 log(LogCategory::APU, LogLevel::Info, || {
                     format!(
@@ -392,7 +419,7 @@ impl MemorySpc700 for Spc700Memory {
                 });
             }
             TIMER2 => {
-                self.ram[addr as usize] = val; // Writes also go to RAM
+                self.write_ram(addr, val); // Writes also go to RAM
                 self.timer_divisor[2] = val;
                 log(LogCategory::APU, LogLevel::Info, || {
                     format!(
@@ -402,17 +429,23 @@ impl MemorySpc700 for Spc700Memory {
                     )
                 });
             }
-            // Test register, counters (read-only), and AUX ports
+            // Counters (read-only) and AUX ports
             // All I/O writes pass through to RAM
-            TEST_REG | COUNTER0 | COUNTER1 | COUNTER2 => {
-                self.ram[addr as usize] = val; // Writes also go to RAM
+            TEST_REG => {
+                self.write_ram(addr, val); // Writes also go to RAM
+                if !self.is_test_locked {
+                    self.test = val;
+                }
+            }
+            COUNTER0 | COUNTER1 | COUNTER2 => {
+                self.write_ram(addr, val); // Writes also go to RAM
             }
             AUX_IO4 | AUX_IO5 => {
-                self.ram[addr as usize] = val; // Writes also go to RAM
+                self.write_ram(addr, val); // Writes also go to RAM
             }
             // RAM
             _ => {
-                self.ram[addr as usize] = val;
+                self.write_ram(addr, val);
             }
         }
     }
@@ -550,11 +583,21 @@ impl Spc700 {
     /// on the instruction's last cycle. Timers and DSP are therefore advanced
     /// to that cycle before the instruction runs, and the rest afterwards.
     fn step_instruction(&mut self) -> u32 {
+        if self.cpu.stopped {
+            // Timers and DSP go on without the CPU
+            let executed = self.cpu.step() as u32;
+            self.advance_hardware(executed);
+            return executed;
+        }
+        self.cpu.memory.is_test_locked = self.cpu.psw & 0x20 != 0;
         let opcode = self.cpu.memory.peek(self.cpu.pc);
         let before = base_cycles()[opcode as usize] as u32;
         self.advance_hardware(before);
         let executed = self.cpu.step() as u32;
         self.advance_hardware(executed.saturating_sub(before));
+        if self.cpu.memory.test & 0x04 != 0 {
+            self.cpu.stopped = true;
+        }
         executed
     }
 
@@ -608,6 +651,7 @@ impl Spc700 {
 
         // I/O registers from their RAM shadow
         mem.control = mem.ram[0xF1];
+        // $F0 stays at its default: many files have garbage there
         mem.dsp_addr = mem.ram[0xF2];
         for i in 0..4 {
             mem.cpuio[i] = mem.ram[0xF4 + i];
@@ -736,6 +780,60 @@ mod tests {
     fn test_spc700_creation() {
         let apu = Spc700::new();
         assert_eq!(apu.cpu.pc, 0xFFC0); // Should start at IPL ROM
+    }
+
+    fn apu_with(program: &[u8]) -> Spc700 {
+        let mut apu = Spc700::new();
+        apu.cpu.memory.ram[0x200..0x200 + program.len()].copy_from_slice(program);
+        apu.cpu.pc = 0x200;
+        apu
+    }
+
+    #[test]
+    fn timers_and_dsp_go_on_after_sleep() {
+        #[rustfmt::skip]
+        let mut apu = apu_with(&[
+            0x8F, 0x01, 0xFA, // MOV $FA,#1: timer 0 at 8 kHz
+            0x8F, 0x01, 0xF1, // MOV $F1,#1: start it
+            0xEF,             // SLEEP
+            0xAB, 0x10,       // INC $10
+        ]);
+        apu.run_cycles(1000);
+        assert_eq!(apu.cpu.pc, 0x207);
+        assert_eq!(apu.cpu.memory.ram[0x10], 0);
+        assert_eq!(apu.cpu.memory.timer_counter[0].get(), 7);
+        // A stereo sample every 32 cycles
+        assert_eq!(apu.take_raw_samples().len(), 2 * 31);
+        AudioChip::reset(&mut apu);
+        assert!(!apu.cpu.stopped);
+    }
+
+    #[test]
+    fn test_register_controls_ram_and_timers() {
+        #[rustfmt::skip]
+        let mut apu = apu_with(&[
+            0x8F, 0x01, 0xFA, // MOV $FA,#1: timer 0 at 8 kHz
+            0x8F, 0x01, 0xF1, // MOV $F1,#1: start it
+            0x8F, 0x00, 0xF0, // MOV $F0,#0: stop timers, RAM read-only
+            0x8F, 0x55, 0x10, // MOV $10,#$55
+            0x8F, 0x0A, 0xF0, // MOV $F0,#$0A: back to normal
+            0x8F, 0x66, 0x11, // MOV $11,#$66
+            0x40,             // SETP: locks the register
+            0xE8, 0x04,       // MOV A,#4
+            0xC5, 0xF0, 0x00, // MOV !$00F0,A: would stop the CPU
+            0x20,             // CLRP
+            0x2F, 0xFE,       // BRA to itself
+        ]);
+        apu.run_cycles(100);
+        let ram = &apu.cpu.memory.ram;
+        assert_eq!((ram[0x10], ram[0x11]), (0, 0x66));
+        assert!(!apu.cpu.stopped);
+        assert_eq!(apu.cpu.memory.test, 0x0A);
+
+        apu.cpu.memory.test = 0x02;
+        let before = apu.cpu.memory.timer_counter[0].get();
+        apu.run_cycles(1000);
+        assert_eq!(apu.cpu.memory.timer_counter[0].get(), before);
     }
 
     #[test]
