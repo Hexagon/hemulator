@@ -405,12 +405,13 @@ Press **F11** for the next filter, or pick one under **View → Filters**. The f
 | Sony Trinitron | Sharp color CRT with scan lines, vertical phosphor stripes and vivid colors |
 | IBM 5151 | Green monochrome PC monitor with a long afterglow |
 | Commodore 1702 | Softer color CRT monitor with scan lines and dots of phosphor |
+| VGA Monitor | PC monitor of the 1990s: small text stays readable, with a fine phosphor mask, a weak glow and hardly any scan lines |
 | Sharp LCD | Early black and white LCD: slow, with low contrast and gaps between the pixels |
 | RCA Victor | Blurred black and white TV with clear scan lines and dark corners |
 
 The selected filter is automatically saved and restored when you restart the emulator.
 
-The GPU draws the filters at the resolution of the window. Scan lines and phosphor need room: they show best when each pixel of the game is at least three pixels of the window, so use a large window or fullscreen. In a small window they fade out.
+The GPU draws the filters at the resolution of the window. Scan lines and phosphor need room: they show best when each pixel of the game is at least three pixels of the window, so use a large window or fullscreen. In a small window they fade out. They are also weaker in the brightest parts of the picture, as on a real tube.
 
 Without a filter the picture has sharp pixels. In a window that is not a whole multiple of the picture, the edges between pixels are blended so that all pixels look equally large.
 
