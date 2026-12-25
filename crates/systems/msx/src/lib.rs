@@ -21,6 +21,7 @@ mod cartridge;
 mod debugger;
 mod disk;
 mod keyboard;
+mod mouse;
 mod system;
 mod video;
 

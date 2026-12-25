@@ -115,7 +115,7 @@ PS1 uses a DualShock in port 1 (port 2 is connected when a gamepad is assigned t
 
 In the input configuration dialog the face buttons use SNES names: B = Cross, A = Circle, Y = Square, X = Triangle, L/R = L1/R1.
 
-**Mouse Support**: Mouse input is available for systems that support it (PC, and Atari 2600 games with paddles, a driving controller, a trackball or a mouse, and the C64 with a mouse or paddles). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement.
+**Mouse Support**: Mouse input is available for systems that support it (PC, Atari 2600 games with paddles, a driving controller, a trackball or a mouse, the C64 with a mouse or paddles, and the MSX with a mouse; choose it in the Machine section of the property pane). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement.
 
 ### PC/DOS Keyboard Input
 

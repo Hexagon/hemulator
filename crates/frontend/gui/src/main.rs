@@ -5426,12 +5426,13 @@ fn main() {
             was_emulation_active = false;
         }
 
-        // Mouse capture for the emulated mouse of the PC and C64 and for paddles and balls:
+        // Mouse capture for the emulated mouse of the PC, C64 and MSX and for paddles and balls:
         // click the display to capture, Ctrl+F10 to release
         let has_mouse = match &sys {
             EmulatorSystem::PC(_) => true,
             EmulatorSystem::Atari2600(s) => atari2600_input::uses_mouse(s),
             EmulatorSystem::C64(s) => c64::uses_mouse(s),
+            EmulatorSystem::MSX(s) => s.uses_mouse(),
             _ => false,
         };
         let mouse_allowed = egui_app.property_pane.mouse_enabled
@@ -5473,6 +5474,13 @@ fn main() {
                 }
                 let [left, right, middle] = egui_backend.mouse_buttons();
                 pc_sys.mouse_buttons(left, right, middle);
+            } else if let EmulatorSystem::MSX(msx_sys) = &mut sys {
+                let (dx, dy) = egui_backend.take_mouse_motion();
+                let scale = egui_app.property_pane.mouse_sensitivity;
+                let [x, y] = [dx, dy].map(|motion| (motion as f32 * scale).round() as i32);
+                msx_sys.move_mouse(x, y);
+                let [left, right, _] = egui_backend.mouse_buttons();
+                msx_sys.set_mouse_buttons(left, right);
             } else if let EmulatorSystem::Atari2600(atari_sys) = &mut sys {
                 let (dx, dy) = egui_backend.take_mouse_motion();
                 let scale = egui_app.property_pane.mouse_sensitivity;

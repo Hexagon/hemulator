@@ -21,7 +21,9 @@ standard asks for, with the most common sizes of memory.
 | Disk (`emu_core::wd2793`, `emu_core::floppy`) | Two drives for sector images, all commands of the controller, National and Philips wiring |
 | BIOS | [C-BIOS and zerobas](assets/README.md) built in, or a real one |
 | Save states | Complete |
-| MSX-MUSIC (YM2413), mouse, printer | Not implemented |
+| MSX-MUSIC (`emu_core::apu::ym2413`) | FM-PAC with save RAM, built in or from a file; the ROM of a machine with MSX-MUSIC |
+| Mouse (`src/mouse.rs`) | In either joystick port |
+| Printer | Not implemented |
 
 ### Known limitations
 
@@ -87,6 +89,18 @@ the end of it, so there are no buttons. The tape starts over at its end, and a r
 CAS files hold the bytes and not the signal. They are played at 2400 baud, and recordings in them
 are decoded. When the first file on the tape is one that BASIC can load, `src/autostart.rs` types
 `CLOAD` and `RUN`, `BLOAD"CAS:",R` or `RUN"CAS:"`.
+
+## MSX-MUSIC
+
+The FM-PAC is a cartridge (`Mapper::FmPac`) with the YM2413, 64 KB ROM and 8 KB RAM with a battery.
+The built-in ROM is that of C-BIOS. A program connects the ports 7Ch and 7Dh with bit 0 of 7FF6h;
+the ROM of a built-in MSX-MUSIC has them connected always.
+
+The YM2413 calculates each sample from the same tables as the YM2612 of the Mega Drive
+(`emu_core::apu::yamaha_fm`). Checked against recordings of openMSX 19.1: pure tones are the same,
+and so are envelopes of a carrier, apart from the ends of some releases. The drums and some
+instruments of the ROM sound different there; the settings here are those of
+Nuked-OPLL, which come from a photo of the chip. It has not been compared with a real chip or sample by sample with another emulator.
 
 ## Disks
 

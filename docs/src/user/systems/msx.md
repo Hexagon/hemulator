@@ -1,7 +1,7 @@
 ---
 title: "MSX and MSX2"
 seo_title: "MSX and MSX2 Emulator: Cartridges and BIOS | Hemulator"
-description: "MSX and MSX2 in Hemulator: cartridges and mappers, tapes, disks, the built-in BIOS and BASIC, keyboard and known limitations."
+description: "MSX and MSX2 in Hemulator: cartridges and mappers, tapes, disks, MSX-MUSIC, mouse, the built-in BIOS and BASIC, keyboard and known limitations."
 parent: "Supported Systems"
 nav_order: 17
 ---
@@ -42,7 +42,10 @@ Up to 4 MB. The mapper is found from the contents. If a game does not start, cho
 
 ## Second Slot
 
-Mount another cartridge there, or choose the Konami Sound Cartridge under **View → Machine → Second slot without a cartridge**.
+Mount another cartridge there, or choose a built-in one under **View → Machine → Second slot without a cartridge**:
+
+- **FM-PAC**: MSX-MUSIC, the FM sound that many games use when they find it. Some games also save in it; mount a file under **Mount Points > Save RAM** to keep that.
+- **Konami Sound Cartridge**: RAM and the SCC-I, for programs that load themselves into it.
 
 ## Settings
 
@@ -51,6 +54,10 @@ In **View → Machine**: the region sets the picture to 60 Hz (International, Ja
 ## Joystick
 
 Arrow keys, Z = trigger A, X = trigger B. The arrow keys are also the cursor keys of the computer, which many games use instead, with Space to fire.
+
+## Mouse
+
+Choose its joystick port under **View → Machine → Mouse**, then click the picture. Ctrl+F10 releases it.
 
 ## Keyboard
 
@@ -69,7 +76,7 @@ Keys are mapped by position. These have other names:
 ## Known Limitations
 
 - Copy-protected disks with unusual tracks do not work, as `.dsk` files do not have them
-- No MSX-MUSIC, mouse or printer yet
+- No printer
 - The settings in the clock chip of the MSX2 are lost when the emulator closes
 - No MSX2+ or turbo R
 

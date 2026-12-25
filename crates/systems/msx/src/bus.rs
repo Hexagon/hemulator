@@ -16,6 +16,7 @@
 //!
 //! | Port | Device |
 //! |------|--------|
+//! | 7Ch-7Dh | MSX-MUSIC, in a cartridge |
 //! | 90h-91h | Printer, not connected |
 //! | 98h-9Bh | VDP |
 //! | A0h-A2h | PSG, and the joysticks behind it |
@@ -24,9 +25,10 @@
 //! | FCh-FFh | MSX2: banks of the RAM |
 
 use crate::bios::{Bios, PAGE};
-use crate::cartridge::{Cartridge, State as CartridgeState};
+use crate::cartridge::{Cartridge, Mapper, State as CartridgeState};
 use crate::disk::DiskInterface;
 use crate::keyboard::KEYS;
+use crate::mouse::Mouse;
 use crate::video::Video;
 use crate::{Model, Region};
 use emu_core::apu::sampler::{Sampler, SAMPLE_HZ};
@@ -58,6 +60,7 @@ pub mod buttons {
 // Output levels, relative to each other as on a machine with an SCC cartridge
 const PSG_LEVEL: f32 = 0.5;
 const CARTRIDGE_LEVEL: f32 = 0.22;
+const MUSIC_LEVEL: f32 = 0.29;
 const CLICK_LEVEL: f32 = 0.2;
 
 /// Bits of the PPI port C
@@ -120,6 +123,8 @@ pub struct Bus {
     pub keyboard: KeyMatrix,
     /// Pressed buttons (see [`buttons`]), active high
     pub joysticks: [u8; 2],
+    /// Port that a mouse is in, in place of a joystick, and the mouse
+    pub mouse: Option<(usize, Mouse)>,
     /// CPU cycles since the reset
     pub now: u64,
 }
@@ -149,6 +154,7 @@ impl Bus {
             sound_time: 0,
             keyboard: KeyMatrix::new(&KEYS),
             joysticks: [0; 2],
+            mouse: None,
             now: 0,
         };
         bus.reset();
@@ -187,6 +193,9 @@ impl Bus {
         self.sampler = Sampler::default();
         self.sound_time = 0;
         self.now = 0;
+        if let Some((_, mouse)) = &mut self.mouse {
+            *mouse = Mouse::default();
+        }
         self.update_pages();
     }
 
@@ -289,15 +298,19 @@ impl Bus {
     fn read_joystick(&self) -> u8 {
         let output = self.psg.port_latch(AyPort::B);
         let port = (output >> 6 & 1) as usize;
+        // Pins 6 and 7 are also outputs, which can hold the lines low
+        let triggers = output >> (2 * port) & 3;
+        let outputs = 0x0F | triggers << 4;
+        // Bit 6: the keyboard has the JIS layout
+        let tape = self.deck.tape().is_none_or(Cassette::level);
+        let other = 0x40 | if tape { TAPE_IN } else { 0 };
+        if let Some((_, mouse)) = self.mouse.as_ref().filter(|(at, _)| *at == port) {
+            return mouse.lines() & outputs | other;
+        }
         // The buttons connect their lines to pin 8, which has to be low
         let is_enabled = output & 0x10 << port == 0;
         let pressed = if is_enabled { self.joysticks[port] } else { 0 };
-        // Pins 6 and 7 are also outputs, which can hold the lines low
-        let triggers = output >> (2 * port) & 3;
-        let lines = !pressed & (0x0F | triggers << 4);
-        // Bit 6: the keyboard has the JIS layout
-        let tape = self.deck.tape().is_none_or(Cassette::level);
-        lines | 0x40 | if tape { TAPE_IN } else { 0 }
+        !pressed & outputs | other
     }
 
     // ── Cassette recorder ─────────────────────────────────────────────────────
@@ -387,7 +400,11 @@ impl Bus {
             }
             let mut sum = self.psg.run(part) * PSG_LEVEL;
             for cartridge in self.cartridges.iter_mut().flatten() {
-                sum += cartridge.run_sound(part) * CARTRIDGE_LEVEL;
+                let level = match cartridge.mapper() {
+                    Mapper::FmPac => MUSIC_LEVEL,
+                    _ => CARTRIDGE_LEVEL,
+                };
+                sum += cartridge.run_sound(part) * level;
             }
             if click {
                 sum += CLICK_LEVEL * part as f32;
@@ -423,6 +440,7 @@ impl Bus {
             "deck": self.deck,
             "tape_position": self.deck.tape().map(Cassette::position),
             "tape_time": self.tape_time,
+            "mouse": self.mouse,
             "clock": self.clock,
             "clock_register": self.clock_register,
             "clock_time": self.clock_time,
@@ -442,6 +460,7 @@ impl Bus {
         let ppi = Deserialize::deserialize(&state["ppi"])?;
         let psg = Deserialize::deserialize(&state["psg"])?;
         let clock = Option::<Rp5c01>::deserialize(&state["clock"])?;
+        let mouse = Option::<(usize, Mouse)>::deserialize(&state["mouse"])?;
         let sampler = Deserialize::deserialize(&state["sampler"])?;
         let mut deck = TapeDeck::deserialize(&state["deck"])?;
         let tape_position = Option::deserialize(&state["tape_position"])?;
@@ -480,6 +499,9 @@ impl Bus {
             tape.set_position(position);
         }
         self.tape_time = tape_time;
+        if let (Some((_, mouse)), Some((_, saved))) = (&mut self.mouse, mouse) {
+            *mouse = saved;
+        }
         if let (Some(chip), Some(clock)) = (&mut self.clock, clock) {
             chip.restore(clock);
         }
@@ -538,7 +560,7 @@ impl MemoryZ80 for Bus {
 
     fn io_read(&mut self, port: u8) -> u8 {
         match port {
-            // Printer: busy
+            // TODO: a printer. Without one the line says busy.
             0x90 => 0xFF,
             0x98..=0x9B => self.video.read(port),
             0xA2 => {
@@ -568,6 +590,12 @@ impl MemoryZ80 for Bus {
 
     fn io_write(&mut self, port: u8, value: u8) {
         match port {
+            0x7C | 0x7D => {
+                self.run_sound();
+                for cartridge in self.cartridges.iter_mut().flatten() {
+                    cartridge.write_music_port(port, value);
+                }
+            }
             0x98..=0x9B => self.video.write(port, value),
             0xA0 => self.psg_register = value & 0x0F,
             0xA1 => {
@@ -579,6 +607,10 @@ impl MemoryZ80 for Bus {
                     _ => value,
                 };
                 self.psg.write(self.psg_register, value);
+                if let Some((port, mouse)) = &mut self.mouse {
+                    let output = self.psg.port_latch(AyPort::B);
+                    mouse.set_strobe(output & 0x10 << *port != 0, self.now);
+                }
             }
             0xA8..=0xAB => self.write_ppi(port, value),
             0xB4 => self.clock_register = value & 0x0F,
@@ -615,7 +647,6 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cartridge::Mapper;
 
     fn bus(model: Model) -> Bus {
         let host_time = || RtcDateTime::from_unix(1_000_000_000);
