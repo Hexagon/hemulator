@@ -18,8 +18,6 @@
 //!
 //! ## Audio Chips
 //!
-//! - **RP2A03**: NES NTSC audio chip
-//! - **RP2A07**: NES PAL audio chip
 //! - **AY-3-8910 / YM2149**: MSX and many other computers
 //! - **SCC / SCC+**: Konami's wavetable chip on MSX cartridges
 //! - **YM2413 (OPLL)**: FM synthesizer of MSX-MUSIC
@@ -50,8 +48,6 @@ pub mod mos_6581;
 pub mod noise;
 pub mod pokey;
 pub mod pulse;
-pub mod rp2a03;
-pub mod rp2a07;
 pub mod sampler;
 pub mod scc;
 pub mod scsp;
@@ -79,8 +75,6 @@ pub use length_counter::{LengthCounter, LENGTH_TABLE};
 pub use noise::NoiseChannel;
 pub use pokey::Pokey;
 pub use pulse::PulseChannel;
-pub use rp2a03::Rp2a03Apu;
-pub use rp2a07::Rp2a07Apu;
 pub use sampler::{Sampler, SAMPLE_HZ};
 pub use scc::{Scc, SccMode};
 pub use sn76489::{Sn76489Adapter, Sn76489Psg, Sn76489Variant};

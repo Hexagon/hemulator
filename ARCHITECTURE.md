@@ -127,7 +127,6 @@ Reusable audio building blocks:
 
 - **Audio Chip Implementations**:
   - `Sn76489Psg`, `Ay38910`, `Scc`, `Ym2612`, `Sid`, `Pokey`, `TiaAudio`, `Dsp` (SNES), `Speaker` (PC). See the [reference pages](https://hemulator.56k.guru/references/)
-  - `Rp2a03Apu`, `Rp2a07Apu`: NTSC and PAL sound of the NES. Not used: the NES has its own in `crates/systems/nes/src/apu.rs`, built from the parts above
 
 - **AudioChip Trait**: Common interface for pluggable audio systems
 
