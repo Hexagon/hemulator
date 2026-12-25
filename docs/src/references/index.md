@@ -39,6 +39,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 | [S-DSP](s-dsp.md) | SNES | Complete, exact to the bit |
 | [SID](sid.md) | C64 | Complete, except external input. The filter is a model |
 | [SN76489](sn76489.md) | SG-1000, ColecoVision, Master System, Game Gear, Mega Drive | Complete, except the READY pin |
+| [YM2413](ym2413.md) | MSX-MUSIC | Complete, but drums and some instruments may sound wrong |
 | [YM2612](ym2612.md) | Mega Drive | Complete, except the IRQ pin and most test bits |
 
 ## Video
