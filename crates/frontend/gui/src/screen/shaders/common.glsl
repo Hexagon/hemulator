@@ -53,12 +53,15 @@ float gauss(float distance, float sigma) {
 
 // Light of a CRT. An electron beam draws each line. `blur` is how much the
 // picture smears along the line and `beam` how thick the line is, both as
-// standard deviations in emulated pixels. The average light of the picture
-// stays the same. Both grow with the pixels of the window, so lines that are
-// too fine to show fade out instead of making a pattern.
+// standard deviations in emulated pixels. The brightest lines are thicker, as on a
+// real tube, so that their middle does not have to be brighter than white. The
+// average light of the picture stays the same. Blur and beam grow with the pixels
+// of the window, so lines that are too fine to show fade out instead of making a
+// pattern.
 vec3 crt(vec2 p, float blur, float beam) {
     vec2 area = uSource / uOutput * 0.5;
-    vec2 sigma = sqrt(vec2(blur, beam) * vec2(blur, beam) + area * area);
+    float bright = max(beam, 0.42); // thickness of a white line
+    vec2 sigma = sqrt(vec2(blur, bright) * vec2(blur, bright) + area * area);
     vec2 reach = sigma * 2.5;
     vec3 light = vec3(0.0);
     for (float y = floor(p.y - reach.y); y < p.y + reach.y; y++) {
@@ -69,16 +72,23 @@ vec3 crt(vec2 p, float blur, float beam) {
             line += toLight(pixel(vec2(x, y) + 0.5)) * weight;
             total += weight;
         }
-        light += line / total * gauss(y + 0.5 - p.y, sigma.y);
+        line /= total;
+        vec3 thickness = max(vec3(beam), line * bright);
+        thickness = sqrt(thickness * thickness + area.y * area.y);
+        vec3 d = (y + 0.5 - p.y) / thickness;
+        light += line * exp(-0.5 * d * d) / thickness;
     }
-    return light / (sigma.y * 2.5066);
+    return light / 2.5066;
 }
 
-// Red, green and blue phosphor beside each other. `column` counts dots.
-vec3 phosphor(float column, float strength) {
+// Light through red, green and blue phosphor beside each other. `column` counts
+// dots. The mask is weaker where a dot would have to be brighter than white, so
+// bright colors keep their light and their hue.
+vec3 phosphor(vec3 light, float column, float strength) {
     float index = mod(floor(column), 3.0);
     vec3 lit = vec3(index == 0.0, index == 1.0, index == 2.0);
-    return 1.0 - strength + lit * 3.0 * strength;
+    vec3 room = max(1.0 / max(light, 0.001) - 1.0, 0.0) * 0.5;
+    return light * (1.0 + (lit * 3.0 - 1.0) * min(vec3(strength), room));
 }
 
 // Darker corners. 0 in the middle, `strength` in the corners.

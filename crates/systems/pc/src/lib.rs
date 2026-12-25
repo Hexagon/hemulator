@@ -23,6 +23,7 @@ mod pit; // Programmable Interval Timer (8253/8254)
 mod serial; // COM ports (16550A UARTs) and the serial mouse
 #[cfg(test)]
 mod smoke_tests;
+mod sound_bank; // Instruments for General MIDI
 mod svga_bios; // Extended modes of the SVGA adapter
 mod vbe; // INT 10h: VESA and the functions of the SVGA adapter
 mod vga_bios; // VGA BIOS mode tables and mode set
@@ -750,7 +751,13 @@ impl System for PcSystem {
                 .with_note("built-in drivers; HIMEM.SYS and EMM386 from DOS also work"),
         ];
         if self.sound_card() == SoundCardType::SoundBlaster16 {
-            components.insert(3, C::lle("Sound card", "Sound Blaster 16, YMF262 (OPL3)"));
+            components.insert(
+                3,
+                C::lle(
+                    "Sound card",
+                    "Sound Blaster 16, YMF262 (OPL3), General MIDI synthesizer",
+                ),
+            );
         }
         if self.modem().0 != ModemType::None {
             components.push(
@@ -913,6 +920,7 @@ impl System for PcSystem {
             if cycles == 0 {
                 cycles = self.cpu.step();
             }
+            cycles += self.cpu.bus_mut().take_wait_cycles(cpu_hz);
             cycles_this_frame += cycles;
             self.cycles += cycles as u64;
             self.frame_cycles += cycles as u64;

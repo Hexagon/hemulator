@@ -1127,6 +1127,8 @@ dependencies = [
  "emu_dialup",
  "serde",
  "serde_json",
+ "symphonia-codec-vorbis",
+ "symphonia-core",
  "thiserror 1.0.69",
 ]
 

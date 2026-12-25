@@ -51,6 +51,7 @@ pub mod kbc_8042;
 pub mod key_matrix;
 pub mod logging;
 pub mod media;
+pub mod midi;
 pub mod modem;
 pub mod mos_6520;
 pub mod mos_6522;
