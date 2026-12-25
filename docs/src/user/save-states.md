@@ -15,12 +15,12 @@ Save states are stored in `saves/<rom_hash>/state1.json` to `state5.json` in the
 - 5 slots available per game. The menu shows when each of them was saved, or that it is empty
 - **Save**: **Emulation → Save State**, or **Ctrl+1** to **Ctrl+5**
 - **Load**: **Emulation → Load State**, or **Ctrl+Shift+1** to **Ctrl+Shift+5**
-- On the C64, SC-3000 and MSX hold **Right Ctrl** instead of Ctrl
+- On the C64, SC-3000, MSX and Atari 800 hold **Right Ctrl** instead of Ctrl
 - States are portable and can be backed up or transferred between systems
 - **Important**: Save states do NOT include ROM/cartridge data - they only save emulator state
 
 **Save State Support by System**:
-- **All consoles, handhelds, the C64, the SC-3000 and the MSX**: Supported, except on the Nintendo DS. A state holds the whole machine, so the game goes on exactly where it was saved
+- **All consoles, handhelds, the C64, the SC-3000, the MSX and the Atari 800**: Supported, except on the Nintendo DS. A state holds the whole machine, so the game goes on exactly where it was saved
 - States saved with version 0.0.40-2 or older cannot be loaded for NES, SNES and CHIP-8. They lacked most of the machine, so loading them broke the running game
 - States saved with version 0.0.40-1 or older cannot be loaded for Game Boy and Game Boy Color, whose emulation was rewritten in 0.0.40-2
 - **PC/DOS**: Not supported - PC systems use **Project files** (.hemu) instead

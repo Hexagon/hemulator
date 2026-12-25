@@ -39,6 +39,8 @@ pub enum NewDiskKind {
     Commodore,
     /// Formatted MSX disk with 720 KB, also without a choice
     Msx,
+    /// Atari disk with 90 KB, which the DOS on it has to format
+    Atari,
 }
 
 impl NewDiskKind {
@@ -79,6 +81,7 @@ fn creatable_disk(mount_id: &str) -> Option<NewDiskKind> {
         "FloppyA" | "FloppyB" => Some(NewDiskKind::Floppy(FloppyFormat::Floppy1_44M)),
         "Tape" => Some(NewDiskKind::Cassette),
         "Disk" => Some(NewDiskKind::Commodore),
+        "Disk1" | "Disk2" | "Disk3" | "Disk4" => Some(NewDiskKind::Atari),
         "DiskA" | "DiskB" => Some(NewDiskKind::Msx),
         _ => None,
     }
@@ -684,7 +687,10 @@ impl PropertyPane {
                             });
                         ui.checkbox(&mut req.formatted, "Format (FAT12)");
                     }
-                    NewDiskKind::Cassette | NewDiskKind::Commodore | NewDiskKind::Msx => {}
+                    NewDiskKind::Cassette
+                    | NewDiskKind::Commodore
+                    | NewDiskKind::Msx
+                    | NewDiskKind::Atari => {}
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {

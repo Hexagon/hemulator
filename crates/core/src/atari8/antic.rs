@@ -1,7 +1,7 @@
 //! ANTIC (C012296): display list processor and DMA controller.
 //!
 //! ANTIC generates the frame timing (114 machine cycles per scan line, 262
-//! lines per NTSC frame), steals bus cycles from the CPU to fetch the display
+//! lines per frame, or 312 for PAL), steals bus cycles from the CPU to fetch the display
 //! list, playfield and player/missile graphics and refresh the RAM, and sends
 //! the playfield to GTIA as three-bit codes, two per machine cycle.
 //!
@@ -37,6 +37,8 @@ use serde::{Deserialize, Serialize};
 pub const CYCLES_PER_LINE: u8 = 114;
 /// Scan lines per NTSC frame
 pub const LINES_PER_FRAME: u16 = 262;
+/// Scan lines per frame of the PAL version (C014887)
+pub const PAL_LINES_PER_FRAME: u16 = 312;
 /// First scan line with display list and player/missile DMA
 pub const FIRST_VISIBLE_LINE: u16 = 8;
 /// First scan line of the vertical blank
@@ -66,6 +68,8 @@ mod dmactl {
 /// NMIEN/NMIST bits
 const NMI_DLI: u8 = 0x80;
 const NMI_VBI: u8 = 0x40;
+/// The Reset key of the 400 and 800
+const NMI_RESET: u8 = 0x20;
 
 /// Playfield codes sent to GTIA: background, or `PLAYFIELD | 0..=3`
 pub const AN_BACKGROUND: u8 = 0;
@@ -146,6 +150,8 @@ const MODES: [Mode; 16] = [
 /// ANTIC chip state
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Antic {
+    #[serde(default)]
+    pal: bool,
     dmactl: u8,
     chactl: u8,
     dlist: u16,
@@ -193,7 +199,7 @@ pub struct Antic {
 
     memory_scan: u16,
     dma_clock: u8,
-    #[serde(with = "emu_core::serde_state::big_array")]
+    #[serde(with = "crate::serde_state::big_array")]
     line_buffer: [u8; 48],
     line_pos: u8,
     /// Character names of the last cycles, newest first
@@ -217,6 +223,7 @@ impl Default for Antic {
 impl Antic {
     pub fn new() -> Self {
         Self {
+            pal: false,
             dmactl: 0,
             chactl: 0,
             dlist: 0,
@@ -264,12 +271,41 @@ impl Antic {
 
     pub fn reset(&mut self) {
         *self = Self {
+            pal: self.pal,
             frames: self.frames,
             ..Self::new()
         };
     }
 
-    /// Current scan line (0-261)
+    /// Low level on the reset pin. The picture goes on.
+    pub fn reset_line(&mut self) {
+        self.dmactl = 0;
+        self.nmien = 0;
+    }
+
+    /// Low level on the RNMI pin, where the 400 and 800 have their Reset key.
+    /// Unlike the other sources, this one cannot be turned off.
+    pub fn reset_nmi(&mut self) {
+        self.nmist |= NMI_RESET;
+        self.nmi = true;
+    }
+
+    /// Use the PAL version of the chip.
+    pub fn set_pal(&mut self, pal: bool) {
+        self.pal = pal;
+        self.line %= self.lines_per_frame();
+    }
+
+    /// Scan lines per frame
+    pub fn lines_per_frame(&self) -> u16 {
+        if self.pal {
+            PAL_LINES_PER_FRAME
+        } else {
+            LINES_PER_FRAME
+        }
+    }
+
+    /// Current scan line (0-261, or 0-311 for PAL)
     pub fn scanline(&self) -> u16 {
         self.line
     }
@@ -312,13 +348,13 @@ impl Antic {
                 let mut line = self.line;
                 if self.cycle >= 111 {
                     line += 1;
-                    if line == LINES_PER_FRAME && self.cycle > 111 {
+                    if line == self.lines_per_frame() && self.cycle > 111 {
                         line = 0;
                     }
                 }
                 (line >> 1) as u8
             }
-            0x0C => 0x00, // PENH: no light pen
+            0x0C => 0x00, // TODO: PENH and PENV of a light pen
             0x0D => 0xFF, // PENV
             0x0F => self.nmist | 0x1F,
             _ => 0xFF,
@@ -643,9 +679,9 @@ impl Antic {
             // Wins over a write to NMIRES in this cycle
             self.nmist = self.nmi_source;
         } else if self.cycle == 8 {
-            self.nmi = self.nmi_early;
+            self.nmi |= self.nmi_early;
         } else if self.cycle == 9 {
-            self.nmi = self.nmi_late;
+            self.nmi |= self.nmi_late;
             self.nmi_late = false;
         }
 
@@ -660,7 +696,7 @@ impl Antic {
             self.line += 1;
             if self.line == VBLANK_LINE {
                 self.frames += 1;
-            } else if self.line == LINES_PER_FRAME {
+            } else if self.line == self.lines_per_frame() {
                 self.line = 0;
             }
         }

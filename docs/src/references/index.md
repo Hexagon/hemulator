@@ -35,7 +35,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 | [AY-3-8910 and YM2149](ay-3-8910.md) | MSX | Complete |
 | [Konami SCC and SCC+](konami-scc.md) | MSX cartridges | Complete |
 | [NES APU (2A03)](nes-apu.md) | NES | All channels, clocked with the CPU. The filters of the audio output are missing |
-| [POKEY](pokey.md) | Atari 5200 and 7800 | Complete, except serial input |
+| [POKEY](pokey.md) | Atari 5200, 7800 and 400/800 | Complete, except the clock on the serial connector |
 | [S-DSP](s-dsp.md) | SNES | Complete, exact to the bit |
 | [SID](sid.md) | C64 | Complete, except external input. The filter is a model |
 | [SN76489](sn76489.md) | SG-1000, ColecoVision, Master System, Game Gear, Mega Drive | Complete, except the READY pin |
@@ -46,6 +46,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 
 | Chip | Used by | Status in Hemulator |
 |------|---------|---------------------|
+| [ANTIC and GTIA](antic-gtia.md) | Atari 5200 and 400/800 | Complete, except the light pen and PAL colors |
 | [CGA, EGA and VGA](vga.md) | PC | Complete modes and memory. No Super VGA |
 | [TIA](tia.md) | Atari 2600 and 7800 | Video and sound |
 | [TMS9918A](tms9918a.md) | SG-1000, ColecoVision, MSX | All modes, drawn line by line |
@@ -55,7 +56,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 
 | Chips | Used by | Status in Hemulator |
 |-------|---------|---------------------|
-| [6522, 6526, 6532 and 8726](mos-io-chips.md) | C64, Atari 2600 and 7800 | Complete |
+| [6520, 6522, 6526, 6532 and 8726](mos-io-chips.md) | C64, Atari 2600, 7800 and 400/800 | Complete |
 | [PC chipset, 8255 and RP5C01](pc-chipset.md) | PC, SC-3000, MSX | Interrupts, timer, DMA, serial ports, keyboard, clock, floppy disks, ATA. Small gaps |
 | [WD2793 and 93C EEPROM](storage-chips.md) | MSX, Game Boy, C64 | Complete for double density. Only disks with standard sectors |
 

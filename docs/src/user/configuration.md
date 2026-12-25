@@ -148,7 +148,7 @@ The easiest way to change bindings is **View → Input Configuration...** in the
 
 - Empty strings ("") mean that button is unmapped
 - The `x`, `y`, `l`, and `r` buttons are used for SNES controllers and may also be reused by other systems
-- The `host_modifier` key (default: "RightCtrl") is held for keyboard shortcuts on systems with a keyboard: PC, C64, SC-3000 and MSX
+- The `host_modifier` key (default: "RightCtrl") is held for keyboard shortcuts on systems with a keyboard: PC, C64, SC-3000, MSX and Atari 800
 - The window size is automatically saved when you resize the window, unless a project is open
 - The display filter is saved automatically when you change it
 - `square_pixels`: `true` shows square pixels, `false` (default) the proportions of the TV or monitor of the system

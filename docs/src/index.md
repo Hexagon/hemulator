@@ -1,7 +1,7 @@
 ---
 title: "Home"
 seo_title: "Hemulator: Free Multi-System Emulator for Windows and Linux"
-description: "Free, open source emulator for 20 systems in one program: NES, SNES, Game Boy, GBA, Atari 5200, SC-3000, a PC that runs Windows 95, and more."
+description: "Free, open source emulator for 21 systems in one program: NES, SNES, Game Boy, GBA, Atari 5200, SC-3000, a PC that runs Windows 95, and more."
 nav_order: 1
 ---
 
@@ -9,7 +9,7 @@ nav_order: 1
 <img src="/img/icon.png" alt="" width="120" height="120">
 </p>
 
-# Hemulator: One Emulator for 20 Systems
+# Hemulator: One Emulator for 21 Systems
 
 Hemulator is a free, open source emulator for Windows and Linux. One program covers Nintendo, Sega and Atari consoles, home computers, and a PC that runs DOS, Windows 3.1 and Windows 95. Nearly all of them are playable; the [system list](user/systems.md) says what works and what is missing.
 

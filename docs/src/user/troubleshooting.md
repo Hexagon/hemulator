@@ -14,6 +14,7 @@ nav_order: 7
   - SNES: SMC/SFC format (.smc, .sfc files) - supports 512-byte SMC headers
   - N64: Z64/N64/V64 format (.z64, .n64, .v64 files) - all byte orders supported
   - Atari 2600: Raw binary (.a26 or .bin files) up to 512K
+  - Atari 400/800, XL and XE: Programs (.xex), disks (.atr, .xfd), tapes (.cas) and cartridges (.car) - no BIOS needed
   - Atari 5200: Raw dump (.a52, .bin) or CART image (.car) - no BIOS needed
   - Atari 7800: Image with a header (.a78) - no BIOS needed
   - Game Boy: GB/GBC format (.gb, .gbc files)
@@ -36,6 +37,7 @@ nav_order: 7
 - For Atari 2600: Some ROM dumps may have headers that need to be removed - use headerless ROMs
 - For ColecoVision: the 8 KB BIOS is required and must be mounted under **View > Mount Points**
 - For SG-1000: `.sg` files start the console and `.sc` files the SC-3000 computer. If a program does not react to the controls, try the other machine with **File > New Project**
+- For the Atari 400/800, XL and XE: choose another model, or turn BASIC on or off, under **View > Machine**
 - For MSX: choose another mapper under **View > Machine**. Cartridges written in BASIC, and BASIC on the MSX2, need a real BIOS under **Mount Points**
 
 ### Audio issues

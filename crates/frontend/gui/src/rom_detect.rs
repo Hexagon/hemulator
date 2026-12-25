@@ -31,6 +31,7 @@ pub enum SystemType {
     Saturn,
     GameAndWatch,
     Atari5200,
+    Atari800,
     Atari7800,
     MegaDrive,
     C64,
@@ -38,13 +39,14 @@ pub enum SystemType {
 }
 
 impl SystemType {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::NES,
         Self::GameBoy,
         Self::GBA,
         Self::NDS,
         Self::Atari2600,
         Self::Atari5200,
+        Self::Atari800,
         Self::Atari7800,
         Self::PC,
         Self::SNES,
@@ -72,6 +74,7 @@ impl SystemType {
             Self::GBA => "GBA",
             Self::Atari2600 => "Atari 2600",
             Self::Atari5200 => "Atari 5200",
+            Self::Atari800 => "Atari 8-bit",
             Self::Atari7800 => "Atari 7800",
             Self::PC => "PC",
             Self::SNES => "SNES",
@@ -101,6 +104,7 @@ impl SystemType {
             Self::GBA => "gba",
             Self::Atari2600 => "atari2600",
             Self::Atari5200 => "atari5200",
+            Self::Atari800 => "atari800",
             Self::Atari7800 => "atari7800",
             Self::PC => "pc",
             Self::SNES => "snes",
@@ -136,6 +140,9 @@ impl SystemType {
             "atari" => Self::Atari2600,
             "atari52" => Self::Atari5200,
             "atari78" => Self::Atari7800,
+            "atari8bit" | "atari400" | "atari800xl" | "atarixl" | "atari130xe" | "atarixe" => {
+                Self::Atari800
+            }
             "gg" => Self::GameGear,
             "genesis" | "md" | "gen" => Self::MegaDrive,
             "segasaturn" => Self::Saturn,
@@ -200,6 +207,39 @@ fn is_atari_5200_rom(data: &[u8]) -> bool {
     has_start && accesses >= 5 + kb / 8
 }
 
+/// Whether a headerless image is a cartridge with 8 or 16 KB for the Atari
+/// 400/800, XL or XE.
+///
+/// The OS looks for a zero byte before the end and finds the addresses to start
+/// at next to it. The code must access GTIA ($D0xx), POKEY ($D2xx) or the PIA
+/// ($D3xx).
+fn is_atari_800_rom(data: &[u8]) -> bool {
+    if !matches!(data.len(), 0x2000 | 0x4000) {
+        return false;
+    }
+    let end = data.len();
+    let first = 0xC000 - end;
+    let is_inside = |at: usize| {
+        let vector = u16::from_le_bytes([data[at], data[at + 1]]) as usize;
+        (first..0xBFFA).contains(&vector)
+    };
+    let accesses = |pages: [u8; 3]| {
+        let is_access = |op: &&[u8]| {
+            matches!(op[0], 0x8C | 0x8D | 0x8E | 0x9D | 0xAD)
+                && op[1] < 0x20
+                && pages.contains(&op[2])
+        };
+        data.windows(3).filter(is_access).count()
+    };
+    // The 5200 has the same chips, but only ANTIC at the same address
+    let computer = accesses([0xD0, 0xD2, 0xD3]);
+    data[end - 4] == 0
+        && is_inside(end - 6)
+        && is_inside(end - 2)
+        && computer >= 4
+        && computer > accesses([0xC0, 0xE8, 0xE8])
+}
+
 /// Detect ROM type with file extension hint and optional preferred system
 /// This function first checks the file extension for unambiguous cases (like .ch8 for CHIP-8),
 /// then uses the preferred system for ambiguous extensions (like .bin),
@@ -214,13 +254,15 @@ pub fn detect_rom_type_with_extension(
     }
     // Atari CART container: the type tells the machine
     if let Some(is_5200) = cart_header_is_5200(data) {
-        return if is_5200 {
-            Ok(SystemType::Atari5200)
+        return Ok(if is_5200 {
+            SystemType::Atari5200
         } else {
-            Err(UnsupportedRomError {
-                reason: "CART image for the Atari 8-bit computers".to_string(),
-            })
-        };
+            SystemType::Atari800
+        });
+    }
+    // Tapes for the Atari computers and for the MSX have the same extension
+    if emu_atari800::tape::is_tape(data) || emu_atari800::disk::is_atr(data) {
+        return Ok(SystemType::Atari800);
     }
 
     if emu_atari7800::cartridge::has_header(data) {
@@ -282,6 +324,11 @@ pub fn detect_rom_type_with_extension(
                 // ColecoVision cartridge
                 return Ok(SystemType::ColecoVision);
             }
+            "xex" | "atr" | "xfd" => return Ok(SystemType::Atari800),
+            // DOS programs do not begin with $FFFF
+            "com" | "exe" | "obx" if emu_atari800::program::is_program(data) => {
+                return Ok(SystemType::Atari800);
+            }
             "sg" => return Ok(SystemType::SG1000),
             "sc" => return Ok(SystemType::SC3000),
             "mx1" | "cas" | "dsk" | "di1" => return Ok(SystemType::MSX),
@@ -326,6 +373,9 @@ pub fn detect_rom_type_with_extension(
                 }
                 if emu_atari2600::cartridge::has_signature(data) {
                     return Ok(SystemType::Atari2600);
+                }
+                if is_atari_800_rom(data) {
+                    return Ok(SystemType::Atari800);
                 }
                 if is_atari_5200_rom(data) {
                     return Ok(SystemType::Atari5200);
@@ -410,6 +460,9 @@ pub fn detect_rom_type_with_extension(
                 return Ok(SystemType::PS1);
             }
             _ => {
+                if is_atari_800_rom(data) {
+                    return Ok(SystemType::Atari800);
+                }
                 if is_atari_5200_rom(data) {
                     return Ok(SystemType::Atari5200);
                 }
@@ -507,6 +560,9 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
     }
 
     // Check for Atari 5200 (before SNES and Atari 2600, which go by size alone)
+    if is_atari_800_rom(data) {
+        return Ok(SystemType::Atari800);
+    }
     if is_atari_5200_rom(data) {
         return Ok(SystemType::Atari5200);
     }
@@ -581,12 +637,12 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
     // Check if it might be a raw binary
     if data.len().is_multiple_of(1024) {
         return Err(UnsupportedRomError {
-            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Saturn (.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
+            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), Atari 8-bit (.xex/.atr/.xfd/.cas/.car), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Saturn (.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
         });
     }
 
     Err(UnsupportedRomError {
-        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Saturn (.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
+        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), Atari 8-bit (.xex/.atr/.xfd/.cas/.car), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Saturn (.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
             .to_string(),
     })
 }
@@ -1223,7 +1279,39 @@ mod edge_case_tests {
             SystemType::Atari5200
         );
         // Type 1 is an 8 KB cartridge for the Atari 400/800
-        assert!(detect_rom_type_with_extension(&image(1), Some("car"), None).is_err());
+        assert_eq!(
+            detect_rom_type_with_extension(&image(1), Some("car"), None).unwrap(),
+            SystemType::Atari800
+        );
+    }
+
+    #[test]
+    fn atari_computer_files_are_told_from_msx_and_dos() {
+        let detect = |data: &[u8], extension| {
+            detect_rom_type_with_extension(data, Some(extension), None).unwrap()
+        };
+        let program = include_bytes!("../../../../test_roms/atari800/test.xex");
+        let tape = include_bytes!("../../../../test_roms/atari800/test.cas");
+        for (data, extension) in [
+            (&program[..], "xex"),
+            (program, "com"),
+            (program, "exe"),
+            (tape, "cas"),
+        ] {
+            assert_eq!(detect(data, extension), SystemType::Atari800, "{extension}");
+        }
+        let msx = emu_core::cassette::cas::SIGNATURE;
+        assert_eq!(detect(&msx, "cas"), SystemType::MSX);
+        assert_eq!(detect(&[0xB4, 0x4C, 0xCD, 0x21], "com"), SystemType::PC);
+        // A cartridge without a header
+        let mut rom = vec![0xFF; 0x2000];
+        for (i, op) in rom.as_chunks_mut::<3>().0.iter_mut().take(20).enumerate() {
+            *op = [0x8D, i as u8, [0xD0, 0xD2, 0xD4][i % 3]];
+        }
+        rom[0x1FFA..].copy_from_slice(&[0x00, 0xA0, 0x00, 0x04, 0x40, 0xA0]);
+        assert_eq!(detect(&rom, "rom"), SystemType::Atari800);
+        rom[0x1FFC] = 1;
+        assert_ne!(detect(&rom, "rom"), SystemType::Atari800);
     }
 
     #[test]

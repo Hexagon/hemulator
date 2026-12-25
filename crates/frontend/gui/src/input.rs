@@ -263,6 +263,8 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
         ]),
         // Atari 7800: A/B = left/right button, Start = Reset, X = Pause
         "atari7800" => v.extend([A, B, Select, Start, X]),
+        // Atari computers: A = trigger, B = Option
+        "atari800" => v.extend([A, B, Select, Start]),
         // Atari 5200: A/B = bottom/top fire, Select = Pause, Y = Reset
         "atari5200" => v.extend([
             StickUp, StickDown, StickLeft, StickRight, A, B, Start, Select, Y, Num1, Num2, Num3,
@@ -310,6 +312,8 @@ pub fn button_label(system: &str, button: VirtualButton) -> &'static str {
         ("atari7800", B) => "Right button",
         ("atari7800", Start) => "Reset",
         ("atari7800", X) => "Pause",
+        ("atari800", A) => "Fire",
+        ("atari800", B) => "Option",
         ("c64", A) => "Fire",
         ("c64", B) => "Space",
         ("gameandwatch", L3) => "ACL (reset)",
@@ -523,6 +527,18 @@ pub fn builtin_system_bindings(system: &str, player: usize) -> PlayerBindings {
                     .key(CDown, "K")
                     .key(CLeft, "J")
                     .key(CRight, "L");
+            }
+            b
+        }
+        // Option, Select and Start are on F2 to F4 of the keyboard. The keys of
+        // other systems for them are needed to type.
+        "atari800" => {
+            let mut b = PlayerBindings::default();
+            for button in [B, Select, Start] {
+                b.keys.insert(button, Vec::new());
+            }
+            if player == 0 {
+                b.keys.insert(A, vec!["Z".into(), "LeftAlt".into()]);
             }
             b
         }

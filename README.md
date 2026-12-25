@@ -1,6 +1,6 @@
 # Hemulator — Multi-System Console Emulator
 
-A cross-platform, multi-system console emulator written in Rust. **NES emulation is fully working** with ~90% game coverage. **GBA emulation is functional** with most games working. **PC emulation is functional**: MS-DOS, Windows 3.1 and Windows 95 run. 20 systems are supported in various stages of development — see [System Status](#system-status) below.
+A cross-platform, multi-system console emulator written in Rust. **NES emulation is fully working** with ~90% game coverage. **GBA emulation is functional** with most games working. **PC emulation is functional**: MS-DOS, Windows 3.1 and Windows 95 run. 21 systems are supported in various stages of development — see [System Status](#system-status) below.
 
 ## Features
 
@@ -32,6 +32,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **MSX / MSX2** | ✅ Functional | Cartridges for both generations with 19 mappers, SCC and MSX-MUSIC sound, save RAM on disk, keyboard, two joysticks, mouse, 50 and 60 Hz; BASIC, tapes and disks. No BIOS needed, but BASIC on the MSX2 needs a real one. No printer |
 | **Atari 2600** | ✅ Fully Working | TIA emulated clock by clock; nearly all cartridge types, incl. Pitfall II (DPC), Supercharger and ARM-based homebrew (DPC+, CDF); joysticks, paddles and trackball (mouse), keypads, light gun; NTSC and PAL |
 | **Atari 5200** | ✅ Fully Working | Cycle-accurate CPU, ANTIC, GTIA and POKEY (Acid5200 47/47); all common cartridge types; no BIOS needed; analog sticks, keypads, 4 players |
+| **Atari 400/800, XL, XE** | 🚧 In Development | Programs, disks, tapes and cartridges (24 boards); keyboard, joysticks and paddles, 48 to 320 KB, NTSC and PAL, save states; OS and BASIC built in, no BIOS needed. Cycle-accurate (Acid800 57/57), not yet checked with commercial games |
 | **Atari 7800** | 🚧 In Development | CPU, MARIA (all graphics modes), TIA and POKEY sound, common cartridge types, NTSC and PAL, save states; no BIOS needed. Checked with our own test programs only, not yet with games |
 | **C64** | ✅ Functional | CPU, VIC-II, SID and CIAs emulated clock by clock; 1541 disk drive, tapes, cartridges with freezers and EasyFlash, REU and GeoRAM; PAL and NTSC. Needs the C64 ROMs. Joysticks, paddles and 1351 mouse. No second drive |
 | **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG run on one master clock; pads with six buttons, save RAM on disk, bank switching, NTSC and PAL. No EEPROM saves, light guns, Master System mode, Mega-CD or 32X |
@@ -65,6 +66,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **MSX / MSX2** | Interpreter | Z80A, TMS9918A or V9938 (with its commands), AY-3-8910 or YM2149, 8255 PPI, RP5C01 clock, cartridge mappers, Konami SCC, cassette, YM2413, WD2793 disk interface; built-in C-BIOS and zerobas or a real BIOS | – |
 | **Atari 2600** | Interpreter | 6507, TIA, RIOT (cycle-accurate), cartridge hardware incl. DPC and the ARM7TDMI of DPC+/CDF | HLE Supercharger BIOS (loads are instant) and DPC+/CDF driver |
 | **Atari 5200** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), BIOS (built-in Altirra replacement ROM or a real one) | – |
+| **Atari 400/800, XL, XE** | Interpreter | 6502C, ANTIC, GTIA, POKEY (cycle-accurate), 6520 PIA, serial bus, OS (built-in AltirraOS or a real one) | Disk drives (commands of the drive; sectors at once unless turned off), loader for programs |
 | **Atari 7800** | Interpreter | 6502C, MARIA, TIA sound, RIOT, POKEY on cartridges, real BIOS (optional) | Without a BIOS, cartridges start at once |
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs (cycle-accurate), 1541 with its own 6502, real KERNAL, BASIC and character ROMs (required) | HLE disk loading (first program only) without a 1541 ROM |
 | **Mega Drive** | Interpreter | 68000 (with prefetch), Z80, VDP (each memory access in its slot), YM2612, SN76489, pads with three and six buttons | – |
@@ -165,6 +167,7 @@ hemulator/
 │   │   ├── msx/           # MSX and MSX2
 │   │   ├── atari2600/     # Atari 2600
 │   │   ├── atari5200/     # Atari 5200
+│   │   ├── atari800/      # Atari 400/800, XL and XE
 │   │   ├── atari7800/     # Atari 7800
 │   │   ├── gameandwatch/  # Game & Watch (Sharp SM5xx)
 │   │   ├── megadrive/     # Sega Mega Drive / Genesis

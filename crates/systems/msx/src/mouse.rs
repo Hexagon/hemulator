@@ -90,7 +90,7 @@ impl Mouse {
     /// Lines of the port, active low
     pub fn lines(&self) -> u8 {
         let value = self.reported[self.part as usize / 2 % 2] as u8;
-        let part = if self.part % 2 == 0 {
+        let part = if self.part.is_multiple_of(2) {
             value >> 4
         } else {
             value & 0x0F

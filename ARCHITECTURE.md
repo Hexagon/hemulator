@@ -15,6 +15,7 @@ This document describes the overall architecture of the Hemulator multi-system c
 - **[Nintendo DS](https://github.com/Hexagon/hemulator/blob/main/crates/systems/nds/README.md)**: Nintendo DS implementation
 - **[Atari 2600](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari2600/README.md)**: Atari 2600 implementation
 - **[Atari 5200](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari5200/README.md)**: Atari 5200 implementation
+- **[Atari 800](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari800/README.md)**: Atari 400/800, XL and XE implementation
 - **[Atari 7800](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari7800/README.md)**: Atari 7800 implementation
 - **[C64](https://github.com/Hexagon/hemulator/blob/main/crates/systems/c64/README.md)**: Commodore 64 implementation
 - **[CHIP-8](https://github.com/Hexagon/hemulator/blob/main/crates/systems/chip8/README.md)**: CHIP-8 / Super-CHIP / XO-CHIP / Mega-CHIP implementation
@@ -86,7 +87,7 @@ Hemulator implements several CPU architectures as generic components:
 
 | Module | CPU | Used by | Reference |
 |--------|-----|---------|-----------|
-| `cpu_6502` | 6502, with the variants 2A03, 6507, 6510 and 6502C | NES, Atari 2600, 5200, 7800, C64 and its 1541 | [6502](https://hemulator.56k.guru/references/6502/) |
+| `cpu_6502` | 6502, with the variants 2A03, 6507, 6510 and 6502C | NES, Atari 2600, 5200, 7800, 400/800, C64 and its 1541 | [6502](https://hemulator.56k.guru/references/6502/) |
 | `cpu_65c816` | WDC 65C816 | SNES | [65C816](https://hemulator.56k.guru/references/65c816/) |
 | `cpu_spc700` | Sony SPC700 | SNES sound | [SPC700](https://hemulator.56k.guru/references/spc700/) |
 | `cpu_lr35902` | Sharp LR35902 (SM83) | Game Boy, Game Boy Color | [LR35902](https://hemulator.56k.guru/references/lr35902/) |
@@ -223,6 +224,7 @@ impl Debugger for MySystem {
 | **Game Boy** | ✅ Complete | All memory without side effects, IME/HALT flags, bank registers |
 | **SNES** | ✅ Complete | M/X flag tracking for accurate disassembly, 24-bit addressing |
 | **Atari 2600** | ✅ Complete | TIA registers, 13-bit address space |
+| **Atari 5200, Atari 800** | ✅ Complete | Registers, all memory without side effects |
 | **C64** | ✅ Complete | Memory regions of the PLA, chip registers without side effects |
 | **Mega Drive** | ✅ Complete | 68000 with prefetch, memory of the Z80 and the VDP |
 | **Saturn** | ✅ Complete | Master SH-2 with its peripherals, memory of all chips |

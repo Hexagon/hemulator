@@ -3,6 +3,7 @@
 pub mod apu;
 pub mod arm7_bios;
 pub mod ata;
+pub mod atari8;
 pub mod breakpoints;
 pub mod cassette;
 pub mod cga;
@@ -50,6 +51,7 @@ pub mod kbc_8042;
 pub mod key_matrix;
 pub mod logging;
 pub mod media;
+pub mod mos_6520;
 pub mod mos_6522;
 pub mod mos_6526;
 pub mod mos_6532;
