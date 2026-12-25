@@ -57,7 +57,7 @@ What each one can do is described in [Supported Systems](../user/systems.md).
 | `cpu_lr35902` | [LR35902](../references/lr35902.md) | Game Boy, Game Boy Color |
 | `cpu_z80` | [Z80](../references/z80.md) | SG-1000, MSX, Master System, Game Gear, ColecoVision, Mega Drive |
 | `cpu_68000` | [68000](../references/68000.md) | Mega Drive, Saturn sound |
-| `cpu_sh2` | SH-2 (SH7604) | Saturn |
+| `cpu_sh2` | [SH-2 (SH7604)](../references/sh2.md) | Saturn |
 | `cpu_arm7tdmi` | [ARM7TDMI](../references/arm7tdmi.md), and ARM946E-S | Game Boy Advance, Nintendo DS, Atari 2600 cartridges |
 | `cpu_mips_r3000a` | [R3000A](../references/r3000a.md), with the GTE in `gte` | PlayStation |
 | `cpu_vr4300` | [VR4300](../references/mips-r4300i.md) | Nintendo 64 |
@@ -68,7 +68,7 @@ What each one can do is described in [Supported Systems](../user/systems.md).
 
 | Area | Modules |
 |------|---------|
-| Sound (`apu`) | Channels of the [NES](../references/nes-apu.md), [SN76489](../references/sn76489.md), [AY-3-8910](../references/ay-3-8910.md), [SCC](../references/konami-scc.md), [YM2413](../references/ym2413.md), [YM2612](../references/ym2612.md), [SID](../references/sid.md), [POKEY](../references/pokey.md), [TIA](../references/tia.md), SCSP, SPC700 with [S-DSP](../references/s-dsp.md), PC speaker |
+| Sound (`apu`) | Channels of the [NES](../references/nes-apu.md), [SN76489](../references/sn76489.md), [AY-3-8910](../references/ay-3-8910.md), [SCC](../references/konami-scc.md), [YM2413](../references/ym2413.md), [YM2612](../references/ym2612.md), [SID](../references/sid.md), [POKEY](../references/pokey.md), [TIA](../references/tia.md), [SCSP](../references/scsp.md), SPC700 with [S-DSP](../references/s-dsp.md), PC speaker |
 | Video | [TMS9918A](../references/tms9918a.md), [V9938](../references/v9938.md), [CGA, EGA and VGA](../references/vga.md) |
 | I/O | [6522, 6526, 6532, 8726](../references/mos-io-chips.md), [8259, 8254, 8237, 8250, 8042, MC146818, 82077, ATA, 8255, RP5C01](../references/pc-chipset.md), [WD2793, 93C EEPROM](../references/storage-chips.md) |
 | Storage | `media` (disk images and written parts), `cassette`, `commodore` (1541 drive), `optical` (CD images), `floppy` and `fat` |

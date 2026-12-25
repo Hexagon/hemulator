@@ -36,7 +36,7 @@ Each system has its own page, with the files you can open, settings and known li
 | **[Game Gear](systems/sms.md)** | ✅ Fully Working | Optional | Link cable |
 | <a id="sg-1000-and-sc-3000"></a>**[SG-1000 and SC-3000](systems/sg-1000.md)** | ✅ Fully Working | No | Disk station, printer |
 | <a id="mega-drive"></a>**[Mega Drive / Genesis](systems/mega-drive.md)** | ✅ Functional | No | EEPROM saves, multitap, light guns, Mega-CD, 32X |
-| <a id="saturn"></a>**[Saturn](systems/saturn.md)** | 🚧 In Development | Optional | Not yet checked with games; MPEG card, light gun, multitap |
+| <a id="saturn"></a>**[Saturn](systems/saturn.md)** | ✅ Functional | Optional | Few commercial games tried; MPEG card, light gun, multitap, ROM cartridges |
 
 ## Atari
 
