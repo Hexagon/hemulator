@@ -1,16 +1,13 @@
 //! Window backend abstraction
 //!
-//! This module provides an abstraction layer for window management and rendering,
-//! via SDL2: a window with the whole user interface (OpenGL), and a plain one
-//! for `--no-gui`.
+//! An SDL2 window that egui draws in with OpenGL, and the keys and gamepads that
+//! the emulated systems read from it.
 
-use std::error::Error;
-
-mod sdl2_backend;
 mod sdl2_egui_backend;
+mod sdl2_keys;
 
-pub use sdl2_backend::{key_of_scancode, Sdl2Backend};
 pub use sdl2_egui_backend::Sdl2EguiBackend;
+pub use sdl2_keys::key_of_scancode;
 
 /// If an OpenGL renderer name belongs to a program that draws on the CPU
 pub fn is_software_gpu(name: &str) -> bool {
@@ -208,29 +205,14 @@ pub fn key_to_string(key: Key) -> String {
 }
 
 pub trait WindowBackend {
-    /// Check if window is still open
-    fn is_open(&self) -> bool;
-
     /// Check if a key is currently pressed
     fn is_key_down(&self, key: Key) -> bool;
 
     /// Check if a key was just pressed (with repeat control)
     fn is_key_pressed(&self, key: Key, allow_repeat: bool) -> bool;
 
-    /// Update window with new frame buffer
-    /// Buffer format: ARGB (0xAARRGGBB)
-    fn update_with_buffer(
-        &mut self,
-        buffer: &[u32],
-        width: usize,
-        height: usize,
-    ) -> Result<(), Box<dyn Error>>;
-
     /// Get current window size
     fn get_size(&self) -> (usize, usize);
-
-    /// Process window events (for event-based backends like winit)
-    fn poll_events(&mut self);
 
     /// Get the backend name (for debugging)
     fn name(&self) -> &str;

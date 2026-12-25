@@ -1962,7 +1962,8 @@ struct CliArgs {
     show_help: bool,           // Show help message
     show_version: bool,        // Show version
     benchmark: bool,           // Benchmark mode: disable frame limiter to measure raw performance
-    no_gui: bool,              // No-GUI mode: run in a plain SDL2 window without egui overlay
+    no_gui: bool,              // Show only the picture, without menus and panels
+    fullscreen: bool,          // Start in fullscreen
     // Logging configuration
     log_level: Option<String>,      // Global log level
     log_cpu: Option<String>,        // CPU log level
@@ -2020,6 +2021,7 @@ impl CliArgs {
                 "--version" | "-v" => args.show_version = true,
                 "--benchmark" => args.benchmark = true,
                 "--no-gui" => args.no_gui = true,
+                "--fullscreen" | "-f" => args.fullscreen = true,
                 "--system" | "-S" => args.system = Some(value()?),
                 "--bios" => args.bios_path = Some(value()?),
                 "--slot1" => args.slot1 = Some(value()?),
@@ -2077,9 +2079,8 @@ impl CliArgs {
         eprintln!(
             "  --benchmark              Disable frame limiter to measure raw emulation performance"
         );
-        eprintln!(
-            "  --no-gui                 Run in a plain SDL2 window without the egui overlay (faster startup, minimal UI)"
-        );
+        eprintln!("  --no-gui                 Show only the picture, without menus and panels");
+        eprintln!("  -f, --fullscreen         Start in fullscreen");
         eprintln!("  -S, --system <SYSTEM>    Start this system, with the file if there is one:");
         eprintln!("                           {}", system_ids());
         eprintln!(
@@ -2856,6 +2857,19 @@ fn stop_on_error(error: &dyn std::error::Error, state: &mut RuntimeState, app: &
     state.stopped = true;
 }
 
+/// Why `--no-gui` has nothing to show
+fn nothing_to_run(sys: &EmulatorSystem, system_chosen: bool) -> String {
+    if !system_chosen {
+        return "--no-gui needs a game, a project or a system. See hemu --help.".to_string();
+    }
+    let mounts = sys.mount_points().into_iter();
+    let missing: Vec<String> = mounts
+        .filter(|mount| mount.required && !sys.is_mounted(&mount.id))
+        .map(|mount| mount.name)
+        .collect();
+    format!("{} needs: {}", sys.display_name(), missing.join(", "))
+}
+
 fn main() {
     crash::install();
 
@@ -3018,6 +3032,7 @@ fn main() {
         println!("{status_message}");
     }
 
+    let mut load_failed = false;
     let mut project_display = None;
     let mut project_problems = Vec::new();
 
@@ -3046,6 +3061,7 @@ fn main() {
                 Err(e) => {
                     status_message = format!("Failed to load project: {e}");
                     eprintln!("{status_message}");
+                    load_failed = true;
                 }
             }
         } else {
@@ -3068,6 +3084,7 @@ fn main() {
                 Err(e) => {
                     eprintln!("{e}");
                     status_message = e;
+                    load_failed = true;
                 }
             }
         }
@@ -3111,7 +3128,10 @@ fn main() {
                     runtime_state.set_mount(id.to_string(), file.clone());
                     println!("Loaded {id} from: {file}");
                 }
-                Err(e) => eprintln!("Failed to load {id} from {file}: {e}"),
+                Err(e) => {
+                    eprintln!("Failed to load {id} from {file}: {e}");
+                    load_failed = true;
+                }
             }
         }
 
@@ -3300,138 +3320,38 @@ fn main() {
     }
     // ===== END HEADLESS MODE =====
 
-    // ===== NO-GUI MODE =====
-    // If --no-gui is requested, run in a plain SDL2 window without egui overhead
-    if cli_args.no_gui {
-        let title = format!("Hemulator - {}", sys.system_name());
-        let mut window = match window_backend::Sdl2Backend::new(&title, window_width, window_height)
-        {
-            Ok(w) => w,
-            Err(e) => {
-                eprintln!("Failed to create window: {}", e);
-                return;
-            }
-        };
-
-        let audio = audio_out::AudioQueue::new();
-        audio.set_volume(if settings.muted { 0 } else { settings.volume });
-        let _stream = open_audio(&audio);
-        let mut media_files = MediaFiles::new();
-        crash::show_messages();
-
-        const SAMPLE_RATE: usize = audio_out::SAMPLE_RATE as usize;
-        let mut audio_sample_remainder: f64 = 0.0;
-        let mut last_frame = Instant::now();
-
-        loop {
-            window.poll_events();
-            if !window.is_open() {
-                break;
-            }
-            let update = media_files.update(&mut sys, rom_hash.as_deref(), &mut runtime_state);
-            for line in update.log.iter().chain(&update.errors) {
-                println!("{line}");
-            }
-
-            let frame_rate = sys.frame_rate_hz();
-            let target_frame_duration = Duration::from_secs_f64(1.0 / frame_rate);
-
-            match sys.step_frame() {
-                Ok(frame) => {
-                    // Handle audio
-                    let samples_per_frame_f =
-                        (SAMPLE_RATE as f64 / frame_rate) + audio_sample_remainder;
-                    let samples_per_frame = samples_per_frame_f.floor() as usize;
-                    audio_sample_remainder = samples_per_frame_f - samples_per_frame as f64;
-                    let audio_samples = sys.get_audio_samples(samples_per_frame);
-                    audio.push_frame_samples(&audio_samples, samples_per_frame);
-
-                    // Render frame
-                    if let Err(e) = window.update_with_buffer(
-                        &frame.pixels,
-                        frame.width as usize,
-                        frame.height as usize,
-                    ) {
-                        eprintln!("Render error: {}", e);
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Emulation error: {}", e);
-                    break;
-                }
-            }
-
-            // Handle controller input
-            if let EmulatorSystem::SG1000(sg1000_sys) = &mut sys {
-                for &(scancode, pressed) in window.get_sdl2_key_events() {
-                    sg1000_sys.key_event(scancode, pressed);
-                }
-            }
-            if let EmulatorSystem::MSX(msx_sys) = &mut sys {
-                for &(scancode, pressed) in window.get_sdl2_key_events() {
-                    msx_sys.key_event(scancode, pressed);
-                }
-            }
-            if let EmulatorSystem::Atari800(atari_sys) = &mut sys {
-                for &(scancode, pressed) in window.get_sdl2_key_events() {
-                    atari_sys.key_event(scancode, pressed);
-                }
-            }
-            if let EmulatorSystem::C64(c64_sys) = &mut sys {
-                let keys: Vec<_> = window
-                    .get_sdl2_key_events()
-                    .iter()
-                    .filter_map(|&(code, pressed)| {
-                        let code = sdl2::keyboard::Scancode::from_i32(code as i32)?;
-                        Some((code, pressed))
-                    })
-                    .collect();
-                let config = runtime_state.c64_input;
-                apply_c64_input(
-                    c64_sys,
-                    &window,
-                    runtime_state.input(&settings),
-                    config,
-                    &keys,
-                    true,
-                );
-            } else {
-                apply_controller_input(&mut sys, &window, runtime_state.input(&settings));
-                if let EmulatorSystem::PC(pc_sys) = &mut sys {
-                    for &(scancode, pressed) in window.get_sdl2_key_events() {
-                        pc_sys.key_event_sdl2(scancode, pressed);
-                    }
-                }
-            }
-
-            // Frame timing
-            if !cli_args.benchmark {
-                let elapsed = last_frame.elapsed();
-                if elapsed < target_frame_duration {
-                    std::thread::sleep(target_frame_duration - elapsed);
-                }
-            }
-            last_frame = Instant::now();
+    // Without the GUI there is no other way to choose a game.
+    if cli_args.no_gui && (load_failed || !rom_loaded || !sys.has_required_mounts()) {
+        if !load_failed {
+            eprintln!("Error: {}", nothing_to_run(&sys, rom_loaded));
         }
-        for line in flush_disk_images(&mut sys, &runtime_state, None) {
-            println!("{line}");
-        }
-        return;
+        std::process::exit(1);
     }
-    // ===== END NO-GUI MODE =====
+
+    let title = if cli_args.no_gui {
+        format!("Hemulator - {}", sys.display_name())
+    } else {
+        "Hemulator - Multi-System Emulator".to_string()
+    };
 
     // Create egui backend
-    let mut egui_backend = match Sdl2EguiBackend::new(
-        "Hemulator - Multi-System Emulator",
-        window_width as u32,
-        window_height as u32,
-    ) {
-        Ok(w) => w,
-        Err(e) => {
-            eprintln!("Failed to create egui window: {}", e);
-            return;
+    let mut egui_backend =
+        match Sdl2EguiBackend::new(&title, window_width as u32, window_height as u32) {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("Failed to create egui window: {}", e);
+                std::process::exit(1);
+            }
+        };
+    if cli_args.benchmark {
+        egui_backend.disable_vsync();
+    }
+    if cli_args.fullscreen {
+        match egui_backend.set_fullscreen(true) {
+            Ok(()) => settings.fullscreen = true,
+            Err(e) => eprintln!("Failed to enable fullscreen: {e}"),
         }
-    };
+    }
 
     // Ensure egui_extras image loaders are installed for this egui context.
     // Some platforms/paths may create contexts elsewhere; installing here
@@ -3440,6 +3360,7 @@ fn main() {
 
     // Initialize egui app
     let mut egui_app = EguiApp::new();
+    egui_app.no_gui = cli_args.no_gui;
     egui_app.property_pane.system_name = sys.display_name().to_string();
     egui_app.set_system_loaded(rom_loaded, sys.display_name()); // Initialize menu state based on whether system is loaded
 
@@ -3556,11 +3477,18 @@ fn main() {
     let mut media_files = MediaFiles::new();
     let mut last_window_size = egui_backend.get_size();
 
+    // Without the GUI the messages of the status bar go to the terminal. Those from
+    // the start are there already.
+    let mut printed_message = egui_app.status_bar.message.clone();
+
     // Main event loop with egui
     loop {
         // Save files of the game, and what it has written
         let update = media_files.update(&mut sys, rom_hash.as_deref(), &mut runtime_state);
         for line in update.log {
+            if cli_args.no_gui {
+                println!("{line}");
+            }
             egui_app.tab_manager.add_log(line);
         }
         for error in update.errors {
@@ -3592,10 +3520,10 @@ fn main() {
             egui_app.dock_layout.update_system(sys.system_type());
         }
         if rom_state_changed {
-            if rom_loaded {
+            if rom_loaded && !cli_args.no_gui {
                 // Enable GUI message capture for the log tab
                 emu_core::logging::LogConfig::global().enable_gui_capture();
-            } else {
+            } else if !rom_loaded {
                 egui_app.dock_layout.clear_system();
             }
             prev_rom_loaded = rom_loaded;
@@ -4405,8 +4333,8 @@ fn main() {
         egui_app.screen.square_pixels = settings.square_pixels;
         // Without menus there is only the picture, unless there is none or it has
         // stopped for something that the user must see
-        egui_app.picture_only = egui_backend.is_fullscreen()
-            && !settings.fullscreen_with_gui
+        egui_app.picture_only = (cli_args.no_gui
+            || egui_backend.is_fullscreen() && !settings.fullscreen_with_gui)
             && rom_loaded
             && sys.has_required_mounts()
             && !runtime_state.stopped;
@@ -5436,15 +5364,16 @@ fn main() {
                 egui_backend.consume_key(Key::F11);
                 // Toggle between fullscreen modes
                 if !settings.fullscreen {
-                    // Currently windowed, enable fullscreen with GUI
+                    // Currently windowed, enable fullscreen with GUI if there is one
                     settings.fullscreen = true;
-                    settings.fullscreen_with_gui = true;
+                    settings.fullscreen_with_gui = !cli_args.no_gui;
                     if let Err(e) = egui_backend.set_fullscreen(true) {
                         eprintln!("Failed to enable fullscreen: {}", e);
                     } else {
+                        let gui = if cli_args.no_gui { "" } else { " (With GUI)" };
                         egui_app
                             .status_bar
-                            .set_message("Fullscreen (With GUI) enabled".to_string());
+                            .set_message(format!("Fullscreen{gui} enabled"));
                     }
                 } else if settings.fullscreen_with_gui {
                     // Currently fullscreen with GUI, switch to fullscreen without GUI
@@ -5519,7 +5448,16 @@ fn main() {
             // that cannot keep up still presents (nearly) every frame.
             let step_start = Instant::now();
             let mut frames_to_step: usize = 0;
-            while frame_pacing::step_another(frames_to_step, frames_behind, step_start.elapsed()) {
+            loop {
+                let spent = step_start.elapsed();
+                let another = if cli_args.benchmark {
+                    frame_pacing::step_another_in_benchmark(spent)
+                } else {
+                    frame_pacing::step_another(frames_to_step, frames_behind, spent)
+                };
+                if !another {
+                    break;
+                }
                 frames_to_step += 1;
                 // Step the frame
                 match sys.step_frame() {
@@ -5740,6 +5678,16 @@ fn main() {
             egui_app.status_bar.set_error(problem);
         }
 
+        if cli_args.no_gui {
+            if runtime_state.stopped {
+                break; // The error has been printed
+            }
+            if egui_app.status_bar.message != printed_message {
+                printed_message.clone_from(&egui_app.status_bar.message);
+                println!("{printed_message}");
+            }
+        }
+
         let frame_dt = last_frame.elapsed();
         fps_window_presented += 1;
         // Emulated FPS, averaged over windows of half a second.
@@ -5780,6 +5728,9 @@ fn main() {
     // Persist guest writes to mounted disk images before exiting.
     for line in flush_disk_images(&mut sys, &runtime_state, None) {
         println!("{}", line);
+    }
+    if cli_args.no_gui && runtime_state.stopped {
+        std::process::exit(1);
     }
 }
 
@@ -5842,13 +5793,23 @@ mod cli_tests {
 
     #[test]
     fn options_and_the_file_are_read() {
-        let args = parse("--no-gui -S pc game.img -b 0x7C00 --debug-dump-pc 32768").unwrap();
-        assert!(args.no_gui);
+        let args = parse("--no-gui -f -S pc game.img -b 0x7C00 --debug-dump-pc 32768").unwrap();
+        assert!(args.no_gui && args.fullscreen);
         assert_eq!(args.system.as_deref(), Some("pc"));
         assert_eq!(args.rom_path.as_deref(), Some("game.img"));
         assert_eq!(args.breakpoints, [0x7C00, 0x8000]);
         let args = parse("--create-blank-disk a.img 360k").unwrap();
         assert_eq!(args.create_blank_disk.unwrap().1, "360k");
+    }
+
+    #[test]
+    fn what_is_missing_without_the_gui_is_named() {
+        let settings = Settings::default();
+        let nes = create_system(SystemType::NES, &settings);
+        assert!(nothing_to_run(&nes, false).contains("--no-gui needs"));
+        assert!(nothing_to_run(&nes, true).starts_with("NES needs: "));
+        // These start without a file.
+        assert!(create_system(SystemType::PC, &settings).has_required_mounts());
     }
 
     #[test]
