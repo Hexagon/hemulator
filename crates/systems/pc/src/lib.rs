@@ -44,8 +44,8 @@ use std::borrow::Cow;
 use thiserror::Error;
 
 pub use bios::BootPriority; // Export boot priority
-pub use bus::SoundCardType;
 pub use bus::VideoAdapterType; // Export video adapter type
+pub use bus::{ModemType, NetworkAccess, SoundCardType};
 pub use disk::{create_blank_hard_drive, HardDriveFormat}; // Export disk utilities for GUI
 pub use disk_image::{
     create_hard_disk, translated_geometry, DiskImageError, MAX_HARD_DISK_MB, MIN_HARD_DISK_MB,
@@ -222,11 +222,13 @@ impl PcSystem {
 
     /// Rebuild the machine with another CPU, memory size and video adapter, as
     /// when the owner of a real PC swaps parts and switches it on again. A BIOS
-    /// ROM, inserted media (with their unsaved changes), the sound card and the
-    /// boot priority are kept.
+    /// ROM, inserted media (with their unsaved changes), the sound card, the modem
+    /// and the boot priority are kept.
     pub fn reconfigure(&mut self, cpu_model: CpuModel, memory_kb: u32, video: VideoAdapterType) {
         let mut next = PcSystem::with_config(cpu_model, memory_kb, video);
         next.set_sound_card(self.sound_card());
+        let (modem, access) = self.modem();
+        next.set_modem(modem, access);
         self.cpu.bus_mut().move_media_to(next.cpu.bus_mut());
         if let Some(bios) = self.custom_bios.take() {
             next.cpu.bus_mut().load_bios(&bios);
@@ -395,6 +397,16 @@ impl PcSystem {
     /// Put in another sound card, or none
     pub fn set_sound_card(&mut self, card: SoundCardType) {
         self.cpu.bus_mut().set_sound_card(card);
+    }
+
+    /// The modem on COM2, and what its internet provider lets through
+    pub fn modem(&self) -> (ModemType, NetworkAccess) {
+        self.cpu.bus().modem()
+    }
+
+    /// Connect another modem, or none
+    pub fn set_modem(&mut self, modem: ModemType, access: NetworkAccess) {
+        self.cpu.bus_mut().set_modem(modem, access);
     }
 
     /// Plug joystick 0 or 1 into the game port, or take it out. The second one
@@ -740,6 +752,12 @@ impl System for PcSystem {
         if self.sound_card() == SoundCardType::SoundBlaster16 {
             components.insert(3, C::lle("Sound card", "Sound Blaster 16, YMF262 (OPL3)"));
         }
+        if self.modem().0 != ModemType::None {
+            components.push(
+                C::hle("Modem", self.modem().0.label())
+                    .with_note("its commands and sounds, with a built-in internet provider"),
+            );
+        }
         EmulationInfo::new(components)
     }
 
@@ -960,6 +978,12 @@ impl System for PcSystem {
             MachineOption::new("sound_card", "Sound card", self.sound_card())
                 .restarts()
                 .per_game(),
+            MachineOption::new("modem", "Modem", self.modem().0)
+                .restarts()
+                .per_game(),
+            MachineOption::new("network_access", "Modem network", self.modem().1)
+                .restarts()
+                .per_game(),
             MachineOption::new("boot_priority", "Start from", self.boot_priority())
                 .restarts()
                 .per_game(),
@@ -971,22 +995,27 @@ impl System for PcSystem {
         let mut memory = MemorySize(self.memory_kb());
         let mut video = self.video_adapter();
         let mut sound = self.sound_card();
+        let (mut modem, mut access) = self.modem();
         let mut priority = self.boot_priority();
         match id {
             "cpu_model" => cpu_model = parse(id, value)?,
             "memory_kb" => memory = parse(id, value)?,
             "video_mode" => video = parse(id, value)?,
             "sound_card" => sound = parse(id, value)?,
+            "modem" => modem = parse(id, value)?,
+            "network_access" => access = parse(id, value)?,
             "boot_priority" => priority = parse(id, value)?,
             _ => return Err(OptionError::unknown_option(id)),
         }
         let before = (self.cpu_model(), self.memory_kb(), self.video_adapter());
         if (cpu_model, memory.0, video) != before
             || sound != self.sound_card()
+            || (modem, access) != self.modem()
             || priority != self.boot_priority()
         {
             self.set_boot_priority(priority);
             self.set_sound_card(sound);
+            self.set_modem(modem, access);
             self.reconfigure(cpu_model, memory.0, video);
         }
         Ok(())
@@ -3275,6 +3304,52 @@ mod freedos_regression {
     }
 
     #[test]
+    fn the_modem_on_com2_answers_and_is_heard() {
+        let mut sys = PcSystem::new();
+        sys.set_machine_option("modem", "Sportster28800").unwrap();
+        sys.mount("FloppyA", &crate::idle_boot_disk()).unwrap();
+        while !sys.boot_started {
+            sys.step_frame().unwrap();
+        }
+        for _ in 0..60 {
+            sys.step_frame().unwrap();
+        }
+        sys.get_audio_samples(735);
+        let io = |sys: &mut PcSystem, port, value| sys.cpu.bus_mut().io_write(port, value);
+        // 9600 bit/s, 8N1, FIFO, DTR and RTS
+        for (port, value) in [
+            (0x2FB, 0x83),
+            (0x2F8, 12),
+            (0x2F9, 0),
+            (0x2FB, 0x03),
+            (0x2FA, 0x07),
+            (0x2FC, 0x03),
+        ] {
+            io(&mut sys, port, value);
+        }
+        let mut heard = String::new();
+        let mut peak = 0;
+        for byte in b"ATE0\rATDT5550156\r" {
+            io(&mut sys, 0x2F8, *byte);
+            sys.step_frame().unwrap();
+            while sys.cpu.bus_mut().io_read(0x2FD) & 1 != 0 {
+                heard.push(sys.cpu.bus_mut().io_read(0x2F8) as char);
+            }
+            sys.get_audio_samples(735);
+        }
+        for _ in 0..120 {
+            sys.step_frame().unwrap();
+            let samples = sys.get_audio_samples(735);
+            peak = peak.max(samples.iter().map(|s| s.unsigned_abs()).max().unwrap());
+        }
+        assert!(heard.contains("OK"), "{heard:?}");
+        assert!(peak > 2000, "{peak}");
+        // Out it goes with a reset, and it is still there after it
+        sys.reset();
+        assert_eq!(sys.modem().0, ModemType::Sportster28800);
+    }
+
+    #[test]
     fn machine_options_rebuild_the_pc() {
         let mut sys = PcSystem::new();
         let disk = create_blank_floppy(FloppyFormat::Floppy1_44M);
@@ -3286,6 +3361,8 @@ mod freedos_regression {
             ("memory_kb", "16384"),
             ("video_mode", "vga"),
             ("sound_card", "SoundBlaster16"),
+            ("modem", "Sportster56K"),
+            ("network_access", "LocalNetwork"),
             ("boot_priority", "HardDriveFirst"),
         ] {
             sys.set_machine_option(id, value).unwrap();
@@ -3305,6 +3382,8 @@ mod freedos_regression {
                 "16384",
                 "VGA",
                 "SoundBlaster16",
+                "Sportster56K",
+                "LocalNetwork",
                 "HardDriveFirst"
             ]
         );

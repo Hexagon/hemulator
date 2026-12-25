@@ -63,6 +63,8 @@ pub trait SerialDevice {
     fn modem_status(&self) -> (bool, bool, bool, bool) {
         (false, false, false, false)
     }
+    /// Let time pass, for devices that do something by themselves
+    fn advance(&mut self, _ns: u64) {}
 }
 
 // TODO: parity/framing error injection and DMA mode signalling (TXRDY/RXRDY)

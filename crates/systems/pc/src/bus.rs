@@ -26,6 +26,7 @@ use emu_core::game_port::GamePort;
 use emu_core::kbc_8042::Kbc8042;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::media::MediaChanges;
+use emu_core::modem::{Modem, ModemModel};
 use emu_core::optical::Disc;
 use emu_core::pci::{self, PciBus};
 use emu_core::pic_8259::DualPic8259;
@@ -33,6 +34,7 @@ use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
 use emu_core::serial_mouse::SerialMouseModel;
 use emu_core::sound_blaster::{SoundBlaster, SoundHost};
 use emu_core::vga::{gd5446, Model, Vga};
+use emu_dialup::{Access, Provider};
 
 /// Bytes in a sector of a data CD
 const CD_SECTOR: usize = 2048;
@@ -160,6 +162,59 @@ impl emu_core::options::OptionValue for SoundCardType {
     }
 }
 
+/// The modem on COM2
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModemType {
+    #[default]
+    None,
+    /// U.S. Robotics Sportster, 28,800 bit/s
+    Sportster28800,
+    /// U.S. Robotics Sportster 56K
+    Sportster56K,
+}
+
+impl ModemType {
+    fn model(self) -> Option<ModemModel> {
+        match self {
+            Self::None => None,
+            Self::Sportster28800 => Some(ModemModel::Sportster28800),
+            Self::Sportster56K => Some(ModemModel::Sportster56K),
+        }
+    }
+}
+
+impl emu_core::options::OptionValue for ModemType {
+    fn choices() -> Vec<Self> {
+        vec![Self::None, Self::Sportster28800, Self::Sportster56K]
+    }
+
+    fn label(self) -> String {
+        self.model().map_or("None", ModemModel::name).into()
+    }
+}
+
+/// What the internet provider at the other end of the telephone line lets through
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NetworkAccess {
+    #[default]
+    Internet,
+    LocalNetwork,
+}
+
+impl emu_core::options::OptionValue for NetworkAccess {
+    fn choices() -> Vec<Self> {
+        vec![Self::Internet, Self::LocalNetwork]
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Internet => "Internet only",
+            Self::LocalNetwork => "Internet and local network",
+        }
+        .into()
+    }
+}
+
 /// Where the memory above 1 MB begins in the RAM array
 const EXTENDED_RAM: usize = 0xA0000;
 
@@ -225,6 +280,8 @@ pub struct PcBus {
     pub cga: Cga,
     /// Serial ports: COM1 (3F8, IRQ 4) and COM2 (2F8, IRQ 3), 16550A UARTs
     pub serial: [SerialPort; 2],
+    modem: ModemType,
+    network_access: NetworkAccess,
     /// DMA controllers: 8-bit channels 0-3 (ports 00-0F) and 16-bit
     /// channels 4-7 (ports C0-DF, word addresses)
     pub dma: [Dma8237; 2],
@@ -333,6 +390,8 @@ impl PcBus {
             vga: Self::initial_vga(VideoAdapterType::Cga),
             cga: Self::initial_cga(),
             serial: [SerialPort::new(0x3F8, 4), SerialPort::new(0x2F8, 3)],
+            modem: ModemType::None,
+            network_access: NetworkAccess::Internet,
             dma: [Dma8237::new(), Dma8237::new()],
             dma_page: [0; 16],
             fdc: Fdc82077::new(),
@@ -600,6 +659,24 @@ impl PcBus {
         };
     }
 
+    pub fn modem(&self) -> (ModemType, NetworkAccess) {
+        (self.modem, self.network_access)
+    }
+
+    /// Connect another modem to COM2, or none
+    pub fn set_modem(&mut self, modem: ModemType, access: NetworkAccess) {
+        self.modem = modem;
+        self.network_access = access;
+        let access = match access {
+            NetworkAccess::Internet => Access::Internet,
+            NetworkAccess::LocalNetwork => Access::LocalNetwork,
+        };
+        let modem = modem
+            .model()
+            .map(|model| Modem::new(model, Box::new(Provider::new(access))));
+        self.serial[1].attach_modem(modem);
+    }
+
     /// Read a port of the sound card
     fn read_sound(&mut self, port: u16) -> Option<u8> {
         let sound = self.sound.as_mut()?;
@@ -685,6 +762,7 @@ impl PcBus {
         for port in &mut self.serial {
             port.reset();
         }
+        self.set_modem(self.modem, self.network_access);
         self.port92 = 0;
         self.fpu_error = false;
         self.fpu_ignore_error = false;
@@ -968,8 +1046,8 @@ impl PcBus {
         self.cd_drive().disc().is_some()
     }
 
-    /// `count` stereo frames at 44.1 kHz of the speaker, the CD and the sound
-    /// card
+    /// `count` stereo frames at 44.1 kHz of the speaker, the CD, the sound card
+    /// and the speaker of the modem
     pub fn audio_samples(&mut self, count: usize) -> Vec<i16> {
         let speaker = self.pit.speaker_samples(count);
         let mut samples = Vec::with_capacity(count * 2);
@@ -980,10 +1058,15 @@ impl PcBus {
                 Some(sound) => sound.output(cd),
                 None => cd,
             };
-            samples.extend(frame.map(|v| v.saturating_add(speaker)));
+            let modem = self.serial[1].modem_mut().map_or(0, Modem::audio_sample);
+            let speakers = speaker.saturating_add(modem);
+            samples.extend(frame.map(|v| v.saturating_add(speakers)));
         }
         if let Some(sound) = &mut self.sound {
             sound.limit_waiting(count * 2);
+        }
+        if let Some(modem) = self.serial[1].modem_mut() {
+            modem.limit_waiting(count * 2);
         }
         samples
     }

@@ -1,0 +1,20 @@
+[package]
+name = "emu_dialup"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+emu_core = { path = "../core" }
+md-5 = "0.11"
+smoltcp = { version = "0.14", default-features = false, features = [
+    "std",
+    "medium-ip",
+    "proto-ipv4",
+    "socket-tcp",
+] }
+ureq = { version = "3", default-features = false, features = ["gzip", "rustls"] }
+
+[lints]
+workspace = true

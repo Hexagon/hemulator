@@ -8,16 +8,19 @@
 //! - IBM PC/AT Technical Reference, "Serial/Parallel Adapter"
 //! - Ralf Brown's Interrupt List, INT 14h
 
+use emu_core::modem::Modem;
 use emu_core::serial_mouse::{SerialMouse, SerialMouseModel};
 use emu_core::uart_8250::{SerialDevice, Uart8250, UartModel};
 
 /// Device plugged into a serial port
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum SerialAttachment {
     /// Nothing connected (the receive line stays idle)
     None,
     /// Microsoft / Logitech serial mouse
     Mouse(SerialMouse),
+    /// A modem with its telephone line
+    Modem(Box<Modem>),
 }
 
 impl SerialAttachment {
@@ -25,12 +28,13 @@ impl SerialAttachment {
         match self {
             SerialAttachment::None => None,
             SerialAttachment::Mouse(m) => Some(m),
+            SerialAttachment::Modem(m) => Some(m.as_mut()),
         }
     }
 }
 
 /// One COM port: UART, base address, IRQ and attached device
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct SerialPort {
     pub uart: Uart8250,
     pub base: u16,
@@ -97,6 +101,7 @@ impl SerialPort {
         let Some(dev) = self.device.device() else {
             return;
         };
+        dev.advance(ns);
         let (cts, dsr, ri, dcd) = dev.modem_status();
         if self.uart.wire_idle() {
             if let Some(byte) = dev.poll() {
@@ -116,7 +121,25 @@ impl SerialPort {
     pub fn mouse_mut(&mut self) -> Option<&mut SerialMouse> {
         match &mut self.device {
             SerialAttachment::Mouse(m) => Some(m),
-            SerialAttachment::None => None,
+            _ => None,
+        }
+    }
+
+    /// Plug a modem into this port, or take it out
+    pub fn attach_modem(&mut self, modem: Option<Modem>) {
+        self.device = match modem {
+            Some(mut modem) => {
+                modem.modem_control(self.uart.dtr(), self.uart.rts());
+                SerialAttachment::Modem(Box::new(modem))
+            }
+            None => SerialAttachment::None,
+        };
+    }
+
+    pub fn modem_mut(&mut self) -> Option<&mut Modem> {
+        match &mut self.device {
+            SerialAttachment::Modem(m) => Some(m),
+            _ => None,
         }
     }
 }
