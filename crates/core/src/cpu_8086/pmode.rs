@@ -456,7 +456,8 @@ impl<M: Memory8086> Cpu8086<M> {
             self.ip = self.instruction_start_ip;
         }
         self.sp = self.instruction_start_sp;
-        if !self.keep_string_progress {
+        // A divide error has changed no registers, but AAM 0 the flags
+        if !self.keep_string_progress && first.vector != 0 {
             // Faults restart the instruction with its original register state
             let s = self.fault_snapshot;
             self.ax = s[0];

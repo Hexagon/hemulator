@@ -720,7 +720,7 @@ impl<M: Memory8086> Cpu8086<M> {
             }
             0xCF | 0x9D => self.by_step(true),
             0x8F => {
-                if self.mod_rm(code, op, &p)? {
+                if self.mod_rm(code, op, &p)? && op.reg == 0 {
                     alone(by_word!(w, pop_reg), clocks.pop)
                 } else {
                     self.by_step(false)

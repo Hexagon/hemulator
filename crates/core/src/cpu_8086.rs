@@ -7025,6 +7025,10 @@ impl<M: Memory8086> Cpu8086<M> {
                             21
                         }
                     }
+                    3 | 5 if modbits == 0b11 && self.model.supports_80186_instructions() => {
+                        self.raise_ud();
+                        2
+                    }
                     3 => {
                         // CALL m16:16 (far)
                         let (seg, offset_ea, _) = self.calc_effective_address(modbits, rm);

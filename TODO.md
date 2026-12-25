@@ -221,9 +221,10 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [x] **PIT reload value 0**: ~~A reload of 0 should mean 65536, but in mode 3 the counter reloads to 0 and fires an interrupt on every PIT tick.~~ Modes 2 and 3 now wrap through 0xFFFF; IRQ 0 runs at 18.2 Hz. — `crates/systems/pc/src/pit.rs`
 - [x] **Timer IRQ bypasses IVT**: ~~The hardware timer calls the emulated tick handler and far-calls INT 1Ch directly instead of vectoring through the INT 08h entry in the IVT (no FLAGS pushed, DOS/TSR hooks on INT 08h never run).~~ IRQs go through the 8259 PIC and the IVT/IDT; BIOS handlers are hookable ROM code. — `crates/systems/pc/src/cpu.rs`
 - [x] **Hardware task switching**: ~~JMP/CALL to a TSS or task gate, task gates in the IDT and IRET with NT set raised #GP.~~ 286 and 386 TSS switches, task gates and nested-task IRET work. — `crates/core/src/cpu_8086/task.rs`
-- [ ] **Segment limit checks**: Memory operands are not checked against segment limits/rights in protected or real mode (descriptor loads, gates and control transfers are). A word access at offset FFFFh in real mode should raise #GP/#SS (13/12); this is most of the remaining SingleStepTests 80386 real-mode failures. — `crates/core/src/cpu_8086/pmode.rs`
+- [x] **Segment limit checks**: ~~Memory operands were not checked against segment limits and rights.~~ From the 80286 on, operands, stack, code and jumps are checked, in `step` and `run`. — `crates/core/src/cpu_8086/segmentation.rs`
 - [x] **LOCK prefix #UD**: ~~LOCK on instructions that cannot be locked did not raise #UD.~~ From the 386 on it does. — `crates/core/src/cpu_8086.rs`
-- [ ] **386 SIB quirk and undefined flags**: With SIB index 100b the 386 still scales the base; undefined flags after shifts, BTx, BSF/BSR, MUL/DIV and #DE differ from the real chip. Visible with `SST386_STRICT=1`. — `crates/core/src/cpu_8086/op386.rs`
+- [ ] **386 undefined flags**: Undefined flags after shifts, BTx, BSF/BSR, MUL/DIV and #DE differ from the real chip. Visible with `SST386_STRICT=1`. — `crates/core/src/cpu_8086/op386.rs`
+- [ ] **8086 FE /2 to /7**: These undocumented forms do 8-bit variants of CALL, JMP and PUSH on the 8086. The core ignores them. — `crates/core/src/cpu_8086.rs`
 - [x] **Windows 95 first boot**: ~~Looped on INT 5 (BOUND ignored segment overrides) and jumped to 0000:0000 on INT 68h (unused vectors were zero).~~ Fixed: BOUND decoding, all unused vectors point at the BIOS IRET. — `crates/systems/pc/src/cpu.rs`
 - [ ] **IDE: DMA and more drives**: There is one hard disk and one CD-ROM drive, and data moves with PIO only. Packet commands for changers and multisession discs are missing. — `crates/core/src/ata/`, `crates/systems/pc/src/bus.rs`
 - [x] **PIT counter latch**: ~~A latched count was only released in latch access mode, so later latches/read-backs returned a stale value (hung Windows 95 hardware detection).~~ Replaced by the complete `emu_core::pit_8254`. — `crates/core/src/pit_8254.rs`
@@ -273,7 +274,7 @@ Goal: publish parts that are useful to other projects. On hold: do not split any
 
 ### Low
 - [ ] **1. PC support chips as one crate**: 8259 PIC, 8254 PIT, 8237 DMA, 82077 FDC, 8042 keyboard controller, 8250 UART, MC146818 RTC and 8255 PPI. They do not depend on the rest of `emu_core`. Before publishing: review the public API, put `serde` behind a feature. — `crates/core/src/`
-- [ ] **2. x86 CPU**: first fix the failing 80386 SingleStepTests (a sample of every 8th real-mode file on 2026-12-23: 18,736 of 221,800 failed), then remove the dependency on `emu_core::logging`. — `crates/core/src/cpu_8086.rs`, `crates/core/src/cpu_8086/`
+- [ ] **2. x86 CPU**: remove the dependency on `emu_core::logging`. — `crates/core/src/cpu_8086.rs`, `crates/core/src/cpu_8086/`
 - [ ] **3. VR4300 CPU (maybe)**: small audience; keep the Cranelift recompiler optional. — `crates/core/src/cpu_vr4300/`
 
 Not planned for publishing, since crates.io already has several alternatives: Z80, 6502, 65C816, SPC700, SN76489, CD image reading.

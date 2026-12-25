@@ -20,7 +20,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 | [65C816](65c816.md) | SNES | All instructions, with exact cycle counts |
 | [68000](68000.md) | Mega Drive, Saturn sound | Complete, every bus cycle exact. No bus errors |
 | [8080](8080.md) | No system yet | Complete, with exact cycle counts |
-| [8086 to Pentium MMX](8086.md) | PC | Protected mode, paging, x87 and MMX. Segment limits are not checked everywhere |
+| [8086 to Pentium MMX](8086.md) | PC | Protected mode, paging, x87 and MMX. No cache or prefetch queue |
 | [ARM7TDMI](arm7tdmi.md) | Game Boy Advance, Nintendo DS, Atari 2600 cartridges | All instructions, and those of ARMv5TE. No FIQ or aborts |
 | [LR35902 (SM83)](lr35902.md) | Game Boy, Game Boy Color | Complete, with exact cycle counts |
 | [R3000A and GTE](r3000a.md) | PlayStation | All instructions and commands. Memory timing is fixed |
