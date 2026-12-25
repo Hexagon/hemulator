@@ -85,6 +85,7 @@
 Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; harness: `cargo test -p emu_nes --release testrom_harness -- --ignored` with `NES_TESTROMS=<rom>`).
 
 ### Medium
+- [ ] **Unused APUs in the core** (#953): `Rp2a03Apu` and `Rp2a07Apu` are not used by any system and lack the sweep units. Move the APU of the NES there or remove them. — `crates/core/src/apu/`
 - [ ] **OAMDATA ($2004) reads during sprite evaluation**: $FF on dots 1–64 is implemented; dots 65–256 should return the OAM byte being evaluated and dots 257–340 $FF. — `crates/systems/nes/src/ppu.rs`
 - [ ] **DMA/DMC bus conflicts**: DMC DMA is clocked after each instruction and always takes 4 cycles, so the halted CPU's repeated $2007/$4016 reads (dmc_dma_during_read4) and the shorter DMC DMA during OAM DMA (sprdma_and_dmc_dma) are not emulated. Needs DMC clocking in the bus access path. — `crates/systems/nes/src/lib.rs`, `crates/systems/nes/src/bus.rs`
 - [ ] **Odd-frame dot skip timing** relative to enabling BG (ppu_vbl_nmi 10-even_odd_timing, test 3: a PPUMASK write a few dots after the skip point should still cause the skip). — `crates/systems/nes/src/ppu.rs`

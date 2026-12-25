@@ -362,6 +362,13 @@ The NES emulator includes cycle-accurate PPU timing with the following rendering
 - **Sprite Pre-filtering**: Build per-scanline sprite lists to avoid checking all 64 sprites (5-10% improvement, requires careful timing preservation for sprite overflow flag)
 - **PPU Tick Batching**: Batch multiple PPU ticks when no timing events pending (5-10% improvement, requires careful preservation of exact event timing)
 
+## Known Limitations of the Sound
+
+- A read of the DMC always takes 4 CPU cycles and happens after the instruction, so the repeated reads of `$2007` and `$4016` while the DMC takes the bus are not emulated
+- The filters of the console's audio output are not emulated
+
+The [reference page](https://hemulator.56k.guru/references/nes-apu/) has the details.
+
 ## Future Improvements
 
 - Expansion audio of Sunsoft 5B, Namco 163 and VRC7

@@ -58,6 +58,8 @@ pub struct BreakpointManager {
     breakpoints: HashSet<Breakpoint>,
     /// Whether breakpoints are enabled
     enabled: bool,
+    /// Where [`Self::stops_at`] has stopped the machine
+    stopped_at: Option<u32>,
 }
 
 impl BreakpointManager {
@@ -66,6 +68,7 @@ impl BreakpointManager {
         Self {
             breakpoints: HashSet::new(),
             enabled: true,
+            stopped_at: None,
         }
     }
 
@@ -110,6 +113,19 @@ impl BreakpointManager {
             return false;
         }
         self.breakpoints.contains(&Breakpoint::new_execute(address))
+    }
+
+    /// Whether to stop before the instruction at `address`. Machines ask this
+    /// before every instruction. When they go on after a stop, the same
+    /// instruction is executed.
+    #[inline]
+    pub fn stops_at(&mut self, address: u32) -> bool {
+        let goes_on = self.stopped_at.take() == Some(address);
+        let stops = !goes_on && self.should_break_execute(address);
+        if stops {
+            self.stopped_at = Some(address);
+        }
+        stops
     }
 
     /// Check if a breakpoint should trigger for memory read
@@ -174,6 +190,7 @@ impl Default for BreakpointManager {
 /// - `remove_breakpoint(address: u32)` - Remove an execution breakpoint
 /// - `remove_breakpoint_by_type(address: u32, bp_type: BreakpointType)` - Remove breakpoint of any type
 /// - `clear_breakpoints()` - Clear all breakpoints
+/// - `breakpoint_manager_mut() -> &mut BreakpointManager` - The breakpoints, to change them
 /// - `get_breakpoints() -> Vec<u32>` - Get all execution breakpoint addresses
 ///
 /// # Example
@@ -223,6 +240,11 @@ macro_rules! impl_breakpoint_methods {
         /// Clear all breakpoints
         pub fn clear_breakpoints(&mut self) {
             self.breakpoint_manager.clear();
+        }
+
+        /// The breakpoints, to change them
+        pub fn breakpoint_manager_mut(&mut self) -> &mut $crate::breakpoints::BreakpointManager {
+            &mut self.breakpoint_manager
         }
 
         /// Get all execution breakpoints
@@ -309,5 +331,20 @@ mod tests {
         mgr.add_execute(0x8000);
         mgr.add_execute(0x8000); // Duplicate
         assert_eq!(mgr.count(), 1); // Should only have one
+    }
+
+    #[test]
+    fn stops_once_and_goes_on() {
+        let mut manager = BreakpointManager::new();
+        manager.add_execute(2);
+        // A loop from 1 to 3 that is asked again after every stop
+        let stops: Vec<bool> = [1, 2, 2, 3, 1, 2, 2]
+            .map(|address| manager.stops_at(address))
+            .to_vec();
+        assert_eq!(stops, [false, true, false, false, false, true, false]);
+        // A jump to itself
+        assert!(manager.stops_at(2) && !manager.stops_at(2) && manager.stops_at(2));
+        manager.set_enabled(false);
+        assert!(!manager.stops_at(2) && !manager.stops_at(2));
     }
 }

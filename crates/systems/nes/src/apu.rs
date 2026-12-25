@@ -35,7 +35,7 @@
 //! the levels of the channels go through the non-linear mixer of the console
 //! (<https://www.nesdev.org/wiki/APU_Mixer>), and the mean of about 40 cycles
 //! is one sample at 44.1 kHz. The samples wait in a buffer until the frontend
-//! takes them.
+//! takes them. See `docs/src/references/nes-apu.md`.
 
 use emu_core::apu::{
     DmcChannel, Envelope, NoiseChannel, PulseChannel, Sampler, TimingMode, TriangleChannel,

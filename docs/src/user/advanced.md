@@ -54,7 +54,7 @@ hemu --trace-instructions --breakpoint 0x8000 --breakpoint 0x8100 game.nes
 
 **Trace features**:
 - Circular buffer keeps last N executed instructions
-- Breakpoints halt execution and trigger trace dump
+- Breakpoints halt execution and trigger trace dump. C64, Game Boy, Mega Drive and PS1 stop exactly there; the other systems only look at the end of each frame
 - Minimal performance overhead when enabled
 - Cross-system support (NES, GB, SMS, SNES, N64, Atari 2600, CHIP-8)
 

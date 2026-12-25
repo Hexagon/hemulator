@@ -460,3 +460,25 @@ fn repeated_strings_stop_at_the_count() {
     assert!(filled(0x20FFE..0x21BB6) && filled(0x30001..0x30AF1));
     assert_eq!((cpu.memory.data[0x21BB6], cpu.memory.data[0x30AF1]), (0, 0));
 }
+
+/// A waiting interrupt gets in even if the program only allows it for the
+/// length of one instruction
+#[test]
+fn interrupts_are_accepted_between_sti_and_cli() {
+    // next: sti / nop / cli / jmp next
+    let code = [0xFB, 0x90, 0xFA, 0xEB, 0xFB];
+    let mut cpu = cpu(true, CpuModel::Intel80486);
+    protect(&mut cpu, true);
+    cpu.memory.data[0x10000..0x10005].copy_from_slice(&code);
+    cpu.ip = 0x10000;
+    for _ in 0..100 {
+        if cpu.run(50) == 0 {
+            cpu.step();
+        }
+        if cpu.interrupts_enabled() {
+            assert_eq!(cpu.ip, 0x10002);
+            return;
+        }
+    }
+    panic!("no chance for an interrupt");
+}

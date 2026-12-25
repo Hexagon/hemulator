@@ -323,6 +323,9 @@ impl<M: Memory8086> Cpu8086<M> {
             || self.shutdown
             || !self.model.supports_80386_instructions()
             || self.memory.ram().is_empty()
+            // Interrupts come after the instruction that follows STI, so that has
+            // to be executed alone: CLI may come next.
+            || self.irq_inhibit
         {
             return 0;
         }
@@ -331,7 +334,6 @@ impl<M: Memory8086> Cpu8086<M> {
             self.fast.map_version = version;
             self.fast.pages.flush();
         }
-        self.irq_inhibit = false;
         self.fast_enter();
         let mut blocks = self.fast.blocks.take().unwrap_or_default();
         let cycles = self.run_blocks(&mut blocks, budget);

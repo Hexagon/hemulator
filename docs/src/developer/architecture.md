@@ -1,115 +1,100 @@
 ---
 title: "Architecture Overview"
 seo_title: "Hemulator Architecture: Multi-System Emulator in Rust"
-description: "How Hemulator shares CPU, audio and graphics chips between 17 emulated systems in Rust: crates, traits and design patterns."
+description: "How Hemulator shares CPU, sound, video and storage chips between 19 emulated systems in Rust: crates, traits and the path from ROM to picture."
 parent: "Developer Manual"
 nav_order: 1
 ---
 
 # Hemulator Architecture Overview
 
-> **📄 For complete architecture documentation, see [ARCHITECTURE.md](https://github.com/Hexagon/hemulator/blob/main/ARCHITECTURE.md) in the repository root**
+Hemulator emulates 19 systems that often contain the same chips. Each chip is therefore written once, without knowledge of the machine it sits in, and a system is a crate that connects the chips. This page is a summary. [ARCHITECTURE.md](https://github.com/Hexagon/hemulator/blob/main/ARCHITECTURE.md) in the repository has the details.
 
-This page provides a high-level overview of Hemulator's architecture. For detailed implementation information, system design patterns, and technical specifics, please refer to the complete [ARCHITECTURE.md](https://github.com/Hexagon/hemulator/blob/main/ARCHITECTURE.md) in the repository.
-
-## System Architecture
-
-Hemulator is built on a modular architecture that separates reusable emulation components from system-specific implementations:
+## Crates
 
 ```
-┌────────────────────────────────────────────────────────────────┐
-│                         Frontend (GUI)                         │
-│  • Window Management (SDL2)                                    │
-│  • Audio Playback (rodio)                                      │
-│  • Input Handling                                              │
-│  • Settings Management                                         │
-└────────────────────┬───────────────────────────────────────────┘
-                     │ System Trait
-┌────────────────────┴───────────────────────────────────────────┐
-│                      System Implementations                    │
-│  NES │ GB/GBC │ Atari 2600 │ SNES │ N64 │ PC │ SMS │ CHIP-8   │
-└────────────────────┬───────────────────────────────────────────┘
-                     │ Uses
-┌────────────────────┴───────────────────────────────────────────┐
-│                      Core Components                           │
-│  • CPU Implementations                                         │
-│  • Audio Components                                            │
-│  • Graphics Utilities                                          │
-│  • Common Traits                                               │
-└────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│ Frontend: crates/frontend/gui (the program hemu)             │
+│ Window and input (SDL2), interface (egui), sound (rodio),    │
+│ display filters (OpenGL), projects, saved games, inspector   │
+└──────────────────────────────┬───────────────────────────────┘
+                               │ System trait
+┌──────────────────────────────┴───────────────────────────────┐
+│ Systems: crates/systems/*                                    │
+│ Memory bus, cartridges, and chips that only one system has   │
+└──────────────────────────────┬───────────────────────────────┘
+                               │ Memory traits, chip types
+┌──────────────────────────────┴───────────────────────────────┐
+│ Core: crates/core (emu_core)                                 │
+│ CPUs, sound chips, video and I/O chips, disks, tapes, CD,    │
+│ debugger, logging, save state helpers                        │
+└──────────────────────────────────────────────────────────────┘
 ```
 
-## Core Components
+The systems do not depend on each other or on the frontend, so each can be built and tested alone, or used in another program.
 
-**CPU Implementations**: Reusable CPU cores shared across systems
-- 6502 (NES, Atari 2600, Atari 5200, Atari 7800, C64)
-- 65C816 (SNES)
-- LR35902 (Game Boy)
-- Z80 (SMS, SG-1000, MSX, ColecoVision, Mega Drive)
-- 68000 (Mega Drive)
-- MIPS R4300i (N64)
-- 8086/80386 (PC)
+| Crate | System |
+|-------|--------|
+| `emu_nes`, `emu_snes`, `emu_n64` | NES, SNES, Nintendo 64 |
+| `emu_gb`, `hemu_gba`, `emu_nds` | Game Boy and Game Boy Color, Game Boy Advance, Nintendo DS |
+| `emu_gameandwatch` | Game & Watch |
+| `emu_sg1000`, `emu_sms`, `emu_megadrive` | SG-1000 and SC-3000, Master System and Game Gear, Mega Drive |
+| `emu_atari2600`, `emu_atari5200`, `emu_atari7800` | Atari 2600, 5200, 7800 |
+| `emu_colecovision`, `emu_c64`, `emu_ps1` | ColecoVision, Commodore 64, PlayStation |
+| `emu_pc`, `emu_chip8` | PC, CHIP-8 |
 
-**Audio Components**: Shared audio processing
-- APU channels (pulse, triangle, noise, DMC)
-- Envelopes and mixers
-- SID, POKEY, TIA sound
-- AudioChip trait
+What each one can do is described in [Supported Systems](../user/systems.md).
 
-**I/O Chips and Storage**: Used by several machines or ready for them
-- MOS 6522 VIA, 6526 CIA and 6532 RIOT
-- Commodore 1541 disk drive and its disk images
-- Cassette tapes (WAV, TAP)
+## Shared Chips
 
-**Graphics**: Common graphics utilities
-- Renderer trait for software/hardware rendering
-- ZBuffer and color operations
-- Palette and tile utilities
+### CPUs
 
-## System Implementations
+| Module in `emu_core` | CPU | Used by |
+|----------------------|-----|---------|
+| `cpu_6502` | [6502](../references/6502.md), with the variants 2A03, 6507, 6510 and 6502C | NES, Atari 2600, 5200, 7800, C64 |
+| `cpu_65c816` | [65C816](../references/65c816.md) | SNES |
+| `cpu_spc700` | [SPC700](../references/spc700.md) | SNES sound |
+| `cpu_lr35902` | [LR35902](../references/lr35902.md) | Game Boy, Game Boy Color |
+| `cpu_z80` | [Z80](../references/z80.md) | SG-1000, MSX, Master System, Game Gear, ColecoVision, Mega Drive |
+| `cpu_68000` | [68000](../references/68000.md) | Mega Drive |
+| `cpu_arm7tdmi` | [ARM7TDMI](../references/arm7tdmi.md), and ARM946E-S | Game Boy Advance, Nintendo DS, Atari 2600 cartridges |
+| `cpu_mips_r3000a` | [R3000A](../references/r3000a.md), with the GTE in `gte` | PlayStation |
+| `cpu_vr4300` | [VR4300](../references/mips-r4300i.md) | Nintendo 64 |
+| `cpu_8086` | [8086 to Pentium MMX](../references/8086.md), with `x87` | PC |
+| `cpu_8080` | [8080](../references/8080.md) | No system yet |
 
-Each system (`crates/systems/*/`) combines:
-- Core CPU implementation
-- System-specific memory bus
-- Graphics processor (PPU/VDP/TIA/etc.)
-- Audio processor (APU/PSG/etc.)
-- Input handling
-- Cartridge/ROM management
+### Other Chips and Media
 
-**System Documentation**:
-- [System Overview](../user/systems.md) - Status and features for each system
-- Individual system READMEs in `crates/systems/*/README.md`
+| Area | Modules |
+|------|---------|
+| Sound (`apu`) | Channels of the [NES](../references/nes-apu.md), [SN76489](../references/sn76489.md), [AY-3-8910](../references/ay-3-8910.md), [SCC](../references/konami-scc.md), [YM2612](../references/ym2612.md), [SID](../references/sid.md), [POKEY](../references/pokey.md), [TIA](../references/tia.md), SPC700 with [S-DSP](../references/s-dsp.md), PC speaker |
+| Video | [TMS9918A](../references/tms9918a.md), [V9938](../references/v9938.md), [CGA, EGA and VGA](../references/vga.md) |
+| I/O | [6522, 6526, 6532, 8726](../references/mos-io-chips.md), [8259, 8254, 8237, 8250, 8042, MC146818, 82077, ATA, 8255, RP5C01](../references/pc-chipset.md), [WD2793, 93C EEPROM](../references/storage-chips.md) |
+| Storage | `media` (disk images and written parts), `cassette`, `commodore` (1541 drive), `optical` (CD images), `floppy` and `fat` |
 
-## Key Design Patterns
+Chips that only one system has, such as the PPU of the NES, are in the crate of that system.
 
-### Modular Architecture
-- **Separation of concerns**: Core components vs system-specific logic
-- **Code reuse**: Share CPU implementations across systems
-- **Testability**: Independent testing of components
+## How the Parts Meet
 
-### Trait-Based Design
-- `System` trait for emulator implementations
-- `Cpu` trait for processor cores
-- `Renderer` trait for graphics backends
-- `AudioChip` trait for audio processors
+- **A CPU core is generic over its memory.** Each core defines a trait, such as `Memory6502` or `MemoryZ80`, with functions to read and write. The system implements it on its bus, and the core has no other contact with the machine. Some traits also have I/O ports, or are called for every bus cycle so that the video chip can keep up. The reference pages above have an example each.
+- **A system implements the `System` trait.** The frontend knows nothing else about it. `step_frame` runs until the next picture is done. Other functions mount cartridges and disks, save and load states, list the settings of the machine, and give the frame rate and the shape of a pixel.
+- **Sound chips** implement `AudioChip`, or have functions of their own when they need finer control of the time.
+- **The debugger** in the frontend uses the `Debugger` trait, which gives registers, memory and disassembly.
+- **Time** is counted in the clock of the machine. How fine the steps are depends on the system: many run the video chip along with every bus cycle, others after each instruction or line. [Emulation Methods](../user/systems/emulation-methods.md) lists what is emulated at a low level.
 
-### Memory Management
-- System-specific memory bus implementations
-- Generic memory traits for CPU cores
-- Efficient memory mapping and banking
+## From ROM to Picture
+
+1. The frontend recognizes the file, creates the system and mounts the file.
+2. Once per frame it passes on the input and calls `step_frame`.
+3. The CPU runs. Its reads and writes reach the other chips through the bus.
+4. The system returns a picture in RGB, and the frontend collects the sound.
+5. The frontend scales the picture with the chosen filter on the GPU.
+
+The systems draw on the CPU, since their video chips depend on when in a frame a register is written.
 
 ## Further Reading
 
-For complete details including:
-- Detailed component architecture
-- Implementation guidelines
-- Audio and renderer patterns
-- Memory management specifics
-- System-specific architectures
-
-Please refer to the **[complete ARCHITECTURE.md](https://github.com/Hexagon/hemulator/blob/main/ARCHITECTURE.md)** in the repository.
-
-**Related Documentation**:
-- [Contributing Guide](contributing.md) - Development workflow
-- [System Documentation](../user/systems.md) - Individual system details
-- [CPU References](../references/index.md) - CPU implementation references
+- [ARCHITECTURE.md](https://github.com/Hexagon/hemulator/blob/main/ARCHITECTURE.md) - debugger, screen filters, save states, interface
+- The `README.md` of each [system](https://github.com/Hexagon/hemulator/tree/main/crates/systems) - how it works, how it was verified and what is missing
+- [Contributing](contributing.md) - how to build and test
+- [CPU & Hardware References](../references/index.md) - how each chip is emulated, and how much of it is implemented

@@ -300,7 +300,8 @@ impl System for MegaDriveSystem {
         if self.hardware().cartridge.is_some() {
             let end = self.cpu.bus.control.clock + FRAME_LIMIT;
             while self.cpu.bus.control.clock < end {
-                if self.breakpoint_manager.is_enabled() && self.check_breakpoint().is_some() {
+                let pc = self.get_cpu_state().pc;
+                if self.breakpoint_manager.stops_at(pc) {
                     break;
                 }
                 self.step();
