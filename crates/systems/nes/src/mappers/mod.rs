@@ -277,10 +277,12 @@ impl Mapper {
         }
     }
 
-    /// Notify mapper of PPU CHR reads (for MMC2/MMC4 latch switching)
-    pub fn notify_chr_read(&mut self, addr: u16) {
-        if let Mapper::Board(m) = self {
-            m.chr_read(addr);
+    /// The PPU reads pattern memory. MMC2 and MMC4 answer themselves, since the
+    /// tiles choose the bank in the middle of a line.
+    pub fn notify_chr_read(&mut self, addr: u16) -> Option<u8> {
+        match self {
+            Mapper::Board(m) => m.chr_read(addr),
+            _ => None,
         }
     }
 

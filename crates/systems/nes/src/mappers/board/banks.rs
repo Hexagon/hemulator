@@ -80,6 +80,12 @@ impl Banks {
         self.prg_rom.get(index).copied().unwrap_or(0)
     }
 
+    /// A byte of the pattern ROM
+    pub fn chr_byte(&self, index: usize) -> u8 {
+        let size = self.chr_rom.len().max(1);
+        self.chr_rom.get(index % size).copied().unwrap_or(0)
+    }
+
     /// The 8 KB bank at `address`
     pub fn prg_bank(&self, address: u16) -> usize {
         self.prg[(address as usize - 0x8000) / PRG_WINDOW]
