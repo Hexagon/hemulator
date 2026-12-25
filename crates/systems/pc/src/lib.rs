@@ -44,8 +44,8 @@ use std::borrow::Cow;
 use thiserror::Error;
 
 pub use bios::BootPriority; // Export boot priority
-pub use bus::SoundCardType;
 pub use bus::VideoAdapterType; // Export video adapter type
+pub use bus::{AcceleratorType, SoundCardType};
 pub use disk::{create_blank_hard_drive, HardDriveFormat}; // Export disk utilities for GUI
 pub use disk_image::{
     create_hard_disk, translated_geometry, DiskImageError, MAX_HARD_DISK_MB, MIN_HARD_DISK_MB,
@@ -222,11 +222,12 @@ impl PcSystem {
 
     /// Rebuild the machine with another CPU, memory size and video adapter, as
     /// when the owner of a real PC swaps parts and switches it on again. A BIOS
-    /// ROM, inserted media (with their unsaved changes), the sound card and the
-    /// boot priority are kept.
+    /// ROM, inserted media (with their unsaved changes), the sound card, the 3D
+    /// card and the boot priority are kept.
     pub fn reconfigure(&mut self, cpu_model: CpuModel, memory_kb: u32, video: VideoAdapterType) {
         let mut next = PcSystem::with_config(cpu_model, memory_kb, video);
         next.set_sound_card(self.sound_card());
+        next.set_accelerator(self.accelerator());
         self.cpu.bus_mut().move_media_to(next.cpu.bus_mut());
         if let Some(bios) = self.custom_bios.take() {
             next.cpu.bus_mut().load_bios(&bios);
@@ -395,6 +396,16 @@ impl PcSystem {
     /// Put in another sound card, or none
     pub fn set_sound_card(&mut self, card: SoundCardType) {
         self.cpu.bus_mut().set_sound_card(card);
+    }
+
+    pub fn accelerator(&self) -> AcceleratorType {
+        self.cpu.bus().accelerator()
+    }
+
+    /// Put in another 3D card, or none. It works in machines with PCI, from
+    /// the 486.
+    pub fn set_accelerator(&mut self, card: AcceleratorType) {
+        self.cpu.bus_mut().set_accelerator(card);
     }
 
     /// Plug joystick 0 or 1 into the game port, or take it out. The second one
@@ -740,6 +751,10 @@ impl System for PcSystem {
         if self.sound_card() == SoundCardType::SoundBlaster16 {
             components.insert(3, C::lle("Sound card", "Sound Blaster 16, YMF262 (OPL3)"));
         }
+        let card = self.accelerator();
+        if card != AcceleratorType::None && self.cpu.bus().pci.is_some() {
+            components.insert(2, C::lle("3D card", card.name()));
+        }
         EmulationInfo::new(components)
     }
 
@@ -957,6 +972,9 @@ impl System for PcSystem {
             MachineOption::new("video_mode", "Video adapter", self.video_adapter())
                 .restarts()
                 .per_game(),
+            MachineOption::new("accelerator", "3D card", self.accelerator())
+                .restarts()
+                .per_game(),
             MachineOption::new("sound_card", "Sound card", self.sound_card())
                 .restarts()
                 .per_game(),
@@ -970,22 +988,26 @@ impl System for PcSystem {
         let mut cpu_model = self.cpu_model();
         let mut memory = MemorySize(self.memory_kb());
         let mut video = self.video_adapter();
+        let mut accelerator = self.accelerator();
         let mut sound = self.sound_card();
         let mut priority = self.boot_priority();
         match id {
             "cpu_model" => cpu_model = parse(id, value)?,
             "memory_kb" => memory = parse(id, value)?,
             "video_mode" => video = parse(id, value)?,
+            "accelerator" => accelerator = parse(id, value)?,
             "sound_card" => sound = parse(id, value)?,
             "boot_priority" => priority = parse(id, value)?,
             _ => return Err(OptionError::unknown_option(id)),
         }
         let before = (self.cpu_model(), self.memory_kb(), self.video_adapter());
         if (cpu_model, memory.0, video) != before
+            || accelerator != self.accelerator()
             || sound != self.sound_card()
             || priority != self.boot_priority()
         {
             self.set_boot_priority(priority);
+            self.set_accelerator(accelerator);
             self.set_sound_card(sound);
             self.reconfigure(cpu_model, memory.0, video);
         }
@@ -3285,6 +3307,7 @@ mod freedos_regression {
             ("cpu_model", "Intel80486"),
             ("memory_kb", "16384"),
             ("video_mode", "vga"),
+            ("accelerator", "Voodoo2"),
             ("sound_card", "SoundBlaster16"),
             ("boot_priority", "HardDriveFirst"),
         ] {
@@ -3304,6 +3327,7 @@ mod freedos_regression {
                 "Intel80486",
                 "16384",
                 "VGA",
+                "Voodoo2",
                 "SoundBlaster16",
                 "HardDriveFirst"
             ]

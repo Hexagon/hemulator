@@ -76,6 +76,7 @@ pub mod tms9918a;
 pub mod uart_8250;
 pub mod v9938;
 pub mod vga;
+pub mod voodoo;
 pub mod wd2793;
 pub mod x87;
 pub mod types {

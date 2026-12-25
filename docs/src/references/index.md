@@ -48,6 +48,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 
 | Chip | Used by | Status in Hemulator |
 |------|---------|---------------------|
+| [3dfx Voodoo and Voodoo2](voodoo.md) | PC | Complete, except the video filter and two cards together. Drawing takes no time |
 | [ANTIC and GTIA](antic-gtia.md) | Atari 5200 and 400/800 | Complete, except the light pen and PAL colors |
 | [CGA, EGA and VGA](vga.md) | PC | Complete modes and memory. No Super VGA |
 | [TIA](tia.md) | Atari 2600 and 7800 | Video and sound |
