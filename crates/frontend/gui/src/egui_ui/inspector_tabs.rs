@@ -196,6 +196,9 @@ pub fn get_tabs_for_system(system_type: Option<&SystemType>) -> Vec<InspectorTab
                 tabs.push(InspectorTab::Mounts); // PS1 uses Mounts tab (BIOS, disc)
                 tabs.push(InspectorTab::Ps1Gpu);
             }
+            SystemType::Saturn => {
+                tabs.push(InspectorTab::Mounts); // BIOS, disc and backup RAM
+            }
             SystemType::C64 => {
                 tabs.push(InspectorTab::Cartridge); // PRG/CRT
                 tabs.extend_from_slice(&[InspectorTab::C64Vic, InspectorTab::C64Sid]);

@@ -49,7 +49,7 @@ pub enum MenuAction {
 }
 
 /// Systems of the New Project menu: name and description
-const SYSTEMS: [(&str, &str); 21] = [
+const SYSTEMS: [(&str, &str); 22] = [
     ("NES", "Nintendo Entertainment System"),
     ("Game Boy", "Game Boy / Game Boy Color"),
     ("GBA", "Game Boy Advance"),
@@ -59,6 +59,7 @@ const SYSTEMS: [(&str, &str); 21] = [
     ("SMS", "Sega Master System"),
     ("Game Gear", "Sega Game Gear"),
     ("Mega Drive", "Sega Mega Drive / Genesis"),
+    ("Saturn", "Sega Saturn"),
     ("C64", "Commodore 64"),
     ("ColecoVision", "ColecoVision"),
     ("SG-1000", "Sega SG-1000"),

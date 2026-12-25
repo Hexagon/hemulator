@@ -54,6 +54,7 @@ pub mod rp2a03;
 pub mod rp2a07;
 pub mod sampler;
 pub mod scc;
+pub mod scsp;
 pub mod sn76489;
 pub mod spc700;
 pub mod speaker;

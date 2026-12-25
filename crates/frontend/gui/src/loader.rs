@@ -8,7 +8,8 @@
 
 use crate::hemu_project::absolute;
 use crate::rom_detect::{
-    detect_rom_type_with_extension, is_ps1_bios_file, pc_disk_mount_target, SystemType,
+    detect_rom_type_with_extension, is_ps1_bios_file, is_saturn_disc, pc_disk_mount_target,
+    SystemType,
 };
 use crate::save_state::GameSaves;
 use crate::settings::Settings;
@@ -71,6 +72,10 @@ pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
         Some(system) => system,
         None => {
             let extension = path.extension().and_then(|e| e.to_str());
+            if extension.is_some_and(|e| e.eq_ignore_ascii_case("cue")) && is_saturn_cue(&path) {
+                return load_game(SystemType::Saturn, &data, &path, request, settings)
+                    .map_err(|e| failed(&e));
+            }
             let current = request.current.as_ref().map(|(sys, _)| sys.system_type());
             detect_rom_type_with_extension(&data, extension, current).map_err(|e| failed(&e))?
         }
@@ -81,6 +86,12 @@ pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
         _ => load_game(system, &data, &path, request, settings),
     }
     .map_err(|e| failed(&e))
+}
+
+/// Whether a CUE sheet describes a Saturn disc: the first sector tells
+fn is_saturn_cue(path: &Path) -> bool {
+    let disc = emu_core::optical::Disc::open(path);
+    disc.is_ok_and(|disc| disc.read_data(0).is_ok_and(|data| is_saturn_disc(&data)))
 }
 
 fn load_game(
@@ -294,6 +305,17 @@ fn bios_files(system: SystemType) -> Option<BiosFiles> {
             ],
             0x8_0000..=0x8_0000,
         ),
+        SystemType::Saturn => (
+            &[
+                "saturn_bios.bin",
+                "saturn.bin",
+                "sega_101.bin",
+                "mpr-17933.bin",
+                "bios.bin",
+                "bios.rom",
+            ],
+            0x8_0000..=0x8_0000,
+        ),
         _ => return None,
     };
     Some(BiosFiles { names, sizes })
@@ -475,6 +497,10 @@ mod tests {
                 data[0x1C..0x20].copy_from_slice(&0x800u32.to_le_bytes());
                 "a.exe"
             }
+            SystemType::Saturn => {
+                data = include_bytes!("../../../../test_roms/saturn/test.iso").to_vec();
+                "a.iso"
+            }
             SystemType::ColecoVision => "a.col",
             SystemType::C64 => {
                 data = vec![1, 8, 0, 0];
@@ -626,5 +652,20 @@ mod tests {
         let unknown = open(request(&zip)).err().unwrap();
         assert!(unknown.contains("Unsupported"), "{unknown}");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cue_sheet_of_a_saturn_disc_starts_the_saturn() {
+        let dir = test_dir("loader-saturn-cue");
+        let iso = include_bytes!("../../../../test_roms/saturn/test.iso");
+        fs::write(dir.join("a.bin"), iso).unwrap();
+        let cue = dir.join("a.cue");
+        fs::write(
+            &cue,
+            "FILE \"a.bin\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n",
+        )
+        .unwrap();
+        let loaded = load(request(&cue), &Settings::default()).unwrap();
+        assert_eq!(loaded.sys.system_type(), SystemType::Saturn);
     }
 }

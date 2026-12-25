@@ -230,6 +230,19 @@ Both ports have a pad with six buttons. Older games only see the first three.
 
 A few old games do not work with six buttons; hold **Mode** while they start, as on the real pad.
 
+### Saturn Controller Input
+
+| Saturn | Keyboard (player 1) | Gamepad |
+|--------|---------------------|---------|
+| D-pad | Arrow keys | D-pad |
+| A / B / C | Z / X / C | X (left) / A (bottom) / B (right) |
+| X / Y / Z | A / S / D | LB / Y (top) / RB |
+| L / R | Q / W | LT / RT |
+| Start | Enter | Start/Menu |
+| Analog stick | - | Left stick |
+
+Port 1 has a control pad with digital buttons. The first time you move the left stick, it becomes a 3D Control Pad with analog stick and triggers, until you open the game again. Leave the stick alone in games that do not support it. Port 2 is connected when a gamepad is assigned to player 2.
+
 ### Atari 2600 Controller Input
 
 | Atari 2600 | Keyboard (Player 1) | Gamepad |

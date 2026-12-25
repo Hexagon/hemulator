@@ -163,6 +163,25 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **TMSS**: Consoles from 1990 on lock the VDP until the program writes "SEGA"; this one is the first model. — `crates/systems/megadrive/src/bus.rs`
 - [ ] **Mega-CD and 32X**
 
+## Saturn
+
+### High
+- [ ] **Check with games**: only our own test disc and unit tests have been run, and never with an original BIOS. Compare commercial games and homebrew with another emulator or a console. — `crates/systems/saturn/`
+- [ ] **SH-2 cache and bus timing**: the cache is only an estimate of wait states; its contents are not kept, so programs that depend on stale lines differ, and the CPUs do not wait for each other or for SCU DMA. — `crates/core/src/cpu_sh2.rs`, `crates/systems/saturn/src/bus.rs`
+
+### Medium
+- [ ] **Speed**: a frame takes about 11 ms on a slow cloud computer with both CPUs busy. Skip idle loops, cache decoded instructions, and draw the VDP2 lines in another thread. — `crates/core/src/cpu_sh2.rs`, `crates/systems/saturn/src/vdp2.rs`
+- [ ] **CD block: Execute FAD Search** (0x55) reports that nothing was found. — `crates/systems/saturn/src/cdblock.rs`
+- [ ] **CD block: scanning** (fast forward and rewind) does not move the position. — `crates/systems/saturn/src/cdblock.rs`
+- [ ] **Replacement BIOS: interrupt priorities**: the table given to service 0x280 is ignored. — `crates/systems/saturn/src/bios.rs`
+- [ ] **Cartridges**: a 4 MB RAM cartridge is always inserted. Add the 1 MB one, backup memory and ROM cartridges, and a choice. — `crates/systems/saturn/src/bus.rs`
+- [ ] **Controllers**: mouse, racing wheel, Mission Stick, light gun, keyboard and multitap. — `crates/systems/saturn/src/smpc.rs`
+
+### Low
+- [ ] **SCSP slot timing and MIDI output**: all slots are computed at once for a sample, and MIDI output only accepts bytes. — `crates/core/src/apu/scsp.rs`
+- [ ] **MPEG card** and R-W subcode. — `crates/systems/saturn/src/cdblock.rs`
+- [ ] **Inspector tabs** for the VDP1 command list, the VDP2 screens and the SCSP slots. — `crates/frontend/gui/src/egui_ui/inspector_tabs.rs`
+
 ## Commodore 64
 
 ### Medium

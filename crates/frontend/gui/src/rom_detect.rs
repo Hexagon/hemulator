@@ -28,6 +28,7 @@ pub enum SystemType {
     MSX,
     MSX2,
     PS1,
+    Saturn,
     GameAndWatch,
     Atari5200,
     Atari7800,
@@ -37,7 +38,7 @@ pub enum SystemType {
 }
 
 impl SystemType {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::NES,
         Self::GameBoy,
         Self::GBA,
@@ -56,6 +57,7 @@ impl SystemType {
         Self::MSX2,
         Self::MegaDrive,
         Self::PS1,
+        Self::Saturn,
         Self::ColecoVision,
         Self::C64,
         Self::Chip8,
@@ -82,6 +84,7 @@ impl SystemType {
             Self::MSX2 => "MSX2",
             Self::MegaDrive => "Mega Drive",
             Self::PS1 => "PS1",
+            Self::Saturn => "Saturn",
             Self::ColecoVision => "ColecoVision",
             Self::C64 => "C64",
             Self::Chip8 => "CHIP-8",
@@ -110,6 +113,7 @@ impl SystemType {
             Self::MSX2 => "msx2",
             Self::MegaDrive => "megadrive",
             Self::PS1 => "ps1",
+            Self::Saturn => "saturn",
             Self::ColecoVision => "colecovision",
             Self::C64 => "c64",
             Self::Chip8 => "chip8",
@@ -134,6 +138,7 @@ impl SystemType {
             "atari78" => Self::Atari7800,
             "gg" => Self::GameGear,
             "genesis" | "md" | "gen" => Self::MegaDrive,
+            "segasaturn" => Self::Saturn,
             "commodore64" => Self::C64,
             "gamewatch" | "gw" => Self::GameAndWatch,
             "ds" | "nintendods" => Self::NDS,
@@ -204,6 +209,9 @@ pub fn detect_rom_type_with_extension(
     extension: Option<&str>,
     preferred_system: Option<SystemType>,
 ) -> Result<SystemType, UnsupportedRomError> {
+    if is_saturn_disc(data) {
+        return Ok(SystemType::Saturn);
+    }
     // Atari CART container: the type tells the machine
     if let Some(is_5200) = cart_header_is_5200(data) {
         return if is_5200 {
@@ -449,6 +457,9 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
         return Ok(SystemType::MegaDrive);
     }
 
+    if is_saturn_disc(data) {
+        return Ok(SystemType::Saturn);
+    }
     if emu_atari7800::cartridge::has_header(data) {
         return Ok(SystemType::Atari7800);
     }
@@ -570,14 +581,23 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
     // Check if it might be a raw binary
     if data.len().is_multiple_of(1024) {
         return Err(UnsupportedRomError {
-            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
+            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Saturn (.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
         });
     }
 
     Err(UnsupportedRomError {
-        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
+        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Saturn (.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
             .to_string(),
     })
+}
+
+/// Whether an image starts with the header of a Saturn disc. It is at the start
+/// of the first sector, or behind the 16 bytes of its sync pattern and header.
+pub fn is_saturn_disc(data: &[u8]) -> bool {
+    const HARDWARE: &[u8] = b"SEGA SEGASATURN ";
+    [0, 0x10]
+        .iter()
+        .any(|&start| data.get(start..).is_some_and(|d| d.starts_with(HARDWARE)))
 }
 
 /// Check if data is a PS1 BIOS ROM.
@@ -1234,6 +1254,28 @@ mod edge_case_tests {
         assert_eq!(
             detect_rom_type_with_extension(atari_2600, Some("bin"), None).unwrap(),
             SystemType::Atari2600
+        );
+    }
+
+    #[test]
+    fn saturn_discs_are_found_by_their_header() {
+        let iso = include_bytes!("../../../../test_roms/saturn/test.iso");
+        assert_eq!(detect_rom_type(iso).unwrap(), SystemType::Saturn);
+        // Raw sectors have a sync pattern and a header first
+        let mut raw = vec![0u8; 2352 * 16];
+        raw[1..11].fill(0xFF);
+        raw[0x10..0x810].copy_from_slice(&iso[..0x800]);
+        for (data, extension) in [(&iso[..], "iso"), (&raw, "bin"), (&raw, "img")] {
+            for preferred in [None, Some(SystemType::PS1), Some(SystemType::PC)] {
+                assert_eq!(
+                    detect_rom_type_with_extension(data, Some(extension), preferred).unwrap(),
+                    SystemType::Saturn
+                );
+            }
+        }
+        assert_eq!(
+            SystemType::from_name("Sega Saturn"),
+            Some(SystemType::Saturn)
         );
     }
 }

@@ -27,6 +27,7 @@
 - **[MSX](crates/systems/msx/README.md)**: MSX and MSX2
 - **[Game & Watch](crates/systems/gameandwatch/README.md)**: Game & Watch and similar LCD handhelds (Sharp SM5xx)
 - **[Mega Drive](crates/systems/megadrive/README.md)**: Sega Mega Drive / Genesis
+- **[Saturn](crates/systems/saturn/README.md)**: Sega Saturn
 - **[SNES](crates/systems/snes/README.md)**: Super Nintendo Entertainment System
 - **[N64](crates/systems/n64/README.md)**: Nintendo 64
 - **[PS1](crates/systems/ps1/README.md)**: Sony PlayStation 1
@@ -287,13 +288,14 @@ For system-specific implementation details, see each system's README:
 - **[MSX](crates/systems/msx/README.md)** - Z80 CPU, TMS9918A or V9938 VDP, AY-3-8910, SCC, YM2413, WD2793 disk interface, cartridge mappers
 - **[Game & Watch](crates/systems/gameandwatch/README.md)** - SM5xx CPUs, LCD, MAME ROM sets and .gw files
 - **[Mega Drive](crates/systems/megadrive/README.md)** - M68000 CPU, VDP, YM2612, SN76489
+- **[Saturn](crates/systems/saturn/README.md)** - Two SH-2 CPUs, SCU, VDP1, VDP2, SCSP, CD block
 - **[SNES](crates/systems/snes/README.md)** - PPU modes, memory map
 - **[N64](crates/systems/n64/README.md)** - RDP renderer, RSP
 - **[PS1](crates/systems/ps1/README.md)** - MIPS R3000A CPU, GPU, SPU
 - **[PC](crates/systems/pc/README.md)** - Video adapters, BIOS
 
 **Core Components** (`crates/core/`):
-- CPUs: 6502, 65C816, LR35902, Z80, 8080, MIPS R4300i, 8086/80186/80286/80386
+- CPUs: 6502, 65C816, LR35902, Z80, 8080, 68000, SH-2, MIPS R4300i, 8086/80186/80286/80386
 - Audio: APU channels, envelopes, mixers
 - Graphics: ZBuffer, ColorOps, palette/tile utilities
 - Traits: System, Cpu, Renderer, AudioChip

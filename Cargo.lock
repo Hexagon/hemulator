@@ -955,6 +955,7 @@ dependencies = [
  "emu_nes",
  "emu_pc",
  "emu_ps1",
+ "emu_saturn",
  "emu_sg1000",
  "emu_sms",
  "emu_snes",
@@ -1042,6 +1043,16 @@ dependencies = [
 
 [[package]]
 name = "emu_ps1"
+version = "0.1.0"
+dependencies = [
+ "emu_core",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "emu_saturn"
 version = "0.1.0"
 dependencies = [
  "emu_core",
