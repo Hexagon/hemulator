@@ -149,6 +149,7 @@ SST386_DIR=80386/v1_ex_real_mode cargo test --release -p emu_core sst386 -- --ig
 
 I8080_SST_DIR=8080/v1/full/core cargo test --release -p emu_core --test i8080_single_step -- --ignored --nocapture
 MOS6502_SST_DIR=65x02/6502/v1 NES6502_SST_DIR=65x02/nes6502/v1 cargo test --release -p emu_core --test mos6502_single_step -- --ignored --nocapture
+I8088_SST_DIR=8088/v2 cargo test --release -p emu_core --test i8088_single_step -- --ignored --nocapture
 SM83_SST_DIR=sm83/v1 cargo test --release -p emu_core --test lr35902_single_step -- --ignored --nocapture
 W65C816_SST_DIR=65816/v1 cargo test --release -p emu_core --test w65c816_single_step -- --ignored
 Z80_SST_DIR=z80/v1 cargo test --release -p emu_core --test z80_single_step -- --ignored
@@ -156,7 +157,7 @@ ARM7_SST_DIR=ARM7TDMI/v1 cargo test --release -p emu_core --test arm7tdmi_single
 cargo run --release -p emu_core --example m68000_tests -- m68000/v1
 ```
 
-The [reference page](../references/index.md) of each CPU says how much of its suite agrees. There is no test in the repository yet that runs the suite for the 8088 ([issue #943](https://github.com/Hexagon/hemulator/issues/943)).
+The [reference page](../references/index.md) of each CPU says how much of its suite agrees.
 
 ## Documentation
 
