@@ -38,6 +38,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # ombryt dates the pages from git
 
       - name: Setup Pages
         if: github.event_name != 'pull_request'
@@ -46,7 +48,7 @@ jobs:
       - name: Install ombryt
         uses: Hexagon/ombryt@v0
         with:
-          version: "0.4.1"
+          version: "0.5.0"
 
       - name: Build site
         run: ombryt -C docs build --strict
