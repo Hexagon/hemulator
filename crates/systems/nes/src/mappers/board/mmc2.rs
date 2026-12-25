@@ -47,8 +47,17 @@ impl Mmc2 {
         }
     }
 
-    /// The PPU reads a byte of the pattern memory
-    pub fn chr_read(&mut self, number: u16, address: u16) {
+    /// The byte that the PPU reads from the pattern memory. A tile chooses the
+    /// bank of the tiles after it, so its own patterns still come from the old one.
+    pub fn chr_read(&mut self, number: u16, address: u16, banks: &Banks) -> u8 {
+        let half = (address >> 12 & 1) as usize;
+        let bank = self.chr[half][self.after_fe[half] as usize];
+        let value = banks.chr_byte(bank as usize * 0x1000 + address as usize % 0x1000);
+        self.look_at(number, address);
+        value
+    }
+
+    fn look_at(&mut self, number: u16, address: u16) {
         let half = (address >> 12 & 1) as usize;
         let after_fe = match address & 0xFF8 {
             0xFD8 => false,

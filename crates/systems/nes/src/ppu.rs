@@ -188,6 +188,10 @@ pub struct Sprite0Status {
     pub pending_pos: Option<(u16, u16)>,
 }
 
+/// Sees each address that the PPU reads from the pattern memory. Gives the byte
+/// if the cartridge answers itself instead of leaving it to the banks in [`Ppu::chr`].
+type ChrRead = dyn FnMut(u16) -> Option<u8>;
+
 /// NES PPU (Picture Processing Unit).
 ///
 /// Implements the 2C02 PPU with frame-based rendering.
@@ -213,7 +217,7 @@ pub struct Sprite0Status {
 /// # Callbacks
 ///
 /// - `a12_callback`: Notifies mappers of A12 line changes (for IRQ timing)
-/// - `chr_read_callback`: Notifies mappers of CHR reads (for latch switching)
+/// - `chr_read_callback`: Notifies mappers of CHR reads, which they can answer (MMC2/MMC4)
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Ppu {
     /// Part of save states only when it is RAM (see [`crate::save_state`]).
@@ -261,7 +265,7 @@ pub struct Ppu {
     a12_callback: RefCell<Option<Box<dyn FnMut(bool)>>>,
     #[allow(clippy::type_complexity)]
     #[serde(skip)]
-    chr_read_callback: RefCell<Option<Box<dyn FnMut(u16)>>>,
+    chr_read_callback: RefCell<Option<Box<ChrRead>>>,
     suppress_a12: Cell<bool>,
     /// What the cartridge adds to how the background is made
     #[serde(skip)]
@@ -693,7 +697,7 @@ impl Ppu {
         *self.a12_callback.borrow_mut() = cb;
     }
 
-    pub fn set_chr_read_callback(&self, cb: Option<Box<dyn FnMut(u16)>>) {
+    pub fn set_chr_read_callback(&self, cb: Option<Box<ChrRead>>) {
         *self.chr_read_callback.borrow_mut() = cb;
     }
 
@@ -721,7 +725,9 @@ impl Ppu {
         // Notify mapper about CHR reads (for MMC2/MMC4 latch switching).
         // This runs even when suppress_a12 is true, during frame rendering.
         if let Some(cb) = &mut *self.chr_read_callback.borrow_mut() {
-            cb(addr as u16);
+            if let Some(value) = cb(addr as u16) {
+                return value;
+            }
         }
         let from_background =
             matches!(&self.expansion, Some(expansion) if expansion.data_from_background);
@@ -1441,23 +1447,16 @@ impl Ppu {
                 // Calculate CHR addresses for this tile
                 let tile_chr_addr = bg_pattern_base + (tile_index as usize) * 16;
 
-                // Invoke CHR read callback BEFORE fetching for MMC2/MMC4 latch switching compatibility.
-                // This is CRITICAL: the callback must be invoked BEFORE the actual CHR fetch so that
-                // mappers can update their CHR bank selection based on the read address.
-                // MMC2/MMC4 latches trigger on specific addresses (e.g., $0FD8, $0FE8) and must switch
-                // banks BEFORE the tile data is fetched, not after.
-                // CRITICAL: Must invoke for BOTH low and high bitplane reads.
-                // MMC2 latch triggers are on the high bitplane addresses (e.g., $0FD8, $0FE8).
-                if let Some(cb) = &mut *self.chr_read_callback.borrow_mut() {
-                    cb((tile_chr_addr + fine_y_in_tile) as u16); // Low bitplane
-                    cb((tile_chr_addr + fine_y_in_tile + 8) as u16); // High bitplane
-                }
-
-                // Fetch CHR pattern data once for the tile (optimized - no callbacks during fetch).
-                // This happens AFTER the callback so that any CHR bank switching takes effect.
+                // Fetch CHR pattern data once for the tile. The mapper sees both reads, and
+                // MMC2/MMC4 answer them: the tiles $FD and $FE change the bank of the tiles
+                // after them on the same line.
                 let plane = |address: usize| patterns.get(address).copied().unwrap_or(0);
                 let mut lo = plane(tile_chr_addr + fine_y_in_tile);
                 let mut hi = plane(tile_chr_addr + fine_y_in_tile + 8);
+                if let Some(cb) = &mut *self.chr_read_callback.borrow_mut() {
+                    lo = cb((tile_chr_addr + fine_y_in_tile) as u16).unwrap_or(lo);
+                    hi = cb((tile_chr_addr + fine_y_in_tile + 8) as u16).unwrap_or(hi);
+                }
                 if let Some(expansion) = &self.expansion {
                     let place = (column, y as usize);
                     let tile = (tile_addr as usize, tile_index, fine_y_in_tile);
@@ -1666,19 +1665,13 @@ impl Ppu {
 
                 let addr = pattern_base + (tile_index as usize) * 16;
 
-                // Invoke CHR read callback BEFORE fetching for MMC2/MMC4 latch switching compatibility.
-                // This is CRITICAL: the callback must be invoked BEFORE the actual CHR fetch so that
-                // mappers can update their CHR bank selection based on the read address.
-                // CRITICAL: Must invoke for BOTH low and high bitplane reads.
-                // MMC2 latch triggers are on the high bitplane addresses (e.g., $0FD8, $0FE8).
+                // As for the background: MMC2/MMC4 answer the reads themselves
+                let mut lo = self.chr_fetch_fast(addr + fine_y);
+                let mut hi = self.chr_fetch_fast(addr + fine_y + 8);
                 if let Some(cb) = &mut *self.chr_read_callback.borrow_mut() {
-                    cb((addr + fine_y) as u16); // Low bitplane
-                    cb((addr + fine_y + 8) as u16); // High bitplane
+                    lo = cb((addr + fine_y) as u16).unwrap_or(lo);
+                    hi = cb((addr + fine_y + 8) as u16).unwrap_or(hi);
                 }
-
-                // Fetch CHR pattern data AFTER callback so any CHR bank switching takes effect
-                let lo = self.chr_fetch_fast(addr + fine_y);
-                let hi = self.chr_fetch_fast(addr + fine_y + 8);
 
                 for col in 0..8 {
                     let sx_bit = if flip_h { col } else { 7 - col };
@@ -4763,6 +4756,7 @@ mod tests {
 
         ppu.set_chr_read_callback(Some(Box::new(move |addr| {
             chr_reads_clone.borrow_mut().push(addr);
+            None
         })));
 
         // Enable rendering

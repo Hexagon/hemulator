@@ -155,9 +155,9 @@ impl NesBus {
         // Wire PPU CHR reads to the mapper for latch switching (MMC2/MMC4).
         let weak_chr: Weak<RefCell<Mapper>> = Rc::downgrade(&rc);
         self.ppu.set_chr_read_callback(Some(Box::new(move |addr| {
-            if let Some(m) = weak_chr.upgrade() {
-                m.borrow_mut().notify_chr_read(addr);
-            }
+            let mapper = weak_chr.upgrade()?;
+            let value = mapper.borrow_mut().notify_chr_read(addr);
+            value
         })));
 
         self.mapper = Some(rc);
