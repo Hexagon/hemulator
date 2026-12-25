@@ -2,6 +2,29 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.41](https://github.com/Hexagon/hemulator/releases/tag/v0.0.41) - 2026-12-25
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.41 -->
+
+### What's Changed
+#### New features
+* MSX: disk drives and Disk BASIC by @Hexagon in https://github.com/Hexagon/hemulator/pull/955
+* MSX: MSX-MUSIC (FM-PAC) and mouse by @Hexagon in https://github.com/Hexagon/hemulator/pull/958
+#### Bug fixes
+* NES: samples through the DMC and $4011 sound right, and notes have the right pitch by @Hexagon in https://github.com/Hexagon/hemulator/pull/960
+#### Documentation
+* Windows installer is the default download by @Hexagon in https://github.com/Hexagon/hemulator/pull/949
+* Docs: reference pages in sync with the code, and pages for more chips by @Hexagon in https://github.com/Hexagon/hemulator/pull/947
+* Docs: a page for the YM2413 sound chip by @Hexagon in https://github.com/Hexagon/hemulator/pull/961
+#### Other changes
+* C64: 24 more kinds of cartridges, and saves on the GMod2 by @Hexagon in https://github.com/Hexagon/hemulator/pull/956
+* Docs: a page for each system, with a short overview by @Hexagon in https://github.com/Hexagon/hemulator/pull/951
+* PC: let interrupts in after STI in the fast core by @Hexagon in https://github.com/Hexagon/hemulator/pull/957
+* C64: breakpoints stop inside a frame, and the GUI pauses there by @Hexagon in https://github.com/Hexagon/hemulator/pull/959
+* x86: undo far transfers that fault halfway by @Hexagon in https://github.com/Hexagon/hemulator/pull/962
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.40...v0.0.41
+
 ## [v0.0.40](https://github.com/Hexagon/hemulator/releases/tag/v0.0.40) - 2026-12-24
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.40 -->
