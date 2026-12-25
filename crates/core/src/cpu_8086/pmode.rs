@@ -1682,7 +1682,9 @@ impl<M: Memory8086> Cpu8086<M> {
         if !self.descriptor_visible(sel, &d) {
             return None;
         }
-        Some(d.raw_hi & 0x00F0_FF00)
+        // Intel calls bits 16-19 undefined. The chips leave bits 16-19 of the limit
+        // there, and Windows 95 writes them back to the descriptor.
+        Some(d.raw_hi & 0x00FF_FF00)
     }
 
     /// LSL: returns the segment limit if valid
