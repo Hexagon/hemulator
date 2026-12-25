@@ -26,9 +26,18 @@ pub struct Sampler {
     // audio path of the real machines.
     dc: f32,
     samples: VecDeque<i16>,
+    /// The last sample that was taken
+    #[serde(default)]
+    last: i16,
 }
 
 impl Sampler {
+    /// Begin as if the output had been at this level for a long time, for a
+    /// chip that is not at 0 when it is silent: no thump when it starts
+    pub fn settle(&mut self, level: f32) {
+        self.dc = level;
+    }
+
     /// Whole clocks left of the current sample. When it is 0, the next sample
     /// has to be started.
     pub fn clocks_left(&self) -> u32 {
@@ -74,6 +83,22 @@ impl Sampler {
         self.samples.push_back(sample as i16);
     }
 
+    /// Take `count` samples as they are, for a chip that makes its samples while
+    /// the machine runs. What is over stays for the next call, and the last
+    /// sample is repeated when there are too few.
+    pub fn take_buffered(&mut self, count: usize) -> Vec<i16> {
+        // More than one eighth extra is not jitter: the caller skipped audio
+        let excess = self.samples.len().saturating_sub(count + count / 8);
+        self.samples.drain(..excess);
+        let available = self.samples.len().min(count);
+        let mut out: Vec<i16> = self.samples.drain(..available).collect();
+        if let Some(&last) = out.last() {
+            self.last = last;
+        }
+        out.resize(count, self.last);
+        out
+    }
+
     /// Take all samples, resampled to `count`. There must be as many at least.
     pub fn take(&mut self, count: usize) -> Vec<i16> {
         // More than one eighth extra is not jitter: the caller skipped audio
@@ -95,5 +120,39 @@ impl Sampler {
             .collect();
         self.samples.clear();
         resampled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sampler(levels: &[f32]) -> Sampler {
+        let mut sampler = Sampler::default();
+        for &level in levels {
+            sampler.finish_sample(1.0);
+            sampler.add(level, 1);
+        }
+        sampler.finish_sample(1.0);
+        sampler
+    }
+
+    #[test]
+    fn buffered_samples_stay_until_they_are_asked_for() {
+        let levels: Vec<f32> = (1..=9).map(|i| i as f32 / 20.0).collect();
+        let mut sampler = sampler(&levels);
+        let all: Vec<i16> = sampler.samples.iter().copied().collect();
+        assert_eq!(sampler.take_buffered(8), all[..8]);
+        // Too few: the last one is repeated, also when there are none
+        assert_eq!(sampler.take_buffered(3), [all[8]; 3]);
+        assert_eq!(sampler.take_buffered(2), [all[8]; 2]);
+    }
+
+    #[test]
+    fn audio_that_was_skipped_is_dropped() {
+        let mut sampler = sampler(&[0.5; 100]);
+        let newest: Vec<i16> = sampler.samples.iter().skip(91).copied().collect();
+        assert_eq!(sampler.take_buffered(8), newest[..8]);
+        assert_eq!(sampler.len(), 1);
     }
 }

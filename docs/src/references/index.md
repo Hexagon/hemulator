@@ -34,7 +34,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 |------|---------|---------------------|
 | [AY-3-8910 and YM2149](ay-3-8910.md) | MSX | Complete |
 | [Konami SCC and SCC+](konami-scc.md) | MSX cartridges | Complete |
-| [NES APU (2A03)](nes-apu.md) | NES | All channels. Changes within a frame are not heard right |
+| [NES APU (2A03)](nes-apu.md) | NES | All channels, clocked with the CPU. The filters of the audio output are missing |
 | [POKEY](pokey.md) | Atari 5200 and 7800 | Complete, except serial input |
 | [S-DSP](s-dsp.md) | SNES | Complete, exact to the bit |
 | [SID](sid.md) | C64 | Complete, except external input. The filter is a model |

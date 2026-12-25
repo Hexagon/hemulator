@@ -79,7 +79,7 @@ pub use pokey::Pokey;
 pub use pulse::PulseChannel;
 pub use rp2a03::Rp2a03Apu;
 pub use rp2a07::Rp2a07Apu;
-pub use sampler::Sampler;
+pub use sampler::{Sampler, SAMPLE_HZ};
 pub use scc::{Scc, SccMode};
 pub use sn76489::{Sn76489Adapter, Sn76489Psg, Sn76489Variant};
 pub use spc700::Spc700;

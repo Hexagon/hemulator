@@ -153,3 +153,66 @@ fn game_capture() {
     let st = sys.get_runtime_stats();
     println!("end pc={:04X} nmis={} irqs={}", st.pc, st.nmis, st.irqs);
 }
+
+/// Record the sound of a ROM as a WAV file (44.1 kHz, mono), asking for samples
+/// the way the frontend does.
+/// NES_GAME=path NES_FRAMES=n NES_INPUT="start-end:mask;..." NES_WAV=file
+#[test]
+#[ignore]
+fn audio_capture() {
+    let Ok(path) = std::env::var("NES_GAME") else {
+        return;
+    };
+    let frames: u32 = std::env::var("NES_FRAMES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(600);
+    let inputs: Vec<(u32, u32, u8)> = std::env::var("NES_INPUT")
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|e| {
+            let (range, mask) = e.split_once(':')?;
+            let (a, b) = range.split_once('-')?;
+            Some((
+                a.parse().ok()?,
+                b.parse().ok()?,
+                u8::from_str_radix(mask.trim_start_matches("0x"), 16).ok()?,
+            ))
+        })
+        .collect();
+    let out = std::env::var("NES_WAV").unwrap_or("/tmp/nes.wav".into());
+    let mut sys = NesSystem::default();
+    sys.load_rom(&std::fs::read(&path).unwrap()).unwrap();
+    let mut samples: Vec<i16> = Vec::new();
+    let mut remainder = 0.0;
+    for f in 0..frames {
+        let mask = inputs
+            .iter()
+            .filter(|(a, b, _)| f >= *a && f < *b)
+            .fold(0u8, |m, (_, _, k)| m | k);
+        sys.set_controller(0, mask);
+        sys.step_frame().unwrap();
+        let wanted: f64 = 44_100.0 / sys.frame_rate_hz() + remainder;
+        remainder = wanted.fract();
+        samples.extend(sys.get_audio_samples(wanted as usize));
+    }
+    let bytes = samples.len() as u32 * 2;
+    let mut wav = Vec::with_capacity(44 + bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&44_100u32.to_le_bytes());
+    wav.extend_from_slice(&88_200u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&bytes.to_le_bytes());
+    for s in samples {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(&out, wav).unwrap();
+    println!("wrote {out}");
+}

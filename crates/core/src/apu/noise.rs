@@ -38,7 +38,6 @@ const NOISE_PERIOD_TABLE_NTSC: [u16; 16] = [
 ];
 
 /// PAL noise period lookup table
-#[allow(dead_code)]
 const NOISE_PERIOD_TABLE_PAL: [u16; 16] = [
     4, 8, 14, 30, 60, 88, 118, 148, 188, 236, 354, 472, 708, 944, 1890, 3778,
 ];
@@ -94,6 +93,24 @@ impl NoiseChannel {
         }
 
         sample
+    }
+
+    /// Clock the timer for one CPU cycle of the 2A03 (NTSC) or 2A07 (PAL): the
+    /// shift register steps once per period of the table.
+    pub fn clock_2a03(&mut self, pal: bool) {
+        if self.timer > 1 {
+            self.timer -= 1;
+            return;
+        }
+        let table = if pal {
+            &NOISE_PERIOD_TABLE_PAL
+        } else {
+            &NOISE_PERIOD_TABLE_NTSC
+        };
+        self.timer = table[self.period_index as usize & 0x0F];
+        let tap = if self.mode { 6 } else { 1 };
+        let feedback = (self.shift_register ^ (self.shift_register >> tap)) & 1;
+        self.shift_register = (self.shift_register >> 1) | (feedback << 14);
     }
 
     /// Set the period index (0-15)
@@ -187,5 +204,23 @@ mod tests {
 
         let sample = noise.clock();
         assert_eq!(sample, 0); // Should be muted
+    }
+
+    #[test]
+    fn the_2a03_steps_once_per_period() {
+        for (pal, period) in [(false, 64), (true, 60)] {
+            let mut noise = NoiseChannel::new();
+            noise.set_period(4);
+            let mut steps = 0;
+            let mut register = noise.shift_register;
+            for _ in 0..period * 10 {
+                noise.clock_2a03(pal);
+                if noise.shift_register != register {
+                    register = noise.shift_register;
+                    steps += 1;
+                }
+            }
+            assert_eq!(steps, 10);
+        }
     }
 }

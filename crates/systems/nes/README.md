@@ -141,22 +141,30 @@ The 2C02 PPU implements:
 
 Uses reusable components from `emu_core::apu`:
 
-- **Pulse 1** (`PulseChannel` + `SweepUnit`): Square wave with sweep
-- **Pulse 2** (`PulseChannel`): Square wave
-- **Triangle** (`TriangleChannel`): 32-step triangle wave
-- **Noise** (`NoiseChannel`): LFSR-based noise
+- **Pulse 1 and 2** (`PulseChannel`, with the sweep unit of the NES in `src/apu.rs`): the sequence steps every 2 × (t + 1) CPU cycles. A channel is silent when its period is below 8 or the target of its sweep is above $7FF, also when the sweep is off
+- **Triangle** (`TriangleChannel`): 32-step triangle wave, which stays at its level when it stops
+- **Noise** (`NoiseChannel`): LFSR-based noise, with the periods of the NTSC or the PAL chip
 - **DMC**: Delta modulation channel with full memory read support
   - Sample playback from CPU memory via DMA
   - Automatic memory reads at configurable sample rates
   - IRQ generation on sample completion
   - Loop support for continuous playback
+  - The timer also runs during the CPU cycles that a read steals, and during the start of an interrupt
 
 **Frame Sequencer**: 240Hz timing for envelopes, length counters, and sweep
 
-**Audio Output**: 44.1 kHz sample rate with improved non-linear mixing
-- Non-linear APU mixer for authentic NES sound
-- Gentle dynamic compression curve
-- Enhanced mid-range dynamics
+**Audio Output**: 44.1 kHz, made while the machine runs
+- The channels, and the sound of the cartridge, are clocked together with the CPU, one cycle at a time (`run_apu` in `src/lib.rs`, `NesBus::run_apu_to`). A register write changes the sound at the cycle of the write, which is what samples played through `$4011` and the DMC need
+- Each cycle goes through the non-linear mixer of the console ([APU Mixer](https://www.nesdev.org/wiki/APU_Mixer)); the mean of about 40 cycles is one sample
+- The samples wait in a buffer (`emu_core::apu::Sampler`) until the frontend takes them with `get_audio_samples`
+
+**How the sound was verified** (December 2026)
+- Record a ROM as a WAV file: `NES_GAME=rom.nes NES_FRAMES=600 NES_WAV=out.wav cargo test -p emu_nes --release audio_capture -- --ignored`
+- Reference: Mednafen, `mednafen -sound.driver dummy -soundrecord ref.wav rom.nes` under `xvfb-run`, stopped with SIGINT. The two machines differ by about 30 ppm in speed, so compare in windows of half a second, each with its own shift
+- Small programs written for this: a 700 Hz square wave through `$4011`, a looping DPCM sample, and one note at a time on the other channels. Against Mednafen the correlation of the waveforms is 0.99 or better (before: no correlation for the first two)
+- `apu_mixer` of `nes-test-roms`, which cancels each channel with the DMC and should be nearly silent between its beeps: the pulse and DMC tests are 32 dB or more below the beep (before: as loud as the beep). The triangle test is 13 to 18 dB below, about as in Mednafen; the console cancels better in the recordings that come with the tests
+- Not emulated: the filters of the console's audio output (high-pass at 90 and 440 Hz, low-pass at 14 kHz)
+
 
 ### Mapper System
 
@@ -356,8 +364,8 @@ The NES emulator includes cycle-accurate PPU timing with the following rendering
 
 ## Known Limitations of the Sound
 
-- The sound of a frame is made at its end, so samples from the DMC or `$4011` are not heard right ([#952](https://github.com/Hexagon/hemulator/issues/952))
-- Small errors in the periods, the sweep and the triangle ([#953](https://github.com/Hexagon/hemulator/issues/953))
+- A read of the DMC always takes 4 CPU cycles and happens after the instruction, so the repeated reads of `$2007` and `$4016` while the DMC takes the bus are not emulated
+- The filters of the console's audio output are not emulated
 
 The [reference page](https://hemulator.56k.guru/references/nes-apu/) has the details.
 

@@ -21,16 +21,15 @@ The channels are in [`crates/core/src/apu/`](https://github.com/Hexagon/hemulato
 | Frame counter with four and five steps, and its interrupt | ✅ At the right cycle, NTSC and PAL |
 | DMC: playback, loop, interrupt, cycles taken from the CPU | ✅ |
 | Mixer with the curve of the console | ✅ |
-| Changes in the middle of a frame | ❌ The sound of a frame is made at its end, from the registers as they are then. Samples from the DMC or `$4011` are therefore not heard as they should |
-| Period of the pulse channels | ⚠️ One CPU cycle too long: 2 × (t + 1) + 1. It is heard in high notes |
-| Period of the noise | ⚠️ One cycle too long, and with the NTSC table on PAL too |
-| Pulse channel silenced by the target of its sweep | ❌ Only a period below 8 silences it |
-| Triangle that stops | ⚠️ Jumps to 0, while the chip stays at its last level |
+| Changes in the middle of a frame | ✅ The channels are clocked with the CPU, so a write is heard from its cycle. Samples through the DMC or `$4011` sound as they should |
+| Periods of the pulse channels and the noise | ✅ NTSC and PAL |
+| Pulse channel silenced by the target of its sweep | ✅ |
+| Triangle that stops | ✅ Stays at its last level |
+| Length of a DMC read | ⚠️ Always 4 CPU cycles, after the instruction. On the chip it depends on what the CPU does |
 | Repeated reads of `$2007` and `$4016` while the DMC takes the bus | ❌ |
+| Filters of the audio output (high-pass at 90 and 440 Hz, low-pass at 14 kHz) | ❌ |
 
-The first of the gaps is [issue #952](https://github.com/Hexagon/hemulator/issues/952), those of the channels [issue #953](https://github.com/Hexagon/hemulator/issues/953).
-
-**Checked with**: the `nes-test-roms` collection, which covers the registers, counters and interrupts but not the sound itself. 84 of the 92 programs for the whole console that report in text pass. The gaps in the sound were measured with small programs in December 2026.
+**Checked with**: the `nes-test-roms` collection, which covers the registers, counters and interrupts. 84 of the 92 programs for the whole console that report in text pass. The sound itself was compared with Mednafen in December 2026: a square wave through `$4011`, a DPCM sample and single notes on the other channels have the same pitch and waveform, and the `apu_mixer` tests, which cancel a channel with the DMC, are nearly silent for the pulse channels and the DMC. The triangle cancels less well than on the console.
 
 ## Registers
 

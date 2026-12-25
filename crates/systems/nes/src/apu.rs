@@ -29,18 +29,17 @@
 //!
 //! ## Audio Output
 //!
-//! The APU generates 44.1 kHz stereo audio by:
-//!
-//! 1. Clocking the APU at CPU speed (1.789773 MHz NTSC or 1.662607 MHz PAL)
-//! 2. Mixing all 5 channels with the non-linear curve of the console
-//! 3. Downsampling to the target sample rate
-//!
-//! The sound of a frame is made at its end, from the registers as they are then
-//! (issue #952). See `docs/src/references/nes-apu.md`.
+//! The channels are clocked together with the CPU, one cycle at a time, so a
+//! register write changes the sound at the cycle of the write. That is what
+//! makes samples played through `$4011` and the DMC sound right. Each cycle
+//! the levels of the channels go through the non-linear mixer of the console
+//! (<https://www.nesdev.org/wiki/APU_Mixer>), and the mean of about 40 cycles
+//! is one sample at 44.1 kHz. The samples wait in a buffer until the frontend
+//! takes them. See `docs/src/references/nes-apu.md`.
 
 use emu_core::apu::{
-    DcBlockFilter, DmcChannel, Envelope, NoiseChannel, PulseChannel, TimingMode, TriangleChannel,
-    LENGTH_TABLE,
+    DmcChannel, Envelope, NoiseChannel, PulseChannel, Sampler, TimingMode, TriangleChannel,
+    LENGTH_TABLE, SAMPLE_HZ,
 };
 use emu_core::logging::{log, LogCategory, LogLevel};
 use std::cell::Cell;
@@ -85,61 +84,42 @@ impl NesSweep {
         self.reload = true;
     }
 
-    fn trigger(&mut self) {
-        // Triggering doesn't directly affect sweep, but reload flag is cleared
-        // Sweep reloading happens on next clock
-    }
-
     /// Clock the sweep unit (called at half-frame rate, ~120 Hz NTSC)
-    /// Returns Some(new_freq) if frequency should be updated
-    fn clock(&mut self, current_freq: u16) -> Option<u16> {
-        let mut should_update = false;
-
-        // Reload timer if reload flag is set
-        if self.reload {
+    /// Returns Some(new_period) if the period of the channel should change
+    fn clock(&mut self, period: u16) -> Option<u16> {
+        let update =
+            self.timer == 0 && self.enabled && self.shift > 0 && !self.mutes_channel(period);
+        if self.timer == 0 || self.reload {
             self.timer = self.period;
             self.reload = false;
-        } else if self.timer > 0 {
-            self.timer -= 1;
         } else {
-            // Timer expired, reload and potentially update frequency
-            self.timer = self.period;
-            should_update = self.enabled && self.shift > 0;
+            self.timer -= 1;
         }
-
-        if should_update {
-            let new_freq = self.calculate_target_frequency(current_freq);
-            // Only update if target frequency is valid (not muted)
-            if !self.mutes_channel(current_freq) && !self.mutes_channel(new_freq) {
-                return Some(new_freq);
-            }
-        }
-
-        None
+        update.then(|| self.target_period(period))
     }
 
-    fn calculate_target_frequency(&self, current_freq: u16) -> u16 {
-        let delta = current_freq >> self.shift;
+    /// The period that the sweep would change to. It is worked out all the
+    /// time, also when the sweep is off, and can be above $7FF.
+    fn target_period(&self, period: u16) -> u16 {
+        let delta = period >> self.shift;
 
         if self.negate {
             if self.ones_complement {
                 // Pulse 1: one's complement (subtract delta + 1)
-                current_freq.saturating_sub(delta).saturating_sub(1)
+                period.saturating_sub(delta).saturating_sub(1)
             } else {
                 // Pulse 2: two's complement (subtract delta)
-                current_freq.saturating_sub(delta)
+                period.saturating_sub(delta)
             }
         } else {
-            // Increase frequency
-            current_freq.saturating_add(delta)
+            period + delta
         }
     }
 
-    fn mutes_channel(&self, freq: u16) -> bool {
-        // Channel is muted if:
-        // 1. Current period is < 8 (too high frequency)
-        // 2. Target period would be > 0x7FF (too low frequency)
-        freq < 8 || freq > 0x7FF
+    /// The channel is silent when its period is below 8, or when the target
+    /// period is above $7FF, whether the sweep is on or not
+    fn mutes_channel(&self, period: u16) -> bool {
+        period < 8 || self.target_period(period) > 0x7FF
     }
 }
 
@@ -192,7 +172,6 @@ pub struct APU {
     pub noise: NoiseChannel,
     pub dmc: DmcChannel,
     envelope_noise: Envelope,
-    cycle_accum: f64,
     timing: TimingMode,
     /// Frame counter for clocking length counters and envelopes
     /// Counts CPU cycles and triggers quarter/half frame events
@@ -206,10 +185,17 @@ pub struct APU {
     irq_inhibit: bool,
     irq_pending: Cell<bool>,
 
-    /// High-pass filter for DC offset removal.
-    /// Simple 1-pole high-pass filter to remove DC bias from mixer output.
-    /// Uses f64 precision to match the surrounding f64 signal path.
-    hp_filter: DcBlockFilter<f64>,
+    /// The samples made so far, and the one that is being made
+    #[serde(default)]
+    sampler: Sampler,
+    /// CPU cycles of the sample that is being made
+    #[serde(default)]
+    sample_cycles: u32,
+    /// The levels of the channels that `mix_level` was worked out for
+    #[serde(skip)]
+    mix_key: u32,
+    #[serde(skip)]
+    mix_level: f32,
 }
 
 impl APU {
@@ -218,7 +204,7 @@ impl APU {
     }
 
     pub fn new_with_timing(timing: TimingMode) -> Self {
-        Self {
+        let mut apu = Self {
             pulse1: PulseChannel::new(),
             pulse2: PulseChannel::new(),
             sweep1: NesSweep::new(true),  // Pulse 1 uses one's complement
@@ -229,7 +215,6 @@ impl APU {
             noise: NoiseChannel::new(),
             dmc: DmcChannel::new(),
             envelope_noise: Envelope::new(),
-            cycle_accum: 0.0,
             timing,
             frame_counter_cycles: 0,
             frame_counter_mode: false,
@@ -237,8 +222,15 @@ impl APU {
             apu_cycles: 0,
             irq_inhibit: true, // Default is inhibited
             irq_pending: Cell::new(false),
-            hp_filter: DcBlockFilter::new(0.999_f64),
-        }
+            sampler: Sampler::default(),
+            sample_cycles: 0,
+            mix_key: 0,
+            mix_level: 0.0,
+        };
+        // The triangle is at 15 from power-on
+        let silence = apu.level();
+        apu.sampler.settle(silence);
+        apu
     }
 
     pub(crate) fn timing(&self) -> TimingMode {
@@ -290,18 +282,15 @@ impl APU {
                 // Frequency low byte
                 let low = val as u16;
                 let high = (self.pulse1.timer_reload >> 8) & 0x07;
-                self.pulse1.set_timer((high << 8) | low);
+                self.pulse1.timer_reload = (high << 8) | low;
             }
             0x4003 => {
                 // Frequency high byte + length counter index
                 let high = (val & 0x07) as u16;
                 let low = self.pulse1.timer_reload & 0xFF;
-                let freq = (high << 8) | low;
-                self.pulse1.set_timer(freq);
+                self.pulse1.timer_reload = (high << 8) | low;
                 // Trigger: reset phase
                 self.pulse1.reset_phase();
-                // Trigger sweep unit (NES sweep doesn't use the frequency parameter)
-                self.sweep1.trigger();
                 // Restart envelope on note trigger
                 self.envelope1.restart();
                 // Note: enabled flag is only controlled by $4015, not by writes to $4003
@@ -340,16 +329,13 @@ impl APU {
             0x4006 => {
                 let low = val as u16;
                 let high = (self.pulse2.timer_reload >> 8) & 0x07;
-                self.pulse2.set_timer((high << 8) | low);
+                self.pulse2.timer_reload = (high << 8) | low;
             }
             0x4007 => {
                 let freq_high = (val & 0x07) as u16;
                 let freq_low = (self.pulse2.timer_reload & 0xFF) as u16;
-                let freq = (freq_high << 8) | freq_low;
-                self.pulse2.set_timer(freq);
+                self.pulse2.timer_reload = (freq_high << 8) | freq_low;
                 self.pulse2.reset_phase();
-                // Trigger sweep unit (NES sweep doesn't use the frequency parameter)
-                self.sweep2.trigger();
                 // Restart envelope on note trigger
                 self.envelope2.restart();
                 // Note: enabled flag is only controlled by $4015, not by writes to $4007
@@ -583,67 +569,183 @@ impl APU {
         self.irq_pending.get() || self.dmc.irq_pending
     }
 
-    /// Advance the frame sequencer by `cycles` CPU cycles (CPU time domain).
-    ///
-    /// Clocks envelopes / triangle linear counter (quarter frames), length
-    /// counters / sweeps (half frames) and sets the frame IRQ flag at the
-    /// hardware cycle positions (NESdev "APU Frame Counter", Mesen2).
     /// CPU cycles clocked into the APU so far (get/put parity reference).
     pub fn cycle_count(&self) -> u64 {
         self.apu_cycles
     }
 
+    /// Let `cycles` CPU cycles pass, without sound from a cartridge
+    #[cfg(test)]
     pub fn clock_irq(&mut self, cycles: u32) {
         for _ in 0..cycles {
-            self.apu_cycles = self.apu_cycles.wrapping_add(1);
-            if let Some(d) = self.fc_reset_delay {
-                if d <= 1 {
-                    self.fc_reset_delay = None;
-                    self.frame_counter_cycles = 0;
-                    if self.frame_counter_mode {
-                        self.clock_quarter_frame();
-                        self.clock_half_frame();
-                    }
-                    continue;
-                } else {
-                    self.fc_reset_delay = Some(d - 1);
+            self.clock(&mut |_| 0.0);
+        }
+    }
+
+    /// Let one CPU cycle pass: the frame sequencer, the timers of the channels
+    /// and the sample that is being made. The DMC has its own clock,
+    /// [`Self::clock_dmc`], since it reads memory.
+    ///
+    /// `cartridge` gives the mean level of the sound that the cartridge adds
+    /// during a number of CPU cycles, on the scale of the mixer.
+    pub fn clock(&mut self, cartridge: &mut impl FnMut(u32) -> f64) {
+        self.clock_frame_sequencer();
+
+        let level = self.level();
+        self.sampler.add(level, 1);
+        self.sample_cycles += 1;
+        self.pulse1.clock_2a03();
+        self.pulse2.clock_2a03();
+        self.triangle.clock();
+        self.noise
+            .clock_2a03(matches!(self.timing, TimingMode::Pal));
+
+        if self.sampler.clocks_left() == 0 {
+            let cycles = std::mem::take(&mut self.sample_cycles);
+            let added = cartridge(cycles) * cycles as f64;
+            self.sampler.add_sum(added as f32, 0);
+            self.sampler
+                .finish_sample(self.timing.cpu_clock_hz() / SAMPLE_HZ);
+        }
+    }
+
+    /// Advance the frame sequencer by one CPU cycle.
+    ///
+    /// Clocks envelopes / triangle linear counter (quarter frames), length
+    /// counters / sweeps (half frames) and sets the frame IRQ flag at the
+    /// hardware cycle positions (NESdev "APU Frame Counter", Mesen2).
+    fn clock_frame_sequencer(&mut self) {
+        self.apu_cycles = self.apu_cycles.wrapping_add(1);
+        if let Some(d) = self.fc_reset_delay {
+            if d <= 1 {
+                self.fc_reset_delay = None;
+                self.frame_counter_cycles = 0;
+                if self.frame_counter_mode {
+                    self.clock_quarter_frame();
+                    self.clock_half_frame();
                 }
-            }
-            self.frame_counter_cycles += 1;
-            let c = self.frame_counter_cycles;
-            let pal = matches!(self.timing, TimingMode::Pal);
-            let (q1, q2, q3, irq_a, q4, end) = if pal {
-                (8313, 16627, 24939, 33252, 33253, 33254)
+                return;
             } else {
-                (7457, 14913, 22371, 29828, 29829, 29830)
-            };
-            let (q4_5, end_5) = if pal { (41565, 41566) } else { (37281, 37282) };
-            if c == q1 || c == q3 {
-                self.clock_quarter_frame();
-            } else if c == q2 {
+                self.fc_reset_delay = Some(d - 1);
+            }
+        }
+        self.frame_counter_cycles += 1;
+        let c = self.frame_counter_cycles;
+        let pal = matches!(self.timing, TimingMode::Pal);
+        let (q1, q2, q3, irq_a, q4, end) = if pal {
+            (8313, 16627, 24939, 33252, 33253, 33254)
+        } else {
+            (7457, 14913, 22371, 29828, 29829, 29830)
+        };
+        let (q4_5, end_5) = if pal { (41565, 41566) } else { (37281, 37282) };
+        if c == q1 || c == q3 {
+            self.clock_quarter_frame();
+        } else if c == q2 {
+            self.clock_quarter_frame();
+            self.clock_half_frame();
+        }
+        if !self.frame_counter_mode {
+            if (c == irq_a || c == q4 || c == end) && !self.irq_inhibit {
+                self.irq_pending.set(true);
+            }
+            if c == q4 {
                 self.clock_quarter_frame();
                 self.clock_half_frame();
             }
-            if !self.frame_counter_mode {
-                if (c == irq_a || c == q4 || c == end) && !self.irq_inhibit {
-                    self.irq_pending.set(true);
-                }
-                if c == q4 {
-                    self.clock_quarter_frame();
-                    self.clock_half_frame();
-                }
-                if c == end {
-                    self.frame_counter_cycles = 0;
-                }
-            } else {
-                if c == q4_5 {
-                    self.clock_quarter_frame();
-                    self.clock_half_frame();
-                }
-                if c == end_5 {
-                    self.frame_counter_cycles = 0;
-                }
+            if c == end {
+                self.frame_counter_cycles = 0;
             }
+        } else {
+            if c == q4_5 {
+                self.clock_quarter_frame();
+                self.clock_half_frame();
+            }
+            if c == end_5 {
+                self.frame_counter_cycles = 0;
+            }
+        }
+    }
+
+    /// The output of the console's mixer for the levels that the channels
+    /// have now, from 0 to about 2.
+    ///
+    /// The formulas model the resistor networks of the two DACs, which
+    /// compress loud signals (<https://www.nesdev.org/wiki/APU_Mixer>):
+    ///
+    /// pulse_out = 95.88 / (8128 / (pulse1 + pulse2) + 100)
+    /// tnd_out = 159.79 / (1 / (triangle/8227 + noise/12241 + dmc/22638) + 100)
+    fn level(&mut self) -> f32 {
+        let pulse1 = if self.pulse1.length_counter > 0
+            && self.pulse1.duty_output()
+            && !self.sweep1.mutes_channel(self.pulse1.timer_reload)
+        {
+            self.pulse1_volume()
+        } else {
+            0
+        };
+        let pulse2 = if self.pulse2.length_counter > 0
+            && self.pulse2.duty_output()
+            && !self.sweep2.mutes_channel(self.pulse2.timer_reload)
+        {
+            self.pulse2_volume()
+        } else {
+            0
+        };
+        // A triangle that has stopped stays at its level
+        let triangle = self.triangle.triangle_output_raw();
+        let noise = if self.noise.length_counter > 0 && !self.noise.is_silenced() {
+            self.noise_volume()
+        } else {
+            0
+        };
+        let dmc = self.dmc.output();
+
+        // The channels change far less often than once a cycle
+        let key = 1 << 31
+            | (pulse1 as u32 + pulse2 as u32) << 15
+            | (triangle as u32) << 11
+            | (noise as u32) << 7
+            | dmc as u32;
+        if key != self.mix_key {
+            let pulses = (pulse1 + pulse2) as f64;
+            let pulse_out = if pulses > 0.0 {
+                95.88 / (8128.0 / pulses + 100.0)
+            } else {
+                0.0
+            };
+            let tnd = triangle as f64 / 8227.0 + noise as f64 / 12241.0 + dmc as f64 / 22638.0;
+            let tnd_out = if tnd > 0.0 {
+                159.79 / (1.0 / tnd + 100.0)
+            } else {
+                0.0
+            };
+            self.mix_key = key;
+            self.mix_level = (pulse_out + tnd_out) as f32;
+        }
+        self.mix_level
+    }
+
+    fn pulse1_volume(&self) -> u8 {
+        if self.pulse1.constant_volume {
+            self.pulse1.envelope
+        } else {
+            self.envelope1.level()
+        }
+    }
+
+    fn pulse2_volume(&self) -> u8 {
+        if self.pulse2.constant_volume {
+            self.pulse2.envelope
+        } else {
+            self.envelope2.level()
+        }
+    }
+
+    fn noise_volume(&self) -> u8 {
+        if self.noise.constant_volume {
+            self.noise.envelope
+        } else {
+            self.envelope_noise.level()
         }
     }
 
@@ -669,11 +771,11 @@ impl APU {
         if self.noise.length_counter > 0 && !self.noise.length_counter_halt {
             self.noise.length_counter -= 1;
         }
-        if let Some(new_freq) = self.sweep1.clock(self.pulse1.timer_reload) {
-            self.pulse1.set_timer(new_freq);
+        if let Some(period) = self.sweep1.clock(self.pulse1.timer_reload) {
+            self.pulse1.timer_reload = period;
         }
-        if let Some(new_freq) = self.sweep2.clock(self.pulse2.timer_reload) {
-            self.pulse2.set_timer(new_freq);
+        if let Some(period) = self.sweep2.clock(self.pulse2.timer_reload) {
+            self.pulse2.timer_reload = period;
         }
     }
 
@@ -703,192 +805,24 @@ impl APU {
         self.dmc.take_irq_pending()
     }
 
-    /// Generate audio samples for a given count, stepping APU in CPU-cycle time
-    /// using the configured timing mode and sample rate of 44.1 kHz.
-    ///
-    /// `cartridge` gives the mean level of the sound that the cartridge adds
-    /// during a number of CPU cycles, on the scale of the mixer.
+    /// Take `count` samples at 44.1 kHz of what was made while the machine
+    /// ran. The scale is 16384 for a mixer level of 1, without the DC part.
+    pub fn take_samples(&mut self, count: usize) -> Vec<i16> {
+        self.sampler.take_buffered(count)
+    }
+
+    /// Run the APU on its own until it has made `count` samples, and take
+    /// them. For an APU that no CPU is clocking.
+    #[cfg(test)]
     pub fn generate_samples(
         &mut self,
-        sample_count: usize,
+        count: usize,
         mut cartridge: impl FnMut(u32) -> f64,
     ) -> Vec<i16> {
-        const SAMPLE_HZ: f64 = 44_100.0;
-        let cpu_hz = self.timing.cpu_clock_hz();
-        let cycles_per_sample = cpu_hz / SAMPLE_HZ;
-
-        let mut out = Vec::with_capacity(sample_count);
-        for _ in 0..sample_count {
-            self.cycle_accum += cycles_per_sample;
-            let mut cycles = self.cycle_accum as u32;
-            if cycles == 0 {
-                cycles = 1; // ensure we advance state even if timing slips
-            }
-            self.cycle_accum -= cycles as f64;
-
-            // Accumulate raw channel values for hardware-accurate mixing
-            let mut pulse1_acc = 0u32;
-            let mut pulse2_acc = 0u32;
-            let mut triangle_acc = 0u32;
-            let mut noise_acc = 0u32;
-            let mut dmc_acc = 0u32;
-
-            for _ in 0..cycles {
-                // Clock all channels
-                // Update envelope volumes before clocking
-                // When constant_volume is false, use envelope decay level; otherwise use the constant value
-                let pulse1_vol = if self.pulse1.constant_volume {
-                    self.pulse1.envelope
-                } else {
-                    self.envelope1.level()
-                };
-                let pulse2_vol = if self.pulse2.constant_volume {
-                    self.pulse2.envelope
-                } else {
-                    self.envelope2.level()
-                };
-                let noise_vol = if self.noise.constant_volume {
-                    self.noise.envelope
-                } else {
-                    self.envelope_noise.level()
-                };
-
-                // Temporarily set envelope values for this sample
-                let saved_p1_env = self.pulse1.envelope;
-                let saved_p2_env = self.pulse2.envelope;
-                let saved_noise_env = self.noise.envelope;
-
-                self.pulse1.envelope = pulse1_vol;
-                self.pulse2.envelope = pulse2_vol;
-                self.noise.envelope = noise_vol;
-
-                // Get raw channel outputs (before scaling)
-                // Pulse channels output envelope value (0-15) when active
-                // Sweep muting silences the channel even when sweep is disabled
-                let p1_raw = if self.pulse1.enabled
-                    && self.pulse1.length_counter > 0
-                    && self.pulse1.duty_output()
-                    && !self.sweep1.mutes_channel(self.pulse1.timer_reload)
-                {
-                    pulse1_vol as u32
-                } else {
-                    0
-                };
-
-                let p2_raw = if self.pulse2.enabled
-                    && self.pulse2.length_counter > 0
-                    && self.pulse2.duty_output()
-                    && !self.sweep2.mutes_channel(self.pulse2.timer_reload)
-                {
-                    pulse2_vol as u32
-                } else {
-                    0
-                };
-
-                // Triangle outputs 4-bit value (0-15)
-                let tri_raw = if self.triangle.enabled
-                    && self.triangle.length_counter > 0
-                    && self.triangle.linear_counter > 0
-                {
-                    self.triangle.triangle_output_raw() as u32
-                } else {
-                    0
-                };
-
-                // Noise outputs envelope value (0-15) when active
-                let noise_raw = if self.noise.enabled
-                    && self.noise.length_counter > 0
-                    && !self.noise.is_silenced()
-                {
-                    noise_vol as u32
-                } else {
-                    0
-                };
-
-                // DMC outputs 7-bit value (0-127)
-                let dmc_raw = self.dmc.output() as u32;
-
-                // Clock the channels (we still need to clock them to advance state)
-                self.pulse1.clock();
-                self.pulse2.clock();
-                self.triangle.clock();
-                self.noise.clock();
-
-                // Restore original envelope values
-                self.pulse1.envelope = saved_p1_env;
-                self.pulse2.envelope = saved_p2_env;
-                self.noise.envelope = saved_noise_env;
-
-                // Accumulate raw values for mixing
-                pulse1_acc += p1_raw;
-                pulse2_acc += p2_raw;
-                triangle_acc += tri_raw;
-                noise_acc += noise_raw;
-                dmc_acc += dmc_raw;
-            }
-
-            // Average the accumulated values
-            // Convert to f64 before division to preserve precision
-            let pulse1 = pulse1_acc as f64 / cycles as f64;
-            let pulse2 = pulse2_acc as f64 / cycles as f64;
-            let triangle = triangle_acc as f64 / cycles as f64;
-            let noise = noise_acc as f64 / cycles as f64;
-            let dmc = dmc_acc as f64 / cycles as f64;
-
-            // Hardware-accurate non-linear mixing formulas
-            // Reference: https://www.nesdev.org/wiki/APU_Mixer
-            //
-            // pulse_out = 95.88 / (8128 / (pulse1 + pulse2) + 100)
-            // tnd_out = 159.79 / (1 / (triangle/8227 + noise/12241 + dmc/22638) + 100)
-            //
-            // These formulas model the NES's resistor network DAC, which produces
-            // a non-linear output curve that compresses loud signals.
-
-            let pulse_out = {
-                let pulse_sum = pulse1 + pulse2;
-                if pulse_sum > 0.0 {
-                    95.88 / ((8128.0 / pulse_sum) + 100.0)
-                } else {
-                    0.0
-                }
-            };
-
-            let tnd_out = {
-                let tnd_sum = triangle / 8227.0 + noise / 12241.0 + dmc / 22638.0;
-                if tnd_sum > 0.0 {
-                    159.79 / ((1.0 / tnd_sum) + 100.0)
-                } else {
-                    0.0
-                }
-            };
-
-            // Combine pulse and TND outputs
-            // The formulas produce values in the range:
-            // - pulse_out: 0.0 (silent) to ~0.95883 (both channels at max volume 15)
-            // - tnd_out: 0.0 (silent) to ~1.00367 (all channels at max)
-            // Total range: 0.0 to ~1.9625
-            //
-            // According to the nesdev wiki, these formulas produce the actual DAC
-            // output voltage normalized to 0-2V range. This is a DC-biased signal
-            // (always positive). We need to remove the DC component for audio playback.
-            //
-            // We use a simple first-order high-pass filter to remove DC offset:
-            //   y[n] = x[n] - x[n-1] + α * y[n-1]
-            // where α = 0.999 gives us a cutoff around 7 Hz at 44.1 kHz sample rate
-            let total = pulse_out + tnd_out + cartridge(cycles);
-
-            // High-pass filter to remove DC offset (α = 0.999 → ~7 Hz at 44.1 kHz)
-            let filtered = self.hp_filter.process(total);
-
-            // Scale to 16-bit signed range
-            // The range after filtering is approximately [-1.96, +1.96]
-            // Scale conservatively to avoid clipping
-            let sample = (filtered * 16384.0) as i32;
-
-            out.push(sample.clamp(-32768, 32767) as i16);
+        while self.sampler.len() < count {
+            self.clock(&mut cartridge);
         }
-
-        out
+        self.sampler.take_buffered(count)
     }
 }
 
@@ -937,11 +871,11 @@ mod tests {
         let current_freq = 100u16;
 
         // One's complement: 100 - (100 >> 1) - 1 = 100 - 50 - 1 = 49
-        let target1 = sweep1.calculate_target_frequency(current_freq);
+        let target1 = sweep1.target_period(current_freq);
         assert_eq!(target1, 49);
 
         // Two's complement: 100 - (100 >> 1) = 100 - 50 = 50
-        let target2 = sweep2.calculate_target_frequency(current_freq);
+        let target2 = sweep2.target_period(current_freq);
         assert_eq!(target2, 50);
     }
 
@@ -952,7 +886,7 @@ mod tests {
 
         let current_freq = 100u16;
         // New frequency = 100 + (100 >> 1) = 100 + 50 = 150
-        let target = sweep.calculate_target_frequency(current_freq);
+        let target = sweep.target_period(current_freq);
         assert_eq!(target, 150);
     }
 
@@ -967,12 +901,18 @@ mod tests {
     }
 
     #[test]
-    fn test_sweep_mutes_on_high_frequency() {
-        let sweep = NesSweep::new(false);
-
-        // Frequency > 0x7FF (2047) should mute
-        assert!(sweep.mutes_channel(0x800));
-        assert!(sweep.mutes_channel(0xFFF));
+    fn test_sweep_mutes_when_the_target_is_too_high() {
+        // Also when the sweep is off: $400 + ($400 >> 1) is $600, $600 gives $900
+        let mut sweep = NesSweep::new(false);
+        sweep.set_params(false, 0, false, 1);
+        assert!(!sweep.mutes_channel(0x400));
+        assert!(sweep.mutes_channel(0x600));
+        // With shift 0 the target is twice the period
+        sweep.set_params(false, 0, false, 0);
+        assert!(!sweep.mutes_channel(0x3FF));
+        assert!(sweep.mutes_channel(0x400));
+        // A period that goes down never gets too high
+        sweep.set_params(false, 0, true, 0);
         assert!(!sweep.mutes_channel(0x7FF));
     }
 
@@ -983,22 +923,25 @@ mod tests {
 
         let freq = 100u16;
 
-        // First clock: timer is reloaded because reload flag is set, timer becomes 2
-        assert_eq!(sweep.clock(freq), None);
+        // First clock: the divider is at 0, so the period changes, and the
+        // divider is loaded with 2. 100 + (100 >> 1) = 150
+        assert_eq!(sweep.clock(freq), Some(150));
         assert_eq!(sweep.timer, 2);
 
-        // Second clock: timer decrements to 1
         assert_eq!(sweep.clock(freq), None);
         assert_eq!(sweep.timer, 1);
-
-        // Third clock: timer decrements to 0
         assert_eq!(sweep.clock(freq), None);
         assert_eq!(sweep.timer, 0);
 
-        // Fourth clock: timer is 0, sweeps and reloads
-        // 100 + (100 >> 1) = 150
+        // Every third clock from then on
         assert_eq!(sweep.clock(freq), Some(150));
-        assert_eq!(sweep.timer, 2); // Timer reloaded to period
+        assert_eq!(sweep.timer, 2);
+
+        // A write while the divider counts starts it again, without a change
+        sweep.clock(freq);
+        sweep.set_params(true, 2, false, 1);
+        assert_eq!(sweep.clock(freq), None);
+        assert_eq!(sweep.timer, 2);
     }
 
     #[test]
@@ -1025,21 +968,6 @@ mod tests {
 
         // First clock should reload timer and clear flag
         sweep.clock(100);
-        assert!(!sweep.reload);
-    }
-
-    #[test]
-    fn test_sweep_trigger() {
-        let mut sweep = NesSweep::new(false);
-        sweep.set_params(true, 1, false, 1);
-
-        // Clear reload flag
-        sweep.reload = false;
-
-        // Trigger should not affect reload flag (in NES, trigger is separate)
-        sweep.trigger();
-
-        // Reload flag should still be false (trigger doesn't set it on NES)
         assert!(!sweep.reload);
     }
 
@@ -1422,6 +1350,7 @@ mod tests {
         // Enable pulse 1 with maximum volume
         apu.write_register(0x4015, 0x01);
         apu.write_register(0x4000, 0b00111111); // duty 0, length halt, constant volume 15
+        apu.write_register(0x4001, 0x08); // The target of the sweep is below the period
         apu.write_register(0x4002, 0xFF); // Low frequency byte
         apu.write_register(0x4003, 0x07); // High frequency byte + length
 
@@ -1484,6 +1413,7 @@ mod tests {
         // Enable pulse 1 with low volume
         apu.write_register(0x4015, 0x01);
         apu.write_register(0x4000, 0b00110001); // duty 0, length halt, constant volume 1
+        apu.write_register(0x4001, 0x08);
         apu.write_register(0x4002, 0xFF);
         apu.write_register(0x4003, 0x07);
 
@@ -1497,5 +1427,121 @@ mod tests {
             has_non_zero,
             "Low volume channel should still produce audible output with float division"
         );
+    }
+
+    /// How many times the samples go from below to above their mean
+    fn rising_edges(samples: &[i16]) -> usize {
+        let mean = samples.iter().map(|&s| s as i64).sum::<i64>() / samples.len() as i64;
+        samples
+            .windows(2)
+            .filter(|pair| (pair[0] as i64) < mean && pair[1] as i64 >= mean)
+            .count()
+    }
+
+    #[test]
+    fn a_write_changes_the_sound_at_its_cycle() {
+        // A 700 Hz square wave through $4011, as a game that plays samples
+        // makes it: one write every 1278 cycles
+        let mut apu = APU::new();
+        let mut level = 0;
+        let mut samples = Vec::new();
+        for _ in 0..1400 {
+            level ^= 0x60;
+            apu.write_register(0x4011, level);
+            apu.clock_irq(1278);
+            let made = apu.sampler.len();
+            samples.extend(apu.take_samples(made));
+        }
+        let edges = rising_edges(&samples[samples.len() - 44_100 * 9 / 10..]);
+        assert!((628..=632).contains(&edges), "{edges} periods in 0.9 s");
+    }
+
+    #[test]
+    fn pulse_has_the_period_of_the_chip() {
+        // 16 * (t + 1) cycles: 12429 Hz for t = 8, and 440 Hz for t = 253
+        for (timer, hz) in [(8, 12_429.0), (253, 440.4)] {
+            let mut apu = APU::new();
+            apu.write_register(0x4015, 0x01);
+            apu.write_register(0x4000, 0xBF);
+            apu.write_register(0x4001, 0x08);
+            apu.write_register(0x4002, timer);
+            apu.write_register(0x4003, 0x08);
+            let samples: Vec<i16> = (0..10)
+                .flat_map(|_| apu.generate_samples(4410, |_| 0.0))
+                .collect();
+            let edges = rising_edges(&samples) as f64;
+            assert!((edges - hz).abs() < hz * 0.002, "{edges} Hz for {timer}");
+        }
+    }
+
+    #[test]
+    fn pulse_is_silent_when_the_sweep_target_is_too_high() {
+        let mut apu = APU::new();
+        apu.write_register(0x4015, 0x01);
+        apu.write_register(0x4000, 0xBF);
+        // The sweep is off, with shift 1: $600 + $300 is above $7FF
+        apu.write_register(0x4001, 0x01);
+        apu.write_register(0x4002, 0x00);
+        apu.write_register(0x4003, 0x0E);
+        let samples = apu.generate_samples(8000, |_| 0.0);
+        assert!(samples.iter().all(|&s| s == 0));
+        // $500 + $280 is not
+        apu.write_register(0x4003, 0x0D);
+        let samples = apu.generate_samples(8000, |_| 0.0);
+        assert!(samples.iter().any(|&s| s.abs() > 1000));
+    }
+
+    #[test]
+    fn a_stopped_triangle_stays_at_its_level() {
+        let mut apu = APU::new();
+        apu.write_register(0x4015, 0x04);
+        apu.write_register(0x4008, 0xFF);
+        apu.write_register(0x400A, 100);
+        apu.write_register(0x400B, 0x08);
+        // 4-step sequence, so that the linear counter is loaded
+        apu.write_register(0x4017, 0x00);
+        apu.clock_irq(30_000);
+        // Stop it in the middle of a wave: 6 steps of 101 cycles
+        apu.clock_irq(101 * 6);
+        let level = apu.triangle.triangle_output_raw();
+        apu.write_register(0x4015, 0x00);
+        apu.take_samples(0);
+        let before = apu.level();
+        apu.clock_irq(30_000);
+        assert_eq!(apu.triangle.triangle_output_raw(), level);
+        assert_eq!(apu.level(), before);
+        assert!(before > 0.0);
+    }
+
+    #[test]
+    fn noise_uses_the_periods_of_the_pal_chip() {
+        let steps = |timing| {
+            let mut apu = APU::new_with_timing(timing);
+            apu.write_register(0x4015, 0x08);
+            apu.write_register(0x400E, 0x04);
+            let mut register = apu.noise.shift_register;
+            let mut steps = 0;
+            for _ in 0..6400 {
+                apu.clock_irq(1);
+                if apu.noise.shift_register != register {
+                    register = apu.noise.shift_register;
+                    steps += 1;
+                }
+            }
+            steps
+        };
+        assert_eq!(steps(TimingMode::Ntsc), 100);
+        // 60 cycles and not 64
+        assert_eq!(steps(TimingMode::Pal), 107);
+    }
+
+    #[test]
+    fn samples_wait_until_they_are_taken() {
+        let mut apu = APU::new();
+        // One frame of the NTSC console is 733.8 samples
+        apu.clock_irq(29_781);
+        assert_eq!(apu.sampler.len(), 734);
+        assert_eq!(apu.take_samples(733).len(), 733);
+        assert_eq!(apu.sampler.len(), 1);
     }
 }

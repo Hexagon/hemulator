@@ -262,6 +262,29 @@ pub struct NesSystem {
     cartridge_info: Option<CartridgeInfo>,
 }
 
+/// Run the APU through the `cycles` CPU cycles of an instruction, or of the
+/// start of an interrupt. The DMC is clocked here, since it reads memory: each
+/// fetch of a sample byte steals 4 CPU cycles (DMC DMA), during which the PPU
+/// and the APU keep running. The other channels run along cycle by cycle, so
+/// that each step of the DMC is heard at its own cycle.
+///
+/// Returns the cycles with the stolen ones.
+fn run_apu(b: &mut NesBus, mut cycles: u32) -> u32 {
+    let mut cycle = 1;
+    while cycle <= cycles {
+        let fetch = b.apu.borrow_mut().clock_dmc();
+        if let Some(addr) = fetch {
+            let byte = b.read(addr);
+            b.apu.borrow_mut().load_dmc_sample(byte);
+            b.run_ppu_dots(4 * 3);
+            cycles += 4;
+        }
+        b.run_apu_to(cycle);
+        cycle += 1;
+    }
+    cycles
+}
+
 impl NesSystem {
     /// Set controller 0 or 1 button state (bits 0..7 correspond to controller buttons).
     pub fn set_controller(&mut self, idx: usize, state: u8) {
@@ -278,7 +301,7 @@ impl NesSystem {
     /// Get audio samples from the APU
     pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
         if let Some(b) = self.cpu.bus_mut() {
-            b.generate_samples(count)
+            b.take_samples(count)
         } else {
             vec![0; count]
         }
@@ -683,23 +706,7 @@ impl System for NesSystem {
             }
             b.flush_deferred();
 
-            let mut total_cycles = used + dma_cycles;
-
-            // Clock DMC: each sample fetch steals CPU cycles (DMC DMA). The PPU
-            // keeps running during the stall.
-            let mut dmc_stall = 0u32;
-            for _ in 0..total_cycles {
-                let fetch = b.apu.borrow_mut().clock_dmc();
-                if let Some(addr) = fetch {
-                    let byte = b.read(addr);
-                    b.apu.borrow_mut().load_dmc_sample(byte);
-                    dmc_stall += 4;
-                }
-            }
-            if dmc_stall > 0 {
-                b.run_ppu_dots(dmc_stall * 3);
-                total_cycles += dmc_stall;
-            }
+            let total_cycles = run_apu(b, used + dma_cycles);
             cpu_cycles_used = cpu_cycles_used.wrapping_add(total_cycles);
 
             // Record instruction if tracing is enabled
@@ -714,7 +721,6 @@ impl System for NesSystem {
                 break;
             };
             b.add_cycles(total_cycles);
-            b.run_apu_to(total_cycles);
 
             let irq_masked = if matches!(opcode, 0x58 | 0x78 | 0x28) {
                 i_flag_before
@@ -763,13 +769,13 @@ impl System for NesSystem {
                     } else {
                         irqs = irqs.wrapping_add(1);
                     }
-                    cpu_cycles_used = cpu_cycles_used.wrapping_add(int_cycles);
                     if let Some(b) = self.cpu.bus_mut() {
                         b.begin_instruction();
                         b.run_ppu_to(int_cycles * 3);
                         b.flush_deferred();
+                        let int_cycles = run_apu(b, int_cycles);
+                        cpu_cycles_used = cpu_cycles_used.wrapping_add(int_cycles);
                         b.add_cycles(int_cycles);
-                        b.run_apu_to(int_cycles);
                         // An NMI arriving early in an IRQ sequence hijacks it.
                         if !nmi_to_fire && b.take_nmi_hijack() {
                             let vec = u16::from_le_bytes([b.peek(0xFFFA), b.peek(0xFFFB)]);
@@ -1007,6 +1013,49 @@ impl System for NesSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program that plays a sample the way games do without the DMC's own
+    /// playback: it writes the level to $4011 at an even pace. The square wave
+    /// is 1280 CPU cycles per half period, 699 Hz. (Issue #952: the sound of
+    /// a frame was made at its end, which left one level per frame.)
+    #[test]
+    fn samples_written_to_4011_are_heard() {
+        #[rustfmt::skip]
+        let program = [
+            0x78,             // sei
+            0xA9, 0x00,       // lda #0
+            // loop:
+            0x49, 0x60,       // eor #$60
+            0x8D, 0x11, 0x40, // sta $4011
+            0xA2, 0xFE,       // ldx #254
+            0xCA,             // dex
+            0xD0, 0xFD,       // bne -3
+            0x4C, 0x03, 0x80, // jmp loop
+        ];
+        let mut rom = vec![0u8; 16 + 0x8000 + 0x2000];
+        rom[..6].copy_from_slice(&[b'N', b'E', b'S', 0x1A, 2, 1]);
+        rom[16..16 + program.len()].copy_from_slice(&program);
+        // Reset vector: $8000
+        rom[16 + 0x7FFC..16 + 0x7FFE].copy_from_slice(&[0x00, 0x80]);
+        let mut sys = NesSystem::default();
+        sys.mount("Cartridge", &rom).unwrap();
+
+        let mut samples = Vec::new();
+        for _ in 0..70 {
+            sys.step_frame().unwrap();
+            samples.extend(sys.get_audio_samples(734));
+        }
+        // The last second, when the level without sound has settled
+        let second = &samples[samples.len() - 44_100..];
+        let mean = second.iter().map(|&s| s as i64).sum::<i64>() / 44_100;
+        let periods = second
+            .windows(2)
+            .filter(|pair| (pair[0] as i64) < mean && pair[1] as i64 >= mean)
+            .count();
+        assert!((697..=701).contains(&periods), "{periods} Hz");
+        let loudest = second.iter().map(|s| s.unsigned_abs()).max().unwrap();
+        assert!(loudest > 2000, "level {loudest}");
+    }
 
     #[test]
     fn battery_ram_is_saved() {
