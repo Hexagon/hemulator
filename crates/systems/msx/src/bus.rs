@@ -211,7 +211,7 @@ impl Bus {
     /// Selected slot for each page. Resistors pull the lines to 0 as long as the
     /// port is an input.
     fn slots(&self) -> u8 {
-        self.ppi.read(Port::A, 0)
+        self.ppi.level(Port::A, 0)
     }
 
     fn update_pages(&mut self) {
