@@ -1062,7 +1062,9 @@ impl MemoryZ80 for SmsMemory {
         }
     }
 
-    fn io_read(&mut self, port: u8) -> u8 {
+    fn io_read(&mut self, port: u16) -> u8 {
+        // Only the lower address lines are connected
+        let port = port as u8;
         let value = match port {
             // Game Gear specific: port 0x00 = Start button + region
             0x00 if self.is_game_gear => {
@@ -1119,7 +1121,9 @@ impl MemoryZ80 for SmsMemory {
         value
     }
 
-    fn io_write(&mut self, port: u8, val: u8) {
+    fn io_write(&mut self, port: u16, val: u8) {
+        // Only the lower address lines are connected
+        let port = port as u8;
         match port {
             0x01..=0x05 if self.is_game_gear => self.link_port.write(port, val),
             0x06 if self.is_game_gear => self.psg.borrow_mut().set_stereo(val),

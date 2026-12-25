@@ -67,11 +67,20 @@ impl Sampler {
 
     /// Store the current sample, if any, and begin the next one
     pub fn finish_sample(&mut self, cycles_per_sample: f64) {
+        self.finish_filtered_sample(cycles_per_sample, |level| level);
+    }
+
+    /// The same, with a filter for the levels of the samples
+    pub fn finish_filtered_sample(
+        &mut self,
+        cycles_per_sample: f64,
+        filter: impl FnOnce(f32) -> f32,
+    ) {
         self.sample_remaining += cycles_per_sample;
         if self.level_cycles == 0 {
             return;
         }
-        let level = self.level_sum / self.level_cycles as f32;
+        let level = filter(self.level_sum / self.level_cycles as f32);
         self.level_sum = 0.0;
         self.level_cycles = 0;
         self.dc += (level - self.dc) * 0.002;

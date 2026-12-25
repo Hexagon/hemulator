@@ -23,8 +23,9 @@
 //!   scan code set (F0h), echo (EEh), LEDs (EDh), set-3 key type commands
 //! - Optional auxiliary device behind the [`Ps2AuxDevice`] trait
 //!
-//! Host key events are delivered as scan code set 1 bytes, which is what the
-//! CPU sees when translation (command byte bit 6) is enabled, the PC default.
+//! The host gives key events as scan code set 1 bytes. The keyboard sends them
+//! in the set that the program has chosen, set 2 at first, and the controller
+//! translates set 2 to set 1 when command byte bit 6 is on, the PC default.
 //!
 //! # References
 //! - IBM PS/2 Hardware Interface Technical Reference, "Keyboard/Auxiliary
@@ -62,6 +63,118 @@ pub const OUT_AUX_IRQ: u8 = 0x20;
 /// about 12 kHz)
 pub const DEVICE_BYTE_NS: u64 = 1_000_000;
 
+/// What the controller makes of bytes from the keyboard (set 2 to set 1). Bytes
+/// from 85h pass unchanged.
+#[rustfmt::skip]
+const TRANSLATION: [u8; 0x85] = [
+    0xFF, 0x43, 0x41, 0x3F, 0x3D, 0x3B, 0x3C, 0x58, 0x64, 0x44, 0x42, 0x40, 0x3E, 0x0F, 0x29, 0x59,
+    0x65, 0x38, 0x2A, 0x70, 0x1D, 0x10, 0x02, 0x5A, 0x66, 0x71, 0x2C, 0x1F, 0x1E, 0x11, 0x03, 0x5B,
+    0x67, 0x2E, 0x2D, 0x20, 0x12, 0x05, 0x04, 0x5C, 0x68, 0x39, 0x2F, 0x21, 0x14, 0x13, 0x06, 0x5D,
+    0x69, 0x31, 0x30, 0x23, 0x22, 0x15, 0x07, 0x5E, 0x6A, 0x72, 0x32, 0x24, 0x16, 0x08, 0x09, 0x5F,
+    0x6B, 0x33, 0x25, 0x17, 0x18, 0x0B, 0x0A, 0x60, 0x6C, 0x34, 0x35, 0x26, 0x27, 0x19, 0x0C, 0x61,
+    0x6D, 0x73, 0x28, 0x74, 0x1A, 0x0D, 0x62, 0x6E, 0x3A, 0x36, 0x1C, 0x1B, 0x75, 0x2B, 0x63, 0x76,
+    0x55, 0x56, 0x77, 0x78, 0x79, 0x7A, 0x0E, 0x7B, 0x7C, 0x4F, 0x7D, 0x4B, 0x47, 0x7E, 0x7F, 0x6F,
+    0x52, 0x53, 0x50, 0x4C, 0x4D, 0x48, 0x01, 0x45, 0x57, 0x4E, 0x51, 0x4A, 0x37, 0x49, 0x46, 0x54,
+    0x80, 0x81, 0x82, 0x41, 0x54,
+];
+
+/// Set 3 codes of the keys with set 1 codes 01h-58h
+#[rustfmt::skip]
+const SET_3: [u8; 0x59] = [
+    0x00, 0x08, 0x16, 0x1E, 0x26, 0x25, 0x2E, 0x36, 0x3D, 0x3E, 0x46, 0x45, 0x4E, 0x55, 0x66, 0x0D,
+    0x15, 0x1D, 0x24, 0x2D, 0x2C, 0x35, 0x3C, 0x43, 0x44, 0x4D, 0x54, 0x5B, 0x5A, 0x11, 0x1C, 0x1B,
+    0x23, 0x2B, 0x34, 0x33, 0x3B, 0x42, 0x4B, 0x4C, 0x52, 0x0E, 0x12, 0x5C, 0x1A, 0x22, 0x21, 0x2A,
+    0x32, 0x31, 0x3A, 0x41, 0x49, 0x4A, 0x59, 0x7E, 0x19, 0x29, 0x14, 0x07, 0x0F, 0x17, 0x1F, 0x27,
+    0x2F, 0x37, 0x3F, 0x47, 0x4F, 0x76, 0x5F, 0x6C, 0x75, 0x7D, 0x84, 0x6B, 0x73, 0x74, 0x7C, 0x69,
+    0x72, 0x7A, 0x70, 0x71, 0x57, 0x00, 0x13, 0x56, 0x5E,
+];
+
+/// Set 3 codes of the keys that have the prefix E0h in set 1
+const SET_3_EXTENDED: [(u8, u8); 18] = [
+    (0x1C, 0x79),
+    (0x1D, 0x58),
+    (0x35, 0x77),
+    (0x37, 0x57),
+    (0x38, 0x39),
+    (0x46, 0x62),
+    (0x47, 0x6E),
+    (0x48, 0x63),
+    (0x49, 0x6F),
+    (0x4B, 0x61),
+    (0x4D, 0x6A),
+    (0x4F, 0x65),
+    (0x50, 0x60),
+    (0x51, 0x6D),
+    (0x52, 0x67),
+    (0x53, 0x64),
+    (0x5B, 0x8B),
+    (0x5C, 0x8C),
+];
+const SET_3_MENU: u8 = 0x8D;
+const SET_3_PAUSE: u8 = 0x62;
+
+/// What a key sends in set 3
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KeyType {
+    repeats: bool,
+    /// Sends F0h and its code when it is released
+    breaks: bool,
+}
+
+const TYPEMATIC: KeyType = KeyType {
+    repeats: true,
+    breaks: false,
+};
+const MAKE_BREAK: KeyType = KeyType {
+    repeats: false,
+    breaks: true,
+};
+const MAKE_ONLY: KeyType = KeyType {
+    repeats: false,
+    breaks: false,
+};
+const TYPEMATIC_MAKE_BREAK: KeyType = KeyType {
+    repeats: true,
+    breaks: true,
+};
+
+/// Type of a key (set 3 code) after a reset
+fn default_key_type(code: u8) -> KeyType {
+    match code {
+        // Ctrl, Shift, Caps Lock and Alt on the left, Shift on the right
+        0x11 | 0x12 | 0x14 | 0x19 | 0x59 => MAKE_BREAK,
+        // Esc, function keys, Ctrl and Alt on the right, the keypad but for
+        // plus, and the keys above the arrows but for Delete
+        0x07
+        | 0x08
+        | 0x0F
+        | 0x17
+        | 0x1F
+        | 0x27
+        | 0x2F
+        | 0x37
+        | 0x39
+        | 0x3F
+        | 0x47
+        | 0x4F
+        | 0x56..=0x58
+        | 0x5E
+        | 0x5F
+        | 0x62
+        | 0x65
+        | 0x67
+        | 0x69
+        | 0x6B..=0x77
+        | 0x79
+        | 0x7A
+        | 0x7D
+        | 0x7E
+        | 0x84
+        | 0x8B..=0x8D => MAKE_ONLY,
+        _ => TYPEMATIC,
+    }
+}
+
 /// A device on the auxiliary (PS/2 mouse) port
 pub trait Ps2AuxDevice: Send {
     /// Byte sent from the host to the device
@@ -79,13 +192,14 @@ enum KbdPending {
     Leds,
     ScanSet,
     Typematic,
-    KeyType,
+    /// The keys that follow get this type
+    KeyType(KeyType),
 }
 
 /// MF-II keyboard as seen through the controller
 #[derive(Debug, Clone)]
 pub struct Ps2Keyboard {
-    /// Bytes waiting to be sent to the controller
+    /// Bytes waiting to be sent to the controller, in the chosen set
     out: VecDeque<u8>,
     /// Scanning enabled
     scanning: bool,
@@ -98,10 +212,16 @@ pub struct Ps2Keyboard {
     /// Last byte sent (for resend)
     last_sent: u8,
     pending: KbdPending,
+    /// Prefix (E0h or E1h) of the key that the host is sending, and how many
+    /// bytes of a sequence after E1h remain
+    prefix: Option<(u8, u8)>,
+    /// Types and state of the keys by their set 3 code
+    key_types: Vec<KeyType>,
+    pressed: Vec<bool>,
 }
 
 /// Keyboard buffer depth (MF-II keyboards buffer 16 keystrokes)
-const KBD_BUFFER_LEN: usize = 32;
+const KBD_BUFFER_LEN: usize = 64;
 
 impl Default for Ps2Keyboard {
     fn default() -> Self {
@@ -119,6 +239,9 @@ impl Ps2Keyboard {
             typematic: 0x2B,
             last_sent: 0,
             pending: KbdPending::None,
+            prefix: None,
+            key_types: (0..=255).map(default_key_type).collect(),
+            pressed: vec![false; 256],
         }
     }
 
@@ -129,10 +252,11 @@ impl Ps2Keyboard {
     fn set_defaults(&mut self) {
         self.scan_set = 2;
         self.typematic = 0x2B;
+        self.key_types = (0..=255).map(default_key_type).collect();
     }
 
     /// Command or data byte from the host
-    pub fn write(&mut self, byte: u8, translate: bool) {
+    pub fn write(&mut self, byte: u8) {
         match self.pending {
             KbdPending::Leds => {
                 self.leds = byte & 0x07;
@@ -144,19 +268,8 @@ impl Ps2Keyboard {
                 self.pending = KbdPending::None;
                 self.reply(0xFA);
                 match byte {
-                    0 => {
-                        // Report the current set (translated values when on)
-                        let report = if translate {
-                            match self.scan_set {
-                                1 => 0x43,
-                                2 => 0x41,
-                                _ => 0x3F,
-                            }
-                        } else {
-                            self.scan_set
-                        };
-                        self.reply(report);
-                    }
+                    // Report the current set
+                    0 => self.reply(self.scan_set),
                     1..=3 => self.scan_set = byte,
                     _ => {}
                 }
@@ -168,12 +281,13 @@ impl Ps2Keyboard {
                 self.reply(0xFA);
                 return;
             }
-            KbdPending::KeyType => {
-                // Set-3 per-key setting: key code argument
-                self.pending = KbdPending::None;
+            // Set 3 codes follow until the next command
+            KbdPending::KeyType(key_type) if byte < 0xED => {
+                self.key_types[byte as usize] = key_type;
                 self.reply(0xFA);
                 return;
             }
+            KbdPending::KeyType(_) => self.pending = KbdPending::None,
             KbdPending::None => {}
         }
         match byte {
@@ -189,7 +303,7 @@ impl Ps2Keyboard {
             0xF2 => {
                 self.reply(0xFA);
                 self.reply(0xAB);
-                self.reply(if translate { 0x41 } else { 0x83 });
+                self.reply(0x83);
             }
             0xF3 => {
                 self.pending = KbdPending::Typematic;
@@ -212,9 +326,14 @@ impl Ps2Keyboard {
                 self.scanning = true;
                 self.reply(0xFA);
             }
-            0xF7..=0xFA => self.reply(0xFA),
+            0xF7..=0xFA => {
+                let key_type = [TYPEMATIC, MAKE_BREAK, MAKE_ONLY, TYPEMATIC_MAKE_BREAK];
+                self.key_types.fill(key_type[(byte - 0xF7) as usize]);
+                self.reply(0xFA);
+            }
             0xFB..=0xFD => {
-                self.pending = KbdPending::KeyType;
+                let key_type = [TYPEMATIC, MAKE_BREAK, MAKE_ONLY][(byte - 0xFB) as usize];
+                self.pending = KbdPending::KeyType(key_type);
                 self.reply(0xFA);
             }
             0xFE => {
@@ -233,19 +352,89 @@ impl Ps2Keyboard {
         }
     }
 
-    /// Key event from the host in scan code set 1
+    /// Byte of a key event from the host in scan code set 1
     pub fn host_scancode(&mut self, byte: u8) {
+        let prefix = match self.prefix.take() {
+            None if matches!(byte, 0xE0 | 0xE1) => {
+                // Pause is E1h and two bytes
+                self.prefix = Some((byte, if byte == 0xE1 { 2 } else { 1 }));
+                return;
+            }
+            None => None,
+            Some((prefix, left)) => {
+                if left > 1 {
+                    self.prefix = Some((prefix, left - 1));
+                }
+                // The prefix goes out with the first byte
+                Some((prefix, prefix == 0xE0 || left == 2))
+            }
+        };
+        if self.scan_set == 3 {
+            self.send_set_3(prefix.map(|p| p.0), byte);
+            return;
+        }
+        let mut bytes = Vec::with_capacity(3);
+        if let Some((prefix, true)) = prefix {
+            bytes.push(prefix);
+        }
+        if self.scan_set == 1 {
+            bytes.push(byte);
+        } else {
+            if byte & 0x80 != 0 {
+                bytes.push(0xF0);
+            }
+            bytes.push(match byte & 0x7F {
+                0x41 => 0x83,
+                0x54 => 0x84,
+                code => TRANSLATION.iter().position(|&t| t == code).unwrap_or(0) as u8,
+            });
+        }
+        self.send_key(&bytes);
+    }
+
+    fn send_set_3(&mut self, prefix: Option<u8>, byte: u8) {
+        let key = byte & 0x7F;
+        let code = match prefix {
+            // Pause: its two bytes are one key
+            Some(0xE1) if key == 0x45 => SET_3_PAUSE,
+            Some(0xE0) if key == 0x5D => SET_3_MENU,
+            Some(0xE0) => SET_3_EXTENDED
+                .iter()
+                .find(|(set_1, _)| *set_1 == key)
+                .map_or(0, |&(_, code)| code),
+            Some(_) => 0,
+            None => SET_3.get(key as usize).copied().unwrap_or(0),
+        };
+        // The Shift codes that set 1 puts around some keys do not exist here
+        if code == 0 {
+            return;
+        }
+        let release = byte & 0x80 != 0;
+        let was_pressed = std::mem::replace(&mut self.pressed[code as usize], !release);
+        let key_type = self.key_types[code as usize];
+        if release {
+            if key_type.breaks {
+                self.send_key(&[0xF0, code]);
+            }
+        } else if !was_pressed || key_type.repeats {
+            self.send_key(&[code]);
+        }
+    }
+
+    /// Queue the bytes of a key if there is room for all of them
+    fn send_key(&mut self, bytes: &[u8]) {
         if !self.scanning {
             return;
         }
-        if self.out.len() >= KBD_BUFFER_LEN {
-            // Overrun: MF-II keyboards report 0x00 (set 1) and drop the key
-            if self.out.back() != Some(&0x00) {
-                self.out.push_back(0x00);
+        if self.out.len() + bytes.len() > KBD_BUFFER_LEN {
+            // The overrun code replaces what does not fit
+            let overrun = if self.scan_set == 1 { 0xFF } else { 0x00 };
+            if self.out.back() != Some(&overrun) {
+                self.out.push_back(overrun);
             }
             return;
         }
-        self.out.push_back(byte);
+        self.out.extend(bytes);
     }
 
     fn take(&mut self) -> Option<u8> {
@@ -267,11 +456,6 @@ impl Ps2Keyboard {
     /// Whether scanning is enabled
     pub fn scanning(&self) -> bool {
         self.scanning
-    }
-
-    /// Whether `byte` is queued (used by front ends, e.g. to detect ESC)
-    pub fn queued_contains(&self, byte: u8) -> bool {
-        self.out.contains(&byte)
     }
 
     /// Drop all queued bytes
@@ -328,6 +512,11 @@ pub struct Kbc8042 {
     aux: Option<Box<dyn Ps2AuxDevice>>,
     /// Time until the keyboard or aux device can send its next byte
     device_holdoff_ns: u64,
+    /// Translation has taken F0h, so the next byte is a released key
+    release_prefix: bool,
+    /// Commands C1h and C2h show the low or high half of the input port in
+    /// status bits 4-7 until the next command
+    polled_input: Option<u8>,
 }
 
 impl std::fmt::Debug for Kbc8042 {
@@ -371,6 +560,8 @@ impl Kbc8042 {
             keyboard: Ps2Keyboard::new(),
             aux: None,
             device_holdoff_ns: 0,
+            release_prefix: false,
+            polled_input: None,
         }
     }
 
@@ -428,7 +619,10 @@ impl Kbc8042 {
         if self.timeout {
             s |= STATUS_TIMEOUT;
         }
-        s
+        match self.polled_input {
+            Some(half) => s & 0x0F | half << 4,
+            None => s,
+        }
     }
 
     /// Read the output buffer (port 0x60)
@@ -454,6 +648,7 @@ impl Kbc8042 {
     pub fn write_command(&mut self, cmd: u8) {
         self.last_was_command = true;
         self.pending = PendingCommand::None;
+        self.polled_input = None;
         match cmd {
             0x20..=0x3F => {
                 let v = self.ram[(cmd & 0x1F) as usize];
@@ -481,11 +676,8 @@ impl Kbc8042 {
                 let v = self.input_port;
                 self.respond(v);
             }
-            0xC1 => {
-                // Poll input port low nibble into status bits 4-7: not modelled
-                // beyond keeping the status register consistent
-            }
-            0xC2 => {}
+            0xC1 => self.polled_input = Some(self.input_port & 0x0F),
+            0xC2 => self.polled_input = Some(self.input_port >> 4),
             0xD0 => {
                 let mut v = self.output_port;
                 if self.obf {
@@ -543,8 +735,7 @@ impl Kbc8042 {
             PendingCommand::None => {
                 // Data to the keyboard also re-enables its interface
                 self.ram[0] &= !CMD_KBD_DISABLE;
-                let translate = self.translate();
-                self.keyboard.write(value, translate);
+                self.keyboard.write(value);
             }
         }
         self.refill();
@@ -556,7 +747,6 @@ impl Kbc8042 {
     }
 
     /// Host key event (scan code set 1 byte)
-    // TODO: deliver scan code set 2 when translation (command byte bit 6) is off
     pub fn host_key(&mut self, byte: u8) {
         self.keyboard.host_scancode(byte);
         self.refill();
@@ -577,7 +767,14 @@ impl Kbc8042 {
             return;
         }
         if self.ram[0] & CMD_KBD_DISABLE == 0 {
-            if let Some(byte) = self.keyboard.take() {
+            while let Some(byte) = self.keyboard.take() {
+                if !self.translate() {
+                    self.release_prefix = false;
+                } else if byte == 0xF0 {
+                    self.release_prefix = true;
+                    continue;
+                }
+                let byte = self.translated(byte);
                 self.load(byte, OutSource::Keyboard);
                 return;
             }
@@ -586,6 +783,19 @@ impl Kbc8042 {
             if let Some(byte) = self.aux.as_mut().and_then(|a| a.read()) {
                 self.load(byte, OutSource::Aux);
             }
+        }
+    }
+
+    /// Byte from the keyboard as the program gets it
+    fn translated(&mut self, byte: u8) -> u8 {
+        if !self.translate() {
+            return byte;
+        }
+        let byte = TRANSLATION.get(byte as usize).copied().unwrap_or(byte);
+        if std::mem::take(&mut self.release_prefix) {
+            byte | 0x80
+        } else {
+            byte
         }
     }
 
@@ -863,7 +1073,7 @@ mod tests {
     fn keyboard_buffer_overrun() {
         let mut kbc = Kbc8042::new();
         kbc.write_command(0xAD);
-        for _ in 0..40 {
+        for _ in 0..100 {
             kbc.host_key(0x1E);
         }
         kbc.write_command(0xAE);
@@ -872,6 +1082,86 @@ mod tests {
             bytes.push(b);
         }
         assert_eq!(bytes.len(), KBD_BUFFER_LEN + 1);
-        assert_eq!(*bytes.last().unwrap(), 0x00);
+        assert_eq!(*bytes.last().unwrap(), 0xFF, "00h in set 2");
+    }
+
+    /// Everything the program gets for some bytes of the host
+    fn keys(kbc: &mut Kbc8042, bytes: &[u8]) -> Vec<u8> {
+        bytes.iter().for_each(|&b| kbc.host_key(b));
+        std::iter::from_fn(|| read_byte(kbc)).collect()
+    }
+
+    fn command(kbc: &mut Kbc8042, bytes: &[u8]) {
+        for &b in bytes {
+            kbc.write_data(b);
+            assert_eq!(read_byte(kbc), Some(0xFA));
+        }
+    }
+
+    const PAUSE: [u8; 6] = [0xE1, 0x1D, 0x45, 0xE1, 0x9D, 0xC5];
+
+    #[test]
+    fn translation_gives_back_set_1() {
+        let mut kbc = Kbc8042::new();
+        for code in (0x01..=0x54).chain(0x56..=0x58).chain(0x5B..=0x5D) {
+            for bytes in [&[code, code | 0x80][..], &[0xE0, code, 0xE0, code | 0x80]] {
+                assert_eq!(keys(&mut kbc, bytes), bytes, "{code:02X}");
+            }
+        }
+        assert_eq!(keys(&mut kbc, &PAUSE), PAUSE);
+    }
+
+    #[test]
+    fn without_translation_the_program_gets_set_2() {
+        let mut kbc = Kbc8042::new();
+        kbc.write_command(0x60);
+        kbc.write_data(CMD_KBD_INT | CMD_SYS);
+        assert_eq!(keys(&mut kbc, &[0x1E, 0x9E]), [0x1C, 0xF0, 0x1C]);
+        assert_eq!(keys(&mut kbc, &[0x41]), [0x83], "F7");
+        let up = [0xE0, 0x48, 0xE0, 0xC8];
+        assert_eq!(keys(&mut kbc, &up), [0xE0, 0x75, 0xE0, 0xF0, 0x75]);
+        assert_eq!(
+            keys(&mut kbc, &PAUSE),
+            [0xE1, 0x14, 0x77, 0xE1, 0xF0, 0x14, 0xF0, 0x77]
+        );
+        // The keyboard can also be told to send set 1
+        command(&mut kbc, &[0xF0, 0x01]);
+        assert_eq!(keys(&mut kbc, &up), up);
+        kbc.write_data(0xF2);
+        let id: Vec<u8> = std::iter::from_fn(|| read_byte(&mut kbc)).collect();
+        assert_eq!(id, [0xFA, 0xAB, 0x83]);
+    }
+
+    #[test]
+    fn set_3_has_a_type_for_each_key() {
+        let mut kbc = Kbc8042::new();
+        kbc.write_command(0x60);
+        kbc.write_data(CMD_KBD_INT | CMD_SYS);
+        command(&mut kbc, &[0xF0, 0x03]);
+        assert_eq!(keys(&mut kbc, &[0x1E, 0x1E, 0x9E]), [0x1C, 0x1C]);
+        assert_eq!(keys(&mut kbc, &[0x2A, 0x2A, 0xAA]), [0x12, 0xF0, 0x12]);
+        assert_eq!(keys(&mut kbc, &[0x01, 0x01, 0x81]), [0x08], "Esc");
+        // Print Screen with the Shift codes of set 1
+        let print = [0xE0, 0x2A, 0xE0, 0x37, 0xE0, 0xB7, 0xE0, 0xAA];
+        assert_eq!(keys(&mut kbc, &print), [0x57]);
+        assert_eq!(keys(&mut kbc, &PAUSE), [0x62]);
+        command(&mut kbc, &[0xFC, 0x1C, 0x08]);
+        assert_eq!(keys(&mut kbc, &[0x1E, 0x1E, 0x9E]), [0x1C, 0xF0, 0x1C]);
+        assert_eq!(keys(&mut kbc, &[0x01, 0x81]), [0x08, 0xF0, 0x08]);
+        command(&mut kbc, &[0xFA]);
+        assert_eq!(keys(&mut kbc, &[0x3B, 0x3B, 0xBB]), [7, 7, 0xF0, 7]);
+        command(&mut kbc, &[0xF6, 0xF0, 0x03]);
+        assert_eq!(keys(&mut kbc, &[0x1E, 0x9E]), [0x1C]);
+    }
+
+    #[test]
+    fn input_port_can_be_polled() {
+        let mut kbc = Kbc8042::new();
+        kbc.write_command(0xC2);
+        assert_eq!(kbc.read_status() & 0xF0, 0xB0);
+        kbc.write_command(0xC1);
+        assert_eq!(kbc.read_status() & 0xF0, 0x00);
+        kbc.write_command(0xAE);
+        assert_eq!(kbc.read_status() & 0xF0, STATUS_NOT_INHIBITED);
     }
 }

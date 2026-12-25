@@ -18,6 +18,22 @@ pub const CLOCKS_PER_SAMPLE: u32 = 144;
 /// Clocks in which the chip cannot take another write
 const BUSY_CLOCKS: u32 = 32 * 6;
 
+/// Steps in a sample, one for each operator
+const STEPS: u32 = 24;
+
+// Bits of the test register $21. Bits 0, 6 and 7 let a program read what the
+// chip calculates in each step, which is not emulated.
+/// The LFO counts every step instead of every sample.
+const TEST_LFO: u8 = 0x02;
+/// The timers count every step, also if they are off.
+const TEST_TIMERS: u8 = 0x04;
+/// The phases stay at their beginning.
+const TEST_PHASE: u8 = 0x08;
+/// The top bit of the output of the operators is turned over.
+const TEST_OUTPUT: u8 = 0x10;
+/// The envelopes count nothing, and all operators are at full level.
+const TEST_ENVELOPE: u8 = 0x20;
+
 /// Version of the chip
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Variant {
@@ -178,6 +194,9 @@ pub struct Ym2612 {
     /// channels all the time, which some programs use for louder samples.
     dac_low_bit: bool,
     is_dac_everywhere: bool,
+    /// Register $21, which tests the chip: see the constants `TEST_`
+    #[serde(default)]
+    test: u8,
 
     /// Clocks into the current sample
     clocks: u32,
@@ -340,7 +359,10 @@ impl Operator {
         }
     }
 
-    fn advance_phase(&mut self, pitch: Pitch, vibrato: i32) {
+    fn advance_phase(&mut self, pitch: Pitch, vibrato: i32, test: u8) {
+        if test & TEST_PHASE != 0 {
+            self.phase = 0;
+        }
         let number = (pitch.number as i32 * 2 + vibrato) as u32 & 0xFFF;
         let base = number << pitch.block >> 2;
         let detune = DETUNE[self.detune as usize & 3][pitch.key_code() as usize] as u32;
@@ -357,15 +379,26 @@ impl Operator {
     }
 
     /// Calculate a sample from the phase and the output of modulators.
-    fn calculate(&mut self, modulation: i32, tremolo: u16) {
+    fn calculate(&mut self, modulation: i32, tremolo: u16, test: u8) {
         let tremolo = if self.has_tremolo { tremolo } else { 0 };
-        let level = self.audible_level() + self.volume + tremolo;
+        let envelope = if test & TEST_ENVELOPE != 0 {
+            0
+        } else {
+            self.audible_level()
+        };
+        let level = envelope + self.volume + tremolo;
         let phase = (self.phase >> 10) as i32 + modulation;
         let quarter = if phase & 0x100 != 0 { !phase } else { phase } & 0xFF;
         let attenuation = (LOG_SINE[quarter as usize] + (level.min(0x3FF) << 2)).min(0x1FFF);
         let power = (POWER[attenuation as usize & 0xFF] as u32 | 0x400) << 2;
         let val = (power >> (attenuation >> 8)) as i16;
         let val = if phase & 0x200 != 0 { -val } else { val };
+        let val = if test & TEST_OUTPUT != 0 {
+            // Bit 13 is the sign
+            (val ^ 0x2000) << 2 >> 2
+        } else {
+            val
+        };
         self.output = [val, self.output[0]];
     }
 }
@@ -377,7 +410,7 @@ impl Channel {
     /// ready after the next operator has begun. So 3 gets the results of the
     /// sample before, and 2 is too late for 4. `tremolo` is for operator 1 and
     /// for the others.
-    fn calculate(&mut self, tremolo: [u16; 2]) -> i16 {
+    fn calculate(&mut self, tremolo: [u16; 2], test: u8) -> i16 {
         let [first, second, third, fourth] = &mut self.operators;
         let [one, older_one] = first.output.map(i32::from);
         let old_two = second.output[0] as i32;
@@ -387,12 +420,12 @@ impl Channel {
             5 => older_one,
             _ => 0,
         };
-        third.calculate(input >> 1, tremolo[1]);
+        third.calculate(input >> 1, tremolo[1], test);
         let input = match self.algorithm {
             0 | 3 | 4 | 5 | 6 => one,
             _ => 0,
         };
-        second.calculate(input >> 1, tremolo[1]);
+        second.calculate(input >> 1, tremolo[1], test);
         let (two, three) = (second.output[0] as i32, third.output[0] as i32);
         let input = match self.algorithm {
             0 | 1 | 4 => three,
@@ -401,12 +434,12 @@ impl Channel {
             5 => one,
             _ => 0,
         };
-        fourth.calculate(input >> 1, tremolo[1]);
+        fourth.calculate(input >> 1, tremolo[1], test);
         let feedback = match self.feedback {
             0 => 0,
             n => (one + older_one) >> (10 - n),
         };
-        first.calculate(feedback, tremolo[0]);
+        first.calculate(feedback, tremolo[0], test);
         // Every operator is cut to 9 bits before the sum.
         let four = fourth.output[0] as i32;
         let sum = match self.algorithm {
@@ -421,8 +454,8 @@ impl Channel {
 
 impl Timer {
     /// Count once. Returns whether the timer has run out.
-    fn advance(&mut self, limit: u16) -> bool {
-        if !self.is_running {
+    fn advance(&mut self, limit: u16, is_test: bool) -> bool {
+        if !self.is_running && !is_test {
             return false;
         }
         // A start takes a sample and works as a run-out, but sets no flag.
@@ -478,6 +511,7 @@ impl Ym2612 {
             dac: 0x80,
             dac_low_bit: false,
             is_dac_everywhere: false,
+            test: 0,
             clocks: 0,
             busy: 0,
         }
@@ -509,8 +543,15 @@ impl Ym2612 {
         ((self.busy > 0) as u8) << 7 | (self.timer_b.flag as u8) << 1 | self.timer_a.flag as u8
     }
 
+    /// The IRQ output, which the Mega Drive does not connect: one of the timers
+    /// has set its flag.
+    pub fn irq(&self) -> bool {
+        self.timer_a.flag || self.timer_b.flag
+    }
+
     fn write_global(&mut self, address: u8, val: u8) {
         match address {
+            0x21 => self.test = val,
             0x22 => {
                 self.is_lfo_on = val & 8 != 0;
                 self.lfo_rate = val & 7;
@@ -630,7 +671,11 @@ impl Ym2612 {
         self.advance_lfo();
         self.envelope_divider = (self.envelope_divider + 1) % 3;
         self.envelope_tick = (self.envelope_divider == 0).then(|| {
-            self.envelope_count = self.envelope_count % 0xFFF + 1;
+            self.envelope_count = if self.test & TEST_ENVELOPE != 0 {
+                0
+            } else {
+                self.envelope_count % 0xFFF + 1
+            };
             self.envelope_count
         });
     }
@@ -671,10 +716,10 @@ impl Ym2612 {
                 };
             }
             let shift = [8, 3, 1, 0][channel.tremolo as usize];
-            let mut val = channel.calculate(triangle.map(|level| level >> shift));
+            let mut val = channel.calculate(triangle.map(|level| level >> shift), self.test);
             let vibrato = channel.vibrato;
             for (operator, (pitch, (_, _, lfo))) in channel.operators.iter_mut().zip(settings) {
-                operator.advance_phase(pitch, Self::vibrato(lfo, vibrato, pitch.number));
+                operator.advance_phase(pitch, Self::vibrato(lfo, vibrato, pitch.number), self.test);
             }
             if number == 5 && self.is_dac_on || self.is_dac_everywhere {
                 val = (self.dac as i16 - 0x80) << 1 | self.dac_low_bit as i16;
@@ -712,19 +757,29 @@ impl Ym2612 {
 
     /// Returns whether timer A turns on the third channel.
     fn advance_timers(&mut self) -> bool {
-        let is_over = self.timer_a.advance(1024);
+        let is_test = self.test & TEST_TIMERS != 0;
+        let mut is_over = self.timer_a.advance(1024, is_test);
+        if is_test {
+            for _ in 1..STEPS {
+                is_over |= self.timer_a.advance(1024, true);
+                self.timer_b.advance(256, true);
+            }
+        }
         self.timer_b_divider = (self.timer_b_divider + 1) & 15;
         if self.timer_b_divider == 0 {
             self.timer_b.has_started = false;
-            self.timer_b.advance(256);
+            self.timer_b.advance(256, is_test);
         }
         is_over && self.special_mode == 2
     }
 
     fn advance_lfo(&mut self) {
         // The divider runs on while the LFO is off.
-        self.lfo_divider = self.lfo_divider.wrapping_add(1);
-        self.check_lfo();
+        let steps = if self.test & TEST_LFO != 0 { STEPS } else { 1 };
+        for _ in 0..steps {
+            self.lfo_divider = self.lfo_divider.wrapping_add(1);
+            self.check_lfo();
+        }
     }
 
     /// Take a step when the divider has all bits of the period, which may be at
@@ -927,5 +982,66 @@ mod tests {
         assert!(player.samples(1000).iter().all(|&val| val == 0));
         player.set(0x27, 0x81);
         assert!(player.samples(1000)[500..].iter().any(|&val| val > 100));
+    }
+
+    #[test]
+    fn timers_reach_the_irq_output() {
+        let mut chip = Ym2612::new(Variant::Ym2612);
+        let set = |chip: &mut Ym2612, register: u8, val: u8| {
+            chip.write(0, register);
+            chip.write(1, val);
+        };
+        let samples = |chip: &mut Ym2612, count: u32| {
+            chip.run(count * CLOCKS_PER_SAMPLE, |_| ());
+            chip.irq()
+        };
+        // Timer A runs out after 100 samples
+        set(&mut chip, 0x24, (924u16 >> 2) as u8);
+        set(&mut chip, 0x25, (924u16 & 3) as u8);
+        set(&mut chip, 0x27, 0x01);
+        assert!(!samples(&mut chip, 300), "the flag is not enabled");
+        set(&mut chip, 0x27, 0x05);
+        assert!(samples(&mut chip, 101));
+        set(&mut chip, 0x27, 0x15);
+        assert!(!chip.irq());
+        // Test bit 2 makes it 24 times as fast
+        set(&mut chip, 0x27, 0x00);
+        set(&mut chip, 0x21, 0x04);
+        set(&mut chip, 0x27, 0x15);
+        assert!(samples(&mut chip, 6));
+    }
+
+    #[test]
+    fn test_bits_change_phase_level_and_sign() {
+        let heard = |test: u8, level: u8| {
+            let mut player = Player::new(Variant::Ym3438);
+            player.set(0x40, level);
+            player.set(0x21, test);
+            player.set(0x28, 0xF0);
+            let mut samples = Vec::new();
+            player
+                .chip
+                .run(400 * CLOCKS_PER_SAMPLE, |s| samples.push(s[0]));
+            samples
+        };
+        let range = |samples: &[i16]| {
+            let heard = &samples[200..];
+            heard.iter().max().unwrap() - heard.iter().min().unwrap()
+        };
+        let normal = heard(0, 0);
+        assert!(range(&normal) > 1000);
+        assert_eq!(range(&heard(TEST_PHASE, 0)), 0);
+        // The operator is heard without a key, but the total level counts
+        let mut player = Player::new(Variant::Ym3438);
+        player.set(0x21, TEST_ENVELOPE);
+        let mut samples = Vec::new();
+        player
+            .chip
+            .run(400 * CLOCKS_PER_SAMPLE, |s| samples.push(s[0]));
+        assert!(range(&samples) > 1000);
+        assert!(range(&heard(TEST_ENVELOPE, 0x40)) < 100);
+        // Turned over, silence is the lowest level
+        let turned = heard(TEST_OUTPUT, 0x7F);
+        assert!(turned[200..].iter().all(|&s| s < -700));
     }
 }

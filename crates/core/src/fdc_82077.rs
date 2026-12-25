@@ -8,10 +8,11 @@
 //! - +7 DIR (read): disk change; CCR (write): data rate
 //!
 //! Commands: READ DATA, READ DELETED DATA, WRITE DATA, WRITE DELETED DATA,
-//! READ TRACK, VERIFY, FORMAT TRACK, READ ID, RECALIBRATE, SEEK (absolute
-//! and relative), SENSE INTERRUPT STATUS, SENSE DRIVE STATUS, SPECIFY,
-//! CONFIGURE, VERSION, DUMPREG, LOCK and PERPENDICULAR MODE. Scan commands
-//! and undefined opcodes return ST0 = 80h (invalid command).
+//! READ TRACK, VERIFY, SCAN EQUAL, SCAN LOW OR EQUAL, SCAN HIGH OR EQUAL,
+//! FORMAT TRACK, READ ID, RECALIBRATE, SEEK (absolute and relative), SENSE
+//! INTERRUPT STATUS, SENSE DRIVE STATUS, SPECIFY, CONFIGURE, VERSION,
+//! DUMPREG, LOCK and PERPENDICULAR MODE. Undefined opcodes return ST0 = 80h
+//! (invalid command).
 //!
 //! Data moves by DMA (channel given to [`FdcHost::dma_transfer`]) or, after
 //! SPECIFY with ND = 1, through the FIFO with the IRQ line signalling each
@@ -24,6 +25,7 @@
 //! sector/head/cylinder rules); OSDev wiki "Floppy Disk Controller".
 
 use crate::floppy::FloppyGeometry;
+use std::cmp::Ordering;
 
 /// Sector size code 2 = 512 bytes (the only size the PC media use)
 const SECTOR: usize = 512;
@@ -41,6 +43,14 @@ pub trait FdcHost {
     fn write_protected(&self, _drive: u8) -> bool {
         false
     }
+    /// The sector has the mark of deleted data. A host whose images cannot
+    /// store the marks may leave them out: then all data is normal.
+    fn deleted_mark(&self, _drive: u8, _c: u8, _h: u8, _s: u8) -> bool {
+        false
+    }
+    /// The controller has written a sector with the mark of normal or deleted
+    /// data
+    fn set_deleted_mark(&mut self, _drive: u8, _c: u8, _h: u8, _s: u8, _deleted: bool) {}
     /// Move bytes over the floppy DMA channel. `to_memory` true moves
     /// `buf` into memory (device to memory), false fills `buf` from memory.
     /// Returns the bytes moved before terminal count stopped the channel
@@ -65,8 +75,61 @@ enum Op {
     Write,
     Verify,
     ReadTrack,
+    Scan(Scan),
     Format,
     ReadId,
+}
+
+/// What a sector must be, compared with the data of the system
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    Equal,
+    LowOrEqual,
+    HighOrEqual,
+}
+
+/// A command that moves sectors, while it runs
+#[derive(Debug, Clone)]
+struct Transfer {
+    op: Op,
+    /// READ, WRITE: the command is for deleted data
+    deleted: bool,
+    multi_track: bool,
+    /// Skip sectors with the other data mark
+    skip: bool,
+    drive: u8,
+    /// Cylinder, head and sector ID that the command looks for
+    cylinder: u8,
+    id_head: u8,
+    head: u8,
+    sector: u8,
+    size: u8,
+    end_of_track: u8,
+    /// Distance to the next sector (SCAN: 1 or 2)
+    step: u8,
+    /// Head of the last sector
+    last_head: u8,
+    st1: u8,
+    st2: u8,
+}
+
+/// Bits of status register 1
+const ST1_MISSING_ADDRESS_MARK: u8 = 0x01;
+const ST1_NOT_WRITABLE: u8 = 0x02;
+const ST1_NO_DATA: u8 = 0x04;
+const ST1_OVERRUN: u8 = 0x10;
+const ST1_END_OF_CYLINDER: u8 = 0x80;
+/// Bits of status register 2
+const ST2_SCAN_NOT_SATISFIED: u8 = 0x04;
+const ST2_SCAN_EQUAL: u8 = 0x08;
+const ST2_WRONG_CYLINDER: u8 = 0x10;
+const ST2_CONTROL_MARK: u8 = 0x40;
+
+/// How a sector left the command
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    Continue,
+    Finish,
 }
 
 /// The 82077AA controller
@@ -104,8 +167,8 @@ pub struct Fdc82077 {
     /// Non-DMA transfer buffer
     pio: Vec<u8>,
     pio_pos: usize,
-    /// Transfer position: cylinder, head, sector of the next sector
-    pos: (u8, u8, u8),
+    /// The command that `pio` belongs to
+    transfer: Option<Transfer>,
 }
 
 impl Default for Fdc82077 {
@@ -139,7 +202,7 @@ impl Fdc82077 {
             delay_ns: 0,
             pio: Vec::new(),
             pio_pos: 0,
-            pos: (0, 0, 1),
+            transfer: None,
         };
         f.reset();
         f
@@ -151,6 +214,8 @@ impl Fdc82077 {
         self.command.clear();
         self.result.clear();
         self.pending = None;
+        self.transfer = None;
+        self.pio.clear();
         self.seeking = [None; 4];
         self.seek_done.clear();
         self.non_dma = false;
@@ -269,7 +334,7 @@ impl Fdc82077 {
                 let v = self.pio.get(self.pio_pos).copied().unwrap_or(0);
                 self.pio_pos += 1;
                 if self.pio_pos >= self.pio.len() {
-                    self.finish_pio();
+                    self.pio_done();
                 }
                 v
             }
@@ -291,7 +356,7 @@ impl Fdc82077 {
                     self.pio_pos += 1;
                 }
                 if self.pio_pos >= self.pio.len() {
-                    self.begin(Op::Write, 10_000);
+                    self.pio_done();
                 }
             }
             _ => {}
@@ -346,6 +411,9 @@ impl Fdc82077 {
             0x05 | 0x09 => self.begin(Op::Write, 100_000),
             0x02 => self.begin(Op::ReadTrack, 100_000),
             0x16 => self.begin(Op::Verify, 100_000),
+            0x11 => self.begin(Op::Scan(Scan::Equal), 100_000),
+            0x19 => self.begin(Op::Scan(Scan::LowOrEqual), 100_000),
+            0x1D => self.begin(Op::Scan(Scan::HighOrEqual), 100_000),
             0x0D => self.begin(Op::Format, 100_000),
             0x10 if cmd == 0x10 => self.set_result(&[0x90], false),
             0x0E if cmd == 0x0E => {
@@ -465,184 +533,172 @@ impl Fdc82077 {
                 let head = (c[1] >> 2) & 1;
                 let st0 = drive | head << 2;
                 match host.geometry(drive) {
-                    Some(_) => {
+                    Some(geometry) if self.rate_fits(geometry) => {
                         let cyl = self.pcn[drive as usize];
                         self.set_result(&[st0, 0, 0, cyl, head, 1, 2], true);
                     }
-                    None => self.set_result(&[0x40 | st0, 0x01, 0, 0, head, 1, 2], true),
+                    _ => self.set_result(
+                        &[0x40 | st0, ST1_MISSING_ADDRESS_MARK, 0, 0, head, 1, 2],
+                        true,
+                    ),
                 }
             }
-            Op::Write if !self.pio.is_empty() => {
-                // Non-DMA write: the sector arrived through the FIFO
-                self.finish_pio_write(host);
-            }
-            Op::Read | Op::Write | Op::Verify | Op::ReadTrack => self.transfer(op, host),
             Op::Format => self.format(host),
+            _ => self.transfer(op, host),
         }
     }
 
-    /// Run a read/write/verify through DMA, or set up a non-DMA transfer
-    fn transfer(&mut self, op: Op, host: &mut dyn FdcHost) {
-        let c = self.command.clone();
-        let mt = c[0] & 0x80 != 0;
-        let drive = c[1] & 3;
-        let head = (c[1] >> 2) & 1;
-        let (cyl, h, r, n, eot) = (c[2], c[3], c[4], c[5], c[6]);
-        let st0_base = drive | head << 2;
-        let Some(geo) = host.geometry(drive) else {
-            // No medium: the drive never finds an address mark
-            self.set_result(&[0x40 | st0_base, 0x01, 0x00, cyl, h, r, n], true);
-            return;
-        };
-        if op == Op::Write && host.write_protected(drive) {
-            self.set_result(&[0x40 | st0_base, 0x02, 0x00, cyl, h, r, n], true);
-            return;
+    /// Data rate (DSR and CCR bits 0-1) that the BIOS chooses for a disk
+    pub fn data_rate_for(geometry: FloppyGeometry) -> u8 {
+        match geometry.sectors {
+            0..=11 => 2,  // 250 kbit/s, or 300 in a drive for 1.2 MB
+            12..=23 => 0, // 500 kbit/s
+            _ => 3,       // 1 Mbit/s
         }
-        let phys_cyl = self.pcn[drive as usize];
-        let mut sector = if op == Op::ReadTrack { 1 } else { r };
-        let mut cur_head = head;
-        let mut buf = vec![0u8; SECTOR];
-        let mut st1 = 0u8;
-        let mut st2 = 0u8;
-        let mut tc = false;
-        if self.non_dma {
-            // Non-DMA: run one sector at a time through the FIFO
-            if n != 2 || cyl != phys_cyl || sector == 0 || sector > geo.sectors || head >= geo.heads
-            {
-                self.set_result(&[0x40 | st0_base, 0x04, 0x00, cyl, h, r, n], true);
-                return;
-            }
-            self.pos = (cyl, h, sector);
-            if op == Op::Write {
-                self.pio = vec![0; SECTOR];
-                self.pio_pos = 0;
-                self.phase = Phase::PioWrite;
-            } else {
-                let ok = host.read_sector(drive, phys_cyl, cur_head, sector, &mut buf);
-                if !ok {
-                    self.set_result(&[0x40 | st0_base, 0x04, 0x00, cyl, h, r, n], true);
-                    return;
+    }
+
+    /// The controller can read the disk at the chosen data rate
+    fn rate_fits(&self, geometry: FloppyGeometry) -> bool {
+        let rate = Self::data_rate_for(geometry);
+        self.data_rate == rate || (self.data_rate, rate) == (1, 2)
+    }
+
+    /// Run a command that moves sectors, by DMA or through the FIFO
+    fn transfer(&mut self, op: Op, host: &mut dyn FdcHost) {
+        if let Some(mut t) = self.transfer.take() {
+            // The FIFO has moved a sector
+            let mut data = std::mem::take(&mut self.pio);
+            let next = match t.op {
+                Op::Read | Op::ReadTrack => t.next_sector(host),
+                _ => t.sector_from_system(&mut data, false, host),
+            };
+            return self.run_transfer(t, next, host);
+        }
+        let c = &self.command;
+        let mut t = Transfer {
+            op,
+            deleted: matches!(c[0] & 0x1F, 0x09 | 0x0C),
+            multi_track: c[0] & 0x80 != 0,
+            skip: c[0] & 0x20 != 0,
+            drive: c[1] & 3,
+            cylinder: c[2],
+            id_head: c[3],
+            head: (c[1] >> 2) & 1,
+            sector: if op == Op::ReadTrack { 1 } else { c[4] },
+            size: c[5],
+            end_of_track: c[6],
+            step: match op {
+                Op::Scan(_) if c[8] == 2 => 2,
+                _ => 1,
+            },
+            last_head: (c[1] >> 2) & 1,
+            st1: 0,
+            st2: 0,
+        };
+        let mut next = Next::Continue;
+        match host.geometry(t.drive) {
+            // Without a medium the drive never finds an address mark, nor does
+            // the controller at the wrong data rate
+            Some(geometry) if self.rate_fits(geometry) => {
+                if op == Op::Write && host.write_protected(t.drive) {
+                    t.st1 |= ST1_NOT_WRITABLE;
+                    next = Next::Finish;
                 }
+            }
+            _ => {
+                t.st1 |= ST1_MISSING_ADDRESS_MARK;
+                next = Next::Finish;
+            }
+        }
+        self.run_transfer(t, next, host);
+    }
+
+    /// Go on with a command from the sector that it has reached, until it ends
+    /// or needs the FIFO
+    fn run_transfer(&mut self, mut t: Transfer, mut next: Next, host: &mut dyn FdcHost) {
+        let mut buf = vec![0u8; SECTOR];
+        while next == Next::Continue {
+            let track = self.pcn[t.drive as usize];
+            let found = t.size == 2
+                && t.cylinder == track
+                && host.geometry(t.drive).is_some_and(|g| {
+                    (1..=g.sectors).contains(&t.sector) && t.head < g.heads && track < g.cylinders
+                });
+            if !found {
+                t.st1 |= ST1_NO_DATA;
+                if t.cylinder != track {
+                    t.st2 |= ST2_WRONG_CYLINDER;
+                }
+                break;
+            }
+            t.last_head = t.head;
+            if t.op != Op::Write && t.op != Op::ReadTrack {
+                let mark = host.deleted_mark(t.drive, t.cylinder, t.head, t.sector);
+                if mark != t.deleted {
+                    if t.skip {
+                        next = t.next_sector(host);
+                        continue;
+                    }
+                    t.st2 |= ST2_CONTROL_MARK;
+                }
+            }
+            let to_system = !matches!(t.op, Op::Write | Op::Scan(_));
+            if to_system && !host.read_sector(t.drive, t.cylinder, t.head, t.sector, &mut buf) {
+                t.st1 |= ST1_NO_DATA;
+                break;
+            }
+            if t.op == Op::Verify {
+                next = t.next_sector(host);
+                continue;
+            }
+            if self.non_dma {
+                self.phase = if to_system {
+                    Phase::PioRead
+                } else {
+                    Phase::PioWrite
+                };
                 self.pio = buf;
                 self.pio_pos = 0;
-                self.phase = Phase::PioRead;
+                self.transfer = Some(t);
+                return;
             }
-            return;
-        }
-        loop {
-            if n != 2
-                || cyl != phys_cyl
-                || sector == 0
-                || sector > geo.sectors
-                || cur_head >= geo.heads
-            {
-                // No data: the ID was not found on this track
-                st1 |= 0x04;
-                if cyl != phys_cyl {
-                    st2 |= 0x10;
-                }
+            let Some((moved, last)) = host.dma_transfer(&mut buf, to_system) else {
+                t.st1 |= ST1_OVERRUN;
                 break;
-            }
-            let moved = match op {
-                Op::Write => match host.dma_transfer(&mut buf, false) {
-                    Some((k, t)) => {
-                        tc = t;
-                        if k == SECTOR
-                            && !host.write_sector(drive, phys_cyl, cur_head, sector, &buf)
-                        {
-                            st1 |= 0x04;
-                            break;
-                        }
-                        k
-                    }
-                    None => break,
-                },
-                _ => {
-                    if !host.read_sector(drive, phys_cyl, cur_head, sector, &mut buf) {
-                        st1 |= 0x04;
-                        break;
-                    }
-                    if op == Op::Verify {
-                        SECTOR
-                    } else {
-                        match host.dma_transfer(&mut buf, true) {
-                            Some((k, t)) => {
-                                tc = t;
-                                k
-                            }
-                            None => break,
-                        }
-                    }
-                }
             };
-            if moved < SECTOR && !tc {
+            if moved < SECTOR && !last {
+                t.st1 |= ST1_OVERRUN;
                 break;
             }
-            // Next sector (82077 result-phase rules)
-            if sector == eot {
-                sector = 1;
-                if mt && cur_head == 0 && geo.heads > 1 {
-                    cur_head = 1;
-                } else {
-                    if mt {
-                        cur_head = 0;
-                    }
-                    self.pos = (cyl.wrapping_add(1), cur_head, 1);
-                    break;
-                }
+            next = if to_system {
+                t.next_sector(host)
             } else {
-                sector += 1;
-            }
-            self.pos = (cyl, cur_head, sector);
-            if tc {
-                break;
+                // Zeros follow the last byte
+                buf[moved..].fill(0);
+                let compared = if matches!(t.op, Op::Scan(_)) {
+                    moved
+                } else {
+                    SECTOR
+                };
+                t.sector_from_system(&mut buf[..compared], last, host)
+            };
+            if last {
+                t.st1 &= !ST1_END_OF_CYLINDER;
+                next = Next::Finish;
             }
         }
-        let (rc, rh, rr) = if st1 != 0 {
-            (cyl, cur_head, sector)
-        } else {
-            self.pos
-        };
-        let st0 = if st1 != 0 || st2 != 0 {
-            0x40 | st0_base
-        } else {
-            st0_base
-        };
-        self.set_result(&[st0, st1, st2, rc, rh, rr, n], true);
-    }
-
-    fn finish_pio(&mut self) {
-        // One sector read through the FIFO: report the next position
-        let c = self.command.clone();
-        let drive = c[1] & 3;
-        let head = (c[1] >> 2) & 1;
-        let (cyl, h, s) = self.pos;
-        let eot = c[6];
-        let next = if s >= eot {
-            (cyl + 1, h, 1)
-        } else {
-            (cyl, h, s + 1)
-        };
-        self.pio.clear();
-        self.pio_pos = 0;
+        let failed = t.st1 != 0 || t.st2 & ST2_WRONG_CYLINDER != 0;
+        let st0 = (failed as u8) << 6 | t.last_head << 2 | t.drive;
         self.set_result(
-            &[drive | head << 2, 0, 0, next.0, next.1, next.2, c[5]],
+            &[st0, t.st1, t.st2, t.cylinder, t.id_head, t.sector, t.size],
             true,
         );
     }
 
-    fn finish_pio_write(&mut self, host: &mut dyn FdcHost) {
-        let c = self.command.clone();
-        let drive = c[1] & 3;
-        let (cyl, h, s) = self.pos;
-        let data = std::mem::take(&mut self.pio);
-        let ok = host.write_sector(drive, cyl, h, s, &data);
-        self.pio_pos = 0;
-        if ok {
-            self.pio = data;
-            self.finish_pio();
-        } else {
-            self.set_result(&[0x40 | drive, 0x04, 0, cyl, h, s, c[5]], true);
+    /// The system has moved a sector through the FIFO
+    fn pio_done(&mut self) {
+        if let Some(t) = &self.transfer {
+            self.begin(t.op, 10_000);
         }
     }
 
@@ -665,11 +721,91 @@ impl Fdc82077 {
             match host.dma_transfer(&mut id, false) {
                 Some((4, _)) => {
                     host.write_sector(drive, cyl, id[1], id[2], &fill);
+                    host.set_deleted_mark(drive, cyl, id[1], id[2], false);
                 }
                 _ => break,
             }
         }
         self.set_result(&[st0_base, 0, 0, cyl, head, 1, n], true);
+    }
+}
+
+impl Transfer {
+    /// Data for the current sector has come from the system. `last` is true
+    /// if no more will.
+    fn sector_from_system(&mut self, data: &mut [u8], last: bool, host: &mut dyn FdcHost) -> Next {
+        let (drive, c, h, s) = (self.drive, self.cylinder, self.head, self.sector);
+        let Op::Scan(scan) = self.op else {
+            if !host.write_sector(drive, c, h, s, data) {
+                self.st1 |= ST1_NO_DATA;
+                return Next::Finish;
+            }
+            host.set_deleted_mark(drive, c, h, s, self.deleted);
+            return self.next_sector(host);
+        };
+        let mut sector = [0; SECTOR];
+        if !host.read_sector(drive, c, h, s, &mut sector) {
+            self.st1 |= ST1_NO_DATA;
+            return Next::Finish;
+        }
+        // FFh on either side fits everything
+        let order = sector
+            .iter()
+            .zip(data.iter())
+            .filter(|&(&disk, &system)| disk != 0xFF && system != 0xFF)
+            .map(|(disk, system)| disk.cmp(system))
+            .find(|order| order.is_ne())
+            .unwrap_or(Ordering::Equal);
+        let satisfied = match scan {
+            Scan::Equal => order.is_eq(),
+            Scan::LowOrEqual => order.is_le(),
+            Scan::HighOrEqual => order.is_ge(),
+        };
+        if satisfied {
+            if order.is_eq() {
+                self.st2 |= ST2_SCAN_EQUAL;
+            }
+            return Next::Finish;
+        }
+        let next = self.next_sector(host);
+        if next == Next::Finish || last {
+            // Nothing found, which is a normal end
+            self.st1 &= !ST1_END_OF_CYLINDER;
+            self.st2 |= ST2_SCAN_NOT_SATISFIED;
+            return Next::Finish;
+        }
+        next
+    }
+
+    /// Step to the next sector, by the rules for the result phase
+    fn next_sector(&mut self, host: &dyn FdcHost) -> Next {
+        let past_mark = self.st2 & ST2_CONTROL_MARK != 0;
+        if self.sector != self.end_of_track {
+            self.sector = self.sector.wrapping_add(self.step);
+        } else {
+            self.sector = 1;
+            let sides = host.geometry(self.drive).map_or(1, |g| g.heads);
+            if self.multi_track && self.head == 0 && sides > 1 {
+                self.head = 1;
+                self.id_head ^= 1;
+            } else {
+                if self.multi_track && self.head == 1 {
+                    self.id_head ^= 1;
+                }
+                self.cylinder = self.cylinder.wrapping_add(1);
+                // Only the system can end these commands without an error
+                if matches!(self.op, Op::Read | Op::Write) {
+                    self.st1 |= ST1_END_OF_CYLINDER;
+                }
+                return Next::Finish;
+            }
+        }
+        // The other data mark ends the command after its first sector
+        if past_mark {
+            Next::Finish
+        } else {
+            Next::Continue
+        }
     }
 }
 
@@ -696,6 +832,8 @@ mod tests {
         dma_addr: usize,
         dma_left: usize,
         protected: bool,
+        deleted: Vec<usize>,
+        sectors: u8,
     }
 
     impl Host {
@@ -710,6 +848,8 @@ mod tests {
                 dma_addr: 0,
                 dma_left: 0,
                 protected: false,
+                deleted: Vec::new(),
+                sectors: 18,
             }
         }
         fn lba(c: u8, h: u8, s: u8) -> usize {
@@ -722,7 +862,7 @@ mod tests {
             (drive == 0).then_some(FloppyGeometry {
                 cylinders: 80,
                 heads: 2,
-                sectors: 18,
+                sectors: self.sectors,
             })
         }
         fn read_sector(&mut self, _d: u8, c: u8, h: u8, s: u8, buf: &mut [u8]) -> bool {
@@ -737,6 +877,15 @@ mod tests {
         }
         fn write_protected(&self, _d: u8) -> bool {
             self.protected
+        }
+        fn deleted_mark(&self, _d: u8, c: u8, h: u8, s: u8) -> bool {
+            self.deleted.contains(&Self::lba(c, h, s))
+        }
+        fn set_deleted_mark(&mut self, _d: u8, c: u8, h: u8, s: u8, deleted: bool) {
+            self.deleted.retain(|&x| x != Self::lba(c, h, s));
+            if deleted {
+                self.deleted.push(Self::lba(c, h, s));
+            }
         }
         fn dma_transfer(&mut self, buf: &mut [u8], to_memory: bool) -> Option<(usize, bool)> {
             if self.dma_left == 0 {
@@ -844,7 +993,7 @@ mod tests {
         let r = results(&mut f);
         assert_eq!(
             r,
-            vec![0x00, 0x00, 0x00, 2, 1, 2, 2],
+            vec![0x04, 0x00, 0x00, 2, 1, 2, 2],
             "next sector: C2 H1 R2"
         );
         assert_eq!(h.mem[0], (Host::lba(2, 0, 17) / 512) as u8);
@@ -858,7 +1007,8 @@ mod tests {
         // MT = 0, sectors 17..18 on head 0: ends at EOT
         cmd(&mut f, &[0x46, 0x00, 0, 0, 17, 2, 18, 0x1B, 0xFF]);
         run(&mut f, &mut h);
-        assert_eq!(results(&mut f), vec![0x00, 0x00, 0x00, 1, 0, 1, 2]);
+        // Without a terminal count that is an error: end of cylinder
+        assert_eq!(results(&mut f), vec![0x40, 0x80, 0x00, 1, 0, 1, 2]);
         assert_eq!(h.dma_left, 0x10000 - 1024);
     }
 
@@ -907,13 +1057,108 @@ mod tests {
     fn non_dma_read_through_fifo() {
         let (mut f, mut h) = ready();
         cmd(&mut f, &[0x03, 0xDF, 0x03]); // ND = 1
-        cmd(&mut f, &[0x46, 0x04, 0, 1, 5, 2, 18, 0x1B, 0xFF]);
+        cmd(&mut f, &[0x46, 0x04, 0, 1, 5, 2, 6, 0x1B, 0xFF]);
+        for sector in [5, 6] {
+            run(&mut f, &mut h);
+            assert_eq!(f.read(4) & 0xF0, 0xF0, "RQM, DIO, NDMA, busy");
+            assert!(f.irq());
+            let data: Vec<u8> = (0..512).map(|_| f.read(5)).collect();
+            assert_eq!(data[0], (Host::lba(0, 1, sector) / 512) as u8);
+        }
         run(&mut f, &mut h);
-        assert_eq!(f.read(4) & 0xF0, 0xF0, "RQM, DIO, NDMA, busy");
-        assert!(f.irq());
-        let data: Vec<u8> = (0..512).map(|_| f.read(5)).collect();
-        assert_eq!(data[0], (Host::lba(0, 1, 5) / 512) as u8);
-        assert_eq!(results(&mut f), vec![0x04, 0, 0, 0, 1, 6, 2]);
+        // Nothing but the end of the track can stop it
+        assert_eq!(results(&mut f), vec![0x44, 0x80, 0, 1, 1, 1, 2]);
+    }
+
+    #[test]
+    fn non_dma_write_through_fifo() {
+        let (mut f, mut h) = ready();
+        cmd(&mut f, &[0x03, 0xDF, 0x03]);
+        cmd(&mut f, &[0x45, 0x00, 0, 0, 7, 2, 7, 0x1B, 0xFF]);
+        run(&mut f, &mut h);
+        assert_eq!(f.read(4) & 0xF0, 0xB0, "RQM, NDMA, busy");
+        for _ in 0..512 {
+            f.write(5, 0xC3);
+        }
+        run(&mut f, &mut h);
+        assert_eq!(results(&mut f), vec![0x40, 0x80, 0, 1, 0, 1, 2]);
+        assert_eq!(h.disk[Host::lba(0, 0, 7) + 511], 0xC3);
+        assert_eq!(h.disk[Host::lba(0, 0, 8)], 7);
+    }
+
+    #[test]
+    fn deleted_data_has_its_own_mark() {
+        let (mut f, mut h) = ready();
+        let mut go = |h: &mut Host, sectors: usize, bytes: &[u8]| {
+            h.dma_addr = 0;
+            h.dma_left = sectors * 512;
+            cmd(&mut f, bytes);
+            run(&mut f, h);
+            results(&mut f)
+        };
+        // Write sector 2 as deleted
+        let r = go(&mut h, 1, &[0x49, 0, 0, 0, 2, 2, 18, 0x1B, 0xFF]);
+        assert_eq!(r, [0, 0, 0, 0, 0, 3, 2]);
+        // A normal read stops after it, and says why
+        let r = go(&mut h, 3, &[0x46, 0, 0, 0, 1, 2, 18, 0x1B, 0xFF]);
+        assert_eq!(r, [0, 0, 0x40, 0, 0, 3, 2]);
+        // Or skips it
+        h.mem.fill(0xEE);
+        let r = go(&mut h, 2, &[0x66, 0, 0, 0, 1, 2, 18, 0x1B, 0xFF]);
+        assert_eq!(r, [0, 0, 0, 0, 0, 4, 2]);
+        assert_eq!([h.mem[0], h.mem[512]], [0, 2]);
+        // READ DELETED DATA wants it
+        let r = go(&mut h, 1, &[0x4C, 0, 0, 0, 2, 2, 18, 0x1B, 0xFF]);
+        assert_eq!(r, [0, 0, 0, 0, 0, 3, 2]);
+        let r = go(&mut h, 1, &[0x45, 0, 0, 0, 2, 2, 18, 0x1B, 0xFF]);
+        assert_eq!(r, [0, 0, 0, 0, 0, 3, 2]);
+        assert!(h.deleted.is_empty());
+    }
+
+    #[test]
+    fn scans_compare_sectors_with_memory() {
+        let (mut f, mut h) = ready();
+        // Sector s holds the number s - 1. Look for 5, 5 or less, 5 or more.
+        let mut go = |h: &mut Host, first: u8, code: u8, step: u8, wanted: u8| {
+            h.mem.fill(wanted);
+            h.mem[3] = 0xFF;
+            h.dma_addr = 0;
+            h.dma_left = 0x8000;
+            cmd(&mut f, &[code, 0, 0, 0, first, 2, 18, 0x1B, step]);
+            run(&mut f, h);
+            results(&mut f)
+        };
+        assert_eq!(go(&mut h, 1, 0x51, 1, 5), [0, 0, 0x08, 0, 0, 6, 2]);
+        assert_eq!(go(&mut h, 2, 0x51, 2, 5), [0, 0, 0x08, 0, 0, 6, 2]);
+        assert_eq!(go(&mut h, 1, 0x59, 1, 5), [0, 0, 0, 0, 0, 1, 2]);
+        assert_eq!(go(&mut h, 1, 0x5D, 1, 5), [0, 0, 0x08, 0, 0, 6, 2]);
+        assert_eq!(go(&mut h, 8, 0x5D, 1, 5), [0, 0, 0, 0, 0, 8, 2]);
+        assert_eq!(go(&mut h, 1, 0x51, 1, 99), [0, 0, 0x04, 1, 0, 1, 2]);
+    }
+
+    #[test]
+    fn data_rate_must_fit_the_disk() {
+        let (mut f, mut h) = ready();
+        let mut read_id = |h: &mut Host, rate: u8| {
+            f.write(7, rate);
+            cmd(&mut f, &[0x4A, 0x00]);
+            run(&mut f, h);
+            results(&mut f)[..2].to_vec()
+        };
+        for rate in 0..4 {
+            h.sectors = 18;
+            let good = read_id(&mut h, rate) == [0, 0];
+            assert_eq!(good, rate == 0, "1.44 MB at rate {rate}");
+            h.sectors = 9;
+            let good = read_id(&mut h, rate) == [0, 0];
+            assert_eq!(good, rate == 1 || rate == 2, "720 KB at rate {rate}");
+        }
+        f.write(7, 1);
+        h.sectors = 18;
+        h.dma_left = 512;
+        cmd(&mut f, &[0x46, 0, 0, 0, 1, 2, 18, 0x1B, 0xFF]);
+        run(&mut f, &mut h);
+        assert_eq!(results(&mut f)[..3], [0x40, 0x01, 0]);
     }
 
     #[test]

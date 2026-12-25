@@ -30,6 +30,7 @@ The ColecoVision (1982) is a second-generation home video game console.
 
 ### Audio - SN76489 PSG
 - **Texas Instruments SN76489** Programmable Sound Generator
+- A write stops the CPU for the 32 clocks until the chip is ready
 - 3 square wave tone generators (10-bit frequency)
 - 1 noise generator (white/periodic noise)
 - 4-bit volume control per channel

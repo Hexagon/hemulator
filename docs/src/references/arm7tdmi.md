@@ -25,12 +25,13 @@ The core is `Arm7Tdmi` in [`crates/core/src/cpu_arm7tdmi.rs`](https://github.com
 | IRQ, `SWI` and undefined instruction exceptions | ✅ |
 | Results that the manual leaves open, such as write-back to R15 | ⚠️ Simplified |
 | Carry flag after a multiplication | ⚠️ Kept, while the chip leaves something meaningless in it |
-| FIQ | ❌ The mode exists, but the core has no FIQ input |
-| Prefetch and data aborts | ❌ The modes exist, but the bus cannot report one |
+| FIQ, which comes before an IRQ | ✅ The system reports it in `fiq_pending` |
+| Prefetch and data aborts | ✅ For a system that sets `ABORTS` and reports them in `take_abort`. No system here has a memory that refuses accesses |
+| Registers that an aborted `LDM` has already loaded | ⚠️ They keep their old values. The base register is written back as on the chip |
 | ARMv5TE: `BLX`, `CLZ`, saturating arithmetic, DSP multiplications, `LDRD`, `STRD`, `PLD`, `MCR`, `MRC` | ✅ |
 | Caches and own cycle counts of the ARM946E-S | ❌ It has the timing of the ARM7TDMI |
 
-**Checked with**: the [SingleStepTests](https://github.com/SingleStepTests/ARM7TDMI) suite in December 2026, 45 files with 50,000 cases each: registers, pipeline and memory accesses. All pass. The runner leaves out the two points marked ⚠️ above, and does not cover the instructions that only ARMv5TE has. `crates/core/tests/arm7tdmi_single_step.rs` runs it.
+**Checked with**: the [SingleStepTests](https://github.com/SingleStepTests/ARM7TDMI) suite in December 2026, 45 files with 50,000 cases each: registers, pipeline and memory accesses. All pass. The runner leaves out the two points marked ⚠️ above, and does not cover the instructions that only ARMv5TE has. FIQ and aborts are not in the suite and have unit tests. `crates/core/tests/arm7tdmi_single_step.rs` runs it.
 
 ## Modes
 
@@ -53,10 +54,10 @@ CPSR has N, Z, C and V in bits 31-28, Q in bit 27 (ARMv5TE only), I in bit 7, F 
 | $00 | Reset | ✅ |
 | $04 | Undefined instruction | ✅ |
 | $08 | `SWI` | ✅ Or carried out by the system in `software_interrupt`, when it has no BIOS |
-| $0C | Prefetch abort | ❌ |
-| $10 | Data abort | ❌ |
+| $0C | Prefetch abort | ✅ |
+| $10 | Data abort | ✅ |
 | $18 | IRQ | ✅ |
-| $1C | FIQ | ❌ |
+| $1C | FIQ | ✅ |
 
 `vector_base` moves the table to $FFFF0000 for the high vectors of the DS.
 

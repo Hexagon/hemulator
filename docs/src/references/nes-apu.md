@@ -27,7 +27,7 @@ The channels are in [`crates/core/src/apu/`](https://github.com/Hexagon/hemulato
 | Triangle that stops | ✅ Stays at its last level |
 | Length of a DMC read | ⚠️ Always 4 CPU cycles, after the instruction. On the chip it depends on what the CPU does |
 | Repeated reads of `$2007` and `$4016` while the DMC takes the bus | ❌ |
-| Filters of the audio output (high-pass at 90 and 440 Hz, low-pass at 14 kHz) | ❌ |
+| Filters of the audio output | ✅ As an option, off from the start. `Nes`: high-pass at 90 and 440 Hz, low-pass at 14 kHz. `Famicom`: high-pass at 37 Hz, low-pass at 14 kHz |
 
 **Checked with**: the `nes-test-roms` collection, which covers the registers, counters and interrupts. 84 of the 92 programs for the whole console that report in text pass. The sound itself was compared with Mednafen in December 2026: a square wave through `$4011`, a DPCM sample and single notes on the other channels have the same pitch and waveform, and the `apu_mixer` tests, which cancel a channel with the DMC, are nearly silent for the pulse channels and the DMC. The triangle cancels less well than on the console.
 

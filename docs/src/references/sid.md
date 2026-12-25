@@ -26,7 +26,7 @@ The chip is `Sid` in [`crates/core/src/apu/mos_6581.rs`](https://github.com/Hexa
 | Filter, volume and output stage | ⚠️ A model of a typical chip. No two real ones sound the same |
 | Samples through the volume register | ✅ |
 | Potentiometers | ✅ Measured every 512 cycles, for paddles and the 1351 mouse |
-| External audio input | ❌ |
+| External audio input | ✅ `set_external_input`, with or without the filter. Nothing is connected to it on the C64 |
 
 **Checked with**: the test programs in `testprogs/SID` of the VICE project, whose results come from real machines. 145 of 167 pass. The rest are about noise in combined waveforms.
 
