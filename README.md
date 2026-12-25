@@ -203,4 +203,4 @@ This is a free and open source community project. Contributions from the communi
 
 ---
 
-**Note**: This emulator is for educational purposes. Users must provide their own legally obtained ROM files. The project does not include or distribute any copyrighted game data.
+**Note**: This emulator is for educational purposes. Users must provide their own legally obtained ROM files. The project does not include or distribute any commercial games.
