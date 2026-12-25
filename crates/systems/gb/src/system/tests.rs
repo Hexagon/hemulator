@@ -84,7 +84,7 @@ fn is_dark(x: usize, y: usize) -> bool {
 }
 
 #[test]
-fn test_rom_draws_its_pattern() {
+fn smoke_graphics() {
     let rom = include_bytes!("../../../../../test_roms/gb/test.gb");
     let (system, frame) = run(rom, 10);
     assert_eq!(system.model(), Model::Dmg);
@@ -258,7 +258,7 @@ fn save_ram_survives() {
 }
 
 #[test]
-fn buttons_are_read_in_two_groups() {
+fn smoke_controls() {
     let mut program = Program::new(false, 0, 0);
     let start = program.end as u16;
     for (select, address) in [(0x20, 0x00), (0x10, 0x01)] {
@@ -279,7 +279,7 @@ fn buttons_are_read_in_two_groups() {
 }
 
 #[test]
-fn a_pulse_channel_has_its_frequency() {
+fn smoke_sound() {
     let mut program = Program::new(false, 0, 0);
     // 131072 / (2048 - 1792) = 512 Hz on both sides
     for (register, val) in [

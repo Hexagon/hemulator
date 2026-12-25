@@ -52,12 +52,11 @@ The ROM uses the standard ColecoVision cartridge format:
 ## Testing
 
 Smoke tests for this ROM are included in `crates/systems/colecovision/src/lib.rs`:
-- `smoke_test_colecovision()`: Tests VDP functionality with manual initialization
-- `smoke_test_colecovision_with_rom_execution()`: Tests full ROM execution through BIOS
+- `smoke_graphics()`: Tests full ROM execution through BIOS
 
 Run tests with:
 ```bash
-cargo test --package emu_colecovision smoke_test
+cargo test --package emu_colecovision smoke_
 ```
 
 ## Test BIOS

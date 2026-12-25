@@ -19,6 +19,8 @@ mod cartridge;
 mod debugger;
 mod keyboard;
 mod psg;
+#[cfg(test)]
+mod smoke_tests;
 mod system;
 mod tape;
 
@@ -31,7 +33,7 @@ mod tests {
     use emu_core::System;
 
     #[test]
-    fn smoke_test_sg1000() {
+    fn smoke_graphics() {
         // Load the test ROM
         let rom = include_bytes!("../../../../test_roms/sg1000/test.sg");
         let mut system = Sg1000System::new();

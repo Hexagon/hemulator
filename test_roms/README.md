@@ -24,7 +24,7 @@ These test ROMs are designed to:
 - **SMS** - Sega Master System with checkerboard pattern smoke test
 - **SG-1000** - Sega SG-1000 with TMS9918A Graphics I mode smoke test
 - **MSX** - Color bars with a sprite and a tone, on an MSX (SCREEN 2) and an MSX2 (SCREEN 5, drawn with V9938 commands)
-- **N64** - Basic RDP display list implementation with smoke test
+- **N64** - n64-systemtest, run by hand; the smoke tests have their own program in `crates/systems/n64/src/smoke_tests.rs`
 - **ColecoVision** - Graphics II mode with multi-color bands and sprites
 - **Mega Drive** - Color bars, sprites, tones and eight checks of DMA, Z80, sound timer, save RAM, interrupts and collisions
 - **Saturn** - ISO image with ten tests of the CPUs, SCU, SMPC, CD block, backup memory and sound, and a picture made by both video chips
@@ -36,7 +36,7 @@ When implementing new systems, follow this pattern:
 1. Create a subdirectory: `test_roms/<system>/`
 2. Write minimal assembly code that produces visible output
 3. Add build script and built ROM
-4. Add smoke test to system crate
+4. Add the three smoke tests to the system crate
 5. Update this README and [AGENTS.md](../AGENTS.md#test-rom-requirements)
 
 ## Building
@@ -239,18 +239,11 @@ cd rgbds && make && sudo make install
 
 ## Integration with Tests
 
-These ROMs are included in the smoke tests for each system crate:
-- `crates/systems/nes/src/lib.rs` - NES smoke test
-- `crates/systems/snes/src/lib.rs` - SNES smoke test
-- `crates/systems/gb/src/system/tests.rs` - Game Boy and Game Boy Color smoke tests
-- `crates/systems/atari2600/src/lib.rs` - Atari 2600 smoke test
-- `crates/systems/sms/src/system.rs` - SMS smoke test
-- `crates/systems/sg1000/src/lib.rs` - SG-1000 smoke test
-- `crates/systems/msx/src/system.rs` - MSX and MSX2 smoke test
-- `crates/systems/c64/src/tests.rs` - C64 smoke test
-- `crates/systems/megadrive/src/tests.rs` - Mega Drive smoke test
-- `crates/systems/colecovision/src/lib.rs` - ColecoVision smoke test (manual VDP initialization)
+Every system crate has the tests `smoke_graphics`, `smoke_sound` and `smoke_controls`. They use these ROMs or a few lines of machine code in the test. [AGENTS.md](../AGENTS.md#smoke-tests-and-the-level-of-testing) says what they must check. Run them for all systems, or for one:
 
-**Note**: N64 smoke tests removed. The simple test ROMs don't work in known-good emulators. For N64 testing, use n64-systemtest manually: `cargo run --profile release-quick -- test_roms/n64/n64-systemtest.n64`
+```bash
+cargo test --workspace smoke_
+cargo test -p emu_nes smoke_
+```
 
-The tests load each ROM (or manually construct equivalent state for N64 and ColecoVision), run it for a few frames (or process display lists), and verify that the output frame contains expected non-zero pixel data (for systems with working rendering) or correct dimensions (for minimal implementations), confirming that the emulator infrastructure is functioning correctly.
+The N64 smoke tests check the basics. For more, run n64-systemtest by hand: `cargo run --profile release-quick -- test_roms/n64/n64-systemtest.n64`

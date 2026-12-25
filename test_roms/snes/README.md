@@ -175,7 +175,7 @@ The test ROMs are automatically included in the unit tests:
 cargo test --package emu_snes
 
 # Run specific smoke test
-cargo test --package emu_snes test_snes_smoke_test_rom
+cargo test --package emu_snes smoke_graphics
 cargo test --package emu_snes test_enhanced_rom
 cargo test --package emu_snes test_priority_rom
 cargo test --package emu_snes test_sprite_overflow_rom

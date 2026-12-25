@@ -1070,17 +1070,23 @@ mod tests {
         }
     }
 
-    /// See `test_roms/msx`: color bars, a white sprite in front, and a tone
-    #[test]
-    fn test_rom_shows_bars_and_a_sprite() {
+    /// The test ROM after 299 frames, see `test_roms/msx`
+    fn with_test_rom(model: Model) -> MsxSystem {
         let rom = include_bytes!("../../../../test_roms/msx/test.rom");
+        let mut system = system(model);
+        system.mount("Cartridge", rom).unwrap();
+        for _ in 0..299 {
+            system.step_frame().unwrap();
+            system.get_audio_samples(735);
+        }
+        system
+    }
+
+    /// Color bars and a white sprite in front
+    #[test]
+    fn smoke_graphics() {
         for (model, zoom, top) in [(Model::Msx, 1, 24), (Model::Msx2, 2, 14)] {
-            let mut system = system(model);
-            system.mount("Cartridge", rom).unwrap();
-            for _ in 0..299 {
-                system.step_frame().unwrap();
-                system.get_audio_samples(735);
-            }
+            let mut system = with_test_rom(model);
             let frame = system.step_frame().unwrap();
             assert_eq!(
                 (frame.width as usize, frame.height as usize),
@@ -1099,13 +1105,51 @@ mod tests {
             for (x, y) in [(126, 92), (129, 99), (124, 95), (131, 96)] {
                 assert_eq!(dot(x, y), palette[15] & 0xFF_FFFF, "{model:?}: {x},{y}");
             }
-            // 440 Hz has 29 changes of level in 1/30 second
-            let samples = system.get_audio_samples(1470);
-            let middle = samples.iter().map(|s| i32::from(*s)).sum::<i32>() / 1470;
-            let above = samples.iter().map(|s| i32::from(*s) > middle);
-            let above: Vec<bool> = above.collect();
-            let changes = above.windows(2).filter(|w| w[0] != w[1]).count();
-            assert!((27..=31).contains(&changes), "{model:?}: {changes}");
+        }
+    }
+
+    #[test]
+    fn smoke_sound() {
+        for model in [Model::Msx, Model::Msx2] {
+            let mut system = with_test_rom(model);
+            let mut samples = Vec::new();
+            for _ in 0..6 {
+                system.step_frame().unwrap();
+                samples.extend(system.get_audio_samples(735));
+            }
+            emu_core::sound_check::assert_tone(&samples, 1, 44_100, 440.4);
+        }
+    }
+
+    #[test]
+    fn smoke_controls() {
+        #[rustfmt::skip]
+        let program = [
+            b'A', b'B', 0x10, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0xF3,             // DI
+            // loop:
+            0x3E, 0x0F, 0xD3, 0xA0, // PSG register 15: joystick port 1
+            0x3E, 0x0F, 0xD3, 0xA1,
+            0x3E, 0x0E, 0xD3, 0xA0, // register 14: its lines
+            0xDB, 0xA2,       // IN A,(0A2h)
+            0x32, 0x00, 0xC8, // LD (0C800h),A
+            0x18, 0xED,       // JR loop
+        ];
+        let mut rom = vec![0; 0x4000];
+        rom[..program.len()].copy_from_slice(&program);
+        for model in [Model::Msx, Model::Msx2] {
+            let mut system = system(model);
+            system.mount("Cartridge", &rom).unwrap();
+            for _ in 0..299 {
+                system.step_frame().unwrap();
+            }
+            // Up, right, and down with trigger A
+            for (pressed, lines) in [(0, 0), (0x10, 0x01), (0x80, 0x08), (0x21, 0x12)] {
+                system.set_controller(0, pressed);
+                system.step_frame().unwrap();
+                let port = system.cpu.memory.peek(0xC800);
+                assert_eq!(!port & 0x3F, lines, "{model:?}");
+            }
         }
     }
 

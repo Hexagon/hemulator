@@ -65,7 +65,7 @@ Look for output on screen:
 
 ## Integration with Smoke Tests
 
-**Note**: N64 smoke tests have been removed as the simple test ROMs don't work in known-good emulators. For N64 testing, use n64-systemtest manually as described above.
+The smoke tests in `crates/systems/n64/src/smoke_tests.rs` have their own small program for picture, sound and controller. They do not replace n64-systemtest, which is run by hand as described above.
 
 ## Troubleshooting
 

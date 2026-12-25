@@ -30,6 +30,8 @@ mod pif;
 mod rdp;
 mod rdram;
 mod rsp;
+#[cfg(test)]
+mod smoke_tests;
 mod sram;
 mod vi;
 
@@ -918,7 +920,7 @@ mod tests {
         assert_eq!(frame.height, 480);
     }
 
-    // N64 smoke tests have been removed as the simple test ROMs don't work in known-good emulators.
+    // The smoke tests are in smoke_tests.rs.
     // For comprehensive N64 testing, use n64-systemtest: https://github.com/lemmy-64/n64-systemtest
     // See test_roms/n64/README.md for details on building and running n64-systemtest.
 

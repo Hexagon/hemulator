@@ -21,6 +21,8 @@ mod mouse; // Microsoft Mouse Driver (INT 33h)
 mod pci; // PCI devices and the PCI BIOS
 mod pit; // Programmable Interval Timer (8253/8254)
 mod serial; // COM ports (16550A UARTs) and the serial mouse
+#[cfg(test)]
+mod smoke_tests;
 mod svga_bios; // Extended modes of the SVGA adapter
 mod vbe; // INT 10h: VESA and the functions of the SVGA adapter
 mod vga_bios; // VGA BIOS mode tables and mode set
@@ -1655,22 +1657,7 @@ mod tests {
         // This test uses the test boot sector from test_roms/pc/basic_boot/boot.bin
         // The boot sector writes "BOOT OK" to video memory using ES: segment override
 
-        let boot_bin_path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../test_roms/pc/basic_boot/boot.bin"
-        );
-
-        // Skip if boot.bin doesn't exist (not built yet)
-        if !std::path::Path::new(boot_bin_path).exists() {
-            eprintln!(
-                "Skipping boot sector smoke test: {} not found",
-                boot_bin_path
-            );
-            eprintln!("Build with: cd test_roms/pc/basic_boot && ./build.sh");
-            return;
-        }
-
-        let boot_sector = std::fs::read(boot_bin_path).expect("Failed to read boot.bin");
+        let boot_sector = include_bytes!("../../../../test_roms/pc/basic_boot/boot.bin");
         assert_eq!(
             boot_sector.len(),
             512,
@@ -1679,7 +1666,7 @@ mod tests {
 
         // Create a floppy image with the boot sector
         let mut floppy = vec![0; 1474560]; // 1.44MB
-        floppy[0..512].copy_from_slice(&boot_sector);
+        floppy[0..512].copy_from_slice(boot_sector);
 
         // Create system and mount floppy
         let mut sys = PcSystem::new();
@@ -1745,7 +1732,7 @@ mod tests {
 
     #[test]
     fn test_menu_rom_smoke_test() {
-        // This test uses the interactive menu boot sector from test_roms/pc/menu.bin
+        // This test uses the interactive menu boot sector from test_roms/pc/menu
         // The boot sector should:
         // 1. Print "BOOT OK" message
         // 2. Run memory test and print "MEM OK"
@@ -1753,19 +1740,7 @@ mod tests {
         // 4. Display a menu using INT 10h
         // 5. Wait for keyboard input using INT 16h
 
-        let menu_bin_path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../test_roms/pc/menu.bin"
-        );
-
-        // Skip if menu.bin doesn't exist (not built yet)
-        if !std::path::Path::new(menu_bin_path).exists() {
-            eprintln!("Skipping menu ROM smoke test: {} not found", menu_bin_path);
-            eprintln!("Build with: cd test_roms/pc && ./build_menu.sh");
-            return;
-        }
-
-        let boot_sector = std::fs::read(menu_bin_path).expect("Failed to read menu.bin");
+        let boot_sector = include_bytes!("../../../../test_roms/pc/menu/menu.bin");
         assert_eq!(
             boot_sector.len(),
             512,
@@ -1784,7 +1759,7 @@ mod tests {
 
         // Create a floppy image with the boot sector
         let mut floppy = vec![0; 1474560]; // 1.44MB
-        floppy[0..512].copy_from_slice(&boot_sector);
+        floppy[0..512].copy_from_slice(boot_sector);
 
         // Create system and mount floppy
         let mut sys = PcSystem::new();
@@ -2561,58 +2536,6 @@ mod memory_tests {
 #[cfg(test)]
 mod boot_output_tests {
     use super::*;
-    use std::fs;
-    use std::path::Path;
-
-    #[test]
-    fn show_boot_screen_output() {
-        let img_path = "test_roms/pc/x86BOOT.img";
-        if !Path::new(img_path).exists() {
-            println!("x86BOOT.img not found, skipping");
-            return;
-        }
-
-        let disk_data = fs::read(img_path).unwrap();
-        let mut sys = PcSystem::new();
-        sys.mount("FloppyA", &disk_data).unwrap();
-        sys.boot_delay_frames = 0;
-        sys.boot_started = false;
-        sys.ensure_boot_sector_loaded();
-
-        // Run a few frames
-        for _ in 0..10 {
-            let _ = sys.step_frame();
-        }
-
-        // Capture screen content
-        let vram = sys.cpu.bus().vram();
-        let text_base = 0x18000; // CGA text mode offset
-
-        println!("\n=== FreeDOS Boot Screen ===");
-        println!("Captured after 10 frames of execution:\n");
-
-        for row in 0..25 {
-            let mut line = String::new();
-            for col in 0..80 {
-                let offset = text_base + (row * 80 + col) * 2;
-                if offset < vram.len() {
-                    let ch = vram[offset];
-                    if (32..127).contains(&ch) {
-                        line.push(ch as char);
-                    } else if ch == 0 {
-                        line.push(' ');
-                    } else {
-                        line.push('.');
-                    }
-                }
-            }
-            let trimmed = line.trim_end();
-            if !trimmed.is_empty() {
-                println!("{}", trimmed);
-            }
-        }
-        println!("\n=== End Screen Capture ===\n");
-    }
 
     #[test]
     fn test_comprehensive_boot() {
@@ -2620,23 +2543,8 @@ mod boot_output_tests {
         // The boot sector performs CPU, memory, disk I/O, and program loading tests
         // It helps diagnose the FreeDOS/MS-DOS freeze issue
 
-        let boot_bin_path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../test_roms/pc/comprehensive_boot/comprehensive_boot.bin"
-        );
-
-        // Skip if comprehensive_boot.bin doesn't exist (not built yet)
-        if !std::path::Path::new(boot_bin_path).exists() {
-            eprintln!(
-                "Skipping comprehensive boot test: {} not found",
-                boot_bin_path
-            );
-            eprintln!("Build with: cd test_roms/pc/comprehensive_boot && ./build.sh");
-            return;
-        }
-
         let boot_sector =
-            std::fs::read(boot_bin_path).expect("Failed to read comprehensive_boot.bin");
+            include_bytes!("../../../../test_roms/pc/comprehensive_boot/comprehensive_boot.bin");
         assert_eq!(
             boot_sector.len(),
             512,
@@ -2645,7 +2553,7 @@ mod boot_output_tests {
 
         // Create a floppy image with the boot sector and test data
         let mut floppy = vec![0; 1474560]; // 1.44MB
-        floppy[0..512].copy_from_slice(&boot_sector);
+        floppy[0..512].copy_from_slice(boot_sector);
 
         // Add test data to sectors 2-20 (for disk read tests)
         for sector in 2..=20 {

@@ -38,7 +38,7 @@ fn sprite_position(frame: &Frame) -> (usize, usize) {
 }
 
 #[test]
-fn test_rom_passes_in_every_region() {
+fn smoke_graphics() {
     for region in [Region::Japan, Region::Americas, Region::Europe] {
         let mut system = with_test_rom();
         system.set_region(Some(region));
@@ -50,7 +50,7 @@ fn test_rom_passes_in_every_region() {
 }
 
 #[test]
-fn pad_moves_the_sprite() {
+fn smoke_controls() {
     let mut system = with_test_rom();
     let (x, y) = sprite_position(&run(&mut system, 1));
     system.set_buttons(0, buttons::RIGHT | buttons::UP);
@@ -65,7 +65,7 @@ fn pad_moves_the_sprite() {
 }
 
 #[test]
-fn both_sound_chips_are_heard() {
+fn smoke_sound() {
     let mut system = with_test_rom();
     let mut samples = Vec::new();
     for _ in 0..30 {

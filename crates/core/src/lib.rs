@@ -70,6 +70,7 @@ pub mod rtc_rp5c01;
 pub mod serde_state;
 pub mod serial_mouse;
 pub mod sound_blaster;
+pub mod sound_check;
 pub mod state_check;
 pub mod tms9918a;
 pub mod uart_8250;
