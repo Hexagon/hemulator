@@ -234,8 +234,17 @@ impl Hardware {
 
     fn start_hblank(&mut self) {
         self.vdp2.set_position(self.line, true);
-        if self.line < self.vdp2.visible_lines() {
+        let (visible, lines) = (self.vdp2.visible_lines(), self.vdp2.lines_per_field());
+        if self.line < visible {
             self.vdp2.draw_line(self.line, &self.vdp1);
+            self.vdp1.finish_line();
+        } else if self.line == visible {
+            let cycles = self.line_cycles() * (lines - 1 - visible) as u64;
+            self.vdp1.start_vblank(cycles as u32);
+        } else if self.line == lines - 1 {
+            // The vertical blank interrupt has ended before the last line, and
+            // gives the program some time before the framebuffers change.
+            self.vdp1.start_field();
         }
         self.scu.request(source::HBLANK_IN);
         self.slave_level = self.slave_level.max(SLAVE_HBLANK);
@@ -252,10 +261,11 @@ impl Hardware {
         self.line += 1;
         if self.line >= self.vdp2.lines_per_field() {
             self.line = 0;
+            self.vdp2.start_field();
+        }
+        if self.line == self.vdp2.lines_per_field() - 1 {
             self.in_vblank = false;
             self.slave_level = 0;
-            self.vdp1.start_field();
-            self.vdp2.start_field();
             self.scu.start_picture();
             self.scu.request(source::VBLANK_OUT);
             self.trigger(Trigger::VBlankOut);

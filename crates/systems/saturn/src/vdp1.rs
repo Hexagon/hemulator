@@ -1,7 +1,7 @@
 //! VDP1: draws sprites, polygons and lines into two framebuffers
 //!
-//! The whole command list is drawn when the drawing starts. The end is
-//! reported after a time estimated from the number of dots.
+//! A command is drawn at once, and the next one after a time estimated from the
+//! number of dots.
 
 use emu_core::serde_state::{big_array, blob};
 use serde::{Deserialize, Serialize};
@@ -9,8 +9,6 @@ use serde::{Deserialize, Serialize};
 pub const VRAM_SIZE: usize = 0x8_0000;
 /// Words of a framebuffer
 const FB_WORDS: usize = 0x2_0000;
-/// Limit for lists that never end
-const MAX_COMMANDS: u32 = 16_384;
 
 mod reg {
     pub const TVMR: usize = 0;
@@ -32,6 +30,19 @@ type Point = (i32, i32);
 /// A color with 16 fraction bits per component
 type Shade = [i32; 3];
 
+/// Area that is erased in the framebuffer that is shown, as set when the
+/// framebuffers changed
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct EraseArea {
+    /// The framebuffer has 512 x 512 bytes.
+    square: bool,
+    left: usize,
+    right: usize,
+    top: usize,
+    bottom: usize,
+    val: u16,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Vdp1 {
     #[serde(with = "blob")]
@@ -42,13 +53,17 @@ pub struct Vdp1 {
     drawing: usize,
     #[serde(with = "big_array")]
     regs: [u16; 12],
-    /// Erase and change by the program (FBCR) for the next field
-    manual_erase: bool,
-    manual_change: bool,
-    /// The shown framebuffer is erased at the end of the field.
-    erase_shown: bool,
-    /// Clock cycles until the drawing ends
-    busy: u32,
+    /// The program has asked for an erase or a change (FBCR).
+    manual: bool,
+    erase_area: EraseArea,
+    /// Next line to erase, behind the one that is shown
+    erase_line: Option<usize>,
+    /// The next vertical blank is used for the erase.
+    erase_in_vblank: bool,
+    /// A command list is being drawn.
+    active: bool,
+    /// Clock cycles until the next command
+    wait: i64,
     system_clip: (i32, i32),
     user_clip: (i32, i32, i32, i32),
     local: Point,
@@ -85,10 +100,12 @@ impl Vdp1 {
             framebuffers: vec![0; FB_WORDS * 2],
             drawing: 0,
             regs: [0; 12],
-            manual_erase: false,
-            manual_change: false,
-            erase_shown: false,
-            busy: 0,
+            manual: false,
+            erase_area: EraseArea::default(),
+            erase_line: None,
+            erase_in_vblank: false,
+            active: false,
+            wait: 0,
             system_clip: (0, 0),
             user_clip: (0, 0, 0, 0),
             local: (0, 0),
@@ -99,9 +116,10 @@ impl Vdp1 {
 
     pub fn reset(&mut self) {
         self.regs = [0; 12];
-        self.busy = 0;
-        self.manual_erase = false;
-        self.manual_change = false;
+        self.active = false;
+        self.manual = false;
+        self.erase_line = None;
+        self.erase_in_vblank = false;
     }
 
     // --- Registers and memory ---
@@ -131,12 +149,9 @@ impl Vdp1 {
         }
         self.regs[index] = val;
         match index {
-            reg::FBCR => {
-                self.manual_erase |= val & 3 == 2;
-                self.manual_change |= val & 3 == 3;
-            }
-            reg::PTMR if val & 3 == 1 => self.start(),
-            reg::ENDR => self.busy = 0,
+            reg::FBCR => self.manual |= val & 2 != 0,
+            reg::PTMR if val & 1 != 0 => self.start(),
+            reg::ENDR => self.active = false,
             _ => {}
         }
     }
@@ -215,85 +230,111 @@ impl Vdp1 {
 
     // --- Frames ---
 
-    /// A field begins: change and erase the framebuffers.
+    /// The last vertical blank line ends: change the framebuffers, or begin to
+    /// erase the one that is shown.
     pub fn start_field(&mut self) {
-        if self.erase_shown {
-            self.erase_shown = false;
-            self.erase();
-        }
-        let every_field = self.regs[reg::FBCR] & 2 == 0;
-        let change = every_field || std::mem::take(&mut self.manual_change);
-        // The program can also have the vertical blank used for it (VBE)
-        if change && !every_field && self.regs[reg::TVMR] & 8 != 0 {
-            self.erase();
-        }
-        if every_field || std::mem::take(&mut self.manual_erase) {
-            self.erase_shown = true;
-        }
-        if change {
+        let mode = self.regs[reg::FBCR];
+        let every_field = mode & 2 == 0;
+        let manual = std::mem::take(&mut self.manual);
+        if every_field || manual && mode & 1 != 0 {
             self.drawing ^= 1;
-            self.regs[reg::EDSR] = self.regs[reg::EDSR] >> 1 & 1;
+            self.regs[reg::EDSR] >>= 1;
             self.regs[reg::LOPR] = self.regs[reg::COPR];
             // An unfinished drawing is given up
-            self.busy = 0;
-            if self.regs[reg::PTMR] & 3 == 2 {
+            self.active = false;
+            self.set_erase_area();
+            if self.regs[reg::PTMR] & 2 != 0 {
                 self.start();
+            }
+        }
+        self.erase_line = None;
+        if every_field || manual && mode & 1 == 0 {
+            if self.rotated() {
+                self.erase_in_vblank = true;
+            } else {
+                self.erase_line = Some(self.erase_area.top);
             }
         }
     }
 
-    /// Fill the area of the erase registers in the framebuffer that is shown.
-    fn erase(&mut self) {
+    fn set_erase_area(&mut self) {
         let start = self.regs[reg::EWLR] as usize;
         let end = self.regs[reg::EWRR] as usize;
-        let bytes = self.bytes();
         // Horizontal positions count 8 words
-        let (left, top) = ((start >> 9 & 0x3F) * 8, start & 0x1FF);
-        let (right, bottom) = ((end >> 9 & 0x7F) * 8, end & 0x1FF);
-        let base = (self.drawing ^ 1) * FB_WORDS;
-        let val = self.regs[reg::EWDR];
-        for y in top..=bottom {
-            let row = if bytes && self.regs[reg::TVMR] & 2 != 0 {
-                (y & 0x1FF) << 8
-            } else {
-                (y & 0xFF) << 9
-            };
-            for x in left..right.min(512) {
-                self.framebuffers[base + ((row + x) & (FB_WORDS - 1))] = val;
+        self.erase_area = EraseArea {
+            square: self.regs[reg::TVMR] & 3 == 3,
+            left: (start >> 9 & 0x3F) * 8,
+            right: (end >> 9 & 0x7F) * 8,
+            top: start & 0x1FF,
+            bottom: end & 0x1FF,
+            val: self.regs[reg::EWDR],
+        };
+    }
+
+    /// Erase a line in the framebuffer that is shown.
+    fn erase_row(&mut self, y: usize, right: usize) {
+        let area = &self.erase_area;
+        let (row, mask) = if area.square {
+            ((y & 0x1FF) << 8, 0xFF)
+        } else {
+            ((y & 0xFF) << 9, 0x1FF)
+        };
+        let base = (self.drawing ^ 1) * FB_WORDS + row;
+        for x in area.left..right {
+            self.framebuffers[base + (x & mask)] = area.val;
+        }
+    }
+
+    /// A line of the picture has been shown, and one is erased behind it.
+    pub fn finish_line(&mut self) {
+        if let Some(y) = self.erase_line {
+            let area = &self.erase_area;
+            if y <= area.bottom {
+                // Two words are the least
+                self.erase_row(y, area.right.max(area.left + 2));
+                self.erase_line = Some(y + 1);
             }
+        }
+    }
+
+    /// The vertical blank begins, with this number of clock cycles. The program
+    /// can have the framebuffer erased in it (VBE).
+    pub fn start_vblank(&mut self, mut cycles: u32) {
+        let wanted = std::mem::take(&mut self.erase_in_vblank);
+        if !wanted && self.regs[reg::TVMR] & 8 == 0 {
+            return;
+        }
+        let area = &self.erase_area;
+        let width = area.right.saturating_sub(area.left).max(8);
+        for y in area.top..=area.bottom.max(area.top) {
+            // The time may be too short for all of it.
+            let time = 8 + width as u32;
+            if cycles < time {
+                break;
+            }
+            cycles -= time;
+            self.erase_row(y, self.erase_area.left + width);
         }
     }
 
     /// Let time pass. Returns true when the drawing has ended.
     pub fn advance(&mut self, cycles: u32) -> bool {
-        if self.busy == 0 {
+        if !self.active {
             return false;
         }
-        self.busy = self.busy.saturating_sub(cycles);
-        if self.busy == 0 {
-            self.regs[reg::EDSR] |= 2;
-            return true;
-        }
-        false
-    }
-
-    /// Draw the command list.
-    fn start(&mut self) {
-        self.regs[reg::EDSR] &= !2;
-        self.command = 0;
-        self.return_to = None;
-        let mut time = 64;
-        for _ in 0..MAX_COMMANDS {
+        self.wait -= cycles as i64;
+        while self.wait <= 0 {
             let addr = self.command;
             let control = self.vram16(addr);
             self.regs[reg::COPR] = (addr >> 3) as u16;
-            time += 16;
+            self.wait += 16;
             if control & 0x8000 != 0 {
-                self.busy = time;
-                return;
+                self.active = false;
+                self.regs[reg::EDSR] |= 2;
+                return true;
             }
             if control & 0x4000 == 0 {
-                time += self.execute(control);
+                self.wait += self.execute(control) as i64;
             }
             let link = (self.vram16(addr + 2) as u32) << 3 & (VRAM_SIZE as u32 - 1) & !0x1F;
             let next = (addr + 0x20) & (VRAM_SIZE as u32 - 1);
@@ -308,8 +349,16 @@ impl Vdp1 {
                 _ => self.return_to.take().unwrap_or(next),
             };
         }
-        // Lists without an end keep the VDP1 busy until the next frame.
-        self.busy = u32::MAX;
+        false
+    }
+
+    /// Begin with the command list.
+    fn start(&mut self) {
+        self.regs[reg::EDSR] &= !2;
+        self.command = 0;
+        self.return_to = None;
+        self.active = true;
+        self.wait = 16;
     }
 
     /// Execute a command. Returns the time for it.
@@ -890,9 +939,36 @@ mod tests {
             vdp1.write_register(offset, val);
         }
         vdp1.start_field();
-        vdp1.start_field();
-        vdp1.start_field();
+        assert_eq!(count(&vdp1, 0x8421), 0);
+        // Line by line behind the picture
+        vdp1.finish_line();
+        assert_eq!(count(&vdp1, 0x8421), 8);
+        (0..223).for_each(|_| vdp1.finish_line());
         assert_eq!(count(&vdp1, 0x8421), 16);
         assert_eq!(vdp1.displayed(8, 1), 0x8421);
+        vdp1.start_field();
+        assert_eq!(count(&vdp1, 0x8421), 0);
+        // In the vertical blank, for one line only
+        vdp1.write_register(0, 8);
+        vdp1.start_vblank(20);
+        assert_eq!(count(&vdp1, 0x8421), 8);
+    }
+
+    #[test]
+    fn end_flag_stays_until_the_change() {
+        let mut vdp1 = vdp1();
+        command(&mut vdp1, 1, [0x8000, 0, 0, 0, 0, 0], &[]);
+        vdp1.write_register(4, 2);
+        vdp1.start_field();
+        assert_eq!(vdp1.read_register(0x10), 0);
+        assert!(vdp1.advance(1000));
+        assert_eq!(vdp1.read_register(0x10), 2);
+        // Without a change, the program waits for one by itself
+        vdp1.write_register(2, 2);
+        vdp1.start_field();
+        assert_eq!(vdp1.read_register(0x10), 2);
+        vdp1.write_register(2, 3);
+        vdp1.start_field();
+        assert_eq!(vdp1.read_register(0x10), 1);
     }
 }

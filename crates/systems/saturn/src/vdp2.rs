@@ -218,9 +218,15 @@ impl Vdp2 {
         self.regs[offset / 2]
     }
 
-    /// Two registers with the high part of an address of 19 bits, in words
+    /// Address of a table from two registers. They count words, but tables with
+    /// longs ignore the lowest bit.
     fn address(&self, offset: usize) -> u32 {
-        ((self.reg(offset) as u32 & 7) << 16 | self.reg(offset + 2) as u32 & 0xFFFE) << 1
+        let words = (self.reg(offset) as u32 & 7) << 16 | self.reg(offset + 2) as u32;
+        words << 1
+    }
+
+    fn long_address(&self, offset: usize) -> u32 {
+        self.address(offset) & !3
     }
 
     // --- Timing ---
@@ -282,7 +288,7 @@ impl Vdp2 {
 
     pub fn read_register(&mut self, offset: u32) -> u16 {
         let offset = offset as usize & 0x1FE;
-        let in_vblank = self.line >= self.visible_lines();
+        let in_vblank = (self.visible_lines()..self.lines_per_field() - 1).contains(&self.line);
         match offset {
             reg::TVSTAT => {
                 let mut val = self.pal as u16;
@@ -701,7 +707,7 @@ impl Vdp2 {
         }
         let table = reg::LWTA0 + window * 4;
         let (start, end) = if self.reg(table) & 0x8000 != 0 {
-            let addr = self.address(table) + y as u32 * 4;
+            let addr = self.long_address(table) + y as u32 * 4;
             (self.vram16(addr), self.vram16(addr + 2))
         } else {
             (self.reg(base), self.reg(base + 4))
@@ -893,7 +899,7 @@ impl Vdp2 {
             if control & 0xE != 0 {
                 let entry = (control >> 1 & 7).count_ones() * 4;
                 let interval = control >> 4 & 3;
-                let mut addr = self.address(reg::LSTA0 + number * 4);
+                let mut addr = self.long_address(reg::LSTA0 + number * 4);
                 addr += (line >> interval) * entry;
                 let mut next = || {
                     addr += 4;
@@ -914,7 +920,7 @@ impl Vdp2 {
                 let both = self.reg(reg::SCRCTL) & 0x101 == 0x101;
                 let step = if both { 8 } else { 4 };
                 let start = if both { number as u32 * 4 } else { 0 };
-                column_table = Some((self.address(reg::VCSTA) + start, step));
+                column_table = Some((self.long_address(reg::VCSTA) + start, step));
             }
         }
 
@@ -1695,6 +1701,10 @@ mod tests {
         vdp2.vram[0x6_0000..0x6_0002].copy_from_slice(&GREEN.to_be_bytes());
         let line = vdp2.draw(0, &Vdp1::new());
         assert_eq!((line[0], line[31]), (0x00FF00, 0xFF0000));
+        // The address can be odd in words
+        vdp2.write_register(reg::BKTA as u32 + 2, 1);
+        assert_eq!(vdp2.draw(0, &Vdp1::new())[0], 0);
+        vdp2.write_register(reg::BKTA as u32 + 2, 0);
 
         // Half of each
         vdp2.write_register(reg::CCCTL as u32, 1);
