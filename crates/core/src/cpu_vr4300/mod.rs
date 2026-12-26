@@ -47,6 +47,8 @@ mod jit;
 mod tlb;
 
 #[cfg(test)]
+mod fuzz;
+#[cfg(test)]
 mod tests;
 
 pub use block::Blocks;
@@ -83,6 +85,30 @@ pub trait Vr4300Bus {
     fn write_u16(&mut self, paddr: u32, val: u16);
     fn write_u32(&mut self, paddr: u32, val: u32);
     fn write_u64(&mut self, paddr: u32, val: u64);
+
+    /// Read the 32-byte instruction cache line at `paddr`: the same as
+    /// eight [`Self::read_u32`].
+    fn read_line32(&mut self, paddr: u32) -> [u32; 8] {
+        std::array::from_fn(|n| self.read_u32(paddr + 4 * n as u32))
+    }
+
+    /// Read the 16-byte data cache line at `paddr`: the same as four
+    /// [`Self::read_u32`].
+    fn read_line16(&mut self, paddr: u32) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        for (n, b) in bytes.as_chunks_mut().0.iter_mut().enumerate() {
+            *b = self.read_u32(paddr + 4 * n as u32).to_be_bytes();
+        }
+        bytes
+    }
+
+    /// Write the 16-byte data cache line at `paddr`: the same as four
+    /// [`Self::write_u32`].
+    fn write_line16(&mut self, paddr: u32, bytes: &[u8; 16]) {
+        for (n, &b) in bytes.as_chunks().0.iter().enumerate() {
+            self.write_u32(paddr + 4 * n as u32, u32::from_be_bytes(b));
+        }
+    }
 
     /// Uncached SB: the RCP sees the whole 32-bit SysAD word, which carries
     /// the register's other bytes too (`reg << shift`). Defaults to a plain
@@ -146,6 +172,21 @@ pub enum Mode {
     User,
 }
 
+/// FPU register use, derived from Status (CU1 and FR).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum FpuMode {
+    /// Every FPU instruction raises an exception.
+    Off = 0,
+    /// Odd registers are the upper halves of the even ones.
+    Half = 1,
+    /// 32 registers of 64 bits.
+    Full = 2,
+}
+
+/// Entries of the CPU's memory of code page translations.
+const ITLB_ENTRIES: usize = 64;
+
 /// Kind of memory access, for translation and exception selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Access {
@@ -184,6 +225,11 @@ pub struct Vr4300<B: Vr4300Bus> {
     pub dcache: DCache,
     /// Cacheability of the address returned by the last `translate`.
     cached: bool,
+    /// The page of that address can be read and written without another look
+    /// at the translation (see [`cache::DTag::page`]).
+    open_page: bool,
+    /// Translations of TLB-mapped code pages, see [`Self::mapped_code`].
+    itlb: [u64; ITLB_ENTRIES],
     /// User mode with Status.RE: data and instruction accesses see memory
     /// in little-endian order (address XOR within each doubleword).
     reverse_endian: bool,
@@ -194,8 +240,13 @@ pub struct Vr4300<B: Vr4300Bus> {
     /// Current operating mode and addressing width, recomputed when Status changes.
     mode: Mode,
     addr64: bool,
+    /// How Status lets instructions use the FPU registers.
+    fpu_mode: FpuMode,
     /// Pipeline clocks (PClock, 93.75 MHz) executed.
     pub cycles: u64,
+    /// How many of them were stalls: every other one executed an
+    /// instruction.
+    stalled: u64,
     /// Odd PClock pending for the Count register (Count runs at PClock / 2).
     count_half: bool,
     /// Translated code blocks (see [`Self::run_block`]).
@@ -238,13 +289,20 @@ impl<B: Vr4300Bus> Vr4300<B> {
             pc: self.pc,
             next_pc: self.next_pc,
             next_in_delay: self.next_in_delay,
-            cur_pc: self.cur_pc,
-            cur_in_delay: self.cur_in_delay,
+            // The instruction before only matters when it is the branch the
+            // next one belongs to. Otherwise the state would depend on how
+            // the CPU got here: native code does not keep track of it.
+            cur_pc: if self.next_in_delay {
+                self.cur_pc
+            } else {
+                self.pc.wrapping_sub(4)
+            },
+            cur_in_delay: self.next_in_delay && self.cur_in_delay,
             cop0: self.cop0.clone(),
             tlb: self.tlb.clone(),
             fpu: self.fpu.clone(),
             icache: *self.icache.lines,
-            dcache: *self.dcache.lines,
+            dcache: std::array::from_fn(|idx| self.dcache.line(idx)),
             cop2_latch: self.cop2_latch,
             ll_bit: self.ll_bit,
             cycles: self.cycles,
@@ -267,16 +325,15 @@ impl<B: Vr4300Bus> Vr4300<B> {
         self.cop0 = state.cop0;
         self.tlb = state.tlb;
         self.fpu = state.fpu;
-        // New line stamps and no blocks: code translated from the old
-        // cache contents must not match.
-        self.icache = ICache::new();
-        *self.icache.lines = state.icache;
-        *self.dcache.lines = state.dcache;
-        self.blocks.clear();
+        self.icache.load(&state.icache);
+        for (idx, line) in state.dcache.iter().enumerate() {
+            self.dcache.set_line(idx, line);
+        }
         self.cop2_latch = state.cop2_latch;
         self.ll_bit = state.ll_bit;
         self.cycles = state.cycles;
         self.count_half = state.count_half;
+        self.translation_changed();
         self.update_mode();
     }
 
@@ -299,12 +356,16 @@ impl<B: Vr4300Bus> Vr4300<B> {
             icache: ICache::new(),
             dcache: DCache::new(),
             cached: false,
+            open_page: false,
+            itlb: [0; ITLB_ENTRIES],
             reverse_endian: false,
             cop2_latch: 0,
             ll_bit: false,
             mode: Mode::Kernel,
             addr64: false,
+            fpu_mode: FpuMode::Off,
             cycles: 0,
+            stalled: 0,
             count_half: false,
             blocks: Blocks::new(),
             bus,
@@ -325,13 +386,13 @@ impl<B: Vr4300Bus> Vr4300<B> {
         self.cop0 = Cop0::new();
         self.tlb = Tlb::new();
         self.fpu = Fpu::new();
-        self.icache = ICache::new();
+        self.icache.load(&[ILine::default(); 512]);
         self.dcache = DCache::new();
         self.cop2_latch = 0;
         self.ll_bit = false;
         self.cycles = 0;
         self.count_half = false;
-        self.blocks.clear();
+        self.translation_changed();
         self.set_pc(0xFFFF_FFFF_BFC0_0000);
         self.update_mode();
     }
@@ -378,11 +439,27 @@ impl<B: Vr4300Bus> Vr4300<B> {
             }
         };
         self.reverse_endian = self.mode == Mode::User && status & (1 << 25) != 0;
-        self.addr64 = match self.mode {
+        let addr64 = match self.mode {
             Mode::Kernel => status & (1 << 7) != 0,
             Mode::Supervisor => status & (1 << 6) != 0,
             Mode::User => status & (1 << 5) != 0,
         };
+        if addr64 != self.addr64 {
+            self.addr64 = addr64;
+            self.translation_changed();
+        }
+        self.fpu_mode = match (status & (1 << 29) != 0, status & (1 << 26) != 0) {
+            (false, _) => FpuMode::Off,
+            (true, false) => FpuMode::Half,
+            (true, true) => FpuMode::Full,
+        };
+    }
+
+    /// The TLB, the address space identifier or the addressing width
+    /// changed: forget what was derived from them.
+    pub(crate) fn translation_changed(&mut self) {
+        self.itlb = [0; ITLB_ENTRIES];
+        self.dcache.translation_changed();
     }
 
     /// 64-bit operations are allowed in kernel mode or with 64-bit addressing.
@@ -505,6 +582,17 @@ impl<B: Vr4300Bus> Vr4300<B> {
         self.advance_count(pclocks);
     }
 
+    /// Pipeline clocks until Count reaches Compare.
+    pub fn cycles_until_timer(&self) -> u64 {
+        let ticks = self
+            .cop0
+            .compare
+            .wrapping_sub(self.cop0.count)
+            .wrapping_sub(1) as u64
+            + 1;
+        2 * ticks - self.count_half as u64
+    }
+
     /// Advance Count by `pclocks / 2` and raise the timer interrupt when it
     /// reaches Compare.
     fn advance_count(&mut self, pclocks: u64) {
@@ -526,6 +614,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
     #[inline]
     pub(crate) fn stall(&mut self, pclocks: u64) {
         self.cycles += pclocks;
+        self.stalled += pclocks;
     }
 
     /// Stall for a memory access of `pclocks` outside the caches.
@@ -667,8 +756,10 @@ impl<B: Vr4300Bus> Vr4300<B> {
             && self.mode == Mode::Kernel
         {
             self.cached = vaddr & 0x2000_0000 == 0 && self.kseg0_cached();
+            self.open_page = true;
             return Some(vaddr as u32 & 0x1FFF_FFFF);
         }
+        self.open_page = false;
         match self.segment(vaddr) {
             Segment::Direct(paddr, cached) => {
                 self.cached = cached;
@@ -688,6 +779,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
                             None
                         } else {
                             self.cached = cached;
+                            self.open_page = dirty && self.mode == Mode::Kernel;
                             Some(paddr)
                         }
                     }
@@ -834,8 +926,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
         let p = self.data_paddr(vaddr, 1, Access::Load)? ^ xor;
         Some(if self.cached {
             let l = self.dcache_line(vaddr, p);
-            let o = (p & 15) as usize;
-            u8::from_be_bytes(self.dcache.lines[l].bytes[o..o + 1].try_into().unwrap())
+            u8::from_be_bytes(self.dcache.read(l, p))
         } else {
             self.stall_memory(UNCACHED_READ_PCLOCKS);
             self.bus.read_u8(p)
@@ -852,8 +943,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
         let p = self.data_paddr(vaddr, 2, Access::Load)? ^ xor;
         Some(if self.cached {
             let l = self.dcache_line(vaddr, p);
-            let o = (p & 15) as usize;
-            u16::from_be_bytes(self.dcache.lines[l].bytes[o..o + 2].try_into().unwrap())
+            u16::from_be_bytes(self.dcache.read(l, p))
         } else {
             self.stall_memory(UNCACHED_READ_PCLOCKS);
             self.bus.read_u16(p)
@@ -870,8 +960,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
         let p = self.data_paddr(vaddr, 4, Access::Load)? ^ xor;
         Some(if self.cached {
             let l = self.dcache_line(vaddr, p);
-            let o = (p & 15) as usize;
-            u32::from_be_bytes(self.dcache.lines[l].bytes[o..o + 4].try_into().unwrap())
+            u32::from_be_bytes(self.dcache.read(l, p))
         } else {
             self.stall_memory(UNCACHED_READ_PCLOCKS);
             self.bus.read_u32(p)
@@ -888,8 +977,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
         let p = self.data_paddr(vaddr, 8, Access::Load)? ^ xor;
         Some(if self.cached {
             let l = self.dcache_line(vaddr, p);
-            let o = (p & 15) as usize;
-            u64::from_be_bytes(self.dcache.lines[l].bytes[o..o + 8].try_into().unwrap())
+            u64::from_be_bytes(self.dcache.read(l, p))
         } else {
             self.stall_memory(UNCACHED_READ_PCLOCKS);
             self.bus.read_u64(p)
@@ -953,7 +1041,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
     /// Store through the data cache when the last translation was cacheable.
     pub(crate) fn write_data_u8(&mut self, vaddr: u64, p: u32, v: u8) {
         if self.cached {
-            self.dcache_store(vaddr, p, &[v]);
+            self.dcache_store(vaddr, p, [v]);
         } else {
             self.bus.write_u8(p, v);
         }
@@ -961,7 +1049,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
 
     fn write_data_u16(&mut self, vaddr: u64, p: u32, v: u16) {
         if self.cached {
-            self.dcache_store(vaddr, p, &v.to_be_bytes());
+            self.dcache_store(vaddr, p, v.to_be_bytes());
         } else {
             self.bus.write_u16(p, v);
         }
@@ -969,7 +1057,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
 
     fn write_data_u32(&mut self, vaddr: u64, p: u32, v: u32) {
         if self.cached {
-            self.dcache_store(vaddr, p, &v.to_be_bytes());
+            self.dcache_store(vaddr, p, v.to_be_bytes());
         } else {
             self.bus.write_u32(p, v);
         }
@@ -977,7 +1065,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
 
     fn write_data_u64(&mut self, vaddr: u64, p: u32, v: u64) {
         if self.cached {
-            self.dcache_store(vaddr, p, &v.to_be_bytes());
+            self.dcache_store(vaddr, p, v.to_be_bytes());
         } else {
             self.bus.write_u64(p, v);
         }
@@ -1005,6 +1093,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
     }
 
     /// Fetch an instruction word through the instruction cache.
+    #[inline]
     fn icache_fetch(&mut self, vaddr: u64, paddr: u32) -> u32 {
         let idx = ICache::index(vaddr);
         if !self.icache.lines[idx].hit(paddr) {
@@ -1015,17 +1104,9 @@ impl<B: Vr4300Bus> Vr4300<B> {
 
     fn icache_fill(&mut self, idx: usize, paddr: u32) {
         self.stall_memory(ICACHE_FILL_PCLOCKS);
-        let tag = cache::tag_of(paddr);
-        let base = ICache::line_addr(idx, tag);
-        let mut words = [0u32; 8];
-        for (n, w) in words.iter_mut().enumerate() {
-            *w = self.bus.read_u32(base + 4 * n as u32);
-        }
-        let line = &mut self.icache.lines[idx];
-        line.tag = tag;
-        line.valid = true;
-        line.words = words;
-        self.icache.touch(idx);
+        let base = ICache::line_addr(idx, cache::tag_of(paddr));
+        let words = self.bus.read_line32(base);
+        self.icache.fill(idx, base, words);
     }
 
     fn icache_writeback(&mut self, idx: usize) {
@@ -1038,58 +1119,48 @@ impl<B: Vr4300Bus> Vr4300<B> {
 
     /// Make the data cache line for `vaddr`/`paddr` resident (writing back a
     /// dirty victim) and return its index.
+    #[inline]
     fn dcache_line(&mut self, vaddr: u64, paddr: u32) -> usize {
         let idx = DCache::index(vaddr);
-        if !self.dcache.lines[idx].hit(paddr) {
-            if self.dcache.lines[idx].valid && self.dcache.lines[idx].dirty {
-                self.dcache_writeback(idx);
-            }
-            self.dcache_fill(idx, paddr);
+        if !self.dcache.hit(idx, paddr) {
+            self.dcache_replace(idx, paddr);
+        }
+        if self.open_page {
+            self.dcache.reached_at(idx, vaddr);
         }
         idx
     }
 
-    fn dcache_fill(&mut self, idx: usize, paddr: u32) {
-        self.stall_memory(DCACHE_FILL_PCLOCKS);
-        let tag = cache::tag_of(paddr);
-        let base = DCache::line_addr(idx, tag);
-        let mut bytes = [0u8; 16];
-        for n in 0..4 {
-            let w = self.bus.read_u32(base + 4 * n as u32);
-            bytes[4 * n..4 * n + 4].copy_from_slice(&w.to_be_bytes());
+    fn dcache_replace(&mut self, idx: usize, paddr: u32) {
+        let old = self.dcache.tags[idx];
+        if old.valid && old.dirty {
+            self.dcache_writeback(idx);
         }
-        let line = &mut self.dcache.lines[idx];
-        line.tag = tag;
-        line.valid = true;
-        line.dirty = false;
-        line.bytes = bytes;
+        self.stall_memory(DCACHE_FILL_PCLOCKS);
+        let base = DCache::line_addr(idx, cache::tag_of(paddr));
+        let bytes = self.bus.read_line16(base);
+        self.dcache.fill(idx, base, &bytes);
     }
 
     fn dcache_writeback(&mut self, idx: usize) {
         self.stall_memory(DCACHE_WRITEBACK_PCLOCKS);
-        let line = self.dcache.lines[idx];
-        let base = DCache::line_addr(idx, line.tag);
-        for n in 0..4 {
-            let w = u32::from_be_bytes(line.bytes[4 * n..4 * n + 4].try_into().unwrap());
-            self.bus.write_u32(base + 4 * n as u32, w);
-        }
+        let base = DCache::line_addr(idx, self.dcache.tags[idx].tag);
+        self.bus.write_line16(base, self.dcache.bytes(idx));
     }
 
-    fn dcache_store(&mut self, vaddr: u64, paddr: u32, data: &[u8]) {
+    #[inline]
+    fn dcache_store<const N: usize>(&mut self, vaddr: u64, paddr: u32, data: [u8; N]) {
         let idx = self.dcache_line(vaddr, paddr);
-        let o = (paddr & 15) as usize;
-        let line = &mut self.dcache.lines[idx];
-        line.bytes[o..o + data.len()].copy_from_slice(data);
-        line.dirty = true;
+        self.dcache.write(idx, paddr, data);
     }
 
     /// Write back every dirty data cache line (e.g. before saving state or
     /// when a debugger wants RAM to reflect the CPU's view).
     pub fn flush_dcache(&mut self) {
         for idx in 0..512 {
-            if self.dcache.lines[idx].valid && self.dcache.lines[idx].dirty {
+            if self.dcache.tags[idx].valid && self.dcache.tags[idx].dirty {
                 self.dcache_writeback(idx);
-                self.dcache.lines[idx].dirty = false;
+                self.dcache.tags[idx].dirty = false;
             }
         }
     }
@@ -1103,7 +1174,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
                 let l = &mut self.icache.lines[ICache::index(vaddr)];
                 l.tag = tag;
                 l.valid = false;
-                self.icache.touch(ICache::index(vaddr));
+                self.icache.retagged(ICache::index(vaddr));
             }
             0x04 => {
                 // I: index load tag
@@ -1116,15 +1187,15 @@ impl<B: Vr4300Bus> Vr4300<B> {
                 let l = &mut self.icache.lines[ICache::index(vaddr)];
                 l.tag = cache::tag_from_tag_lo(taglo);
                 l.valid = taglo & 0x80 != 0;
-                self.icache.touch(ICache::index(vaddr));
+                self.icache.retagged(ICache::index(vaddr));
             }
             0x10 => {
                 // I: hit invalidate
                 let l = &mut self.icache.lines[ICache::index(vaddr)];
                 if l.hit(paddr) {
                     l.valid = false;
+                    self.icache.retagged(ICache::index(vaddr));
                 }
-                self.icache.touch(ICache::index(vaddr));
             }
             0x14 => {
                 // I: fill
@@ -1140,64 +1211,60 @@ impl<B: Vr4300Bus> Vr4300<B> {
             0x01 => {
                 // D: index write back invalidate
                 let idx = DCache::index(vaddr);
-                let l = self.dcache.lines[idx];
+                let l = self.dcache.tags[idx];
                 if l.valid && l.dirty {
                     self.dcache_writeback(idx);
                 }
-                let l = &mut self.dcache.lines[idx];
-                if l.valid {
-                    l.tag = tag;
-                }
                 // The dirty flag stays set and counts again if INDEX_STORE_TAG
                 // makes the line valid.
-                l.valid = false;
+                self.dcache
+                    .set_tag(idx, if l.valid { tag } else { l.tag }, false);
             }
             0x05 => {
                 // D: index load tag
-                let l = self.dcache.lines[DCache::index(vaddr)];
+                let l = self.dcache.tags[DCache::index(vaddr)];
                 self.cop0.taglo = cache::tag_lo(l.tag, if l.valid { 3 } else { 0 });
             }
             0x09 => {
                 // D: index store tag
                 let taglo = self.cop0.taglo;
-                let l = &mut self.dcache.lines[DCache::index(vaddr)];
-                l.tag = cache::tag_from_tag_lo(taglo);
-                l.valid = taglo & 0x80 != 0;
+                self.dcache.set_tag(
+                    DCache::index(vaddr),
+                    cache::tag_from_tag_lo(taglo),
+                    taglo & 0x80 != 0,
+                );
             }
             0x0D => {
                 // D: create dirty exclusive (no fill). Despite the name the
                 // line only becomes dirty with the first store.
                 let idx = DCache::index(vaddr);
-                let l = self.dcache.lines[idx];
-                if !l.hit(paddr) {
+                if !self.dcache.hit(idx, paddr) {
+                    let l = self.dcache.tags[idx];
                     if l.valid && l.dirty {
                         self.dcache_writeback(idx);
                     }
-                    let l = &mut self.dcache.lines[idx];
-                    l.tag = tag;
-                    l.valid = true;
-                    l.dirty = false;
+                    self.dcache.set_tag(idx, tag, true);
+                    self.dcache.tags[idx].dirty = false;
                 }
             }
             0x11 => {
                 // D: hit invalidate
-                let l = &mut self.dcache.lines[DCache::index(vaddr)];
-                if l.hit(paddr) {
-                    l.valid = false;
+                let idx = DCache::index(vaddr);
+                if self.dcache.hit(idx, paddr) {
+                    self.dcache.set_tag(idx, tag, false);
                 }
             }
             0x15 | 0x19 => {
                 // D: hit write back (invalidate)
                 let idx = DCache::index(vaddr);
-                if self.dcache.lines[idx].hit(paddr) {
-                    if self.dcache.lines[idx].dirty {
+                if self.dcache.hit(idx, paddr) {
+                    if self.dcache.tags[idx].dirty {
                         self.dcache_writeback(idx);
                     }
-                    let l = &mut self.dcache.lines[idx];
                     if op == 0x15 {
-                        l.valid = false;
+                        self.dcache.set_tag(idx, tag, false);
                     } else {
-                        l.dirty = false;
+                        self.dcache.tags[idx].dirty = false;
                     }
                 }
             }

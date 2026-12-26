@@ -11,6 +11,11 @@
 
 use super::texture::{self, SampleMode, TileInfo};
 use super::*;
+use batch::Batch;
+
+mod batch;
+#[cfg(test)]
+mod fuzz;
 
 static BLENDER_LUT: &[u8; 0x8000] = include_bytes!("blender_lut.dat");
 
@@ -160,6 +165,14 @@ struct Prim {
     need_noise_dual: bool,
 }
 
+impl Prim {
+    /// The depth image is read or written.
+    fn uses_depth(&self) -> bool {
+        self.flags & (RAST_FILL | RAST_COPY) == 0
+            && self.db_flags & (DB_DEPTH_TEST | DB_DEPTH_UPDATE) != 0
+    }
+}
+
 /// Framebuffer description for one primitive.
 #[derive(Clone, Copy)]
 struct Fb {
@@ -176,6 +189,37 @@ struct Fb {
     fb_size: u32,
     dx_shift: i32,
     dx_mask: i32,
+}
+
+impl Fb {
+    fn pixel_bytes(&self) -> usize {
+        match self.fmt {
+            FbFormat::I4 | FbFormat::I8 => 1,
+            FbFormat::Rgba5551 | FbFormat::Ia88 => 2,
+            FbFormat::Rgba8888 => 4,
+        }
+    }
+
+    /// The images of a primitive are ordinary in the lines `first..=last`:
+    /// inside RDRAM (they go on at its start otherwise), and not in the same
+    /// place.
+    fn is_ordinary(&self, prim: &Prim, (first, last): (i32, i32), rdram_len: usize) -> bool {
+        let range = |start: u32, pixel_bytes: usize| {
+            let at = |y: i32| (start as usize + self.width as usize * y as usize) * pixel_bytes;
+            at(first)..at(last + 1)
+        };
+        let color = range(self.addr_index, self.pixel_bytes());
+        let depth = range(self.depth_index, 2);
+        let apart = color.end <= depth.start || depth.end <= color.start;
+        color.end <= rdram_len
+            && (!prim.uses_depth() || (depth.end <= rdram_len && apart && !self.alias))
+    }
+}
+
+/// What drawing changes: RDRAM and its 9th bits.
+struct Memory<'a> {
+    rdram: &'a mut [u8],
+    hidden: &'a mut HiddenRam,
 }
 
 /// Output of the shading stage for one pixel.
@@ -801,6 +845,116 @@ fn depth_test(
     }
 }
 
+fn span_setup(sc: &Scissor, setup: &TriangleSetup, attr: &AttributeSetup, y: i32) -> SpanSetup {
+    let flip = setup.flags & TRI_FLIP != 0;
+    let mut span = SpanSetup::default();
+
+    // Interpolate RGBA and STZW to the scanline.
+    {
+        let do_offset = setup.flags & TRI_DO_OFFSET != 0;
+        let skip_xfrac = setup.flags & TRI_SKIP_XFRAC != 0;
+        let dy = y - (setup.yh >> 2);
+        let mut xh = setup.xh.wrapping_add(dy.wrapping_mul(setup.dxhdy << 2));
+        let mut drgba_diff = [0i32; 4];
+        let mut dstzw_diff = [0i32; 4];
+        if do_offset {
+            xh = xh.wrapping_add(3i32.wrapping_mul(setup.dxhdy));
+            for i in 0..4 {
+                let deh = attr.drgba_de[i] & !0x1FF;
+                let dyh = attr.drgba_dy[i] & !0x1FF;
+                drgba_diff[i] = deh
+                    .wrapping_sub(deh >> 2)
+                    .wrapping_sub(dyh)
+                    .wrapping_add(dyh >> 2);
+                let deh = attr.dstzw_de[i] & !0x1FF;
+                let dyh = attr.dstzw_dy[i] & !0x1FF;
+                dstzw_diff[i] = deh
+                    .wrapping_sub(deh >> 2)
+                    .wrapping_sub(dyh)
+                    .wrapping_add(dyh >> 2);
+            }
+        }
+        let base_x = xh >> 15;
+        let xfrac = if skip_xfrac { 0 } else { (xh >> 7) & 0xFF };
+        for i in 0..4 {
+            let v = attr.rgba[i].wrapping_add(dy.wrapping_mul(attr.drgba_de[i]));
+            span.rgba[i] = ((v & !0x1FF)
+                .wrapping_add(drgba_diff[i])
+                .wrapping_sub(xfrac.wrapping_mul((attr.drgba_dx[i] >> 8) & !1)))
+                & !0x3FF;
+            let v = attr.stzw[i].wrapping_add(dy.wrapping_mul(attr.dstzw_de[i]));
+            span.stzw[i] = ((v & !0x1FF)
+                .wrapping_add(dstzw_diff[i])
+                .wrapping_sub(xfrac.wrapping_mul((attr.dstzw_dx[i] >> 8) & !1)))
+                & !0x3FF;
+        }
+        span.interpolation_base_x = base_x;
+    }
+
+    let yh_base = setup.yh & !3;
+    let ylo = setup.yh.max(sc.ylo);
+    let yhi = setup.yl.min(sc.yhi);
+    let mut xleft = [0i32; 4];
+    let mut xright = [0i32; 4];
+    let mut invalid = [false; 4];
+    let mut clip_y = [false; 4];
+    for i in 0..4 {
+        let ys = y * 4 + i as i32;
+        clip_y[i] = ys < ylo || ys >= yhi;
+        let xh = setup
+            .xh
+            .wrapping_add((ys - yh_base).wrapping_mul(setup.dxhdy));
+        let xm = setup
+            .xm
+            .wrapping_add((ys - yh_base).wrapping_mul(setup.dxmdy));
+        let mut xl = setup
+            .xl
+            .wrapping_add((ys - setup.ym).wrapping_mul(setup.dxldy));
+        if ys < setup.ym {
+            xl = xm;
+        }
+        let xl = quantize_x(sext(xl, 27));
+        let xh = quantize_x(sext(xh, 27));
+        if flip {
+            xleft[i] = xh;
+            xright[i] = xl;
+        } else {
+            xleft[i] = xl;
+            xright[i] = xh;
+        }
+        invalid[i] = (xleft[i] >> 1) > (xright[i] >> 1);
+    }
+    let lo = sc.xlo << 1;
+    let hi = sc.xhi << 1;
+    let all_over = (0..4).all(|i| xleft[i].min(xright[i]) >= hi);
+    let all_under = (0..4).all(|i| xleft[i].max(xright[i]) < lo);
+    for i in 0..4 {
+        xleft[i] = xleft[i].max(lo).min(hi);
+        xright[i] = xright[i].max(lo).min(hi);
+        invalid[i] |= clip_y[i];
+        if invalid[i] {
+            xleft[i] = 0xFFFF;
+            xright[i] = 0;
+        }
+    }
+    span.start_x = xleft.iter().copied().min().unwrap_or(0) >> 3;
+    span.end_x = xright.iter().copied().max().unwrap_or(0) >> 3;
+    span.xleft = xleft;
+    span.xright = xright;
+    span.valid_line = !invalid.iter().all(|&v| v) && !all_over && !all_under;
+    if setup.flags & TRI_INTERLACE_FIELD != 0
+        && (y & 1) != (setup.flags & TRI_INTERLACE_KEEP_ODD != 0) as i32
+    {
+        span.valid_line = false;
+    }
+    span.lodlength = if flip {
+        span.end_x - span.interpolation_base_x
+    } else {
+        span.interpolation_base_x - span.start_x
+    };
+    span
+}
+
 impl Renderer {
     fn build_constants(&self, cycle: usize) -> ConstantInputs {
         let c = &self.constants;
@@ -993,130 +1147,16 @@ impl Renderer {
         }
     }
 
-    fn span_setup(&self, setup: &TriangleSetup, attr: &AttributeSetup, y: i32) -> SpanSetup {
-        let sc = &self.scissor;
-        let flip = setup.flags & TRI_FLIP != 0;
-        let mut span = SpanSetup::default();
-
-        // Interpolate RGBA and STZW to the scanline.
-        {
-            let do_offset = setup.flags & TRI_DO_OFFSET != 0;
-            let skip_xfrac = setup.flags & TRI_SKIP_XFRAC != 0;
-            let dy = y - (setup.yh >> 2);
-            let mut xh = setup.xh.wrapping_add(dy.wrapping_mul(setup.dxhdy << 2));
-            let mut drgba_diff = [0i32; 4];
-            let mut dstzw_diff = [0i32; 4];
-            if do_offset {
-                xh = xh.wrapping_add(3i32.wrapping_mul(setup.dxhdy));
-                for i in 0..4 {
-                    let deh = attr.drgba_de[i] & !0x1FF;
-                    let dyh = attr.drgba_dy[i] & !0x1FF;
-                    drgba_diff[i] = deh
-                        .wrapping_sub(deh >> 2)
-                        .wrapping_sub(dyh)
-                        .wrapping_add(dyh >> 2);
-                    let deh = attr.dstzw_de[i] & !0x1FF;
-                    let dyh = attr.dstzw_dy[i] & !0x1FF;
-                    dstzw_diff[i] = deh
-                        .wrapping_sub(deh >> 2)
-                        .wrapping_sub(dyh)
-                        .wrapping_add(dyh >> 2);
-                }
-            }
-            let base_x = xh >> 15;
-            let xfrac = if skip_xfrac { 0 } else { (xh >> 7) & 0xFF };
-            for i in 0..4 {
-                let v = attr.rgba[i].wrapping_add(dy.wrapping_mul(attr.drgba_de[i]));
-                span.rgba[i] = ((v & !0x1FF)
-                    .wrapping_add(drgba_diff[i])
-                    .wrapping_sub(xfrac.wrapping_mul((attr.drgba_dx[i] >> 8) & !1)))
-                    & !0x3FF;
-                let v = attr.stzw[i].wrapping_add(dy.wrapping_mul(attr.dstzw_de[i]));
-                span.stzw[i] = ((v & !0x1FF)
-                    .wrapping_add(dstzw_diff[i])
-                    .wrapping_sub(xfrac.wrapping_mul((attr.dstzw_dx[i] >> 8) & !1)))
-                    & !0x3FF;
-            }
-            span.interpolation_base_x = base_x;
-        }
-
-        let yh_base = setup.yh & !3;
-        let ylo = setup.yh.max(sc.ylo);
-        let yhi = setup.yl.min(sc.yhi);
-        let mut xleft = [0i32; 4];
-        let mut xright = [0i32; 4];
-        let mut invalid = [false; 4];
-        let mut clip_y = [false; 4];
-        for i in 0..4 {
-            let ys = y * 4 + i as i32;
-            clip_y[i] = ys < ylo || ys >= yhi;
-            let xh = setup
-                .xh
-                .wrapping_add((ys - yh_base).wrapping_mul(setup.dxhdy));
-            let xm = setup
-                .xm
-                .wrapping_add((ys - yh_base).wrapping_mul(setup.dxmdy));
-            let mut xl = setup
-                .xl
-                .wrapping_add((ys - setup.ym).wrapping_mul(setup.dxldy));
-            if ys < setup.ym {
-                xl = xm;
-            }
-            let xl = quantize_x(sext(xl, 27));
-            let xh = quantize_x(sext(xh, 27));
-            if flip {
-                xleft[i] = xh;
-                xright[i] = xl;
-            } else {
-                xleft[i] = xl;
-                xright[i] = xh;
-            }
-            invalid[i] = (xleft[i] >> 1) > (xright[i] >> 1);
-        }
-        let lo = sc.xlo << 1;
-        let hi = sc.xhi << 1;
-        let all_over = (0..4).all(|i| xleft[i].min(xright[i]) >= hi);
-        let all_under = (0..4).all(|i| xleft[i].max(xright[i]) < lo);
-        for i in 0..4 {
-            xleft[i] = xleft[i].max(lo).min(hi);
-            xright[i] = xright[i].max(lo).min(hi);
-            invalid[i] |= clip_y[i];
-            if invalid[i] {
-                xleft[i] = 0xFFFF;
-                xright[i] = 0;
-            }
-        }
-        span.start_x = xleft.iter().copied().min().unwrap_or(0) >> 3;
-        span.end_x = xright.iter().copied().max().unwrap_or(0) >> 3;
-        span.xleft = xleft;
-        span.xright = xright;
-        span.valid_line = !invalid.iter().all(|&v| v) && !all_over && !all_under;
-        if setup.flags & TRI_INTERLACE_FIELD != 0
-            && (y & 1) != (setup.flags & TRI_INTERLACE_KEEP_ODD != 0) as i32
-        {
-            span.valid_line = false;
-        }
-        span.lodlength = if flip {
-            span.end_x - span.interpolation_base_x
-        } else {
-            span.interpolation_base_x - span.start_x
-        };
-        span
-    }
-
     /// Rasterize a triangle/rectangle (parallel-rdp
-    /// `draw_shaded_primitive` + span setup + shading + depth/blend).
+    /// `draw_shaded_primitive` + span setup + shading + depth/blend) in the
+    /// lines that [`Self::own_lines`] has for it.
     pub(super) fn draw_primitive(
         &mut self,
         setup: &mut TriangleSetup,
-        attr_in: &AttributeSetup,
+        attr: &mut AttributeSetup,
+        lines: Lines,
         rdram: &mut [u8],
     ) {
-        self.primitive_count = self.primitive_count.wrapping_add(1);
-        if !self.rows.draw {
-            return;
-        }
-
         // fixup_triangle_setup
         let start_y = setup.yh & !3;
         if setup.ym < start_y {
@@ -1129,68 +1169,69 @@ impl Renderer {
             }
         }
 
-        let prim = self.build_prim(attr_in);
-        let mut attr = *attr_in;
+        let prim = self.build_prim(attr);
         if self.constants.use_prim_depth {
             attr.stzw[2] = self.constants.prim_depth;
             attr.dstzw_dx[2] = 0;
             attr.dstzw_de[2] = 0;
             attr.dstzw_dy[2] = 0;
         }
-
-        // allocate_span_jobs
-        let min_line = setup.yh.max(self.scissor.ylo) >> 2;
-        let max_line = (setup.yl - 1).min(self.scissor.yhi - 1) >> 2;
-        if max_line < min_line || self.fb_width == 0 {
-            return;
-        }
-        let max_line = max_line.min(min_line + 1023);
+        let (setup, attr) = (&*setup, &*attr);
 
         let fb = self.fb_info();
-        let mut noise = Noise::default();
-        let width = fb.width as i32;
-        // Only the lines owned by this renderer (all of them unless the
-        // RDP is split into line-interleaved bands, see `worker`). Each line
-        // also needs the next line's span for the pipelined texel1 peek.
-        let stride = self.rows.stride;
-        let first = min_line + (self.rows.phase - min_line).rem_euclid(stride);
-        let mut ahead: Option<(i32, SpanSetup)> = None;
-        let mut y = first;
-        while y <= max_line {
-            let span = match ahead.take() {
-                Some((ay, s)) if ay == y => s,
-                _ => self.span_setup(setup, &attr, y),
-            };
-            let next = self.span_setup(setup, &attr, y + 1);
-            if y >= 0 && span.valid_line {
-                let x0 = span.start_x.max(0);
-                let x1 = span.end_x.min(width - 1);
-                let mut previous = [0; 4];
-                for i in x0..=x1 {
-                    // The hardware draws away from the major edge.
-                    let x = if setup.flags & TRI_FLIP != 0 {
-                        i
-                    } else {
-                        x0 + x1 - i
-                    };
-                    if let Some(kind) = self.shade_pixel(
-                        x,
-                        y,
-                        setup,
-                        &attr,
-                        &prim,
-                        &span,
-                        &next,
-                        &fb,
-                        &mut noise,
-                        &mut previous,
-                    ) {
-                        self.write_pixel(x, y, kind, &prim, &fb, rdram);
-                    }
+        if self.drawing != Drawing::Single {
+            let range = self.primitive_lines(setup).unwrap_or_default();
+            if fb.is_ordinary(&prim, range, rdram.len()) {
+                let memory = &mut Memory {
+                    rdram,
+                    hidden: &mut self.hidden_rdram,
+                };
+                if prim.flags & RAST_FILL != 0 {
+                    return fill(&self.scissor, setup, attr, &prim, &fb, lines, memory);
+                }
+                let (scissor, tiles, tmem) = (&self.scissor, &self.tiles, &self.tmem);
+                let batch = Batch::new(scissor, tiles, tmem, setup, attr, &prim, &fb);
+                if let Some(batch) = batch {
+                    return batch.draw(self.drawing, lines, memory);
                 }
             }
-            ahead = Some((y + 1, next));
-            y += stride;
+        }
+
+        let mut noise = Noise::default();
+        for y in lines {
+            let span = span_setup(&self.scissor, setup, attr, y);
+            if !span.valid_line {
+                continue;
+            }
+            let next = match prim.uses_pipelined_texel1 {
+                true => span_setup(&self.scissor, setup, attr, y + 1),
+                false => SpanSetup::default(),
+            };
+            let x0 = span.start_x.max(0);
+            let x1 = span.end_x.min(fb.width as i32 - 1);
+            let mut previous = [0; 4];
+            for i in x0..=x1 {
+                // The hardware draws away from the major edge.
+                let x = if setup.flags & TRI_FLIP != 0 {
+                    i
+                } else {
+                    x0 + x1 - i
+                };
+                if let Some(kind) = self.shade_pixel(
+                    x,
+                    y,
+                    setup,
+                    attr,
+                    &prim,
+                    &span,
+                    &next,
+                    &fb,
+                    &mut noise,
+                    &mut previous,
+                ) {
+                    self.write_pixel(x, y, kind, &prim, &fb, rdram);
+                }
+            }
         }
     }
 
@@ -1709,6 +1750,48 @@ fn fill_color(px: &mut PixelMem, fb: &Fb, col: u32) {
     if fb.alias {
         alias_color_to_depth(px, fb);
     }
+}
+
+/// [`fill_color`] for whole lines of an ordinary image.
+fn fill(
+    scissor: &Scissor,
+    setup: &TriangleSetup,
+    attr: &AttributeSetup,
+    prim: &Prim,
+    fb: &Fb,
+    lines: Lines,
+    memory: &mut Memory,
+) {
+    if fb.fmt == FbFormat::I4 {
+        return;
+    }
+    let color = prim.fill_color.to_be_bytes();
+    // The 9th bits copy the lowest bit of a 16-bit word: they belong to the
+    // bytes with odd addresses.
+    let hidden = [color[1], color[3]].map(|byte| 3 * (byte & 1));
+    for y in lines {
+        let span = span_setup(scissor, setup, attr, y);
+        let first = span.start_x.max(0);
+        let last = span.end_x.min(fb.width as i32 - 1);
+        if !span.valid_line || first > last {
+            continue;
+        }
+        let line = fb.addr_index as usize + fb.width as usize * y as usize;
+        let at = |x: i32| (line + x as usize) * fb.pixel_bytes();
+        let (from, to) = (at(first), at(last + 1));
+        repeat(&mut memory.rdram[from..to], color, from);
+        let (from, to) = (from / 2, to / 2);
+        repeat(memory.hidden.get_mut(from, to - from), hidden, from);
+    }
+}
+
+/// Fill `to` with a pattern that starts at the multiples of `N`, where `at`
+/// is the address of the first byte.
+fn repeat<const N: usize>(to: &mut [u8], mut pattern: [u8; N], at: usize) {
+    pattern.rotate_left(at % N);
+    let (parts, rest) = to.as_chunks_mut();
+    parts.fill(pattern);
+    rest.copy_from_slice(&pattern[..rest.len()]);
 }
 
 fn copy_pipeline(px: &mut PixelMem, fb: &Fb, word: u32) {

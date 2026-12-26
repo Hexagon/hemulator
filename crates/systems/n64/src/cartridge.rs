@@ -1,6 +1,7 @@
 //! N64 cartridge implementation
 
 use crate::N64Error;
+use emu_core::apu::TimingMode;
 use serde::{Deserialize, Serialize};
 
 /// N64 ROM magic number (big-endian format)
@@ -182,6 +183,17 @@ impl Cartridge {
         std::array::from_fn(|i| self.read(0x3B + i as u32))
     }
 
+    /// The television standard of the consoles this cartridge is made for,
+    /// from the region letter (the list follows ares).
+    pub fn timing(&self) -> TimingMode {
+        match self.game_id()[3] {
+            // Germany, France, Netherlands, Italy, Gateway 64, Europe, Spain,
+            // Australia, Scandinavia, and three more for Europe
+            b'D' | b'F' | b'H' | b'I' | b'L' | b'P' | b'S' | b'U' | b'W'..=b'Z' => TimingMode::Pal,
+            _ => TimingMode::Ntsc,
+        }
+    }
+
     /// The storage this cartridge has for saves, as far as the ROM tells.
     ///
     /// Commercial ROMs do not say it. Which bus the storage is on and what
@@ -247,6 +259,22 @@ const EEPROM_16K_GAMES: [[u8; 2]; 27] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn region_letter_decides_the_television() {
+        let mut data = vec![0; 0x1000];
+        data[0..4].copy_from_slice(&N64_ROM_MAGIC);
+        for (letters, timing) in [
+            (&b"EJBKN\0"[..], TimingMode::Ntsc),
+            (&b"PDFISUXY"[..], TimingMode::Pal),
+        ] {
+            for &letter in letters {
+                data[0x3E] = letter;
+                let cartridge = Cartridge::load(&data).unwrap();
+                assert_eq!(cartridge.timing(), timing, "{}", letter as char);
+            }
+        }
+    }
 
     #[test]
     fn test_load_too_small() {

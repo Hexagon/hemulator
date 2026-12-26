@@ -11,7 +11,7 @@ has_children: true
 
 Each system has its own page, with the files you can open, settings and known limitations. Games that players have tried are in the [compatibility list](../compatibility/index.md). Please [report how yours runs](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml), also when it runs well.
 
-*Status last reviewed: December 25, 2026.*
+*Status last reviewed: December 26, 2026.*
 
 ✅ **Fully Working**: most games run correctly. ✅ **Functional**: playable, with known gaps. 🚧 **In Development**: runs some software.
 
@@ -21,7 +21,7 @@ Each system has its own page, with the files you can open, settings and known li
 |--------|--------|------|-----------|
 | <a id="nes-nintendo-entertainment-system"></a>**[NES](systems/nes.md)** | ✅ Fully Working | No | Some rare cartridge boards |
 | <a id="snes-super-nintendo-entertainment-system"></a>**[SNES](systems/snes.md)** | ✅ Functional | No | SA-1 and other enhancement chips; DSP-1 is incomplete |
-| <a id="n64-nintendo-64"></a>**[Nintendo 64](systems/n64.md)** | ✅ Functional | No | Full speed in heavy scenes on slower computers, Rumble Pak, Transfer Pak |
+| <a id="n64-nintendo-64"></a>**[Nintendo 64](systems/n64.md)** | ✅ Functional | No | Full speed in heavy scenes on slow computers, Rumble Pak, Transfer Pak |
 | <a id="game-boy-game-boy-color"></a><a id="game-boy--game-boy-color"></a>**[Game Boy](systems/game-boy.md)** | ✅ Fully Working | Optional | Link cable, Super Game Boy |
 | **[Game Boy Color](systems/game-boy.md)** | ✅ Functional | Optional | Link cable, infrared port |
 | <a id="gba-game-boy-advance"></a>**[Game Boy Advance](systems/gba.md)** | ✅ Functional | No | Link cable |

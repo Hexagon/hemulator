@@ -830,6 +830,16 @@ impl Vram<'_> {
     fn half(&self, addr: i32) -> u32 {
         (self.byte(addr) << 8) | self.byte(addr.wrapping_add(1))
     }
+    /// `len` bytes, if they do not wrap at the end of RDRAM.
+    fn bytes(&self, addr: i32, len: usize) -> Option<&[u8]> {
+        let start = addr as u32 as usize & self.mask;
+        #[cfg(debug_assertions)]
+        if len != 0 {
+            self.byte(addr);
+            self.byte(addr.wrapping_add(len as i32 - 1));
+        }
+        self.rdram.get(start..start + len)
+    }
     fn word(&self, addr: i32) -> u32 {
         (self.half(addr) << 16) | self.half(addr.wrapping_add(2))
     }
@@ -1114,12 +1124,84 @@ fn load_tile_iteration(
     apply_upload(tmem, &up, &vram);
 }
 
-/// Apply one upload to TMEM. This is parallel-rdp's gather formulation
-/// (each TMEM word finds the RDRAM word that writes it last), executed for
-/// all 2048 TMEM words.
-// TODO: direct-copy fast path for simple uploads; in the threaded RDP this
-// runs on the emulation thread.
+/// Apply one upload to TMEM.
 fn apply_upload(tmem: &mut Tmem, info: &UploadInfo, vram: &Vram) {
+    #[cfg(test)]
+    let mut expected = tmem.clone();
+    if !copy(tmem, info, vram).unwrap_or(false) {
+        gather(tmem, info, vram);
+    }
+    #[cfg(test)]
+    {
+        gather(&mut expected, info, vram);
+        assert!(tmem.words == expected.words, "copied wrongly: {info:?}");
+    }
+}
+
+/// Apply an upload that only copies 64-bit words, or 16-bit words four times
+/// for a palette, which is what nearly all of them do. Returns nothing or
+/// false if this one is different, and it is left to [`gather`].
+fn copy(tmem: &mut Tmem, info: &UploadInfo, vram: &Vram) -> Option<bool> {
+    let first = (info.tmem_offset >> 1) as usize;
+    let words = &mut tmem.words;
+    if info.mode == UploadMode::Tlut as i32 {
+        if (info.vram_size, info.tmem_size) != (2, 0) || info.vram_addr & 1 != 0 {
+            return None;
+        }
+        let entries = info.vram_effective_width.min(512) as usize;
+        let colors = vram.bytes(info.vram_addr, 2 * entries)?;
+        for (n, &color) in colors.as_chunks().0.iter().enumerate() {
+            let to = (first + 4 * n) & 0x7FC;
+            words[to..to + 4].fill(u16::from_be_bytes(color));
+        }
+        return Some(true);
+    }
+    let block = info.mode == UploadMode::Block as i32;
+    if info.tmem_size != info.vram_size
+        || !matches!(info.tmem_size, 1 | 2)
+        || info.tmem_fmt == FMT_YUV as i32
+        || block && info.tmem_stride_words != 0
+    {
+        return None;
+    }
+    let pitch = info.vram_width << (info.vram_size - 1);
+    let line = |y: i32| {
+        let address = info.vram_addr.wrapping_add(y.wrapping_mul(pitch));
+        vram.bytes(address, 2 * info.width as usize)
+    };
+    // Look first: TMEM must not change if a line cannot be copied.
+    if (0..info.height).any(|y| line(y).is_none()) {
+        return None;
+    }
+    // Lines can be longer than the stride: the next one wins.
+    for y in 0..info.height {
+        let start = (y * info.tmem_stride_words) as usize;
+        for (n, bytes) in line(y)?.as_chunks::<8>().0.iter().enumerate() {
+            if start + 4 * n >= 2048 {
+                break;
+            }
+            // Halves of the 64-bit words of odd lines are swapped.
+            let odd = if block {
+                (n as i32).wrapping_mul(info.dxt) >> 16
+            } else {
+                y
+            } & 1;
+            let half = |k: usize| u16::from_be_bytes([bytes[2 * k], bytes[2 * k + 1]]);
+            let word = [half(1), half(0), half(3), half(2)];
+            let to = (first + start + 4 * n) & 0x7FC;
+            if odd != 0 {
+                words[to..to + 4].copy_from_slice(&[word[2], word[3], word[0], word[1]]);
+            } else {
+                words[to..to + 4].copy_from_slice(&word);
+            }
+        }
+    }
+    Some(true)
+}
+
+/// Apply any upload. This is parallel-rdp's formulation (each TMEM word finds
+/// the RDRAM word that writes it last), executed for all 2048 TMEM words.
+fn gather(tmem: &mut Tmem, info: &UploadInfo, vram: &Vram) {
     let yuv = info.tmem_fmt == FMT_YUV as i32;
     for gid in 0..2048u32 {
         let tmem16_index = (gid ^ 1) as i32;

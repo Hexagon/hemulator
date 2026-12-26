@@ -1,11 +1,11 @@
 //! Rasterizer worker threads of the threaded RDP.
 //!
-//! The front end ([`super::Rdp`]) hands every worker the same batches of
-//! commands. Each worker keeps its own copy of the RDP state (all copies
-//! see the same commands, so they never diverge) and draws only the
-//! framebuffer lines `y` with `y % workers == index`. TMEM is loaded by
-//! the front end and arrives as [`TmemState`] items, so workers never read
-//! textures from RDRAM.
+//! All workers read the same commands from the front end's [`Queue`]. Each
+//! keeps its own copy of the RDP state (all copies see the same commands, so
+//! they never diverge) and draws only the framebuffer lines `y` with
+//! `y % workers == index`. TMEM is loaded by the front end, which sends the
+//! result along ([`Renderer::loaded`]), so workers never read textures from
+//! RDRAM.
 //!
 //! Lines of one image never share bytes (also not the hidden 9th bits,
 //! which pair up neighbouring bytes) when the image starts at an even
@@ -20,143 +20,57 @@
 //!
 //! With a single worker nothing of this applies: it draws everything.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Barrier};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
-use super::texture::TileInfo;
-use super::{Renderer, Role, Rows, Surface, MAX_CMD_WORDS};
-use crate::memory::{Progress, RawMem};
-
-/// TMEM contents and tile descriptors after a load.
-#[derive(Clone)]
-pub(crate) struct TmemState {
-    pub words: [u16; 2048],
-    pub tiles: [TileInfo; 8],
-}
-
-/// One unit of work.
-pub(crate) enum Item {
-    Cmd {
-        id: u8,
-        len: u8,
-        words: [u32; MAX_CMD_WORDS],
-    },
-    Tmem(Box<TmemState>),
-}
-
-impl Item {
-    pub fn cmd(id: u32, w: &[u32]) -> Self {
-        let mut words = [0; MAX_CMD_WORDS];
-        words[..w.len()].copy_from_slice(w);
-        Item::Cmd {
-            id: id as u8,
-            len: w.len() as u8,
-            words,
-        }
-    }
-}
-
-struct Batch {
-    id: u64,
-    items: Vec<Item>,
-    rdram: RawMem,
-    /// Workers that have not finished the batch yet.
-    remaining: AtomicUsize,
-}
-
-/// How long an idle worker keeps polling for the next batch before it
-/// goes to sleep. The front end submits many small batches in a row while
-/// a display list runs; waking a sleeping thread for each of them costs
-/// the emulation thread a system call per worker and batch.
-const SPIN: Duration = Duration::from_micros(200);
-
-/// The next batch, or `None` when the pool is gone. Only how the thread
-/// waits differs from a plain `recv`, never what it receives.
-fn next_batch(rx: &Receiver<Arc<Batch>>) -> Option<Arc<Batch>> {
-    let start = Instant::now();
-    loop {
-        match rx.try_recv() {
-            Ok(batch) => return Some(batch),
-            Err(TryRecvError::Disconnected) => return None,
-            Err(TryRecvError::Empty) => {}
-        }
-        if start.elapsed() >= SPIN {
-            return rx.recv().ok();
-        }
-        std::hint::spin_loop();
-    }
-}
+use super::queue::Queue;
+use super::{CommandInterface, Renderer, Role, Rows, Surface, LOADED_WORDS, MAX_CMD_WORDS};
 
 /// The worker threads.
 pub(crate) struct Pool {
-    senders: Vec<Sender<Arc<Batch>>>,
-    handles: Vec<JoinHandle<()>>,
+    queue: Arc<Queue>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 impl Pool {
-    /// Start `n` workers whose state is a copy of `front`'s.
-    pub fn new(n: usize, front: &Renderer, progress: Arc<Progress>) -> Self {
-        let barrier = Arc::new(Barrier::new(n));
-        let mut senders = Vec::with_capacity(n);
-        let mut handles = Vec::with_capacity(n);
-        for index in 0..n {
-            let (tx, rx) = channel::<Arc<Batch>>();
-            let mut r = front.clone();
-            r.set_role(Role::Back);
-            let mut w = Worker {
-                r,
+    /// Start `count` workers whose state is a copy of `front`'s.
+    pub fn new(count: usize, front: &Renderer, queue: Arc<Queue>) -> Self {
+        queue.open(count);
+        let barrier = Arc::new(Barrier::new(count));
+        let start = |index| {
+            let mut worker = Worker {
+                r: front.clone(),
                 index,
-                count: n,
+                count,
                 barrier: barrier.clone(),
                 segment: Vec::new(),
             };
-            w.r.rows = w.band();
-            let progress = progress.clone();
-            let handle = std::thread::Builder::new()
+            worker.r.set_role(Role::Back);
+            worker.r.rows = worker.band();
+            let (commands, start) = (queue.clone(), queue.end());
+            let thread = std::thread::Builder::new()
                 .name(format!("n64-rdp-{index}"))
-                .spawn(move || {
-                    while let Some(batch) = next_batch(&rx) {
-                        // SAFETY: the bus keeps RDRAM alive until every
-                        // batch is done; the page fence and the band rules
-                        // keep threads off each other's bytes.
-                        let rdram = unsafe { batch.rdram.slice() };
-                        w.run(&batch.items, rdram);
-                        if batch.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
-                            progress.complete(batch.id);
-                        }
-                    }
-                })
+                .spawn(move || worker.work(&commands, start))
                 .expect("spawn RDP worker thread");
-            senders.push(tx);
-            handles.push(handle);
-        }
-        Self { senders, handles }
-    }
-
-    pub fn submit(&self, id: u64, items: Vec<Item>, rdram: RawMem) {
-        let batch = Arc::new(Batch {
-            id,
-            items,
-            rdram,
-            remaining: AtomicUsize::new(self.senders.len()),
-        });
-        for tx in &self.senders {
-            // A worker only stops when its sender is dropped.
-            let _ = tx.send(batch.clone());
+            queue.set_thread(index, thread.thread().clone());
+            thread
+        };
+        Self {
+            threads: (0..count).map(start).collect(),
+            queue,
         }
     }
 }
 
 impl Drop for Pool {
-    /// Finish the queued batches and join the threads.
+    /// Finish the queued commands and join the threads.
     fn drop(&mut self) {
-        self.senders.clear();
-        for h in self.handles.drain(..) {
-            let _ = h.join();
-        }
+        let threads = &mut self.threads;
+        self.queue.close(|| {
+            for thread in threads.drain(..) {
+                let _ = thread.join();
+            }
+        });
     }
 }
 
@@ -189,25 +103,47 @@ impl Worker {
         }
     }
 
-    fn run(&mut self, items: &[Item], rdram: &mut [u8]) {
-        for item in items {
-            match item {
-                Item::Tmem(t) => self.r.set_tmem_state(t),
-                Item::Cmd { id, len, words } => {
-                    let id = *id as u32;
-                    let w = &words[..*len as usize];
-                    if self.count > 1 && Renderer::is_draw(id) {
-                        self.draw(id, w, rdram);
-                    } else {
-                        self.r.execute(id, w, rdram);
-                    }
-                }
+    /// Do everything in the queue from position `at` on, until it closes.
+    fn work(&mut self, queue: &Queue, mut at: u64) {
+        while let Some(end) = queue.more(self.index, at) {
+            // SAFETY: the bus keeps RDRAM alive until every command is done;
+            // the page fence and the band rules keep threads off each
+            // other's bytes.
+            let rdram = unsafe { queue.memory() };
+            while at < end {
+                #[cfg(test)]
+                queue.rest(self.index, at);
+                at = self.step(queue, at, rdram);
+                queue.finish(self.index, at);
             }
         }
     }
 
+    /// Execute the command at position `at`. Returns the next one's position.
+    fn step(&mut self, queue: &Queue, at: u64, rdram: &mut [u8]) -> u64 {
+        let id = queue.word(at) >> 24 & 0x3F;
+        let mut words = [0; MAX_CMD_WORDS];
+        let w = &mut words[..CommandInterface::command_size(id) as usize / 4];
+        let next = at + w.len() as u64;
+        for (word, position) in w.iter_mut().zip(at..) {
+            *word = queue.word(position);
+        }
+        if Renderer::is_load(id) {
+            let end = next + LOADED_WORDS as u64;
+            self.r.take_loaded(w, (next..end).map(|p| queue.word(p)));
+            return end;
+        }
+        if self.count > 1 && Renderer::is_draw(id) {
+            self.draw(id, w, rdram);
+        } else {
+            self.r.execute(id, w, rdram);
+        }
+        next
+    }
+
     fn draw(&mut self, id: u32, w: &[u32], rdram: &mut [u8]) {
-        let surfaces: Vec<Surface> = self.r.draw_surfaces().into_iter().flatten().collect();
+        let lines = self.r.scissor_lines();
+        let surfaces: Vec<Surface> = self.r.draw_surfaces(lines).into_iter().flatten().collect();
         match plan(&self.segment, &surfaces, rdram.len() as u32) {
             Plan::Parallel => {}
             Plan::AfterBarrier => {

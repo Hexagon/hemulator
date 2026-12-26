@@ -27,6 +27,8 @@ mod memory;
 mod mi;
 mod pi;
 mod pif;
+#[cfg(test)]
+mod random;
 mod rdp;
 mod rdram;
 mod rsp;
@@ -37,6 +39,7 @@ mod vi;
 
 use bus::{BusState, N64Bus};
 use cpu::N64Cpu;
+use emu_core::apu::TimingMode;
 use emu_core::cpu_vr4300::Vr4300State;
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
@@ -108,9 +111,6 @@ pub use accessory::{Accessory, ControllerPak, CONTROLLER_PAK_SIZE};
 pub use pif::{ControllerButtons, ControllerState};
 // Re-export save type for use by the frontend
 pub use cartridge::{is_n64_rom, SaveType};
-
-/// CPU clocks fast-forwarded per step while the CPU idles (`b .` loop).
-const IDLE_SKIP_CHUNK: u32 = 64;
 
 impl Default for N64System {
     fn default() -> Self {
@@ -394,9 +394,20 @@ impl System for N64System {
     type Error = N64Error;
 
     fn frame_rate_hz(&self) -> f64 {
-        // `frame_cycles` holds a sixtieth of a second, unless it is set lower to
-        // give the CPU less to do
-        60.0
+        if self.cpu.bus().vi().is_pal() {
+            50.0
+        } else {
+            60.0
+        }
+    }
+
+    fn pixel_aspect(&self, frame: &Frame) -> f64 {
+        if frame.height <= 480 {
+            return 1.0;
+        }
+        // A PAL picture, with the lines of both fields
+        let pixel_hz = ai::VIDEO_CLOCK_PAL as f64 / 4.0;
+        emu_core::pixel_aspect::television(pixel_hz, TimingMode::Pal) * 2.0
     }
 
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
@@ -445,9 +456,12 @@ impl System for N64System {
             }
         }
 
-        // Lines per field come from VI_V_SYNC (263 for NTSC progressive).
+        // Lines per field come from VI_V_SYNC (263 for NTSC, 313 for PAL).
         let scanlines_per_frame = self.cpu.bus().vi().lines_per_field();
-        let cycles_per_scanline = self.frame_cycles / scanlines_per_frame;
+        // `frame_cycles` holds a sixtieth of a second, unless it is set lower
+        // to give the CPU less to do.
+        let field_cycles = f64::from(self.frame_cycles) * 60.0 / self.frame_rate_hz();
+        let cycles_per_scanline = field_cycles as u32 / scanlines_per_frame;
 
         // Execute CPU cycles for one frame, updating VI scanline
         for scanline in 0..scanlines_per_frame {
@@ -479,8 +493,8 @@ impl System for N64System {
                     }
                     None => {
                         let cycles = self.cpu.step();
-                        // RSP/RDP, PI, SI and AI catch up in batches (and
-                        // before any CPU I/O access, see N64Bus::add_cycles).
+                        // The RSP, RDP, PI, SI and AI catch up when one of
+                        // them is due (see N64Bus::add_cycles).
                         self.cpu.bus_mut().add_cycles(cycles);
                         cycles
                     }
@@ -500,13 +514,18 @@ impl System for N64System {
                         self.instruction_tracer.trace(instruction, cpu_state);
                     }
                 } else if self.idle_skip && self.cpu.cpu.in_idle_loop() {
-                    // libultra idle loop (`b .`): fast-forward it in small
-                    // chunks, keeping the RCP in step, until an interrupt is
-                    // due or the scanline ends.
+                    // libultra idle loop (`b .`): fast-forward it from one
+                    // RCP catch-up to the next, until an interrupt is due or
+                    // the scanline ends.
                     while self.current_cycles < target_cycles
                         && !self.cpu.cpu.cop0.interrupt_ready()
                     {
-                        let chunk = (target_cycles - self.current_cycles).min(IDLE_SKIP_CHUNK) & !1;
+                        // Whole iterations: a catch-up in the middle of one
+                        // is for the code above.
+                        let left = target_cycles - self.current_cycles;
+                        let left = left.min(self.cpu.bus().cycles_until_sync());
+                        let timer = self.cpu.cpu.cycles_until_timer();
+                        let chunk = u64::from(left).min(timer) as u32 & !1;
                         if chunk == 0 {
                             break;
                         }
@@ -843,6 +862,41 @@ mod tests {
             sys.step_frame().unwrap();
         }
         compare("later", &fresh.save_state(), &reset.save_state()).unwrap();
+    }
+
+    /// A European cartridge gets a European console: the boot code hands the
+    /// game that TV type, and the video timing the game then sets up gives 50
+    /// fields per second and a higher picture.
+    #[test]
+    fn the_cartridge_decides_the_region() {
+        for (region, tv_type, v_sync, rate, height) in
+            [(b'E', 1, 525, 60.0, 480), (b'P', 0, 625, 50.0, 576)]
+        {
+            let mut rom = rom(&[
+                0x3C08_A000,          // lui   t0, 0xA000
+                0x268A_0010,          // addiu t2, s4, 0x10
+                0xAD0A_0300,          // sw    t2, 0x300(t0)
+                0x3C09_A440,          // lui   t1, 0xA440
+                0x240A_0000 | v_sync, // addiu t2, zero, v_sync
+                0xAD2A_0018,          // sw    t2, 0x18(t1)
+                0x1000_FFFF,          // b     .
+                0,
+            ]);
+            rom[0x3E] = region;
+            let mut sys = booted(&rom);
+            sys.step_frame().unwrap();
+            assert_eq!(sys.rdram()[0x300..0x304], [0, 0, 0, 0x10 + tv_type]);
+            assert_eq!(sys.frame_rate_hz(), rate);
+
+            let before = sys.get_total_cycles();
+            let frame = sys.step_frame().unwrap();
+            let seconds = (sys.get_total_cycles() - before) as f64 / 93_750_000.0;
+            assert!((seconds * rate - 1.0).abs() < 0.001, "{seconds}");
+            assert_eq!((frame.width, frame.height), (640, height));
+            // Both fill a 4:3 television
+            let shape = 640.0 * sys.pixel_aspect(&frame) / f64::from(height);
+            assert!((shape * 3.0 / 4.0 - 1.0).abs() < 0.02, "{shape}");
+        }
     }
 
     #[test]

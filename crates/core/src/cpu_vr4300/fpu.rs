@@ -5,8 +5,12 @@
 //! exception flags are derived with error-free transformations (TwoSum and
 //! fused multiply-add residuals), so results are bit-exact for every MIPS
 //! rounding mode without changing the host FPU state.
+//!
+//! Nearly all operations of games are plain: zero or normal operands and
+//! results, round to nearest, no trap on inexact results. [`Fpu::quick`]
+//! does those; the general code takes the rest.
 
-use super::{exc, Vr4300, Vr4300Bus};
+use super::{exc, FpuMode, Vr4300, Vr4300Bus};
 use serde::{Deserialize, Serialize};
 
 // FCR31 bits
@@ -56,6 +60,220 @@ impl Fpu {
             2 => Round::Up,
             _ => Round::Down,
         }
+    }
+}
+
+/// Operations [`Fpu::quick`] knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Quick {
+    AddS,
+    SubS,
+    MulS,
+    DivS,
+    SqrtS,
+    AbsS,
+    NegS,
+    TruncWS,
+    CvtDS,
+    CompareS,
+    AddD,
+    SubD,
+    MulD,
+    CvtSD,
+    CvtSW,
+}
+
+impl Quick {
+    /// How many operations there are.
+    #[cfg(vr4300_jit)]
+    pub(crate) const COUNT: usize = Quick::CvtSW as usize + 1;
+
+    /// The operation COP1 instruction `w` asks for, with its stall in
+    /// PClocks.
+    #[inline(always)]
+    pub(crate) fn of(w: u32) -> Option<(Self, u32)> {
+        Some(match ((w >> 21) & 0x1F, w & 0x3F) {
+            (0x10, 0x00) => (Quick::AddS, 2),
+            (0x10, 0x01) => (Quick::SubS, 2),
+            (0x10, 0x02) => (Quick::MulS, 4),
+            (0x10, 0x03) => (Quick::DivS, 28),
+            (0x10, 0x04) => (Quick::SqrtS, 28),
+            (0x10, 0x05) => (Quick::AbsS, 0),
+            (0x10, 0x07) => (Quick::NegS, 0),
+            (0x10, 0x0D) => (Quick::TruncWS, 4),
+            (0x10, 0x21) => (Quick::CvtDS, 0),
+            (0x10, 0x30..=0x3F) => (Quick::CompareS, 0),
+            (0x11, 0x00) => (Quick::AddD, 2),
+            (0x11, 0x01) => (Quick::SubD, 2),
+            (0x11, 0x02) => (Quick::MulD, 7),
+            (0x11, 0x20) => (Quick::CvtSD, 1),
+            (0x14, 0x20) => (Quick::CvtSW, 4),
+            _ => return None,
+        })
+    }
+}
+
+/// `bits` is a zero or normal single.
+#[inline(always)]
+fn plain_s(bits: u32) -> bool {
+    (bits & 0x7FFF_FFFF).wrapping_sub(0x0080_0000) < 0x7F00_0000 || bits << 1 == 0
+}
+
+/// `bits` is a normal single, and not so small that rounding could have made
+/// it normal.
+#[inline(always)]
+fn safe_s(bits: u32) -> bool {
+    (bits & 0x7FFF_FFFF).wrapping_sub(0x0100_0000) < 0x7E80_0000
+}
+
+/// `bits` is a normal double far from the ends of the range, where sums and
+/// products of such doubles and the errors of these are normal too.
+#[inline(always)]
+fn medium_d(bits: u64) -> bool {
+    ((bits >> 52) & 0x7FF).wrapping_sub(0x300) < 0x200
+}
+
+impl Fpu {
+    /// Do `op` as asked for by instruction `w` with registers `fs`, `ft` and
+    /// `fd` (as `fpr` index) if it is a plain case; `false`: nothing done.
+    /// Coprocessor 1 must be usable. The caller accounts for the stall.
+    #[inline(always)]
+    pub(crate) fn quick(&mut self, op: Quick, w: u32, fs: usize, ft: usize, fd: usize) -> bool {
+        let fcr31 = self.fcr31;
+        let (x, y) = (self.fpr[fs] as u32, self.fpr[ft] as u32);
+        let (a, b) = (f32::from_bits(x), f32::from_bits(y));
+        if op == Quick::CompareS {
+            if a.is_nan() || b.is_nan() {
+                return false;
+            }
+            let c = (w & 4 != 0 && a < b) || (w & 2 != 0 && a == b);
+            self.fcr31 = (fcr31 & !(0x3F << CAUSE_SHIFT | FCR31_C)) | u32::from(c) << 23;
+            return true;
+        }
+        // Round to nearest, inexact results do not trap.
+        if fcr31 & (3 | X_I << ENABLE_SHIFT) != 0 {
+            return false;
+        }
+        let (result, inexact) = match op {
+            Quick::AddS | Quick::SubS => {
+                if !plain_s(x) || !plain_s(y) {
+                    return false;
+                }
+                let (a, b) = (
+                    f64::from(a),
+                    f64::from(if op == Quick::SubS { -b } else { b }),
+                );
+                let s = a + b;
+                let r = s as f32;
+                if !safe_s(r.to_bits()) && s != 0.0 {
+                    return false;
+                }
+                // TwoSum: the error of `s`.
+                let v = s - a;
+                let error = (a - (s - v)) + (b - v);
+                (u64::from(r.to_bits()), f64::from(r) != s || error != 0.0)
+            }
+            Quick::MulS => {
+                if !plain_s(x) || !plain_s(y) {
+                    return false;
+                }
+                let p = f64::from(a) * f64::from(b); // exact
+                let r = p as f32;
+                if !safe_s(r.to_bits()) && p != 0.0 {
+                    return false;
+                }
+                (u64::from(r.to_bits()), f64::from(r) != p)
+            }
+            Quick::DivS => {
+                if !plain_s(x) || !plain_s(y) || b == 0.0 {
+                    return false;
+                }
+                let r = a / b;
+                if !safe_s(r.to_bits()) && a != 0.0 {
+                    return false;
+                }
+                (
+                    u64::from(r.to_bits()),
+                    f64::from(r) * f64::from(b) != f64::from(a),
+                )
+            }
+            Quick::SqrtS => {
+                if !plain_s(x) || a < 0.0 {
+                    return false;
+                }
+                let r = a.sqrt();
+                (
+                    u64::from(r.to_bits()),
+                    f64::from(r) * f64::from(r) != f64::from(a),
+                )
+            }
+            Quick::AbsS | Quick::NegS | Quick::CvtDS => {
+                if !plain_s(x) {
+                    return false;
+                }
+                let r = match op {
+                    Quick::AbsS => u64::from(x & 0x7FFF_FFFF),
+                    Quick::NegS => u64::from(x ^ 0x8000_0000),
+                    _ => f64::from(a).to_bits(),
+                };
+                (r, false)
+            }
+            Quick::TruncWS => {
+                // The conversion refuses what does not fit; so does this.
+                if !plain_s(x) || a.abs() >= 2_147_483_648.0 {
+                    return false;
+                }
+                let r = a as i32;
+                (u64::from(r as u32), f64::from(r) != f64::from(a))
+            }
+            Quick::CvtSW => {
+                let v = x as i32;
+                let r = v as f32;
+                (u64::from(r.to_bits()), f64::from(r) != f64::from(v))
+            }
+            Quick::AddD | Quick::SubD => {
+                let (x, y) = (self.fpr[fs], self.fpr[ft]);
+                if !medium_d(x) || !medium_d(y) {
+                    return false;
+                }
+                let a = f64::from_bits(x);
+                let b = f64::from_bits(y);
+                let b = if op == Quick::SubD { -b } else { b };
+                let r = a + b;
+                if !medium_d(r.to_bits()) {
+                    return false;
+                }
+                let v = r - a;
+                let error = (a - (r - v)) + (b - v);
+                (r.to_bits(), error != 0.0)
+            }
+            Quick::MulD => {
+                let (x, y) = (self.fpr[fs], self.fpr[ft]);
+                if !medium_d(x) || !medium_d(y) {
+                    return false;
+                }
+                let r = f64::from_bits(x) * f64::from_bits(y);
+                // 53 bits times 53 bits: the result has the upper 53 of the
+                // product's 105 or 106.
+                let mantissa = |bits: u64| u128::from((bits & ((1 << 52) - 1)) | 1 << 52);
+                let p = mantissa(x) * mantissa(y);
+                let dropped = 52 + (p >> 105) as u32;
+                (r.to_bits(), p & ((1 << dropped) - 1) != 0)
+            }
+            Quick::CvtSD => {
+                let a = f64::from_bits(self.fpr[fs]);
+                let r = a as f32;
+                if !safe_s(r.to_bits()) && a != 0.0 {
+                    return false;
+                }
+                (u64::from(r.to_bits()), f64::from(r) != a)
+            }
+            Quick::CompareS => return false,
+        };
+        self.fpr[fd] = result;
+        self.fcr31 = (fcr31 & !(0x3F << CAUSE_SHIFT))
+            | (u32::from(inexact) * ((X_I << CAUSE_SHIFT) | (X_I << FLAG_SHIFT)));
+        true
     }
 }
 
@@ -693,7 +911,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
     // Register access in the VR4300's FR=0 / FR=1 layouts
     // ------------------------------------------------------------------
 
-    #[inline]
+    #[inline(always)]
     fn fr(&self) -> bool {
         self.cop0.status & (1 << 26) != 0
     }
@@ -971,6 +1189,15 @@ impl<B: Vr4300Bus> Vr4300<B> {
         let fs = ((instr >> 11) & 0x1F) as usize;
         let fd = ((instr >> 6) & 0x1F) as usize;
         let ft = rt;
+        if fmt >= 0x10 && self.fpu_mode != FpuMode::Off {
+            if let Some((op, stall)) = Quick::of(instr) {
+                let fs = fs & !usize::from(self.fpu_mode == FpuMode::Half);
+                if self.fpu.quick(op, instr, fs, ft, fd) {
+                    self.stall(u64::from(stall));
+                    return;
+                }
+            }
+        }
         match fmt {
             0x00 => {
                 // MFC1
@@ -1401,6 +1628,109 @@ mod tests {
         assert_eq!(f, X_I);
         assert!(r * r <= 2.0);
         assert_eq!(fsqrt(-1.0f32, Round::Nearest).1, X_V);
+    }
+
+    /// Where [`Fpu::quick`] does something, it does what the general code does.
+    #[test]
+    fn quick_paths_match_the_general_code() {
+        let singles = [
+            0.0f32,
+            1.0,
+            1.5,
+            0.1,
+            3.0,
+            1.0e-10,
+            1.0e10,
+            16_777_217.0,
+            2_147_483_648.0,
+            f32::MAX,
+            f32::MIN_POSITIVE,
+            f32::MIN_POSITIVE * 1.5,
+            f32::MIN_POSITIVE / 2.0,
+            f32::INFINITY,
+            f32::NAN,
+            1.000_000_1,
+            0.999_999_94,
+            123_456.79,
+            7.0e-38,
+            1.9e19,
+        ];
+        let doubles = [
+            0.0f64,
+            1.0,
+            0.1,
+            3.0,
+            1.0 + f64::EPSILON,
+            1.0e-300,
+            1.0e300,
+            1.0e-39,
+            1.2e-38,
+            6.0e38,
+            f64::MIN_POSITIVE,
+            f64::INFINITY,
+            f64::NAN,
+            123_456.789,
+            16_777_217.0,
+            0.5,
+        ];
+        let mut values: Vec<u64> = Vec::new();
+        for v in singles {
+            values.extend([v, -v].map(|v| u64::from(v.to_bits())));
+        }
+        for v in doubles {
+            values.extend([v, -v].map(f64::to_bits));
+        }
+        // Mixed exponents and mantissas.
+        let mut s = 0x1234_5678_9ABC_DEF1u64;
+        for _ in 0..60 {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            values.push(s & 0x8FFF_FFFF_FFFF_FFFF | 0x3000_0000_0000_0000);
+            values.push(s >> 32);
+        }
+        let mut cpu = super::super::tests::cpu_with(&[]);
+        let mut done = [0; 64];
+        for fmt in [0x10u32, 0x11, 0x14] {
+            for funct in 0..0x40 {
+                let w = (0x11 << 26) | (fmt << 21) | (2 << 16) | (4 << 6) | funct;
+                let Some((op, stall)) = Quick::of(w) else {
+                    continue;
+                };
+                let one_operand = !matches!(funct, 0..=3 | 0x30..);
+                for &a in &values {
+                    for &b in &values[..if one_operand { 1 } else { values.len() }] {
+                        for fcr31 in [0u32, 0x0100_0800, 0x0080_0000, 1, 0x80] {
+                            let mut quick = Fpu::new();
+                            quick.fpr[0] = a;
+                            quick.fpr[2] = b;
+                            quick.fcr31 = fcr31;
+                            cpu.fpu = quick.clone();
+                            if !quick.quick(op, w, 0, 2, 4) {
+                                continue;
+                            }
+                            done[funct as usize] += 1;
+                            let before = cpu.cycles;
+                            match fmt {
+                                0x10 => cpu.cop1_single(w, 4, 0, 2),
+                                0x11 => cpu.cop1_double(w, 4, 0, 2),
+                                _ => cpu.cop1_word(w, 4, 0),
+                            }
+                            let context = format!("{op:?} {a:X} {b:X} {fcr31:X}");
+                            assert_eq!(quick.fpr, cpu.fpu.fpr, "{context}");
+                            assert_eq!(quick.fcr31, cpu.fpu.fcr31, "{context}");
+                            assert_eq!(u64::from(stall), cpu.cycles - before, "{context}");
+                        }
+                    }
+                }
+            }
+        }
+        for funct in [0, 1, 2, 3, 4, 5, 7, 0x0D, 0x20, 0x21, 0x3C] {
+            assert!(
+                done[funct] > 0,
+                "function {funct:X} never took the quick path"
+            );
+        }
     }
 
     #[test]

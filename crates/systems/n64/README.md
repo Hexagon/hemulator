@@ -4,7 +4,7 @@ This crate implements Nintendo 64 emulation for the Hemulator project.
 
 ## Current Status
 
-**Functional**: playable, with known gaps. The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completely (3721/3721) and commercial games run their own microcode and draw through the software RDP (Donkey Kong 64 plays its intro and 3D level demos, the title screen, main menu and file select respond to the controller, and a new game plays the opening story and continues into the first playable area). 31 of 32 homebrew demos from scene.org and pouët.net run (the first text screens of the POM '99 TRSI intro stay black because it never sets the RDP's primitive color and relies on what was left there). Few commercial games have been tested, and heavy 3D scenes can run below full speed.
+**Functional**: playable, with known gaps. The CPU, RSP and RDP are all low-level emulated. n64-systemtest passes completely (3721/3721) and commercial games run their own microcode and draw through the software RDP (Donkey Kong 64 plays its intro and 3D level demos, the title screen, main menu and file select respond to the controller, and a new game plays the opening story and continues into the first playable area). 31 of 32 homebrew demos from scene.org and pouët.net run (the first text screens of the POM '99 TRSI intro stay black because it never sets the RDP's primitive color and relies on what was left there). Few commercial games have been tested, and heavy 3D scenes can run below full speed on slow computers.
 
 ### What Works
 
@@ -12,7 +12,8 @@ This crate implements Nintendo 64 emulation for the Hemulator project.
 - ✅ **Memory Bus** - 8MB RDRAM (Expansion Pak), RDRAM/RI register model, MI repeat mode, RCP 32-bit bus write rules, PIF boot, SP memory
 - ✅ **PI** (`pi.rs`) - 16-bit PBUS with bus latch, posted writes, DMA block algorithm and timing; CIC detected from IPL3 CRC
 - ✅ **FlashRAM** (`flashram.rs`) - MX29L1100/1101 command model
-- ✅ **VI** (`vi.rs`) - software scanout to a 640x480 raster (scaling, interlace, half-line interrupts)
+- ✅ **VI** (`vi.rs`) - software scanout to a 640x480 raster, 640x576 with PAL timing (scaling, interlace, half-line interrupts)
+- ✅ **European games** - the region letter in the ROM header decides whether the console is NTSC or PAL (TV type, audio clock). A game that sets up PAL video timing runs at 50 fields per second
 - ✅ **ISViewer** (`isviewer.rs`) - debug text output
 - ✅ **AI** (`ai.rs`) - Audio Interface per ares: 2-entry DMA FIFO, DAC clocked from AI_DACRATE, AI_LENGTH countdown, status/interrupt semantics, address carry quirk; resampled (sample-and-hold) to 44.1 kHz stereo for the frontend
 - ✅ **Cartridge Loading** - Z64/N64/V64 formats with byte-order conversion
@@ -41,27 +42,31 @@ This crate implements Nintendo 64 emulation for the Hemulator project.
 The RDP is a CPU software rasterizer (`src/rdp/`), no GPU is needed:
 
 - `mod.rs` - command decoding, RDP state, DPC integration (`process_commands`), the threaded front end
+- `queue.rs` - the ring that hands the commands to the workers
 - `worker.rs` - rasterizer worker threads (line-interleaved bands)
 - `raster.rs` - span setup, per-pixel shading (combiner, texture sampling), depth/blend, framebuffer load/store
+- `raster/batch.rs`, `lanes.rs` - the same for eight pixels at a time, for the kinds of drawing that games mostly do
 - `texture.rs` - TMEM, texture loads and sampling
+- `timing.rs` - how long the RDP is busy
 - `blender_lut.dat` - blender divider table (from parallel-rdp)
 
-Commands behave as if they finished the moment `DPC_END` is written: CPU readback, frame buffer
-effects and XBUS command lists behave like hardware.
+Commands behave as if they finished the moment the RDP reads them (`timing.rs` says when that is): CPU
+readback, frame buffer effects and XBUS command lists behave like hardware.
 
 ### Threaded RDP
 
 The rasterizer runs on worker threads while the emulation thread continues, and the result is
 bit-identical to single-threaded rendering:
 
-- The **front end** (emulation thread) parses every command immediately, so DPC registers,
-  `SYNC_FULL` and the DP interrupt are unchanged. It also executes state commands and TMEM loads
-  itself (loads read RDRAM at the right moment) and hands draws plus TMEM snapshots to the workers.
-- **Page fence** (`memory.rs`): for every batch the front end marks the 4 KiB RDRAM pages its draws
-  read and write (colour image and, when depth is tested/updated, depth image over the scissor lines).
-  Every RDRAM access from the CPU, RSP DMA, PI/SI/AI DMA and VI scanout goes through `Rdram`, which
-  waits only when it touches a page that an unfinished batch uses. A TMEM load or command list that
-  reads pages the current batch draws into first submits and waits for that batch.
+- The **front end** (emulation thread) parses every command when the RDP reads it, so DPC registers,
+  `SYNC_FULL` and the DP interrupt are unchanged. It executes state commands and TMEM loads itself
+  (loads read RDRAM at the right moment) and writes all commands into a ring (`rdp/queue.rs`), after a
+  load also what it changed in TMEM. Every worker reads the ring at its own pace.
+- **Page fence** (`memory.rs`): for every draw the front end notes its position in the ring at the
+  4 KiB RDRAM pages it reads and writes (colour image and, when depth is tested/updated, depth image
+  over the lines it covers). Every RDRAM access from the CPU, RSP DMA and PI/SI/AI DMA goes through
+  `Rdram`, which waits only if a worker has not yet passed the last draw that uses the page. The VI's
+  picture is read at the end of the field; what is about to change before that is copied first.
 - **Bands** (`rdp/worker.rs`): with n workers, worker k draws the lines `y % n == k`. Every worker sees
   all commands, so their state copies stay identical and they agree on synchronisation points.
   Images are drawn in parallel when their lines cannot share bytes (even base and pitch, no
@@ -69,7 +74,15 @@ bit-identical to single-threaded rendering:
   worker 0 draws alone.
 
 Thread count: `N64System::set_rdp_threads(n)` or the `HEMU_N64_RDP_THREADS` environment variable
-(0 = RDP on the emulation thread). Default: 0 on one core, 1 on 2-3 cores, otherwise cores - 2 (max 4).
+(0 = RDP on the emulation thread). Default: 0 on one core, 1 on 2-3 cores, otherwise 2 with AVX2 (more
+only make the computer hotter) and cores - 2 (max 4) without.
+
+### Eight Pixels at a Time
+
+The kinds of drawing that games mostly do go through all steps for eight pixels at once (`raster/batch.rs`),
+with AVX2 if the processor has it. `Batch::new` turns down the rest, which `raster.rs` draws pixel by pixel.
+That code is also the reference: the fast one gives the same bits in RDRAM, including the hidden 9th ones.
+`HEMU_N64_RDP_SIMD=0` draws everything pixel by pixel, and `=1` uses eight pixels at a time without AVX2.
 
 ## Building
 
@@ -83,8 +96,19 @@ cargo build --package emu_n64
 cargo test --package emu_n64
 ```
 
+Random programs compare the fast ways of running something with the simple one. A normal test run does a few
+of them, and these variables choose others:
+
+```bash
+VR4300_FUZZ=0..2000 cargo test -p emu_core --features vr4300-jit fuzz  # CPU: blocks and native code against single steps
+RSP_FUZZ=0..2000 cargo test -p emu_n64 rsp::fuzz                       # microcode: the same against the interpreter
+RASTER_FUZZ=0..5000 cargo test -p emu_n64 raster::fuzz                 # eight pixels at a time against single ones
+RDP_FUZZ=0..200 cargo test -p emu_n64 rdp::fuzz                        # scenes: drawing threads against none
+```
+
 Verification ROMs (not in the repo): n64-systemtest passes 3721/3721, with and without the recompilers.
-Its successor [nemu64-test](https://github.com/thelemmy/nemu64-test) (3.0.0) passes 4689/4689.
+Its successor [nemu64-test](https://github.com/thelemmy/nemu64-test) (3.0.0, December 24, 2026) passes 4715/4715
+with every one of the [switches](#performance) below. Of its additional timing tests, 425 of 1630 pass.
 krom's `HelloWorld/*/HelloWorldRDP320x240` shows only the last letter: it rewrites one command buffer for each letter
 without waiting, while the RDP is still filling the screen. That is a race in the ROM, not an RDP fault.
 krom's RDP test ROMs
@@ -172,48 +196,54 @@ N64System
 
 ## Performance
 
-The CPU runs the full hardware clock: 1,562,500 CPU cycles per 60 Hz frame (93.75 MHz). `set_frame_cycles()` / `"n64_frame_cycles"` in `config.json` can lower it, but games then see a slower clock.
+The CPU runs the full hardware clock (93.75 MHz): 1,562,500 CPU cycles per 60 Hz frame, 1,875,000 per 50 Hz frame. `set_frame_cycles()` / `"n64_frame_cycles"` in `config.json` can lower it, but games then see a slower clock.
 
-Interpreter optimisations (no accuracy trade-off, n64-systemtest stays 3721/3721):
-- **Idle-loop skip**: a `b .` or `j .` with a NOP delay slot (how libultra waits for interrupts; games such as South Park run theirs as a jump in TLB-mapped memory) is fast-forwarded in chunks of 64 cycles. COUNT/COMPARE and Random advance exactly as if the loop had run; the skip stops as soon as an interrupt is pending. `HEMU_N64_IDLE_SKIP=0` turns it off (the RCP then catches up at different points, so results are not bit-identical with and without it).
-- **Batched RCP sync**: SI/RSP/AI time is accumulated and flushed every 32 CPU cycles, and always before the CPU touches any register or bus address at 0x0400_0000 or above, so the CPU never sees stale RCP state.
-- **RSP decode cache**: decoded IMEM instructions are cached per word and revalidated against the opcode.
-- **RSP block engine** (`rsp/block.rs`): straight-line runs of RSP code are cached per start PC *and* entry pipeline state, with the pipeline timing (stalls, dual issue, taken-branch penalty) worked out once when the block is built. A block can stop at any issue boundary (time budget, halt, DMA into IMEM) and resume there on the next RCP sync, leaving PC, branch unit and pipeline exactly as the interpreter would.
-- **RSP recompiler** (`rsp/jit.rs`, x86-64 and AArch64 hosts, Cranelift): blocks that run 8 times are compiled to native code on a background thread; until the code is ready the block engine runs them. Scalar ALU, branches and DMEM loads/stores are native; COP0, COP2 (vector unit) and LWC2/SWC2 call the interpreter's implementation. Compiled code is cached by block content, so swapped microcode is compiled once. Other hosts (i686) use the block engine.
-  - Verified bit-identical against the interpreter: Donkey Kong 64 (1500 frames) and all 408 krom test ROMs (RDRAM hash after 120 frames).
-  - `HEMU_N64_RSP_JIT=0` uses the block engine only, `HEMU_N64_RSP_INTERP=1` the plain interpreter (for comparisons).
+All of this gives the same results as the simple way, which is still there for comparison:
 
-- **VR4300 block engine** (`emu_core::cpu_vr4300::block`): cached kernel code (KSEG0) and code in cached TLB-mapped pages runs as blocks of up to 32 instructions (a mapped block is translated once on entry, checked against the physical address it was built from and stays within one 4 KB page), continuing past not-taken conditional branches. A block runs only while no interrupt is ready and stops at a time budget (VI line, RCP sync, Count = Compare), after any access to an RCP/PI register, and at COP0/CACHE/exceptions; Count and Random are advanced in bulk with the same result as single steps. Blocks are revalidated through per-line instruction-cache stamps.
-- **VR4300 recompiler** (`emu_core::cpu_vr4300::jit`, feature `vr4300-jit`, x86-64 and AArch64 hosts, Cranelift): blocks that run 16 times are compiled on a background thread; until the code is ready the block engine runs them, so results do not depend on compile timing. Integer ALU, branches/jumps and loads/stores that hit the data cache in KSEG0 are native; everything else (multiply/divide, COP0/COP1, uncached and I/O accesses) calls the interpreter's implementation. Code is cached by block content.
-  - Verified bit-identical against the interpreter: Donkey Kong 64 (1500 frames), all krom test ROMs (RDRAM hash after 120 frames) and n64-systemtest 3721/3721 in every mode.
-  - `HEMU_N64_CPU_JIT=0` uses the block engine only, `HEMU_N64_CPU_INTERP=1` the plain interpreter.
-
-- **Threaded RDP** (see Renderer Architecture): rasterizing moves off the emulation thread.
-
-Donkey Kong 64 intro, 1200 frames headless (`n64_headless`), release build, 4-core host:
-
-| Configuration | fps |
+| Variable | Effect |
 |---|---|
-| RDP on the emulation thread | 65.8 |
-| 1 RDP thread | 76.0 |
-| 2 RDP threads | 82.3 |
-| 3 RDP threads | 82.9 |
+| `HEMU_N64_CPU_JIT=0` | CPU: no native code, only the block engine |
+| `HEMU_N64_CPU_INTERP=1` | CPU: single steps |
+| `HEMU_N64_RSP_JIT=0` | RSP: no native code, only the block engine |
+| `HEMU_N64_RSP_INTERP=1` | RSP: plain interpreter |
+| `HEMU_N64_IDLE_SKIP=0` | Idle loops run like any other code |
+| `HEMU_N64_RDP_THREADS=n` | Number of drawing threads, 0 for none |
+| `HEMU_N64_RDP_SIMD=0` | RDP: pixel by pixel. `1`: eight at a time without AVX2 |
 
-With 2+ workers the emulation thread waits for the RDP only ~2 % of the time; the remaining cost is the CPU and RSP. (Table measured before the recompilers.)
+`N64_HASH=1` and `N64_PICTURES=1` make the headless runner print hashes of RDRAM, sound and all pictures to check that.
+
+- **Catching up when something is due** (`N64Bus::sync_interval`): RSP, RDP, PI, SI and AI are brought up to the CPU's time when one of them is going to interrupt it or reads more commands, and always before the CPU touches anything outside RDRAM. So the CPU never sees stale RCP state. Only the RSP cannot tell in advance when its program will interrupt the CPU: it catches up every 1024 cycles while it runs, so its interrupts can be up to 11 µs late.
+- **Idle-loop skip**: a `b .` or `j .` with a NOP delay slot (how libultra waits for interrupts; games such as South Park run theirs as a jump in TLB-mapped memory) is fast-forwarded to the next time that something is due. COUNT/COMPARE and Random advance exactly as if the loop had run.
+- **VR4300 block engine** (`emu_core::cpu_vr4300::block`): cached kernel code (KSEG0 and TLB-mapped pages) runs from the instruction cache without the work around every single step. A run ends when its cycles are used up (VI line, RCP sync), at Count = Compare, and after accesses to RCP/PI registers and COP0 instructions; Count and Random advance in bulk.
+- **VR4300 recompiler** (`emu_core::cpu_vr4300::jit`, feature `vr4300-jit`, x86-64 and AArch64 hosts, Cranelift): what runs often is compiled in regions of up to 64 instructions, loops included, on a background thread; until the code is ready the block engine runs it, so results do not depend on compile timing. Regions jump to each other directly. Integer instructions, branches, multiplications of 32 bits, moves to and from the FPU, and loads/stores that hit the data cache are native. The usual FPU arithmetic is done by short helper functions, which leave an operation to the interpreter if there is anything unusual about it. The rest (cache misses, divisions, unaligned accesses, uncached and I/O accesses, exceptions) is the interpreter's. Code belongs to an address and the contents of its instruction cache lines, and checks them when it enters a line.
+- **RSP block engine** (`rsp/block.rs`): straight-line runs of RSP code are cached per start PC *and* entry pipeline state, with the pipeline timing (stalls, dual issue, taken-branch penalty) worked out once when the block is built. A block can stop at any issue boundary (time budget, halt, DMA into IMEM) and resume there on the next RCP sync, leaving PC, branch unit and pipeline exactly as the interpreter would.
+- **RSP recompiler** (`rsp/jit.rs`, x86-64 and AArch64 hosts, Cranelift): blocks that run often are joined to traces and compiled on a background thread. Scalar unit, DMEM accesses and the vector unit are native, with the host's 128-bit vector instructions; the divide unit and COP0 are calls. Registers, accumulator and flags stay in host registers for a whole trace. Compiled code is cached by the contents of IMEM, so swapped microcode is compiled once.
+- **RDP**: threads and eight pixels at a time, see [Renderer Architecture](#renderer-architecture).
+
+Frames per second with `n64_headless` (`release-quick`) on a laptop with a Core i7-8850H (6 cores, 2.6 GHz), plugged in:
+
+| | Full speed | Measured |
+|---|---|---|
+| South Park Rally (PAL), in a race | 50 | 175 |
+| South Park, first level | 60 | 170 |
+| Zelda: Ocarina of Time, title screen | 60 | 450 |
+| Super Mario 64, title screen | 60 | 290 |
+
+The emulation thread is the limit. In the race it spends 14 % of its time in native CPU code, 9 % in the helpers for FPU arithmetic, 7 % copying finished pictures and 4 % in native RSP code. With AVX2 a single drawing thread can nearly keep up with it; without, the RDP needs several times as long and is the limit. In power saving mode, on battery, the same laptop has about a third of this speed.
 
 ## Known Limitations
 
 See [User Manual](https://hemulator.56k.guru/user/systems/n64/) for the complete list of user-facing limitations.
 
 **Main limitations preventing full game compatibility**:
-1. **Timing** - CPU stepped per VI line (1,562,500 cycles/frame); memory stalls and RDP drawing times are estimates
+1. **Timing** - the VI works in whole lines; memory stalls and RDP drawing times are estimates, and interrupts from the RSP can be up to 11 µs late
 2. **Accessories** - only the Controller Pak; no Rumble Pak / Transfer Pak, and only controller 1 has a pak
-3. **Speed** - CPU and RSP recompilers still call the interpreter for FPU, vector unit and multiply/divide; Donkey Kong 64's intro runs at 65-80 fps headless on 4-core hosts, but its 3D level demos at only about 35 fps (the GUI then runs slower than real time but presents every frame)
+3. **Speed** - slow computers, power saving modes and processors without AVX2 can fall below full speed in heavy 3D scenes (the GUI then runs slower than real time but presents every frame). Hosts other than x86-64 and AArch64 have no recompilers
 
 ## Future Development
 
 ### Critical for Commercial Games
-1. **Performance** - vector unit in the RSP recompiler (SIMD), native COP1 and multiply/divide in the VR4300 recompiler
+1. **Performance** - native FPU arithmetic in the VR4300 recompiler, handing finished pictures to the frontend without copying them
 
 ### Nice to Have
 1. RSP single-step mode

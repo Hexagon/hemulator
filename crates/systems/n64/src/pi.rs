@@ -186,6 +186,11 @@ impl PeripheralInterface {
         None
     }
 
+    /// PClocks until the running DMA completes.
+    pub fn cycles_until_interrupt(&self) -> Option<u32> {
+        (self.dma_remaining != 0).then_some(self.dma_remaining)
+    }
+
     /// Advance time. Returns true when a DMA completes (PI interrupt).
     pub fn tick(&mut self, pclocks: u32) -> bool {
         if self.io_remaining > 0 {

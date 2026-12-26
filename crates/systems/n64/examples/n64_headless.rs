@@ -2,6 +2,7 @@
 //! Usage: n64_headless <rom> <frames> <out.ppm>
 use emu_core::System;
 use emu_n64::N64System;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 
 fn main() {
@@ -20,6 +21,8 @@ fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|&n| n > 0);
+    // N64_PICTURES: print a hash of all pictures together.
+    let mut pictures = std::env::var("N64_PICTURES").map(|_| DefaultHasher::new());
     // N64_INPUT="<from>-<to>:<buttons>[;...]": hold controller 1 buttons for
     // a frame range. Buttons: A B Z S(tart) U D L R (d-pad) l r (triggers)
     // cu cd cl cr (C buttons) x+NN / x-NN / y+NN / y-NN (stick).
@@ -143,6 +146,9 @@ fn main() {
                 write_ppm(&format!("{}.{:05}.ppm", out, i + 1), &f);
             }
         }
+        if let Ok(hasher) = &mut pictures {
+            f.pixels.hash(hasher);
+        }
         frame = Some(f);
         // N64_FPS=<n>: print the speed of every n frames (find slow scenes).
         if let Some(n) = fps_every.filter(|&n| (i + 1) % n == 0) {
@@ -163,6 +169,9 @@ fn main() {
         el,
         frames as f64 / el.as_secs_f64()
     );
+    if let Ok(hasher) = pictures {
+        eprintln!("picture hash {:016x}", hasher.finish());
+    }
     // N64_HASH: print an FNV-1a hash of RDRAM (compare RDP configurations).
     if std::env::var("N64_HASH").is_ok() {
         let h = sys.rdram().iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {

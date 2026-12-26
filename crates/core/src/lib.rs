@@ -8,6 +8,8 @@ pub mod breakpoints;
 pub mod cassette;
 pub mod cga;
 pub mod code_watch;
+#[cfg(vr4300_jit)]
+pub mod codegen;
 pub mod commodore;
 pub mod cpu_6502;
 pub mod cpu_65c816;

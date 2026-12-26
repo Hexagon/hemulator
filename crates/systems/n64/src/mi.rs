@@ -81,6 +81,11 @@ impl MipsInterface {
         }
     }
 
+    /// Repeat mode is armed (see [`Self::take_repeat`]).
+    pub fn repeats(&self) -> bool {
+        self.mode & (1 << 7) != 0
+    }
+
     /// True when RDRAM register "upper" select mode is on (odd register
     /// words are readable).
     pub fn rdram_reg_select(&self) -> bool {

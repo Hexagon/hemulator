@@ -117,6 +117,9 @@ impl CommandInterface {
                 if self.start_valid {
                     self.current = self.start;
                     self.start_valid = false;
+                    // This END replaces one still waiting. Left valid, it
+                    // would replay the old buffer at the next START.
+                    self.end_valid = false;
                 }
                 // Writing END starts the command engine even for an empty
                 // range: hardware reports PIPE_BUSY|START_GCLK until the next
@@ -178,6 +181,11 @@ impl CommandInterface {
     /// Whether commands are waiting and the interface may run.
     pub fn pending(&self) -> bool {
         !self.freeze && !self.partial && self.end > self.current
+    }
+
+    /// Commands are waiting in this buffer or in the next one.
+    pub fn has_more(&self) -> bool {
+        self.pending() || self.end_valid && !self.freeze
     }
 
     /// The buffer ends in the middle of a command: wait for more.
@@ -255,6 +263,27 @@ mod tests {
         c.current = 0x1010;
         c.write(1, 0x1020);
         assert_eq!(c.current, 0x1010);
+    }
+
+    /// An END written just after the current buffer ran out takes the place
+    /// of the queued one (South Park wraps its command buffer like this).
+    #[test]
+    fn a_late_end_replaces_the_waiting_one() {
+        let mut c = CommandInterface::new();
+        c.write(0, 0x1000);
+        c.write(1, 0x1100);
+        c.write(0, 0x2000);
+        c.write(1, 0x2010);
+        assert_eq!(c.status() >> 9 & 1, 1, "end valid");
+        c.current = 0x1100;
+        c.write(1, 0x2020);
+        assert_eq!((c.current, c.end), (0x2000, 0x2020));
+        assert_eq!(c.status() >> 9 & 3, 0, "nothing waits");
+        c.current = 0x2020;
+        c.write(0, 0x2000);
+        assert!(!c.next_buffer(), "the old END is not used again");
+        c.write(1, 0x2008);
+        assert_eq!((c.current, c.end), (0x2000, 0x2008));
     }
 
     /// Writing START and END while a buffer is being read queues a second

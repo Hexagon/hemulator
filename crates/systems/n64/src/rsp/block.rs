@@ -1,15 +1,14 @@
-//! Block engine for the RSP scalar unit: runs straight-line runs of
-//! instructions with the pipeline timing worked out once, when the block is
-//! built, instead of for every instruction.
+//! Block engine of the RSP: runs the program in pieces whose pipeline timing
+//! is worked out only once.
 //!
-//! The RSP pipeline model (`Pipeline`, `Branch`) is fully determined by the
-//! instruction sequence and the pipeline state at the start of the
-//! sequence, except where a branch is taken. A block therefore starts at a
-//! PC *and* a pipeline state, covers instructions up to the delay slot of
-//! the first branch (or a length limit) and stores, for every issue:
+//! The pipeline model (`Pipeline`, `Branch`) is fully determined by the
+//! instruction sequence and the pipeline state at its start, except where a
+//! branch is taken. A [`Block`] therefore starts at a [`Place`] (an address
+//! *and* a pipeline state), covers instructions up to the delay slot of the
+//! first branch (or a length limit) and has for every issue:
 //!
 //! - whether it dual-issues and how many clock units it takes,
-//! - the pipeline state before it, so the block can stop at any issue
+//! - the pipeline state before it, so that the block can stop at any issue
 //!   boundary (time budget used up, RSP halted, IMEM changed by DMA) and
 //!   leave the RSP exactly as the interpreter would.
 //!
@@ -18,147 +17,336 @@
 //! always the last issue of a block, so the choice is only made at run time
 //! for the end state.
 //!
-//! Instruction semantics are shared with the interpreter (`Rsp::execute`),
-//! and the branch unit (`Branch`) is kept live, so control flow is identical
-//! by construction. Blocks are validated against IMEM through a generation
-//! counter that every IMEM write bumps; DMA into IMEM ends the running block
-//! at the next issue boundary, as the interpreter would fetch the new words.
+//! Blocks that run often are handed to the recompiler (`jit.rs`), which joins
+//! them to longer pieces. Its code is only for the plain case: no DMA is
+//! under way and there is time for the whole block. All else is done here,
+//! issue by issue, with the interpreter's instructions (`Rsp::execute`).
 //!
-//! This is the first stage of the RSP recompiler: the per-issue operations
-//! (`Issue`) are the unit a native code generator replaces.
+//! Blocks are validated against IMEM through a generation counter that every
+//! IMEM write bumps; DMA into IMEM ends the running block at the next issue
+//! boundary, as the interpreter would fetch the new words.
+
+// Some of this is only for the recompiler.
+#![cfg_attr(
+    not(any(target_arch = "x86_64", target_arch = "aarch64")),
+    allow(dead_code)
+)]
 
 use super::decoder::{decode, OpInfo};
-use super::jit::{self, JitFn};
 use super::{can_dual_issue, Pipeline, Rsp, RspHost, DELAY_SLOT};
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::Arc;
 
 /// Longest block (issues) when no branch ends it earlier.
 const MAX_ISSUES: usize = 64;
-/// Blocks kept per start PC (different entry pipeline states).
-const MAX_VARIANTS: usize = 8;
-/// Runs from the start before a block is handed to the recompiler.
-const JIT_THRESHOLD: u32 = 8;
+/// Blocks kept per address (pipeline states and contents of IMEM).
+const MAX_VARIANTS: usize = 16;
+/// Runs of a block before it is handed to the recompiler. Compiling costs far
+/// more than a few runs. The unit tests want native code at once.
+const HOT: u32 = if cfg!(test) { 2 } else { 16 };
 
-/// Pipeline state a block starts from, packed for a cheap comparison.
+/// Pipeline state, packed for a cheap comparison.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct EntryKey(pub(super) [u64; 4]);
+struct StateKey([u64; 4]);
 
-impl EntryKey {
-    fn new(pl: &Pipeline, branch_state: u32) -> Self {
+impl StateKey {
+    fn new(pl: &Pipeline, in_delay: bool) -> Self {
         // `clocks` and `current` are transient (reset at every issue).
         debug_assert!(pl.current == Default::default());
         let p = &pl.previous;
-        let w = |s: &super::Stage| s.r_write as u64 | (s.v_write as u64) << 32;
+        let w = |s: &super::Stage| u64::from(s.r_write) | u64::from(s.v_write) << 32;
         Self([
             w(&p[0]),
             w(&p[1]),
             w(&p[2]),
-            pl.single_issue as u64
-                | (p[0].load as u64) << 1
-                | (p[1].load as u64) << 2
-                | (p[2].load as u64) << 3
-                | (branch_state as u64) << 8,
+            u64::from(pl.single_issue)
+                | u64::from(p[0].load) << 1
+                | u64::from(p[1].load) << 2
+                | u64::from(p[2].load) << 3
+                | u64::from(in_delay) << 4,
         ])
     }
+}
 
-    fn of(rsp: &Rsp) -> Self {
-        Self::new(&rsp.pipeline, rsp.branch.state)
+impl std::hash::Hash for StateKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for w in self.0 {
+            state.write_u64(w);
+        }
     }
 }
 
-/// Where the last run stopped inside a block, to continue there without
-/// a lookup. Cleared by anything that changes PC or pipeline state from
-/// outside the block engine.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Resume {
-    slot: usize,
-    variant: usize,
-    issue: usize,
-    gen: u64,
-    native: bool,
+/// Hash for keys of a few words.
+#[derive(Default)]
+pub(super) struct WordHasher(u64);
+
+impl Hasher for WordHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(u64::from(*b));
+        }
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        self.write_u64(u64::from(v));
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0 ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 ^= self.0 >> 32;
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
+pub(super) type WordMap<K, V> = HashMap<K, V, BuildHasherDefault<WordHasher>>;
+
+/// An address with the state of the pipeline there: bits 0..9 are the word
+/// address, the others the number of the state.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) struct Place(pub(super) u32);
+
+impl Place {
+    pub(super) const STATE_SHIFT: u32 = 10;
+
+    pub(super) fn new(pc: u32, state: u32) -> Self {
+        Self(pc >> 2 & 0x3FF | state << Self::STATE_SHIFT)
+    }
+
+    pub(super) fn pc(self) -> u32 {
+        (self.0 & 0x3FF) << 2
+    }
+}
+
+/// All pipeline states seen so far. Their numbers never change.
+#[derive(Default)]
+pub(super) struct States {
+    list: Vec<(Pipeline, bool)>,
+    numbers: WordMap<StateKey, u32>,
+}
+
+impl States {
+    /// Number of the state `pl`, before an instruction in a delay slot or not.
+    pub(super) fn number(&mut self, pl: &Pipeline, in_delay: bool) -> u32 {
+        let list = &mut self.list;
+        *self
+            .numbers
+            .entry(StateKey::new(pl, in_delay))
+            .or_insert_with(|| {
+                list.push((Pipeline { clocks: 0, ..*pl }, in_delay));
+                list.len() as u32 - 1
+            })
+    }
+
+    pub(super) fn pipeline(&self, place: Place) -> Pipeline {
+        self.list[(place.0 >> Place::STATE_SHIFT) as usize].0
+    }
+}
+
+/// One or two instructions that start in the same clock.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Issue {
+    pub(super) pc: u32,
     pub(super) op0: u32,
     pub(super) op1: u32,
     pub(super) dual: bool,
     /// Clock units when the issue is not in a taken delay slot.
     pub(super) cost: u32,
+    /// Pipeline state before it.
+    pub(super) before: Pipeline,
 }
 
-/// Timing variants of the final issue when it is a delay slot.
+/// What follows the last issue of a block.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct DelayEnd {
-    /// Extra units when the branch was taken (pipeline stall).
-    pub(super) taken_extra: u32,
-    /// End pipeline state: not taken, taken to a PC with bit 2 clear, set.
-    pub(super) end: [Pipeline; 3],
+pub(super) enum End {
+    /// The next instruction.
+    Plain(Pipeline),
+    /// The issue is in a delay slot.
+    DelaySlot {
+        /// Extra units when the branch was taken (pipeline stall).
+        taken_extra: u32,
+        /// Pipeline state: not taken, taken to a PC with bit 2 clear, set.
+        after: [Pipeline; 3],
+    },
 }
 
-#[derive(Clone)]
 pub(super) struct Block {
-    pub(super) key: EntryKey,
-    pub(super) start_pc: u32,
-    /// IMEM words covered (for validation after IMEM writes).
+    pub(super) pc: u32,
+    /// The words of IMEM it was made from: its instructions, and the word after
+    /// them if that one is why the last issue is a single one.
     pub(super) words: Vec<u32>,
+    pub(super) issues: Vec<Issue>,
+    pub(super) end: End,
+    /// It starts in a delay slot, or there is a branch in its delay slot.
+    pub(super) odd: bool,
+}
+
+impl Block {
+    /// Work out the issues and timing of a block starting at `start` with the
+    /// pipeline in state `pl`. Mirrors `Rsp::instruction` exactly.
+    pub(super) fn build(
+        imem: &[u8; 4096],
+        start: u32,
+        mut pl: Pipeline,
+        mut in_delay: bool,
+    ) -> Option<Self> {
+        let mut odd = in_delay;
+        let mut pc = start;
+        let mut issues = Vec::new();
+        let mut words = Vec::new();
+        let word = |pc: u32| Rsp::word(imem, pc);
+        let end = loop {
+            pl.clocks = 0;
+            let before = pl;
+            let op0 = word(pc);
+            let info0: OpInfo = decode(op0);
+            pl.issue(&info0);
+            let mut op1 = 0;
+            let mut dual = false;
+            let mut unpaired = None;
+            let mut branch = info0.branch();
+            if !pl.single_issue && !branch {
+                let w1 = word(pc + 4);
+                let info1 = decode(w1);
+                if can_dual_issue(&info0, &info1) {
+                    if in_delay {
+                        // The interpreter would stall between the two
+                        // halves; never happens after a real branch.
+                        return None;
+                    }
+                    pl.issue(&info1);
+                    op1 = w1;
+                    dual = true;
+                    branch = info1.branch();
+                } else {
+                    unpaired = Some(w1);
+                }
+            }
+            pl.end();
+            words.push(op0);
+            if dual {
+                words.push(op1);
+            }
+            issues.push(Issue {
+                pc,
+                op0,
+                op1,
+                dual,
+                cost: pl.clocks,
+                before,
+            });
+            if in_delay {
+                // Last issue: timing depends on whether the branch was taken.
+                odd |= branch;
+                let not_taken = pl;
+                let mut taken = pl;
+                taken.stall();
+                let taken_extra = taken.clocks - not_taken.clocks;
+                let mut taken4 = taken;
+                taken4.single_issue = true;
+                words.extend(unpaired);
+                break End::DelaySlot {
+                    taken_extra,
+                    after: [not_taken, taken, taken4].map(|p| Pipeline { clocks: 0, ..p }),
+                };
+            }
+            pc = (pc + 4 * (1 + u32::from(dual))) & 0xFFC;
+            in_delay = branch;
+            if !branch && issues.len() >= MAX_ISSUES {
+                words.extend(unpaired);
+                break End::Plain(Pipeline { clocks: 0, ..pl });
+            }
+        };
+        Some(Self {
+            pc: start,
+            words,
+            issues,
+            end,
+            odd,
+        })
+    }
+
+    /// Address after the last instruction.
+    pub(super) fn end_pc(&self) -> u32 {
+        let last = &self.issues[self.issues.len() - 1];
+        (last.pc + 4 * (1 + u32::from(last.dual))) & 0xFFC
+    }
+
+    /// IMEM still holds what the block was made from.
+    pub(super) fn matches(&self, imem: &[u8; 4096]) -> bool {
+        self.words
+            .iter()
+            .enumerate()
+            .all(|(i, w)| Rsp::word(imem, self.pc + 4 * i as u32) == *w)
+    }
+}
+
+/// A block with what is known about it.
+struct Cached {
+    place: Place,
+    block: Arc<Block>,
     /// IMEM generation the words were last checked against.
     gen: u64,
-    pub(super) issues: Vec<Issue>,
-    /// PC of each issue.
-    #[cfg_attr(
-        not(any(target_arch = "x86_64", target_arch = "aarch64")),
-        allow(dead_code)
-    )]
-    pub(super) pcs: Vec<u32>,
-    /// Pipeline state before each issue (exit points).
-    pub(super) before: Vec<Pipeline>,
-    /// Pipeline state after the last issue (no delay slot at the end).
-    pub(super) end: Pipeline,
-    pub(super) delay_end: Option<DelayEnd>,
-    /// The block starts in a delay slot.
-    #[cfg_attr(
-        not(any(target_arch = "x86_64", target_arch = "aarch64")),
-        allow(dead_code)
-    )]
-    pub(super) entry_in_delay: bool,
-    /// Runs from the start, until the recompiler was asked.
+    /// Runs from the start, until the recompiler was asked, and how often
+    /// they ended with a taken branch.
     runs: u32,
-    /// Its code is being compiled; ask again once `BlockCache::arrivals`
-    /// differs from this.
-    waiting: Option<u32>,
-    /// Native code, once compiled.
-    native: Option<JitFn>,
+    taken: u32,
 }
 
-/// Per-PC block cache.
+/// Where the last run stopped inside a block. Forgotten by anything that
+/// changes PC or pipeline state from outside the block engine.
+struct Stopped {
+    block: Arc<Block>,
+    issue: usize,
+    gen: u64,
+}
+
+/// What native code leaves to the block engine.
+pub(super) enum Rest {
+    /// Nothing, or a state native code does not know: look again.
+    Unknown,
+    /// There is no code for this place, where the RSP is now.
+    NoCode(Place),
+    /// There is no time for all of the block at this place.
+    NoTime(Place),
+}
+
+/// Blocks by address.
 pub(super) struct BlockCache {
-    slots: Vec<Vec<Block>>,
-    pub(super) resume: Option<Resume>,
-    /// Counts deliveries of compiled code.
-    arrivals: u32,
+    slots: Vec<Vec<Cached>>,
+    pub(super) states: States,
+    stopped: Option<Stopped>,
 }
 
 impl BlockCache {
     pub(super) fn new() -> Self {
         Self {
             slots: (0..1024).map(|_| Vec::new()).collect(),
-            resume: None,
-            arrivals: 0,
+            states: States::default(),
+            stopped: None,
         }
     }
 
-    pub(super) fn clear(&mut self) {
-        for s in &mut self.slots {
-            s.clear();
-        }
-        self.resume = None;
+    /// PC or the pipeline state changed.
+    pub(super) fn jumped(&mut self) {
+        self.stopped = None;
+    }
+
+    /// The block at `place`, if it has been run often enough to tell, usually
+    /// ends with a taken branch.
+    pub(super) fn usually_taken(&self, place: Place) -> Option<bool> {
+        let slot = &self.slots[(place.pc() >> 2) as usize];
+        let c = slot.iter().find(|c| c.place == place)?;
+        (c.runs >= HOT / 2).then_some(c.taken > c.runs / 2)
     }
 }
 
 impl Rsp {
-    /// Run issues from the block cache while the RSP is running and time is
-    /// left. Falls back to the interpreter for one issue when no block can
-    /// be built at the current PC.
+    /// Run while there is time left. Falls back to the interpreter for one
+    /// issue where no block can be built.
     pub(super) fn run_blocks(&mut self, host: &mut dyn RspHost) {
         while self.clock > 0 {
             if self.status.halted {
@@ -167,227 +355,87 @@ impl Rsp {
                 self.dma_step(used, host);
                 return;
             }
-            if let Some(r) = self.blocks.resume.take() {
-                if r.gen == self.imem_gen {
-                    let slot = std::mem::take(&mut self.blocks.slots[r.slot]);
-                    let b = &slot[r.variant];
-                    let exit = match b.native {
-                        Some(f) if r.native => self.exec_native(b, f, r.issue, host),
-                        _ => self.exec_block(b, r.issue, host),
-                    };
-                    self.blocks.slots[r.slot] = slot;
-                    self.blocks.resume = exit.map(|issue| Resume { issue, ..r });
+            if let Some(s) = self.blocks.stopped.take() {
+                if s.gen == self.imem_gen {
+                    self.exec_block(s.block, s.issue, host);
                     continue;
                 }
             }
-            let pc = self.pc & 0xFFC;
-            let key = EntryKey::of(self);
-            let slot_idx = (pc >> 2) as usize;
-            let mut slot = std::mem::take(&mut self.blocks.slots[slot_idx]);
-            let found = slot.iter().position(|b| b.key == key);
-            let idx = match found {
-                Some(i) if self.validate(&mut slot[i]) => Some(i),
-                Some(i) => {
-                    slot.swap_remove(i);
-                    self.build(pc, key).map(|b| {
-                        slot.push(b);
-                        slot.len() - 1
-                    })
+            let in_delay = self.branch.state & DELAY_SLOT != 0;
+            let state = self.blocks.states.number(&self.pipeline, in_delay);
+            let mut place = Place::new(self.pc, state);
+            let mut compile = false;
+            if self.native.is_on() && self.pc & 3 == 0 && !self.dma.busy() {
+                // It never stops in a delay slot.
+                match self.run_native(place, host) {
+                    Rest::Unknown => continue,
+                    Rest::NoTime(p) => place = p,
+                    Rest::NoCode(p) => (place, compile) = (p, true),
                 }
-                None => self.build(pc, key).map(|b| {
-                    if slot.len() >= MAX_VARIANTS {
-                        slot.clear();
-                    }
-                    slot.push(b);
-                    slot.len() - 1
-                }),
-            };
-            match idx {
-                Some(i) => {
-                    let b = &mut slot[i];
-                    if b.native.is_none() {
-                        self.request_native(b);
-                    }
-                    let b = &slot[i];
-                    let native = b.native.is_some() && self.pc & 3 == 0;
-                    let exit = match b.native {
-                        Some(f) if native => self.exec_native(b, f, 0, host),
-                        _ => self.exec_block(b, 0, host),
-                    };
-                    if let Some(issue) = exit {
-                        self.blocks.resume = Some(Resume {
-                            slot: slot_idx,
-                            variant: i,
-                            issue,
-                            gen: self.imem_gen,
-                            native,
-                        });
-                    }
-                }
+            }
+            match self.block_at(place, in_delay, compile) {
+                Some(b) => self.exec_block(b, 0, host),
                 None => {
                     let used = self.instruction(host);
-                    self.clock -= used as i64;
+                    self.clock -= i64::from(used);
                     self.dma_step(used, host);
                 }
             }
-            self.blocks.slots[slot_idx] = slot;
         }
     }
 
-    /// Have a block that is run often compiled, and pick up its code.
-    fn request_native(&mut self, b: &mut Block) {
-        let Some(jit) = &mut self.jit else {
-            return;
-        };
-        if jit.collect() {
-            self.blocks.arrivals = self.blocks.arrivals.wrapping_add(1);
-        }
-        let ask = if b.runs < JIT_THRESHOLD {
-            b.runs += 1;
-            b.runs == JIT_THRESHOLD && jit::supported(b)
-        } else {
-            b.waiting.is_some_and(|a| a != self.blocks.arrivals)
-        };
-        if ask {
-            let code = jit.get(b);
-            b.native = code.flatten();
-            b.waiting = code.is_none().then_some(self.blocks.arrivals);
-        }
-    }
-
-    fn validate(&self, b: &mut Block) -> bool {
-        if b.gen == self.imem_gen {
-            return true;
-        }
-        let ok = b
-            .words
-            .iter()
-            .enumerate()
-            .all(|(i, &w)| Self::word(&self.imem, b.start_pc + 4 * i as u32) == w);
-        if ok {
-            b.gen = self.imem_gen;
-        }
-        ok
-    }
-
-    /// Work out the issues and timing of a block starting at `pc` with the
-    /// pipeline in state `key`. Mirrors `Rsp::instruction` exactly.
-    fn build(&self, start_pc: u32, key: EntryKey) -> Option<Block> {
-        let mut pl = self.pipeline;
-        pl.clocks = 0;
-        let mut pc = start_pc;
-        let mut in_delay = self.branch.state & DELAY_SLOT != 0;
-        let entry_in_delay = in_delay;
-        let mut pcs = Vec::new();
-        let mut issues = Vec::new();
-        let mut before = Vec::new();
-        let mut words = Vec::new();
-        let mut delay_end = None;
-        let word = |pc: u32| Self::word(&self.imem, pc);
-        loop {
-            before.push(pl);
-            pcs.push(pc);
-            pl.begin();
-            let op0 = word(pc);
-            let info0: OpInfo = decode(op0);
-            pl.issue(&info0);
-            let mut op1 = 0;
-            let mut dual = false;
-            if !pl.single_issue && !info0.branch() {
-                let w1 = word(pc + 4);
-                let info1 = decode(w1);
-                if can_dual_issue(&info0, &info1) {
-                    if in_delay {
-                        // The interpreter would stall between the two
-                        // halves; never happens after a real branch.
-                        break;
-                    }
-                    pl.issue(&info1);
-                    op1 = w1;
-                    dual = true;
+    /// The block for what IMEM holds at `place`. If it is run often and there
+    /// is no native code for it, has it compiled.
+    fn block_at(&mut self, place: Place, in_delay: bool, compile: bool) -> Option<Arc<Block>> {
+        let gen = self.imem_gen;
+        let slot = &mut self.blocks.slots[(place.pc() >> 2) as usize];
+        let found = slot.iter_mut().position(|c| {
+            c.place == place && (c.gen == gen || c.block.matches(&self.imem)) && {
+                c.gen = gen;
+                true
+            }
+        });
+        let i = match found {
+            Some(i) => i,
+            None => {
+                let block = Block::build(&self.imem, place.pc(), self.pipeline, in_delay)?;
+                if slot.len() >= MAX_VARIANTS {
+                    slot.clear();
                 }
-            }
-            let branch_issue = info0.branch() || (dual && decode(op1).branch());
-            pl.end();
-            let n = 1 + dual as u32;
-            words.push(op0);
-            if dual {
-                words.push(op1);
-            }
-            if in_delay {
-                // Last issue: timing depends on whether the branch was taken.
-                let not_taken = pl;
-                let mut taken = pl;
-                taken.stall();
-                let taken_extra = taken.clocks - not_taken.clocks;
-                let mut taken4 = taken;
-                taken4.single_issue = true;
-                issues.push(Issue {
-                    op0,
-                    op1,
-                    dual,
-                    cost: not_taken.clocks,
+                slot.push(Cached {
+                    place,
+                    block: Arc::new(block),
+                    gen,
+                    runs: 0,
+                    taken: 0,
                 });
-                delay_end = Some(DelayEnd {
-                    taken_extra,
-                    end: [not_taken, taken, taken4],
-                });
-                break;
+                slot.len() - 1
             }
-            issues.push(Issue {
-                op0,
-                op1,
-                dual,
-                cost: pl.clocks,
-            });
-            pc = (pc + 4 * n) & 0xFFC;
-            in_delay = branch_issue;
-            if !branch_issue && issues.len() >= MAX_ISSUES {
-                break;
-            }
-            if words.len() >= 1024 {
-                break;
-            }
+        };
+        let c = &mut slot[i];
+        let block = Arc::clone(&c.block);
+        if c.runs < HOT {
+            c.runs += 1;
+        } else if compile && !block.odd {
+            self.request_native(place, &block);
         }
-        if issues.is_empty() {
-            return None;
-        }
-        let mut end = pl;
-        end.clocks = 0;
-        for p in &mut before {
-            p.clocks = 0;
-        }
-        if let Some(d) = &mut delay_end {
-            for p in &mut d.end {
-                p.clocks = 0;
-            }
-        }
-        Some(Block {
-            key,
-            start_pc,
-            words,
-            gen: self.imem_gen,
-            issues,
-            pcs,
-            before,
-            end,
-            delay_end,
-            entry_in_delay,
-            runs: 0,
-            waiting: None,
-            native: None,
-        })
+        Some(block)
     }
 
-    /// Run the block from issue `from`. Returns the issue it stopped
-    /// before, or `None` when it ran to the end.
-    fn exec_block(&mut self, b: &Block, from: usize, host: &mut dyn RspHost) -> Option<usize> {
+    /// Run the block from issue `from`, to its end or as far as the time
+    /// lasts.
+    fn exec_block(&mut self, b: Arc<Block>, from: usize, host: &mut dyn RspHost) {
         let gen = self.imem_gen;
         let last = b.issues.len() - 1;
         for (i, iss) in b.issues.iter().enumerate().skip(from) {
             if i > from && (self.clock <= 0 || self.status.halted || self.imem_gen != gen) {
-                self.pipeline = b.before[i];
-                return Some(i);
+                self.pipeline = iss.before;
+                self.blocks.stopped = Some(Stopped {
+                    block: Arc::clone(&b),
+                    issue: i,
+                    gen,
+                });
+                return;
             }
             self.branch.begin();
             self.execute(iss.op0, host);
@@ -404,8 +452,8 @@ impl Rsp {
             self.pc = self.branch.pc;
             let mut cost = iss.cost;
             if i == last {
-                match &b.delay_end {
-                    Some(d) => {
+                match &b.end {
+                    End::DelaySlot { taken_extra, after } => {
                         let v = if !taken {
                             0
                         } else if self.pc & 4 != 0 {
@@ -414,18 +462,30 @@ impl Rsp {
                             1
                         };
                         if taken {
-                            cost += d.taken_extra;
+                            cost += taken_extra;
                         }
-                        self.pipeline = d.end[v];
+                        self.pipeline = after[v];
                     }
-                    None => self.pipeline = b.end,
+                    End::Plain(after) => self.pipeline = *after,
+                }
+                if taken && from == 0 {
+                    self.note_taken(&b);
                 }
             } else {
                 debug_assert!(!taken);
             }
-            self.clock -= cost as i64;
+            self.clock -= i64::from(cost);
             self.dma_step(cost, host);
         }
-        None
+    }
+
+    /// `b` ended with a taken branch.
+    fn note_taken(&mut self, b: &Arc<Block>) {
+        let slot = &mut self.blocks.slots[(b.pc >> 2) as usize];
+        if let Some(c) = slot.iter_mut().find(|c| Arc::ptr_eq(&c.block, b)) {
+            if c.runs < HOT {
+                c.taken += 1;
+            }
+        }
     }
 }

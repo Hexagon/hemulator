@@ -16,6 +16,11 @@
 //!   transfer timing; SP status, signals, semaphore and SP_PC.
 //! - COP0 access to SP and DP (RDP command) registers.
 //!
+//! There are three ways to run a program, with the same results: the
+//! interpreter here, which works out the timing of every instruction when it
+//! comes to it, the block engine (`block.rs`), which does that only once, and
+//! the recompiler (`jit.rs`) for what runs often.
+//!
 //! Timing units: one RSP cycle is 3 units, one VR4300 cycle 2 units
 //! (RSP 62.5 MHz, CPU 93.75 MHz).
 //!
@@ -38,16 +43,17 @@ use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use vu::VectorUnit;
 
-/// Access from the RSP to the rest of the RCP.
+/// Access from the RSP to the rest of the RCP. `behind` is by how many timing
+/// units the RSP is behind the CPU (see [`Rsp::run`]) at an access to the RDP.
 pub trait RspHost {
     fn rdram_read_u32(&mut self, addr: u32) -> u32;
     fn rdram_write_u32(&mut self, addr: u32, val: u32);
     /// Raise (`true`) or lower the SP interrupt in MI.
     fn set_sp_interrupt(&mut self, level: bool);
     /// Read a DP command register (0..7).
-    fn dpc_read(&mut self, reg: u32, dmem: &[u8; 4096]) -> u32;
+    fn dpc_read(&mut self, reg: u32, dmem: &[u8; 4096], behind: i64) -> u32;
     /// Write a DP command register (0..7).
-    fn dpc_write(&mut self, reg: u32, val: u32, dmem: &[u8; 4096]);
+    fn dpc_write(&mut self, reg: u32, val: u32, dmem: &[u8; 4096], behind: i64);
 }
 
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize)]
@@ -295,14 +301,8 @@ pub struct Rsp {
     /// Run through the block engine (default) or the plain interpreter
     /// (`HEMU_N64_RSP_INTERP=1`, for comparisons).
     use_blocks: bool,
-    /// Recompiler for hot blocks (`None`: block interpreter only, also
-    /// with `HEMU_N64_RSP_JIT=0`).
-    jit: Option<Box<jit::Jit>>,
-    #[cfg_attr(
-        not(any(target_arch = "x86_64", target_arch = "aarch64")),
-        allow(dead_code)
-    )]
-    jit_ctx: jit::JitCtx,
+    /// The recompiler (off with `HEMU_N64_RSP_JIT=0`).
+    native: jit::Native,
 }
 
 impl Default for Rsp {
@@ -328,29 +328,30 @@ impl Rsp {
             imem_gen: 0,
             blocks: block::BlockCache::new(),
             use_blocks: std::env::var_os("HEMU_N64_RSP_INTERP").is_none(),
-            jit: if std::env::var("HEMU_N64_RSP_JIT").as_deref() == Ok("0") {
-                None
-            } else {
-                jit::Jit::new().map(Box::new)
-            },
-            jit_ctx: jit::JitCtx::default(),
+            native: jit::Native::new(std::env::var("HEMU_N64_RSP_JIT").as_deref() != Ok("0")),
         };
         rsp.reset();
         rsp
     }
 
-    /// Whether hot blocks are run by the recompiler (false: interpreter
-    /// only, because the host is unsupported or it was disabled).
+    /// Whether blocks that run often are run by the recompiler (false: the
+    /// host is unsupported or it was disabled).
     pub fn jit_active(&self) -> bool {
-        self.use_blocks && self.jit.is_some()
+        self.use_blocks && self.native.is_on()
+    }
+
+    /// `bytes` bytes of IMEM from `start` have changed.
+    fn imem_changed(&mut self, start: u32, bytes: u32) {
+        self.imem_gen += 1;
+        self.native.imem_changed(start, bytes);
     }
 
     /// Power-on state.
     pub fn reset(&mut self) {
         self.dmem.fill(0);
         self.imem.fill(0);
-        self.imem_gen += 1;
-        self.blocks.clear();
+        self.imem_changed(0, 4096);
+        self.blocks.jumped();
         self.r = [0; 32];
         self.pc = 0;
         self.branch.set_pc(0);
@@ -382,10 +383,10 @@ impl Rsp {
     pub fn load_state(&mut self, state: RspState) {
         self.dmem = state.dmem;
         self.imem = state.imem;
-        self.imem_gen += 1;
-        self.blocks.clear();
+        self.imem_changed(0, 4096);
+        self.blocks.jumped();
         self.r = state.r;
-        self.pc = state.pc & 0xFFC;
+        self.pc = state.pc & 0xFFF;
         self.branch = state.branch;
         self.vu = state.vu;
         self.pipeline = state.pipeline;
@@ -415,7 +416,7 @@ impl Rsp {
 
     pub fn write_imem(&mut self, offset: u32, value: u8) {
         self.imem[(offset & 0xFFF) as usize] = value;
-        self.imem_gen += 1;
+        self.imem_changed(offset, 1);
     }
 
     fn word(mem: &[u8; 4096], offset: u32) -> u32 {
@@ -442,7 +443,7 @@ impl Rsp {
 
     pub fn write_imem_word(&mut self, offset: u32, value: u32) {
         Self::set_word(&mut self.imem, offset, value);
-        self.imem_gen += 1;
+        self.imem_changed(offset, 4);
     }
 
     // ------------------------------------------------------------------
@@ -450,6 +451,11 @@ impl Rsp {
 
     pub fn is_halted(&self) -> bool {
         self.status.halted
+    }
+
+    /// Executing instructions or moving data.
+    pub fn is_working(&self) -> bool {
+        !self.status.halted || self.dma.busy()
     }
 
     /// Current SU program counter.
@@ -566,7 +572,7 @@ impl Rsp {
     pub fn write_pc_register(&mut self, data: u32) {
         self.pc = data & 0xFFC;
         self.branch.set_pc(self.pc);
-        self.blocks.resume = None;
+        self.blocks.jumped();
     }
 
     // ------------------------------------------------------------------
@@ -614,15 +620,16 @@ impl Rsp {
 
     /// Move the current row up to its byte `end`.
     fn dma_move(&mut self, end: u32, host: &mut dyn RspHost) {
+        if self.dma.current.imem && self.dma.busy_read {
+            let bytes = end.saturating_sub(self.dma.row_done);
+            self.imem_changed(self.dma.current.pbus_address, bytes);
+        }
         let c = &mut self.dma.current;
         let mem = if c.imem {
             &mut self.imem
         } else {
             &mut self.dmem
         };
-        if c.imem && self.dma.busy_read {
-            self.imem_gen += 1;
-        }
         while self.dma.row_done < end {
             for half in [0u32, 4] {
                 let dram = (c.dram_address + half) & 0xFF_FFFF;
@@ -856,7 +863,7 @@ impl Rsp {
         if rd & 8 == 0 {
             self.read_register((rd & 7) << 2)
         } else {
-            host.dpc_read(rd & 7, &self.dmem)
+            host.dpc_read(rd & 7, &self.dmem, self.clock)
         }
     }
 
@@ -866,7 +873,7 @@ impl Rsp {
                 host.set_sp_interrupt(level);
             }
         } else {
-            host.dpc_write(rd & 7, value, &self.dmem);
+            host.dpc_write(rd & 7, value, &self.dmem, self.clock);
         }
     }
 }
@@ -874,5 +881,7 @@ impl Rsp {
 // TODO: SP single-step mode (SP_STATUS bit 5) is stored but not executed:
 // the RSP should halt after each instruction while it is set.
 
+#[cfg(test)]
+mod fuzz;
 #[cfg(test)]
 mod tests;

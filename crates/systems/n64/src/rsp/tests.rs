@@ -38,10 +38,10 @@ impl RspHost for TestHost {
     fn set_sp_interrupt(&mut self, level: bool) {
         self.sp_irq = Some(level);
     }
-    fn dpc_read(&mut self, reg: u32, _dmem: &[u8; 4096]) -> u32 {
+    fn dpc_read(&mut self, reg: u32, _dmem: &[u8; 4096], _behind: i64) -> u32 {
         self.dpc[reg as usize]
     }
-    fn dpc_write(&mut self, reg: u32, val: u32, _dmem: &[u8; 4096]) {
+    fn dpc_write(&mut self, reg: u32, val: u32, _dmem: &[u8; 4096], _behind: i64) {
         self.dpc[reg as usize] = val;
     }
 }
@@ -240,6 +240,34 @@ fn load_use_stall_costs_cycles() {
 
 /// Microcode starts on the first part of a DMA while the rest arrives, by
 /// polling SP_MEM_ADDR.
+/// The word after a block can decide whether the block's last instruction runs
+/// alone.
+#[test]
+fn word_after_a_block_counts() {
+    let run = |blocks: bool| {
+        let mut rsp = Rsp::new();
+        rsp.use_blocks = blocks;
+        let mut host = TestHost::new();
+        load(&mut rsp, &[addiu(1, 1, 1); 200]);
+        let mut seen = Vec::new();
+        for n in 0..20 {
+            if n == 10 {
+                // VXOR, which runs together with the instruction before it.
+                rsp.write_imem_word(4 * 64, 0x4A00_002C);
+            }
+            rsp.write_register(0x10, 2); // set halt
+            rsp.write_pc_register(0);
+            rsp.write_register(0x10, 1); // clear halt
+            rsp.run(3 * 64, &mut host);
+            seen.push((rsp.pc, rsp.clock, rsp.r[1]));
+        }
+        seen
+    };
+    let expected = run(false);
+    assert_ne!(expected[0].0, expected[19].0);
+    assert_eq!(run(true), expected);
+}
+
 #[test]
 fn dma_progress_is_visible() {
     let mut rsp = Rsp::new();
