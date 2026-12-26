@@ -432,7 +432,7 @@ Releases are fully automated by `.github/workflows/release.yml`:
 2. The workflow creates the tag (manual runs), a draft release with auto-generated notes, builds and attaches all packages, then publishes the release.
 3. The release notes are prepended to `CHANGELOG.md` on `main` automatically. Do not edit released sections by hand.
 4. The version shown by `hemu --version` is taken from the tag at build time.
-5. After a regular release (not a pre-release), when all files are attached: replace the old version with the new one in `docs/src/download.md`, where the links to the zip, `.deb` and `.tar.gz` files contain it. The `.msi` links always give the latest release and need no change. At the first release after v0.0.43, also shorten the notes on SDL2 and glibc under **Linux** there: the `.deb` then installs SDL2, and every file needs 2.39.
+5. After a regular release (not a pre-release), when all files are attached: replace the old version with the new one in `docs/src/download.md`, where the links to the zip, `.deb` and `.tar.gz` files contain it. The `.msi` links always give the latest release and need no change.
 
 Release notes are built from merged PR titles, grouped by label (see `.github/release.yml`): label PRs `enhancement`, `bug`, `documentation` or `dependencies` to get them into the right section, or `ignore-for-release` to leave them out. Write PR titles as user-facing changelog entries. The words from [Choosing the CI for a pull request](#choosing-the-ci-for-a-pull-request) are removed.
 
