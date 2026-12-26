@@ -27,6 +27,7 @@ nav_order: 18
 |-------------|-------|
 | Floppy A:, Floppy B: | `.img`, `.ima`: 160 KB to 2.88 MB, with or without DOS on them |
 | Hard Drive C: | `.img`, `.vhd` |
+| Hard Drive D: | `.img`, `.vhd`, or a [folder on your computer](#use-a-folder-as-drive-d) |
 | CD-ROM | `.iso`, `.bin`, `.img`, or `.cue` for discs with audio tracks |
 | BIOS | `.bin`, `.rom`. Optional, one is built in |
 
@@ -37,6 +38,19 @@ Mount files under **View → Mount Points**, or from the [command line](../getti
 ```
 
 What the PC writes is saved in the image file within 2 seconds, and when you eject it or exit. Programs notice when a floppy is swapped.
+
+### Use a Folder as Drive D:
+
+Press **Folder...** next to **Hard Drive D:** under **View → Mount Points** and choose a folder. Its files are then on a hard disk in the PC, with long names in Windows 95. No driver is needed, and it works in DOS and all versions of Windows. This is the easiest way to get installation programs into the PC, and files out of it.
+
+- **Restart the PC** after you mount the folder, or put new files in it. DOS and Windows only look for new files on a hard disk when they start
+- **What the PC saves on D:** is in the folder a few seconds after it has stopped writing. Windows 95 can keep files in memory for a while first
+- **Files that were in the folder are never deleted.** If you delete one in the PC, it is still in the folder, and is back on D: after a restart. Files that the PC has made are deleted
+- If a file has changed in both places, the one from the PC is saved with `(PC)` in its name
+- **Use a folder made for this**, and not one with files that you have no copy of: programs in the PC can change everything in it
+- There is room for almost 2 GB. Links are left out, and so are files with names that DOS cannot have
+- A CD-ROM drive that was D: becomes E:
+- From the command line: `./hemu --slot4 hdd.img --slot5 shared`. In a project file: `"HardDrive2": "shared"`
 
 ### Creating Disks
 
@@ -116,7 +130,8 @@ The PC has no save states. A `.hemu` project file keeps the mounted disks and th
   "system": "pc",
   "mounts": {
     "FloppyA": "dos622_boot.img",
-    "HardDrive": "freedos.img"
+    "HardDrive": "freedos.img",
+    "HardDrive2": "shared"
   },
   "machine": {
     "boot_priority": "FloppyFirst",

@@ -161,7 +161,7 @@ A-Z, Space, Enter, LeftShift, RightShift, LeftCtrl, RightCtrl, Up, Down, Left, R
 
 ### Mount Points and Project Files
 
-**Mount Points**: The emulator supports multiple media slots per system. Each system defines mount points (e.g., NES has "Cartridge", PC has "BIOS", "FloppyA", "FloppyB", "HardDrive"). 
+**Mount Points**: The emulator supports multiple media slots per system. Each system defines mount points (e.g., NES has "Cartridge", PC has "BIOS", "FloppyA", "FloppyB", "HardDrive", "HardDrive2", "CDROM"). 
 
 **View → Mount Points** shows the slots of the running system, with buttons to mount, create and eject files.
 

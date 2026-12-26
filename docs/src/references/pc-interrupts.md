@@ -171,7 +171,7 @@ All return AL = 4Fh if the function exists, and AH = 0 if it succeeded.
 
 ## INT 13h - Disk
 
-DL is the drive: 00h = A:, 01h = B:, 80h = first hard disk.
+DL is the drive: 00h = A:, 01h = B:, 80h = first hard disk, 81h = second.
 
 | AH | Function | Input | Returns |
 |----|----------|-------|---------|
@@ -234,7 +234,7 @@ Floppy drives need time to start: on an error, reset with 00h and try again, at 
 
 **CHS to LBA**: `LBA = (cylinder × heads + head) × sectors per track + sector − 1`. Sectors count from 1, cylinders and heads from 0.
 
-**Hemulator**: all of the above except 09h-11h and 4Bh, for floppy images and one hard disk image (80h). 05h succeeds for floppies but does not erase anything.
+**Hemulator**: all of the above except 09h-11h and 4Bh, for floppies and two hard disks (80h and 81h). 05h succeeds for floppies but does not erase anything.
 
 ## INT 14h - Serial Port
 
@@ -567,7 +567,7 @@ To check for a driver, open the file `EMMXXXX0`, or compare the 8 bytes at offse
 | 1Eh | Pointer to the diskette parameter table |
 | 1Fh | Pointer to the 8×8 font for characters 80h-FFh |
 | 40h | The floppy INT 13h, when a hard disk BIOS has taken over INT 13h |
-| 41h / 46h | Pointers to the parameters of hard disk 0 / 1. **Hemulator**: 41h, when a hard disk is mounted |
+| 41h / 46h | Pointers to the parameters of hard disk 0 / 1. **Hemulator**: when the hard disks are mounted |
 | 43h | Pointer to the font of the graphics modes (EGA and later) |
 | 4Ah | Called when the real-time clock alarm goes off |
 

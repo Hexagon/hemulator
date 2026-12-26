@@ -1046,6 +1046,7 @@ dependencies = [
 name = "emu_pc"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "emu_core",
  "serde",
  "serde_json",

@@ -64,17 +64,17 @@ For games, add `"sound_card": "SoundBlaster16"` and use 32 MB of memory (`"memor
 
 Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. With an ATAPI driver and `MSCDEX` on the floppy it can also run from the CD, which you mount under **CD-ROM Drive**.
 
-1. **Copy the `WIN95` folder into `hdd.img`** while Hemulator is closed.
-   - Linux and macOS, with mtools: `mcopy -s -i hdd.img@@32256 WIN95 ::/`
-   - Windows: mount `hdd.img` as a writable drive with a tool such as OSFMount, and copy the folder.
+1. **Mount the folder that `WIN95` is in** as drive D:, with **Folder...** next to **Hard Drive D:** under **View → Mount Points**.
 2. **Check the boot floppy.** Its `CONFIG.SYS` should load `HIMEM.SYS`. Leave out `EMM386.EXE` and CD-ROM drivers.
-3. **Start the PC** from the floppy, and type:
+3. **Start the PC** from the floppy, copy the files to C: and start Setup:
    ```
+   md C:\WIN95
+   copy D:\WIN95\*.* C:\WIN95
    C:
    cd \WIN95
    setup /is
    ```
-   `/is` skips the ScanDisk check at the start.
+   Windows asks for these files again when you add hardware, so it is good to have them on C:. `/is` skips the ScanDisk check at the start.
 4. **Follow Setup.** It takes close to two hours at normal speed. Choose 200% or 400% in the **Emulation** menu if your computer can keep up.
 5. **When Setup restarts the PC**, eject the floppy so that it starts from the hard disk. The first start takes several minutes and asks for a time zone and a printer; you can cancel the printer.
 
@@ -99,6 +99,10 @@ Direct3D and Glide programs then use the card in full screen.
 ![Windows 3.1 in 386 enhanced mode in Hemulator](/img/windows-31-enhanced-mode.png)
 
 *Microsoft Windows 3.1 screenshot used with permission from Microsoft.*
+
+## Get Files into Windows
+
+Put the files in a folder on your computer, mount it as **Hard Drive D:** with **Folder...** under **View → Mount Points**, and restart Windows. The files are on drive D:, and what you save there in Windows is in the folder. See [Use a Folder as Drive D:](../user/systems/pc.md#use-a-folder-as-drive-d).
 
 ## Tips
 

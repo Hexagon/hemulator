@@ -26,7 +26,7 @@ const SECTOR: usize = 512;
 /// Sectors per track used by the translated hard disk geometry
 const HD_SPT: u32 = 63;
 /// Root directory entries on a hard disk volume
-const HD_ROOT_ENTRIES: u32 = 512;
+const HD_ROOT_ENTRIES: u16 = 512;
 
 /// Smallest hard disk [`create_hard_disk`] accepts, in MB
 pub const MIN_HARD_DISK_MB: u32 = 8;
@@ -74,6 +74,17 @@ pub fn create_hard_disk(
     filesystem: DiskFilesystem,
     volume_serial: u32,
 ) -> Result<Vec<u8>, DiskImageError> {
+    let root_entries = (filesystem == DiskFilesystem::Fat).then_some(HD_ROOT_ENTRIES);
+    hard_disk(size_mb, root_entries, volume_serial)
+}
+
+/// A hard disk with a FAT16 volume whose root directory has room for
+/// `root_entries`, or without a partition
+fn hard_disk(
+    size_mb: u32,
+    root_entries: Option<u16>,
+    volume_serial: u32,
+) -> Result<Vec<u8>, DiskImageError> {
     if !(MIN_HARD_DISK_MB..=MAX_HARD_DISK_MB).contains(&size_mb) {
         return Err(DiskImageError::UnsupportedSize(size_mb));
     }
@@ -81,16 +92,28 @@ pub fn create_hard_disk(
     let (cylinders, heads, spt) = translated_geometry(requested);
     let total = cylinders as u64 * heads as u64 * spt as u64;
     let mut image = vec![0u8; total as usize * SECTOR];
-    if filesystem == DiskFilesystem::Fat {
+    if let Some(root_entries) = root_entries {
         // The partition fills the disk from the second track (cylinder 0,
         // head 1) to the end of the last cylinder
         let start = spt;
         let sectors = total as u32 - start;
         write_mbr(&mut image[..SECTOR], start, sectors, heads, spt);
         let vol = &mut image[start as usize * SECTOR..];
-        format_fat16(vol, sectors, start, heads, spt, volume_serial);
+        let geometry = (heads, spt);
+        format_fat16(vol, sectors, start, geometry, root_entries, volume_serial);
     }
     Ok(image)
+}
+
+/// A formatted hard disk with room for `root_entries` in the root directory, and
+/// where its volume starts
+pub(crate) fn hard_disk_with_root(
+    size_mb: u32,
+    root_entries: u16,
+    volume_serial: u32,
+) -> Result<(Vec<u8>, usize), DiskImageError> {
+    let image = hard_disk(size_mb, Some(root_entries), volume_serial)?;
+    Ok((image, HD_SPT as usize * SECTOR))
 }
 
 fn write_mbr(sector: &mut [u8], start: u32, sectors: u32, heads: u32, spt: u32) {
@@ -117,7 +140,14 @@ fn chs(lba: u32, heads: u32, spt: u32) -> [u8; 3] {
     [h as u8, (s as u8 & 0x3F) | ((c >> 2) as u8 & 0xC0), c as u8]
 }
 
-fn format_fat16(vol: &mut [u8], sectors: u32, hidden: u32, heads: u32, spt: u32, serial: u32) {
+fn format_fat16(
+    vol: &mut [u8],
+    sectors: u32,
+    hidden: u32,
+    (heads, spt): (u32, u32),
+    root_entries: u16,
+    serial: u32,
+) {
     // Cluster size from the Microsoft table for FAT16 volumes
     let spc: u8 = match sectors {
         0..=32_680 => 2,
@@ -128,13 +158,13 @@ fn format_fat16(vol: &mut [u8], sectors: u32, hidden: u32, heads: u32, spt: u32,
         _ => 64,
     };
     // FAT size formula from the specification (rounds up, may be 1 high)
-    let root_sectors = HD_ROOT_ENTRIES * 32 / SECTOR as u32;
+    let root_sectors = root_entries as u32 * 32 / SECTOR as u32;
     let tmp1 = sectors - (1 + root_sectors);
     let tmp2 = 256 * spc as u32 + 2;
     let fat_sectors = tmp1.div_ceil(tmp2) as u16;
     let bpb = Bpb {
         sectors_per_cluster: spc,
-        root_entries: HD_ROOT_ENTRIES as u16,
+        root_entries,
         total_sectors: sectors,
         media: 0xF8,
         fat_sectors,
