@@ -27,7 +27,7 @@ use detect::Profile;
 use display::Display;
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
-use emu_core::{types::Frame, MountPointInfo, System};
+use emu_core::{types::Frame, MountKind, MountPointInfo, System};
 use serde_json::Value;
 use sound::Sound;
 use thiserror::Error;
@@ -563,6 +563,7 @@ impl System for Chip8System {
             name: "CHIP-8 Program".to_string(),
             extensions: vec!["ch8".to_string(), "c8".to_string()],
             required: true,
+            kind: MountKind::Game,
         }]
     }
 

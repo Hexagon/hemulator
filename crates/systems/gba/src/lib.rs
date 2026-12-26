@@ -32,7 +32,7 @@ use std::cell::RefCell;
 
 use emu_core::cpu_arm7tdmi::{Access, Arm7Tdmi, MemoryArm7};
 use emu_core::debug::Debugger;
-use emu_core::{types::Frame, MountPointInfo, System};
+use emu_core::{types::Frame, MountKind, MountPointInfo, System};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -1474,12 +1474,14 @@ impl System for GbaSystem {
                 name: "Cartridge Slot".to_string(),
                 extensions: vec!["gba".to_string(), "agb".to_string()],
                 required: true,
+                kind: MountKind::Game,
             },
             MountPointInfo {
                 id: SAVE_RAM.to_string(),
                 name: "Save RAM".to_string(),
                 extensions: vec!["sav".to_string(), "srm".to_string()],
                 required: false,
+                kind: MountKind::Save,
             },
         ]
     }

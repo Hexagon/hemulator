@@ -1,0 +1,21 @@
+file cd/cd.cue 493e65ac8e63b2160a7dab48c85a8ff3a2305e8f3dca2a10db367c2009fc81b0
+file cd/track.bin 48e0159727d0e00bacddf42fb0b6947b39360dc78f0356cbc1000ce3af221938
+file disk.img b2be4d8cc28bd5cab7d75e380325c4ad553ca5f18c29524dc84668a54c69da13
+file files/sub/a.txt 982d9e3eb996f559e633f4d194def3761d909f5a3b647d1a851fead67c32c9d1
+file floppy.img 88f03134746ab123c9194d18b301dfd870f35cc0acf81b9d265c15becf0ade0f
+filter Commodore1702
+host key RightCtrl
+key a Q
+missing BIOS bios.bin
+mount CDROM cd/cd.cue
+mount FloppyA floppy.img
+mount HardDrive disk.img
+mount HardDrive2 files
+option accelerator None
+option boot_priority FloppyFirst
+option cpu_model Intel80486
+option memory_kb 8192
+option modem None
+option sound_card None
+option video_mode VGA
+system pc

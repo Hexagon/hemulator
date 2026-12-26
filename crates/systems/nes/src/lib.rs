@@ -96,7 +96,7 @@ use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::media::SaveFile;
 use emu_core::options::{self, MachineOption, OptionError};
-use emu_core::{apu::TimingMode, types::Frame, MountPointInfo, System};
+use emu_core::{apu::TimingMode, types::Frame, MountKind, MountPointInfo, System};
 use ppu::Ppu;
 use ppu_renderer::{NesPpuRenderer, SoftwareNesPpuRenderer};
 use std::borrow::Cow;
@@ -967,12 +967,14 @@ impl System for NesSystem {
                 name: "Cartridge Slot".to_string(),
                 extensions: vec!["nes".to_string(), "unf".to_string()],
                 required: true,
+                kind: MountKind::Game,
             },
             MountPointInfo {
                 id: SAVE_RAM.to_string(),
                 name: "Save RAM".to_string(),
                 extensions: vec!["sav".to_string(), "srm".to_string()],
                 required: false,
+                kind: MountKind::Save,
             },
         ]
     }

@@ -50,6 +50,7 @@ debug_run.txt
 *.txt
 !packaging/windows/installed.txt
 !packaging/licenses/third-party.txt
+!crates/frontend/gui/tests/packages/*.txt
 
 # Backup files
 *.backup

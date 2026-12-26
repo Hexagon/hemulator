@@ -43,7 +43,7 @@ use emu_core::apu::TimingMode;
 use emu_core::cpu_vr4300::Vr4300State;
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
-use emu_core::{types::Frame, MountPointInfo, System};
+use emu_core::{types::Frame, MountKind, MountPointInfo, System};
 use serde::Deserialize;
 use serde_json::Value;
 use std::borrow::Cow;
@@ -648,6 +648,7 @@ impl System for N64System {
                 name: "Cartridge Slot".to_string(),
                 extensions: vec!["z64".to_string(), "n64".to_string(), "v64".to_string()],
                 required: true,
+                kind: MountKind::Game,
             },
             MountPointInfo {
                 id: SAVE_RAM.to_string(),
@@ -656,6 +657,7 @@ impl System for N64System {
                     .map(str::to_string)
                     .to_vec(),
                 required: false,
+                kind: MountKind::Save,
             },
         ];
         for (id, controller) in CONTROLLER_PAK_MOUNTS.iter().zip(1..) {
@@ -664,6 +666,7 @@ impl System for N64System {
                 name: format!("Controller Pak (Controller {controller})"),
                 extensions: vec!["mpk".to_string()],
                 required: false,
+                kind: MountKind::Save,
             });
         }
         mounts

@@ -36,7 +36,7 @@ use cartridge::{Cartridge, CartridgeError};
 use controller::{Controller, Key};
 use emu_core::atari8::{antic, gtia, machine};
 use emu_core::cpu_6502::Cpu6502;
-use emu_core::{types::Frame, MountPointInfo, System};
+use emu_core::{types::Frame, MountKind, MountPointInfo, System};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -239,12 +239,14 @@ impl System for Atari5200System {
                 name: "BIOS ROM".to_string(),
                 extensions: extensions(&["bin", "rom"]),
                 required: false, // a free replacement is built in
+                kind: MountKind::Firmware,
             },
             MountPointInfo {
                 id: "Cartridge".to_string(),
                 name: "Cartridge Slot".to_string(),
                 extensions: extensions(&["a52", "car", "bin", "rom"]),
                 required: true,
+                kind: MountKind::Game,
             },
         ]
     }

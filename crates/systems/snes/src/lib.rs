@@ -63,7 +63,7 @@ pub mod controller {
 use bus::SnesBus;
 use cpu::SnesCpu;
 use emu_core::apu::AudioChip;
-use emu_core::{types::Frame, MountPointInfo, System};
+use emu_core::{types::Frame, MountKind, MountPointInfo, System};
 use ppu_renderer::{SnesPpuRenderer, SoftwareSnesPpuRenderer};
 use thiserror::Error;
 
@@ -613,12 +613,14 @@ impl System for SnesSystem {
                 name: "Cartridge Slot".to_string(),
                 extensions: vec!["smc".to_string(), "sfc".to_string()],
                 required: true,
+                kind: MountKind::Game,
             },
             MountPointInfo {
                 id: SAVE_RAM.to_string(),
                 name: "Save RAM".to_string(),
                 extensions: vec!["sav".to_string(), "srm".to_string()],
                 required: false,
+                kind: MountKind::Save,
             },
         ]
     }

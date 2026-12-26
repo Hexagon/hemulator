@@ -17,6 +17,8 @@ pub enum MenuAction {
     ClearRecentFiles,
     OpenProject,
     SaveProject,
+    ExportPackage, // Choose what goes in a package
+    ImportPackage,
     Exit,
 
     // Emulation menu
@@ -305,6 +307,28 @@ impl MenuBar {
                         .clicked()
                     {
                         self.pending_action = Some(MenuAction::SaveProject);
+                        ui.close();
+                    }
+                });
+
+                ui.separator();
+                if ui
+                    .button("Import Package...")
+                    .on_hover_text("Unpack a .hemupack file to a new folder, and open the project")
+                    .clicked()
+                {
+                    self.pending_action = Some(MenuAction::ImportPackage);
+                    ui.close();
+                }
+                ui.add_enabled_ui(self.system_loaded, |ui| {
+                    if ui
+                        .button("Export as Package...")
+                        .on_hover_text(
+                            "Save the machine with its disks and other files as one file",
+                        )
+                        .clicked()
+                    {
+                        self.pending_action = Some(MenuAction::ExportPackage);
                         ui.close();
                     }
                 });

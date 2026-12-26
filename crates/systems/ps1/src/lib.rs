@@ -47,7 +47,7 @@ use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::renderer::Renderer;
 use emu_core::types::Frame;
-use emu_core::{MountPointInfo, System};
+use emu_core::{MountKind, MountPointInfo, System};
 use serde::Deserialize;
 use serde_json::Value;
 use std::borrow::Cow;
@@ -538,6 +538,7 @@ impl System for Ps1System {
                 name: "BIOS".to_string(),
                 extensions: vec!["bin".to_string(), "rom".to_string()],
                 required: true,
+                kind: MountKind::Firmware,
             },
             MountPointInfo {
                 id: "disc".to_string(),
@@ -551,18 +552,21 @@ impl System for Ps1System {
                     "psexe".to_string(),
                 ],
                 required: false,
+                kind: MountKind::Disc,
             },
             MountPointInfo {
                 id: "memcard1".to_string(),
                 name: "Memory Card 1".to_string(),
                 extensions: vec!["mcr".to_string(), "mcd".to_string(), "mc".to_string()],
                 required: false,
+                kind: MountKind::Save,
             },
             MountPointInfo {
                 id: "memcard2".to_string(),
                 name: "Memory Card 2".to_string(),
                 extensions: vec!["mcr".to_string(), "mcd".to_string(), "mc".to_string()],
                 required: false,
+                kind: MountKind::Save,
             },
         ]
     }

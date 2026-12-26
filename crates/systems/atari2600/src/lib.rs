@@ -37,7 +37,7 @@ use cartridge::{Cartridge, CartridgeError};
 use controller::{Controller, ControllerKind};
 use emu_core::cpu_6502::Cpu6502;
 use emu_core::options::{parse, MachineOption, OptionError};
-use emu_core::{types::Frame, MountPointInfo, System};
+use emu_core::{types::Frame, MountKind, MountPointInfo, System};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use television::Standard;
@@ -357,6 +357,7 @@ impl System for Atari2600System {
             name: "Cartridge Slot".to_string(),
             extensions: ["a26", "bin", "rom"].map(String::from).to_vec(),
             required: true,
+            kind: MountKind::Game,
         }]
     }
 

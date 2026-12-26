@@ -8,7 +8,7 @@ use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::renderer::Renderer;
 use emu_core::tms9918a::Tms9918a;
 use emu_core::types::Frame;
-use emu_core::{MountPointInfo, System};
+use emu_core::{MountKind, MountPointInfo, System};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -350,12 +350,14 @@ impl System for ColecoVisionSystem {
                 name: "BIOS ROM".to_string(),
                 extensions: vec!["rom".to_string(), "bin".to_string()],
                 required: true,
+                kind: MountKind::Firmware,
             },
             MountPointInfo {
                 id: "Cartridge".to_string(),
                 name: "Cartridge".to_string(),
                 extensions: vec!["col".to_string(), "bin".to_string()],
                 required: true,
+                kind: MountKind::Game,
             },
         ]
     }

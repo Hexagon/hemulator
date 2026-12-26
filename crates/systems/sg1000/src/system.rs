@@ -12,7 +12,7 @@ use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::renderer::Renderer;
 use emu_core::tms9918a::{Tms9918a, LINES_PER_FRAME, LINES_PER_FRAME_PAL};
 use emu_core::types::Frame;
-use emu_core::{MountPointInfo, System};
+use emu_core::{MountKind, MountPointInfo, System};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -341,6 +341,7 @@ impl System for Sg1000System {
             name: "Cartridge".to_string(),
             extensions: extensions(&["sg", "sc", "bin"]),
             required: true,
+            kind: MountKind::Game,
         }];
         if self.model == Model::Sc3000 {
             mounts.push(MountPointInfo {
@@ -348,6 +349,7 @@ impl System for Sg1000System {
                 name: "Cassette tape".to_string(),
                 extensions: extensions(&["wav", "bit"]),
                 required: false,
+                kind: MountKind::Disk,
             });
         }
         mounts

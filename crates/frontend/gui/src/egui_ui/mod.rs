@@ -14,6 +14,7 @@ mod inspector_tabs;
 mod layout;
 pub mod menu_bar;
 pub mod new_pc_dialog;
+pub mod package_dialog;
 mod pixel_canvas;
 pub mod property_pane;
 mod start_page;

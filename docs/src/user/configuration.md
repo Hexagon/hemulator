@@ -175,6 +175,33 @@ Open a project with **File → Open Project**, from the recent files, or with `h
 
 The status bar names what could not be restored, for example a missing file or an unknown CPU. Missing files stay in the project when you save it.
 
+<a id="packages-hemupack"></a>
+
+**Packages (.hemupack)**: A package is one file with a project and all its files. Use it to back up a machine, move it to another computer or share it. A package is never run or changed. You switch between the two forms like this:
+
+- **File → Export as Package...** makes a package of the running system. The machine stands still while its disks are read, and goes on afterwards. The project and its files stay as they are
+- **File → Import Package...** asks for a folder, unpacks the package to a new folder there and opens the project. You can also drop a package on the window, or start `hemu "My PC.hemupack"`. Go on with the unpacked project the next time, from the recent files: importing the package again gives another machine, as it was when it was exported
+
+The files can be anywhere when you export. They are together in the new folder after the import. The dialog lists them, and you choose what goes in:
+
+| | In the package |
+|---|---|
+| Settings of the machine, filter, window size and the project's own controls | Always |
+| Disks, tapes, cartridges and discs. A `.cue` file brings its `.bin` files, and a disk in a zip archive comes with the changes saved to it | Yes |
+| Save file of the game | Yes |
+| BIOS and other ROMs of the machine | If you tick them. Otherwise Hemulator names the missing file when the project is opened |
+| The folder that is drive D: of a PC | If you tick it |
+| The PS1 memory card that all games share | If you tick it |
+| [Save states](save-states.md) | No |
+| Disks that are not in a drive, such as disk 2 of a game | No |
+
+- A file marked **Missing** has to be found or unticked before you can export
+- Shut down Windows or DOS programs in the machine first. A PC in a package is turned off, and a disk that was in use is like one after a power cut
+- Most systems, games and BIOS files are protected by copyright, so do not share them. A disk can also hold product keys, passwords and your own files
+- A package cannot reach files outside its own folder. Still, only import packages from people you trust: a program in a PC with a modem can use the internet
+
+A package is a zip archive, so other programs can open it too. The [format](../developer/package-format.md) is in the developer manual.
+
 **Settings of the machine**: **View → Machine** shows what can be chosen for the running system: its model or region, controllers, switches and so on. What restarts the machine is applied with **Apply and restart**; media stay inserted. Without a project, Hemulator remembers a choice for the next game on the same system, in `machine` in `config.json`. Choices that depend on the game, such as the controllers of the Atari 2600, and the hardware of the PC are only kept in projects.
 
 **Configuration Files**:

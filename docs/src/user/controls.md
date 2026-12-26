@@ -345,6 +345,8 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 - Recent Files - Games and projects opened before
 - Open Project... (Ctrl+Shift+O) - Load a .hemu project file
 - Save Project... (Ctrl+S) - Save the current configuration as a .hemu project
+- Import Package... - Unpack a [package](configuration.md#packages-hemupack) and open its project
+- Export as Package... - Save the machine and its files as one file
 - Exit - Exit the emulator
 
 **Emulation Menu:**

@@ -23,7 +23,7 @@ pub mod mame;
 use emu_core::apu::TimingMode;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::types::Frame;
-use emu_core::{MountPointInfo, System};
+use emu_core::{MountKind, MountPointInfo, System};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -308,6 +308,7 @@ impl System for GameAndWatchSystem {
             name: "Game".to_string(),
             extensions: ["zip", "gw", "mgw"].map(String::from).to_vec(),
             required: true,
+            kind: MountKind::Game,
         }]
     }
 

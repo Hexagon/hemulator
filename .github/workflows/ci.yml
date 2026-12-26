@@ -24,6 +24,14 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      # Old projects and packages have to work forever, see "Project and Package
+      # Format" in AGENTS.md. The tests compare with these files.
+      - name: Check that nothing is removed from the compatibility files
+        if: runner.os == 'Linux'
+        run: python3 .github/scripts/check_packages.py HEAD^1
 
       # Early, since it fails at an unknown word
       - name: Choose the tests from the title

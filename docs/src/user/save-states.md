@@ -44,6 +44,8 @@ What a game saves by itself is kept without save states, as on the real machine:
 | Disks for PC, C64, Atari 800 and MSX, tapes for C64, SC-3000 and MSX | The mounted file itself |
 | Disks and tapes in a [zip archive](getting-started.md#games-in-zip-archives) | A copy in `saves/zip/`. The archive is not changed |
 
+In a [package](configuration.md#packages-hemupack) a game has its save file with it, and saves to that file once it is unpacked. Save states are not in packages: they stay in the data folder and belong to the game.
+
 Changes are written within 2 seconds, and when you eject the medium, open something else or exit. If a file cannot be written, the status bar says so.
 
 Example structure:

@@ -26,7 +26,7 @@ use arm9::Arm9Bus;
 use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7, ProcessorMode};
 use emu_core::emulation::{Component, EmulationInfo, Execution};
 use emu_core::types::Frame;
-use emu_core::{MountPointInfo, System};
+use emu_core::{MountKind, MountPointInfo, System};
 use io::Shared;
 use serde_json::Value;
 use std::borrow::Cow;
@@ -533,12 +533,14 @@ impl System for NdsSystem {
                 name: "Cartridge".to_string(),
                 extensions: vec!["nds".to_string()],
                 required: false,
+                kind: MountKind::Game,
             },
             MountPointInfo {
                 id: SAVE_RAM.to_string(),
                 name: "Save".to_string(),
                 extensions: vec!["sav".to_string(), "srm".to_string()],
                 required: false,
+                kind: MountKind::Save,
             },
         ]
     }

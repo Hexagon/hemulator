@@ -573,6 +573,7 @@ The GUI frontend (`crates/frontend/gui/`) provides a modern cross-platform inter
   - About tab (version info)
 
 - **Projects** (`src/project.rs`, `src/hemu_project.rs`): `hemu_project` is the format of a `.hemu` file, `project` turns it into a running system (`open`) and back (`capture`). The menu, recent files and the command line all use `open`. A system with hardware settings adds them to `machine()` and `apply_machine()`
+- **Packages** (`src/package.rs`, `src/egui_ui/package_dialog.rs`): a project and its files in one `.hemupack` file. `contents` lists the files, `prepare` and `write` make a package, and `unpack` checks one and makes a folder of it. The main loop stops while a thread does the work (`FileJob`). `MountPointInfo::kind` says what is packed. The [format](docs/src/developer/package-format.md) has a page of its own
 
 - **Files** (`src/storage.rs`): atomic writes, writes of changed parts, and setting a damaged file aside
 

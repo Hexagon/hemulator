@@ -280,6 +280,15 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Manual gamepad-to-player assignment**: Gamepads go to players in connection order; there is no setting to pin a specific controller to a player. — `crates/frontend/gui/src/main.rs` (`apply_controller_input`)
 - [ ] **Raw joysticks without a GameController mapping**: Devices SDL does not recognise as gamepads are opened but cannot be bound (only GameController buttons/axes are bindable). — `crates/frontend/gui/src/input_mapper.rs`
 
+## Projects and packages
+
+### Medium
+- [ ] **Save states in packages**: they stay in the data folder, by the hash of the game. `saves/` is reserved in the format for them; see "Project and Package Format" in `AGENTS.md`. — `crates/frontend/gui/src/package.rs`
+
+### Low
+- [ ] **Other disks of a game in packages**: only disks that are in a drive are packed, not disk 2 in the same zip archive. — `crates/frontend/gui/src/package.rs`
+- [ ] **Export only the machine**: a package without media, for sharing a setup. — `crates/frontend/gui/src/egui_ui/package_dialog.rs`
+
 ## Debugger
 
 ### Low

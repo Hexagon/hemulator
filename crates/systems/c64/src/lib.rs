@@ -37,7 +37,7 @@ use emu_core::cpu_6502::{Cpu6502, Registers6502};
 use emu_core::media::SaveFile;
 use emu_core::mos_6526::Revision;
 use emu_core::options::{parse, MachineOption, OptionError};
-use emu_core::{types::Frame, MountPointInfo, System};
+use emu_core::{types::Frame, MountKind, MountPointInfo, System};
 use hardware::{C64Bus, Hardware, Roms};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -640,22 +640,24 @@ impl System for C64System {
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
-        let point = |id: &str, name: &str, extensions: &[&str]| MountPointInfo {
+        use MountKind::{Disk, Firmware, Game, Save};
+        let point = |id: &str, name: &str, extensions: &[&str], kind| MountPointInfo {
             id: id.to_string(),
             name: name.to_string(),
             extensions: extensions.iter().map(|e| e.to_string()).collect(),
             required: false,
+            kind,
         };
         vec![
-            point("Program", "Program", &["prg", "p00", "t64"]),
-            point("Disk", "Disk (drive 8)", &["d64", "g64"]),
-            point("Tape", "Tape", &["tap", "wav"]),
-            point("Cartridge", "Cartridge", &["crt", "bin"]),
-            point(SAVE_RAM, "Cartridge saves", &["srm", "sav", "bin"]),
-            point("KERNAL", "KERNAL ROM", &["rom", "bin"]),
-            point("BASIC", "BASIC ROM", &["rom", "bin"]),
-            point("Characters", "Character ROM", &["rom", "bin"]),
-            point("Drive", "1541 ROM", &["rom", "bin"]),
+            point("Program", "Program", &["prg", "p00", "t64"], Game),
+            point("Disk", "Disk (drive 8)", &["d64", "g64"], Disk),
+            point("Tape", "Tape", &["tap", "wav"], Disk),
+            point("Cartridge", "Cartridge", &["crt", "bin"], Game),
+            point(SAVE_RAM, "Cartridge saves", &["srm", "sav", "bin"], Save),
+            point("KERNAL", "KERNAL ROM", &["rom", "bin"], Firmware),
+            point("BASIC", "BASIC ROM", &["rom", "bin"], Firmware),
+            point("Characters", "Character ROM", &["rom", "bin"], Firmware),
+            point("Drive", "1541 ROM", &["rom", "bin"], Firmware),
         ]
     }
 

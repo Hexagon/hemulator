@@ -10,7 +10,7 @@ use emu_core::media::SaveFile;
 use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::renderer::Renderer;
 use emu_core::types::Frame;
-use emu_core::{MountPointInfo, System};
+use emu_core::{MountKind, MountPointInfo, System};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -446,18 +446,21 @@ impl System for SmsSystem {
                 name: "BIOS ROM".to_string(),
                 extensions: vec!["sms".to_string(), "bin".to_string(), "rom".to_string()],
                 required: false,
+                kind: MountKind::Firmware,
             },
             MountPointInfo {
                 id: "cartridge".to_string(),
                 name: "Cartridge".to_string(),
                 extensions: cart_extensions,
                 required: true,
+                kind: MountKind::Game,
             },
             MountPointInfo {
                 id: SAVE_RAM.to_string(),
                 name: "Save RAM".to_string(),
                 extensions: vec!["sav".to_string(), "srm".to_string()],
                 required: false,
+                kind: MountKind::Save,
             },
         ]
     }

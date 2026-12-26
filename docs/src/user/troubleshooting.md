@@ -44,6 +44,12 @@ If a game still has problems after this, please send a [game report](https://git
 - For the Atari 400/800, XL and XE: choose another model, or turn BASIC on or off, under **View > Machine**
 - For MSX: choose another mapper under **View > Machine**. Cartridges written in BASIC, and BASIC on the MSX2, need a real BIOS under **Mount Points**
 
+### A package can't be imported
+- "It was made by a newer version of Hemulator": [update Hemulator](../download.md)
+- "The package refers to a file that is not in it", or another message about its files: the package is damaged or was changed by hand. Export it again
+- Versions up to 0.0.45 cannot open packages. Rename the file to `.zip`, unpack it and open the `.hemu` file in it
+- "BIOS not mounted" after the import: the package came without this file. Put your own copy in the project's folder under the name in the message, and open the project again
+
 ### Audio issues
 - The emulator requires a working audio output device
 - On Linux, ensure ALSA is properly configured
