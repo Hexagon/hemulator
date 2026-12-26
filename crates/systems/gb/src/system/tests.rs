@@ -1,6 +1,7 @@
 use super::*;
 use crate::buttons;
 use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::state_check::check_save_state;
 
 const RED: u32 = 0xFFFF_0000;
 const BLUE: u32 = 0xFF00_00FF;
@@ -212,13 +213,15 @@ fn window_and_objects_cover_the_background() {
 fn state_continues_at_the_same_place() {
     let rom = split_screen();
     let (mut system, _) = run(&rom, 5);
-    let state = system.save_state();
-    let expected = run_more(&mut system, 3);
     let (mut other, _) = run(&rom, 1);
+    check_save_state(&mut system, &mut other, 3, |_, _| ()).unwrap();
+
+    // A state from before the pictures were saved
+    let mut state = system.save_state();
+    let ppu = state["bus"]["ppu"].as_object_mut().unwrap();
+    assert!(ppu.remove("drawn").is_some() && ppu.remove("picture").is_some());
     other.load_state(&state).unwrap();
-    let frame = run_more(&mut other, 3);
-    assert!(frame.pixels == expected.pixels);
-    assert_eq!(other.save_state(), system.save_state());
+    assert!(run_more(&mut other, 3).pixels == run_more(&mut system, 3).pixels);
 
     let rom = Program::new(false, 0x13, 3).finish();
     assert!(run(&rom, 1).0.load_state(&state).is_err());
