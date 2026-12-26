@@ -105,6 +105,8 @@ pub struct PcCpu {
     /// Accesses the service stub must perform as CPU IN/OUT
     /// instructions before returning (see [`crate::bios_io`])
     pending_port_program: Option<Vec<crate::bios_io::IoOp>>,
+    /// A BIOS or DOS service ran in Rust ([`Self::take_used_bios`])
+    used_bios: bool,
 }
 
 impl PcCpu {
@@ -166,6 +168,7 @@ impl PcCpu {
             vga_port_log: None,
             pending_port_program: None,
             serial_deadline: None,
+            used_bios: false,
         }
     }
 
@@ -274,6 +277,13 @@ impl PcCpu {
                 self.cpu.memory.rtc.peek(0x0F)
             )
         });
+    }
+
+    /// Whether [`Self::step`] ran a BIOS or DOS service in Rust since the
+    /// last call. These work on the devices directly, so the machine
+    /// brings them up to date afterwards.
+    pub fn take_used_bios(&mut self) -> bool {
+        std::mem::take(&mut self.used_bios)
     }
 
     /// Execute instructions for about `budget` clock cycles. Returns the
@@ -391,6 +401,7 @@ impl PcCpu {
             };
 
             if use_emulated_handler {
+                self.used_bios = true;
                 if let Some(cycles) = self.dispatch_hle(int_num) {
                     return cycles;
                 }
@@ -480,6 +491,7 @@ impl PcCpu {
     /// Execute a BIOS ROM trap (`F1 nn` at F000:ip)
     fn hle_trap(&mut self, trap: u8, ip: u16) -> u32 {
         use crate::bios::*;
+        self.used_bios = true;
         match trap {
             TRAP_POST => {
                 self.cpu.ip = ip.wrapping_add(2) as u32;
