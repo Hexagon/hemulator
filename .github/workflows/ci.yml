@@ -1,8 +1,9 @@
 name: CI
 
 # A word in the title of a pull request leaves out what the change cannot affect:
-#   [ci linux]  leaves out the Windows build and tests
-#   [ci none]   leaves out every job in this file
+#   [ci linux]   leaves out Windows
+#   [ci nes gb]  tests only these systems, on Linux. Also groups, such as [ci sega].
+#   [ci none]    leaves out every job in this file
 # The title is read when a commit is pushed. Pushes to main always run everything.
 # See "Choosing the CI for a pull request" in AGENTS.md.
 
@@ -17,12 +18,23 @@ jobs:
     if: ${{ !contains(github.event.pull_request.title, '[ci none]') }}
     strategy:
       matrix:
-        os: ${{ fromJSON(contains(github.event.pull_request.title, '[ci linux]') && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(contains(github.event.pull_request.title, '[ci ') && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v7
+
+      # Early, since it fails at an unknown word
+      - name: Choose the tests from the title
+        id: scope
+        if: contains(github.event.pull_request.title, '[ci ')
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          packages=$(python3 .github/scripts/ci_scope.py "$TITLE")
+          echo "Packages: ${packages:-the whole workspace}"
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies (Linux)
         if: runner.os == 'Linux'
@@ -75,10 +87,18 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Build workspace
+        if: ${{ !steps.scope.outputs.packages }}
         run: cargo build --workspace --profile release-quick
 
       - name: Run tests
+        if: ${{ !steps.scope.outputs.packages }}
         run: cargo test --workspace
+
+      - name: Run the tests of the chosen systems
+        if: ${{ steps.scope.outputs.packages }}
+        run: |
+          cargo test ${{ steps.scope.outputs.packages }}
+          cargo test -p emu_core --test smoke_tests
 
   security:
     name: Security audit

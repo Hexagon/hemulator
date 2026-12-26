@@ -45,10 +45,13 @@ The full CI takes about 15 minutes, most of it on Windows. Put one of these word
 | Word in the title | Leaves out | Use it when |
 | --- | --- | --- |
 | no word | nothing | in doubt, and always for the GUI, files and paths, audio or video output, `unsafe` or JIT code, dependencies, build scripts, packaging and the release |
-| `[ci linux]` | Windows | the Rust code does the same on every platform, such as an emulated system or a chip |
+| `[ci linux]` | Windows | the Rust code does the same on every platform, such as a chip or other shared code in `emu_core` |
+| `[ci nes]` | Windows, the release build, and the tests of everything but the NES | the Rust code changes only in `crates/systems/nes/` |
 | `[ci none]` | every job in `ci.yml` | no Rust code, dependency, test file or license list changes: text, images, the site, issue forms |
 
-- Example: `NES: fix the sweep unit of the pulse channels [ci linux]`.
+- Example: `NES: fix the sweep unit of the pulse channels [ci nes]`.
+- A system is named as its folder in `crates/systems/`. Name several with spaces, `[ci nes gb]`, or use a group: `atari`, `computers`, `nintendo`, `sega`. The groups are in `.github/scripts/ci_scope.py`: add a new system there. An unknown word fails the CI.
+- Clippy still checks the whole workspace, so a change that breaks the GUI is found. A change in `emu_core` can affect every system: use `[ci linux]`.
 - The title is read when a commit is pushed. Set the word when you open the pull request. If you change it later, it applies from the next push. Remove the word before you push something it does not fit.
 - Skipped jobs count as passed. Run the pre-commit checks locally all the same.
 - Pushes to `main` always run everything. After a merge with a word in the title, check that run and fix what fails.
