@@ -1,14 +1,14 @@
 ---
 title: "Architecture Overview"
 seo_title: "Hemulator Architecture: Multi-System Emulator in Rust"
-description: "How Hemulator shares CPU, sound, video and storage chips between 19 emulated systems in Rust: crates, traits and the path from ROM to picture."
+description: "How Hemulator shares CPU, sound, video and storage chips between 22 emulated systems in Rust: crates, traits and the path from ROM to picture."
 parent: "Developer Manual"
 nav_order: 1
 ---
 
 # Hemulator Architecture Overview
 
-Hemulator emulates 19 systems that often contain the same chips. Each chip is therefore written once, without knowledge of the machine it sits in, and a system is a crate that connects the chips. This page is a summary. [ARCHITECTURE.md](https://github.com/Hexagon/hemulator/blob/main/ARCHITECTURE.md) in the repository has the details.
+Hemulator emulates 22 systems that often contain the same chips. Each chip is therefore written once, without knowledge of the machine it sits in, and a system is a crate that connects the chips. This page is a summary. [ARCHITECTURE.md](https://github.com/Hexagon/hemulator/blob/main/ARCHITECTURE.md) in the repository has the details.
 
 ## Crates
 
