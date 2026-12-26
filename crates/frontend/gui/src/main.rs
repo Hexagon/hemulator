@@ -5577,7 +5577,8 @@ fn main() {
                         let samples_per_frame = samples_per_frame_f.floor() as usize;
                         audio_sample_remainder = samples_per_frame_f - samples_per_frame as f64;
                         let audio_samples = sys.get_audio_samples(samples_per_frame);
-                        audio.push_frame_samples(&audio_samples, samples_per_frame);
+                        let gain = audio_out::system_gain(sys.system_type());
+                        audio.push_frame_samples(&audio_samples, samples_per_frame, gain);
 
                         if let Some(pc) = sys.check_breakpoint() {
                             settings.emulation_speed = 0.0;
