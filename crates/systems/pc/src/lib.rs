@@ -9,6 +9,7 @@ mod bios;
 mod bios_io; // BIOS port I/O replayed as CPU IN/OUT for V86 monitors
 mod bios_keyboard; // BIOS INT 09h scan code translation
 mod bus;
+mod cd_boot; // Starting from a CD-ROM
 mod cga_bios; // Video modes of the CGA
 mod cpu;
 mod debugger; // PC debugger implementation
@@ -553,7 +554,8 @@ impl PcSystem {
         let floppy_a = self.cpu.bus().floppy_a().is_some();
         let floppy_b = self.cpu.bus().floppy_b().is_some();
         let hard_drives = [0, 1].map(|i| self.cpu.bus().hard_drive(i).is_some());
-        let cdrom = self.cpu.bus().has_cdrom();
+        let bus = self.cpu.bus();
+        let cdrom = bus.has_cdrom().then(|| bus.cd_boot().is_some());
         let bootable = self.cpu.bus().boot_disk().is_some();
         let boot_priority = self.cpu.bus().boot_priority();
 
@@ -1759,6 +1761,96 @@ mod tests {
         // Check boot signature
         assert_eq!(bus.read_ram(0x7C00 + 510), 0x55);
         assert_eq!(bus.read_ram(0x7C00 + 511), 0xAA);
+    }
+
+    /// Run the PC until it writes `value` to 0000:0600
+    fn runs_until(sys: &mut PcSystem, value: u8) -> bool {
+        (0..400).any(|_| {
+            sys.step_frame().unwrap();
+            sys.cpu.bus().read_ram(0x600) == value
+        })
+    }
+
+    /// Read the first sector of `drive` to 0000:0800, and copy byte 100h of it
+    /// to 0000:0600. DL at the start goes to 0000:0601.
+    fn read_program(drive: u8) -> Vec<u8> {
+        let mut program = vec![
+            0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xC0, // XOR AX,AX; MOV DS,AX; MOV ES,AX
+            0x88, 0x16, 0x01, 0x06, // MOV [0601],DL
+            0xB8, 0x01, 0x02, 0xBB, 0x00, 0x08, // MOV AX,0201; MOV BX,0800
+            0xB9, 0x01, 0x00, 0xBA, drive, 0x00, // MOV CX,1; MOV DX,drive
+            0xCD, 0x13, 0xA0, 0x00, 0x09, // INT 13; MOV AL,[0900]
+            0xA2, 0x00, 0x06, 0xEB, 0xFE, // MOV [0600],AL; JMP $
+        ];
+        program.resize(0x101, 0);
+        program[0x100] = 0xCD;
+        program
+    }
+
+    /// The floppy on the CD is A:, and the real one is B: until the program ends
+    /// the emulation
+    #[test]
+    fn starts_from_a_cd_with_a_floppy_image() {
+        for (drive, value) in [(0, 0xCD), (1, 0xF1)] {
+            let mut sys = PcSystem::new();
+            let mut floppy = vec![0; 1440 * 1024];
+            floppy[0x100] = 0xF1;
+            floppy[510..512].copy_from_slice(&[0x55, 0xAA]);
+            sys.mount("FloppyA", &floppy).unwrap();
+            let cd = crate::cd_boot::test_cd(2, 1, &read_program(drive));
+            sys.mount("CDROM", &cd).unwrap();
+            sys.set_boot_priority(crate::BootPriority::CdFirst);
+            assert!(runs_until(&mut sys, value));
+            assert_eq!(sys.cpu.bus().read_ram(0x601), 0);
+
+            let bus = sys.cpu.bus_mut();
+            let request = crate::disk::DiskRequest {
+                drive: 0,
+                cylinder: 0,
+                head: 0,
+                sector: 1,
+                count: 1,
+            };
+            assert_eq!(bus.disk_write(&request, &[0; 512]), 0x03);
+            assert_eq!(bus.disk_write_lba(0, 0, 1, &[0; 512]), 0x03);
+            assert_eq!(bus.floppy_count(), 2);
+            bus.end_cd_floppy();
+            assert_eq!(bus.disk_image(0), Some(&floppy[..]));
+            assert!(bus.disk_image(1).is_none());
+            // A write to B: is one to the real floppy
+            assert!(sys.modified_media("FloppyA").is_none());
+        }
+    }
+
+    #[test]
+    fn starts_from_a_cd_without_emulation() {
+        // The second part of the program is in the next CD sector
+        let mut program = vec![0x90; 2048];
+        program.extend([
+            0x31, 0xC0, 0x8E, 0xD8, // XOR AX,AX; MOV DS,AX
+            0x88, 0x16, 0x01, 0x06, // MOV [0601],DL
+            0xB8, 0x01, 0x4B, 0xBE, 0x00, 0x08, // MOV AX,4B01; MOV SI,0800
+            0xCD, 0x13, 0xA0, 0x00, 0x08, // INT 13; MOV AL,[0800]
+            0xA2, 0x00, 0x06, 0xEB, 0xFE, // MOV [0600],AL; JMP $
+        ]);
+        let mut sys = PcSystem::new();
+        let cd = crate::cd_boot::test_cd(0, 8, &program);
+        sys.mount("CDROM", &cd).unwrap();
+        sys.set_boot_priority(crate::BootPriority::CdOnly);
+        assert!(runs_until(&mut sys, 0x13));
+        let ram = |address| sys.cpu.bus().read_ram(address);
+        assert_eq!([ram(0x601), ram(0x801), ram(0x802)], [0xE0, 0, 0xE0]);
+    }
+
+    #[test]
+    fn a_cd_that_cannot_start_the_pc_is_skipped() {
+        let mut sys = PcSystem::new();
+        sys.mount("CDROM", &vec![0; 64 * 1024]).unwrap();
+        sys.mount("FloppyA", &crate::idle_boot_disk()).unwrap();
+        sys.set_boot_priority(crate::BootPriority::CdOnly);
+        assert_eq!(sys.cpu.bus_mut().bootstrap(), None);
+        sys.set_boot_priority(crate::BootPriority::CdFirst);
+        assert_eq!(sys.cpu.bus_mut().bootstrap(), Some((0, 0x07C0)));
     }
 
     #[test]

@@ -191,6 +191,10 @@ mod boot_priority {
         FloppyOnly,
         /// Boot from hard drive only
         HardDriveOnly,
+        /// Boot from the CD-ROM first, then floppy, then hard drive
+        CdFirst,
+        /// Boot from the CD-ROM only
+        CdOnly,
     }
 
     impl emu_core::options::OptionValue for BootPriority {
@@ -200,6 +204,8 @@ mod boot_priority {
                 Self::HardDriveFirst,
                 Self::FloppyOnly,
                 Self::HardDriveOnly,
+                Self::CdFirst,
+                Self::CdOnly,
             ]
         }
 
@@ -209,6 +215,8 @@ mod boot_priority {
                 Self::HardDriveFirst => "Hard disk, then floppy",
                 Self::FloppyOnly => "Floppy only",
                 Self::HardDriveOnly => "Hard disk only",
+                Self::CdFirst => "CD, then floppy, then hard disk",
+                Self::CdOnly => "CD only",
             }
             .into()
         }
@@ -693,13 +701,14 @@ pub fn update_post_screen_countdown(vram: &mut [u8], seconds_remaining: u32) {
     }
 }
 
-/// Update the disk drive status on the POST screen
+/// Update the disk drive status on the POST screen. `cdrom` is whether the PC
+/// can start from the disc in the CD-ROM drive.
 pub fn update_post_screen_mounts(
     vram: &mut [u8],
     floppy_a: bool,
     floppy_b: bool,
     hard_drives: [bool; 2],
-    cdrom: bool,
+    cdrom: Option<bool>,
     bootable: bool,
     boot_priority: BootPriority,
 ) {
@@ -745,11 +754,12 @@ pub fn update_post_screen_mounts(
     write_line(12, 34, &format!("Hard Disk D: {text}"), attr);
 
     // CD-ROM Drive
-    if cdrom {
-        write_line(13, 4, "CD-ROM: Present            ", present_attr);
-    } else {
-        write_line(13, 4, "CD-ROM: Not present        ", absent_attr);
-    }
+    let (text, attr) = match cdrom {
+        Some(true) => ("Present, bootable    ", present_attr),
+        Some(false) => ("Present, not bootable", present_attr),
+        None => ("Not present          ", absent_attr),
+    };
+    write_line(13, 4, &format!("CD-ROM: {text}"), attr);
 
     // Update boot priority
     let boot_text = match boot_priority {
@@ -757,6 +767,8 @@ pub fn update_post_screen_mounts(
         BootPriority::HardDriveFirst => "Hard Drive First",
         BootPriority::FloppyOnly => "Floppy Only    ",
         BootPriority::HardDriveOnly => "Hard Drive Only",
+        BootPriority::CdFirst => "CD First       ",
+        BootPriority::CdOnly => "CD Only        ",
     };
     write_line(14, 18, boot_text, 0x0E);
 

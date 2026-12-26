@@ -165,6 +165,8 @@ The emulator supports configurable boot priority:
 - **HardDriveFirst**: Try hard drive C, then floppy A
 - **FloppyOnly**: Only try floppy A
 - **HardDriveOnly**: Only try hard drive C
+- **CdFirst**: Try the CD-ROM, then floppy A, then hard drive C
+- **CdOnly**: Only try the CD-ROM
 
 Set boot priority in .hemu project files or via the API.
 
@@ -191,6 +193,8 @@ Note: BIOS mount is optional. If not specified, the built-in generated BIOS is u
 - `HardDriveFirst` - Boot from hard drive C first, then floppy A
 - `FloppyOnly` - Only boot from floppy A
 - `HardDriveOnly` - Only boot from hard drive C
+- `CdFirst` - Boot from the CD-ROM first, then floppy A, then hard drive C
+- `CdOnly` - Only boot from the CD-ROM
 
 **Loading a Project:**
 1. Press F3 in the emulator
