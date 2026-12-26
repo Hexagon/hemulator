@@ -37,19 +37,33 @@ const CELLS: usize = 160;
 /// The line with which vertical blank ends. MARIA reads the first DLL entry in
 /// it, and builds the first picture line in the next.
 const FIRST_LINE: u16 = 16;
+/// Clock of the line at which the vertical blank flag changes
+const VBLANK_CLOCK: u16 = 38;
 
-/// DMA starts so many clocks into the line and has to end with it.
-const DMA_START: u16 = 28;
-const DMA_LIMIT: u16 = LINE_CLOCKS - DMA_START;
+/// Clock of the line at which DMA stops the CPU, and the same in
+/// [`FIRST_LINE`]
+const DMA_START: u16 = 34;
+const FIRST_DMA_START: u16 = 48;
+/// MARIA cuts DMA off when the line buffers change places. Graphics have to be
+/// read by the first of these clocks, and the CPU gets the bus back at the
+/// second. Both are counted from the start of the line in which DMA began, and
+/// lie in the next one.
+const DRAW_LIMIT: u16 = 466;
+const DMA_LIMIT: u16 = 463;
 
 /// Clocks that DMA takes
 const STARTUP: u16 = 16;
 const HEADER: u16 = 8;
 const EXTENDED_HEADER: u16 = 10;
 const GRAPHICS_READ: u16 = 3;
-/// More at the end of a zone, and before a display list interrupt
+/// More at the end of a zone
 const ZONE_END: u16 = 6;
-const INTERRUPT: u16 = 17;
+/// From the end of DMA to a display list interrupt
+const INTERRUPT_DELAY: u16 = 8;
+
+/// Clocks that a color or CTRL has been in effect when its write ends
+const COLOR_AGE: u16 = 4;
+const CTRL_AGE: u16 = 2;
 
 const WSYNC: u8 = 0x04;
 const MSTAT: u8 = 0x08;
@@ -86,7 +100,7 @@ impl Standard {
 
     /// Line with which vertical blank starts
     fn vblank_line(self) -> u16 {
-        self.lines() - 4
+        self.lines() - 5
     }
 
     /// Lines in the picture. Without the overscan at both ends, which few
@@ -146,8 +160,10 @@ pub struct Maria {
     dma_end: u16,
     /// The CPU waits for the next line
     wsync: bool,
-    /// An interrupt was requested
+    /// An interrupt was requested, and comes at this clock
     nmi: bool,
+    #[serde(default)]
+    nmi_clock: u16,
 
     /// Line buffers: one is shown while the other one is filled
     #[serde(with = "blob")]
@@ -181,6 +197,7 @@ impl Maria {
             dma_end: 0,
             wsync: false,
             nmi: false,
+            nmi_clock: 0,
             shown: vec![0; CELLS],
             filled: vec![0; CELLS],
             pixels_done: 0,
@@ -225,12 +242,25 @@ impl Maria {
         [self.dpp, self.dll, self.display_list]
     }
 
+    /// The flag in MSTAT
     pub fn in_vblank(&self) -> bool {
-        !(FIRST_LINE..self.standard.vblank_line()).contains(&self.line)
+        let line = self.line as i32 - (self.clock < VBLANK_CLOCK) as i32;
+        !(FIRST_LINE as i32..self.standard.vblank_line() as i32).contains(&line)
     }
 
-    fn dma_enabled(&self) -> bool {
+    /// Whether DMA is on and the line has any. The last one builds what is
+    /// shown in the first line of vertical blank.
+    fn has_dma(&self) -> bool {
         self.control & 0x60 == 0x40
+            && (FIRST_LINE..=self.standard.vblank_line()).contains(&self.line)
+    }
+
+    fn dma_start(&self) -> u16 {
+        if self.line == FIRST_LINE {
+            FIRST_DMA_START
+        } else {
+            DMA_START
+        }
     }
 
     /// Whether the CPU may not use the bus. WSYNC stops only reads.
@@ -238,28 +268,30 @@ impl Maria {
         self.clock < self.dma_end || self.wsync && !write
     }
 
-    pub fn dma_due(&self) -> bool {
-        self.dma_due
+    /// Whether DMA starts now, when the CPU has finished a cycle. The CPU
+    /// stops after the cycle in whose second half MARIA pulls HALT, and that
+    /// half is longer in a slow cycle (1.19 MHz).
+    pub fn dma_due(&self, after_slow_cycle: bool) -> bool {
+        self.dma_due && !(after_slow_cycle && self.clock == self.dma_start())
     }
 
     /// Fetch the interrupt request.
     pub fn take_nmi(&mut self) -> bool {
-        // It comes when DMA has ended
-        self.nmi && self.clock >= self.dma_end && std::mem::take(&mut self.nmi)
+        self.nmi && self.clock >= self.nmi_clock && std::mem::take(&mut self.nmi)
     }
 
-    /// Read a register (address lines 0-4).
-    pub fn read(&self, reg: u8) -> u8 {
-        if reg & 0x1F == MSTAT && self.in_vblank() {
-            VBLANK
-        } else {
-            0
-        }
+    /// Read a register (address lines 0-4). MSTAT is the only one that can be
+    /// read, and has only bit 7.
+    pub fn read(&self, reg: u8) -> Option<u8> {
+        (reg & 0x1F == MSTAT).then(|| if self.in_vblank() { VBLANK } else { 0 })
     }
 
+    /// Write a register at the end of the CPU's cycle. New colors have been on
+    /// the screen since the middle of it, and CTRL since a little later.
     pub fn write(&mut self, reg: u8, val: u8) {
-        self.draw();
         let reg = reg & 0x1F;
+        let age = if reg == CTRL { CTRL_AGE } else { COLOR_AGE };
+        self.draw(self.clock.saturating_sub(age));
         if reg & 3 != 0 {
             self.colors[reg as usize] = val;
             return;
@@ -279,10 +311,10 @@ impl Maria {
     #[inline]
     pub fn step(&mut self) {
         self.clock += 2;
-        if self.clock == DMA_START {
-            self.dma_due = self.dma_enabled() && !self.in_vblank();
+        if self.clock == self.dma_start() {
+            self.dma_due = self.has_dma();
         } else if self.clock == LINE_CLOCKS {
-            self.draw();
+            self.draw(LINE_CLOCKS);
             self.next_line();
         }
     }
@@ -292,7 +324,8 @@ impl Maria {
         self.pixels_done = 0;
         self.wsync = false;
         self.dma_due = false;
-        self.dma_end = 0;
+        self.dma_end = self.dma_end.saturating_sub(LINE_CLOCKS);
+        self.nmi_clock = self.nmi_clock.saturating_sub(LINE_CLOCKS);
         std::mem::swap(&mut self.shown, &mut self.filled);
         self.filled.fill(0);
         self.line += 1;
@@ -302,39 +335,43 @@ impl Maria {
         }
     }
 
-    /// Do the DMA of the line. `read` returns a byte from the bus.
-    pub fn run_dma(&mut self, read: impl Fn(u16) -> u8) {
+    /// Do the DMA of the line. `read` returns a byte from the bus. The CPU goes
+    /// on in steps of its fast cycle. Slow cycles before and after DMA shift
+    /// those steps, and so can make the wait shorter.
+    pub fn run_dma(
+        &mut self,
+        after_slow_cycle: bool,
+        before_slow_cycle: bool,
+        read: impl Fn(u16) -> u8,
+    ) {
         self.dma_due = false;
-        let mut clocks = STARTUP;
+        let mut end;
         if self.line == FIRST_LINE {
             self.dll = self.dpp;
-            clocks += self.read_dll_entry(&read);
+            self.read_dll_entry(&read);
+            end = self.clock + STARTUP;
         } else {
-            clocks = self.build_line(&read);
+            end = self.build_line(&read).min(DMA_LIMIT);
             if self.offset == 0 {
                 self.dll = self.dll.wrapping_add(3);
-                clocks += ZONE_END + self.read_dll_entry(&read);
+                self.read_dll_entry(&read);
+                end += ZONE_END;
             } else {
                 self.offset -= 1;
             }
         }
-        // If the time was not enough, the CPU stands still for the whole line
-        self.dma_end = (self.clock + clocks).min(LINE_CLOCKS);
+        self.dma_end = end - after_slow_cycle as u16 - 2 * before_slow_cycle as u16;
+        self.nmi_clock = self.dma_end + INTERRUPT_DELAY;
     }
 
-    /// Start a zone. Returns the clocks for its interrupt.
-    fn read_dll_entry(&mut self, read: impl Fn(u16) -> u8) -> u16 {
+    /// Start a zone.
+    fn read_dll_entry(&mut self, read: impl Fn(u16) -> u8) {
         let byte = |n: u16| read(self.dll.wrapping_add(n));
         let header = byte(0);
         self.display_list = u16::from_be_bytes([byte(1), byte(2)]);
         self.offset = header & 0x0F;
         self.holey = header >> 5 & 3;
-        if header & 0x80 != 0 {
-            self.nmi = true;
-            INTERRUPT
-        } else {
-            0
-        }
+        self.nmi |= header & 0x80 != 0;
     }
 
     /// Whether graphics at the address are taken as blank: every other 4 KB or
@@ -345,13 +382,13 @@ impl Maria {
             || self.holey & 1 != 0 && addr & 0x8800 == 0x8800
     }
 
-    /// Draw the objects of the display list. Returns the clocks it takes.
+    /// Draw the objects of the display list. Returns the clock at which it is
+    /// done.
     fn build_line(&mut self, read: impl Fn(u16) -> u8) -> u16 {
-        let mut clocks = STARTUP;
+        let mut clock = self.clock + STARTUP;
         let mut list = self.display_list;
         let line_offset = (self.offset as u16) << 8;
-        let two_bytes = self.control & 0x10 != 0;
-        while clocks < DMA_LIMIT {
+        while clock < DRAW_LIMIT {
             let header = |n: u16| read(list.wrapping_add(n));
             let mode = header(1);
             if mode & 0x5F == 0 {
@@ -374,63 +411,62 @@ impl Maria {
                 (4, HEADER)
             };
             list = list.wrapping_add(length);
-            clocks += time;
+            clock += time;
 
-            for n in 0..width {
-                if clocks >= DMA_LIMIT {
-                    break;
+            let bytes = 1 + (indirect && self.control & 0x10 != 0) as u16;
+            'object: for n in 0..width {
+                let mut graphics = address.wrapping_add(n);
+                if indirect {
+                    graphics = u16::from_be_bytes([self.charbase, read(graphics)]);
+                    clock += GRAPHICS_READ;
                 }
-                let at = address.wrapping_add(n);
-                if !indirect {
-                    clocks += GRAPHICS_READ;
-                    x = self.draw_byte(at.wrapping_add(line_offset), x, palette, &read);
-                    continue;
-                }
-                let character = u16::from_be_bytes([self.charbase, read(at)]);
-                let graphics = character.wrapping_add(line_offset);
-                clocks += 2 * GRAPHICS_READ;
-                x = self.draw_byte(graphics, x, palette, &read);
-                if two_bytes {
-                    if !self.in_hole(graphics) {
-                        clocks += GRAPHICS_READ;
+                graphics = graphics.wrapping_add(line_offset);
+                for byte in 0..bytes {
+                    clock += GRAPHICS_READ;
+                    if clock > DRAW_LIMIT {
+                        break 'object;
                     }
-                    x = self.draw_byte(graphics.wrapping_add(1), x, palette, &read);
+                    let addr = graphics.wrapping_add(byte);
+                    if !self.in_hole(addr) {
+                        self.draw_byte(read(addr), &mut x, palette);
+                    } else if byte == bytes - 1 {
+                        // A hole ends the object. Only the last byte of a
+                        // character counts.
+                        break 'object;
+                    }
                 }
             }
         }
-        clocks
+        clock
     }
 
-    /// Put a byte of graphics into the line buffer. Returns the position after
-    /// it.
-    fn draw_byte(&mut self, addr: u16, x: u8, palette: u8, read: impl Fn(u16) -> u8) -> u8 {
+    /// Put a byte of graphics into the line buffer and move on to the position
+    /// after it.
+    fn draw_byte(&mut self, data: u8, x: &mut u8, palette: u8) {
         let cells = if self.write_mode { 2 } else { 4 };
-        if !self.in_hole(addr) {
-            let data = read(addr);
-            let kangaroo = self.control & 0x04 != 0;
-            for i in 0..cells {
-                let cell = if self.write_mode {
-                    // The byte has two bits of the palette for each cell
-                    let color = data >> (6 - 2 * i) & 3;
-                    (palette & 4) << 2 | (data >> (2 - 2 * i) & 3) << 2 | color
-                } else {
-                    palette << 2 | data >> (6 - 2 * i) & 3
-                };
-                // Color 0 is transparent, except in kangaroo mode
-                if cell & 3 != 0 || kangaroo {
-                    if let Some(target) = self.filled.get_mut(x.wrapping_add(i) as usize) {
-                        *target = cell;
-                    }
+        let kangaroo = self.control & 0x04 != 0;
+        for i in 0..cells {
+            let cell = if self.write_mode {
+                // The byte has two bits of the palette for each cell
+                let color = data >> (6 - 2 * i) & 3;
+                (palette & 4) << 2 | (data >> (2 - 2 * i) & 3) << 2 | color
+            } else {
+                palette << 2 | data >> (6 - 2 * i) & 3
+            };
+            // Color 0 is transparent, except in kangaroo mode
+            if cell & 3 != 0 || kangaroo {
+                if let Some(target) = self.filled.get_mut(x.wrapping_add(i) as usize) {
+                    *target = cell;
                 }
             }
         }
-        x.wrapping_add(cells)
+        *x = x.wrapping_add(cells);
     }
 
-    /// Make the pixels of the line up to the current clock.
-    fn draw(&mut self) {
-        let end = self.clock.saturating_sub(HBLANK_CLOCKS);
+    /// Make the pixels of the line up to a clock.
+    fn draw(&mut self, clock: u16) {
         let start = self.pixels_done;
+        let end = clock.saturating_sub(HBLANK_CLOCKS).max(start);
         self.pixels_done = end;
         let row = self.line.wrapping_sub(self.standard.top()) as usize;
         if row >= self.standard.height() {
@@ -533,9 +569,9 @@ mod tests {
             let mut clocks = 0;
             while (self.maria.line, self.maria.clock) != (line, clock) {
                 self.maria.step();
-                if self.maria.dma_due() {
+                if self.maria.dma_due(false) {
                     let ram = &self.ram;
-                    self.maria.run_dma(|addr| ram[addr as usize]);
+                    self.maria.run_dma(false, false, |addr| ram[addr as usize]);
                     clocks = self.maria.dma_end - DMA_START;
                 }
             }
@@ -634,6 +670,66 @@ mod tests {
         }
     }
 
+    /// Measured on the MiSTer core's MARIA, which is made from the schematics.
+    #[test]
+    fn a_hole_ends_the_object() {
+        // (indirect, two bytes per character, clocks with and without a hole)
+        for (indirect, two_bytes, hole, full) in [
+            (false, false, 3, 8 * 3),
+            (true, false, 6, 8 * 6),
+            (true, true, 9, 8 * 9),
+        ] {
+            for (holey, expected) in [(0x40, hole), (0x20, full)] {
+                let mut b = Bench::new(0x40 | (two_bytes as u8) << 4, holey);
+                b.maria.write(CHARBASE, 0x90);
+                b.list(&[0x00, 0x40 | (indirect as u8) << 5, 0x90, 24, 0, 0, 0]);
+                b.ram[0x9000..0x9100].fill(0x55);
+                let clocks = b.run_to(50, 200);
+                let expected = STARTUP + 10 + expected + ZONE_END;
+                assert_eq!(clocks, expected, "{indirect} {two_bytes} {holey:02X}");
+            }
+        }
+        // The second byte of a character is in a hole, or only the first
+        for (character, address, expected) in [(0xFF, 0x8F, 9), (0xFF, 0x97, 8 * 9)] {
+            let mut b = Bench::new(0x50, if address == 0x8F { 0x40 } else { 0x00 });
+            b.maria.write(CHARBASE, address);
+            b.list(&[0x00, 0x60, 0x40, 24, 0, 0, 0]);
+            b.ram[0x4000..0x4008].fill(character);
+            b.ram[0x8000..0xA000].fill(0x55);
+            assert_eq!(b.run_to(50, 200), STARTUP + 10 + expected + ZONE_END);
+            // The first byte is drawn all the same
+            assert_eq!(b.pixels(51, 1), [0x41]);
+        }
+    }
+
+    #[test]
+    fn slow_cycles_around_dma() {
+        let read = |_| 0;
+        let due = |line| {
+            let mut b = Bench::new(0x40, 0);
+            b.maria.line = line;
+            while !b.maria.dma_due {
+                b.maria.step();
+            }
+            b.maria
+        };
+        let mut m = due(50);
+        assert_eq!(m.clock(), DMA_START);
+        assert!(m.dma_due(false) && !m.dma_due(true));
+        m.step();
+        assert!(m.dma_due(true));
+        let mut ends =
+            [(false, false), (true, false), (false, true), (true, true)].map(|(a, b)| {
+                let mut m = due(50);
+                m.run_dma(a, b, read);
+                m.dma_end
+            });
+        ends.reverse();
+        assert_eq!(ends, [0, 1, 2, 3].map(|n| ends[0] + n));
+        // The first DLL entry is read later in its line
+        assert_eq!(due(FIRST_LINE).clock(), FIRST_DMA_START);
+    }
+
     #[test]
     fn a_full_line_stops_the_cpu_to_its_end() {
         let mut b = Bench::new(0x40, 0);
@@ -641,9 +737,12 @@ mod tests {
         for i in 0..8 {
             b.ram[LIST as usize + 5 * i..][..5].copy_from_slice(&[0, 0x40, 0x40, 0, 0]);
         }
-        assert_eq!(b.run_to(50, 200), DMA_LIMIT);
+        assert_eq!(b.run_to(50, 200), DMA_LIMIT + ZONE_END - DMA_START);
         assert!(b.maria.stops_cpu(true));
-        b.run_to(51, 0);
+        // The CPU goes on a little after the start of the next line
+        b.run_to(51, 14);
+        assert!(b.maria.stops_cpu(false));
+        b.run_to(51, 16);
         assert!(!b.maria.stops_cpu(false));
     }
 
@@ -653,7 +752,9 @@ mod tests {
         b.ram[0x1803] |= 0x80; // the second zone: lines 25-32
         b.run_to(24, DMA_START);
         assert!(!b.maria.take_nmi(), "DMA still runs");
-        b.run_to(24, DMA_START + STARTUP + ZONE_END + INTERRUPT + 1);
+        b.run_to(24, DMA_START + STARTUP + ZONE_END + INTERRUPT_DELAY - 2);
+        assert!(!b.maria.take_nmi(), "DMA has just ended");
+        b.maria.step();
         assert!(b.maria.take_nmi());
         assert!(!b.maria.take_nmi());
     }
@@ -666,11 +767,15 @@ mod tests {
         let mut blank = 0;
         for line in 0..263 {
             assert_eq!(m.line(), line);
-            blank += (m.read(MSTAT) != 0) as u32;
-            (0..227).for_each(|_| m.step());
+            // The flag changes a little into the line
+            let before = m.in_vblank();
+            (0..VBLANK_CLOCK / 2).for_each(|_| m.step());
+            blank += m.in_vblank() as u32;
+            assert_eq!(before != m.in_vblank(), line == 16 || line == 258);
+            (VBLANK_CLOCK / 2..227).for_each(|_| m.step());
             assert!(!m.stops_cpu(false));
         }
-        assert_eq!((blank, m.frames(), m.line()), (20, 1, 0));
+        assert_eq!((blank, m.frames(), m.line()), (21, 1, 0));
     }
 
     #[test]
@@ -685,8 +790,10 @@ mod tests {
             m.step();
         }
         let line = &m.frame()[(100 - 19) * LINE_WIDTH..][..LINE_WIDTH];
-        assert!(line[..100].iter().all(|&c| c == 0x11));
-        assert!(line[100..].iter().all(|&c| c == 0x22));
+        // The write ends at pixel 100
+        let change = 100 - COLOR_AGE as usize;
+        assert!(line[..change].iter().all(|&c| c == 0x11));
+        assert!(line[change..].iter().all(|&c| c == 0x22));
     }
 
     #[test]
