@@ -618,6 +618,18 @@ mod tests {
     }
 
     #[test]
+    fn sound_goes_on_after_loading_a_state() {
+        let listen = |sys: &mut SaturnSystem, _| sys.get_audio_samples(735);
+        let mut sys = with_test_disc();
+        run(&mut sys, 100);
+        // Some samples are left for the next frame
+        let count = sys.audio_buffered_frames();
+        sys.get_audio_samples(count - 100);
+        let mut other = with_test_disc();
+        emu_core::state_check::check_save_state(&mut sys, &mut other, 10, listen).unwrap();
+    }
+
+    #[test]
     fn backup_ram_is_the_save_file() {
         let mut sys = with_test_disc();
         // The frontend has no file for a new game

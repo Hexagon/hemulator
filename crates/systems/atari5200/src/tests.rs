@@ -1,6 +1,7 @@
 use super::*;
 use emu_core::breakpoint_check::check_breakpoint;
 use emu_core::debug::Debugger;
+use emu_core::state_check::check_save_state;
 
 /// 16 KB cartridge with `code` at $8000. The last bytes are what the BIOS
 /// looks at: $BFFD = $FF skips the title screen and $BFFE is the start.
@@ -226,4 +227,13 @@ fn stops_at_breakpoints() {
     let new = || boot(&[0xE6, 0x80, 0x4C, 0x00, 0x80]);
     let stop = Atari5200System::breakpoint_manager_mut;
     check_breakpoint(new, stop, 0x8002, 20).unwrap();
+}
+
+#[test]
+fn sound_goes_on_after_loading_a_state() {
+    let listen = |sys: &mut Atari5200System, _| sys.get_audio_samples(735);
+    let (mut sys, _) = boot_test_rom();
+    // Some samples are left for the next frame
+    sys.get_audio_samples(8000);
+    check_save_state(&mut sys, &mut boot_test_rom().0, 10, listen).unwrap();
 }

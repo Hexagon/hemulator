@@ -151,9 +151,6 @@ pub struct C64System {
     program: Option<Vec<u8>>,
     /// Disk that waits for a drive, which needs its ROM
     spare_disk: Option<Disk>,
-    /// Changed disk and tape, to be saved
-    modified_disk: Option<Vec<u8>>,
-    modified_tape: Option<Vec<u8>>,
     /// What games have saved on the cartridge
     save_file: SaveFile,
     /// A disk has been in the drive since the machine was switched on.
@@ -186,8 +183,6 @@ impl C64System {
             autostart: Autostart::default(),
             program: None,
             spare_disk: None,
-            modified_disk: None,
-            modified_tape: None,
             save_file: SaveFile::default(),
             disk_used: false,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
@@ -401,7 +396,6 @@ impl C64System {
     /// Insert a disk. A disk that takes the place of another one does not
     /// disturb the running program.
     fn insert_disk(&mut self, disk: Disk) {
-        self.modified_disk = None;
         match self.drive() {
             Some(drive) => drive.insert(disk),
             None => self.spare_disk = Some(disk),
@@ -426,22 +420,6 @@ impl C64System {
         self.drive().and_then(Drive1541::eject).or(spare)
     }
 
-    /// Note changes of the disk and the tape, once writing has ended.
-    fn collect_modified_media(&mut self) {
-        let hardware = self.cpu.memory.hardware_mut();
-        if let Some(drive) = &mut hardware.drive {
-            let idle = !drive.is_motor_on();
-            if let Some(disk) = drive.disk().filter(|d| idle && d.is_modified()) {
-                self.modified_disk = Some(disk.to_bytes());
-                disk.mark_saved();
-            }
-        }
-        if let Some(tape) = hardware.datasette.modified() {
-            self.modified_tape = Some(tape.to_vec());
-            hardware.datasette.mark_saved();
-        }
-    }
-
     /// Execute one instruction. At the start of a frame this also types what
     /// an automatic start needs. Returns whether a frame has ended.
     pub fn step_program(&mut self) -> bool {
@@ -456,7 +434,6 @@ impl C64System {
             if !self.autostart.is_done() {
                 self.autostart.update(self.cpu.memory.hardware_mut());
             }
-            self.collect_modified_media();
         }
         ended
     }
@@ -700,7 +677,6 @@ impl System for C64System {
                 let datasette = &mut self.hardware_mut().datasette;
                 let swapped = datasette.has_tape();
                 datasette.insert(data).map_err(C64Error::InvalidTape)?;
-                self.modified_tape = None;
                 if swapped || data.is_empty() {
                     return Ok(());
                 }
@@ -748,12 +724,10 @@ impl System for C64System {
             }
             "Disk" => {
                 self.remove_disk();
-                self.modified_disk = None;
                 return Ok(());
             }
             "Tape" => {
                 self.hardware_mut().datasette.eject();
-                self.modified_tape = None;
                 return Ok(());
             }
             "Drive" => {
@@ -805,8 +779,17 @@ impl System for C64System {
                 .cartridge_saves()
                 .filter(|saves| self.save_file.is_outdated(saves))
                 .map(Cow::Owned),
-            "Disk" => self.modified_disk.as_deref().map(Cow::Borrowed),
-            "Tape" => self.modified_tape.as_deref().map(Cow::Borrowed),
+            // Also while the motor runs: some programs never stop it.
+            "Disk" => {
+                let hardware = self.cpu.memory.hardware();
+                let disk = hardware.drive.as_ref()?.modified_disk();
+                disk.map(Cow::Owned)
+            }
+            "Tape" => {
+                let hardware = self.cpu.memory.hardware();
+                let tape = hardware.datasette.modified();
+                tape.map(|tape| Cow::Owned(tape.to_vec()))
+            }
             _ => None,
         }
     }
@@ -818,8 +801,12 @@ impl System for C64System {
                     self.save_file.mark_saved(&saves);
                 }
             }
-            "Disk" => self.modified_disk = None,
-            "Tape" => self.modified_tape = None,
+            "Disk" => {
+                if let Some(disk) = self.drive().and_then(Drive1541::disk) {
+                    disk.mark_saved();
+                }
+            }
+            "Tape" => self.hardware_mut().datasette.mark_saved(),
             _ => {}
         }
     }

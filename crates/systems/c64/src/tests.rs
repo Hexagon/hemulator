@@ -1,6 +1,7 @@
 use super::*;
 use crate::vic::{FRAME_WIDTH, PALETTE};
 use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::state_check::check_save_state;
 
 const TEST_CRT: &[u8] = include_bytes!("../../../../test_roms/c64/test.crt");
 /// The test ROM's result byte when everything works
@@ -192,6 +193,35 @@ fn p00_files_are_programs() {
     assert!(extract_program(&file[..26]).is_err());
 }
 
+/// Programs with their own loader often leave the motor on.
+#[test]
+fn disk_is_saved_while_the_motor_runs() {
+    #[rustfmt::skip]
+    let code = [
+        0xA9, 0x04, 0x8D, 0x02, 0x1C, // motor line is an output
+        0x8D, 0x00, 0x1C,             // motor on
+        0xA9, 0xFF, 0x8D, 0x03, 0x1C, // data to the head
+        0xA9, 0xCE, 0x8D, 0x0C, 0x1C, // write
+        0x4C, 0x12, 0xC0,             // JMP here
+    ];
+    let mut rom = vec![0xEA; 0x4000];
+    rom[..code.len()].copy_from_slice(&code);
+    rom[0x3FFC..0x3FFE].copy_from_slice(&[0x00, 0xC0]);
+    let mut system = C64System::new();
+    system.mount("Drive", &rom).unwrap();
+    let disk = Disk::formatted("TEST", *b"01").to_bytes();
+    system.mount("Disk", &disk).unwrap();
+    assert!(system.modified_media("Disk").is_none());
+    for _ in 0..50 {
+        system.step_frame().unwrap();
+    }
+    assert!(system.drive().unwrap().is_motor_on());
+    let saved = system.modified_media("Disk").map(|file| file.len());
+    assert_eq!(saved, Some(disk.len()));
+    system.mark_media_saved("Disk");
+    assert!(system.modified_media("Disk").is_none());
+}
+
 #[test]
 fn games_save_on_the_cartridge() {
     let new = || {
@@ -239,4 +269,20 @@ fn stops_at_breakpoints() {
     };
     let stop = C64System::breakpoint_manager_mut;
     check_breakpoint(new, stop, 0xE001, 5).unwrap();
+}
+
+#[test]
+fn sound_goes_on_after_loading_a_state() {
+    let listen = |system: &mut C64System, _| system.get_audio_samples(882);
+    let mut system = with_test_cartridge(Model::default());
+    // Some samples are left for the next frame
+    system.get_audio_samples(8000);
+    let mut other = with_test_cartridge(Model::default());
+    check_save_state(&mut system, &mut other, 10, listen).unwrap();
+
+    // A state from before they were saved
+    let mut state = system.save_state();
+    let sid = state["hardware"]["sid"].as_object_mut().unwrap();
+    assert!(sid.remove("history").is_some() && sid.remove("samples").is_some());
+    other.load_state(&state).unwrap();
 }

@@ -1,6 +1,7 @@
 use crate::{buttons, MegaDriveSystem, Region, SAVE_RAM};
 use emu_core::breakpoint_check::check_breakpoint;
 use emu_core::debug::Debugger;
+use emu_core::state_check::check_save_state;
 use emu_core::types::Frame;
 use emu_core::System;
 
@@ -150,4 +151,19 @@ fn without_a_cartridge() {
     assert!(!system.is_mounted("cartridge"));
     assert!(system.modified_media(SAVE_RAM).is_none());
     assert!(system.mount("cartridge", &[0; 4]).is_err());
+}
+
+#[test]
+fn sound_goes_on_after_loading_a_state() {
+    let listen = |system: &mut MegaDriveSystem, _| system.get_audio_samples(735);
+    let mut system = with_test_rom();
+    listen(&mut system, 0);
+    let mut other = with_test_rom();
+    check_save_state(&mut system, &mut other, 10, listen).unwrap();
+
+    // A state from before the filters were saved
+    let mut state = system.save_state();
+    let audio = state["hardware"]["audio"].as_object_mut().unwrap();
+    assert!(audio.remove("low").is_some() && audio.remove("constant").is_some());
+    other.load_state(&state).unwrap();
 }

@@ -1006,9 +1006,18 @@ impl System for PcSystem {
                 }
             }
 
-            // Advance PIT/RTC/keyboard controller, then accept a pending
-            // interrupt from the PICs (delivered through the IVT/IDT)
-            self.cpu.bus_mut().tick(cycles, cpu_hz);
+            // The devices are told of the time once per batch, and at once
+            // when a port or a BIOS service was used. In between, single
+            // instructions that `run` leaves to `step` cost no more than
+            // that: a program that changes mode for every DOS call has
+            // tens of thousands of them per picture. Then accept a pending
+            // interrupt from the PICs (delivered through the IVT/IDT).
+            let used_bios = self.cpu.take_used_bios();
+            let bus = self.cpu.bus_mut();
+            bus.add_cycles(cycles);
+            if used_bios || bus.tick_due(batch) {
+                bus.tick(0, cpu_hz);
+            }
             if self.cpu.reset_pending() {
                 self.cpu.cpu_reset();
             }

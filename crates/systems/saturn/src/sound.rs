@@ -89,7 +89,8 @@ pub struct Sound {
     running: bool,
     /// Time to the next sample, in clock cycles of the console * 44100
     time: i64,
-    #[serde(skip)]
+    /// Not in states of version 0.0.44 and older
+    #[serde(default)]
     buffer: VecDeque<[i16; 2]>,
 }
 

@@ -464,6 +464,8 @@ exactly as if nothing had happened:
   adapters for large arrays and memories. ROMs, callbacks and user settings are
   `#[serde(skip)]` and moved over from the running machine when loading.
 - `load_state` decodes and checks everything before it changes the machine.
+- The filters behind a sound chip belong to the state, and so do the samples that
+  the frontend has not taken yet. Without them loading a state gives a click.
 - States have a version number; raise it when the format changes.
 - Test with `emu_core::state_check::check_save_state`, which compares picture,
   sound and state of a machine with those of another one that loaded its state.
