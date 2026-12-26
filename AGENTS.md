@@ -2,6 +2,8 @@
 
 **Purpose**: Guidance for automated agents and maintainers about CI, formatting, and implementation guidelines.
 
+**Every pull request**: choose which CI runs with a word last in the title, such as `[ci nes]`, `[ci linux]` or `[ci none]`. See [Choosing the CI for a pull request](#choosing-the-ci-for-a-pull-request).
+
 **Related Documentation**:
 - **[README.md](README.md)**: Brief project overview, quick start, and build instructions
 - **[Documentation Site](https://hemulator.56k.guru)**: Complete user and developer documentation
@@ -40,7 +42,7 @@
 
 ### Choosing the CI for a pull request
 
-The full CI takes about 15 minutes, most of it on Windows. Put one of these words last in the title of a pull request when the change cannot affect the rest:
+The full CI takes about 15 minutes, most of it on Windows. **Always choose the CI when you open a pull request**, and put the word last in the title. Use the narrowest one that covers every file in the change. No word is also a choice, for when nothing below fits:
 
 | Word in the title | Leaves out | Use it when |
 | --- | --- | --- |
@@ -206,6 +208,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
   3. **Build**: `cargo build --profile release-quick` - Must compile successfully
   4. **Tests**: `cargo test --workspace` - All tests must pass
   - Run these checks in order and fix any issues before committing
+  - When you then open a pull request, always [choose its CI with a word in the title](#choosing-the-ci-for-a-pull-request), such as `[ci nes]`
   - If any check fails, fix the issues and re-run all checks
   - These same checks run in CI, so ensuring they pass locally prevents CI failures
   - **Build Performance**: Always use `--profile release-quick` for development builds (18x faster incremental builds than `--release`, optimized for fast iteration)
