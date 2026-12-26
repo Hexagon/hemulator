@@ -21,6 +21,7 @@ About 90 % of the Master System games run. The Game Gear uses the same core, wit
 - **CPU**: the complete Z80
 - **Graphics**: backgrounds, and sprites with collisions and the limit of 8 on a line. 256×192 pixels, and 160×144 with 12-bit colors on the Game Gear
 - **Sound**: SN76489 with three tones and noise, in stereo on the Game Gear
+- **FM sound**: the YM2413 of the Japanese Master System. Games that know it play their music with it. Turn it off in **View → Machine** to hear them as on consoles sold elsewhere
 - **Cartridges**: bank switching, and save RAM kept in `saves/<rom_hash>/saveram.srm`
 - **NTSC and PAL**: files with a European region tag in their name, such as `(Europe)`, run at 50 Hz
 - Two controllers on the Master System
@@ -29,7 +30,6 @@ About 90 % of the Master System games run. The Game Gear uses the same core, wit
 ## Known Limitations
 
 - No Light Phaser or paddle controllers
-- No FM sound unit
 - No link cable for the Game Gear
 
 ## Controls

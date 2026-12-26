@@ -51,6 +51,7 @@ This document describes the SMS (Sega Master System) implementation in Hemulator
 - System trait implementation
 - Frontend integration (ROM detection, controller input, audio)
 - Test ROM and smoke tests
+- **FM sound unit** (Master System): the YM2413 of the Japanese console at ports $F0-$F2, which games find by reading $F2. A machine option, on from the start
 - **Game Gear support**:
   - 160×144 LCD viewport (centered in 256×192 internal buffer)
   - 64-byte CRAM with 12-bit color depth (4 bits per R/G/B)
@@ -65,9 +66,6 @@ This document describes the SMS (Sega Master System) implementation in Hemulator
   - Per-sprite TMS palette color
   - Sprite collision detection
   - Early clock support (shift left 32 pixels)
-
-**❌ Not Yet Implemented:**
-- FM sound unit support (Master System only, optional accessory)
 
 ## Architecture
 
@@ -296,5 +294,4 @@ SMS ROMs are typically headerless binary files:
 
 ## Known Limitations
 
-- No FM sound unit support (Master System only, optional accessory)
 - No Light Phaser, paddle or Game Gear link cable

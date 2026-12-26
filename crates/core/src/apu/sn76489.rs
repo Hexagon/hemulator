@@ -386,7 +386,13 @@ impl Sn76489Adapter {
     }
 
     /// Advance the chip by a number of CPU cycles.
-    pub fn run(&mut self, mut cycles: u32) {
+    pub fn run(&mut self, cycles: u32) {
+        self.run_mixed(cycles, 1.0, |_| 0.0);
+    }
+
+    /// The same at a volume, together with another chip. `other` runs that chip
+    /// for a number of cycles and returns the sum of its level over them.
+    pub fn run_mixed(&mut self, mut cycles: u32, volume: f32, mut other: impl FnMut(u32) -> f32) {
         while cycles > 0 {
             if self.output.clocks_left() == 0 {
                 let cycles_per_sample = self.cycles_per_sample();
@@ -398,16 +404,24 @@ impl Sn76489Adapter {
             let clocks = cycles
                 .min(self.psg.clocks_to_step())
                 .min(self.output.clocks_left());
+            let other = other(clocks);
+            let sum = |level: f32| level * volume * clocks as f32 + other;
             if let Some(right) = &mut self.right {
                 let levels = self.psg.stereo_level();
-                self.output.add(levels[0], clocks);
-                right.add(levels[1], clocks);
+                self.output.add_sum(sum(levels[0]), clocks);
+                right.add_sum(sum(levels[1]), clocks);
             } else {
-                self.output.add(self.psg.level(), clocks);
+                self.output.add_sum(sum(self.psg.level()), clocks);
             }
             self.psg.advance(clocks);
             cycles -= clocks;
         }
+    }
+
+    /// CPU cycles to run before the next sample is there, if there are fewer than
+    /// `count`
+    pub fn cycles_short_of(&self, count: usize) -> Option<u32> {
+        (self.output.len() < count).then(|| self.output.clocks_left() + 1)
     }
 
     /// Take `count` samples of the audio produced by [`Self::run`], for a stereo
@@ -417,8 +431,7 @@ impl Sn76489Adapter {
     /// A small surplus is evened out by resampling. If too little time has been
     /// emulated the chip is run for the rest.
     pub fn generate_samples(&mut self, count: usize) -> Vec<i16> {
-        while self.output.len() < count {
-            let cycles = self.output.clocks_left() + 1;
+        while let Some(cycles) = self.cycles_short_of(count) {
             self.run(cycles);
         }
         let left = self.output.take(count);

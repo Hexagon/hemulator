@@ -18,14 +18,33 @@
 //! - Latch/Data byte format: 1cctdddd (c=channel, t=type, d=data)
 //! - Data byte format: 0ddddddd (d=data)
 //!
+//! ## FM Sound
+//!
+//! The Japanese Master System has a YM2413 as well, which was an accessory for
+//! the Mark III. Ports 0xF0 and 0xF1 are its address and data. The low two bits of
+//! port 0xF2 choose what is heard, and can be read back, which is how games find
+//! the chip:
+//!
+//! | Bits | PSG | FM |
+//! |------|-----|----|
+//! | 0    | yes | no |
+//! | 1    | no  | yes |
+//! | 2    | no  | no |
+//! | 3    | yes | yes |
+//!
+//! Reference: <https://www.smspower.org/Development/FMUnit>
+//!
 //! ## Audio Output
 //!
 //! The PSG generates 44.1 kHz audio by clocking the SN76489 at SMS CPU speed
 //! (3.579545 MHz NTSC or 3.546894 MHz PAL) and downsampling via cycle
 //! accumulation.
 
-use emu_core::apu::{sn76489::Sn76489Adapter, TimingMode};
+use emu_core::apu::sn76489::Sn76489Adapter;
+use emu_core::apu::ym2413::{Variant, Ym2413};
+use emu_core::apu::TimingMode;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use serde::{Deserialize, Serialize};
 
 /// SMS NTSC CPU clock rate (Hz).
 const CPU_HZ_NTSC: f64 = 3_579_545.0;
@@ -41,8 +60,61 @@ pub fn cpu_hz(timing: TimingMode) -> f64 {
     }
 }
 
-/// SMS PSG with proper CPU-cycle-based audio generation.
-pub struct SmsPsg(Sn76489Adapter);
+/// Level of an FM channel next to one of the PSG: about as loud in games that have
+/// their music for both
+const FM_LEVEL: f32 = 0.58;
+
+/// The FM sound unit
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FmUnit {
+    chip: Ym2413,
+    /// Port 0xF2, the low two bits
+    control: u8,
+    /// Output of the chip since its last sample
+    level: f32,
+}
+
+impl FmUnit {
+    fn new() -> Self {
+        Self {
+            chip: Ym2413::new(Variant::Ym2413),
+            control: 0,
+            level: 0.0,
+        }
+    }
+
+    fn hears_psg(&self) -> bool {
+        matches!(self.control, 0 | 3)
+    }
+
+    fn hears_fm(&self) -> bool {
+        self.control & 1 != 0
+    }
+
+    /// Run the chip. Returns the sum of its level over the cycles.
+    fn run(&mut self, mut cycles: u32) -> f32 {
+        let mut sum = 0.0;
+        while cycles > 0 {
+            let part = cycles.min(self.chip.clocks_to_sample());
+            sum += self.level * part as f32;
+            self.chip.run(part, |sample| {
+                self.level = (sample.melody + sample.rhythm) as f32 / 256.0;
+            });
+            cycles -= part;
+        }
+        if self.hears_fm() {
+            sum * FM_LEVEL
+        } else {
+            0.0
+        }
+    }
+}
+
+/// SMS PSG with proper CPU-cycle-based audio generation, and the FM sound unit.
+pub struct SmsPsg {
+    psg: Sn76489Adapter,
+    fm: Option<FmUnit>,
+}
 
 impl SmsPsg {
     /// Create a new SMS PSG with NTSC timing.
@@ -52,23 +124,52 @@ impl SmsPsg {
 
     /// Create a new SMS PSG with the specified timing mode.
     pub fn new_with_timing(timing: TimingMode) -> Self {
-        Self(Sn76489Adapter::new(timing, CPU_HZ_NTSC, CPU_HZ_PAL))
+        Self {
+            psg: Sn76489Adapter::new(timing, CPU_HZ_NTSC, CPU_HZ_PAL),
+            fm: None,
+        }
     }
 
     /// The PSG of the Game Gear, with two sides in the headphones.
     pub fn new_game_gear() -> Self {
-        Self(Self::new().0.into_stereo())
+        Self {
+            psg: Self::new().psg.into_stereo(),
+            fm: None,
+        }
+    }
+
+    pub fn has_fm(&self) -> bool {
+        self.fm.is_some()
+    }
+
+    /// Plug in the FM sound unit or take it away
+    pub fn set_fm(&mut self, is_there: bool) {
+        self.fm = is_there.then(FmUnit::new);
+    }
+
+    /// Write to the FM sound unit: its ports 0xF0 to 0xF2
+    pub fn write_fm(&mut self, port: u8, data: u8) {
+        match (&mut self.fm, port) {
+            (Some(fm), 0xF0 | 0xF1) => fm.chip.write(port & 1, data),
+            (Some(fm), 0xF2) => fm.control = data & 3,
+            _ => {}
+        }
+    }
+
+    /// What port 0xF2 reads, if there is an FM sound unit
+    pub fn fm_control(&self) -> Option<u8> {
+        self.fm.as_ref().map(|fm| fm.control)
     }
 
     /// Stereo register of the Game Gear: the channels on the left side (bits 4-7)
     /// and the right (bits 0-3).
     pub fn set_stereo(&mut self, channels: u8) {
-        self.0.set_stereo(channels);
+        self.psg.set_stereo(channels);
     }
 
     /// Set timing mode (NTSC/PAL).
     pub fn set_timing(&mut self, timing: TimingMode) {
-        self.0.set_timing(timing);
+        self.psg.set_timing(timing);
     }
 
     /// Write a byte to the PSG.
@@ -76,12 +177,18 @@ impl SmsPsg {
         log(LogCategory::APU, LogLevel::Debug, || {
             format!("SMS PSG: Write 0x{:02X}", data)
         });
-        self.0.write(data);
+        self.psg.write(data);
     }
 
     /// Advance the chip by a number of CPU cycles.
     pub fn run(&mut self, cycles: u32) {
-        self.0.run(cycles);
+        match &mut self.fm {
+            Some(fm) => {
+                let volume = if fm.hears_psg() { 1.0 } else { 0.0 };
+                self.psg.run_mixed(cycles, volume, |cycles| fm.run(cycles));
+            }
+            None => self.psg.run(cycles),
+        }
     }
 
     /// Reset the PSG to its initial state.
@@ -89,23 +196,36 @@ impl SmsPsg {
         log(LogCategory::APU, LogLevel::Info, || {
             "SMS PSG: Reset".to_string()
         });
-        self.0.reset();
+        self.psg.reset();
+        self.set_fm(self.has_fm());
     }
 
     /// Generate `sample_count` audio samples at 44.1 kHz, on the Game Gear for
     /// each side: left and right in turns.
     pub fn generate_samples(&mut self, sample_count: usize) -> Vec<i16> {
-        self.0.generate_samples(sample_count)
+        while let Some(cycles) = self.psg.cycles_short_of(sample_count) {
+            self.run(cycles);
+        }
+        self.psg.generate_samples(sample_count)
     }
 
     /// Serialise PSG state for save states.
     pub fn get_state(&self) -> serde_json::Value {
-        self.0.get_state()
+        let mut state = self.psg.get_state();
+        state["fm"] = serde_json::json!(self.fm);
+        state
     }
 
     /// Restore PSG state from a save state.
     pub fn set_state(&mut self, state: &serde_json::Value) -> Result<(), serde_json::Error> {
-        self.0.set_state(state)
+        // States from before the FM sound unit was emulated have none
+        let fm = match state.get("fm") {
+            Some(fm) => Deserialize::deserialize(fm)?,
+            None => None,
+        };
+        self.psg.set_state(state)?;
+        self.fm = fm;
+        Ok(())
     }
 }
 
