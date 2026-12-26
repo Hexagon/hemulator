@@ -154,6 +154,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **CD-ROM²**: the units with their system cards, the ADPCM sound, the RAM (64 KB, 256 KB, Arcade Card) and discs. Most of the later games are on CD. `emu_core::optical` reads the images. — `crates/systems/pcengine/src/bus.rs`
 
 ### Medium
+- [ ] **Volume**: `system_gain` is 1.0 until the loudness of a few games has been measured, as for the other systems. — `crates/frontend/gui/src/audio_out.rs`
 - [ ] **Time of the raster interrupt**: it comes 14 dots before the end of the picture, and the one of the sprite table after 1024 dots. Other emulators are about 10 dots later; measure on a console. — `crates/systems/pcengine/src/vdc.rs`
 
 ### Low

@@ -192,14 +192,6 @@ impl PcEngineSystem {
         &self.breakpoint_manager
     }
 
-    /// The address of the next instruction, if it has a breakpoint
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.cpu.regs.pc as u32;
-        self.breakpoint_manager
-            .should_break_execute(pc)
-            .then_some(pc)
-    }
-
     fn step(&mut self) {
         if self.instruction_tracer.is_enabled() {
             self.trace_instruction();

@@ -87,6 +87,8 @@ pub fn system_gain(system: SystemType) -> f32 {
         | SystemType::Saturn
         | SystemType::NDS => 1.0,
         SystemType::Atari7800 | SystemType::C64 => 1.0,
+        // TODO: Not measured with games yet. Six channels at full volume just fit.
+        SystemType::PcEngine => 1.0,
     }
 }
 

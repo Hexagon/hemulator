@@ -1,6 +1,7 @@
 //! Tests of the whole console
 
 use super::*;
+use emu_core::breakpoint_check::check_breakpoint;
 use emu_core::cpu_huc6280::BusHuc6280;
 use emu_core::debug::Debugger;
 use emu_core::sound_check::assert_tone;
@@ -183,6 +184,13 @@ fn save_states() {
 #[test]
 fn reset_turns_the_console_off_and_on() {
     check_reset(test_rom, 6, 4, play).unwrap();
+}
+
+#[test]
+fn stops_at_breakpoints() {
+    // STZ vblank, once for each picture
+    let stop = PcEngineSystem::breakpoint_manager_mut;
+    check_breakpoint(test_rom, stop, 0xE117, 8).unwrap();
 }
 
 #[test]
