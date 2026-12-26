@@ -775,13 +775,62 @@ pub struct Sid {
     mixer: Mixer,
     #[serde(skip)]
     tables: Tables,
-    #[serde(skip)]
-    history: Vec<f32>,
-    #[serde(skip)]
-    position: usize,
+    // Not in states of version 0.0.44 and older
+    #[serde(default)]
+    history: History,
     sample_phase: u32,
-    #[serde(skip)]
+    #[serde(default)]
     samples: Vec<i16>,
+}
+
+/// The last [`KERNEL`] levels, for the conversion to the output rate. States have
+/// them from the oldest to the newest.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "Vec<f32>", into = "Vec<f32>")]
+struct History {
+    /// Every level is there twice, so that they are always in one piece
+    levels: Vec<f32>,
+    /// Place of the oldest level
+    position: usize,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            levels: vec![0.0; 2 * KERNEL],
+            position: 0,
+        }
+    }
+}
+
+impl History {
+    #[inline]
+    fn push(&mut self, level: f32) {
+        self.levels[self.position] = level;
+        self.levels[self.position + KERNEL] = level;
+        self.position = (self.position + 1) % KERNEL;
+    }
+
+    #[inline]
+    fn window(&self) -> &[f32] {
+        &self.levels[self.position..self.position + KERNEL]
+    }
+}
+
+impl From<Vec<f32>> for History {
+    fn from(levels: Vec<f32>) -> Self {
+        let mut history = Self::default();
+        for level in levels {
+            history.push(level);
+        }
+        history
+    }
+}
+
+impl From<History> for Vec<f32> {
+    fn from(history: History) -> Self {
+        history.window().to_vec()
+    }
 }
 
 impl Sid {
@@ -806,8 +855,7 @@ impl Sid {
             ext_high: 0.0,
             mixer: Mixer::default(),
             tables: Tables::default(),
-            history: Vec::new(),
-            position: 0,
+            history: History::default(),
             sample_phase: 0,
             samples: Vec::new(),
         };
@@ -818,8 +866,6 @@ impl Sid {
     /// Rebuild what save states leave out.
     pub fn restore(&mut self) {
         self.tables = Tables::new(self.model, self.clock as f64);
-        self.history = vec![0.0; 2 * KERNEL];
-        self.position = 0;
         self.update_mixer();
     }
 
@@ -992,15 +1038,14 @@ impl Sid {
         self.ext_high += (self.ext_low - self.ext_high) * 0.000_01;
         let value = self.ext_low - self.ext_high;
 
-        self.history[self.position] = value;
-        self.history[self.position + KERNEL] = value;
-        self.position = (self.position + 1) % KERNEL;
+        self.history.push(value);
 
         self.sample_phase += SAMPLE_RATE;
         if self.sample_phase >= self.clock {
             self.sample_phase -= self.clock;
-            let window = &self.history[self.position..self.position + KERNEL];
-            let sum: f32 = window
+            let sum: f32 = self
+                .history
+                .window()
                 .iter()
                 .zip(&self.tables.kernel)
                 .map(|(a, b)| a * b)

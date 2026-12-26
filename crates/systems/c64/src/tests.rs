@@ -1,6 +1,7 @@
 use super::*;
 use crate::vic::{FRAME_WIDTH, PALETTE};
 use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::state_check::check_save_state;
 
 const TEST_CRT: &[u8] = include_bytes!("../../../../test_roms/c64/test.crt");
 /// The test ROM's result byte when everything works
@@ -239,4 +240,20 @@ fn stops_at_breakpoints() {
     };
     let stop = C64System::breakpoint_manager_mut;
     check_breakpoint(new, stop, 0xE001, 5).unwrap();
+}
+
+#[test]
+fn sound_goes_on_after_loading_a_state() {
+    let listen = |system: &mut C64System, _| system.get_audio_samples(882);
+    let mut system = with_test_cartridge(Model::default());
+    // Some samples are left for the next frame
+    system.get_audio_samples(8000);
+    let mut other = with_test_cartridge(Model::default());
+    check_save_state(&mut system, &mut other, 10, listen).unwrap();
+
+    // A state from before they were saved
+    let mut state = system.save_state();
+    let sid = state["hardware"]["sid"].as_object_mut().unwrap();
+    assert!(sid.remove("history").is_some() && sid.remove("samples").is_some());
+    other.load_state(&state).unwrap();
 }

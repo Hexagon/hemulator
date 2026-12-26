@@ -340,7 +340,8 @@ pub struct Spu {
     reverb_out: [[i16; 64]; 2],
     reverb_pos: usize,
     reverb_odd: bool,
-    #[serde(skip)]
+    /// Not in states of version 0.0.44 and older
+    #[serde(default)]
     audio_buffer: Vec<i16>,
 }
 

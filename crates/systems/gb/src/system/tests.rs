@@ -282,8 +282,8 @@ fn smoke_controls() {
     assert_eq!(read(&system), (0b1001, 0b1010));
 }
 
-#[test]
-fn smoke_sound() {
+/// A steady tone on both sides
+fn tone() -> Vec<u8> {
     let mut program = Program::new(false, 0, 0);
     // 131072 / (2048 - 1792) = 512 Hz on both sides
     for (register, val) in [
@@ -297,7 +297,12 @@ fn smoke_sound() {
     ] {
         program.set(register, val);
     }
-    let (mut system, _) = run(&program.finish(), 10);
+    program.finish()
+}
+
+#[test]
+fn smoke_sound() {
+    let (mut system, _) = run(&tone(), 10);
     system.get_audio_samples(7383);
     run_more(&mut system, 10);
     let samples = system.get_audio_samples(7383);
@@ -313,6 +318,21 @@ fn smoke_sound() {
     run_more(&mut system, 5);
     let samples = system.get_audio_samples(3000);
     assert!(samples.iter().all(|val| val.abs() < 300));
+}
+
+#[test]
+fn sound_goes_on_after_loading_a_state() {
+    let listen = |system: &mut GbSystem, _| system.get_audio_samples(738);
+    let (mut system, _) = run(&tone(), 10);
+    listen(&mut system, 0);
+    let (mut other, _) = run(&tone(), 1);
+    check_save_state(&mut system, &mut other, 10, listen).unwrap();
+
+    // A state from before the capacitors were saved
+    let mut state = system.save_state();
+    let apu = state["bus"]["apu"].as_object_mut().unwrap();
+    assert!(apu.remove("charge").is_some());
+    other.load_state(&state).unwrap();
 }
 
 #[test]

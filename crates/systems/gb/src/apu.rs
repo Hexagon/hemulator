@@ -464,8 +464,9 @@ pub struct Apu {
 
     #[serde(skip, default = "all_channels")]
     mask: [bool; 4],
-    /// Charge of the capacitors at the output
-    #[serde(skip)]
+    /// Charge of the capacitors at the output. Not in states of version 0.0.44
+    /// and older.
+    #[serde(default)]
     charge: [f32; 2],
     #[serde(skip)]
     samples: Vec<[f32; 2]>,
