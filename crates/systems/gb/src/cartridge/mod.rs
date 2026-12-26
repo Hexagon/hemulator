@@ -747,7 +747,12 @@ impl Cartridge {
         if state.ram.len() != self.ram.len() || kind(&state.mapper) != kind(&self.mapper) {
             return false;
         }
-        self.is_changed |= self.ram[..self.ram_size] != state.ram[..self.ram_size];
+        // After the RAM is the EEPROM, or a clock, which always differs.
+        let compared = match self.mapper {
+            Mapper::Mbc7 { .. } => self.ram.len(),
+            _ => self.ram_size,
+        };
+        self.is_changed |= self.ram[..compared] != state.ram[..compared];
         self.mapper = state.mapper;
         self.is_ram_enabled = state.is_ram_enabled;
         self.ram = state.ram;

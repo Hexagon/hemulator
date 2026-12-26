@@ -5,14 +5,14 @@ RAM with the sound, input and I/O chips of the Atari 2600.
 
 ## Current Status
 
-🚧 In development. The hardware is emulated at the register level. Played so far:
-Scrapyard Dog (Europe); Donkey Kong (Europe), Fatal Run (Europe) and Winter Games
-(USA) have been run headless and look right. Verified with:
+🚧 In development. The hardware is emulated at the register level. Verified with:
 
 - **`cargo test -p emu_atari7800`**: tests of MARIA's graphics modes, zones, DMA
   time and interrupts, of the cartridge boards, the memory map and the inputs.
 - **`test_roms/atari7800/test.a78`**: smoke test for display list interrupts,
   WSYNC, direct and indirect graphics, joystick and sound.
+- **The MiSTer core**: pictures and timing, see
+  [below](#comparison-with-the-mister-core).
 
 The NTSC BIOS has been tried; the PAL BIOS has not.
 
@@ -33,23 +33,43 @@ The NTSC BIOS has been tried; the PAL BIOS has not.
 ### Timing
 
 Everything is counted in MARIA's clocks (7.16 MHz, 454 per line, 263 lines or 313
-for PAL). A CPU cycle takes 4 of them, or 6 when it accesses the TIA or RIOT.
+for PAL). A CPU cycle takes 4 of them, or 6 when it accesses the TIA or RIOT. The
+RIOT and a POKEY on the cartridge get the CPU's clock, so a slow cycle is one
+cycle for them too, and they keep counting while the CPU is stopped.
 
-MARIA starts DMA at clock 28 of each visible line, when the CPU has finished its
-cycle, and fills the line buffer for the *next* line. All its reads are done at
-once, as nothing else can change memory while the CPU is stopped; the CPU then
-waits for the time they take:
+MARIA starts DMA at clock 34 of each visible line (48 in the line where vertical
+blank ends), when the CPU has finished its cycle, and fills the line buffer for the
+*next* line. All its reads are done at once, as nothing else can change memory while
+the CPU is stopped; the CPU then waits for the time they take:
 
 | DMA | Clocks |
 |-----|--------|
 | Start and end | 16, and 6 more for the last line of a zone |
-| Display list interrupt | 17 |
 | Header | 8, or 10 with five bytes |
 | Graphics byte | 3 |
 | Character in indirect mode | 3, and 3 for each byte of graphics |
 
-DMA that is not finished by the end of the line is cut off. The start, end and
-interrupt times are those of MAME, which were adjusted to measurements.
+- **Holey DMA**: a graphics byte in a hole takes its time but draws nothing, and
+  ends the object. With two bytes per character only the second one ends it.
+- **Too much DMA**: MARIA stops drawing when the line buffers change places, and
+  the CPU goes on a few cycles into the next line.
+- **Display list interrupt**: comes 8 clocks after the end of DMA, and takes no DMA
+  time of its own.
+
+### Comparison with the MiSTer core
+
+The numbers are measured on the [MiSTer core](https://github.com/MiSTer-devel/Atari7800_MiSTer),
+whose MARIA is made from the chip's schematics, simulated with Verilator:
+
+- **DMA**: the time is the same in 2,904 lines with random display lists, holes and
+  all. The pictures differ in one case, see Known Limitations.
+- **CPU**: in random programs with DMA, WSYNC, interrupts, slow cycles and the RIOT
+  timer, every cycle comes at the same clock.
+- **Programs**: 34 [7800basic](https://github.com/7800-devtools/7800basic) samples and
+  5 homebrew games, 1 to 2 seconds each with the same random seed. 2,350 of 2,371
+  pictures are equal, and in the others 1 to 3 lines differ, where the CPU changes
+  a display list just as MARIA reads it.
+- **Not compared**: POKEY, which did not answer in the simulation.
 
 ## Memory Map
 
@@ -97,6 +117,8 @@ stops at its logo with a PAL game, so PAL games start as if there were no BIOS.
 - No High Score Cart, SaveKey or expansion module
 - Only joysticks; no light gun, paddles, trackball, keypad or driving controller
 - No YM2151, Banksets or HALT-banked RAM boards. Of the Souper board only the ROM banks and the fixed RAM; a game that uses its other registers stops with a message
+- When MARIA runs out of time, the byte it reads at that moment lands in the line buffer after the right one. Here it is lost
+- The value of a RIOT register is read after DMA if DMA delays the read. The MiSTer core returns the last byte on the bus; which one is right is not known
 - The border at the sides of the picture, and its color (CTRL bit 3), are not shown
 
 ## References
@@ -105,4 +127,5 @@ stops at its logo with a PAL game, so PAL games start as if there were no BIOS.
 - [MAME: MARIA](https://github.com/mamedev/mame/blob/master/src/mame/atari/maria.cpp),
   [console](https://github.com/mamedev/mame/blob/master/src/mame/atari/a7800.cpp) and
   [cartridges](https://github.com/mamedev/mame/tree/master/src/devices/bus/a7800)
-  (display list behavior, DMA times, memory map, inputs, boards, header, colors)
+  (display list behavior, memory map, inputs, boards, header, colors)
+- [MiSTer core](https://github.com/MiSTer-devel/Atari7800_MiSTer) (timing of DMA, interrupts and registers)

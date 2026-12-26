@@ -628,38 +628,18 @@ impl Sa1 {
     }
 
     /// Write to BW-RAM (with protection check)
-    fn write_bw_ram(&mut self, offset: usize, value: u8, from_sa1: bool) {
+    fn write_bw_ram(&mut self, offset: usize, value: u8) {
         if offset >= self.bw_ram.len() {
             return;
         }
 
-        // Check write enable
-        let write_enabled = if from_sa1 {
-            (self.cbwe & 0x80) != 0
-        } else {
-            (self.sbwe & 0x80) != 0
-        };
-
-        if !write_enabled {
+        // The first part of BW-RAM ($2228, 256 bytes << 0-10) takes writes only while
+        // one of the CPUs has them enabled ($2226 or $2227). The rest always does.
+        let writes_enabled = (self.sbwe | self.cbwe) & 0x80 != 0;
+        let protected_size = 256usize << (self.bwpa & 0x0F).min(0x0A);
+        if !writes_enabled && offset < protected_size {
             log(LogCategory::Bus, LogLevel::Trace, || {
-                format!(
-                    "SA-1: BW-RAM write blocked (not enabled) at ${:06X}",
-                    offset
-                )
-            });
-            return;
-        }
-
-        // Check write protection area
-        // BWPA bits 0-3 define protected area size: 256 * 2^AAAA
-        let area_code = (self.bwpa & 0x0F) as u32;
-        let protected_size = 256usize << area_code;
-        if offset < protected_size {
-            log(LogCategory::Bus, LogLevel::Trace, || {
-                format!(
-                    "SA-1: BW-RAM write blocked by protection at ${:06X}",
-                    offset
-                )
+                format!("SA-1: write to protected BW-RAM at ${:06X} blocked", offset)
             });
             return;
         }
@@ -732,12 +712,12 @@ impl EnhancementChip for Sa1 {
             // BW-RAM: Banks $40-$4F (full 64KB each) or Banks $60-$6F
             0x40..=0x4F => {
                 let bw_offset = (((bank - 0x40) as usize) << 16) | (offset as usize);
-                self.write_bw_ram(bw_offset, value, false);
+                self.write_bw_ram(bw_offset, value);
                 return;
             }
             0x60..=0x6F => {
                 let bw_offset = (((bank - 0x60) as usize) << 16) | (offset as usize);
-                self.write_bw_ram(bw_offset, value, false);
+                self.write_bw_ram(bw_offset, value);
                 return;
             }
             _ => {}
@@ -920,12 +900,10 @@ mod tests {
     fn test_bw_ram_read_write() {
         let mut sa1 = Sa1::new();
 
-        // Set minimal BW-RAM protection (BWPA = 0)
-        sa1.write(0x002228, 0x00);
         // Enable BW-RAM writes from SNES
         sa1.write(0x002226, 0x80);
 
-        // Write to BW-RAM at bank $40, offset $1000 (beyond 2KB protected area)
+        // Write to BW-RAM at bank $40, offset $1000
         sa1.write(0x401000, 0xAB);
         // Read back
         assert_eq!(sa1.read(0x401000), 0xAB);
@@ -952,19 +930,22 @@ mod tests {
     fn test_bw_ram_write_protection() {
         let mut sa1 = Sa1::new();
 
-        // Set minimal BW-RAM protection for this test
-        sa1.write(0x002228, 0x00);
+        // Protect the first 512 bytes
+        sa1.write(0x002228, 0x01);
+        sa1.write(0x4001FF, 0x42);
+        assert_eq!(sa1.read(0x4001FF), 0x00);
+        sa1.write(0x400200, 0x42);
+        assert_eq!(sa1.read(0x400200), 0x42);
 
-        // Don't enable BW-RAM writes (default)
-        // Try to write to unprotected area (beyond 2KB)
-        sa1.write(0x401000, 0x42);
-        // Should not write (because write not enabled)
-        assert_eq!(sa1.read(0x401000), 0x00);
-
-        // Enable writes
-        sa1.write(0x002226, 0x80);
-        sa1.write(0x401000, 0x42);
-        assert_eq!(sa1.read(0x401000), 0x42);
+        // Either CPU can open the protected part
+        for (register, offset) in [(0x002226, 0x400000), (0x002227, 0x400001)] {
+            sa1.write(register, 0x80);
+            sa1.write(offset, 0x42);
+            assert_eq!(sa1.read(offset), 0x42);
+            sa1.write(register, 0x00);
+        }
+        sa1.write(0x400002, 0x42);
+        assert_eq!(sa1.read(0x400002), 0x00);
     }
 
     #[test]

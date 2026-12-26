@@ -44,7 +44,7 @@ Each system has its own page, with the files you can open, settings and known li
 |--------|--------|------|-----------|
 | <a id="atari-2600"></a>**[Atari 2600](systems/atari-2600.md)** | ✅ Fully Working | No | A few rare cartridge boards and controllers |
 | <a id="atari-5200"></a>**[Atari 5200](systems/atari-5200.md)** | ✅ Fully Working | Optional | Trackball |
-| <a id="atari-7800"></a>**[Atari 7800](systems/atari-7800.md)** | 🚧 In Development | Optional | Not yet checked with games; High Score Cart, light gun |
+| <a id="atari-7800"></a>**[Atari 7800](systems/atari-7800.md)** | 🚧 In Development | Optional | High Score Cart, light gun |
 
 ## Other Consoles
 

@@ -41,7 +41,7 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
   - ExHiROM: Extended HiROM for larger ROMs (up to 8MB, e.g., Tales of Phantasia)
   - Header detection via map mode bytes ($20/$30=LoROM, $21/$31=HiROM, $25/$35=ExHiROM)
   - SMC header detection and removal
-  - SRAM support for all mapping modes, kept by a battery as the `SaveRam` mount point (also the RAM of Super FX and SA-1)
+  - SRAM support for all mapping modes, kept by a battery as the `SaveRam` mount point (also the RAM of Super FX)
   - Reference: [ROM File Formats](https://snes.nesdev.org/wiki/ROM_file_formats)
 
 #### PPU (Picture Processing Unit)
