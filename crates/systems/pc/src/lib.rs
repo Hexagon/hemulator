@@ -471,9 +471,9 @@ impl PcSystem {
     /// wait until the PC has stopped writing: call it every few seconds.
     pub fn save_folder(&mut self, now: bool) -> SyncReport {
         let bus = self.cpu.bus_mut();
-        let writes = bus.disk_writes();
+        let writes = bus.folder_writes();
         let wait = &mut self.folder_wait;
-        // Not for ever: another disk or a program may never stop
+        // Not for ever: a program may never stop
         const MAX_WAITS: u32 = 5;
         if !now && wait.writes != writes && wait.count < MAX_WAITS {
             wait.writes = writes;

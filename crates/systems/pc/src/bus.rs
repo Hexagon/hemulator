@@ -53,7 +53,8 @@ struct HardDisks<'a> {
     images: &'a mut [Option<Vec<u8>>; 2],
     /// Those of all drives, as in [`PcBus`]
     changes: &'a mut [MediaChanges; 4],
-    writes: &'a mut u64,
+    /// Counts the writes to each
+    writes: &'a mut [u64; 2],
 }
 
 impl HardDisks<'_> {
@@ -85,7 +86,7 @@ impl AtaHost for HardDisks<'_> {
             Some(sectors) => {
                 sectors.copy_from_slice(data);
                 self.changes[HARD_DISK_SLOT + drive].mark(range);
-                *self.writes += 1;
+                self.writes[drive] += 1;
                 true
             }
             None => false,
@@ -208,8 +209,8 @@ pub struct PcBus {
     shared_folder: Option<SharedFolder>,
     /// What happened in the folder while the PC restarted
     folder_report: SyncReport,
-    /// Counts the writes to all disks
-    disk_writes: u64,
+    /// Counts the writes to each hard disk
+    hard_drive_writes: [u64; 2],
     /// Disk controller
     disk_controller: DiskController,
     /// Boot priority order
@@ -344,7 +345,7 @@ impl PcBus {
             hard_drives: [None, None],
             shared_folder: None,
             folder_report: SyncReport::default(),
-            disk_writes: 0,
+            hard_drive_writes: [0; 2],
             disk_controller: DiskController::new(),
             boot_priority: BootPriority::default(),
             boot_sector_loaded: false,
@@ -610,7 +611,7 @@ impl PcBus {
             let mut disk = HardDisks {
                 images: &mut self.hard_drives,
                 changes: &mut self.media_changes,
-                writes: &mut self.disk_writes,
+                writes: &mut self.hard_drive_writes,
             };
             channel.advance(ns, &mut disk);
         }
@@ -990,9 +991,9 @@ impl PcBus {
         self.shared_folder.as_ref()
     }
 
-    /// Number that changes when a disk is written to
-    pub fn disk_writes(&self) -> u64 {
-        self.disk_writes
+    /// Number that changes when the disk of the folder is written to
+    pub fn folder_writes(&self) -> u64 {
+        self.hard_drive_writes[1]
     }
 
     /// Bring the folder up to date with its disk. Returns what happened since the
@@ -1144,7 +1145,9 @@ impl PcBus {
         };
         if let Some(slot) = slot {
             self.media_changes[slot].mark(written);
-            self.disk_writes += 1;
+            if let Some(disk) = slot.checked_sub(HARD_DISK_SLOT) {
+                self.hard_drive_writes[disk] += 1;
+            }
         }
     }
 
