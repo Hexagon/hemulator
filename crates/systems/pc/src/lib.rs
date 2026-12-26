@@ -78,7 +78,8 @@ pub enum PcError {
 pub struct PcSystem {
     cpu: PcCpu,
     cycles: u64,
-    frame_cycles: u64,
+    /// Cycles done in a frame that a breakpoint has stopped, 0 between frames
+    frame_cycles: u32,
     boot_started: bool,     // Track if boot sector has started executing
     boot_delay_frames: u32, // Frames to wait at POST screen (5 seconds = 300 frames at 60Hz)
     /// Instruction tracer for debugging
@@ -720,18 +721,6 @@ impl PcSystem {
     pub fn get_breakpoint_manager(&self) -> &emu_core::breakpoints::BreakpointManager {
         &self.breakpoint_manager
     }
-
-    /// Check if the current CS:IP (linear address) is at an execute breakpoint.
-    /// Returns `Some(linear_pc)` if a breakpoint is hit, `None` otherwise.
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let regs = self.cpu.get_registers();
-        let pc = ((regs.cs as u32) << 4).wrapping_add(regs.ip);
-        if self.breakpoint_manager.should_break_execute(pc) {
-            Some(pc)
-        } else {
-            None
-        }
-    }
 }
 
 /// BIOS Data Area values for PC system diagnostics
@@ -852,6 +841,7 @@ impl System for PcSystem {
         self.frame_cycles = 0;
         self.boot_started = false;
         self.boot_delay_frames = 300; // 5 seconds at 60 Hz
+        self.breakpoint_manager.forget_stop();
 
         // Write BIOS POST screen to video RAM with current config
         let cpu_model = self.cpu.model();
@@ -955,8 +945,11 @@ impl System for PcSystem {
             self.ensure_boot_sector_loaded();
         }
 
-        self.cpu.bus_mut().pit.start_frame();
-        let mut cycles_this_frame = 0u32;
+        let mut cycles_this_frame = std::mem::take(&mut self.frame_cycles);
+        if cycles_this_frame == 0 {
+            self.cpu.bus_mut().pit.start_frame();
+        }
+        let has_breakpoints = self.breakpoint_manager.is_armed();
         // Devices and interrupts wait this long at most
         const BATCHES_PER_SECOND: u64 = 100_000;
         let batch = (cpu_hz / BATCHES_PER_SECOND).max(16) as u32;
@@ -974,22 +967,25 @@ impl System for PcSystem {
                 // (e.g. DOS waiting for input) hangs the machine.
                 cycles_this_frame += batch;
                 self.cycles += batch as u64;
-                self.frame_cycles += batch as u64;
                 self.cpu.bus_mut().tick(batch, cpu_hz);
                 self.cpu.service_interrupts();
                 continue;
             }
 
-            // Capture linear PC before stepping (CS:IP -> physical address)
+            if has_breakpoints && self.breakpoint_manager.stops_at(self.cpu.linear_pc()) {
+                self.frame_cycles = cycles_this_frame;
+                break;
+            }
+
+            // Capture linear PC before stepping
             let pc_before = if self.instruction_tracer.is_enabled() {
-                let regs = self.cpu.get_registers();
-                Some(((regs.cs as u32) << 4).wrapping_add(regs.ip))
+                Some(self.cpu.linear_pc())
             } else {
                 None
             };
 
             let mut cycles = 0;
-            if pc_before.is_none() {
+            if pc_before.is_none() && !has_breakpoints {
                 cycles = self
                     .cpu
                     .run(batch.min(cycles_per_frame - cycles_this_frame));
@@ -1000,7 +996,6 @@ impl System for PcSystem {
             cycles += self.cpu.bus_mut().take_wait_cycles(cpu_hz);
             cycles_this_frame += cycles;
             self.cycles += cycles as u64;
-            self.frame_cycles += cycles as u64;
 
             // Record instruction if tracing is enabled
             if let Some(pc) = pc_before {
@@ -2457,6 +2452,50 @@ mod memory_tests {
             regs.ax, 640,
             "INT 12h should return 640KB conventional memory (not total 1024KB)"
         );
+    }
+
+    /// A program that counts the vertical retraces it sees on port 3DAh,
+    /// run for `frames` pictures of the emulator; the count
+    fn count_retraces(model: emu_core::cpu_8086::CpuModel, stepping: bool, frames: u32) -> u16 {
+        let mut sys = PcSystem::with_config(model, 2048, VideoAdapterType::Vga);
+        sys.boot_delay_frames = 0;
+        sys.boot_started = true;
+        // mov dx, 3DAh / low: in al, dx / test al, 8 / jnz low /
+        // high: in al, dx / test al, 8 / jz high / inc bx / jmp low
+        let code = [
+            0xBA, 0xDA, 0x03, 0xEC, 0xA8, 0x08, 0x75, 0xFB, 0xEC, 0xA8, 0x08, 0x74, 0xFB, 0x43,
+            0xEB, 0xF3,
+        ];
+        for (i, byte) in code.iter().enumerate() {
+            sys.cpu.bus_mut().write(0x1000 + i as u32, *byte);
+        }
+        let mut regs = sys.cpu.get_registers();
+        (regs.cs, regs.ip, regs.bx) = (0, 0x1000, 0);
+        sys.cpu.set_registers(&regs);
+        sys.cpu.unhalt();
+        if stepping {
+            // An armed breakpoint elsewhere keeps the fast path off
+            sys.breakpoint_manager.add_execute(0xF_0000);
+        }
+        for _ in 0..frames {
+            sys.step_frame().unwrap();
+        }
+        sys.cpu.get_registers().bx as u16
+    }
+
+    #[test]
+    fn retraces_are_seen_at_the_same_rate_in_the_fast_path() {
+        use emu_core::cpu_8086::CpuModel;
+        // Text mode has 70 pictures per second and the emulator shows 60
+        for model in [CpuModel::Intel80386, CpuModel::Intel80486DX2] {
+            let stepped = count_retraces(model, true, 120);
+            let fast = count_retraces(model, false, 120);
+            assert!((139..=141).contains(&stepped), "{model:?}: {stepped}");
+            assert!(
+                fast.abs_diff(stepped) <= 1,
+                "{model:?}: {fast} and {stepped}"
+            );
+        }
     }
 
     #[test]

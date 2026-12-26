@@ -6,9 +6,11 @@
 use emu_core::midi::{SoundFont, Synth};
 use std::sync::{Arc, LazyLock};
 use symphonia_codec_vorbis::VorbisDecoder;
-use symphonia_core::audio::{Channels, SampleBuffer};
-use symphonia_core::codecs::{CodecParameters, Decoder, DecoderOptions, CODEC_TYPE_VORBIS};
-use symphonia_core::formats::Packet;
+use symphonia_core::audio::layouts::CHANNEL_LAYOUT_MONO;
+use symphonia_core::codecs::audio::well_known::CODEC_ID_VORBIS;
+use symphonia_core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
+use symphonia_core::packet::PacketRef;
+use symphonia_core::units::{Duration, Timestamp};
 
 static BANK: &[u8] = include_bytes!("../assets/gm.bank");
 
@@ -23,22 +25,24 @@ pub fn synth() -> Synth {
 }
 
 fn decode(identification: &[u8], setup: &[u8], packets: &[&[u8]]) -> Vec<i16> {
-    let mut parameters = CodecParameters::new();
+    let mut parameters = AudioCodecParameters::new();
     parameters
-        .for_codec(CODEC_TYPE_VORBIS)
+        .for_codec(CODEC_ID_VORBIS)
         .with_sample_rate(44_100)
-        .with_channels(Channels::FRONT_LEFT)
+        .with_channels(CHANNEL_LAYOUT_MONO)
         .with_extra_data([identification, setup].concat().into());
-    let Ok(mut decoder) = VorbisDecoder::try_new(&parameters, &DecoderOptions::default()) else {
+    let Ok(mut decoder) = VorbisDecoder::try_new(&parameters, &AudioDecoderOptions::default())
+    else {
         return Vec::new();
     };
     let mut pcm = Vec::new();
+    let mut samples: Vec<i16> = Vec::new();
     for packet in packets {
+        let packet = PacketRef::new(0, Timestamp::ZERO, Duration::ZERO, packet);
         // The first one only prepares the second
-        if let Ok(sound) = decoder.decode(&Packet::new_from_slice(0, 0, 0, packet)) {
-            let mut samples = SampleBuffer::<i16>::new(sound.capacity() as u64, *sound.spec());
-            samples.copy_interleaved_ref(sound);
-            pcm.extend_from_slice(samples.samples());
+        if let Ok(sound) = decoder.decode_ref(&packet) {
+            sound.copy_to_vec_interleaved(&mut samples);
+            pcm.extend_from_slice(&samples);
         }
     }
     pcm

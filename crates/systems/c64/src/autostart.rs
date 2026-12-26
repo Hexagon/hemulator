@@ -5,6 +5,8 @@
 //! and started by typing the command for it.
 
 use crate::hardware::Hardware;
+use emu_core::serde_state::Blob;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 /// Start of BASIC programs
@@ -24,9 +26,9 @@ pub enum Device {
 }
 
 /// Things to do, one after the other whenever BASIC is ready
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Autostart {
-    program: Option<Vec<u8>>,
+    program: Option<Blob<u8>>,
     /// Commands to type, of at most ten characters: the size of the buffer
     commands: VecDeque<Vec<u8>>,
 }
@@ -35,7 +37,7 @@ impl Autostart {
     /// Put a PRG file into memory and run it.
     pub fn program(data: &[u8]) -> Self {
         Self {
-            program: Some(data.to_vec()),
+            program: Some(Blob(data.to_vec())),
             commands: VecDeque::new(),
         }
     }
@@ -69,7 +71,7 @@ impl Autostart {
         if self.is_done() || !basic_is_ready(hardware) {
             return;
         }
-        if let Some(program) = self.program.take() {
+        if let Some(Blob(program)) = self.program.take() {
             let start = u16::from_le_bytes([program[0], program[1]]);
             // Some files start a little before the BASIC program
             let end = start as usize + program.len() - 2;

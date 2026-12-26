@@ -2,7 +2,7 @@
 //!
 //! The components derive their own encoding.
 
-use crate::{ppu::Ppu, GbaBus, GbaSystem, CYCLES_PER_SCANLINE, TOTAL_SCANLINES};
+use crate::{ppu::Ppu, GbaBus, GbaSystem, CYCLES_PER_FRAME, CYCLES_PER_SCANLINE, TOTAL_SCANLINES};
 use emu_core::cpu_arm7tdmi::CpuState;
 use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,8 @@ struct State {
     system: String,
     version: u32,
     total_cycles: u64,
+    #[serde(default)]
+    frame_end: u64,
     scanline: u32,
     scanline_cycles: u64,
     hblank_triggered: bool,
@@ -29,6 +31,7 @@ pub fn save(gba: &GbaSystem) -> Result<Value, Error> {
         system: "gba".to_string(),
         version: VERSION,
         total_cycles: gba.total_cycles,
+        frame_end: gba.frame_end,
         scanline: gba.scanline,
         scanline_cycles: gba.scanline_cycles,
         hblank_triggered: gba.hblank_triggered,
@@ -59,6 +62,9 @@ pub fn load(gba: &mut GbaSystem, state: &Value) -> Result<(), Error> {
     gba.cpu.set_state(&state.cpu);
     gba.ppu = ppu;
     gba.total_cycles = state.total_cycles;
+    gba.frame_end = state
+        .frame_end
+        .min(state.total_cycles.saturating_add(CYCLES_PER_FRAME));
     gba.scanline = state.scanline;
     gba.scanline_cycles = state.scanline_cycles;
     gba.hblank_triggered = state.hblank_triggered;

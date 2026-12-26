@@ -78,6 +78,7 @@
 - [ ] **CD-ROM seek model and sound map** — Seek time is linear in distance (0.1 s + 100 cycles/sector); the drive does not hover around the target while paused (GetlocP differs slightly from hardware); sound-map (ADPCM from RAM) registers are ignored. — `crates/systems/ps1/src/cdrom.rs`
 - [ ] **GUI reads whole disc images for hashing** — Opening a .bin loads the full file to compute the save-state hash before the disc is opened lazily. — `crates/frontend/gui/src/loader.rs`
 - [ ] **SIO0 details** — JOY_STAT baud timer bits, RX/TX interrupt modes and DualShock rumble output to the frontend are not implemented; no multitap, mouse, Guncon or neGcon. — `crates/systems/ps1/src/sio.rs`, `crates/systems/ps1/src/pad.rs`
+- [ ] **Edges in the boot logo** — In the BIOS logo a few pixels on the right of the O and the left of the N in "SONY" are shifted by one compared with Beetle PSX, probably where two textured polygons meet. — `crates/systems/ps1/src/gpu/raster.rs`
 
 ## NES
 
@@ -242,7 +243,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [x] **PIT counter latch**: ~~A latched count was only released in latch access mode, so later latches/read-backs returned a stale value (hung Windows 95 hardware detection).~~ Replaced by the complete `emu_core::pit_8254`. — `crates/core/src/pit_8254.rs`
 - [x] **Paging and 32-bit segments**: ~~CR0.PG/CR3 unused; D/B bit ignored.~~ Two-level paging with TLB, #PF/CR2, accessed/dirty bits, CR0.WP and INVLPG; CS.D and SS.B select 32-bit defaults. Linux 2.0 boots. — `crates/core/src/cpu_8086/paging.rs`
 - [x] **Floppy disk controller and DMA**: ~~No FDC or 8237 DMA.~~ `emu_core::fdc_82077` (3F0h-3F7h, IRQ 6) and two `emu_core::dma_8237` controllers with page registers; Linux's floppy driver loads Small Linux's root disk. — `crates/systems/pc/src/bus.rs`
-- [ ] **x86 core: faster still**: `Cpu8086::run` hands CMPXCHG/XADD, IRET, POPF and privilege changes to `step`, one at a time, does x87 numbers that need more than 53 bits with integers, and joins only 32-bit CMP/TEST with the jump after it. A recompiler (Cranelift, as for the VR4300) or hardware virtualization would be the next step if games need more than a Pentium 166. — `crates/core/src/cpu_8086/fast/`
+- [ ] **x86 core: faster still**: `Cpu8086::run` hands CMPXCHG/XADD, IRET, POPF, privilege changes and port I/O (all but reads of the video status port) to `step`, one at a time, does x87 numbers that need more than 53 bits with integers, and joins only 32-bit CMP/TEST with the jump after it. A recompiler (Cranelift, as for the VR4300) or hardware virtualization would be the next step if games need more than a Pentium 166. — `crates/core/src/cpu_8086/fast/`
 - [ ] **Coprocessor for the 8086 to 486SX**: The x87 FPU (`emu_core::x87`) is on with the 486DX and Pentium models. `Cpu8086::set_fpu_fitted` can add it to the others, but the machine settings do not offer it, and it always behaves as a 387 (the 8087 and 287 have projective infinity and other small differences). — `crates/systems/pc/src/lib.rs`, `crates/core/src/x87/`
 - [x] **Virtual-8086 mode**: ~~IRETD to VM=1 and V86 interrupt handling are not implemented.~~ IRETD/task switch into V86, IOPL-sensitive instructions, the ring 0 frame with the V86 segments and BIOS services called from V86 work. EMM386 4.49 runs DOS 6.22 in V86 (EMS, UMBs, DOS=HIGH). — `crates/core/src/cpu_8086/pmode.rs`
 - [x] **Video BIOS port I/O from V86 mode**: ~~INT 10h programmed the VGA directly, so Windows 3.1's VDDVGA never saw mode sets it ran in a VM ("Video initialization failed" from `WIN /3`).~~ Port and font/clear accesses are recorded and, when the I/O bitmap traps them, replayed by the ROM runner as CPU instructions. Windows 3.1 runs in 386 enhanced mode. — `crates/systems/pc/src/bios_io.rs`
@@ -277,6 +278,13 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ### Medium
 - [ ] **Manual gamepad-to-player assignment**: Gamepads go to players in connection order; there is no setting to pin a specific controller to a player. — `crates/frontend/gui/src/main.rs` (`apply_controller_input`)
 - [ ] **Raw joysticks without a GameController mapping**: Devices SDL does not recognise as gamepads are opened but cannot be bound (only GameController buttons/axes are bindable). — `crates/frontend/gui/src/input_mapper.rs`
+
+## Debugger
+
+### Low
+- [ ] **Read and write breakpoints**: they can be set (`--read-breakpoint`, `--write-breakpoint` and the Debug tab), but nothing looks at them. The buses have to report their accesses without a cost when none is set. — `crates/core/src/breakpoints.rs`
+- [ ] **Nintendo DS**: no breakpoints and no Debug tab. — `crates/systems/nds/`
+- [ ] **Recompiler and breakpoints**: the N64 and the PC run one instruction at a time while any breakpoint is set. Blocks without a breakpoint could still run at full speed. — `crates/systems/n64/src/lib.rs`, `crates/systems/pc/src/lib.rs`
 
 ## Reusable crates
 

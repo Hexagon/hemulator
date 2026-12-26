@@ -116,6 +116,11 @@ The lines after a vertical sync are shown from line 21 (NTSC, 228 lines) or 24
 television. NTSC, PAL or SECAM can also be chosen by the user of the crate.
 Every TIA pixel is doubled horizontally: 320 × 228 or 320 × 274.
 
+A frame lasts as long as its lines, so `last_frame_seconds()` differs from
+`1 / frame_rate_hz()` when a program draws more or fewer lines than the
+standard. Wait that long for the next frame and take the samples of that time,
+or the sound falls behind the picture.
+
 ## Not bugs
 
 - **Flicker**: with two players, games that show more objects draw them in

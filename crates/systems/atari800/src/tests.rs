@@ -1,6 +1,7 @@
 //! Tests of the whole computer with the test program in `test_roms/atari800`
 
 use crate::{Atari800System, Model};
+use emu_core::breakpoint_check::check_breakpoint;
 use emu_core::debug::Debugger;
 use emu_core::sound_check::assert_tone;
 use emu_core::System;
@@ -147,6 +148,32 @@ fn tape_starts_by_itself() {
 }
 
 #[test]
+fn save_state_keeps_the_automatic_start() {
+    let new = || {
+        let mut system = system("Atari800Xl");
+        system.mount("Cassette", TAPE).unwrap();
+        system
+    };
+    // Before the OS looks at the keys, and when it waits for one
+    for frames in [2, 60] {
+        let mut a = new();
+        run(&mut a, frames);
+        let mut state = a.save_state();
+        let mut b = new();
+        b.load_state(&state).unwrap();
+        run(&mut b, 1500 - frames);
+        let code = &PROGRAM[6..];
+        assert_eq!(b.read_memory(0x3000, 256).unwrap(), code[..256], "{frames}");
+
+        // Older states do not have it.
+        state.as_object_mut().unwrap().remove("autostart");
+        b.load_state(&state).unwrap();
+        run(&mut b, 1500 - frames);
+        assert_ne!(b.read_memory(0x3000, 256).unwrap(), code[..256], "{frames}");
+    }
+}
+
+#[test]
 fn basic() {
     for model in ["Atari800", "Atari800Xl"] {
         let mut system = system(model);
@@ -274,4 +301,27 @@ fn trace() {
     run(&mut system, 1);
     assert!(!system.instruction_tracer.get_history().is_empty());
     assert_eq!(system.get_memory_regions().len(), 7);
+}
+
+#[test]
+fn stops_at_breakpoints() {
+    let new = || {
+        let mut system = system("Atari800Xl");
+        system.mount("Program", PROGRAM).unwrap();
+        system
+    };
+    let stop = Atari800System::breakpoint_manager_mut;
+    // cmp RTCLOK+2 in the main loop
+    check_breakpoint(new, stop, 0x3058, 50).unwrap();
+
+    // The program loader jumps to the first instruction
+    let mut system = new();
+    system.add_breakpoint(0x3006);
+    for _ in 0..160 {
+        system.step_frame().unwrap();
+        if system.check_breakpoint().is_some() {
+            break;
+        }
+    }
+    assert_eq!(system.get_cpu_state().pc, 0x3006);
 }

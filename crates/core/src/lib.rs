@@ -4,6 +4,7 @@ pub mod apu;
 pub mod arm7_bios;
 pub mod ata;
 pub mod atari8;
+pub mod breakpoint_check;
 pub mod breakpoints;
 pub mod cassette;
 pub mod cga;
@@ -146,6 +147,14 @@ pub trait System {
     /// of samples per frame follow from it.
     fn frame_rate_hz(&self) -> f64 {
         apu::TimingMode::Ntsc.frame_rate_hz()
+    }
+
+    /// Emulated time in seconds that the last [`Self::step_frame`] took. It
+    /// differs from the frame rate on systems where the program decides how
+    /// long a frame is. The caller waits this long, and takes the samples of
+    /// this time.
+    fn last_frame_seconds(&self) -> f64 {
+        1.0 / self.frame_rate_hz()
     }
 
     /// Width of a pixel of `frame` divided by its height, on the screen that

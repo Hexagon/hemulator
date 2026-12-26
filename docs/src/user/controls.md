@@ -353,7 +353,7 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 - Step - Run one frame while paused
 - Eject Cartridge - For systems with a single slot
 - Speed - 25%, 50%, 100%, 200% or 400%
-- Sound - Volume, and Mute (Ctrl+M). Both are remembered
+- Sound - Volume, and Mute (Ctrl+M). Both are remembered. All systems play about equally loud at the same volume
 - Save State - Slot 1-5 (Ctrl+1 to Ctrl+5)
 - Load State - Slot 1-5 (Ctrl+Shift+1 to Ctrl+Shift+5)
 

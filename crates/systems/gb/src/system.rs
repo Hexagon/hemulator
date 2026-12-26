@@ -77,6 +77,8 @@ struct SaveState {
     cpu: Registers,
     bus: Value,
     cartridge: Option<CartridgeState>,
+    #[serde(default)]
+    frame_end: Option<u64>,
 }
 
 const STATE_VERSION: u32 = 2;
@@ -268,14 +270,6 @@ impl GbSystem {
         &self.breakpoint_manager
     }
 
-    /// The address of the next instruction, if it has a breakpoint
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.cpu.regs.pc as u32;
-        self.breakpoint_manager
-            .should_break_execute(pc)
-            .then_some(pc)
-    }
-
     fn step(&mut self) {
         if !self.instruction_tracer.is_enabled() {
             self.cpu.step();
@@ -334,7 +328,9 @@ impl System for GbSystem {
             self.frame_end += ppu::FRAME_DOTS;
         }
         while self.cpu.memory.clock < self.frame_end {
-            if self.breakpoint_manager.stops_at(self.cpu.regs.pc as u32) {
+            if !self.cpu.regs.is_waiting()
+                && self.breakpoint_manager.stops_at(self.cpu.regs.pc as u32)
+            {
                 break;
             }
             self.step();
@@ -357,6 +353,7 @@ impl System for GbSystem {
             cpu: self.cpu.regs.clone(),
             bus: serde_json::to_value(&self.cpu.memory).unwrap_or_default(),
             cartridge: self.cpu.memory.cartridge_state(),
+            frame_end: Some(self.frame_end),
         };
         serde_json::to_value(state).unwrap_or_default()
     }
@@ -380,7 +377,10 @@ impl System for GbSystem {
             Model::Cgb => self.boot_rom_cgb.clone(),
         };
         bus.apu.set_mask(self.audio_mask);
-        self.frame_end = bus.clock;
+        self.frame_end = state
+            .frame_end
+            .filter(|end| end.abs_diff(bus.clock) <= ppu::FRAME_DOTS)
+            .unwrap_or(bus.clock);
         self.cpu.memory = bus;
         self.cpu.regs = state.cpu;
         Ok(())

@@ -739,11 +739,7 @@ impl Gpu {
             }
         };
         match cmd {
-            0x02 => {
-                let w = ((self.gp0_buffer[2] & 0x3FF) + 0xF) & !0xF;
-                let h = (self.gp0_buffer[2] >> 16) & 0x1FF;
-                (w * h) as u64 * 22
-            }
+            0x02 => px * 22,
             0x20..=0x3F | 0x60..=0x7F => px * draw(cmd & 0x04 != 0, cmd & 0x02 != 0),
             0x40..=0x5F => px * draw(false, cmd & 0x02 != 0),
             0x80..=0x9F => {
@@ -867,9 +863,13 @@ impl Gpu {
 
         let pixel = rgb_to_15bit(r, g, b);
         for dy in 0..h {
+            let py = (y + dy) & 0x1FF;
+            if self.is_line_skipped(py) {
+                continue;
+            }
+            self.draw_px += w;
             for dx in 0..w {
                 let px = (x + dx) & 0x3FF;
-                let py = (y + dy) & 0x1FF;
                 let idx = (py as usize) * VRAM_WIDTH + (px as usize);
                 if idx < self.vram.len() {
                     self.vram[idx] = pixel;
@@ -2040,6 +2040,66 @@ mod tests {
             0,
             "GPUSTAT bit 31 should be clear when odd_field is false"
         );
+    }
+
+    /// Lines 0 and 1 after filling both, and the time it took
+    fn draw_two_lines(gpu: &mut Gpu, command: &[u32]) -> ([bool; 2], u64) {
+        gpu.vram.fill(0);
+        send(gpu, command);
+        let time = gpu.busy;
+        gpu.finish_drawing();
+        ([0, 1].map(|y| gpu.vram[y * VRAM_WIDTH + 2] != 0), time)
+    }
+
+    #[test]
+    fn drawing_skips_the_field_on_display() {
+        const FILL: &[u32] = &[0x02FF_FFFF, 0, 2 << 16 | 16];
+        const RECTANGLE: &[u32] = &[0x60FF_FFFF, 0, 2 << 16 | 16];
+        const POLYGON: &[u32] = &[0x28FF_FFFF, 0, 16, 2 << 16, 2 << 16 | 16];
+        const LINE: &[u32] = &[0x40FF_FFFF, 2, 1 << 16 | 2];
+
+        let mut gpu = Gpu::new();
+        full_draw_area(&mut gpu);
+        gpu.gp1_write(0x0800_0027);
+        for command in [FILL, RECTANGLE, POLYGON, LINE] {
+            gpu.gp0_write(0xE100_0400);
+            let (lines, full_time) = draw_two_lines(&mut gpu, command);
+            assert_eq!(lines, [true, true], "drawing to the display is allowed");
+
+            gpu.gp0_write(0xE100_0000);
+            let (lines, time) = draw_two_lines(&mut gpu, command);
+            assert_eq!(lines, [false, true], "even field on display");
+            if command != LINE {
+                assert_eq!(time * 2, full_time);
+            }
+
+            // The other field starts at an odd address.
+            gpu.gp1_write(0x0500_0400);
+            assert_eq!(draw_two_lines(&mut gpu, command).0, [true, false]);
+            gpu.gp1_write(0x0500_0000);
+        }
+
+        // Only 480 lines with interlace have two fields.
+        for mode in [0x03, 0x07, 0x23] {
+            gpu.gp1_write(0x0800_0000 | mode);
+            assert_eq!(draw_two_lines(&mut gpu, FILL).0, [true, true]);
+        }
+    }
+
+    #[test]
+    fn the_field_on_display_changes_when_vblank_starts() {
+        let mut gpu = Gpu::new();
+        gpu.gp1_write(0x0800_0027);
+        while !gpu.step_scanline().vblank_ended {}
+        for _ in 0..3 {
+            let field = gpu.field_on_display();
+            while !gpu.step_scanline().vblank_started {
+                assert_eq!(gpu.field_on_display(), field);
+            }
+            while !gpu.step_scanline().vblank_ended {
+                assert_eq!(gpu.field_on_display(), !field);
+            }
+        }
     }
 
     #[test]

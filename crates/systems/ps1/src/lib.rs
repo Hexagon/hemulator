@@ -150,17 +150,6 @@ impl Ps1System {
         &self.breakpoint_manager
     }
 
-    /// Check if the current PC is at an execute breakpoint.
-    /// Returns `Some(pc)` if a breakpoint is hit, `None` otherwise.
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.cpu.pc;
-        if self.breakpoint_manager.should_break_execute(pc) {
-            Some(pc)
-        } else {
-            None
-        }
-    }
-
     /// Get GPU inspector data for the debug UI.
     pub fn get_gpu_inspector_data(&self) -> gpu::Ps1GpuInspectorData {
         self.bus().gpu.get_inspector_data()
@@ -303,7 +292,7 @@ impl Ps1System {
     fn step_one(&mut self, check_breakpoints: bool) -> Option<u32> {
         let pc_before = self.cpu.pc;
 
-        if check_breakpoints && self.breakpoint_manager.should_break_execute(pc_before) {
+        if check_breakpoints && self.breakpoint_manager.stops_at(pc_before) {
             log(LogCategory::CPU, LogLevel::Debug, || {
                 format!("PS1: Breakpoint hit at PC=0x{:08X}", pc_before)
             });
@@ -484,7 +473,9 @@ impl System for Ps1System {
             });
         }
 
-        self.frame_index += 1;
+        if self.breakpoint_manager.stopped_at().is_none() {
+            self.frame_index += 1;
+        }
 
         // Render frame from VRAM
         let frame = self.cpu.memory.gpu.get_frame().clone();

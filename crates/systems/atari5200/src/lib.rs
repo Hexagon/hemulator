@@ -134,14 +134,6 @@ impl Atari5200System {
     pub fn get_breakpoint_manager(&self) -> &emu_core::breakpoints::BreakpointManager {
         &self.breakpoint_manager
     }
-
-    /// Check if the current PC is at a breakpoint
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.cpu.pc as u32;
-        self.breakpoint_manager
-            .should_break_execute(pc)
-            .then_some(pc)
-    }
 }
 
 impl System for Atari5200System {
@@ -182,6 +174,9 @@ impl System for Atari5200System {
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
         let frame = self.cpu.memory.hardware().chips.antic.frames();
         while self.cpu.memory.hardware().chips.antic.frames() == frame {
+            if self.breakpoint_manager.stops_at(self.cpu.pc as u32) {
+                break;
+            }
             if self.instruction_tracer.is_enabled() {
                 self.trace_instruction();
             }

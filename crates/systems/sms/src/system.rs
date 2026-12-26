@@ -286,6 +286,7 @@ impl System for SmsSystem {
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
         let target_cycles = CYCLES_PER_LINE * self.lines();
 
+        let mut finished = true;
         while self.cycles < target_cycles {
             // Log CPU state on first few cycles (using cycles count directly)
             if self.cycles < 100 {
@@ -306,6 +307,11 @@ impl System for SmsSystem {
                 self.cycles += nmi_cycles as u64;
                 self.total_cycles += nmi_cycles as u64;
                 self.psg.borrow_mut().run(nmi_cycles);
+            }
+
+            if !self.cpu.halted && self.breakpoint_manager.stops_at(self.cpu.pc as u32) {
+                finished = false;
+                break;
             }
 
             // Execute one CPU instruction
@@ -343,7 +349,9 @@ impl System for SmsSystem {
             }
         }
 
-        self.cycles -= target_cycles;
+        if finished {
+            self.cycles -= target_cycles;
+        }
 
         // Get frame from VDP
         let frame = self.vdp.borrow().get_frame().clone();
@@ -595,17 +603,6 @@ impl SmsSystem {
     /// Get the breakpoint manager
     pub fn get_breakpoint_manager(&self) -> &emu_core::breakpoints::BreakpointManager {
         &self.breakpoint_manager
-    }
-
-    /// Check if the current PC is at an execute breakpoint.
-    /// Returns `Some(pc)` if a breakpoint is hit, `None` otherwise.
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.cpu.pc as u32;
-        if self.breakpoint_manager.should_break_execute(pc) {
-            Some(pc)
-        } else {
-            None
-        }
     }
 
     /// Get tile viewer data for debugging

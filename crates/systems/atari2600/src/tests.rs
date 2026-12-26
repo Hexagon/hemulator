@@ -1,5 +1,6 @@
 use super::*;
 use controller::KEY_LAYOUT;
+use emu_core::breakpoint_check::check_breakpoint;
 
 /// Assembled from `test_roms/atari2600`
 macro_rules! test_rom {
@@ -181,6 +182,51 @@ fn smoke_sound() {
     let rises = samples.windows(2).filter(|w| w[0] <= 0 && w[1] > 0).count();
     // 31440 Hz / 2 / 16 = 982 Hz, here for a tenth of a second
     assert!((95..=101).contains(&rises), "{rises}");
+}
+
+/// Takes the sound as the GUI does, and returns the samples too many or too few
+fn sound_offset(system: &mut Atari2600System, frames: usize) -> f64 {
+    let made = |s: &Atari2600System| s.cpu.memory.hardware().tia.audio.buffered() as f64;
+    let mut wanted = 0.0;
+    let mut worst = 0.0_f64;
+    for _ in 0..frames {
+        system.step_frame().unwrap();
+        wanted += 44_100.0 * system.last_frame_seconds();
+        let offset = made(system) - wanted;
+        if offset.abs() > worst.abs() {
+            worst = offset;
+        }
+        system.get_audio_samples(wanted as usize);
+        wanted = wanted.fract();
+    }
+    worst
+}
+
+#[test]
+fn sound_keeps_up_with_frames_of_any_length() {
+    // No vertical sync (350 lines), short, normal, and one that turns into PAL
+    let jammed = program(&[0x02]);
+    for rom in [
+        jammed,
+        frame_program(200),
+        frame_program(262),
+        frame_program(312),
+    ] {
+        let offset = sound_offset(&mut system(&rom), 60);
+        assert!(offset.abs() < 3.0, "{offset}");
+    }
+}
+
+#[test]
+fn frame_time_follows_the_number_of_lines() {
+    for (lines, clock) in [(240, 3_579_545.0), (262, 3_579_545.0), (312, 3_546_894.0)] {
+        let mut s = system(&frame_program(lines));
+        run(&mut s, 20);
+        let expected = lines as f64 * 228.0 / clock;
+        let difference = s.last_frame_seconds() - expected;
+        // A frame ends with the instruction
+        assert!(difference.abs() < 5e-6, "{lines} lines: {difference}");
+    }
 }
 
 #[test]
@@ -401,4 +447,12 @@ fn debugger_disassembles_the_program() {
     assert!(instruction.mnemonic.contains("LDA"));
     let data = s.get_inspector_data();
     assert_eq!(data.palette.len(), 128);
+}
+
+#[test]
+fn stops_at_breakpoints() {
+    // INC $80, JMP $F000
+    let rom = program(&[0xE6, 0x80, 0x4C, 0x00, 0xF0]);
+    let stop = Atari2600System::breakpoint_manager_mut;
+    check_breakpoint(|| system(&rom), stop, 0xF002, 3).unwrap();
 }

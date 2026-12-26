@@ -87,11 +87,22 @@ pub struct DebugInfo {
     pub frame_cycles: u32,
 }
 
+/// How far the CPU has come in a field that a breakpoint has stopped
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct FieldProgress {
+    scanline: u32,
+    scanlines: u32,
+    cycles_per_scanline: u32,
+    cycles: u32,
+}
+
 /// N64 system implementation
 pub struct N64System {
     cpu: N64Cpu,
     frame_cycles: u32,
     current_cycles: u32,
+    /// Only while a breakpoint has stopped the machine inside a field
+    stopped_field: Option<FieldProgress>,
     /// Instruction tracer for debugging
     instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
     /// Breakpoint manager for debugging
@@ -126,6 +137,7 @@ impl N64System {
             // The N64 CPU runs at 93.75MHz with 60fps NTSC = 1,562,500 cycles/frame
             frame_cycles: 1_562_500,
             current_cycles: 0,
+            stopped_field: None,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
             controller_pak_tag: None,
@@ -261,17 +273,6 @@ impl N64System {
     /// Get the breakpoint manager
     pub fn get_breakpoint_manager(&self) -> &emu_core::breakpoints::BreakpointManager {
         &self.breakpoint_manager
-    }
-
-    /// Check if the current PC is at an execute breakpoint.
-    /// Returns `Some(pc)` if a breakpoint is hit, `None` otherwise.
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.cpu.cpu.pc as u32;
-        if self.breakpoint_manager.should_break_execute(pc) {
-            Some(pc)
-        } else {
-            None
-        }
     }
 
     /// Get Video Interface inspector data for the inspector tab.
@@ -439,11 +440,10 @@ impl System for N64System {
         self.cpu.bus_mut().power_on();
         self.cpu.reset();
         self.current_cycles = 0;
+        self.stopped_field = None;
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
-        self.current_cycles = 0;
-
         // Log every 60th frame (once per second at 60fps)
         static mut FRAME_COUNTER: u32 = 0;
         unsafe {
@@ -456,20 +456,39 @@ impl System for N64System {
             }
         }
 
-        // Lines per field come from VI_V_SYNC (263 for NTSC, 313 for PAL).
-        let scanlines_per_frame = self.cpu.bus().vi().lines_per_field();
+        // Go on after a breakpoint, or start a new field. Lines per field come
+        // from VI_V_SYNC (263 for NTSC, 313 for PAL).
+        let stopped_field = self.stopped_field.take();
+        let scanlines_per_frame = match stopped_field {
+            Some(field) => field.scanlines,
+            None => self.cpu.bus().vi().lines_per_field(),
+        };
         // `frame_cycles` holds a sixtieth of a second, unless it is set lower
         // to give the CPU less to do.
         let field_cycles = f64::from(self.frame_cycles) * 60.0 / self.frame_rate_hz();
-        let cycles_per_scanline = field_cycles as u32 / scanlines_per_frame;
+        let (first_scanline, cycles_per_scanline) = match stopped_field {
+            Some(field) => (field.scanline, field.cycles_per_scanline),
+            None => (0, field_cycles as u32 / scanlines_per_frame),
+        };
+        self.current_cycles = stopped_field.map_or(0, |field| field.cycles);
+        let has_breakpoints = self.breakpoint_manager.is_armed();
 
         // Execute CPU cycles for one frame, updating VI scanline
-        for scanline in 0..scanlines_per_frame {
+        for scanline in first_scanline..scanlines_per_frame {
             let target_cycles = (scanline + 1) * cycles_per_scanline;
 
             // Execute CPU until we reach the cycles for this scanline
             while self.current_cycles < target_cycles {
                 let pc_before = self.cpu.cpu.pc as u32;
+                if has_breakpoints && self.breakpoint_manager.stops_at(pc_before) {
+                    self.stopped_field = Some(FieldProgress {
+                        scanline,
+                        scanlines: scanlines_per_frame,
+                        cycles_per_scanline,
+                        cycles: self.current_cycles,
+                    });
+                    return Ok(self.cpu.bus_mut().finish_field(scanline));
+                }
                 let tracing = self.instruction_tracer.is_enabled();
                 // A block of instructions stops at the instruction that
                 // reaches the next RCP catch-up or the end of the scanline,
@@ -481,7 +500,7 @@ impl System for N64System {
                 // (see below); a block may start only once it has.
                 let ip2_stale = (self.cpu.bus().mi().get_pending_interrupts() != 0)
                     != (self.cpu.cpu.cop0.cause & (1 << 10) != 0);
-                let block = if tracing || ip2_stale {
+                let block = if tracing || has_breakpoints || ip2_stale {
                     None
                 } else {
                     self.cpu.cpu.run_block(budget)
@@ -513,7 +532,7 @@ impl System for N64System {
                         let cpu_state = self.get_cpu_state();
                         self.instruction_tracer.trace(instruction, cpu_state);
                     }
-                } else if self.idle_skip && self.cpu.cpu.in_idle_loop() {
+                } else if self.idle_skip && !has_breakpoints && self.cpu.cpu.in_idle_loop() {
                     // libultra idle loop (`b .`): fast-forward it from one
                     // RCP catch-up to the next, until an interrupt is due or
                     // the scanline ends.
@@ -566,6 +585,7 @@ impl System for N64System {
                 "version": SAVE_STATE_VERSION,
                 "cpu": serde_json::to_value(self.cpu.cpu.save_state())?,
                 "bus": serde_json::to_value(self.cpu.bus().save_state())?,
+                "stopped_field": self.stopped_field,
             }))
         };
         state().unwrap_or(Value::Null)
@@ -586,11 +606,14 @@ impl System for N64System {
         // state leaves it unchanged.
         let cpu = Vr4300State::deserialize(&state["cpu"])?;
         let bus = BusState::deserialize(&state["bus"])?;
+        // States of older versions lack it
+        let stopped_field = Option::deserialize(&state["stopped_field"])?;
         self.cpu
             .bus()
             .check_state(&bus)
             .map_err(serde_json::Error::custom)?;
 
+        self.stopped_field = stopped_field;
         self.cpu.cpu.load_state(cpu);
         self.cpu.bus_mut().load_state(bus);
         Ok(())
@@ -1245,5 +1268,16 @@ mod tests {
             !renderer_name.is_empty(),
             "Expected a non-empty renderer name, got empty string"
         );
+    }
+
+    /// The machine runs one instruction at a time with a breakpoint, and otherwise
+    /// blocks from the recompiler.
+    #[test]
+    fn stops_at_breakpoints() {
+        let rom = rom(&COUNTER);
+        // The first sw in the loop
+        let stop = N64System::breakpoint_manager_mut;
+        emu_core::breakpoint_check::check_breakpoint(|| booted(&rom), stop, 0x8000_101C, 3)
+            .unwrap();
     }
 }

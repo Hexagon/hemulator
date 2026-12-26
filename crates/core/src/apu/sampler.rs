@@ -12,6 +12,14 @@ pub const SAMPLE_HZ: f64 = 44_100.0;
 /// Longest time of audio kept while nobody asks for samples
 const MAX_BUFFERED: usize = SAMPLE_HZ as usize / 5;
 
+/// Drop the oldest of the samples when there are many more than the `count` that
+/// are asked for, or the sound would stay behind the picture.
+pub(crate) fn drop_skipped(samples: &mut VecDeque<i16>, count: usize) {
+    // More than one eighth extra is not jitter: the caller skipped audio
+    let excess = samples.len().saturating_sub(count + count / 8);
+    samples.drain(..excess);
+}
+
 /// Collects the output level of a chip. The owner fills one sample at a time:
 /// [`Self::add`] at most [`Self::clocks_left`] clocks, then [`Self::finish_sample`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -84,7 +92,7 @@ impl Sampler {
         self.level_sum = 0.0;
         self.level_cycles = 0;
         self.dc += (level - self.dc) * 0.002;
-        // Each channel swings over a quarter of the output range
+        // A level that swings by 2 fills the output range
         let sample = (level - self.dc) * 0.5 * 32767.0;
         if self.samples.len() >= MAX_BUFFERED {
             self.samples.pop_front();
@@ -96,9 +104,7 @@ impl Sampler {
     /// the machine runs. What is over stays for the next call, and the last
     /// sample is repeated when there are too few.
     pub fn take_buffered(&mut self, count: usize) -> Vec<i16> {
-        // More than one eighth extra is not jitter: the caller skipped audio
-        let excess = self.samples.len().saturating_sub(count + count / 8);
-        self.samples.drain(..excess);
+        drop_skipped(&mut self.samples, count);
         let available = self.samples.len().min(count);
         let mut out: Vec<i16> = self.samples.drain(..available).collect();
         if let Some(&last) = out.last() {
@@ -110,9 +116,7 @@ impl Sampler {
 
     /// Take all samples, resampled to `count`. There must be as many at least.
     pub fn take(&mut self, count: usize) -> Vec<i16> {
-        // More than one eighth extra is not jitter: the caller skipped audio
-        let excess = self.samples.len().saturating_sub(count + count / 8);
-        self.samples.drain(..excess);
+        drop_skipped(&mut self.samples, count);
         let available = self.samples.len();
         if available == count {
             return self.samples.drain(..).collect();

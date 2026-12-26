@@ -1,5 +1,6 @@
 use super::*;
 use crate::vic::{FRAME_WIDTH, PALETTE};
+use emu_core::breakpoint_check::check_breakpoint;
 
 const TEST_CRT: &[u8] = include_bytes!("../../../../test_roms/c64/test.crt");
 /// The test ROM's result byte when everything works
@@ -102,6 +103,60 @@ fn save_state_continues_exactly() {
     assert!(other.load_state(&serde_json::json!({})).is_err());
 }
 
+/// Make the memory look as if BASIC has printed READY., run a frame and
+/// return what was typed.
+fn typed_when_ready(system: &mut C64System) -> Vec<u8> {
+    let memory = &mut system.hardware_mut().ram;
+    memory[0x0400..0x0406].copy_from_slice(&[18, 5, 1, 4, 25, 46]);
+    // Row 1, column 0, cursor on and no keys waiting
+    for (addr, value) in [(0xD6, 1), (0xD3, 0), (0xCC, 0), (0xC6, 0)] {
+        memory[addr] = value;
+    }
+    system.run_frame();
+    let ram = ram(system);
+    ram[0x0277..][..ram[0xC6] as usize].to_vec()
+}
+
+/// A machine whose KERNAL does nothing: JMP $E000
+fn with_idle_kernal() -> C64System {
+    let mut kernal = vec![0; 0x2000];
+    kernal[..3].copy_from_slice(&[0x4C, 0x00, 0xE0]);
+    kernal[0x1FFC..0x1FFE].copy_from_slice(&[0x00, 0xE0]);
+    let mut system = C64System::new();
+    system.mount("KERNAL", &kernal).unwrap();
+    system
+}
+
+#[test]
+fn save_state_keeps_the_automatic_start() {
+    let mut tape = b"C64-TAPE-RAW\x01\0\0\0".to_vec();
+    tape.extend(100u32.to_le_bytes());
+    tape.extend([0x30; 100]);
+    let mut system = with_idle_kernal();
+    system.mount("Tape", &tape).unwrap();
+    assert_eq!(typed_when_ready(&mut system), b"LOAD\r");
+    let mut state = system.save_state();
+
+    // Its own automatic start is replaced by that of the state.
+    let mut other = with_idle_kernal();
+    other.mount("Tape", &tape).unwrap();
+    other.load_state(&state).unwrap();
+    assert_eq!(typed_when_ready(&mut other), b"RUN\r");
+    assert_eq!(typed_when_ready(&mut other), b"");
+
+    // Older states do not have it.
+    state.as_object_mut().unwrap().remove("autostart");
+    other.load_state(&state).unwrap();
+    assert_eq!(typed_when_ready(&mut other), b"");
+
+    // A program that has not been put into memory yet
+    let program = [0x01, 0x08, 0x0B, 0x08, 0x0A, 0x00];
+    system.run_program(&program).unwrap();
+    other.load_state(&system.save_state()).unwrap();
+    assert_eq!(typed_when_ready(&mut other), b"RUN\r");
+    assert_eq!(ram(&other)[0x0801..0x0805], program[2..]);
+}
+
 #[test]
 fn frame_has_the_cycles_of_the_model() {
     for (model, cycles) in [(Model::ALL[0], 312 * 63), (Model::ALL[1], 263 * 65)] {
@@ -168,7 +223,7 @@ fn games_save_on_the_cartridge() {
 }
 
 #[test]
-fn breakpoints_stop_inside_a_frame() {
+fn stops_at_breakpoints() {
     // Without ROMs, an Ultimax cartridge with INX, NOP, JMP $E000 at $E000
     let mut rom = vec![0; 0x2000];
     rom[..5].copy_from_slice(&[0xE8, 0xEA, 0x4C, 0x00, 0xE0]);
@@ -177,18 +232,11 @@ fn breakpoints_stop_inside_a_frame() {
     file.resize(0x40, 0);
     file.extend(b"CHIP\0\0\x20\x10\0\0\0\0\xE0\0\x20\0");
     file.extend(rom);
-    let mut system = C64System::new();
-    system.mount("Cartridge", &file).unwrap();
-    system.add_breakpoint(0xE001);
-    system.step_frame().unwrap();
-    let first = system.cpu.x;
-    for n in 1..5 {
-        assert_eq!(system.check_breakpoint(), Some(0xE001));
-        system.step_frame().unwrap();
-        assert_eq!(system.cpu.x, first.wrapping_add(n));
-    }
-    system.remove_breakpoint(0xE001);
-    let frames = system.hardware_mut().vic.frames();
-    system.step_frame().unwrap();
-    assert_eq!(system.hardware_mut().vic.frames(), frames + 1);
+    let new = || {
+        let mut system = C64System::new();
+        system.mount("Cartridge", &file).unwrap();
+        system
+    };
+    let stop = C64System::breakpoint_manager_mut;
+    check_breakpoint(new, stop, 0xE001, 5).unwrap();
 }

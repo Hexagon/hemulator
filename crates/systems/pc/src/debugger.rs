@@ -118,8 +118,8 @@ impl Debugger for PcSystem {
         // The `pc` field is used by the debugger for navigation (current instruction),
         // while the "IP" register is added below so it also appears in the generic
         // registers list shown in the UI.
-        // For x86, we calculate the linear address from CS:IP for the pc field.
-        let linear_pc = ((regs.cs as u32) << 4) + regs.ip;
+        // For x86 it is the linear address of CS:IP.
+        let linear_pc = self.cpu.linear_pc();
         let mut state = CpuState::new(linear_pc);
 
         // For x86 CPUs, register widths depend on the CPU model:
@@ -411,24 +411,5 @@ mod tests {
         assert_eq!(mem.len(), 16);
 
         println!("\n=== All debugger features verified! ✓ ===\n");
-    }
-
-    #[test]
-    fn test_pc_check_breakpoint() {
-        let mut system = PcSystem::new();
-
-        // Initially no breakpoint should fire
-        assert!(system.check_breakpoint().is_none());
-
-        // PC starts at linear address FFFF:0000 = 0xFFFF0
-        let regs = system.cpu.get_registers();
-        let linear_pc = ((regs.cs as u32) << 4).wrapping_add(regs.ip);
-        system.add_breakpoint(linear_pc);
-        assert!(system.check_breakpoint().is_some());
-        assert_eq!(system.check_breakpoint().unwrap(), linear_pc);
-
-        // Removing the breakpoint should stop it from firing
-        system.remove_breakpoint(linear_pc);
-        assert!(system.check_breakpoint().is_none());
     }
 }

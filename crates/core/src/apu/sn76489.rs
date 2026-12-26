@@ -28,6 +28,10 @@ pub const WRITE_CLOCKS: u32 = 32;
 /// Input clocks per step of the tone and noise counters
 const PRESCALER: u32 = 16;
 
+/// Level of a channel in the samples of [`Sn76489Adapter`]. All four at full volume
+/// add up to 2, which is the whole range of a [`Sampler`].
+const CHANNEL_LEVEL: f32 = 0.5;
+
 /// Which version of the chip to emulate
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Sn76489Variant {
@@ -405,7 +409,7 @@ impl Sn76489Adapter {
                 .min(self.psg.clocks_to_step())
                 .min(self.output.clocks_left());
             let other = other(clocks);
-            let sum = |level: f32| level * volume * clocks as f32 + other;
+            let sum = |level: f32| (level * volume * clocks as f32 + other) * CHANNEL_LEVEL;
             if let Some(right) = &mut self.right {
                 let levels = self.psg.stereo_level();
                 self.output.add_sum(sum(levels[0]), clocks);
@@ -704,6 +708,25 @@ mod tests {
             }
             assert_eq!(steps, length);
         }
+    }
+
+    #[test]
+    fn test_adapter_does_not_clip_with_all_channels_at_full_volume() {
+        let mut adapter = Sn76489Adapter::new(TimingMode::Ntsc, 3_579_545.0, 3_546_894.0);
+        for channel in 0..3 {
+            adapter.write(0x80 | channel << 5 | 0x0F);
+            adapter.write(0x20); // 218 Hz
+        }
+        adapter.write(0xE4);
+        for channel in 0..4 {
+            adapter.write(0x90 | channel << 5);
+        }
+        // The clipped part of a wave would be flat at the end of the range.
+        adapter.run(3_579_545 / 10);
+        let samples = adapter.generate_samples(4_410);
+        let range = i16::MIN + 1..i16::MAX;
+        assert!(samples.iter().all(|sample| range.contains(sample)));
+        assert!(samples.iter().any(|&sample| sample > 15_000));
     }
 
     #[test]

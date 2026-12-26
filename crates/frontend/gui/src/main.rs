@@ -1372,6 +1372,15 @@ impl EmulatorSystem {
         }
     }
 
+    /// Emulated time that the last frame took
+    fn last_frame_seconds(&self) -> f64 {
+        match self {
+            // The program decides how many lines a frame has
+            EmulatorSystem::Atari2600(sys) => sys.last_frame_seconds(),
+            _ => 1.0 / self.frame_rate_hz(),
+        }
+    }
+
     fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
         match self {
             EmulatorSystem::NES(sys) => sys.get_audio_samples(count),
@@ -1620,13 +1629,12 @@ impl EmulatorSystem {
         }
     }
 
-    /// Check if the current PC is at a breakpoint
-    /// Returns Some(pc) if a breakpoint is hit, None otherwise
+    /// The breakpoint that stopped the last frame before its end
     fn check_breakpoint(&self) -> Option<u32> {
         match self {
             EmulatorSystem::NES(sys) => sys.check_breakpoint(),
             EmulatorSystem::GameBoy(sys) => sys.check_breakpoint(),
-            EmulatorSystem::GBA(_) => None,
+            EmulatorSystem::GBA(sys) => sys.check_breakpoint(),
             EmulatorSystem::Atari2600(sys) => sys.check_breakpoint(),
             EmulatorSystem::PC(sys) => sys.check_breakpoint(),
             EmulatorSystem::SNES(sys) => sys.check_breakpoint(),
@@ -1638,7 +1646,7 @@ impl EmulatorSystem {
             EmulatorSystem::MSX(sys) => sys.check_breakpoint(),
             EmulatorSystem::PS1(sys) => sys.check_breakpoint(),
             EmulatorSystem::Saturn(sys) => sys.check_breakpoint(),
-            EmulatorSystem::GameAndWatch(_) => None,
+            EmulatorSystem::GameAndWatch(sys) => sys.check_breakpoint(),
             EmulatorSystem::NDS(_) => None,
             EmulatorSystem::Atari5200(sys) => sys.check_breakpoint(),
             EmulatorSystem::Atari800(sys) => sys.check_breakpoint(),
@@ -1654,7 +1662,7 @@ impl EmulatorSystem {
         match self {
             EmulatorSystem::NES(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::GameBoy(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::GBA(_) => Vec::new(),
+            EmulatorSystem::GBA(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::Atari2600(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::PC(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::SNES(sys) => sys.get_breakpoint_manager().get_all(),
@@ -1666,7 +1674,7 @@ impl EmulatorSystem {
             EmulatorSystem::MSX(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::PS1(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::Saturn(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::GameAndWatch(_) => Vec::new(),
+            EmulatorSystem::GameAndWatch(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::NDS(_) => Vec::new(),
             EmulatorSystem::Atari5200(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::Atari800(sys) => sys.get_breakpoint_manager().get_all(),
@@ -1699,9 +1707,9 @@ impl EmulatorSystem {
             EmulatorSystem::MegaDrive(sys) => sys.breakpoint_manager_mut(),
             EmulatorSystem::PcEngine(sys) => sys.breakpoint_manager_mut(),
             EmulatorSystem::C64(sys) => sys.breakpoint_manager_mut(),
-            EmulatorSystem::GBA(_) | EmulatorSystem::GameAndWatch(_) | EmulatorSystem::NDS(_) => {
-                return None
-            }
+            EmulatorSystem::GBA(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::GameAndWatch(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::NDS(_) => return None,
         })
     }
 
@@ -4730,9 +4738,11 @@ fn main() {
                             Ok(frame) => {
                                 let pixel_aspect = sys.pixel_aspect(&frame);
                                 egui_app.screen.show(frame, pixel_aspect);
-                                egui_app
-                                    .status_bar
-                                    .set_message("Stepped one frame".to_string());
+                                let message = match sys.check_breakpoint() {
+                                    Some(pc) => format!("Stopped at the breakpoint at ${pc:04X}"),
+                                    None => "Stepped one frame".to_string(),
+                                };
+                                egui_app.status_bar.set_message(message);
                             }
                             Err(e) => stop_on_error(e.as_ref(), &mut runtime_state, &mut egui_app),
                         }
@@ -5426,9 +5436,11 @@ fn main() {
                             Ok(frame) => {
                                 let pixel_aspect = sys.pixel_aspect(&frame);
                                 egui_app.screen.show(frame, pixel_aspect);
-                                egui_app
-                                    .status_bar
-                                    .set_message("Stepped one frame".to_string());
+                                let message = match sys.check_breakpoint() {
+                                    Some(pc) => format!("Stopped at the breakpoint at ${pc:04X}"),
+                                    None => "Stepped one frame".to_string(),
+                                };
+                                egui_app.status_bar.set_message(message);
                             }
                             Err(e) => stop_on_error(e.as_ref(), &mut runtime_state, &mut egui_app),
                         }
@@ -5656,12 +5668,15 @@ fn main() {
                         egui_app.screen.show(frame, pixel_aspect);
 
                         // Handle audio for each stepped frame
+                        let frame_seconds = sys.last_frame_seconds();
+                        total_emulated_time += Duration::from_secs_f64(frame_seconds);
                         let samples_per_frame_f =
-                            (SAMPLE_RATE as f64 / frame_rate) + audio_sample_remainder;
+                            SAMPLE_RATE as f64 * frame_seconds + audio_sample_remainder;
                         let samples_per_frame = samples_per_frame_f.floor() as usize;
                         audio_sample_remainder = samples_per_frame_f - samples_per_frame as f64;
                         let audio_samples = sys.get_audio_samples(samples_per_frame);
-                        audio.push_frame_samples(&audio_samples, samples_per_frame);
+                        let gain = audio_out::system_gain(sys.system_type());
+                        audio.push_frame_samples(&audio_samples, samples_per_frame, gain);
 
                         if let Some(pc) = sys.check_breakpoint() {
                             settings.emulation_speed = 0.0;
@@ -5681,8 +5696,6 @@ fn main() {
 
             fps_window_emulated += frames_to_step;
 
-            // Accumulate emulated time outside the loop (based on frames actually stepped)
-            total_emulated_time += target_frame_duration * frames_to_step as u32;
             // A host slower than real time runs the emulation slower instead
             // of accumulating an ever-growing backlog.
             total_emulated_time = frame_pacing::drop_backlog(

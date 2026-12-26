@@ -366,14 +366,6 @@ impl C64System {
         &self.breakpoint_manager
     }
 
-    /// Check if the current PC is at a breakpoint
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.cpu.pc as u32;
-        self.breakpoint_manager
-            .should_break_execute(pc)
-            .then_some(pc)
-    }
-
     /// Put a PRG or P00 file into memory as soon as BASIC is ready, and run
     /// it. The machine is not reset.
     pub fn run_program(&mut self, data: &[u8]) -> Result<(), C64Error> {
@@ -607,6 +599,7 @@ impl System for C64System {
             "model": self.model,
             "cpu": self.cpu.registers(),
             "hardware": *self.cpu.memory.hardware(),
+            "autostart": self.autostart,
         })
     }
 
@@ -620,11 +613,13 @@ impl System for C64System {
         let cpu = Registers6502::deserialize(&v["cpu"])?;
         let model = Model::deserialize(&v["model"])?;
         let mut hardware = Hardware::deserialize(&v["hardware"])?;
+        // Not in states of version 0.0.44 and older
+        let autostart = Option::<Autostart>::deserialize(&v["autostart"])?;
         let current = self.hardware_mut();
         hardware.restore_media(current);
         *current = hardware;
         self.model = model;
-        self.autostart = Autostart::default();
+        self.autostart = autostart.unwrap_or_default();
         self.cpu.set_registers(cpu);
         Ok(())
     }

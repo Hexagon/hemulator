@@ -17,6 +17,7 @@ use emu_core::rtc_mc146818::RtcDateTime;
 use emu_core::types::Frame;
 use emu_core::{MountPointInfo, System};
 use serde::de::Error as _;
+use serde::Deserialize;
 use serde_json::Value;
 use std::borrow::Cow;
 use thiserror::Error;
@@ -398,14 +399,6 @@ impl MsxSystem {
     pub fn get_breakpoint_manager(&self) -> &emu_core::breakpoints::BreakpointManager {
         &self.breakpoint_manager
     }
-
-    /// The PC, if there is a breakpoint
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.cpu.pc as u32;
-        self.breakpoint_manager
-            .should_break_execute(pc)
-            .then_some(pc)
-    }
 }
 
 impl System for MsxSystem {
@@ -475,6 +468,9 @@ impl System for MsxSystem {
         let frames = self.cpu.memory.video.frames();
         while self.cpu.memory.video.frames() == frames {
             let pc = self.cpu.pc as u32;
+            if !self.cpu.halted && self.breakpoint_manager.stops_at(pc) {
+                break;
+            }
             if !self.autostart.is_done() {
                 self.autostart.update(self.cpu.pc, &mut self.cpu.memory);
             }
@@ -774,6 +770,7 @@ impl System for MsxSystem {
             "drives": self.active_drives().value(),
             "cpu": self.cpu.save_state(),
             "bus": self.cpu.memory.state(),
+            "autostart": self.autostart,
         })
     }
 
@@ -783,6 +780,8 @@ impl System for MsxSystem {
                 "the state is from another system",
             ));
         }
+        // Not in states of version 0.0.44 and older
+        let autostart = Option::<Autostart>::deserialize(&state["autostart"])?;
         let region = state["region"].as_str().and_then(Region::from_value);
         let region = region.unwrap_or(self.region);
         let built_in = state["bios"].as_str().and_then(BuiltIn::from_value);
@@ -811,7 +810,7 @@ impl System for MsxSystem {
             self.cpu.memory.set_state(&state["bus"])?;
         }
         self.cpu.load_state(&state["cpu"]);
-        self.autostart = Autostart::default();
+        self.autostart = autostart.unwrap_or_default();
         Ok(())
     }
 
@@ -1006,6 +1005,34 @@ mod tests {
         }
     }
 
+    /// Save a state while a tape is loading, and go on in another machine.
+    #[test]
+    fn save_state_keeps_the_automatic_start() {
+        let program = b"\x09\x80\x0A\0\x91 \"OK 123456789\"\0\0\0";
+        let mut tape = emu_core::cassette::cas::SIGNATURE.to_vec();
+        tape.extend([0xD3; 10]);
+        tape.extend(b"TEST  ");
+        tape.extend(emu_core::cassette::cas::SIGNATURE);
+        tape.extend(program);
+        tape.extend([0; 7]);
+        let new = || {
+            let mut msx = system(Model::Msx);
+            msx.mount("Tape", &tape).unwrap();
+            msx
+        };
+        let mut msx = new();
+        while !screen(&msx).contains("CLOAD") {
+            run(&mut msx, 1);
+        }
+        run(&mut msx, 100);
+        assert!(!screen(&msx).contains("RUN"));
+
+        let mut other = new();
+        check_save_state(&mut msx, &mut other, 1500, |_, _| ()).unwrap();
+        let text = screen(&other);
+        assert!(text.contains("RUN"), "{text}");
+    }
+
     /// Save a program on a new disk with Disk BASIC, and load it in another machine
     #[test]
     fn basic_program_on_a_disk() {
@@ -1179,5 +1206,29 @@ mod tests {
         assert!(!msx.is_mounted("BIOS"));
         msx.mount("BIOS", &[0; 0x8000]).unwrap();
         assert!(msx.is_mounted("BIOS"));
+    }
+
+    #[test]
+    fn stops_at_breakpoints() {
+        #[rustfmt::skip]
+        let program = [
+            b'A', b'B', 0x10, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0xF3,             // DI
+            0x04, 0x0C,       // loop: INC B : INC C
+            0x18, 0xFC,       // JR loop
+        ];
+        let mut rom = vec![0; 0x4000];
+        rom[..program.len()].copy_from_slice(&program);
+        let new = || {
+            let mut system = system(Model::Msx);
+            system.mount("Cartridge", &rom).unwrap();
+            for _ in 0..300 {
+                system.step_frame().unwrap();
+                system.get_audio_samples(735);
+            }
+            system
+        };
+        let stop = MsxSystem::breakpoint_manager_mut;
+        emu_core::breakpoint_check::check_breakpoint(new, stop, 0x4012, 5).unwrap();
     }
 }

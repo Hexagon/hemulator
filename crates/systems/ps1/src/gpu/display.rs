@@ -46,8 +46,15 @@ fn window_start(normal: i32, size: i32, first: i32, last: i32) -> i32 {
 }
 
 impl Gpu {
-    fn has_two_fields(&self) -> bool {
+    pub(super) fn has_two_fields(&self) -> bool {
         self.interlace && matches!(self.vres, VRes::V480)
+    }
+
+    /// The field that the display reads (true = odd lines). It changes when the
+    /// vertical blanking starts, before `odd_field`, which changes at line 0.
+    pub(super) fn field_on_display(&self) -> bool {
+        let is_next_field = self.in_vblank && self.scanline >= self.vblank_start_line();
+        self.odd_field ^ is_next_field
     }
 
     /// Pixels in this number of video clocks

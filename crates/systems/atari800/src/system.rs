@@ -36,7 +36,7 @@ const SIOV: u16 = 0xE459;
 const DCB: u16 = 0x0300;
 
 /// Longest time that keys are held to start a game, in frames
-const START_TIME: u32 = 300;
+const START_TIME: u64 = 300;
 
 #[derive(Debug, Error)]
 pub enum Atari800Error {
@@ -165,7 +165,7 @@ struct CpuRegisters {
 }
 
 /// Keys that are held for the user until the game has started
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Autostart {
     Done,
     /// Option keeps BASIC off. The OS looks at it before it asks for a disk.
@@ -194,8 +194,8 @@ pub struct Atari800System {
     cartridge_file: Vec<u8>,
     loader: Loader,
     autostart: Autostart,
-    /// Frames since the computer was turned on
-    frames: u32,
+    /// Frame of ANTIC in which the machine was switched on
+    start_frame: u64,
     /// Console keys on the first gamepad
     pad_keys: u8,
     pub(crate) instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
@@ -224,7 +224,7 @@ impl Atari800System {
             cartridge_file: Vec::new(),
             loader: Loader::default(),
             autostart: Autostart::Done,
-            frames: 0,
+            start_frame: 0,
             pad_keys: 0,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
@@ -385,12 +385,11 @@ impl Atari800System {
 
     /// Once a frame
     fn update_autostart(&mut self) {
-        self.frames = self.frames.saturating_add(1);
+        let frame = self.cpu.memory.hardware().chips.antic.frames();
+        let time = frame.saturating_sub(self.start_frame);
         let next = match self.autostart {
             Autostart::Done => return,
-            Autostart::WithoutBasic | Autostart::Tape if self.frames > START_TIME => {
-                Autostart::Done
-            }
+            Autostart::WithoutBasic | Autostart::Tape if time >= START_TIME => Autostart::Done,
             Autostart::Tape if self.cpu.memory.hardware().board.has_beeped() => {
                 Autostart::TapeKey(0)
             }
@@ -521,14 +520,6 @@ impl Atari800System {
         &self.breakpoint_manager
     }
 
-    /// Check if the current PC is at a breakpoint
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.cpu.pc as u32;
-        self.breakpoint_manager
-            .should_break_execute(pc)
-            .then_some(pc)
-    }
-
     /// An empty disk with 90 KB, not formatted
     pub fn blank_disk() -> Vec<u8> {
         Disk::blank(Geometry::SINGLE)
@@ -596,7 +587,7 @@ impl System for Atari800System {
         } else {
             Autostart::Done
         };
-        self.frames = 0;
+        self.start_frame = self.cpu.memory.hardware().chips.antic.frames();
         self.loader.rewind();
         bus::power_on(self.hardware_mut());
         self.update_inputs();
@@ -604,17 +595,28 @@ impl System for Atari800System {
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
-        self.update_autostart();
-        self.update_paddles();
+        // Not again when a frame goes on after a breakpoint
+        if self.breakpoint_manager.stopped_at().is_none() {
+            self.update_autostart();
+            self.update_paddles();
+        }
         let frame = self.cpu.memory.hardware().chips.antic.frames();
         while self.cpu.memory.hardware().chips.antic.frames() == frame {
+            let pc = self.cpu.pc;
+            if self.breakpoint_manager.stops_at(pc as u32) {
+                break;
+            }
+            if pc == SIOV && self.cpu.memory.hardware().board.is_os_visible() {
+                self.serial_call();
+            } else if pc == program::RETURN && self.loader.is_active() {
+                self.loader.go_on(&mut self.cpu);
+            }
+            // The program may start at a breakpoint
+            if self.cpu.pc != pc && self.breakpoint_manager.stops_at(self.cpu.pc as u32) {
+                break;
+            }
             if self.instruction_tracer.is_enabled() {
                 self.trace_instruction();
-            }
-            if self.cpu.pc == SIOV && self.cpu.memory.hardware().board.is_os_visible() {
-                self.serial_call();
-            } else if self.cpu.pc == program::RETURN && self.loader.is_active() {
-                self.loader.go_on(&mut self.cpu);
             }
             machine::step_cpu(&mut self.cpu);
         }
@@ -646,6 +648,7 @@ impl System for Atari800System {
             "cpu": cpu,
             "hardware": *self.cpu.memory.hardware(),
             "loader": self.loader.position(),
+            "autostart": (self.autostart, self.start_frame),
         })
     }
 
@@ -659,12 +662,14 @@ impl System for Atari800System {
         let cpu = CpuRegisters::deserialize(&v["cpu"])?;
         let hardware = Hardware::deserialize(&v["hardware"])?;
         let loader = Deserialize::deserialize(&v["loader"])?;
+        // Not in states of version 0.0.44 and older
+        let autostart = Option::deserialize(&v["autostart"])?;
         let is_pal = hardware.board.is_pal();
         self.model = hardware.board.model();
         self.region = if is_pal { Region::Pal } else { Region::Ntsc };
         bus::restore(self.hardware_mut(), hardware);
         self.loader.set_position(loader);
-        self.autostart = Autostart::Done;
+        (self.autostart, self.start_frame) = autostart.unwrap_or((Autostart::Done, 0));
         self.update_inputs();
         self.cpu.a = cpu.a;
         self.cpu.x = cpu.x;

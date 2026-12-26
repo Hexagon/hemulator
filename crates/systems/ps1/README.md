@@ -57,7 +57,8 @@ handler.
   - GP0 rendering commands and GP1 display-control commands
   - VRAM-to-VRAM copies (line-buffered, mask bits) and CPU→VRAM transfers (mask bits)
   - Large-primitive culling (> 1023px wide or > 511px tall)
-  - Interlace odd/even field tracking in GPUSTAT
+  - Interlace odd/even field tracking in GPUSTAT; in 480-line mode drawing skips the lines of
+    the displayed field unless GP0(E1h) bit 10 allows them
   - VBlank interrupt generation
 - ✅ **DMA Controller** — 7 channels (MDEC-in/out, GPU, CD-ROM, SPU, PIO, OTC)
   - Burst, block and linked-list modes, chopping, DPCR priorities, device requests (DREQ)
@@ -119,8 +120,8 @@ handler.
   - MIPS R3000A disassembly via `disasm_mips_r3000a` (all MIPS I + GTE COP2 ops)
 - ✅ **Instruction Tracing** — Circular-buffer instruction trace with CPU state snapshots;
   enabled with `--trace-instructions` CLI flag; configurable history depth via `--trace-limit`
-- ✅ **Breakpoints** — Execute breakpoints via `BreakpointManager`; halt mid-frame so the
-  outer loop can detect the hit via `check_breakpoint()`. Read/write breakpoint slots are
+- ✅ **Breakpoints** — Execute breakpoints via `BreakpointManager`; `step_frame` stops before the
+  instruction, `check_breakpoint()` tells where, and the next call goes on. Read/write breakpoint slots are
   stored but not yet triggered from memory-access paths.
   Set via `--breakpoint` CLI flag or the GUI Debug Inspector.
 - ✅ **GPU Inspector Tab** — Live GPU state viewer in the Inspector dock:

@@ -1,4 +1,5 @@
 use super::*;
+use emu_core::breakpoint_check::check_breakpoint;
 use emu_core::debug::Debugger;
 
 /// 32 KB cartridge with `code` at $8000, and an RTI for interrupts
@@ -113,8 +114,6 @@ fn debugger_does_not_disturb_the_machine() {
     let text = sys.disassemble_instruction(0x8000).unwrap();
     assert!(text.mnemonic.contains("JMP"), "{}", text.mnemonic);
     assert_eq!(sys.get_total_cycles(), cycles);
-    sys.add_breakpoint(sys.get_cpu_state().pc);
-    assert!(sys.check_breakpoint().is_some());
 }
 
 /// See `test_roms/atari7800/test.s` for the picture.
@@ -168,4 +167,12 @@ fn smoke_sound() {
     let samples = sys.get_audio_samples(735);
     let (min, max) = (samples.iter().min().unwrap(), samples.iter().max().unwrap());
     assert!(max - min > 1000, "{min}..{max}");
+}
+
+#[test]
+fn stops_at_breakpoints() {
+    // INC $80, JMP $8000
+    let new = || boot(&[0xE6, 0x80, 0x4C, 0x00, 0x80]);
+    let stop = Atari7800System::breakpoint_manager_mut;
+    check_breakpoint(new, stop, 0x8002, 5).unwrap();
 }
