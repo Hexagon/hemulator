@@ -588,8 +588,9 @@ impl PropertyPane {
             );
         } else {
             for mount in &self.mount_points {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("{}:", mount.name)).strong());
+                ui.horizontal_wrapped(|ui| {
+                    let name = mount.name.trim_end_matches(':');
+                    ui.label(egui::RichText::new(format!("{name}:")).strong());
                     if let Some(ref file) = mount.mounted_file {
                         let filename = std::path::Path::new(file)
                             .file_name()
