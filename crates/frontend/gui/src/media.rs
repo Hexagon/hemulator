@@ -18,7 +18,7 @@ pub struct MediaFiles {
 #[derive(Default)]
 pub struct Update {
     pub log: Vec<String>,
-    /// Files that could not be written
+    /// Files that could not be read or written
     pub errors: Vec<String>,
     /// [`SAVE_INTERVAL`] has passed, and changes were saved
     pub saved: bool,
@@ -38,26 +38,66 @@ impl MediaFiles {
         rom_hash: Option<&str>,
         runtime_state: &mut RuntimeState,
     ) -> Update {
-        let mut update = Update {
-            log: sync_ps1_memory_card(sys, runtime_state),
-            ..Default::default()
-        };
-        update
-            .log
-            .extend(sync_save_ram(sys, rom_hash, runtime_state));
-        update
-            .log
-            .extend(sync_n64_controller_pak(sys, rom_hash, runtime_state));
+        let mut update = Update::default();
+        sync_ps1_memory_card(sys, runtime_state, &mut update);
+        sync_save_ram(sys, rom_hash, runtime_state, &mut update);
+        sync_n64_controller_pak(sys, rom_hash, runtime_state, &mut update);
         // After the files of a new game are attached
         if self.last_save.elapsed() >= SAVE_INTERVAL {
             self.last_save = Instant::now();
-            update.errors = autosave_media(sys, runtime_state);
+            update.errors.extend(autosave_media(sys, runtime_state));
             let folder = save_folder(sys, runtime_state, false);
             update.log.extend(folder.messages);
             update.errors.extend(folder.errors);
             update.saved = true;
         }
         update
+    }
+}
+
+/// Read the image of a memory card. The first time it gets a file of its own,
+/// with the contents of `blank`.
+fn read_card(path: &Path, blank: &[u8]) -> Result<Vec<u8>, String> {
+    match fs::read(path) {
+        Ok(data) if data.len() == blank.len() => Ok(data),
+        // The path is last, as the status bar has no room for all of it.
+        Ok(data) => Err(format!(
+            "the file has {} bytes, not {}: {}",
+            data.len(),
+            blank.len(),
+            path.display()
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            storage::write_atomic(path, blank).map_err(|e| format!("{e}: {}", path.display()))?;
+            Ok(blank.to_vec())
+        }
+        Err(e) => Err(format!("{e}: {}", path.display())),
+    }
+}
+
+/// Insert the memory card `path` in the mount point `id`. If it can't be read,
+/// the slot is left empty: the file is not overwritten, and the game says that
+/// there is no card instead of saving to one that is lost.
+fn insert_card(
+    sys: &mut EmulatorSystem,
+    id: &str,
+    path: &Path,
+    blank: &[u8],
+    runtime_state: &mut RuntimeState,
+    update: &mut Update,
+) {
+    let inserted =
+        read_card(path, blank).and_then(|image| sys.mount(id, &image).map_err(|e| e.to_string()));
+    match inserted {
+        Ok(()) => {
+            runtime_state.set_mount(id.to_string(), path.to_string_lossy().into_owned());
+            update.log.push(format!("Memory card: {}", path.display()));
+        }
+        Err(e) => {
+            runtime_state.current_mounts.remove(id);
+            let _ = sys.unmount(id);
+            update.errors.push(format!("No memory card: {e}"));
+        }
     }
 }
 
@@ -71,60 +111,30 @@ fn sync_n64_controller_pak(
     sys: &mut EmulatorSystem,
     rom_hash: Option<&str>,
     runtime_state: &mut RuntimeState,
-) -> Vec<String> {
+    update: &mut Update,
+) {
     use emu_n64::CONTROLLER_PAK1_MOUNT as PAK;
-    let mut log = Vec::new();
     let EmulatorSystem::N64(n64) = sys else {
-        return log;
+        return;
     };
     let Some(hash) = rom_hash else {
-        return log;
+        return;
     };
-    if !n64.is_mounted("Cartridge") {
-        return log;
+    if !n64.is_mounted("Cartridge") || n64.controller_pak_tag() == Some(hash) {
+        return;
     }
-    if n64.controller_pak_tag() != Some(hash) {
+    let is_replaced = n64.controller_pak_tag().is_some();
+    n64.set_controller_pak_tag(Some(hash.to_string()));
+    if is_replaced {
         // Same system, another game: save the previous game's pak first.
-        if n64.controller_pak_tag().is_some() {
-            log.extend(flush_disk_images(sys, runtime_state, Some(PAK)));
-        }
-        let EmulatorSystem::N64(n64) = sys else {
-            return log;
-        };
-        let path = GameSaves::saves_dir()
-            .join(hash)
-            .join("controller_pak1.mpk");
-        let image = match fs::read(&path) {
-            Ok(data) if data.len() == emu_n64::CONTROLLER_PAK_SIZE => data,
-            Ok(_) => {
-                log.push(format!(
-                    "Ignoring {}: not a 32 KB Controller Pak image",
-                    path.display()
-                ));
-                return log;
-            }
-            Err(_) => {
-                let blank = emu_n64::ControllerPak::formatted().image().to_vec();
-                let written = path
-                    .parent()
-                    .map(fs::create_dir_all)
-                    .unwrap_or(Ok(()))
-                    .and_then(|_| fs::write(&path, &blank));
-                if let Err(e) = written {
-                    log.push(format!("Failed to create {}: {}", path.display(), e));
-                }
-                blank
-            }
-        };
-        if let Err(e) = n64.mount(PAK, &image) {
-            log.push(format!("Failed to insert Controller Pak: {}", e));
-            return log;
-        }
-        n64.set_controller_pak_tag(Some(hash.to_string()));
-        runtime_state.set_mount(PAK.to_string(), path.to_string_lossy().into_owned());
-        log.push(format!("Controller Pak: {}", path.display()));
+        let saved = flush_disk_images(sys, runtime_state, Some(PAK));
+        update.log.extend(saved);
     }
-    log
+    let path = GameSaves::saves_dir()
+        .join(hash)
+        .join("controller_pak1.mpk");
+    let blank = emu_n64::ControllerPak::formatted();
+    insert_card(sys, PAK, &path, blank.image(), runtime_state, update);
 }
 
 /// Insert the PS1 memory card in slot 1 from `saves/ps1/memcard1.mcr`
@@ -132,44 +142,20 @@ fn sync_n64_controller_pak(
 /// card writes every [`SAVE_INTERVAL`] while running. Like a real
 /// card it is shared by all games. Writes are also saved by
 /// [`flush_disk_images`] on exit and before the system is replaced.
-fn sync_ps1_memory_card(sys: &mut EmulatorSystem, runtime_state: &mut RuntimeState) -> Vec<String> {
+fn sync_ps1_memory_card(
+    sys: &mut EmulatorSystem,
+    runtime_state: &mut RuntimeState,
+    update: &mut Update,
+) {
     const CARD: &str = "memcard1";
-    let mut log = Vec::new();
     let EmulatorSystem::PS1(ps1) = sys else {
-        return log;
+        return;
     };
     if runtime_state.get_mount(CARD).is_none() && ps1.is_mounted(CARD) {
         let path = GameSaves::saves_dir().join("ps1").join("memcard1.mcr");
-        let image = match fs::read(&path) {
-            Ok(data) if data.len() == emu_ps1::memcard::CARD_SIZE => data,
-            Ok(_) => {
-                log.push(format!(
-                    "Ignoring {}: not a 128 KB memory card image",
-                    path.display()
-                ));
-                return log;
-            }
-            Err(_) => {
-                let blank = emu_ps1::memcard::MemoryCard::formatted().image().to_vec();
-                let written = path
-                    .parent()
-                    .map(fs::create_dir_all)
-                    .unwrap_or(Ok(()))
-                    .and_then(|_| fs::write(&path, &blank));
-                if let Err(e) = written {
-                    log.push(format!("Failed to create {}: {}", path.display(), e));
-                }
-                blank
-            }
-        };
-        if let Err(e) = ps1.mount(CARD, &image) {
-            log.push(format!("Failed to insert memory card: {}", e));
-            return log;
-        }
-        runtime_state.set_mount(CARD.to_string(), path.to_string_lossy().into_owned());
-        log.push(format!("Memory card 1: {}", path.display()));
+        let blank = emu_ps1::memcard::MemoryCard::formatted();
+        insert_card(sys, CARD, &path, blank.image(), runtime_state, update);
     }
-    log
 }
 
 /// Give a cartridge with a battery its save file `saves/<ROM hash>/saveram.srm`
@@ -180,13 +166,13 @@ fn sync_save_ram(
     sys: &mut EmulatorSystem,
     rom_hash: Option<&str>,
     runtime_state: &mut RuntimeState,
-) -> Vec<String> {
-    let mut log = Vec::new();
+    update: &mut Update,
+) {
     let Some(id) = sys.save_ram_mount() else {
-        return log;
+        return;
     };
     let Some(hash) = rom_hash else {
-        return log;
+        return;
     };
     if !sys.is_mounted(id) {
         let path = GameSaves::saves_dir()
@@ -195,7 +181,7 @@ fn sync_save_ram(
         // No data leaves the RAM as it is.
         let loaded = match fs::read(&path) {
             Ok(data) => sys.mount(id, &data).map(|_| {
-                log.push(format!("Save RAM: {}", path.display()));
+                update.log.push(format!("Save RAM: {}", path.display()));
             }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => sys.mount(id, &[]),
             Err(e) => Err(e.into()),
@@ -203,7 +189,7 @@ fn sync_save_ram(
         match loaded {
             Ok(()) => runtime_state.set_mount(id.to_string(), path.to_string_lossy().into_owned()),
             Err(e) => {
-                log.push(format!(
+                update.errors.push(format!(
                     "Failed to load {}: {}. This game will not be saved",
                     path.display(),
                     e
@@ -215,7 +201,6 @@ fn sync_save_ram(
             }
         }
     }
-    log
 }
 
 /// Whether a mount point also takes a folder
@@ -364,6 +349,32 @@ fn autosave_media(sys: &mut EmulatorSystem, runtime_state: &mut RuntimeState) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_that_cannot_be_read_is_not_replaced() {
+        let dir = storage::test_dir("card");
+        let path = dir.join("saves").join("card.mcr");
+        let blank = emu_ps1::memcard::MemoryCard::formatted();
+        let id = "memcard1";
+        let mut sys = EmulatorSystem::PS1(Box::new(emu_ps1::Ps1System::new()));
+        let mut state = RuntimeState::new();
+        let mut update = Update::default();
+
+        insert_card(&mut sys, id, &path, blank.image(), &mut state, &mut update);
+        assert!(update.errors.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), blank.image());
+        assert!(sys.is_mounted(id) && state.get_mount(id).is_some());
+
+        fs::write(&path, b"short").unwrap();
+        insert_card(&mut sys, id, &path, blank.image(), &mut state, &mut update);
+        assert_eq!(update.errors.len(), 1);
+        assert_eq!(fs::read(&path).unwrap(), b"short");
+        assert!(!sys.is_mounted(id) && state.get_mount(id).is_none());
+
+        // A folder cannot be read.
+        assert!(read_card(&dir, blank.image()).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn flush_leaves_unmodified_media_alone() {
