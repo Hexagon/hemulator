@@ -23,10 +23,12 @@
 //! with a sample-and-hold.
 
 use crate::memory::Rdram;
+use emu_core::apu::TimingMode;
 use serde::{Deserialize, Serialize};
 
-/// NTSC video clock (Hz) that AI_DACRATE divides.
+/// Video clock (Hz) that AI_DACRATE divides, on NTSC and PAL consoles.
 const VIDEO_CLOCK: u64 = 48_681_812;
+pub const VIDEO_CLOCK_PAL: u64 = 49_656_530;
 /// CPU clock (Hz): `tick` is called with CPU cycles.
 const CPU_CLOCK: u64 = 93_750_000;
 /// Output sample rate delivered to the frontend.
@@ -55,6 +57,9 @@ pub struct AudioInterface {
     /// Interleaved stereo output at OUTPUT_RATE.
     output: std::collections::VecDeque<i16>,
     irq: bool,
+    /// Television standard of the console, which decides the video clock.
+    #[serde(default)]
+    timing: TimingMode,
 }
 
 impl AudioInterface {
@@ -74,9 +79,15 @@ impl AudioInterface {
             right: 0,
             output: std::collections::VecDeque::with_capacity(8192),
             irq: false,
+            timing: TimingMode::Ntsc,
         };
         ai.set_frequency(44_100);
         ai
+    }
+
+    /// Set the television standard of the console.
+    pub fn set_timing(&mut self, timing: TimingMode) {
+        self.timing = timing;
     }
 
     fn set_frequency(&mut self, freq: u64) {
@@ -122,7 +133,11 @@ impl AudioInterface {
             3 => self.irq = false,
             4 => {
                 self.dac_rate = value & 0x3FFF;
-                self.set_frequency(VIDEO_CLOCK / (self.dac_rate as u64 + 1));
+                let clock = match self.timing {
+                    TimingMode::Pal => VIDEO_CLOCK_PAL,
+                    _ => VIDEO_CLOCK,
+                };
+                self.set_frequency(clock / (self.dac_rate as u64 + 1));
             }
             5 => self.bit_rate = value & 0xF,
             _ => {}
@@ -139,22 +154,42 @@ impl AudioInterface {
     /// should be raised.
     pub fn tick(&mut self, cycles: u32, rdram: &Rdram) -> bool {
         let mut raise = self.take_irq();
-        // `tick` is called with a few cycles at a time, so running the DAC
-        // clock before the output clock keeps the hold error negligible.
-        self.dac_phase += cycles as u64;
-        while self.dac_phase >= self.dac_period {
-            self.dac_phase -= self.dac_period;
-            raise |= self.sample(rdram);
-        }
-        self.out_phase += cycles as u64 * OUTPUT_RATE;
-        while self.out_phase >= CPU_CLOCK {
-            self.out_phase -= CPU_CLOCK;
-            if self.output.len() < MAX_BUFFERED_FRAMES * 2 {
-                self.output.push_back(self.left);
-                self.output.push_back(self.right);
+        let mut left = u64::from(cycles);
+        loop {
+            // The DAC takes a sample or the output does, whichever is first.
+            let to_dac = self.dac_period.saturating_sub(self.dac_phase);
+            let to_output = (CPU_CLOCK - self.out_phase).div_ceil(OUTPUT_RATE);
+            let step = to_dac.min(to_output).min(left);
+            left -= step;
+            self.dac_phase += step;
+            self.out_phase += step * OUTPUT_RATE;
+            let (dac, output) = (step == to_dac, step == to_output);
+            if dac {
+                self.dac_phase -= self.dac_period;
+                raise |= self.sample(rdram);
+            }
+            if output {
+                self.out_phase -= CPU_CLOCK;
+                if self.output.len() < MAX_BUFFERED_FRAMES * 2 {
+                    self.output.push_back(self.left);
+                    self.output.push_back(self.right);
+                }
+            }
+            if !dac && !output {
+                return raise;
             }
         }
-        raise
+    }
+
+    /// CPU cycles until [`Self::tick`] raises the interrupt, if it will.
+    pub fn cycles_until_interrupt(&self) -> Option<u32> {
+        // It does when the first buffer is used up and the second one starts.
+        if self.dma_count < 2 || !self.dma_enable && self.dma_length[0] != 0 {
+            return None;
+        }
+        let samples = u64::from(self.dma_length[0] / 4).max(1);
+        let cycles = (samples * self.dac_period).saturating_sub(self.dac_phase);
+        Some(u32::try_from(cycles).unwrap_or(u32::MAX))
     }
 
     /// One DAC sample (ares `AI::sample`). Returns true on buffer switch.
@@ -217,7 +252,7 @@ mod tests {
     use super::*;
 
     fn ram_with_frames(frames: &[(i16, i16)], at: usize) -> Rdram {
-        let mut ram = Rdram::new(1 << 20, crate::memory::Progress::new());
+        let mut ram = Rdram::alone(1 << 20);
         for (i, &(l, r)) in frames.iter().enumerate() {
             ram.write_u16(at + i * 4, l as u16);
             ram.write_u16(at + i * 4 + 2, r as u16);
@@ -266,6 +301,12 @@ mod tests {
         ai.write_register(0x10, (VIDEO_CLOCK / 32_000 - 1) as u32);
         let f = ai.get_sample_rate();
         assert!((31_900..=32_100).contains(&f), "{}", f);
+
+        // The same with the clock of a European console
+        ai.set_timing(TimingMode::Pal);
+        ai.write_register(0x10, (VIDEO_CLOCK_PAL / 32_000 - 1) as u32);
+        let f = ai.get_sample_rate();
+        assert!((31_950..=32_050).contains(&f), "{}", f);
     }
 
     #[test]

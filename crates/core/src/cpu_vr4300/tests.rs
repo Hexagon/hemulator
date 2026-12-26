@@ -1,7 +1,7 @@
 use super::*;
 
 /// 8 MiB flat RAM at physical address 0.
-struct Ram(Vec<u8>);
+pub(super) struct Ram(Vec<u8>);
 
 impl Ram {
     fn new() -> Self {
@@ -45,7 +45,7 @@ impl Vr4300Bus for Ram {
 const BASE: u64 = 0xFFFF_FFFF_8000_1000;
 
 /// CPU in kernel mode (status CU0|CU1, BEV clear) with `code` at BASE.
-fn cpu_with(code: &[u32]) -> Vr4300<Ram> {
+pub(super) fn cpu_with(code: &[u32]) -> Vr4300<Ram> {
     let mut cpu = Vr4300::new(Ram::new());
     cpu.cop0.status = 0x3400_0000;
     cpu.update_mode();
@@ -401,10 +401,17 @@ fn idle_loop_requires_nop_delay_slot() {
     assert!(!cpu.at_idle_loop());
 }
 
-/// The block engine (and recompiler, where built) gives exactly the state
+/// Where a CPU is. The instruction before the next one only matters when it
+/// is the branch the next one belongs to.
+pub(super) fn pipeline<B: Vr4300Bus>(cpu: &Vr4300<B>) -> (u64, u64, bool, Option<(u64, bool)>) {
+    let branch = cpu.next_in_delay.then_some((cpu.cur_pc, cpu.cur_in_delay));
+    (cpu.pc, cpu.next_pc, cpu.next_in_delay, branch)
+}
+
+/// The run engine (and recompiler, where built) gives exactly the state
 /// single steps give, whatever cycle budget the caller uses.
 #[test]
-fn blocks_match_single_steps() {
+fn runs_match_single_steps() {
     let j = |op: u32, target: u64| (op << 26) | ((target >> 2) as u32 & 0x03FF_FFFF);
     let code = [
         i_type(0x0F, 0, 8, 0x8010), // 0: lui r8, 0x8010
@@ -445,7 +452,7 @@ fn blocks_match_single_steps() {
     while b.cycles < 500_000 {
         // Native code as soon as a block is hot enough to be compiled.
         #[cfg(vr4300_jit)]
-        b.blocks.collect_native(true);
+        b.blocks.native.collect(true);
         budget = budget % 13 + 1;
         if b.run_block(budget).is_none() {
             b.step();
@@ -456,10 +463,7 @@ fn blocks_match_single_steps() {
         assert_eq!(a.cycles, b.cycles, "cycles at pc {:X}", b.pc);
         assert_eq!(a.gpr, b.gpr, "registers at pc {:X}", b.pc);
         assert_eq!((a.hi, a.lo), (b.hi, b.lo));
-        assert_eq!(
-            (a.pc, a.next_pc, a.next_in_delay, a.cur_pc, a.cur_in_delay),
-            (b.pc, b.next_pc, b.next_in_delay, b.cur_pc, b.cur_in_delay)
-        );
+        assert_eq!(pipeline(&a), pipeline(&b));
         assert_eq!(
             (a.cop0.count, a.cop0.random, a.cop0.cause, a.count_half),
             (b.cop0.count, b.cop0.random, b.cop0.cause, b.count_half)
@@ -467,18 +471,57 @@ fn blocks_match_single_steps() {
     }
     assert_eq!(b.gpr[9], 0, "loop finished");
     #[cfg(vr4300_jit)]
-    assert!(b.blocks.native_blocks() > 0, "recompiler used");
+    assert!(b.blocks.native.compiled() > 0, "recompiler used");
     a.flush_dcache();
     b.flush_dcache();
     assert!(a.bus.0 == b.bus.0, "memory");
 }
 
-/// FPU loads, stores and register moves in blocks (native where the
+/// Loops of all lengths, up to beyond what is compiled in one piece, with a
+/// short cut to the branch at their end.
+#[test]
+fn loops_of_any_length_match_single_steps() {
+    for n in 0..80u16 {
+        let mut code = vec![
+            i_type(0x09, 0, 9, 200),    // 0: addiu r9, r0, 200
+            i_type(0x0C, 9, 10, 1),     // 1: andi r10, r9, 1
+            i_type(0x05, 10, 0, n + 1), // 2: bne r10, r0, 4 + n
+            i_type(0x09, 8, 8, 1),      // 3: addiu r8, r8, 1 (delay)
+        ];
+        code.extend((0..n).map(|k| i_type(0x09, 8, 8, k))); // addiu r8, r8, k
+        code.extend([
+            i_type(0x05, 9, 0, 0u16.wrapping_sub(n + 4)), // 4 + n: bne r9, r0, 1
+            i_type(0x09, 9, 9, 0xFFFF),                   // addiu r9, r9, -1 (delay)
+            i_type(0x04, 0, 0, 0xFFFF),                   // b .
+            NOP,
+        ]);
+        let mut a = cpu_with(&code);
+        let mut b = cpu_with(&code);
+        a.blocks.enabled = false;
+        while b.gpr[9] != u64::MAX {
+            #[cfg(vr4300_jit)]
+            b.blocks.native.collect(true);
+            if b.run_block(150).is_none() {
+                b.step();
+            }
+            while a.cycles < b.cycles {
+                a.step();
+            }
+            assert_eq!(a.cycles, b.cycles, "length {n}");
+            assert_eq!(a.gpr, b.gpr, "length {n}");
+            assert_eq!(pipeline(&a), pipeline(&b), "length {n}");
+        }
+        #[cfg(vr4300_jit)]
+        assert!(b.blocks.native.compiled() > 0, "recompiler used");
+    }
+}
+
+/// FPU loads, stores and register moves in runs (native where the
 /// recompiler is built) match single steps: with 64-bit registers, with
 /// odd registers as upper halves (Status.FR clear), and with coprocessor 1
 /// disabled (every one of them raises an exception).
 #[test]
-fn fpu_moves_in_blocks_match_single_steps() {
+fn fpu_moves_in_runs_match_single_steps() {
     let cop1 = |fmt: u32, rt: u32, fs: u32| (0x11 << 26) | (fmt << 21) | (rt << 16) | (fs << 11);
     let code = [
         i_type(0x0F, 0, 8, 0x8010),  // 0: lui r8, 0x8010
@@ -519,7 +562,7 @@ fn fpu_moves_in_blocks_match_single_steps() {
         while b.cycles < 300_000 {
             // Native code as soon as the loop is hot enough to be compiled.
             #[cfg(vr4300_jit)]
-            b.blocks.collect_native(true);
+            b.blocks.native.collect(true);
             budget = budget % 13 + 1;
             if b.run_block(budget).is_none() {
                 b.step();
@@ -530,10 +573,7 @@ fn fpu_moves_in_blocks_match_single_steps() {
             assert_eq!(a.cycles, b.cycles, "cycles at pc {:X}", b.pc);
             assert_eq!(a.gpr, b.gpr, "registers at pc {:X}", b.pc);
             assert_eq!(a.fpu.fpr, b.fpu.fpr, "FPU registers at pc {:X}", b.pc);
-            assert_eq!(
-                (a.pc, a.next_pc, a.next_in_delay, a.cur_pc, a.cur_in_delay),
-                (b.pc, b.next_pc, b.next_in_delay, b.cur_pc, b.cur_in_delay)
-            );
+            assert_eq!(pipeline(&a), pipeline(&b));
             assert_eq!(
                 (a.cop0.count, a.cop0.cause, a.cop0.epc, a.cop0.status),
                 (b.cop0.count, b.cop0.cause, b.cop0.epc, b.cop0.status)
@@ -542,7 +582,7 @@ fn fpu_moves_in_blocks_match_single_steps() {
         if status & (1 << 29) != 0 {
             assert_eq!(b.gpr[9], 0, "loop finished");
             #[cfg(vr4300_jit)]
-            assert!(b.blocks.native_blocks() > 0, "recompiler used");
+            assert!(b.blocks.native.compiled() > 0, "recompiler used");
         }
         a.flush_dcache();
         b.flush_dcache();
@@ -589,12 +629,12 @@ fn cache_ops_and_dirty_flag() {
     let line = DCache::index(vaddr);
     assert!(cpu.store_u32(vaddr, 5));
     for op in [0x11, 0x15, 0x01] {
-        cpu.dcache.lines[line].valid = true;
+        cpu.dcache.set_tag(line, paddr, true);
         cpu.cache_op(op, vaddr, paddr);
-        let l = cpu.dcache.lines[line];
+        let l = cpu.dcache.line(line);
         assert_eq!((l.valid, l.dirty), (false, true), "op {op:#X}");
     }
     cpu.cache_op(0x0D, vaddr, paddr);
-    let l = cpu.dcache.lines[line];
+    let l = cpu.dcache.line(line);
     assert_eq!((l.valid, l.dirty), (true, false));
 }

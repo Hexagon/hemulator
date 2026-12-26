@@ -40,6 +40,9 @@ fn transfer_clocks(bytes: u32) -> u32 {
 /// handing work to the drawing threads low.
 const LOOKAHEAD_CLOCKS: u32 = 2048;
 
+/// With less accepted work than this (in units), more commands are read.
+const LOW: u64 = (LOOKAHEAD_CLOCKS * UNITS_PER_CLOCK / 2) as u64;
+
 /// Work the RDP has accepted but not finished.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Busy {
@@ -60,11 +63,10 @@ impl Busy {
     }
 
     /// Let `units` pass. Returns true when a `SYNC_FULL` was reached.
-    pub fn tick(&mut self, units: u32) -> bool {
-        if self.remaining == 0 && self.syncs.is_empty() {
+    pub fn tick(&mut self, units: u64) -> bool {
+        if self.idle() {
             return false;
         }
-        let units = u64::from(units);
         self.remaining = self.remaining.saturating_sub(units);
         for s in &mut self.syncs {
             *s = s.saturating_sub(units);
@@ -83,11 +85,26 @@ impl Busy {
 
     /// Accepted work is running low: time to read more commands.
     pub fn low(&self) -> bool {
-        self.remaining < u64::from(LOOKAHEAD_CLOCKS * UNITS_PER_CLOCK / 2)
+        self.remaining < LOW
+    }
+
+    /// Units until it is.
+    pub fn until_low(&self) -> u64 {
+        (self.remaining + 1).saturating_sub(LOW)
+    }
+
+    /// Units until the next `SYNC_FULL`.
+    pub fn until_sync(&self) -> Option<u64> {
+        self.syncs.front().copied()
     }
 
     pub fn idle(&self) -> bool {
         self.remaining == 0 && self.syncs.is_empty()
+    }
+
+    /// There is work for more than `units`.
+    pub fn lasts(&self, units: u32) -> bool {
+        self.remaining > u64::from(units)
     }
 }
 

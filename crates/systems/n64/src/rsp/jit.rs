@@ -1,839 +1,680 @@
-//! RSP recompiler: native code for blocks of the block engine
-//! (`block.rs`), generated with Cranelift.
+//! RSP recompiler: native code for microcode, generated with Cranelift
+//! (`jit/translate.rs`, and `jit/vector.rs` for the vector unit).
 //!
-//! A compiled block is a function `fn(ctx, from) -> exit`: it runs the
-//! issues of the block starting at issue `from` and returns the index of
-//! the issue it stopped before (`issues.len()` when it ran to the end).
-//! Everything the interpreter does between issues is kept:
+//! The unit of compilation is a [`Trace`]: blocks of the block engine
+//! (`block.rs`) that usually run one after the other. Its function
+//! `fn(rsp, clock, place) -> clock` runs whole blocks, as long as there is
+//! time for all of a block and nobody has to look at the RSP in between:
 //!
-//! - the time budget (`clock`) is charged per issue with the cost the block
-//!   engine computed, and the block stops at the first issue boundary with
-//!   no time left;
-//! - SP DMA advances after every issue while it is busy; DMA into IMEM or a
-//!   halted RSP stops the block at the next boundary.
+//! - It is only entered while no DMA is under way. A write to a COP0 register
+//!   that starts one (or halts the RSP) ends native code after the issue.
+//! - It leaves a block it has no time for to the block engine, which stops
+//!   after exactly the right issue.
 //!
-//! Scalar ALU, branch, jump and DMEM load/store instructions are compiled
-//! to native code. COP0, COP2 (vector unit) and LWC2/SWC2 instructions call
-//! back into the interpreter's implementation, so their semantics are shared.
-//!
-//! Branches are only resolved at the end of a block (the block ends with
-//! the delay slot): the branch issue stores `taken` and `target` in the
-//! context and the block engine sets PC, branch unit and pipeline state from
-//! them when the function returns.
+//! Traces jump to each other directly, through a table with the code for each
+//! [`Place`] (an address and the pipeline's state there), and return to
+//! [`Rsp::run_native`] where there is no code yet.
 //!
 //! Compilation runs on a background thread, so the emulation never waits for
-//! it: a block runs in the block interpreter until its code arrives, with the
-//! same results.
-//!
-//! Compiled code is cached by block content (start PC, entry pipeline state
-//! and the instruction words), so microcode that is swapped in and out of
-//! IMEM is compiled once.
+//! it: a block runs in the block engine until its code arrives, with the same
+//! results. Code belongs to the contents of IMEM it was made from. Microcode
+//! that is swapped in and out is compiled once; when IMEM changes, the table
+//! forgets the code that was made from the changed part.
 
-use super::block::Block;
+use super::block::{Block, End, Issue, Place, Rest, WordMap};
 use super::{Rsp, RspHost};
-use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{types, AbiParam, InstBuilder, MemFlagsData, Signature, Value};
+use crate::rsp::vu::VectorUnit;
+use cranelift_codegen::ir::{types, AbiParam, InstBuilder, MemFlagsData, Signature};
 use cranelift_codegen::isa::CallConv;
-use cranelift_codegen::settings::{self, Configurable};
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
-use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
-use std::collections::HashMap;
+use emu_core::codegen::{CodeSpace, Compiler};
 use std::mem::offset_of;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 
-/// Compiled block entry point.
-pub(super) type JitFn = unsafe extern "C" fn(*mut JitCtx, u32) -> u32;
+mod translate;
+mod vector;
 
-/// State shared between compiled code, the helpers and the block engine.
+/// Longest trace, in instructions (a single block can be a bit longer).
+const MAX_WORDS: usize = 192;
+
+/// Traces for the same address and pipeline state that begin with the same
+/// block. When there are more, code after it changes a lot, and only the
+/// block is compiled.
+const MAX_VERSIONS: usize = 4;
+
+/// Size of the dispatch table. Places with the same address and state numbers
+/// that are 4 apart share an entry.
+const TABLE_SIZE: usize = 4096;
+
+/// Memory for code. When it is nearly full, all code is thrown away, which
+/// the unit tests want to happen.
+const CODE_SPACE: usize = if cfg!(test) { 4 << 20 } else { 32 << 20 };
+
+/// `(rsp, clock, place, code) -> clock`: run native code.
+type Enter = unsafe extern "C" fn(*mut u8, i64, u32, usize) -> i64;
+
+/// Why native code came to an end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Exit {
+    /// No code (that can be used) for the next instruction.
+    NoCode,
+    /// There is no time for all of the next block.
+    Short,
+    /// The last issue started a DMA or halted the RSP.
+    Event,
+}
+
+/// What native code and [`Rsp::run_native`] leave for each other.
 #[repr(C)]
-pub(super) struct JitCtx {
-    regs: *mut u32,
-    dmem: *mut u8,
-    clock: *mut i64,
-    busy_read: *const bool,
-    busy_write: *const bool,
-    /// Branch of the current block taken (set by the branch issue).
-    pub(super) taken: u32,
-    /// Its target (already masked to 12 bits).
-    pub(super) target: u32,
-    /// IMEM generation when the block started.
-    gen0: u64,
-    rsp: *mut Rsp,
+struct Link {
+    /// The next instruction, and the [`Place`] that has the pipeline state
+    /// (they only differ when a program jumps to an odd address).
+    pc: u32,
+    place: u32,
+    /// [`Exit::Event`]: units of the last issue, which the DMA unit does not
+    /// know of yet.
+    charge: u32,
+    /// Result of the helpers that keep all registers.
+    value: u32,
+    exit: Exit,
     host: *mut (dyn RspHost + 'static),
 }
 
-impl Default for JitCtx {
-    fn default() -> Self {
-        Self {
-            regs: std::ptr::null_mut(),
-            dmem: std::ptr::null_mut(),
-            clock: std::ptr::null_mut(),
-            busy_read: std::ptr::null(),
-            busy_write: std::ptr::null(),
-            taken: 0,
-            target: 0,
-            gen0: 0,
-            rsp: std::ptr::null_mut(),
-            host: std::ptr::null_mut::<NullHost>(),
-        }
-    }
-}
+/// Stands in for the host when no native code runs.
+struct NoHost;
 
-struct NullHost;
-impl RspHost for NullHost {
+impl RspHost for NoHost {
     fn rdram_read_u32(&mut self, _: u32) -> u32 {
         0
     }
     fn rdram_write_u32(&mut self, _: u32, _: u32) {}
     fn set_sp_interrupt(&mut self, _: bool) {}
-    fn dpc_read(&mut self, _: u32, _: &[u8; 4096]) -> u32 {
+    fn dpc_read(&mut self, _: u32, _: &[u8; 4096], _: i64) -> u32 {
         0
     }
-    fn dpc_write(&mut self, _: u32, _: u32, _: &[u8; 4096]) {}
+    fn dpc_write(&mut self, _: u32, _: u32, _: &[u8; 4096], _: i64) {}
 }
 
-// ----------------------------------------------------------------------
-// Helpers called from compiled code.
+const NO_HOST: *mut (dyn RspHost + 'static) = std::ptr::null_mut::<NoHost>();
 
-/// SAFETY (all helpers): `ctx` is the context `Rsp::exec_native` set up for
-/// this call; its `rsp` and `host` pointers are valid and not otherwise
-/// borrowed while compiled code runs.
-unsafe fn parts<'a>(ctx: *mut JitCtx) -> (&'a mut Rsp, &'a mut dyn RspHost) {
-    let c = &mut *ctx;
-    (&mut *c.rsp, &mut *c.host)
+/// The way on after a block of a trace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Follow {
+    /// The trace ends.
+    Leave,
+    /// It goes on after the delay slot, or where the block just ends.
+    Next,
+    /// It goes on at the target of the branch.
+    Target,
 }
 
-/// Any instruction the recompiler does not compile (COP0, COP2 moves,
-/// BREAK). Returns 1 when the RSP halted.
-unsafe extern "C" fn helper_generic(ctx: *mut JitCtx, op: u32, pc: u32) -> u32 {
-    let (rsp, host) = parts(ctx);
-    rsp.pc = pc;
-    rsp.execute(op, host);
-    rsp.r[0] = 0;
-    rsp.status.halted as u32
+/// A block of a trace.
+struct Part {
+    block: Arc<Block>,
+    place: Place,
+    /// Places after each issue, except the last one.
+    after: Vec<Place>,
+    /// Numbers of the pipeline states after the last issue: not taken (or no
+    /// branch), taken to a PC with bit 2 clear, set.
+    states: [u32; 3],
+    follow: Follow,
 }
 
-/// COP2 computational instruction.
-unsafe extern "C" fn helper_vu(ctx: *mut JitCtx, op: u32) {
-    let (rsp, _) = parts(ctx);
-    rsp.vu.execute(op);
+/// Blocks to compile.
+struct Trace {
+    serial: u32,
+    parts: Vec<Part>,
 }
 
-/// LWC2.
-unsafe extern "C" fn helper_lwc2(ctx: *mut JitCtx, op: u32, base: u32) {
-    let (rsp, _) = parts(ctx);
-    rsp.vu.load(op, base, &rsp.dmem);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Code {
+    /// Being compiled.
+    Requested,
+    /// The block engine has to run it.
+    None,
+    At(usize),
 }
 
-/// SWC2.
-unsafe extern "C" fn helper_swc2(ctx: *mut JitCtx, op: u32, base: u32) {
-    let (rsp, _) = parts(ctx);
-    rsp.vu.store(op, base, &mut rsp.dmem);
+/// A trace that has been handed to the compiler.
+struct Known {
+    serial: u32,
+    /// What IMEM has to hold.
+    blocks: Vec<Arc<Block>>,
+    chunks: u64,
+    code: Code,
 }
 
-/// Advance SP DMA by `cost` units. Returns 1 when IMEM changed.
-unsafe extern "C" fn helper_dma(ctx: *mut JitCtx, cost: u32) -> u32 {
-    let gen0 = (*ctx).gen0;
-    let (rsp, host) = parts(ctx);
-    rsp.dma_step(cost, host);
-    (rsp.imem_gen != gen0) as u32
+/// Parts of IMEM, 64 bytes each, that `bytes` bytes from `start` touch.
+fn chunks(start: u32, bytes: u32) -> u64 {
+    let first = start >> 6;
+    let last = (start + bytes.max(1) - 1) >> 6;
+    (first..=last).fold(0, |mask, n| mask | 1 << (n & 63))
 }
 
-// ----------------------------------------------------------------------
-
-/// Cache key: block content.
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct CodeKey {
-    start_pc: u32,
-    entry: [u64; 4],
-    words: Vec<u32>,
+/// Entry of the dispatch table for a place.
+const fn slot(place: u32) -> usize {
+    place as usize % TABLE_SIZE
 }
 
-impl CodeKey {
-    fn of(b: &Block) -> Self {
+/// Native code of an RSP.
+pub(super) struct Native {
+    link: Link,
+    on: bool,
+    /// The code to run at each place, [`Stubs::miss`] where there is none.
+    /// Code checks that it was made for the place it is entered at.
+    table: Box<[usize]>,
+    /// The place each entry is for, and the parts of IMEM its code is from.
+    owners: Box<[(Place, u64)]>,
+    /// The entries in use.
+    linked: Vec<u16>,
+    known: WordMap<Place, Vec<Known>>,
+    serial: u32,
+    /// Started when there is something to compile.
+    compiler: Option<Compiler<Trace, (Place, u32)>>,
+    stubs: Option<Stubs>,
+    /// Copy of what [`Stubs`] has (0 before).
+    miss: usize,
+}
+
+impl Native {
+    pub(super) fn new(on: bool) -> Self {
         Self {
-            start_pc: b.start_pc,
-            entry: b.key.0,
-            words: b.words.clone(),
+            link: Link {
+                pc: 0,
+                place: 0,
+                charge: 0,
+                value: 0,
+                exit: Exit::NoCode,
+                host: NO_HOST,
+            },
+            on,
+            table: vec![0; TABLE_SIZE].into_boxed_slice(),
+            owners: vec![(Place(0), 0); TABLE_SIZE].into_boxed_slice(),
+            linked: Vec::new(),
+            known: WordMap::default(),
+            serial: 0,
+            compiler: None,
+            stubs: None,
+            miss: 0,
         }
     }
-}
 
-/// Result from the compiler thread.
-struct Compiled {
-    key: CodeKey,
-    f: Option<JitFn>,
-}
-
-/// Recompiler client, owned by the RSP.
-pub(super) struct Jit {
-    tx: Sender<Box<Block>>,
-    rx: Receiver<Compiled>,
-    /// Requests not answered yet.
-    pending: usize,
-    /// Compiled code by content (outer `None`: requested).
-    cache: HashMap<CodeKey, Option<Option<JitFn>>>,
-}
-
-impl Jit {
-    /// Start the recompiler, or `None` when the host is not supported.
-    pub(super) fn new() -> Option<Self> {
-        // Check the host before starting a thread for it.
-        Compiler::new()?;
-        let (tx, requests) = channel();
-        let (done, rx) = channel();
-        std::thread::Builder::new()
-            .name("rsp-jit".into())
-            .spawn(move || compiler_thread(requests, done))
-            .ok()?;
-        Some(Self {
-            tx,
-            rx,
-            pending: 0,
-            cache: HashMap::new(),
-        })
+    pub(super) fn is_on(&self) -> bool {
+        self.on
     }
 
-    /// Collect finished code. Returns true when there was any.
+    /// `bytes` bytes of IMEM from `start` have changed.
+    pub(super) fn imem_changed(&mut self, start: u32, bytes: u32) {
+        let changed = chunks(start & 0xFFF, bytes);
+        let (table, owners, miss) = (&mut self.table, &self.owners, self.miss);
+        self.linked.retain(|i| {
+            let i = usize::from(*i);
+            let keep = owners[i].1 & changed == 0;
+            if !keep {
+                table[i] = miss;
+            }
+            keep
+        });
+    }
+
+    /// Code for `place` with what IMEM holds.
     #[inline]
-    pub(super) fn collect(&mut self) -> bool {
-        self.pending != 0 && self.collect_pending()
+    fn find(&mut self, place: Place, imem: &[u8; 4096]) -> Option<usize> {
+        let i = slot(place.0);
+        if self.table[i] != self.miss && self.owners[i].0 == place {
+            return Some(self.table[i]);
+        }
+        let (code, chunks) = self.known.get(&place)?.iter().find_map(|k| match k.code {
+            Code::At(code) if k.matches(imem) => Some((code, k.chunks)),
+            _ => None,
+        })?;
+        if self.table[i] == self.miss {
+            self.linked.push(i as u16);
+        }
+        self.table[i] = code;
+        self.owners[i] = (place, chunks);
+        Some(code)
     }
 
-    fn collect_pending(&mut self) -> bool {
-        let before = self.pending;
-        while let Ok(c) = self.rx.try_recv() {
-            self.pending -= 1;
-            self.cache.insert(c.key, Some(c.f));
-        }
-        self.pending != before
-    }
-
-    /// Native code for `b`: `Some(None)` when it cannot be compiled, `None`
-    /// while it is being compiled (which the first call asks for).
-    pub(super) fn get(&mut self, b: &Block) -> Option<Option<JitFn>> {
-        let key = CodeKey::of(b);
-        if let Some(f) = self.cache.get(&key) {
-            return *f;
-        }
-        if self.tx.send(Box::new(b.clone())).is_err() {
-            return Some(None);
-        }
-        self.pending += 1;
-        // Tests run native code from the first chance on.
-        if cfg!(test) {
-            let c = self.rx.recv().ok()?;
-            self.pending -= 1;
-            self.cache.insert(c.key, Some(c.f));
-            return Some(c.f);
-        }
-        self.cache.insert(key, None);
-        None
-    }
-}
-
-/// Compiles requests until the client goes away.
-fn compiler_thread(rx: Receiver<Box<Block>>, tx: Sender<Compiled>) {
-    let Some(mut c) = Compiler::new() else {
-        return;
-    };
-    while let Ok(b) = rx.recv() {
-        let f = c.compile(&b);
-        let key = CodeKey::of(&b);
-        if tx.send(Compiled { key, f }).is_err() {
+    /// Take over code the compiler has finished; `wait`: all that was
+    /// requested.
+    fn collect(&mut self, wait: bool) {
+        let Some(compiler) = self.compiler.as_mut().filter(|c| c.has_result(wait)) else {
             return;
-        }
-    }
-}
-
-/// Cranelift module and codegen state (compiler thread only).
-struct Compiler {
-    module: Option<JITModule>,
-    fctx: FunctionBuilderContext,
-    helpers: [FuncId; 5],
-}
-
-impl Drop for Compiler {
-    fn drop(&mut self) {
-        if let Some(m) = self.module.take() {
-            // SAFETY: the owning `Rsp` is being dropped or gone; no compiled
-            // function can be called any more.
-            unsafe { m.free_memory() };
-        }
-    }
-}
-
-impl Compiler {
-    /// Create the recompiler for the host, or `None` when the host is not
-    /// supported.
-    fn new() -> Option<Self> {
-        let mut flags = settings::builder();
-        flags.set("opt_level", "speed").ok()?;
-        flags.set("use_colocated_libcalls", "false").ok()?;
-        flags.set("is_pic", "false").ok()?;
-        flags.set("enable_verifier", "false").ok()?;
-        let isa = cranelift_native::builder()
-            .ok()?
-            .finish(settings::Flags::new(flags))
-            .ok()?;
-        let mut jb = JITBuilder::with_isa(isa, default_libcall_names());
-        jb.symbol("rsp_generic", helper_generic as *const u8);
-        jb.symbol("rsp_vu", helper_vu as *const u8);
-        jb.symbol("rsp_lwc2", helper_lwc2 as *const u8);
-        jb.symbol("rsp_swc2", helper_swc2 as *const u8);
-        jb.symbol("rsp_dma", helper_dma as *const u8);
-        let mut module = JITModule::new(jb);
-        let ptr = module.target_config().pointer_type();
-        let cc = module.isa().default_call_conv();
-        let sig = |params: &[types::Type], ret: Option<types::Type>| {
-            let mut s = Signature::new(cc);
-            s.params.push(AbiParam::new(ptr));
-            for &p in params {
-                s.params.push(AbiParam::new(p));
-            }
-            if let Some(r) = ret {
-                s.returns.push(AbiParam::new(r));
-            }
-            s
         };
-        let i32t = types::I32;
-        let mut decl =
-            |name: &str, s: Signature| module.declare_function(name, Linkage::Import, &s).ok();
-        let helpers = [
-            decl("rsp_generic", sig(&[i32t, i32t], Some(i32t)))?,
-            decl("rsp_vu", sig(&[i32t], None))?,
-            decl("rsp_lwc2", sig(&[i32t, i32t], None))?,
-            decl("rsp_swc2", sig(&[i32t, i32t], None))?,
-            decl("rsp_dma", sig(&[i32t], Some(i32t)))?,
-        ];
-        Some(Self {
-            module: Some(module),
-            fctx: FunctionBuilderContext::new(),
-            helpers,
-        })
-    }
-
-    fn compile(&mut self, b: &Block) -> Option<JitFn> {
-        let module = self.module.as_mut()?;
-        let ptr = module.target_config().pointer_type();
-        let cc: CallConv = module.isa().default_call_conv();
-        let mut sig = Signature::new(cc);
-        sig.params.push(AbiParam::new(ptr));
-        sig.params.push(AbiParam::new(types::I32));
-        sig.returns.push(AbiParam::new(types::I32));
-        let id = module.declare_anonymous_function(&sig).ok()?;
-        let fcfg = module.target_config();
-        let mut ctx = module.make_context();
-        ctx.func.signature = sig;
-        {
-            let fb = FunctionBuilder::new(&mut ctx.func, &mut self.fctx);
-            let mut hrefs = Vec::new();
-            for h in self.helpers {
-                hrefs.push(module.declare_func_in_func(h, fb.func));
+        while let Some(((place, serial), code)) = compiler.result(wait) {
+            let known = self.known.get_mut(&place);
+            if let Some(k) = known.and_then(|k| k.iter_mut().find(|k| k.serial == serial)) {
+                k.code = code.map_or(Code::None, Code::At);
             }
-            let mut g = Gen {
-                fb,
-                ptr,
-                ctx: Value::from_u32(0),
-                regs: Value::from_u32(0),
-                dmem: Value::from_u32(0),
-                stop: Variable::from_u32(0),
-                helpers: hrefs,
-            };
-            g.build(b);
-            g.fb.finalize(fcfg);
         }
-        module.define_function(id, &mut ctx).ok()?;
-        module.clear_context(&mut ctx);
-        module.finalize_definitions().ok()?;
-        let p = module.get_finalized_function(id);
-        // SAFETY: `p` is the finalized function with signature `JitFn`.
-        Some(unsafe { std::mem::transmute::<*const u8, JitFn>(p) })
     }
-}
 
-/// Whether the recompiler can handle block `b`.
-pub(super) fn supported(b: &Block) -> bool {
-    // Entering in a delay slot, or a branch in a delay slot, is left to the
-    // interpreter path (rare).
-    if b.entry_in_delay {
-        return false;
-    }
-    if b.delay_end.is_some() {
-        let last = b.issues.last().unwrap();
-        let ops = if last.dual {
-            [last.op0, last.op1].to_vec()
-        } else {
-            vec![last.op0]
+    fn start(&mut self) -> Option<()> {
+        let stubs = Stubs::new()?;
+        let env = Env {
+            host: stubs.host,
+            table: self.table.as_ptr() as usize,
+            stubs: stubs.helpers,
         };
-        if ops.iter().any(|&op| is_branch(op)) {
-            return false;
+        let compiler = Compiler::start("rsp-jit", CODE_SPACE, move |space, trace: Trace| {
+            let done = (trace.parts[0].place, trace.serial);
+            let function = space.define(trace_signature(), |fb, config| {
+                translate::translate(fb, &env, &trace.parts, config);
+            });
+            (done, function)
+        })?;
+        self.miss = stubs.miss;
+        self.table.fill(self.miss);
+        self.stubs = Some(stubs);
+        self.compiler = Some(compiler);
+        Some(())
+    }
+
+    fn request(&mut self, parts: Vec<Part>) {
+        if self.compiler.is_none() && self.start().is_none() {
+            // Not on this host.
+            self.on = false;
         }
-    }
-    true
-}
-
-fn is_branch(op: u32) -> bool {
-    match op >> 26 {
-        0x00 => matches!(op & 0x3F, 0x08 | 0x09),
-        0x01 => matches!(op >> 16 & 31, 0x00 | 0x01 | 0x10 | 0x11),
-        0x02..=0x07 => true,
-        _ => false,
-    }
-}
-
-struct Gen<'a> {
-    fb: FunctionBuilder<'a>,
-    ptr: types::Type,
-    ctx: Value,
-    regs: Value,
-    dmem: Value,
-    stop: Variable,
-    helpers: Vec<cranelift_codegen::ir::FuncRef>,
-}
-
-const H_GENERIC: usize = 0;
-const H_VU: usize = 1;
-const H_LWC2: usize = 2;
-const H_SWC2: usize = 3;
-const H_DMA: usize = 4;
-
-impl Gen<'_> {
-    fn mf() -> MemFlagsData {
-        MemFlagsData::trusted()
-    }
-
-    fn build(&mut self, b: &Block) {
-        let n = b.issues.len();
-        let entry = self.fb.create_block();
-        self.fb.append_block_params_for_function_params(entry);
-        self.fb.switch_to_block(entry);
-        self.ctx = self.fb.block_params(entry)[0];
-        let from = self.fb.block_params(entry)[1];
-        self.stop = self.fb.declare_var(types::I32);
-        let zero = self.fb.ins().iconst(types::I32, 0);
-        self.fb.def_var(self.stop, zero);
-        self.regs = self.load_ptr(offset_of!(JitCtx, regs));
-        self.dmem = self.load_ptr(offset_of!(JitCtx, dmem));
-
-        let run: Vec<_> = (0..n).map(|_| self.fb.create_block()).collect();
-        let chk: Vec<_> = (0..n).map(|_| self.fb.create_block()).collect();
-        let done = self.fb.create_block();
-
-        let mut sw = Switch::new();
-        for (k, blk) in run.iter().enumerate() {
-            sw.set_entry(k as u128, *blk);
-        }
-        sw.emit(&mut self.fb, from, run[0]);
-
-        for (k, iss) in b.issues.iter().enumerate() {
-            // Boundary check before issue k (not when entering at k).
-            if k > 0 {
-                self.fb.switch_to_block(chk[k]);
-                let clock_p = self.load_ptr(offset_of!(JitCtx, clock));
-                let clk = self.fb.ins().load(types::I64, Self::mf(), clock_p, 0);
-                let out = self
-                    .fb
-                    .ins()
-                    .icmp_imm_s(IntCC::SignedLessThanOrEqual, clk, 0);
-                let stop = self.fb.use_var(self.stop);
-                let stopped = self.fb.ins().icmp_imm_s(IntCC::NotEqual, stop, 0);
-                let cond = self.fb.ins().bor(out, stopped);
-                let ret = self.fb.create_block();
-                self.fb.ins().brif(cond, ret, &[], run[k], &[]);
-                self.fb.switch_to_block(ret);
-                let kv = self.fb.ins().iconst(types::I32, k as i64);
-                self.fb.ins().return_(&[kv]);
-            }
-
-            self.fb.switch_to_block(run[k]);
-            let pc = b.pcs[k];
-            self.op(iss.op0, pc);
-            if iss.dual {
-                self.op(iss.op1, (pc + 4) & 0xFFC);
-            }
-            // Charge the issue.
-            let mut cost = self.fb.ins().iconst(types::I32, iss.cost as i64);
-            if k == n - 1 {
-                if let Some(d) = &b.delay_end {
-                    let taken = self.fb.ins().load(
-                        types::I32,
-                        Self::mf(),
-                        self.ctx,
-                        offset_of!(JitCtx, taken) as i32,
-                    );
-                    let extra = self.fb.ins().iconst(types::I32, d.taken_extra as i64);
-                    let z = self.fb.ins().iconst(types::I32, 0);
-                    let add = self.fb.ins().select(taken, extra, z);
-                    cost = self.fb.ins().iadd(cost, add);
-                }
-            }
-            let clock_p = self.load_ptr(offset_of!(JitCtx, clock));
-            let clk = self.fb.ins().load(types::I64, Self::mf(), clock_p, 0);
-            let cost64 = self.fb.ins().uextend(types::I64, cost);
-            let clk = self.fb.ins().isub(clk, cost64);
-            self.fb.ins().store(Self::mf(), clk, clock_p, 0);
-            let br_p = self.load_ptr(offset_of!(JitCtx, busy_read));
-            let bw_p = self.load_ptr(offset_of!(JitCtx, busy_write));
-            let br = self.fb.ins().load(types::I8, Self::mf(), br_p, 0);
-            let bw = self.fb.ins().load(types::I8, Self::mf(), bw_p, 0);
-            let busy = self.fb.ins().bor(br, bw);
-            let dma = self.fb.create_block();
-            let next = if k + 1 < n { chk[k + 1] } else { done };
-            self.fb.ins().brif(busy, dma, &[], next, &[]);
-            self.fb.switch_to_block(dma);
-            let call = self.fb.ins().call(self.helpers[H_DMA], &[self.ctx, cost]);
-            let r = self.fb.inst_results(call)[0];
-            let s = self.fb.use_var(self.stop);
-            let s = self.fb.ins().bor(s, r);
-            self.fb.def_var(self.stop, s);
-            self.fb.ins().jump(next, &[]);
-        }
-        self.fb.switch_to_block(done);
-        let nv = self.fb.ins().iconst(types::I32, n as i64);
-        self.fb.ins().return_(&[nv]);
-        self.fb.seal_all_blocks();
-    }
-
-    fn load_ptr(&mut self, off: usize) -> Value {
-        self.fb
-            .ins()
-            .load(self.ptr, Self::mf(), self.ctx, off as i32)
-    }
-
-    fn get(&mut self, r: usize) -> Value {
-        if r == 0 {
-            return self.fb.ins().iconst(types::I32, 0);
-        }
-        self.fb
-            .ins()
-            .load(types::I32, Self::mf(), self.regs, (4 * r) as i32)
-    }
-
-    fn set(&mut self, r: usize, v: Value) {
-        if r != 0 {
-            self.fb
-                .ins()
-                .store(Self::mf(), v, self.regs, (4 * r) as i32);
-        }
-    }
-
-    fn imm32(&mut self, v: u32) -> Value {
-        self.fb.ins().iconst(types::I32, v as i32 as i64)
-    }
-
-    /// DMEM byte address `(a + off) & 0xFFF` as a host pointer.
-    fn dmem_addr(&mut self, a: Value, off: u32) -> Value {
-        let a = if off != 0 {
-            self.fb.ins().iadd_imm_s(a, off as i64)
-        } else {
-            a
+        let Some(compiler) = self.compiler.as_mut() else {
+            return;
         };
-        let a = self.fb.ins().band_imm_s(a, 0xFFF);
-        let a = self.fb.ins().uextend(self.ptr, a);
-        self.fb.ins().iadd(self.dmem, a)
-    }
-
-    fn load_byte(&mut self, a: Value, off: u32) -> Value {
-        let p = self.dmem_addr(a, off);
-        self.fb.ins().uload8(types::I32, Self::mf(), p, 0)
-    }
-
-    fn store_byte(&mut self, a: Value, off: u32, v: Value) {
-        let p = self.dmem_addr(a, off);
-        self.fb.ins().istore8(Self::mf(), v, p, 0);
-    }
-
-    fn load_half(&mut self, a: Value) -> Value {
-        let hi = self.load_byte(a, 0);
-        let lo = self.load_byte(a, 1);
-        let hi = self.fb.ins().ishl_imm_s(hi, 8);
-        self.fb.ins().bor(hi, lo)
-    }
-
-    fn set_branch(&mut self, taken: Value, target: Value) {
-        let t = self.fb.ins().band_imm_s(target, 0xFFF);
-        self.fb.ins().store(
-            Self::mf(),
-            taken,
-            self.ctx,
-            offset_of!(JitCtx, taken) as i32,
-        );
-        self.fb
-            .ins()
-            .store(Self::mf(), t, self.ctx, offset_of!(JitCtx, target) as i32);
-    }
-
-    fn bool32(&mut self, cc: IntCC, a: Value, b: Value) -> Value {
-        let c = self.fb.ins().icmp(cc, a, b);
-        self.fb.ins().uextend(types::I32, c)
-    }
-
-    fn bool32_imm(&mut self, cc: IntCC, a: Value, imm: i64) -> Value {
-        let c = self.fb.ins().icmp_imm_s(cc, a, imm);
-        self.fb.ins().uextend(types::I32, c)
-    }
-
-    fn call_generic(&mut self, op: u32, pc: u32) {
-        let opv = self.imm32(op);
-        let pcv = self.imm32(pc);
-        let call = self
-            .fb
-            .ins()
-            .call(self.helpers[H_GENERIC], &[self.ctx, opv, pcv]);
-        let r = self.fb.inst_results(call)[0];
-        let s = self.fb.use_var(self.stop);
-        let s = self.fb.ins().bor(s, r);
-        self.fb.def_var(self.stop, s);
-    }
-
-    /// Emit one instruction at `pc` (mirrors `Rsp::execute`).
-    fn op(&mut self, op: u32, pc: u32) {
-        let rs = (op >> 21 & 31) as usize;
-        let rt = (op >> 16 & 31) as usize;
-        let rd = (op >> 11 & 31) as usize;
-        let sa = (op >> 6 & 31) as i64;
-        let imm = op as u16 as i16 as i32 as u32;
-        let target = pc.wrapping_add(4).wrapping_add(imm << 2);
-        let link = (pc + 8) & 0xFFF;
-        match op >> 26 {
-            0x00 => {
-                let s = self.get(rs);
-                let t = self.get(rt);
-                let v = match op & 0x3F {
-                    0x00 => self.fb.ins().ishl_imm_s(t, sa),
-                    0x02 => self.fb.ins().ushr_imm_s(t, sa),
-                    0x03 => self.fb.ins().sshr_imm_s(t, sa),
-                    0x04 => self.fb.ins().ishl(t, s),
-                    0x06 => self.fb.ins().ushr(t, s),
-                    0x07 => self.fb.ins().sshr(t, s),
-                    0x08 => {
-                        let one = self.imm32(1);
-                        self.set_branch(one, s);
-                        return;
-                    }
-                    0x09 => {
-                        let one = self.imm32(1);
-                        self.set_branch(one, s);
-                        let l = self.imm32(link);
-                        self.set(rd, l);
-                        return;
-                    }
-                    0x0D => {
-                        self.call_generic(op, pc);
-                        return;
-                    }
-                    0x20 | 0x21 => self.fb.ins().iadd(s, t),
-                    0x22 | 0x23 => self.fb.ins().isub(s, t),
-                    0x24 => self.fb.ins().band(s, t),
-                    0x25 => self.fb.ins().bor(s, t),
-                    0x26 => self.fb.ins().bxor(s, t),
-                    0x27 => {
-                        let o = self.fb.ins().bor(s, t);
-                        self.fb.ins().bnot(o)
-                    }
-                    0x2A => self.bool32(IntCC::SignedLessThan, s, t),
-                    0x2B => self.bool32(IntCC::UnsignedLessThan, s, t),
-                    // Invalid SPECIAL opcodes behave like SRLV rd, rs, rs.
-                    _ => self.fb.ins().ushr(s, s),
-                };
-                self.set(rd, v);
-            }
-            0x01 => {
-                let s = self.get(rs);
-                let cond = match rt {
-                    0x00 | 0x10 => self.bool32_imm(IntCC::SignedLessThan, s, 0),
-                    0x01 | 0x11 => self.bool32_imm(IntCC::SignedGreaterThanOrEqual, s, 0),
-                    _ => return,
-                };
-                let tv = self.imm32(target);
-                self.set_branch(cond, tv);
-                if rt & 0x10 != 0 {
-                    let l = self.imm32(link);
-                    self.set(31, l);
-                }
-            }
-            0x02 | 0x03 => {
-                let one = self.imm32(1);
-                let tv = self.imm32((op & 0x03FF_FFFF) << 2);
-                if op >> 26 == 0x03 {
-                    let l = self.imm32(link);
-                    self.set(31, l);
-                }
-                self.set_branch(one, tv);
-            }
-            0x04..=0x07 => {
-                let s = self.get(rs);
-                let cond = match op >> 26 {
-                    0x04 => {
-                        let t = self.get(rt);
-                        self.bool32(IntCC::Equal, s, t)
-                    }
-                    0x05 => {
-                        let t = self.get(rt);
-                        self.bool32(IntCC::NotEqual, s, t)
-                    }
-                    0x06 => self.bool32_imm(IntCC::SignedLessThanOrEqual, s, 0),
-                    _ => self.bool32_imm(IntCC::SignedGreaterThan, s, 0),
-                };
-                let tv = self.imm32(target);
-                self.set_branch(cond, tv);
-            }
-            0x08..=0x0F => {
-                let s = self.get(rs);
-                let v = match op >> 26 {
-                    0x08 | 0x09 => self.fb.ins().iadd_imm_s(s, imm as i32 as i64),
-                    0x0A => self.bool32_imm(IntCC::SignedLessThan, s, imm as i32 as i64),
-                    0x0B => {
-                        let iv = self.imm32(imm);
-                        self.bool32(IntCC::UnsignedLessThan, s, iv)
-                    }
-                    0x0C => self.fb.ins().band_imm_s(s, (op & 0xFFFF) as i64),
-                    0x0D => self.fb.ins().bor_imm_s(s, (op & 0xFFFF) as i64),
-                    0x0E => self.fb.ins().bxor_imm_s(s, (op & 0xFFFF) as i64),
-                    _ => self.imm32((op & 0xFFFF) << 16),
-                };
-                self.set(rt, v);
-            }
-            0x10 => self.call_generic(op, pc),
-            0x12 => {
-                if (0x10..=0x1F).contains(&rs) {
-                    let opv = self.imm32(op);
-                    self.fb.ins().call(self.helpers[H_VU], &[self.ctx, opv]);
-                } else {
-                    self.call_generic(op, pc);
-                }
-            }
-            0x20 | 0x21 | 0x23 | 0x24 | 0x25 | 0x27 => {
-                if rt == 0 {
-                    return;
-                }
-                let s = self.get(rs);
-                let a = self.fb.ins().iadd_imm_s(s, imm as i32 as i64);
-                let v = match op >> 26 {
-                    0x20 => {
-                        let b = self.load_byte(a, 0);
-                        let b = self.fb.ins().ireduce(types::I8, b);
-                        self.fb.ins().sextend(types::I32, b)
-                    }
-                    0x24 => self.load_byte(a, 0),
-                    0x21 => {
-                        let h = self.load_half(a);
-                        let h = self.fb.ins().ireduce(types::I16, h);
-                        self.fb.ins().sextend(types::I32, h)
-                    }
-                    0x25 => self.load_half(a),
-                    _ => {
-                        let hi = self.load_half(a);
-                        let a2 = self.fb.ins().iadd_imm_s(a, 2);
-                        let lo = self.load_half(a2);
-                        let hi = self.fb.ins().ishl_imm_s(hi, 16);
-                        self.fb.ins().bor(hi, lo)
-                    }
-                };
-                self.set(rt, v);
-            }
-            0x28 | 0x29 | 0x2B => {
-                let s = self.get(rs);
-                let t = self.get(rt);
-                let a = self.fb.ins().iadd_imm_s(s, imm as i32 as i64);
-                let bytes: u32 = match op >> 26 {
-                    0x28 => 1,
-                    0x29 => 2,
-                    _ => 4,
-                };
-                for i in 0..bytes {
-                    let shift = 8 * (bytes - 1 - i) as i64;
-                    let v = if shift != 0 {
-                        self.fb.ins().ushr_imm_s(t, shift)
-                    } else {
-                        t
-                    };
-                    self.store_byte(a, i, v);
-                }
-            }
-            0x32 | 0x3A => {
-                let s = self.get(rs);
-                let opv = self.imm32(op);
-                let h = if op >> 26 == 0x32 { H_LWC2 } else { H_SWC2 };
-                self.fb.ins().call(self.helpers[h], &[self.ctx, opv, s]);
-            }
-            _ => {} // invalid opcodes are ignored
+        if compiler.is_full() {
+            // Nothing may point to the old code when the compiler frees it.
+            self.table.fill(self.miss);
+            self.linked.clear();
+            self.known.clear();
+            compiler.reset();
         }
+        self.serial = self.serial.wrapping_add(1);
+        let blocks: Vec<_> = parts.iter().map(|p| Arc::clone(&p.block)).collect();
+        self.known.entry(parts[0].place).or_default().push(Known {
+            serial: self.serial,
+            chunks: blocks
+                .iter()
+                .fold(0, |mask, b| mask | chunks(b.pc, 4 * b.words.len() as u32)),
+            blocks,
+            code: Code::Requested,
+        });
+        compiler.request(Trace {
+            serial: self.serial,
+            parts,
+        });
+    }
+
+    /// Traces that native code can be entered with (for tests).
+    #[cfg(test)]
+    pub(super) fn compiled(&self) -> usize {
+        self.known
+            .values()
+            .flatten()
+            .filter(|k| matches!(k.code, Code::At(_)))
+            .count()
+    }
+}
+
+impl Known {
+    fn matches(&self, imem: &[u8; 4096]) -> bool {
+        self.blocks.iter().all(|b| b.matches(imem))
     }
 }
 
 impl Rsp {
-    /// Run compiled block `b` (native code `f`) from issue `from`. Returns
-    /// the issue it stopped before, or `None` when it ran to the end, and
-    /// leaves PC, branch unit and pipeline as the interpreter would.
-    pub(super) fn exec_native(
-        &mut self,
-        b: &Block,
-        f: JitFn,
-        from: usize,
-        host: &mut dyn RspHost,
-    ) -> Option<usize> {
-        // SAFETY: the lifetime of `host` is erased for the duration of the
-        // call only; compiled code and helpers never keep it.
-        let host: *mut (dyn RspHost + '_) = host;
-        let host: *mut (dyn RspHost + 'static) = unsafe { std::mem::transmute(host) };
-        let me: *mut Rsp = self;
-        let mut ctx = std::mem::take(&mut self.jit_ctx);
-        ctx.regs = self.r.as_mut_ptr();
-        ctx.dmem = self.dmem.as_mut_ptr();
-        ctx.clock = &mut self.clock;
-        ctx.busy_read = &self.dma.busy_read;
-        ctx.busy_write = &self.dma.busy_write;
-        ctx.gen0 = self.imem_gen;
-        ctx.rsp = me;
-        ctx.host = host;
-        // SAFETY: all pointers in `ctx` point into `self` (or `host`) and
-        // stay valid during the call; `self` is not used otherwise until it
-        // returns.
-        let k = unsafe { f(&mut ctx, from as u32) } as usize;
-        ctx.host = std::ptr::null_mut::<NullHost>();
-        ctx.rsp = std::ptr::null_mut();
-        let (taken, target) = (ctx.taken != 0, ctx.target);
-        self.jit_ctx = ctx;
+    /// Run native code from `place`, where the RSP is.
+    pub(super) fn run_native(&mut self, mut place: Place, host: &mut dyn RspHost) -> Rest {
+        self.native.collect(cfg!(test));
+        loop {
+            let Some(code) = self.native.find(place, &self.imem) else {
+                return Rest::NoCode(place);
+            };
+            let Some(enter) = self.native.stubs.as_ref().map(|s| s.enter) else {
+                return Rest::NoCode(place);
+            };
+            // SAFETY: the lifetime of `host` is erased for the duration of
+            // the call only; native code and helpers do not keep it.
+            let host_ptr: *mut (dyn RspHost + '_) = &mut *host;
+            self.native.link.host = unsafe {
+                std::mem::transmute::<*mut (dyn RspHost + '_), *mut (dyn RspHost + 'static)>(
+                    host_ptr,
+                )
+            };
+            let clock = self.clock;
+            let rsp = std::ptr::from_mut(self).cast::<u8>();
+            // SAFETY: finished code for this place and what IMEM holds; only
+            // native code and its helpers use the RSP until it returns.
+            self.clock = unsafe { enter(rsp, clock, place.0, code) };
+            self.native.link.host = NO_HOST;
 
-        let n = b.issues.len();
-        if k < n {
-            let pc = b.pcs[k];
-            self.pipeline = b.before[k];
-            self.pc = pc;
-            self.branch.set_pc(pc);
-            if b.delay_end.is_some() && k == n - 1 && taken {
-                // Stopped between the branch and its delay slot.
-                self.branch.next_pc = target;
-                self.branch.state = super::DELAY_SLOT | 1;
-                self.branch.nstate = super::DELAY_SLOT | 1;
-            }
-            return Some(k);
-        }
-        let last = &b.issues[n - 1];
-        let fall = (b.pcs[n - 1] + if last.dual { 8 } else { 4 }) & 0xFFC;
-        match &b.delay_end {
-            Some(d) => {
-                let pc = if taken { target } else { fall };
-                let v = if !taken {
-                    0
-                } else if pc & 4 != 0 {
-                    2
-                } else {
-                    1
-                };
-                self.pipeline = d.end[v];
-                self.pc = pc;
-                self.branch.set_pc(pc);
-            }
-            None => {
-                self.pipeline = b.end;
-                self.pc = fall;
-                self.branch.set_pc(fall);
+            let link = &self.native.link;
+            place = Place(link.place);
+            self.pc = link.pc;
+            self.branch.set_pc(link.pc);
+            self.pipeline = self.blocks.states.pipeline(place);
+            match link.exit {
+                Exit::Event => {
+                    let charge = link.charge;
+                    self.dma_step(charge, host);
+                    return Rest::Unknown;
+                }
+                _ if self.clock <= 0 || self.pc & 3 != 0 => return Rest::Unknown,
+                Exit::Short => return Rest::NoTime(place),
+                Exit::NoCode => {}
             }
         }
-        None
+    }
+
+    /// Have the code at `place`, which starts with `block`, compiled.
+    pub(super) fn request_native(&mut self, place: Place, block: &Arc<Block>) {
+        let known = self.native.known.get(&place).map_or(&[][..], |k| &k[..]);
+        let same_start = |k: &&Known| k.blocks[0].words == block.words;
+        if known.iter().any(|k| k.matches(&self.imem)) {
+            return;
+        }
+        let max_words = if known.iter().filter(same_start).count() < MAX_VERSIONS {
+            MAX_WORDS
+        } else {
+            0
+        };
+        let mut parts = vec![self.part(place, Arc::clone(block))];
+        let mut words = block.words.len();
+        while let Some(next) = self.next_part(&parts) {
+            words += next.block.words.len();
+            if words > max_words {
+                break;
+            }
+            parts.push(next);
+        }
+        let n = parts.len();
+        parts[n - 1].follow = Follow::Leave;
+        self.native.request(parts);
+    }
+
+    /// The block most likely to run after the last one of a trace.
+    fn next_part(&mut self, parts: &[Part]) -> Option<Part> {
+        let last = &parts[parts.len() - 1];
+        let place = match last.follow {
+            Follow::Leave => return None,
+            Follow::Next => Place::new(last.block.end_pc(), last.states[0]),
+            Follow::Target => last.target(translate::target(&last.block)?),
+        };
+        if parts.iter().any(|p| p.place.pc() == place.pc()) {
+            return None;
+        }
+        let pipeline = self.blocks.states.pipeline(place);
+        let block = Block::build(&self.imem, place.pc(), pipeline, false)?;
+        (!block.odd).then(|| self.part(place, Arc::new(block)))
+    }
+
+    fn part(&mut self, place: Place, block: Arc<Block>) -> Part {
+        let states = &mut self.blocks.states;
+        let after = block.issues[1..]
+            .iter()
+            .map(|i: &Issue| Place::new(i.pc, states.number(&i.before, false)))
+            .collect();
+        let states = match &block.end {
+            End::Plain(p) => [states.number(p, false); 3],
+            End::DelaySlot { after, .. } => (*after).map(|p| states.number(&p, false)),
+        };
+        let follow = translate::follow(&block, self.blocks.usually_taken(place));
+        Part {
+            block,
+            place,
+            after,
+            states,
+            follow,
+        }
+    }
+}
+
+impl Part {
+    /// The target `pc` of the branch, with the pipeline state there.
+    fn target(&self, pc: u32) -> Place {
+        Place::new(pc, self.states[if pc & 4 != 0 { 2 } else { 1 }])
+    }
+}
+
+/// `(rsp, clock, place) -> clock`. The calling convention allows a trace to
+/// jump to the next one in place of returning.
+fn trace_signature() -> Signature {
+    let mut s = Signature::new(CallConv::Tail);
+    s.params = [types::I64, types::I64, types::I32]
+        .map(AbiParam::new)
+        .to_vec();
+    s.returns.push(AbiParam::new(types::I64));
+    s
+}
+
+/// `(rsp, a, b, c) -> value`: a helper.
+fn helper_signature(host: CallConv) -> Signature {
+    let mut s = Signature::new(host);
+    s.params = [types::I64, types::I32, types::I32, types::I32]
+        .map(AbiParam::new)
+        .to_vec();
+    s.returns.push(AbiParam::new(types::I32));
+    s
+}
+
+/// A helper that keeps all registers. It cannot have a result, which is in
+/// [`Link::value`].
+fn stub_signature() -> Signature {
+    let mut s = helper_signature(CallConv::PreserveAll);
+    s.returns.clear();
+    s
+}
+
+/// `(rsp, register, value, clock) -> value`: [`cop0`].
+fn cop0_signature(host: CallConv) -> Signature {
+    let mut s = helper_signature(host);
+    s.params[3] = AbiParam::new(types::I64);
+    s
+}
+
+/// Helpers for paths that are rarely taken, where the code around the call
+/// wants to keep its registers.
+#[derive(Clone, Copy)]
+struct Helpers {
+    load: usize,
+    store: usize,
+    vector: usize,
+    vector_load: usize,
+    vector_store: usize,
+}
+
+/// The bits of hand-made code around the traces.
+struct Stubs {
+    /// Holds their code.
+    _space: CodeSpace,
+    host: CallConv,
+    /// Saves the registers the host's calling convention wants saved and
+    /// jumps to a trace.
+    enter: Enter,
+    /// Stands in for a trace where there is none: ends native code.
+    miss: usize,
+    helpers: Helpers,
+}
+
+impl Stubs {
+    fn new() -> Option<Self> {
+        let mut space = CodeSpace::new(1 << 16)?;
+        let host = space.convention()?;
+        let flags = MemFlagsData::trusted();
+        let link = |field: usize| at(offset_of!(Rsp, native) + offset_of!(Native, link) + field);
+
+        let mut signature = Signature::new(host);
+        signature.params = [types::I64, types::I64, types::I32, types::I64]
+            .map(AbiParam::new)
+            .to_vec();
+        signature.returns.push(AbiParam::new(types::I64));
+        let enter = space.define_stub(signature, |fb, p| {
+            let trace = fb.import_signature(trace_signature());
+            let rsp = fb.ins().iadd_imm_s(p[0], BASE as i64);
+            let call = fb.ins().call_indirect(trace, p[3], &[rsp, p[1], p[2]]);
+            let clock = fb.inst_results(call)[0];
+            fb.ins().return_(&[clock]);
+        })?;
+        let miss = space.define_stub(trace_signature(), |fb, p| {
+            let (rsp, clock, place) = (p[0], p[1], p[2]);
+            let word = fb.ins().band_imm_s(place, 0x3FF);
+            let pc = fb.ins().ishl_imm_s(word, 2);
+            fb.ins().store(flags, pc, rsp, link(offset_of!(Link, pc)));
+            fb.ins()
+                .store(flags, place, rsp, link(offset_of!(Link, place)));
+            let exit = fb.ins().iconst(types::I8, Exit::NoCode as i64);
+            fb.ins()
+                .store(flags, exit, rsp, link(offset_of!(Link, exit)));
+            fb.ins().return_(&[clock]);
+        })?;
+        let mut keep_registers = |helper: Helper| {
+            space.define_stub(stub_signature(), |fb, p| {
+                let sig = fb.import_signature(helper_signature(host));
+                let f = fb.ins().iconst(types::I64, helper as usize as i64);
+                let call = fb.ins().call_indirect(sig, f, p);
+                let value = fb.inst_results(call)[0];
+                fb.ins()
+                    .store(flags, value, p[0], link(offset_of!(Link, value)));
+                fb.ins().return_(&[]);
+            })
+        };
+        let helpers = [
+            keep_registers(load)?,
+            keep_registers(store)?,
+            keep_registers(vector)?,
+            keep_registers(vector_load)?,
+            keep_registers(vector_store)?,
+        ];
+        if !space.finish() {
+            return None;
+        }
+        // SAFETY: finished code with the signature of `Enter`.
+        let enter = unsafe { std::mem::transmute::<usize, Enter>(space.address(enter)?) };
+        Some(Self {
+            host,
+            enter,
+            miss: space.address(miss)?,
+            helpers: Helpers {
+                load: space.address(helpers[0])?,
+                store: space.address(helpers[1])?,
+                vector: space.address(helpers[2])?,
+                vector_load: space.address(helpers[3])?,
+                vector_store: space.address(helpers[4])?,
+            },
+            _space: space,
+        })
+    }
+}
+
+/// What the translation needs to know.
+struct Env {
+    /// Calling convention of the helpers.
+    host: CallConv,
+    /// Address of [`Native::table`].
+    table: usize,
+    stubs: Helpers,
+}
+
+/// Native code addresses the RSP relative to this place in it: the registers
+/// are within reach of short instructions.
+const BASE: usize = offset_of!(Rsp, r) + 128;
+
+/// Offset of a field from [`BASE`].
+const fn at(offset: usize) -> i32 {
+    offset as i32 - BASE as i32
+}
+
+/// Offset of a field of the vector unit.
+const fn vu(offset: usize) -> i32 {
+    at(offset_of!(Rsp, vu) + offset)
+}
+
+type Helper = unsafe extern "C" fn(*mut u8, u32, u32, u32) -> u32;
+
+/// The RSP native code was entered with.
+///
+/// # Safety
+///
+/// `rsp` must be what native code passes on, and nothing else may use the RSP
+/// meanwhile.
+#[inline(always)]
+unsafe fn rsp_at<'a>(rsp: *mut u8) -> &'a mut Rsp {
+    &mut *rsp.sub(BASE).cast()
+}
+
+/// MFC0 (`register` 0..15: returns the value) and MTC0 (16..31: returns
+/// whether the RSP is halted now), `clock` units behind the CPU.
+unsafe extern "C" fn cop0(rsp: *mut u8, register: u32, value: u32, clock: i64) -> u32 {
+    let rsp = rsp_at(rsp);
+    let host = &mut *rsp.native.link.host;
+    rsp.clock = clock;
+    if register < 16 {
+        return rsp.mfc0(register, host);
+    }
+    rsp.mtc0(register & 15, value, host);
+    u32::from(rsp.status.halted)
+}
+
+/// BREAK.
+unsafe extern "C" fn halt(rsp: *mut u8, op: u32, _: u32, _: u32) -> u32 {
+    let rsp = rsp_at(rsp);
+    let host = &mut *rsp.native.link.host;
+    rsp.execute(op, host);
+    0
+}
+
+/// Scalar load that wraps around the end of DMEM.
+unsafe extern "C" fn load(rsp: *mut u8, op: u32, address: u32, _: u32) -> u32 {
+    let rsp = rsp_at(rsp);
+    match op >> 26 {
+        0x21 => rsp.load_half(address) as i16 as i32 as u32,
+        0x25 => u32::from(rsp.load_half(address)),
+        _ => rsp.load_word(address),
+    }
+}
+
+/// Scalar store that wraps around the end of DMEM.
+unsafe extern "C" fn store(rsp: *mut u8, op: u32, address: u32, value: u32) -> u32 {
+    let rsp = rsp_at(rsp);
+    let bytes = value.to_be_bytes();
+    let first = if op >> 26 == 0x29 { 2 } else { 0 };
+    for (i, b) in bytes[first..].iter().enumerate() {
+        rsp.dmem_write(address.wrapping_add(i as u32), *b);
+    }
+    0
+}
+
+/// A vector instruction that is left to the interpreter.
+unsafe extern "C" fn vector(rsp: *mut u8, op: u32, _: u32, _: u32) -> u32 {
+    rsp_at(rsp).vu.execute(op);
+    0
+}
+
+/// LWC2 and SWC2 that are left to the interpreter.
+unsafe extern "C" fn vector_load(rsp: *mut u8, op: u32, base: u32, _: u32) -> u32 {
+    let rsp = rsp_at(rsp);
+    rsp.vu.load(op, base, &rsp.dmem);
+    0
+}
+
+unsafe extern "C" fn vector_store(rsp: *mut u8, op: u32, base: u32, _: u32) -> u32 {
+    let rsp = rsp_at(rsp);
+    rsp.vu.store(op, base, &mut rsp.dmem);
+    0
+}
+
+/// [`VectorUnit::divide`].
+unsafe extern "C" fn divide(rsp: *mut u8, op: u32, element: u32, _: u32) -> u32 {
+    u32::from(VectorUnit::divide(&mut rsp_at(rsp).vu, op, element as u16))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunks_cover_what_they_touch() {
+        assert_eq!(chunks(0, 4), 1);
+        assert_eq!(chunks(60, 4), 1);
+        assert_eq!(chunks(60, 8), 3);
+        assert_eq!(chunks(4092, 8), 1 << 63 | 1);
+        assert_eq!(chunks(0, 4096), u64::MAX);
     }
 }

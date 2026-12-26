@@ -7,7 +7,7 @@ nav_order: 3
 ---
 # N64 Emulator Development Status
 
-**Last Updated**: December 24, 2026  
+**Last Updated**: December 26, 2026  
 **Status**: Functional. CPU, RSP and RDP low-level emulated; n64-systemtest passes 3721/3721  
 **ROM Tested**: n64-systemtest (all pass), krom RDP test ROMs (match reference captures in shape), homebrew demos (see the [system README](https://github.com/Hexagon/hemulator/blob/main/crates/systems/n64/README.md))
 
@@ -37,12 +37,13 @@ For detailed implementation information, see:
 - ✅ Pipeline timing model (dual issue, load-use and vector stalls, branch penalties)
 - ✅ SP DMA (count/skip, pending/current registers), semaphore, SIG0–SIG7, IMEM/DMEM mirrors
 - ✅ Game microcode (graphics and audio) runs as-is
-- ✅ Block engine and Cranelift recompiler (x86-64/AArch64), bit-identical to the interpreter; the vector unit still calls the interpreter's implementation
+- ✅ Block engine and Cranelift recompiler (x86-64/AArch64) for scalar and vector unit, bit-identical to the interpreter
 - ❌ Single-step mode (SP_STATUS bit 5) not implemented
 
 **RDP (Reality Display Processor)** — pixel-accurate software rasterizer (`crates/systems/n64/src/rdp/`), optionally on worker threads with bit-identical output:
 - ✅ Sequential Rust port of parallel-rdp (MIT), which is bit-exact against angrylion/hardware tests
 - ✅ All commands: edge-coefficient triangles (shade/texture/Z), texture/fill rectangles, loads, tiles, modes, colors, images
+- ✅ Eight pixels at a time (AVX2 where the processor has it) for the usual modes, bit-identical to drawing pixel by pixel
 - ✅ 1-cycle, 2-cycle, COPY and FILL; combiner, blender (with divider LUT), coverage/AA, alpha compare and dither, Z buffer with compression and all Z modes
 - ✅ Full TMEM model and every texture format incl. TLUT, YUV, LOD/detail/sharpen
 - ✅ Draws straight into RDRAM (hidden 9th bit modelled); DPC STATUS/XBUS behave like hardware (all RDP tests in n64-systemtest pass)
@@ -68,7 +69,7 @@ For detailed implementation information, see:
 - ⚠️ **Timing** - CPU stalls for cache misses and uncached reads, and the time the RDP needs per command, are estimates (`cpu_vr4300/mod.rs`, `rdp/timing.rs`); games can depend on a picture taking longer than one video frame. The timing, cycle and CP0-hazard builds of n64-systemtest fail 5 tests
 - ⚠️ **PI bus timing** - reads always succeed, also with BSD timings that are too fast for a real ROM; the demo of MGC 2011 uses that to detect emulators
 - ⚠️ **VI filters** - anti-alias/divot/dither filters and gamma are not applied at scanout
-- ⚠️ **Speed** - CPU and RSP use recompilers on x86-64/AArch64; the RDP rasterizes on worker threads. Full speed in most scenes, but heavy 3D scenes can fall to about 35 fps on a slow computer (measured December 23, 2026 on a 4-core cloud VM, 2.1 GHz). FPU, vector unit and multiply/divide still go through the interpreter. On hosts that emulate below real time, the GUI drops the backlog and presents every frame
+- ⚠️ **Speed** - CPU and RSP use recompilers on x86-64/AArch64; the RDP rasterizes on worker threads, eight pixels at a time. A laptop with a Core i7-8850H (6 cores, 2.6 GHz) emulates the 3D scenes measured so far about three times as fast as a console, headless and plugged in (December 25, 2026). Slower computers, power saving modes and processors without AVX2 can fall below full speed in heavy scenes. On hosts that emulate below real time, the GUI drops the backlog and presents every frame
 
 ## Testing
 
@@ -78,7 +79,7 @@ cargo test --package emu_n64
 
 External verification (ROMs are not part of the repository):
 - **n64-systemtest** (https://github.com/lemmy-64/n64-systemtest): 3721/3721
-- **nemu64-test** (https://github.com/thelemmy/nemu64-test), its successor with more tests (3.0.0): 4689/4689
+- **nemu64-test** (https://github.com/thelemmy/nemu64-test), its successor with more tests (3.0.0, December 24, 2026): 4715/4715, and 425 of 1630 timing tests
 - **krom RDP tests** (https://github.com/PeterLemon/N64, `RDP/`): shapes match the reference captures; colours differ slightly because the captures include VI filtering
 
 Headless runner:
@@ -88,6 +89,8 @@ cargo run --release -p emu_n64 --example n64_headless -- rom.z64 600 out.ppm
 # N64_SNAP=100       also write every 100th frame
 # N64_PC=50          print PC/VI/RSP state every 50 frames
 # N64_WAV=out.wav    record the audio output
+# N64_HASH=1         print hashes of RDRAM and sound at the end
+# N64_PICTURES=1     print a hash of all pictures together
 # N64_STATE=300,900  save, start a new machine and load before these frames
 # N64_STATE_OUT=300:a.json  write the state before that frame to a file
 # N64_STATE_IN=a.json       start from such a file
@@ -96,7 +99,7 @@ cargo run --release -p emu_n64 --example n64_headless -- rom.z64 600 out.ppm
 
 ## Development Priorities
 
-1. Performance (RSP vector unit, FPU and multiply/divide in the recompilers)
+1. Performance (native FPU arithmetic in the VR4300 recompiler)
 2. VI filters, Rumble Pak
 3. Cycle-accurate timing
 
@@ -108,6 +111,8 @@ cargo run --release -p emu_n64 --example n64_headless -- rom.z64 600 out.ppm
 - ares N64 core (ISC) - behavioural reference for RSP, DPC, PI, RDRAM/RI, VI
 
 **Major Milestones**:
+- **December 2026**: RSP vector unit in the recompiler, larger pieces of native CPU code, RDP drawing eight pixels at a time (AVX2), devices catch up only when something is due; heavy 3D scenes two to three times as fast
+- **December 2026**: PAL consoles
 - **December 2026**: Memory and RDP timing, background RSP recompiler, status Functional
 - **December 2026**: Complete save states, cartridge saves on disk
 - **December 2026**: Recompilers for the RSP and VR4300 (Cranelift), gamepads with analog stick, Controller Pak saved per game

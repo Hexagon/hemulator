@@ -14,6 +14,7 @@ use crate::rsp::{Rsp, RspHost, RspState};
 use crate::sram::{Sram, BANK_SIZE};
 use crate::vi::VideoInterface;
 use crate::N64Error;
+use emu_core::apu::TimingMode;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::types::Frame;
 use serde::{Deserialize, Serialize};
@@ -43,9 +44,10 @@ enum PiTarget {
 /// one full RDP transfer (128 bytes, about 24 RCP clocks).
 const RDP_MEMORY_WAIT: u32 = 18;
 
-/// CPU cycles between RCP catch-ups when the CPU does no I/O. An RCP interrupt
-/// can reach the CPU this much late (1.4 us).
-pub const SYNC_BATCH: u32 = 128;
+/// Most CPU cycles between RCP catch-ups while the RSP works. Its program can
+/// interrupt the CPU at any time, which then happens up to this much late
+/// (11 us). All other devices tell in advance when they will.
+const RSP_SLICE: u32 = 1024;
 
 /// State of the [`N64Bus`] in a save state. The cartridge ROM is only
 /// identified, not stored.
@@ -131,7 +133,7 @@ impl N64Bus {
         rdp.set_threads(default_rdp_threads());
 
         let mut bus = Self {
-            rdram: Rdram::new(RDRAM_SIZE, rdp.progress()),
+            rdram: Rdram::new(RDRAM_SIZE, rdp.queue()),
             pif: Pif::new(),
             cartridge: None,
             save_type: SaveType::None,
@@ -195,21 +197,32 @@ impl N64Bus {
         self.pif.set_controller_connected(port, connected);
     }
 
-    /// Advance SI DMA timing by `cycles` CPU cycles.
-    ///
-    /// When a SI DMA is initiated the completion interrupt is deferred by
-    /// [`SI_DMA_DELAY_CYCLES`].  This method decrements the counter and fires
-    /// `MI_INTR_SI` exactly once when it reaches zero.  Should be called once
-    /// per CPU instruction from the main execution loop.
-    /// Account `cycles` CPU cycles; the RCP and peripherals catch up in
-    /// batches of [`SYNC_BATCH`] cycles or before the CPU touches anything
-    /// outside RDRAM, so the CPU never observes stale device state.
+    /// Account `cycles` CPU cycles. The RCP and the other devices catch up
+    /// when one of them is due ([`Self::sync_interval`]) or before the CPU
+    /// touches anything outside RDRAM, so the CPU never observes stale device
+    /// state.
     #[inline]
     pub fn add_cycles(&mut self, cycles: u32) {
         self.pending_cycles += cycles;
-        if self.pending_cycles >= SYNC_BATCH {
-            self.sync();
-        }
+        self.sync_if_due();
+    }
+
+    /// CPU cycles from the last catch-up to the next one: until a device
+    /// interrupts the CPU, the RDP reads more commands, or the RSP has worked
+    /// for [`RSP_SLICE`].
+    fn sync_interval(&self) -> u32 {
+        let rsp = self.rsp.is_working().then_some(RSP_SLICE);
+        let si = (self.si_pending_cycles != 0).then_some(self.si_pending_cycles);
+        let rdp = self
+            .rdp
+            .units_until_event()
+            .map(|units| u32::try_from(units.div_ceil(2)).unwrap_or(u32::MAX));
+        let (ai, pi) = (
+            self.ai.cycles_until_interrupt(),
+            self.pi.cycles_until_interrupt(),
+        );
+        let all = [rsp, rdp, ai, pi, si];
+        all.into_iter().flatten().min().unwrap_or(u32::MAX)
     }
 
     /// Bring the RSP/RDP, PI, SI, AI and flash up to the CPU's time.
@@ -236,17 +249,21 @@ impl N64Bus {
     /// [`Self::add_cycles`] for the cycles already accounted.
     #[inline]
     pub fn sync_if_due(&mut self) {
-        if self.pending_cycles >= SYNC_BATCH {
+        if self.pending_cycles >= self.sync_interval() {
             self.sync();
         }
     }
 
-    /// Cycles the CPU may run before the next batched RCP catch-up.
+    /// Cycles the CPU may run before the next RCP catch-up.
     #[inline]
     pub fn cycles_until_sync(&self) -> u32 {
-        SYNC_BATCH.saturating_sub(self.pending_cycles).max(1)
+        self.sync_interval()
+            .saturating_sub(self.pending_cycles)
+            .max(1)
     }
 
+    /// Advance the AI, the PI, the flash chip and the SI by `cycles` CPU
+    /// cycles.
     pub fn tick_si(&mut self, cycles: u32) {
         if self.ai.tick(cycles, &self.rdram) {
             self.mi.set_interrupt(crate::mi::MI_INTR_AI);
@@ -341,6 +358,7 @@ impl N64Bus {
             return;
         };
         let boot_code = cartridge.read_range(0, 0x1000);
+        self.ai.set_timing(cartridge.timing());
 
         // Copy first 0x1000 bytes of ROM (header + IPL3) into SP DMEM
         // On real hardware, PIF copies this to DMEM before starting IPL3.
@@ -565,6 +583,13 @@ impl N64Bus {
         self.cic_seed
     }
 
+    /// Television standard of the console: the one the cartridge is made for.
+    pub fn timing(&self) -> TimingMode {
+        self.cartridge
+            .as_ref()
+            .map_or(TimingMode::Ntsc, Cartridge::timing)
+    }
+
     pub fn unload_cartridge(&mut self) {
         self.cartridge = None;
         self.configure_save_type(SaveType::None);
@@ -630,19 +655,18 @@ impl N64Bus {
         &mut self.mi
     }
 
-    /// Advance the RSP (and its DMA engine) and the DP clock by `cycles`
-    /// CPU cycles. Called after every CPU instruction.
+    /// Advance the RSP (and its DMA engine) and the RDP by `cycles` CPU
+    /// cycles.
     pub fn tick_rsp(&mut self, cycles: u32) {
         let units = cycles * 2;
-        if self.rdp.tick(units, &mut self.rdram, self.rsp.dmem()) {
-            self.mi.set_interrupt(super::mi::MI_INTR_DP);
-        }
         let mut host = RspBusHost {
             rdram: &mut self.rdram,
             mi: &mut self.mi,
             rdp: &mut self.rdp,
+            rdp_behind: units,
         };
         self.rsp.run(units, &mut host);
+        host.run_rdp(0, self.rsp.dmem());
     }
 
     /// Run queued DP commands (after a DPC write from the CPU).
@@ -652,12 +676,12 @@ impl N64Bus {
 
     /// Scan out one line of the VI picture from RDRAM.
     pub fn scan_out_line(&mut self, scanline: u32) {
-        self.vi.scan_out(scanline, &self.rdram);
+        self.vi.scan_out(scanline, &mut self.rdram);
     }
 
     /// The VI picture (640x480) at the end of a field of `scanlines` lines.
     pub fn finish_field(&mut self, scanlines: u32) -> Frame {
-        self.vi.finish_field(scanlines, &self.rdram)
+        self.vi.finish_field(scanlines, &mut self.rdram)
     }
 
     /// RDRAM word read through the RI chip mapping (used until boot code has
@@ -875,6 +899,15 @@ impl N64Bus {
         self.rdram.all()
     }
 
+    /// `len` bytes of RDRAM at `paddr`, if that is where the address leads.
+    #[inline]
+    fn plain_ram(&self, paddr: u32, len: usize) -> Option<&[u8]> {
+        match self.ri.is_identity() {
+            true => self.rdram.get(paddr as usize, len),
+            false => None,
+        }
+    }
+
     /// Addresses reaching the bus are already physical (the VR4300 core
     /// performs virtual-to-physical translation).
     #[inline(always)]
@@ -884,8 +917,8 @@ impl N64Bus {
 }
 
 /// Default number of RDP rasterizer threads: `HEMU_N64_RDP_THREADS` if
-/// set, otherwise based on the host's core count (one core stays free for
-/// the emulation thread and one for the frontend/audio).
+/// set, otherwise as many as are of use, if the host has enough cores (one
+/// core stays free for the emulation thread and one for the frontend/audio).
 // TODO: expose the RDP thread count as a config.json/GUI setting.
 pub fn default_rdp_threads() -> usize {
     if let Some(n) = std::env::var("HEMU_N64_RDP_THREADS")
@@ -898,7 +931,7 @@ pub fn default_rdp_threads() -> usize {
     match cores {
         1 => 0,
         2 | 3 => 1,
-        _ => (cores - 2).min(4),
+        _ => (cores - 2).min(crate::rdp::useful_threads()),
     }
 }
 
@@ -1346,6 +1379,38 @@ impl emu_core::cpu_vr4300::Vr4300Bus for N64Bus {
         }
         self.read_doubleword(paddr)
     }
+    // Cache lines are nearly always in RDRAM.
+    fn read_line32(&mut self, paddr: u32) -> [u32; 8] {
+        if let Some(line) = self.plain_ram(paddr, 32) {
+            return std::array::from_fn(|n| {
+                let w = &line[4 * n..4 * n + 4];
+                u32::from_be_bytes([w[0], w[1], w[2], w[3]])
+            });
+        }
+        std::array::from_fn(|n| self.read_u32(paddr + 4 * n as u32))
+    }
+    fn read_line16(&mut self, paddr: u32) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        if let Some(line) = self.plain_ram(paddr, 16) {
+            bytes.copy_from_slice(line);
+        } else {
+            for (n, b) in bytes.as_chunks_mut().0.iter_mut().enumerate() {
+                *b = self.read_u32(paddr + 4 * n as u32).to_be_bytes();
+            }
+        }
+        bytes
+    }
+    fn write_line16(&mut self, paddr: u32, bytes: &[u8; 16]) {
+        if self.ri.is_identity() && !self.mi.repeats() {
+            if let Some(line) = self.rdram.get_mut(paddr as usize, 16) {
+                line.copy_from_slice(bytes);
+                return;
+            }
+        }
+        for (n, &b) in bytes.as_chunks().0.iter().enumerate() {
+            self.write_u32(paddr + 4 * n as u32, u32::from_be_bytes(b));
+        }
+    }
     #[inline]
     fn write_u8(&mut self, paddr: u32, val: u8) {
         self.io_sync(paddr);
@@ -1381,7 +1446,7 @@ impl emu_core::cpu_vr4300::Vr4300Bus for N64Bus {
         self.pending_cycles += cycles;
     }
     fn memory_wait(&self) -> u32 {
-        if self.rdp.drawing() {
+        if self.rdp.drawing_after(2 * self.pending_cycles) {
             RDP_MEMORY_WAIT
         } else {
             0
@@ -1486,6 +1551,22 @@ struct RspBusHost<'a> {
     rdram: &'a mut Rdram,
     mi: &'a mut MipsInterface,
     rdp: &'a mut Rdp,
+    /// Timing units by which the RDP is behind the CPU. It catches up with
+    /// the RSP whenever that looks at it or gives it work.
+    rdp_behind: u32,
+}
+
+impl RspBusHost<'_> {
+    /// Run the RDP until it is only `behind` units behind the CPU.
+    fn run_rdp(&mut self, behind: i64, dmem: &[u8; 4096]) {
+        let units = i64::from(self.rdp_behind) - behind.max(0);
+        if units > 0 {
+            self.rdp_behind -= units as u32;
+            if self.rdp.tick(units as u32, self.rdram, dmem) {
+                self.mi.set_interrupt(crate::mi::MI_INTR_DP);
+            }
+        }
+    }
 }
 
 impl RspHost for RspBusHost<'_> {
@@ -1505,11 +1586,13 @@ impl RspHost for RspBusHost<'_> {
         }
     }
 
-    fn dpc_read(&mut self, reg: u32, _dmem: &[u8; 4096]) -> u32 {
+    fn dpc_read(&mut self, reg: u32, dmem: &[u8; 4096], behind: i64) -> u32 {
+        self.run_rdp(behind, dmem);
         self.rdp.read_register(reg << 2)
     }
 
-    fn dpc_write(&mut self, reg: u32, val: u32, dmem: &[u8; 4096]) {
+    fn dpc_write(&mut self, reg: u32, val: u32, dmem: &[u8; 4096], behind: i64) {
+        self.run_rdp(behind, dmem);
         if self.rdp.write_register(reg << 2, val) {
             self.rdp.process_commands(self.rdram, dmem);
         }

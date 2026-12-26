@@ -32,6 +32,55 @@ fn rd32(rdram: &[u8], addr: usize) -> u32 {
     ])
 }
 
+/// Loads of all kinds and sizes. `texture::apply_upload` compares the way
+/// it goes with the general one when it is compiled for tests.
+#[test]
+fn quick_loads_do_the_same() {
+    let (mut r, mut ram) = rdp();
+    let mut seed = 1u64;
+    let mut below = |n: u64| {
+        seed = seed.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+        (seed >> 33) % n
+    };
+    for b in &mut ram {
+        *b = below(256) as u8;
+    }
+    for n in 0..4000 {
+        // Mostly the same size in RDRAM and TMEM, as games have it.
+        let size = 1 + below(3);
+        let tile_size = if n % 4 == 0 { below(4) } else { size };
+        let format = if n % 16 == 0 { below(5) } else { 0 };
+        let address = match below(8) {
+            0 => below(1 << 20),
+            1 => (1 << 20) - 8 * below(64),
+            _ => below(1 << 16) * 8,
+        };
+        let (width, line, offset) = (1 + below(128), below(65), below(512));
+        let image = 0x3D << 56 | size << 51 | (width - 1) << 32 | address;
+        let tile = 0x35 << 56 | format << 53 | tile_size << 51 | line << 41 | offset << 32;
+        let (s, t) = (below(64), below(64));
+        let load = match below(3) {
+            0 => {
+                let texels = 1 + below(if n % 3 == 0 { 2048 } else { 256 });
+                let step = [0, below(4096), 2048 / (1 + below(32))][below(3) as usize];
+                0x33 << 56 | s << 44 | t << 32 | (s + texels - 1) << 12 | step
+            }
+            1 => {
+                let (wide, high) = (1 + below(64), 1 + below(64));
+                let (s1, t1) = ((s + wide - 1) << 2, (t + high - 1) << 2);
+                0x34 << 56 | (s << 2) << 44 | (t << 2) << 32 | s1 << 12 | t1
+            }
+            _ => {
+                let palette = 0x35 << 56 | offset << 32 | 7 << 24;
+                run(&mut r, &mut ram, &[palette]);
+                let colors = 1 + below(if n % 5 == 0 { 900 } else { 256 });
+                0x30 << 56 | (s << 2) << 44 | 7 << 24 | (s + colors - 1) << 14
+            }
+        };
+        run(&mut r, &mut ram, &[image, tile, load]);
+    }
+}
+
 const FB: u64 = 0x1000;
 
 fn set_color_image(size: u64, width: u64) -> u64 {
@@ -285,7 +334,7 @@ fn run_threaded(threads: usize, chunk: usize) -> (Vec<u8>, Vec<u8>) {
     use crate::memory::Rdram;
     let mut rdp = Rdp::new();
     rdp.set_threads(threads);
-    let mut ram = Rdram::new(RDRAM, rdp.progress());
+    let mut ram = Rdram::new(RDRAM, rdp.queue());
     let cmds = threaded_workload();
     let list = 0x8_0000usize;
     let mut words = Vec::new();
@@ -355,7 +404,7 @@ fn threaded_rdp_matches_single_thread() {
 fn thread_count_can_change_between_batches() {
     use crate::memory::Rdram;
     let mut rdp = Rdp::new();
-    let mut ram = Rdram::new(RDRAM, rdp.progress());
+    let mut ram = Rdram::new(RDRAM, rdp.queue());
     let dmem = [0u8; 4096];
     let list = 0x8_0000usize;
     let cmds = [

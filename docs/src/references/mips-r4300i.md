@@ -23,18 +23,18 @@ The core is `Vr4300` in [`crates/core/src/cpu_vr4300/`](https://github.com/Hexag
 | TLB with 32 entries | ✅ |
 | Instruction and data cache with their contents, and all `CACHE` operations | ✅ |
 | FPU: rounding modes, flags, and the cases that the chip leaves to software | ✅ |
-| Recompiler to x86-64 and AArch64 | ✅ Same result as the interpreter. FPU arithmetic, multiplication and division still go through the interpreter |
+| Recompiler to x86-64 and AArch64 | ✅ Same result as the interpreter. FPU arithmetic is done by helper functions, division by the interpreter |
 | Cycles for multiplication, division and floating point | ✅ |
 | Stalls for cache misses and uncached reads | ⚠️ Typical values, not measured per access |
 | Load interlocks and a full write buffer | ❌ |
 | Watch exception (WatchLo, WatchHi) | ❌ The registers can be read and written, but nothing stops |
 | Time when Random starts to count after a write to a COP0 register | ⚠️ |
 
-**Checked with**: [n64-systemtest](https://github.com/lemmy-64/n64-systemtest). All tests of its normal build pass. Its separate builds for timing fail 5 tests.
+**Checked with**: [n64-systemtest](https://github.com/lemmy-64/n64-systemtest). All tests of its normal build pass. Its separate builds for timing fail 5 tests. Its successor [nemu64-test](https://github.com/thelemmy/nemu64-test) 3.0.0 passes in its normal build too, but only 425 of its 1630 timing tests do.
 
 ### How It Runs
 
-`step` interprets one instruction. `run_block` runs a stretch of cached code up to the next branch at once, and with the feature `vr4300-jit` as native code made by Cranelift in a background thread. Both give the same state and the same number of cycles as `step`.
+`step` interprets one instruction. `run_block` runs cached code until a number of cycles is used up, and with the feature `vr4300-jit` as native code made by Cranelift in a background thread. Both give the same state and the same number of cycles as `step`.
 
 | File | Contents |
 |------|----------|
@@ -42,7 +42,7 @@ The core is `Vr4300` in [`crates/core/src/cpu_vr4300/`](https://github.com/Hexag
 | `exec.rs` | Integer instructions, branches, traps, `CACHE` |
 | `cop0.rs`, `tlb.rs`, `cache.rs` | System control registers, TLB, caches |
 | `fpu.rs` | Floating point |
-| `block.rs`, `jit.rs` | Block engine and recompiler |
+| `block.rs`, `jit.rs`, `jit/translate.rs` | Block engine and recompiler |
 
 ## Registers
 

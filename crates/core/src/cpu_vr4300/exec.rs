@@ -606,12 +606,10 @@ impl<B: Vr4300Bus> Vr4300<B> {
         let paddr = paddr ^ self.re_xor(size as u32);
         let v = if self.cached {
             let l = self.dcache_line(vaddr, paddr);
-            let o = (paddr & 15) as usize;
-            let b = &self.dcache.lines[l].bytes;
             if double {
-                u64::from_be_bytes(b[o..o + 8].try_into().unwrap())
+                u64::from_be_bytes(self.dcache.read(l, paddr))
             } else {
-                u32::from_be_bytes(b[o..o + 4].try_into().unwrap()) as u64
+                u32::from_be_bytes(self.dcache.read(l, paddr)) as u64
             }
         } else if double {
             self.bus.read_u64(paddr)
@@ -687,8 +685,12 @@ impl<B: Vr4300Bus> Vr4300<B> {
                     return self.raise(exc::RI);
                 }
                 let v = self.gpr[t];
+                let asid = self.cop0.entryhi as u8;
                 if self.cop0.write(d, v) {
                     self.update_mode();
+                }
+                if self.cop0.entryhi as u8 != asid {
+                    self.translation_changed();
                 }
             }
             0x10..=0x1F => match i & 0x3F {
@@ -701,6 +703,8 @@ impl<B: Vr4300Bus> Vr4300<B> {
                         self.cop0.entryhi = e.entry_hi;
                         self.cop0.entrylo0 = e.read_lo(0);
                         self.cop0.entrylo1 = e.read_lo(1);
+                        // EntryHi holds the address space identifier too.
+                        self.translation_changed();
                     }
                 }
                 0x02 => {
@@ -750,6 +754,7 @@ impl<B: Vr4300Bus> Vr4300<B> {
             self.cop0.entrylo1,
         );
         self.tlb.write(idx, e);
+        self.translation_changed();
     }
 
     // ------------------------------------------------------------------

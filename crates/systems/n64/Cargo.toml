@@ -15,9 +15,6 @@ thiserror = "1.0"
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
 cranelift-codegen = "0.139"
 cranelift-frontend = "0.139"
-cranelift-jit = "0.139"
-cranelift-module = "0.139"
-cranelift-native = "0.139"
 
 [features]
 default = []

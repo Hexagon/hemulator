@@ -59,7 +59,7 @@ In v0.0.43 the files for ordinary PCs (64-bit and 32-bit) need glibc 2.43 or lat
 
 - **Windows** 10 or later, or a current **Linux** distribution
 - **Graphics** with OpenGL 3.2
-- **Processor**: any recent one for the 8- and 16-bit systems. N64 and PS1 need a fast one, and heavy N64 scenes are still below full speed
+- **Processor**: any recent one for the 8- and 16-bit systems. N64 and PS1 need a faster one
 
 ## Start Your First Game
 

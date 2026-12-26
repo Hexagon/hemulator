@@ -1,6 +1,7 @@
 //! N64 CPU wrapper around the VR4300 core.
 
 use crate::bus::N64Bus;
+use emu_core::apu::TimingMode;
 use emu_core::cpu_vr4300::Vr4300;
 use emu_core::logging::{log, LogCategory, LogLevel};
 
@@ -50,7 +51,10 @@ impl N64Cpu {
 
             let cic_seed = self.cpu.bus.get_cic_seed();
             self.cpu.gpr[19] = 0; // $s3: ROM type (0 = cartridge)
-            self.cpu.gpr[20] = 1; // $s4: TV type (1 = NTSC)
+                                  // $s4: TV type (0 = PAL, 1 = NTSC). Some games stop when it is not
+                                  // the one they are made for.
+            let pal = self.cpu.bus.timing() == TimingMode::Pal;
+            self.cpu.gpr[20] = u64::from(!pal);
             self.cpu.gpr[21] = 0; // $s5: reset type (0 = cold)
             self.cpu.gpr[22] = cic_seed as u64; // $s6: CIC seed
             self.cpu.gpr[23] = 0; // $s7: version

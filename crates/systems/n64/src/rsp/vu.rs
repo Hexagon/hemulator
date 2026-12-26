@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 /// One 128-bit vector register as eight 16-bit lanes (lane 0 first).
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[repr(C, align(16))]
 pub struct VReg(pub [u16; 8]);
 
 impl VReg {
@@ -83,8 +84,10 @@ enum Out {
     UnsignedAcc,
 }
 
-/// Vector unit state.
+/// Vector unit state. The registers and accumulators have to stay in front:
+/// the recompiler's code wants them aligned to 16 bytes.
 #[derive(Clone, Serialize, Deserialize)]
+#[repr(C)]
 pub struct VectorUnit {
     pub r: [VReg; 32],
     pub acch: [u16; 8],
@@ -289,12 +292,9 @@ impl VectorUnit {
             0x2B => self.logic(vd, &vs, &vte, |a, b| !(a | b)),
             0x2C => self.logic(vd, &vs, &vte, |a, b| a ^ b),
             0x2D => self.logic(vd, &vs, &vte, |a, b| !(a ^ b)),
-            0x30 => self.vrcp(vd, de, vtn, e, false),
-            0x31 => self.vrcp(vd, de, vtn, e, true),
+            0x30 | 0x31 | 0x34 | 0x35 => self.vrcp(vd, de, vtn, e, op),
             0x32 | 0x36 => self.vrcph(vd, de, vtn, e),
             0x33 => self.vmov(vd, de, &vte),
-            0x34 => self.vrsq(vd, de, vtn, e, false),
-            0x35 => self.vrsq(vd, de, vtn, e, true),
             0x37 | 0x3F => {} // VNOP / VNULL
             // Unimplemented opcodes (VSUT, VADDB, VSUBB, VACCB, VSUCB, VSAD,
             // VSAC, VSUM, VEXTT/Q/N, VINST/Q/N and gaps) behave as VZERO.
@@ -774,41 +774,15 @@ impl VectorUnit {
         });
     }
 
-    fn div_input(&self, vtn: usize, e: u32, double: bool) -> i32 {
-        let el = self.r[vtn].0[(e & 7) as usize];
-        if double && self.divdp {
-            ((self.divin as i32) << 16) | el as i32
+    /// VRCP, VRCPL, VRSQ and VRSQL (`op`) of `element`: returns the lower
+    /// half of the result; the next VRCPH or VRSQH gets the upper one.
+    pub fn divide(&mut self, op: u32, element: u16) -> u16 {
+        let (root, double) = (op & 4 != 0, op & 1 != 0);
+        let input = if double && self.divdp {
+            i32::from(self.divin) << 16 | i32::from(element)
         } else {
-            el as i16 as i32
-        }
-    }
-
-    fn vrcp(&mut self, vd: usize, de: usize, vtn: usize, e: u32, double: bool) {
-        let input = self.div_input(vtn, e, double);
-        let mask = input >> 31;
-        let mut data = input ^ mask;
-        if input > -32768 {
-            data = data.wrapping_sub(mask);
-        }
-        let result: i32 = if data == 0 {
-            0x7FFF_FFFF
-        } else if input == -32768 {
-            0xFFFF_0000u32 as i32
-        } else {
-            let shift = (data as u32).leading_zeros();
-            let index = (((data as u32 as u64) << shift) & 0x7FC0_0000) >> 22;
-            let r = self.reciprocals[index as usize] as i32;
-            let r = (0x10000 | r) << 14;
-            (r >> (31 - shift)) ^ mask
+            i32::from(element as i16)
         };
-        self.divdp = false;
-        self.divout = (result >> 16) as i16;
-        self.accl = self.r[vtn].sel(e).0;
-        self.r[vd].0[de] = result as u16;
-    }
-
-    fn vrsq(&mut self, vd: usize, de: usize, vtn: usize, e: u32, double: bool) {
-        let input = self.div_input(vtn, e, double);
         let mask = input >> 31;
         let mut data = input ^ mask;
         if input > -32768 {
@@ -821,14 +795,24 @@ impl VectorUnit {
         } else {
             let shift = (data as u32).leading_zeros();
             let index = ((((data as u32 as u64) << shift) & 0x7FC0_0000) >> 22) as u32;
-            let r = self.inverse_square_roots[((index & 0x1FE) | (shift & 1)) as usize] as i32;
-            let r = (0x10000 | r) << 14;
-            (r >> ((31 - shift) >> 1)) ^ mask
+            let (entry, shift) = if root {
+                let index = (index & 0x1FE) | (shift & 1);
+                (self.inverse_square_roots[index as usize], (31 - shift) >> 1)
+            } else {
+                (self.reciprocals[index as usize], 31 - shift)
+            };
+            let r = (0x10000 | i32::from(entry)) << 14;
+            (r >> shift) ^ mask
         };
         self.divdp = false;
         self.divout = (result >> 16) as i16;
+        result as u16
+    }
+
+    fn vrcp(&mut self, vd: usize, de: usize, vtn: usize, e: u32, op: u32) {
+        let result = self.divide(op, self.r[vtn].0[(e & 7) as usize]);
         self.accl = self.r[vtn].sel(e).0;
-        self.r[vd].0[de] = result as u16;
+        self.r[vd].0[de] = result;
     }
 
     /// VRCPH / VRSQH.
