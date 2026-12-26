@@ -244,6 +244,19 @@ impl N64Bus {
         }
     }
 
+    /// The same before a write. While the RSP works, it catches up before
+    /// writes to RDRAM too, or it would see them earlier than what the CPU did
+    /// before them: libdragon's command queue leaves it little time.
+    #[inline(always)]
+    fn io_sync_write(&mut self, paddr: u32) {
+        if paddr >= 0x0400_0000 {
+            self.io_sync(paddr);
+        } else if self.pending_cycles != 0 && self.rsp.is_working() {
+            self.io_count = self.io_count.wrapping_add(1);
+            self.sync();
+        }
+    }
+
     /// RCP catch-up after [`emu_core::cpu_vr4300::Vr4300::run_block`],
     /// which reports its cycles through `Vr4300Bus::advance`: same as
     /// [`Self::add_cycles`] for the cycles already accounted.
@@ -1413,32 +1426,32 @@ impl emu_core::cpu_vr4300::Vr4300Bus for N64Bus {
     }
     #[inline]
     fn write_u8(&mut self, paddr: u32, val: u8) {
-        self.io_sync(paddr);
+        self.io_sync_write(paddr);
         self.write_byte(paddr, val)
     }
     #[inline]
     fn write_u16(&mut self, paddr: u32, val: u16) {
-        self.io_sync(paddr);
+        self.io_sync_write(paddr);
         self.write_halfword(paddr, val)
     }
     #[inline]
     fn write_u32(&mut self, paddr: u32, val: u32) {
-        self.io_sync(paddr);
+        self.io_sync_write(paddr);
         self.write_word(paddr, val)
     }
     #[inline]
     fn write_u64(&mut self, paddr: u32, val: u64) {
-        self.io_sync(paddr);
+        self.io_sync_write(paddr);
         self.write_doubleword(paddr, val)
     }
     #[inline]
     fn write_u8_reg(&mut self, paddr: u32, reg: u64) {
-        self.io_sync(paddr);
+        self.io_sync_write(paddr);
         self.write_sub_word_reg(paddr, 1, reg)
     }
     #[inline]
     fn write_u16_reg(&mut self, paddr: u32, reg: u64) {
-        self.io_sync(paddr);
+        self.io_sync_write(paddr);
         self.write_sub_word_reg(paddr, 2, reg)
     }
     #[inline]
@@ -1602,11 +1615,26 @@ impl RspHost for RspBusHost<'_> {
 #[cfg(test)]
 mod tests {
     use super::{N64Bus, SaveType};
+    use emu_core::cpu_vr4300::Vr4300Bus;
 
     /// A write by the game to PI domain 2, finished before returning.
     fn pi_write(bus: &mut N64Bus, address: u32, value: u32) {
         bus.pbus_write_word(address, value);
         bus.tick_si(100_000);
+    }
+
+    /// The RSP must not see a write to RDRAM before its time.
+    #[test]
+    fn the_rsp_catches_up_before_a_write() {
+        let mut bus = N64Bus::new_for_test();
+        bus.advance(100);
+        bus.write_u32(0x1000, 1);
+        assert_eq!(bus.pending_cycles, 100, "halted: nothing to wait for");
+        bus.write_u32(0x0404_0010, 1); // SP_STATUS: clear halt
+        bus.advance(100);
+        bus.write_u32(0x1000, 2);
+        assert_eq!(bus.pending_cycles, 0);
+        assert!(bus.rsp.pc() > 0);
     }
 
     #[test]

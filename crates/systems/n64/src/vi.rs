@@ -234,10 +234,8 @@ impl VideoInterface {
                     )
                 });
             }
-            VI_CURRENT => {
-                // Writing to VI_CURRENT clears interrupt
-                self.current = 0;
-            }
+            // Acknowledges the interrupt, in the bus. The line stays the same.
+            VI_CURRENT => {}
             VI_BURST => self.burst = value,
             VI_V_SYNC => self.v_sync = value & 0x3FF,
             VI_H_SYNC => self.h_sync = value & 0xFFF,
@@ -658,9 +656,10 @@ mod tests {
         // VI_CURRENT reports half-lines (scanline * 2)
         assert_eq!(vi.read_register(VI_CURRENT), 200);
 
-        // Writing to VI_CURRENT clears it
+        // A write acknowledges the interrupt only. Libdragon waits for the line
+        // of the interrupt, whose handler has written here in the meantime.
         vi.write_register(VI_CURRENT, 0);
-        assert_eq!(vi.read_register(VI_CURRENT), 0);
+        assert_eq!(vi.read_register(VI_CURRENT), 200);
     }
 
     #[test]
