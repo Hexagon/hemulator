@@ -613,7 +613,7 @@ impl System for C64System {
         let cpu = Registers6502::deserialize(&v["cpu"])?;
         let model = Model::deserialize(&v["model"])?;
         let mut hardware = Hardware::deserialize(&v["hardware"])?;
-        // Not in states of version 0.0.43 and older
+        // Not in states of version 0.0.44 and older
         let autostart = Option::<Autostart>::deserialize(&v["autostart"])?;
         let current = self.hardware_mut();
         hardware.restore_media(current);
