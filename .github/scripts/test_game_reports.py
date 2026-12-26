@@ -13,7 +13,47 @@ def issue(game="Example Quest", system="NES", result=g.WORKS, speed="Full speed"
                     "### Checklist\n\n- [x] a\n- [x] b\n"}
 
 
+def batch(*lines, by="OWNER", **answers):
+    body = issue(game="\n".join(lines), **answers)["body"].replace("### Game\n", "### Games\n")
+    return {"body": body, "author_association": by}
+
+
 class Reports(unittest.TestCase):
+    def test_batch(self):
+        report = g.read_report(batch("- Sample Racer", "- Example Quest"))
+        self.assertTrue(report["good"])
+        entries = []
+        g.add(entries, 3, g.read_report(issue()))
+        g.add(entries, 6, report)
+        self.assertEqual({e["title"]: e["reports"] for e in entries},
+                         {"Example Quest": [3, 6], "Sample Racer": [6]})
+        with self.assertRaises(g.Invalid):
+            g.add(entries, 6, report)
+
+    def test_batch_is_for_maintainers(self):
+        for by in ("NONE", "CONTRIBUTOR", None):
+            with self.assertRaises(g.Invalid):
+                g.read_report(batch("- Example Quest", by=by))
+
+    def test_bad_batches(self):
+        for lines in ([], ["Example"], ["- <b>"], ["- Example", "- example!"],
+                      [f"- Example {n}" for n in range(g.MAX_BATCH + 1)]):
+            with self.assertRaises(g.Invalid, msg=lines):
+                g.read_report(batch(*lines))
+
+    def test_rename(self):
+        report = g.read_report(batch("- Exmaple Quest", "- Sample Racer"))
+        g.rename(report, ["Exmaple Quest=Example Quest"])
+        self.assertEqual(report["titles"], ["Example Quest", "Sample Racer"])
+        for text in ("Sample Racer=Example Quest", "Unknown=X", "Sample Racer"):
+            with self.assertRaises(g.Invalid):
+                g.rename(report, [text])
+
+    def test_star_is_escaped(self):
+        entries = []
+        g.add(entries, 1, g.read_report(issue(game="E*x*ample")))
+        self.assertIn(r"| E\*x\*ample |", g.tables(entries))
+
     def test_good(self):
         r = g.read_report(issue(version="v0.0.40-5 on Windows", problems="None."))
         self.assertTrue(r["good"])
