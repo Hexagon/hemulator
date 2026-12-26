@@ -36,7 +36,7 @@ use cartridge::{Cartridge, CartridgeError};
 use controller::{Controller, Switches};
 use emu_core::cpu_6502::Cpu6502;
 use emu_core::options::{parse, MachineOption, OptionError};
-use emu_core::{types::Frame, MountPointInfo, System};
+use emu_core::{types::Frame, MountKind, MountPointInfo, System};
 use maria::Standard;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -299,12 +299,14 @@ impl System for Atari7800System {
                 name: "BIOS ROM".to_string(),
                 extensions: extensions(&["bin", "rom"]),
                 required: false,
+                kind: MountKind::Firmware,
             },
             MountPointInfo {
                 id: "Cartridge".to_string(),
                 name: "Cartridge Slot".to_string(),
                 extensions: extensions(&["a78", "bin", "rom"]),
                 required: true,
+                kind: MountKind::Game,
             },
         ]
     }

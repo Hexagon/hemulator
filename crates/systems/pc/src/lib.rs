@@ -40,7 +40,7 @@ use emu_core::options::{parse, MachineOption, OptionError, OptionValue};
 use emu_core::{
     cpu_8086::{CpuModel, Memory8086},
     types::Frame,
-    MountPointInfo, System,
+    MountKind, MountPointInfo, System,
 };
 use serde_json::Value;
 use shared_folder::SharedFolder;
@@ -1162,36 +1162,42 @@ impl System for PcSystem {
                 name: "BIOS ROM".to_string(),
                 extensions: vec!["bin".to_string(), "rom".to_string()],
                 required: false, // Has default BIOS
+                kind: MountKind::Firmware,
             },
             MountPointInfo {
                 id: "FloppyA".to_string(),
                 name: "Floppy Drive A:".to_string(),
                 extensions: vec!["img".to_string(), "ima".to_string()],
                 required: false,
+                kind: MountKind::Disk,
             },
             MountPointInfo {
                 id: "FloppyB".to_string(),
                 name: "Floppy Drive B:".to_string(),
                 extensions: vec!["img".to_string(), "ima".to_string()],
                 required: false,
+                kind: MountKind::Disk,
             },
             MountPointInfo {
                 id: "HardDrive".to_string(),
                 name: "Hard Drive C:".to_string(),
                 extensions: vec!["img".to_string(), "vhd".to_string()],
                 required: false,
+                kind: MountKind::Disk,
             },
             MountPointInfo {
                 id: FOLDER_MOUNT.to_string(),
                 name: "Hard Drive D:".to_string(),
                 extensions: vec!["img".to_string(), "vhd".to_string()],
                 required: false,
+                kind: MountKind::Disk,
             },
             MountPointInfo {
                 id: "CDROM".to_string(),
                 name: "CD-ROM Drive".to_string(),
                 extensions: ["iso", "cue", "bin", "img"].map(String::from).to_vec(),
                 required: false,
+                kind: MountKind::Disc,
             },
         ]
     }

@@ -10,7 +10,7 @@ use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::types::Frame;
-use emu_core::{MountPointInfo, System};
+use emu_core::{MountKind, MountPointInfo, System};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -322,12 +322,14 @@ impl System for PcEngineSystem {
                 name: "HuCard".to_string(),
                 extensions: extensions(&["pce", "sgx", "bin"]),
                 required: true,
+                kind: MountKind::Game,
             },
             MountPointInfo {
                 id: SAVE_RAM.to_string(),
                 name: "Save RAM".to_string(),
                 extensions: extensions(&["srm", "sav"]),
                 required: false,
+                kind: MountKind::Save,
             },
         ]
     }

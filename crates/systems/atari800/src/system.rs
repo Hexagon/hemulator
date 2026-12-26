@@ -8,7 +8,7 @@ use emu_core::cpu_6502::Cpu6502;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::options::{parse, MachineOption, OptionError, OptionValue};
 use emu_core::types::Frame;
-use emu_core::{MountPointInfo, System};
+use emu_core::{MountKind, MountPointInfo, System};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -758,23 +758,25 @@ impl System for Atari800System {
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
-        let mount = |id: &str, name: &str, extensions: &[&str]| MountPointInfo {
+        use MountKind::{Disk, Firmware, Game};
+        let mount = |id: &str, name: &str, extensions: &[&str], kind| MountPointInfo {
             id: id.to_string(),
             name: name.to_string(),
             extensions: extensions.iter().map(|e| e.to_string()).collect(),
             required: false,
+            kind,
         };
         let disk = ["atr", "xfd"];
         vec![
-            mount(CARTRIDGE, "Cartridge", &["car", "rom", "bin"]),
-            mount(PROGRAM, "Program", &["xex", "com", "exe", "obx"]),
-            mount(DISKS[0], "Disk in drive 1", &disk),
-            mount(DISKS[1], "Disk in drive 2", &disk),
-            mount(DISKS[2], "Disk in drive 3", &disk),
-            mount(DISKS[3], "Disk in drive 4", &disk),
-            mount(CASSETTE, "Cassette tape", &["cas"]),
-            mount(OS_ROM, "Operating system", &["rom", "bin"]),
-            mount(BASIC_ROM, "BASIC", &["rom", "bin"]),
+            mount(CARTRIDGE, "Cartridge", &["car", "rom", "bin"], Game),
+            mount(PROGRAM, "Program", &["xex", "com", "exe", "obx"], Game),
+            mount(DISKS[0], "Disk in drive 1", &disk, Disk),
+            mount(DISKS[1], "Disk in drive 2", &disk, Disk),
+            mount(DISKS[2], "Disk in drive 3", &disk, Disk),
+            mount(DISKS[3], "Disk in drive 4", &disk, Disk),
+            mount(CASSETTE, "Cassette tape", &["cas"], Disk),
+            mount(OS_ROM, "Operating system", &["rom", "bin"], Firmware),
+            mount(BASIC_ROM, "BASIC", &["rom", "bin"], Firmware),
         ]
     }
 

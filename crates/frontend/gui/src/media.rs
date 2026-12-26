@@ -142,6 +142,15 @@ fn sync_n64_controller_paks(
     }
 }
 
+fn shared_card() -> PathBuf {
+    GameSaves::saves_dir().join("ps1").join("memcard1.mcr")
+}
+
+/// Whether a file is the memory card that all games use
+pub fn is_shared_card(path: &Path) -> bool {
+    path == shared_card()
+}
+
 /// Insert the PS1 memory card in slot 1 from `saves/ps1/memcard1.mcr`
 /// (created formatted on first use) unless the user mounted one, and save
 /// card writes every [`SAVE_INTERVAL`] while running. Like a real
@@ -157,7 +166,7 @@ fn sync_ps1_memory_card(
         return;
     };
     if runtime_state.get_mount(CARD).is_none() && ps1.is_mounted(CARD) {
-        let path = GameSaves::saves_dir().join("ps1").join("memcard1.mcr");
+        let path = shared_card();
         let blank = emu_ps1::memcard::MemoryCard::formatted();
         insert_card(sys, CARD, &path, blank.image(), runtime_state, update);
     }

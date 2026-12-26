@@ -2,6 +2,8 @@ mod archive;
 mod atari2600_input;
 mod audio_out;
 mod c64;
+#[cfg(test)]
+mod compatibility;
 mod crash;
 pub mod display_filter;
 pub mod egui_ui;
@@ -13,6 +15,7 @@ mod loader;
 mod machine;
 mod media;
 mod new_pc;
+mod package;
 mod pc_presets;
 mod project;
 pub mod rom_detect; // Made public so egui_ui can use rom_detect::SystemType (ROM type metadata for the UI)
@@ -2499,19 +2502,124 @@ fn mount_file(
 
 /// Ask where to save a new PC. The file always gets the extension of projects.
 fn choose_pc_file(name: &str) -> Option<Result<PathBuf, String>> {
-    let mut path = rfd::FileDialog::new()
+    let path = rfd::FileDialog::new()
         .set_title("Save the new PC")
         .add_filter("Hemulator Project", &["hemu"])
         .set_file_name(format!("{name}.hemu"))
         .save_file()?;
-    if !hemu_project::is_project(&path) {
-        path.as_mut_os_string().push(".hemu");
+    Some(with_extension(path, "hemu"))
+}
+
+/// A file that the user chose to save to, with the extension added if it has
+/// another one
+fn with_extension(mut path: PathBuf, extension: &str) -> Result<PathBuf, String> {
+    let has_it = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(extension));
+    if !has_it {
+        path.as_mut_os_string().push(format!(".{extension}"));
         // The user was not asked about replacing this file.
         if path.exists() {
-            return Some(Err(format!("{} already exists", path.display())));
+            return Err(format!("{} already exists", path.display()));
         }
     }
-    Some(Ok(path))
+    Ok(path)
+}
+
+/// Work on files that takes a while. The system stands still meanwhile, so that
+/// it does not write to them.
+struct FileJob {
+    /// For the user, such as "Exporting pc.hemupack..."
+    title: String,
+    work: std::thread::JoinHandle<FileJobResult>,
+}
+
+enum FileJobResult {
+    /// The package, or what went wrong
+    Exported(Result<PathBuf, String>),
+    /// The project in the new folder, or what went wrong
+    Imported(Result<PathBuf, String>),
+}
+
+impl FileJob {
+    /// Show the window until the work is done. Returns the result, and whether
+    /// the user has closed the window.
+    fn wait(
+        self,
+        backend: &mut Sdl2EguiBackend,
+        egui_app: &mut EguiApp,
+        settings: &Settings,
+    ) -> (FileJobResult, bool) {
+        let mut closed = false;
+        while !self.work.is_finished() {
+            closed |= !backend.handle_events();
+            backend.begin_frame();
+            let ctx = backend.egui_ctx();
+            egui_app.ui(ctx, settings.scaling_mode);
+            egui::Modal::new(egui::Id::unique("file_job")).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(&self.title);
+                });
+            });
+            backend.end_frame();
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        // Nothing that was done meanwhile counts.
+        egui_app.menu_bar.take_action();
+        backend.take_dropped_files();
+        let result = self.work.join();
+        let result = result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (result, closed)
+    }
+}
+
+/// Ask where to save a package, and start writing it. Returns nothing if the user
+/// cancels.
+fn export_package(
+    sys: &EmulatorSystem,
+    project: hemu_project::HemuProject,
+    items: &[egui_ui::package_dialog::PackageItem],
+    current_project: Option<&Path>,
+) -> Option<Result<FileJob, String>> {
+    let stem = current_project.and_then(Path::file_stem);
+    let stem = stem.map_or(sys.system_name().into(), |stem| stem.to_string_lossy());
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("Export as Package")
+        .add_filter("Hemulator Package", &[package::EXTENSION])
+        .set_file_name(format!("{stem}.{}", package::EXTENSION));
+    if let Some(folder) = current_project.and_then(Path::parent) {
+        dialog = dialog.set_directory(folder);
+    }
+    let path = with_extension(dialog.save_file()?, package::EXTENSION);
+    Some(path.and_then(|path| {
+        let package = package::prepare(sys, project, items, &stem)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        Ok(FileJob {
+            title: format!("Exporting {name}..."),
+            work: std::thread::spawn(move || {
+                FileJobResult::Exported(package.write(&path).map(|()| path))
+            }),
+        })
+    }))
+}
+
+/// Ask where to unpack a package, and start. Returns nothing if the user cancels.
+fn import_package(package: PathBuf) -> Option<FileJob> {
+    let package = hemu_project::absolute(&package);
+    let stem = package.file_stem().unwrap_or_default().to_string_lossy();
+    let mut dialog =
+        rfd::FileDialog::new().set_title(format!("Choose where to put the new folder \"{stem}\""));
+    if let Some(folder) = package.parent() {
+        dialog = dialog.set_directory(folder);
+    }
+    let parent = dialog.pick_folder()?;
+    Some(FileJob {
+        title: format!("Unpacking {stem}..."),
+        work: std::thread::spawn(move || {
+            FileJobResult::Imported(package::unpack(&package, &parent))
+        }),
+    })
 }
 
 /// Disk image for `--create-blank-disk <path> <format>`. Formats: floppy
@@ -3214,9 +3322,17 @@ fn main() {
     let mut load_failed = false;
     let mut project_display = None;
     let mut project_problems = Vec::new();
+    let mut package_to_open = None;
 
     if let Some(path) = cli_args.rom_path.as_ref().map(PathBuf::from) {
-        if hemu_project::is_project(&path) {
+        if package::is_package(&path) {
+            if cli_args.no_gui {
+                eprintln!("Import the package without --no-gui first. Then open its project");
+                load_failed = true;
+            } else {
+                package_to_open = Some(path);
+            }
+        } else if hemu_project::is_project(&path) {
             match project::open(&path, &settings) {
                 Ok(opened) => {
                     for problem in &opened.problems {
@@ -3659,8 +3775,36 @@ fn main() {
     // the start are there already.
     let mut printed_message = egui_app.status_bar.message.clone();
 
+    let mut file_job: Option<FileJob> = None;
+    let mut imported_project = None;
+
     // Main event loop with egui
     loop {
+        if let Some(job) = file_job.take() {
+            let (result, closed) = job.wait(&mut egui_backend, &mut egui_app, &settings);
+            match result {
+                FileJobResult::Exported(Ok(path)) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let size = std::fs::metadata(&path).map_or(0, |file| file.len());
+                    let size = egui_ui::package_dialog::size_text(size);
+                    let message = format!("Package saved: {name} ({size})");
+                    egui_app.status_bar.set_success(message);
+                }
+                FileJobResult::Exported(Err(e)) => egui_app
+                    .status_bar
+                    .set_error(format!("Failed to export package: {e}")),
+                FileJobResult::Imported(Ok(project)) => imported_project = Some(project),
+                FileJobResult::Imported(Err(e)) => egui_app
+                    .status_bar
+                    .set_error(format!("Failed to import package: {e}")),
+            }
+            if closed {
+                break;
+            }
+            // The system does not catch up with the time it stood still.
+            was_emulation_active = false;
+        }
+
         // Save files of the game, and what it has written
         let update = media_files.update(&mut sys, rom_hash.as_deref(), &mut runtime_state);
         for line in update.log {
@@ -4594,7 +4738,7 @@ fn main() {
         fast_forward &= egui_backend.is_key_down(shortcuts::FAST_FORWARD);
 
         // Handle menu actions
-        let mut project_to_open = None;
+        let mut project_to_open = imported_project.take();
         let mut game_to_open = None;
         let mut file_to_mount = None;
         if let Some(action) = egui_app.menu_bar.take_action() {
@@ -4607,6 +4751,8 @@ fn main() {
                     | MenuAction::NewProjectAutoDetect
                     | MenuAction::OpenRecentFile(_)
                     | MenuAction::OpenProject
+                    | MenuAction::ImportPackage
+                    | MenuAction::ExportPackage
                     | MenuAction::EjectCartridge
             ) {
                 for line in flush_disk_images(&mut sys, &runtime_state, None) {
@@ -4979,9 +5125,18 @@ fn main() {
                     };
                     egui_app.status_bar.set_message(msg.to_string());
                 }
+                MenuAction::ExportPackage => {
+                    let items = package::contents(&sys, &runtime_state);
+                    egui_app.package_dialog.open(items);
+                }
+                MenuAction::ImportPackage => {
+                    package_to_open = rfd::FileDialog::new()
+                        .add_filter("Hemulator Package", &[package::EXTENSION])
+                        .pick_file();
+                }
                 MenuAction::OpenProject => {
                     project_to_open = rfd::FileDialog::new()
-                        .add_filter("Hemulator Project", &["hemu"])
+                        .add_filter("Hemulator Project", &["hemu", package::EXTENSION])
                         .add_filter("All Files", &["*"])
                         .pick_file();
                 }
@@ -5059,6 +5214,32 @@ fn main() {
                 game_to_open = Some(file);
             }
         }
+        if let Some(items) = egui_app.package_dialog.show(egui_backend.egui_ctx()) {
+            // The system has run on since the dialog was opened.
+            for line in flush_disk_images(&mut sys, &runtime_state, None) {
+                egui_app.tab_manager.add_log(line);
+            }
+            let window = project_window(&egui_backend, &settings);
+            let project = project::capture(&sys, &runtime_state, &settings, window, Path::new("."));
+            let current_project = runtime_state.current_project_path.as_deref();
+            match export_package(&sys, project, &items, current_project) {
+                Some(Ok(job)) => {
+                    egui_app.package_dialog.close();
+                    file_job = Some(job);
+                }
+                Some(Err(e)) => egui_app
+                    .status_bar
+                    .set_error(format!("Failed to export package: {e}")),
+                None => {}
+            }
+        }
+        let is_package = |path: &mut PathBuf| package::is_package(path);
+        let package = game_to_open.take_if(is_package);
+        let package = package.or_else(|| project_to_open.take_if(is_package));
+        if let Some(package) = package.or_else(|| package_to_open.take()) {
+            file_job = import_package(package);
+        }
+
         use egui_ui::archive_dialog::FilePurpose;
         if let Some(path) = game_to_open.take() {
             // An archive with several games: ask which one, where that is possible.
@@ -5080,8 +5261,9 @@ fn main() {
             None => {}
         }
         if game_to_open.is_some() || project_to_open.is_some() {
-            // It was about the last system.
+            // They were about the last system.
             egui_app.archive_dialog.close();
+            egui_app.package_dialog.close();
         }
         if let Some(path) = game_to_open {
             let request = loader::Request {

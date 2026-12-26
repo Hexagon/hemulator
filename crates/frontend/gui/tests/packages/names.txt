@@ -1,0 +1,466 @@
+# Every name that a project can contain, or could since packages were added.
+# Lines are only added, never changed or removed. See compatibility.rs.
+default atari2600 black_and_white off
+default atari2600 controllers1 Automatic
+default atari2600 controllers2 Automatic
+default atari2600 difficulty_a1 off
+default atari2600 difficulty_a2 off
+default atari2600 standard Automatic
+default atari7800 difficulty_a1 off
+default atari7800 difficulty_a2 off
+default atari800 artifacts Off
+default atari800 basic Automatic
+default atari800 controllers Joysticks
+default atari800 fastdisk on
+default atari800 mapper Automatic
+default atari800 model Atari800Xl
+default atari800 region Ntsc
+default c64 expansion None
+default c64 joystick_keys Automatic
+default c64 joysticks_swapped off
+default c64 model C64Pal
+default c64 port1 Joystick
+default c64 port2 Joystick
+default gameboy model Automatic
+default megadrive pad1 SixButtons
+default megadrive pad2 SixButtons
+default megadrive region Automatic
+default msx bios Automatic
+default msx drives Automatic
+default msx mapper Automatic
+default msx mapper2 Automatic
+default msx mouse None
+default msx region International
+default msx slot2 Empty
+default msx2 drives Automatic
+default msx2 mapper Automatic
+default msx2 mapper2 Automatic
+default msx2 mouse None
+default msx2 region International
+default msx2 slot2 Empty
+default nes audio_filter Off
+default pc accelerator None
+default pc boot_priority FloppyFirst
+default pc cpu_model Intel8086
+default pc memory_kb 640
+default pc modem None
+default pc sound_card None
+default pc video_mode CGA
+default pcengine backup on
+default pcengine model Automatic
+default pcengine multitap on
+default pcengine pads TwoButtons
+default pcengine region America
+default sc3000 pal off
+default sg1000 pal off
+default sms fm_sound on
+filter Commodore1702
+filter Ibm5151
+filter None
+filter PhosphorPersistence
+filter RcaVictor
+filter SharpLcd
+filter SonyTrinitron
+filter VgaMonitor
+mount atari2600 Cartridge
+mount atari5200 BIOS
+mount atari5200 Cartridge
+mount atari7800 BIOS
+mount atari7800 Cartridge
+mount atari800 BASIC
+mount atari800 BIOS
+mount atari800 Cartridge
+mount atari800 Cassette
+mount atari800 Disk1
+mount atari800 Disk2
+mount atari800 Disk3
+mount atari800 Disk4
+mount atari800 Program
+mount c64 BASIC
+mount c64 Cartridge
+mount c64 Characters
+mount c64 Disk
+mount c64 Drive
+mount c64 KERNAL
+mount c64 Program
+mount c64 SaveRam
+mount c64 Tape
+mount chip8 Program
+mount colecovision BIOS
+mount colecovision Cartridge
+mount gameandwatch Program
+mount gameboy BootRomCgb
+mount gameboy BootRomDmg
+mount gameboy Cartridge
+mount gameboy SaveRam
+mount gamegear SaveRam
+mount gamegear bios
+mount gamegear cartridge
+mount gba Cartridge
+mount gba SaveRam
+mount megadrive cartridge
+mount megadrive saveram
+mount msx BIOS
+mount msx Cartridge
+mount msx Cartridge2
+mount msx DiskA
+mount msx DiskB
+mount msx DiskROM
+mount msx SaveRam
+mount msx Tape
+mount msx2 BIOS
+mount msx2 Cartridge
+mount msx2 Cartridge2
+mount msx2 DiskA
+mount msx2 DiskB
+mount msx2 DiskROM
+mount msx2 SaveRam
+mount msx2 SubROM
+mount msx2 Tape
+mount n64 Cartridge
+mount n64 ControllerPak1
+mount n64 ControllerPak2
+mount n64 ControllerPak3
+mount n64 ControllerPak4
+mount n64 SaveRam
+mount nds Cartridge
+mount nds SaveRam
+mount nes Cartridge
+mount nes SaveRam
+mount pc BIOS
+mount pc CDROM
+mount pc FloppyA
+mount pc FloppyB
+mount pc HardDrive
+mount pc HardDrive2
+mount pcengine Cartridge
+mount pcengine SaveRam
+mount ps1 bios
+mount ps1 disc
+mount ps1 memcard1
+mount ps1 memcard2
+mount saturn bios
+mount saturn disc
+mount saturn saveram
+mount sc3000 Cartridge
+mount sc3000 Tape
+mount sg1000 Cartridge
+mount sms SaveRam
+mount sms bios
+mount sms cartridge
+mount snes Cartridge
+mount snes SaveRam
+option atari2600 black_and_white off
+option atari2600 black_and_white on
+option atari2600 controllers1 AmigaMouse
+option atari2600 controllers1 AtariMouse
+option atari2600 controllers1 Automatic
+option atari2600 controllers1 BoosterGrip
+option atari2600 controllers1 Driving
+option atari2600 controllers1 Genesis
+option atari2600 controllers1 Joystick
+option atari2600 controllers1 Keypad
+option atari2600 controllers1 LightGun
+option atari2600 controllers1 Paddles
+option atari2600 controllers1 TrakBall
+option atari2600 controllers2 AmigaMouse
+option atari2600 controllers2 AtariMouse
+option atari2600 controllers2 Automatic
+option atari2600 controllers2 BoosterGrip
+option atari2600 controllers2 Driving
+option atari2600 controllers2 Genesis
+option atari2600 controllers2 Joystick
+option atari2600 controllers2 Keypad
+option atari2600 controllers2 LightGun
+option atari2600 controllers2 Paddles
+option atari2600 controllers2 TrakBall
+option atari2600 difficulty_a1 off
+option atari2600 difficulty_a1 on
+option atari2600 difficulty_a2 off
+option atari2600 difficulty_a2 on
+option atari2600 standard Automatic
+option atari2600 standard Ntsc
+option atari2600 standard Pal
+option atari7800 difficulty_a1 off
+option atari7800 difficulty_a1 on
+option atari7800 difficulty_a2 off
+option atari7800 difficulty_a2 on
+option atari800 artifacts BlueOrange
+option atari800 artifacts Off
+option atari800 artifacts OrangeBlue
+option atari800 basic Automatic
+option atari800 basic off
+option atari800 basic on
+option atari800 controllers Joysticks
+option atari800 controllers Paddles
+option atari800 fastdisk off
+option atari800 fastdisk on
+option atari800 mapper Atarimax
+option atari800 mapper AtarimaxLast
+option atari800 mapper Atrax
+option atari800 mapper Automatic
+option atari800 mapper Blizzard
+option atari800 mapper BountyBob
+option atari800 mapper Db32
+option atari800 mapper Diamond
+option atari800 mapper Express
+option atari800 mapper FlashMegaCart
+option atari800 mapper MegaCart
+option atari800 mapper MegaMax
+option atari800 mapper OssOneChip
+option atari800 mapper OssTwoChips
+option atari800 mapper OssTwoChipsOld
+option atari800 mapper Phoenix
+option atari800 mapper Right
+option atari800 mapper Sic
+option atari800 mapper SpartaDosX
+option atari800 mapper Standard
+option atari800 mapper SwitchableXegs
+option atari800 mapper Turbosoft
+option atari800 mapper Ultracart
+option atari800 mapper Williams
+option atari800 mapper Xegs
+option atari800 model Atari130Xe
+option atari800 model Atari800
+option atari800 model Atari800Xl
+option atari800 model Xe320
+option atari800 region Ntsc
+option atari800 region Pal
+option c64 expansion GeoRam(4096)
+option c64 expansion GeoRam(512)
+option c64 expansion None
+option c64 expansion Reu(128)
+option c64 expansion Reu(16384)
+option c64 expansion Reu(256)
+option c64 expansion Reu(512)
+option c64 joystick_keys Automatic
+option c64 joystick_keys Joystick
+option c64 joystick_keys Type
+option c64 joysticks_swapped off
+option c64 joysticks_swapped on
+option c64 model C64Ntsc
+option c64 model C64OldNtsc
+option c64 model C64Pal
+option c64 model C64cNtsc
+option c64 model C64cPal
+option c64 port1 Joystick
+option c64 port1 Mouse
+option c64 port1 Paddles
+option c64 port2 Joystick
+option c64 port2 Mouse
+option c64 port2 Paddles
+option gameboy model Automatic
+option gameboy model Cgb
+option gameboy model Dmg
+option megadrive pad1 None
+option megadrive pad1 SixButtons
+option megadrive pad1 ThreeButtons
+option megadrive pad2 None
+option megadrive pad2 SixButtons
+option megadrive pad2 ThreeButtons
+option megadrive region Americas
+option megadrive region Automatic
+option megadrive region Europe
+option megadrive region Japan
+option msx bios Automatic
+option msx bios CBios
+option msx bios Zerobas
+option msx drives Automatic
+option msx drives None
+option msx drives One
+option msx drives Two
+option msx mapper Ascii16
+option msx mapper Ascii16Sram2
+option msx mapper Ascii16Sram8
+option msx mapper Ascii8
+option msx mapper Ascii8Sram2
+option msx mapper Ascii8Sram32
+option msx mapper Ascii8Sram8
+option msx mapper Automatic
+option msx mapper CrossBlaim
+option msx mapper FmPac
+option msx mapper GameMaster2
+option msx mapper HarryFox
+option msx mapper Konami
+option msx mapper KonamiDac
+option msx mapper KonamiScc
+option msx mapper Plain
+option msx mapper PlainBasic
+option msx mapper RType
+option msx mapper Simple16
+option msx mapper Simple8
+option msx mapper Synthesizer
+option msx mapper2 Ascii16
+option msx mapper2 Ascii16Sram2
+option msx mapper2 Ascii16Sram8
+option msx mapper2 Ascii8
+option msx mapper2 Ascii8Sram2
+option msx mapper2 Ascii8Sram32
+option msx mapper2 Ascii8Sram8
+option msx mapper2 Automatic
+option msx mapper2 CrossBlaim
+option msx mapper2 FmPac
+option msx mapper2 GameMaster2
+option msx mapper2 HarryFox
+option msx mapper2 Konami
+option msx mapper2 KonamiDac
+option msx mapper2 KonamiScc
+option msx mapper2 Plain
+option msx mapper2 PlainBasic
+option msx mapper2 RType
+option msx mapper2 Simple16
+option msx mapper2 Simple8
+option msx mapper2 Synthesizer
+option msx mouse None
+option msx mouse One
+option msx mouse Two
+option msx region Europe
+option msx region International
+option msx region Japan
+option msx slot2 Empty
+option msx slot2 FmPac
+option msx slot2 SoundCartridge
+option msx2 drives Automatic
+option msx2 drives None
+option msx2 drives One
+option msx2 drives Two
+option msx2 mapper Ascii16
+option msx2 mapper Ascii16Sram2
+option msx2 mapper Ascii16Sram8
+option msx2 mapper Ascii8
+option msx2 mapper Ascii8Sram2
+option msx2 mapper Ascii8Sram32
+option msx2 mapper Ascii8Sram8
+option msx2 mapper Automatic
+option msx2 mapper CrossBlaim
+option msx2 mapper FmPac
+option msx2 mapper GameMaster2
+option msx2 mapper HarryFox
+option msx2 mapper Konami
+option msx2 mapper KonamiDac
+option msx2 mapper KonamiScc
+option msx2 mapper Plain
+option msx2 mapper PlainBasic
+option msx2 mapper RType
+option msx2 mapper Simple16
+option msx2 mapper Simple8
+option msx2 mapper Synthesizer
+option msx2 mapper2 Ascii16
+option msx2 mapper2 Ascii16Sram2
+option msx2 mapper2 Ascii16Sram8
+option msx2 mapper2 Ascii8
+option msx2 mapper2 Ascii8Sram2
+option msx2 mapper2 Ascii8Sram32
+option msx2 mapper2 Ascii8Sram8
+option msx2 mapper2 Automatic
+option msx2 mapper2 CrossBlaim
+option msx2 mapper2 FmPac
+option msx2 mapper2 GameMaster2
+option msx2 mapper2 HarryFox
+option msx2 mapper2 Konami
+option msx2 mapper2 KonamiDac
+option msx2 mapper2 KonamiScc
+option msx2 mapper2 Plain
+option msx2 mapper2 PlainBasic
+option msx2 mapper2 RType
+option msx2 mapper2 Simple16
+option msx2 mapper2 Simple8
+option msx2 mapper2 Synthesizer
+option msx2 mouse None
+option msx2 mouse One
+option msx2 mouse Two
+option msx2 region Europe
+option msx2 region International
+option msx2 region Japan
+option msx2 slot2 Empty
+option msx2 slot2 FmPac
+option msx2 slot2 SoundCartridge
+option nes audio_filter Famicom
+option nes audio_filter Nes
+option nes audio_filter Off
+option pc accelerator None
+option pc accelerator Voodoo
+option pc accelerator Voodoo2
+option pc boot_priority CdFirst
+option pc boot_priority CdOnly
+option pc boot_priority FloppyFirst
+option pc boot_priority FloppyOnly
+option pc boot_priority HardDriveFirst
+option pc boot_priority HardDriveOnly
+option pc cpu_model Intel80186
+option pc cpu_model Intel80188
+option pc cpu_model Intel80286
+option pc cpu_model Intel80386
+option pc cpu_model Intel80486
+option pc cpu_model Intel80486DX2
+option pc cpu_model Intel80486DX4
+option pc cpu_model Intel80486SX
+option pc cpu_model Intel80486SX2
+option pc cpu_model Intel8086
+option pc cpu_model Intel8088
+option pc cpu_model IntelPentium
+option pc cpu_model IntelPentiumMMX
+option pc memory_kb 1024
+option pc memory_kb 131072
+option pc memory_kb 16384
+option pc memory_kb 2048
+option pc memory_kb 256
+option pc memory_kb 262144
+option pc memory_kb 32768
+option pc memory_kb 4096
+option pc memory_kb 512
+option pc memory_kb 640
+option pc memory_kb 65536
+option pc memory_kb 8192
+option pc modem None
+option pc modem Sportster28800
+option pc modem Sportster56K
+option pc sound_card None
+option pc sound_card SoundBlaster16
+option pc video_mode CGA
+option pc video_mode EGA
+option pc video_mode EXEGA-II
+option pc video_mode SVGA
+option pc video_mode VGA
+option pcengine backup off
+option pcengine backup on
+option pcengine model Automatic
+option pcengine model PcEngine
+option pcengine model SuperGrafx
+option pcengine multitap off
+option pcengine multitap on
+option pcengine pads SixButtons
+option pcengine pads TwoButtons
+option pcengine region America
+option pcengine region Japan
+option sc3000 pal off
+option sc3000 pal on
+option sg1000 pal off
+option sg1000 pal on
+option sms fm_sound off
+option sms fm_sound on
+system atari2600 atari2600
+system atari5200 atari5200
+system atari7800 atari7800
+system atari800 atari800
+system c64 c64
+system chip8 chip8
+system colecovision colecovision
+system gameandwatch gameandwatch
+system gameboy gameboy
+system gamegear gamegear
+system gba gba
+system megadrive megadrive
+system msx msx
+system msx2 msx2
+system n64 n64
+system nds nds
+system nes nes
+system pc pc
+system pcengine pcengine
+system ps1 ps1
+system saturn saturn
+system sc3000 sc3000
+system sg1000 sg1000
+system sms sms
+system snes snes

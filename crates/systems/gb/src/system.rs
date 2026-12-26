@@ -8,7 +8,7 @@ use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::types::Frame;
-use emu_core::{MountPointInfo, System};
+use emu_core::{MountKind, MountPointInfo, System};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -401,21 +401,30 @@ impl System for GbSystem {
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
-        let point = |id: &str, name: &str, extensions: &[&str], required| MountPointInfo {
+        use MountKind::{Firmware, Game, Save};
+        let point = |id: &str, name: &str, extensions: &[&str], required, kind| MountPointInfo {
             id: id.to_string(),
             name: name.to_string(),
             extensions: extensions.iter().map(|e| e.to_string()).collect(),
             required,
+            kind,
         };
         vec![
-            point(CARTRIDGE, "Cartridge Slot", &["gb", "gbc"], true),
-            point(SAVE_RAM, "Save RAM", &["sav", "srm"], false),
-            point(BOOT_ROM_DMG, "Boot ROM (Game Boy)", &["bin", "rom"], false),
+            point(CARTRIDGE, "Cartridge Slot", &["gb", "gbc"], true, Game),
+            point(SAVE_RAM, "Save RAM", &["sav", "srm"], false, Save),
+            point(
+                BOOT_ROM_DMG,
+                "Boot ROM (Game Boy)",
+                &["bin", "rom"],
+                false,
+                Firmware,
+            ),
             point(
                 BOOT_ROM_CGB,
                 "Boot ROM (Game Boy Color)",
                 &["bin", "rom"],
                 false,
+                Firmware,
             ),
         ]
     }

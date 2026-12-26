@@ -9,10 +9,10 @@
 
 use crate::storage;
 use emu_core::optical::cue::CueSheet;
-use emu_core::optical::disc::FileSource;
+use emu_core::optical::disc::{resolve_case_insensitive, FileSource};
 use emu_core::optical::{Disc, DiscError, SectorSource};
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use zip::ZipArchive;
 
@@ -90,6 +90,71 @@ pub fn save_path(path: &Path) -> io::Result<PathBuf> {
         return Ok(path.to_path_buf());
     };
     Ok(Archive::open(archive)?.find(&name)?.saved_copy())
+}
+
+/// Size of a file, also one in an archive
+pub fn size(path: &Path) -> io::Result<u64> {
+    let size_of = |path: &Path| {
+        let metadata = fs::metadata(path)?;
+        if metadata.is_dir() {
+            return Err(io::Error::other("this is a folder"));
+        }
+        Ok(metadata.len())
+    };
+    let Some((archive, name)) = split(path) else {
+        return size_of(path);
+    };
+    let entry = Archive::open(archive)?.find(&name)?;
+    match size_of(&entry.saved_copy()) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(entry.size),
+        size => size,
+    }
+}
+
+/// Copy a file, also one in an archive, without holding all of it in memory.
+pub fn copy_to(path: &Path, target: &mut dyn Write) -> io::Result<()> {
+    let mut file = File::open(save_path(path)?);
+    if let (Err(_), Some((archive, name))) = (&file, split(path)) {
+        let mut archive = Archive::open(archive)?;
+        let index = archive.find(&name)?.index;
+        let entry = archive.zip.by_index(index)?;
+        io::copy(&mut entry.take(MAX_FILE_SIZE), target)?;
+        return Ok(());
+    }
+    io::copy(
+        file.as_mut().map_err(|e| io::Error::from(e.kind()))?,
+        target,
+    )?;
+    Ok(())
+}
+
+/// The files of a CUE sheet: the names in it, and where they are. A file that is
+/// missing has a path too, unless the sheet is in an archive.
+pub fn tracks(path: &Path, sheet: &[u8]) -> Result<Vec<(String, PathBuf)>, String> {
+    let sheet = CueSheet::parse(&String::from_utf8_lossy(sheet)).map_err(|e| e.to_string())?;
+    let mut names: Vec<String> = Vec::new();
+    for file in sheet.files {
+        if !names.contains(&file.name) {
+            names.push(file.name);
+        }
+    }
+    let Some((archive_path, sheet_name)) = split(path) else {
+        let folder = path.parent().unwrap_or(Path::new(""));
+        let find = |name: String| {
+            let file = resolve_case_insensitive(folder, &name);
+            (name, file)
+        };
+        return Ok(names.into_iter().map(find).collect());
+    };
+    let mut archive = Archive::open(archive_path).map_err(|e| e.to_string())?;
+    let sheet = archive.find(&sheet_name).map_err(|e| e.to_string())?;
+    let entries = archive.entries();
+    let find = |name: String| {
+        let entry = entries.iter().find(|entry| sheet.refers_to(&name, entry));
+        let entry = entry.ok_or_else(|| format!("{name} is not in the archive"))?;
+        Ok((name, archive_path.join(&entry.name)))
+    };
+    names.into_iter().map(find).collect()
 }
 
 /// The files in an archive that have one of the extensions, in the order of
@@ -352,7 +417,6 @@ fn sort_key(name: &str) -> String {
 /// Write an archive with these files.
 #[cfg(test)]
 pub(crate) fn write_zip(path: &Path, files: &[(&str, &[u8])]) {
-    use std::io::Write;
     let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
     for (name, data) in files {
         zip.start_file(*name, zip::write::SimpleFileOptions::default())

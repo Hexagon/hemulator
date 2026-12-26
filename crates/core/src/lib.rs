@@ -119,6 +119,22 @@ pub trait Cpu {
     fn step(&mut self) -> u32;
 }
 
+/// What a mount point is for. Every system declares it, since it decides what
+/// is packed with a project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MountKind {
+    /// A ROM of the machine itself, such as a BIOS
+    Firmware,
+    /// A cartridge or program, which the system does not write to
+    Game,
+    /// A disk or tape that the system can write to
+    Disk,
+    /// A CD-ROM or similar, which can consist of several files
+    Disc,
+    /// Battery RAM or a memory card
+    Save,
+}
+
 /// Description of a mount point (media slot) that a system supports
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MountPointInfo {
@@ -130,6 +146,8 @@ pub struct MountPointInfo {
     pub extensions: Vec<String>,
     /// Whether this mount point is required for the system to function
     pub required: bool,
+    /// What it is for
+    pub kind: MountKind,
 }
 
 /// A high-level System trait tying components together.
@@ -277,6 +295,7 @@ mod tests {
                 name: "Test Slot".to_string(),
                 extensions: vec!["bin".to_string()],
                 required: false,
+                kind: MountKind::Game,
             }]
         }
 
@@ -314,6 +333,7 @@ mod tests {
             name: "Cartridge Slot".to_string(),
             extensions: vec!["nes".to_string(), "unf".to_string()],
             required: true,
+            kind: MountKind::Game,
         };
 
         assert_eq!(mp.id, "Cartridge");

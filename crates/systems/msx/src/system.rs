@@ -15,7 +15,7 @@ use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::options::{parse, MachineOption, OptionError, OptionValue};
 use emu_core::rtc_mc146818::RtcDateTime;
 use emu_core::types::Frame;
-use emu_core::{MountPointInfo, System};
+use emu_core::{MountKind, MountPointInfo, System};
 use serde::de::Error as _;
 use serde::Deserialize;
 use serde_json::Value;
@@ -592,34 +592,38 @@ impl System for MsxSystem {
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
-        let mount = |id: &str, name: &str, extensions: &[&str]| MountPointInfo {
+        use MountKind::{Disk, Firmware, Game, Save};
+        let mount = |id: &str, name: &str, extensions: &[&str], kind| MountPointInfo {
             id: id.to_string(),
             name: name.to_string(),
             extensions: extensions.iter().map(|e| e.to_string()).collect(),
             required: false,
+            kind,
         };
         let cartridge = ["rom", "mx1", "mx2", "bin"];
         let mut mounts = vec![
-            mount(CARTRIDGES[0], "Cartridge", &cartridge),
-            mount(CARTRIDGES[1], "Second cartridge", &cartridge),
+            mount(CARTRIDGES[0], "Cartridge", &cartridge, Game),
+            mount(CARTRIDGES[1], "Second cartridge", &cartridge, Game),
             mount(
                 DISKS[0],
                 "Disk in drive A",
                 &["dsk", "di1", "di2", "360", "720"],
+                Disk,
             ),
             mount(
                 DISKS[1],
                 "Disk in drive B",
                 &["dsk", "di1", "di2", "360", "720"],
+                Disk,
             ),
-            mount(TAPE, "Cassette tape", &["cas", "wav"]),
-            mount(SAVE_RAM, "Save RAM", &["sav", "srm"]),
-            mount(BIOS, "BIOS and BASIC", &["rom", "bin"]),
+            mount(TAPE, "Cassette tape", &["cas", "wav"], Disk),
+            mount(SAVE_RAM, "Save RAM", &["sav", "srm"], Save),
+            mount(BIOS, "BIOS and BASIC", &["rom", "bin"], Firmware),
         ];
         if self.model == Model::Msx2 {
-            mounts.push(mount(SUB_ROM, "Sub ROM", &["rom", "bin"]));
+            mounts.push(mount(SUB_ROM, "Sub ROM", &["rom", "bin"], Firmware));
         }
-        mounts.push(mount(DISK_ROM, "Disk ROM", &["rom", "bin"]));
+        mounts.push(mount(DISK_ROM, "Disk ROM", &["rom", "bin"], Firmware));
         mounts
     }
 

@@ -16,6 +16,7 @@ This section contains documentation for developers contributing to Hemulator or 
 
 - **[Architecture Overview](architecture.md)** - High-level system architecture and design patterns
 - **[Contributing Guide](contributing.md)** - Building, checks, tests and documentation
+- **[Package Format](package-format.md)** - The `.hemupack` format: a project and its files in one file
 - **[N64 Status](n64-status.md)** - What works in the Nintendo 64 emulation, test results and known gaps
 - **[CPU & Hardware References](../references/index.md)** - The chips, and how much of each is implemented
 

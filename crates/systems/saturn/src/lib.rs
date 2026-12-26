@@ -28,7 +28,7 @@ use emu_core::instruction_tracer::InstructionTracer;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::optical::Disc;
 use emu_core::types::Frame;
-use emu_core::{MountPointInfo, System};
+use emu_core::{MountKind, MountPointInfo, System};
 use serde::Deserialize;
 use serde_json::Value;
 use smpc::{Action, Pad, PadKind};
@@ -413,16 +413,30 @@ impl System for SaturnSystem {
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
-        let mount = |id: &str, name: &str, extensions: &[&str], required| MountPointInfo {
+        use MountKind::{Disc, Firmware, Save};
+        let mount = |id: &str, name: &str, extensions: &[&str], required, kind| MountPointInfo {
             id: id.to_string(),
             name: name.to_string(),
             extensions: extensions.iter().map(|e| e.to_string()).collect(),
             required,
+            kind,
         };
         vec![
-            mount(BIOS, "BIOS (optional)", &["bin", "rom"], false),
-            mount(DISC, "Disc Image", &["cue", "bin", "img", "iso"], true),
-            mount(SAVE_RAM, "Backup Memory", &["sav", "srm", "bkr"], false),
+            mount(BIOS, "BIOS (optional)", &["bin", "rom"], false, Firmware),
+            mount(
+                DISC,
+                "Disc Image",
+                &["cue", "bin", "img", "iso"],
+                true,
+                Disc,
+            ),
+            mount(
+                SAVE_RAM,
+                "Backup Memory",
+                &["sav", "srm", "bkr"],
+                false,
+                Save,
+            ),
         ]
     }
 

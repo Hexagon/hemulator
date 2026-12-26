@@ -1,0 +1,9 @@
+file game.nes 47baac8d1faf91063665a2a43795aa3046b2e322cdc92108403b8cb42ec7e4b7
+file game.sav 8fbd171857c3a1c0b3675360fae695d9fda32c1c835134c62fc9b394c8eab552
+filter Commodore1702
+host key RightCtrl
+key a Q
+mount Cartridge game.nes
+mount SaveRam game.sav
+option audio_filter Off
+system nes

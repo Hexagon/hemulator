@@ -515,6 +515,37 @@ Save states are stored in `/saves/<rom_hash>/state<slot>.json` relative to the e
 - **Automatic directory creation**: Save directories are created as needed
 - **Instant persistence**: States are written immediately to disk
 
+### Project and Package Format
+
+A `.hemupack` file is a project with all its files. The format is defined in `docs/src/developer/package-format.md`, and the code is `crates/frontend/gui/src/package.rs`.
+
+**Hard rule: every project and package from a released version opens in all later versions, with the same machine and the same files.** People keep them for years and share them. No feature, clean-up or new default is worth breaking that. Think ahead too: the format has to carry consoles with hard disks, PCs with UEFI and kinds of devices that do not exist here yet, so never build anything about one system into the container.
+
+When you change something that belongs to a project:
+
+- **Names are forever**: the ids of systems, mount points and options, the values of options (the names of the enum variants) and the display filters. To rename one, keep reading the old name. To remove one, map it to what comes closest
+- **`tests/packages/names.txt` in the GUI crate lists them all.** The test `names_in_projects_are_kept` prints the lines to add for a new one. Lines are never changed or removed, and CI checks that
+- **A new option**: a project without it gets what the program did before the option existed. If new machines should have something else, `project::open` has to tell the two apart. The `default` lines in `names.txt` guard this
+- **What an installed system sees of the hardware** is part of the promise: controllers, disk geometry, video card, BIOS tables. A new chipset is a new value of an option, and the old one stays
+- **A new mount point or system**: choose its `MountKind`. Use `Firmware` for every ROM that belongs to the machine, since those are not packed unless the user asks, and `Save` for what a game saves to. State that the machine keeps when it is off (CMOS, NVRAM, an internal disk) is a file with its own mount point, never only a file in the data folder. The test `every_mount_point_comes_back_the_same` covers new ones by itself
+- **A new image format that refers to other files**, as CUE sheets do: add it to `add_file` (pack them all in a folder of their own) and to `PackageFile::check` (refuse names that lead out of the package). Without the second, a package from a stranger can read the user's files
+- **A new field in `HemuProject`**: `every_field_of_a_project_is_packed` does not compile until it is there. If the field has a path, the file has to be packed, checked and renamed like a mount
+- **Something that an older version would misread or lose**: add a name to `FEATURES`, and write it to `requires` only in the packages that use it. Raise `hemu_project::VERSION` or `FORMAT` only if that is not enough, since older versions then refuse everything. Write the lowest version that can express the project
+- **Limits** (`MAX_SIZE`, `MAX_FILES`) are only raised
+- **A new kind of file in `saves/`**: decide if it is packed. Say so in the tables of `configuration.md` and `save-states.md`. A save state may stop working in a later version, but its package must still open
+- **A new check in `unpack`** needs a case in `a_package_cannot_reach_outside_itself`. Check before anything is written
+
+**Samples** in `crates/frontend/gui/tests/packages/` are packages as earlier versions wrote them. Never change or remove one. Add one with the ignored test `make_samples` when packages get something new, such as a feature, a format or a kind of machine.
+
+**Never put commercial ROMs or operating systems in a sample**, nor parts of them. Allowed is only:
+
+- data that the test generates itself
+- the FreeDOS boot floppy that is already in the repository, `test_roms/pc/x86BOOT.img` (licenses in `test_roms/pc/FREEDOS.md`)
+
+Anything else needs the project owner's approval, and its license and source in the repository first. Keep samples small, below 1 MB.
+
+Update `package-format.md` and the section about packages in `docs/src/user/configuration.md` in the same pull request.
+
 ## Logging System
 
 The emulator uses a centralized logging system with command-line configuration.
