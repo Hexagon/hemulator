@@ -46,12 +46,14 @@ There is no ready-made version for macOS. You can [build it from source](#build-
 sudo apt install ./hemu_0.0.43_amd64.deb
 hemu
 
-# Other distributions
+# Other distributions (install SDL2 first, for example: sudo dnf install SDL2)
 tar -xzf hemu-v0.0.43-linux-x86_64.tar.gz
 ./hemu
 ```
 
-The Linux files are built on a current Ubuntu. If you get an error about `GLIBC`, your distribution is older than that: build from source instead.
+Hemulator needs SDL2 on Linux. The `.deb` of v0.0.43 does not install it: if you get an error about `libSDL2`, run `sudo apt install libsdl2-2.0-0`.
+
+In v0.0.43 the files for ordinary PCs (64-bit and 32-bit) need glibc 2.43 or later, so they do not start on Ubuntu 24.04, Linux Mint 22 or Debian 13. The ARM64 files need 2.39 or later. From the next version, 2.39 is enough for all of them. `ldd --version` shows what you have. If yours is older, you get an error about `GLIBC`: [build from source](#build-from-source) instead.
 
 ## System Requirements
 
