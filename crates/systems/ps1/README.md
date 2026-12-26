@@ -119,8 +119,8 @@ handler.
   - MIPS R3000A disassembly via `disasm_mips_r3000a` (all MIPS I + GTE COP2 ops)
 - ✅ **Instruction Tracing** — Circular-buffer instruction trace with CPU state snapshots;
   enabled with `--trace-instructions` CLI flag; configurable history depth via `--trace-limit`
-- ✅ **Breakpoints** — Execute breakpoints via `BreakpointManager`; halt mid-frame so the
-  outer loop can detect the hit via `check_breakpoint()`. Read/write breakpoint slots are
+- ✅ **Breakpoints** — Execute breakpoints via `BreakpointManager`; `step_frame` stops before the
+  instruction, `check_breakpoint()` tells where, and the next call goes on. Read/write breakpoint slots are
   stored but not yet triggered from memory-access paths.
   Set via `--breakpoint` CLI flag or the GUI Debug Inspector.
 - ✅ **GPU Inspector Tab** — Live GPU state viewer in the Inspector dock:

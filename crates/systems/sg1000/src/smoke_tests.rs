@@ -2,6 +2,7 @@
 //! `lib.rs`.
 
 use crate::Sg1000System;
+use emu_core::breakpoint_check::check_breakpoint;
 use emu_core::cpu_z80::MemoryZ80;
 use emu_core::sound_check::assert_tone;
 use emu_core::System;
@@ -53,4 +54,11 @@ fn smoke_controls() {
         system.step_frame().unwrap();
         assert_eq!(system.cpu.memory.read(0xC000), !port);
     }
+}
+
+#[test]
+fn stops_at_breakpoints() {
+    // LD ($C000),A in the loop
+    let stop = Sg1000System::breakpoint_manager_mut;
+    check_breakpoint(system, stop, 0x000F, 5).unwrap();
 }

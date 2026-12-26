@@ -303,7 +303,7 @@ Every system is tested about equally much in CI. `cargo test --workspace` runs a
 - Load files with `include_bytes!`, so that a missing file is an error. A test must never skip itself.
 - A part that is not emulated yet is listed with its reason in `MISSING` in `crates/core/tests/smoke_tests.rs`. Remove it there when the part works.
 
-**Expected** where the system has the feature: save states and reset with `emu_core::state_check` (`check_save_state`, `check_reset`), save files with `check_save_file`, each kind of media, and a unit test for each bug fix.
+**Expected** where the system has the feature: save states and reset with `emu_core::state_check` (`check_save_state`, `check_reset`), save files with `check_save_file`, breakpoints with `emu_core::breakpoint_check::check_breakpoint`, each kind of media, and a unit test for each bug fix.
 
 **Free accuracy suites** (such as Acid800) run in CI when the license allows it and they are fast enough. Suites that need files from outside the repository are `#[ignore]` with the reason.
 

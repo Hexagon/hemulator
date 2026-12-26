@@ -99,14 +99,6 @@ impl SaturnSystem {
         &self.breakpoint_manager
     }
 
-    /// The address of an instruction with a breakpoint that is next
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.debug_pc();
-        self.breakpoint_manager
-            .should_break_execute(pc)
-            .then_some(pc)
-    }
-
     /// Program counter of the master CPU
     pub fn debug_pc(&self) -> u32 {
         self.master.pc
@@ -190,10 +182,9 @@ impl SaturnSystem {
     /// at a breakpoint.
     fn run_slice(&mut self) -> bool {
         let end = self.hw.slice_end();
-        let has_breakpoints = !self.breakpoint_manager.get_execute_breakpoints().is_empty();
-        if has_breakpoints || self.instruction_tracer.is_enabled() {
+        if self.breakpoint_manager.is_armed() || self.instruction_tracer.is_enabled() {
             while self.master.cycles < end {
-                if has_breakpoints && self.check_breakpoint().is_some() {
+                if !self.master.sleeping && self.breakpoint_manager.stops_at(self.master.pc) {
                     return false;
                 }
                 self.step_master(end);
@@ -658,5 +649,18 @@ mod tests {
         assert!(matches!(sys.step_frame(), Err(SaturnError::NoProgram)));
         assert!(sys.mount(BIOS, &[0; 100]).is_err());
         assert!(sys.mount("cartridge", &[]).is_err());
+    }
+
+    #[test]
+    fn stops_at_breakpoints() {
+        let new = || {
+            let mut sys = with_test_disc();
+            sys.set_clock(0); // not the time of the test
+            run(&mut sys, 100);
+            sys
+        };
+        // In the loop that waits for the vertical blanking
+        let stop = SaturnSystem::breakpoint_manager_mut;
+        emu_core::breakpoint_check::check_breakpoint(new, stop, 0x0600_45DA, 3).unwrap();
     }
 }

@@ -983,6 +983,8 @@ pub struct GbaSystem {
     cpu: Arm7Tdmi<GbaBus>,
     ppu: ppu::Ppu,
     total_cycles: u64,
+    /// Where the current frame ends, in `total_cycles`
+    frame_end: u64,
     scanline: u32,
     scanline_cycles: u64,
     /// Whether HBlank events (IRQ, DMA, flag) have been triggered for the current scanline
@@ -991,6 +993,8 @@ pub struct GbaSystem {
     header: Option<cartridge::GbaCartridgeHeader>,
     /// Instruction tracer for debugging
     instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
+    /// Breakpoint manager for debugging
+    breakpoint_manager: emu_core::breakpoints::BreakpointManager,
 }
 
 impl std::fmt::Debug for GbaSystem {
@@ -1020,15 +1024,23 @@ impl GbaSystem {
             cpu,
             ppu: ppu::Ppu::new(),
             total_cycles: 0,
+            frame_end: 0,
             scanline: 0,
             scanline_cycles: 0,
             hblank_triggered: false,
             header: None,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
+            breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
         }
     }
 
     emu_core::impl_instruction_tracer_methods!();
+    emu_core::impl_breakpoint_methods!();
+
+    /// Get the breakpoint manager
+    pub fn get_breakpoint_manager(&self) -> &emu_core::breakpoints::BreakpointManager {
+        &self.breakpoint_manager
+    }
 
     /// Set the controller button state.
     ///
@@ -1223,6 +1235,7 @@ impl System for GbaSystem {
         bios::start_program(&mut self.cpu, bios::CARTRIDGE);
         self.ppu.reset();
         self.total_cycles = 0;
+        self.frame_end = 0;
         self.scanline = 0;
         self.scanline_cycles = 0;
         self.hblank_triggered = false;
@@ -1234,12 +1247,24 @@ impl System for GbaSystem {
             return Err(GbaError::NoCartridge);
         }
 
-        // Run CPU for one frame's worth of cycles
-        let frame_end = self.total_cycles + CYCLES_PER_FRAME;
+        // Run CPU for one frame's worth of cycles, or the rest of a frame that
+        // a breakpoint stopped
+        if self.total_cycles >= self.frame_end {
+            self.frame_end = self.total_cycles + CYCLES_PER_FRAME;
+        }
+        let frame_end = self.frame_end;
 
         while self.total_cycles < frame_end {
             // Execute one CPU instruction (or advance halted cycles)
             let pc_before = self.cpu.pc();
+            if self.breakpoint_manager.is_armed() {
+                use emu_core::cpu_arm7tdmi::MemoryArm7;
+                // A halted CPU does not execute it until it wakes up
+                let is_waiting = self.cpu.halted && !self.cpu.memory.halt_irq_pending();
+                if !is_waiting && self.breakpoint_manager.stops_at(pc_before) {
+                    break;
+                }
+            }
             let mut cycles = self.cpu.step() as u64;
 
             // Fast-forward halted CPU: batch multiple idle cycles together

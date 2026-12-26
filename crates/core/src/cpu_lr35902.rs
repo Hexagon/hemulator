@@ -80,6 +80,8 @@ pub enum Mode {
     Running,
     /// Until an interrupt is requested
     Halted,
+    /// HALT ended without serving the interrupt, and this opcode was read
+    Woken(u8),
     /// Until the hardware wakes it up
     Stopped,
     /// Forever, after an opcode that does not exist
@@ -109,6 +111,11 @@ pub struct Registers {
 }
 
 impl Registers {
+    /// Whether the next step does not execute the instruction at PC
+    pub fn is_waiting(&self) -> bool {
+        !matches!(self.mode, Mode::Running | Mode::Woken(_))
+    }
+
     pub fn af(&self) -> u16 {
         u16::from_be_bytes([self.a, self.f])
     }
@@ -170,6 +177,15 @@ impl<M: MemoryLr35902> CpuLr35902<M> {
                 if self.memory.pending_interrupts() == 0 {
                     return;
                 }
+                if !self.regs.ime {
+                    // The instruction is a step of its own
+                    self.regs.mode = Mode::Woken(opcode);
+                    return;
+                }
+                self.regs.mode = Mode::Running;
+                opcode
+            }
+            Mode::Woken(opcode) => {
                 self.regs.mode = Mode::Running;
                 opcode
             }
@@ -826,7 +842,12 @@ mod tests {
         cpu.step();
         assert_eq!(cpu.regs.mode, Mode::Halted);
         cpu.memory.requested = 1;
-        cpu.step();
+        // Waking up is a step of its own. It has read the opcode already, so
+        // the instruction takes no more time.
+        assert_eq!(cycles(&mut cpu), 1);
+        assert_eq!((cpu.regs.a, cpu.regs.pc), (0, 0x101));
+        assert!(!cpu.regs.is_waiting());
+        assert_eq!(cycles(&mut cpu), 0);
         assert_eq!((cpu.regs.a, cpu.regs.pc), (1, 0x102));
 
         // With an interrupt that waits already, INC A is executed twice.

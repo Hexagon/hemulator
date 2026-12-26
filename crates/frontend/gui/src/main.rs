@@ -1554,13 +1554,12 @@ impl EmulatorSystem {
         }
     }
 
-    /// Check if the current PC is at a breakpoint
-    /// Returns Some(pc) if a breakpoint is hit, None otherwise
+    /// The breakpoint that stopped the last frame before its end
     fn check_breakpoint(&self) -> Option<u32> {
         match self {
             EmulatorSystem::NES(sys) => sys.check_breakpoint(),
             EmulatorSystem::GameBoy(sys) => sys.check_breakpoint(),
-            EmulatorSystem::GBA(_) => None,
+            EmulatorSystem::GBA(sys) => sys.check_breakpoint(),
             EmulatorSystem::Atari2600(sys) => sys.check_breakpoint(),
             EmulatorSystem::PC(sys) => sys.check_breakpoint(),
             EmulatorSystem::SNES(sys) => sys.check_breakpoint(),
@@ -1572,7 +1571,7 @@ impl EmulatorSystem {
             EmulatorSystem::MSX(sys) => sys.check_breakpoint(),
             EmulatorSystem::PS1(sys) => sys.check_breakpoint(),
             EmulatorSystem::Saturn(sys) => sys.check_breakpoint(),
-            EmulatorSystem::GameAndWatch(_) => None,
+            EmulatorSystem::GameAndWatch(sys) => sys.check_breakpoint(),
             EmulatorSystem::NDS(_) => None,
             EmulatorSystem::Atari5200(sys) => sys.check_breakpoint(),
             EmulatorSystem::Atari800(sys) => sys.check_breakpoint(),
@@ -1587,7 +1586,7 @@ impl EmulatorSystem {
         match self {
             EmulatorSystem::NES(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::GameBoy(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::GBA(_) => Vec::new(),
+            EmulatorSystem::GBA(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::Atari2600(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::PC(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::SNES(sys) => sys.get_breakpoint_manager().get_all(),
@@ -1599,7 +1598,7 @@ impl EmulatorSystem {
             EmulatorSystem::MSX(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::PS1(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::Saturn(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::GameAndWatch(_) => Vec::new(),
+            EmulatorSystem::GameAndWatch(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::NDS(_) => Vec::new(),
             EmulatorSystem::Atari5200(sys) => sys.get_breakpoint_manager().get_all(),
             EmulatorSystem::Atari800(sys) => sys.get_breakpoint_manager().get_all(),
@@ -1630,9 +1629,9 @@ impl EmulatorSystem {
             EmulatorSystem::Atari7800(sys) => sys.breakpoint_manager_mut(),
             EmulatorSystem::MegaDrive(sys) => sys.breakpoint_manager_mut(),
             EmulatorSystem::C64(sys) => sys.breakpoint_manager_mut(),
-            EmulatorSystem::GBA(_) | EmulatorSystem::GameAndWatch(_) | EmulatorSystem::NDS(_) => {
-                return None
-            }
+            EmulatorSystem::GBA(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::GameAndWatch(sys) => sys.breakpoint_manager_mut(),
+            EmulatorSystem::NDS(_) => return None,
         })
     }
 
@@ -4643,9 +4642,11 @@ fn main() {
                             Ok(frame) => {
                                 let pixel_aspect = sys.pixel_aspect(&frame);
                                 egui_app.screen.show(frame, pixel_aspect);
-                                egui_app
-                                    .status_bar
-                                    .set_message("Stepped one frame".to_string());
+                                let message = match sys.check_breakpoint() {
+                                    Some(pc) => format!("Stopped at the breakpoint at ${pc:04X}"),
+                                    None => "Stepped one frame".to_string(),
+                                };
+                                egui_app.status_bar.set_message(message);
                             }
                             Err(e) => stop_on_error(e.as_ref(), &mut runtime_state, &mut egui_app),
                         }
@@ -5339,9 +5340,11 @@ fn main() {
                             Ok(frame) => {
                                 let pixel_aspect = sys.pixel_aspect(&frame);
                                 egui_app.screen.show(frame, pixel_aspect);
-                                egui_app
-                                    .status_bar
-                                    .set_message("Stepped one frame".to_string());
+                                let message = match sys.check_breakpoint() {
+                                    Some(pc) => format!("Stopped at the breakpoint at ${pc:04X}"),
+                                    None => "Stepped one frame".to_string(),
+                                };
+                                egui_app.status_bar.set_message(message);
                             }
                             Err(e) => stop_on_error(e.as_ref(), &mut runtime_state, &mut egui_app),
                         }

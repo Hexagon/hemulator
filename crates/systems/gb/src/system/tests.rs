@@ -1,5 +1,6 @@
 use super::*;
 use crate::buttons;
+use emu_core::breakpoint_check::check_breakpoint;
 
 const RED: u32 = 0xFFFF_0000;
 const BLUE: u32 = 0xFF00_00FF;
@@ -328,4 +329,40 @@ fn boot_rom_runs_first() {
     assert_eq!(system.debug_info().sp, 0x1234);
     assert!(system.debug_info().pc >= 0x150);
     assert!(!system.cpu.memory.is_boot_rom_mapped);
+}
+
+#[test]
+fn stops_at_breakpoints() {
+    // loop: ldh a,[$FF00]; ld [$C000],a; jp loop
+    let mut program = Program::new(false, 0, 0);
+    let start = program.end as u16;
+    let [low, high] = start.to_le_bytes();
+    program.code(&[0xF0, 0x00, 0xEA, 0x00, 0xC0, 0xC3, low, high]);
+    let rom = program.finish();
+    let stop = GbSystem::breakpoint_manager_mut;
+    check_breakpoint(|| run(&rom, 2).0, stop, start as u32 + 2, 5).unwrap();
+}
+
+/// HALT with interrupts off goes on with the next instruction when there is one.
+#[test]
+fn stops_after_halt() {
+    // loop: halt; inc b; xor a; ldh [$FF0F],a; jp loop
+    let mut program = Program::new(false, 0, 0);
+    program.set(0xFF, 1); // vertical blanking
+    program.set(0x40, 0x80); // display on
+    let start = program.end as u16;
+    let [low, high] = start.to_le_bytes();
+    program.code(&[0x76, 0x04, 0xAF, 0xE0, 0x0F, 0xC3, low, high]);
+    let rom = program.finish();
+    let stop = GbSystem::breakpoint_manager_mut;
+    check_breakpoint(|| run(&rom, 2).0, stop, start as u32 + 1, 5).unwrap();
+
+    let (mut system, _) = run(&rom, 2);
+    system.add_breakpoint(start as u32 + 1);
+    let mut stops = 0;
+    for _ in 0..20 {
+        system.step_frame().unwrap();
+        stops += system.check_breakpoint().is_some() as usize;
+    }
+    assert_eq!(stops, 10, "one in each picture");
 }

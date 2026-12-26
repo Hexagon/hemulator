@@ -65,6 +65,11 @@ pub struct GameAndWatchSystem {
     clocks_due: f64,
     /// Clocks since the LCD was updated.
     lcd_clocks: u32,
+    breakpoint_manager: emu_core::breakpoints::BreakpointManager,
+}
+
+fn clocks_per_frame() -> f64 {
+    f64::from(cpu::CLOCK_HZ) / FRAME_RATE.frame_rate_hz()
 }
 
 impl Default for GameAndWatchSystem {
@@ -83,7 +88,15 @@ impl GameAndWatchSystem {
             held: 0,
             clocks_due: 0.0,
             lcd_clocks: 0,
+            breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
         }
+    }
+
+    emu_core::impl_breakpoint_methods!();
+
+    /// Get the breakpoint manager
+    pub fn get_breakpoint_manager(&self) -> &emu_core::breakpoints::BreakpointManager {
+        &self.breakpoint_manager
     }
 
     /// The chip, for inspection.
@@ -147,8 +160,11 @@ impl GameAndWatchSystem {
         let Some(handheld) = &self.handheld else {
             return;
         };
-        self.speaker.start_frame();
-        self.clocks_due += f64::from(cpu::CLOCK_HZ) / FRAME_RATE.frame_rate_hz();
+        // Some are left when a breakpoint has stopped the frame
+        if self.clocks_due < 1.0 {
+            self.speaker.start_frame();
+            self.clocks_due += clocks_per_frame();
+        }
         let pins = HeldButtons {
             matrix: &handheld.matrix,
             held: self.held,
@@ -158,6 +174,11 @@ impl GameAndWatchSystem {
             let clocks = if self.held & buttons::ACL != 0 {
                 1
             } else {
+                let is_stopped = !self.cpu.is_halted()
+                    && self.breakpoint_manager.stops_at(u32::from(self.cpu.pc()));
+                if is_stopped {
+                    break;
+                }
                 self.cpu.step(&pins)
             };
             for _ in 0..clocks {
@@ -268,7 +289,10 @@ impl System for GameAndWatchSystem {
         }
         self.cpu.restore(cpu);
         self.lcd = lcd;
-        self.clocks_due = v["clocks_due"].as_f64().unwrap_or(0.0).clamp(-64.0, 1.0);
+        self.clocks_due = v["clocks_due"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .clamp(-64.0, clocks_per_frame());
         self.lcd_clocks = v["lcd_clocks"].as_u64().unwrap_or(0) as u32 % CLOCKS_PER_UPDATE;
         self.speaker = Speaker::default();
         Ok(())
@@ -476,5 +500,12 @@ mod tests {
         system.set_buttons(0);
         system.step_frame().unwrap();
         assert_ne!(system.cpu().pc(), 0xDC0);
+    }
+
+    #[test]
+    fn stops_at_breakpoints() {
+        // The last loop
+        let stop = GameAndWatchSystem::breakpoint_manager_mut;
+        emu_core::breakpoint_check::check_breakpoint(system, stop, 0xDFF, 5).unwrap();
     }
 }

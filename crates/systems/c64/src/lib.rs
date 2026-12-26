@@ -366,14 +366,6 @@ impl C64System {
         &self.breakpoint_manager
     }
 
-    /// Check if the current PC is at a breakpoint
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.cpu.pc as u32;
-        self.breakpoint_manager
-            .should_break_execute(pc)
-            .then_some(pc)
-    }
-
     /// Put a PRG or P00 file into memory as soon as BASIC is ready, and run
     /// it. The machine is not reset.
     pub fn run_program(&mut self, data: &[u8]) -> Result<(), C64Error> {

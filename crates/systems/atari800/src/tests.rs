@@ -1,6 +1,7 @@
 //! Tests of the whole computer with the test program in `test_roms/atari800`
 
 use crate::{Atari800System, Model};
+use emu_core::breakpoint_check::check_breakpoint;
 use emu_core::debug::Debugger;
 use emu_core::sound_check::assert_tone;
 use emu_core::System;
@@ -274,4 +275,27 @@ fn trace() {
     run(&mut system, 1);
     assert!(!system.instruction_tracer.get_history().is_empty());
     assert_eq!(system.get_memory_regions().len(), 7);
+}
+
+#[test]
+fn stops_at_breakpoints() {
+    let new = || {
+        let mut system = system("Atari800Xl");
+        system.mount("Program", PROGRAM).unwrap();
+        system
+    };
+    let stop = Atari800System::breakpoint_manager_mut;
+    // cmp RTCLOK+2 in the main loop
+    check_breakpoint(new, stop, 0x3058, 50).unwrap();
+
+    // The program loader jumps to the first instruction
+    let mut system = new();
+    system.add_breakpoint(0x3006);
+    for _ in 0..160 {
+        system.step_frame().unwrap();
+        if system.check_breakpoint().is_some() {
+            break;
+        }
+    }
+    assert_eq!(system.get_cpu_state().pc, 0x3006);
 }

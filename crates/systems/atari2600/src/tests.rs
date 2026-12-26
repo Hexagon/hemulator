@@ -1,5 +1,6 @@
 use super::*;
 use controller::KEY_LAYOUT;
+use emu_core::breakpoint_check::check_breakpoint;
 
 /// Assembled from `test_roms/atari2600`
 macro_rules! test_rom {
@@ -401,4 +402,12 @@ fn debugger_disassembles_the_program() {
     assert!(instruction.mnemonic.contains("LDA"));
     let data = s.get_inspector_data();
     assert_eq!(data.palette.len(), 128);
+}
+
+#[test]
+fn stops_at_breakpoints() {
+    // INC $80, JMP $F000
+    let rom = program(&[0xE6, 0x80, 0x4C, 0x00, 0xF0]);
+    let stop = Atari2600System::breakpoint_manager_mut;
+    check_breakpoint(|| system(&rom), stop, 0xF002, 3).unwrap();
 }

@@ -1,4 +1,5 @@
 use super::*;
+use emu_core::breakpoint_check::check_breakpoint;
 use emu_core::debug::Debugger;
 
 /// 16 KB cartridge with `code` at $8000. The last bytes are what the BIOS
@@ -103,8 +104,6 @@ fn debugger_does_not_disturb_the_machine() {
     let text = sys.disassemble_instruction(0x8000).unwrap();
     assert!(text.mnemonic.contains("JMP"), "{}", text.mnemonic);
     assert_eq!(sys.get_total_cycles(), cycles);
-    sys.add_breakpoint(sys.get_cpu_state().pc);
-    assert!(sys.check_breakpoint().is_some());
 }
 
 /// Text on the screen of Acid5200 (display memory at $0300-$07FF)
@@ -219,4 +218,12 @@ fn keypad_reaches_pokey() {
         }
         assert_eq!(sys.read_memory(0x80, 1).unwrap()[0] & 0xC0, 0xC0);
     }
+}
+
+#[test]
+fn stops_at_breakpoints() {
+    // INC $80, JMP $8000
+    let new = || boot(&[0xE6, 0x80, 0x4C, 0x00, 0x80]);
+    let stop = Atari5200System::breakpoint_manager_mut;
+    check_breakpoint(new, stop, 0x8002, 20).unwrap();
 }

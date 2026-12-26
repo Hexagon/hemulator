@@ -446,17 +446,6 @@ impl NesSystem {
         &self.breakpoint_manager
     }
 
-    /// Check if the current PC is at an execute breakpoint.
-    /// Returns `Some(pc)` if a breakpoint is hit, `None` otherwise.
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.cpu.pc() as u32;
-        if self.breakpoint_manager.should_break_execute(pc) {
-            Some(pc)
-        } else {
-            None
-        }
-    }
-
     /// Get the name of the current renderer
     pub fn renderer_name(&self) -> &str {
         self.renderer.name()
@@ -667,6 +656,12 @@ impl System for NesSystem {
             .map(|b| b.ppu.get_frame_counter() != target_ppu_frame)
             .unwrap_or(false)
         {
+            if self.breakpoint_manager.stops_at(self.cpu.pc() as u32) {
+                // The rest of the frame comes in the next call
+                self.frame_index = self.frame_index.wrapping_sub(1);
+                break;
+            }
+
             // Declare interrupt flags for this iteration
             let mut irq_to_fire = false;
             let mut nmi_to_fire = false;

@@ -78,7 +78,8 @@ pub enum PcError {
 pub struct PcSystem {
     cpu: PcCpu,
     cycles: u64,
-    frame_cycles: u64,
+    /// Cycles done in a frame that a breakpoint has stopped, 0 between frames
+    frame_cycles: u32,
     boot_started: bool,     // Track if boot sector has started executing
     boot_delay_frames: u32, // Frames to wait at POST screen (5 seconds = 300 frames at 60Hz)
     /// Instruction tracer for debugging
@@ -720,18 +721,6 @@ impl PcSystem {
     pub fn get_breakpoint_manager(&self) -> &emu_core::breakpoints::BreakpointManager {
         &self.breakpoint_manager
     }
-
-    /// Check if the current CS:IP (linear address) is at an execute breakpoint.
-    /// Returns `Some(linear_pc)` if a breakpoint is hit, `None` otherwise.
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let regs = self.cpu.get_registers();
-        let pc = ((regs.cs as u32) << 4).wrapping_add(regs.ip);
-        if self.breakpoint_manager.should_break_execute(pc) {
-            Some(pc)
-        } else {
-            None
-        }
-    }
 }
 
 /// BIOS Data Area values for PC system diagnostics
@@ -852,6 +841,7 @@ impl System for PcSystem {
         self.frame_cycles = 0;
         self.boot_started = false;
         self.boot_delay_frames = 300; // 5 seconds at 60 Hz
+        self.breakpoint_manager.forget_stop();
 
         // Write BIOS POST screen to video RAM with current config
         let cpu_model = self.cpu.model();
@@ -955,8 +945,11 @@ impl System for PcSystem {
             self.ensure_boot_sector_loaded();
         }
 
-        self.cpu.bus_mut().pit.start_frame();
-        let mut cycles_this_frame = 0u32;
+        let mut cycles_this_frame = std::mem::take(&mut self.frame_cycles);
+        if cycles_this_frame == 0 {
+            self.cpu.bus_mut().pit.start_frame();
+        }
+        let has_breakpoints = self.breakpoint_manager.is_armed();
         // Devices and interrupts wait this long at most
         const BATCHES_PER_SECOND: u64 = 100_000;
         let batch = (cpu_hz / BATCHES_PER_SECOND).max(16) as u32;
@@ -974,22 +967,25 @@ impl System for PcSystem {
                 // (e.g. DOS waiting for input) hangs the machine.
                 cycles_this_frame += batch;
                 self.cycles += batch as u64;
-                self.frame_cycles += batch as u64;
                 self.cpu.bus_mut().tick(batch, cpu_hz);
                 self.cpu.service_interrupts();
                 continue;
             }
 
-            // Capture linear PC before stepping (CS:IP -> physical address)
+            if has_breakpoints && self.breakpoint_manager.stops_at(self.cpu.linear_pc()) {
+                self.frame_cycles = cycles_this_frame;
+                break;
+            }
+
+            // Capture linear PC before stepping
             let pc_before = if self.instruction_tracer.is_enabled() {
-                let regs = self.cpu.get_registers();
-                Some(((regs.cs as u32) << 4).wrapping_add(regs.ip))
+                Some(self.cpu.linear_pc())
             } else {
                 None
             };
 
             let mut cycles = 0;
-            if pc_before.is_none() {
+            if pc_before.is_none() && !has_breakpoints {
                 cycles = self
                     .cpu
                     .run(batch.min(cycles_per_frame - cycles_this_frame));
@@ -1000,7 +996,6 @@ impl System for PcSystem {
             cycles += self.cpu.bus_mut().take_wait_cycles(cpu_hz);
             cycles_this_frame += cycles;
             self.cycles += cycles as u64;
-            self.frame_cycles += cycles as u64;
 
             // Record instruction if tracing is enabled
             if let Some(pc) = pc_before {

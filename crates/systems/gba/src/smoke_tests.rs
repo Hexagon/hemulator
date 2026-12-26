@@ -1,6 +1,7 @@
 //! Picture, sound and controls of the whole console
 
 use crate::GbaSystem;
+use emu_core::breakpoint_check::check_breakpoint;
 use emu_core::sound_check::assert_tone;
 use emu_core::types::Frame;
 use emu_core::System;
@@ -86,4 +87,11 @@ fn smoke_controls() {
     system.set_controller(!1 & 0x3FF); // everything else
     let frame = run(&mut system, 20);
     assert!(frame.pixels.iter().all(|&p| p == RED));
+}
+
+#[test]
+fn stops_at_breakpoints() {
+    // subs in the loop over the dots
+    let stop = GbaSystem::breakpoint_manager_mut;
+    check_breakpoint(system, stop, 0x0800_0040, 10).unwrap();
 }

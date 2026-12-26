@@ -5,7 +5,7 @@
 
 use crate::bus::SnesBus;
 use crate::cartridge::CartridgeState;
-use crate::SnesSystem;
+use crate::{FrameProgress, SnesSystem};
 use emu_core::cpu_65c816::Registers65c816;
 use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,8 @@ struct State {
     version: u32,
     cpu: Registers65c816,
     total_cycles: u64,
+    #[serde(default)]
+    stopped_frame: Option<FrameProgress>,
     bus: Value,
     cartridge: Option<CartridgeState>,
 }
@@ -31,6 +33,7 @@ pub fn save(snes: &SnesSystem) -> Result<Value, Error> {
         version: VERSION,
         cpu: snes.cpu.cpu.registers(),
         total_cycles: snes.total_cycles,
+        stopped_frame: snes.stopped_frame,
         bus: serde_json::to_value(bus)?,
         cartridge: bus.save_cartridge()?,
     })
@@ -52,6 +55,7 @@ pub fn load(snes: &mut SnesSystem, state: &Value) -> Result<(), Error> {
         .map_err(Error::custom)?;
     snes.cpu.cpu.set_registers(state.cpu);
     snes.total_cycles = state.total_cycles;
+    snes.stopped_frame = state.stopped_frame;
     Ok(())
 }
 
