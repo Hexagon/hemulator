@@ -37,6 +37,9 @@
 //! mode 3, most registers cannot be read, and the line timing comes from its clocks of
 //! 14.318 and 16.257 MHz.
 //!
+//! [`Model::Cs8240`] is an EGA with the chips of Chips and Technologies: CRTC register F9h
+//! doubles the lines of the modes with 200 lines for monitors with 400.
+//!
 //! # Super VGA
 //! [`Model::Gd5446`] is the VGA of a Cirrus Logic chip, see [`gd5446`].
 //!
@@ -50,6 +53,8 @@
 //! - Richard F. Ferraro, "Programmer's Guide to the EGA, VGA and Super VGA
 //!   Cards", 3rd ed., chapters on the sequencer, graphics controller and
 //!   attribute controller
+//! - Chips and Technologies, "82C431/82C432A/82C433/82C434A CS8240: Enhanced Graphics
+//!   CHIPSet", revision 4, 1987
 //! - FreeVGA project, <http://www.osdever.net/FreeVGA/vga/vga.htm>
 
 pub mod gd5446;
@@ -69,6 +74,12 @@ const RETRACE_IRQ_CLEAR: u8 = 0x10;
 /// CRTC register 11h: 0 lets the interrupt out
 const RETRACE_IRQ_DISABLE: u8 = 0x20;
 
+/// CRTC register of the CS8240 for monitors with 400 lines
+const LINES_400_INDEX: u8 = 0xF9;
+/// Its bits: every row is shown twice, and the vertical counter runs at half speed
+const LINES_400_ROWS: u8 = 0x01;
+const LINES_400_VERTICAL: u8 = 0x02;
+
 /// Which adapter the chip is
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Model {
@@ -76,8 +87,18 @@ pub enum Model {
     Vga,
     /// With 256 KB of memory and an Enhanced Color Display
     Ega,
+    /// An EGA with the CS8240 chips of Chips and Technologies, as on the Eizo EXEGA-II.
+    /// It has a register for monitors with 400 lines.
+    Cs8240,
     /// Cirrus Logic CL-GD5446, a Super VGA with 4 MB: see [`gd5446`]
     Gd5446,
+}
+
+impl Model {
+    /// An EGA, or a chip that is compatible with it
+    pub fn is_ega(self) -> bool {
+        matches!(self, Model::Ega | Model::Cs8240)
+    }
 }
 
 /// IBM VGA display controller
@@ -102,6 +123,9 @@ pub struct Vga {
     gc: [u8; 9],
     crtc_index: u8,
     crtc: [u8; 25],
+    /// CRTC register F9h of the CS8240
+    #[serde(default)]
+    lines_400: u8,
     /// Attribute index including the palette address source bit (0x20)
     attr_index: u8,
     attr: [u8; 21],
@@ -170,6 +194,7 @@ pub struct VgaRegisters {
     gc: [u8; 9],
     crtc_index: u8,
     crtc: [u8; 25],
+    lines_400: u8,
     attr_index: u8,
     attr: [u8; 21],
     attr_flip_flop: bool,
@@ -224,6 +249,7 @@ impl Vga {
             gc: [0, 0, 0, 0, 0, 0x10, 0x0E, 0x0F, 0xFF],
             crtc_index: 0,
             crtc: [0; 25],
+            lines_400: 0,
             attr_index: 0x20,
             attr: [0; 21],
             attr_flip_flop: Cell::new(false),
@@ -254,7 +280,16 @@ impl Vga {
     }
 
     fn is_ega(&self) -> bool {
-        self.model == Model::Ega
+        self.model.is_ega()
+    }
+
+    /// Scan lines for each step of the vertical counter
+    fn lines_per_count(&self) -> u32 {
+        if self.lines_400 & LINES_400_VERTICAL != 0 {
+            2
+        } else {
+            1
+        }
     }
 
     // ------------------------------------------------------------------
@@ -273,6 +308,7 @@ impl Vga {
             gc: self.gc,
             crtc_index: self.crtc_index,
             crtc: self.crtc,
+            lines_400: self.lines_400,
             attr_index: self.attr_index,
             attr: self.attr,
             attr_flip_flop: self.attr_flip_flop.get(),
@@ -298,6 +334,7 @@ impl Vga {
         self.gc_index = r.gc_index;
         self.gc = r.gc;
         self.crtc_index = r.crtc_index;
+        self.lines_400 = r.lines_400;
         self.crtc = r.crtc;
         self.attr_index = r.attr_index;
         self.attr = r.attr;
@@ -350,6 +387,7 @@ impl Vga {
         attr: &[u8; 21],
         gc: &[u8; 9],
     ) {
+        self.lines_400 = 0;
         self.misc = misc;
         self.seq = *seq;
         if self.gd.is_some() {
@@ -462,7 +500,7 @@ impl Vga {
         let ovf = self.crtc[7] as u32;
         let vt = self.crtc[6] as u32 | (ovf & 0x01) << 8 | (ovf & 0x20) << 4;
         if self.is_ega() {
-            return (vt & 0x1FF).max(1);
+            return (vt & 0x1FF).max(1) * self.lines_per_count();
         }
         (vt + 2).max(2)
     }
@@ -474,7 +512,7 @@ impl Vga {
         if !self.is_ega() {
             vde |= (ovf & 0x40) << 3;
         }
-        vde + 1
+        (vde + 1) * self.lines_per_count()
     }
 
     /// Vertical retrace start line
@@ -482,7 +520,7 @@ impl Vga {
         let ovf = self.crtc[7] as u32;
         let start = self.crtc[0x10] as u32 | (ovf & 0x04) << 6;
         if self.is_ega() {
-            start
+            start * self.lines_per_count()
         } else {
             start | (ovf & 0x80) << 2
         }
@@ -493,15 +531,17 @@ impl Vga {
         let ovf = self.crtc[7] as u32;
         let line = self.crtc[0x18] as u32 | (ovf & 0x10) << 4;
         if self.is_ega() {
-            line
+            // The last scan line of that count
+            (line + 1) * self.lines_per_count() - 1
         } else {
             line | (self.crtc[9] as u32 & 0x40) << 3
         }
     }
 
-    /// Each line is shown twice (CRTC register 9 bit 7, which the EGA does not have)
+    /// Each line is shown twice: CRTC register 9 bit 7, which the EGA does not have, or
+    /// register F9h of the CS8240
     fn double_scan(&self) -> bool {
-        self.crtc[9] & 0x80 != 0 && !self.is_ega()
+        self.lines_400 & LINES_400_ROWS != 0 || self.crtc[9] & 0x80 != 0 && !self.is_ega()
     }
 
     /// 256-color pixels, which the EGA does not have
@@ -610,9 +650,10 @@ impl Vga {
     /// (horizontal or vertical blanking), bit 3 vertical retrace
     fn input_status_1(&self) -> u8 {
         let (line_ns, shown_ns) = self.line_ns();
-        let line = (self.frame_ns / line_ns) as u32;
+        // In steps of the vertical counter
+        let line = (self.frame_ns / line_ns) as u32 / self.lines_per_count();
         let in_line = self.frame_ns % line_ns;
-        let vrs = self.vretrace_start();
+        let vrs = self.vretrace_start() / self.lines_per_count();
         let vre_low = self.crtc[0x11] as u32 & 0x0F;
         // Retrace ends when the low 4 bits of the line counter match
         let mut vre = (vrs & !0x0F) | vre_low;
@@ -621,7 +662,7 @@ impl Vga {
         }
         let vretrace = line >= vrs && line < vre;
         let hblank = in_line >= shown_ns;
-        let vblank = line >= self.vertical_display();
+        let vblank = line >= self.vertical_display() / self.lines_per_count();
         let mut v = 0;
         if hblank || vblank {
             v |= 0x01;
@@ -775,7 +816,13 @@ impl Vga {
                     *r = value;
                 }
             }
-            p if p == base + 4 => self.crtc_index = value & 0x1F,
+            p if p == base + 4 => {
+                self.crtc_index = match (self.model, value) {
+                    (Model::Cs8240, LINES_400_INDEX) => value,
+                    _ => value & 0x1F,
+                }
+            }
+            p if p == base + 5 && self.crtc_index == LINES_400_INDEX => self.lines_400 = value & 3,
             p if p == base + 5 => {
                 let i = self.crtc_index as usize;
                 if i >= self.crtc.len() {
@@ -1731,6 +1778,57 @@ mod tests {
         v.io_write(0x3D4, 1);
         v.io_write(0x3D5, 0x27);
         assert_eq!(v.crtc(1), 0x27);
+    }
+
+    fn set_lines_400(v: &mut Vga, value: u8) {
+        v.io_write(0x3D4, 0xF9);
+        v.io_write(0x3D5, value);
+        // Another register again
+        v.io_write(0x3D4, 0x0E);
+    }
+
+    #[test]
+    fn the_cs8240_doubles_the_lines_for_monitors_with_400() {
+        let frames = |v: &mut Vga| {
+            v.blink_counter = 0;
+            v.advance(2_000_000_000);
+            v.blink_counter
+        };
+        let mut v = ega(0xA7);
+        v.model = Model::Cs8240;
+        let (lines, normal) = (v.vertical_total(), frames(&mut v));
+        *v.plane_byte_mut(0, 80) = 0x80;
+        let mut before = Vec::new();
+        v.render(&mut before);
+
+        // The same rows in twice as many scan lines
+        set_lines_400(&mut v, 3);
+        assert_eq!(v.vertical_total(), 2 * lines);
+        assert_eq!((v.resolution(), v.lines_per_row()), ((640, 350), 2));
+        let mut after = Vec::new();
+        v.render(&mut after);
+        assert!(before == after && after[640] != after[0]);
+        assert!(frames(&mut v).abs_diff(normal / 2) <= 1);
+
+        // Only the counter: twice as many rows. Only the rows: half as many.
+        set_lines_400(&mut v, 2);
+        assert_eq!(v.resolution(), (640, 700));
+        set_lines_400(&mut v, 1);
+        assert_eq!(v.resolution(), (640, 175));
+
+        // The split screen begins at the same row.
+        v.crtc[7] &= !0x10;
+        v.crtc[0x18] = 99;
+        for value in [0, 3] {
+            set_lines_400(&mut v, value);
+            assert_eq!(v.row(100, (0x1000, 0)).address, 0);
+            assert_eq!(v.row(99, (0x1000, 0)).address, 0x1000 + 99 * 80);
+        }
+
+        // IBM's EGA does not have the register.
+        let mut v = ega(0xA7);
+        set_lines_400(&mut v, 3);
+        assert_eq!(v.vertical_total(), lines);
     }
 
     fn mode13() -> Vga {

@@ -312,7 +312,7 @@ pub fn mode_info_for(model: Model, mode: u8) -> Option<ModeInfo> {
         }
     }
     let info = mode_info(mode)?;
-    if model != Model::Ega {
+    if !model.is_ega() {
         return Some(info);
     }
     ega_table(mode)?;
@@ -478,7 +478,7 @@ pub fn set_mode_registers(vga: &mut Vga, mode: u8) -> Option<ModeInfo> {
         return Some(info);
     }
     let t = match vga.model() {
-        Model::Ega => ega_table(mode)?,
+        model if model.is_ega() => ega_table(mode)?,
         _ => table(mode)?,
     };
     vga.load_registers(t.misc, &t.seq, &t.crtc, &t.attr, &t.gc);

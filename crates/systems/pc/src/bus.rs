@@ -105,6 +105,10 @@ pub enum VideoAdapterType {
     Cga,
     /// Enhanced Graphics Adapter with 256 KB and an Enhanced Color Display
     Ega,
+    /// Eizo EXEGA-II: an EGA with chips of Chips and Technologies, which can double the
+    /// lines for monitors with 400
+    // TODO: Its own BIOS, switches and clocks, and the monochrome and Hercules modes
+    ExegaII,
     /// Video Graphics Array
     Vga,
     /// Cirrus Logic GD5446: more colors and pixels, and a blitter
@@ -126,12 +130,13 @@ impl emu_core::options::OptionValue for VideoAdapterType {
 }
 
 impl VideoAdapterType {
-    pub const ALL: [Self; 4] = [Self::Cga, Self::Ega, Self::Vga, Self::Svga];
+    pub const ALL: [Self; 5] = [Self::Cga, Self::Ega, Self::ExegaII, Self::Vga, Self::Svga];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Cga => "CGA",
             Self::Ega => "EGA",
+            Self::ExegaII => "EXEGA-II",
             Self::Vga => "VGA",
             Self::Svga => "SVGA",
         }
@@ -599,6 +604,7 @@ impl PcBus {
     fn initial_vga(adapter: VideoAdapterType) -> Vga {
         let mut vga = Vga::with_model(match adapter {
             VideoAdapterType::Ega => Model::Ega,
+            VideoAdapterType::ExegaII => Model::Cs8240,
             VideoAdapterType::Svga => Model::Gd5446,
             _ => Model::Vga,
         });

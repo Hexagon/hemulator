@@ -17,7 +17,7 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 - ✅ **Memory** - 640KB conventional plus configurable extended memory (up to 256 MB), 128KB VRAM, 256KB ROM
 - ✅ **BIOS** - Minimal custom BIOS built from assembly
 - ✅ **PIT (8254)** - Complete 8254 from `emu_core::pit_8254`: modes 0-5, BCD, counter latch, read-back of count and status, GATE inputs (counter 2 gate = port 61h bit 0), IRQ 0 on OUT0
-- ✅ **Video Adapters** - CGA, EGA, VGA and SVGA (Cirrus Logic GD5446) with their registers and memory
+- ✅ **Video Adapters** - CGA, EGA, Eizo EXEGA-II, VGA and SVGA (Cirrus Logic GD5446) with their registers and memory
 - ✅ **3D card** - 3dfx Voodoo Graphics or Voodoo2 (`emu_core::voodoo`) on the PCI bus, option `accelerator`
 - ✅ **INT 10h Video BIOS** - Extensive implementation with teletype, cursor control, scrolling, read/write char/attr; all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h, 13h), and VESA BIOS extensions 2.0 with the SVGA
 - ✅ **PCI** - `emu_core::pci` with configuration mechanism 1 and the PCI BIOS (INT 1Ah AH=B1h) on the 486 and later: host bridge, PIIX3 with its IDE function, the SVGA adapter and the 3D card
@@ -41,6 +41,7 @@ The adapters are chips in `emu_core` that know nothing of the PC BIOS:
 
 - **CGA**: text with 40 or 80 columns and a blinking cursor, 320x200 with four colors from both palettes (and the cyan, red and white one), 640x200 with two colors. The picture is made line by line, so colors, modes and scrolling can change in the middle of it, and the 6845 can be programmed for other formats
 - **EGA**: 256 KB of memory in four planes and an Enhanced Color Display: text with 14-line characters, 320x200, 640x200 and 640x350 with 16 of 64 colors, and the modes of the CGA
+- **EXEGA-II**: the EGA card of Eizo from 1987 (board MB-B04), with the CS8240 chips of Chips and Technologies (`Model::Cs8240`). They are compatible with IBM's EGA, and the 82C434A adds CRTC register F9h, which doubles the lines for monitors with 400. Made from the data sheet of the chips: no manual or BIOS of the card was found, so its own BIOS, switches and clocks are not emulated, nor the monochrome and Hercules modes that the chips allow. The sale listing that names the chips says 82C434, and only the 82C434A is documented to have the register
 - **VGA**: all of its BIOS modes, 256 colors among them, and modes that programs make by setting the registers
 - **SVGA**: a Cirrus Logic GD5446 with 4 MB: everything the VGA does, 640x480, 800x600, 1024x768 and 1280x1024 with 256 colors, high and true color in the lower resolutions, a linear frame buffer, a hardware cursor and a blitter. Programs find its modes through the VESA BIOS extensions 2.0
 - **3dfx Voodoo Graphics or Voodoo2** beside the video adapter: full-screen 3D for Glide and Direct3D programs. 3dfx's drivers for DOS and Windows 95 work. While the card has the monitor (`fbiInit0` bit 0), `PcBus::render` takes the picture from it
@@ -425,6 +426,7 @@ When adding PC features:
 
 ## References
 
+- [Chips and Technologies CS8240 Enhanced Graphics CHIPSet, revision 4, 1987](https://theretroweb.com/chips/6487) - the chips of the EXEGA-II
 - **Sound Blaster Series Hardware Programming Guide**, second edition (Creative Labs, 1996), and the [disassembled firmware of DSP 2.02](https://github.com/schlae/sb-firmware) for ADPCM
 - **SoundFont Technical Specification** 2.04 and **General MIDI System Level 1**, for the synthesizer
 - **Architecture**: [ARCHITECTURE.md](../../../ARCHITECTURE.md)
