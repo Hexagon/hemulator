@@ -4,6 +4,7 @@
 
 use crate::backup::Backup;
 use crate::card::Card;
+use crate::sound::{self, Sound};
 use crate::spi::Spi;
 use emu_core::arm7_bios;
 use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7};
@@ -245,6 +246,8 @@ pub struct Io {
     /// IF: interrupts waiting
     pub iflags: u32,
     pub timers: Timers,
+    /// The sound, which the ARM7 has
+    pub sound: Sound,
     /// DMA channels that are copying, one bit each. A copy to the DMA
     /// registers does not start its own channel again.
     dma_running: u8,
@@ -280,6 +283,7 @@ impl Io {
             regs,
             iflags: 0,
             timers: Timers::default(),
+            sound: Sound::default(),
             dma_running: 0,
         }
     }
@@ -458,6 +462,17 @@ impl Io {
                     self.regs[at as usize] = byte;
                     let command = self.regs[0x1A8..0x1B0].try_into().unwrap();
                     shared.card.write_control(self.reg32(reg::ROMCTRL), command);
+                }
+                // The top byte of SOUNDxCNT starts and stops a channel
+                sound::FIRST..0x500 if self.cpu == ARM7 && at & 0xF == 3 => {
+                    let ch = (at - sound::FIRST) as usize / 16;
+                    let was_on = self.regs[at as usize] & 0x80 != 0;
+                    match (was_on, byte & 0x80 != 0) {
+                        (false, true) => self.sound.start(ch),
+                        (true, false) => self.sound.stop(ch),
+                        _ => {}
+                    }
+                    self.regs[at as usize] = byte;
                 }
                 0x006 | 0x007 | 0x130..=0x137 | 0x180 | 0x186..=0x18B => {}
                 _ => {

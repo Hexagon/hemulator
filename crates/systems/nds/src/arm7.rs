@@ -1,6 +1,7 @@
 //! What the ARM7 (ARM7TDMI) sees.
 
 use crate::io::{self, Io, Shared, ARM7, DMA_ARM7};
+use crate::sound;
 use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7};
 
 /// The ARM7's own work RAM
@@ -13,7 +14,7 @@ const HALTCNT: u32 = 0x301;
 /// The ARM7's memory: a BIOS with only the exception vectors at 0, main RAM
 /// at $02000000, its work RAM at $03800000 (also at $03000000, where the
 /// shared work RAM is all the ARM9's at power on; both mirrored) and I/O at
-/// $04000000. Sound, the clock and wifi are not there yet.
+/// $04000000. The clock and wifi are not there yet.
 #[derive(Debug)]
 pub struct Arm7Bus {
     /// Main RAM and the IPC registers while the ARM7 runs, borrowed from
@@ -33,6 +34,19 @@ impl Arm7Bus {
             bios: io::bios_stub(false),
             wram: vec![0; WRAM_SIZE],
             halt_request: false,
+        }
+    }
+
+    /// Run the sound, which reads its samples from memory
+    pub(crate) fn run_sound(&mut self, cycles: u64) {
+        let mut sound = std::mem::take(&mut self.io.sound);
+        let ended = sound.run(cycles, &self.io.regs, |addr| {
+            u32::from_le_bytes(self.read(addr))
+        });
+        self.io.sound = sound;
+        // A channel at its end clears its start bit
+        for ch in (0..16).filter(|ch| ended & 1 << ch != 0) {
+            self.io.regs[sound::FIRST as usize + 16 * ch + 3] &= 0x7F;
         }
     }
 

@@ -21,6 +21,7 @@
 //! - **AY-3-8910 / YM2149**: MSX and many other computers
 //! - **SCC / SCC+**: Konami's wavetable chip on MSX cartridges
 //! - **YM2413 (OPLL)**: FM synthesizer of MSX-MUSIC
+//! - **IMA ADPCM**: Decoder of compressed samples (Nintendo DS)
 //! - **AudioChip trait**: Common interface for pluggable audio chips
 //!
 //! ## Timing Support
@@ -44,6 +45,7 @@ pub mod dsp;
 pub mod envelope;
 pub mod filters;
 pub mod frame_counter;
+pub mod ima_adpcm;
 pub mod length_counter;
 pub mod mos_6581;
 pub mod noise;

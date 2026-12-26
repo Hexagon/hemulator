@@ -1330,7 +1330,7 @@ impl EmulatorSystem {
             EmulatorSystem::PS1(sys) => sys.get_audio_samples(count),
             EmulatorSystem::Saturn(sys) => sys.get_audio_samples(count),
             EmulatorSystem::GameAndWatch(sys) => sys.generate_audio_samples(count),
-            EmulatorSystem::NDS(sys) => sys.generate_audio_samples(count),
+            EmulatorSystem::NDS(sys) => sys.get_audio_samples(count),
             EmulatorSystem::Atari5200(sys) => sys.get_audio_samples(count),
             EmulatorSystem::Atari800(sys) => sys.get_audio_samples(count),
             EmulatorSystem::Atari7800(sys) => sys.get_audio_samples(count),

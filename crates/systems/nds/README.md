@@ -9,8 +9,8 @@ other; the lower one is a touch screen.
 Bros. reaches its title screen and menu. `emu_nds` draws both screens in a
 frame with a hinge between them. Both CPUs run on the GBA's CPU core
 (`emu_core::cpu_arm7tdmi`): the ARM7TDMI as it is, and the ARM946E-S with the
-core's ARMv5TE instructions turned on. Not there yet: 3D, sound, the RTC,
-windows and blending, save states.
+core's ARMv5TE instructions turned on. Not there yet: 3D, sound
+capture, the RTC, windows and blending, save states.
 
 | Part | Where | Done |
 |------|-------|------|
@@ -18,6 +18,7 @@ windows and blending, save states.
 | ARM7 | `arm7.rs` | Memory map, shared work RAM as WRAMCNT gives it, HALTCNT |
 | Both | `io.rs` | IME/IE/IF, DISPSTAT and VCOUNT with their interrupts, IPCSYNC and the IPC FIFOs, timers (prescalers, cascade), DMA (at once, VBlank, cartridge), keys, a small BIOS |
 | SPI bus | `spi.rs` | Touch screen, the firmware's flash memory (user settings, read only), power management registers |
+| Sound | `sound.rs` | 16 channels (PCM, ADPCM, square waves, noise) and the mixer at 32768 Hz; no sound capture |
 | Cartridge | `card.rs` | ROMCTRL and the data port: data read ($B7) and chip ID ($B8); its DMA and interrupt |
 | Save chip | `backup.rs` | EEPROM, FRAM and FLASH on AUXSPI, saved to a file |
 | 2D engines | `gpu.rs` | Display off, graphics and VRAM display; text, affine and extended backgrounds (tiles and bitmaps); sprites (tiles and bitmaps, affine); extended palettes; master brightness |

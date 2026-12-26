@@ -56,7 +56,7 @@
 - [ ] **3D engine**: geometry commands, polygons, textures. Most games draw part of their picture in 3D (Mario in New Super Mario Bros., all of Mario Kart DS). — `crates/systems/nds/src/gpu.rs`
 
 ### Medium
-- [ ] **Sound**: 16 channels and capture, on the ARM7. — `crates/systems/nds/src/lib.rs`
+- [ ] **Sound capture**: the mixer's output written to memory, for echo and surround. — `crates/systems/nds/src/sound.rs`
 - [ ] **Windows, blending, mosaic** in the 2D engines. — `crates/systems/nds/src/gpu.rs`
 - [ ] **RTC**: the clock on the ARM7 (Pokémon). — `crates/systems/nds/src/arm7.rs`
 - [ ] **Save states and debugger**. — `crates/systems/nds/src/lib.rs`

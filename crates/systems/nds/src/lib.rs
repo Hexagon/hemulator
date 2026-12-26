@@ -9,7 +9,7 @@
 //!
 //! Without a BIOS, the cartridge starts as the BIOS would leave it: the ARM9
 //! and ARM7 programs named by the header are copied to their RAM addresses
-//! and run from their entry points. Not there yet: 3D, sound, the clock and
+//! and run from their entry points. Not there yet: 3D, the clock and
 //! save states.
 
 pub mod arm7;
@@ -18,6 +18,7 @@ pub mod backup;
 pub mod card;
 pub mod gpu;
 pub mod io;
+pub mod sound;
 pub mod spi;
 
 use arm7::Arm7Bus;
@@ -205,9 +206,9 @@ impl NdsSystem {
         self.arm9.memory.main_ram()
     }
 
-    /// Silence: there is no sound yet
-    pub fn generate_audio_samples(&mut self, count: usize) -> Vec<i16> {
-        vec![0; count]
+    /// Take stereo samples at 44.1 kHz: two values for each of them
+    pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
+        self.arm7.memory.io.sound.take_samples(count)
     }
 
     /// The upper (0) and lower (1) screen's pictures
@@ -227,6 +228,7 @@ impl NdsSystem {
         while self.arm7.get_state().cycles < end {
             self.arm7.step();
         }
+        self.arm7.memory.run_sound(cycles);
         self.swap_shared();
     }
 
@@ -610,7 +612,7 @@ impl System for NdsSystem {
             Component::lle("Video", "2D engines A and B")
                 .with_note("backgrounds only: no sprites, effects or 3D yet"),
             Component::stub("Video", "3D engine"),
-            Component::stub("Audio", "16-channel sound"),
+            Component::lle("Audio", "16-channel sound").with_note("no sound capture yet"),
         ])
     }
 }
@@ -724,6 +726,35 @@ mod tests {
         assert_eq!(color(&frame, SIDE, TOP_SCREEN), 0xFFFF_0000);
         assert_eq!(color(&frame, SIDE + 255, TOP_SCREEN + 191), 0xFFFF_0000);
         assert_eq!(color(&frame, SIDE, BOTTOM_SCREEN), 0xFFFF_FFFF);
+    }
+
+    #[test]
+    fn smoke_sound() {
+        // The ARM7 starts a square wave on channel 8
+        let arm7 = [
+            0xE3A0_0301, // mov r0, #0x04000000
+            0xE280_0B01, // add r0, r0, #0x400
+            0xE3A0_107F, // mov r1, #0x7F
+            0xE381_1902, // orr r1, r1, #0x8000: sound on
+            0xE280_2C01, // add r2, r0, #0x100: SOUNDCNT
+            0xE1C2_10B0, // strh r1, [r2]
+            0xE3A0_1CF0, // mov r1, #0xF000: timer
+            0xE1C0_18B8, // strh r1, [r0, #0x88]
+            0xE59F_1004, // ldr r1, [pc, #4]
+            0xE580_1080, // str r1, [r0, #0x80]
+            0xEAFF_FFFE, // b .
+            0xE340_007F, // start, square wave, half high, middle, loudest
+        ];
+        let mut sys = NdsSystem::new();
+        sys.mount(CARTRIDGE, &cartridge(&[0xEAFF_FFFE], &arm7))
+            .unwrap();
+        for _ in 0..12 {
+            sys.step_frame().unwrap();
+        }
+        let samples = sys.get_audio_samples(8000);
+        // Eight steps of $1000 ticks at half the ARM7's clock
+        let hz = ARM7_CLOCK_HZ / 2.0 / 4096.0 / 8.0;
+        emu_core::sound_check::assert_tone(&samples, 2, 44_100, hz);
     }
 
     #[test]
