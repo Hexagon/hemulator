@@ -1113,6 +1113,11 @@ impl MemoryZ80 for SmsMemory {
             }
             _ => 0xFF,
         };
+        let value = match self.psg.borrow().fm_control() {
+            // The unit and the controller ports pull the lines down together
+            Some(control) if port == 0xF2 => value & control,
+            _ => value,
+        };
 
         log(LogCategory::Bus, LogLevel::Debug, || {
             format!("SMS I/O: Read port ${:02X} = ${:02X}", port, value)
@@ -1161,6 +1166,7 @@ impl MemoryZ80 for SmsMemory {
                     self.vdp.borrow_mut().write_control(val);
                 }
             }
+            0xF0..=0xF2 => self.psg.borrow_mut().write_fm(port, val),
             _ => {}
         }
     }

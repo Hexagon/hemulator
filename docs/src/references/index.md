@@ -41,7 +41,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 | [SCSP (YMF292)](scsp.md) | Saturn | Complete, except MIDI output and the times of single slots |
 | [SID](sid.md) | C64 | Complete. The filter is a model |
 | [SN76489](sn76489.md) | SG-1000, ColecoVision, Master System, Game Gear, Mega Drive | Complete |
-| [YM2413](ym2413.md) | MSX-MUSIC | Complete, but drums and some instruments may sound wrong |
+| [YM2413](ym2413.md) | MSX-MUSIC, Master System | Complete, but drums and some instruments may sound wrong |
 | [YM2612](ym2612.md) | Mega Drive | Complete, except some test bits |
 
 ## Video

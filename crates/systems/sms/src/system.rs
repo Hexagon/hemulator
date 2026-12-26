@@ -7,6 +7,7 @@ use emu_core::cpu_z80::{CpuZ80, MemoryZ80};
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::media::SaveFile;
+use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::renderer::Renderer;
 use emu_core::types::Frame;
 use emu_core::{MountPointInfo, System};
@@ -84,6 +85,7 @@ impl SmsSystem {
         // Create shared components
         let vdp = Rc::new(RefCell::new(Vdp::new()));
         let psg = Rc::new(RefCell::new(SmsPsg::new()));
+        psg.borrow_mut().set_fm(true);
 
         // Create empty ROM
         let rom = vec![0; 0x8000];
@@ -245,7 +247,14 @@ impl System for SmsSystem {
         EmulationInfo::new(vec![
             C::processor("CPU", "Zilog Z80A", Interpreter),
             C::lle("Video", "VDP 315-5124/5246"),
-            C::lle("Audio", "SN76489"),
+            C::lle(
+                "Audio",
+                if self.psg.borrow().has_fm() {
+                    "SN76489, YM2413"
+                } else {
+                    "SN76489"
+                },
+            ),
             C::firmware("BIOS", "SMS BIOS", self.bios_loaded),
         ])
     }
@@ -391,6 +400,29 @@ impl System for SmsSystem {
 
     fn supports_save_states(&self) -> bool {
         self.cartridge_loaded
+    }
+
+    fn machine_options(&self) -> Vec<MachineOption> {
+        if self.is_game_gear {
+            return Vec::new();
+        }
+        let has_fm = self.psg.borrow().has_fm();
+        vec![MachineOption::new("fm_sound", "FM sound unit", has_fm).restarts()]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        match id {
+            "fm_sound" if !self.is_game_gear => {
+                let has_fm = parse(id, value)?;
+                // Games look for it when they start
+                if has_fm != self.psg.borrow().has_fm() {
+                    self.psg.borrow_mut().set_fm(has_fm);
+                    self.reset();
+                }
+            }
+            _ => return Err(OptionError::unknown_option(id)),
+        }
+        Ok(())
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
@@ -612,6 +644,45 @@ mod tests {
         assert!(sys.cpu.memory.cart_ram().is_empty());
     }
     use emu_core::cpu_z80::MemoryZ80;
+
+    #[test]
+    fn games_find_and_hear_the_fm_unit() {
+        let mut sys = SmsSystem::new();
+        let found = |sys: &mut SmsSystem| {
+            let memory = &mut sys.cpu.memory;
+            memory.io_write(0x3E, 0x04); // controller ports off
+            let found = (0..4).all(|val| {
+                memory.io_write(0xF2, val);
+                memory.io_read(0xF2) == val
+            });
+            memory.io_write(0x3E, 0);
+            found
+        };
+        let loudness = |sys: &mut SmsSystem, control| {
+            sys.cpu.memory.io_write(0xF2, control);
+            sys.get_audio_samples(2000);
+            let samples = sys.get_audio_samples(2000);
+            samples.iter().map(|&s| (s as i32).abs()).max().unwrap()
+        };
+        assert!(found(&mut sys));
+        for (register, val) in [(0x30, 0x20), (0x10, 0x80), (0x20, 0x18)] {
+            sys.cpu.memory.io_write(0xF0, register);
+            sys.cpu.memory.io_write(0xF1, val);
+        }
+        assert!(loudness(&mut sys, 1) > 500);
+        assert_eq!(loudness(&mut sys, 0), 0);
+
+        // The state has the sound in it
+        let state = sys.save_state();
+        let mut other = SmsSystem::new();
+        other.load_state(&state).unwrap();
+        assert_eq!(loudness(&mut other, 1), loudness(&mut sys, 1));
+
+        sys.set_machine_option("fm_sound", "off").unwrap();
+        assert!(!found(&mut sys));
+        assert_eq!(loudness(&mut sys, 1), 0);
+        assert!(SmsSystem::new_game_gear().machine_options().is_empty());
+    }
 
     #[test]
     fn test_system_creation() {
