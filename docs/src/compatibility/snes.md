@@ -27,6 +27,7 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 | Rooftop Run | Full speed | 0.0.43 | [#1007](https://github.com/Hexagon/hemulator/issues/1007) |
 | SimCity | Full speed | 0.0.43 | [#1007](https://github.com/Hexagon/hemulator/issues/1007) |
 | Star Fox | Full speed | 0.0.43 | [#1007](https://github.com/Hexagon/hemulator/issues/1007) |
+| Super Mario Kart | Full speed | 1e4dcf4 | [#1144](https://github.com/Hexagon/hemulator/issues/1144) |
 | Super Mario World | Full speed | 0.0.44 | [#1114](https://github.com/Hexagon/hemulator/issues/1114) |
 
 </div>
