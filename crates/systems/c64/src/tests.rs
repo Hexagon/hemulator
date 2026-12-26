@@ -192,6 +192,35 @@ fn p00_files_are_programs() {
     assert!(extract_program(&file[..26]).is_err());
 }
 
+/// Programs with their own loader often leave the motor on.
+#[test]
+fn disk_is_saved_while_the_motor_runs() {
+    #[rustfmt::skip]
+    let code = [
+        0xA9, 0x04, 0x8D, 0x02, 0x1C, // motor line is an output
+        0x8D, 0x00, 0x1C,             // motor on
+        0xA9, 0xFF, 0x8D, 0x03, 0x1C, // data to the head
+        0xA9, 0xCE, 0x8D, 0x0C, 0x1C, // write
+        0x4C, 0x12, 0xC0,             // JMP here
+    ];
+    let mut rom = vec![0xEA; 0x4000];
+    rom[..code.len()].copy_from_slice(&code);
+    rom[0x3FFC..0x3FFE].copy_from_slice(&[0x00, 0xC0]);
+    let mut system = C64System::new();
+    system.mount("Drive", &rom).unwrap();
+    let disk = Disk::formatted("TEST", *b"01").to_bytes();
+    system.mount("Disk", &disk).unwrap();
+    assert!(system.modified_media("Disk").is_none());
+    for _ in 0..50 {
+        system.step_frame().unwrap();
+    }
+    assert!(system.drive().unwrap().is_motor_on());
+    let saved = system.modified_media("Disk").map(|file| file.len());
+    assert_eq!(saved, Some(disk.len()));
+    system.mark_media_saved("Disk");
+    assert!(system.modified_media("Disk").is_none());
+}
+
 #[test]
 fn games_save_on_the_cartridge() {
     let new = || {

@@ -628,6 +628,13 @@ impl Drive1541 {
         self.cpu.memory.0.borrow().mechanism.disk.is_some()
     }
 
+    /// The image file of the disk, if something was written since it was last saved
+    pub fn modified_disk(&self) -> Option<Vec<u8>> {
+        let board = self.cpu.memory.0.borrow();
+        let disk = board.mechanism.disk.as_ref()?;
+        disk.is_modified().then(|| disk.to_bytes())
+    }
+
     /// The red light, which is on while a file is open and blinks after errors
     pub fn led(&self) -> bool {
         self.cpu.memory.0.borrow().via2.port_b() & 0x08 != 0
