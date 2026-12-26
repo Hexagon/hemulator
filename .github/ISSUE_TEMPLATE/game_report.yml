@@ -1,0 +1,119 @@
+name: 🎮 Game Report
+description: Tell us how a game or program runs, also when it runs well
+labels: ["game report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying a game and telling us how it went! One report for each game, please.
+
+        - **It works**: the game is added to the [compatibility list](https://hemulator.56k.guru/user/compatibility/), usually within a day, and this issue is closed.
+        - **It has problems**: this issue stays open until they are solved.
+
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      description: The name of the game or program, as on the box. Add the region or version in parentheses if it matters.
+      placeholder: "e.g. Example Quest II (Europe)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - NES
+        - SNES
+        - Nintendo 64
+        - Game Boy
+        - Game Boy Color
+        - Game Boy Advance
+        - Nintendo DS
+        - Game & Watch
+        - Master System
+        - Game Gear
+        - SG-1000 / SC-3000
+        - Mega Drive / Genesis
+        - Saturn
+        - Atari 2600
+        - Atari 5200
+        - Atari 7800
+        - Atari 400/800, XL and XE
+        - PlayStation
+        - ColecoVision
+        - Commodore 64
+        - MSX / MSX2
+        - PC (DOS and Windows)
+        - CHIP-8
+    validations:
+      required: true
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: Does it work?
+      options:
+        - Works, no problems noticed
+        - Works, but with problems
+        - Does not work
+    validations:
+      required: true
+
+  - type: dropdown
+    id: performance
+    attributes:
+      label: Performance
+      description: The status bar shows the frame rate. Full speed is about 60 FPS, or 50 for PAL games.
+      options:
+        - Full speed
+        - Small slowdowns
+        - Too slow to play
+        - Cannot tell, it does not start
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Hemulator version
+      description: Shown under Help → About. For your own build, the commit hash.
+      placeholder: "e.g. 0.0.40"
+    validations:
+      required: true
+
+  - type: input
+    id: computer
+    attributes:
+      label: Computer
+      description: Operating system, processor and graphics card. Most useful when the game is slow.
+      placeholder: "e.g. Windows 11, Ryzen 5 5600, Radeon RX 6600"
+    validations:
+      required: false
+
+  - type: textarea
+    id: problems
+    attributes:
+      label: Problems
+      description: What goes wrong, where in the game, and what should happen instead. Screenshots help. Leave this empty if everything works.
+    validations:
+      required: false
+
+  - type: textarea
+    id: comments
+    attributes:
+      label: Other comments
+      description: For example how far you played, settings you changed, or the controller you used.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I use my own legally obtained copy, or a game that is free to share
+          required: true
+        - label: I have not attached or linked to any game or BIOS files
+          required: true

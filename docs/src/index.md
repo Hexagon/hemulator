@@ -27,7 +27,7 @@ Hemulator is a free, open source emulator for Windows and Linux. One program cov
 | ✅ Functional, with known gaps | SNES, Game Boy Color, Game Boy Advance, ColecoVision, C64, MSX and MSX2, Mega Drive, N64, PlayStation, Saturn, Game & Watch, PC (DOS, Windows 3.1, Windows 95) |
 | 🚧 In development | Atari 7800, Nintendo DS |
 
-The [system list](user/systems.md) has the details: what works, which files you can open and what is missing.
+The [system list](user/systems.md) has the details: what works, which files you can open and what is missing. The [compatibility list](user/compatibility.md) has the games that players have tried. **[Tell us how your game runs](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml)**, also when it runs well.
 
 ## Guides
 
@@ -51,7 +51,7 @@ Hemulator is written in Rust, with CPUs and chips as reusable parts.
 - **[CPU and hardware references](references/index.md)**: how Hemulator emulates each CPU, sound, video and I/O chip, and how much of it is implemented
 - **[SPC700 boot ROM and upload protocol](references/spc700-ipl-protocol.md)**, **[PC interrupt list](references/pc-interrupts.md)**, **[TIA registers](references/tia.md)**
 - **[Architecture](developer/architecture.md)** and **[how to contribute](developer/contributing.md)**
-- [Source code on GitHub](https://github.com/Hexagon/hemulator), [bug reports](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml) and [feature requests](https://github.com/Hexagon/hemulator/issues/new?template=feature_request.yml)
+- [Source code on GitHub](https://github.com/Hexagon/hemulator), [game reports](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml), [bug reports](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml) and [feature requests](https://github.com/Hexagon/hemulator/issues/new?template=feature_request.yml)
 
 ## Open Source Community Project
 
@@ -60,6 +60,7 @@ Hemulator is a **free and open source** community effort founded and maintained 
 **🤝 Contributions are Crucial and Invaluable**
 
 Every contribution, no matter how small, helps make Hemulator better:
+- Game reports show what works and what needs fixing
 - Bug reports help us identify and fix issues
 - Feature requests guide development priorities
 - Code contributions add new features and improve quality

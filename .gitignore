@@ -66,3 +66,6 @@ test_roms/snes/tests-full.inc
 test_roms/snes/tests_table.inc
 tests-basic.inc
 tests_table.inc
+
+# Python bytecode
+__pycache__/

@@ -10,7 +10,7 @@ nav_order: 10
 
 **Status**: ✅ Functional
 
-The hardware that games use is emulated, and homebrew games in 2D and 3D run with and without a BIOS. Few commercial games have been tried. Please [report](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml) how games run.
+The hardware that games use is emulated, and homebrew games in 2D and 3D run with and without a BIOS. Few commercial games have been tried. Please [report](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml) how games run.
 
 The Sega Saturn (1994) has two 32-bit CPUs that share the work, one video chip that draws sprites and polygons, and another one for up to five scrolling and rotating backgrounds.
 

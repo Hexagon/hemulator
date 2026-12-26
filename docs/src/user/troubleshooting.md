@@ -3,10 +3,12 @@ title: "Troubleshooting"
 seo_title: "Hemulator Troubleshooting"
 description: "Fixes for common problems in Hemulator: ROMs that do not load, sound problems, save states, settings and slow emulation."
 parent: "User Manual"
-nav_order: 7
+nav_order: 8
 ---
 
 # Troubleshooting
+
+If a game still has problems after this, please send a [game report](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml). For faults in the program itself there is the [bug report](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml).
 
 ### ROM won't load
 - Ensure the ROM is in the correct format:
