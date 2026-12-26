@@ -2089,6 +2089,15 @@
     ]
   },
   {
+    "system": "PC Engine / TurboGrafx-16",
+    "title": "Air Zonk",
+    "speed": "Full speed",
+    "version": "0.0.45",
+    "reports": [
+      1120
+    ]
+  },
+  {
     "system": "ColecoVision",
     "title": "Donkey Kong",
     "speed": "Full speed",
