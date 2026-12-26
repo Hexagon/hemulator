@@ -414,6 +414,7 @@ When building release artifacts:
   - Debian package 64-bit: `hemu_{version}_amd64.deb` with proper packaging structure
   - Debian package 32-bit: `hemu_{version}_i386.deb` with proper packaging structure
   - Linux ARM64: `hemu-{version}-linux-aarch64.tar.gz` and `hemu_{version}_arm64.deb`
+- **Linux compatibility**: the packages are built on Ubuntu 24.04, not `ubuntu-latest`, so that they start on systems with glibc 2.39 or later. The release stops if the program needs a newer one. To change it, update the runner, the check and `Depends` in `release.yml`, and `docs/src/download.md`
 
 ### Windows installer
 
@@ -429,7 +430,7 @@ Releases are fully automated by `.github/workflows/release.yml`:
 2. The workflow creates the tag (manual runs), a draft release with auto-generated notes, builds and attaches all packages, then publishes the release.
 3. The release notes are prepended to `CHANGELOG.md` on `main` automatically. Do not edit released sections by hand.
 4. The version shown by `hemu --version` is taken from the tag at build time.
-5. After a regular release (not a pre-release), when all files are attached: replace the old version with the new one in `docs/src/download.md`, where the links to the zip, `.deb` and `.tar.gz` files contain it. The `.msi` links always give the latest release and need no change.
+5. After a regular release (not a pre-release), when all files are attached: replace the old version with the new one in `docs/src/download.md`, where the links to the zip, `.deb` and `.tar.gz` files contain it. The `.msi` links always give the latest release and need no change. At the first release after v0.0.43, also shorten the notes on SDL2 and glibc under **Linux** there: the `.deb` then installs SDL2, and every file needs 2.39.
 
 Release notes are built from merged PR titles, grouped by label (see `.github/release.yml`): label PRs `enhancement`, `bug`, `documentation` or `dependencies` to get them into the right section, or `ignore-for-release` to leave them out. Write PR titles as user-facing changelog entries. The words from [Choosing the CI for a pull request](#choosing-the-ci-for-a-pull-request) are removed.
 

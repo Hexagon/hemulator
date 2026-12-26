@@ -195,6 +195,8 @@ jobs:
   build-linux:
     name: Build Linux (${{ matrix.target.arch }})
     needs: prepare
+    # Not ubuntu-latest: a program needs at least the glibc version of the system
+    # it was built on. 24.04 has 2.39, which Debian 13 also meets.
     runs-on: ${{ matrix.target.runner }}
     permissions:
       contents: write
@@ -205,11 +207,11 @@ jobs:
           - arch: x86_64
             rust_target: x86_64-unknown-linux-gnu
             deb_arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
           - arch: i686
             rust_target: i686-unknown-linux-gnu
             deb_arch: i386
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
           - arch: aarch64
             rust_target: aarch64-unknown-linux-gnu
             deb_arch: arm64
@@ -262,6 +264,15 @@ jobs:
         with:
           name: licenses
 
+      - name: Check the required glibc version
+        run: |
+          NEEDED=$(objdump -T target/${{ matrix.target.rust_target }}/release/hemu | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -n 1)
+          echo "Needs $NEEDED"
+          if [ -z "$NEEDED" ] || [ "$(printf '%s\nGLIBC_2.39\n' "$NEEDED" | sort -V | tail -n 1)" != "GLIBC_2.39" ]; then
+            echo "::error::hemu needs ${NEEDED:-an unknown glibc}, but the packages promise 2.39. See Depends and docs/src/download.md."
+            exit 1
+          fi
+
       - name: Package tarball
         run: |
           BIN=target/${{ matrix.target.rust_target }}/release/hemu
@@ -283,7 +294,7 @@ jobs:
           Section: games
           Priority: optional
           Architecture: ${DEB_ARCH}
-          Depends: libasound2 (>= 1.0.16) | libasound2t64
+          Depends: libc6 (>= 2.39), libgcc-s1, libasound2 (>= 1.0.16) | libasound2t64, libsdl2-2.0-0, libwayland-client0
           Maintainer: Hexagon <419737+Hexagon@users.noreply.github.com>
           Description: Multi-system console emulator
            A cross-platform, multi-system console emulator written in Rust,
