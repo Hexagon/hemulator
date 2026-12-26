@@ -17,7 +17,7 @@ Hemulator is a free, open source emulator for Windows and Linux. One program cov
 
 ![The Windows 95 desktop running in Hemulator](/img/windows-95-desktop.png)
 
-*Microsoft Windows 95 screenshot used with permission from Microsoft.*
+*Microsoft Windows 95 screenshot [used with permission from Microsoft](https://www.microsoft.com/en-us/legal/intellectualproperty/copyright/permissions).*
 
 ## What Runs Today
 

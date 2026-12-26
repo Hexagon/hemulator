@@ -235,7 +235,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 - **Permissions & safety**:
   - Agents must not add or distribute ROMs or other copyrighted game data.
   - Check `git status` for stray files before committing. A game under another extension, such as `.md`, passes `.gitignore`.
-  - Screenshots of Microsoft products: whole and unaltered except for size, never cropped, covered or part of a composite, and with "used with permission from Microsoft" below them ([Microsoft's terms](https://www.microsoft.com/en-us/legal/intellectualproperty/copyright/permissions)).
+  - Screenshots of Microsoft products: whole and unaltered except for size, never cropped, covered or part of a composite, and with "used with permission from Microsoft" below them, linked to [Microsoft's terms](https://www.microsoft.com/en-us/legal/intellectualproperty/copyright/permissions).
   - Agents may run tests that do not require ROMs; for ROM-based tests, maintainers must provide legal test ROMs off-repo.
   - **Exception**: Simple test ROMs created from scratch for smoke testing are allowed and required.
 
