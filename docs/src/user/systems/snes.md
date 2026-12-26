@@ -24,13 +24,13 @@ Most SNES games run, with sound. Games that need an enhancement chip other than 
 - **DMA and HDMA**: all 8 channels and transfer modes
 - **Super FX** (Mario Chip 1, GSU-1 and GSU-2): complete
 - **NTSC and PAL**: European cartridges run at 50 Hz, with 224 or 239 lines
-- **Battery saves**, also on Super FX and SA-1 boards, kept in `saves/<rom_hash>/saveram.srm`
+- **Battery saves**, also on Super FX boards, kept in `saves/<rom_hash>/saveram.srm`
 - Save states
 
 ## Known Limitations
 
 - **DSP-1** is incomplete: some of its math operations are missing
-- **SA-1, S-DD1, CX4** and other enhancement chips are not emulated
+- **SA-1, S-DD1, CX4** and other enhancement chips are not emulated, so their games do not run or save
 - A line is drawn at once, so changes in the middle of a line are seen from the next one
 - Forced blank set through HDMA: a DMA to video RAM under such a table loses writes
 
