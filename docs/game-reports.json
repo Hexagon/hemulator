@@ -55,6 +55,15 @@
   },
   {
     "system": "NES",
+    "title": "Cybercoaster",
+    "speed": "Full speed",
+    "version": "1e4dcf4",
+    "reports": [
+      1145
+    ]
+  },
+  {
+    "system": "NES",
     "title": "James Bond Jr.",
     "speed": "Full speed",
     "version": "0.0.44",
@@ -204,6 +213,15 @@
     "version": "0.0.43",
     "reports": [
       1007
+    ]
+  },
+  {
+    "system": "SNES",
+    "title": "Super Mario Kart",
+    "speed": "Full speed",
+    "version": "1e4dcf4",
+    "reports": [
+      1144
     ]
   },
   {

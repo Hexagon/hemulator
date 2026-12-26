@@ -25,6 +25,7 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 | Battletoads | Full speed | 0.0.43 | [#1001](https://github.com/Hexagon/hemulator/issues/1001) |
 | Bee 52 | Full speed | 0.0.43 | [#1001](https://github.com/Hexagon/hemulator/issues/1001) |
 | Cheril Perils Classic | Full speed | 0.0.43 | [#1001](https://github.com/Hexagon/hemulator/issues/1001) |
+| Cybercoaster | Full speed | 1e4dcf4 | [#1145](https://github.com/Hexagon/hemulator/issues/1145) |
 | James Bond Jr. | Full speed | 0.0.44 | [#1110](https://github.com/Hexagon/hemulator/issues/1110) |
 | Micro Machines | Full speed | 0.0.43 | [#1001](https://github.com/Hexagon/hemulator/issues/1001) |
 | Mike Tyson's Punch-Out!! | Full speed | 0.0.43 | [#1001](https://github.com/Hexagon/hemulator/issues/1001) |
