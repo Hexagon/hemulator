@@ -10,7 +10,7 @@ nav_order: 15
 
 **Status**: 🚧 In Development
 
-The console and the SuperGrafx are emulated, but have only been checked with test programs so far. Please [report](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml) how games run.
+The console and the SuperGrafx are emulated, but only few games have been tried so far. Please [report](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml) how games run.
 
 The PC Engine (1987) from NEC and Hudson Soft is a small console with games on cards, called HuCards. In America it was sold as the TurboGrafx-16. The SuperGrafx (1989) is a later model with twice the graphics hardware and only a few games of its own.
 

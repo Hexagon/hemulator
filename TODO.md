@@ -149,11 +149,11 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## PC Engine
 
 ### High
-- [ ] **Check with games**: only test programs have been run, our own and public ones. Commercial games need to be tried, on both consoles. — `crates/systems/pcengine/`
+- [ ] **Check with games**: one HuCard game runs without known faults. Try more, also on the SuperGrafx, with saves, the multitap, six buttons and the special cards. — `crates/systems/pcengine/`
 - [ ] **CD-ROM²**: the units with their system cards, the ADPCM sound, the RAM (64 KB, 256 KB, Arcade Card) and discs. Most of the later games are on CD. `emu_core::optical` reads the images. — `crates/systems/pcengine/src/bus.rs`
 
 ### Medium
-- [ ] **Volume**: `system_gain` is 1.0 until the loudness of a few games has been measured, as for the other systems. — `crates/frontend/gui/src/audio_out.rs`
+- [ ] **Volume**: `system_gain` is 1.0 until the loudness of a few games has been measured, as for the other systems. The first game had -21.4 LUFS; the target is -18. — `crates/frontend/gui/src/audio_out.rs`
 - [ ] **Time of the raster interrupt**: it comes 14 dots before the end of the picture, and the one of the sprite table after 1024 dots. Other emulators are about 10 dots later; measure on a console. — `crates/systems/pcengine/src/vdc.rs`
 
 ### Low
