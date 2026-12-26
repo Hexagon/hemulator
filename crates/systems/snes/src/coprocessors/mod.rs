@@ -6,6 +6,7 @@
 //! ## Implemented Coprocessors
 //!
 //! - **DSP-1**: Math coprocessor for 3D calculations (multiply, divide, sin, cos, etc.)
+//! - **SA-1**: A second 65C816 with its own memory map, DMA and arithmetic unit
 //! - **SuperFX/SuperFX2**: Graphics coprocessor (GSU-1/GSU-2) for 3D rendering and effects
 //!
 //! ## References

@@ -17,33 +17,26 @@ struct DmaChannel {
     b_addr: u8,
     /// $43x2-$43x4 - A-bus address (24-bit)
     a_addr: u32,
-    /// $43x5-$43x6 - Transfer size (0 = 65536)
+    /// $43x5-$43x6 - Transfer size (0 = 65536), or the indirect address in HDMA
     size: u16,
     /// $43x7 - HDMA indirect address bank (HDMA only)
     hdma_bank: u8,
-    /// $43x8-$43x9 - HDMA table address (HDMA only)
+    /// $43x8-$43x9 - Next address in the HDMA table, in the bank of `a_addr`
     hdma_table: u16,
-    /// $43xA - HDMA line counter (HDMA only)
+    /// $43xA - Lines left of the HDMA table entry, and its bit 7
     hdma_line: u8,
     /// $43xB, also seen at $43xF - keeps its value but does nothing
     #[serde(default)]
     unused: u8,
 }
 
-/// HDMA channel state (runtime state, not registers)
+/// What a channel does in HDMA, besides its registers
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct HdmaState {
-    /// Current table address
-    table_addr: u32,
-    /// Current line counter
-    line_counter: u8,
-    /// Repeat mode flag
-    repeat: bool,
-    /// Channel is active
+    /// The table has not come to its end in this frame
     active: bool,
-    /// Do transfer flag: true = perform transfer this scanline
-    /// Set to true when a new entry is read, then set to the repeat flag value
-    /// after each scanline. In non-repeat mode, only the first scanline transfers.
+    /// Bytes are transferred on the next line: always on the first line of a
+    /// table entry, and on the others when its bit 7 is set
     do_transfer: bool,
 }
 
@@ -1003,191 +996,125 @@ impl SnesBus {
         }
     }
 
-    /// Initialize HDMA channels at start of frame (V=0, H≈6)
+    /// Start the HDMA tables from the top, at the start of a frame.
     ///
-    /// According to https://wiki.superfamicom.org/dma-and-hdma:
+    /// Returns the master cycles that are taken from the CPU.
     ///
-    /// 1. Copy AAddress ($43x2-4) into internal Address register
-    /// 2. Load $43xA (Line Counter and Repeat flag) from the table
-    /// 3. Load Indirect Address if using indirect mode
-    /// 4. Set Do Transfer flag to true
-    ///
-    /// # Timing
-    ///
-    /// - ~18 master cycles overhead
-    /// - 8 master cycles per channel (direct mode)
-    /// - 24 master cycles per channel (indirect mode)
-    pub fn init_hdma(&mut self) {
-        for ch in 0..8 {
-            if (self.hdma_enable & (1 << ch)) != 0 {
-                let dma = self.dma_channels[ch];
-
-                // Initialize HDMA table address from $43x2-$43x4 (a_addr)
-                // NOT from $43x8-$43x9 (those are internal mirrors updated during HDMA)
-                // Reference: bsnes hdmaInitialize() uses channel.sourceAddress
-                self.hdma_state[ch].table_addr = dma.a_addr;
-                self.hdma_state[ch].line_counter = 0;
-                self.hdma_state[ch].repeat = false;
-                self.hdma_state[ch].active = true;
-                self.hdma_state[ch].do_transfer = true;
-
-                log(LogCategory::Bus, LogLevel::Debug, || {
-                    format!(
-                        "HDMA Channel {} initialized: table=${:06X}",
-                        ch, self.hdma_state[ch].table_addr
-                    )
-                });
-            } else {
-                self.hdma_state[ch].active = false;
-            }
-        }
+    /// Reference: <https://wiki.superfamicom.org/dma-and-hdma>
+    pub fn init_hdma(&mut self) -> u32 {
+        // A channel that is enabled later in the frame goes on from its registers
+        self.hdma_state = [HdmaState {
+            active: true,
+            do_transfer: false,
+        }; 8];
+        self.hdma(|bus, ch| {
+            let channel = &mut bus.dma_channels[ch];
+            channel.hdma_table = channel.a_addr as u16;
+            channel.hdma_line = 0;
+            bus.load_hdma_entry(ch)
+        })
     }
 
-    /// Execute HDMA for all active channels (called during H-blank of each scanline)
+    /// Execute HDMA for one line, at the start of its horizontal blanking.
     ///
-    /// According to https://wiki.superfamicom.org/dma-and-hdma:
-    ///
-    /// Per-scanline process (V=0 to V=$E0, H≈$116):
-    ///
-    /// 1. If Do Transfer is false, skip to step 3
-    /// 2. Transfer the appropriate number of bytes for the transfer mode
-    /// 3. Decrement Line Counter
-    /// 4. Set Do Transfer to the Repeat flag value
-    /// 5. If Line Counter is zero:
-    ///    - Read next byte from Address into Line Counter and Repeat
-    ///    - If indirect mode, read 2-byte indirect address
-    ///    - If new Line Counter is 0, terminate channel for this frame
-    ///    - Set Do Transfer to true
-    ///
-    /// # Timing
-    ///
-    /// - ~18 master cycles overhead per scanline (if any channel active)
-    /// - 8 master cycles per active channel
-    /// - 16 master cycles for indirect address load (when needed)
-    /// - 8 master cycles per byte transferred
-    ///
-    /// Maximum: 466 master cycles per scanline (all 8 channels active with indirect addressing)
+    /// Returns the master cycles that are taken from the CPU: 18 if a channel is
+    /// active, 8 for each channel, 8 for each byte and 16 for each indirect address.
     pub fn do_hdma(&mut self) -> u32 {
+        // All channels transfer before the first one goes on in its table
+        let transfers = self.hdma(Self::transfer_hdma);
+        let tables = self.hdma(|bus, ch| {
+            let channel = &mut bus.dma_channels[ch];
+            channel.hdma_line = channel.hdma_line.wrapping_sub(1);
+            bus.hdma_state[ch].do_transfer = channel.hdma_line & 0x80 != 0;
+            bus.load_hdma_entry(ch)
+        });
+        // The first round leaves the channels active, so both have the overhead
+        transfers + tables.saturating_sub(Self::HDMA_OVERHEAD)
+    }
+
+    const HDMA_OVERHEAD: u32 = 18;
+
+    /// Do something with each channel that is enabled and not at its end
+    fn hdma(&mut self, mut step: impl FnMut(&mut Self, usize) -> u32) -> u32 {
         // HDMA accesses are timed by the returned cycle count, not charged
         // to the next CPU instruction.
         let cpu_access_timing = self.save_access_timing();
-        let cycles = self.do_hdma_transfer();
+        let mut cycles = 0;
+        for ch in 0..8 {
+            if self.hdma_enable & 1 << ch != 0 && self.hdma_state[ch].active {
+                if cycles == 0 {
+                    cycles = Self::HDMA_OVERHEAD;
+                }
+                cycles += step(self, ch);
+            }
+        }
         self.restore_access_timing(cpu_access_timing);
         cycles
     }
 
-    fn do_hdma_transfer(&mut self) -> u32 {
-        let mut cycles = 0u32;
+    fn read_hdma_table(&mut self, ch: usize) -> u8 {
+        let channel = &mut self.dma_channels[ch];
+        let addr = channel.a_addr & 0xFF_0000 | u32::from(channel.hdma_table);
+        channel.hdma_table = channel.hdma_table.wrapping_add(1);
+        self.read(addr)
+    }
 
-        for ch in 0..8 {
-            if !self.hdma_state[ch].active {
-                continue;
+    /// Go to the next entry in the table when the lines of the last one are done.
+    /// An entry of 0 ends the table.
+    fn load_hdma_entry(&mut self, ch: usize) -> u32 {
+        let mut cycles = 8;
+        if self.dma_channels[ch].hdma_line & 0x7F == 0 {
+            let line = self.read_hdma_table(ch);
+            self.dma_channels[ch].hdma_line = line;
+            self.hdma_state[ch] = HdmaState {
+                active: line != 0,
+                do_transfer: line != 0,
+            };
+            if self.dma_channels[ch].control & 0x40 != 0 {
+                let address = [self.read_hdma_table(ch), self.read_hdma_table(ch)];
+                self.dma_channels[ch].size = u16::from_le_bytes(address);
+                cycles += 16;
             }
-
-            let dma = self.dma_channels[ch];
-
-            // Step 1: Check if we need to fetch a new line count (line_counter == 0)
-            if self.hdma_state[ch].line_counter == 0 {
-                // Read line count byte from table
-                let line_byte = self.read(self.hdma_state[ch].table_addr);
-                // HDMA table address wraps within bank (only low 16 bits change)
-                let bank = self.hdma_state[ch].table_addr & 0xFF0000;
-                self.hdma_state[ch].table_addr =
-                    bank | ((self.hdma_state[ch].table_addr + 1) & 0xFFFF);
-
-                // Check for termination (line count = 0)
-                if line_byte == 0 {
-                    self.hdma_state[ch].active = false;
-                    log(LogCategory::Bus, LogLevel::Debug, || {
-                        format!("HDMA Channel {} terminated", ch)
-                    });
-                    continue;
-                }
-
-                // Extract repeat flag and line count
-                self.hdma_state[ch].repeat = (line_byte & 0x80) != 0;
-                self.hdma_state[ch].line_counter = line_byte & 0x7F;
-
-                // For indirect mode, read the indirect address
-                let indirect = (dma.control & 0x40) != 0;
-                if indirect {
-                    // Read 2-byte indirect address
-                    let addr_low = self.read(self.hdma_state[ch].table_addr) as u32;
-                    let addr_high =
-                        self.read(bank | ((self.hdma_state[ch].table_addr + 1) & 0xFFFF)) as u32;
-                    self.hdma_state[ch].table_addr =
-                        bank | ((self.hdma_state[ch].table_addr + 2) & 0xFFFF);
-
-                    // Store indirect address for data fetch
-                    self.dma_channels[ch].a_addr =
-                        addr_low | (addr_high << 8) | ((dma.hdma_bank as u32) << 16);
-                }
-
-                // New entry always triggers a transfer
-                self.hdma_state[ch].do_transfer = true;
-            }
-
-            // Step 2: Only transfer if do_transfer is set
-            if self.hdma_state[ch].do_transfer {
-                let transfer_mode = dma.control & 0x07;
-                let bytes_to_transfer: u32 = match transfer_mode {
-                    0 => 1,     // Mode 0: 1 byte
-                    1 | 5 => 2, // Mode 1/5: 2 bytes
-                    2 | 6 => 2, // Mode 2/6: 2 bytes
-                    3 | 7 => 4, // Mode 3/7: 4 bytes
-                    4 => 4,     // Mode 4: 4 bytes
-                    _ => 1,
-                };
-
-                let indirect = (dma.control & 0x40) != 0;
-                let source_addr = if indirect {
-                    dma.a_addr
-                } else {
-                    self.hdma_state[ch].table_addr
-                };
-
-                // Transfer the bytes (source address wraps within bank)
-                let source_bank = source_addr & 0xFF0000;
-                for i in 0..bytes_to_transfer {
-                    // B-bus address wraps within 8-bit range ($2100-$21FF)
-                    let b_reg = match transfer_mode {
-                        0 => 0x2100 | (dma.b_addr as u16),
-                        1 | 5 => 0x2100 | ((dma.b_addr as u16 + (i as u16 & 1)) & 0xFF),
-                        2 | 6 => 0x2100 | (dma.b_addr as u16),
-                        3 | 7 => 0x2100 | ((dma.b_addr as u16 + ((i as u16 >> 1) & 1)) & 0xFF),
-                        4 => 0x2100 | ((dma.b_addr as u16 + (i as u16 & 3)) & 0xFF),
-                        _ => 0x2100 | (dma.b_addr as u16),
-                    };
-
-                    let effective_addr = source_bank | ((source_addr + i) & 0xFFFF);
-                    let val = self.read(effective_addr);
-                    self.write(b_reg as u32, val);
-                    cycles += 8; // 8 cycles per byte
-                }
-
-                // Advance source address after transfer (wraps within bank)
-                if indirect {
-                    let a_bank = self.dma_channels[ch].a_addr & 0xFF0000;
-                    self.dma_channels[ch].a_addr =
-                        a_bank | ((self.dma_channels[ch].a_addr + bytes_to_transfer) & 0xFFFF);
-                } else {
-                    // In direct mode: ALWAYS advance table_addr past the data bytes.
-                    let t_bank = self.hdma_state[ch].table_addr & 0xFF0000;
-                    self.hdma_state[ch].table_addr =
-                        t_bank | ((self.hdma_state[ch].table_addr + bytes_to_transfer) & 0xFFFF);
-                }
-            }
-
-            // Step 3: Decrement line counter
-            self.hdma_state[ch].line_counter -= 1;
-
-            // Step 4: Set do_transfer to the repeat flag value
-            // In non-repeat mode (repeat=false), subsequent scanlines won't transfer
-            // In repeat mode (repeat=true), every scanline transfers
-            self.hdma_state[ch].do_transfer = self.hdma_state[ch].repeat;
         }
-
         cycles
+    }
+
+    fn transfer_hdma(&mut self, ch: usize) -> u32 {
+        if !self.hdma_state[ch].do_transfer {
+            return 0;
+        }
+        let control = self.dma_channels[ch].control;
+        // The B-bus address of each byte, from $43x1
+        let registers: &[u8] = match control & 0x07 {
+            0 => &[0],
+            1 => &[0, 1],
+            2 | 6 => &[0, 0],
+            3 | 7 => &[0, 0, 1, 1],
+            4 => &[0, 1, 2, 3],
+            _ => &[0, 1, 0, 1],
+        };
+        for register in registers {
+            let channel = &mut self.dma_channels[ch];
+            // Addresses wrap within their bank
+            let source = if control & 0x40 != 0 {
+                let addr = u32::from(channel.hdma_bank) << 16 | u32::from(channel.size);
+                channel.size = channel.size.wrapping_add(1);
+                addr
+            } else {
+                let addr = channel.a_addr & 0xFF_0000 | u32::from(channel.hdma_table);
+                channel.hdma_table = channel.hdma_table.wrapping_add(1);
+                addr
+            };
+            let target = 0x2100 | u32::from(channel.b_addr.wrapping_add(*register));
+            if control & 0x80 != 0 {
+                let value = self.read(target);
+                self.write(source, value);
+            } else {
+                let value = self.read(source);
+                self.write(target, value);
+            }
+        }
+        registers.len() as u32 * 8
     }
 }
 
@@ -2318,7 +2245,8 @@ mod tests {
 
         // Verify state was initialized
         assert!(bus.hdma_state[0].active);
-        assert_eq!(bus.hdma_state[0].table_addr, 0x7E1000);
+        assert_eq!(bus.read(0x430A), 0x01); // Lines
+        assert_eq!(bus.read(0x4308), 0x01); // The byte after them
     }
 
     #[test]
@@ -2341,23 +2269,13 @@ mod tests {
         bus.write(0x420C, 0x01);
         bus.init_hdma();
 
-        // Execute HDMA for first scanline
-        let _cycles = bus.do_hdma();
-
-        // Verify the HDMA executed (line counter should be decremented)
-        assert_eq!(bus.hdma_state[0].line_counter, 1);
-
-        // Execute HDMA for second scanline
-        let _cycles = bus.do_hdma();
-
-        // Line counter should be 0, ready to fetch next entry
-        assert_eq!(bus.hdma_state[0].line_counter, 0);
-
-        // Execute HDMA again - should terminate
-        let _cycles = bus.do_hdma();
-
-        // Channel should be inactive now
+        // A value for two lines, and then the end of the table
+        bus.do_hdma();
+        assert_eq!(bus.read(0x430A), 1);
+        assert!(bus.hdma_state[0].active);
+        bus.do_hdma();
         assert!(!bus.hdma_state[0].active);
+        assert_eq!(bus.do_hdma(), 0);
     }
 
     #[test]
@@ -2371,22 +2289,70 @@ mod tests {
         bus.write(0x4303, 0x30); // Table address high
         bus.write(0x4304, 0x7E); // Table bank
 
-        // HDMA table with repeat flag set (0x80 | line_count)
-        bus.wram[0x3000] = 0x83; // Repeat for 3 scanlines
-        bus.wram[0x3001] = 0x07; // Value
-        bus.wram[0x3002] = 0x00; // Terminate
-
+        // With bit 7 there is a value for each line
+        bus.wram[0x3000..0x3005].copy_from_slice(&[0x83, 0x01, 0x02, 0x03, 0x00]);
+        bus.write(0x4301, 0x80); // $2180, the port to the work RAM
         bus.write(0x420C, 0x01);
         bus.init_hdma();
-
-        // Execute HDMA 3 times
-        for _ in 0..3 {
-            let _cycles = bus.do_hdma();
+        for _ in 0..4 {
+            bus.do_hdma();
         }
+        assert_eq!(bus.wram[..4], [1, 2, 3, 0]);
+    }
 
-        // Should still be at same table position (repeat mode)
-        // and line counter should be 0
-        assert_eq!(bus.hdma_state[0].line_counter, 0);
+    #[test]
+    fn test_hdma_indirect() {
+        let mut bus = SnesBus::new();
+        // Mode 0 with a table of addresses, to the port of the work RAM
+        for (register, value) in [
+            (0x4300, 0x40),
+            (0x4301, 0x80),
+            (0x4302, 0x00),
+            (0x4303, 0x30),
+            (0x4304, 0x7E),
+            (0x4307, 0x7F),
+        ] {
+            bus.write(register, value);
+        }
+        // Two lines from $7F:1000, and one value for two lines from $7F:2000
+        let table = [0x82, 0x00, 0x10, 0x02, 0x00, 0x20, 0x00];
+        bus.wram[0x3000..0x3007].copy_from_slice(&table);
+        bus.wram[0x1_1000..0x1_1002].copy_from_slice(&[1, 2]);
+        bus.wram[0x1_2000] = 3;
+        bus.write(0x420C, 0x01);
+        // The table starts from the top in each frame
+        for _ in 0..2 {
+            assert_eq!(bus.init_hdma(), 18 + 8 + 16);
+            for _ in 0..6 {
+                bus.do_hdma();
+            }
+        }
+        assert_eq!(bus.wram[..7], [1, 2, 3, 1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn test_hdma_stops_when_disabled() {
+        let mut bus = SnesBus::new();
+        for (register, value) in [
+            (0x4300, 0x00),
+            (0x4301, 0x80),
+            (0x4303, 0x30),
+            (0x4304, 0x7E),
+        ] {
+            bus.write(register, value);
+        }
+        bus.write(0x4302, 0x00);
+        // 128 lines with one value
+        bus.wram[0x3000..0x3003].copy_from_slice(&[0x80, 0x01, 0x00]);
+        bus.write(0x420C, 0x01);
+        bus.init_hdma();
+        bus.do_hdma();
+        bus.do_hdma();
+        assert_eq!(bus.wram[..2], [1, 0]);
+        assert_eq!(bus.read(0x430A), 0x7E);
+        bus.write(0x420C, 0x00);
+        assert_eq!(bus.do_hdma(), 0);
+        assert_eq!(bus.read(0x430A), 0x7E);
     }
 
     #[test]
@@ -2517,8 +2483,8 @@ mod tests {
         // Execute HDMA
         let cycles = bus.do_hdma();
 
-        // Verify timing: 2 bytes * 8 cycles = 16 cycles
-        assert_eq!(cycles, 16, "Mode 2 HDMA should transfer 2 bytes");
+        // Overhead, the channel and 2 bytes
+        assert_eq!(cycles, 18 + 8 + 16, "Mode 2 HDMA should transfer 2 bytes");
     }
 
     #[test]
@@ -2546,9 +2512,10 @@ mod tests {
         // Execute HDMA
         let cycles = bus.do_hdma();
 
-        // Verify timing: 4 bytes * 8 cycles = 32 cycles
+        // Overhead, the channel and 4 bytes
         assert_eq!(
-            cycles, 32,
+            cycles,
+            18 + 8 + 32,
             "Mode 4 HDMA should transfer 4 bytes to 4 registers"
         );
     }

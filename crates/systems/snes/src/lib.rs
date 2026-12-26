@@ -332,14 +332,16 @@ impl SnesSystem {
         });
 
         // Initialize HDMA at start of frame
-        self.cpu.bus_mut().init_hdma();
+        self.current_cycles = 0;
+        let hdma_cycles = self.cpu.bus_mut().init_hdma();
+        self.elapse(hdma_cycles);
 
         FrameProgress {
             scanline: 0,
             scanlines: self.cpu.bus().lines_per_frame(),
             in_hblank: false,
             in_vblank: false,
-            cycles: 0,
+            cycles: self.current_cycles,
         }
     }
 
@@ -499,10 +501,9 @@ impl System for SnesSystem {
                 },
                 Interpreter,
             )),
-            Some("SA-1") => components.push(
-                C::stub("Coprocessor", "SA-1 (65C816)")
-                    .with_note("registers and arithmetic unit only, the SA-1 CPU does not run"),
-            ),
+            Some("SA-1") => {
+                components.push(C::processor("Coprocessor", "SA-1 (65C816)", Interpreter))
+            }
             _ => {}
         }
         EmulationInfo::new(components)
@@ -748,7 +749,7 @@ mod tests {
             emu_core::state_check::check_save_file(new, write)
                 .unwrap_or_else(|e| panic!("{rom_type:02X}: {e}"));
         }
-        // The SA-1 has more RAM than the header says is on the cartridge.
+        // The RAM of an SA-1 board, with the size in the header
         let mut sa1 = machine(0x35, 0x23);
         sa1.mount(SAVE_RAM, &[7; 0x2000]).unwrap();
         let cartridge = sa1.cpu.bus().cartridge().unwrap();
