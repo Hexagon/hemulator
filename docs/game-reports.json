@@ -55,6 +55,15 @@
   },
   {
     "system": "NES",
+    "title": "James Bond Jr.",
+    "speed": "Full speed",
+    "version": "0.0.44",
+    "reports": [
+      1110
+    ]
+  },
+  {
+    "system": "NES",
     "title": "Micro Machines",
     "speed": "Full speed",
     "version": "0.0.43",
@@ -198,6 +207,15 @@
     ]
   },
   {
+    "system": "SNES",
+    "title": "Super Mario World",
+    "speed": "Full speed",
+    "version": "0.0.44",
+    "reports": [
+      1114
+    ]
+  },
+  {
     "system": "Nintendo 64",
     "title": "DamN64",
     "speed": "Full speed",
@@ -235,6 +253,15 @@
   },
   {
     "system": "Nintendo 64",
+    "title": "GoldenEye 007",
+    "speed": "Full speed",
+    "version": "0.0.44",
+    "reports": [
+      1117
+    ]
+  },
+  {
+    "system": "Nintendo 64",
     "title": "Kumi-Daiko Beatoff 64",
     "speed": "Small slowdowns",
     "version": "0.0.43",
@@ -267,6 +294,15 @@
     "version": "0.0.43",
     "reports": [
       1021
+    ]
+  },
+  {
+    "system": "Nintendo 64",
+    "title": "Super Mario 64",
+    "speed": "Full speed",
+    "version": "0.0.44",
+    "reports": [
+      1116
     ]
   },
   {
@@ -525,9 +561,10 @@
     "system": "Game Boy Color",
     "title": "Tomb Raider",
     "speed": "Full speed",
-    "version": "0.0.43",
+    "version": "0.0.44",
     "reports": [
-      1005
+      1005,
+      1115
     ]
   },
   {
@@ -1990,6 +2027,15 @@
   },
   {
     "system": "PlayStation",
+    "title": "Gran Turismo",
+    "speed": "Full speed",
+    "version": "0.0.44",
+    "reports": [
+      1118
+    ]
+  },
+  {
+    "system": "PlayStation",
     "title": "MyFate",
     "speed": "Full speed",
     "version": "0.0.43",
@@ -2094,6 +2140,15 @@
     "version": "0.0.43",
     "reports": [
       1016
+    ]
+  },
+  {
+    "system": "MSX / MSX2",
+    "title": "American Truck",
+    "speed": "Full speed",
+    "version": "0.0.44",
+    "reports": [
+      1108
     ]
   },
   {
