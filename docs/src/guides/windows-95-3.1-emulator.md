@@ -13,7 +13,7 @@ Hemulator has a PC emulator with its own BIOS and VGA BIOS built in. There are n
 
 ![The Windows 95 desktop running in Hemulator](/img/windows-95-desktop.png)
 
-*Microsoft Windows 95 screenshot used with permission from Microsoft.*
+*Microsoft Windows 95 screenshot [used with permission from Microsoft](https://www.microsoft.com/en-us/legal/intellectualproperty/copyright/permissions).*
 
 ## What to Expect
 
@@ -98,7 +98,7 @@ Direct3D and Glide programs then use the card in full screen.
 
 ![Windows 3.1 in 386 enhanced mode in Hemulator](/img/windows-31-enhanced-mode.png)
 
-*Microsoft Windows 3.1 screenshot used with permission from Microsoft.*
+*Microsoft Windows 3.1 screenshot [used with permission from Microsoft](https://www.microsoft.com/en-us/legal/intellectualproperty/copyright/permissions).*
 
 ## Tips
 
