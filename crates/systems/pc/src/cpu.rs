@@ -2059,7 +2059,8 @@ impl PcCpu {
         // Equipment list word format:
         // Bit 0: Floppy drive(s) installed
         // Bit 1: Math coprocessor installed
-        // Bits 2-3: System RAM (00=16K, 01=32K, 10=48K, 11=64K+) - obsolete
+        // Bits 2-3: PC/XT: RAM on the system board (00=16K, 01=32K, 10=48K, 11=64K+)
+        //           AT and later: bit 2 = PS/2 mouse installed, bit 3 unused
         // Bits 4-5: Initial video mode (00=EGA/VGA, 01=CGA 40x25, 10=CGA 80x25, 11=MDA 80x25)
         // Bits 6-7: Number of floppy drives (00=1, 01=2, etc.) if bit 0 set
         // Bit 8: DMA installed (0=yes on PC/XT)
@@ -2085,8 +2086,15 @@ impl PcCpu {
             equipment_flags |= 0b0000_0000_0000_0010;
         }
 
-        // Bits 2-3: System RAM (always 11 for 64K+)
-        equipment_flags |= 0b0000_0000_0000_1100;
+        // Bits 2-3: 64K+ on a PC/XT. From the AT on, bit 2 stays clear: the
+        // mouse is on COM1, and the mouse driver of Windows 95 Setup looks no
+        // further once this bit promises a PS/2 mouse.
+        if matches!(
+            self.cpu.model(),
+            CpuModel::Intel8086 | CpuModel::Intel8088 | CpuModel::Intel80186 | CpuModel::Intel80188
+        ) {
+            equipment_flags |= 0b0000_0000_0000_1100;
+        }
 
         // Bits 4-5: Initial video mode
         let video_mode_bits = match video_type {
@@ -6013,6 +6021,25 @@ mod tests {
         // Equipment flags should reflect VGA (bits 4-5 = 00)
         let equipment = cpu.cpu.ax;
         assert_eq!((equipment >> 4) & 0x03, 0b00); // VGA
+    }
+
+    /// Bits 2-3 are the memory on the system board of a PC/XT. On an AT,
+    /// bit 2 says that there is a PS/2 mouse.
+    #[test]
+    fn int11h_reports_no_ps2_mouse_on_an_at() {
+        for (model, bits) in [
+            (CpuModel::Intel8088, 0b11),
+            (CpuModel::Intel80286, 0b00),
+            (CpuModel::Intel80486DX2, 0b00),
+        ] {
+            let mut cpu = PcCpu::with_model(PcBus::new(), model);
+            cpu.cpu.cs = 0x0000;
+            cpu.cpu.ip = 0x1000;
+            cpu.cpu.memory.write(0x1000, 0xCD); // INT 11h
+            cpu.cpu.memory.write(0x1001, 0x11);
+            cpu.step();
+            assert_eq!((cpu.cpu.ax >> 2) & 0b11, bits, "{model:?}");
+        }
     }
 
     #[test]
