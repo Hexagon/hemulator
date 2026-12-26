@@ -102,6 +102,17 @@ class Reports(unittest.TestCase):
             g.add(entries, 9, g.read_report(issue()))
         self.assertIn("| Example Quest | Full speed | 0.0.41 | [#5]", g.system_page("NES", 1, entries))
 
+    def test_release_goes_before_commit(self):
+        entries = []
+        g.add(entries, 5, g.read_report(issue(version="1e4dcf4", speed="Small slowdowns")))
+        g.add(entries, 7, g.read_report(issue(version="a587ac4")))
+        self.assertEqual(entries[0]["version"], "a587ac4")
+        g.add(entries, 9, g.read_report(issue(version="0.0.45", speed="Small slowdowns")))
+        g.add(entries, 11, g.read_report(issue(version="39208b4")))
+        self.assertEqual(entries, [{"system": "NES", "title": "Example Quest",
+                                    "speed": "Small slowdowns", "version": "0.0.45",
+                                    "reports": [5, 7, 9, 11]}])
+
     def test_overview(self):
         entries = []
         g.add(entries, 5, g.read_report(issue(system="Game Boy Color")))
