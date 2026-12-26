@@ -500,6 +500,12 @@ impl Pokey {
         }
     }
 
+    /// The last cycle was longer than the others by `cycles`: in the Atari 7800
+    /// the chip gets the CPU's clock, which some devices slow down.
+    pub fn stretch(&mut self, cycles: f64) {
+        self.sample_phase += self.sample_step * cycles;
+    }
+
     #[inline]
     fn count_down(counter: &mut u8, period: u8) -> bool {
         *counter -= 1;

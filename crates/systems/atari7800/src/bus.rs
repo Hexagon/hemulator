@@ -117,6 +117,9 @@ pub struct Hardware {
     /// Position in the TIA's line, which is one color clock longer than
     /// MARIA's
     tia_clock: u8,
+    /// The last CPU cycle was a slow one
+    #[serde(default)]
+    slow_cycle: bool,
     /// Half of a cycle of the 1.79 MHz clock has passed
     half_cycle: bool,
     /// Time since power on in cycles of 1.79 MHz
@@ -175,6 +178,7 @@ impl Hardware {
             controllers,
             switches,
             tia_clock: 0,
+            slow_cycle: false,
             half_cycle: false,
             cycles: 0,
             data_bus: 0,
@@ -257,8 +261,16 @@ impl Hardware {
     pub fn peek(&self, addr: u16) -> u8 {
         let device = decode(addr);
         match device {
-            Device::Tia => self.read_tia(addr),
-            Device::Maria => self.maria.read(addr as u8),
+            // The TIA drives two data lines, or one for the inputs, and MARIA
+            // one. The others keep the last value on the bus.
+            Device::Tia => {
+                let open = if addr & 0x08 != 0 { 0x7F } else { 0x3F };
+                self.read_tia(addr) | self.data_bus & open
+            }
+            Device::Maria => match self.maria.read(addr as u8) {
+                Some(status) => status | self.data_bus & 0x7F,
+                None => self.data_bus,
+            },
             Device::RiotRegisters => self.riot.peek(addr as u8 & 0x1F),
             Device::RiotRam => self.riot.read_ram(addr as u8 & 0x7F),
             Device::Ram(_) | Device::Cartridge => {
@@ -300,8 +312,18 @@ impl Hardware {
         }
     }
 
-    /// Let some of MARIA's clocks pass.
-    fn run(&mut self, clocks: u32) {
+    /// Let a CPU cycle pass. The RIOT and the cartridge get the CPU's clock,
+    /// and so count a slow cycle as one. It keeps running while the CPU is
+    /// stopped.
+    fn run(&mut self, slow: bool) {
+        self.riot.tick();
+        if let Some(pokey) = &mut self.pokey {
+            pokey.tick();
+            if slow {
+                pokey.stretch((SLOW_CYCLE - FAST_CYCLE) as f64 / FAST_CYCLE as f64);
+            }
+        }
+        let clocks = if slow { SLOW_CYCLE } else { FAST_CYCLE };
         for _ in 0..clocks / 2 {
             self.maria.step();
             // The TIA runs at half the speed, on its own line counter
@@ -313,10 +335,6 @@ impl Hardware {
             self.half_cycle = !self.half_cycle;
             if !self.half_cycle {
                 self.audio.advance(2);
-                self.riot.tick();
-                if let Some(pokey) = &mut self.pokey {
-                    pokey.tick();
-                }
                 self.cycles += 1;
             }
         }
@@ -325,26 +343,29 @@ impl Hardware {
 
     /// One CPU cycle, after the time that others need the bus.
     fn cpu_cycle(&mut self, addr: u16, write: Option<u8>) -> u8 {
-        loop {
-            if self.maria.dma_due() {
-                let (memory, bus) = (&self.memory, self.data_bus);
-                self.maria
-                    .run_dma(|addr| memory.read(decode(addr), addr).unwrap_or(bus));
-            }
-            if !self.maria.stops_cpu(write.is_some()) {
-                break;
-            }
-            self.run(FAST_CYCLE);
-            // A stopped CPU keeps sampling the interrupt line
-            self.nmi_history |= self.nmi_pending as u8;
-        }
-
         let device = decode(addr);
         let slow = matches!(
             device,
             Device::Tia | Device::RiotRegisters | Device::RiotRam
         );
-        self.run(if slow { SLOW_CYCLE } else { FAST_CYCLE });
+        loop {
+            if self.maria.dma_due(self.slow_cycle) {
+                let (memory, bus) = (&self.memory, self.data_bus);
+                self.maria.run_dma(self.slow_cycle, slow, |addr| {
+                    memory.read(decode(addr), addr).unwrap_or(bus)
+                });
+            }
+            if !self.maria.stops_cpu(write.is_some()) {
+                break;
+            }
+            self.run(false);
+            self.slow_cycle = false;
+            // A stopped CPU keeps sampling the interrupt line
+            self.nmi_history |= self.nmi_pending as u8;
+        }
+
+        self.run(slow);
+        self.slow_cycle = slow;
         match write {
             Some(val) => {
                 self.data_bus = val;
@@ -492,6 +513,36 @@ mod tests {
             b.read(addr);
             assert_eq!(b.hardware().maria.clock(), clocks, "{addr:04X}");
         }
+    }
+
+    /// The RIOT has the CPU's clock, also while the CPU is stopped.
+    #[test]
+    fn the_timer_counts_cpu_cycles() {
+        for (addr, clocks) in [(0x1800, 100 * 4), (0x0480, 100 * 6)] {
+            let mut b = Atari7800Bus::new();
+            b.write(0x0294, 200);
+            let start = b.hardware().maria.clock() + 454 * b.hardware().maria.line();
+            (0..100).for_each(|_| _ = b.read(addr));
+            let end = b.hardware().maria.clock() + 454 * b.hardware().maria.line();
+            assert_eq!((end - start, b.peek(0x0284)), (clocks, 100), "{addr:04X}");
+        }
+        let mut b = Atari7800Bus::new();
+        b.read(0x1800);
+        b.write(0x24, 0);
+        b.write(0x0294, 200);
+        b.read(0x1800);
+        let clocks = 454 * b.hardware().maria.line() + b.hardware().maria.clock() - 14;
+        assert_eq!(200 - b.peek(0x0284) as u16, clocks / 4);
+    }
+
+    #[test]
+    fn open_data_lines_keep_the_last_value() {
+        let mut b = Atari7800Bus::new();
+        b.write(0x1800, 0x55);
+        b.read(0x1800);
+        assert_eq!(b.read(0x24), 0x55);
+        assert_eq!(b.read(0x28) & 0x7F, 0x55);
+        assert_eq!(b.read(0x08) & 0x7F, 0x55);
     }
 
     #[test]
