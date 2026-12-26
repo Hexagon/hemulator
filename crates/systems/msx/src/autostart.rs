@@ -3,6 +3,7 @@
 use crate::bus::{Bus, Device};
 use emu_core::cassette::cas::FileType;
 use emu_core::cpu_z80::MemoryZ80;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 /// Hook that the BIOS calls when a program waits for a key
@@ -19,9 +20,9 @@ const KEYBUF: u16 = 0xFBF0;
 const KEYBUF_SIZE: usize = 40;
 
 /// Commands to type, one each time that BASIC waits for a line
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Autostart {
-    commands: VecDeque<&'static [u8]>,
+    commands: VecDeque<Vec<u8>>,
     /// Calls of CHSNS since the last command
     calls: u32,
 }
@@ -34,7 +35,7 @@ impl Autostart {
             FileType::Basic => &[b"CLOAD\r", b"RUN\r"],
         };
         Self {
-            commands: commands.iter().copied().collect(),
+            commands: commands.iter().map(|c| c.to_vec()).collect(),
             calls: 0,
         }
     }
@@ -64,7 +65,7 @@ impl Autostart {
             return;
         };
         debug_assert!(command.len() < KEYBUF_SIZE);
-        for (address, &key) in (KEYBUF..).zip(command) {
+        for (address, &key) in (KEYBUF..).zip(&command) {
             bus.write(address, key);
         }
         let end = KEYBUF + command.len() as u16;

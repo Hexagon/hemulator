@@ -17,6 +17,7 @@ use emu_core::rtc_mc146818::RtcDateTime;
 use emu_core::types::Frame;
 use emu_core::{MountPointInfo, System};
 use serde::de::Error as _;
+use serde::Deserialize;
 use serde_json::Value;
 use std::borrow::Cow;
 use thiserror::Error;
@@ -769,6 +770,7 @@ impl System for MsxSystem {
             "drives": self.active_drives().value(),
             "cpu": self.cpu.save_state(),
             "bus": self.cpu.memory.state(),
+            "autostart": self.autostart,
         })
     }
 
@@ -778,6 +780,8 @@ impl System for MsxSystem {
                 "the state is from another system",
             ));
         }
+        // Not in states of version 0.0.44 and older
+        let autostart = Option::<Autostart>::deserialize(&state["autostart"])?;
         let region = state["region"].as_str().and_then(Region::from_value);
         let region = region.unwrap_or(self.region);
         let built_in = state["bios"].as_str().and_then(BuiltIn::from_value);
@@ -806,7 +810,7 @@ impl System for MsxSystem {
             self.cpu.memory.set_state(&state["bus"])?;
         }
         self.cpu.load_state(&state["cpu"]);
-        self.autostart = Autostart::default();
+        self.autostart = autostart.unwrap_or_default();
         Ok(())
     }
 
@@ -999,6 +1003,34 @@ mod tests {
             let text = screen(&other);
             assert!(text.contains("123456789"), "{text}");
         }
+    }
+
+    /// Save a state while a tape is loading, and go on in another machine.
+    #[test]
+    fn save_state_keeps_the_automatic_start() {
+        let program = b"\x09\x80\x0A\0\x91 \"OK 123456789\"\0\0\0";
+        let mut tape = emu_core::cassette::cas::SIGNATURE.to_vec();
+        tape.extend([0xD3; 10]);
+        tape.extend(b"TEST  ");
+        tape.extend(emu_core::cassette::cas::SIGNATURE);
+        tape.extend(program);
+        tape.extend([0; 7]);
+        let new = || {
+            let mut msx = system(Model::Msx);
+            msx.mount("Tape", &tape).unwrap();
+            msx
+        };
+        let mut msx = new();
+        while !screen(&msx).contains("CLOAD") {
+            run(&mut msx, 1);
+        }
+        run(&mut msx, 100);
+        assert!(!screen(&msx).contains("RUN"));
+
+        let mut other = new();
+        check_save_state(&mut msx, &mut other, 1500, |_, _| ()).unwrap();
+        let text = screen(&other);
+        assert!(text.contains("RUN"), "{text}");
     }
 
     /// Save a program on a new disk with Disk BASIC, and load it in another machine
