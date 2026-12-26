@@ -486,6 +486,11 @@ impl Vdc {
     }
 
     fn start_sprite_copy(&mut self) {
+        if self.sprite_copy_left > 0 {
+            // With very short fields it is still running. Starting over each time would
+            // keep the memory from the CPU for ever.
+            return;
+        }
         if self.sprite_copy_asked || self.regs[reg::DCR] & dcr::SPRITES_REPEAT != 0 {
             self.sprite_copy_asked = false;
             self.sprite_copy_left = self.sprite_table.len() as u16;
@@ -763,6 +768,7 @@ impl Vdc {
         if self.regs[reg::CR] & cr::SPRITES == 0 {
             return;
         }
+        self.part_dots = self.dots_for_sprite();
         let line = self.line + 64;
         for n in 0..SPRITES {
             let [y, x, code, attributes]: [u16; 4] =
@@ -804,7 +810,6 @@ impl Vdc {
                 });
             }
         }
-        self.part_dots = self.dots_for_sprite();
     }
 
     fn dots_for_sprite(&self) -> u16 {
@@ -1141,6 +1146,37 @@ mod tests {
         assert_eq!(when(&mut vdc, status::VRAM_COPIED), Some((0, 12)));
         assert_eq!(vdc.vram[0x600..0x603], [0x12, 0x11, 0x10]);
         assert_eq!(vdc.read(0), 0);
+    }
+
+    #[test]
+    fn a_running_copy_of_the_sprites_does_not_start_over() {
+        let mut vdc = chip(0);
+        set(&mut vdc, reg::DCR, dcr::SPRITES_REPEAT);
+        vdc.start_sprite_copy();
+        for _ in 0..256 {
+            // A new field after every word
+            assert!(vdc.sprite_copy_left > 0);
+            (0..SPRITE_COPY_DOTS).for_each(|_| vdc.copy_sprites());
+            if vdc.sprite_copy_left > 0 {
+                vdc.start_sprite_copy();
+            }
+        }
+        assert_eq!(vdc.sprite_copy_left, 0);
+    }
+
+    #[test]
+    fn reading_sprites_takes_as_long_with_too_many_on_the_line() {
+        for count in [16, 17] {
+            let mut vdc = chip(cr::SPRITES);
+            // The slowest memory: 16 dots for each part
+            set(&mut vdc, reg::MWR, 3 << 2);
+            for n in 0..count {
+                vdc.sprite_table[n * 4] = vdc.line + 64;
+            }
+            vdc.part_dots = 1; // Left from the line before
+            vdc.find_sprites();
+            assert_eq!((vdc.parts.len(), vdc.part_dots), (16, 16), "{count}");
+        }
     }
 
     #[test]
