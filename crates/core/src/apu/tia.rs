@@ -188,9 +188,16 @@ impl Audio {
         self.samples.push_back(sample);
     }
 
+    /// Number of samples waiting to be taken
+    pub fn buffered(&self) -> usize {
+        self.samples.len()
+    }
+
     /// Take `count` samples (44.1 kHz) of the audio produced so far. If fewer
-    /// are available the last one is held.
+    /// are available the last one is held. If there are many more, the caller
+    /// has skipped audio, and the oldest are dropped.
     pub fn take_samples(&mut self, count: usize) -> Vec<i16> {
+        super::sampler::drop_skipped(&mut self.samples, count);
         (0..count)
             .map(|_| {
                 if let Some(s) = self.samples.pop_front() {
@@ -314,5 +321,14 @@ mod tests {
             audio.advance(3);
         }
         assert_eq!(audio.samples.len(), MAX_SAMPLES);
+    }
+
+    #[test]
+    fn audio_that_was_skipped_is_dropped() {
+        let mut audio = Audio::new(SAMPLE_RATE);
+        audio.samples.extend(0..1000);
+        assert_eq!(audio.take_samples(80)[0], 910);
+        // A few extra stay for the next call
+        assert_eq!(audio.take_samples(10), (990..1000).collect::<Vec<_>>());
     }
 }

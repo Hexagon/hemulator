@@ -147,6 +147,14 @@ pub trait System {
         apu::TimingMode::Ntsc.frame_rate_hz()
     }
 
+    /// Emulated time in seconds that the last [`Self::step_frame`] took. It
+    /// differs from the frame rate on systems where the program decides how
+    /// long a frame is. The caller waits this long, and takes the samples of
+    /// this time.
+    fn last_frame_seconds(&self) -> f64 {
+        1.0 / self.frame_rate_hz()
+    }
+
     /// Width of a pixel of `frame` divided by its height, on the screen that
     /// the system was made for. See [`pixel_aspect`].
     fn pixel_aspect(&self, _frame: &types::Frame) -> f64 {
