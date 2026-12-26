@@ -23,5 +23,6 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 | AstroWing | Full speed | 0.0.43 | [#1014](https://github.com/Hexagon/hemulator/issues/1014) |
 | Gamma Force | Full speed | 0.0.43 | [#1014](https://github.com/Hexagon/hemulator/issues/1014) |
 | Man Yells at Cloud | Full speed | 0.0.43 | [#1014](https://github.com/Hexagon/hemulator/issues/1014) |
+| Ridge | Full speed | 39208b4 | [#1049](https://github.com/Hexagon/hemulator/issues/1049) |
 
 </div>

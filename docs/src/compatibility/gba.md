@@ -20,5 +20,8 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 | Game | Performance | Tested version | Reports |
 |------|-------------|----------------|---------|
 | Attack on Voxelburg | Full speed | 0.0.43 | [#1006](https://github.com/Hexagon/hemulator/issues/1006) |
+| Skyland | Full speed | 39208b4 | [#1045](https://github.com/Hexagon/hemulator/issues/1045) |
+| The Hat Chooses the Wizard | Full speed | 39208b4 | [#1045](https://github.com/Hexagon/hemulator/issues/1045) |
+| The Purple Night | Full speed | 39208b4 | [#1045](https://github.com/Hexagon/hemulator/issues/1045) |
 
 </div>

@@ -31,17 +31,17 @@ The performance is that of the player's computer. How well each system works in 
 | **[Nintendo 64](n64.md)** | 6 | [About the emulation](../user/systems/n64.md) |
 | **[Game Boy](game-boy.md)** | 22 | [About the emulation](../user/systems/game-boy.md) |
 | **[Game Boy Color](game-boy-color.md)** | 7 | [About the emulation](../user/systems/game-boy.md) |
-| **[Game Boy Advance](gba.md)** | 1 | [About the emulation](../user/systems/gba.md) |
-| Nintendo DS | No reports yet | [About the emulation](../user/systems/nintendo-ds.md) |
+| **[Game Boy Advance](gba.md)** | 4 | [About the emulation](../user/systems/gba.md) |
+| **[Nintendo DS](nintendo-ds.md)** | 3 | [About the emulation](../user/systems/nintendo-ds.md) |
 | **[Game & Watch](game-and-watch.md)** | 1 | [About the emulation](../user/systems/game-and-watch.md) |
-| **[Master System](sms.md)** | 22 | [About the emulation](../user/systems/sms.md) |
+| **[Master System](sms.md)** | 23 | [About the emulation](../user/systems/sms.md) |
 | **[Game Gear](game-gear.md)** | 5 | [About the emulation](../user/systems/sms.md) |
 | **[SG-1000 / SC-3000](sg-1000.md)** | 5 | [About the emulation](../user/systems/sg-1000.md) |
 | **[Mega Drive / Genesis](mega-drive.md)** | 2 | [About the emulation](../user/systems/mega-drive.md) |
 | **[Saturn](saturn.md)** | 2 | [About the emulation](../user/systems/saturn.md) |
 | **[Atari 2600](atari-2600.md)** | 36 | [About the emulation](../user/systems/atari-2600.md) |
 | **[Atari 5200](atari-5200.md)** | 67 | [About the emulation](../user/systems/atari-5200.md) |
-| **[Atari 7800](atari-7800.md)** | 4 | [About the emulation](../user/systems/atari-7800.md) |
+| **[Atari 7800](atari-7800.md)** | 5 | [About the emulation](../user/systems/atari-7800.md) |
 | **[Atari 400/800, XL and XE](atari-800.md)** | 5 | [About the emulation](../user/systems/atari-800.md) |
 | **[PlayStation](playstation.md)** | 6 | [About the emulation](../user/systems/playstation.md) |
 | **[ColecoVision](colecovision.md)** | 3 | [About the emulation](../user/systems/colecovision.md) |

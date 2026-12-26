@@ -30,6 +30,7 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 | Moggy Master | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
 | Ninja Gaiden | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
 | OutRun | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
+| Phantasy Star | Full speed | 39208b4 | [#1048](https://github.com/Hexagon/hemulator/issues/1048) |
 | Power Strike II | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
 | R-Type | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
 | Raposa do Sol | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
