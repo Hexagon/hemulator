@@ -63,7 +63,7 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 
 ## Hardware Settings
 
-**View → Machine** has the processor, memory, video adapter, sound card and boot order. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
+**View → Machine** has the processor, memory, video adapter, 3D card, sound card and boot order. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
 
 ### Processor
 
@@ -86,6 +86,15 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 
 The picture is made line by line, so colors, modes and scrolling can change in the middle of it.
 
+### 3D Card
+
+Choose a card under **3D card** in **View → Machine**. It is beside the video adapter and takes over the picture while a program uses it, so it only works in full screen. It needs a 486 or later, for the PCI bus.
+
+- **3dfx Voodoo**: 4 MB, up to 640x480 with a depth buffer
+- **3dfx Voodoo2**: 12 MB, up to 800x600 with a depth buffer, and two textures at a time
+
+Install 3dfx's driver for the card in Windows 95, and then the version of DirectX that the driver asks for. Direct3D and Glide programs work with both cards. Windows 98, 2000 and XP have not been tested; 3dfx's drivers for 2000 and XP have no Direct3D for these cards. DOS programs for Glide need `GLIDE2X.OVL` for the same card, which comes with the game or the driver. The [reference page](../../references/voodoo.md) lists what is implemented.
+
 ### Sound
 
 The PC speaker plays tones and digitized sound. Choose **Sound Blaster 16** under **View → Machine** for a sound card with OPL3 music (AdLib) and General MIDI. It is at port 220h with IRQ 5 and DMA channels 1 and 5, and has an MPU-401 at 330h. DOS programs find it with this line in `AUTOEXEC.BAT`:
@@ -98,7 +107,7 @@ Music often sounds best with **General MIDI**. Choose that in the setup program 
 
 ### PCI Bus
 
-The 486 and later models have a PCI bus with a host bridge, a PIIX3 and the SVGA adapter, and the PCI BIOS (INT 1Ah, AH=B1h).
+The 486 and later models have a PCI bus with a host bridge, a PIIX3, the SVGA adapter and the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
 
 ### Hard Disk and CD-ROM Drive
 
@@ -140,6 +149,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX` |
 | `memory_kb` | `640` | 256 to 262144 (256 MB) |
 | `video_mode` | `CGA` | `CGA`, `EGA`, `VGA`, `SVGA` |
+| `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
 | `sound_card` | `None` | `None`, `SoundBlaster16` |
 | `boot_priority` | `FloppyFirst` | `FloppyFirst`, `HardDriveFirst`, `FloppyOnly`, `HardDriveOnly` |
 
@@ -148,6 +158,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 ## Known Limitations
 
 - **Sound**: recording is silent. Music for the Roland MT-32 plays with the wrong instruments, and the Gravis Ultrasound is not emulated
+- **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs that calculate much with the x87 need a fast computer with the Pentium models
 - **Network**: no network adapter
 - **Disks**: the IDE controller has no DMA. Existing hard disk images work up to about 500 MB, and those made by Hemulator up to 2 GB
 - **Ports**: no parallel port, light pen or PS/2 mouse
