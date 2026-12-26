@@ -222,6 +222,9 @@ impl System for Atari7800System {
             self.step_cpu();
         }
         let hardware = self.cpu.memory.hardware();
+        if let Some(cartridge) = &hardware.memory.cartridge {
+            cartridge.check()?;
+        }
         let pixels = hardware.maria.frame().iter();
         Ok(Frame {
             pixels: pixels.map(|&c| self.palette[c as usize]).collect(),

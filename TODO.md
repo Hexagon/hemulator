@@ -141,7 +141,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ### Medium
 - [ ] **High Score Cart and SaveKey**: high scores are not kept. The cart has 2 KB of battery RAM at $1000 and a ROM at $3000; the SaveKey is an I2C EEPROM on port 2. — `crates/systems/atari7800/src/cartridge.rs`
 - [ ] **Controllers**: light gun, paddles, trackball, keypad, driving controller. The header (bytes 55 and 56) names them; the Atari 2600 crate has most of them. — `crates/systems/atari7800/src/controller.rs`
-- [ ] **Boards of recent homebrew**: Souper, Banksets and HALT-banked RAM are refused, and the YM2151 is silent. — `crates/systems/atari7800/src/cartridge.rs`
+- [ ] **Boards of recent homebrew**: Banksets and HALT-banked RAM are refused, the YM2151 is silent, and Souper only has its ROM banks and fixed RAM (no RAM banks, own banks for MARIA or sound). — `crates/systems/atari7800/src/cartridge.rs`
 
 ### Low
 - [ ] **Atari 2600 mode**: a real console also runs 2600 cartridges, when the BIOS finds no signature. — `crates/systems/atari7800/src/bus.rs`

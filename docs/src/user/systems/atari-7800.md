@@ -39,7 +39,7 @@ Not needed. An original BIOS (4 KB NTSC or 16 KB PAL) can be mounted or chosen w
 - Atari 2600 cartridges do not run in this system; open them as Atari 2600 games instead
 - The High Score Cart and SaveKey are not emulated, so high scores are not kept
 - Light gun, paddles, trackball, keypad and driving controller are not emulated
-- No YM2151 sound, and no Souper, Banksets or HALT-banked RAM cartridges (recent homebrew)
+- No YM2151 sound, and no Banksets or HALT-banked RAM cartridges (recent homebrew). Souper cartridges work if they only use its ROM banks and 16 KB of RAM
 
 ## Controls
 
