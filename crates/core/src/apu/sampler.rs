@@ -92,7 +92,7 @@ impl Sampler {
         self.level_sum = 0.0;
         self.level_cycles = 0;
         self.dc += (level - self.dc) * 0.002;
-        // Each channel swings over a quarter of the output range
+        // A level that swings by 2 fills the output range
         let sample = (level - self.dc) * 0.5 * 32767.0;
         if self.samples.len() >= MAX_BUFFERED {
             self.samples.pop_front();
