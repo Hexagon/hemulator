@@ -2995,7 +2995,7 @@ impl PcCpu {
         // BX = 0x55AA (signature)
         // DL = drive number
 
-        let bx = self.cpu.bx;
+        let bx = self.cpu.bx as u16;
         let _drive = (self.cpu.dx & 0xFF) as u8;
 
         if bx == 0x55AA {
@@ -3025,17 +3025,21 @@ impl PcCpu {
         51
     }
 
+    /// Address that DS:SI points at. The upper half of ESI is not part of it, and
+    /// 32-bit programs leave anything there.
+    fn ds_si(&self) -> u32 {
+        ((self.cpu.ds as u32) << 4) + (self.cpu.si & 0xFFFF)
+    }
+
     /// INT 13h, AH=42h: Extended Read (LBA)
     fn int13h_extended_read(&mut self) -> u32 {
         // DS:SI = pointer to Disk Address Packet (DAP)
         // DL = drive number
 
         let drive = (self.cpu.dx & 0xFF) as u8;
-        let ds = self.cpu.ds;
-        let si = self.cpu.si;
 
         // Read DAP structure from memory
-        let dap_addr = ((ds as u32) << 4) + si;
+        let dap_addr = self.ds_si();
 
         // DAP structure:
         // Offset 0: Size of DAP (10h or 18h)
@@ -3119,12 +3123,10 @@ impl PcCpu {
         // DL = drive number
 
         let drive = (self.cpu.dx & 0xFF) as u8;
-        let ds = self.cpu.ds;
-        let si = self.cpu.si;
         let _verify = (self.cpu.ax & 0x01) != 0;
 
         // Read DAP structure
-        let dap_addr = ((ds as u32) << 4) + si;
+        let dap_addr = self.ds_si();
 
         let dap_size = self.mem_read(dap_addr);
         if dap_size < 0x10 {
@@ -3182,10 +3184,7 @@ impl PcCpu {
         // DS:SI = pointer to Disk Address Packet
         // DL = drive number
 
-        let ds = self.cpu.ds;
-        let si = self.cpu.si;
-
-        let dap_addr = ((ds as u32) << 4) + si;
+        let dap_addr = self.ds_si();
 
         let dap_size = self.mem_read(dap_addr);
         if dap_size < 0x10 {
@@ -3215,14 +3214,12 @@ impl PcCpu {
         // DL = drive number
 
         let drive = (self.cpu.dx & 0xFF) as u8;
-        let ds = self.cpu.ds;
-        let si = self.cpu.si;
 
         // Get drive parameters
         if let Some((cylinders, sectors_per_track, heads)) =
             DiskController::get_drive_params(drive, self.cpu.memory.disk_image(drive))
         {
-            let buffer_addr = ((ds as u32) << 4) + si;
+            let buffer_addr = self.ds_si();
 
             // Read buffer size from first word
             let buffer_size =
@@ -3389,9 +3386,7 @@ impl PcCpu {
         }
 
         // Read disk address packet
-        let ds = self.cpu.ds;
-        let si = self.cpu.si;
-        let packet_addr = ((ds as u32) << 4) + si;
+        let packet_addr = self.ds_si();
 
         // Packet structure:
         // Offset 0: Packet size (1 byte)
@@ -4167,7 +4162,7 @@ impl PcCpu {
         let (base, length, entry_type) = entries[valid_entry_index as usize];
 
         // Write entry to ES:DI
-        let buffer_addr = ((self.cpu.es as u32) << 4) + self.cpu.di;
+        let buffer_addr = ((self.cpu.es as u32) << 4) + (self.cpu.di & 0xFFFF);
 
         // Write base address (64-bit, little-endian)
         self.mem_write(buffer_addr, (base & 0xFF) as u8);
@@ -5397,6 +5392,44 @@ mod tests {
 
         // Carry flag should be set (error)
         assert_eq!(cpu.cpu.flags & 0x0001, 1);
+    }
+
+    #[test]
+    fn extended_int13h_ignores_the_upper_half_of_the_registers() {
+        // INT 13h with a 32-bit program's leftovers above BX and SI
+        let run = |ax: u32, packet: &[u8]| {
+            let mut disk = vec![0; 20 * 1024 * 1024];
+            disk[3 * 512..4 * 512].fill(0x5A);
+            let mut bus = PcBus::new();
+            bus.mount_hard_drive(0, disk);
+            let mut cpu = PcCpu::new(bus);
+            cpu.cpu.cs = 0;
+            cpu.cpu.ip = 0x1000;
+            cpu.cpu.ds = 0x0200;
+            cpu.cpu.si = 0xFFFF_0100;
+            cpu.cpu.bx = 0x0003_55AA;
+            cpu.cpu.dx = 0x80;
+            cpu.cpu.ax = ax;
+            for (at, &byte) in (0x1000..).zip(&[0xCD, 0x13]) {
+                cpu.cpu.memory.write(at, byte);
+            }
+            for (at, &byte) in (0x2100..).zip(packet) {
+                cpu.cpu.memory.write(at, byte);
+            }
+            cpu.step();
+            assert_eq!(cpu.cpu.flags & 1, 0, "AX={ax:04X}");
+            cpu
+        };
+        // Sector 3 to 0000:3000
+        let address = [0x10, 0, 1, 0, 0x00, 0x30, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0];
+        let cpu = run(0x4200, &address);
+        assert_eq!(cpu.cpu.memory.read(0x3000), 0x5A);
+        assert_eq!(cpu.cpu.memory.read(0x31FF), 0x5A);
+        run(0x4100, &[]);
+        run(0x4400, &address);
+        let cpu = run(0x4800, &[0x1A, 0]);
+        // Bytes per sector
+        assert_eq!(cpu.cpu.memory.read(0x2119), 2);
     }
 
     #[test]
