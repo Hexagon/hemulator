@@ -112,6 +112,11 @@ jobs:
           case "$TAG" in *-*) FLAGS="--prerelease" ;; esac
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
             --draft --verify-tag --generate-notes --title "$TAG" $FLAGS
+          # Remove the words that choose the CI from the PR titles, see ci.yml
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body \
+            | sed -E 's/ *\[ci (linux|none)\]//Ig' > notes.md
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          rm notes.md
 
   build-windows:
     name: Build Windows (${{ matrix.target.arch }})

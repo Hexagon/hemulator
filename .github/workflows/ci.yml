@@ -1,5 +1,11 @@
 name: CI
 
+# A word in the title of a pull request leaves out what the change cannot affect:
+#   [ci linux]  leaves out the Windows build and tests
+#   [ci none]   leaves out every job in this file
+# The title is read when a commit is pushed. Pushes to main always run everything.
+# See "Choosing the CI for a pull request" in AGENTS.md.
+
 on:
   push:
     branches: [ main, 'feature/**' ]
@@ -8,9 +14,10 @@ on:
 
 jobs:
   test:
+    if: ${{ !contains(github.event.pull_request.title, '[ci none]') }}
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(contains(github.event.pull_request.title, '[ci linux]') && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -75,6 +82,7 @@ jobs:
 
   security:
     name: Security audit
+    if: ${{ !contains(github.event.pull_request.title, '[ci none]') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -92,6 +100,7 @@ jobs:
 
   licenses:
     name: Third-party licenses
+    if: ${{ !contains(github.event.pull_request.title, '[ci none]') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
