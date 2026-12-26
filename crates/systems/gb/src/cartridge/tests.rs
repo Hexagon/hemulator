@@ -80,6 +80,20 @@ fn save_file_has_the_clock_at_its_end() {
 }
 
 #[test]
+fn eeprom_of_a_loaded_state_is_saved() {
+    let mut cart = cartridge(0x22, 4, 0);
+    cart.load_save(&[7; 256]);
+    let state = cart.state();
+    cart.set_state(state.clone());
+    assert!(cart.modified_save().is_none());
+
+    let mut cart = cartridge(0x22, 4, 0);
+    cart.load_save(&[9; 256]);
+    cart.set_state(state);
+    assert_eq!(cart.modified_save().unwrap(), [7; 256]);
+}
+
+#[test]
 fn camera_takes_a_picture() {
     let mut cart = cartridge(0xFC, 64, 4);
     cart.write_rom(0, 0x0A);
