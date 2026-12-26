@@ -151,8 +151,10 @@ A modem (`emu_core::modem::Modem`) can be plugged into COM2. Its sound is mixed
 with the other sound sources in `PcBus::audio_samples`. What answers its calls
 is `emu_dialup::Provider`: a text login or PPP, then address translation in user
 space with smoltcp, name lookups by the host, and a web proxy that fetches
-encrypted pages for old browsers. `network_access` decides whether the guest may
-reach private addresses (`emu_dialup::Access`).
+encrypted pages for old browsers. The machine options `internet_*` are
+`emu_dialup::Settings`, which the proxy and the gateway read for every new
+connection: safe mode, HTTPS helper, smaller pictures, simpler pages, and access
+to private addresses.
 
 INT 14h is implemented on top of the UART (init with divisor and line
 format, transmit/receive with the DSR/CTS handshake and the BDA timeout at

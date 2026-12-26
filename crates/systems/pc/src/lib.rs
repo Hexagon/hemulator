@@ -3463,11 +3463,11 @@ mod freedos_regression {
                 "SoundBlaster16",
                 "Sportster56K",
                 "HardDriveFirst",
-                "Off",
-                "On",
-                "On",
-                "On",
-                "On"
+                "off",
+                "on",
+                "on",
+                "on",
+                "on"
             ]
         );
         assert!(sys.set_machine_option("memory_kb", "4000000000").is_err());

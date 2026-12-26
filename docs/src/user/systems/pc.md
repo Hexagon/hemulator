@@ -106,8 +106,12 @@ Whatever number it calls, a provider in Hemulator answers. It needs no extra sof
 | DNS server | `10.56.0.1`, assigned |
 
 - **Web**: pages are fetched by the provider, which also opens the encrypted sites that an old browser cannot. Type `http://`, not `https://`. The start page is `http://hemulator/`
-- **Other programs**: TCP and UDP connections go out as they are, for example telnet, IRC and passive FTP
-- **Security**: the PC reaches the public internet, but not your computer or local network. **Modem network** can allow those too. Nothing can connect to the PC from outside
+- **Safe mode**, on from the start: only web pages and pictures come through, without scripts, ActiveX, Java and downloads. Other programs are stopped
+- **Other programs**, with safe mode off: TCP and UDP connections go out as they are, for example telnet, IRC and passive FTP. Ports 25, 135, 137 to 139 and 445 are closed
+- **Help for old browsers**: pictures get smaller, in formats that they know, and pages lose what only new browsers understand
+- **Security**: the PC reaches the public internet, but not your computer or local network, unless you allow it. Nothing can connect to the PC from outside
+
+Each of these can be turned on and off under **View → Machine**, also during a call.
 
 The guide shows [how to set it up in Windows](../../guides/windows-95-3.1-emulator.md#dial-up-to-the-internet).
 
@@ -157,7 +161,11 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
 | `sound_card` | `None` | `None`, `SoundBlaster16` |
 | `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |
-| `network_access` | `Internet` | `Internet`, `LocalNetwork` (internet and local network) |
+| `internet_safe_mode` | `on` | `on`, `off` |
+| `internet_https_helper` | `on` | `on`, `off` |
+| `internet_small_pictures` | `on` | `on`, `off` |
+| `internet_simple_pages` | `on` | `on`, `off` |
+| `internet_local_network` | `off` | `on`, `off` |
 | `boot_priority` | `FloppyFirst` | `FloppyFirst`, `HardDriveFirst`, `FloppyOnly`, `HardDriveOnly` |
 
 Files of version 1 have the settings beside `mounts`, which also works. Other systems have project files too, see [Configuration](../configuration.md#mount-points-and-project-files).

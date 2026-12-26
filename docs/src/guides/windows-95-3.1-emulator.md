@@ -146,13 +146,42 @@ Windows 3.1 has no internet software of its own. These two work:
 
 *Microsoft Windows for Workgroups 3.11 screenshot used with permission from Microsoft.*
 
+### A Better Browser for Windows 95
+
+**Opera 9.64** from 2009 is the newest browser that we know works in Windows 95. It shows tabs, style sheets and most simple sites of today, and needs 32 MB of memory to be pleasant.
+
+1. Get the two installers on your own computer: Microsoft's [Winsock 2 update for Windows 95](https://archive.org/details/w95ws2setup), which Opera cannot do without, and [Opera 9.64](https://archive.org/details/opera-9.64-windows).
+2. Put them on a disc image (`.iso`), and insert it as the CD-ROM under **View → Mount Points**.
+3. Run the Winsock 2 update in Windows, and restart.
+4. Install Opera. When it starts, it warns about an old `Msimg32.dll`. Check *Do not show this dialog again* and go on.
+
+![Opera 9.64 in Windows 95 with the search engine Wiby](/img/windows-95-opera.png)
+
+*Microsoft Windows 95 screenshot used with permission from Microsoft.*
+
+K-Meleon 1.5 "for Windows 9x" installs, but does not start in Windows 95.
+
+### Safe Mode and Other Help from the Provider
+
+Old browsers have known security holes, and the web of today is too heavy for a modem. The provider takes care of both, so Windows needs no firewall. These settings are under **View → Machine** when a modem is connected. They work at once, also during a call:
+
+| Setting | From the start | What it does |
+|---|---|---|
+| **Internet safe mode** | on | Only web pages and pictures come through. Scripts, ActiveX, Java and downloads are stopped, and so are all programs other than browsers |
+| **Internet HTTPS helper** | on | Fetches encrypted sites for browsers that cannot |
+| **Internet: smaller pictures** | on | Turns pictures into small JPEG and GIF files that load over a modem and that old browsers know |
+| **Internet: simpler pages** | on | Leaves out what only new browsers understand, and style sheets and scripts over 32 KB. Translates the characters to those of Windows |
+| **Internet: reach local network** | off | Lets the emulated PC reach your own computer and your local network |
+
+Nothing on the internet can connect to the emulated PC, whatever you choose.
+
+**Turn safe mode off** to download files, or to use other programs such as telnet, IRC, FTP and online games. The ports for mail between servers and for shared folders in Windows stay closed.
+
 ### Which Web Sites Work?
 
-Old browsers cannot open the encrypted pages of today. The provider therefore fetches them for you: type the address with `http://`, not `https://`, and the page comes without encryption to the old browser. Old browsers still know little of modern layout and scripts, so simple pages work best. The page `http://hemulator/` has links to some.
+Type the address with `http://`, not `https://`. The provider opens the encrypted site for you, and sends the page without encryption to the old browser. Simple pages work best, and those that are built by scripts stay empty. The page `http://hemulator/` has links to some that work.
 
-Do not type passwords or card numbers there: the line between the browser and Hemulator has no encryption, and old browsers have known security holes.
-
-The emulated PC reaches the internet, but not your own computer or your local network. If you want that, set **Modem network** to *Internet and local network*.
+Do not type passwords or card numbers there: the line between the browser and Hemulator has no encryption.
 
 ## Tips
 
@@ -172,6 +201,7 @@ The emulated PC reaches the internet, but not your own computer or your local ne
 | The PC starts Setup again after the restart | Eject the floppy |
 | No modem is found | Check that a modem is chosen in **View → Machine**, and that COM2 is the port |
 | The modem dials without a sound | Raise the volume of Hemulator, and the **Speaker volume** in the properties of the modem in Windows |
+| "403 Forbidden" with a line about safe mode | The file or page is one that safe mode stops. Turn it off under **View → Machine** if you trust the site |
 | "502 Bad Gateway" in the browser | The site is down or does not exist, or your own computer has no internet connection |
 
 Other problems: [report them on GitHub](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml). The full list of what the PC emulator supports is in [Supported Systems](../user/systems/pc.md).
