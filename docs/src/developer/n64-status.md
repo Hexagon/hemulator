@@ -62,7 +62,7 @@ For detailed implementation information, see:
 - ✅ **Flash RAM** - MX29L1100/MX29L1101 command model
 - ✅ **Cartridge saves on disk** - stored per game by the GUI (`saves/<rom hash>/saveram.srm`)
 - ✅ **Detection** - the kind of chip shows in how the game uses it; only the games with a 16 Kbit EEPROM are listed, because games ask for the size. Homebrew ROMs can name it in the header
-- ✅ **Controller Pak** - joybus 0x02/0x03 with address CRC-5 and data CRC-8, pak-inserted status latch, formatted blank pak; accessory slot is modular (`accessory.rs`) for Rumble/Transfer Pak later. Controller 1 only; the GUI keeps one 32 KB `.mpk` per game in `saves/<rom hash>/` and also accepts a mounted `.mpk`
+- ✅ **Controller Pak** - joybus 0x02/0x03 with address CRC-5 and data CRC-8, pak-inserted status latch, formatted blank pak; accessory slot is modular (`accessory.rs`) for Rumble/Transfer Pak later. The GUI keeps a 32 KB `.mpk` for each controller and game in `saves/<rom hash>/` and also accepts a mounted `.mpk`
 
 ### ⏳ Known Gaps
 

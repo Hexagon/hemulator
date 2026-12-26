@@ -442,7 +442,7 @@ impl Cartridge {
         // DSP-1 in LoROM: two common PCB mappings (both supported):
         //   - Banks $00-$1F / $80-$9F at $6000-$7FFF (DR at $6xxx, SR at $7xxx)
         //   - Banks $20-$3F / $A0-$BF at $8000-$FFFF (DR bit14=0, SR bit14=1)
-        // DSP-1 in HiROM: banks $00-$1F at $6000-$7FFF
+        // DSP-1 in HiROM: banks $00-$1F / $80-$9F at $6000-$7FFF
         if let Some(ref chip) = self.chip {
             // Chips that own their memory map (e.g. Super FX)
             if chip.borrow().maps_address(addr) {
@@ -475,7 +475,9 @@ impl Cartridge {
                 }
                 (ChipType::Dsp1, MappingMode::HiROM) => {
                     // DSP-1 HiROM mapping
-                    if matches!(bank, 0x00..=0x1F) && (0x6000..=0x7FFF).contains(&offset) {
+                    if matches!(bank, 0x00..=0x1F | 0x80..=0x9F)
+                        && (0x6000..=0x7FFF).contains(&offset)
+                    {
                         return chip.borrow_mut().read(addr);
                     }
                 }
@@ -676,7 +678,9 @@ impl Cartridge {
                 }
                 (ChipType::Dsp1, MappingMode::HiROM) => {
                     // DSP-1 HiROM mapping
-                    if matches!(bank, 0x00..=0x1F) && (0x6000..=0x7FFF).contains(&offset) {
+                    if matches!(bank, 0x00..=0x1F | 0x80..=0x9F)
+                        && (0x6000..=0x7FFF).contains(&offset)
+                    {
                         chip.borrow_mut().write(addr, val);
                         return;
                     }

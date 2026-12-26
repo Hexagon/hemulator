@@ -224,14 +224,7 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
 - ✅ **Enhancement Chips** - DSP-1 math coprocessor and SuperFX coprocessor implemented
   - Automatic detection from ROM header
   - Support for DSP-1 games (Pilotwings, Super Mario Kart)
-  - Implemented DSP-1 commands: Multiply, Inverse, Attitude, Gyrate, Distance, Radius, Range, Project, Polar, Rotate, Target
-    - Attitude (0x08): Simplified implementation outputs rotation matrix components
-    - Rotate (0x24): Basic 2D rotation implemented
-    - Target (0x20): Simplified coordinate transformation (lacks full projection state)
   - Super FX (Mario Chip 1, GSU-1, GSU-2) graphics coprocessor, see Enhancement Chips below
-  - **Known Limitations**:
-    - Full DSP-1 accuracy requires Parameter command (0x02) and shared projection state
-    - Current implementation provides simplified versions of complex commands
 
 ### What's Missing
 
@@ -324,17 +317,14 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
 
 The emulator now includes a framework for enhancement chip (coprocessor) support:
 
-- ⚠️ **DSP-1** - Math coprocessor (partially implemented)
-  - Used in ~20 games including Pilotwings, Super Mario Kart, Ace o Nerae!
-  - Provides hardware acceleration for 3D math operations
-  - Implemented operations: multiply, inverse, gyrate (2D rotation), distance, radius, range, project (3D projection), polar to cartesian
-  - **Incomplete operations**:
-    - Attitude (sin/cos) - only partial implementation, missing full 3x3 rotation matrix
-    - Target - simplified, without the projection state
-    - Rotate - two-dimensional rotation only
-  - Both LoROM and HiROM memory mappings supported
-  - Save state support included
-  - Reference: [DSP-1](https://snes.nesdev.org/wiki/DSP-1), [SNESLab DSP1](https://sneslab.net/wiki/DSP1)
+- ✅ **DSP-1** - Math coprocessor (Super Mario Kart, Pilotwings and about 15 more)
+  - High level: each command of the chip's program is done with the same 16-bit fixed point
+    steps, without the program itself. All commands are there; they take no time
+  - Raster (0x0A) goes on with the next line until the SNES writes 0x8000, which is how games
+    fill their HDMA tables for Mode 7
+  - The memory dump (0x1F), only a test of the chip, gives zeros
+  - LoROM and HiROM boards; not the 2 MB LoROM board with the chip in banks $60-$6F
+  - Reference: [SNESLab DSP1](https://sneslab.net/wiki/DSP1), [fullsnes](https://problemkaputt.de/fullsnes.htm#snescartdspnst010st011)
 
 - ✅ **Super FX (GSU)** - Graphics coprocessor (Star Fox, Stunt Race FX, Yoshi's Island, Doom, ...)
   - Cycle-driven core modelled on ares: one-byte prefetch pipeline with branch delay slot,
@@ -384,25 +374,22 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
 ### Enhancement Chip Roadmap
 
 **Current Status**
-- ⚠️ **DSP-1** - Partially implemented (Attitude and Target simplified)
+- ✅ **DSP-1** - All commands, runs Super Mario Kart
 - ✅ **Super FX (GSU)** - Complete core, passes the krom GSU test suite, runs Doom
 - ✅ **SA-1** - Complete, runs Super Mario RPG
 
 **Priority 1 - Complete Existing Chips**
-1. **DSP-1 Completion** - Finish Attitude, Target, and Rotate commands
-   - Requires proper 3x3 rotation matrix implementation for Attitude
-   - Reference bsnes implementation for accuracy
-2. **Super FX** - Test with more commercial games (Star Fox, Yoshi's Island)
+1. **Super FX** - Test with more commercial games (Star Fox, Yoshi's Island)
 
 **Priority 2 - Moderately Common**
-3. **S-DD1** - Decompression chip, ~5 games including Star Ocean
-4. **CX4** - Used in Mega Man X2/X3
+2. **S-DD1** - Decompression chip, ~5 games including Star Ocean
+3. **CX4** - Used in Mega Man X2/X3
 
 **Priority 3 - Less Common**
-5. **DSP-2/3/4** - Math coprocessor variants (few games each)
-6. **SPC7110** - Decompression chip (few games)
-7. **OBC-1** - Rare coprocessor (1-2 games)
-8. **ST010/ST011/ST018** - Very rare (1-2 games each)
+4. **DSP-2/3/4** - Math coprocessor variants (few games each)
+5. **SPC7110** - Decompression chip (few games)
+6. **OBC-1** - Rare coprocessor (1-2 games)
+7. **ST010/ST011/ST018** - Very rare (1-2 games each)
 
 **Implementation Notes:**
 - Enhancement chips are detected automatically from ROM header (byte $FFD6)
@@ -411,11 +398,6 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
 - Interior mutability (RefCell) allows chip state updates during memory reads
 - Save state support implemented via EnhancementChip trait
 - Unimplemented chips are detected but log warnings and don't instantiate
-
-**Known Issues:**
-- DSP-1 Attitude command incomplete (missing full 3x3 rotation matrix)
-- DSP-1 Target command simplified, Parameter command (0x02) missing
-- Games heavily relying on these commands may malfunction
 
 **References:**
 - [Enhancement Chips Overview](https://snes.nesdev.org/wiki/Enhancement_chips)
@@ -527,8 +509,8 @@ Games known to work:
 - ✅ **Super Mario World** - Full support with Mode 1, sprites, scrolling
 - ✅ **F-Zero** - Now works with Mode 7 rotation/scaling
 - 🔧 **Tales of Phantasia** - ExHiROM memory map checked with generated ROMs, not yet tested with the game
-- ✅ **Pilotwings** - Should work with DSP-1 support (not tested)
-- ✅ **Super Mario Kart** - Should work with DSP-1 support (not tested)
+- 🔧 **Pilotwings** - DSP-1 implemented, not yet tested with the game
+- ✅ **Super Mario Kart** - DSP-1; races with one and two players
 - 🔧 **Star Fox** - Super FX implemented, not yet tested with the game
 - 🔧 **Yoshi's Island** - Super FX (GSU-2) implemented, not yet tested with the game
 - ✅ **Doom** - Super FX (GSU-2); title, menu and gameplay verified
@@ -579,11 +561,7 @@ cargo run -- game.sfc --log-bus debug
    - Good enough for most games
 
 3. **Enhancement Chips** - Most chips not yet implemented
-   - DSP-1 is partially implemented with known limitations:
-     - Attitude command (0x08) incomplete - missing full rotation matrix
-     - Target command (0x20) simplified
-     - Parameter command (0x02) missing
-   - Super FX and SA-1 implemented (see Enhancement Chips)
+   - DSP-1, Super FX and SA-1 implemented (see Enhancement Chips)
    - Other chips not yet implemented: S-DD1, CX4, SPC7110, ST-series, OBC-1
    - Games requiring unimplemented chips or features will not work properly
    - See Enhancement Chip Roadmap section for planned implementations

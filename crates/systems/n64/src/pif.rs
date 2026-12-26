@@ -219,7 +219,7 @@ pub struct Pif {
     eeprom_grows: bool,
 
     /// Accessory plugged into each controller's expansion slot (index 0 =
-    /// controller 1). Controller 1 has a Controller Pak by default.
+    /// controller 1). Each has a Controller Pak by default.
     paks: [Option<Accessory>; 4],
 
     /// Set when an accessory was inserted or removed; the next controller
@@ -281,13 +281,10 @@ impl Pif {
             eeprom_data: Vec::new(),
             eeprom_dirty: false,
             eeprom_grows: false,
-            paks: [
-                Some(Accessory::ControllerPak(ControllerPak::formatted())),
-                None,
-                None,
-                None,
-            ],
-            pak_detect_latched: [true, false, false, false],
+            paks: std::array::from_fn(|_| {
+                Some(Accessory::ControllerPak(ControllerPak::formatted()))
+            }),
+            pak_detect_latched: [true; 4],
             controller_connected: [true, false, false, false],
             joy_address: [None; 5],
             joy_reset: [false; 5],
@@ -364,7 +361,12 @@ impl Pif {
             ) {
                 (Some(new), Some(old)) => new.replaces(old),
                 (Some(new), None) => new.mark_changed(),
-                _ => {}
+                // Controllers 2-4 had no pak in older states
+                (None, Some(_)) => {
+                    let pak = old.paks[channel].take();
+                    self.set_pak(channel, pak);
+                }
+                (None, None) => {}
             }
         }
     }
@@ -1460,15 +1462,13 @@ mod tests {
     #[test]
     fn test_mempak_default_state() {
         let pif = Pif::new();
-        // Slot 0 has a formatted Controller Pak inserted by default
-        assert!(pif.controller_pak(0).is_some());
-        assert!(pif.pak(1).is_none());
-        assert!(pif.pak(2).is_none());
-        assert!(pif.pak(3).is_none());
-        assert_eq!(
-            pif.save_mempak(0).unwrap(),
-            ControllerPak::formatted().image()
-        );
+        // Each slot has a formatted Controller Pak by default
+        for channel in 0..4 {
+            assert_eq!(
+                pif.save_mempak(channel).unwrap(),
+                ControllerPak::formatted().image()
+            );
+        }
     }
 
     #[test]
