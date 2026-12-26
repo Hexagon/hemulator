@@ -12,6 +12,12 @@
       "matchManagers": ["cargo"],
       "matchPackageNames": ["cranelift-*"],
       "groupName": "cranelift"
+    },
+    {
+      "description": "The symphonia crates share types and only build when they are on the same version",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["symphonia-*"],
+      "groupName": "symphonia"
     }
   ]
 }
