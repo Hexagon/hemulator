@@ -54,9 +54,12 @@ fn main() {
         el,
         frames as f64 / el.as_secs_f64()
     );
-    // SNES_VRAM=<path>: dump the 64 KB of VRAM after the last frame.
+    // SNES_VRAM=<path>: the 64 KB of VRAM after the last frame, and the
+    // palette in <path>.cgram.
     if let Ok(path) = std::env::var("SNES_VRAM") {
-        std::fs::write(path, sys.get_tile_viewer_data().vram).expect("write vram");
+        let data = sys.get_tile_viewer_data();
+        std::fs::write(format!("{path}.cgram"), data.cgram).expect("write cgram");
+        std::fs::write(path, data.vram).expect("write vram");
     }
     if let Some(f) = frame {
         write_ppm(&out, &f);

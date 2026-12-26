@@ -129,10 +129,7 @@ impl Cartridge {
             0
         };
 
-        // Destination: Europe, most of Asia and Australia have PAL
-        let pal = rom_data
-            .get(header_base + 0x19)
-            .is_some_and(|country| matches!(country, 0x02..=0x0C | 0x11));
+        let pal = Self::is_pal_country(rom_data, header_base);
 
         // ROM type: the low digit tells what is on the board besides the ROM
         let has_battery = rom_data
@@ -267,12 +264,13 @@ impl Cartridge {
         // Common values:
         // - 0x20 = LoROM
         // - 0x21 = HiROM
+        // - 0x23 = SA-1, with the header where LoROM has it
         // - 0x25 = ExHiROM
         // - 0x30 = LoROM + FastROM
         // - 0x31 = HiROM + FastROM
         // - 0x35 = ExHiROM + FastROM
         match map_mode {
-            0x20 | 0x30 => Some(MappingMode::LoROM),
+            0x20 | 0x23 | 0x30 => Some(MappingMode::LoROM),
             0x21 | 0x31 => Some(MappingMode::HiROM),
             0x25 | 0x35 => Some(MappingMode::ExHiROM),
             _ => None,
@@ -337,6 +335,27 @@ impl Cartridge {
         SuperFx::new(revision, rom.to_vec(), ram_size)
     }
 
+    /// Build an SA-1 board. All its RAM is battery RAM (BW-RAM), with the size
+    /// in the ROM header, or the largest one if the header has none.
+    fn create_sa1(rom: &[u8], header: usize) -> Sa1 {
+        let ram_size = match rom.get(header + 0x18) {
+            Some(size @ 1..=8) => 0x400 << size,
+            _ => 0x4_0000,
+        };
+        let lines = if Self::is_pal_country(rom, header) {
+            312
+        } else {
+            262
+        };
+        Sa1::new(rom.to_vec(), ram_size, lines)
+    }
+
+    /// Destination: Europe, most of Asia and Australia have PAL
+    fn is_pal_country(rom: &[u8], header: usize) -> bool {
+        rom.get(header + 0x19)
+            .is_some_and(|country| matches!(country, 0x02..=0x0C | 0x11))
+    }
+
     /// Detect enhancement chip from ROM header
     fn detect_chip(
         rom: &[u8],
@@ -382,7 +401,7 @@ impl Cartridge {
                 log(LogCategory::Bus, LogLevel::Info, || {
                     format!("SNES Cartridge: {} coprocessor detected", chip_type.name())
                 });
-                Some(RefCell::new(Box::new(Sa1::new())))
+                Some(RefCell::new(Box::new(Self::create_sa1(rom, header_offset))))
             }
             ChipType::None => None,
             _ => {
@@ -438,22 +457,6 @@ impl Cartridge {
                 (ChipType::Dsp1, MappingMode::HiROM) => {
                     // DSP-1 HiROM mapping
                     if matches!(bank, 0x00..=0x1F) && (0x6000..=0x7FFF).contains(&offset) {
-                        return chip.borrow_mut().read(addr);
-                    }
-                }
-                (ChipType::Sa1, _) => {
-                    // SA-1 Register space: $2200-$23FF in all banks
-                    if (0x2200..=0x23FF).contains(&offset) {
-                        return chip.borrow_mut().read(addr);
-                    }
-                    // SA-1 I-RAM: $3000-$37FF in banks $00-$1F, $80-$9F
-                    if matches!(bank, 0x00..=0x1F | 0x80..=0x9F)
-                        && (0x3000..=0x37FF).contains(&offset)
-                    {
-                        return chip.borrow_mut().read(addr);
-                    }
-                    // SA-1 BW-RAM: banks $40-$4F, $60-$6F
-                    if matches!(bank, 0x40..=0x4F | 0x60..=0x6F) {
                         return chip.borrow_mut().read(addr);
                     }
                 }
@@ -706,25 +709,6 @@ impl Cartridge {
                 (ChipType::Dsp1, MappingMode::HiROM) => {
                     // DSP-1 HiROM mapping
                     if matches!(bank, 0x00..=0x1F) && (0x6000..=0x7FFF).contains(&offset) {
-                        chip.borrow_mut().write(addr, val);
-                        return;
-                    }
-                }
-                (ChipType::Sa1, _) => {
-                    // SA-1 Register space: $2200-$23FF in all banks
-                    if (0x2200..=0x23FF).contains(&offset) {
-                        chip.borrow_mut().write(addr, val);
-                        return;
-                    }
-                    // SA-1 I-RAM: $3000-$37FF in banks $00-$1F, $80-$9F
-                    if matches!(bank, 0x00..=0x1F | 0x80..=0x9F)
-                        && (0x3000..=0x37FF).contains(&offset)
-                    {
-                        chip.borrow_mut().write(addr, val);
-                        return;
-                    }
-                    // SA-1 BW-RAM: banks $40-$4F, $60-$6F
-                    if matches!(bank, 0x40..=0x4F | 0x60..=0x6F) {
                         chip.borrow_mut().write(addr, val);
                         return;
                     }
