@@ -52,7 +52,7 @@ class Reports(unittest.TestCase):
     def test_star_is_escaped(self):
         entries = []
         g.add(entries, 1, g.read_report(issue(game="E*x*ample")))
-        self.assertIn(r"| E\*x\*ample |", g.tables(entries))
+        self.assertIn(r"| E\*x\*ample |", g.system_page("NES", 1, entries))
 
     def test_good(self):
         r = g.read_report(issue(version="v0.0.40-5 on Windows", problems="None."))
@@ -100,7 +100,15 @@ class Reports(unittest.TestCase):
         self.assertEqual(entries[0]["reports"], [5, 7, 9])
         with self.assertRaises(g.Invalid):
             g.add(entries, 9, g.read_report(issue()))
-        self.assertIn("| Example Quest | Full speed | 0.0.41 | [#5]", g.tables(entries))
+        self.assertIn("| Example Quest | Full speed | 0.0.41 | [#5]", g.system_page("NES", 1, entries))
+
+    def test_overview(self):
+        entries = []
+        g.add(entries, 5, g.read_report(issue(system="Game Boy Color")))
+        table = g.overview(entries)
+        self.assertIn("| **[Game Boy Color](game-boy-color.md)** | 1 |", table)
+        self.assertIn("| Game Boy | No reports yet |", table)
+        self.assertEqual({p.stem for p in g.pages(entries)}, {"index", "game-boy-color"})
 
     def test_repository(self):
         g.check()

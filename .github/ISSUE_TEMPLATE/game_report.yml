@@ -7,7 +7,7 @@ body:
       value: |
         Thanks for trying a game and telling us how it went! One report for each game, please.
 
-        - **It works**: the game is added to the [compatibility list](https://hemulator.56k.guru/user/compatibility/), usually within a day, and this issue is closed.
+        - **It works**: the game is added to the [compatibility list](https://hemulator.56k.guru/compatibility/), usually within a day, and this issue is closed.
         - **It has problems**: this issue stays open until they are solved.
 
   - type: input

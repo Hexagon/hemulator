@@ -27,7 +27,7 @@ Hemulator is a free, open source emulator for Windows and Linux. One program cov
 | ✅ Functional, with known gaps | SNES, Game Boy Color, Game Boy Advance, ColecoVision, C64, MSX and MSX2, Mega Drive, N64, PlayStation, Saturn, Game & Watch, PC (DOS, Windows 3.1, Windows 95) |
 | 🚧 In development | Atari 7800, Nintendo DS |
 
-The [system list](user/systems.md) has the details: what works, which files you can open and what is missing. The [compatibility list](user/compatibility.md) has the games that players have tried. **[Tell us how your game runs](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml)**, also when it runs well.
+The [system list](user/systems.md) has the details: what works, which files you can open and what is missing. The [compatibility list](compatibility/index.md) has the games that players have tried. **[Tell us how your game runs](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml)**, also when it runs well.
 
 ## Guides
 
