@@ -906,6 +906,16 @@ impl<M: Memory8086> Cpu8086<M> {
                     _ => alone(by_size!(bw, div_mem, true), clocks.div[size] + 5),
                 }
             }
+            // IN AL: the clock counts of `step`, also kept in `imm` so that the
+            // handler knows when the instruction began
+            0xE4 => {
+                op.imm = code.u8()? as u32 | 10 << 16;
+                alone(Self::in_byte::<false>, 10)
+            }
+            0xEC => {
+                op.imm = 8 << 16;
+                alone(Self::in_byte::<true>, 8)
+            }
             0xF8 => alone(Self::carry_flag::<0>, 2),
             0xF9 => alone(Self::carry_flag::<1>, 2),
             0xFA => alone(Self::cli, 5),
@@ -937,7 +947,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 }
             }
             0x0F => return self.decode_0f(code, op, &p, clocks, in_page),
-            // Software interrupts, port I/O, HLT, LOCK and undefined opcodes
+            // Software interrupts, other port I/O, HLT, LOCK and undefined opcodes
             _ => self.leave_to_step(),
         })
     }

@@ -367,6 +367,12 @@ pub struct PcBus {
     waiting_ns: u64,
     /// A port was used since the devices were advanced
     ports_used: bool,
+    /// How much of `waiting_ns` the video adapter has had already. It can be
+    /// ahead of the other devices, and of `waiting_ns` during a run of the
+    /// processor.
+    video_ns: u64,
+    /// Clock of the processor at the last [`Self::tick`]
+    cpu_hz: u64,
 }
 
 impl PcBus {
@@ -463,6 +469,8 @@ impl PcBus {
             elapsed_ns: 0,
             waiting_ns: 0,
             ports_used: false,
+            video_ns: 0,
+            cpu_hz: 0,
         };
 
         // Initialize Interrupt Vector Table (IVT) in low RAM
@@ -716,6 +724,7 @@ impl PcBus {
     /// Advance the timer devices by `cycles` CPU cycles at `cpu_hz`.
     /// Raises IRQ 0 when PIT channel 0 fires.
     pub fn tick(&mut self, cycles: u32, cpu_hz: u64) {
+        self.cpu_hz = cpu_hz;
         if self.pit.clock_at(cycles, cpu_hz) {
             self.pic.pulse_irq(0);
         }
@@ -739,7 +748,8 @@ impl PcBus {
     fn advance_devices(&mut self) {
         let ns = std::mem::take(&mut self.waiting_ns);
         self.rtc.advance(ns);
-        self.advance_video(ns);
+        let video = ns.saturating_sub(std::mem::take(&mut self.video_ns));
+        self.advance_video(video);
         self.kbc.advance(ns);
         self.game_port.advance(ns);
         for port in &mut self.serial {
@@ -765,6 +775,27 @@ impl PcBus {
             sound.advance(ns, self);
             self.sound = Some(sound);
         }
+    }
+
+    /// Read a port in the middle of a run of the processor, `cycles` clock
+    /// cycles after the last [`Self::tick`]. Only the status of the video
+    /// adapter is answered: it depends on nothing but the time, and programs
+    /// that wait for the retrace read it tens of thousands of times per
+    /// picture. The other devices are left where they are.
+    pub fn io_read_in_run(&mut self, port: u16, cycles: u32) -> Option<u8> {
+        if !matches!(port, 0x3BA | 0x3DA) || self.cpu_hz == 0 {
+            return None;
+        }
+        let total = cycles as u64 * 1_000_000_000 + self.rtc_ns_remainder;
+        let now = self.waiting_ns + total / self.cpu_hz;
+        let ns = now.saturating_sub(self.video_ns);
+        self.video_ns = self.video_ns.max(now);
+        self.advance_video(ns);
+        Some(if self.cga_active() {
+            self.cga.io_read(port)
+        } else {
+            self.vga.io_read(port)
+        })
     }
 
     pub fn sound_card(&self) -> SoundCardType {
@@ -1774,6 +1805,10 @@ impl Memory8086 for PcBus {
         PcBus::io_write(self, port, val)
     }
 
+    fn io_read_in_run(&mut self, port: u16, cycles: u32) -> Option<u8> {
+        PcBus::io_read_in_run(self, port, cycles)
+    }
+
     fn io_read_word(&mut self, port: u16) -> u16 {
         if let Some(channel) = self.ata_data_port(port) {
             let v = channel.read_data();
@@ -2179,6 +2214,60 @@ mod tests {
             }
         }
         panic!("no IRQ {irq}");
+    }
+
+    #[test]
+    fn video_status_in_a_run_is_that_of_the_same_time() {
+        // One machine is told of every instruction, the other reads the
+        // status during runs of several instructions: over some pictures
+        // both see the same retraces and blanking at the same times
+        const HZ: u64 = 33_000_000;
+        for adapter in [VideoAdapterType::Vga, VideoAdapterType::Cga] {
+            let mut stepped = PcBus::new();
+            let mut run = PcBus::new();
+            stepped.set_video_adapter_type(adapter);
+            run.set_video_adapter_type(adapter);
+            stepped.tick(1, HZ);
+            run.tick(1, HZ);
+            let mut seed = 1u32;
+            let mut in_run = 0;
+            let mut seen = [0u32; 256];
+            for i in 0..400_000 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let cycles = 3 + (seed >> 24) % 40;
+                let expected = stepped.io_read(0x3DA);
+                let got = run.io_read_in_run(0x3DA, in_run).unwrap();
+                assert_eq!(got, expected, "{adapter:?}, read {i}");
+                seen[got as usize] += 1;
+                stepped.tick(cycles, HZ);
+                in_run += cycles;
+                if seed >> 8 & 7 == 0 {
+                    run.tick(in_run, HZ);
+                    in_run = 0;
+                    if seed >> 12 & 3 == 0 {
+                        // Another port in between brings all devices up to date
+                        assert_eq!(run.io_read(0x3DA), stepped.io_read(0x3DA));
+                    }
+                }
+            }
+            // Shown, blanked and in the retrace
+            assert!(
+                seen.iter().filter(|n| **n > 1000).count() >= 3,
+                "{adapter:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_video_status_is_read_in_a_run() {
+        let mut bus = PcBus::new();
+        // The clock of the processor is not known before the first tick
+        assert_eq!(bus.io_read_in_run(0x3DA, 0), None);
+        bus.tick(1, 33_000_000);
+        assert!(bus.io_read_in_run(0x3DA, 0).is_some());
+        for port in [0x20, 0x40, 0x60, 0x64, 0x201, 0x3C0, 0x3D4, 0x3D5, 0x3F8] {
+            assert_eq!(bus.io_read_in_run(port, 0), None, "{port:X}");
+        }
     }
 
     #[test]
