@@ -620,15 +620,10 @@ impl GbaApu {
     ///
     /// `addr` is the full I/O address (e.g. 0x04000060).
     pub fn write_register(&mut self, addr: u32, val: u8) {
-        // Master enable gate: when power is off, only SOUNDCNT_X (0x084-0x085)
-        // and SOUNDBIAS (0x088-0x089) are writable. All other sound registers
-        // are write-protected per GBATEK.
-        if !self.power_on
-            && addr != 0x04000084
-            && addr != 0x04000085
-            && addr != 0x04000088
-            && addr != 0x04000089
-        {
+        // Without power, the registers of the PSG channels ($060-$081) stay
+        // cleared. SOUNDCNT_H, SOUNDBIAS and wave RAM can still be written, and
+        // games set up the FIFOs in SOUNDCNT_H before they turn the sound on.
+        if !self.power_on && (0x0400_0060..=0x0400_0081).contains(&addr) {
             return;
         }
 
@@ -1315,6 +1310,19 @@ mod tests {
         assert!(apu.fifo_a_left);
         assert!(!apu.fifo_a_timer);
         assert_eq!(apu.fifo_a.count, 0); // Reset clears FIFO
+    }
+
+    #[test]
+    fn fifos_can_be_set_up_before_the_sound_is_on() {
+        let mut apu = GbaApu::new();
+        apu.write_register(0x04000080, 0x77);
+        apu.write_register(0x04000082, 0x0C);
+        apu.write_register(0x04000083, 0x12); // A left, B right
+        apu.write_register(0x04000084, 0x80);
+        assert_eq!(apu.read_register(0x04000080), 0);
+        assert!(apu.fifo_a_full_volume && apu.fifo_b_full_volume);
+        assert!(apu.fifo_a_left && apu.fifo_b_right);
+        assert!(!apu.fifo_a_right && !apu.fifo_b_left);
     }
 
     #[test]

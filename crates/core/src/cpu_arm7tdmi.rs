@@ -80,6 +80,9 @@ pub struct CpuState {
     pub pipeline_aborts: [bool; 2],
     pub halted: bool,
     pub intr_wait_flags: u16,
+    /// Where the wait goes on. Not in older states.
+    #[serde(default)]
+    pub intr_wait_pc: Option<u32>,
     pub cycles: u64,
 }
 
@@ -413,6 +416,9 @@ pub struct Arm7Tdmi<M: MemoryArm7> {
     /// interrupts (BIOS IF & mask != 0). The CPU stays halted until the
     /// requested interrupts fire, matching real BIOS IntrWait loop behavior.
     intr_wait_flags: u16,
+    /// The instruction after the wait, to which the interrupt handler returns.
+    /// `None` until the wait has begun.
+    intr_wait_pc: Option<u32>,
 
     // ---- Cycle counting ----
     /// Total cycles executed
@@ -453,6 +459,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             after_store: false,
             halted: false,
             intr_wait_flags: 0,
+            intr_wait_pc: None,
             cycles: 0,
             memory,
         }
@@ -549,6 +556,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             pipeline_aborts: self.pipeline_aborts,
             halted: self.halted,
             intr_wait_flags: self.intr_wait_flags,
+            intr_wait_pc: self.intr_wait_pc,
             cycles: self.cycles,
         }
     }
@@ -576,6 +584,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         self.after_store = false;
         self.halted = state.halted;
         self.intr_wait_flags = state.intr_wait_flags;
+        self.intr_wait_pc = state.intr_wait_pc;
         self.cycles = state.cycles;
     }
 
@@ -584,6 +593,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     pub fn wait_for_interrupts(&mut self, flags: u16) {
         self.cpsr &= !FLAG_I;
         self.intr_wait_flags = flags;
+        self.intr_wait_pc = None;
         self.halted = true;
     }
 
@@ -1313,6 +1323,10 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     pub fn step(&mut self) -> u32 {
         let start_cycles = self.cycles;
 
+        if self.intr_wait_flags != 0 && self.halted && self.intr_wait_pc.is_none() {
+            self.intr_wait_pc = Some(self.gpr[15]);
+        }
+
         // Wake from halt when (IE & IF) != 0 — independent of IME and CPSR I flag
         // On real hardware, HALT exits on this condition; the IRQ vector only fires
         // if IME=1 and I=0 (checked separately by check_interrupts).
@@ -1328,10 +1342,12 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         }
 
         // After an interrupt handler has returned to the program, see if it was
-        // one that the program waits for. If not, halt again.
+        // one that the program waits for. If not, halt again. Handlers often
+        // run in System mode too, so the mode alone does not tell a return.
         if self.intr_wait_flags != 0
             && !self.halted
             && matches!(self.cpsr & MODE_MASK, MODE_USER | MODE_SYSTEM)
+            && self.intr_wait_pc.is_none_or(|pc| pc == self.gpr[15])
         {
             if self.memory.take_awaited_interrupts(self.intr_wait_flags) {
                 self.intr_wait_flags = 0;
@@ -4035,5 +4051,78 @@ mod tests {
         cpu.step();
         assert_eq!(cpu.current_mode(), ProcessorMode::Abort);
         assert_eq!((cpu.gpr[14], cpu.pc()), (0x8004, VECTOR_PREFETCH_ABORT));
+    }
+
+    /// Memory with an interrupt line and the BIOS's note of what it was
+    struct WaitedMemory {
+        mem: TestMemory,
+        irq: bool,
+        awaited: bool,
+    }
+
+    impl MemoryArm7 for WaitedMemory {
+        fn irq_pending(&self) -> bool {
+            self.irq
+        }
+        fn pre_irq_acknowledge(&mut self) {
+            self.irq = false;
+        }
+        fn take_awaited_interrupts(&mut self, _flags: u16) -> bool {
+            std::mem::take(&mut self.awaited)
+        }
+        fn read_byte(&self, addr: u32) -> u8 {
+            self.mem.read_byte(addr)
+        }
+        fn read_halfword(&self, addr: u32) -> u16 {
+            self.mem.read_halfword(addr)
+        }
+        fn read_word(&self, addr: u32) -> u32 {
+            self.mem.read_word(addr)
+        }
+        fn write_byte(&mut self, addr: u32, val: u8) {
+            self.mem.write_byte(addr, val);
+        }
+        fn write_halfword(&mut self, addr: u32, val: u16) {
+            self.mem.write_halfword(addr, val);
+        }
+        fn write_word(&mut self, addr: u32, val: u32) {
+            self.mem.write_word(addr, val);
+        }
+    }
+
+    #[test]
+    fn a_wait_lets_a_handler_in_system_mode_finish() {
+        let mut mem = TestMemory::new();
+        for (addr, instruction) in [
+            (VECTOR_IRQ, 0xE321_F01F),      // MSR CPSR_c,#$1F: System mode
+            (VECTOR_IRQ + 4, 0xE285_5001),  // ADD R5,R5,#1
+            (VECTOR_IRQ + 8, 0xE321_F092),  // MSR CPSR_c,#$92: IRQ mode
+            (VECTOR_IRQ + 12, 0xE25E_F004), // SUBS PC,LR,#4
+            (0x1000, 0xE286_6001),          // ADD R6,R6,#1
+        ] {
+            mem.write_word(addr, instruction);
+        }
+        let mut cpu = Arm7Tdmi::new(WaitedMemory {
+            mem,
+            irq: false,
+            awaited: false,
+        });
+        cpu.cpsr = MODE_SYSTEM;
+        cpu.set_pc(0x1000);
+        cpu.wait_for_interrupts(1);
+        cpu.step();
+        // An interrupt that is not waited for, then the one that is
+        for (awaited, after) in [(false, 0), (true, 1)] {
+            assert_eq!(cpu.gpr[6], 0);
+            cpu.memory.irq = true;
+            for _ in 0..5 {
+                cpu.step();
+            }
+            assert_eq!(cpu.pc(), 0x1000);
+            cpu.memory.awaited = awaited;
+            cpu.step();
+            assert_eq!(cpu.gpr[6], after);
+        }
+        assert_eq!(cpu.gpr[5], 2);
     }
 }
