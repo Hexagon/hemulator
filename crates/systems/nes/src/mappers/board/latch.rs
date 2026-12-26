@@ -68,6 +68,11 @@ impl Latch {
         if !is_register(number, address) {
             return;
         }
+        // With flash memory, the register has only the upper half
+        if banks.flash.is_some() && address < 0xC000 {
+            banks.write_flash(address, value);
+            return;
+        }
         let before = std::mem::replace(&mut self.value, value);
         let v = value as i32;
         let single_screen = |upper: bool| {

@@ -2769,7 +2769,10 @@ impl PcCpu {
         // For now, just mark track as formatted (fill with zeros in a real implementation)
         // This is a destructive operation that would write sector headers
 
-        if drive < 0x80 {
+        if self.cpu.memory.is_on_cd(drive) {
+            self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x03 << 8); // Write protected
+            self.set_carry_flag(true);
+        } else if drive < 0x80 {
             // Floppy: format succeeds
             self.cpu.ax &= 0x00FF; // AH = 0 (success)
             self.set_carry_flag(false);
@@ -3208,85 +3211,51 @@ impl PcCpu {
 
     /// INT 13h, AH=48h: Get Extended Drive Parameters
     fn int13h_get_extended_params(&mut self) -> u32 {
+        use crate::cd_boot::CD_DRIVE;
         use crate::disk::DiskController;
+        const SIZE: u16 = 0x1A;
+        const GEOMETRY_VALID: u16 = 2;
+        const REMOVABLE: u16 = 4;
 
         // DS:SI = pointer to result buffer
         // DL = drive number
-
         let drive = (self.cpu.dx & 0xFF) as u8;
-        let ds = self.cpu.ds;
-        let si = self.cpu.si;
+        let buffer = ((self.cpu.ds as u32) << 4) + (self.cpu.si & 0xFFFF);
 
-        // Get drive parameters
-        if let Some((cylinders, sectors_per_track, heads)) =
-            DiskController::get_drive_params(drive, self.cpu.memory.disk_image(drive))
-        {
-            let buffer_addr = ((ds as u32) << 4) + si;
-
-            // Read buffer size from first word
-            let buffer_size =
-                u16::from_le_bytes([self.mem_read(buffer_addr), self.mem_read(buffer_addr + 1)]);
-
-            if buffer_size < 0x1A {
-                // Buffer too small
-                self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8);
-                self.set_carry_flag(true);
-                return 51;
-            }
-
-            // Fill in EDD 1.x structure (26 bytes minimum)
-            // Offset 0-1: Buffer size (word)
-            self.mem_write(buffer_addr, 0x1A); // Size = 26 bytes
-            self.mem_write(buffer_addr + 1, 0x00);
-
-            // Offset 2-3: Information flags (word)
-            // Bit 0: DMA boundary errors handled transparently
-            // Bit 1: geometry is valid (CHS)
-            // Bit 2: removable media
-            self.mem_write(buffer_addr + 2, 0x02); // Geometry valid
-            self.mem_write(buffer_addr + 3, 0x00);
-
-            // Offset 4-7: Number of physical cylinders (dword)
-            let cyl_bytes = (cylinders as u32).to_le_bytes();
-            self.mem_write(buffer_addr + 4, cyl_bytes[0]);
-            self.mem_write(buffer_addr + 5, cyl_bytes[1]);
-            self.mem_write(buffer_addr + 6, cyl_bytes[2]);
-            self.mem_write(buffer_addr + 7, cyl_bytes[3]);
-
-            // Offset 8-11: Number of physical heads (dword)
-            let head_bytes = (heads as u32).to_le_bytes();
-            self.mem_write(buffer_addr + 8, head_bytes[0]);
-            self.mem_write(buffer_addr + 9, head_bytes[1]);
-            self.mem_write(buffer_addr + 10, head_bytes[2]);
-            self.mem_write(buffer_addr + 11, head_bytes[3]);
-
-            // Offset 12-15: Number of physical sectors per track (dword)
-            let spt_bytes = (sectors_per_track as u32).to_le_bytes();
-            self.mem_write(buffer_addr + 12, spt_bytes[0]);
-            self.mem_write(buffer_addr + 13, spt_bytes[1]);
-            self.mem_write(buffer_addr + 14, spt_bytes[2]);
-            self.mem_write(buffer_addr + 15, spt_bytes[3]);
-
-            // Offset 16-23: Total number of sectors (qword)
-            let total_sectors = cylinders as u64 * heads as u64 * sectors_per_track as u64;
-            let total_bytes = total_sectors.to_le_bytes();
-            for i in 0..8 {
-                self.mem_write(buffer_addr + 16 + i, total_bytes[i as usize]);
-            }
-
-            // Offset 24-25: Bytes per sector (word)
-            self.mem_write(buffer_addr + 24, 0x00); // 512 bytes
-            self.mem_write(buffer_addr + 25, 0x02);
-
-            // AH = 0 (success)
-            self.cpu.ax &= 0x00FF;
-            self.set_carry_flag(false);
+        let parameters = if drive == CD_DRIVE {
+            let sectors = self.cpu.memory.cd_sectors().ok_or(0x80); // Not ready
+            sectors.map(|sectors| (REMOVABLE, [0; 3], sectors as u64, 2048))
         } else {
-            // Invalid drive
-            self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8);
-            self.set_carry_flag(true);
+            DiskController::get_drive_params(drive, self.cpu.memory.disk_image(drive))
+                .map(|(cylinders, sectors, heads)| {
+                    let geometry = [cylinders as u32, heads as u32, sectors as u32];
+                    let total = geometry.iter().map(|&n| n as u64).product();
+                    (GEOMETRY_VALID, geometry, total, 512)
+                })
+                .ok_or(0x01)
+        };
+        // The caller gives the size of its buffer in the first word
+        let space = u16::from_le_bytes([self.mem_read(buffer), self.mem_read(buffer + 1)]);
+        let parameters = parameters.and_then(|p| if space < SIZE { Err(0x01) } else { Ok(p) });
+        match parameters {
+            Ok((flags, geometry, total, bytes_per_sector)) => {
+                let mut result = Vec::with_capacity(SIZE as usize);
+                result.extend(SIZE.to_le_bytes());
+                result.extend(flags.to_le_bytes());
+                result.extend(geometry.iter().flat_map(|n| n.to_le_bytes()));
+                result.extend(u64::to_le_bytes(total));
+                result.extend(u16::to_le_bytes(bytes_per_sector));
+                for (address, byte) in (buffer..).zip(result) {
+                    self.mem_write(address, byte);
+                }
+                self.cpu.ax &= 0x00FF; // Success
+                self.set_carry_flag(false);
+            }
+            Err(status) => {
+                self.cpu.ax = (self.cpu.ax & 0x00FF) | (status << 8);
+                self.set_carry_flag(true);
+            }
         }
-
         51
     }
 
@@ -5058,6 +5027,49 @@ mod tests {
         cpu.cpu.dx = 0;
         cpu.show_disk_ports();
         assert_eq!(cpu.pending_port_program, None);
+    }
+
+    #[test]
+    fn int13h_knows_the_cd() {
+        let mut bus = PcBus::new();
+        // A 1.44 MB floppy image on a CD of 1460 sectors
+        let mut boot_sector = vec![0; 512];
+        boot_sector[0] = 0xFA;
+        boot_sector[510..].copy_from_slice(&[0x55, 0xAA]);
+        let cd = crate::cd_boot::test_cd(2, 1, &boot_sector);
+        let disc = emu_core::optical::Disc::from_image(Box::new(cd)).unwrap();
+        bus.insert_disc(disc);
+        bus.mount_floppy_b(vec![0; 1440 * 1024]);
+        bus.set_boot_priority(crate::BootPriority::CdOnly);
+        assert!(bus.bootstrap().is_some());
+
+        let mut cpu = PcCpu::with_model(bus, CpuModel::Intel80386);
+        let format = |cpu: &mut PcCpu, drive| {
+            (cpu.cpu.ax, cpu.cpu.dx) = (0x0512, drive);
+            cpu.int13h_format_track();
+            (cpu.cpu.ax >> 8, cpu.cpu.flags & 1)
+        };
+        assert_eq!(format(&mut cpu, 0x00), (0x03, 1), "write protected");
+        assert_eq!(format(&mut cpu, 0xE0), (0x03, 1));
+
+        let parameters = |cpu: &mut PcCpu, space: u8| {
+            (cpu.cpu.ax, cpu.cpu.dx) = (0x4800, 0xE0);
+            (cpu.cpu.ds, cpu.cpu.si) = (0x100, 0x20);
+            cpu.mem_write(0x1020, space);
+            cpu.mem_write(0x1021, 0);
+            cpu.int13h_get_extended_params();
+            (cpu.cpu.ax >> 8, cpu.cpu.flags & 1)
+        };
+        assert_eq!(parameters(&mut cpu, 0x19), (0x01, 1), "too small");
+        assert_eq!(parameters(&mut cpu, 0x1E), (0, 0));
+        let result: Vec<u8> = (0x1020..0x103A).map(|a| cpu.mem_read(a)).collect();
+        assert_eq!(result[..4], [0x1A, 0, 4, 0], "removable");
+        assert_eq!(result[16..], [0xB4, 5, 0, 0, 0, 0, 0, 0, 0, 8]);
+
+        cpu.cpu.memory.end_cd_floppy();
+        assert_eq!(format(&mut cpu, 0x00).1, 0, "the real drive");
+        cpu.cpu.memory.eject_disc();
+        assert_eq!(parameters(&mut cpu, 0x1E), (0x80, 1), "no disc");
     }
 
     #[test]

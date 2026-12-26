@@ -2,6 +2,7 @@
 //! a chip that moves them
 
 mod banks;
+mod flash;
 mod fme7;
 mod latch;
 mod mmc1;
@@ -106,10 +107,23 @@ impl Board {
     /// Take the ROM of the board that this one, from a save state, replaces.
     /// Returns false, and changes nothing, if it is another kind.
     pub fn adopt_rom(&mut self, old: &mut Board) -> bool {
-        if (self.number, self.submapper) != (old.number, old.submapper) {
+        let kind = |board: &Board| {
+            let has_flash = board.banks.flash.is_some();
+            (board.number, board.submapper, has_flash)
+        };
+        let is_flash_valid = self
+            .banks
+            .flash
+            .as_ref()
+            .is_none_or(|flash| flash.is_valid());
+        if kind(self) != kind(old) || !is_flash_valid {
             return false;
         }
-        self.banks.prg_rom = std::mem::take(&mut old.banks.prg_rom);
+        let old_program = std::mem::take(&mut old.banks.prg_rom);
+        self.banks.prg_rom = match (&mut self.banks.flash, &mut old.banks.flash) {
+            (Some(new), Some(old)) => new.adopt(old),
+            _ => old_program,
+        };
         self.banks.chr_rom = std::mem::take(&mut old.banks.chr_rom);
         true
     }
@@ -127,6 +141,19 @@ impl Board {
 
     pub fn prg_rom(&self) -> &[u8] {
         &self.banks.prg_rom
+    }
+
+    /// The contents of the program memory, if the program can write to it
+    pub fn flash(&self) -> Option<&[u8]> {
+        self.banks.flash.as_ref().map(|_| &self.banks.prg_rom[..])
+    }
+
+    /// Continue with the contents from a save file, which has to be of the same
+    /// size.
+    pub fn load_flash(&mut self, contents: &[u8]) {
+        if let Some(flash) = &mut self.banks.flash {
+            flash.load(contents, &mut self.banks.prg_rom);
+        }
     }
 
     pub fn read_prg(&self, address: u16) -> u8 {

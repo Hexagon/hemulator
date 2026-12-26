@@ -1506,7 +1506,7 @@ impl PcBus {
     }
 
     /// Whether a BIOS drive is the CD-ROM drive or the floppy on its disc
-    fn is_on_cd(&self, drive: u8) -> bool {
+    pub fn is_on_cd(&self, drive: u8) -> bool {
         drive >= CD_DRIVE || (drive == 0 && self.cd_floppy.is_some())
     }
 
@@ -1537,6 +1537,11 @@ impl PcBus {
         let status = controller.read_sectors_lba(lba, count, buffer, self.disk_image(drive));
         self.disk_controller = controller;
         status
+    }
+
+    /// Sectors of 2048 bytes of the disc in the CD-ROM drive
+    pub fn cd_sectors(&self) -> Option<u32> {
+        Some(self.cd_drive().disc()?.leadout())
     }
 
     fn cd_read(&self, lba: u32, buffer: &mut [u8]) -> u8 {
