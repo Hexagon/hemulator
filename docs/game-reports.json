@@ -1,1 +1,2126 @@
-[]
+[
+  {
+    "system": "NES",
+    "title": "Al Unser Jr. Turbo Racing",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1001
+    ]
+  },
+  {
+    "system": "NES",
+    "title": "Aladdin (unlicensed)",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1001
+    ]
+  },
+  {
+    "system": "NES",
+    "title": "Annalog",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1001
+    ]
+  },
+  {
+    "system": "NES",
+    "title": "Battletoads",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1001
+    ]
+  },
+  {
+    "system": "NES",
+    "title": "Bee 52",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1001
+    ]
+  },
+  {
+    "system": "NES",
+    "title": "Cheril Perils Classic",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1001
+    ]
+  },
+  {
+    "system": "NES",
+    "title": "Micro Machines",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1001
+    ]
+  },
+  {
+    "system": "NES",
+    "title": "Mike Tyson's Punch-Out!!",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1001
+    ]
+  },
+  {
+    "system": "NES",
+    "title": "Nova the Squirrel",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1001
+    ]
+  },
+  {
+    "system": "NES",
+    "title": "Rad Racer II",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1001
+    ]
+  },
+  {
+    "system": "NES",
+    "title": "RHDE: Furniture Fight",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1001
+    ]
+  },
+  {
+    "system": "NES",
+    "title": "Super Mario Bros. 3",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1001
+    ]
+  },
+  {
+    "system": "NES",
+    "title": "Thwaite",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1001
+    ]
+  },
+  {
+    "system": "NES",
+    "title": "Trojan",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1001
+    ]
+  },
+  {
+    "system": "SNES",
+    "title": "Donkey Kong Country",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1007
+    ]
+  },
+  {
+    "system": "SNES",
+    "title": "Doom",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1007
+    ]
+  },
+  {
+    "system": "SNES",
+    "title": "Glider Shmup",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1007
+    ]
+  },
+  {
+    "system": "SNES",
+    "title": "Mode 7 Racing",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1007
+    ]
+  },
+  {
+    "system": "SNES",
+    "title": "Pink Wall",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1007
+    ]
+  },
+  {
+    "system": "SNES",
+    "title": "Rooftop Run",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1007
+    ]
+  },
+  {
+    "system": "SNES",
+    "title": "SimCity",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1007
+    ]
+  },
+  {
+    "system": "SNES",
+    "title": "Star Fox",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1007
+    ]
+  },
+  {
+    "system": "Nintendo 64",
+    "title": "Donkey Kong 64",
+    "speed": "Small slowdowns",
+    "version": "0.0.43",
+    "reports": [
+      1022
+    ]
+  },
+  {
+    "system": "Nintendo 64",
+    "title": "FissionFailure64",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1021
+    ]
+  },
+  {
+    "system": "Nintendo 64",
+    "title": "Kumi-Daiko Beatoff 64",
+    "speed": "Small slowdowns",
+    "version": "0.0.43",
+    "reports": [
+      1022
+    ]
+  },
+  {
+    "system": "Nintendo 64",
+    "title": "Lunar Assault 64",
+    "speed": "Small slowdowns",
+    "version": "0.0.43",
+    "reports": [
+      1022
+    ]
+  },
+  {
+    "system": "Nintendo 64",
+    "title": "sblobber64",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1021
+    ]
+  },
+  {
+    "system": "Nintendo 64",
+    "title": "Wizard of the Board",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1021
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Bart & the Beanstalk",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Castlevania II",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Donkey Kong",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Dr. Mario",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "DuckTales",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Kid Dracula",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Kirby's Dream Land",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Libbet and the Magic Floor",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Mega Man: Dr. Wily's Revenge",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Metroid II",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Operation C",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Pokémon Red",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "R-Type",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Renegade Rush",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Shock Lobster",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Super Mario Land",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Super Mario Land 2",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Tetris",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "The Legend of Zelda: Link's Awakening",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Tobu Tobu Girl",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Wario Land",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Wave Race",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1004
+    ]
+  },
+  {
+    "system": "Game Boy Color",
+    "title": "Aevilia",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1005
+    ]
+  },
+  {
+    "system": "Game Boy Color",
+    "title": "Geometrix",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1005
+    ]
+  },
+  {
+    "system": "Game Boy Color",
+    "title": "Potion Panic",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1005
+    ]
+  },
+  {
+    "system": "Game Boy Color",
+    "title": "Super Mario Bros. Deluxe",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1005
+    ]
+  },
+  {
+    "system": "Game Boy Color",
+    "title": "Tomb Raider",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1005
+    ]
+  },
+  {
+    "system": "Game Boy Color",
+    "title": "uCity",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1005
+    ]
+  },
+  {
+    "system": "Game Boy Color",
+    "title": "Worms Armageddon",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1005
+    ]
+  },
+  {
+    "system": "Game Boy Advance",
+    "title": "Attack on Voxelburg",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1006
+    ]
+  },
+  {
+    "system": "Game & Watch",
+    "title": "Popeye",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1020
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "2048-SMS",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Alex Kidd in Miracle World",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Asterix",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "California Games",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Castle of Illusion",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Double Dragon",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Fantasy Zone",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Golden Axe",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Moggy Master",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Ninja Gaiden",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "OutRun",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Power Strike II",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "R-Type",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Raposa do Sol",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Shinobi",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Sonic Chaos",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Sonic the Hedgehog",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Sonic the Hedgehog 2",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Sub Rescue",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Wonder Boy",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Wonder Boy III",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Zillion",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1008
+    ]
+  },
+  {
+    "system": "Game Gear",
+    "title": "225",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1009
+    ]
+  },
+  {
+    "system": "Game Gear",
+    "title": "Petris",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1009
+    ]
+  },
+  {
+    "system": "Game Gear",
+    "title": "Ridge",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1009
+    ]
+  },
+  {
+    "system": "Game Gear",
+    "title": "Royal Game of Ur",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1009
+    ]
+  },
+  {
+    "system": "Game Gear",
+    "title": "Waternet",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1009
+    ]
+  },
+  {
+    "system": "SG-1000 / SC-3000",
+    "title": "Cheril Perils Classic",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1010
+    ]
+  },
+  {
+    "system": "SG-1000 / SC-3000",
+    "title": "Choplifter",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1010
+    ]
+  },
+  {
+    "system": "SG-1000 / SC-3000",
+    "title": "Jet Paco & Jet Puri",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1010
+    ]
+  },
+  {
+    "system": "SG-1000 / SC-3000",
+    "title": "Monaco GP",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1010
+    ]
+  },
+  {
+    "system": "SG-1000 / SC-3000",
+    "title": "Super Uwol",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1010
+    ]
+  },
+  {
+    "system": "Mega Drive / Genesis",
+    "title": "Mega Cheril Perils",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1011
+    ]
+  },
+  {
+    "system": "Mega Drive / Genesis",
+    "title": "SGDK Platformer",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1011
+    ]
+  },
+  {
+    "system": "Saturn",
+    "title": "Bullet Symphony",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1019
+    ]
+  },
+  {
+    "system": "Saturn",
+    "title": "OUMF Shmup Demo",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1019
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Adventure",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Asteroids",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Battlezone",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Berzerk",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "BurgerTime",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Centipede",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Chopper Command",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Defender",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Demon Attack",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Dig Dug",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Donkey Kong",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "E.T.",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Enduro",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Frogger",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Frostbite",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Galaxian",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "H.E.R.O.",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Joust",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Kaboom!",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Legendary Spear",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Missile Command",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Moon Patrol",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Ms. Pac-Man",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Pac-Man",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Phoenix",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Pitfall II",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Pitfall!",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "River Raid",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Seaquest",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Solaris",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Space Invaders",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Tapper",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Terra7",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Tialpi!",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Vanguard",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 2600",
+    "title": "Yars' Revenge",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1003
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Activision Decathlon",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Astro Chase",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Ballblazer",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Beamrider",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Berzerk",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Blueprint",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Bounty Bob Strikes Back",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Buck Rogers: Planet of Zoom",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Centipede",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Choplifter",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Congo Bongo",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Countermeasure",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Curse of the Lost Miner",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Defender",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Dig Dug",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Frogger",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Frogger II: Threedeep",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Galaxian",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Gorf",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Gremlins",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Gyruss",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "H.E.R.O.",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "James Bond 007",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Jungle Hunt",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "K-razy Shoot-Out",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Kaboom!",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Kangaroo",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Keystone Kapers",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Mario Bros.",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Megamania",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Meteorites",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Miner 2049er",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Missile Command",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Montezuma's Revenge",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Moon Patrol",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Mountain King",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Mr. Do's Castle",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Pac-Man",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Pengo",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Pitfall II",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Pitfall!",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Pole Position",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Popeye",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Q*bert",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Qix",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Quest for Quintana Roo",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "RealSports Baseball",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "RealSports Football",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "RealSports Soccer",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "RealSports Tennis",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Rescue on Fractalus!",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "River Raid",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Robotron: 2084",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Space Dungeon",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Space Invaders",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Space Shuttle",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Star Raiders",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Star Trek",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Star Wars: Return of the Jedi - Death Star Battle",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Star Wars: The Arcade Game",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Super Breakout",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Super Cobra",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "The Dreadnaught Factor",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Vanguard",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Zaxxon",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Zenji",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 5200",
+    "title": "Zone Ranger",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1002
+    ]
+  },
+  {
+    "system": "Atari 7800",
+    "title": "7800 Jukebox",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1014
+    ]
+  },
+  {
+    "system": "Atari 7800",
+    "title": "AstroWing",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1014
+    ]
+  },
+  {
+    "system": "Atari 7800",
+    "title": "Gamma Force",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1014
+    ]
+  },
+  {
+    "system": "Atari 7800",
+    "title": "Man Yells at Cloud",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1014
+    ]
+  },
+  {
+    "system": "Atari 400/800, XL and XE",
+    "title": "Acadia",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1015
+    ]
+  },
+  {
+    "system": "Atari 400/800, XL and XE",
+    "title": "Firefighter",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1015
+    ]
+  },
+  {
+    "system": "Atari 400/800, XL and XE",
+    "title": "Gewitter",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1015
+    ]
+  },
+  {
+    "system": "Atari 400/800, XL and XE",
+    "title": "Royal Game of Ur",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1015
+    ]
+  },
+  {
+    "system": "Atari 400/800, XL and XE",
+    "title": "Scorch",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1015
+    ]
+  },
+  {
+    "system": "PlayStation",
+    "title": "Cortex Ignition",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1018
+    ]
+  },
+  {
+    "system": "PlayStation",
+    "title": "Daedalus",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1018
+    ]
+  },
+  {
+    "system": "PlayStation",
+    "title": "MyFate",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1018
+    ]
+  },
+  {
+    "system": "PlayStation",
+    "title": "Tetrade",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1018
+    ]
+  },
+  {
+    "system": "PlayStation",
+    "title": "The Stacks",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1018
+    ]
+  },
+  {
+    "system": "PlayStation",
+    "title": "VoXide",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1018
+    ]
+  },
+  {
+    "system": "ColecoVision",
+    "title": "Donkey Kong",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1012
+    ]
+  },
+  {
+    "system": "ColecoVision",
+    "title": "Royal Game of Ur",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1012
+    ]
+  },
+  {
+    "system": "ColecoVision",
+    "title": "Space Fury",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1012
+    ]
+  },
+  {
+    "system": "Commodore 64",
+    "title": "Crow Boy",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1016
+    ]
+  },
+  {
+    "system": "Commodore 64",
+    "title": "Sir Ababol",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1016
+    ]
+  },
+  {
+    "system": "Commodore 64",
+    "title": "Street Fighter",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1016
+    ]
+  },
+  {
+    "system": "Commodore 64",
+    "title": "The Uni Games",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1016
+    ]
+  },
+  {
+    "system": "Commodore 64",
+    "title": "Uwol: Quest for Money",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1016
+    ]
+  },
+  {
+    "system": "MSX / MSX2",
+    "title": "Corridor Runner",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1013
+    ]
+  },
+  {
+    "system": "MSX / MSX2",
+    "title": "Jinj 2",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1013
+    ]
+  },
+  {
+    "system": "MSX / MSX2",
+    "title": "Pac-Man",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1013
+    ]
+  },
+  {
+    "system": "MSX / MSX2",
+    "title": "The Sword of Ianna",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1013
+    ]
+  },
+  {
+    "system": "MSX / MSX2",
+    "title": "World Rally",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1013
+    ]
+  },
+  {
+    "system": "PC (DOS and Windows)",
+    "title": "Floppy Bird",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1023
+    ]
+  },
+  {
+    "system": "PC (DOS and Windows)",
+    "title": "Freedoom: Phase 1",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1023
+    ]
+  },
+  {
+    "system": "PC (DOS and Windows)",
+    "title": "Lala Prologue",
+    "speed": "Small slowdowns",
+    "version": "0.0.43",
+    "reports": [
+      1024
+    ]
+  },
+  {
+    "system": "PC (DOS and Windows)",
+    "title": "Senet",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1023
+    ]
+  },
+  {
+    "system": "PC (DOS and Windows)",
+    "title": "vitetris",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1023
+    ]
+  },
+  {
+    "system": "CHIP-8",
+    "title": "Br8kout",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1017
+    ]
+  },
+  {
+    "system": "CHIP-8",
+    "title": "Cave Explorer",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1017
+    ]
+  },
+  {
+    "system": "CHIP-8",
+    "title": "Super NeatBoy",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1017
+    ]
+  },
+  {
+    "system": "CHIP-8",
+    "title": "Super Pong",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1017
+    ]
+  },
+  {
+    "system": "CHIP-8",
+    "title": "T8NKS",
+    "speed": "Full speed",
+    "version": "0.0.43",
+    "reports": [
+      1017
+    ]
+  }
+]
