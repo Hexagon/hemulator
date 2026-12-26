@@ -116,6 +116,16 @@ impl Gpu {
         self.vram[idx] = pixel;
     }
 
+    /// Whether drawing leaves out this VRAM line. In interlaced 480-line mode
+    /// the GPU draws only the field that is not being displayed, unless
+    /// GP0(E1h) bit 10 allows drawing to the display area. VRAM transfers and
+    /// copies are not affected.
+    pub(super) fn is_line_skipped(&self, y: u32) -> bool {
+        self.has_two_fields()
+            && !self.draw_to_display
+            && (y ^ self.display_vram_y) & 1 == u32::from(self.field_on_display())
+    }
+
     fn in_draw_area(&self, x: i32, y: i32) -> bool {
         x >= self.draw_area_left as i32
             && x <= self.draw_area_right as i32
@@ -290,6 +300,9 @@ impl Gpu {
         let top = min_y.max(self.draw_area_top as i32);
         let bottom = max_y.min(self.draw_area_bottom as i32);
         for y in top..=bottom {
+            if self.is_line_skipped(y as u32) {
+                continue;
+            }
             // Every edge bounds the row on one side.
             let (mut first, mut last) = (i64::from(left), i64::from(right));
             for &(dx, dy, c, include_zero) in &e {
@@ -388,6 +401,9 @@ impl Gpu {
         }
         for row in 0..h {
             let py = y + row;
+            if self.is_line_skipped(py as u32) {
+                continue;
+            }
             for col in 0..w {
                 let px = x + col;
                 if !self.in_draw_area(px, py) {
@@ -496,9 +512,12 @@ impl Gpu {
             let px = (x >> 16) as i32;
             let py = (y >> 16) as i32;
             if self.in_draw_area(px, py) {
+                // A line takes the same time when some of its pixels are skipped.
                 self.draw_px += 1;
-                let col = c.map(|v| (v >> 16) as i32);
-                self.plot(px, py, col, None, mode);
+                if !self.is_line_skipped(py as u32) {
+                    let col = c.map(|v| (v >> 16) as i32);
+                    self.plot(px, py, col, None, mode);
+                }
             }
             x += sx;
             y += sy;
