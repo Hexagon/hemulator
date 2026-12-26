@@ -42,7 +42,7 @@ These are supported:
 | 13 | CPROM |
 | 21, 22, 23, 25 | Konami VRC2 and VRC4 |
 | 24, 26 | Konami VRC6, with its sound |
-| 30 | UNROM 512 (homebrew; saving to flash is missing) |
+| 30 | UNROM 512 (homebrew), which can save to its flash memory |
 | 34 | BNROM |
 | 66, 140 | GxROM, Jaleco JF-11 and JF-14 |
 | 69 | Sunsoft FME-7 (the sound of the 5B is missing) |

@@ -134,10 +134,37 @@ impl NesBus {
         // MMC4 and NROM (Family BASIC).
         let (has_battery, ram_size) = (cart.has_battery, cart.ram_size);
         let mapper = Mapper::from_cart(cart, &mut self.ppu)?;
-        self.has_wram = has_battery || mapper.has_wram();
+        // On UNROM 512 it means that the program can write to its flash memory
+        let is_flash = mapper.flash().is_some();
+        self.has_wram = has_battery && !is_flash || mapper.has_wram();
         self.wram = vec![0; ram_size];
         self.connect_mapper(mapper);
         Ok(())
+    }
+
+    /// What the cartridge keeps without power, if it has a battery or flash
+    /// memory
+    pub fn saved_memory(&self) -> Vec<u8> {
+        let mapper = self.mapper.as_ref().map(|mapper| mapper.borrow());
+        let flash = mapper.as_ref().and_then(|mapper| mapper.flash());
+        flash.unwrap_or(&self.wram).to_vec()
+    }
+
+    /// Continue with what the cartridge has kept. It has to be of the same size.
+    pub fn load_saved_memory(&mut self, contents: Vec<u8>) {
+        if let Some(mapper) = &self.mapper {
+            let mut mapper = mapper.borrow_mut();
+            if mapper.flash().is_some() {
+                mapper.load_flash(&contents);
+                return;
+            }
+        }
+        self.wram = contents;
+    }
+
+    pub fn has_flash(&self) -> bool {
+        let mapper = self.mapper.as_ref();
+        mapper.is_some_and(|mapper| mapper.borrow().flash().is_some())
     }
 
     /// Put `mapper` on the bus and wire it to the PPU.

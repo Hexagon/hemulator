@@ -1,5 +1,6 @@
 //! The memory of a cartridge and which banks of it the console sees
 
+use super::flash::Flash;
 use crate::cartridge::{Cartridge, Mirroring};
 use crate::ppu::Ppu;
 
@@ -12,6 +13,9 @@ pub struct Banks {
     pub prg_rom: Vec<u8>,
     #[serde(skip)]
     pub chr_rom: Vec<u8>,
+    /// The program is in flash memory that the board lets it write to
+    #[serde(default)]
+    pub flash: Option<Flash>,
     /// Pattern memory that the PPU can write to
     #[serde(with = "emu_core::serde_state::blob")]
     chr_ram: Vec<u8>,
@@ -49,6 +53,8 @@ impl Banks {
             chr_off: false,
             ram_size: cart.ram_size,
             header_mirroring: cart.mirroring,
+            flash: (cart.mapper == 30 && cart.has_battery && !cart.prg_rom.is_empty())
+                .then(|| Flash::new(&cart.prg_rom)),
             prg_rom: cart.prg_rom,
             chr_rom: cart.chr_rom,
         }
@@ -66,6 +72,14 @@ impl Banks {
         let start = (address as usize - 0x8000) / PRG_WINDOW;
         for i in 0..count {
             self.prg[start + i] = (first + i) % windows;
+        }
+    }
+
+    /// A write to the flash memory in the bank of 16 KB at $8000
+    pub fn write_flash(&mut self, address: u16, value: u8) {
+        let address = self.prg[0] * PRG_WINDOW + (address as usize & 0x3FFF);
+        if let Some(flash) = &mut self.flash {
+            flash.write(address, value, &mut self.prg_rom);
         }
     }
 

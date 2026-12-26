@@ -537,10 +537,14 @@ impl NesSystem {
         Ok(())
     }
 
-    /// RAM that the battery of the cartridge keeps
-    fn save_ram(&self) -> Option<&[u8]> {
+    /// RAM that the battery of the cartridge keeps, or its flash memory
+    fn save_ram(&self) -> Option<Cow<'_, [u8]>> {
         let bus = self.cpu.bus().filter(|_| self.has_battery)?;
-        Some(&bus.wram)
+        Some(if bus.has_flash() {
+            Cow::Owned(bus.saved_memory())
+        } else {
+            Cow::Borrowed(&bus.wram)
+        })
     }
 
     /// Load a ROM from byte data
@@ -574,6 +578,8 @@ pub enum NesError {
     InvalidRom,
     #[error("The cartridge has a board that is not supported (mapper {0})")]
     UnsupportedMapper(u16),
+    #[error("The save file has {actual} bytes, not {expected}")]
+    SaveSize { expected: usize, actual: usize },
     #[error("The cartridge has no battery")]
     NoBattery,
     #[error("Invalid mount point: {0}")]
@@ -975,7 +981,16 @@ impl System for NesSystem {
         if mount_point_id == SAVE_RAM {
             let bus = self.cpu.bus_mut().filter(|_| self.has_battery);
             let bus = bus.ok_or(NesError::NoBattery)?;
-            self.save_file.attach(&mut bus.wram, data);
+            let mut memory = bus.saved_memory();
+            // Part of a program would not run
+            if bus.has_flash() && !data.is_empty() && data.len() != memory.len() {
+                return Err(NesError::SaveSize {
+                    expected: memory.len(),
+                    actual: data.len(),
+                });
+            }
+            self.save_file.attach(&mut memory, data);
+            bus.load_saved_memory(memory);
             return Ok(());
         }
         if mount_point_id != "Cartridge" {
@@ -1011,14 +1026,12 @@ impl System for NesSystem {
 
     fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
         let ram = self.save_ram().filter(|_| mount_point_id == SAVE_RAM)?;
-        self.save_file
-            .is_outdated(ram)
-            .then_some(Cow::Borrowed(ram))
+        self.save_file.is_outdated(&ram).then_some(ram)
     }
 
     fn mark_media_saved(&mut self, mount_point_id: &str) {
         if mount_point_id == SAVE_RAM {
-            if let Some(ram) = self.save_ram().map(<[u8]>::to_vec) {
+            if let Some(ram) = self.save_ram().map(Cow::into_owned) {
                 self.save_file.mark_saved(&ram);
             }
         }
@@ -1105,6 +1118,72 @@ mod tests {
         write(&mut sys, 7);
         assert_ne!(sys.cpu.bus().unwrap().read(0x6123), 7);
     }
+    /// UNROM 512, where the battery flag stands for flash memory
+    #[test]
+    fn flash_memory_is_saved() {
+        let machine = || {
+            let mut rom = vec![0u8; 16 + 0x8_0000];
+            rom[..8].copy_from_slice(&[b'N', b'E', b'S', 0x1A, 32, 0, 0xE2, 0x10]);
+            let mut sys = NesSystem::default();
+            sys.mount("Cartridge", &rom).unwrap();
+            sys
+        };
+        let write = |sys: &mut NesSystem, val| {
+            let bus = sys.cpu.bus_mut().unwrap();
+            let mut put = |bank, address, val| {
+                bus.write(0xC000, bank);
+                bus.write(address, val);
+            };
+            // Erase 4 KB, and write a byte
+            for (last, bank, address, val) in [
+                (Some(0x80), 1, 0x9555, 0xAA),
+                (None, 0, 0xAAAA, 0x55),
+                (None, 30, 0x8000, 0x30),
+                (Some(0xA0), 30, 0x8123, val),
+            ] {
+                if let Some(command) = last {
+                    put(1, 0x9555, 0xAA);
+                    put(0, 0xAAAA, 0x55);
+                    put(1, 0x9555, command);
+                }
+                put(bank, address, val);
+            }
+        };
+        let read = |sys: &NesSystem, address| sys.cpu.bus().unwrap().read(address);
+        emu_core::state_check::check_save_file(machine, write).unwrap();
+
+        let mut sys = machine();
+        write(&mut sys, 0x5A);
+        assert_eq!(
+            [0x8123, 0x8124, 0x9000].map(|a| read(&sys, a)),
+            [0x5A, 0xFF, 0]
+        );
+        let state = sys.save_state();
+        write(&mut sys, 0xA5);
+        // A byte cannot get bits back without erasing
+        let bus = sys.cpu.bus_mut().unwrap();
+        for (bank, address, val) in [
+            (1, 0x9555, 0xAA),
+            (0, 0xAAAA, 0x55),
+            (1, 0x9555, 0xA0),
+            (30, 0x8123, 0x0F),
+            (30, 0x8123, 0x00), // Not a command
+        ] {
+            bus.write(0xC000, bank);
+            bus.write(address, val);
+        }
+        assert_eq!(read(&sys, 0x8123), 0x05);
+        sys.load_state(&state).unwrap();
+        assert_eq!(read(&sys, 0x8123), 0x5A);
+        let mut other = machine();
+        other.load_state(&state).unwrap();
+        assert_eq!(read(&other, 0x8123), 0x5A);
+
+        // The start of a file of another size is not the start of the program
+        assert!(sys.mount(SAVE_RAM, &[0; 0x2000]).is_err());
+        assert_eq!(read(&sys, 0x8123), 0x5A);
+    }
+
     use emu_core::System;
 
     #[test]

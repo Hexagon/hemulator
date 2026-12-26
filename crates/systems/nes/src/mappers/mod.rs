@@ -94,6 +94,21 @@ pub fn name(mapper: u16) -> &'static str {
 }
 
 impl Mapper {
+    /// The contents of flash memory that the game can save in
+    pub fn flash(&self) -> Option<&[u8]> {
+        match self {
+            Mapper::Board(board) => board.flash(),
+            _ => None,
+        }
+    }
+
+    /// Continue with the contents from a save file of the right size.
+    pub fn load_flash(&mut self, contents: &[u8]) {
+        if let Mapper::Board(board) = self {
+            board.load_flash(contents);
+        }
+    }
+
     /// Create a mapper from a cartridge, configuring the PPU as needed
     ///
     /// The error is the number of a mapper that is not supported.
