@@ -44,7 +44,7 @@ The owner calls `software_cycle` after a write to a register and runs the cycles
 
 ## 8250 to 16550A
 
-Characters take as long as the divisor and the format say, with a clock of 1.8432 MHz. All registers, interrupts with their priorities, loopback, and the FIFO of 16 bytes with its trigger levels and timeout. 1.5 stop bits count as 2. The other end of the cable implements `SerialDevice`; the mouse on COM1 does.
+Characters take as long as the divisor and the format say, with a clock of 1.8432 MHz. All registers, interrupts with their priorities, loopback, and the FIFO of 16 bytes with its trigger levels and timeout. 1.5 stop bits count as 2. The other end of the cable implements `SerialDevice`; the mouse on COM1 and the [modem](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/modem/mod.rs) on COM2 do.
 
 ## 8042
 

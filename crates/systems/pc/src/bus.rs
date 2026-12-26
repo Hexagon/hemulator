@@ -29,6 +29,7 @@ use emu_core::game_port::GamePort;
 use emu_core::kbc_8042::Kbc8042;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::media::MediaChanges;
+use emu_core::modem::{Modem, ModemModel};
 use emu_core::optical::Disc;
 use emu_core::pci::{self, PciBus};
 use emu_core::pic_8259::DualPic8259;
@@ -37,6 +38,7 @@ use emu_core::serial_mouse::SerialMouseModel;
 use emu_core::sound_blaster::{SoundBlaster, SoundHost};
 use emu_core::vga::{gd5446, Model, Vga};
 use emu_core::voodoo::{self, Voodoo};
+use emu_dialup::{Provider, Settings, SharedSettings};
 use std::collections::BTreeSet;
 
 /// Bytes in a sector of a data CD
@@ -176,6 +178,27 @@ impl emu_core::options::OptionValue for SoundCardType {
     }
 }
 
+/// The modem on COM2
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModemType {
+    #[default]
+    None,
+    /// U.S. Robotics Sportster, 28,800 bit/s
+    Sportster28800,
+    /// U.S. Robotics Sportster 56K
+    Sportster56K,
+}
+
+impl ModemType {
+    fn model(self) -> Option<ModemModel> {
+        match self {
+            Self::None => None,
+            Self::Sportster28800 => Some(ModemModel::Sportster28800),
+            Self::Sportster56K => Some(ModemModel::Sportster56K),
+        }
+    }
+}
+
 /// The 3D card beside the video adapter. It needs a machine with PCI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AcceleratorType {
@@ -196,6 +219,16 @@ impl AcceleratorType {
             Self::Voodoo => "3dfx Voodoo",
             Self::Voodoo2 => "3dfx Voodoo2",
         }
+    }
+}
+
+impl emu_core::options::OptionValue for ModemType {
+    fn choices() -> Vec<Self> {
+        vec![Self::None, Self::Sportster28800, Self::Sportster56K]
+    }
+
+    fn label(self) -> String {
+        self.model().map_or("None", ModemModel::name).into()
     }
 }
 
@@ -284,6 +317,9 @@ pub struct PcBus {
     pub cga: Cga,
     /// Serial ports: COM1 (3F8, IRQ 4) and COM2 (2F8, IRQ 3), 16550A UARTs
     pub serial: [SerialPort; 2],
+    modem: ModemType,
+    /// Settings of the internet provider that answers the modem
+    internet: SharedSettings,
     /// DMA controllers: 8-bit channels 0-3 (ports 00-0F) and 16-bit
     /// channels 4-7 (ports C0-DF, word addresses)
     pub dma: [Dma8237; 2],
@@ -405,6 +441,8 @@ impl PcBus {
             vga: Self::initial_vga(VideoAdapterType::Cga),
             cga: Self::initial_cga(),
             serial: [SerialPort::new(0x3F8, 4), SerialPort::new(0x2F8, 3)],
+            modem: ModemType::None,
+            internet: SharedSettings::default(),
             dma: [Dma8237::new(), Dma8237::new()],
             deleted_sectors: Default::default(),
             dma_page: [0; 16],
@@ -748,6 +786,29 @@ impl PcBus {
         };
     }
 
+    pub fn modem(&self) -> ModemType {
+        self.modem
+    }
+
+    /// Settings of the internet provider that answers the modem
+    pub fn internet(&self) -> Settings {
+        self.internet.get()
+    }
+
+    /// Change the internet provider, also during a call
+    pub fn set_internet(&mut self, settings: Settings) {
+        self.internet.set(settings);
+    }
+
+    /// Connect another modem to COM2, or none
+    pub fn set_modem(&mut self, modem: ModemType) {
+        self.modem = modem;
+        let modem = modem
+            .model()
+            .map(|model| Modem::new(model, Box::new(Provider::new(self.internet.clone()))));
+        self.serial[1].attach_modem(modem);
+    }
+
     /// Cycles that the processor has waited for the ports of the sound card. The
     /// ISA bus takes about a microsecond, however fast the processor is, and
     /// programs count on that: they read the status of the FM chip 100 times or
@@ -853,6 +914,7 @@ impl PcBus {
         for port in &mut self.serial {
             port.reset();
         }
+        self.set_modem(self.modem);
         self.port92 = 0;
         self.fpu_error = false;
         self.fpu_ignore_error = false;
@@ -1211,8 +1273,8 @@ impl PcBus {
         self.cd_drive().disc().is_some()
     }
 
-    /// `count` stereo frames at 44.1 kHz of the speaker, the CD and the sound
-    /// card
+    /// `count` stereo frames at 44.1 kHz of the speaker, the CD, the sound card
+    /// and the speaker of the modem
     pub fn audio_samples(&mut self, count: usize) -> Vec<i16> {
         let speaker = self.pit.speaker_samples(count);
         let mut samples = Vec::with_capacity(count * 2);
@@ -1223,10 +1285,15 @@ impl PcBus {
                 Some(sound) => sound.output(cd),
                 None => cd,
             };
-            samples.extend(frame.map(|v| v.saturating_add(speaker)));
+            let modem = self.serial[1].modem_mut().map_or(0, Modem::audio_sample);
+            let speakers = speaker.saturating_add(modem);
+            samples.extend(frame.map(|v| v.saturating_add(speakers)));
         }
         if let Some(sound) = &mut self.sound {
             sound.limit_waiting(count * 2);
+        }
+        if let Some(modem) = self.serial[1].modem_mut() {
+            modem.limit_waiting(count * 2);
         }
         samples
     }

@@ -63,7 +63,7 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 
 ## Hardware Settings
 
-**View → Machine** has the processor, memory, video adapter, 3D card, sound card and boot order. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
+**View → Machine** has the processor, memory, video adapter, 3D card, sound card, modem and boot order. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
 
 ### Processor
 
@@ -105,6 +105,30 @@ SET BLASTER=A220 I5 D1 H5 P330 T6
 
 Music often sounds best with **General MIDI**. Choose that in the setup program of the game, with port 330h. The instruments are built in.
 
+### Modem and Internet
+
+Choose a U.S. Robotics Sportster under **View → Machine → Modem**: 28,800 bit/s, or 56K. It is on COM2 (2F8h, IRQ 3) and follows the usual AT commands. Dialing and the handshake are heard, until the connection is made, as with `ATM1`.
+
+Whatever number it calls, a provider in Hemulator answers. It needs no extra software and no administrator rights:
+
+| | |
+|---|---|
+| Phone number | `555-0156` |
+| User name and password | `hemulator`, `hemulator` |
+| Protocol | PPP, with PAP, CHAP or a text login |
+| Address | `10.56.0.2`, assigned |
+| DNS server | `10.56.0.1`, assigned |
+
+- **Web**: pages are fetched by the provider, which also opens the encrypted sites that an old browser cannot. Type `http://`, not `https://`. The start page is `http://hemulator/`
+- **Safe mode**, on from the start: only web pages and pictures come through, without scripts, ActiveX, Java and downloads. Other programs are stopped
+- **Other programs**, with safe mode off: TCP and UDP connections go out as they are, for example telnet, IRC and passive FTP. Ports 25, 135, 137 to 139 and 445 are closed
+- **Help for old browsers**: pictures get smaller, in formats that they know, and pages lose what only new browsers understand
+- **Security**: the PC reaches the public internet, but not your computer or local network, unless you allow it. Nothing can connect to the PC from outside
+
+Each of these can be turned on and off under **View → Machine**, also during a call.
+
+The guide shows [how to set it up in Windows](../../guides/windows-95-3.1-emulator.md#dial-up-to-the-internet).
+
 ### PCI Bus
 
 The 486 and later models have a PCI bus with a host bridge, a PIIX3, the SVGA adapter and the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
@@ -118,7 +142,7 @@ The 80286 and later models have an IDE controller with the hard disk and an ATAP
 - **Keyboard**: every key goes to the PC by its position. Load `KEYB` in DOS for a [national layout](../controls.md#national-keyboard-layouts-pc). Hold **Right Ctrl** for the emulator's own shortcuts, see [PC/DOS Keyboard Input](../controls.md#pc-dos-keyboard-input)
 - **Mouse**: a Microsoft serial mouse on COM1, with a built-in driver for DOS (INT 33h). Click the picture to capture it, and press Ctrl+F10 to release it
 - **Gamepad**: a gamepad is a joystick with four buttons on the [game port](../controls.md#pc-joystick), and a second one is joystick 2. In Windows 95, calibrate it under **Control Panel → Joystick** first
-- **Serial ports**: COM1 and COM2
+- **Serial ports**: COM1 with the mouse, and COM2 for the modem
 
 ## Project Files
 
@@ -151,6 +175,12 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `video_mode` | `CGA` | `CGA`, `EGA`, `VGA`, `SVGA` |
 | `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
 | `sound_card` | `None` | `None`, `SoundBlaster16` |
+| `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |
+| `internet_safe_mode` | `on` | `on`, `off` |
+| `internet_https_helper` | `on` | `on`, `off` |
+| `internet_small_pictures` | `on` | `on`, `off` |
+| `internet_simple_pages` | `on` | `on`, `off` |
+| `internet_local_network` | `off` | `on`, `off` |
 | `boot_priority` | `FloppyFirst` | `FloppyFirst`, `HardDriveFirst`, `FloppyOnly`, `HardDriveOnly` |
 
 Files of version 1 have the settings beside `mounts`, which also works. Other systems have project files too, see [Configuration](../configuration.md#mount-points-and-project-files).
@@ -159,7 +189,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 
 - **Sound**: recording is silent. Music for the Roland MT-32 plays with the wrong instruments, and the Gravis Ultrasound is not emulated
 - **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs need a fast computer with the Pentium models, because they use all the time the processor has
-- **Network**: no network adapter
+- **Network**: no network adapter, only the modem. Its provider has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
 - **Disks**: the IDE controller has no DMA. Existing hard disk images work up to about 500 MB, and those made by Hemulator up to 2 GB
 - **Ports**: no parallel port, light pen or PS/2 mouse
 - **Video**: no monochrome adapter. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them

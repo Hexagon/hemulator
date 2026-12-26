@@ -17,9 +17,9 @@ Hemulator has a PC emulator with its own BIOS and VGA BIOS built in. There are n
 
 ## What to Expect
 
-**Works**: Windows 95 OSR2 Setup and the desktop, Windows 3.1 in standard and 386 enhanced mode with the MS-DOS Prompt, MS-DOS 6.22, FreeDOS, a serial mouse, 16-color VGA, Super VGA, Sound Blaster 16, a gamepad as joystick, DirectX games, 3D with an emulated 3dfx Voodoo or Voodoo2, and national keyboard layouts.
+**Works**: Windows 95 OSR2 Setup and the desktop, Windows 3.1 in standard and 386 enhanced mode with the MS-DOS Prompt, MS-DOS 6.22, FreeDOS, a serial mouse, 16-color VGA, Super VGA, Sound Blaster 16, a gamepad as joystick, the internet through a modem, DirectX games, 3D with an emulated 3dfx Voodoo or Voodoo2, and national keyboard layouts.
 
-**Does not work yet**: networking. DOS and Windows games have not been tested systematically. If you mainly want to play games from this era, DOSBox-X, 86Box or PCem fit better today.
+**Does not work yet**: network cards. DOS and Windows games have not been tested systematically. If you mainly want to play games from this era, DOSBox-X, 86Box or PCem fit better today.
 
 ## What You Need
 
@@ -104,6 +104,89 @@ Direct3D and Glide programs then use the card in full screen.
 
 Put the files in a folder on your computer, mount it as **Hard Drive D:** with **Folder...** under **View → Mount Points**, and restart Windows. The files are on drive D:, and what you save there in Windows is in the folder. See [Use a Folder as Drive D:](../user/systems/pc.md#use-a-folder-as-drive-d).
 
+## Dial Up to the Internet
+
+Hemulator has a U.S. Robotics Sportster modem, and plays the internet provider at the other end of the line. You hear the dial tone, the digits and the handshake, and then you are online. Nothing else has to be installed on your computer, and there is no real call.
+
+| | |
+|---|---|
+| **Phone number** | `555-0156` (all numbers lead to the same place) |
+| **User name** | `hemulator` |
+| **Password** | `hemulator` |
+| **DNS server** | automatic, or `10.56.0.1` if a program asks for it |
+| **Modem** | on COM2 |
+
+Choose the modem under **View → Machine → Modem**, or with `"modem": "Sportster28800"` in the project file, and press **Apply and restart**. The 28,800 model is in the lists of Windows 95. The 56K model is faster, and Windows treats it as a standard modem.
+
+### Windows 95
+
+1. **Install the software**, if you did not do it in Setup: **Control Panel → Add/Remove Programs → Windows Setup → Communications → Dial-Up Networking**. Also check that **Control Panel → Network** has *Dial-Up Adapter* and *TCP/IP*.
+2. **Install the modem**: open **Control Panel → Modems** and let Windows look for it. It finds a *Standard Modem* on COM2, which works. For the right name, press **Change...** and choose *U.S. Robotics, Inc.* and *Sportster 28800 External*.
+3. **Make the connection**: open **My Computer → Dial-Up Networking → Make New Connection**, and type the phone number `555-0156`.
+4. **Call**: open the new connection, type the user name and password, and press **Connect**.
+5. **Start Internet Explorer** and go to `http://hemulator/`.
+
+![The dial-up connection in Windows 95 with the user name hemulator](/img/windows-95-dial-up.png)
+
+*Microsoft Windows 95 screenshot used with permission from Microsoft.*
+
+### Windows 3.1 and 3.11
+
+Windows 3.1 has no internet software of its own. These two work:
+
+**Internet Explorer 5 for Windows 3.1** has everything in one package, if you take the version with the *Stack and Dialer*.
+
+1. Run its Setup and choose **Full Install**. It finds the modem on COM2 by itself.
+2. Open **Connection Wizard** in the new program group and choose **Manual**. Type the phone number, user name and password from the table, let the provider assign the IP address, and type `10.56.0.1` as DNS server.
+3. Open the icon with the name of the connection and press **Connect**.
+
+**Trumpet Winsock 3.0** is for other browsers.
+
+1. In its setup, choose **PPP**. Leave the IP address as `0.0.0.0`. Under **Dialler settings**, choose COM2 with hardware handshaking.
+2. Type the user name, password and phone number under **Dialler → Profile**. The other settings can stay as they are.
+3. Choose **Dialler → Login**.
+
+![Internet Explorer 5 in Windows for Workgroups 3.11, connected through the modem](/img/windows-311-internet.png)
+
+*Microsoft Windows for Workgroups 3.11 screenshot used with permission from Microsoft.*
+
+### A Better Browser for Windows 95
+
+**Opera 9.64** from 2009 is the newest browser that we know works in Windows 95. It shows tabs, style sheets and most simple sites of today, and needs 32 MB of memory to be pleasant.
+
+1. Get the two installers on your own computer: Microsoft's [Winsock 2 update for Windows 95](https://archive.org/details/w95ws2setup), which Opera cannot do without, and [Opera 9.64](https://archive.org/details/opera-9.64-windows).
+2. Put them in a folder, and mount it as drive D: as in [Get Files into Windows](#get-files-into-windows).
+3. Run the Winsock 2 update in Windows, and restart.
+4. Install Opera. When it starts, it warns about an old `Msimg32.dll`. Check *Do not show this dialog again* and go on.
+
+![Opera 9.64 in Windows 95 with the search engine Wiby](/img/windows-95-opera.png)
+
+*Microsoft Windows 95 screenshot used with permission from Microsoft.*
+
+K-Meleon 1.5 "for Windows 9x" installs, but does not start in Windows 95.
+
+### Safe Mode and Other Help from the Provider
+
+Old browsers have known security holes, and the web of today is too heavy for a modem. The provider takes care of both, so Windows needs no firewall. These settings are under **View → Machine** when a modem is connected. They work at once, also during a call:
+
+| Setting | From the start | What it does |
+|---|---|---|
+| **Internet safe mode** | on | Only web pages and pictures come through. Scripts, ActiveX, Java and downloads are stopped, and so are all programs other than browsers |
+| **Internet HTTPS helper** | on | Fetches encrypted sites for browsers that cannot |
+| **Internet: smaller pictures** | on | Turns pictures into small JPEG and GIF files that load over a modem and that old browsers know |
+| **Internet: simpler pages** | on | Leaves out what only new browsers understand, and style sheets and scripts over 32 KB. Translates the characters to those of Windows |
+| **Internet: reach local network** | off | Lets the emulated PC reach your own computer and your local network |
+
+Nothing on the internet can connect to the emulated PC, whatever you choose.
+
+**Turn safe mode off** to download files, or to use other programs such as telnet, IRC, FTP and online games. The ports for mail between servers and for shared folders in Windows stay closed.
+
+### Which Web Sites Work?
+
+Type the address with `http://`, not `https://`. The provider opens the encrypted site for you, and sends the page without encryption to the old browser. Simple pages work best, and those that are built by scripts stay empty. The page `http://hemulator/` has links to some that work.
+
+Do not type passwords or card numbers there: the line between the browser and Hemulator has no encryption.
+
 ## Tips
 
 - **Mouse**: click the screen to capture the mouse, and press **Ctrl+F10** to release it. It is a Microsoft serial mouse on COM1, which both versions of Windows find by themselves.
@@ -120,5 +203,9 @@ Put the files in a folder on your computer, mount it as **Hard Drive D:** with *
 | Setup reports too little memory | Set 16 MB in the same place, and check that `HIMEM.SYS` is loaded |
 | "No bootable disk" | Check that the floppy image is a boot disk, and that it is mounted as Floppy A: |
 | The PC starts Setup again after the restart | Eject the floppy |
+| No modem is found | Check that a modem is chosen in **View → Machine**, and that COM2 is the port |
+| The modem dials without a sound | Raise the volume of Hemulator, and the **Speaker volume** in the properties of the modem in Windows |
+| "403 Forbidden" with a line about safe mode | The file or page is one that safe mode stops. Turn it off under **View → Machine** if you trust the site |
+| "502 Bad Gateway" in the browser | The site is down or does not exist, or your own computer has no internet connection |
 
 Other problems: [report them on GitHub](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml). The full list of what the PC emulator supports is in [Supported Systems](../user/systems/pc.md).

@@ -66,6 +66,7 @@ All fonts include complete CP437 (Code Page 437) character set with:
 - ✅ **IDE**: two hard disks (primary channel, shared with INT 13h) and ATAPI CD-ROM drive with audio tracks (secondary master), on the 80286 and later. PIO only, no PCI bus master
 - ⏳ **Parallel**: No LPT port support
 - ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1
+- ✅ **Modem**: the `modem` option puts a U.S. Robotics Sportster (`emu_core::modem`) on COM2, and an internet provider (`emu_dialup`) at the other end of the line. Verified with Dial-Up Networking in Windows 95 OSR2, and with Internet Explorer 5's dialer and Trumpet Winsock 3.0 in Windows for Workgroups 3.11
 - ✅ **Game port**: two joysticks at ports 200h-207h (`emu_core::game_port`), and INT 15h AH=84h. The second one uses the lines of buttons 3 and 4 of the first
 - ⏳ **INT 21h**: DOS API functions are mostly stubs
 
@@ -146,6 +147,15 @@ into COM1. It is powered by DTR and RTS and answers a reset (RTS raised) with
 `M`, then sends 3-byte packets at 1200 baud 7N1, which is what Windows 3.1 and
 CTMOUSE expect. Host input goes through `PcSystem::mouse_motion` and
 `PcSystem::mouse_buttons`, which also feed the built-in INT 33h driver. In the GUI, clicking the screen captures the host mouse (Ctrl+F10 releases it).
+
+A modem (`emu_core::modem::Modem`) can be plugged into COM2. Its sound is mixed
+with the other sound sources in `PcBus::audio_samples`. What answers its calls
+is `emu_dialup::Provider`: a text login or PPP, then address translation in user
+space with smoltcp, name lookups by the host, and a web proxy that fetches
+encrypted pages for old browsers. The machine options `internet_*` are
+`emu_dialup::Settings`, which the proxy and the gateway read for every new
+connection: safe mode, HTTPS helper, smaller pictures, simpler pages, and access
+to private addresses.
 
 INT 14h is implemented on top of the UART (init with divisor and line
 format, transmit/receive with the DSR/CTS handshake and the BDA timeout at
@@ -444,6 +454,7 @@ When adding PC features:
 - **FreeVGA project** (http://www.osdever.net/FreeVGA/vga/vga.htm): sequencer, graphics controller, CRTC and attribute controller details
 - **Richard F. Ferraro, Programmer's Guide to the EGA, VGA and Super VGA Cards**: write/read modes, latches, default palettes
 - **National Semiconductor PC16550D** UART with FIFOs data sheet; **INS8250/NS16450** data sheets: registers, interrupt priorities, FIFO trigger and timeout
+- **U.S. Robotics Sportster 28,800 and 56K user's guides** (commands, S-registers, result codes), **ITU-T V.8, V.34 and V.90** for the order of the sounds, **RFC 1661, 1332, 1334, 1877 and 1994** for PPP
 - **IBM PC/AT Technical Reference**, Serial/Parallel Adapter (OUT2 interrupt gating) and BIOS listing (INT 14h)
 - **Microsoft Mouse Programmer's Reference**: serial mouse protocol (power from DTR/RTS, `M` identification, 3-byte packets)
 - **Intel 80386 Programmer's Reference Manual** (1986), chapter 15 (virtual-8086 mode: entering/leaving V86, IOPL-sensitive instructions, interrupt frame) and chapter 8.3 (I/O permission bitmap)

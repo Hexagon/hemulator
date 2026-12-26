@@ -13,6 +13,8 @@ accepted = [
     "OFL-1.1",
     "Ubuntu-font-1.0",
     "MPL-2.0",
+    "0BSD",
+    "CDLA-Permissive-2.0",
 ]
 targets = [
     "x86_64-pc-windows-msvc",
