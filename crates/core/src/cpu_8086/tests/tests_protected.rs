@@ -618,3 +618,16 @@ fn cpl_is_zero_after_setting_pe_whatever_cs_rpl() {
     assert_eq!((cpu.cs, cpu.ip), (0x0008, 0x0020));
     assert_eq!(cpu.cpl(), 0);
 }
+
+#[test]
+fn cr4_tsd_keeps_rdtsc_in_ring0() {
+    for (tsd, ip) in [(0, 2), (super::super::CR4_TSD, 0x0600)] {
+        let mut cpu = boot_pm(CpuModel::IntelPentium);
+        set_idt(&mut cpu, 13, 0x0600, 0x86);
+        cpu.memory.load(HANDLERS + 0x600, &[0xF4]);
+        cpu.cr4 = tsd;
+        enter_ring3(&mut cpu, &[0x0F, 0x31]); // RDTSC
+        run(&mut cpu, 1);
+        assert_eq!(cpu.ip, ip);
+    }
+}
