@@ -6,6 +6,7 @@
 //! required but empty is reported. Only a BIOS that is to be found by its file
 //! name has to be added to [`bios_files`].
 
+use crate::archive;
 use crate::hemu_project::absolute;
 use crate::rom_detect::{
     detect_rom_type_with_extension, is_ps1_bios_file, is_saturn_disc, pc_disk_mount_target,
@@ -17,6 +18,9 @@ use crate::{c64, create_system, project, EmulatorSystem, RuntimeState};
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+
+/// Larger archives are not looked at as a ROM set of a Game & Watch.
+const MAX_ROM_SET_SIZE: u64 = 64 << 20;
 
 /// What to load
 pub struct Request<'a> {
@@ -60,19 +64,41 @@ impl Loaded {
     }
 }
 
-/// Build a system with a game in it. After an error the running system is as
+/// The games that can be loaded when the user opens `path`: the file itself, or
+/// those in a zip archive.
+pub fn choices(path: &Path, system: Option<SystemType>) -> Result<Vec<PathBuf>, String> {
+    let is_set = || match system {
+        Some(system) => system == SystemType::GameAndWatch,
+        None => {
+            let is_small = fs::metadata(path).is_ok_and(|m| m.len() <= MAX_ROM_SET_SIZE);
+            is_small && fs::read(path).is_ok_and(|data| emu_gameandwatch::mame::is_set(&data))
+        }
+    };
+    if !archive::is_archive(path) || is_set() {
+        return Ok(vec![path.to_path_buf()]);
+    }
+    archive::files(path, &archive::GAME_EXTENSIONS)
+}
+
+/// Build a system with a game in it. Of an archive with several games, the first
+/// is used. After an error the running system is as
 /// it was.
 pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
     let path = absolute(request.path);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let failed = |e: &dyn std::fmt::Display| format!("Failed to load {name}: {e}");
 
-    let data = fs::read(&path).map_err(|e| failed(&e))?;
+    let path = choices(&path, request.system)
+        .map_err(|e| failed(&e))?
+        .swap_remove(0);
+    let data = archive::read(&path).map_err(|e| failed(&e))?;
     let system = match request.system {
         Some(system) => system,
         None => {
             let extension = path.extension().and_then(|e| e.to_str());
-            if extension.is_some_and(|e| e.eq_ignore_ascii_case("cue")) && is_saturn_cue(&path) {
+            if extension.is_some_and(|e| e.eq_ignore_ascii_case("cue"))
+                && is_saturn_cue(&data, &path)
+            {
                 return load_game(SystemType::Saturn, &data, &path, request, settings)
                     .map_err(|e| failed(&e));
             }
@@ -89,8 +115,8 @@ pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
 }
 
 /// Whether a CUE sheet describes a Saturn disc: the first sector tells
-fn is_saturn_cue(path: &Path) -> bool {
-    let disc = emu_core::optical::Disc::open(path);
+fn is_saturn_cue(data: &[u8], path: &Path) -> bool {
+    let disc = archive::peek_disc(path, data);
     disc.is_ok_and(|disc| disc.read_data(0).is_ok_and(|data| is_saturn_disc(&data)))
 }
 
@@ -208,13 +234,16 @@ fn load_c64(
         sys,
         path: path.to_path_buf(),
         mounts,
-        rom_hash: Some(GameSaves::rom_hash(data)),
+        rom_hash: Some(game_hash(SystemType::C64, data, path)),
         message: loaded.message,
     })
 }
 
-/// Hash of the game in a file, which its saves belong to
+/// Hash of the game in a file, which its saves belong to. It stays the same for a
+/// disk in an archive when the game saves to it.
 pub fn game_hash(system: SystemType, data: &[u8], path: &Path) -> String {
+    let original = archive::read_original(path);
+    let data = original.as_deref().unwrap_or(data);
     let hash = GameSaves::rom_hash(data);
     if system == SystemType::NES && is_european(path) {
         if let Some(former) = former_european_nes_hash(data) {
@@ -335,7 +364,8 @@ impl BiosFiles {
                 Err(e) => eprintln!("BIOS {} not used: {e}", chosen.display()),
             }
         }
-        let files = self.names.iter().map(|name| game.with_file_name(name));
+        let folder = archive::folder(game);
+        let files = self.names.iter().map(|name| folder.join(name));
         files
             .filter(|file| file != game)
             .find_map(|file| Some((self.read(&file).ok()?, file)))
@@ -553,6 +583,41 @@ mod tests {
     }
 
     #[test]
+    fn games_start_from_an_archive() {
+        let dir = test_dir("loader-archive");
+        let (_, nes) = sample(SystemType::NES);
+        let zip = dir.join("Game.zip");
+        archive::write_zip(
+            &zip,
+            &[("Read me.txt", b"text"), ("Game (Europe).nes", &nes)],
+        );
+        for path in [&zip, &zip.join("Game (Europe).nes")] {
+            let loaded = open(request(path)).unwrap();
+            assert_eq!(loaded.path, absolute(&zip.join("Game (Europe).nes")));
+            assert_eq!(file_of(&loaded, "Cartridge"), Some(&*loaded.path));
+            // Like the same file outside the archive
+            assert_eq!(loaded.rom_hash, Some(GameSaves::rom_hash(&nes)));
+            assert!((loaded.sys.frame_rate_hz() - 50.0).abs() < 0.1);
+        }
+
+        // A BIOS is found next to the archive.
+        let zip = dir.join("b.zip");
+        archive::write_zip(&zip, &[("b/b.col", &[0u8; 0x2000])]);
+        fs::write(dir.join("coleco.rom"), [0u8; 0x2000]).unwrap();
+        let loaded = open(request(&zip)).unwrap();
+        assert_eq!(loaded.sys.system_type(), SystemType::ColecoVision);
+        assert!(loaded.sys.is_mounted("BIOS"));
+
+        // Of several, the first
+        let zip = dir.join("c.zip");
+        let (_, chip8) = sample(SystemType::Chip8);
+        archive::write_zip(&zip, &[("2.ch8", &chip8), ("1.ch8", &chip8)]);
+        assert_eq!(choices(&zip, None).unwrap().len(), 2);
+        assert!(open(request(&zip)).unwrap().path.ends_with("1.ch8"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_bios_is_found_next_to_the_game_or_chosen() {
         let dir = test_dir("loader-bios");
         let game = dir.join("a.col");
@@ -669,7 +734,7 @@ mod tests {
         let zip = dir.join("a.zip");
         fs::write(&zip, b"PK").unwrap();
         let unknown = open(request(&zip)).err().unwrap();
-        assert!(unknown.contains("Unsupported"), "{unknown}");
+        assert!(unknown.contains("a.zip"), "{unknown}");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -679,12 +744,15 @@ mod tests {
         let iso = include_bytes!("../../../../test_roms/saturn/test.iso");
         fs::write(dir.join("a.bin"), iso).unwrap();
         let cue = dir.join("a.cue");
-        fs::write(
-            &cue,
-            "FILE \"a.bin\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n",
-        )
-        .unwrap();
-        let loaded = load(request(&cue), &Settings::default()).unwrap();
-        assert_eq!(loaded.sys.system_type(), SystemType::Saturn);
+        let sheet = "FILE \"a.bin\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n";
+        fs::write(&cue, sheet).unwrap();
+        let zip = dir.join("a.zip");
+        archive::write_zip(&zip, &[("a.cue", sheet.as_bytes()), ("A.BIN", iso)]);
+        for path in [cue, zip] {
+            let loaded = open(request(&path)).unwrap();
+            assert_eq!(loaded.sys.system_type(), SystemType::Saturn);
+            assert!(loaded.sys.is_mounted("disc"));
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }

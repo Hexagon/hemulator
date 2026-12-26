@@ -2,10 +2,10 @@
 //! are attached by themselves, and what the guest writes is saved while it runs.
 
 use crate::save_state::{self, GameSaves};
-use crate::{storage, EmulatorSystem, RuntimeState};
+use crate::{archive, storage, EmulatorSystem, RuntimeState};
 use emu_core::System;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Keeps the files up to date. Every loop that runs a system calls [`Self::update`]
@@ -223,21 +223,49 @@ pub fn takes_folder(mount_id: &str) -> bool {
     mount_id == emu_pc::FOLDER_MOUNT
 }
 
-/// Put a file, or a folder where that is possible, in a mount point. Returns the
-/// contents of the file, and messages for the log.
-pub fn insert(
-    sys: &mut EmulatorSystem,
-    mount_id: &str,
-    path: &Path,
-) -> Result<(Vec<u8>, Vec<String>), String> {
+/// The files that can go in a mount point when the user chooses `path`: the file
+/// itself, or those in a zip archive that fit.
+pub fn choices(sys: &EmulatorSystem, mount_id: &str, path: &Path) -> Result<Vec<PathBuf>, String> {
+    // Its ROM sets are archives.
+    let takes_archive = matches!(sys, EmulatorSystem::GameAndWatch(_));
+    if takes_archive || !archive::is_archive(path) {
+        return Ok(vec![path.to_path_buf()]);
+    }
+    let points = sys.mount_points();
+    let point = points.iter().find(|point| point.id == mount_id);
+    let extensions = point.iter().flat_map(|point| &point.extensions);
+    archive::files(path, &extensions.map(String::as_str).collect::<Vec<_>>())
+}
+
+/// A file or folder that has been put in a mount point
+pub struct Inserted {
+    /// The file that was used, which can be one in an archive
+    pub path: PathBuf,
+    pub data: Vec<u8>,
+    /// For the log
+    pub messages: Vec<String>,
+}
+
+/// Put a file, or a folder where that is possible, in a mount point. Of an
+/// archive with several files that fit, the first is used.
+pub fn insert(sys: &mut EmulatorSystem, mount_id: &str, path: &Path) -> Result<Inserted, String> {
     if let (EmulatorSystem::PC(pc), true) = (&mut *sys, path.is_dir() && takes_folder(mount_id)) {
         let messages = pc.mount_folder(path).map_err(|e| e.to_string())?;
-        return Ok((Vec::new(), messages));
+        return Ok(Inserted {
+            path: path.to_path_buf(),
+            data: Vec::new(),
+            messages,
+        });
     }
-    let data = fs::read(path).map_err(|e| e.to_string())?;
-    sys.mount_file(mount_id, &data, path)
+    let path = choices(sys, mount_id, path)?.swap_remove(0);
+    let data = archive::read(&path).map_err(|e| e.to_string())?;
+    sys.mount_file(mount_id, &data, &path)
         .map_err(|e| e.to_string())?;
-    Ok((data, Vec::new()))
+    Ok(Inserted {
+        path,
+        data,
+        messages: Vec::new(),
+    })
 }
 
 /// Save what the PC has written to its folder. Without `now`, wait until it has
@@ -280,19 +308,23 @@ pub fn flush_disk_images(
     log
 }
 
-/// Write one medium to its file if the guest has changed it.
+/// Write one medium to its file if the guest has changed it. One from an archive
+/// goes to a file of its own.
 fn save_medium(
     sys: &mut EmulatorSystem,
     mount: &emu_core::MountPointInfo,
     path: &Path,
 ) -> Option<Result<String, String>> {
     let image = sys.modified_media(&mount.id)?;
-    let written = match sys.modified_ranges(&mount.id) {
-        Some(ranges) => storage::write_ranges(path, &image, &ranges),
-        None => storage::write_atomic(path, &image),
-    };
+    let written = archive::save_path(path).and_then(|path| {
+        match sys.modified_ranges(&mount.id) {
+            Some(ranges) => storage::write_ranges(&path, &image, &ranges)?,
+            None => storage::write_atomic(&path, &image)?,
+        }
+        Ok(path)
+    });
     Some(match written {
-        Ok(()) => {
+        Ok(path) => {
             sys.mark_media_saved(&mount.id);
             Ok(format!("Saved {} to {}", mount.name, path.display()))
         }
@@ -364,7 +396,7 @@ mod tests {
         let mut state = RuntimeState::new();
         let id = emu_pc::FOLDER_MOUNT;
         assert!(insert(&mut sys, "HardDrive", &folder).is_err());
-        assert!(insert(&mut sys, id, &folder).unwrap().1.is_empty());
+        assert!(insert(&mut sys, id, &folder).unwrap().messages.is_empty());
         state.set_mount(id.into(), folder.to_string_lossy().into_owned());
 
         // The data starts after the MBR track, boot sector, FATs and root directory
@@ -399,9 +431,8 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Boots a disk whose boot sector writes "SAVED" to the second sector.
-    #[test]
-    fn autosave_writes_what_the_guest_changed() {
+    /// A disk whose boot sector writes "SAVED" to the second sector
+    fn saving_disk() -> Vec<u8> {
         #[rustfmt::skip]
         let code = [
             0x31, 0xC0, 0x8E, 0xC0,       // ES = 0
@@ -414,7 +445,58 @@ mod tests {
         image[..code.len()].copy_from_slice(&code);
         image[0x20..0x25].copy_from_slice(b"SAVED");
         image[510..512].copy_from_slice(&[0x55, 0xAA]);
+        image
+    }
 
+    fn run_until_saved(sys: &mut EmulatorSystem) {
+        for _ in 0..600 {
+            sys.step_frame().unwrap();
+            if sys.modified_media("FloppyA").is_some() {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn a_disk_in_an_archive_is_saved_beside_it() {
+        let dir = storage::test_dir("archive-disk");
+        let path = dir.join("game.zip");
+        // Of its own, so that no other run has saved to it
+        let mut image = saving_disk();
+        let unique = format!("{:?}", std::time::SystemTime::now());
+        image[1024..1024 + unique.len()].copy_from_slice(unique.as_bytes());
+        archive::write_zip(&path, &[("READ.TXT", b"text"), ("Disk 1.img", &image)]);
+        let archive_before = fs::read(&path).unwrap();
+        let hash = |file: &Inserted| {
+            crate::loader::game_hash(crate::SystemType::PC, &file.data, &file.path)
+        };
+
+        let mut sys = EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new()));
+        let inserted = insert(&mut sys, "FloppyA", &path).unwrap();
+        assert_eq!(inserted.path, path.join("Disk 1.img"));
+        assert!(inserted.data == image);
+        let first_hash = hash(&inserted);
+        let mut state = RuntimeState::new();
+        let file = inserted.path.to_string_lossy().into_owned();
+        state.set_mount("FloppyA".into(), file);
+        run_until_saved(&mut sys);
+        assert!(autosave_media(&mut sys, &mut state).is_empty());
+        assert!(sys.modified_media("FloppyA").is_none());
+        assert!(fs::read(&path).unwrap() == archive_before);
+
+        // The next time, the disk has what was saved, and is the same game.
+        let again = insert(&mut sys, "FloppyA", &path).unwrap();
+        assert_eq!(&again.data[512..517], b"SAVED");
+        assert_eq!(hash(&again), first_hash);
+        let copy = archive::save_path(&again.path).unwrap();
+        assert!(copy.starts_with(GameSaves::saves_dir()));
+        fs::remove_file(copy).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn autosave_writes_what_the_guest_changed() {
+        let image = saving_disk();
         let dir = storage::test_dir("autosave");
         let path = dir.join("a.img");
         fs::write(&path, &image).unwrap();
@@ -422,12 +504,7 @@ mod tests {
         let mut state = RuntimeState::new();
         sys.mount("FloppyA", &image).unwrap();
         state.set_mount("FloppyA".into(), path.to_string_lossy().into_owned());
-        for _ in 0..600 {
-            sys.step_frame().unwrap();
-            if sys.modified_media("FloppyA").is_some() {
-                break;
-            }
-        }
+        run_until_saved(&mut sys);
         assert_eq!(
             sys.modified_ranges("FloppyA").unwrap().first(),
             Some(&(0..0x1_0000))

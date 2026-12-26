@@ -4,6 +4,7 @@
 //! controller bindings, a joystick. Joystick keys must not type at the same
 //! time, so they go to one of the two.
 
+use crate::archive;
 use crate::input::{PadState, PlayerBindings, VirtualButton as V};
 use crate::rom_detect::SystemType;
 use crate::settings::Settings;
@@ -147,7 +148,7 @@ pub fn load(
 
 /// Mount the ROMs that are in the folder of a file and in some folders in it.
 fn mount_roms(loaded: &mut Loaded, near: &str) {
-    let folder = Path::new(near).parent().unwrap_or(Path::new(""));
+    let folder = archive::folder(Path::new(near));
     let mut files: Vec<PathBuf> = ROM_FOLDERS
         .iter()
         .map(|name| match folder.join(name) {

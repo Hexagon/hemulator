@@ -7,6 +7,7 @@
 //! - Property pane dock (right, moveable)
 //! - Status bar at the bottom
 
+pub mod archive_dialog;
 mod dock_layout;
 pub mod input_dialog;
 mod inspector_tabs;

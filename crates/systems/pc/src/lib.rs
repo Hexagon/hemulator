@@ -486,8 +486,13 @@ impl PcSystem {
     /// or .iso) and put it in the CD-ROM drive
     pub fn insert_disc_path(&mut self, path: &std::path::Path) -> Result<(), PcError> {
         let disc = Disc::open(path).map_err(|e| PcError::Disc(e.to_string()))?;
-        self.cpu.bus_mut().insert_disc(disc);
+        self.insert_disc(disc);
         Ok(())
+    }
+
+    /// Put a disc in the CD-ROM drive.
+    pub fn insert_disc(&mut self, disc: Disc) {
+        self.cpu.bus_mut().insert_disc(disc);
     }
 
     /// Mount a folder of the host as the second hard drive, D: in DOS and Windows

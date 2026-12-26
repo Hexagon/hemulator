@@ -1,3 +1,4 @@
+mod archive;
 mod atari2600_input;
 mod audio_out;
 mod c64;
@@ -295,8 +296,8 @@ impl EmulatorSystem {
         }
     }
 
-    /// Mount media that was read from `path`. Disc images for systems with a
-    /// CD drive are opened by path (CUE sheets reference other files and
+    /// Mount media that was read from `path`, which can be in a zip archive.
+    /// Disc images for systems with a CD drive are opened by path (CUE sheets reference other files and
     /// large images are read lazily); everything else goes through `mount`.
     fn mount_file(
         &mut self,
@@ -307,18 +308,17 @@ impl EmulatorSystem {
         if let EmulatorSystem::PS1(sys) = self {
             let is_exe = data.len() >= 8 && &data[0..8] == b"PS-X EXE";
             if mount_point_id == "disc" && !is_exe {
-                return sys
-                    .insert_disc_path(path)
-                    .map_err(|e| Box::new(e) as Box<dyn std::error::Error>);
+                sys.insert_disc(archive::open_disc(path, data)?);
+                return Ok(());
             }
         }
         if let (EmulatorSystem::Saturn(sys), "disc") = (&mut *self, mount_point_id) {
-            return sys
-                .insert_disc_path(path)
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>);
+            sys.insert_disc(archive::open_disc(path, data)?);
+            return Ok(());
         }
         if let (EmulatorSystem::PC(sys), "CDROM") = (&mut *self, mount_point_id) {
-            return Ok(sys.insert_disc_path(path)?);
+            sys.insert_disc(archive::open_disc(path, data)?);
+            return Ok(());
         }
         if mount_point_id.eq_ignore_ascii_case("cartridge") && loader::is_european(path) {
             match self {
@@ -2365,10 +2365,51 @@ fn choose_pc_media(mount_id: &str) -> Option<PathBuf> {
     }
     let mount_points = emu_pc::PcSystem::new().mount_points();
     let mount = mount_points.iter().find(|mount| mount.id == mount_id)?;
+    media_dialog(mount).pick_file()
+}
+
+/// Ask for the file for a mount point.
+fn choose_media(sys: &EmulatorSystem, mount_id: &str) -> Option<PathBuf> {
+    let mount_points = sys.mount_points();
+    let mount = mount_points.iter().find(|mount| mount.id == mount_id)?;
+    media_dialog(mount).pick_file()
+}
+
+/// A dialog for the files that fit in a mount point, also in a zip archive
+fn media_dialog(mount: &emu_core::MountPointInfo) -> rfd::FileDialog {
+    let mut extensions = mount.extensions.clone();
+    if !extensions.iter().any(|extension| extension == "zip") {
+        extensions.push("zip".into());
+    }
     rfd::FileDialog::new()
-        .add_filter(&mount.name, &mount.extensions)
+        .add_filter(&mount.name, &extensions)
         .add_filter("All Files", &["*"])
-        .pick_file()
+}
+
+/// Put a file that the user chose in a mount point of the running system.
+/// Returns its name.
+fn mount_file(
+    sys: &mut EmulatorSystem,
+    runtime_state: &mut RuntimeState,
+    rom_hash: &mut Option<String>,
+    mount_id: &str,
+    path: &Path,
+) -> Result<String, String> {
+    let name = |path: &Path| {
+        let name = path.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    };
+    let inserted = media::insert(sys, mount_id, path)
+        .map_err(|e| format!("Failed to mount {}: {e}", name(path)))?;
+    // The game's saves belong to its hash.
+    if ["cartridge", "program", "disc"].contains(&mount_id.to_lowercase().as_str()) {
+        let hash = loader::game_hash(sys.system_type(), &inserted.data, &inserted.path);
+        *rom_hash = Some(hash);
+    }
+    runtime_state.drop_unmounted(sys);
+    let file = inserted.path.to_string_lossy().into_owned();
+    runtime_state.set_mount(mount_id.to_string(), file);
+    Ok(name(&inserted.path))
 }
 
 /// Ask where to save a new PC. The file always gets the extension of projects.
@@ -3171,12 +3212,13 @@ fn main() {
         ] {
             let Some(file) = file else { continue };
             match media::insert(&mut sys, id, Path::new(file)) {
-                Ok((_, messages)) => {
-                    for message in messages {
+                Ok(inserted) => {
+                    for message in inserted.messages {
                         eprintln!("{message}");
                     }
-                    runtime_state.set_mount(id.to_string(), file.clone());
+                    let file = inserted.path.to_string_lossy().into_owned();
                     println!("Loaded {id} from: {file}");
+                    runtime_state.set_mount(id.to_string(), file);
                 }
                 Err(e) => {
                     eprintln!("Failed to load {id} from {file}: {e}");
@@ -4457,6 +4499,7 @@ fn main() {
         // Handle menu actions
         let mut project_to_open = None;
         let mut game_to_open = None;
+        let mut file_to_mount = None;
         if let Some(action) = egui_app.menu_bar.take_action() {
             runtime_state.stopped = false;
             use egui_ui::menu_bar::MenuAction;
@@ -4475,6 +4518,7 @@ fn main() {
             }
             match action {
                 MenuAction::NewProjectSystem(system_name) => {
+                    egui_app.archive_dialog.close();
                     match SystemType::from_name(&system_name) {
                         Some(system) => {
                             sys = create_system(system, &settings);
@@ -4502,18 +4546,10 @@ fn main() {
                     }
                 }
                 MenuAction::NewProjectAutoDetect => {
-                    // Open ROM file dialog with comprehensive extension support
+                    let mut all_games = archive::GAME_EXTENSIONS.to_vec();
+                    all_games.push("zip");
                     let file = rfd::FileDialog::new()
-                        .add_filter(
-                            "All ROM Files",
-                            &[
-                                "nes", "unf", "gb", "gbc", "gba", "bin", "a26", "a52", "a78",
-                                "car", "rom", "smc", "sfc", "z64", "n64", "v64", "com", "exe",
-                                "sms", "gg", "ch8", "c8", "col", "sg", "sc", "mx1", "mx2", "cas",
-                                "dsk", "gw", "mgw", "zip", "md", "gen", "smd", "prg", "p00", "t64",
-                                "d64", "g64", "tap", "crt", "xex", "atr", "xfd", "obx",
-                            ],
-                        )
+                        .add_filter("All ROM Files", &all_games)
                         .add_filter("NES ROMs", &["nes", "unf"])
                         .add_filter("Game Boy ROMs", &["gb", "gbc"])
                         .add_filter("GBA ROMs", &["gba"])
@@ -4923,6 +4959,30 @@ fn main() {
                 game_to_open = Some(file);
             }
         }
+        use egui_ui::archive_dialog::FilePurpose;
+        if let Some(path) = game_to_open.take() {
+            // An archive with several games: ask which one, where that is possible.
+            match loader::choices(&path, None) {
+                Ok(files) if files.len() > 1 && !egui_app.no_gui => {
+                    egui_app.archive_dialog.open(FilePurpose::Game, path, files);
+                }
+                _ => game_to_open = Some(path),
+            }
+        }
+        match egui_app.archive_dialog.show(egui_backend.egui_ctx()) {
+            Some((FilePurpose::Game, path)) => {
+                for line in flush_disk_images(&mut sys, &runtime_state, None) {
+                    egui_app.tab_manager.add_log(line);
+                }
+                game_to_open = Some(path);
+            }
+            Some((FilePurpose::Mount(id), path)) => file_to_mount = Some((id, path)),
+            None => {}
+        }
+        if game_to_open.is_some() || project_to_open.is_some() {
+            // It was about the last system.
+            egui_app.archive_dialog.close();
+        }
         if let Some(path) = game_to_open {
             let request = loader::Request {
                 path: &path,
@@ -4990,65 +5050,8 @@ fn main() {
             use egui_ui::property_pane::PropertyAction;
             match action {
                 PropertyAction::MountFile(mount_id) => {
-                    for line in flush_disk_images(&mut sys, &runtime_state, None) {
-                        egui_app.tab_manager.add_log(line);
-                    }
-                    // Find the mount point info to get allowed extensions
-                    let mount_points = sys.mount_points();
-                    if let Some(mount_info) = mount_points.iter().find(|mp| mp.id == mount_id) {
-                        // Create file dialog with appropriate filters
-                        let extensions: Vec<&str> =
-                            mount_info.extensions.iter().map(|s| s.as_str()).collect();
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter(&mount_info.name, &extensions)
-                            .add_filter("All Files", &["*"])
-                            .pick_file()
-                        {
-                            match fs::read(&path) {
-                                Ok(data) => {
-                                    if let Err(e) = sys.mount_file(&mount_id, &data, &path) {
-                                        egui_app
-                                            .status_bar
-                                            .set_message(format!("Error mounting: {}", e));
-                                    } else {
-                                        // The game's saves belong to its hash.
-                                        if ["cartridge", "program", "disc"]
-                                            .contains(&mount_id.to_lowercase().as_str())
-                                        {
-                                            rom_hash = Some(loader::game_hash(
-                                                sys.system_type(),
-                                                &data,
-                                                &path,
-                                            ));
-                                        }
-                                        runtime_state.drop_unmounted(&sys);
-                                        let path_str = path.to_string_lossy().to_string();
-                                        runtime_state.set_mount(mount_id.clone(), path_str.clone());
-                                        egui_app.status_bar.set_message(format!(
-                                            "Mounted {}",
-                                            path.file_name()
-                                                .and_then(|n| n.to_str())
-                                                .unwrap_or("file")
-                                        ));
-                                        egui_app.tab_manager.add_log(format!(
-                                            "Mounted {} to {}",
-                                            path.file_name()
-                                                .and_then(|n| n.to_str())
-                                                .unwrap_or("file"),
-                                            mount_info.name
-                                        ));
-                                        // Update mount_info so welcome screen shows emulator
-                                        update_tab_mount_info(&mut egui_app, &sys, &runtime_state);
-                                    }
-                                }
-                                Err(e) => {
-                                    egui_app
-                                        .status_bar
-                                        .set_message(format!("Error reading file: {}", e));
-                                }
-                            }
-                        }
-                    }
+                    let path = choose_media(&sys, &mount_id);
+                    file_to_mount = path.map(|path| (mount_id, path));
                 }
                 PropertyAction::MountFolder(mount_id) => {
                     let folder = rfd::FileDialog::new()
@@ -5059,7 +5062,9 @@ fn main() {
                             egui_app.tab_manager.add_log(line);
                         }
                         match media::insert(&mut sys, &mount_id, &path) {
-                            Ok((_, skipped)) => {
+                            Ok(media::Inserted {
+                                messages: skipped, ..
+                            }) => {
                                 let folder = path.to_string_lossy().into_owned();
                                 let mut message = format!("Mounted {folder}");
                                 if !skipped.is_empty() {
@@ -5260,57 +5265,44 @@ fn main() {
                 TabAction::SelectCartridge => {
                     // Find the first required mount point that's not mounted (cartridge/rom)
                     let mount_points = sys.mount_points();
-                    if let Some(mount_info) = mount_points.iter().find(|mp| {
-                        mp.required
-                            && !sys.is_mounted(&mp.id)
-                            && (mp.id.to_lowercase().contains("cartridge")
-                                || mp.id.to_lowercase().contains("rom"))
-                    }) {
-                        // Create file dialog with appropriate filters
-                        let extensions: Vec<&str> =
-                            mount_info.extensions.iter().map(|s| s.as_str()).collect();
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter(&mount_info.name, &extensions)
-                            .add_filter("All Files", &["*"])
-                            .pick_file()
-                        {
-                            match std::fs::read(&path) {
-                                Ok(data) => {
-                                    rom_hash =
-                                        Some(loader::game_hash(sys.system_type(), &data, &path));
-                                    if let Err(e) = sys.mount_file(&mount_info.id, &data, &path) {
-                                        egui_app
-                                            .status_bar
-                                            .set_message(format!("Error mounting: {}", e));
-                                        rom_hash = None;
-                                    } else {
-                                        let path_str = path.to_string_lossy().to_string();
-                                        runtime_state
-                                            .set_mount(mount_info.id.clone(), path_str.clone());
-                                        egui_app.status_bar.set_message(format!(
-                                            "Loaded {}",
-                                            path.file_name()
-                                                .and_then(|n| n.to_str())
-                                                .unwrap_or("file")
-                                        ));
-                                        egui_app.tab_manager.add_log(format!(
-                                            "Mounted {} to {}",
-                                            path.file_name()
-                                                .and_then(|n| n.to_str())
-                                                .unwrap_or("file"),
-                                            mount_info.name
-                                        ));
-                                        // Update mount_info so welcome screen shows emulator
-                                        update_tab_mount_info(&mut egui_app, &sys, &runtime_state);
-                                    }
-                                }
-                                Err(e) => {
-                                    egui_app
-                                        .status_bar
-                                        .set_message(format!("Error reading file: {}", e));
-                                }
-                            }
+                    let mount_point = mount_points.into_iter().find(|mp| {
+                        let id = mp.id.to_lowercase();
+                        let is_game = id.contains("cartridge") || id.contains("rom");
+                        mp.required && !sys.is_mounted(&mp.id) && is_game
+                    });
+                    if let Some(mount_point) = mount_point {
+                        let path = choose_media(&sys, &mount_point.id);
+                        file_to_mount = path.map(|path| (mount_point.id, path));
+                    }
+                }
+            }
+        }
+
+        if let Some((mount_id, path)) = file_to_mount {
+            match media::choices(&sys, &mount_id, &path) {
+                Ok(files) if files.len() > 1 => {
+                    let purpose = FilePurpose::Mount(mount_id);
+                    egui_app.archive_dialog.open(purpose, path, files);
+                }
+                _ => {
+                    for line in flush_disk_images(&mut sys, &runtime_state, None) {
+                        egui_app.tab_manager.add_log(line);
+                    }
+                    match mount_file(
+                        &mut sys,
+                        &mut runtime_state,
+                        &mut rom_hash,
+                        &mount_id,
+                        &path,
+                    ) {
+                        Ok(name) => {
+                            egui_app.status_bar.set_message(format!("Mounted {name}"));
+                            egui_app
+                                .tab_manager
+                                .add_log(format!("Mounted {name} to {mount_id}"));
+                            update_tab_mount_info(&mut egui_app, &sys, &runtime_state);
                         }
+                        Err(e) => egui_app.status_bar.set_error(e),
                     }
                 }
             }
