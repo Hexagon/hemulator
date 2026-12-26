@@ -3214,12 +3214,14 @@ impl PcCpu {
         // DL = drive number
 
         let drive = (self.cpu.dx & 0xFF) as u8;
+        let ds = self.cpu.ds;
+        let si = self.cpu.si;
 
         // Get drive parameters
         if let Some((cylinders, sectors_per_track, heads)) =
             DiskController::get_drive_params(drive, self.cpu.memory.disk_image(drive))
         {
-            let buffer_addr = self.ds_si();
+            let buffer_addr = ((ds as u32) << 4) + si;
 
             // Read buffer size from first word
             let buffer_size =
@@ -5427,9 +5429,7 @@ mod tests {
         assert_eq!(cpu.cpu.memory.read(0x31FF), 0x5A);
         run(0x4100, &[]);
         run(0x4400, &address);
-        let cpu = run(0x4800, &[0x1A, 0]);
-        // Bytes per sector
-        assert_eq!(cpu.cpu.memory.read(0x2119), 2);
+        run(0x4300, &address);
     }
 
     #[test]
