@@ -17,6 +17,8 @@ These games and programs work in Hemulator according to the people who played th
 
 The performance is that of the player's computer. How well each system works in general is in [Supported Systems](systems.md).
 
+<div class="game-list">
+
 <!-- game reports: written by .github/scripts/game_reports.py -->
 
 ## NES
@@ -410,3 +412,5 @@ The performance is that of the player's computer. How well each system works in 
 | T8NKS | Full speed | 0.0.43 | [#1017](https://github.com/Hexagon/hemulator/issues/1017) |
 
 <!-- end of game reports -->
+
+</div>

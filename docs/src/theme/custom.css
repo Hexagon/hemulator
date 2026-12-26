@@ -1,1 +1,10 @@
 article img { max-width: 100%; height: auto; }
+
+/* The compatibility list: tables as wide as the text, with the same columns in all of them.
+   On narrow screens each table scrolls sideways, as elsewhere. */
+@media (min-width: 700px) {
+  .game-list table { display: table; table-layout: fixed; }
+  .game-list th:nth-child(1) { width: 40%; }
+  .game-list th:nth-child(2) { width: 23%; }
+  .game-list th:nth-child(3) { width: 20%; }
+}
