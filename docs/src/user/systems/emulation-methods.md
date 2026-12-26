@@ -30,7 +30,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **Mega Drive** | Interpreter | 68000 (with prefetch), Z80, VDP (each memory access in its slot), YM2612, SN76489, pads with three and six buttons | – |
 | **Saturn** | Interpreter | Two SH-2, SCU with DMA and DSP, VDP1, VDP2, 68EC000, SCSP with its DSP, real BIOS (optional) | HLE CD block and SMPC (command-level models of their firmware); HLE BIOS that starts the disc directly unless a real one is mounted |
 | **PC Engine** | Interpreter | HuC6280 with its sound generator, HuC6270 and HuC6260 (dot by dot), HuC6202 (SuperGrafx), backup memory, pads and multitap | – |
-| **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
+| **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU), SA-1 | HLE: DSP-1 |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
 | **PC/DOS** | Interpreter (keeps decoded instructions on the 386 and later) | 8086 to Pentium MMX, x87, CGA/EGA/EXEGA-II/VGA/SVGA (Cirrus GD5446), 3dfx Voodoo and Voodoo2, chipset (PIC, PIT, DMA, FDC, KBC, RTC, PCI), IDE with an ATAPI CD-ROM drive, Sound Blaster 16 with OPL3 and a General MIDI synthesizer, game port | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host, modem (its commands and sounds) with a built-in internet provider |

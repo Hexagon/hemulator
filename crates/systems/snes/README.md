@@ -357,8 +357,21 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
     been run yet
   - Reference: [fullsnes GSU](https://problemkaputt.de/fullsnes.htm#snescartgsun), [SuperFX](https://snes.nesdev.org/wiki/Super_FX)
 
+- ✅ **SA-1** - A second 65C816 at 10.74 MHz (Super Mario RPG, Kirby Super Star, ...)
+  - The processor uses the shared 65C816 core and catches up after each instruction of the
+    SNES CPU. Start, wait, messages, NMI and IRQ in both directions, and vectors in registers
+  - Memory: ROM banks ($2220-$2223), 2 KB I-RAM, BW-RAM with a window for each processor,
+    the bitmap view at $60-$6F, and write protection. The BW-RAM size is that of the ROM
+    header, and the battery keeps it
+  - DMA between ROM, I-RAM and BW-RAM, and both types of character conversion
+  - Multiplication, division and cumulative sum, the reader of bit streams, and the H/V timer
+  - Verified with Super Mario RPG against bsnes-mercury: the pictures of the introduction,
+    the menus and the first rooms are the same, and the game plays through its first boss
+  - **Simplified**: the SA-1 waits for the SNES CPU only when both use the ROM, not when
+    both use I-RAM or BW-RAM, and a DMA copy is done at once and then charged
+  - Reference: [fullsnes SA-1](https://problemkaputt.de/fullsnes.htm#snescartsa1programmable10mhz65c816cpuakasuperaccelerator35games), [SNESLab SA-1](https://sneslab.net/wiki/SA-1), [division by zero](https://sneslab.net/wiki/Cumulative_Sum), ares
+
 - ❌ **Not Yet Implemented**
-  - SA-1 - CPU coprocessor with additional 65C816 (Super Mario RPG, Kirby's Dream Land 3)
   - DSP-2 - Math coprocessor variant (Dungeon Master)
   - DSP-3 - Math coprocessor variant (SD Gundam GX)
   - DSP-4 - Math coprocessor variant (Top Gear 3000)
@@ -373,6 +386,7 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
 **Current Status**
 - ⚠️ **DSP-1** - Partially implemented (Attitude and Target simplified)
 - ✅ **Super FX (GSU)** - Complete core, passes the krom GSU test suite, runs Doom
+- ✅ **SA-1** - Complete, runs Super Mario RPG
 
 **Priority 1 - Complete Existing Chips**
 1. **DSP-1 Completion** - Finish Attitude, Target, and Rotate commands
@@ -380,23 +394,15 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
    - Reference bsnes implementation for accuracy
 2. **Super FX** - Test with more commercial games (Star Fox, Yoshi's Island)
 
-**Priority 2 - Most Common Chips (High Impact)**
-3. **SA-1** - CPU coprocessor, ~30 games including Super Mario RPG
-   - Add comprehensive tests for all commands
+**Priority 2 - Moderately Common**
+3. **S-DD1** - Decompression chip, ~5 games including Star Ocean
+4. **CX4** - Used in Mega Man X2/X3
 
-**Priority 2 - Most Common Chips (High Impact)**
-2. **SuperFX** - Graphics coprocessor, ~10 popular games (Star Fox, Yoshi's Island)
-3. **SA-1** - CPU coprocessor, ~30 games including Super Mario RPG
-
-**Priority 3 - Moderately Common**
-4. **S-DD1** - Decompression chip, ~5 games including Star Ocean
-5. **CX4** - Used in Mega Man X2/X3
-
-**Priority 4 - Less Common**
-6. **DSP-2/3/4** - Math coprocessor variants (few games each)
-7. **SPC7110** - Decompression chip (few games)
-8. **OBC-1** - Rare coprocessor (1-2 games)
-9. **ST010/ST011/ST018** - Very rare (1-2 games each)
+**Priority 3 - Less Common**
+5. **DSP-2/3/4** - Math coprocessor variants (few games each)
+6. **SPC7110** - Decompression chip (few games)
+7. **OBC-1** - Rare coprocessor (1-2 games)
+8. **ST010/ST011/ST018** - Very rare (1-2 games each)
 
 **Implementation Notes:**
 - Enhancement chips are detected automatically from ROM header (byte $FFD6)
@@ -498,6 +504,7 @@ SnesSystem
 - `src/coprocessors/mod.rs` - Enhancement chip framework and chip type detection
 - `src/coprocessors/dsp1.rs` - DSP-1 math coprocessor implementation
 - `src/coprocessors/superfx/` - Super FX (GSU): core, instructions, pixel caches, memory map
+- `src/coprocessors/sa1/` - SA-1: processor, memory maps and registers, DMA
 
 ## Testing
 
@@ -525,7 +532,7 @@ Games known to work:
 - 🔧 **Star Fox** - Super FX implemented, not yet tested with the game
 - 🔧 **Yoshi's Island** - Super FX (GSU-2) implemented, not yet tested with the game
 - ✅ **Doom** - Super FX (GSU-2); title, menu and gameplay verified
-- ❌ **Super Mario RPG** - Requires SA-1 chip (not yet implemented)
+- ✅ **Super Mario RPG** - SA-1; from the introduction through the first boss
 - ❌ **Star Ocean** - Requires S-DD1 chip (not yet implemented)
 - ❌ **Mega Man X2/X3** - Requires CX4 chip (not yet implemented)
 
@@ -576,11 +583,7 @@ cargo run -- game.sfc --log-bus debug
      - Attitude command (0x08) incomplete - missing full rotation matrix
      - Target command (0x20) simplified
      - Parameter command (0x02) missing
-   - SA-1 partially implemented with missing features:
-     - DMA engine not functional
-     - VLBP (Variable-Length Bit Processing) not implemented
-     - Co-processor CPU execution not implemented
-   - Super FX implemented (see Enhancement Chips)
+   - Super FX and SA-1 implemented (see Enhancement Chips)
    - Other chips not yet implemented: S-DD1, CX4, SPC7110, ST-series, OBC-1
    - Games requiring unimplemented chips or features will not work properly
    - See Enhancement Chip Roadmap section for planned implementations

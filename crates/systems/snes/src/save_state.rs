@@ -154,8 +154,7 @@ mod tests {
 
     #[test]
     fn chips_and_ram_are_saved() {
-        // DSP-1 in the middle of a command, Super FX, and battery RAM. The
-        // SA-1's memories cannot be written yet, so it has only a unit test.
+        // DSP-1 in the middle of a command, Super FX, and battery RAM
         for (kind, addr) in [(0x03, 0x00_6000), (0x15, 0x70_0000), (0x02, 0x70_0000)] {
             let rom = with_chip(kind);
             let mut original = machine(&rom, 2);
@@ -169,6 +168,50 @@ mod tests {
             check_save_state(&mut original, &mut machine(&rom, 1), 3, step)
                 .unwrap_or_else(|e| panic!("kind {kind:02X}: {e}"));
         }
+    }
+
+    /// The SA-1 adds one to the battery RAM when it starts, gives the message
+    /// from the SNES CPU back, and then counts in its own RAM.
+    fn sa1_rom() -> Vec<u8> {
+        let mut rom = vec![0; 0x8000];
+        let snes = [
+            0xA9, 0x80, 0x8D, 0x26, 0x22, // LDA #$80, STA $2226: open the battery RAM
+            0xA9, 0x81, 0x8D, 0x04, 0x22, // LDA #$81, STA $2204: the SA-1 starts at $8100
+            0xA9, 0x05, 0x8D, 0x00, 0x22, // LDA #$05, STA $2200: go, with a message
+            0xAD, 0x00, 0x30, 0xF0, 0xFB, // Wait for a value in $3000
+            0x85, 0x10, 0x80, 0xFE, // STA $10, BRA *
+        ];
+        let sa1 = [
+            0xA9, 0xFF, 0x8D, 0x2A, 0x22, // LDA #$FF, STA $222A: open the internal RAM
+            0xEE, 0x00, 0x60, // INC $6000
+            0xAD, 0x01, 0x23, 0x8D, 0x00, 0x30, // LDA $2301, STA $3000
+            0xEE, 0x01, 0x30, 0x80, 0xFB, // INC $3001 for ever
+        ];
+        rom[..snes.len()].copy_from_slice(&snes);
+        rom[0x100..0x100 + sa1.len()].copy_from_slice(&sa1);
+        rom[0x7FD5..0x7FD9].copy_from_slice(&[0x23, 0x35, 5, 3]);
+        rom[0x7FFC..0x7FFE].copy_from_slice(&[0x00, 0x80]);
+        rom
+    }
+
+    #[test]
+    fn sa1_programs_run_and_save() {
+        let rom = sa1_rom();
+        let mut save = vec![0; 0x2000];
+        for start in 1..=2 {
+            let mut snes = SnesSystem::new();
+            snes.mount("Cartridge", &rom).unwrap();
+            snes.mount(crate::SAVE_RAM, &save).unwrap();
+            snes.step_frame().unwrap();
+            assert_eq!(snes.cpu.bus().read(0x7E_0010), 0x05);
+            save = snes.modified_media(crate::SAVE_RAM).unwrap().into_owned();
+            assert_eq!(save[..2], [start, 0]);
+        }
+        check(&rom, 3, 3).unwrap();
+        // Without a battery, since the count goes on after a reset with one
+        let mut rom = rom;
+        rom[0x7FD6] = 0x34;
+        check_reset(|| machine(&rom, 0), 3, 3, step).unwrap();
     }
 
     #[test]

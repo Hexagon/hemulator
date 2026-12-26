@@ -20,7 +20,7 @@ Each system has its own page, with the files you can open, settings and known li
 | System | Status | Needs BIOS | Main gaps |
 |--------|--------|------|-----------|
 | <a id="nes-nintendo-entertainment-system"></a>**[NES](systems/nes.md)** | ✅ Fully Working | No | Some rare cartridge boards |
-| <a id="snes-super-nintendo-entertainment-system"></a>**[SNES](systems/snes.md)** | ✅ Functional | No | SA-1 and other enhancement chips; DSP-1 is incomplete |
+| <a id="snes-super-nintendo-entertainment-system"></a>**[SNES](systems/snes.md)** | ✅ Functional | No | S-DD1, CX4 and other rare enhancement chips; DSP-1 is incomplete |
 | <a id="n64-nintendo-64"></a>**[Nintendo 64](systems/n64.md)** | ✅ Functional | No | Full speed in heavy scenes on slow computers, Rumble Pak, Transfer Pak |
 | <a id="game-boy-game-boy-color"></a><a id="game-boy--game-boy-color"></a>**[Game Boy](systems/game-boy.md)** | ✅ Fully Working | Optional | Link cable, Super Game Boy |
 | **[Game Boy Color](systems/game-boy.md)** | ✅ Functional | Optional | Link cable, infrared port |
