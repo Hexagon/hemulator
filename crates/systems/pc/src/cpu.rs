@@ -206,6 +206,11 @@ impl PcCpu {
         self.cpu.es = 0x0000;
     }
 
+    /// Linear address of the next instruction
+    pub fn linear_pc(&self) -> u32 {
+        self.cpu.code_linear_address()
+    }
+
     /// Check if the CPU is halted (e.g., waiting for keyboard input in INT 16h)
     pub fn is_halted(&self) -> bool {
         self.cpu.is_halted()

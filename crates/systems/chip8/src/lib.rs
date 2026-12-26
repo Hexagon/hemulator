@@ -128,6 +128,9 @@ pub struct Chip8System {
     key_wait: Option<KeyWait>,
     /// The program has ended
     halted: bool,
+    /// Instructions done in a frame that a breakpoint has stopped
+    #[serde(default)]
+    done_in_frame: Option<u32>,
     random: u32,
 
     // What the user chose, not a part of the machine
@@ -185,6 +188,7 @@ impl Chip8System {
             sound: Sound::new(),
             keys: [false; 16],
             key_wait: None,
+            done_in_frame: None,
             halted: false,
             random: 0x2545_F491,
             chosen_mode,
@@ -420,17 +424,6 @@ impl Chip8System {
     pub fn get_breakpoint_manager(&self) -> &emu_core::breakpoints::BreakpointManager {
         &self.breakpoint_manager
     }
-
-    /// Check if the current PC is at an execute breakpoint.
-    /// Returns `Some(pc)` if a breakpoint is hit, `None` otherwise.
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.pc as u32;
-        if self.breakpoint_manager.should_break_execute(pc) {
-            Some(pc)
-        } else {
-            None
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -497,11 +490,19 @@ impl System for Chip8System {
         if !self.is_loaded() {
             return Err(Chip8Error::NoProgram);
         }
-        // Like on a real machine, it matters when something happens
-        self.next_random();
+        let first = self.done_in_frame.take().unwrap_or_else(|| {
+            // Like on a real machine, it matters when something happens
+            self.next_random();
+            0
+        });
 
-        for _ in 0..self.speed {
+        for n in first..self.speed {
             let address = self.pc as u32;
+            let is_waiting = self.key_wait.is_some() || self.halted;
+            if !is_waiting && self.breakpoint_manager.stops_at(address) {
+                self.done_in_frame = Some(n);
+                return Ok(self.picture());
+            }
             let goes_on = self.execute_instruction();
             if self.instruction_tracer.is_enabled() {
                 if let Some(instruction) = self.disassemble_instruction(address) {

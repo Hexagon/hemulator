@@ -1,6 +1,7 @@
 //! Picture, sound and keyboard of the whole computer
 
 use crate::{PcSystem, SoundCardType};
+use emu_core::breakpoint_check::check_breakpoint;
 use emu_core::cpu_8086::CpuModel;
 use emu_core::cpu_8086::Memory8086;
 use emu_core::sound_check::assert_tone;
@@ -129,4 +130,27 @@ fn smoke_controls() {
         run(&mut system, 3);
         assert_eq!(read(&system), [letter, scan_code]);
     }
+}
+
+#[test]
+fn stops_at_breakpoints() {
+    let program = [
+        0x31, 0xC0, 0x8E, 0xD8, // XOR AX,AX; MOV DS,AX
+        0xFF, 0x06, 0x00, 0x06, // INC word [0600h]
+        0xEB, 0xFA, // JMP to the INC
+    ];
+    let stop = PcSystem::breakpoint_manager_mut;
+    check_breakpoint(|| boot(&program), stop, 0x7C08, 5).unwrap();
+
+    let mut system = boot(&program);
+    system.add_breakpoint(0x7C08);
+    for n in 1..5 {
+        run(&mut system, 1);
+        assert_eq!(system.check_breakpoint(), Some(0x7C08));
+        assert_eq!(system.cpu.bus().read(0x600), n);
+    }
+    // The pause before the boot sector is not a stop
+    system.reset();
+    run(&mut system, 1);
+    assert_eq!(system.check_breakpoint(), None);
 }

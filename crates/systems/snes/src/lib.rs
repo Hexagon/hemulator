@@ -153,11 +153,23 @@ pub struct CartridgeInfo {
 /// Mount point of the save file of a cartridge with a battery
 pub const SAVE_RAM: &str = "SaveRam";
 
+/// How far the CPU has come in a frame that a breakpoint has stopped
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct FrameProgress {
+    scanline: u32,
+    scanlines: u32,
+    in_hblank: bool,
+    in_vblank: bool,
+    cycles: u32,
+}
+
 /// SNES system implementation
 pub struct SnesSystem {
     save_file: SaveFile,
     cpu: SnesCpu,
     current_cycles: u32,
+    /// Only while a breakpoint has stopped the machine inside a frame
+    stopped_frame: Option<FrameProgress>,
     /// Total CPU cycles executed since reset
     total_cycles: u64,
     renderer: Box<dyn SnesPpuRenderer>,
@@ -243,8 +255,9 @@ impl SnesSystem {
         }
     }
 
-    /// Run the CPU, or the DMA that halts it, until `end` cycles into the frame
-    fn run_scanline_until(&mut self, scanline: u32, end: u32) {
+    /// Run the CPU, or the DMA that halts it, until `end` cycles into the frame.
+    /// Returns false at a breakpoint.
+    fn run_scanline_until(&mut self, scanline: u32, end: u32) -> bool {
         let scanline_start = scanline * SNES_MASTER_CYCLES_PER_SCANLINE;
         while self.current_cycles < end {
             let mut traced = None;
@@ -257,6 +270,9 @@ impl SnesSystem {
                 self.elapse(dma_cycles);
             } else {
                 let pc = ((self.cpu.cpu.pbr as u32) << 16) | (self.cpu.cpu.pc as u32);
+                if !self.cpu.cpu.waiting_for_interrupt && self.breakpoint_manager.stops_at(pc) {
+                    return false;
+                }
                 self.cpu.bus_mut().set_last_cpu_pc(pc);
                 let cpu_cycles = self.cpu.step();
                 let master_cycles = self.cpu.bus().take_master_cycles(cpu_cycles);
@@ -301,6 +317,39 @@ impl SnesSystem {
             }
             self.poll_nmi();
         }
+        true
+    }
+
+    /// Begin a new frame at the top of the picture
+    fn start_frame(&mut self) -> FrameProgress {
+        // Tick the frame counter for VBlank emulation
+        self.cpu.cpu.memory.tick_frame();
+
+        // Clear VBlank at start of frame
+        self.cpu.bus_mut().ppu_mut().set_vblank(false);
+        log(LogCategory::PPU, LogLevel::Trace, || {
+            "SNES: Frame start, VBlank cleared".to_string()
+        });
+
+        // Initialize HDMA at start of frame
+        self.cpu.bus_mut().init_hdma();
+
+        FrameProgress {
+            scanline: 0,
+            scanlines: self.cpu.bus().lines_per_frame(),
+            in_hblank: false,
+            in_vblank: false,
+            cycles: 0,
+        }
+    }
+
+    /// The picture, when a breakpoint has stopped the machine
+    fn stop_frame(&mut self, progress: FrameProgress) -> Frame {
+        self.stopped_frame = Some(FrameProgress {
+            cycles: self.current_cycles,
+            ..progress
+        });
+        self.renderer.get_frame().clone()
     }
 
     fn timing(&self) -> emu_core::apu::TimingMode {
@@ -321,6 +370,7 @@ impl SnesSystem {
             save_file: SaveFile::default(),
             cpu: SnesCpu::new(bus),
             current_cycles: 0,
+            stopped_frame: None,
             total_cycles: 0,
             renderer: Box::new(SoftwareSnesPpuRenderer::new()),
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
@@ -372,17 +422,6 @@ impl SnesSystem {
     /// Get the breakpoint manager
     pub fn get_breakpoint_manager(&self) -> &emu_core::breakpoints::BreakpointManager {
         &self.breakpoint_manager
-    }
-
-    /// Check if the current PC is at a breakpoint
-    /// Returns Some(pc) if a breakpoint is hit, None otherwise
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = ((self.cpu.cpu.pbr as u32) << 16) | (self.cpu.cpu.pc as u32);
-        if self.breakpoint_manager.should_break_execute(pc) {
-            Some(pc)
-        } else {
-            None
-        }
     }
 
     /// Get tile viewer data for debugging
@@ -477,6 +516,7 @@ impl System for SnesSystem {
         self.cpu.reset();
         self.renderer.reset();
         self.current_cycles = 0;
+        self.stopped_frame = None;
         self.total_cycles = 0;
 
         // Pre-run the SPC700 APU to let it complete its boot sequence
@@ -498,52 +538,56 @@ impl System for SnesSystem {
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
-        self.current_cycles = 0;
-
-        // Tick the frame counter for VBlank emulation
-        self.cpu.cpu.memory.tick_frame();
-
-        // Clear VBlank at start of frame
-        self.cpu.bus_mut().ppu_mut().set_vblank(false);
-        log(LogCategory::PPU, LogLevel::Trace, || {
-            "SNES: Frame start, VBlank cleared".to_string()
-        });
-
-        // Initialize HDMA at start of frame
-        self.cpu.bus_mut().init_hdma();
-
         const HBLANK_START_MC: u32 = SNES_MASTER_CYCLES_PER_SCANLINE - SNES_HBLANK_MASTER_CYCLES;
 
-        let mut in_vblank = false;
-        for scanline in 0..self.cpu.bus().lines_per_frame() {
+        // Go on after a breakpoint, or start a new frame
+        let stopped_frame = self.stopped_frame.take();
+        let mut is_inside_line = stopped_frame.is_some();
+        let mut progress = stopped_frame.unwrap_or_else(|| self.start_frame());
+        self.current_cycles = progress.cycles;
+
+        while progress.scanline < progress.scanlines {
+            let scanline = progress.scanline;
             let scanline_start = scanline * SNES_MASTER_CYCLES_PER_SCANLINE;
-            // Programs can ask for more lines ($2133) while the picture is drawn
-            if !in_vblank && scanline >= self.cpu.bus().vblank_line() {
-                in_vblank = true;
-                self.enter_vblank();
-            }
+            if !std::mem::take(&mut is_inside_line) {
+                // Programs can ask for more lines ($2133) while the picture is drawn
+                if !progress.in_vblank && scanline >= self.cpu.bus().vblank_line() {
+                    progress.in_vblank = true;
+                    self.enter_vblank();
+                }
 
-            self.cpu.bus_mut().ppu_mut().set_hblank(false);
-            self.cpu.bus_mut().reset_wram_refresh();
+                self.cpu.bus_mut().ppu_mut().set_hblank(false);
+                self.cpu.bus_mut().reset_wram_refresh();
+                progress.in_hblank = false;
 
-            if !in_vblank {
                 // The line is drawn as the registers are now: what an interrupt
                 // or HDMA does during a line is seen from the next one. Nothing
                 // is seen on line 0.
-                if scanline > 0 {
+                if !progress.in_vblank && scanline > 0 {
                     self.cpu.bus_mut().ppu_mut().render_line(scanline as usize);
                 }
-                self.run_scanline_until(scanline, scanline_start + HBLANK_START_MC);
             }
 
-            self.cpu.bus_mut().ppu_mut().set_hblank(true);
-            if !in_vblank {
-                // HDMA transfers at the start of horizontal blanking, with
-                // cycles stolen from the CPU
-                let hdma_cycles = self.cpu.bus_mut().do_hdma();
-                self.elapse(hdma_cycles);
+            if !progress.in_hblank {
+                if !progress.in_vblank
+                    && !self.run_scanline_until(scanline, scanline_start + HBLANK_START_MC)
+                {
+                    return Ok(self.stop_frame(progress));
+                }
+                self.cpu.bus_mut().ppu_mut().set_hblank(true);
+                progress.in_hblank = true;
+                if !progress.in_vblank {
+                    // HDMA transfers at the start of horizontal blanking, with
+                    // cycles stolen from the CPU
+                    let hdma_cycles = self.cpu.bus_mut().do_hdma();
+                    self.elapse(hdma_cycles);
+                }
             }
-            self.run_scanline_until(scanline, scanline_start + SNES_MASTER_CYCLES_PER_SCANLINE);
+            let end = scanline_start + SNES_MASTER_CYCLES_PER_SCANLINE;
+            if !self.run_scanline_until(scanline, end) {
+                return Ok(self.stop_frame(progress));
+            }
+            progress.scanline += 1;
         }
 
         Ok(self.renderer.get_frame().clone())

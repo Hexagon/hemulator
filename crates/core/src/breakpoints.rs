@@ -58,6 +58,9 @@ pub struct BreakpointManager {
     breakpoints: HashSet<Breakpoint>,
     /// Whether breakpoints are enabled
     enabled: bool,
+    /// Whether there is an execution breakpoint to stop at. Machines ask this
+    /// before every instruction, so it is not worked out each time.
+    armed: bool,
     /// Where [`Self::stops_at`] has stopped the machine
     stopped_at: Option<u32>,
 }
@@ -68,6 +71,7 @@ impl BreakpointManager {
         Self {
             breakpoints: HashSet::new(),
             enabled: true,
+            armed: false,
             stopped_at: None,
         }
     }
@@ -75,6 +79,7 @@ impl BreakpointManager {
     /// Add a breakpoint
     pub fn add(&mut self, breakpoint: Breakpoint) {
         self.breakpoints.insert(breakpoint);
+        self.update_armed();
     }
 
     /// Add an execution breakpoint at the given address
@@ -94,7 +99,9 @@ impl BreakpointManager {
 
     /// Remove a breakpoint
     pub fn remove(&mut self, breakpoint: &Breakpoint) -> bool {
-        self.breakpoints.remove(breakpoint)
+        let removed = self.breakpoints.remove(breakpoint);
+        self.update_armed();
+        removed
     }
 
     /// Remove all execution breakpoints at the given address
@@ -105,6 +112,35 @@ impl BreakpointManager {
     /// Remove all breakpoints
     pub fn clear(&mut self) {
         self.breakpoints.clear();
+        self.update_armed();
+    }
+
+    fn update_armed(&mut self) {
+        self.armed = self.enabled
+            && self
+                .breakpoints
+                .iter()
+                .any(|bp| bp.breakpoint_type == BreakpointType::Execute);
+        if !self.armed {
+            self.stopped_at = None;
+        }
+    }
+
+    /// Whether the machine can stop at an instruction. If so, it has to run
+    /// one instruction at a time and ask [`Self::stops_at`] before each.
+    #[inline]
+    pub fn is_armed(&self) -> bool {
+        self.armed
+    }
+
+    /// Where the machine stands still since the last [`Self::stops_at`]
+    pub fn stopped_at(&self) -> Option<u32> {
+        self.stopped_at
+    }
+
+    /// Forget the stop, because the machine was reset.
+    pub fn forget_stop(&mut self) {
+        self.stopped_at = None;
     }
 
     /// Check if a breakpoint should trigger for execution
@@ -120,6 +156,11 @@ impl BreakpointManager {
     /// instruction is executed.
     #[inline]
     pub fn stops_at(&mut self, address: u32) -> bool {
+        self.armed && self.look_at(address)
+    }
+
+    #[cold]
+    fn look_at(&mut self, address: u32) -> bool {
         let goes_on = self.stopped_at.take() == Some(address);
         let stops = !goes_on && self.should_break_execute(address);
         if stops {
@@ -161,6 +202,7 @@ impl BreakpointManager {
     /// Enable or disable breakpoints
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
+        self.update_armed();
     }
 
     /// Check if breakpoints are enabled
@@ -192,6 +234,7 @@ impl Default for BreakpointManager {
 /// - `clear_breakpoints()` - Clear all breakpoints
 /// - `breakpoint_manager_mut() -> &mut BreakpointManager` - The breakpoints, to change them
 /// - `get_breakpoints() -> Vec<u32>` - Get all execution breakpoint addresses
+/// - `check_breakpoint() -> Option<u32>` - The breakpoint that `step_frame` stopped at
 ///
 /// # Example
 /// ```ignore
@@ -250,6 +293,12 @@ macro_rules! impl_breakpoint_methods {
         /// Get all execution breakpoints
         pub fn get_breakpoints(&self) -> Vec<u32> {
             self.breakpoint_manager.get_execute_breakpoints()
+        }
+
+        /// The address of the breakpoint that stopped the last `step_frame`
+        /// before the end of the frame. The next one goes on from there.
+        pub fn check_breakpoint(&self) -> Option<u32> {
+            self.breakpoint_manager.stopped_at()
         }
     };
 }

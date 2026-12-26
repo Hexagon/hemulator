@@ -1,4 +1,5 @@
 use crate::{buttons, MegaDriveSystem, Region, SAVE_RAM};
+use emu_core::breakpoint_check::check_breakpoint;
 use emu_core::debug::Debugger;
 use emu_core::types::Frame;
 use emu_core::System;
@@ -135,16 +136,10 @@ fn reset_starts_again_and_keeps_the_memory() {
 }
 
 #[test]
-fn breakpoint_stops_and_continues() {
-    let mut system = with_test_rom();
-    let pc = system.get_cpu_state().pc;
-    system.add_breakpoint(pc);
-    system.set_breakpoints_enabled(true);
-    run(&mut system, 1);
-    assert_eq!(system.check_breakpoint(), Some(pc));
-    let stopped = system.get_total_cycles();
-    run(&mut system, 1);
-    assert!(system.get_total_cycles() > stopped);
+fn stops_at_breakpoints() {
+    let stop = MegaDriveSystem::breakpoint_manager_mut;
+    // The instruction after STOP, which waits for the picture
+    check_breakpoint(with_test_rom, stop, 0x4D2, 3).unwrap();
 }
 
 #[test]

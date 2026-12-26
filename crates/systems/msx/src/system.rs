@@ -398,14 +398,6 @@ impl MsxSystem {
     pub fn get_breakpoint_manager(&self) -> &emu_core::breakpoints::BreakpointManager {
         &self.breakpoint_manager
     }
-
-    /// The PC, if there is a breakpoint
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.cpu.pc as u32;
-        self.breakpoint_manager
-            .should_break_execute(pc)
-            .then_some(pc)
-    }
 }
 
 impl System for MsxSystem {
@@ -475,6 +467,9 @@ impl System for MsxSystem {
         let frames = self.cpu.memory.video.frames();
         while self.cpu.memory.video.frames() == frames {
             let pc = self.cpu.pc as u32;
+            if !self.cpu.halted && self.breakpoint_manager.stops_at(pc) {
+                break;
+            }
             if !self.autostart.is_done() {
                 self.autostart.update(self.cpu.pc, &mut self.cpu.memory);
             }
@@ -1179,5 +1174,29 @@ mod tests {
         assert!(!msx.is_mounted("BIOS"));
         msx.mount("BIOS", &[0; 0x8000]).unwrap();
         assert!(msx.is_mounted("BIOS"));
+    }
+
+    #[test]
+    fn stops_at_breakpoints() {
+        #[rustfmt::skip]
+        let program = [
+            b'A', b'B', 0x10, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0xF3,             // DI
+            0x04, 0x0C,       // loop: INC B : INC C
+            0x18, 0xFC,       // JR loop
+        ];
+        let mut rom = vec![0; 0x4000];
+        rom[..program.len()].copy_from_slice(&program);
+        let new = || {
+            let mut system = system(Model::Msx);
+            system.mount("Cartridge", &rom).unwrap();
+            for _ in 0..300 {
+                system.step_frame().unwrap();
+                system.get_audio_samples(735);
+            }
+            system
+        };
+        let stop = MsxSystem::breakpoint_manager_mut;
+        emu_core::breakpoint_check::check_breakpoint(new, stop, 0x4012, 5).unwrap();
     }
 }

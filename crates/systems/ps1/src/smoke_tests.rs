@@ -2,6 +2,7 @@
 
 use crate::pad::{buttons, PadInput};
 use crate::Ps1System;
+use emu_core::breakpoint_check::check_breakpoint;
 use emu_core::debug::Debugger;
 use emu_core::sound_check::assert_tone;
 use emu_core::System;
@@ -133,4 +134,11 @@ fn smoke_controls() {
         let answer = system.read_memory(ANSWER + 1, 4).unwrap();
         assert_eq!(answer, [0x41, 0x5A, low, high]);
     }
+}
+
+#[test]
+fn stops_at_breakpoints() {
+    // The loop that waits for a byte
+    let stop = Ps1System::breakpoint_manager_mut;
+    check_breakpoint(system, stop, START + 4 * 21, 5).unwrap();
 }

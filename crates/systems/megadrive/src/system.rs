@@ -231,14 +231,6 @@ impl MegaDriveSystem {
         &self.breakpoint_manager
     }
 
-    /// The address of the next instruction, if it has a breakpoint
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.cpu.regs.instruction_address();
-        self.breakpoint_manager
-            .should_break_execute(pc)
-            .then_some(pc)
-    }
-
     fn step(&mut self) {
         if !self.instruction_tracer.is_enabled() {
             self.cpu.step();
@@ -300,8 +292,8 @@ impl System for MegaDriveSystem {
         if self.hardware().cartridge.is_some() {
             let end = self.cpu.bus.control.clock + FRAME_LIMIT;
             while self.cpu.bus.control.clock < end {
-                let pc = self.get_cpu_state().pc;
-                if self.breakpoint_manager.stops_at(pc) {
+                let regs = &self.cpu.regs;
+                if !regs.stopped && self.breakpoint_manager.stops_at(regs.instruction_address()) {
                     break;
                 }
                 self.step();

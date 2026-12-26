@@ -521,14 +521,6 @@ impl Atari800System {
         &self.breakpoint_manager
     }
 
-    /// Check if the current PC is at a breakpoint
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.cpu.pc as u32;
-        self.breakpoint_manager
-            .should_break_execute(pc)
-            .then_some(pc)
-    }
-
     /// An empty disk with 90 KB, not formatted
     pub fn blank_disk() -> Vec<u8> {
         Disk::blank(Geometry::SINGLE)
@@ -604,17 +596,28 @@ impl System for Atari800System {
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
-        self.update_autostart();
-        self.update_paddles();
+        // Not again when a frame goes on after a breakpoint
+        if self.breakpoint_manager.stopped_at().is_none() {
+            self.update_autostart();
+            self.update_paddles();
+        }
         let frame = self.cpu.memory.hardware().chips.antic.frames();
         while self.cpu.memory.hardware().chips.antic.frames() == frame {
+            let pc = self.cpu.pc;
+            if self.breakpoint_manager.stops_at(pc as u32) {
+                break;
+            }
+            if pc == SIOV && self.cpu.memory.hardware().board.is_os_visible() {
+                self.serial_call();
+            } else if pc == program::RETURN && self.loader.is_active() {
+                self.loader.go_on(&mut self.cpu);
+            }
+            // The program may start at a breakpoint
+            if self.cpu.pc != pc && self.breakpoint_manager.stops_at(self.cpu.pc as u32) {
+                break;
+            }
             if self.instruction_tracer.is_enabled() {
                 self.trace_instruction();
-            }
-            if self.cpu.pc == SIOV && self.cpu.memory.hardware().board.is_os_visible() {
-                self.serial_call();
-            } else if self.cpu.pc == program::RETURN && self.loader.is_active() {
-                self.loader.go_on(&mut self.cpu);
             }
             machine::step_cpu(&mut self.cpu);
         }

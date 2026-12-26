@@ -114,12 +114,4 @@ mod tests {
         assert_eq!(state.flags.flags.len(), 8);
         assert!(system.disassemble_instruction(0).is_some());
     }
-
-    #[test]
-    fn breakpoint_at_the_pc() {
-        let mut system = MsxSystem::new(Model::Msx2);
-        assert_eq!(system.check_breakpoint(), None);
-        system.add_breakpoint(0);
-        assert_eq!(system.check_breakpoint(), Some(0));
-    }
 }

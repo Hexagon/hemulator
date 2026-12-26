@@ -147,14 +147,6 @@ impl Atari7800System {
         &self.breakpoint_manager
     }
 
-    /// Check if the current PC is at a breakpoint
-    pub fn check_breakpoint(&self) -> Option<u32> {
-        let pc = self.cpu.pc as u32;
-        self.breakpoint_manager
-            .should_break_execute(pc)
-            .then_some(pc)
-    }
-
     /// Execute one instruction and the interrupt sequence that follows it, if
     /// any.
     fn step_cpu(&mut self) {
@@ -216,6 +208,9 @@ impl System for Atari7800System {
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
         let frame = self.cpu.memory.hardware().maria.frames();
         while self.cpu.memory.hardware().maria.frames() == frame {
+            if self.breakpoint_manager.stops_at(self.cpu.pc as u32) {
+                break;
+            }
             if self.instruction_tracer.is_enabled() {
                 self.trace_instruction();
             }

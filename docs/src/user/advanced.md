@@ -54,7 +54,8 @@ hemu --trace-instructions --breakpoint 0x8000 --breakpoint 0x8100 game.nes
 
 **Trace features**:
 - Circular buffer keeps last N executed instructions
-- Breakpoints halt execution and trigger trace dump. C64, Game Boy, Mega Drive and PS1 stop exactly there; the other systems only look at the end of each frame
+- Breakpoints stop the machine before the instruction at the address, and trigger the trace dump. All systems but Nintendo DS have them. On the PC the address is linear, such as `0x7C00` for the boot sector. The N64 and the PC run slower while a breakpoint is set, since they go one instruction at a time
+- `--read-breakpoint` and `--write-breakpoint` are accepted, but do not stop any system yet
 - Minimal performance overhead when enabled
 - Cross-system support (NES, GB, SMS, SNES, N64, Atari 2600, CHIP-8)
 

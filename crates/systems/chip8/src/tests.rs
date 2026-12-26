@@ -1,4 +1,5 @@
 use super::*;
+use emu_core::breakpoint_check::check_breakpoint;
 
 /// Start a program with a certain interpreter
 fn machine(mode: Chip8Mode, program: &[u16]) -> Chip8System {
@@ -447,4 +448,27 @@ fn smoke_graphics() {
         }
     }
     assert_eq!(system.pc, 0x212);
+}
+
+#[test]
+fn stops_at_breakpoints() {
+    let new = || machine(Chip8Mode::Chip8, &[0x7001, 0x7101, 0x1200]);
+    let stop = Chip8System::breakpoint_manager_mut;
+    check_breakpoint(new, stop, 0x202, 5).unwrap();
+}
+
+/// The wait for a key does not reach the next instruction before it ends.
+#[test]
+fn does_not_stop_after_a_waiting_instruction() {
+    let mut system = machine(Chip8Mode::Chip8, &[0xF30A, 0x6401, 0x1204]);
+    system.add_breakpoint(0x202);
+    for down in [false, true, true] {
+        system.set_key(0xB, down);
+        system.step_frame().unwrap();
+        assert_eq!(system.check_breakpoint(), None);
+    }
+    system.set_key(0xB, false);
+    system.step_frame().unwrap();
+    assert_eq!(system.check_breakpoint(), Some(0x202));
+    assert_eq!((system.v[3], system.v[4]), (0xB, 0));
 }

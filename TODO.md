@@ -263,6 +263,13 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Manual gamepad-to-player assignment**: Gamepads go to players in connection order; there is no setting to pin a specific controller to a player. — `crates/frontend/gui/src/main.rs` (`apply_controller_input`)
 - [ ] **Raw joysticks without a GameController mapping**: Devices SDL does not recognise as gamepads are opened but cannot be bound (only GameController buttons/axes are bindable). — `crates/frontend/gui/src/input_mapper.rs`
 
+## Debugger
+
+### Low
+- [ ] **Read and write breakpoints**: they can be set (`--read-breakpoint`, `--write-breakpoint` and the Debug tab), but nothing looks at them. The buses have to report their accesses without a cost when none is set. — `crates/core/src/breakpoints.rs`
+- [ ] **Nintendo DS**: no breakpoints and no Debug tab. — `crates/systems/nds/`
+- [ ] **Recompiler and breakpoints**: the N64 and the PC run one instruction at a time while any breakpoint is set. Blocks without a breakpoint could still run at full speed. — `crates/systems/n64/src/lib.rs`, `crates/systems/pc/src/lib.rs`
+
 ## Reusable crates
 
 Goal: publish parts that are useful to other projects. On hold: do not split anything out until the maintainer asks for it. Until then, make the code more generic when working on it anyway (see "Keep crates and chips generic" in `AGENTS.md`). Take one crate at a time and publish it from this workspace.

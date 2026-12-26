@@ -1,5 +1,6 @@
 use super::*;
 use crate::vic::{FRAME_WIDTH, PALETTE};
+use emu_core::breakpoint_check::check_breakpoint;
 
 const TEST_CRT: &[u8] = include_bytes!("../../../../test_roms/c64/test.crt");
 /// The test ROM's result byte when everything works
@@ -168,7 +169,7 @@ fn games_save_on_the_cartridge() {
 }
 
 #[test]
-fn breakpoints_stop_inside_a_frame() {
+fn stops_at_breakpoints() {
     // Without ROMs, an Ultimax cartridge with INX, NOP, JMP $E000 at $E000
     let mut rom = vec![0; 0x2000];
     rom[..5].copy_from_slice(&[0xE8, 0xEA, 0x4C, 0x00, 0xE0]);
@@ -177,18 +178,11 @@ fn breakpoints_stop_inside_a_frame() {
     file.resize(0x40, 0);
     file.extend(b"CHIP\0\0\x20\x10\0\0\0\0\xE0\0\x20\0");
     file.extend(rom);
-    let mut system = C64System::new();
-    system.mount("Cartridge", &file).unwrap();
-    system.add_breakpoint(0xE001);
-    system.step_frame().unwrap();
-    let first = system.cpu.x;
-    for n in 1..5 {
-        assert_eq!(system.check_breakpoint(), Some(0xE001));
-        system.step_frame().unwrap();
-        assert_eq!(system.cpu.x, first.wrapping_add(n));
-    }
-    system.remove_breakpoint(0xE001);
-    let frames = system.hardware_mut().vic.frames();
-    system.step_frame().unwrap();
-    assert_eq!(system.hardware_mut().vic.frames(), frames + 1);
+    let new = || {
+        let mut system = C64System::new();
+        system.mount("Cartridge", &file).unwrap();
+        system
+    };
+    let stop = C64System::breakpoint_manager_mut;
+    check_breakpoint(new, stop, 0xE001, 5).unwrap();
 }
