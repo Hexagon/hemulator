@@ -2,6 +2,41 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.45](https://github.com/Hexagon/hemulator/releases/tag/v0.0.45) - 2026-12-26
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.45 -->
+
+### What's Changed
+#### New features
+* Nintendo 64: draw detail textures eight pixels at a time by @Hexagon in https://github.com/Hexagon/hemulator/pull/1057
+* Stop at breakpoints between instructions on all systems by @Hexagon in https://github.com/Hexagon/hemulator/pull/1061
+* PC Engine / TurboGrafx-16 and SuperGrafx: new system by @Oliodh in https://github.com/Hexagon/hemulator/pull/1058
+* PC: add the Eizo EXEGA-II, an EGA card with Chips and Technologies chips by @Oliodh in https://github.com/Hexagon/hemulator/pull/1083
+* SNES: run SA-1 games, and fix HDMA with indirect addresses by @Hexagon in https://github.com/Hexagon/hemulator/pull/1104
+#### Bug fixes
+* PlayStation: show the whole picture in interlaced 480-line mode by @Hexagon in https://github.com/Hexagon/hemulator/pull/1071
+* Game Boy: no blank flash after loading a save state by @Hexagon in https://github.com/Hexagon/hemulator/pull/1072
+* C64: keep the automatic start in save states by @Hexagon in https://github.com/Hexagon/hemulator/pull/1073
+* Atari 2600: keep the sound in time with the picture by @Hexagon in https://github.com/Hexagon/hemulator/pull/1075
+* PC: games that wait for the screen run about twice as fast by @Hexagon in https://github.com/Hexagon/hemulator/pull/1076
+* MSX, Atari 800: keep the automatic start in save states by @Hexagon in https://github.com/Hexagon/hemulator/pull/1078
+* Even out the volume between systems by @Hexagon in https://github.com/Hexagon/hemulator/pull/1077
+* Save states: no click in the sound after loading by @Hexagon in https://github.com/Hexagon/hemulator/pull/1079
+* C64: save the disk also while the drive runs by @Hexagon in https://github.com/Hexagon/hemulator/pull/1081
+* PC: DOS extender programs that call DOS often run a quarter faster by @Hexagon in https://github.com/Hexagon/hemulator/pull/1082
+* Do not overwrite a memory card that can't be read by @Hexagon in https://github.com/Hexagon/hemulator/pull/1084
+* C64: do not search a blank tape forever by @Hexagon in https://github.com/Hexagon/hemulator/pull/1085
+* SNES: let SA-1 games write their battery save by @Hexagon in https://github.com/Hexagon/hemulator/pull/1099
+* Game Boy: save the EEPROM of a loaded state by @Hexagon in https://github.com/Hexagon/hemulator/pull/1100
+* Atari 7800: DMA timing, timer and interrupts match the MiSTer core by @Hexagon in https://github.com/Hexagon/hemulator/pull/1089
+* SNES: fix the memory map of cartridges above 4 MB (ExHiROM) by @Hexagon in https://github.com/Hexagon/hemulator/pull/1106
+#### Documentation
+* Add the licenses of the FreeDOS boot disks by @Hexagon in https://github.com/Hexagon/hemulator/pull/1103
+#### Dependency updates
+* Update the symphonia audio library to 0.6 by @Hexagon in https://github.com/Hexagon/hemulator/pull/1059
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.44...v0.0.45
+
 ## [v0.0.44](https://github.com/Hexagon/hemulator/releases/tag/v0.0.44) - 2026-12-26
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.44 -->
