@@ -3,13 +3,18 @@
 
   game_reports.py list                      Show the open reports and what each needs
   game_reports.py add ISSUE [--title NAME]  Add a report of a working game to the list
+                  [--rename OLD=NEW ...]    The same for the games of a batch report
   game_reports.py render                    Write the tables of the page from the data
   game_reports.py check                     Fail if data, page and issue forms disagree
 
 Issues are written by anyone. Only fixed fields are taken from them: the system, result
 and performance must be one of the choices in the form, the version must look like one,
-and the name may only have characters that mean nothing in HTML, markdown or templates.
+and the name may only have characters that are harmless in HTML, markdown and templates.
 Text from the free fields is never printed or stored; `list` only says if it is there.
+
+A maintainer can report many games that work equally well in one issue: the headings of the
+form, with "### Games" and a line "- Name" for each game in place of "### Game". Games with
+problems always get a report each.
 """
 import argparse
 import json
@@ -57,6 +62,8 @@ SYSTEMS = {
 WORKS = "Works, no problems noticed"
 RESULTS = [WORKS, "Works, but with problems", "Does not work"]
 GOOD_SPEEDS = ["Full speed", "Small slowdowns"]
+MAINTAINERS = {"OWNER", "MEMBER", "COLLABORATOR"}
+MAX_BATCH = 100
 SPEEDS = GOOD_SPEEDS + ["Too slow to play", "Cannot tell, it does not start"]
 VERSION = re.compile(r"(?<![\w.])v?(\d+\.\d+\.\d+(?:-\d+)?)(?![\w.])")
 COMMIT = re.compile(r"[0-9a-f]{7,40}")
@@ -73,7 +80,7 @@ def clean_title(text):
     text = " ".join(text.split())
     if not 1 <= len(text) <= 80:
         raise Invalid("the name is empty or longer than 80 characters")
-    if not all(c in " -':!?.,&+()/" or unicodedata.category(c)[0] in "LN" for c in text):
+    if not all(c in " -':!?.,&+()/*" or unicodedata.category(c)[0] in "LN" for c in text):
         raise Invalid("the name has characters that are not allowed")
     if not any(c.isalnum() for c in text):
         raise Invalid("the name has no letters or digits")
@@ -114,13 +121,34 @@ def is_empty(text):
     return text.strip().strip("_.!").lower() in NOTHING
 
 
+def read_titles(issue, answers):
+    if "Games" not in answers:
+        return [clean_title(answers.get("Game", ""))]
+    if issue.get("author_association") not in MAINTAINERS:
+        raise Invalid("only maintainers can report several games in one issue")
+    lines = [line.strip() for line in answers["Games"].splitlines() if line.strip()]
+    if not 1 <= len(lines) <= MAX_BATCH:
+        raise Invalid(f"a batch has 1 to {MAX_BATCH} games")
+    titles = []
+    for number, line in enumerate(lines, 1):
+        try:
+            if not line.startswith("- "):
+                raise Invalid("the line does not start with '- '")
+            titles.append(clean_title(line[2:]))
+        except Invalid as e:
+            raise Invalid(f"game {number} of {len(lines)}: {e}") from None
+    if len({title_key(t) for t in titles}) != len(titles):
+        raise Invalid("a game is in the batch twice")
+    return titles
+
+
 def read_report(issue):
     """The checked fields of an issue. Raises Invalid if one is not usable."""
     answers = fields(issue.get("body") or "")
     get = lambda name: answers.get(name, "")
     report = {
         "system": choice(get("System"), SYSTEMS, "the system"),
-        "title": clean_title(get("Game")),
+        "titles": read_titles(issue, answers),
         "result": choice(get("Does it work?"), RESULTS, "the result"),
         "speed": choice(get("Performance"), SPEEDS, "the performance"),
         "version": clean_version(get("Hemulator version")),
@@ -145,9 +173,12 @@ def is_report(issue):
     return "pull_request" not in issue and any(l["name"] == LABEL for l in issue["labels"])
 
 
+def title_key(title):
+    return "".join(c for c in title.casefold() if c.isalnum())
+
+
 def key(entry):
-    title = "".join(c for c in entry["title"].casefold() if c.isalnum())
-    return entry["system"], title
+    return entry["system"], title_key(entry["title"])
 
 
 def load():
@@ -162,17 +193,31 @@ def save(entries):
 
 
 def add(entries, number, report):
-    """Add a report. A game that is there already gets the newest report's result."""
+    """Add the games of a report. One that is there already gets the newest result."""
     if any(number in e["reports"] for e in entries):
         raise Invalid(f"#{number} is in the list already")
-    for entry in entries:
-        if key(entry) == key(report):
-            if number > max(entry["reports"]):
-                entry.update(speed=report["speed"], version=report["version"])
-            entry["reports"] = sorted(entry["reports"] + [number])
-            return
-    entries.append({k: report[k] for k in ("system", "title", "speed", "version")}
-                   | {"reports": [number]})
+    known = {key(e): e for e in entries}
+    for title in report["titles"]:
+        new = {"system": report["system"], "title": title, "speed": report["speed"],
+               "version": report["version"], "reports": [number]}
+        entry = known.get(key(new))
+        if entry is None:
+            entries.append(new)
+            continue
+        if number > max(entry["reports"]):
+            entry.update(speed=report["speed"], version=report["version"])
+        entry["reports"] = sorted(entry["reports"] + [number])
+
+
+def rename(report, renames):
+    """Correct the spelling of names, given as OLD=NEW."""
+    for text in renames:
+        old, separator, new = text.partition("=")
+        if not separator or old not in report["titles"]:
+            raise Invalid(f"no game in the report for {text!r}")
+        report["titles"][report["titles"].index(old)] = clean_title(new)
+    if len({title_key(t) for t in report["titles"]}) != len(report["titles"]):
+        raise Invalid("two games have the same name")
 
 
 def tables(entries):
@@ -187,8 +232,9 @@ def tables(entries):
                 "| Game | Performance | Tested version | Reports |",
                 "|------|-------------|----------------|---------|"]
         for e in rows:
+            title = e["title"].replace("*", r"\*")
             links = ", ".join(f"[#{n}](https://github.com/{REPO}/issues/{n})" for n in e["reports"])
-            out.append(f"| {e['title']} | {e['speed']} | {e['version']} | {links} |")
+            out.append(f"| {title} | {e['speed']} | {e['version']} | {links} |")
         out.append("")
     return "\n".join(out).rstrip()
 
@@ -202,7 +248,7 @@ def with_tables(page, entries):
 def check():
     entries = load()
     seen = set()
-    numbers = set()
+    systems = {}
     for e in entries:
         if set(e) != {"system", "title", "speed", "version", "reports"}:
             raise Invalid(f"wrong fields: {e}")
@@ -215,9 +261,11 @@ def check():
         seen.add(key(e))
         if not e["reports"] or not all(type(n) is int and n > 0 for n in e["reports"]):
             raise Invalid(f"no valid issue numbers: {e['title']}")
-        if numbers & set(e["reports"]) or len(set(e["reports"])) != len(e["reports"]):
-            raise Invalid(f"a report is used twice: {e['title']}")
-        numbers |= set(e["reports"])
+        if e["reports"] != sorted(set(e["reports"])):
+            raise Invalid(f"issue numbers are repeated or not in order: {e['title']}")
+        for n in e["reports"]:  # A batch report has many games, but of one system
+            if systems.setdefault(n, e["system"]) != e["system"]:
+                raise Invalid(f"#{n} is used for more than one system")
     page = PAGE.read_text(encoding="utf-8")
     if page != with_tables(page, entries):
         raise Invalid(f"{PAGE.name} does not match {DATA.name}: run game_reports.py render")
@@ -263,6 +311,8 @@ def main():
     adder = sub.add_parser("add")
     adder.add_argument("issue", type=int)
     adder.add_argument("--title", help="the name with its spelling corrected")
+    adder.add_argument("--rename", action="append", default=[], metavar="OLD=NEW",
+                       help="correct the spelling of one name in a batch report")
     args = parser.parse_args()
     try:
         if args.command == "list":
@@ -279,11 +329,14 @@ def main():
             if not report["good"]:
                 raise Invalid(f"#{args.issue} is not a report of a working game")
             if args.title:
-                report["title"] = clean_title(args.title)
+                if len(report["titles"]) != 1:
+                    raise Invalid("--title is for one game; use --rename OLD=NEW")
+                report["titles"] = [clean_title(args.title)]
+            rename(report, args.rename)
             entries = load()
             add(entries, args.issue, report)
             save(entries)
-            print(f"Added #{args.issue}: {report['title']} ({report['system']})")
+            print(f"Added #{args.issue} ({report['system']}): {'; '.join(report['titles'])}")
     except Invalid as e:
         sys.exit(f"error: {e}")
 
