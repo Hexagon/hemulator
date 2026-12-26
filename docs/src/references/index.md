@@ -3,7 +3,7 @@ title: "CPU & Hardware References"
 seo_title: "CPU and Hardware Emulation: What Hemulator Implements"
 description: "How Hemulator emulates each CPU, sound, video and I/O chip, and how much of it is implemented: registers, timing, known gaps, tests and Rust examples."
 has_children: true
-nav_order: 5
+nav_order: 6
 ---
 
 # CPU & Hardware References

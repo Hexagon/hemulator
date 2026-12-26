@@ -4,8 +4,8 @@
   game_reports.py list                      Show the open reports and what each needs
   game_reports.py add ISSUE [--title NAME]  Add a report of a working game to the list
                   [--rename OLD=NEW ...]    The same for the games of a batch report
-  game_reports.py render                    Write the tables of the page from the data
-  game_reports.py check                     Fail if data, page and issue forms disagree
+  game_reports.py render                    Write the pages of the list from the data
+  game_reports.py check                     Fail if data, pages and issue forms disagree
 
 Issues are written by anyone. Only fixed fields are taken from them: the system, result
 and performance must be one of the choices in the form, the version must look like one,
@@ -26,14 +26,16 @@ import unicodedata
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DATA = ROOT / "docs/game-reports.json"
-PAGE = ROOT / "docs/src/user/compatibility.md"
+LIST = ROOT / "docs/src/compatibility"
+SYSTEM_PAGES = ROOT / "docs/src/user/systems"
 FORMS = ROOT / ".github/ISSUE_TEMPLATE"
 REPO = "Hexagon/hemulator"
 LABEL = "game report"
+NEW_REPORT = f"https://github.com/{REPO}/issues/new?template=game_report.yml"
 BEGIN = "<!-- game reports: written by .github/scripts/game_reports.py -->"
 END = "<!-- end of game reports -->"
 
-# In the order of the page. The names are those in the issue forms.
+# In the order of the list, with the page about each. The names are those in the issue forms.
 SYSTEMS = {
     "NES": "nes",
     "SNES": "snes",
@@ -189,7 +191,11 @@ def save(entries):
     order = list(SYSTEMS)
     entries.sort(key=lambda e: (order.index(e["system"]), e["title"].casefold()))
     DATA.write_text(json.dumps(entries, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    PAGE.write_text(with_tables(PAGE.read_text(encoding="utf-8"), entries), encoding="utf-8")
+    wanted = pages(entries)
+    for path in set(LIST.glob("*.md")) - set(wanted):
+        path.unlink()
+    for path, text in wanted.items():
+        path.write_text(text, encoding="utf-8")
 
 
 def add(entries, number, report):
@@ -220,29 +226,65 @@ def rename(report, renames):
         raise Invalid("two games have the same name")
 
 
-def tables(entries):
-    if not entries:
-        return "No reports have been added yet. Yours can be the first."
-    out = []
+def slug(system):
+    """The name of the system's page in the compatibility list."""
+    return {"Game Boy Color": "game-boy-color", "Game Gear": "game-gear"}.get(
+        system, SYSTEMS[system])
+
+
+def overview(entries):
+    out = ["| System | Working games | More |",
+           "|--------|---------------|------|"]
     for system, page in SYSTEMS.items():
-        rows = [e for e in entries if e["system"] == system]
-        if not rows:
-            continue
-        out += [f"## {system}", "", f"[About this system](systems/{page}.md)", "",
-                "| Game | Performance | Tested version | Reports |",
-                "|------|-------------|----------------|---------|"]
-        for e in rows:
-            title = e["title"].replace("*", r"\*")
-            links = ", ".join(f"[#{n}](https://github.com/{REPO}/issues/{n})" for n in e["reports"])
-            out.append(f"| {title} | {e['speed']} | {e['version']} | {links} |")
-        out.append("")
-    return "\n".join(out).rstrip()
+        count = sum(e["system"] == system for e in entries)
+        name = f"**[{system}]({slug(system)}.md)**" if count else system
+        out.append(f"| {name} | {count or 'No reports yet'} | "
+                   f"[About the emulation](../user/systems/{page}.md) |")
+    return "\n".join(out)
 
 
-def with_tables(page, entries):
-    head, rest = page.split(BEGIN)
+def system_page(system, order, entries):
+    rows = []
+    for e in entries:
+        title = e["title"].replace("*", r"\*")
+        links = ", ".join(f"[#{n}](https://github.com/{REPO}/issues/{n})" for n in e["reports"])
+        rows.append(f"| {title} | {e['speed']} | {e['version']} | {links} |")
+    return f"""---
+title: "{system}"
+seo_title: "{system} Game Compatibility | Hemulator"
+description: "{system} games and programs that players have reported as working in Hemulator, with performance and tested version."
+parent: "Game Compatibility"
+nav_order: {order}
+edit_url: ""
+---
+
+<!-- Written by .github/scripts/game_reports.py. Do not edit. -->
+
+# {system} Game Compatibility
+
+These work according to the people who played them. A game that is not here may work just as well: **[report how it runs]({NEW_REPORT})**.
+
+What is emulated, and what is missing, is on the page [about the emulation](../user/systems/{SYSTEMS[system]}.md).
+
+<div class="game-list">
+
+| Game | Performance | Tested version | Reports |
+|------|-------------|----------------|---------|
+{chr(10).join(rows)}
+
+</div>
+"""
+
+
+def pages(entries):
+    """What the files of the list should contain, by path."""
+    head, rest = (LIST / "index.md").read_text(encoding="utf-8").split(BEGIN)
     _, tail = rest.split(END)
-    return f"{head}{BEGIN}\n\n{tables(entries)}\n\n{END}{tail}"
+    result = {LIST / "index.md": f"{head}{BEGIN}\n\n{overview(entries)}\n\n{END}{tail}"}
+    for order, system in enumerate(SYSTEMS, 1):
+        if games := [e for e in entries if e["system"] == system]:
+            result[LIST / f"{slug(system)}.md"] = system_page(system, order, games)
+    return result
 
 
 def check():
@@ -266,9 +308,8 @@ def check():
         for n in e["reports"]:  # A batch report has many games, but of one system
             if systems.setdefault(n, e["system"]) != e["system"]:
                 raise Invalid(f"#{n} is used for more than one system")
-    page = PAGE.read_text(encoding="utf-8")
-    if page != with_tables(page, entries):
-        raise Invalid(f"{PAGE.name} does not match {DATA.name}: run game_reports.py render")
+    if {p: p.read_text(encoding="utf-8") for p in LIST.glob("*.md")} != pages(entries):
+        raise Invalid(f"the pages do not match {DATA.name}: run game_reports.py render")
     form = (FORMS / "game_report.yml").read_text(encoding="utf-8")
     options = re.findall(r"^        - (.+)$", form[form.index("options:"):], flags=re.M)
     expected = list(SYSTEMS) + RESULTS + SPEEDS
@@ -278,9 +319,11 @@ def check():
         text = (FORMS / name).read_text(encoding="utf-8")
         if missing := [s for s in SYSTEMS if f"        - {s}\n" not in text]:
             raise Invalid(f"{name} lacks {', '.join(missing)}")
-    for system, slug in SYSTEMS.items():
-        if not (PAGE.parent / f"systems/{slug}.md").exists():
+    for system, page in SYSTEMS.items():
+        if not (SYSTEM_PAGES / f"{page}.md").exists():
             raise Invalid(f"{system} has no page")
+    if len({slug(s) for s in SYSTEMS}) != len(SYSTEMS):
+        raise Invalid("two systems have the same page in the list")
     print(f"{len(entries)} games, all in order")
 
 
