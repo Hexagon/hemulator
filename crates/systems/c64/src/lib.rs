@@ -599,6 +599,7 @@ impl System for C64System {
             "model": self.model,
             "cpu": self.cpu.registers(),
             "hardware": *self.cpu.memory.hardware(),
+            "autostart": self.autostart,
         })
     }
 
@@ -612,11 +613,13 @@ impl System for C64System {
         let cpu = Registers6502::deserialize(&v["cpu"])?;
         let model = Model::deserialize(&v["model"])?;
         let mut hardware = Hardware::deserialize(&v["hardware"])?;
+        // Not in states of version 0.0.43 and older
+        let autostart = Option::<Autostart>::deserialize(&v["autostart"])?;
         let current = self.hardware_mut();
         hardware.restore_media(current);
         *current = hardware;
         self.model = model;
-        self.autostart = Autostart::default();
+        self.autostart = autostart.unwrap_or_default();
         self.cpu.set_registers(cpu);
         Ok(())
     }

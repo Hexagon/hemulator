@@ -5,7 +5,8 @@
 //!     [--model <number>] [--frames <count>] [--type <text>]... \
 //!     [--key <usage>] [--joystick1|2 <bits>] [--port1|2 <controller>] \
 //!     [--move1|2 <x>:<y>] [--picture <png>] \
-//!     [--sound <wav>] [--save <file>] [--code <address>:<count>] \
+//!     [--sound <wav>] [--save <file>] [--save-state <file>] \
+//!     [--load-state <file>] [--code <address>:<count>] \
 //!     [--memory <address>:<count>] [--trace <count>] \
 //!     [--drive-code <address>:<count>] [--until-jam <count>] \
 //!     [--until <address>] [file]...
@@ -19,6 +20,7 @@
 //! joystick, paddles or mouse, and `--move1` and `--move2` move the mouse right
 //! and down, or turn the paddles to the right by percents. `--sound` runs 50 frames and saves
 //! their sound as a WAV file. `--save` writes a changed disk or tape.
+//! `--save-state` and `--load-state` keep the whole machine in a file.
 //! `--code` disassembles and `--memory` dumps bytes, both with a hexadecimal
 //! address; `--trace` executes instructions and prints them.
 //! `--drive-code` disassembles the memory of the disk drive.
@@ -223,6 +225,14 @@ fn main() {
                 for line in last {
                     println!("{line}");
                 }
+            }
+            "--save-state" => {
+                std::fs::write(value(), system.save_state().to_string()).unwrap();
+            }
+            "--load-state" => {
+                let text = std::fs::read_to_string(value()).unwrap();
+                let state = serde_json::from_str(&text).unwrap();
+                system.load_state(&state).unwrap();
             }
             "--save" => {
                 let path = value();
