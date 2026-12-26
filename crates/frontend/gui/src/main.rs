@@ -2295,7 +2295,10 @@ impl CliArgs {
     fn print_version() {
         println!("Hemulator v{}", env!("CARGO_PKG_VERSION"));
         println!("Multi-System Emulator");
-        println!("Supported systems: NES, Game Boy, Atari 2600, Atari 5200, Mega Drive, PC/DOS, SNES, N64");
+        println!(
+            "Supported systems: {}",
+            SystemType::ALL.map(SystemType::name).join(", ")
+        );
     }
 }
 
