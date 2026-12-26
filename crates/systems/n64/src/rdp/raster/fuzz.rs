@@ -144,9 +144,15 @@ impl Artist {
         let kind = format << 2 | self.rng.below(4);
         self.small_texels = kind & 2 == 0;
         let alike = self.rng.chance(90);
+        // Detail textures are often of another kind.
+        let detail = self.rng.chance(30);
+        let detail = detail.then(|| self.rng.pick(&[0, 0, 2, 7]));
         for tile in 0..8 {
             let rng = &mut self.rng;
-            let kind = if alike { kind } else { rng.below(32) };
+            let kind = match alike && detail != Some(tile) {
+                true => kind,
+                false => rng.below(32),
+            };
             let line = rng.pick(&[1, 2, 4, 8, 8, 16, 33, 511]);
             let offset = rng.pick(&[0, 0, 64, 256]) + rng.below(32);
             let shift = |rng: &mut Rng| match rng.below(3) {

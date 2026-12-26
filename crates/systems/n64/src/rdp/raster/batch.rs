@@ -370,6 +370,9 @@ impl<V: Lanes> Place<V> {
 struct Texture<'a> {
     tmem: &'a [u16; 2048],
     texels: Texels,
+    /// The number of the one tile that is stored in another way, and how:
+    /// a detail texture before the levels of the real one.
+    odd: Option<(i32, Texels)>,
     quad: bool,
     tiles: Tiles,
 }
@@ -416,9 +419,9 @@ impl Texture<'_> {
     }
 
     #[inline(always)]
-    fn texel<V: Lanes>(&self, tile: &Tile<V>, s: V, t: V, copy: V) -> Color<V> {
+    fn texel<V: Lanes>(&self, texels: Texels, tile: &Tile<V>, (s, t): (V, V), copy: V) -> Color<V> {
         let place = Place::new(tile, s, t);
-        match self.texels {
+        match texels {
             Texels::I4 => {
                 let v = self.nibble(place, 0xFFF);
                 Color::gray(v.or(v.shl::<4>()))
@@ -461,6 +464,26 @@ impl Texture<'_> {
     /// `sample_texture`.
     #[inline(always)]
     fn sample<V: Lanes>(&self, number: V, st: (V, V)) -> Color<V> {
+        let odd = match self.odd {
+            None => V::zero(),
+            Some((odd, _)) => number.eq(V::splat(odd)),
+        };
+        let mut color = Color::splat([0; 4]);
+        for (texels, lanes) in [
+            (Some(self.texels), odd.not()),
+            (self.odd.map(|(_, texels)| texels), odd),
+        ] {
+            if let (Some(texels), true) = (texels, lanes.signs() != 0) {
+                let new = self.sample_as(texels, number, st);
+                color = Color::select(lanes, new, color);
+            }
+        }
+        color
+    }
+
+    /// The same for tiles that are stored like this.
+    #[inline(always)]
+    fn sample_as<V: Lanes>(&self, texels: Texels, number: V, st: (V, V)) -> Color<V> {
         let tile = &self.tiles.tile(number);
         let (s, t) = (tile.s.place(st.0), tile.t.place(st.1));
         let (s_whole, t_whole) = (s.sra::<5>(), t.sra::<5>());
@@ -470,9 +493,9 @@ impl Texture<'_> {
         let further = t1.sub(t0).max(V::splat(-255));
         let t0 = t0.and(V::splat(0xFF));
         let t1 = t0.add(further);
-        let palette = self.texels.uses_palette();
+        let palette = texels.uses_palette();
         if !self.quad && !palette {
-            return self.texel(tile, s0, t0, V::zero());
+            return self.texel(texels, tile, (s0, t0), V::zero());
         }
         let (s1, t1) = if self.quad { (s1, t1) } else { (s0, t0) };
 
@@ -481,9 +504,10 @@ impl Texture<'_> {
         let (s, t) = (s.and(V::splat(31)), t.and(V::splat(31)));
         let upper = s.add(t).gt(V::splat(31));
         let three = V::splat(3);
-        let base = self.texel(tile, upper.select(s1, s0), upper.select(t1, t0), one);
-        let beside = self.texel(tile, s1, t0, upper.and(three));
-        let below = self.texel(tile, s0, t1, three.without(upper));
+        let corner = (upper.select(s1, s0), upper.select(t1, t0));
+        let base = self.texel(texels, tile, corner, one);
+        let beside = self.texel(texels, tile, (s1, t0), upper.and(three));
+        let below = self.texel(texels, tile, (s0, t1), three.without(upper));
 
         let whole = V::splat(32);
         let along = upper.select(whole.sub(t), s).both_low16();
@@ -920,13 +944,19 @@ impl<'a> Batch<'a> {
         });
         let texture = |number: i32| {
             let tile = |n: i32| &tiles[((first_tile + n) & 7) as usize];
-            let texels = Texels::of(tile(number), prim.flags)?;
+            let stored = |n: i32| Texels::of(tile(n), prim.flags);
+            let mut texels = stored(number)?;
+            let mut odd = None;
             let tiles = if choose_tiles {
-                // Any level's tile, but all of them must be of one kind.
+                // Any level's tile, but all of them must be of one kind. Only
+                // the first one can differ.
                 let last = (max_level + i32::from(flag(RAST_DETAIL_LOD))).min(7);
-                if (0..=last).any(|n| Texels::of(tile(n), prim.flags) != Some(texels)) {
+                let first = stored(0)?;
+                texels = stored(last.min(1))?;
+                if (1..=last).any(|n| stored(n) != Some(texels)) {
                     return None;
                 }
+                odd = (first != texels).then_some((first_tile, first));
                 let all = tiles.each_ref().map(tile_fields);
                 Tiles::Any(Box::new(std::array::from_fn(|n| all.map(|tile| tile[n]))))
             } else {
@@ -935,6 +965,7 @@ impl<'a> Batch<'a> {
             Some(Texture {
                 tmem: &tmem.words,
                 texels,
+                odd,
                 quad: flag(RAST_SAMPLE_QUAD),
                 tiles,
             })
