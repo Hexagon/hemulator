@@ -1,7 +1,7 @@
 ---
 title: "Nintendo DS"
 seo_title: "Nintendo DS Emulator: Development Status | Hemulator"
-description: "Nintendo DS in Hemulator is in development: 2D graphics, buttons, the touch screen and saves work. 3D and sound are missing."
+description: "Nintendo DS in Hemulator is in development: 2D graphics, buttons, sound, the touch screen and saves work. 3D is missing."
 parent: "Supported Systems"
 nav_order: 6
 ---
@@ -10,7 +10,7 @@ nav_order: 6
 
 **Status**: 🚧 In Development
 
-Simple 2D games can be played, without sound. Do not expect commercial games to work yet.
+Simple 2D games can be played. Do not expect commercial games to work yet.
 
 ## Files
 
@@ -20,13 +20,14 @@ Simple 2D games can be played, without sound. Do not expect commercial games to 
 
 - Both CPUs, their timers, DMA and the communication between them
 - 2D graphics on both screens: text, rotated and extended backgrounds, and sprites
+- Sound: samples, square waves and noise
 - The buttons and the touch screen
 - The save chip of the cartridge. A save file (`.sav`, `.srm`) can be mounted
 
 ## Known Limitations
 
 - No 3D graphics, which most games use for a part of their picture
-- No sound
+- No sound capture, which some games use for echo and surround effects
 - No windows, blending or mosaic
 - No clock, and the console's settings (language, name) cannot be changed
 - No save states
