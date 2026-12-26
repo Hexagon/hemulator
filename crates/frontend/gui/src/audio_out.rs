@@ -19,6 +19,7 @@
 //! - When samples stop arriving (pause, menu) the stream fades out, and it
 //!   fades back in once the buffer has refilled.
 
+use crate::rom_detect::SystemType;
 use rodio::Source;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -57,10 +58,42 @@ const LOW_GAIN: f64 = 0.5;
 const LOW_BAND: f64 = 0.25;
 const HIGH_BAND: f64 = 0.5;
 
+/// Gain that makes a system about as loud as the others.
+///
+/// The target is an integrated loudness (ITU-R BS.1770) of -18 LUFS for a typical
+/// game, which is where systems that play recorded music at full scale end up by
+/// themselves. The gains come from the median of several games for each system.
+/// They are a little lower where the target would clip the loudest game measured.
+pub fn system_gain(system: SystemType) -> f32 {
+    match system {
+        SystemType::NES | SystemType::Chip8 => 3.0,
+        SystemType::MegaDrive => 2.2,
+        SystemType::MSX | SystemType::MSX2 => 2.0,
+        SystemType::GBA => 1.7,
+        // All with an SN76489
+        SystemType::SMS
+        | SystemType::GameGear
+        | SystemType::SG1000
+        | SystemType::SC3000
+        | SystemType::ColecoVision => 1.1,
+        SystemType::Atari5200 | SystemType::Atari800 | SystemType::GameAndWatch => 1.2,
+        SystemType::Atari2600 => 0.8,
+        SystemType::GameBoy => 0.7,
+        // The software decides how much of the full range it uses
+        SystemType::PC
+        | SystemType::SNES
+        | SystemType::N64
+        | SystemType::PS1
+        | SystemType::Saturn
+        | SystemType::NDS => 1.0,
+        SystemType::Atari7800 | SystemType::C64 => 1.0,
+    }
+}
+
 /// Shared state between producer and consumer.
 struct Shared {
-    /// Interleaved stereo samples not yet taken by the stream.
-    samples: VecDeque<i16>,
+    /// Interleaved stereo samples not yet taken by the stream, from -1 to 1.
+    samples: VecDeque<f32>,
     /// Stereo frames pushed in total.
     pushed: u64,
     /// What the output is multiplied with.
@@ -95,10 +128,14 @@ impl AudioQueue {
         self.shared.lock().unwrap().gain = volume * volume;
     }
 
-    /// Push interleaved stereo samples.
-    pub fn push(&self, samples: &[i16]) {
+    /// Push interleaved stereo samples, multiplied with `gain`.
+    pub fn push(&self, samples: &[i16], gain: f32) {
         let mut s = self.shared.lock().unwrap();
-        s.samples.extend(samples.iter().copied());
+        let scale = gain / 32768.0;
+        let scaled = samples
+            .iter()
+            .map(|&sample| (f32::from(sample) * scale).clamp(-1.0, 1.0));
+        s.samples.extend(scaled);
         s.pushed += (samples.len() / 2) as u64;
         let max = MAX_BUFFERED * 2;
         if s.samples.len() > max {
@@ -109,10 +146,11 @@ impl AudioQueue {
 
     /// Push `samples` as returned by a system for `frames` stereo frames:
     /// interleaved stereo when the length matches, otherwise mono
-    /// (duplicated to both channels, padded with silence).
-    pub fn push_frame_samples(&self, samples: &[i16], frames: usize) {
+    /// (duplicated to both channels, padded with silence). `gain` is the
+    /// [`system_gain`].
+    pub fn push_frame_samples(&self, samples: &[i16], frames: usize, gain: f32) {
         if samples.len() == frames * 2 {
-            self.push(samples);
+            self.push(samples, gain);
         } else {
             let stereo: Vec<i16> = (0..frames)
                 .flat_map(|i| {
@@ -120,7 +158,7 @@ impl AudioQueue {
                     [s, s]
                 })
                 .collect();
-            self.push(&stereo);
+            self.push(&stereo, gain);
         }
     }
 
@@ -202,8 +240,7 @@ impl AudioStream {
         let n = s.samples.len() & !1;
         let mut it = s.samples.drain(..n);
         while let (Some(l), Some(r)) = (it.next(), it.next()) {
-            self.input
-                .push_back([l as f32 / 32768.0, r as f32 / 32768.0]);
+            self.input.push_back([l, r]);
         }
         drop(it);
         drop(s);
@@ -457,7 +494,7 @@ mod tests {
         let mut play = |frames: usize| {
             (0..frames)
                 .map(|_| {
-                    q.push(&[16384; 2 * FRAME]);
+                    q.push(&[16384; 2 * FRAME], 1.0);
                     let out: Vec<f32> = stream.by_ref().take(2 * FRAME).collect();
                     out
                 })
@@ -483,7 +520,7 @@ mod tests {
         let mut out = Vec::new();
         let mut pushed = 0;
         for _ in 0..seconds * 60 {
-            q.push(&input(pushed, per_frame));
+            q.push(&input(pushed, per_frame), 1.0);
             pushed += per_frame;
             for _ in 0..FRAME {
                 out.push(stream.next().unwrap());
@@ -537,7 +574,7 @@ mod tests {
         let mut pushed = 0;
         for frame in 0..6 * 60 {
             if frame % 4 == 3 {
-                q.push(&sine(441.0, pushed, FRAME * 4));
+                q.push(&sine(441.0, pushed, FRAME * 4), 1.0);
                 pushed += FRAME * 4;
             }
             for _ in 0..FRAME {
@@ -572,7 +609,7 @@ mod tests {
         for frame in 0..360 {
             // Input pauses between 2 s and 4 s.
             if !(120..240).contains(&frame) {
-                q.push(&sine(441.0, pushed, FRAME));
+                q.push(&sine(441.0, pushed, FRAME), 1.0);
                 pushed += FRAME;
             }
             for _ in 0..FRAME * 2 {
@@ -590,12 +627,20 @@ mod tests {
     #[test]
     fn mono_samples_are_duplicated() {
         let q = AudioQueue::new();
-        q.push_frame_samples(&[1, 2, 3], 4);
+        q.push_frame_samples(&[1024, 2048, 4096], 4, 1.0);
         let s = q.shared.lock().unwrap();
-        assert_eq!(
-            s.samples.iter().copied().collect::<Vec<_>>(),
-            [1, 1, 2, 2, 3, 3, 0, 0]
-        );
+        let expected = [1.0, 1.0, 2.0, 2.0, 4.0, 4.0, 0.0, 0.0].map(|sample| sample / 32.0);
+        assert_eq!(s.samples, expected);
         assert_eq!(s.pushed, 4);
+    }
+
+    #[test]
+    fn samples_get_the_gain_of_the_system_and_stay_in_range() {
+        let q = AudioQueue::new();
+        q.push(&[4096, -8192], 2.0);
+        q.push(&[i16::MAX, i16::MIN], 2.0);
+        q.push(&[16384, -16384], 0.5);
+        let s = q.shared.lock().unwrap();
+        assert_eq!(s.samples, [0.25, -0.5, 1.0, -1.0, 0.25, -0.25]);
     }
 }
