@@ -166,7 +166,7 @@ All return AL = 4Fh if the function exists, and AH = 0 if it succeeded.
 
 | INT | Returns |
 |-----|---------|
-| 11h | AX = equipment word: bit 0 = floppy present, bit 1 = coprocessor, bits 4-5 = initial video mode, bits 6-7 = number of floppies minus 1, bits 9-11 = serial ports, bits 14-15 = parallel ports |
+| 11h | AX = equipment word: bit 0 = floppy present, bit 1 = coprocessor, bits 2-3 = memory on the system board of a PC/XT (11 = 64 KB or more), or bit 2 = PS/2 mouse on an AT or later, bits 4-5 = initial video mode, bits 6-7 = number of floppies minus 1, bits 9-11 = serial ports, bits 14-15 = parallel ports |
 | 12h | AX = conventional memory in KB (at most 640) |
 
 ## INT 13h - Disk
