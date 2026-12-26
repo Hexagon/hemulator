@@ -332,7 +332,7 @@ mod tests {
     fn slow_worker(queue: &Arc<Queue>, go: &Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
         queue.open(1);
         let (commands, go, mut at) = (queue.clone(), go.clone(), queue.end());
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             while let Some(end) = commands.more(0, at) {
                 while !go.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(1));
@@ -340,7 +340,10 @@ mod tests {
                 at = end;
                 commands.finish(0, at);
             }
-        })
+        });
+        // Or nobody could wake it.
+        queue.set_thread(0, worker.thread().clone());
+        worker
     }
 
     #[test]
