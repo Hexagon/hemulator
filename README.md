@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.jpg" alt="Hemulator: one emulator for 22 systems, written in Rust" width="100%">
+  <img src="assets/banner.jpg" alt="Hemulator: one emulator for 23 systems, written in Rust" width="100%">
 </p>
 
 # Hemulator — Multi-System Console Emulator
