@@ -121,7 +121,7 @@ Choose the modem under **View → Machine → Modem**, or with `"modem": "Sports
 
 ![The dial-up connection in Windows 95 with the user name hemulator](/img/windows-95-dial-up.png)
 
-*Microsoft Windows 95 screenshot used with permission from Microsoft.*
+*Microsoft Windows 95 screenshot [used with permission from Microsoft](https://www.microsoft.com/en-us/legal/intellectualproperty/copyright/permissions).*
 
 ### Windows 3.1 and 3.11
 
@@ -141,7 +141,7 @@ Windows 3.1 has no internet software of its own. These two work:
 
 ![Internet Explorer 5 in Windows for Workgroups 3.11, connected through the modem](/img/windows-311-internet.png)
 
-*Microsoft Windows for Workgroups 3.11 screenshot used with permission from Microsoft.*
+*Microsoft Windows for Workgroups 3.11 screenshot [used with permission from Microsoft](https://www.microsoft.com/en-us/legal/intellectualproperty/copyright/permissions).*
 
 ### A Better Browser for Windows 95
 
@@ -154,7 +154,7 @@ Windows 3.1 has no internet software of its own. These two work:
 
 ![Opera 9.64 in Windows 95 with the search engine Wiby](/img/windows-95-opera.png)
 
-*Microsoft Windows 95 screenshot used with permission from Microsoft.*
+*Microsoft Windows 95 screenshot [used with permission from Microsoft](https://www.microsoft.com/en-us/legal/intellectualproperty/copyright/permissions).*
 
 K-Meleon 1.5 "for Windows 9x" installs, but does not start in Windows 95.
 
