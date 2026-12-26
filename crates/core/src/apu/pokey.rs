@@ -206,9 +206,10 @@ pub struct Pokey {
     sample_phase: f64,
     sample_step: f64,
     dc: f32,
-    #[serde(skip)]
+    // Not in states of version 0.0.44 and older
+    #[serde(default)]
     samples: VecDeque<i16>,
-    #[serde(skip)]
+    #[serde(default)]
     last_sample: i16,
 }
 

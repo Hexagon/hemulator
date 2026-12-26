@@ -1,6 +1,7 @@
 use super::*;
 use emu_core::breakpoint_check::check_breakpoint;
 use emu_core::debug::Debugger;
+use emu_core::state_check::check_save_state;
 
 /// 32 KB cartridge with `code` at $8000, and an RTI for interrupts
 fn cartridge(code: &[u8]) -> Vec<u8> {
@@ -175,4 +176,14 @@ fn stops_at_breakpoints() {
     let new = || boot(&[0xE6, 0x80, 0x4C, 0x00, 0x80]);
     let stop = Atari7800System::breakpoint_manager_mut;
     check_breakpoint(new, stop, 0x8002, 5).unwrap();
+}
+
+#[test]
+fn sound_goes_on_after_loading_a_state() {
+    let listen = |sys: &mut Atari7800System, _| sys.get_audio_samples(735);
+    let mut sys = boot_test_rom();
+    run(&mut sys, 10);
+    // Some samples are left for the next frame
+    sys.get_audio_samples(7000);
+    check_save_state(&mut sys, &mut boot_test_rom(), 10, listen).unwrap();
 }

@@ -4,6 +4,7 @@ use crate::{Atari800System, Model};
 use emu_core::breakpoint_check::check_breakpoint;
 use emu_core::debug::Debugger;
 use emu_core::sound_check::assert_tone;
+use emu_core::state_check::check_save_state;
 use emu_core::System;
 
 const PROGRAM: &[u8] = include_bytes!("../../../../test_roms/atari800/test.xex");
@@ -324,4 +325,23 @@ fn stops_at_breakpoints() {
         }
     }
     assert_eq!(system.get_cpu_state().pc, 0x3006);
+}
+
+#[test]
+fn sound_goes_on_after_loading_a_state() {
+    let listen = |system: &mut Atari800System, _| system.get_audio_samples(735);
+    let mut a = system("Atari800Xl");
+    a.mount("Program", PROGRAM).unwrap();
+    run(&mut a, 160);
+    // Some samples are left for the next frame
+    a.get_audio_samples(11_000);
+    let mut b = system("Atari800Xl");
+    b.mount("Program", PROGRAM).unwrap();
+    check_save_state(&mut a, &mut b, 10, listen).unwrap();
+
+    // A state from before they were saved
+    let mut state = a.save_state();
+    let pokey = state["hardware"]["pokey"].as_object_mut().unwrap();
+    assert!(pokey.remove("samples").is_some() && pokey.remove("last_sample").is_some());
+    b.load_state(&state).unwrap();
 }

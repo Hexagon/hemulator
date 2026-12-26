@@ -1,6 +1,7 @@
 use super::*;
 use controller::KEY_LAYOUT;
 use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::state_check::check_save_state;
 
 /// Assembled from `test_roms/atari2600`
 macro_rules! test_rom {
@@ -455,4 +456,25 @@ fn stops_at_breakpoints() {
     let rom = program(&[0xE6, 0x80, 0x4C, 0x00, 0xF0]);
     let stop = Atari2600System::breakpoint_manager_mut;
     check_breakpoint(|| system(&rom), stop, 0xF002, 3).unwrap();
+}
+
+#[test]
+fn sound_goes_on_after_loading_a_state() {
+    let listen = |system: &mut Atari2600System, _| system.get_audio_samples(735);
+    // AUDC0 = 4 (square wave), AUDF0 = 15, AUDV0 = 15, then loop
+    let mut code = vec![0xA9, 0x04, 0x85, 0x15, 0xA9, 0x0F, 0x85, 0x17, 0x85, 0x19];
+    code.extend([0x4C, 0x0A, 0xF0]);
+    let rom = program(&code);
+    let mut a = system(&rom);
+    run(&mut a, 5);
+    // Some samples are left for the next frame
+    a.get_audio_samples(3400);
+    let mut b = system(&rom);
+    check_save_state(&mut a, &mut b, 10, listen).unwrap();
+
+    // A state from before they were saved
+    let mut state = a.save_state();
+    let audio = state["hardware"]["tia"]["audio"].as_object_mut().unwrap();
+    assert!(audio.remove("samples").is_some() && audio.remove("last_sample").is_some());
+    b.load_state(&state).unwrap();
 }

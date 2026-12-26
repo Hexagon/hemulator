@@ -39,9 +39,10 @@ pub struct Audio {
     /// Last sample of the YM2612. A reset moves its samples against the mix.
     fm_level: [i16; 2],
 
-    #[serde(skip)]
+    // Not in states of version 0.0.44 and older
+    #[serde(default)]
     low: [f32; 2],
-    #[serde(skip)]
+    #[serde(default)]
     constant: [f32; 2],
     #[serde(skip)]
     samples: VecDeque<[f32; 2]>,

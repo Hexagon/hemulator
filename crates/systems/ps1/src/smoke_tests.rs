@@ -5,6 +5,7 @@ use crate::Ps1System;
 use emu_core::breakpoint_check::check_breakpoint;
 use emu_core::debug::Debugger;
 use emu_core::sound_check::assert_tone;
+use emu_core::state_check::check_save_state;
 use emu_core::System;
 
 const START: u32 = 0x8001_0000;
@@ -110,6 +111,19 @@ fn smoke_sound() {
     }
     // 44100 Hz / 28 samples * $480 / $1000, after the start
     assert_tone(&samples[10 * 2 * 735..], 2, 44_100, 443.0);
+}
+
+#[test]
+fn sound_goes_on_after_loading_a_state() {
+    let listen = |system: &mut Ps1System, _| system.get_audio_samples(735);
+    let mut original = system();
+    for _ in 0..10 {
+        original.step_frame().unwrap();
+    }
+    // Some samples are left for the next frame
+    original.get_audio_samples(7000);
+    assert!(original.audio_buffered_frames() > 0);
+    check_save_state(&mut original, &mut system(), 10, listen).unwrap();
 }
 
 #[test]
