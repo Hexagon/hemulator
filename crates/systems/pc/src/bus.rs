@@ -8,6 +8,7 @@
 //! - 0xF0000-0xFFFFF: BIOS ROM (64KB)
 
 use crate::bios::BootPriority;
+use crate::cd_boot::{CdBoot, CD_DRIVE};
 use crate::cpu::BDA_HARD_DRIVE_COUNT;
 use crate::disk::DiskController;
 use crate::dpmi::DpmiDriver;
@@ -293,8 +294,12 @@ pub struct PcBus {
     boot_priority: BootPriority,
     /// Flag to track if boot sector has been loaded
     boot_sector_loaded: bool,
-    /// BIOS drive number the boot sector was read from
-    boot_drive: u8,
+    /// BIOS drive the start program was read from, and its segment
+    boot_program: (u8, u16),
+    /// How the PC started, if it was from a CD
+    cd_started: Option<CdBoot>,
+    /// Floppy image on the CD that is drive A: for the BIOS
+    cd_floppy: Option<Vec<u8>>,
     /// Programmable Interval Timer (8253/8254)
     pub pit: Pit,
     /// Address bits that the CPU has lines for
@@ -441,7 +446,9 @@ impl PcBus {
             disk_controller: DiskController::new(),
             boot_priority: BootPriority::default(),
             boot_sector_loaded: false,
-            boot_drive: 0,
+            boot_program: (0, 0),
+            cd_started: None,
+            cd_floppy: None,
             pit,
             address_mask: 0xF_FFFF,
             port61: 0,
@@ -670,14 +677,7 @@ impl PcBus {
 
     /// Get the number of floppy drives installed
     pub fn floppy_count(&self) -> u8 {
-        let mut count = 0;
-        if self.floppy_a.is_some() {
-            count += 1;
-        }
-        if self.floppy_b.is_some() {
-            count += 1;
-        }
-        count
+        self.has_floppy(0) as u8 + self.has_floppy(1) as u8
     }
 
     /// Propagate device interrupt outputs to the PIC inputs
@@ -964,7 +964,7 @@ impl PcBus {
 
     /// Which hard disk has a BIOS drive number. A second disk alone is the first
     /// for the BIOS.
-    fn hard_drive_index(&self, drive: u8) -> Option<usize> {
+    pub fn hard_drive_index(&self, drive: u8) -> Option<usize> {
         let mut present = (0..2).filter(|i| self.hard_drives[*i].is_some());
         present.nth(drive.checked_sub(0x80)? as usize)
     }
@@ -1000,6 +1000,8 @@ impl PcBus {
         self.mouse = Mouse::new(); // Reset mouse state
                                    // XMS driver state is preserved across resets (like hardware)
         self.boot_sector_loaded = false;
+        self.cd_started = None;
+        self.cd_floppy = None;
     }
 
     /// Set boot priority
@@ -1012,64 +1014,105 @@ impl PcBus {
         self.boot_priority
     }
 
-    /// Read the boot sector of the first bootable drive (boot priority) to
-    /// 0000:7C00, as INT 19h does on every boot. Returns the BIOS drive.
-    pub fn bootstrap(&mut self) -> Option<u8> {
+    /// Load the start program of the first bootable drive (boot priority), as
+    /// INT 19h does on every boot. Returns the BIOS drive and the segment of the
+    /// program.
+    pub fn bootstrap(&mut self) -> Option<(u8, u16)> {
         self.boot_sector_loaded = false;
-        if !self.load_boot_sector() {
-            return None;
-        }
-        Some(self.boot_drive)
+        self.load_boot_sector().then_some(self.boot_program)
     }
 
-    /// Load boot sector from the appropriate disk based on boot priority
+    /// Load the boot sector (512 bytes) of the first bootable drive to
+    /// 0000:7C00, or the start program of a CD to its place.
     ///
-    /// This method attempts to load the boot sector (sector 0, 512 bytes) from
-    /// the configured boot disk to memory address 0x7C00. It verifies the boot
-    /// signature (0xAA55) at the end of the sector.
-    ///
-    /// Returns: true if boot sector was loaded successfully, false otherwise
+    /// Returns: true if it was loaded, false if no disk is bootable
     pub fn load_boot_sector(&mut self) -> bool {
         // Prevent loading boot sector multiple times
         if self.boot_sector_loaded {
             return true;
         }
 
-        let Some((drive, boot_sector)) = self.boot_disk() else {
+        self.cd_started = None;
+        self.cd_floppy = None;
+        let Some(drive) = self.boot_disk() else {
             log(LogCategory::Bus, LogLevel::Info, || {
                 "No bootable disk found".to_string()
             });
             return false;
         };
 
-        // Load boot sector to 0x0000:0x7C00 (physical address 0x7C00)
-        let boot_sector = boot_sector.to_vec();
-        for (address, byte) in (0x7C00..).zip(boot_sector) {
+        const BOOT_SEGMENT: u16 = 0x07C0;
+        let (drive, segment, program) = match (drive, self.cd_boot(), self.cd_drive().disc()) {
+            (CD_DRIVE, Some(boot), Some(disc)) => {
+                let program = boot.program(disc);
+                self.cd_floppy = boot.floppy(disc);
+                self.cd_started = Some(boot);
+                let drive = if self.cd_floppy.is_some() { 0 } else { drive };
+                (drive, boot.segment, program)
+            }
+            _ => {
+                let image = self.disk_image(drive).unwrap_or_default();
+                (drive, BOOT_SEGMENT, image[..512].to_vec())
+            }
+        };
+        for (address, byte) in ((segment as u32) << 4..).zip(program) {
             Memory8086::write(self, address, byte);
         }
         self.boot_sector_loaded = true;
-        self.boot_drive = drive;
+        self.boot_program = (drive, segment);
         log(LogCategory::Bus, LogLevel::Info, || {
             format!("Loaded boot sector from drive 0x{drive:02X}")
         });
         true
     }
 
-    /// The first bootable drive in the order of the boot priority, and its boot
-    /// sector
-    pub fn boot_disk(&self) -> Option<(u8, &[u8])> {
-        let floppy = (0x00, self.floppy_a.as_deref());
-        let hard_drive = (0x80, self.hard_drives[0].as_deref());
-        let drives = match self.boot_priority {
-            BootPriority::FloppyFirst => vec![floppy, hard_drive],
-            BootPriority::HardDriveFirst => vec![hard_drive, floppy],
-            BootPriority::FloppyOnly => vec![floppy],
-            BootPriority::HardDriveOnly => vec![hard_drive],
+    /// The first bootable drive in the order of the boot priority
+    pub fn boot_disk(&self) -> Option<u8> {
+        const FLOPPY: u8 = 0x00;
+        const HARD_DRIVE: u8 = 0x80;
+        let drives: &[u8] = match self.boot_priority {
+            BootPriority::FloppyFirst => &[FLOPPY, HARD_DRIVE],
+            BootPriority::HardDriveFirst => &[HARD_DRIVE, FLOPPY],
+            BootPriority::FloppyOnly => &[FLOPPY],
+            BootPriority::HardDriveOnly => &[HARD_DRIVE],
+            BootPriority::CdFirst => &[CD_DRIVE, FLOPPY, HARD_DRIVE],
+            BootPriority::CdOnly => &[CD_DRIVE],
         };
-        drives.into_iter().find_map(|(drive, image)| {
-            let sector = image?.get(..512)?;
-            crate::disk::is_bootable(drive, sector).then_some((drive, sector))
+        drives.iter().copied().find(|&drive| {
+            let image = match drive {
+                CD_DRIVE => return self.cd_boot().is_some(),
+                FLOPPY => self.floppy_a(),
+                _ => self.hard_drive(0),
+            };
+            image
+                .and_then(|image| image.get(..512))
+                .is_some_and(|sector| crate::disk::is_bootable(drive, sector))
         })
+    }
+
+    /// How the PC can start from the disc in the CD-ROM drive
+    pub fn cd_boot(&self) -> Option<CdBoot> {
+        CdBoot::find(self.cd_drive().disc()?)
+    }
+
+    /// How the PC has started from a CD, for INT 13h, AH=4Bh
+    pub fn cd_specification(&self) -> Option<[u8; 0x13]> {
+        Some(self.cd_started?.specification(self.cd_floppy.is_some()))
+    }
+
+    /// The real floppy drives are A: and B: again
+    pub fn end_cd_floppy(&mut self) {
+        self.cd_floppy = None;
+    }
+
+    /// The floppy drive (0 or 1) behind a BIOS drive number. A floppy image on
+    /// the CD that the PC started from is A:, and the real A: is B: then.
+    fn floppy_slot(&self, drive: u8) -> Option<usize> {
+        match (drive, &self.cd_floppy) {
+            (0 | 1, None) => Some(drive as usize),
+            (1, Some(_)) => Some(0),
+            _ => None,
+        }
     }
 
     /// Load an executable at a specific address
@@ -1297,18 +1340,20 @@ impl PcBus {
 
     /// Image behind a BIOS drive number (00h/01h floppies, 80h/81h hard disks)
     pub fn disk_image(&self, drive: u8) -> Option<&[u8]> {
-        match drive {
-            0x00 => self.floppy_a(),
-            0x01 => self.floppy_b(),
-            _ => self.hard_drives[self.hard_drive_index(drive)?].as_deref(),
+        if drive == 0 && self.cd_floppy.is_some() {
+            return self.cd_floppy.as_deref();
+        }
+        match self.floppy_slot(drive) {
+            Some(slot) => self.image_in_slot(slot),
+            None => self.hard_drives[self.hard_drive_index(drive)?].as_deref(),
         }
     }
 
     fn disk_image_mut(&mut self, drive: u8) -> Option<&mut Vec<u8>> {
-        match drive {
-            0x00 => self.floppy_a.as_mut(),
-            0x01 => self.floppy_b.as_mut(),
-            _ => self.hard_drives[self.hard_drive_index(drive)?].as_mut(),
+        match self.floppy_slot(drive) {
+            Some(0) => self.floppy_a.as_mut(),
+            Some(_) => self.floppy_b.as_mut(),
+            None => self.hard_drives[self.hard_drive_index(drive)?].as_mut(),
         }
     }
 
@@ -1381,13 +1426,11 @@ impl PcBus {
 
     /// The bytes `written` of the disk with this BIOS drive number were written.
     fn mark_media_changed(&mut self, drive: u8, written: std::ops::Range<usize>) {
-        if let Some(marks) = self.deleted_sectors.get_mut(drive as usize) {
+        let hard_drive = || self.hard_drive_index(drive).map(|i| HARD_DISK_SLOT + i);
+        let slot = self.floppy_slot(drive).or_else(hard_drive);
+        if let Some(marks) = slot.and_then(|slot| self.deleted_sectors.get_mut(slot)) {
             marks.retain(|sector| !written.contains(sector));
         }
-        let slot = match drive {
-            0x00 | 0x01 => Some(drive as usize),
-            _ => self.hard_drive_index(drive).map(|i| HARD_DISK_SLOT + i),
-        };
         if let Some(slot) = slot {
             self.media_changes[slot].mark(written);
             if let Some(disk) = slot.checked_sub(HARD_DISK_SLOT) {
@@ -1427,11 +1470,11 @@ impl PcBus {
     /// Report and clear the BIOS diskette change line for `drive` (0 = A:, 1 = B:).
     /// With no diskette inserted the line stays active, as on real hardware.
     pub fn take_floppy_changed(&mut self, drive: u8) -> bool {
-        if drive > 1 {
+        let Some(slot) = self.floppy_slot(drive) else {
             return false;
-        }
+        };
         let present = self.has_floppy(drive);
-        let flag = &mut self.floppy_changed[drive as usize];
+        let flag = &mut self.floppy_changed[slot];
         let changed = *flag || !present;
         if present {
             *flag = false;
@@ -1440,11 +1483,7 @@ impl PcBus {
     }
 
     pub fn has_floppy(&self, drive: u8) -> bool {
-        match drive {
-            0 => self.floppy_a.is_some(),
-            1 => self.floppy_b.is_some(),
-            _ => false,
-        }
+        drive < 2 && self.disk_image(drive).is_some()
     }
 
     /// Perform a disk read operation
@@ -1460,15 +1499,21 @@ impl PcBus {
     /// The BIOS leaves the floppy controller at the data rate of the disk it
     /// has used, which programs with their own driver may rely on
     fn select_floppy_rate(&mut self, drive: u8) {
-        if let Some(geometry) = FdcHost::geometry(self, drive) {
+        let slot = self.floppy_slot(drive);
+        if let Some(geometry) = slot.and_then(|slot| FdcHost::geometry(self, slot as u8)) {
             self.fdc.write(7, Fdc82077::data_rate_for(geometry));
         }
     }
 
+    /// Whether a BIOS drive is the CD-ROM drive or the floppy on its disc
+    fn is_on_cd(&self, drive: u8) -> bool {
+        drive >= CD_DRIVE || (drive == 0 && self.cd_floppy.is_some())
+    }
+
     /// Perform a disk write operation
     pub fn disk_write(&mut self, request: &crate::disk::DiskRequest, buffer: &[u8]) -> u8 {
-        if request.drive >= 0xE0 {
-            return 0x03; // Write protect error: a CD-ROM
+        if self.is_on_cd(request.drive) {
+            return 0x03; // Write protect error
         }
         let mut controller = std::mem::take(&mut self.disk_controller);
         let status = controller.write_sectors(request, buffer, self.disk_image_mut(request.drive));
@@ -1485,7 +1530,7 @@ impl PcBus {
     ///
     /// The sectors of the CD-ROM (drive E0h) have 2048 bytes.
     pub fn disk_read_lba(&mut self, drive: u8, lba: u32, count: u8, buffer: &mut [u8]) -> u8 {
-        if drive == 0xE0 {
+        if drive == CD_DRIVE {
             return self.cd_read(lba, buffer);
         }
         let mut controller = std::mem::take(&mut self.disk_controller);
@@ -1511,8 +1556,8 @@ impl PcBus {
 
     /// Perform a disk write operation using LBA
     pub fn disk_write_lba(&mut self, drive: u8, lba: u32, count: u8, buffer: &[u8]) -> u8 {
-        if drive >= 0xE0 {
-            return 0x03; // Write protect error: a CD-ROM
+        if self.is_on_cd(drive) {
+            return 0x03; // Write protect error
         }
         let mut controller = std::mem::take(&mut self.disk_controller);
         let status = controller.write_sectors_lba(lba, count, buffer, self.disk_image_mut(drive));

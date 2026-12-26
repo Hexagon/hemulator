@@ -154,6 +154,10 @@ The 486 and later models have a PCI bus with a host bridge, a PIIX3, the SVGA ad
 
 The 80286 and later models have an IDE controller with the hard disk and an ATAPI CD-ROM drive. DOS needs a driver for the CD-ROM drive: any ATAPI driver in `CONFIG.SYS`, and `MSCDEX` in `AUTOEXEC.BAT`. Audio tracks are heard together with the PC speaker, or through the mixer of the sound card.
 
+To start the PC from a bootable CD, choose **CD, then floppy, then hard disk** in **View → Machine → Start from**. The start screen shows whether the disc is bootable. If the disc has the image of a boot floppy, that is drive A: and a mounted Floppy A: becomes B:. CDs that start as a hard disk are not supported.
+
+The start floppy of Windows 98 calls the CD drive E:, and the installed Windows calls it D:. If Windows 98 asks for its CD although it is in the drive, press **OK** and type `D:\WIN98` under **Copy files from**.
+
 ### Keyboard, Mouse and Ports
 
 - **Keyboard**: every key goes to the PC by its position. Load `KEYB` in DOS for a [national layout](../controls.md#national-keyboard-layouts-pc). Hold **Right Ctrl** for the emulator's own shortcuts, see [PC/DOS Keyboard Input](../controls.md#pc-dos-keyboard-input)
@@ -198,7 +202,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `internet_small_pictures` | `on` | `on`, `off` |
 | `internet_simple_pages` | `on` | `on`, `off` |
 | `internet_local_network` | `off` | `on`, `off` |
-| `boot_priority` | `FloppyFirst` | `FloppyFirst`, `HardDriveFirst`, `FloppyOnly`, `HardDriveOnly` |
+| `boot_priority` | `FloppyFirst` | `FloppyFirst`, `HardDriveFirst`, `FloppyOnly`, `HardDriveOnly`, `CdFirst`, `CdOnly` |
 
 Files of version 1 have the settings beside `mounts`, which also works. Other systems have project files too, see [Configuration](../configuration.md#mount-points-and-project-files).
 

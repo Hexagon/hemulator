@@ -2285,6 +2285,7 @@ impl PcCpu {
             0x46 => self.int13h_eject_media(), // CD-ROM: Eject media
             0x47 => self.int13h_extended_seek(), // CD-ROM: Extended seek
             0x48 => self.int13h_get_extended_params(),
+            0x4B => self.int13h_cd_boot(),
             0x4E => self.int13h_get_media_status(), // CD-ROM: Get media status
             _ => {
                 log(LogCategory::Stubs, LogLevel::Warn, || {
@@ -2297,6 +2298,10 @@ impl PcCpu {
             }
         };
 
+        if ah == 0x02 && self.cpu.flags & 1 == 0 {
+            self.show_disk_ports();
+        }
+
         // Update FLAGS on stack to ensure modified flags are returned to caller
         // (INT 13h functions modify the carry flag to indicate success/error)
         self.update_flags_on_stack();
@@ -2305,6 +2310,41 @@ impl PcCpu {
         self.simulate_iret();
 
         cycles
+    }
+
+    /// Write the address of the sector that was read to the ports of the hard
+    /// disk, if a monitor traps them. Windows 95 and 98 read sectors with INT
+    /// 13h and watch the ports to learn which IDE drive a BIOS drive is, and how
+    /// the BIOS translates addresses. If that does not match, they leave the disk
+    /// to the BIOS ("MS-DOS compatibility mode").
+    fn show_disk_ports(&mut self) {
+        const SECTOR_PORT: u16 = 0x1F3;
+        if !self.hle_from_stub
+            || !self.cpu.in_v86_mode()
+            || self.cpu.io_access_allowed(SECTOR_PORT, 1)
+        {
+            return;
+        }
+        let [drive, head, ..] = self.cpu.dx.to_le_bytes();
+        let [sector, cylinder, ..] = self.cpu.cx.to_le_bytes();
+        let memory = &self.cpu.memory;
+        let (Some(disk), Some(image)) = (memory.hard_drive_index(drive), memory.disk_image(drive))
+        else {
+            return;
+        };
+        let (_, sectors, heads) = crate::disk::disk_geometry(drive, image);
+        let cylinder = (sector as u32 & 0xC0) << 2 | cylinder as u32;
+        let track = cylinder * heads as u32 + head as u32;
+        let lba = track * sectors as u32 + (sector as u32 & 0x3F) - 1;
+        let [low, mid, high, top] = lba.to_le_bytes();
+        let device = 0xE0 | (disk as u8) << 4 | top & 0x0F;
+        let registers = [low, mid, high, device];
+        let writes = (SECTOR_PORT..).zip(registers);
+        self.pending_port_program = Some(
+            writes
+                .map(|(port, value)| crate::bios_io::IoOp::Out8(port, value))
+                .collect(),
+        );
     }
 
     /// INT 13h, AH=00h: Reset disk system
@@ -3370,6 +3410,28 @@ impl PcCpu {
         51
     }
 
+    /// INT 13h, AH=4Bh: how the PC started from the CD. AL=0 also ends the
+    /// emulation of a floppy, AL=1 does not.
+    fn int13h_cd_boot(&mut self) -> u32 {
+        let function = self.cpu.ax as u8;
+        let packet = self.cpu.memory.cd_specification();
+        let (Some(packet), 0..=1) = (packet, function) else {
+            self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8); // Invalid function
+            self.set_carry_flag(true);
+            return 51;
+        };
+        if function == 0 {
+            self.cpu.memory.end_cd_floppy();
+        }
+        for (i, byte) in (0..).zip(packet) {
+            let offset = (self.cpu.si as u16).wrapping_add(i);
+            self.cpu.write_byte(self.cpu.ds, offset, byte);
+        }
+        self.cpu.ax &= 0x00FF;
+        self.set_carry_flag(false);
+        51
+    }
+
     /// INT 13h, AH=4Eh: Get media status (CD-ROM)
     fn int13h_get_media_status(&mut self) -> u32 {
         // DL = drive number
@@ -4413,12 +4475,14 @@ impl PcCpu {
 
         // Bootstrap loader (called by POST and by programs for a warm
         // boot): read the boot sector of the first bootable drive to
-        // 0000:7C00 and jump to it with DL = drive. Returns to the caller
-        // when nothing is bootable.
-        if let Some(drive) = self.cpu.memory.bootstrap() {
+        // 0000:7C00 and jump to it with DL = drive. A CD can have another
+        // place. Returns to the caller when nothing is bootable.
+        if let Some((drive, segment)) = self.cpu.memory.bootstrap() {
             self.cpu.dx = drive as u32;
-            self.cpu.cs = 0x0000;
-            self.cpu.ip = 0x7C00;
+            (self.cpu.cs, self.cpu.ip) = match segment {
+                0x07C0 => (0x0000, 0x7C00),
+                segment => (segment, 0),
+            };
             self.cpu.reset_segment_caches();
         } else {
             self.log_stub_interrupt(0x19, None, "Bootstrap: no bootable disk");
@@ -4957,6 +5021,46 @@ mod tests {
 
         // Should have taken cycles
         assert!(cycles > 0);
+    }
+
+    /// A monitor that traps the ports of the disk sees which sector the BIOS reads
+    #[test]
+    fn int13h_shows_the_sector_on_the_disk_ports() {
+        use crate::bios_io::IoOp;
+        let mut bus = PcBus::new();
+        // 63 sectors and 16 heads; the only disk is the second one
+        bus.mount_hard_drive(1, vec![0; 20 << 20]);
+        let mut cpu = PcCpu::with_model(bus, CpuModel::Intel80386);
+        cpu.cpu.ax = 0x0201;
+        cpu.cpu.cx = 0x0203; // Cylinder 2, sector 3
+        cpu.cpu.dx = 0x0580; // Head 5
+        cpu.hle_from_stub = true;
+        cpu.show_disk_ports();
+        assert_eq!(cpu.pending_port_program, None);
+
+        let registers = (cpu.cpu.ax, cpu.cpu.dx);
+        (cpu.cpu.cs, cpu.cpu.ip, cpu.cpu.ax) = (0, 0x1000, 1);
+        for (address, byte) in (0x1000..).zip([0x0F, 0x01, 0xF0]) {
+            cpu.cpu.memory.write(address, byte); // LMSW AX: protected mode
+        }
+        cpu.step();
+        assert!(cpu.cpu.in_protected_mode());
+        (cpu.cpu.ax, cpu.cpu.dx) = registers;
+        cpu.cpu.flags |= 1 << 17; // Virtual-8086 mode
+        cpu.show_disk_ports();
+        let lba = (2 * 16 + 5) * 63 + 2;
+        let ports = [
+            IoOp::Out8(0x1F3, lba as u8),
+            IoOp::Out8(0x1F4, (lba >> 8) as u8),
+            IoOp::Out8(0x1F5, 0),
+            IoOp::Out8(0x1F6, 0xF0),
+        ];
+        assert_eq!(cpu.pending_port_program, Some(ports.to_vec()));
+        // Not for a floppy
+        cpu.pending_port_program = None;
+        cpu.cpu.dx = 0;
+        cpu.show_disk_ports();
+        assert_eq!(cpu.pending_port_program, None);
     }
 
     #[test]
