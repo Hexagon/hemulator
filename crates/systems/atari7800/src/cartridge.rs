@@ -6,9 +6,14 @@
 //! | SuperGame  | 32 KB and up | 16 KB banks at $8000, selected by a write there; the last bank at $C000 |
 //! | Activision | 128 KB       | 16 KB banks at $A000, selected by a write to $FF80-$FF87; the rest fixed |
 //! | Absolute   | 64 KB        | two 16 KB banks at $4000, selected by a write to $8000; the rest fixed |
+//! | Souper     | up to 512 KB | 16 KB banks at $8000, selected by a write to $8000; the last bank at $C000; 16 KB RAM at $4000 |
 //!
 //! Flat and SuperGame boards can have more at $4000-$7FFF: RAM, a POKEY or
 //! another ROM bank. A POKEY can also be at $0440, $0450 or $0800.
+//!
+//! The Souper board has registers at $8001-$8007 too, for RAM in banks, other ROM
+//! banks for MARIA than for the CPU, and sound. They are not emulated: a game that
+//! uses them is stopped.
 //!
 //! `.a78` images have a 128-byte header that names the board and the TV
 //! standard. Raw images are judged by their size; a raw SuperGame image that
@@ -32,6 +37,8 @@ pub enum CartridgeError {
     InvalidSize(usize),
     #[error("Unsupported cartridge board: {0}")]
     UnsupportedBoard(&'static str),
+    #[error("The game uses functions of the Souper board that are not emulated")]
+    UnsupportedSouper,
 }
 
 /// How the ROM is mapped
@@ -41,6 +48,7 @@ pub enum Board {
     SuperGame,
     Activision,
     Absolute,
+    Souper,
 }
 
 /// What a flat or SuperGame board has at $4000-$7FFF
@@ -99,6 +107,9 @@ pub struct Cartridge {
     /// Epyx's Summer Games, Winter Games and Impossible Mission do.
     #[serde(default)]
     ram_if_written: bool,
+    /// The game has written to a register that is not emulated
+    #[serde(default)]
+    uses_unsupported: bool,
 }
 
 impl Cartridge {
@@ -142,7 +153,6 @@ impl Cartridge {
     fn build(rom: &[u8], kind: u16, standard: Standard) -> Result<Self, CartridgeError> {
         let has = |bit: u16| kind & bit != 0;
         for (bit, name) in [
-            (flag::SOUPER, "Souper"),
             (flag::BANKSETS, "Banksets"),
             (flag::HALT_BANKED_RAM, "HALT banked RAM"),
         ] {
@@ -155,7 +165,9 @@ impl Cartridge {
         // Some headers have only a flag for what is at $4000
         const SUPERGAME: u16 =
             flag::SUPERGAME | flag::ROM_4000 | flag::BANK_6_4000 | flag::BANKED_RAM;
-        let board = if has(flag::ACTIVISION) {
+        let board = if has(flag::SOUPER) {
+            Board::Souper
+        } else if has(flag::ACTIVISION) {
             Board::Activision
         } else if has(flag::ABSOLUTE) {
             Board::Absolute
@@ -167,6 +179,9 @@ impl Cartridge {
         let size_ok = match board {
             Board::Flat => rom.len() >= KB && rom.len() <= MAX_FLAT && rom.len().is_multiple_of(KB),
             Board::SuperGame => rom.len().is_multiple_of(BANK) && rom.len() <= 256 * BANK,
+            Board::Souper => {
+                rom.len().is_multiple_of(BANK) && (1..=32).contains(&(rom.len() / BANK))
+            }
             Board::Activision => rom.len() == 128 * KB,
             Board::Absolute => rom.len() == 64 * KB,
         };
@@ -178,6 +193,8 @@ impl Cartridge {
         let supergame = board == Board::SuperGame;
         let lower = if matches!(board, Board::Activision | Board::Absolute) {
             Lower::Rom
+        } else if board == Board::Souper {
+            Lower::Ram
         } else if has(flag::BANKED_RAM) {
             Lower::BankedRam
         } else if has(flag::RAM_4000) {
@@ -216,10 +233,20 @@ impl Cartridge {
             ram_bank: 0,
             ram: vec![0; ram],
             ram_if_written: false,
+            uses_unsupported: false,
         })
     }
 
+    /// Fails if the game uses something of the board that is not emulated.
+    pub fn check(&self) -> Result<(), CartridgeError> {
+        if self.uses_unsupported {
+            return Err(CartridgeError::UnsupportedSouper);
+        }
+        Ok(())
+    }
+
     pub fn reset(&mut self) {
+        self.uses_unsupported = false;
         self.bank = 0;
         self.ram_bank = 0;
         self.ram.fill(0);
@@ -303,8 +330,9 @@ impl Cartridge {
                 Lower::Bank(bank) => in_bank(bank),
                 _ => return None,
             },
-            (Board::SuperGame, 0x8000..0xC000) => in_bank(self.bank),
-            (Board::SuperGame, _) => in_bank(self.rom.len() / BANK - 1),
+            (Board::SuperGame | Board::Souper, 0x8000..0xC000) => in_bank(self.bank),
+            (Board::SuperGame | Board::Souper, 0xC000..) => in_bank(self.rom.len() / BANK - 1),
+            (Board::Souper, _) => return None,
             // Bank 6, both halves of bank 7 at the ends, and the window
             (Board::Activision, 0x4000..0x8000) => in_bank(6),
             (Board::Activision, 0xA000..0xE000) => in_bank(self.bank),
@@ -341,6 +369,10 @@ impl Cartridge {
                 } else {
                     bank % banks
                 };
+            }
+            Board::Souper if a == 0x8000 => self.bank = val as usize % (self.rom.len() / BANK),
+            Board::Souper if (0x8001..0x8008).contains(&a) && val != 0 => {
+                self.uses_unsupported = true
             }
             Board::Activision if a >= 0xE000 => self.bank = a & 7,
             Board::Absolute if a == 0x8000 => match val & 3 {
@@ -472,6 +504,21 @@ mod tests {
     }
 
     #[test]
+    fn souper() {
+        let mut c = Cartridge::new(&a78(512, flag::SOUPER)).unwrap();
+        c.write(0x4000, 0x12);
+        c.write(0x8000, 3);
+        c.write(0x8123, 4); // Only $8000 selects
+        assert_eq!((c.read(0x4000), c.read(0x6000)), (Some(0x12), Some(0)));
+        assert_eq!(map(&c)[2..], blocks([0, 0, 6, 7, 62, 63])[2..]);
+        assert!(c.check().is_ok());
+        c.write(0x8003, 1);
+        assert!(c.check().is_err());
+        c.reset();
+        assert!(c.check().is_ok());
+    }
+
+    #[test]
     fn pokey_addresses() {
         for (bit, inside, outside) in [
             (flag::POKEY_4000, 0x7FFA, 0x800A),
@@ -490,7 +537,8 @@ mod tests {
         assert!(Cartridge::new(&[]).is_err());
         assert!(Cartridge::new(&[0; 1000]).is_err());
         assert!(Cartridge::new(&a78(64, flag::ACTIVISION)).is_err());
-        assert!(Cartridge::new(&a78(128, flag::SOUPER)).is_err());
+        assert!(Cartridge::new(&a78(1024, flag::SOUPER)).is_err());
+        assert!(Cartridge::new(&a78(128, flag::BANKSETS)).is_err());
         let mut cut = a78(32, 0);
         cut.pop();
         assert!(Cartridge::new(&cut).is_err());

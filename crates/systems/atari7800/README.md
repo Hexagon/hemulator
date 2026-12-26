@@ -96,7 +96,7 @@ stops at its logo with a PAL game, so PAL games start as if there were no BIOS.
 - No Atari 2600 mode
 - No High Score Cart, SaveKey or expansion module
 - Only joysticks; no light gun, paddles, trackball, keypad or driving controller
-- No YM2151, Souper, Banksets or HALT-banked RAM boards
+- No YM2151, Banksets or HALT-banked RAM boards. Of the Souper board only the ROM banks and the fixed RAM; a game that uses its other registers stops with a message
 - The border at the sides of the picture, and its color (CTRL bit 3), are not shown
 
 ## References
