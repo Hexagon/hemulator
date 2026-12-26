@@ -199,8 +199,22 @@ def save(entries):
         path.write_text(text, encoding="utf-8")
 
 
+def is_release(version):
+    return "." in version  # Otherwise a commit
+
+
+def replaces(number, version, entry):
+    """If a report's result goes before the one in the list.
+
+    That of a released version goes before that of a commit, else the newest does.
+    """
+    if is_release(version) != is_release(entry["version"]):
+        return is_release(version)
+    return number > max(entry["reports"])
+
+
 def add(entries, number, report):
-    """Add the games of a report. One that is there already gets the newest result."""
+    """Add the games of a report. One that is there already keeps all its issue numbers."""
     if any(number in e["reports"] for e in entries):
         raise Invalid(f"#{number} is in the list already")
     known = {key(e): e for e in entries}
@@ -211,7 +225,7 @@ def add(entries, number, report):
         if entry is None:
             entries.append(new)
             continue
-        if number > max(entry["reports"]):
+        if replaces(number, report["version"], entry):
             entry.update(speed=report["speed"], version=report["version"])
         entry["reports"] = sorted(entry["reports"] + [number])
 
