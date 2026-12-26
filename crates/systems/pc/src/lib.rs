@@ -46,7 +46,7 @@ use thiserror::Error;
 
 pub use bios::BootPriority; // Export boot priority
 pub use bus::VideoAdapterType; // Export video adapter type
-pub use bus::{AcceleratorType, ModemType, NetworkAccess, SoundCardType};
+pub use bus::{AcceleratorType, ModemType, SoundCardType};
 pub use disk::{create_blank_hard_drive, HardDriveFormat}; // Export disk utilities for GUI
 pub use disk_image::{
     create_hard_disk, translated_geometry, DiskImageError, MAX_HARD_DISK_MB, MIN_HARD_DISK_MB,
@@ -229,8 +229,8 @@ impl PcSystem {
         let mut next = PcSystem::with_config(cpu_model, memory_kb, video);
         next.set_sound_card(self.sound_card());
         next.set_accelerator(self.accelerator());
-        let (modem, access) = self.modem();
-        next.set_modem(modem, access);
+        next.set_internet(self.internet());
+        next.set_modem(self.modem());
         self.cpu.bus_mut().move_media_to(next.cpu.bus_mut());
         if let Some(bios) = self.custom_bios.take() {
             next.cpu.bus_mut().load_bios(&bios);
@@ -401,14 +401,24 @@ impl PcSystem {
         self.cpu.bus_mut().set_sound_card(card);
     }
 
-    /// The modem on COM2, and what its internet provider lets through
-    pub fn modem(&self) -> (ModemType, NetworkAccess) {
+    /// The modem on COM2
+    pub fn modem(&self) -> ModemType {
         self.cpu.bus().modem()
     }
 
     /// Connect another modem, or none
-    pub fn set_modem(&mut self, modem: ModemType, access: NetworkAccess) {
-        self.cpu.bus_mut().set_modem(modem, access);
+    pub fn set_modem(&mut self, modem: ModemType) {
+        self.cpu.bus_mut().set_modem(modem);
+    }
+
+    /// Settings of the internet provider that answers the modem
+    pub fn internet(&self) -> emu_dialup::Settings {
+        self.cpu.bus().internet()
+    }
+
+    /// Change the internet provider, also during a call
+    pub fn set_internet(&mut self, settings: emu_dialup::Settings) {
+        self.cpu.bus_mut().set_internet(settings);
     }
 
     pub fn accelerator(&self) -> AcceleratorType {
@@ -770,9 +780,9 @@ impl System for PcSystem {
                 ),
             );
         }
-        if self.modem().0 != ModemType::None {
+        if self.modem() != ModemType::None {
             components.push(
-                C::hle("Modem", self.modem().0.label())
+                C::hle("Modem", self.modem().label())
                     .with_note("its commands and sounds, with a built-in internet provider"),
             );
         }
@@ -988,7 +998,7 @@ impl System for PcSystem {
 
     fn machine_options(&self) -> Vec<MachineOption> {
         // The whole machine belongs to one installation.
-        vec![
+        let mut options = vec![
             MachineOption::new("cpu_model", "CPU", self.cpu_model())
                 .restarts()
                 .per_game(),
@@ -1004,16 +1014,46 @@ impl System for PcSystem {
             MachineOption::new("sound_card", "Sound card", self.sound_card())
                 .restarts()
                 .per_game(),
-            MachineOption::new("modem", "Modem", self.modem().0)
-                .restarts()
-                .per_game(),
-            MachineOption::new("network_access", "Modem network", self.modem().1)
+            MachineOption::new("modem", "Modem", self.modem())
                 .restarts()
                 .per_game(),
             MachineOption::new("boot_priority", "Start from", self.boot_priority())
                 .restarts()
                 .per_game(),
-        ]
+        ];
+        if self.modem() != ModemType::None {
+            let internet = self.internet();
+            for (id, label, is_on) in [
+                (
+                    "internet_safe_mode",
+                    "Internet safe mode",
+                    internet.safe_mode,
+                ),
+                (
+                    "internet_https_helper",
+                    "Internet HTTPS helper",
+                    internet.https_helper,
+                ),
+                (
+                    "internet_small_pictures",
+                    "Internet: smaller pictures",
+                    internet.small_pictures,
+                ),
+                (
+                    "internet_simple_pages",
+                    "Internet: simpler pages",
+                    internet.simple_pages,
+                ),
+                (
+                    "internet_local_network",
+                    "Internet: reach local network",
+                    internet.local_network,
+                ),
+            ] {
+                options.push(MachineOption::new(id, label, is_on).per_game());
+            }
+        }
+        options
     }
 
     fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
@@ -1022,7 +1062,8 @@ impl System for PcSystem {
         let mut video = self.video_adapter();
         let mut accelerator = self.accelerator();
         let mut sound = self.sound_card();
-        let (mut modem, mut access) = self.modem();
+        let mut modem = self.modem();
+        let mut internet = self.internet();
         let mut priority = self.boot_priority();
         match id {
             "cpu_model" => cpu_model = parse(id, value)?,
@@ -1031,21 +1072,26 @@ impl System for PcSystem {
             "accelerator" => accelerator = parse(id, value)?,
             "sound_card" => sound = parse(id, value)?,
             "modem" => modem = parse(id, value)?,
-            "network_access" => access = parse(id, value)?,
+            "internet_safe_mode" => internet.safe_mode = parse(id, value)?,
+            "internet_https_helper" => internet.https_helper = parse(id, value)?,
+            "internet_small_pictures" => internet.small_pictures = parse(id, value)?,
+            "internet_simple_pages" => internet.simple_pages = parse(id, value)?,
+            "internet_local_network" => internet.local_network = parse(id, value)?,
             "boot_priority" => priority = parse(id, value)?,
             _ => return Err(OptionError::unknown_option(id)),
         }
+        self.set_internet(internet);
         let before = (self.cpu_model(), self.memory_kb(), self.video_adapter());
         if (cpu_model, memory.0, video) != before
             || accelerator != self.accelerator()
             || sound != self.sound_card()
-            || (modem, access) != self.modem()
+            || modem != self.modem()
             || priority != self.boot_priority()
         {
             self.set_boot_priority(priority);
             self.set_accelerator(accelerator);
             self.set_sound_card(sound);
-            self.set_modem(modem, access);
+            self.set_modem(modem);
             self.reconfigure(cpu_model, memory.0, video);
         }
         Ok(())
@@ -3376,7 +3422,7 @@ mod freedos_regression {
         assert!(peak > 2000, "{peak}");
         // Out it goes with a reset, and it is still there after it
         sys.reset();
-        assert_eq!(sys.modem().0, ModemType::Sportster28800);
+        assert_eq!(sys.modem(), ModemType::Sportster28800);
     }
 
     #[test]
@@ -3393,7 +3439,8 @@ mod freedos_regression {
             ("accelerator", "Voodoo2"),
             ("sound_card", "SoundBlaster16"),
             ("modem", "Sportster56K"),
-            ("network_access", "LocalNetwork"),
+            ("internet_safe_mode", "Off"),
+            ("internet_local_network", "On"),
             ("boot_priority", "HardDriveFirst"),
         ] {
             sys.set_machine_option(id, value).unwrap();
@@ -3415,8 +3462,12 @@ mod freedos_regression {
                 "Voodoo2",
                 "SoundBlaster16",
                 "Sportster56K",
-                "LocalNetwork",
-                "HardDriveFirst"
+                "HardDriveFirst",
+                "Off",
+                "On",
+                "On",
+                "On",
+                "On"
             ]
         );
         assert!(sys.set_machine_option("memory_kb", "4000000000").is_err());

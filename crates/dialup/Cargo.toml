@@ -7,6 +7,14 @@ publish = false
 
 [dependencies]
 emu_core = { path = "../core" }
+image = { version = "0.25", default-features = false, features = [
+    "bmp",
+    "gif",
+    "ico",
+    "jpeg",
+    "png",
+    "webp",
+] }
 md-5 = "0.11"
 smoltcp = { version = "0.14", default-features = false, features = [
     "std",

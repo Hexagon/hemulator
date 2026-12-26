@@ -4,6 +4,7 @@
 //! - RFC 1035 (domain names)
 
 use crate::access::Access;
+use crate::settings::SharedSettings;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -27,7 +28,7 @@ struct Answer {
 }
 
 pub struct NameServer {
-    access: Access,
+    settings: SharedSettings,
     /// The provider's own address, which its own names have
     provider: Ipv4Addr,
     sender: Sender<Answer>,
@@ -107,10 +108,10 @@ fn look_up(name: &str, access: Access) -> Vec<Ipv4Addr> {
 }
 
 impl NameServer {
-    pub fn new(access: Access, provider: Ipv4Addr) -> Self {
+    pub fn new(settings: SharedSettings, provider: Ipv4Addr) -> Self {
         let (sender, receiver) = channel();
         Self {
-            access,
+            settings,
             provider,
             sender,
             receiver,
@@ -146,7 +147,11 @@ impl NameServer {
             return None;
         }
         self.running += 1;
-        let (sender, access, packet) = (self.sender.clone(), self.access, packet.to_vec());
+        let (sender, access, packet) = (
+            self.sender.clone(),
+            self.settings.get().access(),
+            packet.to_vec(),
+        );
         std::thread::spawn(move || {
             let addresses = look_up(&name, access);
             // Nobody listens after the call has ended
@@ -201,13 +206,13 @@ pub mod tests {
         packet
     }
 
-    fn server(access: Access) -> NameServer {
-        NameServer::new(access, Ipv4Addr::new(10, 56, 0, 1))
+    fn server() -> NameServer {
+        NameServer::new(SharedSettings::default(), Ipv4Addr::new(10, 56, 0, 1))
     }
 
     #[test]
     fn own_name() {
-        let mut server = server(Access::Internet);
+        let mut server = server();
         let answer = server.ask(&query("Hemulator", 1), 1000).unwrap();
         assert_eq!(
             answer[..12],
@@ -220,7 +225,7 @@ pub mod tests {
 
     #[test]
     fn what_cannot_be_answered() {
-        let mut server = server(Access::Internet);
+        let mut server = server();
         for (name, kind) in [("workgroup", 1), ("1.0.56.10.in-addr.arpa", 12)] {
             let answer = server.ask(&query(name, kind), 1000).unwrap();
             assert_eq!((answer[3] & 15, answer[7]), (NAME_ERROR, 0), "{name}");

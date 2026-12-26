@@ -8,8 +8,8 @@
 //! # References
 //! - RFC 791 (IP), RFC 768 (UDP), RFC 792 (ICMP), RFC 9293 (TCP)
 
-use crate::access::Access;
 use crate::names::NameServer;
+use crate::settings::SharedSettings;
 use crate::web::{Web, WebServer};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
@@ -202,7 +202,7 @@ impl Device for Packets {
 }
 
 pub struct Gateway {
-    access: Access,
+    settings: SharedSettings,
     /// Address of this end
     provider: Ipv4Addr,
     /// Address of the emulated computer
@@ -220,7 +220,7 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    pub fn new(access: Access, provider: Ipv4Addr, caller: Ipv4Addr) -> Self {
+    pub fn new(settings: SharedSettings, provider: Ipv4Addr, caller: Ipv4Addr) -> Self {
         let mut packets = Packets::default();
         let config = Config::new(HardwareAddress::Ip);
         let mut interface = Interface::new(config, &mut packets, Instant::ZERO);
@@ -233,7 +233,6 @@ impl Gateway {
         let route = interface.routes_mut().add_default_ipv4_route(provider);
         route.expect("there is room for one route");
         Self {
-            access,
             provider,
             caller,
             now_ns: 0,
@@ -244,8 +243,9 @@ impl Gateway {
             connections: Vec::new(),
             attempts: Vec::new(),
             udp: Vec::new(),
-            names: NameServer::new(access, provider),
-            web: WebServer::new(access),
+            names: NameServer::new(settings.clone(), provider),
+            web: WebServer::new(settings.clone()),
+            settings,
         }
     }
 
@@ -353,8 +353,17 @@ impl Gateway {
         }
     }
 
+    /// Whether a program may talk to the address directly, past the web proxy
+    fn may_pass(&self, flow: Flow) -> bool {
+        let settings = self.settings.get();
+        let access = settings.access();
+        !settings.safe_mode
+            && access.allows(IpAddr::V4(flow.to))
+            && access.allows_port(flow.to_port)
+    }
+
     fn open_udp(&mut self, flow: Flow) -> Option<usize> {
-        if !self.access.allows(IpAddr::V4(flow.to)) {
+        if !self.may_pass(flow) {
             return None;
         }
         if self.udp.len() >= LIMIT {
@@ -433,7 +442,8 @@ impl Gateway {
         let allowed = if own {
             matches!(flow.to_port, 80 | 8080)
         } else {
-            self.access.allows(IpAddr::V4(flow.to))
+            // The web proxy looks at the address itself
+            flow.to_port == 80 || self.may_pass(flow)
         };
         if !allowed || self.connections.len() + self.attempts.len() >= LIMIT {
             self.refuse(flow, packet);

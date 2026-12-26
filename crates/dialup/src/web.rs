@@ -9,7 +9,9 @@
 //! # References
 //! - RFC 1945 (HTTP/1.0), RFC 9112 (HTTP/1.1)
 
-use crate::access::Access;
+use crate::page::{self, Rules};
+use crate::picture;
+use crate::settings::{Settings, SharedSettings};
 use rustls::crypto::CryptoProvider;
 use std::collections::HashSet;
 use std::io::{self, ErrorKind, Read};
@@ -29,10 +31,12 @@ const HEAD_LIMIT: usize = 32 * 1024;
 const REQUEST_LIMIT: usize = 16 * 1024 * 1024;
 /// Longest page that is changed on its way
 const PAGE_LIMIT: u64 = 8 * 1024 * 1024;
+/// Largest picture that is made smaller
+const PICTURE_LIMIT: u64 = 32 * 1024 * 1024;
 
 /// Looks names up, and leaves out the addresses that may not be reached
 #[derive(Debug)]
-struct Lookup(Access);
+struct Lookup(SharedSettings);
 
 impl Resolver for Lookup {
     fn resolve(
@@ -45,9 +49,10 @@ impl Resolver for Lookup {
         let secure = uri.scheme_str() == Some("https");
         let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
         let host = host.trim_start_matches('[').trim_end_matches(']');
+        let access = self.0.get().access();
         let mut allowed = self.empty();
         let found = (host, port).to_socket_addrs()?;
-        for address in found.filter(|found| self.0.allows(found.ip())).take(8) {
+        for address in found.filter(|found| access.allows(found.ip())).take(8) {
             allowed.push(address);
         }
         if allowed.is_empty() {
@@ -62,6 +67,7 @@ struct Shared {
     agent: Agent,
     /// Sites that sent the browser to their encrypted address
     secure: Mutex<HashSet<String>>,
+    settings: SharedSettings,
 }
 
 pub struct WebServer(Arc<Shared>);
@@ -75,7 +81,7 @@ fn cryptography() -> Arc<CryptoProvider> {
 }
 
 impl WebServer {
-    pub fn new(access: Access) -> Self {
+    pub fn new(settings: SharedSettings) -> Self {
         let config = Config::builder()
             .http_status_as_error(false)
             // The browser follows them
@@ -94,8 +100,9 @@ impl WebServer {
             .build();
         let connector = DefaultConnector::default();
         Self(Arc::new(Shared {
-            agent: Agent::with_parts(config, connector, Lookup(access)),
+            agent: Agent::with_parts(config, connector, Lookup(settings.clone())),
             secure: Mutex::default(),
+            settings,
         }))
     }
 
@@ -187,6 +194,14 @@ fn send_error(answers: &Answers, status: &str, why: &str) -> Result<(), Gone> {
     send_page(answers, status, &page)
 }
 
+fn send_blocked(answers: &Answers, what: &str) -> Result<(), Gone> {
+    let why = format!(
+        "Safe mode does not let {what} through. You can turn it off in Hemulator, under \
+         View, Machine, Internet safe mode."
+    );
+    send_error(answers, "403 Forbidden", &why)
+}
+
 /// A request of the browser
 struct Asked {
     method: String,
@@ -251,6 +266,7 @@ fn serve(
     let Some(asked) = receive_request(requests)? else {
         return send_error(answers, "400 Bad Request", "This is not a web request.");
     };
+    let settings = shared.settings.get();
     // A browser with this as its proxy sends whole addresses
     let address = if let Some(rest) = asked.target.strip_prefix("http://") {
         rest.to_string()
@@ -258,7 +274,7 @@ fn serve(
         let host = asked.headers.iter().find(|(name, _)| name == "host");
         let host = host.and_then(|(_, value)| std::str::from_utf8(value).ok());
         let Some(site) = site else {
-            return send_page(answers, "200 OK", START_PAGE);
+            return send_page(answers, "200 OK", &start_page(settings));
         };
         let host = host.filter(|host| !host.is_empty()).unwrap_or(site);
         format!("{host}{}", asked.target)
@@ -270,11 +286,19 @@ fn serve(
     let host = host.to_ascii_lowercase();
     let host = host.strip_suffix(":80").unwrap_or(&host);
     if host == "hemulator" || host == "www.hemulator" {
-        return send_page(answers, "200 OK", START_PAGE);
+        return send_page(answers, "200 OK", &start_page(settings));
+    }
+    if settings.safe_mode {
+        if host.contains(':') {
+            return send_blocked(answers, "addresses with a port number");
+        }
+        if !matches!(asked.method.as_str(), "GET" | "HEAD" | "POST") {
+            return send_blocked(answers, "requests of this kind");
+        }
     }
     let path = if path.is_empty() { "/" } else { path };
-    match fetch(shared, &asked, host, path) {
-        Ok(response) => send_response(answers, response, asked.method == "HEAD"),
+    match fetch(shared, settings, &asked, host, path) {
+        Ok(response) => send_response(answers, settings, response, asked.method == "HEAD"),
         Err(error) => {
             let why = match error {
                 Error::HostNotFound | Error::Io(_) | Error::ConnectionFailed => {
@@ -303,7 +327,16 @@ fn is_secure_twin(location: &str, host: &str, path: &str) -> bool {
 }
 
 /// Ask the site, encrypted when it wants that
-fn fetch(shared: &Shared, asked: &Asked, host: &str, path: &str) -> Result<Response, Error> {
+fn fetch(
+    shared: &Shared,
+    settings: Settings,
+    asked: &Asked,
+    host: &str,
+    path: &str,
+) -> Result<Response, Error> {
+    if !settings.https_helper {
+        return ask(shared, asked, "http", host, path);
+    }
     let known = |hosts: &Mutex<HashSet<String>>| {
         let hosts = hosts.lock().unwrap_or_else(|e| e.into_inner());
         hosts.contains(host)
@@ -376,22 +409,101 @@ fn ask(
     }
 }
 
-fn send_response(answers: &Answers, response: Response, head_only: bool) -> Result<(), Gone> {
+/// What a response holds, as far as it matters here
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Content {
+    Html,
+    Style,
+    Text,
+    Script,
+    Picture,
+    Other,
+}
+
+impl Content {
+    fn new(media: &str) -> Self {
+        match media {
+            "text/html" | "application/xhtml+xml" => Self::Html,
+            "text/css" => Self::Style,
+            "text/plain" => Self::Text,
+            "image/svg+xml" => Self::Other,
+            media if media.starts_with("image/") => Self::Picture,
+            media if media.ends_with("javascript") => Self::Script,
+            _ => Self::Other,
+        }
+    }
+}
+
+fn send_response(
+    answers: &Answers,
+    settings: Settings,
+    response: Response,
+    head_only: bool,
+) -> Result<(), Gone> {
     let (parts, mut body) = response.into_parts();
     let status = parts.status;
-    let reason = status.canonical_reason().unwrap_or("Unknown");
-    let mut head = format!("HTTP/1.0 {} {reason}\r\n", status.as_u16()).into_bytes();
     let header = |name: &str| {
-        parts
-            .headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
+        let value = parts.headers.get(name);
+        value.and_then(|value| value.to_str().ok())
     };
     let kind = header("content-type").unwrap_or_default();
     let (media, parameters) = kind.split_once(';').unwrap_or((kind, ""));
     let media = media.trim().to_ascii_lowercase();
-    let is_text = matches!(media.as_str(), "text/html" | "text/css" | "text/plain");
-    let is_text = is_text && !head_only && status.as_u16() != 206;
+    let content = Content::new(&media);
+    let mut media = media.as_str();
+
+    let safe = settings.safe_mode;
+    // Redirections and the like need no body
+    let is_empty = head_only || status.is_redirection() || status.as_u16() == 204;
+    if safe && !is_empty && matches!(content, Content::Script | Content::Other) {
+        let what = if media.is_empty() { "unknown" } else { media };
+        return send_blocked(answers, &format!("files of the type {what}"));
+    }
+
+    // Changed as a whole, or None when it goes through as it comes
+    let is_part = status.as_u16() == 206;
+    let mut changed = None;
+    let limit = match content {
+        _ if is_empty || is_part && !safe => None,
+        Content::Html | Content::Style | Content::Text => Some(PAGE_LIMIT),
+        Content::Script if settings.simple_pages => Some(PAGE_LIMIT),
+        Content::Picture if safe || settings.small_pictures => Some(PICTURE_LIMIT),
+        _ => None,
+    };
+    if let Some(limit) = limit {
+        let Ok(data) = body.with_config().limit(limit).read_to_vec() else {
+            return send_error(answers, "502 Bad Gateway", "The page ended too early.");
+        };
+        changed = Some(match content {
+            Content::Picture => {
+                let own = picture::media_type(&data);
+                if safe && own.is_none() {
+                    return send_blocked(answers, "pictures of an unknown kind");
+                }
+                let small = if settings.small_pictures {
+                    picture::shrink(&data)
+                } else {
+                    None
+                };
+                if let Some((small, small_media)) = small {
+                    media = small_media;
+                    small
+                } else {
+                    media = own.unwrap_or(media);
+                    data
+                }
+            }
+            _ => {
+                if matches!(content, Content::Html) || safe && matches!(content, Content::Text) {
+                    media = "text/html";
+                }
+                change_text(data, parameters, content, settings)
+            }
+        });
+    }
+
+    let reason = status.canonical_reason().unwrap_or("Unknown");
+    let mut head = format!("HTTP/1.0 {} {reason}\r\n", status.as_u16()).into_bytes();
     let is_encoded = parts.headers.contains_key("content-encoding");
     for (name, value) in &parts.headers {
         let mut value = value.as_bytes().to_vec();
@@ -404,14 +516,30 @@ fn send_response(answers: &Answers, response: Response, head_only: bool) -> Resu
             | "content-security-policy"
             | "alt-svc"
             | "upgrade" => continue,
-            "content-length" if is_text || is_encoded => continue,
-            // Some browsers take the parameters for a part of the type
-            "content-type" if is_text => value = media.clone().into_bytes(),
-            "location" | "content-location" | "refresh" => {
+            "content-length" if changed.is_some() || is_encoded || is_empty && !head_only => {
+                continue
+            }
+            "content-type" if changed.is_some() => {
+                value = media.into();
+                // Some browsers take the parameters for a part of the type
+                let is_unchanged = !settings.simple_pages && !safe;
+                if is_unchanged && !parameters.is_empty() {
+                    value.extend(b";");
+                    value.extend(parameters.bytes());
+                }
+            }
+            "location" if settings.https_helper => {
                 value = replace(&value, b"https://", b"http://");
             }
-            // The browser would never send it back
-            "set-cookie" => value = plain_cookie(&value),
+            "location" | "content-type" | "content-length" => {}
+            "set-cookie" if settings.https_helper => value = plain_cookie(&value),
+            "set-cookie" | "date" | "expires" | "last-modified" | "etag" | "cache-control"
+            | "pragma" | "www-authenticate" => {}
+            // The others could do something in a browser that is not known here
+            _ if safe => continue,
+            "content-location" | "refresh" if settings.https_helper => {
+                value = replace(&value, b"https://", b"http://");
+            }
             _ => {}
         }
         head.extend(name.as_str().bytes());
@@ -420,19 +548,14 @@ fn send_response(answers: &Answers, response: Response, head_only: bool) -> Resu
         head.extend(b"\r\n");
     }
     head.extend(b"Connection: close\r\n");
-    if is_text {
-        let limited = body.with_config().limit(PAGE_LIMIT);
-        let Ok(page) = limited.read_to_vec() else {
-            return send_error(answers, "502 Bad Gateway", "The page ended too early.");
-        };
-        let page = simplify(&page, parameters, media == "text/html");
-        head.extend(format!("Content-Length: {}\r\n\r\n", page.len()).bytes());
-        head.extend(page);
+    if let Some(data) = changed {
+        head.extend(format!("Content-Length: {}\r\n\r\n", data.len()).bytes());
+        head.extend(data);
         return send(answers, head);
     }
     head.extend(b"\r\n");
     send(answers, head)?;
-    if head_only {
+    if is_empty {
         return Ok(());
     }
     let mut reader = body.as_reader();
@@ -441,6 +564,32 @@ fn send_response(answers: &Answers, response: Response, head_only: bool) -> Resu
         send(answers, buffer[..length].to_vec())?;
     }
     Ok(())
+}
+
+/// Make a page or a part of it fit for the browser
+fn change_text(
+    mut text: Vec<u8>,
+    parameters: &str,
+    content: Content,
+    settings: Settings,
+) -> Vec<u8> {
+    let (safe, simple) = (settings.safe_mode, settings.simple_pages);
+    let is_addition = matches!(content, Content::Style | Content::Script);
+    if simple && is_addition && text.len() > page::ADDITION_LIMIT {
+        return Vec::new();
+    }
+    if settings.https_helper {
+        text = replace(&text, b"https://", b"http://");
+    }
+    if simple {
+        text = in_windows_1252(text, parameters, content == Content::Html);
+    }
+    match content {
+        Content::Html if safe || simple => page::rewrite(&text, Rules { safe, simple }),
+        Content::Style if safe => page::safe_style(&text),
+        Content::Text if safe => page::text_as_page(&text),
+        _ => text,
+    }
 }
 
 fn plain_cookie(value: &[u8]) -> Vec<u8> {
@@ -466,52 +615,24 @@ fn replace(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     result
 }
 
-/// Leave out the scripts that an old browser would take for its own: data in
-/// JSON, and modules
-fn without_new_scripts(page: &str) -> String {
-    let lower = page.to_ascii_lowercase();
-    let mut result = String::with_capacity(page.len());
-    let mut at = 0;
-    while let Some(start) = lower[at..].find("<script").map(|n| at + n) {
-        let Some(tag_end) = lower[start..].find('>').map(|n| start + n) else {
-            break;
-        };
-        let end = lower[tag_end..]
-            .find("</script>")
-            .map_or(page.len(), |n| tag_end + n + "</script>".len());
-        let tag = &lower[start..tag_end];
-        let is_new = ["json", "module", "importmap", "speculationrules"]
-            .iter()
-            .any(|kind| tag.contains("type=") && tag.contains(kind));
-        result += &page[at..if is_new { start } else { end }];
-        at = end;
-    }
-    result + &page[at..]
-}
-
-/// Make a page fit for an old browser: links without encryption, and the
-/// characters of Windows instead of UTF-8
-fn simplify(page: &[u8], parameters: &str, is_html: bool) -> Vec<u8> {
-    let page = replace(page, b"https://", b"http://");
+/// The text in the character set of Windows, if it is in UTF-8
+fn in_windows_1252(text: Vec<u8>, parameters: &str, is_html: bool) -> Vec<u8> {
     let parameters = parameters.to_ascii_lowercase();
     let is_unicode = !parameters.contains("charset") || parameters.contains("utf-8");
-    let Some(text) = std::str::from_utf8(&page).ok().filter(|_| is_unicode) else {
-        return page;
-    };
-    let text = if is_html {
-        &without_new_scripts(text)
-    } else {
-        text
+    let Some(unicode) = std::str::from_utf8(&text).ok().filter(|_| is_unicode) else {
+        return text;
     };
     let mut result = Vec::with_capacity(text.len());
-    for character in text.chars() {
+    for character in unicode.chars() {
         push_windows_1252(&mut result, character);
     }
     if is_html {
-        replace(&result, b"charset=utf-8", b"charset=windows-1252")
-    } else {
-        result
+        for quote in ["", "\""] {
+            let [from, to] = ["utf-8", "windows-1252"].map(|name| format!("charset={quote}{name}"));
+            result = replace(&result, from.as_bytes(), to.as_bytes());
+        }
     }
+    result
 }
 
 /// Add `character` in code page 1252, or something like it
@@ -535,6 +656,27 @@ fn push_windows_1252(text: &mut Vec<u8>, character: char) {
     }
 }
 
+/// The page of the provider, with what the settings do
+fn start_page(settings: Settings) -> String {
+    let mut text = String::new();
+    for (is_on, on, off) in [
+        (
+            settings.safe_mode,
+            "Safe mode is on: only pages and pictures come through, without scripts and downloads.",
+            "Safe mode is off.",
+        ),
+        (
+            settings.https_helper,
+            "Sites that need encryption work too: the emulator takes care of it.",
+            "Sites that need encryption may not open.",
+        ),
+    ] {
+        text += if is_on { on } else { off };
+        text += "<br>\n";
+    }
+    START_PAGE.replace("<!--settings-->\n", &text)
+}
+
 const START_PAGE: &str = r##"<html>
 <head><title>Welcome to Hemulator Internet</title></head>
 <body bgcolor="#ffffff" text="#000000" link="#0000ff" vlink="#800080">
@@ -556,8 +698,7 @@ Type an address without <tt>https://</tt> above, or try one of these:
 <td>Finds simple pages made by people</td></tr>
 </table>
 <p>
-Sites that need encryption work too: the emulator takes care of it.
-Those made with a lot of script do not.
+<!--settings-->
 </p>
 <hr>
 <a href="http://hemulator.56k.guru/">hemulator.56k.guru</a>
@@ -569,6 +710,8 @@ Those made with a lot of script do not.
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::picture::tests::png;
+    use crate::tests::OPEN;
     use std::io::Write;
     use std::net::TcpListener;
 
@@ -586,8 +729,8 @@ mod tests {
         (address, asked)
     }
 
-    fn browse(access: Access, site: Option<&str>, request: &str) -> String {
-        let mut web = WebServer::new(access).open(site.map(Into::into));
+    fn browse(settings: Settings, site: Option<&str>, request: &str) -> String {
+        let mut web = WebServer::new(SharedSettings::new(settings)).open(site.map(Into::into));
         web.write(request.as_bytes()).unwrap();
         let mut page: Vec<u8> = Vec::new();
         let mut buffer = [0; 500];
@@ -609,9 +752,14 @@ mod tests {
              36\r\n<meta charset=utf-8><a href=\"HTTPS://a.b\">å–✓</a>\r\n0\r\n\r\n"
                 .as_bytes(),
         );
+        let helpful = Settings {
+            safe_mode: false,
+            local_network: true,
+            ..Settings::default()
+        };
         let request = "GET /x?y=1 HTTP/1.0\r\nUser-Agent: Mozilla/2.0\r\n\
                        Accept-Encoding: x\r\n\r\n";
-        let page = browse(Access::LocalNetwork, Some(&address), request);
+        let page = browse(helpful, Some(&address), request);
         let (head, body) = page.split_once("\r\n\r\n").unwrap();
         assert_eq!(
             body,
@@ -636,7 +784,7 @@ mod tests {
             "POST / HTTP/1.0\r\nHost: {address}\r\nContent-Type: a/b\r\n\
              Content-Length: 3\r\n\r\nq=1\r\n"
         );
-        let page = browse(Access::LocalNetwork, Some("other"), &request);
+        let page = browse(OPEN, Some("other"), &request);
         assert!(page.contains("content-length: 9\r\n"), "{page}");
         assert!(page.ends_with("\r\n\r\nhttps://\u{FF}"), "{page}");
         let asked = asked.join().unwrap();
@@ -648,7 +796,11 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let request = format!("GET http://{address}/ HTTP/1.0\r\n\r\n");
-        let page = browse(Access::Internet, None, &request);
+        let settings = Settings {
+            safe_mode: false,
+            ..Settings::default()
+        };
+        let page = browse(settings, None, &request);
         assert!(page.starts_with("HTTP/1.0 502 "), "{page}");
         listener.set_nonblocking(true).unwrap();
         assert!(listener.accept().is_err());
@@ -657,11 +809,78 @@ mod tests {
     #[test]
     fn the_provider_has_a_page() {
         for request in ["GET / HTTP/1.0", "GET http://hemulator/ HTTP/1.0"] {
-            let page = browse(Access::Internet, None, &format!("{request}\r\n\r\n"));
+            let page = browse(Settings::default(), None, &format!("{request}\r\n\r\n"));
             assert!(page.contains("You are connected"));
         }
-        let page = browse(Access::Internet, None, "CONNECT a:443 HTTP/1.0\r\n\r\n");
+        let page = browse(Settings::default(), None, "CONNECT a:443 HTTP/1.0\r\n\r\n");
         assert!(page.starts_with("HTTP/1.0 501 "));
+    }
+
+    /// What safe mode makes of a response, at a site on port 80
+    fn received(settings: Settings, kind: &str, body: &[u8]) -> String {
+        let response = Response::new(Body::builder().data(body.to_vec()));
+        let (mut parts, body) = response.into_parts();
+        let headers = [
+            ("content-type", kind),
+            ("content-disposition", "attachment"),
+        ];
+        for (name, value) in headers {
+            parts.headers.insert(name, value.parse().unwrap());
+        }
+        let response = Response::from_parts(parts, body);
+        let (answers, page) = sync_channel(1000);
+        assert!(send_response(&answers, settings, response, false).is_ok());
+        drop(answers);
+        let page = page.iter().flatten();
+        page.map(char::from).collect()
+    }
+
+    #[test]
+    fn safe_mode_lets_pages_and_pictures_through() {
+        let safe = Settings::default();
+        let page = received(safe, "text/html", b"a<script>b</script>");
+        assert!(page.starts_with("HTTP/1.0 200 OK\r\ncontent-type: text/html\r\nConnection"));
+        assert!(page.ends_with("\r\n\r\na"), "{page}");
+        let page = received(safe, "text/plain", b"<script>");
+        assert!(page.contains("content-type: text/html\r\n") && page.contains("&lt;script"));
+        let page = received(safe, "text/css", b"p{x:expression(1)}");
+        assert!(page.ends_with("p{x:?xpression(1)}"), "{page}");
+        for (kind, data) in [
+            ("application/octet-stream", b"MZ".as_slice()),
+            ("application/javascript", b"x"),
+            ("image/svg+xml", b"<svg>"),
+            // Not what it says that it is
+            ("image/gif", b"<script>"),
+        ] {
+            let page = received(safe, kind, data);
+            assert!(page.starts_with("HTTP/1.0 403 "), "{kind}: {page}");
+            let page = received(OPEN, kind, data);
+            assert!(page.starts_with("HTTP/1.0 200 "), "{kind}: {page}");
+            assert!(
+                page.contains("attachment") && page.ends_with(&String::from_utf8_lossy(data)[..])
+            );
+        }
+        let page = browse(safe, None, "GET http://a.b:81/ HTTP/1.0\r\n\r\n");
+        assert!(page.starts_with("HTTP/1.0 403 "), "{page}");
+    }
+
+    #[test]
+    fn pictures_get_small() {
+        let picture = png(800, 600, |x, y| [x as u8, y as u8, (x ^ y) as u8, 255]);
+        let page = received(Settings::default(), "image/png", &picture);
+        assert!(page.contains("content-type: image/jpeg\r\n"));
+        assert!(page.chars().count() < picture.len());
+        let page = received(OPEN, "image/png", &picture);
+        assert!(page.contains("content-type: image/png\r\n"));
+        assert!(page.chars().count() > picture.len());
+    }
+
+    #[test]
+    fn long_styles_are_left_out() {
+        let style = "p{}".repeat(20_000);
+        let page = received(Settings::default(), "text/css", style.as_bytes());
+        assert!(page.ends_with("Content-Length: 0\r\n\r\n"), "{page}");
+        assert!(received(OPEN, "text/css", style.as_bytes()).ends_with(&style));
     }
 
     #[test]
@@ -669,17 +888,5 @@ mod tests {
         let twin = |location| is_secure_twin(location, "a.b", "/");
         assert!(twin("https://a.b") && twin("https://A.b:443/"));
         assert!(!twin("https://www.a.b/") && !twin("http://a.b/") && !twin("https://a.b/x"));
-    }
-
-    #[test]
-    fn scripts_that_are_too_new() {
-        let page = "a<script>1</script>b<SCRIPT type=\"application/ld+json\">{}</SCRIPT>c\
-                    <script src=x type=module></script>d<script type=text/javascript>2</script>";
-        assert_eq!(
-            without_new_scripts(page),
-            "a<script>1</script>bcd<script type=text/javascript>2</script>"
-        );
-        assert_eq!(without_new_scripts("a<script type=module>x"), "a");
-        assert_eq!(without_new_scripts("a<script"), "a<script");
     }
 }

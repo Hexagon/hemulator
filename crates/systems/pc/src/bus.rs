@@ -36,7 +36,7 @@ use emu_core::serial_mouse::SerialMouseModel;
 use emu_core::sound_blaster::{SoundBlaster, SoundHost};
 use emu_core::vga::{gd5446, Model, Vga};
 use emu_core::voodoo::{self, Voodoo};
-use emu_dialup::{Access, Provider};
+use emu_dialup::{Provider, Settings, SharedSettings};
 use std::collections::BTreeSet;
 
 /// Bytes in a sector of a data CD
@@ -219,28 +219,6 @@ impl emu_core::options::OptionValue for ModemType {
     }
 }
 
-/// What the internet provider at the other end of the telephone line lets through
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum NetworkAccess {
-    #[default]
-    Internet,
-    LocalNetwork,
-}
-
-impl emu_core::options::OptionValue for NetworkAccess {
-    fn choices() -> Vec<Self> {
-        vec![Self::Internet, Self::LocalNetwork]
-    }
-
-    fn label(self) -> String {
-        match self {
-            Self::Internet => "Internet only",
-            Self::LocalNetwork => "Internet and local network",
-        }
-        .into()
-    }
-}
-
 impl emu_core::options::OptionValue for AcceleratorType {
     fn choices() -> Vec<Self> {
         Self::ALL.into()
@@ -321,7 +299,8 @@ pub struct PcBus {
     /// Serial ports: COM1 (3F8, IRQ 4) and COM2 (2F8, IRQ 3), 16550A UARTs
     pub serial: [SerialPort; 2],
     modem: ModemType,
-    network_access: NetworkAccess,
+    /// Settings of the internet provider that answers the modem
+    internet: SharedSettings,
     /// DMA controllers: 8-bit channels 0-3 (ports 00-0F) and 16-bit
     /// channels 4-7 (ports C0-DF, word addresses)
     pub dma: [Dma8237; 2],
@@ -441,7 +420,7 @@ impl PcBus {
             cga: Self::initial_cga(),
             serial: [SerialPort::new(0x3F8, 4), SerialPort::new(0x2F8, 3)],
             modem: ModemType::None,
-            network_access: NetworkAccess::Internet,
+            internet: SharedSettings::default(),
             dma: [Dma8237::new(), Dma8237::new()],
             deleted_sectors: Default::default(),
             dma_page: [0; 16],
@@ -784,21 +763,26 @@ impl PcBus {
         };
     }
 
-    pub fn modem(&self) -> (ModemType, NetworkAccess) {
-        (self.modem, self.network_access)
+    pub fn modem(&self) -> ModemType {
+        self.modem
+    }
+
+    /// Settings of the internet provider that answers the modem
+    pub fn internet(&self) -> Settings {
+        self.internet.get()
+    }
+
+    /// Change the internet provider, also during a call
+    pub fn set_internet(&mut self, settings: Settings) {
+        self.internet.set(settings);
     }
 
     /// Connect another modem to COM2, or none
-    pub fn set_modem(&mut self, modem: ModemType, access: NetworkAccess) {
+    pub fn set_modem(&mut self, modem: ModemType) {
         self.modem = modem;
-        self.network_access = access;
-        let access = match access {
-            NetworkAccess::Internet => Access::Internet,
-            NetworkAccess::LocalNetwork => Access::LocalNetwork,
-        };
         let modem = modem
             .model()
-            .map(|model| Modem::new(model, Box::new(Provider::new(access))));
+            .map(|model| Modem::new(model, Box::new(Provider::new(self.internet.clone()))));
         self.serial[1].attach_modem(modem);
     }
 
@@ -900,7 +884,7 @@ impl PcBus {
         for port in &mut self.serial {
             port.reset();
         }
-        self.set_modem(self.modem, self.network_access);
+        self.set_modem(self.modem);
         self.port92 = 0;
         self.fpu_error = false;
         self.fpu_ignore_error = false;

@@ -7,8 +7,10 @@
 //! needed for that.
 //!
 //! # Security
-//! The caller reaches the public internet only, unless [`Access`] says something
-//! else, and nothing can connect to the caller.
+//! Nothing can connect to the caller, and the caller reaches the public internet
+//! only, unless [`Settings::local_network`] is on. In [`Settings::safe_mode`],
+//! which is on from the start, it reaches nothing but the web proxy, which lets
+//! pages without active content and pictures through.
 //!
 //! # Not implemented
 //! - SLIP, compressed headers (Van Jacobson) and compressed data (CCP)
@@ -19,10 +21,13 @@
 mod access;
 mod gateway;
 mod names;
+mod page;
+mod picture;
 mod ppp;
+mod settings;
 mod web;
 
-pub use access::Access;
+pub use settings::{Settings, SharedSettings};
 
 use emu_core::modem::{Answer, PhoneLine};
 use gateway::Gateway;
@@ -168,16 +173,16 @@ const PROMPT: &str = "hemulator> ";
 
 /// The internet provider
 pub struct Provider {
-    access: Access,
+    settings: SharedSettings,
     session: Session,
     /// Different for each call
     calls: u64,
 }
 
 impl Provider {
-    pub fn new(access: Access) -> Self {
+    pub fn new(settings: SharedSettings) -> Self {
         Self {
-            access,
+            settings,
             session: Session::Idle,
             calls: 0,
         }
@@ -194,7 +199,7 @@ impl Provider {
         let mut ppp = Ppp::new(ACCOUNT, logged_in, seed);
         // What was still to be said
         ppp.out = out;
-        let gateway = Gateway::new(self.access, ACCOUNT.provider, ACCOUNT.caller);
+        let gateway = Gateway::new(self.settings.clone(), ACCOUNT.provider, ACCOUNT.caller);
         self.session = Session::Ppp(Box::new(Connection { ppp, gateway }));
     }
 }

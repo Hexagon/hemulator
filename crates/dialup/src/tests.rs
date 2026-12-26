@@ -11,6 +11,15 @@ use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr};
 use std::io::{Read, Write};
 use std::net::{TcpListener, UdpSocket};
 
+/// Everything can be reached, and nothing is changed
+pub const OPEN: Settings = Settings {
+    safe_mode: false,
+    https_helper: false,
+    small_pictures: false,
+    simple_pages: false,
+    local_network: true,
+};
+
 /// Bytes per second of the line
 const SPEED: u64 = 5000;
 
@@ -26,7 +35,7 @@ struct Computer {
 }
 
 impl Computer {
-    fn call(access: Access) -> Self {
+    fn call(settings: Settings) -> Self {
         let mut packets = Packets::default();
         let config = Config::new(HardwareAddress::Ip);
         let mut interface = Interface::new(config, &mut packets, Instant::ZERO);
@@ -34,7 +43,7 @@ impl Computer {
         interface.update_ip_addrs(|addresses| addresses.push(own).unwrap());
         let route = interface.routes_mut();
         route.add_default_ipv4_route(ACCOUNT.provider).unwrap();
-        let mut provider = Provider::new(access);
+        let mut provider = Provider::new(SharedSettings::new(settings));
         assert_eq!(provider.dial("5550156"), Answer::Modem);
         provider.connect();
         let mut computer = Self {
@@ -139,7 +148,7 @@ fn a_download_comes_through_whole_at_the_speed_of_the_line() {
         stream.write_all(&sent).unwrap();
         request
     });
-    let mut computer = Computer::call(Access::LocalNetwork);
+    let mut computer = Computer::call(OPEN);
     let (begin, before) = (computer.time_ms, computer.received);
     let answer = computer.exchange(Ipv4Addr::LOCALHOST, port, b"hello");
     assert_eq!(answer.len(), content.len());
@@ -154,7 +163,7 @@ fn a_download_comes_through_whole_at_the_speed_of_the_line() {
 
 #[test]
 fn web_pages_come_from_the_proxy() {
-    let mut computer = Computer::call(Access::Internet);
+    let mut computer = Computer::call(Settings::default());
     let page = computer.exchange(ACCOUNT.provider, 80, b"GET / HTTP/1.0\r\n\r\n");
     let page = String::from_utf8(page).unwrap();
     assert!(page.starts_with("HTTP/1.0 200 OK\r\n"));
@@ -165,12 +174,22 @@ fn web_pages_come_from_the_proxy() {
 fn closed_doors() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut computer = Computer::call(Access::Internet);
-    for (address, port) in [
-        (Ipv4Addr::LOCALHOST, port),
-        (Ipv4Addr::new(192, 168, 1, 1), 443),
-        (ACCOUNT.provider, 23),
+    let internet = Settings {
+        safe_mode: false,
+        ..Settings::default()
+    };
+    let web_only = Settings {
+        safe_mode: true,
+        ..OPEN
+    };
+    for (settings, address, port) in [
+        (internet, Ipv4Addr::LOCALHOST, port),
+        (internet, Ipv4Addr::new(192, 168, 1, 1), 443),
+        (internet, Ipv4Addr::new(93, 184, 215, 14), 25),
+        (internet, ACCOUNT.provider, 23),
+        (web_only, Ipv4Addr::LOCALHOST, port),
     ] {
+        let mut computer = Computer::call(settings);
         let handle = computer.open(address, port);
         assert_eq!(computer.socket(handle).state(), State::SynSent);
         computer.run_until(1000, |c| c.socket(handle).state() == State::Closed);
@@ -186,7 +205,7 @@ fn names_and_udp() {
     let from = (ACCOUNT.caller, 2000);
     let content = |packet: &[u8]| packet[28..].to_vec();
 
-    let mut computer = Computer::call(Access::LocalNetwork);
+    let mut computer = Computer::call(OPEN);
     let question = query("hemulator", 1);
     computer
         .caller
@@ -220,7 +239,7 @@ fn the_text_dialog() {
         }
         read(provider)
     }
-    let mut provider = Provider::new(Access::Internet);
+    let mut provider = Provider::new(SharedSettings::default());
     provider.connect();
     provider.advance(2 * SECOND);
     assert!(read(&mut provider).ends_with("\r\nUsername: "));
