@@ -20,7 +20,7 @@ A corrected typo is as welcome as a new system.
 
 ## Getting Started
 
-Fork the repository, make a branch from `main`, and send a pull request. CI builds and tests it on Linux and Windows.
+Fork the repository, make a branch from `main`, and send a pull request. CI builds and tests it on Linux and Windows. For a change that cannot affect all of that, [a word in the title](https://github.com/Hexagon/hemulator/blob/main/AGENTS.md#choosing-the-ci-for-a-pull-request) makes CI faster: `[ci linux]` leaves out Windows, and `[ci none]` is for text and images.
 
 **For Users**: See [User Manual](../user/index.md) for usage instructions.
 
