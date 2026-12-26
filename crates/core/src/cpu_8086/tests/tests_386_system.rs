@@ -503,3 +503,49 @@ fn popfd_sets_ac_on_486_but_not_id() {
     assert_ne!(cpu.bx & 0x4_0000, 0, "AC settable on a 486");
     assert_eq!(cpu.bx & 0x20_0000, 0, "no ID bit (no CPUID)");
 }
+
+/// Run `code` in ring 0 on `model`, with EAX = `eax` at the start
+fn system_code(model: CpuModel, eax: u32, code: &[u8]) -> Cpu8086<Mem> {
+    let mut program = vec![0xB8];
+    program.extend(eax.to_le_bytes()); // mov eax,...
+    program.extend(code);
+    // #GP (13) goes to the same HLT as #UD, but with an error code
+    flat32_with(
+        |cpu| {
+            cpu.set_model(model);
+            let gate: Vec<u8> = (0..8).map(|i| cpu.memory.read(IDT + 6 * 8 + i)).collect();
+            cpu.memory.load(IDT + 13 * 8, &gate);
+        },
+        &program,
+    )
+}
+
+const WRITE_AND_READ_CR4: [u8; 6] = [
+    0x0F, 0x22, 0xE0, // mov cr4,eax
+    0x0F, 0x20, 0xE3, // mov ebx,cr4
+];
+
+#[test]
+fn the_pentium_has_cr4() {
+    for model in [CpuModel::IntelPentium, CpuModel::IntelPentiumMMX] {
+        let mut cpu = system_code(model, 0x5F, &WRITE_AND_READ_CR4);
+        assert_eq!(cpu.bx, 0x5F);
+        assert_ne!(cpu.ip, HANDLER + 1);
+        cpu.reset();
+        assert_eq!(cpu.cr4, 0);
+    }
+}
+
+#[test]
+fn cr4_faults_on_older_models_and_reserved_bits() {
+    // #UD has no error code, #GP pushes one
+    for (model, value, pushed) in [
+        (CpuModel::Intel80486, 0, 12),
+        (CpuModel::IntelPentium, 0x20, 16),
+    ] {
+        let cpu = system_code(model, value, &WRITE_AND_READ_CR4);
+        assert_eq!(cpu.ip, HANDLER + 1, "{model:?}");
+        assert_eq!(cpu.sp, 0x9_0000 - pushed, "{model:?}");
+        assert_eq!(cpu.cr4, 0);
+    }
+}
