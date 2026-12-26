@@ -231,24 +231,38 @@ const EMPTY_PAGE: Page = Page {
 /// The pages in use, for supervisor and user accesses
 struct Pages {
     pages: Box<[Page; 2 * TLB_SIZE]>,
-    empty: bool,
+    /// The entries that are not empty, so that a flush does not have to
+    /// clear them all: programs that go to real mode and back for every DOS
+    /// call flush thousands of times per second with a few pages in use
+    used: Vec<u16>,
+    /// Too many are in use to list them
+    many: bool,
 }
+
+/// More pages than this in use and a flush clears all entries
+const LISTED_PAGES: usize = 256;
 
 impl Default for Pages {
     fn default() -> Self {
         Self {
             pages: Box::new([EMPTY_PAGE; 2 * TLB_SIZE]),
-            empty: true,
+            used: Vec::with_capacity(LISTED_PAGES),
+            many: false,
         }
     }
 }
 
 impl Pages {
     fn flush(&mut self) {
-        if !self.empty {
+        if self.many {
             self.pages.fill(EMPTY_PAGE);
-            self.empty = true;
+            self.many = false;
+        } else {
+            for n in &self.used {
+                self.pages[*n as usize] = EMPTY_PAGE;
+            }
         }
+        self.used.clear();
     }
 
     fn flush_page(&mut self, lin: u32) {
@@ -258,8 +272,32 @@ impl Pages {
     }
 
     fn forbid_writes(&mut self) {
-        for page in self.pages.iter_mut() {
-            page.write = NO_PAGE;
+        if self.many {
+            for page in self.pages.iter_mut() {
+                page.write = NO_PAGE;
+            }
+        } else {
+            for n in &self.used {
+                self.pages[*n as usize].write = NO_PAGE;
+            }
+        }
+    }
+
+    /// Entry `n` is about to be filled in
+    fn mark_used(&mut self, n: usize) {
+        if self.many {
+            return;
+        }
+        let page = &self.pages[n];
+        if page.read != NO_PAGE || page.write != NO_PAGE {
+            // Listed when it was filled in
+            return;
+        }
+        if self.used.len() == LISTED_PAGES {
+            self.many = true;
+            self.used.clear();
+        } else {
+            self.used.push(n as u16);
         }
     }
 }
@@ -687,6 +725,7 @@ impl<M: Memory8086> Cpu8086<M> {
         let has_code = self.memory.code_watch()?.is_marked(offset as usize);
         let n = self.page_index(lin);
         let tag = lin & 0xFFFF_F000;
+        self.fast.pages.mark_used(n);
         let page = &mut self.fast.pages.pages[n];
         let add = offset.wrapping_sub(tag);
         if page.add != add || (page.read != tag && page.write != tag) {
@@ -696,7 +735,6 @@ impl<M: Memory8086> Cpu8086<M> {
         if write && !has_code {
             page.write = tag;
         }
-        self.fast.pages.empty = false;
         Some(offset)
     }
 
@@ -890,5 +928,70 @@ impl<M: Memory8086> Cpu8086<M> {
         };
         let v = f(self, v);
         self.store_slow(lin, v, W)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fill(pages: &mut Pages, n: usize) {
+        pages.mark_used(n);
+        pages.pages[n] = Page {
+            read: 0x1000,
+            write: 0x1000,
+            add: 0,
+        };
+    }
+
+    fn filled(pages: &Pages) -> usize {
+        let used = |page: &&Page| page.read != NO_PAGE || page.write != NO_PAGE;
+        pages.pages.iter().filter(used).count()
+    }
+
+    #[test]
+    fn a_flush_empties_the_few_pages_in_use() {
+        let mut pages = Pages::default();
+        for n in [0, 5, TLB_SIZE + 5, 2 * TLB_SIZE - 1] {
+            fill(&mut pages, n);
+            // Filled in again, as when a page gets the right to write
+            fill(&mut pages, n);
+        }
+        assert_eq!((filled(&pages), pages.used.len()), (4, 4));
+        pages.forbid_writes();
+        assert!(pages.pages.iter().all(|page| page.write == NO_PAGE));
+        assert_eq!(filled(&pages), 4);
+        pages.flush();
+        assert_eq!((filled(&pages), pages.used.len()), (0, 0));
+    }
+
+    #[test]
+    fn a_flush_empties_more_pages_than_are_listed() {
+        let mut pages = Pages::default();
+        for n in 0..LISTED_PAGES + 50 {
+            fill(&mut pages, n * 3);
+        }
+        assert!(pages.many);
+        pages.forbid_writes();
+        assert!(pages.pages.iter().all(|page| page.write == NO_PAGE));
+        assert_eq!(filled(&pages), LISTED_PAGES + 50);
+        pages.flush();
+        assert_eq!(filled(&pages), 0);
+        // And it lists again
+        fill(&mut pages, 7);
+        pages.flush();
+        assert_eq!(filled(&pages), 0);
+    }
+
+    #[test]
+    fn a_page_that_was_flushed_alone_is_listed_again() {
+        let mut pages = Pages::default();
+        for _ in 0..3 * LISTED_PAGES {
+            fill(&mut pages, 9);
+            pages.flush_page(9 << 12);
+        }
+        fill(&mut pages, 9);
+        pages.flush();
+        assert_eq!(filled(&pages), 0);
     }
 }

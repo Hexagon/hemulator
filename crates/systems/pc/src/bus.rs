@@ -373,6 +373,9 @@ pub struct PcBus {
     video_ns: u64,
     /// Clock of the processor at the last [`Self::tick`]
     cpu_hz: u64,
+    /// Clock cycles of the processor that no device has been told of yet
+    /// ([`Self::add_cycles`])
+    unsettled_cycles: u32,
 }
 
 impl PcBus {
@@ -471,6 +474,7 @@ impl PcBus {
             ports_used: false,
             video_ns: 0,
             cpu_hz: 0,
+            unsettled_cycles: 0,
         };
 
         // Initialize Interrupt Vector Table (IVT) in low RAM
@@ -721,19 +725,45 @@ impl PcBus {
         std::mem::take(&mut self.reset_request)
     }
 
-    /// Advance the timer devices by `cycles` CPU cycles at `cpu_hz`.
-    /// Raises IRQ 0 when PIT channel 0 fires.
-    pub fn tick(&mut self, cycles: u32, cpu_hz: u64) {
-        self.cpu_hz = cpu_hz;
-        if self.pit.clock_at(cycles, cpu_hz) {
+    /// The processor has executed `cycles` clock cycles. Nothing else
+    /// happens here: the devices learn of the time at the next
+    /// [`Self::tick`], or before that when a port is used, so a port always
+    /// sees the right time.
+    pub fn add_cycles(&mut self, cycles: u32) {
+        self.unsettled_cycles += cycles;
+    }
+
+    /// Whether [`Self::tick`] is due: `batch` clock cycles have been added
+    /// since the last one, or a port was used
+    pub fn tick_due(&self, batch: u32) -> bool {
+        self.unsettled_cycles >= batch || self.ports_used
+    }
+
+    /// Turn the clock cycles that were added into time: the timer chip
+    /// counts them, the other devices get them from `waiting_ns`
+    fn settle(&mut self) {
+        let cycles = std::mem::take(&mut self.unsettled_cycles);
+        if cycles == 0 {
+            return;
+        }
+        if self.pit.clock_at(cycles, self.cpu_hz) {
             self.pic.pulse_irq(0);
         }
         let total = cycles as u64 * 1_000_000_000 + self.rtc_ns_remainder;
-        if let Some(ns) = total.checked_div(cpu_hz) {
-            self.rtc_ns_remainder = total - ns * cpu_hz;
+        if let Some(ns) = total.checked_div(self.cpu_hz) {
+            self.rtc_ns_remainder = total - ns * self.cpu_hz;
             self.elapsed_ns += ns;
             self.waiting_ns += ns;
         }
+    }
+
+    /// Advance the timer devices by `cycles` CPU cycles at `cpu_hz`, and by
+    /// those of [`Self::add_cycles`]. Raises IRQ 0 when PIT channel 0 fires
+    /// and brings the interrupt lines of the other devices up to date.
+    pub fn tick(&mut self, cycles: u32, cpu_hz: u64) {
+        self.cpu_hz = cpu_hz;
+        self.unsettled_cycles += cycles;
+        self.settle();
         // The other devices need no exact time unless their ports are used
         const STEP_NS: u64 = 1000;
         if self.waiting_ns >= STEP_NS || self.ports_used {
@@ -746,6 +776,7 @@ impl PcBus {
 
     /// Let the time that has passed reach the devices
     fn advance_devices(&mut self) {
+        self.settle();
         let ns = std::mem::take(&mut self.waiting_ns);
         self.rtc.advance(ns);
         let video = ns.saturating_sub(std::mem::take(&mut self.video_ns));
@@ -778,7 +809,7 @@ impl PcBus {
     }
 
     /// Read a port in the middle of a run of the processor, `cycles` clock
-    /// cycles after the last [`Self::tick`]. Only the status of the video
+    /// cycles after the last [`Self::tick`] or [`Self::add_cycles`]. Only the status of the video
     /// adapter is answered: it depends on nothing but the time, and programs
     /// that wait for the retrace read it tens of thousands of times per
     /// picture. The other devices are left where they are.
@@ -786,7 +817,8 @@ impl PcBus {
         if !matches!(port, 0x3BA | 0x3DA) || self.cpu_hz == 0 {
             return None;
         }
-        let total = cycles as u64 * 1_000_000_000 + self.rtc_ns_remainder;
+        let cycles = (self.unsettled_cycles + cycles) as u64;
+        let total = cycles * 1_000_000_000 + self.rtc_ns_remainder;
         let now = self.waiting_ns + total / self.cpu_hz;
         let ns = now.saturating_sub(self.video_ns);
         self.video_ns = self.video_ns.max(now);
@@ -2256,6 +2288,69 @@ mod tests {
                 "{adapter:?}"
             );
         }
+    }
+
+    #[test]
+    fn ports_see_the_time_of_cycles_that_were_only_added() {
+        // One machine ticks after every instruction, the other adds the
+        // cycles and ticks when a batch is full or a port was used. The
+        // timer chip and the video status read the same on both.
+        const HZ: u64 = 66_000_000;
+        const BATCH: u32 = 660;
+        let mut ticked = PcBus::new();
+        let mut added = PcBus::new();
+        for bus in [&mut ticked, &mut added] {
+            bus.set_video_adapter_type(VideoAdapterType::Vga);
+            bus.tick(1, HZ);
+            // Counter 0, mode 2, 1000: IRQ 0 comes 1193 times per second
+            bus.io_write(0x43, 0x34);
+            bus.io_write(0x40, 0xE8);
+            bus.io_write(0x40, 0x03);
+            // The interrupt controller as the BIOS sets it up, IRQ 0 open
+            for (port, value) in [(0x20, 0x11), (0x21, 0x08), (0x21, 0x04), (0x21, 0x01)] {
+                bus.io_write(port, value);
+            }
+            bus.io_write(0x21, 0xFE);
+        }
+        let mut seed = 7u32;
+        let mut fired = [0u32; 2];
+        for i in 0..300_000 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let cycles = 1 + (seed >> 24) % 60;
+            ticked.tick(cycles, HZ);
+            added.add_cycles(cycles);
+            if added.tick_due(BATCH) {
+                added.tick(0, HZ);
+            }
+            for (n, bus) in [&mut ticked, &mut added].into_iter().enumerate() {
+                if bus.pic.interrupt_pending() {
+                    bus.pic.acknowledge();
+                    bus.io_write(0x20, 0x20);
+                    fired[n] += 1;
+                }
+            }
+            match seed >> 9 & 31 {
+                0 => {
+                    for bus in [&mut ticked, &mut added] {
+                        bus.io_write(0x43, 0x00);
+                    }
+                    let a = [ticked.io_read(0x40), ticked.io_read(0x40)];
+                    let b = [added.io_read(0x40), added.io_read(0x40)];
+                    assert_eq!(a, b, "timer at {i}");
+                }
+                1 => assert_eq!(
+                    added.io_read_in_run(0x3DA, 0),
+                    Some(ticked.io_read(0x3DA)),
+                    "video at {i}"
+                ),
+                _ => {}
+            }
+        }
+        // IRQ 0 came as often, give or take the one that waits for the batch
+        assert!(
+            fired[0] > 100 && fired[0].abs_diff(fired[1]) <= 1,
+            "{fired:?}"
+        );
     }
 
     #[test]
