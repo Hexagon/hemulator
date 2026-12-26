@@ -148,6 +148,32 @@ fn tape_starts_by_itself() {
 }
 
 #[test]
+fn save_state_keeps_the_automatic_start() {
+    let new = || {
+        let mut system = system("Atari800Xl");
+        system.mount("Cassette", TAPE).unwrap();
+        system
+    };
+    // Before the OS looks at the keys, and when it waits for one
+    for frames in [2, 60] {
+        let mut a = new();
+        run(&mut a, frames);
+        let mut state = a.save_state();
+        let mut b = new();
+        b.load_state(&state).unwrap();
+        run(&mut b, 1500 - frames);
+        let code = &PROGRAM[6..];
+        assert_eq!(b.read_memory(0x3000, 256).unwrap(), code[..256], "{frames}");
+
+        // Older states do not have it.
+        state.as_object_mut().unwrap().remove("autostart");
+        b.load_state(&state).unwrap();
+        run(&mut b, 1500 - frames);
+        assert_ne!(b.read_memory(0x3000, 256).unwrap(), code[..256], "{frames}");
+    }
+}
+
+#[test]
 fn basic() {
     for model in ["Atari800", "Atari800Xl"] {
         let mut system = system(model);
