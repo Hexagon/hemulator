@@ -721,12 +721,31 @@ mod tests {
         let address = listener.local_addr().unwrap().to_string();
         let asked = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0; 2000];
-            let length = stream.read(&mut request).unwrap();
+            // Closing before the whole request is read would reset the
+            // connection, and the body can come after the head
+            let mut request = String::new();
+            while !is_whole(&request) {
+                let mut part = [0; 2000];
+                let length = stream.read(&mut part).unwrap();
+                assert!(length > 0, "{request}");
+                request += &String::from_utf8_lossy(&part[..length]);
+            }
             stream.write_all(answer).unwrap();
-            String::from_utf8_lossy(&request[..length]).into_owned()
+            request
         });
         (address, asked)
+    }
+
+    /// Whether all of the body is there
+    fn is_whole(request: &str) -> bool {
+        let Some((head, body)) = request.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let head = head.to_lowercase();
+        let length = head
+            .split_once("content-length: ")
+            .map_or(0, |(_, rest)| rest.lines().next().unwrap().parse().unwrap());
+        body.len() >= length
     }
 
     fn browse(settings: Settings, site: Option<&str>, request: &str) -> String {
@@ -789,6 +808,7 @@ mod tests {
         assert!(page.ends_with("\r\n\r\nhttps://\u{FF}"), "{page}");
         let asked = asked.join().unwrap();
         assert!(asked.to_lowercase().contains("content-length: 3\r\n"));
+        assert!(asked.ends_with("\r\n\r\nq=1"), "{asked}");
     }
 
     #[test]
