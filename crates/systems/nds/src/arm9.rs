@@ -101,11 +101,7 @@ impl Arm9Bus {
 
     /// Run DMA channel `ch` if it waits for `when`; returns whether it ran
     fn run_dma(&mut self, ch: usize, when: u32) -> bool {
-        let mut regs = std::mem::replace(&mut self.io, Io::new(ARM9, 0));
-        let irq = io::run_dma(self, &mut regs, DMA_ARM9, ch, when);
-        regs.iflags |= irq.unwrap_or(0);
-        self.io = regs;
-        irq.is_some()
+        io::run_dma(self, |bus| &mut bus.io, DMA_ARM9, ch, when)
     }
 
     /// Let the DMA channels that wait for the cartridge take its data
@@ -428,5 +424,24 @@ mod tests {
         bus.write_word(0x0400_00B8, 0x8400_0004); // on, 32-bit, 4 words
         assert_eq!(bus.read_word(0x0680_000C), 0x4444_4444);
         assert_eq!(bus.read_word(0x0400_00B8) >> 31, 0);
+    }
+
+    #[test]
+    fn dma_reads_and_writes_io_registers() {
+        let mut bus = Arm9Bus::new(Shared::new(4 * 1024 * 1024));
+        // Games clear the display registers with a DMA from an I/O register
+        bus.write_word(0x0400_0010, 0x0012_0034);
+        bus.write_word(0x0400_00E0, 0x0055_0066); // DMA fill data
+        bus.write_word(0x0400_00B0, 0x0400_00E0);
+        bus.write_word(0x0400_00B4, 0x0400_0004);
+        bus.write_word(0x0400_00B8, 0x8500_0004); // on, 32-bit, source fixed
+        assert_eq!(bus.io.reg32(0x10), 0x0055_0066);
+        assert_eq!(bus.read_word(0x0400_00B8) >> 31, 0);
+        // A copy over the DMA's own registers ends
+        bus.write_word(0x0200_0000, 0x8400_0001);
+        bus.write_word(0x0400_00B0, 0x0200_0000);
+        bus.write_word(0x0400_00B4, 0x0400_00B8);
+        bus.write_word(0x0400_00B8, 0x8400_0001);
+        assert_eq!(bus.read_word(0x0400_00B8), 0x0400_0001);
     }
 }
