@@ -2,6 +2,31 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.44](https://github.com/Hexagon/hemulator/releases/tag/v0.0.44) - 2026-12-26
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.44 -->
+
+### What's Changed
+#### New features
+* PC: presets for complete machines and a New PC guide by @Hexagon in https://github.com/Hexagon/hemulator/pull/996
+* Master System: add the FM sound unit by @Hexagon in https://github.com/Hexagon/hemulator/pull/1041
+* Atari 7800: run Souper cartridges with ROM banks and RAM by @Hexagon in https://github.com/Hexagon/hemulator/pull/1042
+* Nintendo DS: the touch screen, with the mouse as the pen by @Hexagon in https://github.com/Hexagon/hemulator/pull/1043
+* Nintendo DS: sound by @Hexagon in https://github.com/Hexagon/hemulator/pull/1044
+* Nintendo 64: up to three times as fast in 3D scenes, and European games at their own speed by @Oliodh in https://github.com/Hexagon/hemulator/pull/1050
+* Open games in zip archives without unpacking them by @Hexagon in https://github.com/Hexagon/hemulator/pull/1054
+#### Bug fixes
+* Linux: packages for ordinary PCs start on Ubuntu 24.04 and Debian 13, and the .deb installs SDL2 by @Hexagon in https://github.com/Hexagon/hemulator/pull/998
+* Game Boy Advance and Nintendo DS: fix games that stopped, crashed or were silent by @Hexagon in https://github.com/Hexagon/hemulator/pull/1040
+* Nintendo 64: fix crashes and a black screen in libdragon games by @Hexagon in https://github.com/Hexagon/hemulator/pull/1052
+* PC: the mouse works in Windows 95 Setup by @Hexagon in https://github.com/Hexagon/hemulator/pull/1055
+#### Documentation
+* Docs: link the screenshot credits in the dial-up guide by @Hexagon in https://github.com/Hexagon/hemulator/pull/994
+* Docs: link the download page straight to the files of v0.0.43 by @Hexagon in https://github.com/Hexagon/hemulator/pull/997
+* Docs: build the site with ombryt 0.7.0 by @Hexagon in https://github.com/Hexagon/hemulator/pull/1000
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.43...v0.0.44
+
 ## [v0.0.43](https://github.com/Hexagon/hemulator/releases/tag/v0.0.43) - 2026-12-26
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.43 -->
