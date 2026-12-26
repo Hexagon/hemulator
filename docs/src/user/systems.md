@@ -25,7 +25,7 @@ Each system has its own page, with the files you can open, settings and known li
 | <a id="game-boy-game-boy-color"></a><a id="game-boy--game-boy-color"></a>**[Game Boy](systems/game-boy.md)** | ✅ Fully Working | Optional | Link cable, Super Game Boy |
 | **[Game Boy Color](systems/game-boy.md)** | ✅ Functional | Optional | Link cable, infrared port |
 | <a id="gba-game-boy-advance"></a>**[Game Boy Advance](systems/gba.md)** | ✅ Functional | No | Link cable |
-| **[Nintendo DS](systems/nintendo-ds.md)** | 🚧 In Development | No | 3D, sound, touch screen, save states |
+| **[Nintendo DS](systems/nintendo-ds.md)** | 🚧 In Development | No | 3D, sound, save states |
 | <a id="game-watch"></a><a id="game--watch"></a>**[Game & Watch](systems/game-and-watch.md)** | ✅ Functional | No | Case artwork, colors of panorama and tabletop games |
 
 ## Sega
