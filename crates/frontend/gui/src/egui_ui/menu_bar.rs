@@ -12,6 +12,7 @@ pub enum MenuAction {
     // File menu
     NewProjectSystem(String), // String is the system name (e.g., "NES", "Game Boy", "PC")
     NewProjectAutoDetect,     // Auto-detect system from ROM file
+    NewPc,                    // Open the New PC guide
     OpenRecentFile(String),   // Path to recent file
     ClearRecentFiles,
     OpenProject,
@@ -241,6 +242,14 @@ impl MenuBar {
                         }
                     });
                 });
+                if ui
+                    .button("New PC...")
+                    .on_hover_text("Set up a PC for DOS or Windows, with a hard disk")
+                    .clicked()
+                {
+                    self.pending_action = Some(MenuAction::NewPc);
+                    ui.close();
+                }
 
                 ui.separator();
 

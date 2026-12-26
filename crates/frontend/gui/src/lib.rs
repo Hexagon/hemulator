@@ -8,6 +8,7 @@ pub mod display_filter;
 pub mod egui_ui;
 pub mod input;
 pub mod input_mapper;
+pub mod pc_presets;
 pub mod rom_detect;
 pub mod screen;
 pub mod settings;

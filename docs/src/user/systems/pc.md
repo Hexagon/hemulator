@@ -21,6 +21,22 @@ nav_order: 18
 - **Small Linux 0.8.1**, to a shell
 - `.com` and `.exe` programs can be opened without DOS, but have little access to files that way. Boot a real DOS for programs that need files
 
+## Set Up a PC
+
+**File → New PC...** sets up a PC in one go: the hardware, a new hard disk, and the floppy, CD or folder to install from. It is saved as a [project file](#project-files) with the hard disk beside it, and starts at once.
+
+| Preset | Hardware | Hard disk | Screen filter |
+|--------|----------|-----------|---------------|
+| **IBM XT** | 8088, 640 KB, CGA, PC speaker | 20 MB | Commodore 1702 |
+| **DOS gaming** | 486DX2, 16 MB, VGA, Sound Blaster 16 | 504 MB | VGA Monitor |
+| **Windows 3.1** | 486DX2, 16 MB, VGA, Sound Blaster 16, modem | 250 MB | VGA Monitor |
+| **Windows 95** | 486DX2, 32 MB, SVGA, Sound Blaster 16, modem | 504 MB | VGA Monitor |
+| **Windows 95 3D** | Pentium MMX, 64 MB, SVGA, 3dfx Voodoo, Sound Blaster 16, modem | 504 MB | VGA Monitor |
+
+The presets are also at the top of **View → Machine**, for a PC that you already have. Its disks stay, but an installed Windows has to find the new hardware.
+
+An existing hard disk image is never replaced: the new one gets a number in its name.
+
 ## Files
 
 | Mount point | Files |
@@ -63,7 +79,7 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 
 ## Hardware Settings
 
-**View → Machine** has the processor, memory, video adapter, 3D card, sound card, modem and boot order. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
+**View → Machine** has the processor, memory, video adapter, 3D card, sound card, modem and boot order. Choose one of the [presets](#set-up-a-pc) or each part by itself. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
 
 ### Processor
 

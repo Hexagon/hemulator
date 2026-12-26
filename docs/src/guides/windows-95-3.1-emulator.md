@@ -31,40 +31,33 @@ Microsoft still owns both products, so use disks and product keys that you have 
 
 ## Set Up the PC
 
-Windows 95 needs a 386, and both versions should have VGA and some extended memory. The easiest way is a project file. Save this as `windows.hemu`:
+1. **Open the guide**: choose **File → New PC...**, or **New PC...** on the start page.
+2. **Choose Windows 3.1 or Windows 95.** The PC gets hardware that suits it, and a hard disk that is partitioned and formatted, so it is ready as C: at once.
+3. **Choose what to install from**: the image of your boot floppy, or of the first MS-DOS floppy, as **Floppy A:**. For Windows 95, also choose the folder that has the `WIN95` folder in it under **Folder as D:**.
+4. **Press Create and Start...** and choose where to save the PC. You get a project file (`.hemu`) and the hard disk (`.img`) beside it.
 
-```json
-{
-  "version": 1,
-  "system": "pc",
-  "mounts": {
-    "FloppyA": "boot.img",
-    "HardDrive": "hdd.img"
-  },
-  "boot_priority": "FloppyFirst",
-  "cpu_model": "Intel80386",
-  "memory_kb": 16384,
-  "video_mode": "VGA"
-}
-```
+![The New PC guide with Windows 95 chosen](/img/new-pc.png)
 
-For more colors in Windows 95, use `"cpu_model": "Intel80486DX2"` and `"video_mode": "SVGA"`. That is a machine with a PCI bus and a Cirrus Logic GD5446, which Windows 95 has a driver for.
+Next time, open the PC with **File → Open Project** or from the recent files.
 
-Then create the hard disk in the same folder. It gets a partition and a FAT16 file system, so it is ready as C: at once:
+| | Windows 3.1 | Windows 95 | Windows 95 3D |
+|---|---|---|---|
+| **Processor** | 486DX2 | 486DX2 | Pentium MMX, needs a fast computer |
+| **Memory** | 16 MB | 32 MB | 64 MB |
+| **Video** | VGA | SVGA (Cirrus Logic GD5446) | SVGA and a 3dfx Voodoo |
+| **Sound card** | Sound Blaster 16 | Sound Blaster 16 | Sound Blaster 16 |
+| **Modem** | Sportster 28,800 | Sportster 28,800 | Sportster 28,800 |
+| **Hard disk** | 250 MB | 504 MB | 504 MB |
 
-```bash
-hemu --create-blank-disk hdd.img 504m
-```
+Everything can be changed in **View → Machine**. Choose the hardware before you install, so that Setup finds it. The picture gets the look of a PC monitor of the time; choose **None** under **View → Filters** for plain pixels.
 
-Put your floppy image next to it as `boot.img`, and open the project with **File → Open Project**. The hardware can also be changed in **View → Machine**.
-
-For games, add `"sound_card": "SoundBlaster16"` and use 32 MB of memory (`"memory_kb": 32768`). `"cpu_model": "IntelPentiumMMX"` is the fastest processor, but it needs a fast computer. Choose the hardware before you install, so that Setup finds it.
+Would you rather write the project file by hand? See [Project Files](../user/systems/pc.md#project-files).
 
 ## Install Windows 95
 
 Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. With an ATAPI driver and `MSCDEX` on the floppy it can also run from the CD, which you mount under **CD-ROM Drive**.
 
-1. **Mount the folder that `WIN95` is in** as drive D:, with **Folder...** next to **Hard Drive D:** under **View → Mount Points**.
+1. **Check drive D:**. It should be the folder that `WIN95` is in. If you did not choose it in the New PC guide, press **Folder...** next to **Hard Drive D:** under **View → Mount Points**.
 2. **Check the boot floppy.** Its `CONFIG.SYS` should load `HIMEM.SYS`. Leave out `EMM386.EXE` and CD-ROM drivers.
 3. **Start the PC** from the floppy, copy the files to C: and start Setup:
    ```
@@ -82,8 +75,8 @@ Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. W
 
 Windows 95 supports the emulated 3dfx cards with 3dfx's own drivers, which are not included.
 
-1. **Install Windows first**, on a machine with SVGA (see above). Shut it down.
-2. **Copy the driver** for Windows 95 into a folder in `hdd.img`, and the DirectX setup too.
+1. **Install Windows first**, on a machine with SVGA and without the 3D card. This is the order that has been tested. With the **Windows 95 3D** preset, set **View → Machine → 3D card** to **None** and press **Apply and restart** before you start Setup. Shut Windows down when it is installed.
+2. **Copy the driver** for Windows 95 and the DirectX setup into the folder that is [drive D:](#get-files-into-windows).
 3. **Choose the card** in **View → Machine → 3D card**, or with `"accelerator": "Voodoo2"` in the project file (`"Voodoo"` is the first model). Press **Apply and restart**.
 4. **Windows finds a PCI Multimedia Video Device.** Press **Next**, then **Other Locations...**, and type the folder of the driver. If it asks for a disk, type the same folder again.
 5. **Install DirectX** after the restart. The readme of the driver says which version: 5 or later for the Voodoo, and 7 for the last Voodoo2 driver.
@@ -193,7 +186,7 @@ Do not type passwords or card numbers there: the line between the browser and He
 - **Gamepad**: it is a joystick for the PC. Calibrate it under **Control Panel → Joystick** in Windows 95.
 - **Function keys** go to the emulated PC. Hold **Right Ctrl** to use Hemulator's own shortcuts.
 - **Keyboard layout**: choose it in Windows Setup. In DOS, load `KEYB`, for example `KEYB SV`. See [National Keyboard Layouts](../user/controls.md#national-keyboard-layouts-pc).
-- **Your changes** are written to `hdd.img` within 2 seconds. Shut Windows down before you exit, as on a real PC. Keep a copy of the file after a successful installation.
+- **Your changes** are written to the image of the hard disk within 2 seconds. Shut Windows down before you exit, as on a real PC. Keep a copy of the file after a successful installation.
 
 ## If Something Goes Wrong
 

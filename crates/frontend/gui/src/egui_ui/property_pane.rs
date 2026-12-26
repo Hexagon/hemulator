@@ -1,5 +1,7 @@
 //! Right-side property pane with modular sections
 
+use crate::display_filter::DisplayFilter;
+use crate::pc_presets::PcPreset;
 use crate::settings::Panels;
 use egui::{ScrollArea, Ui};
 use emu_core::options::MachineOption;
@@ -22,8 +24,12 @@ pub enum PropertyAction {
     ConfigureInput,                    // Open input configuration dialog
     SetInputSource(InputConfigSource), // Switch between global/project input config
     CreateDisk(NewDiskRequest),        // Create a disk image file and mount it
-    /// Ids and values of settings of the machine
-    SetMachineOptions(Vec<(&'static str, String)>),
+    SetMachineOptions {
+        /// Ids and values
+        changes: Vec<(&'static str, String)>,
+        /// The screen of a preset
+        filter: Option<DisplayFilter>,
+    },
     PressFreeze, // The button on the cartridge
 }
 
@@ -60,7 +66,7 @@ pub struct NewDiskRequest {
 }
 
 /// Hard disk sizes offered in the "New disk" dialog (MB)
-const HARD_DISK_SIZES_MB: [u32; 7] = [20, 40, 100, 250, 504, 1024, 2047];
+pub(super) const HARD_DISK_SIZES_MB: [u32; 7] = [20, 40, 100, 250, 504, 1024, 2047];
 
 const FLOPPY_FORMATS: [(FloppyFormat, &str); 4] = [
     (FloppyFormat::Floppy1_44M, "1.44 MB (3.5\" HD)"),
@@ -124,6 +130,10 @@ pub struct PropertyPane {
     pub machine_options: Vec<MachineOption>,
     /// Values picked for options that restart the machine, not yet applied
     machine_choices: BTreeMap<&'static str, String>,
+    /// Complete machines to choose from, for the running system
+    pub presets: &'static [PcPreset],
+    /// The screen of the preset that was picked, not yet applied
+    preset_filter: Option<DisplayFilter>,
     /// The cartridge has a freeze button.
     pub has_freeze_button: bool,
 
@@ -200,6 +210,8 @@ impl PropertyPane {
             num_joysticks_detected: 0,
             machine_options: Vec::new(),
             machine_choices: BTreeMap::new(),
+            presets: &[],
+            preset_filter: None,
             has_freeze_button: false,
             mount_points: Vec::new(),
             panels: Panels::default(),
@@ -447,6 +459,61 @@ impl PropertyPane {
     /// Forget what was picked but not applied, when another system starts.
     pub fn reset_choices(&mut self) {
         self.machine_choices.clear();
+        self.preset_filter = None;
+    }
+
+    /// What was picked for the option, or else what the machine has
+    fn chosen_value(&self, id: &str) -> Option<&str> {
+        let option = self.machine_options.iter().find(|option| option.id == id);
+        let value = self.machine_choices.get(id);
+        value.or(option.map(|o| &o.value)).map(String::as_str)
+    }
+
+    /// The preset with the hardware that is chosen now
+    fn chosen_preset(&self) -> Option<&'static PcPreset> {
+        self.presets.iter().find(|preset| {
+            let mut machine = preset.machine.iter();
+            machine.all(|&(id, value)| self.chosen_value(id) == Some(value))
+        })
+    }
+
+    /// Pick everything in the preset, to be applied like other choices.
+    fn pick_preset(&mut self, preset: &'static PcPreset) {
+        for &(id, value) in preset.machine {
+            self.machine_choices.remove(id);
+            if self.chosen_value(id) != Some(value) {
+                self.machine_choices.insert(id, value.into());
+            }
+        }
+        self.preset_filter = Some(preset.filter);
+    }
+
+    fn render_presets(&mut self, ui: &mut Ui) {
+        if self.presets.is_empty() || self.machine_options.is_empty() {
+            return;
+        }
+        let chosen = self.chosen_preset();
+        let mut picked = None;
+        ui.label("Preset:");
+        egui::ComboBox::from_id_salt("machine_preset")
+            .selected_text(chosen.map_or("Custom", |preset| preset.name))
+            .show_ui(ui, |ui| {
+                for preset in self.presets {
+                    let hover = format!(
+                        "{}\nScreen filter: {}",
+                        preset.hardware,
+                        preset.filter.name()
+                    );
+                    let label = ui.selectable_label(chosen == Some(preset), preset.name);
+                    if label.on_hover_text(hover).clicked() {
+                        picked = Some(preset);
+                    }
+                }
+            });
+        if let Some(preset) = picked {
+            self.pick_preset(preset);
+        }
+        ui.separator();
     }
 
     /// Settings of the machine. Those that restart it are picked first and then
@@ -456,7 +523,9 @@ impl PropertyPane {
         if self.machine_options.is_empty() {
             ui.label(egui::RichText::new("No configurable hardware for this system").italics());
         }
+        self.render_presets(ui);
         let mut changed = Vec::new();
+        let mut filter = None;
         for option in &self.machine_options {
             let picked = self.machine_choices.get(option.id);
             let mut value = picked.unwrap_or(&option.value).clone();
@@ -481,14 +550,19 @@ impl PropertyPane {
                     .on_hover_text("Restart the machine with these settings. Media stay inserted.");
                 if apply.clicked() {
                     changed.extend(std::mem::take(&mut self.machine_choices));
+                    filter = self.preset_filter.take();
                 }
                 if ui.button("Cancel").clicked() {
-                    self.machine_choices.clear();
+                    self.reset_choices();
                 }
             });
+        } else {
+            // The machine has this hardware already.
+            filter = self.preset_filter.take();
         }
-        if !changed.is_empty() {
-            self.pending_action = Some(PropertyAction::SetMachineOptions(changed));
+        if !changed.is_empty() || filter.is_some() {
+            let changes = changed;
+            self.pending_action = Some(PropertyAction::SetMachineOptions { changes, filter });
         }
         if self.has_freeze_button {
             let button = ui
@@ -723,7 +797,7 @@ impl PropertyPane {
     }
 }
 
-fn size_label(mb: u32) -> String {
+pub(super) fn size_label(mb: u32) -> String {
     match mb {
         504 => "504 MB (recommended for Windows 95)".to_string(),
         mb if mb >= 1024 => format!("{:.1} GB", mb as f32 / 1024.0),
@@ -734,5 +808,55 @@ fn size_label(mb: u32) -> String {
 impl Default for PropertyPane {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pc_presets::PC_PRESETS;
+    use emu_core::System;
+
+    /// One frame of the Machine section
+    fn frame(pane: &mut PropertyPane) -> Option<PropertyAction> {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput::default();
+        let mut output = ctx.run_ui(input, |ui| pane.render_machine(ui));
+        output.textures_delta.clear();
+        pane.take_action()
+    }
+
+    #[test]
+    fn a_preset_is_picked_and_recognized() {
+        let mut pc = emu_pc::PcSystem::new();
+        let mut pane = PropertyPane::new();
+        pane.presets = &PC_PRESETS;
+        pane.machine_options = pc.machine_options();
+        assert!(pane.chosen_preset().is_none());
+
+        // Nothing happens until the choices are applied.
+        for preset in PC_PRESETS.iter().rev() {
+            pane.pick_preset(preset);
+            assert_eq!(pane.chosen_preset(), Some(preset));
+            assert_eq!(frame(&mut pane), None);
+        }
+        pane.reset_choices();
+        assert!(pane.chosen_preset().is_none() && pane.preset_filter.is_none());
+
+        let preset = &PC_PRESETS[4];
+        for &(id, value) in preset.machine {
+            pc.set_machine_option(id, value).unwrap();
+        }
+        pane.machine_options = pc.machine_options();
+        assert_eq!(pane.chosen_preset(), Some(preset));
+
+        // Only the filter is left to set.
+        pane.pick_preset(preset);
+        let action = PropertyAction::SetMachineOptions {
+            changes: Vec::new(),
+            filter: Some(preset.filter),
+        };
+        assert_eq!(frame(&mut pane), Some(action));
+        assert_eq!(frame(&mut pane), None);
     }
 }

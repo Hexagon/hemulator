@@ -11,6 +11,8 @@ pub mod input_mapper;
 mod loader;
 mod machine;
 mod media;
+mod new_pc;
+mod pc_presets;
 mod project;
 pub mod rom_detect; // Made public so egui_ui can use rom_detect::SystemType (ROM type metadata for the UI)
 mod save_state;
@@ -1850,6 +1852,15 @@ fn save_project(
     })
 }
 
+/// Window size for a project: the one to come back to is that of the normal window.
+fn project_window(backend: &Sdl2EguiBackend, settings: &Settings) -> (usize, usize) {
+    if backend.is_window_enlarged() {
+        (settings.window_width, settings.window_height)
+    } else {
+        backend.get_size()
+    }
+}
+
 fn report_project_loaded(egui_app: &mut EguiApp, path: &Path, problems: &[String]) {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     if problems.is_empty() {
@@ -2260,10 +2271,7 @@ fn create_disk_image(
     } else {
         emu_pc::DiskFilesystem::None
     };
-    // Volume serial numbers come from the time of creation, as with FORMAT
-    let serial = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as u32 ^ d.subsec_nanos());
+    let serial = volume_serial();
     let (default_name, image) = match request.kind {
         NewDiskKind::HardDisk { size_mb } => (
             format!("harddisk-{}mb.img", size_mb),
@@ -2340,6 +2348,44 @@ fn create_disk_image(
     egui_app.tab_manager.add_log(message.clone());
     egui_app.status_bar.set_message(message);
     update_tab_mount_info(egui_app, sys, runtime_state);
+}
+
+/// Serial number for a new disk, from the time as with FORMAT
+fn volume_serial() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as u32 ^ d.subsec_nanos())
+}
+
+/// Ask for a file or folder for a mount point of a new PC.
+fn choose_pc_media(mount_id: &str) -> Option<PathBuf> {
+    if mount_id == emu_pc::FOLDER_MOUNT {
+        let dialog = rfd::FileDialog::new().set_title("Folder for drive D:");
+        return dialog.pick_folder();
+    }
+    let mount_points = emu_pc::PcSystem::new().mount_points();
+    let mount = mount_points.iter().find(|mount| mount.id == mount_id)?;
+    rfd::FileDialog::new()
+        .add_filter(&mount.name, &mount.extensions)
+        .add_filter("All Files", &["*"])
+        .pick_file()
+}
+
+/// Ask where to save a new PC. The file always gets the extension of projects.
+fn choose_pc_file(name: &str) -> Option<Result<PathBuf, String>> {
+    let mut path = rfd::FileDialog::new()
+        .set_title("Save the new PC")
+        .add_filter("Hemulator Project", &["hemu"])
+        .set_file_name(format!("{name}.hemu"))
+        .save_file()?;
+    if !hemu_project::is_project(&path) {
+        path.as_mut_os_string().push(".hemu");
+        // The user was not asked about replacing this file.
+        if path.exists() {
+            return Some(Err(format!("{} already exists", path.display())));
+        }
+    }
+    Some(Ok(path))
 }
 
 /// Disk image for `--create-blank-disk <path> <format>`. Formats: floppy
@@ -3635,6 +3681,10 @@ fn main() {
                 } else {
                     Vec::new()
                 };
+            egui_app.property_pane.presets = match &sys {
+                EmulatorSystem::PC(_) => &pc_presets::PC_PRESETS,
+                _ => &[],
+            };
             egui_app.property_pane.has_freeze_button =
                 matches!(&sys, EmulatorSystem::C64(s) if s.has_freeze_button());
 
@@ -4504,6 +4554,7 @@ fn main() {
                         file => game_to_open = file,
                     }
                 }
+                MenuAction::NewPc => egui_app.new_pc_dialog.open(),
                 MenuAction::OpenRecentFile(file) => {
                     let file = PathBuf::from(file);
                     if hemu_project::is_project(&file) {
@@ -4804,12 +4855,7 @@ fn main() {
                         .set_message("No system loaded to save".to_string());
                 }
                 MenuAction::SaveProject => {
-                    // The size to come back to is that of the normal window.
-                    let window = if egui_backend.is_window_enlarged() {
-                        (settings.window_width, settings.window_height)
-                    } else {
-                        egui_backend.get_size()
-                    };
+                    let window = project_window(&egui_backend, &settings);
                     match save_project(&sys, &runtime_state, &settings, window) {
                         Some(Ok(path)) => {
                             settings.add_recent_file(path.to_string_lossy().into_owned());
@@ -4835,6 +4881,36 @@ fn main() {
                     break;
                 }
             }
+        }
+
+        use egui_ui::new_pc_dialog::NewPcAction;
+        match egui_app.new_pc_dialog.show(egui_backend.egui_ctx()) {
+            Some(NewPcAction::ChooseMedia(id)) => {
+                if let Some(path) = choose_pc_media(id) {
+                    egui_app.new_pc_dialog.set_media(id, path);
+                }
+            }
+            Some(NewPcAction::Create(request)) => {
+                let created = choose_pc_file(request.preset.name).map(|path| {
+                    let path = path?;
+                    let window = project_window(&egui_backend, &settings);
+                    new_pc::create(&request, &path, window, volume_serial())?;
+                    Ok::<_, String>(path)
+                });
+                match created {
+                    Some(Ok(path)) => {
+                        // It replaces the running system: save disk writes first.
+                        for line in flush_disk_images(&mut sys, &runtime_state, None) {
+                            egui_app.tab_manager.add_log(line);
+                        }
+                        egui_app.new_pc_dialog.close();
+                        project_to_open = Some(path);
+                    }
+                    Some(Err(e)) => egui_app.status_bar.set_error(e),
+                    None => {}
+                }
+            }
+            None => {}
         }
 
         for file in egui_backend.take_dropped_files() {
@@ -5025,7 +5101,7 @@ fn main() {
                 PropertyAction::CreateDisk(request) => {
                     create_disk_image(&mut egui_app, &mut sys, &mut runtime_state, &request);
                 }
-                PropertyAction::SetMachineOptions(changes) => {
+                PropertyAction::SetMachineOptions { changes, filter } => {
                     let mut restarted = false;
                     for (id, value) in changes {
                         let input = &mut runtime_state.c64_input;
@@ -5049,6 +5125,14 @@ fn main() {
                     }
                     if let Err(e) = settings.save() {
                         eprintln!("Warning: Failed to save config.json: {e}");
+                    }
+                    if let Some(filter) = filter {
+                        // It belongs to this machine and not to other systems.
+                        runtime_state.display_filter = Some(filter);
+                        egui_app.menu_bar.current_filter = filter;
+                        egui_app
+                            .status_bar
+                            .set_message(format!("Filter: {}", filter.name()));
                     }
                     if restarted {
                         egui_app
