@@ -107,9 +107,9 @@ impl Cassette {
         })
     }
 
-    /// True if nothing is recorded on the tape
+    /// True if nothing is recorded on the tape: the signal never changes
     pub fn is_blank(&self) -> bool {
-        self.pulses.is_empty()
+        self.pulses.len() < 2
     }
 
     /// False if the file is of a kind that recordings cannot be saved in
@@ -167,9 +167,8 @@ impl Cassette {
     /// Add a recording to the end of the tape: the times between its level
     /// changes in µs, starting with the low level
     pub fn append(&mut self, recording: &[u32]) {
-        if self.pulses.is_empty() {
-            self.pulses.push(MAX_PULSE_US / 2);
-            self.pulses.push(0);
+        if self.is_blank() {
+            self.pulses = vec![MAX_PULSE_US / 2, 0];
         } else if self.pulses.len() % 2 == 1 {
             self.pulses.push(0);
         }
@@ -406,6 +405,15 @@ mod tests {
             }
         }
         pulses
+    }
+
+    #[test]
+    fn new_tape_is_blank_also_when_loaded_again() {
+        let new = Cassette::default().to_wav();
+        let mut tape = Cassette::load(&new).unwrap();
+        assert!(tape.is_blank());
+        tape.append(&[1000, 500, 500]);
+        assert!(!Cassette::load(&tape.to_file()).unwrap().is_blank());
     }
 
     #[test]

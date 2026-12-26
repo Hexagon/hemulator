@@ -38,11 +38,11 @@ What a game saves by itself is kept without save states, as on the real machine:
 
 | System | Kept in |
 |--------|---------|
-| NES, SNES, GBA, SMS/Game Gear, Game Boy, Mega Drive, N64, Saturn | `saves/<rom_hash>/saveram.srm`, for games that can save. Another file (`.sav`, `.srm`) can be mounted as **Save RAM** |
+| NES, SNES, GBA, SMS/Game Gear, Game Boy, Mega Drive, N64, Saturn, Nintendo DS, cartridges for MSX and C64 | `saves/<rom_hash>/saveram.srm`, for games that can save. Another file (`.sav`, `.srm`) can be mounted as **Save RAM** |
 | N64 Controller Pak | `saves/<rom_hash>/controller_pak1.mpk` |
 | PS1 memory card | `saves/ps1/memcard1.mcr`, shared by all games |
-| PC and C64 disks | The mounted image file itself |
-| Disks in a [zip archive](getting-started.md#games-in-zip-archives) | A copy of the disk in `saves/zip/`. The archive is not changed |
+| Disks for PC, C64, Atari 800 and MSX, tapes for C64, SC-3000 and MSX | The mounted file itself |
+| Disks and tapes in a [zip archive](getting-started.md#games-in-zip-archives) | A copy in `saves/zip/`. The archive is not changed |
 
 Changes are written within 2 seconds, and when you eject the medium, open something else or exit. If a file cannot be written, the status bar says so.
 
