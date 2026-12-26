@@ -30,6 +30,7 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 - ✅ **Disk Creation** - Ready-to-use images from the GUI (View → Mount Points → **New...**) or `--create-blank-disk`: hard disks 8 MB-2 GB with MBR and an active FAT16 partition, FAT12 floppies
 - ✅ **Folder as a hard disk** (`shared_folder.rs`) - The second hard disk can be a folder of the host. It becomes a FAT16 volume in memory with long names (`emu_core::fat::volume`), so the guest needs no driver. Guest writes are compared with what both sides had last, and done in the folder: changed, new and renamed files, but files of the host are never deleted. A volume that does not fit together, as while the guest writes, is left alone and tried again. The disk is made again from the folder when the BIOS starts (POST), if the folder has changed. Verified with MS-DOS 7.1 (SCANDISK finds no errors) and Windows 95
 - ✅ **Machine Configuration** - View → Machine changes CPU model and memory size (**Apply and restart**, inserted media stays)
+- ✅ **Presets** - Complete PCs (IBM XT, DOS gaming, Windows 3.1, 95 and 95 3D) in `crates/frontend/gui/src/pc_presets.rs`, for View → Machine and the guide File → New PC
 - ✅ **Diskette change line** - INT 13h AH=15h/16h report disk swaps so DOS rereads the FAT
 - ✅ **Project Files** - Save/load complete PC configurations with .hemu files
 - ✅ **GUI Mount Point Management** - Mount/eject disks through Property Panel interface
@@ -273,8 +274,8 @@ The PC emulator has a specialized GUI workflow designed for systems with multipl
 ### Creating a PC System
 
 1. **Launch Hemulator**: Run `hemu` with no arguments
-2. **New Project**: Click "📁 File" → "➕ New Project..."
-3. **Select PC**: Choose "PC" from the system selector
+2. **New PC**: Click "File" → "New PC..." for a preset with a hard disk, saved as a project
+3. **Or an empty PC**: Click "File" → "New Project" → "PC"
 4. **Mount Points Available**: The Property Panel (right side) immediately shows all mount points:
    - **BIOS**: Custom BIOS ROM (optional)
    - **Floppy A**: Primary floppy disk drive

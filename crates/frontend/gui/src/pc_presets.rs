@@ -1,0 +1,109 @@
+//! Complete PCs to choose from, for the Machine section and the New PC guide.
+
+use crate::display_filter::DisplayFilter;
+
+/// A PC with hardware that suits an operating system or a kind of programs
+#[derive(Debug, PartialEq)]
+pub struct PcPreset {
+    pub name: &'static str,
+    /// The hardware in a few words, for the user
+    pub hardware: &'static str,
+    /// Ids and values of [`emu_core::options`]. What is not here, such as the
+    /// boot order, stays as it is.
+    pub machine: &'static [(&'static str, &'static str)],
+    /// The screen that belongs to the machine
+    pub filter: DisplayFilter,
+    /// Suitable size of the hard disk
+    pub hard_disk_mb: u32,
+    /// The machine has a controller for the CD-ROM drive.
+    pub has_cd_rom: bool,
+    /// How to start, for the New PC guide
+    pub first_step: &'static str,
+}
+
+pub const PC_PRESETS: [PcPreset; 5] = [
+    PcPreset {
+        name: "IBM XT",
+        hardware: "8088, 640 KB, CGA, PC speaker",
+        machine: &[
+            ("cpu_model", "Intel8088"),
+            ("memory_kb", "640"),
+            ("video_mode", "CGA"),
+            ("accelerator", "None"),
+            ("sound_card", "None"),
+            ("modem", "None"),
+        ],
+        filter: DisplayFilter::Commodore1702,
+        hard_disk_mb: 20,
+        has_cd_rom: false,
+        first_step: "Start from a DOS floppy, or from a game that starts by itself.",
+    },
+    PcPreset {
+        name: "DOS gaming",
+        hardware: "486DX2, 16 MB, VGA, Sound Blaster 16",
+        machine: &[
+            ("cpu_model", "Intel80486DX2"),
+            ("memory_kb", "16384"),
+            ("video_mode", "VGA"),
+            ("accelerator", "None"),
+            ("sound_card", "SoundBlaster16"),
+            ("modem", "None"),
+        ],
+        filter: DisplayFilter::VgaMonitor,
+        hard_disk_mb: 504,
+        has_cd_rom: true,
+        first_step: "Install DOS from its first floppy. A folder with your games can be drive D:.",
+    },
+    PcPreset {
+        name: "Windows 3.1",
+        hardware: "486DX2, 16 MB, VGA, Sound Blaster 16, modem",
+        machine: &[
+            ("cpu_model", "Intel80486DX2"),
+            ("memory_kb", "16384"),
+            ("video_mode", "VGA"),
+            ("accelerator", "None"),
+            ("sound_card", "SoundBlaster16"),
+            ("modem", "Sportster28800"),
+        ],
+        filter: DisplayFilter::VgaMonitor,
+        hard_disk_mb: 250,
+        has_cd_rom: true,
+        first_step: "Install DOS from its first floppy, and then Windows.",
+    },
+    PcPreset {
+        name: "Windows 95",
+        hardware: "486DX2, 32 MB, SVGA, Sound Blaster 16, modem",
+        machine: &[
+            ("cpu_model", "Intel80486DX2"),
+            ("memory_kb", "32768"),
+            ("video_mode", "SVGA"),
+            ("accelerator", "None"),
+            ("sound_card", "SoundBlaster16"),
+            ("modem", "Sportster28800"),
+        ],
+        filter: DisplayFilter::VgaMonitor,
+        hard_disk_mb: 504,
+        has_cd_rom: true,
+        first_step: WINDOWS_95_FIRST_STEP,
+    },
+    PcPreset {
+        name: "Windows 95 3D",
+        hardware: "Pentium MMX, 64 MB, SVGA, 3dfx Voodoo, Sound Blaster 16, modem. \
+                   Needs a fast computer",
+        machine: &[
+            ("cpu_model", "IntelPentiumMMX"),
+            ("memory_kb", "65536"),
+            ("video_mode", "SVGA"),
+            ("accelerator", "Voodoo"),
+            ("sound_card", "SoundBlaster16"),
+            ("modem", "Sportster28800"),
+        ],
+        filter: DisplayFilter::VgaMonitor,
+        hard_disk_mb: 504,
+        has_cd_rom: true,
+        first_step: WINDOWS_95_FIRST_STEP,
+    },
+];
+
+const WINDOWS_95_FIRST_STEP: &str = "Start from a Windows 95 boot floppy. As drive D:, choose the \
+     folder on your computer that has the WIN95 folder of the CD in it.";

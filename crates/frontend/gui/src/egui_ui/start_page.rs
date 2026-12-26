@@ -66,6 +66,11 @@ pub fn start_page(ui: &mut Ui, recent_files: &[String]) -> Option<MenuAction> {
             }
             ui.add_space(4.0);
         }
+        let button = Button::new(RichText::new("New PC...").size(16.0)).shortcut_text("");
+        let hover = "Set up a PC for DOS or Windows, with a hard disk";
+        if wide_button(ui, button).on_hover_text(hover).clicked() {
+            action = Some(MenuAction::NewPc);
+        }
 
         ui.add_space(height * 0.03);
         if recent_files.is_empty() {

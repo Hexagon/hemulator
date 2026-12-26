@@ -3,6 +3,7 @@
 use super::dock_layout::{DockLayout, InspectorTabViewer, PropertyTabViewer};
 use super::input_dialog::InputDialog;
 use super::menu_bar::MenuBar;
+use super::new_pc_dialog::NewPcDialog;
 use super::property_pane::PropertyPane;
 use super::status_bar::StatusBarWidget;
 use super::tabs::TabManager;
@@ -19,6 +20,7 @@ pub struct EguiApp {
     pub status_bar: StatusBarWidget,
     pub dock_layout: DockLayout,
     pub input_dialog: InputDialog,
+    pub new_pc_dialog: NewPcDialog,
     /// Without menus: they come when the pointer is at the top
     pub picture_only: bool,
     /// The menus never come (`--no-gui`)
@@ -38,6 +40,7 @@ impl EguiApp {
             status_bar: StatusBarWidget::new(),
             dock_layout: DockLayout::new(),
             input_dialog: InputDialog::default(),
+            new_pc_dialog: NewPcDialog::default(),
             picture_only: false,
             no_gui: false,
             menu_called: false,
