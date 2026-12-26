@@ -49,6 +49,7 @@ fn mask<T: Default + std::ops::Not<Output = T>>(set: bool) -> T {
 
 /// The result of the instruction 0Fh `op` with destination `a` and source `b`
 /// (or a shift count)
+#[inline(always)]
 pub(super) fn operate(op: u8, a: u64, b: u64) -> u64 {
     // Counts beyond the width give 0, or copies of the sign
     let count = b.min(64) as u32;

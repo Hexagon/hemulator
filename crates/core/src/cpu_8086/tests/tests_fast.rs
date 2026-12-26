@@ -3,6 +3,7 @@
 
 use crate::code_watch::CodeWatch;
 use crate::cpu_8086::{Cpu8086, CpuModel, Memory8086};
+use crate::x87::{Layout, MAX_OPERAND, X87};
 
 const SIZE: usize = 1 << 20;
 
@@ -282,15 +283,87 @@ fn instruction(random: &mut Random, code32: bool) -> Vec<u8> {
     code
 }
 
+/// Machine code of a random x87 or MMX instruction
+fn float_instruction(random: &mut Random, code32: bool) -> Vec<u8> {
+    let mut code = Vec::new();
+    if random.next().is_multiple_of(16) {
+        code.push(0x66);
+    }
+    let kind = random.next() % 32;
+    if kind == 0 {
+        code.push(0x9B);
+        return code;
+    }
+    if kind == 1 {
+        code.extend([0x0F, 0x77]);
+        return code;
+    }
+    let mut shift = false;
+    if kind < 10 {
+        code.push(0x0F);
+        loop {
+            let op = random.next() as u8;
+            if op != 0x77 && Cpu::is_mmx_opcode(op) {
+                shift = (0x71..=0x73).contains(&op);
+                code.push(op);
+                break;
+            }
+        }
+    } else {
+        code.push(0xD8 + random.next() as u8 % 8);
+    }
+    let mod_rm = random.next() as u8;
+    if shift || random.next() & 1 == 0 {
+        code.push(0xC0 | mod_rm);
+        if shift {
+            code.push(random.next() as u8 % 80);
+        }
+    } else if code32 {
+        // [EBX+disp8]
+        code.extend([0x43 | mod_rm & 0x38, random.next() as u8]);
+    } else {
+        // [BX+disp8]
+        code.extend([0x47 | mod_rm & 0x38, random.next() as u8 & 0x7F]);
+    }
+    code
+}
+
+/// Numbers that programs use
+fn float(random: &mut Random) -> f64 {
+    let v = (random.next() as i32 >> (random.next() % 28)) as f64;
+    match random.next() % 4 {
+        0 => v,
+        1 => v / 256.0,
+        2 => v / 3.0,
+        _ => 1.0 / v,
+    }
+}
+
 fn compare(seed: u64, model: CpuModel, mode: u32, rounds: u32) {
+    compare_with(seed, model, mode, rounds, false);
+}
+
+fn compare_with(seed: u64, model: CpuModel, mode: u32, rounds: u32, floats: bool) {
     let mut random = Random(seed);
     let mut slow = cpu(false, model);
     let mut fast = cpu(true, model);
-    let code32 = mode == 2;
+    let code32 = mode >= 2;
     for i in 0x20000..0x40000 {
         let v = random.next() as u8;
         slow.memory.data[i] = v;
         fast.memory.data[i] = v;
+    }
+    if floats {
+        for i in (0x20000..0x40000).step_by(8) {
+            let bytes = if random.next() & 1 == 0 {
+                float(&mut random).to_le_bytes()
+            } else {
+                let [a, b] = [0; 2].map(|_| (float(&mut random) as f32).to_le_bytes());
+                [a, b].concat().try_into().unwrap()
+            };
+            slow.memory.data[i..i + 8].copy_from_slice(&bytes);
+            fast.memory.data[i..i + 8].copy_from_slice(&bytes);
+        }
     }
     for cpu in [&mut slow, &mut fast] {
         match mode {
@@ -303,6 +376,15 @@ fn compare(seed: u64, model: CpuModel, mode: u32, rounds: u32) {
             }
             _ => protect(cpu, code32),
         }
+        if mode == 3 {
+            // Data and stack from 22000h up, in a segment that grows down
+            for (i, byte) in [0xFF, 0x1F, 0, 0, 0, 0x97, 0x42, 0].iter().enumerate() {
+                cpu.memory.write(0x510 + i as u32, *byte);
+            }
+            for i in [0, 2, 3, 4, 5] {
+                assert!(cpu.load_segment(i, 16));
+            }
+        }
     }
     let mut failures = Vec::new();
     let mut failed = std::collections::BTreeSet::new();
@@ -312,7 +394,11 @@ fn compare(seed: u64, model: CpuModel, mode: u32, rounds: u32) {
     for round in 0..rounds {
         // A new block every time, over the old ones
         let start = 0x100 + (round % 64) * 0x40;
-        let mut code = instruction(&mut random, code32);
+        let mut code = if floats {
+            float_instruction(&mut random, code32)
+        } else {
+            instruction(&mut random, code32)
+        };
         let ignored = undefined(&code);
         let shown = code.clone();
         code.push(0xF4);
@@ -345,6 +431,28 @@ fn compare(seed: u64, model: CpuModel, mode: u32, rounds: u32) {
             cpu.seg_cache[1] = segment;
             cpu.flags = flags;
         }
+        if floats && round % 16 == 0 {
+            // Without the invalid numbers and exceptions that pile up
+            let mut fpu = X87::new();
+            let layout = Layout {
+                op32: true,
+                protected: true,
+            };
+            let control = [0x007Fu16, 0x027F, 0x037F, 0x0C7F][random.next() as usize % 4];
+            fpu.load(0xD9, 0x28, &control.to_le_bytes(), layout);
+            for _ in 0..5 {
+                let v = float(&mut random).to_le_bytes();
+                fpu.load(0xDD, 0x00, &v, layout);
+            }
+            slow.fpu = fpu.clone();
+            fast.fpu = fpu;
+        }
+        if floats {
+            // Aligned in most cases
+            for cpu in [&mut slow, &mut fast] {
+                cpu.bx = cpu.bx & !7 | (round % 8 == 0) as u32;
+            }
+        }
         slow.step();
         if slow.cs != cs || slow.shutdown {
             // An exception
@@ -368,11 +476,16 @@ fn compare(seed: u64, model: CpuModel, mode: u32, rounds: u32) {
         b[9] &= !ignored;
         // Comparing all memory every time takes too long
         let same = round % 64 != 63 || slow.memory.data == fast.memory.data;
-        if a != b || !same {
+        let same_fpu = !floats || fpu_state(&slow.fpu) == fpu_state(&fast.fpu);
+        if a != b || !same || !same_fpu {
             failed.insert(shown[..shown.len().min(2)].to_vec());
             failures.push(format!(
-                "{shown:02X?} from {r:08X?} {flags:X}, memory equal: {same}\n{a:08X?}\n{b:08X?}"
+                "{shown:02X?} from {r:08X?} {flags:X}, equal: memory {same}, FPU {same_fpu}\n{a:08X?}\n{b:08X?}"
             ));
+            if floats {
+                failures.push(format!("{:X?}\n{:X?}", slow.fpu, fast.fpu));
+                fast.fpu = slow.fpu.clone();
+            }
             fast.memory.data.copy_from_slice(&slow.memory.data);
             fast.memory.watch.all_written();
         }
@@ -388,6 +501,28 @@ fn compare(seed: u64, model: CpuModel, mode: u32, rounds: u32) {
         failures.len(),
         shown.join("\n")
     );
+}
+
+/// All registers and words of an FPU, as FNSAVE stores them
+fn fpu_state(fpu: &X87) -> [u8; MAX_OPERAND] {
+    let mut image = [0; MAX_OPERAND];
+    let layout = Layout {
+        op32: true,
+        protected: true,
+    };
+    fpu.clone().store(0xDD, 0x30, &mut image, layout);
+    image
+}
+
+#[test]
+fn run_is_step_floating_point_and_mmx() {
+    compare_with(4, CpuModel::IntelPentiumMMX, 1, 40_000, true);
+    compare_with(5, CpuModel::IntelPentiumMMX, 2, 100_000, true);
+}
+
+#[test]
+fn run_is_step_segments_that_grow_down() {
+    compare(6, CpuModel::IntelPentium, 3, 60_000);
 }
 
 #[test]
@@ -445,6 +580,14 @@ fn blocks_continue_over_page_boundaries() {
         let cpu = execute(&code, at);
         assert_eq!((cpu.ax, cpu.cx), (3000, 0), "{at:X}");
     }
+}
+
+#[test]
+fn blocks_make_room_for_new_ones() {
+    // inc eax / jmp short to the next one, more often than there are blocks
+    let mut code = [0x40, 0xEB, 0].repeat(140_000);
+    code.push(0xF4);
+    assert_eq!(execute(&code, 0x10000).ax, 140_000);
 }
 
 #[test]

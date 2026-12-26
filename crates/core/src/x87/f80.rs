@@ -763,6 +763,33 @@ pub fn from_f64(ctx: &mut Ctx, bits: u64) -> F80 {
     load(ctx, bits, 52, 11)
 }
 
+/// Load a zero or a normal number
+#[inline]
+pub(super) fn from_normal_f64(v: f64) -> F80 {
+    let bits = v.to_bits();
+    let sign = (bits >> 48) as u16 & 0x8000;
+    if bits << 1 == 0 {
+        return F80 { se: sign, m: 0 };
+    }
+    F80 {
+        se: sign | (((bits >> 52) as u16 & 0x7FF) + (BIAS - 1023) as u16),
+        m: INT_BIT | bits << 11,
+    }
+}
+
+/// The same value in double precision if it is a zero or a normal number there
+#[inline]
+pub(super) fn to_normal_f64(v: F80) -> Option<f64> {
+    let sign = (v.se as u64 & 0x8000) << 48;
+    let e = (v.se & 0x7FFF).wrapping_sub((BIAS - 1023) as u16);
+    if (1..0x7FF).contains(&e) && v.m & INT_BIT != 0 && v.m & 0x7FF == 0 {
+        return Some(f64::from_bits(
+            sign | (e as u64) << 52 | (v.m & !INT_BIT) >> 11,
+        ));
+    }
+    (v.se & 0x7FFF == 0 && v.m == 0).then(|| f64::from_bits(sign))
+}
+
 /// Round to a binary interchange format
 fn store(ctx: &mut Ctx, a: F80, frac: u32, exp: u32) -> u64 {
     let s = (a.sign() as u64) << (frac + exp);

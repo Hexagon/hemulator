@@ -220,11 +220,21 @@ pub(super) enum Shape {
     Triangle(Box<Triangle>),
     /// Fill the clip rectangle with color 1 and the constant depth
     Clear,
+    /// Pixels that the CPU sends through the pixel pipeline
+    Pixels(Vec<(Pixel, Argb)>),
 }
 
-pub(super) struct Job {
-    pub state: Arc<State>,
-    pub shape: Shape,
+/// A value that the CPU writes to the frame buffer
+pub(super) struct Store {
+    /// The line that it is on, for the choice of the thread
+    pub line: i32,
+    pub address: usize,
+    pub value: u16,
+}
+
+pub(super) enum Job {
+    Draw { state: Arc<State>, shape: Shape },
+    Stores(Vec<Store>),
 }
 
 /// The pixel counters
@@ -311,11 +321,25 @@ impl Tally {
 /// Draw the lines of a job that belong to this share
 pub(super) fn draw(job: &Job, shared: &Shared, textures: &[&[u8]], share: Share) -> Tally {
     let mut tally = Tally::default();
-    match &job.shape {
-        Shape::Triangle(triangle) => {
-            triangle.draw(&job.state, shared, textures, share, &mut tally, None);
+    match job {
+        Job::Draw { state, shape } => match shape {
+            Shape::Triangle(triangle) => {
+                triangle.draw(state, shared, textures, share, &mut tally, None);
+            }
+            Shape::Clear => clear(state, shared, share, &mut tally),
+            Shape::Pixels(pixels) => {
+                for (pixel, color) in pixels.iter().filter(|(pixel, _)| share.has(pixel.line)) {
+                    state.shade(shared, pixel, &mut tally, |tally| {
+                        state.tests(*color, tally).then_some(*color)
+                    });
+                }
+            }
+        },
+        Job::Stores(stores) => {
+            for store in stores.iter().filter(|store| share.has(store.line)) {
+                shared.store(store.address, store.value);
+            }
         }
-        Shape::Clear => clear(&job.state, shared, share, &mut tally),
     }
     tally
 }

@@ -13,6 +13,7 @@
 //! - `mod.rs`: state, memory access, blocks, the run loop
 //! - `decode.rs`: machine code to operations, clock cycles
 //! - `ops.rs`: the operations
+//! - `float.rs`: floating point and MMX
 //! - `segments.rs`: segment registers and far transfers
 //!
 //! References: Intel 80386 Programmer's Reference Manual; Intel486
@@ -20,7 +21,28 @@
 //! counts); Intel Architecture Optimization Manual (1997), chapter 3 and
 //! appendix A (Pentium pairing).
 
+/// Evaluate to `Some(v)`, or leave the instruction to `step`
+macro_rules! get {
+    ($e:expr) => {
+        match $e {
+            Some(v) => v,
+            None => return BAIL,
+        }
+    };
+}
+
+/// Go on unless the store failed; yields NEXT or EXIT
+macro_rules! put {
+    ($e:expr) => {
+        match $e {
+            BAIL => return BAIL,
+            flow => flow,
+        }
+    };
+}
+
 mod decode;
+mod float;
 mod ops;
 mod segments;
 
@@ -242,6 +264,19 @@ impl Pages {
     }
 }
 
+/// The offsets that may be accessed in a segment. Only segments that grow down
+/// do not start at 0.
+#[derive(Clone, Copy)]
+struct Offsets {
+    start: u32,
+    length: u64,
+}
+
+const NO_OFFSETS: Offsets = Offsets {
+    start: 0,
+    length: 0,
+};
+
 /// A memory operand: an offset in the segment of a register
 #[derive(Clone, Copy)]
 struct Place {
@@ -279,11 +314,11 @@ pub(super) struct Fast<M: Memory8086> {
     carry: u32,
     /// Linear bases of ES, CS, SS, DS, FS, GS
     seg: [u32; 8],
-    /// The offsets after the last ones that may be read and written in these
-    /// segments. 0 leaves all accesses to `step`.
-    read_end: [u64; 8],
-    write_end: [u64; 8],
-    /// The same for fetches from CS
+    /// What may be read and written in these segments. All other accesses are
+    /// left to `step`.
+    readable: [Offsets; 8],
+    writable: [Offsets; 8],
+    /// The offset after the last one that code can be fetched from
     code_end: u64,
     /// Mask of the stack pointer
     stack_mask: u32,
@@ -291,6 +326,8 @@ pub(super) struct Fast<M: Memory8086> {
     user: usize,
     /// Code and stack size bits of the block keys
     mode: u64,
+    /// Floating point and MMX instructions can be executed
+    fpu: bool,
     /// Which link of the block to follow after `JUMP`; 2 for none
     link: usize,
     /// Cycles of repeated string instructions, besides those in `Op`
@@ -328,12 +365,13 @@ impl<M: Memory8086> Default for Fast<M> {
             sign: 0,
             carry: 0,
             seg: [0; 8],
-            read_end: [0; 8],
-            write_end: [0; 8],
+            readable: [NO_OFFSETS; 8],
+            writable: [NO_OFFSETS; 8],
             code_end: 0,
             stack_mask: 0,
             user: 0,
             mode: 0,
+            fpu: false,
             link: 2,
             extra_cycles: 0,
             code_changed: false,
@@ -393,13 +431,14 @@ impl<M: Memory8086> Cpu8086<M> {
                 self.drop_changed_blocks(blocks);
                 from = None;
             }
-            if blocks.blocks.len() - blocks.free.len() >= MAX_BLOCKS {
-                *blocks = Blocks::default();
-                from = None;
-            }
+            let known = blocks.blocks.len();
             let Some(mut n) = self.find_block(blocks) else {
                 return cycles;
             };
+            if blocks.blocks.len() < known {
+                // They were all thrown away to make room
+                from = None;
+            }
             if let Some((block, link)) = from {
                 blocks.blocks[block as usize].links[link]
                     .set((n, blocks.blocks[n as usize].generation));
@@ -496,6 +535,9 @@ impl<M: Memory8086> Cpu8086<M> {
 
     #[cold]
     fn new_block(&mut self, blocks: &mut Blocks<M>, key: u64) -> Option<u32> {
+        if blocks.blocks.len() - blocks.free.len() >= MAX_BLOCKS {
+            *blocks = Blocks::default();
+        }
         let offset = key as u32 as usize;
         let page = offset / PAGE_SIZE;
         let block = self.decode_block(key)?;
@@ -551,6 +593,7 @@ impl<M: Memory8086> Cpu8086<M> {
             self.fast_enter_limits(i);
         }
         self.fast.stack_mask = self.sp_mask();
+        self.fast.fpu = self.fpu_available();
         self.fast.user = if self.cpl() == 3 { TLB_SIZE } else { 0 };
         self.fast.mode = if self.code32() { MODE_CODE32 } else { 0 }
             | if self.stack32() { MODE_STACK32 } else { 0 };
@@ -560,15 +603,13 @@ impl<M: Memory8086> Cpu8086<M> {
     fn fast_enter_limits(&mut self, idx: usize) {
         let [read, write] = [false, true].map(|is_write| {
             let extent = self.extent(idx, is_write);
-            // The segments that grow down are left to `step`
-            if extent.start == 0 {
-                extent.end
-            } else {
-                0
+            Offsets {
+                start: extent.start,
+                length: extent.end.saturating_sub(extent.start as u64),
             }
         });
-        self.fast.read_end[idx] = read;
-        self.fast.write_end[idx] = write;
+        self.fast.readable[idx] = read;
+        self.fast.writable[idx] = write;
         if idx == SEG_CS {
             self.fast.code_end = self.code_limit() as u64 + 1;
         }
@@ -681,21 +722,23 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// Whether the operand is inside the segment
     #[inline(always)]
-    fn is_inside<const W: u32>(ends: &[u64; 8], at: Place) -> bool {
-        at.offset as u64 + W as u64 <= ends[at.segment]
+    fn is_inside<const W: u32>(offsets: &[Offsets; 8], at: Place) -> bool {
+        let allowed = &offsets[at.segment];
+        // Offsets below the start wrap to beyond the length
+        at.offset.wrapping_sub(allowed.start) as u64 + W as u64 <= allowed.length
     }
 
     /// Whether a write would succeed
     fn may_write<const W: u32>(&mut self, at: Place) -> bool {
         let lin = self.linear_of(at);
-        Self::is_inside::<W>(&self.fast.write_end, at)
+        Self::is_inside::<W>(&self.fast.writable, at)
             && self.probe(lin, true).is_some()
             && self.probe(lin.wrapping_add(W - 1), true).is_some()
     }
 
     #[inline(always)]
     fn load<const W: u32>(&mut self, at: Place) -> Option<u32> {
-        if !Self::is_inside::<W>(&self.fast.read_end, at) {
+        if !Self::is_inside::<W>(&self.fast.readable, at) {
             return None;
         }
         self.load_linear::<W>(self.linear_of(at))
@@ -743,10 +786,46 @@ impl<M: Memory8086> Cpu8086<M> {
         }
     }
 
+    #[inline(always)]
+    fn load_qword(&mut self, at: Place) -> Option<u64> {
+        if !Self::is_inside::<8>(&self.fast.readable, at) {
+            return None;
+        }
+        let lin = self.linear_of(at);
+        let page = &self.fast.pages.pages[self.page_index(lin)];
+        if page.read == lin.wrapping_add(7) & 0xFFFF_F000 {
+            let at = lin.wrapping_add(page.add) as usize;
+            let bytes = &self.memory.ram()[at..at + 8];
+            return Some(u64::from_le_bytes(bytes.try_into().unwrap()));
+        }
+        let high = self.load::<4>(at.plus(4))?;
+        Some(self.load::<4>(at)? as u64 | (high as u64) << 32)
+    }
+
+    #[inline(always)]
+    fn store_qword(&mut self, at: Place, v: u64) -> Flow {
+        if !Self::is_inside::<8>(&self.fast.writable, at) {
+            return BAIL;
+        }
+        let lin = self.linear_of(at);
+        let page = &self.fast.pages.pages[self.page_index(lin)];
+        if page.write == lin.wrapping_add(7) & 0xFFFF_F000 {
+            let at = lin.wrapping_add(page.add) as usize;
+            self.memory.ram_mut()[at..at + 8].copy_from_slice(&v.to_le_bytes());
+            return NEXT;
+        }
+        if !self.may_write::<8>(at) {
+            return BAIL;
+        }
+        let low = self.store::<4>(at, v as u32);
+        // EXIT is above NEXT
+        low.max(self.store::<4>(at.plus(4), (v >> 32) as u32))
+    }
+
     /// Returns NEXT, BAIL, or EXIT when decoded instructions were written
     #[inline(always)]
     fn store<const W: u32>(&mut self, at: Place, v: u32) -> Flow {
-        if !Self::is_inside::<W>(&self.fast.write_end, at) {
+        if !Self::is_inside::<W>(&self.fast.writable, at) {
             return BAIL;
         }
         let lin = self.linear_of(at);
@@ -786,7 +865,7 @@ impl<M: Memory8086> Cpu8086<M> {
     /// Read, change and write. `f` runs only when both accesses succeed.
     #[inline(always)]
     fn modify<const W: u32>(&mut self, at: Place, f: impl FnOnce(&mut Self, u32) -> u32) -> Flow {
-        if !Self::is_inside::<W>(&self.fast.write_end, at) {
+        if !Self::is_inside::<W>(&self.fast.writable, at) {
             return BAIL;
         }
         let lin = self.linear_of(at);

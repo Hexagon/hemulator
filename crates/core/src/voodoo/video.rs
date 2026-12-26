@@ -142,10 +142,11 @@ impl Chip {
     }
 
     pub fn render(&mut self, pixels: &mut Vec<u32>) -> (usize, usize) {
-        self.pool.sync();
         let (width, height) = self.shown_size();
         let [double_x, double_y] = self.doubling();
         let base = self.buffer(self.front).unwrap_or(0);
+        // The next picture may still be drawn in another buffer
+        self.pool.sync_buffer(base);
         let pitch = self.pitch();
         let gamma = !self.voodoo2() || self.registers[FBI_INIT5] & 1 << 22 != 0;
         let curves = &self.video.curves;

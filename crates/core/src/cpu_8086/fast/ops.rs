@@ -56,26 +56,6 @@ fn carry_count<const W: u32>(count: u32) -> u32 {
     }
 }
 
-/// Evaluate to `Some(v)`, or leave the instruction to `step`
-macro_rules! get {
-    ($e:expr) => {
-        match $e {
-            Some(v) => v,
-            None => return BAIL,
-        }
-    };
-}
-
-/// Go on unless the store failed; yields NEXT or EXIT
-macro_rules! put {
-    ($e:expr) => {
-        match $e {
-            BAIL => return BAIL,
-            flow => flow,
-        }
-    };
-}
-
 impl<M: Memory8086> Cpu8086<M> {
     #[inline(always)]
     pub(super) fn reg<const W: u32>(&self, n: u8) -> u32 {
@@ -1283,13 +1263,14 @@ impl<M: Memory8086> Cpu8086<M> {
         rounds: u32,
     ) -> u32 {
         let (from, to) = (self.source::<A32>(op), self.target::<A32>());
-        let left = |ends: &[u64; 8], at: Place| {
-            let left = ends[at.segment].saturating_sub(at.offset as u64);
-            left.min(0x1000) as u32
+        let left = |offsets: &[Offsets; 8], at: Place| {
+            let allowed = &offsets[at.segment];
+            let skipped = at.offset.wrapping_sub(allowed.start) as u64;
+            allowed.length.saturating_sub(skipped).min(0x1000) as u32
         };
-        let mut room = left(&self.fast.write_end, to);
+        let mut room = left(&self.fast.writable, to);
         if OP == 0 {
-            room = room.min(left(&self.fast.read_end, from));
+            room = room.min(left(&self.fast.readable, from));
         }
         let (from, to) = (self.linear_of(from), self.linear_of(to));
         room = room.min(0x1000 - (to & 0xFFF));

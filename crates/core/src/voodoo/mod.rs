@@ -46,7 +46,7 @@ use crate::pci::{Function, Identity, Region};
 use pool::Pool;
 use registers::*;
 pub use registers::{CONFIG_STATUS, INIT_ENABLE};
-use render::{Argb, Gradient, Job, Layout, Shape, Shared, State, Tally, Triangle};
+use render::{Argb, Gradient, Layout, Shape, Shared, State, Tally, Triangle};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -249,6 +249,8 @@ struct Chip {
     pool: Pool,
     /// The registers in the form that the jobs use, until one changes
     state: Option<Arc<State>>,
+    /// The last such state, and what `state_for` made of it
+    other_state: Option<(Arc<State>, Arc<State>)>,
     triangles_out: u32,
 
     /// Buffer on the screen, and the one drawn to
@@ -287,6 +289,7 @@ impl Chip {
                 model.tmus(),
             )),
             state: None,
+            other_state: None,
             triangles_out: 0,
             front: 0,
             back: 1,
@@ -615,8 +618,8 @@ impl Chip {
             }
             TRIANGLE_CMD | FTRIANGLE_CMD => self.draw_triangle(),
             NOP_CMD => {
-                self.pool.sync();
                 if value & 1 != 0 {
+                    self.pool.sync();
                     let counters = &self.pool.shared.counters;
                     for counter in [
                         &counters.pixels_in,
@@ -839,9 +842,31 @@ impl Chip {
         state
     }
 
+    /// The state for drawing in another color buffer than fbzMode says
+    fn state_for(&mut self, buffer: usize) -> Arc<State> {
+        let state = self.state();
+        if state.layout.color == buffer {
+            return state;
+        }
+        if let Some((from, other)) = &self.other_state {
+            if Arc::ptr_eq(from, &state) && other.layout.color == buffer {
+                return other.clone();
+            }
+        }
+        let other = Arc::new(State {
+            layout: Layout {
+                color: buffer,
+                ..state.layout
+            },
+            ..(*state).clone()
+        });
+        self.other_state = Some((state, other.clone()));
+        other
+    }
+
     fn submit(&mut self, shape: Shape) {
         let state = self.state();
-        self.pool.push(Job { state, shape });
+        self.pool.draw(state, shape);
     }
 
     fn draw_triangle(&mut self) {
@@ -914,7 +939,6 @@ impl Chip {
 
     /// Write one pixel of 32 bits, or the halves given by `lanes`
     fn write_pixels(&mut self, offset: u32, value: u32, lanes: u32) {
-        self.pool.sync();
         let mode = self.registers[LFB_MODE];
         let swizzle = mode & 1 << 12 != 0;
         let format = mode & 15;
@@ -991,17 +1015,10 @@ impl Chip {
             }
         };
         let base = self.chosen_buffer(mode >> 4);
-        let shared = &self.pool.shared;
 
         if mode & 1 << 8 != 0 {
             // Through the pixel pipeline
-            let state = State {
-                layout: Layout {
-                    color: base,
-                    ..state.layout
-                },
-                ..(*state).clone()
-            };
+            let state = self.state_for(base);
             let line = state.line(y);
             if state.clipped(x, line) || line < 0 {
                 return;
@@ -1027,11 +1044,7 @@ impl Chip {
                 z: (depth << 12) as i32,
                 w: i64::from(w) << 16,
             };
-            let mut tally = Tally::default();
-            state.shade(shared, &pixel, &mut tally, |tally| {
-                state.tests(color, tally).then_some(color)
-            });
-            tally.add_to(&shared.counters);
+            self.pool.pixel(state, pixel, color);
             return;
         }
 
@@ -1044,12 +1057,21 @@ impl Chip {
             return;
         }
         let offset = line as usize * state.layout.pitch + x as usize;
+        let mut store = |buffer: usize, value: u16| {
+            let store = render::Store {
+                // Pixels beyond the pitch are on the next line
+                line: (offset / state.layout.pitch.max(1)) as i32,
+                address: buffer + offset,
+                value,
+            };
+            self.pool.store(base, store);
+        };
         if format != 15 {
             if !state.dithers() && format & 3 == 0 && format != 4 && order & 1 == 0 {
                 // Keep all bits of a pixel in the format of the buffer
-                shared.store(base + offset, value as u16);
+                store(base, value as u16);
             } else {
-                shared.store(base + offset, state.pixel(color, x, y));
+                store(base, state.pixel(color, x, y));
             }
         }
         let Some(aux) = state.layout.aux else {
@@ -1058,9 +1080,9 @@ impl Chip {
         let planes = state.has_alpha_planes();
         if planes && matches!(format, 2 | 5 | 14) {
             color[0] &= 0xFF;
-            shared.store(aux + offset, color[0] as u16);
+            store(aux, color[0] as u16);
         } else if format >= 12 && !planes {
-            shared.store(aux + offset, depth as u16);
+            store(aux, depth as u16);
         }
     }
 
