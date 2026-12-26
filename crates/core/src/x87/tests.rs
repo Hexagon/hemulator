@@ -475,3 +475,174 @@ mod host {
         }
     }
 }
+
+/// The instructions in `host.rs` against the integer arithmetic
+#[test]
+fn host_arithmetic_is_the_same() {
+    use super::host::*;
+
+    struct Random(u64);
+    impl Random {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            (self.next() >> 20) % n
+        }
+        /// Often related numbers, so that sums cancel and halves are common
+        fn number(&mut self) -> f64 {
+            let sign = self.next() & 1 << 63;
+            let fraction = match self.below(8) {
+                0 => 0,
+                1 => u64::MAX,
+                2 => 1,
+                3 => self.next() & 0xFFFF_FF00_0000_0000,
+                4 => 1 << self.below(52),
+                5 => self.next(),
+                _ => self.next() & 0xFFFF_FFFF_E000_0000,
+            } & ((1 << 52) - 1);
+            let exponent = match self.below(16) {
+                0 => return f64::from_bits(sign),
+                1 => self.below(0x800),
+                2 => self.below(3),
+                3 => 0x7FF - self.below(3),
+                4 => 1023 - 128 + self.below(8),
+                5 => 1023 + 124 + self.below(6),
+                _ => 1023 - 4 + self.below(36),
+            };
+            f64::from_bits(sign | exponent << 52 | fraction)
+        }
+    }
+
+    type Quick = fn(&mut X87, f64) -> bool;
+    let registers: &[(u8, u8, Quick)] = &[
+        (0xD8, 0xC1, |f, _| {
+            f.arithmetic_registers::<ADD>(1, false, false)
+        }),
+        (0xD8, 0xC0, |f, _| {
+            f.arithmetic_registers::<ADD>(0, false, false)
+        }),
+        (0xD8, 0xCA, |f, _| {
+            f.arithmetic_registers::<MUL>(2, false, false)
+        }),
+        (0xD8, 0xE1, |f, _| {
+            f.arithmetic_registers::<SUB>(1, false, false)
+        }),
+        (0xDC, 0xE1, |f, _| {
+            f.arithmetic_registers::<SUB>(1, true, false)
+        }),
+        (0xDE, 0xE9, |f, _| {
+            f.arithmetic_registers::<SUBR>(1, true, true)
+        }),
+        (0xDE, 0xC9, |f, _| {
+            f.arithmetic_registers::<MUL>(1, true, true)
+        }),
+        (0xDE, 0xF1, |f, _| {
+            f.arithmetic_registers::<DIV>(1, true, true)
+        }),
+        (0xD8, 0xF9, |f, _| {
+            f.arithmetic_registers::<DIVR>(1, false, false)
+        }),
+        (0xD8, 0xD1, |f, _| f.compare_registers(1, 0)),
+        (0xDE, 0xD9, |f, _| f.compare_registers(1, 2)),
+        (0xD9, 0xE4, |f, _| f.compare_f64(0.0, 0)),
+        (0xD9, 0xC1, |f, _| f.push_register(1)),
+        (0xD9, 0xC9, |f, _| f.exchange_registers(1)),
+        (0xD9, 0xC8, |f, _| f.exchange_registers(0)),
+        (0xDD, 0xD2, |f, _| f.copy_top(2, false)),
+        (0xDD, 0xD9, |f, _| f.copy_top(1, true)),
+        (0xD9, 0xE0, |f, _| f.change_sign(false)),
+        (0xD9, 0xE1, |f, _| f.change_sign(true)),
+        (0xD9, 0xE8, |f, _| f.push_f64(1.0)),
+        (0xD9, 0xEE, |f, _| f.push_f64(0.0)),
+        (0xD9, 0xFA, |f, _| f.square_root()),
+        (0xD9, 0xFC, |f, _| f.round_top()),
+    ];
+    let memory: &[(u8, u8, Quick)] = &[
+        (0xDC, 0x00, |f, v| f.arithmetic_f64::<ADD>(v)),
+        (0xDC, 0x08, |f, v| f.arithmetic_f64::<MUL>(v)),
+        (0xDC, 0x28, |f, v| f.arithmetic_f64::<SUBR>(v)),
+        (0xDC, 0x30, |f, v| f.arithmetic_f64::<DIV>(v)),
+        (0xDC, 0x18, |f, v| f.compare_f64(v, 1)),
+        (0xDD, 0x00, |f, v| f.push_f64(v)),
+        (0xDF, 0x28, |f, v| f.push_integer(v.to_bits() as i64)),
+    ];
+    let state = |f: &X87| {
+        let regs: Vec<_> = (0..8).map(|i| f.st(i)).collect();
+        (f.control, f.status_word(), f.tag_word(), regs)
+    };
+    let mut random = Random(0x0123_4567_89AB_CDEF);
+    let mut done = vec![0; registers.len() + memory.len() + 5];
+    for round in 0..150_000 {
+        let mut fpu = X87::new();
+        fpu.control = match random.below(8) {
+            0 => random.next() as u16 & 0x0F3F | 0x40,
+            n => [0x007F, 0x027F, 0x037F][n as usize % 3],
+        };
+        fpu.top = random.below(8) as u8;
+        fpu.status = random.next() as u16 & 0x4720;
+        for _ in 0..random.below(5) {
+            let v = random.number();
+            if random.below(16) == 0 || !fpu.push_f64(v) {
+                fpu.load(0xDD, 0, &random.next().to_le_bytes(), PROTECTED);
+            }
+        }
+        fpu.update_summary();
+        let mut software = fpu.clone();
+        let n = round % done.len();
+        let (operand, mut data) = (random.number(), [0; MAX_OPERAND]);
+        let same;
+        if let Some(&(opcode, modrm, quick)) = registers.get(n) {
+            same = quick(&mut fpu, operand);
+            software.execute_register(opcode, modrm);
+        } else if let Some(&(opcode, modrm, quick)) = memory.get(n - registers.len()) {
+            same = quick(&mut fpu, operand);
+            let bytes = operand.to_bits().to_le_bytes();
+            software.load(opcode, modrm, &bytes, PROTECTED);
+        } else {
+            let pop = round & 64 != 0;
+            let k = n - registers.len() - memory.len();
+            let (opcode, modrm, size) = [
+                (0xD9, 0x10, 4),
+                (0xDD, 0x10, 8),
+                (0xDF, 0x10, 2),
+                (0xDB, 0x10, 4),
+                (0xDF, 0x38, 8),
+            ][k];
+            let pop = pop || k == 4;
+            let value = match k {
+                0 => fpu.top_as_f32().map(|v| {
+                    fpu.stored(v, pop);
+                    v.value as u64
+                }),
+                1 => fpu.top_as_f64().map(|v| {
+                    fpu.stored(v, pop);
+                    v.value
+                }),
+                _ => fpu.top_as_integer(size * 8).map(|v| {
+                    fpu.stored(v, pop);
+                    v.value as u64
+                }),
+            };
+            same = value.is_some();
+            if let Some(v) = value {
+                assert!(software.store(opcode, modrm | (pop as u8) << 3, &mut data, PROTECTED));
+                let size = size as usize;
+                assert_eq!(data[..size], v.to_le_bytes()[..size], "{n} round {round}");
+            }
+        }
+        if same {
+            done[n] += 1;
+            assert_eq!(
+                state(&fpu),
+                state(&software),
+                "{n} round {round} {operand:e}"
+            );
+        }
+    }
+    // Most of them can be done this way
+    assert!(done.iter().all(|&n| n > 300), "{done:?}");
+}

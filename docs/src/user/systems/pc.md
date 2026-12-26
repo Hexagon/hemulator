@@ -143,7 +143,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 ## Known Limitations
 
 - **Sound**: recording is silent. Music for the Roland MT-32 plays with the wrong instruments, and the Gravis Ultrasound is not emulated
-- **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs that calculate much with the x87 need a fast computer with the Pentium models
+- **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs need a fast computer with the Pentium models, because they use all the time the processor has
 - **Network**: no network adapter
 - **Disks**: the IDE controller has no DMA. Existing hard disk images work up to about 500 MB, and those made by Hemulator up to 2 GB
 - **Ports**: no parallel port, light pen or PS/2 mouse

@@ -712,6 +712,15 @@ fn threads_draw_the_same_picture() {
                 card.set(START_R + 16 + register, random(value) / 64);
             }
             card.set(TRIANGLE_CMD, 0);
+            if index % 7 == 0 {
+                // Pixels from the CPU, over and under the triangles, with
+                // and without the pixel pipeline
+                card.set(LFB_MODE, (index / 7 % 2) << 8);
+                for _ in 0..20 {
+                    let (x, y) = (random(320), random(480));
+                    card.write(FRAME_WINDOW | y << 11 | x << 2, random(1 << 24));
+                }
+            }
             if index == 150 {
                 // Another texture in between
                 card.write(TEXTURE_WINDOW, 0x1234_5678);
