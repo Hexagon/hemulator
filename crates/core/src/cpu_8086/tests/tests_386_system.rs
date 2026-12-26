@@ -503,31 +503,3 @@ fn popfd_sets_ac_on_486_but_not_id() {
     assert_ne!(cpu.bx & 0x4_0000, 0, "AC settable on a 486");
     assert_eq!(cpu.bx & 0x20_0000, 0, "no ID bit (no CPUID)");
 }
-
-#[test]
-fn cr4_is_there_from_the_pentium() {
-    // MOV CR4,EAX and MOV EBX,CR4
-    let code = [0x0F, 0x22, 0xE0, 0x0F, 0x20, 0xE3];
-    let pentium = |value: u64| {
-        flat32_with(
-            |cpu| {
-                cpu.set_model(CpuModel::IntelPentium);
-                // #GP goes to the same HLT as #UD
-                for i in 0..8 {
-                    let byte = cpu.memory.read(IDT + 6 * 8 + i);
-                    cpu.memory.write(IDT + 13 * 8 + i, byte);
-                }
-            },
-            &[&[0xB8][..], &(value as u32).to_le_bytes(), &code].concat(),
-        )
-    };
-    let cpu = pentium(0x14);
-    assert_eq!(cpu.bx, 0x14);
-    assert_eq!(cpu.ip, CODE + 16 + 5 + 6 + 1);
-    let cpu = pentium(0x20);
-    assert_eq!(cpu.ip, HANDLER + 1, "the Pentium does not have PAE");
-
-    let cpu = flat32(&code);
-    assert_eq!(cpu.ip, HANDLER + 1);
-    assert_eq!(cpu.memory.r32(cpu.sp), CODE + 16, "undefined on a 486");
-}

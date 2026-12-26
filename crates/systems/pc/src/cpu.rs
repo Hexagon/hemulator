@@ -3221,7 +3221,7 @@ impl PcCpu {
         // DS:SI = pointer to result buffer
         // DL = drive number
         let drive = (self.cpu.dx & 0xFF) as u8;
-        let buffer = ((self.cpu.ds as u32) << 4) + self.cpu.si;
+        let buffer = ((self.cpu.ds as u32) << 4) + (self.cpu.si & 0xFFFF);
 
         let parameters = if drive == CD_DRIVE {
             let sectors = self.cpu.memory.cd_sectors().ok_or(0x80); // Not ready

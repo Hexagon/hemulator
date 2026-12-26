@@ -480,9 +480,6 @@ pub struct Cpu8086<M: Memory8086> {
     /// CR2 (page fault linear address) and CR3 (page directory base)
     cr2: u32,
     cr3: u32,
-    /// CR4 (Pentium). Of its bits only TSD does something, as CPUID has none
-    /// of the features that the others are for.
-    cr4: u32,
 
     /// Paging translation cache
     tlb: paging::Tlb,
@@ -586,7 +583,6 @@ impl<M: Memory8086> Cpu8086<M> {
             cr0_high: 0,
             cr2: 0,
             cr3: 0,
-            cr4: 0,
             tlb: paging::Tlb::default(),
             fast: fast::Fast::default(),
             fault_snapshot: [0; 8],
@@ -639,7 +635,6 @@ impl<M: Memory8086> Cpu8086<M> {
         self.cr0_high = 0;
         self.cr2 = 0;
         self.cr3 = 0;
-        self.cr4 = 0;
         self.flush_tlb();
         self.debug_regs = [0; 8];
         self.debug_trap = 0;
@@ -4135,7 +4130,6 @@ impl<M: Memory8086> Cpu8086<M> {
                             }
                             2 => self.cr2,
                             3 => self.cr3,
-                            4 if self.model.supports_pentium_instructions() => self.cr4,
                             _ => {
                                 self.raise_ud();
                                 return 6;
@@ -4180,14 +4174,6 @@ impl<M: Memory8086> Cpu8086<M> {
                             3 => {
                                 self.cr3 = value;
                                 self.flush_tlb();
-                            }
-                            4 if self.model.supports_pentium_instructions() => {
-                                // VME, PVI, TSD, DE, PSE and MCE
-                                if value & !0x5F != 0 {
-                                    self.raise_gp(0);
-                                } else {
-                                    self.cr4 = value;
-                                }
                             }
                             _ => self.raise_ud(),
                         }
@@ -4235,10 +4221,6 @@ impl<M: Memory8086> Cpu8086<M> {
                         if !self.model.supports_pentium_instructions() {
                             self.cycles += 2;
                             return 2;
-                        }
-                        // CR4.TSD: only for the operating system
-                        if self.cr4 & 4 != 0 && !self.check_cpl0() {
-                            return 6;
                         }
                         // Return TSC in EDX:EAX (high:low) - Full 32-bit registers
                         self.ax = (self.tsc & 0xFFFFFFFF) as u32;
