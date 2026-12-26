@@ -6,7 +6,7 @@ This directory provides a streamlined workflow for testing PC/DOS code in the em
 
 The workbench uses a two-floppy configuration:
 
-- **A: drive** (`x86boot.img`): FreeDOS boot disk - provides the operating system
+- **A: drive** (`x86boot.img`): FreeDOS boot disk - provides the operating system. FreeDOS has its own licenses, mostly the GPL: see [FREEDOS.md](../test_roms/pc/FREEDOS.md)
 - **B: drive** (`temp.img`): Test disk - contains only your compiled test program
 
 ## Quick Start

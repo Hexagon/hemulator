@@ -10,6 +10,7 @@ Each test ROM has its own subdirectory with source, build script, and binaries:
 - **menu/** - Interactive menu test (keyboard, video, basic operations)
 - **fileio/** - File I/O test (demonstrates INT 21h file operations)
 - **comprehensive_boot/** - Comprehensive boot test (CPU, memory, disk I/O, program loading)
+- **x86BOOT.img** - FreeDOS 1.4 boot disk, mostly under the GPL: see [FREEDOS.md](FREEDOS.md) for its licenses and source code
 
 ## Test ROMs
 
