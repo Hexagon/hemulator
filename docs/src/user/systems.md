@@ -9,7 +9,7 @@ has_children: true
 
 # Supported Systems
 
-Each system has its own page, with the files you can open, settings and known limitations. If a game does not run as it should, please [report it](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml).
+Each system has its own page, with the files you can open, settings and known limitations. Games that players have tried are in the [compatibility list](compatibility.md). Please [report how yours runs](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml), also when it runs well.
 
 *Status last reviewed: December 25, 2026.*
 

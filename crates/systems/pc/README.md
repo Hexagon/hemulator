@@ -28,6 +28,7 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 - ✅ **Mount System** - Multi-slot disk image mounting with validation and GUI integration
 - ✅ **Persistent Disk State** - Guest writes are tracked per drive and written back to the image file every 2 seconds, on eject, when another image is mounted, when switching system/project and on exit
 - ✅ **Disk Creation** - Ready-to-use images from the GUI (View → Mount Points → **New...**) or `--create-blank-disk`: hard disks 8 MB-2 GB with MBR and an active FAT16 partition, FAT12 floppies
+- ✅ **Folder as a hard disk** (`shared_folder.rs`) - The second hard disk can be a folder of the host. It becomes a FAT16 volume in memory with long names (`emu_core::fat::volume`), so the guest needs no driver. Guest writes are compared with what both sides had last, and done in the folder: changed, new and renamed files, but files of the host are never deleted. A volume that does not fit together, as while the guest writes, is left alone and tried again. The disk is made again from the folder when the BIOS starts (POST), if the folder has changed. Verified with MS-DOS 7.1 (SCANDISK finds no errors) and Windows 95
 - ✅ **Machine Configuration** - View → Machine changes CPU model and memory size (**Apply and restart**, inserted media stays)
 - ✅ **Diskette change line** - INT 13h AH=15h/16h report disk swaps so DOS rereads the FAT
 - ✅ **Project Files** - Save/load complete PC configurations with .hemu files
@@ -62,7 +63,7 @@ All fonts include complete CP437 (Code Page 437) character set with:
 ### What's Missing
 
 - ✅ **Audio**: PC speaker, from the timer output and the data bit of port 61h over time, so tones, clicks and digitized sound work. The `sound_card` option adds a Sound Blaster 16 (CT1745 mixer, DSP 4.05) with OPL3 music: port 220h, IRQ 5, DMA 1 and 5, AdLib ports 388h. Digitized sound with 8 and 16 bits up to 44.1 kHz, Creative ADPCM with 4, 2.6 and 2 bits as in the firmware of the DSP, CD audio through its mixer. A General MIDI synthesizer (`emu_core::midi`) is on the MIDI connector of the card, as a Wave Blaster would be, and plays what comes to the MPU-401 at 330h in UART mode and to the MIDI commands of the DSP. Its instruments are in `assets/gm.bank` ([origin](assets/README.md)). The mixer starts where the drivers of the card leave it, louder than a card without them. Each port access takes 1 µs, as on the ISA bus. Recording is silent (`emu_core::sound_blaster`, `emu_core::apu::ymf262`, `emu_core::apu::creative_adpcm`). The synthesizer was compared with FluidSynth playing the original FluidR3 bank: all programs and kits, and whole pieces of music
-- ✅ **IDE**: hard disk (primary master, shared with INT 13h) and ATAPI CD-ROM drive with audio tracks (secondary master), on the 80286 and later. PIO only, no PCI bus master
+- ✅ **IDE**: two hard disks (primary channel, shared with INT 13h) and ATAPI CD-ROM drive with audio tracks (secondary master), on the 80286 and later. PIO only, no PCI bus master
 - ⏳ **Parallel**: No LPT port support
 - ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1
 - ✅ **Modem**: the `modem` option puts a U.S. Robotics Sportster (`emu_core::modem`) on COM2, and an internet provider (`emu_dialup`) at the other end of the line. Verified with Dial-Up Networking in Windows 95 OSR2, and with Internet Explorer 5's dialer and Trumpet Winsock 3.0 in Windows for Workgroups 3.11
@@ -187,12 +188,14 @@ PcSystem
 
 ### Mount Points
 
-The PC system supports four mount points for loading system files and disk images:
+The PC system supports these mount points for loading system files and disk images:
 
 1. **BIOS** (Slot 1): Custom or replacement BIOS ROM (optional, has default BIOS)
 2. **Floppy A** (Slot 2): Floppy drive A:
 3. **Floppy B** (Slot 3): Floppy drive B:
 4. **Hard Drive C** (Slot 4): Hard disk drive C:
+5. **Hard Drive D** (Slot 5): Second hard disk, an image or a folder. Without the first one it is drive 80h for the BIOS, but the PC does not start from it
+6. **CD-ROM**: ISO, CUE or BIN
 
 **Loading via command-line:**
 ```bash
@@ -276,7 +279,7 @@ The PC emulator has a specialized GUI workflow designed for systems with multipl
    - **BIOS**: Custom BIOS ROM (optional)
    - **Floppy A**: Primary floppy disk drive
    - **Floppy B**: Secondary floppy disk drive
-   - **Hard Drive**: Hard disk drive
+   - **Hard Drive C:** and **D:**: Hard disk drives
 
 ### Mounting Disk Images
 
@@ -387,7 +390,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems/pc/) for user-facing l
 - Frame-based timing (not cycle-accurate)
 - No parallel ports. Serial ports have no parity/framing error injection
 - Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR, hardware task switching (286/386 TSS, task gates), 32-bit code/stack segments (D/B bit) and 386 paging (TLB, #PF, CR0.WP, INVLPG). Small Linux 0.8.1 (Linux 2.0) boots to a shell. Virtual-8086 mode (IRETD/task switch entry, IOPL-sensitive instructions, interrupts to ring 0 with the V86 segment frame) and the TSS I/O permission bitmap; BIOS services also work when a V86 monitor reflects them (EMM386 4.49 runs DOS 6.22 with EMS and UMBs). INT 10h called from V86 records its VGA port accesses and the display memory accesses that depend on them (clearing memory after a mode set, font loads into plane 2); when the TSS I/O bitmap traps any of those ports, the register changes are undone and a small 8086 runner in the BIOS ROM (`bios_io.rs`, F000:1880) performs them as IN/OUT and memory instructions, reading mode tables and palettes from ROM (F000:D000-DDFF). Windows 3.1's VDDVGA learns the text mode registers this way; without it `WIN /3` stopped with "Video initialization failed". Segment limits and access rights are checked on all operands. Not yet: Pentium VME, LOADALL. The [8086 reference page](https://hemulator.56k.guru/references/8086/) lists what each CPU model does and lacks
-- Hard disk CHS geometry is derived from the image (FAT BPB, partition table, else 63 sectors/16 heads, up to 1024 cylinders). Disks created by hemulator use LBA-assisted translation (63 sectors, 16-255 heads), so they work up to 2 GB; CMOS reports it as drive type 47. INT 19h loads the boot sector from A: then C:
+- Hard disk CHS geometry is derived from the image (FAT BPB, partition table, else 63 sectors/16 heads, up to 1024 cylinders). Disks created by hemulator use LBA-assisted translation (63 sectors, 16-255 heads), so they work up to 2 GB; CMOS reports them as drive types 47 and 48. INT 19h loads the boot sector from A: then C:
 - 80386 operand/address-size forms (0x66/0x67) and the 386 0F integer instructions are implemented (`emu_core` `cpu_8086/op386.rs`); real mode keeps the limits loaded in protected mode ("unreal mode")
 - INT 10h calls from V86 mode are only replayed as port accesses for the VGA, not the EGA
 

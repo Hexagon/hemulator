@@ -62,7 +62,7 @@ A read or write that reaches the last sector before the DMA controller has count
 
 ## ATA and ATAPI
 
-A channel has two drives, and every drive sees the writes to its registers. Hard disks have the PIO commands of ATA-3, with addresses as cylinder, head and sector or LBA. Their sectors come from the system through `AtaHost`. CD-ROM drives take packets: read data and raw sectors, table of contents, play audio tracks, eject. `advance` lets time pass, since commands end with an interrupt after a short delay. The PC has a hard disk on the first channel (IRQ 14) and a CD-ROM drive on the second (IRQ 15), from the 80286 on.
+A channel has two drives, and every drive sees the writes to its registers. Hard disks have the PIO commands of ATA-3, with addresses as cylinder, head and sector or LBA. Their sectors come from the system through `AtaHost`. CD-ROM drives take packets: read data and raw sectors, table of contents, play audio tracks, eject. `advance` lets time pass, since commands end with an interrupt after a short delay. The PC has two hard disks on the first channel (IRQ 14) and a CD-ROM drive on the second (IRQ 15), from the 80286 on.
 
 ## 8255
 

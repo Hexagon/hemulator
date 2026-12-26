@@ -14,7 +14,7 @@ const VIDEO_INTERRUPT: u8 = 0x10;
 const DOS_ERROR_INVALID_HANDLE: u16 = 0x0006;
 
 /// BIOS Data Area: Hard drive count at 0x0040:0x0075
-const BDA_HARD_DRIVE_COUNT: u32 = 0x475;
+pub(crate) const BDA_HARD_DRIVE_COUNT: u32 = 0x475;
 
 /// Interrupt handler priority behavior
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -663,6 +663,7 @@ impl PcCpu {
         use crate::bios::*;
         const BIOS_SEG: u16 = 0xF000;
         const IRET_STUB: u16 = IRET_INSTRUCTION;
+        self.cpu.memory.refresh_shared_folder();
         // Every vector starts at a dummy IRET, as on real BIOSes: software
         // probes unused vectors with INT nn (Windows 95 issues INT 68h to
         // look for a debugger) and expects a plain return
@@ -700,30 +701,31 @@ impl PcCpu {
         self.cpu.memory.init_cmos(self.cpu.has_fpu());
         self.cpu.memory.rtc.poke(0x0F, 0);
         self.init_bda();
-        self.set_hard_disk_table();
+        self.set_hard_disk_tables();
         self.vga_set_mode(0x03);
     }
 
-    /// The parameter table of the hard disk, which INT 41h points at. It is
-    /// in the extended BIOS data area, as on real machines.
-    fn set_hard_disk_table(&mut self) {
+    /// The parameter tables of the hard disks, which INT 41h and INT 46h point
+    /// at. They are in the extended BIOS data area, as on real machines.
+    fn set_hard_disk_tables(&mut self) {
         const EBDA: u16 = 0x9FC0;
-        const TABLE: u16 = 0x3D;
-        let Some(image) = self.cpu.memory.hard_drive() else {
-            return;
-        };
-        let (cylinders, sectors, heads) = crate::disk::disk_geometry(0x80, image);
-        let [low, high] = cylinders.to_le_bytes();
-        let control = if heads > 8 { 0x08 } else { 0 };
-        // No write precompensation; the landing zone is the last cylinder
-        let table = [
-            low, high, heads, 0, 0, 0xFF, 0xFF, 0, control, 0, 0, 0, low, high, sectors, 0,
-        ];
-        let base = ((EBDA as u32) << 4) + TABLE as u32;
-        for (address, byte) in (base..).zip(table) {
-            self.mem_write(address, byte);
+        for (drive, vector, offset) in [(0x80, 0x41, 0x3D), (0x81, 0x46, 0x4D)] {
+            let Some(image) = self.cpu.memory.disk_image(drive) else {
+                continue;
+            };
+            let (cylinders, sectors, heads) = crate::disk::disk_geometry(drive, image);
+            let [low, high] = cylinders.to_le_bytes();
+            let control = if heads > 8 { 0x08 } else { 0 };
+            // No write precompensation; the landing zone is the last cylinder
+            let table = [
+                low, high, heads, 0, 0, 0xFF, 0xFF, 0, control, 0, 0, 0, low, high, sectors, 0,
+            ];
+            let base = ((EBDA as u32) << 4) + offset as u32;
+            for (address, byte) in (base..).zip(table) {
+                self.mem_write(address, byte);
+            }
+            self.set_interrupt_vector(vector, EBDA, offset);
         }
-        self.set_interrupt_vector(0x41, EBDA, TABLE);
     }
 
     /// Initialize the BIOS Data Area and the Extended BIOS Data Area
@@ -883,12 +885,7 @@ impl PcCpu {
         self.mem_write(0x473, 0x00);
 
         // Number of hard drives at 0x0040:0x0075
-        let hard_drive_count = if self.cpu.memory.hard_drive().is_some() {
-            1u8
-        } else {
-            0u8
-        };
-        self.mem_write(0x475, hard_drive_count);
+        self.mem_write(BDA_HARD_DRIVE_COUNT, self.cpu.memory.hard_drive_count());
 
         // Disk-related BDA fields for INT 13h
         // Last disk operation status at 0x0040:0x0074
@@ -2560,12 +2557,8 @@ impl PcCpu {
         let drive_exists = if drive < 0x80 {
             // Floppy drive - check if floppy is mounted
             self.cpu.memory.has_floppy(drive)
-        } else if drive == 0x80 {
-            // Hard drive C: - check if hard drive is mounted
-            self.cpu.memory.has_hard_drive()
         } else {
-            // Hard drive D: or higher - not supported
-            false
+            self.cpu.memory.disk_image(drive).is_some()
         };
 
         if !drive_exists {
@@ -2620,10 +2613,8 @@ impl PcCpu {
                 let bda_count = self.mem_read(BDA_HARD_DRIVE_COUNT);
                 if bda_count > 0 {
                     bda_count
-                } else if self.cpu.memory.has_hard_drive() {
-                    1u8
                 } else {
-                    0u8
+                    self.cpu.memory.hard_drive_count()
                 }
             };
             self.cpu.dx = (((heads - 1) as u32) << 8) | (num_drives as u32);
@@ -2746,8 +2737,7 @@ impl PcCpu {
             }
         } else {
             // Hard drive
-            // Check if hard drive exists (only drive 0x80 supported)
-            if drive != 0x80 || !self.cpu.memory.has_hard_drive() {
+            if self.cpu.memory.disk_image(drive).is_none() {
                 // No such drive
                 self.cpu.ax &= 0x00FF; // AH = 00h (no such drive)
                 self.set_carry_flag(false);
@@ -5136,7 +5126,7 @@ mod tests {
     fn test_int13h_get_drive_params_hard_drive() {
         let mut bus = PcBus::new();
         // Mount a hard drive so it exists
-        bus.mount_hard_drive(vec![0u8; 10 * 1024 * 1024]); // 10MB hard drive
+        bus.mount_hard_drive(0, vec![0u8; 10 * 1024 * 1024]); // 10MB hard drive
         let mut cpu = PcCpu::new(bus);
 
         // Move CPU to RAM
@@ -5193,7 +5183,7 @@ mod tests {
         let mut bus = PcBus::new();
 
         // Mount a hard drive
-        bus.mount_hard_drive(vec![0u8; 10 * 1024 * 1024]);
+        bus.mount_hard_drive(0, vec![0u8; 10 * 1024 * 1024]);
 
         // Manually set the hard drive count in BDA
         // The system should read this value
@@ -5360,7 +5350,7 @@ mod tests {
         let mut bus = PcBus::new();
 
         // Mount a hard drive
-        bus.mount_hard_drive(vec![0u8; 10 * 1024 * 1024]);
+        bus.mount_hard_drive(0, vec![0u8; 10 * 1024 * 1024]);
 
         let mut cpu = PcCpu::new(bus);
 
@@ -5458,7 +5448,7 @@ mod tests {
         let mut bus = PcBus::new();
 
         // Mount a hard drive
-        bus.mount_hard_drive(vec![0u8; 10 * 1024 * 1024]);
+        bus.mount_hard_drive(0, vec![0u8; 10 * 1024 * 1024]);
 
         let mut cpu = PcCpu::new(bus);
 
@@ -7232,7 +7222,7 @@ mod tests {
     #[test]
     fn int_41h_points_at_the_hard_disk_parameters() {
         let mut bus = PcBus::new();
-        bus.mount_hard_drive(vec![0; 1008 * 512 * 100]);
+        bus.mount_hard_drive(0, vec![0; 1008 * 512 * 100]);
         let mut cpu = PcCpu::with_model(bus, CpuModel::Intel80386);
         cpu.bios_post();
         let table = cpu.read_word_linear(0x41 * 4) as u32

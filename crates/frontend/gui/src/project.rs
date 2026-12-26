@@ -7,8 +7,7 @@ use crate::loader::game_hash;
 use crate::rom_detect::SystemType;
 use crate::save_state::GameSaves;
 use crate::settings::Settings;
-use crate::{create_system, machine, EmulatorSystem, RuntimeState};
-use std::fs;
+use crate::{create_system, machine, media, EmulatorSystem, RuntimeState};
 use std::path::Path;
 
 /// Mount points for the game itself. Save states belong to the first of them
@@ -132,13 +131,9 @@ fn mount_files(
     for (id, file) in mounts {
         let path = absolute(&dir.join(file));
         let path_str = path.to_string_lossy().into_owned();
-        let mounted = fs::read(&path).map_err(|e| e.to_string()).and_then(|data| {
-            sys.mount_file(id, &data, &path)
-                .map_err(|e| e.to_string())?;
-            Ok(data)
-        });
-        match mounted {
-            Ok(data) => {
+        match media::insert(sys, id, &path) {
+            Ok((data, messages)) => {
+                problems.extend(messages);
                 runtime_state.set_mount(id.clone(), path_str);
                 if let Some(rank) = game_mount(id) {
                     if game.as_ref().is_none_or(|(other, _)| rank < *other) {
@@ -185,6 +180,7 @@ mod tests {
     use super::*;
     use crate::display_filter::DisplayFilter;
     use crate::storage::test_dir;
+    use std::fs;
 
     /// Save the system in `dir` and open the file.
     fn reopen(sys: &EmulatorSystem, state: &RuntimeState, dir: &Path) -> Opened {
@@ -246,6 +242,22 @@ mod tests {
         let project = capture(&sys, &state, &Settings::default(), (1, 1), &moved);
         assert!(!project.mounts.contains_key("SaveRam"));
         fs::remove_dir_all(moved).unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_mounted_again() {
+        let dir = test_dir("project-folder");
+        fs::create_dir_all(dir.join("shared")).unwrap();
+        let sys = create_system(SystemType::PC, &Settings::default());
+        let mut state = RuntimeState::new();
+        let folder = dir.join("shared").to_string_lossy().into_owned();
+        state.set_mount(emu_pc::FOLDER_MOUNT.into(), folder);
+        let project = capture(&sys, &state, &Settings::default(), (1, 1), &dir);
+        assert_eq!(project.mounts[emu_pc::FOLDER_MOUNT], "shared");
+        let opened = reopen(&sys, &state, &dir);
+        assert!(opened.problems.is_empty(), "{:?}", opened.problems);
+        assert!(opened.sys.is_mounted(emu_pc::FOLDER_MOUNT));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

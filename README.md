@@ -44,7 +44,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio; Super FX (GSU). No SA-1 or other enhancement chips |
 | **N64** | ✅ Functional | LLE CPU/RSP/pixel-accurate RDP + audio with JIT for CPU and RSP, passes n64-systemtest 3721/3721; save states, cartridge and Controller Pak saves on disk; heavy 3D scenes can run below full speed. No Rumble Pak or Transfer Pak |
 | **PS1** | ✅ Functional | CPU, GTE and GPU pass Amidog's and krom's test programs; discs (CUE/BIN/ISO) with CD audio and XA, FMV, pads incl. DualShock, memory cards, save states. Needs a BIOS. Not every game runs yet; no multitap, mouse, light guns or rumble |
-| **PC/DOS** | ✅ Functional | 8086 to Pentium MMX CPU; MS-DOS 6.22 and FreeDOS boot, Windows 3.1 runs in standard and 386 enhanced mode (DOS prompt included), EMM386 works, Small Linux 0.8.1 boots to a shell, Windows 95 OSR2 installs and boots to the desktop; national keyboard layouts (å/ä/ö) via KEYB, serial mouse, x87 FPU, IDE hard disk and CD-ROM drive with audio tracks, Super VGA with VESA modes, 3dfx Voodoo and Voodoo2, PCI bus on the 486 and later, Sound Blaster 16 with OPL3 and General MIDI music, joysticks, modem with a built-in internet provider |
+| **PC/DOS** | ✅ Functional | 8086 to Pentium MMX CPU; MS-DOS 6.22 and FreeDOS boot, Windows 3.1 runs in standard and 386 enhanced mode (DOS prompt included), EMM386 works, Small Linux 0.8.1 boots to a shell, Windows 95 OSR2 installs and boots to the desktop; national keyboard layouts (å/ä/ö) via KEYB, serial mouse, x87 FPU, IDE hard disks and CD-ROM drive with audio tracks, a folder of the host as a drive, Super VGA with VESA modes, 3dfx Voodoo and Voodoo2, PCI bus on the 486 and later, Sound Blaster 16 with OPL3 and General MIDI music, joysticks, modem with a built-in internet provider |
 
 **Legend:**
 - ✅ Fully Working - Production ready
@@ -191,7 +191,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for detailed architecture information and
 
 ## Contributing
 
-Contributions are welcome! Please see:
+Contributions are welcome! The easiest one is a **[game report](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml)**: tell us how a game runs, good or bad. Working games go on the [compatibility list](https://hemulator.56k.guru/user/compatibility/). For the rest, see:
 - **[Contributing Guide](https://hemulator.56k.guru/developer/contributing/)** - Development workflow, coding standards, debug tools
 - **[AGENTS.md](AGENTS.md)** - CI requirements and agent guidelines
 - **[System READMEs](crates/systems/)** - Implementation details for each system

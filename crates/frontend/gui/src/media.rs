@@ -52,6 +52,9 @@ impl MediaFiles {
         if self.last_save.elapsed() >= SAVE_INTERVAL {
             self.last_save = Instant::now();
             update.errors = autosave_media(sys, runtime_state);
+            let folder = save_folder(sys, runtime_state, false);
+            update.log.extend(folder.messages);
+            update.errors.extend(folder.errors);
             update.saved = true;
         }
         update
@@ -215,6 +218,43 @@ fn sync_save_ram(
     log
 }
 
+/// Whether a mount point also takes a folder
+pub fn takes_folder(mount_id: &str) -> bool {
+    mount_id == emu_pc::FOLDER_MOUNT
+}
+
+/// Put a file, or a folder where that is possible, in a mount point. Returns the
+/// contents of the file, and messages for the log.
+pub fn insert(
+    sys: &mut EmulatorSystem,
+    mount_id: &str,
+    path: &Path,
+) -> Result<(Vec<u8>, Vec<String>), String> {
+    if let (EmulatorSystem::PC(pc), true) = (&mut *sys, path.is_dir() && takes_folder(mount_id)) {
+        let messages = pc.mount_folder(path).map_err(|e| e.to_string())?;
+        return Ok((Vec::new(), messages));
+    }
+    let data = fs::read(path).map_err(|e| e.to_string())?;
+    sys.mount_file(mount_id, &data, path)
+        .map_err(|e| e.to_string())?;
+    Ok((data, Vec::new()))
+}
+
+/// Save what the PC has written to its folder. Without `now`, wait until it has
+/// stopped writing.
+fn save_folder(
+    sys: &mut EmulatorSystem,
+    runtime_state: &RuntimeState,
+    now: bool,
+) -> emu_pc::SyncReport {
+    match sys {
+        EmulatorSystem::PC(pc) if runtime_state.get_mount(emu_pc::FOLDER_MOUNT).is_some() => {
+            pc.save_folder(now)
+        }
+        _ => Default::default(),
+    }
+}
+
 /// Save everything the guest has changed, or only the medium `only`. Done before
 /// the media are replaced and before the emulator exits.
 pub fn flush_disk_images(
@@ -232,6 +272,10 @@ pub fn flush_disk_images(
                 log.push(message);
             }
         }
+    }
+    if only.is_none_or(takes_folder) {
+        let folder = save_folder(sys, runtime_state, true);
+        log.extend(folder.messages.into_iter().chain(folder.errors));
     }
     log
 }
@@ -306,6 +350,52 @@ mod tests {
         assert!(flush_disk_images(&mut sys, &state, None).is_empty());
         assert_eq!(fs::read(&path).unwrap(), original);
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Boots a disk whose boot sector writes "SAVED" to a file in a folder.
+    #[test]
+    fn a_folder_is_saved_when_the_pc_has_stopped_writing() {
+        let dir = storage::test_dir("folder");
+        let folder = dir.join("shared");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("a.txt"), "empty").unwrap();
+        let mut sys = EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new()));
+        let mut state = RuntimeState::new();
+        let id = emu_pc::FOLDER_MOUNT;
+        assert!(insert(&mut sys, "HardDrive", &folder).is_err());
+        assert!(insert(&mut sys, id, &folder).unwrap().1.is_empty());
+        state.set_mount(id.into(), folder.to_string_lossy().into_owned());
+
+        // The data starts after the MBR track, boot sector, FATs and root directory
+        let sector = 63 + 1 + 2 * 252 + 64;
+        #[rustfmt::skip]
+        let mut code = vec![
+            0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xC0, // DS = ES = 0
+            0xBE, 0x40, 0x7C,                   // SI = packet
+            0xB4, 0x43, 0xB2, 0x80,             // write sectors to 80h
+            0xCD, 0x13, 0xEB, 0xFE,
+        ];
+        code.resize(0x20, 0);
+        code.extend(b"SAVED");
+        code.resize(0x40, 0);
+        code.extend([16, 0, 1, 0, 0x20, 0x7C, 0, 0]);
+        code.extend(u64::to_le_bytes(sector));
+        let mut boot = vec![0u8; 1_474_560];
+        boot[..code.len()].copy_from_slice(&code);
+        boot[510..512].copy_from_slice(&[0x55, 0xAA]);
+        sys.mount("FloppyA", &boot).unwrap();
+        for _ in 0..310 {
+            sys.step_frame().unwrap();
+        }
+        let text = || fs::read_to_string(folder.join("a.txt")).unwrap();
+        // It could write more
+        assert!(save_folder(&mut sys, &state, false).messages.is_empty());
+        assert_eq!(text(), "empty");
+        assert_eq!(save_folder(&mut sys, &state, false).messages.len(), 1);
+        assert_eq!(text(), "SAVED");
+        assert!(flush_disk_images(&mut sys, &state, None).is_empty());
+        assert!(sys.modified_media(id).is_none());
         fs::remove_dir_all(&dir).unwrap();
     }
 

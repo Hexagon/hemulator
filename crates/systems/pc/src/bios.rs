@@ -698,7 +698,7 @@ pub fn update_post_screen_mounts(
     vram: &mut [u8],
     floppy_a: bool,
     floppy_b: bool,
-    hard_drive: bool,
+    hard_drives: [bool; 2],
     cdrom: bool,
     bootable: bool,
     boot_priority: BootPriority,
@@ -734,12 +734,15 @@ pub fn update_post_screen_mounts(
         write_line(11, 4, "Floppy B: Not present      ", absent_attr);
     }
 
-    // Hard Drive C
-    if hard_drive {
-        write_line(12, 4, "Hard Disk C: Present       ", present_attr);
-    } else {
-        write_line(12, 4, "Hard Disk C: Not present   ", absent_attr);
-    }
+    // Hard drives, each in half a line
+    let present = |present| match present {
+        true => ("Present    ", present_attr),
+        false => ("Not present", absent_attr),
+    };
+    let (text, attr) = present(hard_drives[0]);
+    write_line(12, 4, &format!("Hard Disk C: {text}   "), attr);
+    let (text, attr) = present(hard_drives[1]);
+    write_line(12, 34, &format!("Hard Disk D: {text}"), attr);
 
     // CD-ROM Drive
     if cdrom {
