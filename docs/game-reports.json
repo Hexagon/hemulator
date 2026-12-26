@@ -522,6 +522,60 @@
     ]
   },
   {
+    "system": "Game Boy Advance",
+    "title": "Skyland",
+    "speed": "Full speed",
+    "version": "39208b4",
+    "reports": [
+      1045
+    ]
+  },
+  {
+    "system": "Game Boy Advance",
+    "title": "The Hat Chooses the Wizard",
+    "speed": "Full speed",
+    "version": "39208b4",
+    "reports": [
+      1045
+    ]
+  },
+  {
+    "system": "Game Boy Advance",
+    "title": "The Purple Night",
+    "speed": "Full speed",
+    "version": "39208b4",
+    "reports": [
+      1045
+    ]
+  },
+  {
+    "system": "Nintendo DS",
+    "title": "Gravity DS",
+    "speed": "Small slowdowns",
+    "version": "39208b4",
+    "reports": [
+      1047
+    ]
+  },
+  {
+    "system": "Nintendo DS",
+    "title": "Pong DS",
+    "speed": "Full speed",
+    "version": "39208b4",
+    "reports": [
+      1046
+    ]
+  },
+  {
+    "system": "Nintendo DS",
+    "title": "Touch & Brush",
+    "speed": "Full speed",
+    "version": "39208b4",
+    "reports": [
+      1046
+    ]
+  },
+  {
     "system": "Game & Watch",
     "title": "Popeye",
     "speed": "Full speed",
@@ -627,6 +681,15 @@
     "version": "0.0.43",
     "reports": [
       1008
+    ]
+  },
+  {
+    "system": "Master System",
+    "title": "Phantasy Star",
+    "speed": "Full speed",
+    "version": "39208b4",
+    "reports": [
+      1048
     ]
   },
   {
@@ -1815,6 +1878,15 @@
     "version": "0.0.43",
     "reports": [
       1014
+    ]
+  },
+  {
+    "system": "Atari 7800",
+    "title": "Ridge",
+    "speed": "Full speed",
+    "version": "39208b4",
+    "reports": [
+      1049
     ]
   },
   {
