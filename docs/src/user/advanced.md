@@ -3,7 +3,7 @@ title: "Advanced Features"
 seo_title: "Command-Line Debugging and Tracing in Hemulator"
 description: "Debug ROMs from the command line with Hemulator: state dumps, instruction traces, breakpoints, logging and benchmark mode."
 parent: "User Manual"
-nav_order: 6
+nav_order: 7
 ---
 
 # Advanced Features & Debugging

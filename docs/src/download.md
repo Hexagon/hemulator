@@ -83,4 +83,5 @@ More in the [README](https://github.com/Hexagon/hemulator/blob/main/README.md) a
 ## Need Help?
 
 - [Troubleshooting](user/troubleshooting.md)
+- [Report how a game runs](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml), good or bad
 - [Report a problem](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml)

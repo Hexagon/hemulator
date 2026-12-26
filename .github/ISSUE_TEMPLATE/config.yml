@@ -3,3 +3,6 @@ contact_links:
   - name: 📚 Documentation
     url: https://hemulator.56k.guru
     about: Read the complete documentation for Hemulator
+  - name: 🎮 Game Compatibility
+    url: https://hemulator.56k.guru/user/compatibility/
+    about: See which games players have reported as working

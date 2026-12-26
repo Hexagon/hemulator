@@ -10,7 +10,7 @@ nav_order: 13
 
 **Status**: 🚧 In Development
 
-The hardware that games use is emulated, but it has only been checked with small test programs so far. Please [report](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml) how games run.
+The hardware that games use is emulated, but it has only been checked with small test programs so far. Please [report](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml) how games run.
 
 The Atari 7800 ProSystem (1986) is a console with a video chip, MARIA, that draws large numbers of moving objects, and the sound chip of the Atari 2600.
 

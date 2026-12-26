@@ -127,7 +127,7 @@ body:
       label: Checklist
       description: Please confirm the following
       options:
-        - label: I have read ARCHITECTURE.md and CONTRIBUTING.md
+        - label: I have read ARCHITECTURE.md and the [Contributing Guide](https://hemulator.56k.guru/developer/contributing/)
           required: true
         - label: I have searched existing issues to avoid duplicates
           required: true

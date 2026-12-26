@@ -190,7 +190,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for detailed architecture information and
 
 ## Contributing
 
-Contributions are welcome! Please see:
+Contributions are welcome! The easiest one is a **[game report](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml)**: tell us how a game runs, good or bad. Working games go on the [compatibility list](https://hemulator.56k.guru/user/compatibility/). For the rest, see:
 - **[Contributing Guide](https://hemulator.56k.guru/developer/contributing/)** - Development workflow, coding standards, debug tools
 - **[AGENTS.md](AGENTS.md)** - CI requirements and agent guidelines
 - **[System READMEs](crates/systems/)** - Implementation details for each system

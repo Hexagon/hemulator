@@ -1,5 +1,5 @@
 name: 🐛 Bug Report
-description: Report a bug or issue with Hemulator
+description: Something in the program itself is wrong. For how a game runs, use Game Report
 title: "[Bug]: "
 labels: ["bug"]
 body:
@@ -8,18 +8,35 @@ body:
       value: |
         Thanks for reporting a bug! Please provide as much detail as possible to help us fix it.
 
+        Is it about how one game runs? The [Game Report](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml) is shorter and made for that.
+
   - type: dropdown
     id: system
     attributes:
       label: Which system is affected?
       options:
         - NES
-        - Game Boy / Game Boy Color
-        - Atari 2600
         - SNES
         - Nintendo 64
-        - PC/DOS
-        - Sega Master System
+        - Game Boy
+        - Game Boy Color
+        - Game Boy Advance
+        - Nintendo DS
+        - Game & Watch
+        - Master System
+        - Game Gear
+        - SG-1000 / SC-3000
+        - Mega Drive / Genesis
+        - Saturn
+        - Atari 2600
+        - Atari 5200
+        - Atari 7800
+        - Atari 400/800, XL and XE
+        - PlayStation
+        - ColecoVision
+        - Commodore 64
+        - MSX / MSX2
+        - PC (DOS and Windows)
         - CHIP-8
         - GUI/Frontend
         - Multiple systems
