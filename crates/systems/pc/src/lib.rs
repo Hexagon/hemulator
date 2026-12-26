@@ -2319,6 +2319,7 @@ mod tests {
         assert_eq!(sys.video_adapter(), VideoAdapterType::Cga);
         for (adapter, size) in [
             (VideoAdapterType::Ega, (640, 350)),
+            (VideoAdapterType::ExegaII, (640, 350)),
             (VideoAdapterType::Vga, (720, 400)),
             (VideoAdapterType::Cga, (640, 200)),
         ] {

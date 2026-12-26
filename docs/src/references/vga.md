@@ -69,6 +69,17 @@ Read mode 0 gives a plane, read mode 1 the dots that have a certain color. Every
 
 The EGA lacks the DAC, 256 colors, write mode 3 and the protection of CRT registers 0-7, and most of its registers cannot be read. Its colors are 16 of 64. The start address takes effect at the vertical retrace.
 
+### CS8240
+
+`Model::Cs8240` is the EGA made of chips from Chips and Technologies, as on the Eizo EXEGA-II. It has one more register, F9h of the CRT controller, which can only be written. With both bits set, a mode with 200 lines is shown as 400 lines, where each is there twice.
+
+| Bit | Contents |
+|-----|----------|
+| 0 | Every row of a character or picture is shown twice |
+| 1 | The vertical counter runs at half speed, so all vertical registers count pairs of lines |
+
+The register is made from the data sheet and has not been compared with a card. A mode set by the built-in BIOS clears it.
+
 ## Using the Chip from Rust
 
 ```rust
@@ -101,4 +112,5 @@ fn main() {
 - IBM Personal System/2 Hardware Interface Technical Reference, "Video Subsystem"
 - IBM Personal Computer Technical Reference, Options and Adapters, "Color/Graphics Monitor Adapter"
 - Motorola MC6845 data sheet
+- [Chips and Technologies CS8240 Enhanced Graphics CHIPSet](https://theretroweb.com/chips/6487), revision 4, 1987
 - Richard F. Ferraro, Programmer's Guide to the EGA, VGA and Super VGA Cards

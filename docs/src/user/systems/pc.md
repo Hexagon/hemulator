@@ -97,6 +97,7 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 
 - **CGA**: text with 40 or 80 columns, 320x200 with four colors and 640x200 with two
 - **EGA**: 256 KB of memory, up to 640x350 with 16 of 64 colors, and the modes of the CGA
+- **EXEGA-II**: an EGA card by Eizo from 1987. It runs what the EGA runs, and programs written for its chips can double the lines of the modes with 200 for monitors with 400. Most programs see no difference
 - **VGA**: all BIOS modes, with up to 256 colors, and modes that programs make themselves by setting the registers
 - **SVGA**: a Cirrus Logic GD5446 with 4 MB. It does everything the VGA does, and up to 1280x1024 with 256 colors, high and true color, and has a blitter and a hardware cursor. DOS programs find its modes through the VESA BIOS extensions 2.0, and Windows 95 has a driver for it
 
@@ -188,7 +189,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 |---------|---------|--------|
 | `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX` |
 | `memory_kb` | `640` | 256 to 262144 (256 MB) |
-| `video_mode` | `CGA` | `CGA`, `EGA`, `VGA`, `SVGA` |
+| `video_mode` | `CGA` | `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA` |
 | `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
 | `sound_card` | `None` | `None`, `SoundBlaster16` |
 | `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |

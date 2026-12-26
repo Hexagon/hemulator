@@ -142,7 +142,7 @@ impl PcCpu {
     }
 
     fn is_ega(&self) -> bool {
-        self.cpu.memory.vga.model() == Model::Ega && !self.cpu.memory.cga_active()
+        self.cpu.memory.vga.model().is_ega() && !self.cpu.memory.cga_active()
     }
 
     /// Whether the adapter is the GD5446
@@ -1155,6 +1155,7 @@ mod tests {
         for (adapter, combination, ega_memory) in [
             (VideoAdapterType::Cga, 0x1A00, 0xFF10),
             (VideoAdapterType::Ega, 0x1A00, 0x0003),
+            (VideoAdapterType::ExegaII, 0x1A00, 0x0003),
             (VideoAdapterType::Vga, 0x1A1A, 0x0003),
         ] {
             let mut cpu = machine(adapter, 0x03);

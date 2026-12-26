@@ -2116,7 +2116,7 @@ impl PcCpu {
         // Bits 4-5: Initial video mode
         let video_mode_bits = match video_type {
             VideoAdapterType::Cga => 0b10, // 80x25 color
-            VideoAdapterType::Ega | VideoAdapterType::Vga | VideoAdapterType::Svga => 0b00,
+            _ => 0b00,                     // By the BIOS of the adapter
         };
         equipment_flags |= (video_mode_bits << 4) as u16;
 
