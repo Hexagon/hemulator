@@ -5,7 +5,7 @@
 //! longer, then the horizontal blanking.
 
 use crate::Model;
-use emu_core::serde_state::{big_array, blob};
+use emu_core::serde_state::{big_array, blob, blob_array};
 use serde::{Deserialize, Serialize};
 
 pub const WIDTH: usize = 160;
@@ -280,14 +280,19 @@ pub struct Ppu {
     is_hblank_started: bool,
     /// The picture after the display was turned on is not shown.
     is_picture_hidden: bool,
-    #[serde(skip, default = "blank_picture")]
-    drawn: Vec<u32>,
-    #[serde(skip, default = "blank_picture")]
-    picture: Vec<u32>,
+    /// The picture that is being drawn. States from v0.0.43 and earlier have no
+    /// pictures.
+    #[serde(with = "blob_array", default = "blank_picture")]
+    drawn: Picture,
+    /// The last complete picture
+    #[serde(with = "blob_array", default = "blank_picture")]
+    picture: Picture,
 }
 
-fn blank_picture() -> Vec<u32> {
-    vec![WHITE; WIDTH * HEIGHT]
+type Picture = Box<[u32; WIDTH * HEIGHT]>;
+
+fn blank_picture() -> Picture {
+    Box::new([WHITE; WIDTH * HEIGHT])
 }
 
 impl Ppu {
@@ -351,7 +356,7 @@ impl Ppu {
 
     /// The last complete picture as 0xAARRGGBB
     pub fn picture(&self) -> &[u32] {
-        &self.picture
+        self.picture.as_slice()
     }
 
     /// A horizontal blanking has begun since the last call, as DMA to VRAM sees it.
