@@ -281,9 +281,7 @@ pub fn detect_rom_type_with_extension(
                     Ok(SystemType::GameAndWatch)
                 } else {
                     Err(UnsupportedRomError {
-                        reason: "Zip archives are only supported for Game & Watch ROM sets; \
-                                 unpack the file first"
-                            .to_string(),
+                        reason: "not a ROM set for a Game & Watch".to_string(),
                     })
                 };
             }
@@ -1263,7 +1261,7 @@ mod edge_case_tests {
     #[test]
     fn test_other_zip_is_rejected() {
         let result = detect_rom_type_with_extension(b"PK\x03\x04", Some("zip"), None);
-        assert!(result.unwrap_err().to_string().contains("unpack"));
+        assert!(result.unwrap_err().to_string().contains("not a ROM set"));
     }
 
     #[test]

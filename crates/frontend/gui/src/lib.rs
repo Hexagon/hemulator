@@ -3,6 +3,7 @@
 //! This crate provides the GUI frontend for the Hemulator multi-system emulator.
 //! The picture is scaled and filtered on the GPU, see [`screen`].
 
+pub mod archive;
 pub mod c64;
 pub mod display_filter;
 pub mod egui_ui;

@@ -52,7 +52,11 @@ pub struct FileSource {
 
 impl FileSource {
     pub fn open(path: &std::path::Path) -> std::io::Result<Self> {
-        let file = std::fs::File::open(path)?;
+        Self::new(std::fs::File::open(path)?)
+    }
+
+    /// Read a file that is open already, such as a temporary one.
+    pub fn new(file: std::fs::File) -> std::io::Result<Self> {
         let len = file.metadata()?.len();
         Ok(Self {
             file: Mutex::new(file),

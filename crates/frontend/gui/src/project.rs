@@ -132,9 +132,13 @@ fn mount_files(
         let path = absolute(&dir.join(file));
         let path_str = path.to_string_lossy().into_owned();
         match media::insert(sys, id, &path) {
-            Ok((data, messages)) => {
+            Ok(media::Inserted {
+                path,
+                data,
+                messages,
+            }) => {
                 problems.extend(messages);
-                runtime_state.set_mount(id.clone(), path_str);
+                runtime_state.set_mount(id.clone(), path.to_string_lossy().into_owned());
                 if let Some(rank) = game_mount(id) {
                     if game.as_ref().is_none_or(|(other, _)| rank < *other) {
                         game = Some((rank, game_hash(sys.system_type(), &data, &path)));

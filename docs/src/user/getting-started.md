@@ -40,6 +40,14 @@ You can also drop a game or a project file on the window, or give the path of a 
 ./hemu path/to/your/game.nes
 ```
 
+### Games in Zip Archives
+
+A game in a `.zip` file does not have to be unpacked. Open the archive as you would open the game, or choose it for a mount point. If it has several games or disks, Hemulator asks which one to use. This also works for discs with a `.cue` file and its `.bin` files.
+
+- To start one of several games from the command line, give its name after the archive: `./hemu "games.zip/disk 2.d64"`. Without a name, the first is used
+- The archive is never changed. When a game saves to a disk in it, the changed disk is kept in `saves/zip/` in the [data folder](configuration.md#settings-file-config-json) and used from then on. Delete that copy to get the original disk back
+- Archives with a password, archives in archives, and `.7z` and `.rar` files have to be unpacked first. So do DOS programs, whose folder can then be [drive D: of a PC](systems/pc.md#use-a-folder-as-drive-d)
+
 The emulator remembers the last files. They are on the start page and under **File > Recent Files**.
 
 ## Advanced Command-Line Options
