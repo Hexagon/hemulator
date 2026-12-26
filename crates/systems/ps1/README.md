@@ -57,7 +57,8 @@ handler.
   - GP0 rendering commands and GP1 display-control commands
   - VRAM-to-VRAM copies (line-buffered, mask bits) and CPU→VRAM transfers (mask bits)
   - Large-primitive culling (> 1023px wide or > 511px tall)
-  - Interlace odd/even field tracking in GPUSTAT
+  - Interlace odd/even field tracking in GPUSTAT; in 480-line mode drawing skips the lines of
+    the displayed field unless GP0(E1h) bit 10 allows them
   - VBlank interrupt generation
 - ✅ **DMA Controller** — 7 channels (MDEC-in/out, GPU, CD-ROM, SPU, PIO, OTC)
   - Burst, block and linked-list modes, chopping, DPCR priorities, device requests (DREQ)
