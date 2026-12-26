@@ -38,7 +38,7 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
 - ✅ **Cartridge Loading** - LoROM, HiROM, and ExHiROM with auto-detection
   - LoROM: 32KB banks at $8000-$FFFF per bank (up to 4MB)
   - HiROM: Full 64KB banks with linear addressing (up to 4MB)
-  - ExHiROM: Extended HiROM for larger ROMs (up to 8MB, e.g., Tales of Phantasia)
+  - ExHiROM: Extended HiROM for larger ROMs (up to 8MB). Banks $80-$FF have the first 4MB, banks $00-$7D the rest, with the header at $40FFC0 in the file. Save RAM at $80-$BF:$6000-$7FFF, as on the SHVC-LJ3M-01 board, and at $20-$3F
   - Header detection via map mode bytes ($20/$30=LoROM, $21/$31=HiROM, $25/$35=ExHiROM)
   - SMC header detection and removal
   - SRAM support for all mapping modes, kept by a battery as the `SaveRam` mount point (also the RAM of Super FX)
@@ -526,7 +526,7 @@ cargo test --package emu_snes
 Games known to work:
 - ✅ **Super Mario World** - Full support with Mode 1, sprites, scrolling
 - ✅ **F-Zero** - Now works with Mode 7 rotation/scaling
-- 🔧 **Tales of Phantasia** - ExHiROM support implemented, should work (not tested)
+- 🔧 **Tales of Phantasia** - ExHiROM memory map checked with generated ROMs, not yet tested with the game
 - ✅ **Pilotwings** - Should work with DSP-1 support (not tested)
 - ✅ **Super Mario Kart** - Should work with DSP-1 support (not tested)
 - 🔧 **Star Fox** - Super FX implemented, not yet tested with the game

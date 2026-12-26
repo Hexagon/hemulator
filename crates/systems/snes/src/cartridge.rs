@@ -21,6 +21,10 @@ enum MappingMode {
     ExHiROM,
 }
 
+/// On ExHiROM boards the ROM above this offset is a part of its own, and the
+/// one that the CPU starts in
+const EXHIROM_UPPER: usize = 0x40_0000;
+
 /// SNES cartridge
 pub struct Cartridge {
     /// ROM data
@@ -107,17 +111,13 @@ impl Cartridge {
         }
 
         // Detect mapping mode from header
-        // SNES ROM header is at $7FC0 (LoROM) or $FFC0 (HiROM)
         let mapping_mode = Self::detect_mapping_mode(rom_data);
 
         // Detect enhancement chip from header
         let (chip_type, chip) = Self::detect_chip(rom_data, mapping_mode);
 
         // Read SRAM size from ROM header (offset +$18 from header base)
-        let header_base = match mapping_mode {
-            MappingMode::LoROM => 0x7FC0,
-            MappingMode::HiROM | MappingMode::ExHiROM => 0xFFC0,
-        };
+        let header_base = Self::header_base(rom_data, mapping_mode);
         let sram_size = if header_base + 0x18 < rom_data.len() {
             let sram_byte = rom_data[header_base + 0x18];
             if sram_byte > 0 && sram_byte <= 8 {
@@ -208,12 +208,34 @@ impl Cartridge {
         }
     }
 
+    /// Where the header is in the ROM: the CPU sees it at $00:FFC0
+    fn header_base(rom: &[u8], mapping_mode: MappingMode) -> usize {
+        match mapping_mode {
+            MappingMode::LoROM => 0x7FC0,
+            MappingMode::ExHiROM if rom.len() > EXHIROM_UPPER => EXHIROM_UPPER + 0xFFC0,
+            MappingMode::HiROM | MappingMode::ExHiROM => 0xFFC0,
+        }
+    }
+
     /// Detect mapping mode by checking ROM headers
     fn detect_mapping_mode(rom: &[u8]) -> MappingMode {
         // Try LoROM header at $7FC0 (offset in ROM)
         let lorom_header_offset = 0x7FC0;
         // Try HiROM header at $FFC0 (offset in ROM)
         let hirom_header_offset = 0xFFC0;
+
+        // The first 4 MB of a large ExHiROM ROM can hold anything at the two
+        // places above. Its own header counts if it looks as good as they do.
+        let exhirom_header = EXHIROM_UPPER + 0xFFC0;
+        if let Some(&map_mode) = rom.get(exhirom_header + 0x15) {
+            let score = Self::score_header(rom, exhirom_header);
+            if Self::map_mode_byte_to_mapping(map_mode) == Some(MappingMode::ExHiROM)
+                && score >= Self::score_header(rom, lorom_header_offset)
+                && score >= Self::score_header(rom, hirom_header_offset)
+            {
+                return MappingMode::ExHiROM;
+            }
+        }
 
         // Prefer the header's map mode byte when it contains a known value.
         // This avoids false positives where the alternate header location happens
@@ -362,10 +384,7 @@ impl Cartridge {
         mapping_mode: MappingMode,
     ) -> (ChipType, Option<RefCell<Box<dyn EnhancementChip + Send>>>) {
         // Determine header offset based on mapping mode
-        let header_offset = match mapping_mode {
-            MappingMode::LoROM => 0x7FC0,
-            MappingMode::HiROM | MappingMode::ExHiROM => 0xFFC0,
-        };
+        let header_offset = Self::header_base(rom, mapping_mode);
 
         if header_offset + 0x16 >= rom.len() {
             return (ChipType::None, None);
@@ -584,89 +603,38 @@ impl Cartridge {
         }
     }
 
+    /// ExHiROM: HiROM with up to 8 MB. A23 of the CPU chooses the part of the
+    /// ROM: $80-$FF has the first 4 MB and $00-$7D the rest.
     fn read_exhirom(&self, addr: u32) -> u8 {
         let bank = (addr >> 16) as u8;
-        let offset = (addr & 0xFFFF) as u16;
+        let offset = addr as u16;
 
-        // ExHiROM mapping: Extended HiROM for ROMs up to 8MB
-        // Per bsnes board XML (SHVC-1CA0N8S):
-        // $C0-$FF:$0000-$FFFF → First 4MB of ROM (offset 0, standard HiROM)
-        // $40-$7D:$0000-$FFFF → First 4MB of ROM (offset 0, overlaps $C0-$FF)
-        // $00-$3F:$8000-$FFFF → Extended ROM at offset 0x400000 (32KB stride)
-        // $80-$BF:$8000-$FFFF → Mirror of $00-$3F
-        match bank {
-            // Banks $00-$1F: ROM at $8000-$FFFF (extended area, 32KB stride)
-            0x00..=0x1F => {
-                if offset >= 0x8000 {
-                    // Maps to ROM[0x400000 + bank * 0x8000 + (offset - 0x8000)]
-                    let rom_offset =
-                        0x400000 + (bank as usize) * 0x8000 + (offset as usize - 0x8000);
-                    self.read_rom_mirrored(rom_offset)
-                } else {
-                    0
-                }
-            }
-            // Banks $20-$3F: SRAM at $6000-$7FFF, ROM at $8000-$FFFF (extended area)
-            0x20..=0x3F => {
-                if (0x6000..0x8000).contains(&offset) {
-                    // SRAM - each bank maps to a different 8KB region
-                    let sram_offset =
-                        ((bank as usize - 0x20) & 0x1F) * 0x2000 + (offset as usize - 0x6000);
-                    if self.ram.is_empty() {
-                        0
-                    } else {
-                        self.ram[sram_offset % self.ram.len()]
-                    }
-                } else if offset >= 0x8000 {
-                    // Maps to ROM[0x400000 + bank * 0x8000 + (offset - 0x8000)]
-                    let rom_offset =
-                        0x400000 + (bank as usize) * 0x8000 + (offset as usize - 0x8000);
-                    self.read_rom_mirrored(rom_offset)
-                } else {
-                    0
-                }
-            }
-            // Banks $40-$7D: First 4MB ROM area (same as $C0-$FF, standard HiROM)
-            0x40..=0x7D => {
-                let rom_offset = (((bank - 0x40) as usize) << 16) | (offset as usize);
-                self.read_rom_mirrored(rom_offset)
-            }
-            // Banks $80-$9F: Mirror of $00-$1F (extended area)
-            0x80..=0x9F => {
-                if offset >= 0x8000 {
-                    let rom_offset =
-                        0x400000 + ((bank - 0x80) as usize) * 0x8000 + (offset as usize - 0x8000);
-                    self.read_rom_mirrored(rom_offset)
-                } else {
-                    0
-                }
-            }
-            // Banks $A0-$BF: Mirror of $20-$3F (extended area)
-            0xA0..=0xBF => {
-                if (0x6000..0x8000).contains(&offset) {
-                    // SRAM (mirror) - each bank maps to a different 8KB region
-                    let sram_offset =
-                        ((bank as usize - 0xA0) & 0x1F) * 0x2000 + (offset as usize - 0x6000);
-                    if self.ram.is_empty() {
-                        0
-                    } else {
-                        self.ram[sram_offset % self.ram.len()]
-                    }
-                } else if offset >= 0x8000 {
-                    let rom_offset =
-                        0x400000 + ((bank - 0x80) as usize) * 0x8000 + (offset as usize - 0x8000);
-                    self.read_rom_mirrored(rom_offset)
-                } else {
-                    0
-                }
-            }
-            // Banks $C0-$FF: Primary ROM area (first 4MB)
-            0xC0..=0xFF => {
-                let rom_offset = (((bank - 0xC0) as usize) << 16) | (offset as usize);
-                self.read_rom_mirrored(rom_offset)
-            }
-            _ => 0,
+        if let Some(ram_offset) = self.exhirom_ram_offset(addr) {
+            return self.ram[ram_offset];
         }
+        if matches!(bank, 0x00..=0x3F | 0x80..=0xBF) && offset < 0x8000 {
+            return 0;
+        }
+
+        let (first, upper) = self.rom.split_at(self.rom.len().min(EXHIROM_UPPER));
+        // A ROM of 4 MB or less has no upper part and is the same everywhere
+        let part = if bank < 0x80 && !upper.is_empty() {
+            upper
+        } else {
+            first
+        };
+        part[(addr & 0x3F_FFFF) as usize % part.len()]
+    }
+
+    /// Save RAM of ExHiROM boards: $80-$BF:$6000-$7FFF on SHVC-LJ3M-01. Also at
+    /// $20-$3F, where HiROM boards have it and modified games may expect it.
+    fn exhirom_ram_offset(&self, addr: u32) -> Option<usize> {
+        let bank = (addr >> 16) as usize;
+        let offset = (addr & 0xFFFF) as usize;
+        let mapped =
+            matches!(bank, 0x20..=0x3F | 0x80..=0xBF) && (0x6000..0x8000).contains(&offset);
+        (mapped && !self.ram.is_empty())
+            .then(|| ((bank & 0x1F) * 0x2000 + offset - 0x6000) % self.ram.len())
     }
 
     fn read_rom_mirrored(&self, rom_offset: usize) -> u8 {
@@ -772,20 +740,7 @@ impl Cartridge {
     }
 
     fn write_exhirom(&mut self, addr: u32, val: u8) {
-        let bank = (addr >> 16) as u8;
-        let offset = (addr & 0xFFFF) as u16;
-
-        // SRAM mapping (banks $20-$3F, $A0-$BF at $6000-$7FFF, same as HiROM)
-        if matches!(bank, 0x20..=0x3F | 0xA0..=0xBF)
-            && (0x6000..0x8000).contains(&offset)
-            && !self.ram.is_empty()
-        {
-            let base_bank = if bank >= 0xA0 {
-                (bank as usize - 0xA0) & 0x1F
-            } else {
-                (bank as usize - 0x20) & 0x1F
-            };
-            let ram_offset = (base_bank * 0x2000 + (offset as usize - 0x6000)) % self.ram.len();
+        if let Some(ram_offset) = self.exhirom_ram_offset(addr) {
             log(LogCategory::Bus, LogLevel::Trace, || {
                 format!(
                     "SNES Cartridge: ExHiROM SRAM Write ${:06X} = ${:02X}",
@@ -1040,65 +995,95 @@ mod tests {
         assert!(cart.is_exhirom());
     }
 
-    #[test]
-    fn test_exhirom_read_banks_00_3f() {
-        // Create an ExHiROM ROM
-        let mut data = vec![0; 0x800000]; // 8MB ROM for proper testing
-
-        // Set up ExHiROM header at $FFC0
-        let header_offset = 0xFFC0;
-        data[header_offset + 0x15] = 0x25; // ExHiROM
-        data[header_offset + 0x17] = 0x0C; // ROM size (8MB)
-        data[header_offset + 0x1C] = 0x00; // Checksum complement
-        data[header_offset + 0x1D] = 0x00;
-        data[header_offset + 0x1E] = 0xFF; // Checksum
-        data[header_offset + 0x1F] = 0xFF;
-        data[header_offset + 0x3C] = 0x00; // Reset vector
-        data[header_offset + 0x3D] = 0x80;
-
-        // $00-$3F:$8000-$FFFF maps to extended ROM area at offset 0x400000
-        // 32KB stride: $00:$8000 → ROM[0x400000], $01:$8000 → ROM[0x408000]
-        data[0x400000] = 0xAB;
-        // $01:$8000 → ROM[0x400000 + 1 * 0x8000] = ROM[0x408000]
-        data[0x408000] = 0xCD;
-
-        let cart = Cartridge::load(&data).unwrap();
-        assert!(cart.is_exhirom());
-
-        // Bank $00:$8000 → ROM[0x400000] (extended area)
-        assert_eq!(cart.read(0x008000), 0xAB);
-        // Bank $01:$8000 → ROM[0x408000] (32KB stride)
-        assert_eq!(cart.read(0x018000), 0xCD);
+    /// An ExHiROM ROM with its header where the CPU sees it. Each 32 KB
+    /// starts with its own number.
+    fn large_exhirom(size: usize) -> Vec<u8> {
+        let mut data = vec![0; size];
+        for (number, half_bank) in data.chunks_mut(0x8000).enumerate() {
+            half_bank[0] = number as u8;
+        }
+        let header = &mut data[0x40_FFC0..0x41_0000];
+        header[0x15] = 0x35; // ExHiROM + FastROM
+        header[0x16] = 0x02; // ROM + RAM + battery
+        header[0x17] = 0x0D;
+        header[0x18] = 0x03; // 8 KB
+        header[0x1C..0x20].copy_from_slice(&[0x34, 0x12, 0xCB, 0xED]);
+        header[0x3C..0x3E].copy_from_slice(&[0x00, 0xFF]);
+        data
     }
 
     #[test]
-    fn test_exhirom_read_banks_40_7d() {
-        // Create an ExHiROM ROM large enough to test banks $40-$7D
-        let mut data = vec![0; 0x800000]; // 8MB ROM
-
-        // For ExHiROM, the header is at $40FFC0 for large ROMs
-        // But detection looks at $FFC0 first, so put a valid ExHiROM header there
-        let header_offset = 0xFFC0;
-        data[header_offset + 0x15] = 0x25; // ExHiROM
-        data[header_offset + 0x17] = 0x0C; // ROM size (8MB)
-        data[header_offset + 0x1C] = 0x00; // Checksum complement
-        data[header_offset + 0x1D] = 0x00;
-        data[header_offset + 0x1E] = 0xFF; // Checksum
-        data[header_offset + 0x1F] = 0xFF;
-        data[header_offset + 0x3C] = 0x00; // Reset vector
-        data[header_offset + 0x3D] = 0x80;
-
-        // Put test data - $40-$7D maps to first 4MB (offset 0)
-        // $40:$0000 → ROM[((0x40-0x40) << 16) | 0] = ROM[0]
-        data[0x000000] = 0xCD; // Bank $40:$0000
-        data[0x001234] = 0xEF; // Bank $40:$1234
-
-        let cart = Cartridge::load(&data).unwrap();
+    fn test_exhirom_rom_areas() {
+        let cart = Cartridge::load(&large_exhirom(0x60_0000)).unwrap();
         assert!(cart.is_exhirom());
 
-        // Banks $40-$7D map to first 4MB of ROM (same area as $C0-$FF)
-        assert_eq!(cart.read(0x400000), 0xCD);
-        assert_eq!(cart.read(0x401234), 0xEF);
+        // Number of the 32 KB part at each address (0x80 is at 4 MB)
+        for (addr, part) in [
+            (0x00_8000, 0x81),
+            (0x01_8000, 0x83),
+            (0x1F_8000, 0xBF),
+            (0x20_8000, 0x81), // 2 MB above the first 4: seen twice
+            (0x3F_8000, 0xBF),
+            (0x40_0000, 0x80),
+            (0x41_8000, 0x83),
+            (0x5F_0000, 0xBE),
+            (0x60_0000, 0x80),
+            (0x7D_0000, 0xBA),
+            (0x80_8000, 0x01),
+            (0xBF_8000, 0x7F),
+            (0xC0_0000, 0x00),
+            (0xC0_8000, 0x01),
+            (0xFF_8000, 0x7F),
+        ] {
+            assert_eq!(cart.read(addr), part, "${addr:06X}");
+        }
+        // The reset vector is in the upper part
+        assert_eq!(cart.read(0x00_FFFD), 0xFF);
+    }
+
+    #[test]
+    fn test_exhirom_5mb_and_8mb() {
+        let cart = Cartridge::load(&large_exhirom(0x50_0000)).unwrap();
+        assert_eq!(cart.read(0x4F_0000), 0x9E);
+        assert_eq!(cart.read(0x50_0000), 0x80);
+
+        let cart = Cartridge::load(&large_exhirom(0x80_0000)).unwrap();
+        assert_eq!(cart.read(0x7D_0000), 0xFA);
+        assert_eq!(cart.read(0x3F_8000), 0xFF); // Not in $7F, which is WRAM
+    }
+
+    #[test]
+    fn test_exhirom_header_wins_over_data_in_the_first_part() {
+        let mut data = large_exhirom(0x60_0000);
+        // Bytes that look like the map modes of LoROM and HiROM
+        data[0x7FC0 + 0x15] = 0x20;
+        data[0xFFC0 + 0x15] = 0x21;
+        let cart = Cartridge::load(&data).unwrap();
+        assert!(cart.is_exhirom());
+        assert_eq!(cart.ram.len(), 0x2000);
+        assert!(cart.with_save_ram(|_| ()).is_some());
+
+        // And the other way around: a real LoROM header
+        let mut data = vec![0; 0x60_0000];
+        data[0x40_FFC0 + 0x15] = 0x35;
+        data[0x7FC0 + 0x15] = 0x30;
+        data[0x7FC0 + 0x17] = 0x0D;
+        assert!(!Cartridge::load(&data).unwrap().is_exhirom());
+    }
+
+    #[test]
+    fn test_exhirom_save_ram() {
+        let mut cart = Cartridge::load(&large_exhirom(0x60_0000)).unwrap();
+        cart.write(0x80_6000, 0x55);
+        cart.write(0xBF_7FFF, 0xAA);
+        assert_eq!(
+            cart.with_save_ram(|ram| (ram[0], ram[0x1FFF])),
+            Some((0x55, 0xAA))
+        );
+        for bank in [0x20, 0x3F, 0x80, 0x9F, 0xA0, 0xBF] {
+            assert_eq!(cart.read(bank << 16 | 0x6000), 0x55, "${bank:02X}");
+        }
+        assert_eq!(cart.read(0x00_6000), 0);
     }
 
     #[test]
@@ -1151,39 +1136,5 @@ mod tests {
         cart.write(0xA16001, 0x77);
         // Bank $A1 mirrors bank $21 (second 8KB SRAM page), not bank $20
         assert_eq!(cart.read(0x216001), 0x77);
-    }
-
-    #[test]
-    fn test_exhirom_mirror_banks_80_bf() {
-        // Create an ExHiROM ROM
-        let mut data = vec![0; 0x800000]; // 8MB ROM
-
-        // Set up ExHiROM header at $FFC0
-        let header_offset = 0xFFC0;
-        data[header_offset + 0x15] = 0x25; // ExHiROM
-        data[header_offset + 0x17] = 0x0C; // ROM size (8MB)
-        data[header_offset + 0x1C] = 0x00; // Checksum complement
-        data[header_offset + 0x1D] = 0x00;
-        data[header_offset + 0x1E] = 0xFF; // Checksum
-        data[header_offset + 0x1F] = 0xFF;
-        data[header_offset + 0x3C] = 0x00; // Reset vector
-        data[header_offset + 0x3D] = 0x80;
-
-        // $80-$BF mirrors $00-$3F (extended area at ROM[0x400000+])
-        // $80:$8000 → ROM[0x400000 + 0 * 0x8000] = ROM[0x400000]
-        data[0x400000] = 0x99;
-        // Also check that $00:$8000 maps to the same place (mirrors $80-$9F)
-        // And $C0:$8000 maps to first 4MB: ROM[0x8000]
-        data[0x8000] = 0x88;
-
-        let cart = Cartridge::load(&data).unwrap();
-
-        // Banks $80-$BF at $8000-$FFFF mirror $00-$3F (extended area)
-        // $80:$8000 → ROM[0x400000]
-        assert_eq!(cart.read(0x808000), 0x99);
-        // $00:$8000 → ROM[0x400000] (same as $80:$8000)
-        assert_eq!(cart.read(0x008000), 0x99);
-        // $C0:$8000 → ROM[0x8000] (first 4MB, different from $00/$80)
-        assert_eq!(cart.read(0xC08000), 0x88);
     }
 }
