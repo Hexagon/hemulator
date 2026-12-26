@@ -199,11 +199,29 @@
   },
   {
     "system": "Nintendo 64",
+    "title": "DamN64",
+    "speed": "Full speed",
+    "version": "a587ac4",
+    "reports": [
+      1080
+    ]
+  },
+  {
+    "system": "Nintendo 64",
     "title": "Donkey Kong 64",
     "speed": "Small slowdowns",
     "version": "0.0.43",
     "reports": [
       1022
+    ]
+  },
+  {
+    "system": "Nintendo 64",
+    "title": "Driving Strikers 64",
+    "speed": "Full speed",
+    "version": "a587ac4",
+    "reports": [
+      1080
     ]
   },
   {
@@ -235,11 +253,29 @@
   },
   {
     "system": "Nintendo 64",
+    "title": "N64brew Game Jam 2024",
+    "speed": "Full speed",
+    "version": "a587ac4",
+    "reports": [
+      1080
+    ]
+  },
+  {
+    "system": "Nintendo 64",
     "title": "sblobber64",
     "speed": "Full speed",
     "version": "0.0.43",
     "reports": [
       1021
+    ]
+  },
+  {
+    "system": "Nintendo 64",
+    "title": "Vlak 64",
+    "speed": "Full speed",
+    "version": "a587ac4",
+    "reports": [
+      1080
     ]
   },
   {
