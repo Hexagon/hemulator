@@ -238,6 +238,9 @@ pub struct Io {
     /// IF: interrupts waiting
     pub iflags: u32,
     pub timers: Timers,
+    /// DMA channels that are copying, one bit each. A copy to the DMA
+    /// registers does not start its own channel again.
+    dma_running: u8,
 }
 
 /// The four timers of a CPU. They count at 33.51 MHz divided by 1, 64, 256
@@ -270,6 +273,7 @@ impl Io {
             regs,
             iflags: 0,
             timers: Timers::default(),
+            dma_running: 0,
         }
     }
 
@@ -490,21 +494,26 @@ pub mod timing {
     pub const CARD_ARM7: u32 = 2;
 }
 
-/// Run DMA channel `ch` of `bus` if it is on and waits for `when`. Its
-/// registers are in `regs` (from $04000000); returns the interrupt it
-/// raises, or `None` if it did not run.
+/// Run DMA channel `ch` of `bus` if it is on and waits for `when`. `io` finds
+/// the I/O registers in the bus, which the copy itself can read and write.
+/// Returns whether it ran.
 pub fn run_dma<B: MemoryArm7>(
     bus: &mut B,
-    regs: &mut Io,
+    io: fn(&mut B) -> &mut Io,
     kind: DmaKind,
     ch: usize,
     when: u32,
-) -> Option<u32> {
+) -> bool {
+    let regs = io(bus);
     let base = 0xB0 + 12 * ch as u32;
     let control = regs.reg32(base + 8);
-    if control & (1 << 31) == 0 || (control >> kind.timing_shift) & kind.timing_mask != when {
-        return None;
+    if control & (1 << 31) == 0
+        || (control >> kind.timing_shift) & kind.timing_mask != when
+        || regs.dma_running & 1 << ch != 0
+    {
+        return false;
     }
+    regs.dma_running |= 1 << ch;
     let (mut src, mut dst) = (regs.reg32(base), regs.reg32(base + 4));
     let mask = if kind.timing_shift == 28 && ch != 3 {
         0x3FFF
@@ -534,8 +543,11 @@ pub fn run_dma<B: MemoryArm7>(
         src = src.wrapping_add(src_step);
         dst = dst.wrapping_add(dst_step);
     }
+    let regs = io(bus);
+    regs.dma_running &= !(1 << ch);
     let repeat = control & (1 << 25) != 0 && when != timing::IMMEDIATE;
     if !repeat {
+        let control = regs.reg32(base + 8);
         regs.set_reg32(base + 8, control & !(1 << 31));
     }
     // A repeating transfer goes on from where it stopped
@@ -545,11 +557,10 @@ pub fn run_dma<B: MemoryArm7>(
             regs.set_reg32(base + 4, dst);
         }
     }
-    Some(if control & (1 << 30) != 0 {
-        irq::DMA0 << ch
-    } else {
-        0
-    })
+    if control & (1 << 30) != 0 {
+        regs.iflags |= irq::DMA0 << ch;
+    }
+    true
 }
 
 /// Carry out a call of the DS BIOS. Returns false for calls that are not there

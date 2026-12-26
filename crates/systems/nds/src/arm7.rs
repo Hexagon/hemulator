@@ -45,11 +45,7 @@ impl Arm7Bus {
 
     /// Run DMA channel `ch` if it waits for `when`; returns whether it ran
     fn run_dma(&mut self, ch: usize, when: u32) -> bool {
-        let mut regs = std::mem::replace(&mut self.io, Io::new(ARM7, 0));
-        let irq = io::run_dma(self, &mut regs, DMA_ARM7, ch, when);
-        regs.iflags |= irq.unwrap_or(0);
-        self.io = regs;
-        irq.is_some()
+        io::run_dma(self, |bus| &mut bus.io, DMA_ARM7, ch, when)
     }
 
     /// Let the DMA channels that wait for the cartridge take its data

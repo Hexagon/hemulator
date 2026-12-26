@@ -153,6 +153,7 @@ fn to_cpu(state: &[u32; 39]) -> CpuState {
         pipeline_aborts: [false; 2],
         halted: false,
         intr_wait_flags: 0,
+        intr_wait_pc: None,
         cycles: 0,
     }
 }
