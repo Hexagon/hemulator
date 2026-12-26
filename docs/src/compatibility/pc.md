@@ -3,7 +3,7 @@ title: "PC (DOS and Windows)"
 seo_title: "PC (DOS and Windows) Game Compatibility | Hemulator"
 description: "PC (DOS and Windows) games and programs that players have reported as working in Hemulator, with performance and tested version."
 parent: "Game Compatibility"
-nav_order: 22
+nav_order: 23
 edit_url: ""
 ---
 

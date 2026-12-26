@@ -303,6 +303,19 @@ Up to four controllers are supported. The keypads of players 2-4 have no keyboar
 
 Two joysticks are supported. Reset, Select and Pause are on the console and belong to player 1.
 
+### PC Engine Controller Input
+
+| PC Engine | Keyboard (Player 1) | Gamepad |
+|-----------|---------------------|---------|
+| D-pad | Arrow keys | D-pad or left stick |
+| I / II | Z / X | B (right) / A (bottom) |
+| Select | Left Shift | Back |
+| Run (starts most games) | Enter | Start |
+| III / IV | S / A | X (left) / Y (top) |
+| V / VI | Q / W | LB / RB |
+
+Buttons III to VI need the pads with six buttons, under **View → Machine**. Up to four pads are supported.
+
 ### PC Joystick
 
 A gamepad is a joystick on the game port of the PC. The keyboard belongs to the PC, so the joystick has no keys by default; bind some in the Input Configuration dialog if you want to.

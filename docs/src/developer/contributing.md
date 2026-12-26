@@ -154,6 +154,7 @@ SM83_SST_DIR=sm83/v1 cargo test --release -p emu_core --test lr35902_single_step
 W65C816_SST_DIR=65816/v1 cargo test --release -p emu_core --test w65c816_single_step -- --ignored
 Z80_SST_DIR=z80/v1 cargo test --release -p emu_core --test z80_single_step -- --ignored
 ARM7_SST_DIR=ARM7TDMI/v1 cargo test --release -p emu_core --test arm7tdmi_single_step -- --ignored
+HUC6280_SST_DIR=huc6280/v1 cargo test --release -p emu_core --test huc6280_single_step -- --ignored --nocapture
 cargo run --release -p emu_core --example m68000_tests -- m68000/v1
 ```
 

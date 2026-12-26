@@ -55,6 +55,7 @@ SYSTEMS = {
     "Atari 7800": "atari-7800",
     "Atari 400/800, XL and XE": "atari-800",
     "PlayStation": "playstation",
+    "PC Engine / TurboGrafx-16": "pc-engine",
     "ColecoVision": "colecovision",
     "Commodore 64": "c64",
     "MSX / MSX2": "msx",

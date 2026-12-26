@@ -176,6 +176,33 @@ impl SystemDebugInfo {
         debug_info
     }
 
+    pub fn from_pcengine(info: &emu_pcengine::DebugInfo) -> Self {
+        let mut debug_info = Self::new("PC Engine".to_string());
+        let mut add = |name: &str, value: String| debug_info.add_field(name.to_string(), value);
+        add("Console", format!("{:?}, {:?}", info.model, info.region));
+        match info.card_size {
+            Some(size) => add("HuCard", format!("{} KB", size / 1024)),
+            None => add("HuCard", "none".to_string()),
+        }
+        if info.card_ram != 0 {
+            add("HuCard RAM", format!("{} KB", info.card_ram / 1024));
+        }
+        add("Scanline", info.scanline.to_string());
+        add("VCE control", format!("${:02X}", info.vce_control));
+        for (n, vdc) in info.vdcs.iter().enumerate() {
+            let mut add = |name: &str, value: String| add(&format!("VDC {} {name}", n + 1), value);
+            add("line", format!("{} ({:?})", vdc.line, vdc.phase));
+            add("status", format!("${:02X}", vdc.status));
+            // The fourth and the fifth do not exist.
+            for (n, value) in vdc.registers.iter().enumerate() {
+                if !matches!(n, 3 | 4) {
+                    add(&format!("R{n:02X}"), format!("${value:04X}"));
+                }
+            }
+        }
+        debug_info
+    }
+
     pub fn from_pc(info: &emu_pc::DebugInfo) -> Self {
         let mut debug_info = Self::new("PC".to_string());
         debug_info.add_field(

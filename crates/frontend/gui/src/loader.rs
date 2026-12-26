@@ -405,6 +405,7 @@ mod tests {
             (SystemType::MSX2, 59.9227),
             (SystemType::ColecoVision, 59.9227),
             (SystemType::MegaDrive, 59.9227),
+            (SystemType::PcEngine, 60.0545),
             (SystemType::C64, 50.1245),
             (SystemType::Chip8, 60.0),
         ] {
@@ -542,6 +543,7 @@ mod tests {
                 "a.iso"
             }
             SystemType::ColecoVision => "a.col",
+            SystemType::PcEngine => "a.pce",
             SystemType::C64 => {
                 data = vec![1, 8, 0, 0];
                 "a.prg"
@@ -665,6 +667,25 @@ mod tests {
         fs::write(&path, tape).unwrap();
         let loaded = open(request(&path)).unwrap();
         assert!(file_of(&loaded, "Cassette").is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_extension_selects_the_supergrafx() {
+        let dir = test_dir("loader-supergrafx");
+        let card = include_bytes!("../../../../test_roms/pcengine/test.pce");
+        for (name, expected) in [
+            ("a.pce", emu_pcengine::Model::PcEngine),
+            ("a.SGX", emu_pcengine::Model::SuperGrafx),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, card).unwrap();
+            let loaded = open(request(&path)).unwrap();
+            let EmulatorSystem::PcEngine(sys) = &loaded.sys else {
+                panic!("{name} runs on {}", loaded.sys.display_name());
+            };
+            assert_eq!(sys.model(), expected);
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

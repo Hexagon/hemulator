@@ -17,6 +17,7 @@ import tomllib
 GROUPS = {
     "atari": ["atari2600", "atari5200", "atari7800", "atari800"],
     "computers": ["atari800", "c64", "msx", "pc"],
+    "nec": ["pcengine"],
     "nintendo": ["gameandwatch", "gb", "gba", "n64", "nds", "nes", "snes"],
     "sega": ["megadrive", "saturn", "sg1000", "sms"],
 }

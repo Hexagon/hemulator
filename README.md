@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="assets/banner.jpg" alt="Hemulator: one emulator for 22 systems, written in Rust" width="100%">
+  <img src="assets/banner.jpg" alt="Hemulator: one emulator for 23 systems, written in Rust" width="100%">
 </p>
 
 # Hemulator — Multi-System Console Emulator
 
-A cross-platform, multi-system console emulator written in Rust. **NES emulation is fully working** with ~90% game coverage. **GBA emulation is functional** with most games working. **PC emulation is functional**: MS-DOS, Windows 3.1 and Windows 95 run. 22 systems are supported in various stages of development — see [System Status](#system-status) below.
+A cross-platform, multi-system console emulator written in Rust. **NES emulation is fully working** with ~90% game coverage. **GBA emulation is functional** with most games working. **PC emulation is functional**: MS-DOS, Windows 3.1 and Windows 95 run. 23 systems are supported in various stages of development — see [System Status](#system-status) below.
 
 ## Features
 
@@ -41,6 +41,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **C64** | ✅ Functional | CPU, VIC-II, SID and CIAs emulated clock by clock; 1541 disk drive, tapes, cartridges with freezers and EasyFlash, REU and GeoRAM; PAL and NTSC. Needs the C64 ROMs. Joysticks, paddles and 1351 mouse. No second drive |
 | **Mega Drive** | ✅ Functional | 68000, Z80, VDP, YM2612 and PSG run on one master clock; pads with six buttons, save RAM on disk, bank switching, NTSC and PAL. No EEPROM saves, light guns, Master System mode, Mega-CD or 32X |
 | **Saturn** | ✅ Functional | Both SH-2 CPUs, SCU, VDP1, VDP2, sound CPU and SCSP, CD block (CUE/BIN/ISO), control pad and 3D pad, internal save memory, 4 MB RAM cartridge, save states; no BIOS needed. Few commercial games tried; no light guns, multitap, MPEG card or ROM cartridges |
+| **PC Engine / TurboGrafx-16** | 🚧 In Development | HuC6280 CPU, video chips and sound emulated cycle by cycle, SuperGrafx, all HuCard types, multitap, pads with six buttons, saves in backup memory, save states. Checked with test programs only, not yet with games. No CD-ROM² |
 | **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio; Super FX (GSU). No SA-1 or other enhancement chips |
 | **N64** | ✅ Functional | LLE CPU/RSP/pixel-accurate RDP + audio with JIT for CPU and RSP, passes n64-systemtest 3721/3721; save states, cartridge and Controller Pak saves on disk; heavy 3D scenes can run below full speed on slow computers. No Rumble Pak or Transfer Pak |
 | **PS1** | ✅ Functional | CPU, GTE and GPU pass Amidog's and krom's test programs; discs (CUE/BIN/ISO) with CD audio and XA, FMV, pads incl. DualShock, memory cards, save states. Needs a BIOS. Not every game runs yet; no multitap, mouse, light guns or rumble |
@@ -75,6 +76,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **C64** | Interpreter | 6510, VIC-II, SID, CIAs (cycle-accurate), 1541 with its own 6502, real KERNAL, BASIC and character ROMs (required) | HLE disk loading (first program only) without a 1541 ROM |
 | **Mega Drive** | Interpreter | 68000 (with prefetch), Z80, VDP (each memory access in its slot), YM2612, SN76489, pads with three and six buttons | – |
 | **Saturn** | Interpreter | Two SH-2, SCU with DMA and DSP, VDP1, VDP2, 68EC000, SCSP with its DSP, real BIOS (optional) | HLE CD block and SMPC (command-level models of their firmware); HLE BIOS that starts the disc directly unless a real one is mounted |
+| **PC Engine** | Interpreter | HuC6280 with its sound generator, HuC6270 and HuC6260 (dot by dot), HuC6202 (SuperGrafx), backup memory, pads and multitap | – |
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU) | HLE: DSP-1; Stub: SA-1 CPU |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
@@ -174,6 +176,7 @@ hemulator/
 │   │   ├── atari5200/     # Atari 5200
 │   │   ├── atari800/      # Atari 400/800, XL and XE
 │   │   ├── atari7800/     # Atari 7800
+│   │   ├── pcengine/      # PC Engine / TurboGrafx-16, SuperGrafx
 │   │   ├── gameandwatch/  # Game & Watch (Sharp SM5xx)
 │   │   ├── megadrive/     # Sega Mega Drive / Genesis
 │   │   ├── saturn/        # Sega Saturn

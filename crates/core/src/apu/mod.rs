@@ -20,6 +20,7 @@
 //!
 //! - **AY-3-8910 / YM2149**: MSX and many other computers
 //! - **SCC / SCC+**: Konami's wavetable chip on MSX cartridges
+//! - **HuC6280 PSG**: six wavetable channels of the PC Engine
 //! - **YM2413 (OPLL)**: FM synthesizer of MSX-MUSIC
 //! - **IMA ADPCM**: Decoder of compressed samples (Nintendo DS)
 //! - **AudioChip trait**: Common interface for pluggable audio chips
@@ -45,6 +46,7 @@ pub mod dsp;
 pub mod envelope;
 pub mod filters;
 pub mod frame_counter;
+pub mod huc6280_psg;
 pub mod ima_adpcm;
 pub mod length_counter;
 pub mod mos_6581;
@@ -74,6 +76,7 @@ pub use dsp::Dsp;
 pub use envelope::Envelope;
 pub use filters::{DcBlockFilter, LowPassFilter};
 pub use frame_counter::FrameCounter;
+pub use huc6280_psg::Huc6280Psg;
 pub use length_counter::{LengthCounter, LENGTH_TABLE};
 pub use noise::NoiseChannel;
 pub use pokey::Pokey;

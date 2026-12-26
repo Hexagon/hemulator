@@ -8,7 +8,7 @@ nav_order: 1
 
 # Hemulator Architecture Overview
 
-Hemulator emulates 22 systems that often contain the same chips. Each chip is therefore written once, without knowledge of the machine it sits in, and a system is a crate that connects the chips. This page is a summary. [ARCHITECTURE.md](https://github.com/Hexagon/hemulator/blob/main/ARCHITECTURE.md) in the repository has the details.
+Hemulator emulates 23 systems that often contain the same chips. Each chip is therefore written once, without knowledge of the machine it sits in, and a system is a crate that connects the chips. This page is a summary. [ARCHITECTURE.md](https://github.com/Hexagon/hemulator/blob/main/ARCHITECTURE.md) in the repository has the details.
 
 ## Crates
 
@@ -40,7 +40,7 @@ The systems do not depend on each other or on the frontend, so each can be built
 | `emu_gameandwatch` | Game & Watch |
 | `emu_sg1000`, `emu_sms`, `emu_megadrive`, `emu_saturn` | SG-1000 and SC-3000, Master System and Game Gear, Mega Drive, Saturn |
 | `emu_atari2600`, `emu_atari5200`, `emu_atari7800`, `emu_atari800` | Atari 2600, 5200, 7800, 400/800 with XL and XE |
-| `emu_colecovision`, `emu_c64`, `emu_ps1` | ColecoVision, Commodore 64, PlayStation |
+| `emu_colecovision`, `emu_c64`, `emu_ps1`, `emu_pcengine` | ColecoVision, Commodore 64, PlayStation, PC Engine |
 | `emu_pc`, `emu_chip8` | PC, CHIP-8 |
 
 What each one can do is described in [Supported Systems](../user/systems.md).
@@ -53,6 +53,7 @@ What each one can do is described in [Supported Systems](../user/systems.md).
 |----------------------|-----|---------|
 | `cpu_6502` | [6502](../references/6502.md), with the variants 2A03, 6507, 6510 and 6502C | NES, Atari 2600, 5200, 7800, 400/800, C64 |
 | `cpu_65c816` | [65C816](../references/65c816.md) | SNES |
+| `cpu_huc6280` | [HuC6280](../references/huc6280.md) | PC Engine |
 | `cpu_spc700` | [SPC700](../references/spc700.md) | SNES sound |
 | `cpu_lr35902` | [LR35902](../references/lr35902.md) | Game Boy, Game Boy Color |
 | `cpu_z80` | [Z80](../references/z80.md) | SG-1000, MSX, Master System, Game Gear, ColecoVision, Mega Drive |
@@ -68,7 +69,7 @@ What each one can do is described in [Supported Systems](../user/systems.md).
 
 | Area | Modules |
 |------|---------|
-| Sound (`apu`) | Channels of the [NES](../references/nes-apu.md), [SN76489](../references/sn76489.md), [AY-3-8910](../references/ay-3-8910.md), [SCC](../references/konami-scc.md), [YM2413](../references/ym2413.md), [YM2612](../references/ym2612.md), [SID](../references/sid.md), [POKEY](../references/pokey.md), [TIA](../references/tia.md), [SCSP](../references/scsp.md), SPC700 with [S-DSP](../references/s-dsp.md), PC speaker |
+| Sound (`apu`) | Channels of the [NES](../references/nes-apu.md), [SN76489](../references/sn76489.md), [AY-3-8910](../references/ay-3-8910.md), [SCC](../references/konami-scc.md), [YM2413](../references/ym2413.md), [YM2612](../references/ym2612.md), [SID](../references/sid.md), [POKEY](../references/pokey.md), [TIA](../references/tia.md), [SCSP](../references/scsp.md), [PSG of the HuC6280](../references/huc6280.md#sound-generator), SPC700 with [S-DSP](../references/s-dsp.md), PC speaker |
 | Video | [TMS9918A](../references/tms9918a.md), [V9938](../references/v9938.md), [CGA, EGA and VGA](../references/vga.md) |
 | I/O | [6522, 6526, 6532, 8726](../references/mos-io-chips.md), [8259, 8254, 8237, 8250, 8042, MC146818, 82077, ATA, 8255, RP5C01](../references/pc-chipset.md), [WD2793, 93C EEPROM](../references/storage-chips.md) |
 | Storage | `media` (disk images and written parts), `cassette`, `commodore` (1541 drive), `optical` (CD images), `floppy` and `fat` |

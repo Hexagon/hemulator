@@ -1014,6 +1014,7 @@ dependencies = [
  "emu_nds",
  "emu_nes",
  "emu_pc",
+ "emu_pcengine",
  "emu_ps1",
  "emu_saturn",
  "emu_sg1000",
@@ -1101,6 +1102,16 @@ dependencies = [
  "serde_json",
  "symphonia-codec-vorbis",
  "symphonia-core",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "emu_pcengine"
+version = "0.1.0"
+dependencies = [
+ "emu_core",
+ "serde",
+ "serde_json",
  "thiserror 1.0.69",
 ]
 

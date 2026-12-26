@@ -22,6 +22,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 | [8080](8080.md) | No system yet | Complete, with exact cycle counts |
 | [8086 to Pentium MMX](8086.md) | PC | Protected mode, paging, x87 and MMX. No cache or prefetch queue |
 | [ARM7TDMI](arm7tdmi.md) | Game Boy Advance, Nintendo DS, Atari 2600 cartridges | All instructions, and those of ARMv5TE. No caches |
+| [HuC6280](huc6280.md) | PC Engine | All instructions, every cycle exact. With timer and interrupt controller |
 | [LR35902 (SM83)](lr35902.md) | Game Boy, Game Boy Color | Complete, with exact cycle counts |
 | [R3000A and GTE](r3000a.md) | PlayStation | All instructions and commands. Memory timing is fixed |
 | [VR4300 (MIPS R4300i)](mips-r4300i.md) | Nintendo 64 | Complete instruction set, recompiler. Memory timing is estimated |
@@ -34,6 +35,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 | Chip | Used by | Status in Hemulator |
 |------|---------|---------------------|
 | [AY-3-8910 and YM2149](ay-3-8910.md) | MSX | Complete |
+| [HuC6280 PSG](huc6280.md#sound-generator) | PC Engine | Complete, both revisions |
 | [Konami SCC and SCC+](konami-scc.md) | MSX cartridges | Complete |
 | [NES APU (2A03)](nes-apu.md) | NES | All channels, clocked with the CPU. Filters of the audio output as an option |
 | [POKEY](pokey.md) | Atari 5200, 7800 and 400/800 | Complete, except the clock on the serial connector |
