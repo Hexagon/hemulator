@@ -201,7 +201,7 @@ Contributions are welcome! The easiest one is a **[game report](https://github.c
 
 ## License
 
-MIT License - see the [LICENSE](LICENSE) file for details. What is built in from others is listed in [third-party.txt](packaging/licenses/third-party.txt).
+MIT License - see the [LICENSE](LICENSE) file for details. What is built in from others is listed in [third-party.txt](packaging/licenses/third-party.txt). The FreeDOS boot disks used for tests are separate works, mostly under the GPL: see [FREEDOS.md](test_roms/pc/FREEDOS.md).
 
 ## Project Maintainers
 
