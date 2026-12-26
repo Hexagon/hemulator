@@ -7,7 +7,8 @@ video controllers and four times the RAM.
 ## Current Status
 
 🚧 In development. All chips of the consoles are emulated, dot by dot and cycle by
-cycle. **No commercial game has been tried yet.** Verified with:
+cycle. **Only one commercial game has been tried yet**, a HuCard for the TurboGrafx-16.
+Verified with:
 
 - **`cargo test -p emu_pcengine`**: tests of the video controller (background, sprites,
   scrolling, interrupts, DMA, time for the program), the color encoder, the SuperGrafx,
@@ -21,6 +22,10 @@ cycle. **No commercial game has been tried yet.** Verified with:
   only the look was compared in three of the public programs. The time of accesses to the
   video chips and of the vertical blank interrupt was the same, and so were frequencies,
   volumes, noise and modulation of the sound.
+- **The commercial game**, also against Mednafen: its intro and title were equal in every
+  pixel in 170 samples from two minutes, after matching frames up to 12 apart, except the
+  last line of the picture, which Mednafen leaves black. The sound was about 1.2 dB
+  quieter, much the same over the whole spectrum. Pad and save states work.
 - **The latch test of pcengine_testroms**: scrolling and turning the background off take
   effect within the range of dots that its author measured on a console.
 
