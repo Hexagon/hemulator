@@ -2,6 +2,8 @@
 
 **Purpose**: Guidance for automated agents and maintainers about CI, formatting, and implementation guidelines.
 
+**Every pull request**: choose which CI runs with a word last in the title, such as `[ci nes]`, `[ci linux]` or `[ci none]`. See [Choosing the CI for a pull request](#choosing-the-ci-for-a-pull-request).
+
 **Related Documentation**:
 - **[README.md](README.md)**: Brief project overview, quick start, and build instructions
 - **[Documentation Site](https://hemulator.56k.guru)**: Complete user and developer documentation
@@ -37,6 +39,27 @@
 ---
 
 ## Agent Guidelines
+
+### Choosing the CI for a pull request
+
+The full CI takes about 15 minutes, most of it on Windows. **Always choose the CI when you open a pull request**, and put the word last in the title. Use the narrowest one that covers every file in the change. No word is also a choice, for when nothing below fits:
+
+| Word in the title | Leaves out | Use it when |
+| --- | --- | --- |
+| no word | nothing | in doubt, and always for the GUI, files and paths, audio or video output, `unsafe` or JIT code, dependencies, build scripts, packaging and the release |
+| `[ci linux]` | Windows | the Rust code does the same on every platform, such as a chip or other shared code in `emu_core` |
+| `[ci nes]` | Windows, the release build, and the tests of everything but the NES | the Rust code changes only in `crates/systems/nes/` |
+| `[ci none]` | every job in `ci.yml` | no Rust code, dependency, test file or license list changes: text, images, the site, issue forms |
+
+- Example: `NES: fix the sweep unit of the pulse channels [ci nes]`.
+- A system is named as its folder in `crates/systems/`. Name several with spaces, `[ci nes gb]`, or use a group: `atari`, `computers`, `nintendo`, `sega`. The groups are in `.github/scripts/ci_scope.py`: add a new system there. An unknown word fails the CI.
+- Clippy still checks the whole workspace, so a change that breaks the GUI is found. A change in `emu_core` can affect every system: use `[ci linux]`.
+- The title is read when a commit is pushed. Set the word when you open the pull request. If you change it later, it applies from the next push. Remove the word before you push something it does not fit.
+- Skipped jobs count as passed. Run the pre-commit checks locally all the same.
+- Pushes to `main` always run everything. After a merge with a word in the title, check that run and fix what fails.
+- The site build and the Windows installer test start by themselves when their files change, whatever the title says.
+- The release workflow removes the words from the release notes.
+- Do not use GitHub's own `[skip ci]` in a pull request. It ends up in the commit on `main`, and stops the full run and the site there too.
 
 ### TODO Tracking
 
@@ -190,6 +213,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
   3. **Build**: `cargo build --profile release-quick` - Must compile successfully
   4. **Tests**: `cargo test --workspace` - All tests must pass
   - Run these checks in order and fix any issues before committing
+  - When you then open a pull request, always [choose its CI with a word in the title](#choosing-the-ci-for-a-pull-request), such as `[ci nes]`
   - If any check fails, fix the issues and re-run all checks
   - These same checks run in CI, so ensuring they pass locally prevents CI failures
   - **Build Performance**: Always use `--profile release-quick` for development builds (18x faster incremental builds than `--release`, optimized for fast iteration)
@@ -406,7 +430,7 @@ Releases are fully automated by `.github/workflows/release.yml`:
 3. The release notes are prepended to `CHANGELOG.md` on `main` automatically. Do not edit released sections by hand.
 4. The version shown by `hemu --version` is taken from the tag at build time.
 
-Release notes are built from merged PR titles, grouped by label (see `.github/release.yml`): label PRs `enhancement`, `bug`, `documentation` or `dependencies` to get them into the right section, or `ignore-for-release` to leave them out. Write PR titles as user-facing changelog entries.
+Release notes are built from merged PR titles, grouped by label (see `.github/release.yml`): label PRs `enhancement`, `bug`, `documentation` or `dependencies` to get them into the right section, or `ignore-for-release` to leave them out. Write PR titles as user-facing changelog entries. The words from [Choosing the CI for a pull request](#choosing-the-ci-for-a-pull-request) are removed.
 
 ## Settings System
 
