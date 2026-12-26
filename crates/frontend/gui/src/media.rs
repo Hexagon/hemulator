@@ -41,7 +41,7 @@ impl MediaFiles {
         let mut update = Update::default();
         sync_ps1_memory_card(sys, runtime_state, &mut update);
         sync_save_ram(sys, rom_hash, runtime_state, &mut update);
-        sync_n64_controller_pak(sys, rom_hash, runtime_state, &mut update);
+        sync_n64_controller_paks(sys, rom_hash, runtime_state, &mut update);
         // After the files of a new game are attached
         if self.last_save.elapsed() >= SAVE_INTERVAL {
             self.last_save = Instant::now();
@@ -101,40 +101,45 @@ fn insert_card(
     }
 }
 
-/// Attach the per-game Controller Pak image (`saves/<rom hash>/controller_pak1.mpk`)
-/// to a running N64 system and persist what the game writes to it.
+/// Attach the Controller Pak images of the game (`saves/<rom hash>/controller_pak1.mpk`
+/// to `controller_pak4.mpk`) to a running N64 system.
 ///
-/// The pak is a writable mount point, so it is also saved by
-/// [`flush_disk_images`] on exit and before the system is replaced; this
-/// additionally flushes it every [`SAVE_INTERVAL`] while running.
-fn sync_n64_controller_pak(
+/// The paks are writable mount points, so what the game writes is saved every
+/// [`SAVE_INTERVAL`], on exit, and before the system is replaced. Those of
+/// controllers 2-4 are seldom used, and get a file when the game first writes.
+fn sync_n64_controller_paks(
     sys: &mut EmulatorSystem,
     rom_hash: Option<&str>,
     runtime_state: &mut RuntimeState,
     update: &mut Update,
 ) {
-    use emu_n64::CONTROLLER_PAK1_MOUNT as PAK;
-    let EmulatorSystem::N64(n64) = sys else {
-        return;
-    };
     let Some(hash) = rom_hash else {
         return;
     };
-    if !n64.is_mounted("Cartridge") || n64.controller_pak_tag() == Some(hash) {
-        return;
+    for (channel, id) in emu_n64::CONTROLLER_PAK_MOUNTS.into_iter().enumerate() {
+        let EmulatorSystem::N64(n64) = sys else {
+            return;
+        };
+        if !n64.is_mounted("Cartridge") || n64.controller_pak_tag(channel) == Some(hash) {
+            continue;
+        }
+        let is_replaced = n64.controller_pak_tag(channel).is_some();
+        n64.set_controller_pak_tag(channel, Some(hash.to_string()));
+        if is_replaced {
+            // Same system, another game: save the previous game's pak first.
+            let saved = flush_disk_images(sys, runtime_state, Some(id));
+            update.log.extend(saved);
+        }
+        let path = GameSaves::saves_dir()
+            .join(hash)
+            .join(format!("controller_pak{}.mpk", channel + 1));
+        let blank = emu_n64::ControllerPak::formatted();
+        if channel > 0 && !path.exists() && sys.mount(id, blank.image()).is_ok() {
+            runtime_state.set_mount(id.to_string(), path.to_string_lossy().into_owned());
+        } else {
+            insert_card(sys, id, &path, blank.image(), runtime_state, update);
+        }
     }
-    let is_replaced = n64.controller_pak_tag().is_some();
-    n64.set_controller_pak_tag(Some(hash.to_string()));
-    if is_replaced {
-        // Same system, another game: save the previous game's pak first.
-        let saved = flush_disk_images(sys, runtime_state, Some(PAK));
-        update.log.extend(saved);
-    }
-    let path = GameSaves::saves_dir()
-        .join(hash)
-        .join("controller_pak1.mpk");
-    let blank = emu_n64::ControllerPak::formatted();
-    insert_card(sys, PAK, &path, blank.image(), runtime_state, update);
 }
 
 /// Insert the PS1 memory card in slot 1 from `saves/ps1/memcard1.mcr`
@@ -349,6 +354,58 @@ fn autosave_media(sys: &mut EmulatorSystem, runtime_state: &mut RuntimeState) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_n64_controller_keeps_a_pak_for_each_game() {
+        let games = ["test-paks-a", "test-paks-b"];
+        let dirs = games.map(|game| GameSaves::saves_dir().join(game));
+        for dir in &dirs {
+            let _ = fs::remove_dir_all(dir);
+        }
+        let file = |game: usize, pak: usize| dirs[game].join(format!("controller_pak{pak}.mpk"));
+        let mut rom = vec![0; 0x2000];
+        rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        let start = || {
+            let mut n64 = emu_n64::N64System::new();
+            n64.mount("Cartridge", &rom).unwrap();
+            EmulatorSystem::N64(Box::new(n64))
+        };
+        let sync = |sys: &mut EmulatorSystem, state: &mut RuntimeState, game: usize| {
+            let mut update = Update::default();
+            sync_n64_controller_paks(sys, Some(games[game]), state, &mut update);
+            assert!(update.errors.is_empty(), "{:?}", update.errors);
+        };
+        let first_byte = |sys: &EmulatorSystem| match sys {
+            EmulatorSystem::N64(n64) => n64.get_mempak_data(1).unwrap()[0],
+            _ => unreachable!(),
+        };
+
+        let mut state = RuntimeState::new();
+        let mut sys = start();
+        sync(&mut sys, &mut state, 0);
+        assert!(file(0, 1).exists() && !file(0, 2).exists());
+        let blank = first_byte(&sys);
+
+        // A pak from a state differs from the file: it is saved
+        let saved = blank ^ 0x55;
+        let mut other = start();
+        let image = vec![saved; emu_n64::CONTROLLER_PAK_SIZE];
+        other.mount("ControllerPak2", &image).unwrap();
+        let snapshot = other.save_state();
+        sys.load_state(&snapshot).unwrap();
+        // The other game has paks of its own
+        sync(&mut sys, &mut state, 1);
+        assert_eq!(fs::read(file(0, 2)).unwrap(), image);
+        assert_eq!(first_byte(&sys), blank);
+        assert!(!file(1, 2).exists());
+
+        let mut sys = start();
+        sync(&mut sys, &mut RuntimeState::new(), 0);
+        assert_eq!(first_byte(&sys), saved, "it is there the next time");
+        for dir in &dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
 
     #[test]
     fn a_card_that_cannot_be_read_is_not_replaced() {

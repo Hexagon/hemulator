@@ -34,7 +34,7 @@ This crate implements Nintendo 64 emulation for the Hemulator project.
 
 - ⏳ **RDP edge cases** - see TODO.md: 1-cycle LOD_FRAC (taken from the 2-cycle path), unsupported TMEM load size combinations (hardware gives garbage), chroma key not applied
 - ⏳ **VI filters** - VI anti-alias/divot/dither filters and gamma are not applied at scanout
-- ✅ **Save System** - EEPROM, SRAM (32 and 96 KB), FlashRAM and Controller Pak (controller 1), stored per game by the GUI (`saves/<rom hash>/saveram.srm` and `controller_pak1.mpk`). The kind of chip shows in how the game uses it; only cartridges with a 16 Kbit EEPROM are listed (`cartridge.rs`), because games ask for the size. Homebrew ROMs can name it in the header
+- ✅ **Save System** - EEPROM, SRAM (32 and 96 KB), FlashRAM and a Controller Pak in each controller, stored per game by the GUI (`saves/<rom hash>/saveram.srm` and `controller_pak1.mpk` to `controller_pak4.mpk`). The kind of chip shows in how the game uses it; only cartridges with a 16 Kbit EEPROM are listed (`cartridge.rs`), because games ask for the size. Homebrew ROMs can name it in the header
 - ⚠️ **Timing** - cache misses, uncached reads and RDP drawing take estimated, not measured, times
 
 ## Renderer Architecture
@@ -237,7 +237,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems/n64/) for the complete
 
 **Main limitations preventing full game compatibility**:
 1. **Timing** - the VI works in whole lines; memory stalls and RDP drawing times are estimates, and interrupts from the RSP can be up to 11 µs late
-2. **Accessories** - only the Controller Pak; no Rumble Pak / Transfer Pak, and only controller 1 has a pak
+2. **Accessories** - only the Controller Pak; no Rumble Pak / Transfer Pak
 3. **Speed** - slow computers, power saving modes and processors without AVX2 can fall below full speed in heavy 3D scenes (the GUI then runs slower than real time but presents every frame). Hosts other than x86-64 and AArch64 have no recompilers
 
 ## Future Development

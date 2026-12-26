@@ -107,9 +107,10 @@ pub struct N64System {
     instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
     /// Breakpoint manager for debugging
     breakpoint_manager: emu_core::breakpoints::BreakpointManager,
-    /// Frontend label of the Controller Pak image in controller 1 (e.g. the
-    /// game it was loaded for), so the frontend can tell when to attach one.
-    controller_pak_tag: Option<String>,
+    /// Frontend labels of the Controller Pak images in the controllers (e.g.
+    /// the game they were loaded for), so the frontend can tell when to attach
+    /// one.
+    controller_pak_tags: [Option<String>; 4],
     /// The frontend mounted a file for the cartridge's save storage.
     has_save_file: bool,
     /// Fast-forward idle loops (`HEMU_N64_IDLE_SKIP=0` turns it off, to
@@ -140,20 +141,21 @@ impl N64System {
             stopped_field: None,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
-            controller_pak_tag: None,
+            controller_pak_tags: Default::default(),
             has_save_file: false,
             idle_skip: std::env::var("HEMU_N64_IDLE_SKIP").map_or(true, |v| v.trim() != "0"),
         }
     }
 
-    /// Label of the Controller Pak image attached by the frontend, if any.
-    pub fn controller_pak_tag(&self) -> Option<&str> {
-        self.controller_pak_tag.as_deref()
+    /// Label of the Controller Pak image that the frontend attached to a
+    /// controller (0-3), if any.
+    pub fn controller_pak_tag(&self, channel: usize) -> Option<&str> {
+        self.controller_pak_tags[channel].as_deref()
     }
 
-    /// Set the label of the attached Controller Pak image.
-    pub fn set_controller_pak_tag(&mut self, tag: Option<String>) {
-        self.controller_pak_tag = tag;
+    /// Set the label of the Controller Pak image in a controller (0-3).
+    pub fn set_controller_pak_tag(&mut self, channel: usize, tag: Option<String>) {
+        self.controller_pak_tags[channel] = tag;
     }
 
     /// Alias of [`N64System::new`] kept for tests and tools.
@@ -378,10 +380,22 @@ impl N64System {
     }
 }
 
-/// Mount point id of the Controller Pak in controller 1's accessory slot.
-/// The pak image (32 KB `.mpk`) is writable media: the frontend persists it
-/// through [`System::modified_media`].
-pub const CONTROLLER_PAK1_MOUNT: &str = "ControllerPak1";
+/// Mount point ids of the Controller Paks in the accessory slots of the four
+/// controllers. The pak image (32 KB `.mpk`) is writable media: the frontend
+/// persists it through [`System::modified_media`].
+pub const CONTROLLER_PAK_MOUNTS: [&str; 4] = [
+    "ControllerPak1",
+    "ControllerPak2",
+    "ControllerPak3",
+    "ControllerPak4",
+];
+
+/// The controller (0-3) with the Controller Pak of a mount point
+fn controller_pak_channel(mount_point_id: &str) -> Option<usize> {
+    CONTROLLER_PAK_MOUNTS
+        .iter()
+        .position(|id| *id == mount_point_id)
+}
 
 /// Mount point id of the save storage in the cartridge: SRAM, EEPROM or
 /// FlashRAM, as the bare contents of the chip. Writable media like the
@@ -628,19 +642,12 @@ impl System for N64System {
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
-        vec![
+        let mut mounts = vec![
             MountPointInfo {
                 id: "Cartridge".to_string(),
                 name: "Cartridge Slot".to_string(),
                 extensions: vec!["z64".to_string(), "n64".to_string(), "v64".to_string()],
                 required: true,
-            },
-            // TODO: Controller Pak mount points for controllers 2-4 (see TODO.md)
-            MountPointInfo {
-                id: CONTROLLER_PAK1_MOUNT.to_string(),
-                name: "Controller Pak (Controller 1)".to_string(),
-                extensions: vec!["mpk".to_string()],
-                required: false,
             },
             MountPointInfo {
                 id: SAVE_RAM.to_string(),
@@ -650,13 +657,22 @@ impl System for N64System {
                     .to_vec(),
                 required: false,
             },
-        ]
+        ];
+        for (id, controller) in CONTROLLER_PAK_MOUNTS.iter().zip(1..) {
+            mounts.push(MountPointInfo {
+                id: id.to_string(),
+                name: format!("Controller Pak (Controller {controller})"),
+                extensions: vec!["mpk".to_string()],
+                required: false,
+            });
+        }
+        mounts
     }
 
     fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Self::Error> {
-        if mount_point_id == CONTROLLER_PAK1_MOUNT {
+        if let Some(channel) = controller_pak_channel(mount_point_id) {
             return self
-                .set_mempak_data(0, data.to_vec())
+                .set_mempak_data(channel, data.to_vec())
                 .map_err(N64Error::InvalidMedia);
         }
         if mount_point_id == SAVE_RAM {
@@ -681,8 +697,8 @@ impl System for N64System {
     }
 
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
-        if mount_point_id == CONTROLLER_PAK1_MOUNT {
-            self.set_mempak_enabled(0, false);
+        if let Some(channel) = controller_pak_channel(mount_point_id) {
+            self.set_mempak_enabled(channel, false);
             return Ok(());
         }
         if mount_point_id == SAVE_RAM {
@@ -700,9 +716,9 @@ impl System for N64System {
     fn is_mounted(&self, mount_point_id: &str) -> bool {
         match mount_point_id {
             "Cartridge" => self.cpu.bus().has_cartridge(),
-            CONTROLLER_PAK1_MOUNT => self.cpu.bus().pif().controller_pak(0).is_some(),
             SAVE_RAM => self.has_save_file,
-            _ => false,
+            _ => controller_pak_channel(mount_point_id)
+                .is_some_and(|channel| self.cpu.bus().pif().controller_pak(channel).is_some()),
         }
     }
 
@@ -718,20 +734,17 @@ impl System for N64System {
                 .filter(|_| bus.save_data_dirty())
                 .map(Cow::Borrowed);
         }
-        if mount_point_id != CONTROLLER_PAK1_MOUNT {
-            return None;
-        }
         self.cpu
             .bus()
             .pif()
-            .controller_pak(0)
+            .controller_pak(controller_pak_channel(mount_point_id)?)
             .filter(|p| p.is_dirty())
             .map(|p| Cow::Borrowed(p.image()))
     }
 
     fn mark_media_saved(&mut self, mount_point_id: &str) {
-        if mount_point_id == CONTROLLER_PAK1_MOUNT {
-            if let Some(p) = self.cpu.bus_mut().pif_mut().controller_pak_mut(0) {
+        if let Some(channel) = controller_pak_channel(mount_point_id) {
+            if let Some(p) = self.cpu.bus_mut().pif_mut().controller_pak_mut(channel) {
                 p.mark_saved();
             }
         } else if mount_point_id == SAVE_RAM {
@@ -756,30 +769,55 @@ mod tests {
     fn test_mount_points() {
         let sys = N64System::new_for_test();
         let mounts = sys.mount_points();
-        assert_eq!(mounts.len(), 3);
-        assert_eq!(mounts[2].id, SAVE_RAM);
+        assert_eq!(mounts.len(), 6);
         assert_eq!(mounts[0].id, "Cartridge");
-        assert_eq!(mounts[1].id, CONTROLLER_PAK1_MOUNT);
+        assert_eq!(mounts[1].id, SAVE_RAM);
+        assert_eq!(mounts[2].id, CONTROLLER_PAK_MOUNTS[0]);
+        assert_eq!(mounts[5].name, "Controller Pak (Controller 4)");
         assert_eq!(mounts[0].extensions.len(), 3);
     }
 
     #[test]
     fn test_controller_pak_mount_and_persist() {
         let mut sys = N64System::new_for_test();
-        assert!(sys.is_mounted(CONTROLLER_PAK1_MOUNT));
-        assert!(sys.modified_media(CONTROLLER_PAK1_MOUNT).is_none());
+        for (channel, id) in CONTROLLER_PAK_MOUNTS.into_iter().enumerate() {
+            assert!(sys.is_mounted(id));
+            assert!(sys.modified_media(id).is_none());
 
-        let image = vec![0x5Au8; CONTROLLER_PAK_SIZE];
-        sys.mount(CONTROLLER_PAK1_MOUNT, &image).unwrap();
-        assert_eq!(sys.get_mempak_data(0).unwrap(), image);
-        assert!(sys.mount(CONTROLLER_PAK1_MOUNT, &[0u8; 100]).is_err());
+            let image = vec![0x5A + channel as u8; CONTROLLER_PAK_SIZE];
+            sys.mount(id, &image).unwrap();
+            assert_eq!(sys.get_mempak_data(channel).unwrap(), image);
+            assert!(sys.mount(id, &[0u8; 100]).is_err());
+        }
+        // Each controller has a pak of its own
+        assert_eq!(sys.get_mempak_data(0).unwrap()[0], 0x5A);
 
-        // A guest write marks the pak modified until the frontend saved it
+        // A pak is modified until the frontend has saved it
+        let [_, pak2, pak3, _] = CONTROLLER_PAK_MOUNTS;
         let pif = sys.cpu.bus_mut().pif_mut();
-        pif.controller_pak_mut(0).unwrap().mark_saved();
-        sys.unmount(CONTROLLER_PAK1_MOUNT).unwrap();
-        assert!(!sys.is_mounted(CONTROLLER_PAK1_MOUNT));
-        assert!(sys.modified_media(CONTROLLER_PAK1_MOUNT).is_none());
+        pif.controller_pak_mut(1).unwrap().mark_changed();
+        assert!(sys.modified_media(pak2).is_some());
+        assert!(sys.modified_media(pak3).is_none());
+        sys.mark_media_saved(pak2);
+        assert!(sys.modified_media(pak2).is_none());
+
+        sys.unmount(pak3).unwrap();
+        assert!(!sys.is_mounted(pak3) && sys.is_mounted(pak2));
+        assert!(sys.modified_media(pak3).is_none());
+        assert!(!sys.is_mounted("ControllerPak5"));
+    }
+
+    #[test]
+    fn old_states_leave_the_paks_plugged_in() {
+        let mut old = N64System::new_for_test();
+        let [_, pak2, _, _] = CONTROLLER_PAK_MOUNTS;
+        old.unmount(pak2).unwrap();
+        let state = old.save_state();
+        let mut sys = N64System::new_for_test();
+        let image = vec![0x5A; CONTROLLER_PAK_SIZE];
+        sys.mount(pak2, &image).unwrap();
+        sys.load_state(&state).unwrap();
+        assert_eq!(sys.get_mempak_data(1).unwrap(), image);
     }
 
     #[test]

@@ -24,7 +24,7 @@
 - [ ] **RDP chroma key**: SET_KEY_R/GB are stored but the key test is not applied in the blender. — `crates/systems/n64/src/rdp/raster.rs`
 - [ ] **VI filters**: VI scanout implements geometry/scaling/interlace but not anti-aliasing, divot, dither filter or gamma. — `crates/systems/n64/src/vi.rs`
 - [ ] **Rumble Pak / Transfer Pak**: The accessory slot only has a Controller Pak variant; add `Accessory::RumblePak` (answer 0x80 at 0x8000, motor on writes to 0xC000, host rumble via SDL) and Transfer Pak. — `crates/systems/n64/src/accessory.rs`
-- [ ] **Controller Pak on controllers 2-4**: only controller 1 has a pak (one `ControllerPak1` mount point / save file); multi-bank (>32 KB) paks are not supported. — `crates/systems/n64/src/lib.rs`
+- [ ] **Large Controller Paks**: those with more than one bank (32 KB) are not supported. — `crates/systems/n64/src/accessory.rs`
 
 ### Low
 - [ ] **Games with a cartridge clock** (Animal Forest): the real-time clock on the joybus is not emulated. — `crates/systems/n64/src/pif.rs`

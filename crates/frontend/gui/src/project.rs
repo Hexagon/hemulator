@@ -154,11 +154,10 @@ fn mount_files(
     let hash = game.map(|(_, hash)| hash);
     if let EmulatorSystem::N64(n64) = sys {
         // A pak of the project is not replaced by the one of the game.
-        if runtime_state
-            .get_mount(emu_n64::CONTROLLER_PAK1_MOUNT)
-            .is_some()
-        {
-            n64.set_controller_pak_tag(hash.clone());
+        for (channel, id) in emu_n64::CONTROLLER_PAK_MOUNTS.into_iter().enumerate() {
+            if runtime_state.get_mount(id).is_some() {
+                n64.set_controller_pak_tag(channel, hash.clone());
+            }
         }
     }
     hash
@@ -173,7 +172,8 @@ pub fn game_mount(id: &str) -> Option<usize> {
 /// a new cartridge comes with its own RAM.
 fn mount_order(id: &str) -> usize {
     match id {
-        "SaveRam" | emu_n64::CONTROLLER_PAK1_MOUNT => 2,
+        "SaveRam" => 2,
+        _ if emu_n64::CONTROLLER_PAK_MOUNTS.contains(&id) => 2,
         _ if game_mount(id).is_some() => 1,
         _ => 0,
     }
