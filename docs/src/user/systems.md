@@ -51,6 +51,7 @@ Each system has its own page, with the files you can open, settings and known li
 | System | Status | Needs BIOS | Main gaps |
 |--------|--------|------|-----------|
 | <a id="ps1-sony-playstation"></a>**[PlayStation](systems/playstation.md)** | ✅ Functional | **Yes** | Not every game runs yet; multitap, light guns, rumble |
+| <a id="pc-engine"></a>**[PC Engine / TurboGrafx-16](systems/pc-engine.md)** | 🚧 In Development | No | Not yet checked with games; CD-ROM² |
 | <a id="colecovision"></a>**[ColecoVision](systems/colecovision.md)** | ✅ Functional | **Yes** | Keypad of player 2, expansion modules |
 
 ## Computers

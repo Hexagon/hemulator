@@ -34,12 +34,13 @@ pub enum SystemType {
     Atari800,
     Atari7800,
     MegaDrive,
+    PcEngine,
     C64,
     NDS,
 }
 
 impl SystemType {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::NES,
         Self::GameBoy,
         Self::GBA,
@@ -58,6 +59,7 @@ impl SystemType {
         Self::MSX,
         Self::MSX2,
         Self::MegaDrive,
+        Self::PcEngine,
         Self::PS1,
         Self::Saturn,
         Self::ColecoVision,
@@ -86,6 +88,7 @@ impl SystemType {
             Self::MSX => "MSX",
             Self::MSX2 => "MSX2",
             Self::MegaDrive => "Mega Drive",
+            Self::PcEngine => "PC Engine",
             Self::PS1 => "PS1",
             Self::Saturn => "Saturn",
             Self::ColecoVision => "ColecoVision",
@@ -116,6 +119,7 @@ impl SystemType {
             Self::MSX => "msx",
             Self::MSX2 => "msx2",
             Self::MegaDrive => "megadrive",
+            Self::PcEngine => "pcengine",
             Self::PS1 => "ps1",
             Self::Saturn => "saturn",
             Self::ColecoVision => "colecovision",
@@ -145,6 +149,7 @@ impl SystemType {
             }
             "gg" => Self::GameGear,
             "genesis" | "md" | "gen" => Self::MegaDrive,
+            "pce" | "tg16" | "turbografx" | "turbografx16" | "sgx" | "supergrafx" => Self::PcEngine,
             "segasaturn" => Self::Saturn,
             "commodore64" => Self::C64,
             "gamewatch" | "gw" => Self::GameAndWatch,
@@ -289,6 +294,7 @@ pub fn detect_rom_type_with_extension(
             "a52" => return Ok(SystemType::Atari5200),
             "a78" => return Ok(SystemType::Atari7800),
             "md" | "gen" | "smd" => return Ok(SystemType::MegaDrive),
+            "pce" | "sgx" => return Ok(SystemType::PcEngine),
             "prg" | "p00" | "crt" | "d64" | "g64" | "t64" | "tap" => return Ok(SystemType::C64),
             "nes" => {
                 // For .nes extension, still verify it has iNES header

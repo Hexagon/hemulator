@@ -3,7 +3,7 @@ title: "MSX / MSX2"
 seo_title: "MSX / MSX2 Game Compatibility | Hemulator"
 description: "MSX / MSX2 games and programs that players have reported as working in Hemulator, with performance and tested version."
 parent: "Game Compatibility"
-nav_order: 21
+nav_order: 22
 edit_url: ""
 ---
 

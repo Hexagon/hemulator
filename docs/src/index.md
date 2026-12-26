@@ -1,7 +1,7 @@
 ---
 title: "Home"
 seo_title: "Hemulator: Free Multi-System Emulator for Windows and Linux"
-description: "Free, open source emulator for 22 systems in one program: NES, SNES, Game Boy, GBA, Atari 5200, SC-3000, a PC that runs Windows 95, and more."
+description: "Free, open source emulator for 23 systems in one program: NES, SNES, Game Boy, GBA, Atari 5200, SC-3000, a PC that runs Windows 95, and more."
 nav_order: 1
 ---
 
@@ -9,7 +9,7 @@ nav_order: 1
 <img src="/img/icon.png" alt="" width="120" height="120">
 </p>
 
-# Hemulator: One Emulator for 22 Systems
+# Hemulator: One Emulator for 23 Systems
 
 Hemulator is a free, open source emulator for Windows and Linux. One program covers Nintendo, Sega and Atari consoles, home computers, and a PC that runs DOS, Windows 3.1 and Windows 95. Nearly all of them are playable; the [system list](user/systems.md) says what works and what is missing.
 
@@ -25,7 +25,7 @@ Hemulator is a free, open source emulator for Windows and Linux. One program cov
 |--------|---------|
 | ✅ Fully working | NES, Game Boy, Atari 2600, Atari 5200, Master System, Game Gear, SG-1000 / SC-3000, CHIP-8 |
 | ✅ Functional, with known gaps | SNES, Game Boy Color, Game Boy Advance, ColecoVision, C64, MSX and MSX2, Mega Drive, N64, PlayStation, Saturn, Game & Watch, PC (DOS, Windows 3.1, Windows 95) |
-| 🚧 In development | Atari 7800, Nintendo DS |
+| 🚧 In development | Atari 7800, Nintendo DS, PC Engine / TurboGrafx-16 |
 
 The [system list](user/systems.md) has the details: what works, which files you can open and what is missing. The [compatibility list](compatibility/index.md) has the games that players have tried. **[Tell us how your game runs](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml)**, also when it runs well.
 

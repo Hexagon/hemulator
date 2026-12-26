@@ -18,6 +18,7 @@ emu_atari2600 = { path = "../../systems/atari2600" }
 emu_atari5200 = { path = "../../systems/atari5200" }
 emu_atari800 = { path = "../../systems/atari800" }
 emu_atari7800 = { path = "../../systems/atari7800" }
+emu_pcengine = { path = "../../systems/pcengine" }
 emu_pc = { path = "../../systems/pc" }
 emu_snes = { path = "../../systems/snes" }
 emu_sms = { path = "../../systems/sms" }

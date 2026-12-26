@@ -23,6 +23,7 @@ If a game still has problems after this, please send a [game report](https://git
   - SMS: SMS format (.sms files)
   - Game Gear: .gg files
   - Mega Drive: .md, .gen or .smd files
+  - PC Engine: HuCard images (.pce, .sgx) - no CD-ROM² games
   - C64: disks (.d64, .g64), tapes (.t64, .tap), programs (.prg, .p00) and cartridges (.crt) - needs the KERNAL, BASIC and character ROMs
   - ColecoVision: Cartridge format (.col files)
   - GBA: .gba files

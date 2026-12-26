@@ -14,7 +14,7 @@
 - **User Manual** (`docs/src/user/`): [Getting Started](https://hemulator.56k.guru/user/getting-started/), [Controls](https://hemulator.56k.guru/user/controls/), [Configuration](https://hemulator.56k.guru/user/configuration/), [Save States](https://hemulator.56k.guru/user/save-states/), [Supported Systems](https://hemulator.56k.guru/user/systems/), [Advanced Features](https://hemulator.56k.guru/user/advanced/), [Troubleshooting](https://hemulator.56k.guru/user/troubleshooting/)
 - **Game Compatibility** (`docs/src/compatibility/`): [Overview](https://hemulator.56k.guru/compatibility/), with a page for each system that has reports
 - **Developer Guides** (`docs/src/developer/`): [Architecture Overview](https://hemulator.56k.guru/developer/architecture/), [Contributing Guide](https://hemulator.56k.guru/developer/contributing/), [N64 Status](https://hemulator.56k.guru/developer/n64-status/)
-- **CPU/Hardware References** (`docs/src/references/`): [6502](https://hemulator.56k.guru/references/6502/), [65C816](https://hemulator.56k.guru/references/65c816/), [8080](https://hemulator.56k.guru/references/8080/), [8086](https://hemulator.56k.guru/references/8086/), [LR35902](https://hemulator.56k.guru/references/lr35902/), [Z80](https://hemulator.56k.guru/references/z80/), [MIPS R4300i](https://hemulator.56k.guru/references/mips-r4300i/), [68000](https://hemulator.56k.guru/references/68000/), [ARM7TDMI](https://hemulator.56k.guru/references/arm7tdmi/), [R3000A](https://hemulator.56k.guru/references/r3000a/), [SH-2](https://hemulator.56k.guru/references/sh2/), [SPC700](https://hemulator.56k.guru/references/spc700/), [SPC700 IPL Protocol](https://hemulator.56k.guru/references/spc700-ipl-protocol/), [TIA](https://hemulator.56k.guru/references/tia/), [TMS9918A](https://hemulator.56k.guru/references/tms9918a/), [V9938](https://hemulator.56k.guru/references/v9938/), [CGA, EGA and VGA](https://hemulator.56k.guru/references/vga/), [3dfx Voodoo](https://hemulator.56k.guru/references/voodoo/), [SN76489](https://hemulator.56k.guru/references/sn76489/), [AY-3-8910](https://hemulator.56k.guru/references/ay-3-8910/), [Konami SCC](https://hemulator.56k.guru/references/konami-scc/), [YM2413](https://hemulator.56k.guru/references/ym2413/), [YM2612](https://hemulator.56k.guru/references/ym2612/), [SCSP](https://hemulator.56k.guru/references/scsp/), [SID](https://hemulator.56k.guru/references/sid/), [POKEY](https://hemulator.56k.guru/references/pokey/), [ANTIC and GTIA](https://hemulator.56k.guru/references/antic-gtia/), [NES APU](https://hemulator.56k.guru/references/nes-apu/), [S-DSP](https://hemulator.56k.guru/references/s-dsp/), [MOS I/O chips](https://hemulator.56k.guru/references/mos-io-chips/), [PC chipset](https://hemulator.56k.guru/references/pc-chipset/), [WD2793 and 93C EEPROM](https://hemulator.56k.guru/references/storage-chips/), [PC Interrupts](https://hemulator.56k.guru/references/pc-interrupts/)
+- **CPU/Hardware References** (`docs/src/references/`): [6502](https://hemulator.56k.guru/references/6502/), [65C816](https://hemulator.56k.guru/references/65c816/), [8080](https://hemulator.56k.guru/references/8080/), [8086](https://hemulator.56k.guru/references/8086/), [LR35902](https://hemulator.56k.guru/references/lr35902/), [Z80](https://hemulator.56k.guru/references/z80/), [MIPS R4300i](https://hemulator.56k.guru/references/mips-r4300i/), [68000](https://hemulator.56k.guru/references/68000/), [ARM7TDMI](https://hemulator.56k.guru/references/arm7tdmi/), [R3000A](https://hemulator.56k.guru/references/r3000a/), [SH-2](https://hemulator.56k.guru/references/sh2/), [HuC6280](https://hemulator.56k.guru/references/huc6280/), [SPC700](https://hemulator.56k.guru/references/spc700/), [SPC700 IPL Protocol](https://hemulator.56k.guru/references/spc700-ipl-protocol/), [TIA](https://hemulator.56k.guru/references/tia/), [TMS9918A](https://hemulator.56k.guru/references/tms9918a/), [V9938](https://hemulator.56k.guru/references/v9938/), [CGA, EGA and VGA](https://hemulator.56k.guru/references/vga/), [3dfx Voodoo](https://hemulator.56k.guru/references/voodoo/), [SN76489](https://hemulator.56k.guru/references/sn76489/), [AY-3-8910](https://hemulator.56k.guru/references/ay-3-8910/), [Konami SCC](https://hemulator.56k.guru/references/konami-scc/), [YM2413](https://hemulator.56k.guru/references/ym2413/), [YM2612](https://hemulator.56k.guru/references/ym2612/), [SCSP](https://hemulator.56k.guru/references/scsp/), [SID](https://hemulator.56k.guru/references/sid/), [POKEY](https://hemulator.56k.guru/references/pokey/), [ANTIC and GTIA](https://hemulator.56k.guru/references/antic-gtia/), [NES APU](https://hemulator.56k.guru/references/nes-apu/), [S-DSP](https://hemulator.56k.guru/references/s-dsp/), [MOS I/O chips](https://hemulator.56k.guru/references/mos-io-chips/), [PC chipset](https://hemulator.56k.guru/references/pc-chipset/), [WD2793 and 93C EEPROM](https://hemulator.56k.guru/references/storage-chips/), [PC Interrupts](https://hemulator.56k.guru/references/pc-interrupts/)
 
 **System-Specific Implementation Details**:
 - **[NES](crates/systems/nes/README.md)**: Nintendo Entertainment System
@@ -35,6 +35,7 @@
 - **[SNES](crates/systems/snes/README.md)**: Super Nintendo Entertainment System
 - **[N64](crates/systems/n64/README.md)**: Nintendo 64
 - **[PS1](crates/systems/ps1/README.md)**: Sony PlayStation 1
+- **[PC Engine](crates/systems/pcengine/README.md)**: PC Engine / TurboGrafx-16 and SuperGrafx
 - **[PC](crates/systems/pc/README.md)**: IBM PC/XT
 
 ---
@@ -53,7 +54,7 @@ The full CI takes about 15 minutes, most of it on Windows. **Always choose the C
 | `[ci none]` | every job in `ci.yml` | no Rust code, dependency, test file or license list changes: text, images, the site, issue forms |
 
 - Example: `NES: fix the sweep unit of the pulse channels [ci nes]`.
-- A system is named as its folder in `crates/systems/`. Name several with spaces, `[ci nes gb]`, or use a group: `atari`, `computers`, `nintendo`, `sega`. The groups are in `.github/scripts/ci_scope.py`: add a new system there. An unknown word fails the CI.
+- A system is named as its folder in `crates/systems/`. Name several with spaces, `[ci nes gb]`, or use a group: `atari`, `computers`, `nec`, `nintendo`, `sega`. The groups are in `.github/scripts/ci_scope.py`: add a new system there. An unknown word fails the CI.
 - Clippy still checks the whole workspace, so a change that breaks the GUI is found. A change in `emu_core` can affect every system: use `[ci linux]`.
 - The title is read when a commit is pushed. Set the word when you open the pull request. If you change it later, it applies from the next push. Remove the word before you push something it does not fit.
 - Skipped jobs count as passed. Run the pre-commit checks locally all the same.
@@ -346,10 +347,11 @@ For system-specific implementation details, see each system's README:
 - **[SNES](crates/systems/snes/README.md)** - PPU modes, memory map
 - **[N64](crates/systems/n64/README.md)** - RDP renderer, RSP
 - **[PS1](crates/systems/ps1/README.md)** - MIPS R3000A CPU, GPU, SPU
+- **[PC Engine](crates/systems/pcengine/README.md)** - HuC6280 CPU and sound, HuC6270 and HuC6260 video, HuCards
 - **[PC](crates/systems/pc/README.md)** - Video adapters, BIOS
 
 **Core Components** (`crates/core/`):
-- CPUs: 6502, 65C816, LR35902, Z80, 8080, 68000, SH-2, MIPS R4300i, 8086/80186/80286/80386
+- CPUs: 6502, 65C816, HuC6280, LR35902, Z80, 8080, 68000, SH-2, MIPS R4300i, 8086/80186/80286/80386
 - Audio: APU channels, envelopes, mixers
 - Graphics: ZBuffer, ColorOps, palette/tile utilities
 - Traits: System, Cpu, Renderer, AudioChip

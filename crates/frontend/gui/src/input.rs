@@ -248,6 +248,8 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
         ]),
         // Select = C and L = Mode, see `button_label`
         "megadrive" => v.extend([A, B, Select, X, Y, Z, Start, L]),
+        // A, B, Y, X, L and R = buttons I to VI, see `button_label`
+        "pcengine" => v.extend([A, B, Y, X, L, R, Select, Start]),
         // Select = C, see `button_label`
         "saturn" => v.extend([
             A, B, Select, X, Y, Z, L, R, Start, StickUp, StickDown, StickLeft, StickRight,
@@ -308,6 +310,13 @@ pub fn button_label(system: &str, button: VirtualButton) -> &'static str {
         ("gameandwatch", R) => "Alarm",
         ("megadrive" | "saturn", Select) => "C",
         ("megadrive", L) => "Mode",
+        ("pcengine", A) => "I",
+        ("pcengine", B) => "II",
+        ("pcengine", Y) => "III",
+        ("pcengine", X) => "IV",
+        ("pcengine", L) => "V",
+        ("pcengine", R) => "VI",
+        ("pcengine", Start) => "Run",
         ("atari7800", A) => "Left button",
         ("atari7800", B) => "Right button",
         ("atari7800", Start) => "Reset",

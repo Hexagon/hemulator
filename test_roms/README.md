@@ -20,6 +20,7 @@ These test ROMs are designed to:
 - **Atari 2600** - Full implementation with smoke test
 - **Atari 5200** - Text, color bars, player graphics and collision test, plus the Acid5200 suite (MIT license), which must pass completely
 - **Atari 400/800, XL and XE** - Nine checks of the chips, memory banks and disk drive, and a picture with most graphics modes, as a program, a disk and a tape, plus the Acid800 suite (MIT license), which must pass completely
+- **PC Engine** - Color bars, a raster interrupt, sprites in front of and behind the background, a box moved with the pad, and a tone
 - **Atari 7800** - Color bars from display list interrupts, text, a box moved with the joystick, and a tone
 - **SMS** - Sega Master System with checkerboard pattern smoke test
 - **SG-1000** - Sega SG-1000 with TMS9918A Graphics I mode smoke test
@@ -65,6 +66,9 @@ cd atari800 && ./build.sh
 # Atari 7800
 cd atari7800 && ./build.sh
 
+# PC Engine
+cd pcengine && ./build.sh
+
 # SMS (Sega Master System)
 cd sms && ./build.sh
 
@@ -99,6 +103,7 @@ cd n64 && ./build_systemtest.sh
 - **Atari 5200**: cc65 (6502 assembler/linker)
 - **Atari 400/800, XL and XE**: cc65 and Python 3
 - **Atari 7800**: cc65 (6502 assembler/linker)
+- **PC Engine**: cc65 (HuC6280 assembler/linker)
 - **SMS**: Python 3 (for ROM generation script)
 - **SG-1000**: Python 3 (for ROM generation script)
 - **MSX**: pasmo (Z80 assembler)

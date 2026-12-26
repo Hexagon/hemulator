@@ -29,6 +29,7 @@ This document describes the overall architecture of the Hemulator multi-system c
 - **[SNES](https://github.com/Hexagon/hemulator/blob/main/crates/systems/snes/README.md)**: Super Nintendo Entertainment System implementation
 - **[N64](https://github.com/Hexagon/hemulator/blob/main/crates/systems/n64/README.md)**: Nintendo 64 implementation
 - **[PS1](https://github.com/Hexagon/hemulator/blob/main/crates/systems/ps1/README.md)**: Sony PlayStation 1 implementation
+- **[PC Engine](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pcengine/README.md)**: PC Engine / TurboGrafx-16 and SuperGrafx implementation
 - **[PC](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pc/README.md)**: IBM PC/XT implementation
 
 
@@ -89,6 +90,7 @@ Hemulator implements several CPU architectures as generic components:
 |--------|-----|---------|-----------|
 | `cpu_6502` | 6502, with the variants 2A03, 6507, 6510 and 6502C | NES, Atari 2600, 5200, 7800, 400/800, C64 and its 1541 | [6502](https://hemulator.56k.guru/references/6502/) |
 | `cpu_65c816` | WDC 65C816 | SNES | [65C816](https://hemulator.56k.guru/references/65c816/) |
+| `cpu_huc6280` | Hudson HuC6280, with its timer and interrupt controller | PC Engine | [HuC6280](https://hemulator.56k.guru/references/huc6280/) |
 | `cpu_spc700` | Sony SPC700 | SNES sound | [SPC700](https://hemulator.56k.guru/references/spc700/) |
 | `cpu_lr35902` | Sharp LR35902 (SM83) | Game Boy, Game Boy Color | [LR35902](https://hemulator.56k.guru/references/lr35902/) |
 | `cpu_z80` | Zilog Z80 | SG-1000, SC-3000, MSX, Master System, Game Gear, ColecoVision, Mega Drive | [Z80](https://hemulator.56k.guru/references/z80/) |
