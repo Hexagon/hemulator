@@ -21,6 +21,7 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 |------|-------------|----------------|---------|
 | Cortex Ignition | Full speed | 0.0.43 | [#1018](https://github.com/Hexagon/hemulator/issues/1018) |
 | Daedalus | Full speed | 0.0.43 | [#1018](https://github.com/Hexagon/hemulator/issues/1018) |
+| Gran Turismo | Full speed | 0.0.44 | [#1118](https://github.com/Hexagon/hemulator/issues/1118) |
 | MyFate | Full speed | 0.0.43 | [#1018](https://github.com/Hexagon/hemulator/issues/1018) |
 | Tetrade | Full speed | 0.0.43 | [#1018](https://github.com/Hexagon/hemulator/issues/1018) |
 | The Stacks | Full speed | 0.0.43 | [#1018](https://github.com/Hexagon/hemulator/issues/1018) |

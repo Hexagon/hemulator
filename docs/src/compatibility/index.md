@@ -26,9 +26,9 @@ The performance is that of the player's computer. How well each system works in 
 
 | System | Working games | More |
 |--------|---------------|------|
-| **[NES](nes.md)** | 14 | [About the emulation](../user/systems/nes.md) |
-| **[SNES](snes.md)** | 8 | [About the emulation](../user/systems/snes.md) |
-| **[Nintendo 64](n64.md)** | 10 | [About the emulation](../user/systems/n64.md) |
+| **[NES](nes.md)** | 15 | [About the emulation](../user/systems/nes.md) |
+| **[SNES](snes.md)** | 9 | [About the emulation](../user/systems/snes.md) |
+| **[Nintendo 64](n64.md)** | 12 | [About the emulation](../user/systems/n64.md) |
 | **[Game Boy](game-boy.md)** | 22 | [About the emulation](../user/systems/game-boy.md) |
 | **[Game Boy Color](game-boy-color.md)** | 7 | [About the emulation](../user/systems/game-boy.md) |
 | **[Game Boy Advance](gba.md)** | 4 | [About the emulation](../user/systems/gba.md) |
@@ -43,11 +43,11 @@ The performance is that of the player's computer. How well each system works in 
 | **[Atari 5200](atari-5200.md)** | 67 | [About the emulation](../user/systems/atari-5200.md) |
 | **[Atari 7800](atari-7800.md)** | 5 | [About the emulation](../user/systems/atari-7800.md) |
 | **[Atari 400/800, XL and XE](atari-800.md)** | 5 | [About the emulation](../user/systems/atari-800.md) |
-| **[PlayStation](playstation.md)** | 6 | [About the emulation](../user/systems/playstation.md) |
+| **[PlayStation](playstation.md)** | 7 | [About the emulation](../user/systems/playstation.md) |
 | PC Engine / TurboGrafx-16 | No reports yet | [About the emulation](../user/systems/pc-engine.md) |
 | **[ColecoVision](colecovision.md)** | 3 | [About the emulation](../user/systems/colecovision.md) |
 | **[Commodore 64](c64.md)** | 5 | [About the emulation](../user/systems/c64.md) |
-| **[MSX / MSX2](msx.md)** | 5 | [About the emulation](../user/systems/msx.md) |
+| **[MSX / MSX2](msx.md)** | 6 | [About the emulation](../user/systems/msx.md) |
 | **[PC (DOS and Windows)](pc.md)** | 5 | [About the emulation](../user/systems/pc.md) |
 | **[CHIP-8](chip-8.md)** | 5 | [About the emulation](../user/systems/chip-8.md) |
 

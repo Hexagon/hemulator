@@ -19,6 +19,7 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 
 | Game | Performance | Tested version | Reports |
 |------|-------------|----------------|---------|
+| American Truck | Full speed | 0.0.44 | [#1108](https://github.com/Hexagon/hemulator/issues/1108) |
 | Corridor Runner | Full speed | 0.0.43 | [#1013](https://github.com/Hexagon/hemulator/issues/1013) |
 | Jinj 2 | Full speed | 0.0.43 | [#1013](https://github.com/Hexagon/hemulator/issues/1013) |
 | Pac-Man | Full speed | 0.0.43 | [#1013](https://github.com/Hexagon/hemulator/issues/1013) |
