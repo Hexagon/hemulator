@@ -54,7 +54,6 @@
 
 ### High
 - [ ] **3D engine**: geometry commands, polygons, textures. Most games draw part of their picture in 3D (Mario in New Super Mario Bros., all of Mario Kart DS). — `crates/systems/nds/src/gpu.rs`
-- [ ] **Touch screen and SPI**: the touch screen, firmware (user settings) and power management on the ARM7's SPI bus. — `crates/systems/nds/src/io.rs`
 
 ### Medium
 - [ ] **Sound**: 16 channels and capture, on the ARM7. — `crates/systems/nds/src/lib.rs`

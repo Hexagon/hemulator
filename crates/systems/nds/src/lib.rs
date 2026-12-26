@@ -9,8 +9,8 @@
 //!
 //! Without a BIOS, the cartridge starts as the BIOS would leave it: the ARM9
 //! and ARM7 programs named by the header are copied to their RAM addresses
-//! and run from their entry points. Not there yet: sprites, 3D, sound,
-//! timers, input, the touch screen, the cartridge bus and saves.
+//! and run from their entry points. Not there yet: 3D, sound, the clock and
+//! save states.
 
 pub mod arm7;
 pub mod arm9;
@@ -18,6 +18,7 @@ pub mod backup;
 pub mod card;
 pub mod gpu;
 pub mod io;
+pub mod spi;
 
 use arm7::Arm7Bus;
 use arm9::Arm9Bus;
@@ -90,6 +91,8 @@ const SLICE: u64 = 64;
 const MAIN_RAM_SIZE: usize = 4 * 1024 * 1024;
 /// Where the BIOS leaves a copy of the cartridge header
 const HEADER_COPY: u32 = 0x027F_FE00;
+/// Where the firmware leaves a copy of the user settings
+const SETTINGS_COPY: u32 = 0x027F_FC80;
 
 /// Color of a BGR555 value
 fn bgr555(c: u16) -> u32 {
@@ -147,6 +150,22 @@ impl NdsSystem {
         let shared = &mut self.arm9.memory.shared;
         shared.keys = !buttons & 0x3FF;
         shared.ext_keys = u8::from(!x) | u8::from(!y) << 1;
+    }
+
+    /// Hold the pen on the touch screen at a place in the picture (0 to 1 from
+    /// the left and the top), or lift it. Outside the lower screen it does not
+    /// touch anything.
+    pub fn set_pen(&mut self, position: Option<[f32; 2]>) {
+        self.arm9.memory.shared.spi.pen = position.and_then(|[x, y]| {
+            let pixel = |at: f32, size: u32, start: u32, length: u32| {
+                let at = ((at * size as f32) as u32).checked_sub(start)?;
+                (at < length).then_some(at as u8)
+            };
+            Some((
+                pixel(x, FRAME_WIDTH, SIDE, SCREEN_WIDTH)?,
+                pixel(y, FRAME_HEIGHT, BOTTOM_SCREEN, SCREEN_HEIGHT)?,
+            ))
+        });
     }
 
     /// The ARM9 CPU, the main one
@@ -291,6 +310,9 @@ impl NdsSystem {
         self.arm9.memory.write_halfword(0x027F_FC10, 0x5835);
         self.arm9.memory.write_halfword(0x027F_FC30, 0xFFFF);
         self.arm9.memory.write_halfword(0x027F_FC40, 1);
+        for (addr, byte) in (SETTINGS_COPY..).zip(spi::user_settings()) {
+            self.arm9.memory.write_byte(addr, byte);
+        }
         self.arm9.memory.boot_setup();
         let mut state = self.arm9.get_state();
         state.cpsr = 0x1F | 0xC0; // System mode, interrupts off
@@ -723,6 +745,50 @@ mod tests {
             sys.step_frame().unwrap();
             assert_eq!(sys.main_ram()[..2], (!buttons & 0x3FF).to_le_bytes());
         }
+    }
+
+    #[test]
+    fn touch_screen() {
+        // The ARM7 asks the converter for X, over and over
+        let arm7 = [
+            0xE3A0_0301, // mov r0, #0x04000000
+            0xE280_0D07, // add r0, r0, #0x1C0: SPICNT
+            0xE3A0_2402, // mov r2, #0x02000000
+            0xE3A0_1C8A, // loop: mov r1, #0x8A00: on, touch screen, hold
+            0xE1C0_10B0, // strh r1, [r0]
+            0xE3A0_10D0, // mov r1, #0xD0
+            0xE1C0_10B2, // strh r1, [r0, #2]
+            0xE3A0_1000, // mov r1, #0
+            0xE1C0_10B2, // strh r1, [r0, #2]
+            0xE1D0_30B2, // ldrh r3, [r0, #2]
+            0xE5C2_3001, // strb r3, [r2, #1]
+            0xE1C0_10B2, // strh r1, [r0, #2]
+            0xE1D0_30B2, // ldrh r3, [r0, #2]
+            0xE5C2_3000, // strb r3, [r2]
+            0xE550_308A, // ldrb r3, [r0, #-0x8A]: EXTKEYIN
+            0xE5C2_3002, // strb r3, [r2, #2]
+            0xEAFF_FFF1, // b loop
+        ];
+        let mut sys = NdsSystem::new();
+        sys.mount(CARTRIDGE, &cartridge(&[0xEAFF_FFFE], &arm7))
+            .unwrap();
+        let at = |x: u32, y: u32| {
+            Some([
+                (x as f32 + 0.5) / FRAME_WIDTH as f32,
+                (y as f32 + 0.5) / FRAME_HEIGHT as f32,
+            ])
+        };
+        let mut run = |position| {
+            sys.set_pen(position);
+            sys.step_frame().unwrap();
+            sys.step_frame().unwrap();
+            let ram = sys.main_ram();
+            (u16::from_le_bytes([ram[0], ram[1]]) >> 3, ram[2])
+        };
+        assert_eq!(run(None), (0, 0x7F));
+        assert_eq!(run(at(SIDE + 200, BOTTOM_SCREEN + 100)), (3200, 0x3F));
+        assert_eq!(run(at(SIDE + 200, TOP_SCREEN + 100)), (0, 0x7F));
+        assert_eq!(run(at(SIDE - 1, BOTTOM_SCREEN)), (0, 0x7F));
     }
 
     #[test]

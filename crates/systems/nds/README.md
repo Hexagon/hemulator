@@ -9,15 +9,15 @@ other; the lower one is a touch screen.
 Bros. reaches its title screen and menu. `emu_nds` draws both screens in a
 frame with a hinge between them. Both CPUs run on the GBA's CPU core
 (`emu_core::cpu_arm7tdmi`): the ARM7TDMI as it is, and the ARM946E-S with the
-core's ARMv5TE instructions turned on. Not there yet: 3D, sound, the touch
-screen and the rest of the ARM7's SPI bus (firmware, power management), the
-RTC, windows and blending, save states.
+core's ARMv5TE instructions turned on. Not there yet: 3D, sound, the RTC,
+windows and blending, save states.
 
 | Part | Where | Done |
 |------|-------|------|
 | ARM9 | `arm9.rs` | Memory map, CP15 (TCMs, high vectors, wait for interrupt), divider and square root, VRAM banks |
 | ARM7 | `arm7.rs` | Memory map, shared work RAM as WRAMCNT gives it, HALTCNT |
 | Both | `io.rs` | IME/IE/IF, DISPSTAT and VCOUNT with their interrupts, IPCSYNC and the IPC FIFOs, timers (prescalers, cascade), DMA (at once, VBlank, cartridge), keys, a small BIOS |
+| SPI bus | `spi.rs` | Touch screen, the firmware's flash memory (user settings, read only), power management registers |
 | Cartridge | `card.rs` | ROMCTRL and the data port: data read ($B7) and chip ID ($B8); its DMA and interrupt |
 | Save chip | `backup.rs` | EEPROM, FRAM and FLASH on AUXSPI, saved to a file |
 | 2D engines | `gpu.rs` | Display off, graphics and VRAM display; text, affine and extended backgrounds (tiles and bitmaps); sprites (tiles and bitmaps, affine); extended palettes; master brightness |
@@ -43,10 +43,18 @@ There is no BIOS, so the cartridge starts as the BIOS leaves it:
 - Shared work RAM is all the ARM7's (WRAMCNT 3), both screens and engines are
   on (POWCNT1 $820F) and POSTFLG is 1.
 - The chip ID, the header and secure area checksums and other values that the
-  BIOS and firmware leave are at $027FF800 and $027FFC00.
+  BIOS and firmware leave are at $027FF800 and $027FFC00, and the user
+  settings at $027FFC80.
 
 The CPUs take turns every 64 ARM7 cycles (263 lines a frame), close enough for
 their handshakes through IPCSYNC; the ARM9 gets twice the cycles of the ARM7.
+
+## Touch Screen
+
+The GUI holds the pen where the mouse button is down on the lower screen
+(`NdsSystem::set_pen`). The converter gives 16 steps per pixel, and the
+calibration in the user settings, in RAM and in the firmware's flash memory,
+says the same. The microphone input is silent.
 
 ## Saves
 

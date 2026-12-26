@@ -4,6 +4,7 @@
 
 use crate::backup::Backup;
 use crate::card::Card;
+use crate::spi::Spi;
 use emu_core::arm7_bios;
 use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7};
 use std::cell::{Cell, RefCell};
@@ -25,6 +26,8 @@ pub mod irq {
     pub const IPC_SEND_EMPTY: u32 = 1 << 17;
     pub const IPC_RECV_NOT_EMPTY: u32 = 1 << 18;
     pub const CARD_DONE: u32 = 1 << 19;
+    /// A byte on the ARM7's SPI bus is through
+    pub const SPI: u32 = 1 << 23;
 }
 
 /// Register offsets from $04000000
@@ -41,6 +44,8 @@ pub mod reg {
     pub const IF: u32 = 0x214;
     pub const AUXSPICNT: u32 = 0x1A0;
     pub const ROMCTRL: u32 = 0x1A4;
+    pub const SPICNT: u32 = 0x1C0;
+    pub const SPIDATA: u32 = 0x1C2;
     /// EXMEMCNT on the ARM9: bit 11 gives the cartridge bus to the ARM7
     pub const EXMEMCNT: u32 = 0x204;
     /// Read from $04100000
@@ -188,6 +193,8 @@ pub struct Shared {
     pub card: Card,
     /// The save chip, which stays when the console restarts
     pub backup: Backup,
+    /// The ARM7's SPI bus, with the touch screen
+    pub spi: Spi,
 }
 
 impl Shared {
@@ -368,8 +375,11 @@ impl Io {
             reg::DISPSTAT => self.dispstat(shared.vcount),
             reg::VCOUNT => shared.vcount,
             reg::KEYINPUT => shared.keys,
-            // X and Y (0 = pressed), pen up, hinge open
-            reg::EXTKEYIN if self.cpu == ARM7 => 0x007C | u16::from(shared.ext_keys & 3),
+            // X and Y (0 = pressed), pen (0 = on the screen), hinge open
+            reg::EXTKEYIN if self.cpu == ARM7 => {
+                0x003C | u16::from(shared.ext_keys & 3) | u16::from(shared.spi.pen.is_none()) << 6
+            }
+            reg::SPIDATA if self.cpu == ARM7 => u16::from(shared.spi.output),
             reg::IPCSYNC => shared.ipc.sync(self.cpu),
             reg::IPCFIFOCNT => shared.ipc.fifo_count(self.cpu),
             reg::IF => self.iflags as u16,
@@ -436,6 +446,13 @@ impl Io {
                 0x247 if self.cpu == ARM9 => shared.wramcnt = byte & 3,
                 // A byte to the save chip
                 0x1A2 => shared.backup.transfer(byte, self.reg16(reg::AUXSPICNT)),
+                // SPICNT's busy bit stays 0: a byte is through at once
+                reg::SPICNT if self.cpu == ARM7 => self.regs[at as usize] = byte & 3,
+                reg::SPIDATA if self.cpu == ARM7 => {
+                    if shared.spi.transfer(byte, self.reg16(reg::SPICNT)) {
+                        self.iflags |= irq::SPI;
+                    }
+                }
                 // The top byte of ROMCTRL can start a transfer
                 0x1A7 => {
                     self.regs[at as usize] = byte;

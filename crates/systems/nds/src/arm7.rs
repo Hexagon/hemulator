@@ -13,7 +13,7 @@ const HALTCNT: u32 = 0x301;
 /// The ARM7's memory: a BIOS with only the exception vectors at 0, main RAM
 /// at $02000000, its work RAM at $03800000 (also at $03000000, where the
 /// shared work RAM is all the ARM9's at power on; both mirrored) and I/O at
-/// $04000000. Sound, the touch screen, the clock and wifi are not there yet.
+/// $04000000. Sound, the clock and wifi are not there yet.
 #[derive(Debug)]
 pub struct Arm7Bus {
     /// Main RAM and the IPC registers while the ARM7 runs, borrowed from

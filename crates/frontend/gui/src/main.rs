@@ -5769,12 +5769,15 @@ fn main() {
             }
         }
 
-        // A light gun points at the pointer, so the mouse stays free
+        // A light gun and the DS's pen point at the pointer, so the mouse stays free
+        let pointer = egui_app
+            .tab_manager
+            .emulator_pointer
+            .filter(|_| egui_app.property_pane.mouse_enabled);
+        if let EmulatorSystem::NDS(nds_sys) = &mut sys {
+            nds_sys.set_pen(pointer.and_then(|(position, pressed)| pressed.then_some(position)));
+        }
         if let EmulatorSystem::Atari2600(atari_sys) = &mut sys {
-            let pointer = egui_app
-                .tab_manager
-                .emulator_pointer
-                .filter(|_| egui_app.property_pane.mouse_enabled);
             atari2600_input::apply_pointer(
                 atari_sys,
                 pointer.map(|(position, _)| position),
