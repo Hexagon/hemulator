@@ -29,7 +29,7 @@ use crate::tia::{reg, Tia, HBLANK, LINE_WIDTH};
 const ADDRESS_MASK: u16 = 0x1FFF;
 
 /// Color clocks per CPU cycle
-const CLOCKS_PER_CYCLE: u32 = 3;
+pub const CLOCKS_PER_CYCLE: u32 = 3;
 
 enum Chip {
     Cartridge,

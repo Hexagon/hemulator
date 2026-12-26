@@ -1313,6 +1313,15 @@ impl EmulatorSystem {
         }
     }
 
+    /// Emulated time that the last frame took
+    fn last_frame_seconds(&self) -> f64 {
+        match self {
+            // The program decides how many lines a frame has
+            EmulatorSystem::Atari2600(sys) => sys.last_frame_seconds(),
+            _ => 1.0 / self.frame_rate_hz(),
+        }
+    }
+
     fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
         match self {
             EmulatorSystem::NES(sys) => sys.get_audio_samples(count),
@@ -5572,8 +5581,10 @@ fn main() {
                         egui_app.screen.show(frame, pixel_aspect);
 
                         // Handle audio for each stepped frame
+                        let frame_seconds = sys.last_frame_seconds();
+                        total_emulated_time += Duration::from_secs_f64(frame_seconds);
                         let samples_per_frame_f =
-                            (SAMPLE_RATE as f64 / frame_rate) + audio_sample_remainder;
+                            SAMPLE_RATE as f64 * frame_seconds + audio_sample_remainder;
                         let samples_per_frame = samples_per_frame_f.floor() as usize;
                         audio_sample_remainder = samples_per_frame_f - samples_per_frame as f64;
                         let audio_samples = sys.get_audio_samples(samples_per_frame);
@@ -5597,8 +5608,6 @@ fn main() {
 
             fps_window_emulated += frames_to_step;
 
-            // Accumulate emulated time outside the loop (based on frames actually stepped)
-            total_emulated_time += target_frame_duration * frames_to_step as u32;
             // A host slower than real time runs the emulation slower instead
             // of accumulating an ever-growing backlog.
             total_emulated_time = frame_pacing::drop_backlog(

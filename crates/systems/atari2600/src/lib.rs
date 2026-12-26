@@ -76,6 +76,8 @@ pub struct Atari2600System {
     cpu: Cpu6502<Atari2600Bus>,
     /// Television standard; `None` chooses it by the game
     standard: Option<Standard>,
+    /// Emulated time of the last frame in seconds
+    last_frame_seconds: f64,
     instruction_tracer: emu_core::instruction_tracer::InstructionTracer,
     breakpoint_manager: emu_core::breakpoints::BreakpointManager,
 }
@@ -91,6 +93,7 @@ impl Atari2600System {
         let mut system = Self {
             cpu: Cpu6502::new(Atari2600Bus::new()),
             standard: None,
+            last_frame_seconds: 1.0 / Standard::default().frame_rate(),
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
         };
@@ -184,6 +187,10 @@ impl System for Atari2600System {
         self.standard().frame_rate()
     }
 
+    fn last_frame_seconds(&self) -> f64 {
+        self.last_frame_seconds
+    }
+
     fn pixel_aspect(&self, _frame: &Frame) -> f64 {
         use emu_core::apu::TimingMode;
 
@@ -227,6 +234,9 @@ impl System for Atari2600System {
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
         let frame = self.cpu.memory.hardware().television.frames();
+        let start = self.cpu.memory.hardware().cycles;
+        // The frame can end with a change of standard
+        let color_clock = self.standard().color_clock();
         while self.cpu.memory.hardware().television.frames() == frame {
             if self.breakpoint_manager.stops_at(self.cpu.pc as u32) {
                 break;
@@ -237,6 +247,8 @@ impl System for Atari2600System {
             self.cpu.step();
         }
         let hardware = self.cpu.memory.hardware();
+        let clocks = (hardware.cycles - start) * u64::from(bus::CLOCKS_PER_CYCLE);
+        self.last_frame_seconds = clocks as f64 / color_clock;
         let palette = tia::palette(hardware.television.standard());
         let picture = hardware.television.picture();
         Ok(Frame {

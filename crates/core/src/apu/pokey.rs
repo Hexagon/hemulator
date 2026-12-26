@@ -824,8 +824,10 @@ impl Pokey {
     }
 
     /// Take `count` samples of the audio produced so far. If fewer are
-    /// available the last one is held.
+    /// available the last one is held. If there are many more, the caller has
+    /// skipped audio, and the oldest are dropped.
     pub fn take_samples(&mut self, count: usize) -> Vec<i16> {
+        super::sampler::drop_skipped(&mut self.samples, count);
         (0..count)
             .map(|_| {
                 if let Some(s) = self.samples.pop_front() {

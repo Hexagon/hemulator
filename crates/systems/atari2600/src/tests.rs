@@ -184,6 +184,51 @@ fn smoke_sound() {
     assert!((95..=101).contains(&rises), "{rises}");
 }
 
+/// Takes the sound as the GUI does, and returns the samples too many or too few
+fn sound_offset(system: &mut Atari2600System, frames: usize) -> f64 {
+    let made = |s: &Atari2600System| s.cpu.memory.hardware().tia.audio.buffered() as f64;
+    let mut wanted = 0.0;
+    let mut worst = 0.0_f64;
+    for _ in 0..frames {
+        system.step_frame().unwrap();
+        wanted += 44_100.0 * system.last_frame_seconds();
+        let offset = made(system) - wanted;
+        if offset.abs() > worst.abs() {
+            worst = offset;
+        }
+        system.get_audio_samples(wanted as usize);
+        wanted = wanted.fract();
+    }
+    worst
+}
+
+#[test]
+fn sound_keeps_up_with_frames_of_any_length() {
+    // No vertical sync (350 lines), short, normal, and one that turns into PAL
+    let jammed = program(&[0x02]);
+    for rom in [
+        jammed,
+        frame_program(200),
+        frame_program(262),
+        frame_program(312),
+    ] {
+        let offset = sound_offset(&mut system(&rom), 60);
+        assert!(offset.abs() < 3.0, "{offset}");
+    }
+}
+
+#[test]
+fn frame_time_follows_the_number_of_lines() {
+    for (lines, clock) in [(240, 3_579_545.0), (262, 3_579_545.0), (312, 3_546_894.0)] {
+        let mut s = system(&frame_program(lines));
+        run(&mut s, 20);
+        let expected = lines as f64 * 228.0 / clock;
+        let difference = s.last_frame_seconds() - expected;
+        // A frame ends with the instruction
+        assert!(difference.abs() < 5e-6, "{lines} lines: {difference}");
+    }
+}
+
 #[test]
 fn smoke_controls() {
     // LDA SWCHA, STA $80, LDA SWCHB, STA $81, LDA INPT4, STA $82, JMP
