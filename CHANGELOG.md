@@ -2,6 +2,43 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.43](https://github.com/Hexagon/hemulator/releases/tag/v0.0.43) - 2026-12-26
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.43 -->
+
+### What's Changed
+#### New features
+* Add the Atari 400/800, XL and XE: programs, disks, tapes and cartridges, no BIOS needed by @Oliodh in https://github.com/Hexagon/hemulator/pull/966
+* Sega Saturn is functional: 3D graphics, effects, timing and disc fixes by @Hexagon in https://github.com/Hexagon/hemulator/pull/975
+* --no-gui shows the picture like the GUI does, and --fullscreen by @Hexagon in https://github.com/Hexagon/hemulator/pull/982
+* PC: General MIDI music and ADPCM on the Sound Blaster 16 by @Hexagon in https://github.com/Hexagon/hemulator/pull/983
+* VGA monitor filter, and CRT filters that keep bright colors by @Hexagon in https://github.com/Hexagon/hemulator/pull/985
+* PC: 3dfx Voodoo and Voodoo2 cards by @Hexagon in https://github.com/Hexagon/hemulator/pull/984
+* PC: faster 3D in Windows 95 by @Hexagon in https://github.com/Hexagon/hemulator/pull/989
+* Game reports: issue form and compatibility list by @Hexagon in https://github.com/Hexagon/hemulator/pull/991
+* PC: use a folder on the computer as drive D: in DOS and Windows by @Hexagon in https://github.com/Hexagon/hemulator/pull/990
+* PC: modem with dial-up internet for Windows 3.1 and 95 by @Hexagon in https://github.com/Hexagon/hemulator/pull/988
+#### Bug fixes
+* Include third-party licenses in every download, and fix accented letters on the PC by @Hexagon in https://github.com/Hexagon/hemulator/pull/970
+* Fix cycle counts and rare results of the SNES CPU (65C816) by @Hexagon in https://github.com/Hexagon/hemulator/pull/973
+* NES: Micro Machines no longer freezes in the first race by @Hexagon in https://github.com/Hexagon/hemulator/pull/978
+* NES: MMC2 and MMC4 change pattern banks in the middle of a line by @Hexagon in https://github.com/Hexagon/hemulator/pull/979
+* SNES open bus, INT 15h E820h, INT 2Fh and unused APU types by @Hexagon in https://github.com/Hexagon/hemulator/pull/980
+#### Documentation
+* Remove a commercial ROM and credit third-party material on the site by @Hexagon in https://github.com/Hexagon/hemulator/pull/969
+#### Dependency updates
+* fix(deps): update rust crate lz4_flex to v1 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/967
+#### Other changes
+* Smoke tests for picture, sound and controls of every system by @Hexagon in https://github.com/Hexagon/hemulator/pull/968
+* Add the banner to the top of the README by @Hexagon in https://github.com/Hexagon/hemulator/pull/971
+* Complete the 8080 and SPC700 cores, and add SingleStepTests runners by @Hexagon in https://github.com/Hexagon/hemulator/pull/974
+* Documentation site: build with ombryt 0.5.0 by @Hexagon in https://github.com/Hexagon/hemulator/pull/977
+* x86: segment limits, model differences and debug exceptions by @Hexagon in https://github.com/Hexagon/hemulator/pull/976
+* Chips: fill the gaps in PC support chips, Z80, ARM7TDMI and sound by @Hexagon in https://github.com/Hexagon/hemulator/pull/981
+* Link the Microsoft screenshot credit to Microsoft's terms by @Hexagon in https://github.com/Hexagon/hemulator/pull/992
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.42...v0.0.43
+
 ## [v0.0.42](https://github.com/Hexagon/hemulator/releases/tag/v0.0.42) - 2026-12-25
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.42 -->
