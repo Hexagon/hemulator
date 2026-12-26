@@ -1,19 +1,29 @@
 //! Threads that draw
 
-use super::render::{draw, Job, Share, Shared};
+use super::render::{draw, Argb, Job, Pixel, Shape, Share, Shared, State, Store};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// Jobs that are handed over together
 const BATCH: usize = 48;
+/// Most pixels in a job that the CPU writes
+const MOST_PIXELS: usize = 1024;
 /// Most threads that help
 const MOST_THREADS: usize = 6;
 
-/// Batches that are not finished, counted once per thread
-#[derive(Default)]
-struct Pending {
-    count: Mutex<usize>,
-    done: Condvar,
+/// How many batches each thread has finished
+struct Progress {
+    finished: Mutex<Vec<u64>>,
+    changed: Condvar,
+}
+
+impl Progress {
+    fn new(threads: usize) -> Arc<Self> {
+        Arc::new(Self {
+            finished: Mutex::new(vec![0; threads]),
+            changed: Condvar::new(),
+        })
+    }
 }
 
 pub(super) struct Pool {
@@ -23,7 +33,13 @@ pub(super) struct Pool {
     threads: usize,
     /// Started with the first batch
     workers: Vec<Sender<Arc<Vec<Job>>>>,
-    pending: Arc<Pending>,
+    progress: Arc<Progress>,
+    /// Batches handed over since the threads were started
+    batches: u64,
+    /// The last batch that draws in the color buffers at these addresses
+    drawn: Vec<(usize, u64)>,
+    /// Everything is drawn
+    idle: bool,
 }
 
 impl Pool {
@@ -38,7 +54,10 @@ impl Pool {
                 threads => threads.min(MOST_THREADS),
             },
             workers: Vec::new(),
-            pending: Arc::default(),
+            progress: Progress::new(0),
+            batches: 0,
+            drawn: Vec::new(),
+            idle: true,
         }
     }
 
@@ -47,13 +66,63 @@ impl Pool {
     pub fn set_threads(&mut self, threads: usize) {
         self.sync();
         self.workers.clear();
+        self.progress = Progress::new(0);
         self.threads = threads;
     }
 
-    pub fn push(&mut self, job: Job) {
-        self.jobs.push(job);
+    pub fn draw(&mut self, state: Arc<State>, shape: Shape) {
+        self.note_target(state.layout.color);
+        self.jobs.push(Job::Draw { state, shape });
         if self.jobs.len() >= BATCH {
             self.submit();
+        }
+    }
+
+    /// Write to the frame buffer in turn with the drawing. `buffer` is the
+    /// color buffer that belongs to it.
+    pub fn store(&mut self, buffer: usize, store: Store) {
+        if self.idle {
+            self.shared.store(store.address, store.value);
+            return;
+        }
+        self.note_target(buffer);
+        match self.jobs.last_mut() {
+            Some(Job::Stores(stores)) if stores.len() < MOST_PIXELS => stores.push(store),
+            _ => {
+                if self.jobs.len() >= BATCH {
+                    self.submit();
+                }
+                self.jobs.push(Job::Stores(vec![store]));
+            }
+        }
+    }
+
+    /// Send a pixel from the CPU through the pixel pipeline
+    pub fn pixel(&mut self, state: Arc<State>, pixel: Pixel, color: Argb) {
+        if let Some(Job::Draw {
+            state: last,
+            shape: Shape::Pixels(pixels),
+        }) = self.jobs.last_mut()
+        {
+            if pixels.len() < MOST_PIXELS && Arc::ptr_eq(last, &state) {
+                pixels.push((pixel, color));
+                return;
+            }
+        }
+        self.draw(state, Shape::Pixels(vec![(pixel, color)]));
+    }
+
+    /// The next batch draws in the color buffer at this address
+    fn note_target(&mut self, buffer: usize) {
+        self.idle = false;
+        let batch = self.batches + 1;
+        match self
+            .drawn
+            .iter_mut()
+            .find(|(address, _)| *address == buffer)
+        {
+            Some((_, last)) => *last = batch,
+            None => self.drawn.push((buffer, batch)),
         }
     }
 
@@ -74,7 +143,7 @@ impl Pool {
             run(&jobs, &self.shared, share);
             return;
         }
-        *self.pending.count.lock().unwrap() += self.workers.len();
+        self.batches += 1;
         let jobs = Arc::new(jobs);
         for worker in &self.workers {
             worker.send(jobs.clone()).expect("the thread runs");
@@ -83,13 +152,31 @@ impl Pool {
 
     /// Wait until everything is drawn
     pub fn sync(&mut self) {
-        self.submit();
-        if self.workers.is_empty() {
+        if self.idle {
             return;
         }
-        let mut count = self.pending.count.lock().unwrap();
-        while *count > 0 {
-            count = self.pending.done.wait(count).unwrap();
+        self.submit();
+        self.wait(self.batches);
+        self.drawn.clear();
+        self.idle = true;
+    }
+
+    /// Wait for what is drawn in the color buffer at this address
+    pub fn sync_buffer(&mut self, buffer: usize) {
+        let batch = self.drawn.iter().find(|(address, _)| *address == buffer);
+        let Some(&(_, batch)) = batch else {
+            return;
+        };
+        if batch > self.batches {
+            self.submit();
+        }
+        self.wait(batch);
+    }
+
+    fn wait(&self, batch: u64) {
+        let mut finished = self.progress.finished.lock().unwrap();
+        while finished.iter().any(|&last| last < batch) {
+            finished = self.progress.changed.wait(finished).unwrap();
         }
     }
 
@@ -101,25 +188,25 @@ impl Pool {
             receivers.push(receiver);
         }
         let threads = self.threads;
+        self.progress = Progress::new(threads);
+        self.batches = 0;
         for (index, receiver) in receivers.into_iter().enumerate() {
             let shared = self.shared.clone();
-            let pending = self.pending.clone();
+            let progress = self.progress.clone();
             let started = std::thread::Builder::new()
                 .name(format!("voodoo {index}"))
                 .spawn(move || {
                     while let Ok(jobs) = receiver.recv() {
                         run(&jobs, &shared, Share { index, threads });
-                        let mut count = pending.count.lock().unwrap();
-                        *count -= 1;
-                        if *count == 0 {
-                            pending.done.notify_all();
-                        }
+                        progress.finished.lock().unwrap()[index] += 1;
+                        progress.changed.notify_all();
                     }
                 });
             if started.is_err() {
                 // Without threads the caller draws. Those already started
                 // end when their channels close.
                 self.workers.clear();
+                self.progress = Progress::new(0);
                 self.threads = 0;
                 return;
             }

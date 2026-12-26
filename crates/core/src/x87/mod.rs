@@ -12,11 +12,16 @@
 //! changed when `store` returns, so a processor whose write can fault keeps a
 //! copy.
 //!
+//! These functions calculate with integers. The ones in `host.rs` do the most
+//! common instructions with the host's own floating point when that gives the
+//! same result and exceptions, and decline otherwise.
+//!
 //! References: Intel387 DX User's Manual (1989); Intel 64 and IA-32 SDM
 //! volume 1, chapter 8, and volume 2 (instruction set); Pentium Processor
 //! Family Developer's Manual, volume 3, chapter 6.
 
 mod f80;
+pub mod host;
 mod wide;
 
 pub use f80::{Class, Ctx, Rounding, F80};
@@ -70,13 +75,19 @@ pub const MAX_OPERAND: usize = 108;
 /// The floating point unit
 #[derive(Debug, Clone)]
 pub struct X87 {
-    /// Registers by their physical number
+    /// Registers by their physical number, those that are not in `doubles`
     regs: [F80; 8],
+    /// Registers with a zero or a normal number of double precision
+    doubles: [f64; 8],
+    /// Bit n: physical register n is in `doubles`
+    is_double: u8,
     /// Bit n: physical register n holds something
     used: u8,
     control: u16,
-    /// Status word without TOP
+    /// Status word without TOP. C1 is clear while `rounded` has it.
     status: u16,
+    /// The operation that C1 comes from
+    rounded: host::Rounded,
     top: u8,
     /// Address and opcode of the last instruction that was not a control
     /// instruction, and the address of its operand
@@ -91,14 +102,40 @@ impl Default for X87 {
     }
 }
 
+/// Settings for the arithmetic by the control word
+fn context(control: u16) -> Ctx {
+    let mut ctx = Ctx::new(
+        rounding(control),
+        match control >> 8 & 3 {
+            0 => 24,
+            2 => 53,
+            _ => 64,
+        },
+    );
+    ctx.unmasked = !control & 0x3F;
+    ctx
+}
+
+fn rounding(control: u16) -> Rounding {
+    match control >> 10 & 3 {
+        0 => Rounding::NearestEven,
+        1 => Rounding::Down,
+        2 => Rounding::Up,
+        _ => Rounding::Zero,
+    }
+}
+
 impl X87 {
     /// An FPU after reset. The registers are empty.
     pub fn new() -> Self {
         Self {
             regs: [F80::ZERO; 8],
+            doubles: [0.0; 8],
+            is_double: 0,
             used: 0,
             control: 0x037F,
             status: 0,
+            rounded: host::Rounded::NONE,
             top: 0,
             opcode: 0,
             code: (0, 0),
@@ -110,6 +147,8 @@ impl X87 {
     pub fn init(&mut self) {
         *self = Self {
             regs: self.regs,
+            doubles: self.doubles,
+            is_double: self.is_double,
             ..Self::new()
         };
     }
@@ -119,7 +158,7 @@ impl X87 {
     }
 
     pub fn status_word(&self) -> u16 {
-        self.status | (self.top as u16) << 11
+        self.status | self.rounded.c1() | (self.top as u16) << 11
     }
 
     /// Tag word: two bits for each physical register
@@ -128,7 +167,7 @@ impl X87 {
             let tag = if self.used & 1 << i == 0 {
                 3
             } else {
-                match self.regs[i].class() {
+                match self.register(i).class() {
                     Class::Normal => 0,
                     Class::Zero => 1,
                     _ => 2,
@@ -141,7 +180,7 @@ impl X87 {
     /// Register `ST(i)`, or `None` when it is empty
     pub fn st(&self, i: u8) -> Option<F80> {
         let n = (self.top + i) & 7;
-        (self.used & 1 << n != 0).then(|| self.regs[n as usize])
+        (self.used & 1 << n != 0).then(|| self.register(n as usize))
     }
 
     /// An unmasked exception is waiting for the next instruction that waits
@@ -166,13 +205,13 @@ impl X87 {
     /// MMX register `i`: the significand of a physical register
     #[inline]
     pub fn mmx(&self, i: u8) -> u64 {
-        self.regs[i as usize & 7].m
+        self.register(i as usize & 7).m
     }
 
     /// Write an MMX register. The exponent becomes all ones.
     #[inline]
     pub fn set_mmx(&mut self, i: u8, value: u64) {
-        self.regs[i as usize & 7] = F80::from_bits(0xFFFF, value);
+        self.set_register(i as usize & 7, F80::from_bits(0xFFFF, value));
     }
 
     /// Every MMX instruction but EMMS marks all registers as used and makes
@@ -209,25 +248,11 @@ impl X87 {
     }
 
     fn ctx(&self) -> Ctx {
-        let mut ctx = Ctx::new(
-            self.rounding(),
-            match self.control >> 8 & 3 {
-                0 => 24,
-                2 => 53,
-                _ => 64,
-            },
-        );
-        ctx.unmasked = !self.control & 0x3F;
-        ctx
+        context(self.control)
     }
 
     fn rounding(&self) -> Rounding {
-        match self.control >> 10 & 3 {
-            0 => Rounding::NearestEven,
-            1 => Rounding::Down,
-            2 => Rounding::Up,
-            _ => Rounding::Zero,
-        }
+        rounding(self.control)
     }
 
     /// Set ES from the exceptions and their masks
@@ -243,7 +268,7 @@ impl X87 {
     /// to be stored.
     #[inline]
     fn finish(&mut self, ctx: &Ctx) -> bool {
-        self.status &= !C1;
+        self.clear_c1();
         let mut flags = ctx.flags;
         let stop = flags & EX_BEFORE & ctx.unmasked;
         if stop != 0 {
@@ -262,10 +287,32 @@ impl X87 {
     /// response, storing the indefinite NaN, applies.
     #[cold]
     fn stack_fault(&mut self, overflow: bool) -> bool {
-        self.status &= !C1;
+        self.clear_c1();
         self.status |= EX_INVALID | SF | if overflow { C1 } else { 0 };
         self.update_summary();
         self.control & EX_INVALID != 0
+    }
+
+    /// Physical register `n`
+    #[inline]
+    fn register(&self, n: usize) -> F80 {
+        if self.is_double & 1 << n != 0 {
+            f80::from_normal_f64(self.doubles[n])
+        } else {
+            self.regs[n]
+        }
+    }
+
+    #[inline]
+    fn set_register(&mut self, n: usize, v: F80) {
+        self.regs[n] = v;
+        self.is_double &= !(1 << n);
+    }
+
+    #[inline]
+    fn clear_c1(&mut self) {
+        self.status &= !C1;
+        self.rounded = host::Rounded::NONE;
     }
 
     #[inline]
@@ -280,13 +327,13 @@ impl X87 {
 
     #[inline]
     fn get(&self, i: u8) -> F80 {
-        self.regs[self.physical(i)]
+        self.register(self.physical(i))
     }
 
     #[inline]
     fn set(&mut self, i: u8, v: F80) {
         let n = self.physical(i);
-        self.regs[n] = v;
+        self.set_register(n, v);
         self.used |= 1 << n;
     }
 
@@ -347,7 +394,8 @@ impl X87 {
     }
 
     fn set_condition(&mut self, order: Option<Ordering>) {
-        self.status &= !(C0 | C1 | C2 | C3);
+        self.clear_c1();
+        self.status &= !(C0 | C2 | C3);
         self.status |= match order {
             Some(Ordering::Greater) => 0,
             Some(Ordering::Less) => C0,
@@ -423,7 +471,7 @@ impl X87 {
                     let at = start + 10 * i;
                     let m = u64::from_le_bytes(data[at..at + 8].try_into().expect("8 bytes"));
                     let n = self.physical(i as u8);
-                    self.regs[n] = F80::from_bits(word(at + 8), m);
+                    self.set_register(n, F80::from_bits(word(at + 8), m));
                 }
             }
             _ => {
@@ -599,6 +647,7 @@ impl X87 {
         self.control = field(0) as u16 | 0x40;
         let status = field(1) as u16;
         self.status = status & !0x3800;
+        self.rounded = host::Rounded::NONE;
         self.top = (status >> 11 & 7) as u8;
         self.used = (0..8).fold(0, |used, i| {
             used | ((field(2) >> (2 * i) & 3 != 3) as u8) << i
@@ -652,13 +701,13 @@ impl X87 {
                         self.set(0, F80::INDEFINITE);
                     }
                 } else {
-                    self.status &= !C1;
+                    self.clear_c1();
                     self.push(self.get(i));
                 }
             }
             // FXCH
             (0xD9 | 0xDD | 0xDF, 1) => {
-                self.status &= !C1;
+                self.clear_c1();
                 if self.empty(0) || self.empty(i) {
                     if !self.stack_fault(false) {
                         return Outcome::Done;
@@ -669,14 +718,13 @@ impl X87 {
                         }
                     }
                 }
-                let (a, b) = (self.physical(0), self.physical(i));
-                self.regs.swap(a, b);
+                self.exchange(i);
             }
             // FNOP
             (0xD9, 2) if i == 0 => {}
             // FST and FSTP, with their aliases
             (0xDD, 2 | 3) | (0xD9, 3) | (0xDF, 2 | 3) => {
-                self.status &= !C1;
+                self.clear_c1();
                 let v = if self.empty(0) {
                     if !self.stack_fault(false) {
                         return Outcome::Done;
@@ -702,7 +750,7 @@ impl X87 {
             },
             // FFREE and FFREEP
             (0xDD | 0xDF, 0) => {
-                self.status &= !C1;
+                self.clear_c1();
                 self.used &= !(1 << self.physical(i));
                 if opcode == 0xDF {
                     self.pop();
@@ -734,7 +782,7 @@ impl X87 {
         match modrm {
             // FCHS and FABS
             0xE0 | 0xE1 => {
-                self.status &= !C1;
+                self.clear_c1();
                 if self.empty(0) {
                     if self.stack_fault(false) {
                         self.set(0, F80::INDEFINITE);
@@ -755,7 +803,8 @@ impl X87 {
             // FXAM
             0xE5 => {
                 let v = self.get(0);
-                self.status &= !(C0 | C1 | C2 | C3);
+                self.clear_c1();
+                self.status &= !(C0 | C2 | C3);
                 self.status |= if v.sign() { C1 } else { 0 };
                 self.status |= if self.empty(0) {
                     C3 | C0
@@ -772,7 +821,7 @@ impl X87 {
             }
             // FLD1, FLDL2T, FLDL2E, FLDPI, FLDLG2, FLDLN2, FLDZ
             0xE8..=0xEE => {
-                self.status &= !C1;
+                self.clear_c1();
                 self.push(wide::constant(self.rounding(), modrm - 0xE8));
             }
             // F2XM1
@@ -817,7 +866,7 @@ impl X87 {
                     wide::sin_cos(&mut ctx, v)
                 };
                 let Some((first, second)) = r else {
-                    self.status &= !C1;
+                    self.clear_c1();
                     self.status |= C2;
                     return Outcome::Done;
                 };
@@ -874,7 +923,7 @@ impl X87 {
             }
             // FDECSTP and FINCSTP
             0xF6 | 0xF7 => {
-                self.status &= !C1;
+                self.clear_c1();
                 self.top = (self.top + if modrm == 0xF6 { 7 } else { 1 }) & 7;
             }
             // FSQRT
@@ -915,7 +964,7 @@ impl X87 {
                         }
                     }
                     None => {
-                        self.status &= !C1;
+                        self.clear_c1();
                         self.status |= C2;
                     }
                 }

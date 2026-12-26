@@ -289,7 +289,7 @@ struct Prefixes {
 }
 
 /// The rest of a decoded instruction
-struct Decoded<M: Memory8086> {
+pub(super) struct Decoded<M: Memory8086> {
     handler: Handler<M>,
     cycles: u16,
     pipe: Pipe,
@@ -734,7 +734,7 @@ impl<M: Memory8086> Cpu8086<M> {
             }
             0x98 => alone(by_word!(w, cbw), 3),
             0x99 => alone(by_word!(w, cwd), 2),
-            0x9B => self.by_step(false),
+            0x9B => alone(Self::wait, 3),
             0x9C => alone(by_word!(w, pushf), 4),
             0x9E => alone(Self::sahf, 2),
             0x9F => alone(Self::lahf, 2),
@@ -841,8 +841,9 @@ impl<M: Memory8086> Cpu8086<M> {
                 alone(Self::xlat, 4)
             }
             0xD8..=0xDF => {
+                let modrm = *code.code.get(code.at)?;
                 self.mod_rm(code, op, &p)?;
-                self.by_step(false)
+                self.decode_esc(opcode, modrm, op)
             }
             0xE0..=0xE3 => {
                 let to = code.signed_byte()?;
@@ -1089,15 +1090,18 @@ impl<M: Memory8086> Cpu8086<M> {
                 op.rm = opcode & 7;
                 alone(Self::bswap, 1)
             }
-            0x77 if self.model.supports_mmx_instructions() => self.by_step(false),
+            0x77 if self.model.supports_mmx_instructions() => alone(Self::emms, 1),
             0x71..=0x73 if self.model.supports_mmx_instructions() => {
-                self.mod_rm(code, op, p)?;
-                code.u8()?;
-                self.by_step(false)
+                let register = self.mod_rm(code, op, p)?;
+                op.imm = code.u8()? as u32;
+                match Self::mmx_shift(opcode, op.reg) {
+                    Some(handler) if register => alone(handler, 1),
+                    _ => self.by_step(false),
+                }
             }
             _ if self.model.supports_mmx_instructions() && Self::is_mmx_opcode(opcode) => {
-                self.mod_rm(code, op, p)?;
-                self.by_step(false)
+                let register = self.mod_rm(code, op, p)?;
+                alone(Self::mmx_handler(opcode, register), 1)
             }
             _ => self.leave_to_step(),
         })
@@ -1115,9 +1119,21 @@ impl<M: Memory8086> Cpu8086<M> {
         }
     }
 
+    /// An instruction that does not pair
+    pub(super) fn by_handler(&self, handler: Handler<M>, cycles: u16) -> Decoded<M> {
+        Decoded {
+            handler,
+            cycles,
+            pipe: Pipe::Alone,
+            reads: 0,
+            writes: 0,
+            ends: false,
+        }
+    }
+
     /// `step` executes it as part of the block; `ends` if it can change
     /// segments, modes or the instruction pointer
-    fn by_step(&self, ends: bool) -> Decoded<M> {
+    pub(super) fn by_step(&self, ends: bool) -> Decoded<M> {
         Decoded {
             handler: if ends { Self::slow } else { Self::slow_inline },
             cycles: 0,

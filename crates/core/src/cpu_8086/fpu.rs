@@ -185,8 +185,15 @@ impl<M: Memory8086> Cpu8086<M> {
         }
     }
 
+    /// Whether floating point and MMX instructions are executed, and not left
+    /// to the operating system
+    #[inline]
+    pub(super) fn fpu_available(&self) -> bool {
+        self.fpu_fitted && self.protected_mode.msw & (CR0_EM | CR0_TS) == 0
+    }
+
     /// Typical clock cycles on a Pentium
-    fn esc_cycles(opcode: u8, modrm: u8) -> u32 {
+    pub(super) fn esc_cycles(opcode: u8, modrm: u8) -> u32 {
         let reg = modrm >> 3 & 7;
         if modrm < 0xC0 {
             return match (opcode, reg) {
