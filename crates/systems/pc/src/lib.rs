@@ -2454,6 +2454,50 @@ mod memory_tests {
         );
     }
 
+    /// A program that counts the vertical retraces it sees on port 3DAh,
+    /// run for `frames` pictures of the emulator; the count
+    fn count_retraces(model: emu_core::cpu_8086::CpuModel, stepping: bool, frames: u32) -> u16 {
+        let mut sys = PcSystem::with_config(model, 2048, VideoAdapterType::Vga);
+        sys.boot_delay_frames = 0;
+        sys.boot_started = true;
+        // mov dx, 3DAh / low: in al, dx / test al, 8 / jnz low /
+        // high: in al, dx / test al, 8 / jz high / inc bx / jmp low
+        let code = [
+            0xBA, 0xDA, 0x03, 0xEC, 0xA8, 0x08, 0x75, 0xFB, 0xEC, 0xA8, 0x08, 0x74, 0xFB, 0x43,
+            0xEB, 0xF3,
+        ];
+        for (i, byte) in code.iter().enumerate() {
+            sys.cpu.bus_mut().write(0x1000 + i as u32, *byte);
+        }
+        let mut regs = sys.cpu.get_registers();
+        (regs.cs, regs.ip, regs.bx) = (0, 0x1000, 0);
+        sys.cpu.set_registers(&regs);
+        sys.cpu.unhalt();
+        if stepping {
+            // An armed breakpoint elsewhere keeps the fast path off
+            sys.breakpoint_manager.add_execute(0xF_0000);
+        }
+        for _ in 0..frames {
+            sys.step_frame().unwrap();
+        }
+        sys.cpu.get_registers().bx as u16
+    }
+
+    #[test]
+    fn retraces_are_seen_at_the_same_rate_in_the_fast_path() {
+        use emu_core::cpu_8086::CpuModel;
+        // Text mode has 70 pictures per second and the emulator shows 60
+        for model in [CpuModel::Intel80386, CpuModel::Intel80486DX2] {
+            let stepped = count_retraces(model, true, 120);
+            let fast = count_retraces(model, false, 120);
+            assert!((139..=141).contains(&stepped), "{model:?}: {stepped}");
+            assert!(
+                fast.abs_diff(stepped) <= 1,
+                "{model:?}: {fast} and {stepped}"
+            );
+        }
+    }
+
     #[test]
     fn int15h_block_move_uses_rbil_descriptor_layout() {
         // INT 15h AH=87h: source base at 12h-14h (+17h), target at 1Ah-1Ch

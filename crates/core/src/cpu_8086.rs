@@ -243,6 +243,15 @@ pub trait Memory8086 {
     /// Write a byte to an I/O port (OUT). Unconnected ports ignore writes.
     fn io_write(&mut self, _port: u16, _val: u8) {}
 
+    /// Read a byte from an I/O port in the middle of [`Cpu8086::run`],
+    /// `cycles` clock cycles after the run began; the machine has not been
+    /// told of that time yet. `None` leaves the instruction to
+    /// [`Cpu8086::step`], which is right for every port whose answer or
+    /// effects need the whole machine to be up to date.
+    fn io_read_in_run(&mut self, _port: u16, _cycles: u32) -> Option<u8> {
+        None
+    }
+
     /// Read a word from an I/O port. A device with an 8-bit bus sees two byte
     /// cycles, low port first; one with a 16-bit port has to answer here.
     fn io_read_word(&mut self, port: u16) -> u16 {

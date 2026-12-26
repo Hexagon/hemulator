@@ -801,6 +801,31 @@ impl<M: Memory8086> Cpu8086<M> {
         !self.in_protected_mode() || self.cpl() <= self.iopl()
     }
 
+    /// IN AL, from DX or the port in `imm`. Only ports that the machine
+    /// answers without being brought up to date are read here.
+    pub(super) fn in_byte<const FROM_DX: bool>(&mut self, op: &Op) -> Flow {
+        let port = if FROM_DX {
+            self.fast.r[DX] as u16
+        } else {
+            op.imm as u16 & 0xFF
+        };
+        // A fault is left to `step`
+        let cr2 = self.cr2;
+        let allowed = self.io_access_allowed(port, 1);
+        if self.pending_fault.take().is_some() {
+            self.cr2 = cr2;
+            return BAIL;
+        }
+        if !allowed {
+            return BAIL;
+        }
+        let began =
+            self.fast.run_cycles + self.fast.extra_cycles + op.cycles as u32 - (op.imm >> 16);
+        let v = get!(self.memory.io_read_in_run(port, began));
+        self.set_reg::<1>(0, v as u32);
+        NEXT
+    }
+
     pub(super) fn cli(&mut self, _: &Op) -> Flow {
         if !self.may_change_if() {
             return BAIL;

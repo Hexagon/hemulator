@@ -12,6 +12,8 @@ struct Ram {
     data: Vec<u8>,
     watch: CodeWatch,
     fast: bool,
+    /// Ports read through `io_read_in_run`, with the time
+    read_in_run: Vec<(u16, u32)>,
 }
 
 impl Memory8086 for Ram {
@@ -37,6 +39,17 @@ impl Memory8086 for Ram {
     }
     fn code_watch(&mut self) -> Option<&mut CodeWatch> {
         Some(&mut self.watch)
+    }
+    /// Ports 10h-1Fh answer during a run, the others only to `step`
+    fn io_read_in_run(&mut self, port: u16, cycles: u32) -> Option<u8> {
+        if !(0x10..0x20).contains(&port) {
+            return None;
+        }
+        self.read_in_run.push((port, cycles));
+        Some(0xA0 | port as u8 & 0x0F)
+    }
+    fn io_read(&mut self, port: u16) -> u8 {
+        port as u8
     }
 }
 
@@ -72,6 +85,7 @@ fn cpu(fast: bool, model: CpuModel) -> Cpu {
             data: vec![0; SIZE],
             watch: CodeWatch::new(SIZE),
             fast,
+            read_in_run: Vec::new(),
         },
         model,
     )
@@ -558,6 +572,38 @@ fn execute(code: &[u8], at: u32) -> Cpu {
         }
     }
     panic!("does not end");
+}
+
+#[test]
+fn ports_are_read_during_a_run_when_the_machine_offers_it() {
+    // mov edx, 0x12 / in al, dx / mov bl, al / in al, 0x15 / mov bh, al /
+    // in al, 0x80 / hlt
+    let code = [
+        0xBA, 0x12, 0, 0, 0, 0xEC, 0x88, 0xC3, 0xE4, 0x15, 0x88, 0xC7, 0xE4, 0x80, 0xF4,
+    ];
+    let cpu = execute(&code, 0x10000);
+    assert_eq!(cpu.bx & 0xFFFF, 0xA5A2);
+    // Port 80h was left to `step`
+    assert_eq!(cpu.ax & 0xFF, 0x80);
+    let reads = &cpu.memory.read_in_run;
+    assert_eq!((reads[0].0, reads[1].0, reads.len()), (0x12, 0x15, 2));
+    // The time is that of the start of each IN: the second one comes after
+    // IN (8 clocks) and MOV BL
+    assert_eq!(reads[1].1 - reads[0].1, 9);
+}
+
+#[test]
+fn ports_are_not_read_during_a_run_without_the_right() {
+    // Ring 3 with IOPL 0 and no I/O bitmap: in al, 0x15 / hlt
+    let mut cpu = cpu(true, CpuModel::IntelPentium);
+    protect(&mut cpu, true);
+    cpu.memory.write(0x10000, 0xE4);
+    cpu.memory.write(0x10001, 0x15);
+    cpu.ip = 0x10000;
+    cpu.cs |= 3;
+    assert_eq!(cpu.run(50), 0);
+    assert!(cpu.memory.read_in_run.is_empty());
+    assert_eq!(cpu.ip, 0x10000);
 }
 
 #[test]

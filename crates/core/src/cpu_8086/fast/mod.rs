@@ -330,6 +330,8 @@ pub(super) struct Fast<M: Memory8086> {
     fpu: bool,
     /// Which link of the block to follow after `JUMP`; 2 for none
     link: usize,
+    /// Cycles of this run before the block that is executed
+    run_cycles: u32,
     /// Cycles of repeated string instructions, besides those in `Op`
     extra_cycles: u32,
     /// Decoded instructions have been written to
@@ -373,6 +375,7 @@ impl<M: Memory8086> Default for Fast<M> {
             mode: 0,
             fpu: false,
             link: 2,
+            run_cycles: 0,
             extra_cycles: 0,
             code_changed: false,
             pages: Pages::default(),
@@ -388,7 +391,8 @@ const MODE_STACK32: u64 = 1 << 33;
 impl<M: Memory8086> Cpu8086<M> {
     /// Execute instructions for about `budget` clock cycles and return the
     /// cycles used. Returns 0 when the next instruction needs
-    /// [`Cpu8086::step`]: port I/O, software interrupts, HLT, instructions
+    /// [`Cpu8086::step`]: port I/O that the machine does not answer through
+    /// [`Memory8086::io_read_in_run`], software interrupts, HLT, instructions
     /// outside RAM and everything on processors before the 80386.
     ///
     /// Returns early when interrupts may have been enabled.
@@ -450,6 +454,7 @@ impl<M: Memory8086> Cpu8086<M> {
                     // `step` goes on to the end of the segment
                     return cycles;
                 }
+                self.fast.run_cycles = cycles;
                 let mut flow = EXIT;
                 let mut last = &block.ops[0].1;
                 for (handler, op) in &block.ops {
