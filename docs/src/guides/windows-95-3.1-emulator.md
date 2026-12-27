@@ -68,7 +68,9 @@ Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. W
    setup /is
    ```
    Windows asks for these files again when you add hardware, so it is good to have them on C:. `/is` skips the ScanDisk check at the start.
-4. **Follow Setup.** It takes close to two hours at normal speed. Choose 200% or 400% in the **Emulation** menu if your computer can keep up.
+4. **Follow Setup.** At normal speed it takes ten to fifteen minutes on a Pentium MMX, and clearly longer on a 486DX2. Choose 200% or 400% in the **Emulation** menu if your computer can keep up.
+   - On the page **Analyzing Your Computer**, tick **Sound, MIDI, or Video Capture Card**. Setup then finds the Sound Blaster 16 and installs its driver. Without the tick, Windows has no sound.
+   - Setup does not install the modem. Do that afterwards, under [Dial Up to the Internet](#dial-up-to-the-internet).
 5. **When Setup restarts the PC**, eject the floppy so that it starts from the hard disk. The first start takes several minutes and asks for a time zone and a printer; you can cancel the printer.
 
 ## Add a 3D Card
