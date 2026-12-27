@@ -82,7 +82,7 @@ Packages come from strangers, so a reader checks all of this before it writes an
 
 1. It knows the `format`, everything in `requires`, the version of the project, the system and the type of the machine
 2. The project exists, and so does everything that its mounts lead to, by the rules above. A mount that leads out of the package is refused, not ignored: it could give a stranger's machine a folder of the user as a disk
-3. No file is a symbolic link, there are at most 100,000 files, and they are at most 16 GB when unpacked
+3. No file is a symbolic link, there are at most 100,000 files, and they are at most 512 GB when unpacked. Up to v0.0.46 the limit was 16 GB, so those versions refuse a larger package
 
 Hemulator sets the limits in point 3. Only the project and the files it leads to are unpacked.
 

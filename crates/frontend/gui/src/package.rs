@@ -45,9 +45,9 @@ const MANIFEST: &str = "hemupack.json";
 /// Reserved for save states
 const SAVES: &str = "saves";
 
-/// All files of a package. The largest PC has two hard disks of 2 GB and a disc.
+/// All files of a package. The largest PC has two hard disks of 127 GB and a disc.
 /// These limits are not part of the format. They can be raised, never lowered.
-const MAX_SIZE: u64 = 16 << 30;
+const MAX_SIZE: u64 = 512 << 30;
 const MAX_FILES: usize = 100_000;
 /// The manifest, the project or a CUE sheet
 const MAX_TEXT_SIZE: u64 = 1 << 20;
@@ -258,6 +258,9 @@ fn add_file(
         files.push((name.clone(), Source::Folder));
         files.append(&mut found);
         return Ok(name);
+    }
+    if media::has_unsaved_file(sys, &item.mount_id) {
+        return Err("what the PC has written could not be saved".into());
     }
     let source = if let Some(data) = sys.modified_media(&item.mount_id) {
         // It could not be saved to its file.
@@ -548,7 +551,8 @@ impl PackageFile {
             let mut file = file.map_err(failed)?;
             // One byte more, to reach the end, where the checksum is checked
             let size = entry.size();
-            let copied = io::copy(&mut (&mut entry).take(size + 1), &mut file);
+            let mut source = (&mut entry).take(size + 1);
+            let copied = storage::copy_with_holes(&mut source, &mut file);
             if copied.map_err(failed)? != size {
                 return Err(format!("{name}: the package is damaged"));
             }

@@ -42,6 +42,7 @@ mod xms; // XMS (Extended Memory Specification) driver
 use bios::generate_minimal_bios;
 use bus::PcBus;
 use cpu::{PcCpu, BDA_HARD_DRIVE_COUNT};
+use emu_core::disk_storage::{DiskFile, DiskStorage};
 use emu_core::optical::Disc;
 use emu_core::options::{parse, MachineOption, OptionError, OptionValue};
 use emu_core::{
@@ -59,7 +60,8 @@ pub use bus::VideoAdapterType; // Export video adapter type
 pub use bus::{AcceleratorType, ModemType, MouseType, SoundCardType};
 pub use disk::{create_blank_hard_drive, HardDriveFormat}; // Export disk utilities for GUI
 pub use disk_image::{
-    create_hard_disk, translated_geometry, DiskImageError, MAX_HARD_DISK_MB, MIN_HARD_DISK_MB,
+    create_hard_disk, new_hard_disk, translated_geometry, DiskImageError, NewHardDisk,
+    MAX_FAT16_MB, MAX_HARD_DISK_MB, MIN_HARD_DISK_MB,
 };
 pub use emu_core::cpu_8086::CpuModel as PcCpuModel; // Re-export for external use
 pub use emu_core::floppy::{
@@ -116,6 +118,8 @@ struct FolderWait {
 
 /// Mount point of the second hard disk, which also takes a folder
 pub const FOLDER_MOUNT: &str = "HardDrive2";
+/// Anything smaller is not a hard disk
+const MIN_HARD_DISK_BYTES: u64 = 1 << 20;
 
 /// A joystick for the game port
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -583,6 +587,43 @@ impl PcSystem {
         Ok(skipped)
     }
 
+    /// Which hard disk has a mount point
+    fn hard_disk_index(mount_point_id: &str) -> Option<usize> {
+        ["HardDrive", FOLDER_MOUNT]
+            .iter()
+            .position(|id| *id == mount_point_id)
+    }
+
+    /// Use a file as a hard disk without reading it into memory, for disks that
+    /// are too large for that. It is saved with [`Self::save_disk_file`], and
+    /// [`System::modified_media`] does not have it.
+    pub fn mount_disk_file(&mut self, mount_point_id: &str, file: DiskFile) -> Result<(), PcError> {
+        let index = Self::hard_disk_index(mount_point_id)
+            .ok_or_else(|| PcError::InvalidMountPoint(mount_point_id.to_string()))?;
+        if file.size() < MIN_HARD_DISK_BYTES {
+            return Err(PcError::InvalidExecutable);
+        }
+        self.cpu.bus_mut().mount_hard_drive_file(index, file);
+        Ok(())
+    }
+
+    /// Whether the PC has written to a disk of [`Self::mount_disk_file`] since it
+    /// was saved
+    pub fn is_disk_file_changed(&self, mount_point_id: &str) -> bool {
+        Self::hard_disk_index(mount_point_id)
+            .and_then(|index| self.cpu.bus().hard_drive_file(index))
+            .is_some_and(DiskFile::is_changed)
+    }
+
+    /// Write what has changed on a disk of [`Self::mount_disk_file`] to its file
+    pub fn save_disk_file(&mut self, mount_point_id: &str) -> std::io::Result<()> {
+        let index = Self::hard_disk_index(mount_point_id);
+        match index.and_then(|index| self.cpu.bus_mut().hard_drive_file_mut(index)) {
+            Some(file) => file.save(),
+            None => Ok(()),
+        }
+    }
+
     /// Save in the mounted folder what the PC has written to it. Without `now`,
     /// wait until the PC has stopped writing: call it every few seconds.
     pub fn save_folder(&mut self, now: bool) -> SyncReport {
@@ -698,11 +739,6 @@ impl PcSystem {
     /// Get a reference to floppy B disk image (for saving)
     pub fn get_floppy_b(&self) -> Option<&[u8]> {
         self.cpu.bus().floppy_b()
-    }
-
-    /// Get a reference to hard drive disk image (for saving)
-    pub fn get_hard_drive(&self) -> Option<&[u8]> {
-        self.cpu.bus().hard_drive(0)
     }
 
     /// Read BDA (BIOS Data Area) values for displaying system information
@@ -1375,7 +1411,7 @@ impl System for PcSystem {
             }
             "HardDrive" | FOLDER_MOUNT => {
                 // Validate hard drive size (minimum 1MB)
-                if data.len() < 1024 * 1024 {
+                if (data.len() as u64) < MIN_HARD_DISK_BYTES {
                     return Err(PcError::InvalidExecutable);
                 }
                 let index = (mount_point_id == FOLDER_MOUNT) as usize;
@@ -1957,7 +1993,8 @@ mod tests {
             assert_eq!(bus.disk_write_lba(0, 0, 1, &[0; 512]), 0x03);
             assert_eq!(bus.floppy_count(), 2);
             bus.end_cd_floppy();
-            assert_eq!(bus.disk_image(0), Some(&floppy[..]));
+            assert!(bus.floppy_a() == Some(&floppy[..]));
+            assert_eq!(bus.disk_image(0).unwrap().size(), floppy.len() as u64);
             assert!(bus.disk_image(1).is_none());
             // A write to B: is one to the real floppy
             assert!(sys.modified_media("FloppyA").is_none());
@@ -3835,7 +3872,8 @@ mod freedos_regression {
         assert_eq!(sys.cpu_model(), CpuModel::Intel80386);
         assert_eq!(sys.memory_kb(), 8192);
         assert_eq!(sys.boot_priority(), BootPriority::HardDriveFirst);
-        assert_eq!(sys.cpu.bus().hard_drive(0), Some(&hd[..]));
+        let disk = sys.cpu.bus().hard_drive(0).unwrap();
+        assert!(disk.as_slice() == Some(&hd[..]));
         assert_eq!(sys.modified_media("FloppyA").map(Cow::into_owned), floppy);
         assert!(sys.modified_media("HardDrive").is_none());
     }
@@ -3871,12 +3909,99 @@ mod freedos_regression {
         assert!(image.windows(11).any(|w| w == b"HEMU       "));
     }
 
+    /// A file with a new hard disk, with holes where the system has them
+    fn new_disk_file(name: &str, size_mb: u32) -> std::path::PathBuf {
+        let name = format!("hemu-{name}-{}.img", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let disk = new_hard_disk(size_mb, DiskFilesystem::Fat, 0x2026_1227).unwrap();
+        std::fs::write(&path, &disk.start).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        emu_core::disk_storage::allow_holes(&file);
+        file.set_len(disk.size).unwrap();
+        path
+    }
+
+    /// A program reads and writes the last sectors of a disk of 32 GB, by the BIOS
+    /// functions with block addresses
+    #[test]
+    fn programs_reach_the_end_of_a_large_disk() {
+        let path = new_disk_file("end", 32 << 10);
+        let mut sys = PcSystem::with_cpu_model(CpuModel::Intel80486);
+        sys.mount_disk_file("HardDrive", DiskFile::open(&path).unwrap())
+            .unwrap();
+        let sectors = sys.cpu.bus().hard_drive(0).unwrap().size() / 512;
+        assert!(sectors > 1 << 25);
+        #[rustfmt::skip]
+        let mut program = vec![
+            0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xC0, // DS = ES = 0
+            0xBE, 0x40, 0x7C,                   // SI = packet
+            0xB8, 0x00, 0x43, 0xB2, 0x80,       // write a sector
+            0xCD, 0x13, 0x72, 0x18,
+            0xC6, 0x06, 0x45, 0x7C, 0x80,       // to 8000h
+            0xB8, 0x00, 0x42, 0xCD, 0x13,       // read it
+            0x72, 0x0C,
+            0xFF, 0x06, 0x48, 0x7C,             // the next one is not there
+            0xB8, 0x00, 0x42, 0xCD, 0x13,
+            0x88, 0x26, 0x00, 0x06,             // [600h] = status
+            0xEB, 0xFE,
+        ];
+        program.resize(0x40, 0);
+        program.extend([0x10, 0, 1, 0, 0x00, 0x7C, 0, 0]);
+        program.extend((sectors - 1).to_le_bytes());
+        program.resize(512, 0);
+        program[510..].copy_from_slice(&[0x55, 0xAA]);
+        sys.mount("FloppyA", &program).unwrap();
+        assert!((0..400).any(|_| {
+            let _ = sys.step_frame();
+            sys.cpu.bus().read_ram(0x600) == 0x04
+        }));
+        let bus = sys.cpu.bus();
+        assert!((0..16).all(|i| bus.read_ram(0x8000 + i) == program[i]));
+
+        assert!(sys.modified_media("HardDrive").is_none());
+        assert!(sys.is_disk_file_changed("HardDrive"));
+        // The disk stays when the machine is rebuilt
+        sys.reconfigure(CpuModel::Intel80386, 8192, VideoAdapterType::Cga);
+        assert!(sys.is_disk_file_changed("HardDrive"));
+        sys.save_disk_file("HardDrive").unwrap();
+        assert!(!sys.is_disk_file_changed("HardDrive"));
+        let saved = DiskFile::open(&path).unwrap();
+        let mut sector = [0; 512];
+        assert!(saved.read_at((sectors - 1) * 512, &mut sector));
+        assert_eq!(sector[..16], program[..16]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// The drive itself has the whole disk, and the BIOS shows what fits in its
+    /// cylinders
+    #[test]
+    fn a_large_disk_has_its_size_everywhere() {
+        let path = new_disk_file("size", 32 << 10);
+        let file = DiskFile::open(&path).unwrap();
+        let geometry = crate::bus::ide_geometry(&file);
+        assert_eq!(geometry.total as u64, file.size() / 512);
+        assert_eq!((geometry.cylinders, geometry.heads), (16383, 16));
+        assert_eq!(crate::disk::disk_geometry(0x80, &file), (1024, 63, 255));
+        std::fs::remove_file(path).unwrap();
+    }
+
     /// Booting a new hard disk with no OS shows the non-system message
     #[test]
     fn new_hard_disk_boots_to_non_system_message() {
-        let mut sys = PcSystem::with_cpu_model(CpuModel::Intel80386);
+        let path = new_disk_file("no-system", 4 << 10);
+        let mut fat16 = PcSystem::with_cpu_model(CpuModel::Intel80386);
         let hd = create_hard_disk(20, DiskFilesystem::Fat, 1).unwrap();
-        sys.mount("HardDrive", &hd).unwrap();
+        fat16.mount("HardDrive", &hd).unwrap();
+        let mut fat32 = PcSystem::with_cpu_model(CpuModel::Intel80386);
+        fat32
+            .mount_disk_file("HardDrive", DiskFile::open(&path).unwrap())
+            .unwrap();
+        shows_non_system_message(fat16);
+        shows_non_system_message(fat32);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    fn shows_non_system_message(mut sys: PcSystem) {
         sys.boot_delay_frames = 0;
         sys.boot_started = false;
         sys.ensure_boot_sector_loaded();

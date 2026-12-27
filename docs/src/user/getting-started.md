@@ -85,11 +85,14 @@ Create ready-to-use floppy or hard disk images (in the GUI: View → Mount Point
 
 # Create a 504MB hard disk, partitioned and FAT16-formatted (usable as C: at once)
 ./hemu --create-blank-disk harddrive.img 504m
+
+# Create an 8GB hard disk with FAT32
+./hemu --create-blank-disk harddrive.img 8g
 ```
 
 **Supported Disk Formats**:
 - Floppy: `360k`, `720k`, `1.2m`, `1.44m`
-- Hard disk: any size from `8m` to `2g` (rounded down to whole cylinders)
+- Hard disk: any size from `8m` to `127g` (rounded down to whole cylinders). FAT16 up to `2g`, FAT32 above
 - Add `-raw` (e.g. `504m-raw`) for an all-zero image to set up with FDISK and FORMAT
 
 ### Other Options

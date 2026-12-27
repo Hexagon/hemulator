@@ -3,10 +3,12 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+use emu_core::disk_storage::allow_holes;
 
 /// Environment variable that names the folder for [`data_dir`]
 const DATA_DIR_VARIABLE: &str = "HEMU_DATA_DIR";
@@ -111,6 +113,39 @@ pub fn write_ranges(path: &Path, image: &[u8], ranges: &[Range<usize>]) -> io::R
     Ok(())
 }
 
+/// Copy `source` to the empty `file`. Long runs of zeros become holes, which take no
+/// space where the file system can do that. Returns the number of bytes.
+pub fn copy_with_holes(source: &mut dyn Read, file: &mut File) -> io::Result<u64> {
+    const BLOCK: usize = 0x1_0000;
+    let mut block = Vec::with_capacity(BLOCK);
+    let mut has_holes = false;
+    let mut size = 0;
+    loop {
+        block.clear();
+        source.take(BLOCK as u64).read_to_end(&mut block)?;
+        if block.is_empty() {
+            break;
+        }
+        if block.iter().any(|&byte| byte != 0) {
+            file.seek(SeekFrom::Start(size))?;
+            file.write_all(&block)?;
+        } else if !has_holes {
+            allow_holes(file);
+            has_holes = true;
+        }
+        size += block.len() as u64;
+    }
+    file.set_len(size)?;
+    Ok(size)
+}
+
+/// Fill the empty `file` with `start` and then zeros up to `size` bytes.
+pub fn write_start(file: &mut File, start: &[u8], size: u64) -> io::Result<()> {
+    allow_holes(file);
+    copy_with_holes(&mut &*start, file)?;
+    file.set_len(size)
+}
+
 /// Rename a file that cannot be read to `<name>.broken` (or `.broken2`, ...),
 /// so that a new file does not overwrite it. Returns the new path.
 pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
@@ -194,6 +229,37 @@ mod tests {
         fs::write(&path, b"abc").unwrap();
         write_ranges(&path, b"ABCDEFGH", &[1..2, 2..3]).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"ABCDEFGH");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn zeros_become_holes() {
+        let dir = test_dir("holes");
+        let path = dir.join("a.img");
+        let mut data = vec![0; 0x5_0123];
+        data[0x2_0005] = 1;
+        let mut file = File::create(&path).unwrap();
+        let size = copy_with_holes(&mut &data[..], &mut file).unwrap();
+        assert_eq!(size, data.len() as u64);
+        assert!(fs::read(&path).unwrap() == data);
+
+        // Much larger than the space that a test may take
+        let path = dir.join("b.img");
+        let size = 100 << 30;
+        let mut file = File::create(&path).unwrap();
+        write_start(&mut file, b"start", size).unwrap();
+        file.seek(SeekFrom::Start(size - 3)).unwrap();
+        file.write_all(b"end").unwrap();
+        let metadata = fs::metadata(&path).unwrap();
+        assert_eq!(metadata.len(), size);
+        #[cfg(target_os = "linux")]
+        assert!(std::os::unix::fs::MetadataExt::blocks(&metadata) < 1000);
+        #[cfg(windows)]
+        {
+            const SPARSE_FILE: u32 = 0x200;
+            use std::os::windows::fs::MetadataExt;
+            assert_ne!(metadata.file_attributes() & SPARSE_FILE, 0);
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

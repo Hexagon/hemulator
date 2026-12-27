@@ -14,7 +14,7 @@ use crate::rom_detect::{
 };
 use crate::save_state::GameSaves;
 use crate::settings::Settings;
-use crate::{c64, create_system, project, EmulatorSystem, RuntimeState};
+use crate::{c64, create_system, media, project, EmulatorSystem, RuntimeState};
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -91,6 +91,9 @@ pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
     let path = choices(&path, request.system)
         .map_err(|e| failed(&e))?
         .swap_remove(0);
+    if matches!(request.system, None | Some(SystemType::PC)) && is_large_pc_disk(&path) {
+        return load_large_pc_disk(&path, settings).map_err(|e| failed(&e));
+    }
     let data = archive::read(&path).map_err(|e| failed(&e))?;
     let system = match request.system {
         Some(system) => system,
@@ -222,6 +225,28 @@ fn load_pc(
         sys,
         path: path.to_path_buf(),
         mounts,
+        rom_hash: None,
+        message: message.to_string(),
+    })
+}
+
+/// Whether a file is a hard disk that is not read into memory. No other system has
+/// media of this size with these names.
+fn is_large_pc_disk(path: &Path) -> bool {
+    let extension = path.extension().unwrap_or_default().to_string_lossy();
+    let (point, _) = pc_disk_mount_target(&extension.to_lowercase(), usize::MAX);
+    media::is_large_disk(point, path)
+}
+
+fn load_large_pc_disk(path: &Path, settings: &Settings) -> Result<Loaded, String> {
+    let (point, message) = pc_disk_mount_target("img", usize::MAX);
+    let mut sys = create_system(SystemType::PC, settings);
+    media::insert(&mut sys, point, path)?;
+    sys.update_post_screen();
+    Ok(Loaded {
+        sys,
+        path: path.to_path_buf(),
+        mounts: vec![(point.to_string(), text(path))],
         rom_hash: None,
         message: message.to_string(),
     })
@@ -419,6 +444,27 @@ impl BiosFiles {
 mod tests {
     use super::*;
     use crate::storage::test_dir;
+
+    #[test]
+    fn a_large_disk_starts_a_pc() {
+        let dir = test_dir("large-pc-disk");
+        let path = dir.join("Windows.IMG");
+        let mut file = fs::File::create(&path).unwrap();
+        crate::storage::write_start(&mut file, b"start", 9 << 30).unwrap();
+        for system in [None, Some(SystemType::PC)] {
+            let request = Request {
+                path: &path,
+                system,
+                current: None,
+                bios: None,
+            };
+            let loaded = load(request, &Settings::default()).unwrap();
+            assert_eq!(loaded.sys.system_type(), SystemType::PC);
+            assert!(loaded.sys.is_mounted("HardDrive"));
+            assert_eq!(loaded.mounts[0].0, "HardDrive");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     /// What the clocks of each system give, by documentation of its video chip
     #[test]

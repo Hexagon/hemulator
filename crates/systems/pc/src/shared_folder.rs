@@ -13,7 +13,7 @@
 //! - What does not fit together in the file system is left alone, and tried again
 //!   later: the guest may be in the middle of writing it
 
-use crate::disk_image::{hard_disk_with_root, MAX_HARD_DISK_MB};
+use crate::disk_image::{hard_disk_with_root, MAX_FAT16_MB};
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike};
 use emu_core::fat::volume::{
     directory_size, is_valid_name, Builder, Dir, DosTime, Entry, NewEntry, Volume, ARCHIVE,
@@ -29,11 +29,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Sizes of the disk in MB, and of its clusters
-const SIZES: [(u32, usize); 3] = [
-    (504, 8 << 10),
-    (1023, 16 << 10),
-    (MAX_HARD_DISK_MB, 32 << 10),
-];
+const SIZES: [(u32, usize); 3] = [(504, 8 << 10), (1023, 16 << 10), (MAX_FAT16_MB, 32 << 10)];
 /// Free space that a larger disk is chosen for
 const FREE_BYTES: usize = 200 << 20;
 /// Entries that the guest can add to the root directory
@@ -144,7 +140,7 @@ impl SharedFolder {
             .filter(|_| root_entries <= MAX_ROOT_ENTRIES)
             .ok_or_else(|| {
                 format!(
-                    "{} is too large: a disk has room for {MAX_HARD_DISK_MB} MB",
+                    "{} is too large: a disk has room for {MAX_FAT16_MB} MB",
                     self.root.display()
                 )
             })?;
@@ -664,7 +660,7 @@ impl Scan {
                 children,
             });
             // No need to go on in a folder that is much too large
-            if self.total > (MAX_HARD_DISK_MB as usize) << 20 {
+            if self.total > (MAX_FAT16_MB as usize) << 20 {
                 break;
             }
         }

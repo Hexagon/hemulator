@@ -2199,7 +2199,7 @@ impl CliArgs {
         eprintln!("                           with its files, and gets what the PC changes");
         eprintln!("  --create-blank-disk <path> <format>");
         eprintln!("                           Create a ready-to-use disk image: 360k, 720k,");
-        eprintln!("                           1.2m, 1.44m (FAT12) or 8m-2g (FAT16 hard disk,");
+        eprintln!("                           1.2m, 1.44m (FAT12) or 8m-127g (hard disk,");
         eprintln!("                           e.g. 504m); add -raw for an unformatted image");
         eprintln!();
         eprintln!("Logging Options:");
@@ -2248,7 +2248,8 @@ impl CliArgs {
         eprintln!();
         eprintln!("Disk formats:");
         eprintln!("  360k, 720k, 1.2m, 1.44m  Floppy disks, FAT12-formatted");
-        eprintln!("  8m ... 2g (e.g. 504m)    Hard disks: partitioned, FAT16, ready as C:");
+        eprintln!("  8m ... 127g (e.g. 504m)  Hard disks: partitioned, ready as C:. FAT16 up to");
+        eprintln!("                           2g, FAT32 above");
         eprintln!("  <format>-raw             Unformatted (all zeros), for FDISK/FORMAT");
         eprintln!();
         eprintln!("Examples:");
@@ -2369,29 +2370,36 @@ fn create_disk_image(
         emu_pc::DiskFilesystem::None
     };
     let serial = volume_serial();
+    let whole = |image: Vec<u8>| emu_pc::NewHardDisk {
+        size: image.len() as u64,
+        start: image,
+    };
     let (default_name, image) = match request.kind {
         NewDiskKind::HardDisk { size_mb } => (
             format!("harddisk-{}mb.img", size_mb),
-            emu_pc::create_hard_disk(size_mb, filesystem, serial),
+            emu_pc::new_hard_disk(size_mb, filesystem, serial),
         ),
         NewDiskKind::Floppy(format) => (
             "floppy.img".to_string(),
-            Ok(emu_pc::create_floppy(format, filesystem, serial)),
+            Ok(whole(emu_pc::create_floppy(format, filesystem, serial))),
         ),
         NewDiskKind::Cassette => (
             "tape.wav".to_string(),
-            Ok(emu_core::cassette::Cassette::default().to_wav()),
+            Ok(whole(emu_core::cassette::Cassette::default().to_wav())),
         ),
         NewDiskKind::Atari => (
             "disk.atr".to_string(),
-            Ok(emu_atari800::Atari800System::blank_disk()),
+            Ok(whole(emu_atari800::Atari800System::blank_disk())),
         ),
-        NewDiskKind::Msx => ("disk.dsk".to_string(), Ok(emu_msx::create_disk(serial))),
+        NewDiskKind::Msx => (
+            "disk.dsk".to_string(),
+            Ok(whole(emu_msx::create_disk(serial))),
+        ),
         NewDiskKind::Commodore => {
             // The two characters tell disks apart, as with NEW in DOS
             let id = [serial, serial >> 8].map(|n| b'A' + (n & 0xFF) as u8 % 26);
             let disk = emu_core::commodore::disk::Disk::formatted("HEMULATOR", id);
-            ("disk.d64".to_string(), Ok(disk.to_bytes()))
+            ("disk.d64".to_string(), Ok(whole(disk.to_bytes())))
         }
     };
     let (kind_name, extension) = match request.kind {
@@ -2418,7 +2426,7 @@ fn create_disk_image(
     else {
         return;
     };
-    if let Err(e) = fs::write(&path, &image) {
+    if let Err(e) = write_disk(&path, &image) {
         egui_app.status_bar.set_message(format!(
             "Error writing {}: {}",
             kind_name.to_lowercase(),
@@ -2434,7 +2442,16 @@ fn create_disk_image(
         .and_then(|n| n.to_str())
         .unwrap_or("disk image")
         .to_string();
-    if let Err(e) = sys.mount(&request.mount_id, &image) {
+    // Not through its path: the extension can be that of an archive.
+    let mounted = if media::is_large_disk(&request.mount_id, &path) {
+        media::insert(sys, &request.mount_id, &path).map(|_| ())
+    } else {
+        let mut data = image.start;
+        data.resize(image.size as usize, 0);
+        sys.mount(&request.mount_id, &data)
+            .map_err(|e| e.to_string())
+    };
+    if let Err(e) = mounted {
         egui_app
             .status_bar
             .set_message(format!("Created {} but could not mount it: {}", name, e));
@@ -2445,6 +2462,12 @@ fn create_disk_image(
     egui_app.tab_manager.add_log(message.clone());
     egui_app.status_bar.set_message(message);
     update_tab_mount_info(egui_app, sys, runtime_state);
+}
+
+/// Write a new disk to a file, which is replaced if it exists.
+fn write_disk(path: &Path, disk: &emu_pc::NewHardDisk) -> std::io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    storage::write_start(&mut file, &disk.start, disk.size)
 }
 
 /// Serial number for a new disk, from the time as with FORMAT
@@ -2633,8 +2656,8 @@ fn import_package(package: PathBuf) -> Option<FileJob> {
 
 /// Disk image for `--create-blank-disk <path> <format>`. Formats: floppy
 /// sizes 360k, 720k, 1.2m, 1.44m (FAT12) and hard disk sizes such as 100m,
-/// 504m or 2g (partitioned, FAT16). Add "-raw" for an all-zero image.
-fn create_disk_from_cli(format: &str) -> Result<(Vec<u8>, String), String> {
+/// 504m or 2g (partitioned, FAT16), or 8g (FAT32). Add "-raw" for an all-zero image.
+fn create_disk_from_cli(format: &str) -> Result<(emu_pc::NewHardDisk, String), String> {
     let format = format.to_lowercase();
     let (size, raw) = match format.strip_suffix("-raw") {
         Some(size) => (size, true),
@@ -2654,18 +2677,22 @@ fn create_disk_from_cli(format: &str) -> Result<(Vec<u8>, String), String> {
         _ => None,
     };
     if let Some(f) = floppy {
-        let disk = emu_pc::create_floppy(f, filesystem, 0x4845_4D55);
+        let start = emu_pc::create_floppy(f, filesystem, 0x4845_4D55);
+        let disk = emu_pc::NewHardDisk {
+            size: start.len() as u64,
+            start,
+        };
         return Ok((disk, format!("{} {} floppy", kind, size.to_uppercase())));
     }
     let mb = if let Some(n) = size.strip_suffix('g') {
-        n.parse::<u32>().ok().map(|g| g * 1024)
+        n.parse::<u32>().ok().and_then(|g| g.checked_mul(1024))
     } else {
         size.strip_suffix('m').and_then(|n| n.parse::<u32>().ok())
     };
     let mb = mb.ok_or_else(|| format!("Unknown disk format '{}'", format))?;
     // Sizes are rounded down to whole cylinders; "2g" means the FAT16 maximum
-    let mb = mb.min(emu_pc::MAX_HARD_DISK_MB);
-    let disk = emu_pc::create_hard_disk(mb, filesystem, 0x4845_4D55).map_err(|e| e.to_string())?;
+    let mb = if mb == 2048 { emu_pc::MAX_FAT16_MB } else { mb };
+    let disk = emu_pc::new_hard_disk(mb, filesystem, 0x4845_4D55).map_err(|e| e.to_string())?;
     Ok((disk, format!("{} {} MB hard disk", kind, mb)))
 }
 
@@ -3191,7 +3218,7 @@ fn main() {
     if let Some((path, format_str)) = &cli_args.create_blank_disk {
         match create_disk_from_cli(format_str) {
             Ok((disk, description)) => {
-                if let Err(e) = fs::write(path, disk) {
+                if let Err(e) = write_disk(Path::new(path), &disk) {
                     eprintln!("Error creating disk image: {}", e);
                     std::process::exit(1);
                 }

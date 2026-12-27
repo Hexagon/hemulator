@@ -3,8 +3,13 @@
 //! Provides INT 13h disk I/O services for floppy and hard drives
 
 use crate::disk_image::translated_geometry;
-use emu_core::floppy::floppy_geometry;
+use emu_core::disk_storage::DiskStorage;
+use emu_core::floppy::floppy_geometry_from;
 use emu_core::logging::{log, LogCategory, LogLevel};
+
+/// Status of the BIOS when the host cannot read the file of a disk: the sector is
+/// there, but its data is not good
+const DATA_ERROR: u8 = 0x10;
 
 /// Parse BIOS Parameter Block (BPB) from a disk image to determine geometry
 /// Returns (sectors_per_track, heads) or None if BPB is invalid
@@ -33,21 +38,23 @@ fn parse_bpb(disk_image: &[u8]) -> Option<(u8, u8)> {
 
 /// Geometry (cylinders, sectors per track, heads) of a disk image.
 ///
-/// Floppies: see [`floppy_geometry`].
+/// Floppies: see [`floppy_geometry_from`].
 /// Hard disks: a FAT boot sector at LBA 0 ("superfloppy" image), else the
 /// geometry of the partition table (how FDISK left the disk), else 63 sectors per
 /// track and as many heads as it takes to reach the disk with 1024 cylinders
 /// (LBA-assisted translation, the usual BIOS choice for blank disks). Cylinders
 /// follow from the image size.
-pub fn disk_geometry(drive: u8, image: &[u8]) -> (u16, u8, u8) {
-    let len = image.len() as u64;
+pub fn disk_geometry(drive: u8, image: &dyn DiskStorage) -> (u16, u8, u8) {
+    let len = image.size();
+    let first = image.first_sector();
+    let first = first.as_ref().map_or(&[][..], |sector| sector);
     let (spt, heads) = if drive < 0x80 {
-        let floppy = floppy_geometry(image);
+        let floppy = floppy_geometry_from(first, len as usize);
         (floppy.sectors, floppy.heads)
     } else {
-        fat_boot_sector_geometry(image)
-            .or_else(|| partition_table_geometry(image))
-            .unwrap_or_else(|| blank_disk_geometry(image))
+        fat_boot_sector_geometry(first)
+            .or_else(|| partition_table_geometry(first, len))
+            .unwrap_or_else(|| blank_disk_geometry(len))
     };
     let per_cylinder = spt as u64 * heads as u64 * 512;
     let cylinders = (len / per_cylinder).clamp(1, 1024) as u16;
@@ -76,8 +83,8 @@ fn fat_boot_sector_geometry(image: &[u8]) -> Option<(u8, u8)> {
     parse_bpb(image)
 }
 
-fn blank_disk_geometry(image: &[u8]) -> (u8, u8) {
-    let (_, heads, sectors) = translated_geometry(image.len() as u64 / 512);
+fn blank_disk_geometry(size: u64) -> (u8, u8) {
+    let (_, heads, sectors) = translated_geometry(size / 512);
     (sectors as u8, heads as u8)
 }
 
@@ -85,7 +92,7 @@ fn blank_disk_geometry(image: &[u8]) -> (u8, u8) {
 /// so that the last sector of each tells the size of a track and a cylinder.
 /// Newer systems align them to megabytes: then look for the geometry in which
 /// the addresses of the entries belong together.
-fn partition_table_geometry(image: &[u8]) -> Option<(u8, u8)> {
+fn partition_table_geometry(image: &[u8], size: u64) -> Option<(u8, u8)> {
     if image.len() < 512 || image[510] != 0x55 || image[511] != 0xAA {
         return None;
     }
@@ -100,9 +107,7 @@ fn partition_table_geometry(image: &[u8]) -> Option<(u8, u8)> {
             .all(|entry| addresses_agree(entry, sectors, heads))
     };
     let usual = [16, 32, 64, 128, 240, 255].map(|heads| (63, heads));
-    let candidates = [by_end, blank_disk_geometry(image)]
-        .into_iter()
-        .chain(usual);
+    let candidates = [by_end, blank_disk_geometry(size)].into_iter().chain(usual);
     Some(candidates.into_iter().find(fits).unwrap_or(by_end))
 }
 
@@ -143,7 +148,7 @@ pub struct DiskController {
     /// Last operation status
     status: u8,
     /// Bytes of the image that the last successful write changed
-    last_write: std::ops::Range<usize>,
+    last_write: std::ops::Range<u64>,
 }
 
 impl DiskController {
@@ -156,7 +161,7 @@ impl DiskController {
     }
 
     /// Bytes of the image that the last successful write changed
-    pub fn last_write(&self) -> std::ops::Range<usize> {
+    pub fn last_write(&self) -> std::ops::Range<u64> {
         self.last_write.clone()
     }
 
@@ -179,7 +184,7 @@ impl DiskController {
         &mut self,
         request: &DiskRequest,
         buffer: &mut [u8],
-        disk_image: Option<&[u8]>,
+        disk_image: Option<&dyn DiskStorage>,
     ) -> u8 {
         // If no disk image mounted, return error
         let disk_image = match disk_image {
@@ -216,7 +221,7 @@ impl DiskController {
 
             // Calculate maximum cylinders from disk size
             let sector_size: u32 = 512;
-            let total_sectors = (disk_image.len() / sector_size as usize) as u32;
+            let total_sectors = (disk_image.size() / sector_size as u64) as u32;
             let sectors_per_cylinder = (sectors_per_track as u32) * (heads as u32);
             let max_cylinders = if sectors_per_cylinder > 0 {
                 total_sectors.div_ceil(sectors_per_cylinder)
@@ -254,7 +259,7 @@ impl DiskController {
 
         // Each sector is 512 bytes
         let sector_size: u32 = 512;
-        let offset = lba as usize * sector_size as usize;
+        let offset = lba as u64 * sector_size as u64;
 
         // Log LBA calculation for debugging
         log(LogCategory::Bus, LogLevel::Debug, || {
@@ -271,14 +276,17 @@ impl DiskController {
         });
 
         // Check if read is within bounds
-        if offset + (request.count as usize * sector_size as usize) > disk_image.len() {
+        if offset + request.count as u64 * sector_size as u64 > disk_image.size() {
             self.status = 0x04; // Sector not found
             return self.status;
         }
 
         // Copy data from disk image to buffer
         let bytes_to_copy = (request.count as usize * sector_size as usize).min(buffer.len());
-        buffer[..bytes_to_copy].copy_from_slice(&disk_image[offset..offset + bytes_to_copy]);
+        if !disk_image.read_at(offset, &mut buffer[..bytes_to_copy]) {
+            self.status = DATA_ERROR;
+            return self.status;
+        }
 
         log(LogCategory::Bus, LogLevel::Trace, || {
             let shown = &buffer[..bytes_to_copy.min(128)];
@@ -297,7 +305,7 @@ impl DiskController {
         &mut self,
         request: &DiskRequest,
         buffer: &[u8],
-        disk_image: Option<&mut Vec<u8>>,
+        disk_image: Option<&mut dyn DiskStorage>,
     ) -> u8 {
         // If no disk image mounted, return error
         let disk_image = match disk_image {
@@ -329,7 +337,7 @@ impl DiskController {
             }
 
             let sector_size: u32 = 512;
-            let total_sectors = (disk_image.len() / sector_size as usize) as u32;
+            let total_sectors = (disk_image.size() / sector_size as u64) as u32;
             let sectors_per_cylinder = (sectors_per_track as u32) * (heads as u32);
             let max_cylinders = if sectors_per_cylinder > 0 {
                 total_sectors.div_ceil(sectors_per_cylinder)
@@ -365,18 +373,21 @@ impl DiskController {
         };
 
         let sector_size = 512;
-        let offset = lba as usize * sector_size as usize;
+        let offset = lba as u64 * sector_size as u64;
 
         // Check if write is within bounds
-        if offset + (request.count as usize * sector_size as usize) > disk_image.len() {
+        if offset + request.count as u64 * sector_size as u64 > disk_image.size() {
             self.status = 0x04; // Sector not found
             return self.status;
         }
 
         // Copy data from buffer to disk image
         let bytes_to_copy = (request.count as usize * sector_size as usize).min(buffer.len());
-        disk_image[offset..offset + bytes_to_copy].copy_from_slice(&buffer[..bytes_to_copy]);
-        self.last_write = offset..offset + bytes_to_copy;
+        if !disk_image.write_at(offset, &buffer[..bytes_to_copy]) {
+            self.status = DATA_ERROR;
+            return self.status;
+        }
+        self.last_write = offset..offset + bytes_to_copy as u64;
 
         self.status = 0x00; // Success
         self.status
@@ -390,7 +401,7 @@ impl DiskController {
         lba: u32,
         count: u16,
         buffer: &mut [u8],
-        disk_image: Option<&[u8]>,
+        disk_image: Option<&dyn DiskStorage>,
     ) -> u8 {
         // If no disk image mounted, return error
         let disk_image = match disk_image {
@@ -403,17 +414,20 @@ impl DiskController {
 
         // Each sector is 512 bytes
         let sector_size = 512;
-        let offset = lba as usize * sector_size as usize;
+        let offset = lba as u64 * sector_size as u64;
 
         // Check if read is within bounds
-        if offset + (count as usize * sector_size as usize) > disk_image.len() {
+        if offset + count as u64 * sector_size as u64 > disk_image.size() {
             self.status = 0x04; // Sector not found
             return self.status;
         }
 
         // Copy data from disk image to buffer
         let bytes_to_copy = (count as usize * sector_size as usize).min(buffer.len());
-        buffer[..bytes_to_copy].copy_from_slice(&disk_image[offset..offset + bytes_to_copy]);
+        if !disk_image.read_at(offset, &mut buffer[..bytes_to_copy]) {
+            self.status = DATA_ERROR;
+            return self.status;
+        }
 
         self.status = 0x00; // Success
         self.status
@@ -427,7 +441,7 @@ impl DiskController {
         lba: u32,
         count: u16,
         buffer: &[u8],
-        disk_image: Option<&mut Vec<u8>>,
+        disk_image: Option<&mut dyn DiskStorage>,
     ) -> u8 {
         // If no disk image mounted, return error
         let disk_image = match disk_image {
@@ -440,18 +454,21 @@ impl DiskController {
 
         // Each sector is 512 bytes
         let sector_size = 512;
-        let offset = lba as usize * sector_size as usize;
+        let offset = lba as u64 * sector_size as u64;
 
         // Check if write is within bounds
-        if offset + (count as usize * sector_size as usize) > disk_image.len() {
+        if offset + count as u64 * sector_size as u64 > disk_image.size() {
             self.status = 0x04; // Sector not found
             return self.status;
         }
 
         // Copy data from buffer to disk image
         let bytes_to_copy = (count as usize * sector_size as usize).min(buffer.len());
-        disk_image[offset..offset + bytes_to_copy].copy_from_slice(&buffer[..bytes_to_copy]);
-        self.last_write = offset..offset + bytes_to_copy;
+        if !disk_image.write_at(offset, &buffer[..bytes_to_copy]) {
+            self.status = DATA_ERROR;
+            return self.status;
+        }
+        self.last_write = offset..offset + bytes_to_copy as u64;
 
         self.status = 0x00; // Success
         self.status
@@ -461,7 +478,7 @@ impl DiskController {
     ///
     /// Returns: (cylinders, sectors_per_track, heads) or None if invalid drive
     #[allow(dead_code)]
-    pub fn get_drive_params(drive: u8, image: Option<&[u8]>) -> Option<(u16, u8, u8)> {
+    pub fn get_drive_params(drive: u8, image: Option<&dyn DiskStorage>) -> Option<(u16, u8, u8)> {
         if drive > 0x81 {
             return None;
         }
