@@ -22,7 +22,7 @@ use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::{I32, I64, I8};
 use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlagsData, SigRef, Signature, Value};
 use cranelift_codegen::isa::CallConv;
-use cranelift_frontend::FunctionBuilder;
+use cranelift_frontend::{FunctionBuilder, Variable};
 use cranelift_module::FuncId;
 use std::mem::offset_of;
 
@@ -395,9 +395,22 @@ fn compile(
         // A block that goes around keeps the time before the round at hand
         // in a register, and stores it when it leaves
         let mut head = None;
+        let slots: [Variable; SLOTS] = std::array::from_fn(|_| fb.declare_var(I32));
         if loops {
             let block = fb.create_block();
             fb.append_block_param(block, I32);
+            for (slot, variable) in slots.iter().enumerate() {
+                if KEPT & 1 << slot != 0 {
+                    let at = match slot {
+                        16 => layout.zero,
+                        17 => layout.sign,
+                        18 => layout.carry,
+                        _ => layout.r + 4 * slot as i32,
+                    };
+                    let v = fb.ins().load(I32, flags(), cpu, at);
+                    fb.def_var(*variable, v);
+                }
+            }
             let before = fb.ins().load(I32, flags(), cpu, layout.run_cycles);
             fb.ins().jump(block, &[before.into()]);
             fb.switch_to_block(block);
@@ -417,6 +430,10 @@ fn compile(
             n: request.block,
             cycles: 0,
             head,
+            slots,
+            loaded: if loops { KEPT } else { 0 },
+            dirty: if loops { KEPT } else { 0 },
+            around: loops,
         };
         translator.block(&request.items);
         translator.fb.seal_all_blocks();
@@ -459,15 +476,81 @@ struct Translator<'a> {
     /// Where a block that goes around starts again, and the time before the
     /// round at hand
     head: Option<(cranelift_codegen::ir::Block, Value)>,
+    /// The registers and the lazy flags, which are kept in variables
+    /// between the operations of a block: [`Translator::slot`] numbers them
+    slots: [Variable; SLOTS],
+    /// The slots whose variable has the value, and those whose value is not
+    /// in the memory of the CPU yet
+    loaded: u32,
+    dirty: u32,
+    /// In a block that goes around, the eight registers and the flags are
+    /// in their variables all the time, from before the first round, and
+    /// all of them are stored on every way out
+    around: bool,
 }
 
+/// The slots that a block that goes around keeps: registers 0 to 7 and the
+/// flags
+const KEPT: u32 = 0x7_00FF;
+
+/// 16 registers, then zero, sign and carry
+const SLOTS: usize = 19;
+
 impl Translator<'_> {
+    /// The slot of what is at `at` in the CPU
+    fn slot(&self, at: i32) -> Option<usize> {
+        let l = &self.layout;
+        let slot = if at >= l.r && at < l.r + 64 && (at - l.r) % 4 == 0 {
+            ((at - l.r) / 4) as usize
+        } else {
+            16 + [l.zero, l.sign, l.carry]
+                .iter()
+                .position(|&flag| flag == at)?
+        };
+        // The rest stays in memory in a block that goes around
+        (!self.around || KEPT & 1 << slot != 0).then_some(slot)
+    }
+
+    fn slot_at(&self, slot: usize) -> i32 {
+        let l = &self.layout;
+        match slot {
+            16 => l.zero,
+            17 => l.sign,
+            18 => l.carry,
+            _ => l.r + 4 * slot as i32,
+        }
+    }
+
+    /// Store what the memory of the CPU does not have yet. The variables
+    /// stay as they are: this is also for a way out of the block that the
+    /// rest of the code does not take.
+    fn flush(&mut self) {
+        for slot in 0..SLOTS {
+            if self.dirty & 1 << slot != 0 {
+                let v = self.fb.use_var(self.slots[slot]);
+                let at = self.slot_at(slot);
+                self.fb.ins().store(flags(), v, self.cpu, at);
+            }
+        }
+    }
+
+    /// Before something else reads and writes the memory of the CPU: store
+    /// everything, and take nothing for known afterwards
+    fn forget(&mut self) {
+        self.flush();
+        if !self.around {
+            self.dirty = 0;
+            self.loaded = 0;
+        }
+    }
+
     fn block(&mut self, items: &[Item]) {
         for (i, item) in items.iter().enumerate() {
             let op = &item.op;
             self.cycles = u32::from(op.cycles);
             match item.kind {
                 Kind::Call => {
+                    self.forget();
                     let flow = self.call(item);
                     let last = i + 1 == items.len();
                     self.after_call(flow, i, last);
@@ -619,6 +702,7 @@ impl Translator<'_> {
                         t.jump(i, op.imm, op.mask, op.reg, false);
                         let dead = t.fb.create_block();
                         t.fb.switch_to_block(dead);
+                        (t.loaded, t.dirty) = (0, 0);
                     });
                     self.leave(NEXT, 0);
                     return;
@@ -713,11 +797,25 @@ impl Translator<'_> {
     }
 
     fn load(&mut self, at: i32) -> Value {
-        self.fb.ins().load(I32, flags(), self.cpu, at)
+        let Some(slot) = self.slot(at) else {
+            return self.fb.ins().load(I32, flags(), self.cpu, at);
+        };
+        if self.loaded & 1 << slot == 0 {
+            let v = self.fb.ins().load(I32, flags(), self.cpu, at);
+            self.fb.def_var(self.slots[slot], v);
+            self.loaded |= 1 << slot;
+        }
+        self.fb.use_var(self.slots[slot])
     }
 
     fn store(&mut self, v: Value, at: i32) {
-        self.fb.ins().store(flags(), v, self.cpu, at);
+        let Some(slot) = self.slot(at) else {
+            self.fb.ins().store(flags(), v, self.cpu, at);
+            return;
+        };
+        self.fb.def_var(self.slots[slot], v);
+        self.loaded |= 1 << slot;
+        self.dirty |= 1 << slot;
     }
 
     fn and(&mut self, v: Value, mask: u32) -> Value {
@@ -908,18 +1006,35 @@ impl Translator<'_> {
         );
         self.fb.set_cold_block(slow);
         self.fb.ins().brif(fast, quick, &[], slow, &[]);
-        self.fb.switch_to_block(slow);
-        let flow = self.call(item);
-        let out = self.fb.create_block();
-        self.fb.ins().brif(flow, out, &[], on, &[]);
-        self.fb.switch_to_block(out);
-        let index = self.fb.ins().iconst(I64, (i as i64) << 8);
-        let result = self.fb.ins().bor(flow, index);
-        self.give(result);
+        let before = (self.loaded, self.dirty);
         self.fb.switch_to_block(quick);
         native(self, at);
         self.fb.ins().jump(on, &[]);
+        let after = (self.loaded, self.dirty);
+        // The handler works on the memory of the CPU. What the variables
+        // have after the other way is read again after it.
+        self.fb.switch_to_block(slow);
+        (self.loaded, self.dirty) = before;
+        self.flush();
+        let flow = self.call(item);
+        let (out, again) = (self.fb.create_block(), self.fb.create_block());
+        self.fb.ins().brif(flow, out, &[], again, &[]);
+        self.fb.switch_to_block(out);
+        let index = self.fb.ins().iconst(I64, (i as i64) << 8);
+        let result = self.fb.ins().bor(flow, index);
+        self.dirty = 0;
+        self.give(result);
+        self.fb.switch_to_block(again);
+        for slot in 0..SLOTS {
+            if after.0 & 1 << slot != 0 {
+                let from = self.slot_at(slot);
+                let v = self.fb.ins().load(I32, flags(), self.cpu, from);
+                self.fb.def_var(self.slots[slot], v);
+            }
+        }
+        self.fb.ins().jump(on, &[]);
         self.fb.switch_to_block(on);
+        (self.loaded, self.dirty) = after;
     }
 
     /// `w` bytes of RAM at the host address `at`
@@ -1218,6 +1333,15 @@ impl Translator<'_> {
         if checked {
             self.jump_check(i, to, mask);
         }
+        // The block ends here, on this way: everything goes to the memory
+        // of the CPU, where the next block and the run loop look for it
+        // A block that goes around keeps it all at hand for the next round.
+        let before = (self.loaded, self.dirty);
+        let around = self.head.is_some() && to == 0;
+        if !around {
+            self.flush();
+            self.dirty = 0;
+        }
         let to_constant = to;
         let ip = self.load(self.layout.ip);
         let to = self.constant(to);
@@ -1238,6 +1362,8 @@ impl Translator<'_> {
             let out = self.fb.create_block();
             self.fb.ins().brif(early, head, &[now.into()], out, &[]);
             self.fb.switch_to_block(out);
+            self.flush();
+            self.dirty = 0;
         }
         let on = self.unchanged(early);
         let known = self.fb.ins().iconst(I64, i64::from(link));
@@ -1257,6 +1383,7 @@ impl Translator<'_> {
         } else {
             self.leave(JUMP, i);
         }
+        (self.loaded, self.dirty) = before;
     }
 
     /// `Cpu8086::may_jump`: leave with BAIL unless `to` is in the code
@@ -1279,6 +1406,7 @@ impl Translator<'_> {
     /// `Cpu8086::jump_to`, and on to the code of the block there if that
     /// is at hand. Ends the block; what is built after it is never run.
     fn go(&mut self, i: usize, to: Value) {
+        self.forget();
         self.store(to, self.layout.ip);
         let none = self.fb.ins().iconst(I64, 2);
         self.fb
@@ -1519,6 +1647,7 @@ impl Translator<'_> {
     }
 
     fn give(&mut self, result: Value) {
+        self.flush();
         if let Some((_, before)) = self.head {
             self.store(before, self.layout.run_cycles);
         }
