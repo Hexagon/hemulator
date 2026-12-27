@@ -561,8 +561,125 @@ fn flash_memory_takes_its_time() {
 #[test]
 fn only_fa2_with_28_kb_has_flash_memory() {
     for size in [0x1000, 0x6000, 0x8000] {
-        let mut s = system(&vec![0xEA; size]);
-        assert!(s.save_ram_mount().is_none());
-        assert!(s.mount(SAVE_RAM, &[]).is_err());
+        let s = system(&vec![0xEA; size]);
+        assert!(s.score_flash(|_| ()).is_none());
     }
+    let mut empty = Atari2600System::new();
+    assert!(empty.save_ram_mount().is_none());
+    assert!(empty.mount(SAVE_RAM, &[]).is_err());
+}
+
+/// Reads a byte from the SaveKey, adds one and writes it back. $81 is 1 at the
+/// end, and $80 has what was read.
+fn save_key_program() -> Vec<u8> {
+    let start = [
+        0x20, 0x00, 0xF1, // JSR start
+        0xA9, 0xA0, 0x20, 0x20, 0xF1, // control byte: write
+        0xA9, 0x12, 0x20, 0x20, 0xF1, // address
+        0xA9, 0x40, 0x20, 0x20, 0xF1, //
+        0x20, 0x00, 0xF1, // JSR start
+        0xA9, 0xA1, 0x20, 0x20, 0xF1, // control byte: read
+        0x20, 0x60, 0xF1, // JSR read
+        0x20, 0x00, 0xF1, // JSR start
+        0xA9, 0xA0, 0x20, 0x20, 0xF1, // the same address again
+        0xA9, 0x12, 0x20, 0x20, 0xF1, //
+        0xA9, 0x40, 0x20, 0x20, 0xF1, //
+        0xA6, 0x80, 0xE8, 0x8A, // LDX $80; INX; TXA
+        0x20, 0x20, 0xF1, // JSR send
+        0x20, 0x10, 0xF1, // JSR stop
+        0xE6, 0x81, // INC $81
+        0x4C, 0x40, 0xF0, // JMP *
+    ];
+    // SWCHA is $280 and SWACNT $281. The clock is bit 3 and the data bit 2.
+    let begin = [
+        0xA9, 0x08, 0x8D, 0x80, 0x02, // LDA #8; STA SWCHA
+        0xA9, 0x0C, 0x8D, 0x81, 0x02, // both lines are outputs: data falls
+        0xA9, 0x00, 0x8D, 0x80, 0x02, // clock falls
+        0x60, // RTS
+    ];
+    let stop = [
+        0xA9, 0x0C, 0x8D, 0x81, 0x02, // data is low
+        0xA9, 0x08, 0x8D, 0x80, 0x02, // clock rises
+        0x8D, 0x81, 0x02, // the data line is let go
+        0x60, // RTS
+    ];
+    let send = [
+        0x85, 0x82, // STA $82
+        0xA0, 0x08, // LDY #8
+        0xA9, 0x00, 0x8D, 0x80, 0x02, // bit: clock low
+        0xA9, 0x08, 0x06, 0x82, // LDA #8; ASL $82
+        0xB0, 0x02, 0xA9, 0x0C, // a 1 lets go of the data line
+        0x8D, 0x81, 0x02, // STA SWACNT
+        0xA9, 0x08, 0x8D, 0x80, 0x02, // clock high
+        0x88, 0xD0, 0xE8, // DEY; BNE bit
+        0xA9, 0x00, 0x8D, 0x80, 0x02, // clock low
+        0xA9, 0x08, 0x8D, 0x81, 0x02, // let go for the confirmation
+        0xA9, 0x08, 0x8D, 0x80, 0x02, // clock high
+        0xAD, 0x80, 0x02, 0x29, 0x04, // LDA SWCHA; AND #4
+        0xD0, 0xFE, // stop here if there is none
+        0xA9, 0x00, 0x8D, 0x80, 0x02, // clock low
+        0x60, // RTS
+    ];
+    let read = [
+        0xA0, 0x08, // LDY #8
+        0xA9, 0x08, 0x8D, 0x80, 0x02, // bit: clock high
+        0xAD, 0x80, 0x02, // LDA SWCHA
+        0x4A, 0x4A, 0x4A, // the data goes to the carry
+        0x26, 0x80, // ROL $80
+        0xA9, 0x00, 0x8D, 0x80, 0x02, // clock low
+        0x88, 0xD0, 0xEB, // DEY; BNE bit
+        0xA9, 0x08, 0x8D, 0x80, 0x02, // no confirmation
+        0xA9, 0x00, 0x8D, 0x80, 0x02, // clock low
+        0x60, // RTS
+    ];
+    let mut rom = program(&start);
+    rom[0x40..0x43].copy_from_slice(&[0x4C, 0x40, 0xF0]);
+    rom[0x100..][..begin.len()].copy_from_slice(&begin);
+    rom[0x110..][..stop.len()].copy_from_slice(&stop);
+    rom[0x120..][..send.len()].copy_from_slice(&send);
+    rom[0x160..][..read.len()].copy_from_slice(&read);
+    rom
+}
+
+#[test]
+fn save_key_keeps_scores() {
+    const PLACE: usize = 0x1240;
+    let new = || {
+        let mut s = system(&save_key_program());
+        // The joystick is pushed, but the transfer goes on
+        let push = Controller {
+            left: true,
+            right: true,
+            ..Default::default()
+        };
+        s.set_controller(1, push);
+        s
+    };
+    let mut s = new();
+    s.mount(SAVE_RAM, &[]).unwrap();
+    run(&mut s, 3);
+    assert_eq!(ram(&s), [0xFF, 1]);
+    let saved = s.modified_media(SAVE_RAM).unwrap().into_owned();
+    assert_eq!((saved.len(), saved[PLACE]), (0x8000, 0));
+    s.mark_media_saved(SAVE_RAM);
+    assert!(s.modified_media(SAVE_RAM).is_none());
+
+    let mut s = new();
+    s.mount(SAVE_RAM, &saved).unwrap();
+    let early = s.save_state();
+    run(&mut s, 3);
+    assert_eq!(s.modified_media(SAVE_RAM).unwrap()[PLACE], 1);
+    // An older save state does not take the scores away, also one without a key
+    s.load_state(&early).unwrap();
+    assert_eq!(s.modified_media(SAVE_RAM).unwrap()[PLACE], 1);
+    let mut old = early.clone();
+    old["hardware"].as_object_mut().unwrap().remove("save_key");
+    s.load_state(&old).unwrap();
+    run(&mut s, 3);
+    assert_eq!(s.modified_media(SAVE_RAM).unwrap()[PLACE], 2);
+    // Paddles leave no room for it
+    s.choose_controller(1, Some(ControllerKind::Paddles));
+    s.reset();
+    run(&mut s, 3);
+    assert_eq!(ram::<2>(&s)[1], 0);
 }

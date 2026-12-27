@@ -28,4 +28,4 @@ mod video;
 pub use bios::Region;
 pub use cartridge::Mapper;
 pub use disk::{create_disk, Wiring};
-pub use system::{Model, MsxError, MsxSystem};
+pub use system::{Model, MsxError, MsxSystem, CLOCK_RAM_SIZE};

@@ -91,7 +91,16 @@ fn save_state_continues_identically() {
 fn mount_and_unmount() {
     let mut sys = Atari7800System::new();
     let ids: Vec<_> = sys.mount_points().into_iter().map(|m| m.id).collect();
-    assert_eq!(ids, ["BIOS", "Cartridge"]);
+    assert_eq!(
+        ids,
+        [
+            "BIOS",
+            "Cartridge",
+            "SaveRam",
+            "HighScoreCart",
+            "HighScoreRam"
+        ]
+    );
     assert!(sys.mount("Cartridge", &[0; 100]).is_err());
     assert!(sys.mount("BIOS", &[0; 100]).is_err());
     assert!(sys.mount("Other", &[]).is_err());
@@ -103,6 +112,78 @@ fn mount_and_unmount() {
     sys.unmount("BIOS").unwrap();
     assert!(!sys.is_mounted("Cartridge") && !sys.is_mounted("BIOS"));
     run(&mut sys, 1);
+}
+
+/// The ROM of the High Score Cart is seen and called at $3000, and its RAM kept.
+#[test]
+fn high_score_cart_keeps_scores() {
+    let code = [
+        0x20, 0x00, 0x30, // JSR $3000
+        0x4C, 0x03, 0x80, // JMP *
+    ];
+    let mut rom = vec![0; 0x1000];
+    let count = [0xEE, 0x00, 0x10, 0x60]; // INC $1000; RTS
+    rom[..count.len()].copy_from_slice(&count);
+    let new = || {
+        let mut sys = boot(&code);
+        assert!(!sys.is_mounted(HIGH_SCORE_RAM) && sys.mount(HIGH_SCORE_RAM, &[]).is_err());
+        assert!(sys.mount(HIGH_SCORE_ROM, &[0; 100]).is_err());
+        sys.mount(HIGH_SCORE_ROM, &rom).unwrap();
+        assert!(sys.is_mounted(HIGH_SCORE_RAM));
+        sys
+    };
+    let mut sys = new();
+    let early = sys.save_state();
+    run(&mut sys, 2);
+    let saved = sys.modified_media(HIGH_SCORE_RAM).unwrap().into_owned();
+    assert_eq!((saved.len(), saved[0]), (high_score::RAM_SIZE, 1));
+    sys.mark_media_saved(HIGH_SCORE_RAM);
+    assert!(sys.modified_media(HIGH_SCORE_RAM).is_none());
+    // Neither a reset nor an old state takes them away
+    sys.reset();
+    run(&mut sys, 2);
+    sys.load_state(&early).unwrap();
+    assert_eq!(sys.modified_media(HIGH_SCORE_RAM).unwrap()[0], 2);
+
+    let mut sys = new();
+    sys.mount(HIGH_SCORE_RAM, &saved).unwrap();
+    sys.mount(HIGH_SCORE_ROM, &rom).unwrap();
+    run(&mut sys, 2);
+    assert_eq!(sys.modified_media(HIGH_SCORE_RAM).unwrap()[0], 2);
+}
+
+/// Send a byte to the SaveKey, and see it in the save file. The chip has tests of
+/// its own.
+#[test]
+fn save_key_keeps_scores() {
+    use emu_core::cpu_6502::Memory6502;
+    let new = || boot(&LOOP);
+    emu_core::state_check::check_save_file(new, |sys, value| {
+        let bus = &mut sys.cpu.memory;
+        let mut port = |clock: bool, data: bool| {
+            // The outputs are low, and a line that is let go is an input
+            bus.write(0x280, 0);
+            bus.write(0x281, (!clock as u8) << 3 | (!data as u8) << 2);
+        };
+        port(true, true);
+        port(true, false);
+        port(false, false);
+        for byte in [0xA0, 0x01, 0x23, value] {
+            for bit in (0..8).rev() {
+                let data = byte >> bit & 1 != 0;
+                port(false, data);
+                port(true, data);
+                port(false, data);
+            }
+            port(false, true);
+            port(true, true);
+            port(false, true);
+        }
+        port(false, false);
+        port(true, false);
+        port(true, true);
+    })
+    .unwrap();
 }
 
 #[test]

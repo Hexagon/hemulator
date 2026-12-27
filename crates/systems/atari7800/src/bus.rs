@@ -12,20 +12,24 @@
 //! $0140-$01FF  RAM, the same as $2140-$21FF
 //! $0280-$02FF  RIOT ports and timer, also at $0380
 //! $0480-$04FF  RIOT RAM, also at $0580
+//! $1000-$17FF  RAM of the High Score Cart
 //! $1800-$27FF  4 KB RAM
-//! $3000-$FFFF  Cartridge (mostly $4000 and up), BIOS at the end
+//! $3000-$FFFF  Cartridge (mostly $4000 and up), BIOS at the end; the ROM of the
+//!              High Score Cart is at $3000-$3FFF
 //! ```
 
 use emu_core::apu::tia::{Audio, LINE_CLOCKS as TIA_LINE_CLOCKS};
 use emu_core::apu::Pokey;
 use emu_core::cpu_6502::Memory6502;
 use emu_core::mos_6532::Mos6532;
+use emu_core::save_key::SaveKey;
 use emu_core::serde_state::blob;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 
 use crate::cartridge::Cartridge;
 use crate::controller::{Controller, Switches};
+use crate::high_score::HighScoreCart;
 use crate::maria::{Maria, Standard};
 
 const RAM_START: u16 = 0x1800;
@@ -79,6 +83,9 @@ pub struct Memory {
     #[serde(skip)]
     pub bios: Option<Vec<u8>>,
     bios_mapped: bool,
+    /// Its scores are not in save states, so that an old state does not take them away
+    #[serde(skip)]
+    pub high_score: Option<HighScoreCart>,
     pub cartridge: Option<Cartridge>,
 }
 
@@ -93,7 +100,8 @@ impl Memory {
                         return Some(bios[offset]);
                     }
                 }
-                self.cartridge.as_ref()?.read(addr)
+                let game = self.cartridge.as_ref().and_then(|c| c.read(addr));
+                game.or_else(|| self.high_score.as_ref()?.read(addr))
             }
             _ => None,
         }
@@ -112,6 +120,10 @@ pub struct Hardware {
     controllers: [Controller; 2],
     #[serde(skip)]
     switches: Switches,
+    /// In the right port, together with a joystick. Not in states of version 0.0.46
+    /// and older.
+    #[serde(default)]
+    pub save_key: SaveKey,
 
     inptctrl: u8,
     /// Position in the TIA's line, which is one color clock longer than
@@ -140,6 +152,7 @@ impl Hardware {
                 ram: vec![0; RAM_SIZE],
                 bios: None,
                 bios_mapped: false,
+                high_score: None,
                 cartridge: None,
             },
             Default::default(),
@@ -177,6 +190,7 @@ impl Hardware {
             memory,
             controllers,
             switches,
+            save_key: SaveKey::default(),
             tia_clock: 0,
             slow_cycle: false,
             half_cycle: false,
@@ -195,17 +209,21 @@ impl Hardware {
             ram: Vec::new(),
             bios: None,
             bios_mapped: false,
+            high_score: None,
             cartridge: None,
         };
         let mut memory = std::mem::replace(&mut self.memory, empty);
         memory.ram.resize(RAM_SIZE, 0);
+        let mut save_key = std::mem::take(&mut self.save_key);
+        save_key.power_cycle();
         *self = Self::power_on(memory, self.controllers, self.switches);
+        self.save_key = save_key;
     }
 
     fn update_inputs(&mut self) {
-        let [left, right] = self.controllers;
-        self.riot
-            .set_port_a(left.directions() << 4 | right.directions());
+        let [left, right] = self.controllers.map(|c| c.directions());
+        let right = self.save_key.lines(right);
+        self.riot.set_port_a(left << 4 | right);
         self.riot.set_port_b(self.switches.lines());
     }
 
@@ -299,7 +317,14 @@ impl Hardware {
                 }
             }
             Device::Maria => self.maria.write(addr as u8, val),
-            Device::RiotRegisters => self.riot.write(addr as u8 & 0x1F, val),
+            Device::RiotRegisters => {
+                self.riot.write(addr as u8 & 0x1F, val);
+                if addr & 0x06 == 0 {
+                    // Port A
+                    self.save_key.drive(self.riot.port_a_output());
+                    self.update_inputs();
+                }
+            }
             Device::RiotRam => self.riot.write_ram(addr as u8 & 0x7F, val),
             Device::Ram(offset) => self.memory.ram[offset] = val,
             Device::Cartridge => {
@@ -307,6 +332,9 @@ impl Hardware {
                     pokey.write(reg, val);
                 } else if let Some(cartridge) = &mut self.memory.cartridge {
                     cartridge.write(addr, val);
+                }
+                if let Some(high_score) = &mut self.memory.high_score {
+                    high_score.write(addr, val);
                 }
             }
         }
@@ -421,6 +449,8 @@ impl Hardware {
     /// Take over what is not part of saved states.
     fn restore_media(&mut self, old: &mut Hardware) {
         self.memory.bios = old.memory.bios.take();
+        self.memory.high_score = old.memory.high_score.take();
+        self.save_key.take_contents(&mut old.save_key);
         if let (Some(new), Some(old)) = (&mut self.memory.cartridge, &mut old.memory.cartridge) {
             new.restore_rom(old);
         }

@@ -24,6 +24,10 @@ use thiserror::Error;
 
 /// Save file of the cartridge with a battery
 const SAVE_RAM: &str = "SaveRam";
+/// Settings in the RAM of the clock
+const CLOCK_RAM: &str = "ClockRam";
+/// A byte for each of its half bytes
+pub const CLOCK_RAM_SIZE: usize = 26;
 const CARTRIDGES: [&str; 2] = ["Cartridge", "Cartridge2"];
 const TAPE: &str = "Tape";
 const DISKS: [&str; 2] = ["DiskA", "DiskB"];
@@ -191,6 +195,8 @@ impl MsxSystem {
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
         };
         system.reset();
+        // The battery is there without a file
+        system.bus().attach_clock_ram(&[]);
         system
     }
 
@@ -272,6 +278,11 @@ impl MsxSystem {
         (vram, video.palette(), registers)
     }
 
+    /// The memory of the clock, which only an MSX2 has
+    pub fn clock_ram(&self) -> Option<[u8; CLOCK_RAM_SIZE]> {
+        self.cpu.memory.clock_ram()
+    }
+
     /// The mapper of a cartridge
     pub fn mapper(&self, slot: usize) -> Option<Mapper> {
         let cartridge = self.cpu.memory.cartridges.get(slot)?.as_ref()?;
@@ -279,13 +290,17 @@ impl MsxSystem {
     }
 
     fn insert(&mut self, slot: usize, rom: Vec<u8>) {
-        let mapper = self.mappers[slot].unwrap_or_else(|| Mapper::detect(&rom));
+        let size = rom.len() / 1024;
+        let cartridge = match self.mappers[slot] {
+            Some(mapper) => Cartridge::new(rom, mapper),
+            None => Cartridge::guessed(rom),
+        };
         log(LogCategory::Bus, LogLevel::Info, || {
-            let size = rom.len() / 1024;
+            let mapper = cartridge.mapper();
             format!("MSX: Cartridge {} ({size} KB, {mapper:?})", slot + 1)
         });
         self.files[slot] = true;
-        self.bus().cartridges[slot] = Some(Cartridge::new(rom, mapper));
+        self.bus().cartridges[slot] = Some(cartridge);
         self.reset();
     }
 
@@ -304,15 +319,23 @@ impl MsxSystem {
         self.files[slot]
     }
 
-    /// The cartridge that the save file belongs to
+    /// Slot of the cartridge that the save file belongs to: one that certainly has
+    /// a battery, or else one that can turn out to have it
+    fn battery_slot(&self) -> Option<usize> {
+        let find = |has: fn(&Cartridge) -> bool| {
+            let mut cartridges = self.cpu.memory.cartridges.iter();
+            cartridges.position(|c| c.as_ref().is_some_and(has))
+        };
+        find(Cartridge::has_battery).or_else(|| find(Cartridge::can_save))
+    }
+
     fn battery(&self) -> Option<&Cartridge> {
-        let mut cartridges = self.cpu.memory.cartridges.iter().flatten();
-        cartridges.find(|c| c.has_battery())
+        self.cpu.memory.cartridges[self.battery_slot()?].as_ref()
     }
 
     fn battery_mut(&mut self) -> Option<&mut Cartridge> {
-        let mut cartridges = self.cpu.memory.cartridges.iter_mut().flatten();
-        cartridges.find(|c| c.has_battery())
+        let slot = self.battery_slot()?;
+        self.bus().cartridges[slot].as_mut()
     }
 
     fn select_bios(&mut self) {
@@ -623,6 +646,7 @@ impl System for MsxSystem {
         ];
         if self.model == Model::Msx2 {
             mounts.push(mount(SUB_ROM, "Sub ROM", &["rom", "bin"], Firmware));
+            mounts.push(mount(CLOCK_RAM, "Settings in the clock", &["ram"], Save));
         }
         mounts.push(mount(DISK_ROM, "Disk ROM", &["rom", "bin"], Firmware));
         mounts
@@ -648,6 +672,7 @@ impl System for MsxSystem {
                 let cartridge = self.battery_mut().ok_or(MsxError::NoSaveRam)?;
                 cartridge.attach_save(data);
             }
+            CLOCK_RAM if self.model == Model::Msx2 => self.bus().attach_clock_ram(data),
             TAPE => {
                 // A tape can be changed while a program runs
                 let is_first = !self.bus().deck.has_tape();
@@ -692,6 +717,7 @@ impl System for MsxSystem {
                     cartridge.detach_save();
                 }
             }
+            CLOCK_RAM if self.model == Model::Msx2 => self.bus().clock_file.detach(),
             TAPE => self.bus().deck.eject(),
             DISK_ROM => {
                 self.bus().disk.set_rom(None);
@@ -713,6 +739,7 @@ impl System for MsxSystem {
     fn is_mounted(&self, mount_point_id: &str) -> bool {
         match mount_point_id {
             SAVE_RAM => self.battery().is_some_and(|c| c.is_save_attached()),
+            CLOCK_RAM => self.cpu.memory.clock_file.is_attached(),
             TAPE => self.cpu.memory.deck.has_tape(),
             DISK_ROM => self.cpu.memory.disk.has_custom_rom(),
             BIOS => self.cpu.memory.bios.has_custom_main(),
@@ -734,6 +761,7 @@ impl System for MsxSystem {
     fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
         match mount_point_id {
             SAVE_RAM => self.battery()?.unsaved().map(Cow::Borrowed),
+            CLOCK_RAM => self.cpu.memory.unsaved_clock_ram().map(Cow::Owned),
             TAPE => self.cpu.memory.deck.modified().map(Cow::Borrowed),
             id => {
                 let drive = DISKS.iter().position(|disk| *disk == id)?;
@@ -753,6 +781,7 @@ impl System for MsxSystem {
                     cartridge.mark_saved();
                 }
             }
+            CLOCK_RAM => self.bus().mark_clock_ram_saved(),
             TAPE => self.bus().deck.mark_saved(),
             id => {
                 if let Some(drive) = DISKS.iter().position(|disk| *disk == id) {
@@ -933,6 +962,66 @@ mod tests {
             bus.write(0x8000, value);
         })
         .unwrap();
+    }
+
+    /// The RAM is found without choosing a mapper
+    #[test]
+    fn save_file_of_a_guessed_mapper() {
+        use emu_core::cpu_z80::MemoryZ80;
+        let mut rom = vec![0; 0x2_0000];
+        // LD (6800h),A and LD (7800h),A
+        rom[..6].copy_from_slice(&[0x32, 0x00, 0x68, 0x32, 0x00, 0x78]);
+        let new = || {
+            let mut system = system(Model::Msx);
+            system.mount("Cartridge", &rom).unwrap();
+            assert_eq!(system.mapper(0), Some(Mapper::Ascii8));
+            system
+        };
+        check_save_file(new, |system, value| {
+            let bus = system.bus();
+            bus.io_write(0xAB, 0x82);
+            bus.io_write(0xA8, 0x54);
+            bus.write(0x7000, 0x10);
+            bus.write(0x8000, value);
+        })
+        .unwrap();
+
+        // The file belongs to a cartridge that is known to have a battery
+        let mut system = new();
+        system.set_machine_option("slot2", "FmPac").unwrap();
+        assert_eq!(system.battery().unwrap().mapper(), Mapper::FmPac);
+    }
+
+    #[test]
+    fn the_clock_keeps_its_settings_in_a_file() {
+        use emu_core::cpu_z80::MemoryZ80;
+        let write = |system: &mut MsxSystem, value: u8| {
+            // Block 2, register 1, and back to the time
+            for (register, value) in [(13, 0x0A), (1, value), (13, 0x08)] {
+                system.bus().io_write(0xB4, register);
+                system.bus().io_write(0xB5, value);
+            }
+        };
+        let mut msx = system(Model::Msx2);
+        assert!(msx.is_mounted("ClockRam"));
+        assert!(msx.modified_media("ClockRam").is_none());
+        write(&mut msx, 7);
+        let ram = msx.modified_media("ClockRam").unwrap().into_owned();
+        assert_eq!((ram.len(), ram[1]), (26, 7));
+        msx.mark_media_saved("ClockRam");
+        msx.reset();
+        assert!(msx.modified_media("ClockRam").is_none());
+
+        let mut other = system(Model::Msx2);
+        other.mount("ClockRam", &ram).unwrap();
+        write(&mut other, 7);
+        assert!(other.modified_media("ClockRam").is_none());
+        write(&mut other, 8);
+        assert!(other.modified_media("ClockRam").is_some());
+        other.unmount("ClockRam").unwrap();
+        assert!(!other.is_mounted("ClockRam"));
+        let mut msx = system(Model::Msx);
+        assert!(!msx.is_mounted("ClockRam") && msx.mount("ClockRam", &ram).is_err());
     }
 
     /// Press a key for some frames and release it

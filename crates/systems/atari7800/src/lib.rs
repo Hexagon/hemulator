@@ -8,6 +8,7 @@
 //! - **TIA**: only its sound and input lines ([`emu_core::apu::tia`])
 //! - **RIOT**: joysticks, switches, timer and a little RAM
 //!   ([`emu_core::mos_6532`])
+//! - **[`high_score`]**: the High Score Cart
 //! - **[`cartridge`]**: ROM boards with bank switching, RAM and POKEY
 //!
 //! The BIOS only checks the cartridge's signature and shows the logo. Without
@@ -29,6 +30,7 @@ mod bus;
 pub mod cartridge;
 pub mod controller;
 mod debugger;
+pub mod high_score;
 pub mod maria;
 
 use bus::{Atari7800Bus, Hardware};
@@ -37,9 +39,11 @@ use controller::{Controller, Switches};
 use emu_core::cpu_6502::Cpu6502;
 use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::{types::Frame, MountKind, MountPointInfo, System};
+use high_score::HighScoreCart;
 use maria::Standard;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use thiserror::Error;
 
 pub use debugger::DebugInfo;
@@ -49,6 +53,12 @@ pub const DISPLAY_WIDTH: usize = maria::LINE_WIDTH;
 /// Sizes of the NTSC and PAL BIOS
 const BIOS_SIZES: [usize; 2] = [0x1000, 0x4000];
 
+/// Save file of the SaveKey, one for each game
+const SAVE_RAM: &str = "SaveRam";
+const HIGH_SCORE_ROM: &str = "HighScoreCart";
+/// Scores in the High Score Cart, for all games
+const HIGH_SCORE_RAM: &str = "HighScoreRam";
+
 const SAVE_STATE_VERSION: u64 = 1;
 
 #[derive(Debug, Error)]
@@ -57,6 +67,12 @@ pub enum Atari7800Error {
     Cartridge(#[from] CartridgeError),
     #[error("Invalid BIOS size: {0} bytes (expected 4 or 16 KB)")]
     InvalidBios(usize),
+    #[error("Invalid High Score Cart size: {0} bytes (expected 4 KB)")]
+    InvalidHighScoreCart(usize),
+    #[error("No cartridge is inserted")]
+    NoCartridge,
+    #[error("There is no High Score Cart: mount its ROM first")]
+    NoHighScoreCart,
     #[error("Invalid mount point: {0}")]
     InvalidMountPoint(String),
 }
@@ -102,6 +118,15 @@ impl Atari7800System {
         self.cpu.memory.hardware_mut()
     }
 
+    /// Insert a cartridge, with an empty SaveKey: each game has a file for it,
+    /// although a real one is for all games.
+    fn insert(&mut self, cartridge: Option<Cartridge>) {
+        let hardware = self.hardware_mut();
+        hardware.memory.cartridge = cartridge;
+        hardware.save_key = Default::default();
+        self.reset();
+    }
+
     /// Get mono audio samples (44.1 kHz)
     pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
         self.hardware_mut().take_samples(count)
@@ -124,8 +149,7 @@ impl Atari7800System {
     /// Insert a cartridge known to be European (see
     /// [`Cartridge::new_european`]): raw European dumps are PAL games.
     pub fn mount_european_cartridge(&mut self, data: &[u8]) -> Result<(), Atari7800Error> {
-        self.hardware_mut().memory.cartridge = Some(Cartridge::new_european(data)?);
-        self.reset();
+        self.insert(Some(Cartridge::new_european(data)?));
         Ok(())
     }
 
@@ -195,6 +219,9 @@ impl System for Atari7800System {
         }
         if hardware.memory.bios.is_some() {
             components.push(C::lle("BIOS", "7800 BIOS ROM").with_note("real ROM"));
+        }
+        if hardware.memory.high_score.is_some() {
+            components.push(C::lle("Scores", "High Score Cart").with_note("real ROM"));
         }
         EmulationInfo::new(components)
     }
@@ -308,6 +335,27 @@ impl System for Atari7800System {
                 required: true,
                 kind: MountKind::Game,
             },
+            MountPointInfo {
+                id: SAVE_RAM.to_string(),
+                name: "SaveKey".to_string(),
+                extensions: extensions(&["sav", "srm", "dat"]),
+                required: false,
+                kind: MountKind::Save,
+            },
+            MountPointInfo {
+                id: HIGH_SCORE_ROM.to_string(),
+                name: "High Score Cart ROM".to_string(),
+                extensions: extensions(&["bin", "rom"]),
+                required: false,
+                kind: MountKind::Firmware,
+            },
+            MountPointInfo {
+                id: HIGH_SCORE_RAM.to_string(),
+                name: "Scores in the High Score Cart".to_string(),
+                extensions: extensions(&["ram", "sav", "srm"]),
+                required: false,
+                kind: MountKind::Save,
+            },
         ]
     }
 
@@ -319,7 +367,30 @@ impl System for Atari7800System {
                 }
                 self.hardware_mut().memory.bios = Some(data.to_vec());
             }
-            "Cartridge" => self.hardware_mut().memory.cartridge = Some(Cartridge::new(data)?),
+            "Cartridge" => {
+                self.insert(Some(Cartridge::new(data)?));
+                return Ok(());
+            }
+            SAVE_RAM => {
+                let hardware = self.hardware_mut();
+                if hardware.memory.cartridge.is_none() {
+                    return Err(Atari7800Error::NoCartridge);
+                }
+                hardware.save_key.attach_file(data);
+                return Ok(());
+            }
+            HIGH_SCORE_ROM => {
+                let cart = HighScoreCart::new(data);
+                let cart = cart.ok_or(Atari7800Error::InvalidHighScoreCart(data.len()))?;
+                let slot = &mut self.hardware_mut().memory.high_score;
+                *slot = Some(cart.with_scores_of(slot.take()));
+            }
+            HIGH_SCORE_RAM => {
+                let cart = &mut self.hardware_mut().memory.high_score;
+                let cart = cart.as_mut().ok_or(Atari7800Error::NoHighScoreCart)?;
+                cart.attach_file(data);
+                return Ok(());
+            }
             other => return Err(Atari7800Error::InvalidMountPoint(other.to_string())),
         }
         self.reset();
@@ -329,7 +400,21 @@ impl System for Atari7800System {
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
         match mount_point_id {
             "BIOS" => self.hardware_mut().memory.bios = None,
-            "Cartridge" => self.hardware_mut().memory.cartridge = None,
+            "Cartridge" => {
+                self.insert(None);
+                return Ok(());
+            }
+            SAVE_RAM => {
+                self.hardware_mut().save_key.detach_file();
+                return Ok(());
+            }
+            HIGH_SCORE_ROM => self.hardware_mut().memory.high_score = None,
+            HIGH_SCORE_RAM => {
+                if let Some(cart) = &mut self.hardware_mut().memory.high_score {
+                    cart.detach_file();
+                }
+                return Ok(());
+            }
             other => return Err(Atari7800Error::InvalidMountPoint(other.to_string())),
         }
         // Removing the cartridge cuts the power
@@ -338,10 +423,43 @@ impl System for Atari7800System {
     }
 
     fn is_mounted(&self, mount_point_id: &str) -> bool {
+        let hardware = self.cpu.memory.hardware();
+        let high_score = hardware.memory.high_score.as_ref();
         match mount_point_id {
-            "BIOS" => self.cpu.memory.hardware().memory.bios.is_some(),
-            "Cartridge" => self.cpu.memory.hardware().memory.cartridge.is_some(),
+            "BIOS" => hardware.memory.bios.is_some(),
+            "Cartridge" => hardware.memory.cartridge.is_some(),
+            SAVE_RAM => hardware.save_key.has_file(),
+            HIGH_SCORE_ROM => high_score.is_some(),
+            HIGH_SCORE_RAM => high_score.is_some_and(HighScoreCart::has_file),
             _ => false,
+        }
+    }
+
+    fn save_ram_mount(&self) -> Option<&'static str> {
+        let hardware = self.cpu.memory.hardware();
+        hardware.memory.cartridge.as_ref().map(|_| SAVE_RAM)
+    }
+
+    fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
+        let hardware = self.cpu.memory.hardware();
+        let unsaved = match mount_point_id {
+            SAVE_RAM => hardware.save_key.unsaved(),
+            HIGH_SCORE_RAM => hardware.memory.high_score.as_ref()?.unsaved(),
+            _ => None,
+        };
+        unsaved.map(|data| Cow::Owned(data.to_vec()))
+    }
+
+    fn mark_media_saved(&mut self, mount_point_id: &str) {
+        let hardware = self.hardware_mut();
+        match mount_point_id {
+            SAVE_RAM => hardware.save_key.mark_saved(),
+            HIGH_SCORE_RAM => {
+                if let Some(cart) = &mut hardware.memory.high_score {
+                    cart.mark_saved();
+                }
+            }
+            _ => {}
         }
     }
 

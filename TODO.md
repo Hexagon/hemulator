@@ -108,7 +108,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Flash memory with two banks**: the LPC2104-2106 on DPC+/CDF cartridges with 128 KB read two banks of flash memory at the same time. The model has one bank, as in the LPC2103, so ARM code waits a few clocks too long after some branches there. — `crates/systems/atari2600/src/cartridge/flash.rs`
 - [ ] **Paddles that the detection misses**: Canyon Bomber and Tacscan look at a paddle once per frame, and some games read them only after a menu, so they must be chosen in the GUI. — `crates/systems/atari2600/src/controller.rs`
 - [ ] **Light gun and what it sees**: the sensor reacts to the beam wherever it is, also where the picture is black. — `crates/systems/atari2600/src/controller.rs`
-- [ ] **More controllers**: SaveKey/AtariVox, QuadTari, MindLink, KidVid, CompuMate. — `crates/systems/atari2600/src/controller.rs`
+- [ ] **More controllers**: the voice of the AtariVox, QuadTari, MindLink, KidVid, CompuMate. — `crates/systems/atari2600/src/controller.rs`
 
 ### Low
 - [ ] **Rare boards**: 4A50, CTY, TVBoy, ELF, BUS and MovieCart. — `crates/systems/atari2600/src/cartridge/mod.rs`
@@ -135,7 +135,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## Atari 7800
 
 ### Medium
-- [ ] **High Score Cart and SaveKey**: high scores are not kept. The cart has 2 KB of battery RAM at $1000 and a ROM at $3000; the SaveKey is an I2C EEPROM on port 2. — `crates/systems/atari7800/src/cartridge.rs`
 - [ ] **Controllers**: light gun, paddles, trackball, keypad, driving controller. The header (bytes 55 and 56) names them; the Atari 2600 crate has most of them. — `crates/systems/atari7800/src/controller.rs`
 - [ ] **Boards of recent homebrew**: Banksets and HALT-banked RAM are refused, the YM2151 is silent, and Souper only has its ROM banks and fixed RAM (no RAM banks, own banks for MARIA or sound). — `crates/systems/atari7800/src/cartridge.rs`
 
@@ -170,10 +169,9 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## MSX / MSX2
 
 ### Medium
-- [ ] **Recognize save RAM**: the mappers with a battery must be chosen by hand. A program that selects a bank beyond its ROM and writes there has it. — `crates/systems/msx/src/cartridge.rs`
+- [ ] **Size of recognized save RAM**: an ASCII cartridge whose RAM is found when it is written to gets a bank of RAM for each one beyond the ROM. A game that expects 2 KB to repeat needs the mapper chosen by hand. — `crates/systems/msx/src/cartridge.rs`
 
 ### Low
-- [ ] **Clock RAM**: the 26 half bytes that BASIC keeps its settings in are not saved to disk. — `crates/systems/msx/src/bus.rs`
 - [ ] **Disk images with whole tracks**: DMK files, for copy-protected disks. `FloppyDrive` works with raw tracks but stores sectors only. — `crates/core/src/floppy/drive.rs`
 - [ ] **Printer**: port 91h goes nowhere; it says that it is busy. — `crates/systems/msx/src/bus.rs`
 

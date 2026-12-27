@@ -82,6 +82,9 @@ mount atari5200 BIOS
 mount atari5200 Cartridge
 mount atari7800 BIOS
 mount atari7800 Cartridge
+mount atari7800 HighScoreCart
+mount atari7800 HighScoreRam
+mount atari7800 SaveRam
 mount atari800 BASIC
 mount atari800 BIOS
 mount atari800 Cartridge
@@ -126,6 +129,7 @@ mount msx Tape
 mount msx2 BIOS
 mount msx2 Cartridge
 mount msx2 Cartridge2
+mount msx2 ClockRam
 mount msx2 DiskA
 mount msx2 DiskB
 mount msx2 DiskROM
