@@ -641,6 +641,11 @@ impl PcBus {
         self.elapsed_ns
     }
 
+    /// The clock frequency of the CPU, as the last [`Self::tick`] gave it
+    pub fn cpu_hz(&self) -> u64 {
+        self.cpu_hz
+    }
+
     pub fn machine(&self) -> MachineType {
         self.machine
     }
