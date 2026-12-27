@@ -228,6 +228,12 @@
         "note": "Installs and starts to the desktop with 16 MB and VGA",
         "reports": []
       },
+      "420ZX (486)": {
+        "status": "works",
+        "version": "0.0.48",
+        "note": "Installs and starts to the desktop, with SVGA. One that is moved here from another motherboard needs a [repair](../guides/windows-95-3.1-emulator.md#windows-95-moved-to-420zx-486)",
+        "reports": []
+      },
       "486 PCI": {
         "status": "works",
         "version": "0.0.47",

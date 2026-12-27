@@ -27,7 +27,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 | **FreeDOS 1.4** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Windows 3.1** | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Windows for Workgroups 3.11** | – | – | ? | ? | ? | ? | ? | ? | ✅ |
-| **Windows 95 OSR2** | – | – | ✅ | ? | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Windows 95 OSR2** | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Windows 98 SE** | – | – | – | ? | ? | ? | ? | ? | 🟡 |
 | **Windows 2000** | – | – | – | – | – | ? | ? | ? | ? |
 | **Windows XP** | – | – | – | – | – | ? | ? | ? | ? |
@@ -109,11 +109,12 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 | MS-DOS 6.22 | ✅ Works | 0.0.48 | Starts from the hard disk and runs Windows 3.1 |
 | FreeDOS 1.4 | ✅ Works | 0.0.48 | Starts from a floppy |
 | Windows 3.1 | ✅ Works | 0.0.48 | An installation from another motherboard starts to the Program Manager |
+| Windows 95 OSR2 | ✅ Works | 0.0.48 | Installs and starts to the desktop, with SVGA. One that is moved here from another motherboard needs a [repair](../guides/windows-95-3.1-emulator.md#windows-95-moved-to-420zx-486) |
 | Tiny Core Linux 15 | ✅ Works | 0.0.48 | Starts from the CD to the desktop, with network card and power off |
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Windows 95 OSR2, Windows 98 SE, Small Linux 0.8.1, OpenBSD 7.8, KolibriOS.
+**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Windows 98 SE, Small Linux 0.8.1, OpenBSD 7.8, KolibriOS.
 
 **Needs a newer PC**: Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), ReactOS 0.4.15 (a Pentium).
 
