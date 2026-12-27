@@ -73,7 +73,7 @@ const FLAG_RF: u32 = 0x0001_0000;
 const FLAG_VM: u32 = 0x0002_0000;
 
 /// Hidden part of a segment register
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct SegmentCache {
     /// Selector the cache was loaded from
     pub selector: u16,
@@ -216,7 +216,7 @@ pub(crate) enum IntSource {
 }
 
 /// A fault raised during an instruction
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Fault {
     pub vector: u8,
     pub error: Option<u16>,

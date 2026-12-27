@@ -24,7 +24,7 @@ const QUEUE: usize = OUTPUT_RATE as usize / 4;
 const FULL_SCALE: f64 = 18_000.0;
 
 /// One signal on the line
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Signal {
     /// The relay, or a pulse of a pulse dial
     Click,
@@ -54,7 +54,7 @@ pub enum Signal {
 }
 
 /// A signal with its place in time, in seconds
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sound {
     pub start: f64,
     pub end: f64,
@@ -346,7 +346,7 @@ impl Score {
 }
 
 /// Passes the band of a telephone line
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Telephone {
     /// Input and output of the two high pass stages
     high: [(f64, f64); 2],
@@ -371,7 +371,7 @@ impl Telephone {
 }
 
 /// The speaker, playing the sounds of a call
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Speaker {
     /// The sounds that have not ended, with what they need to remember
     sounds: Vec<(Sound, f64)>,

@@ -19,7 +19,7 @@ use emu_core::cpu_8086::CpuModel;
 use emu_core::options::OptionValue;
 
 /// The names of the variants are stored in projects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum MachineType {
     /// Any processor with any parts, as every PC was before there were types.
     /// Projects from that time depend on it.
@@ -48,7 +48,7 @@ impl OptionValue for MachineType {
 }
 
 /// What is on the motherboard, and what its BIOS knows
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Hardware {
     /// The chips of the AT: second interrupt and DMA controllers, 8042 keyboard
     /// controller and clock with CMOS memory. Their BIOS services come with

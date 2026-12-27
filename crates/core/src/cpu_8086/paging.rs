@@ -32,7 +32,7 @@ const CR0_WP: u32 = 0x0001_0000;
 const TLB_SIZE: usize = 256;
 
 /// One cached translation
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct TlbEntry {
     /// Linear page number + 1 (0 = empty)
     tag: u32,
@@ -56,6 +56,25 @@ impl Default for Tlb {
         Self {
             entries: Box::new([TlbEntry::default(); TLB_SIZE]),
         }
+    }
+}
+
+/// In a save state: the entries that are in use
+impl serde::Serialize for Tlb {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(self.entries.iter().filter(|entry| entry.tag != 0))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Tlb {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut tlb = Self::default();
+        for entry in Vec::<TlbEntry>::deserialize(d)? {
+            if let Some(page) = entry.tag.checked_sub(1) {
+                tlb.entries[page as usize % TLB_SIZE] = entry;
+            }
+        }
+        Ok(tlb)
     }
 }
 

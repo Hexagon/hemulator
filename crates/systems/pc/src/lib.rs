@@ -34,6 +34,9 @@ mod shared_folder; // A folder of the host as a hard disk
 #[cfg(test)]
 mod smoke_tests;
 mod sound_bank; // Instruments for General MIDI
+mod state; // Save states
+#[cfg(test)]
+mod state_tests;
 mod svga_bios; // Extended modes of the SVGA adapter
 mod vbe; // INT 10h: VESA and the functions of the SVGA adapter
 mod vga_bios; // VGA BIOS mode tables and mode set
@@ -1229,28 +1232,16 @@ impl System for PcSystem {
     }
 
     fn save_state(&self) -> Value {
-        // PC systems don't use save states like consoles
-        // State is preserved in the disk images themselves
-        // This is kept for API compatibility but returns minimal data
-        serde_json::json!({
-            "version": 1,
-            "system": "pc",
-            "note": "PC state is preserved in disk images, not save states"
-        })
+        self.saved_state()
     }
 
-    fn load_state(&mut self, _state: &Value) -> Result<(), serde_json::Error> {
-        // PC systems don't use save states
-        // This is a no-op for API compatibility
-        Ok(())
+    fn load_state(&mut self, state: &Value) -> Result<(), serde_json::Error> {
+        self.load_saved_state(state)
     }
 
+    /// Not with a hard disk that is used straight from its file
     fn supports_save_states(&self) -> bool {
-        // PC systems don't use save states like consoles
-        // State is preserved in disk images (which can be modified and saved)
-        // System configuration (CPU model, boot priority) should be set via
-        // the GUI or command-line arguments, not save states
-        false
+        self.can_save_state()
     }
 
     fn machine_options(&self) -> Vec<MachineOption> {
@@ -1689,17 +1680,12 @@ mod tests {
     fn test_save_load_state() {
         let sys = PcSystem::new();
 
-        // PC systems don't use save states (returns minimal placeholder)
         let state = sys.save_state();
         assert_eq!(state["system"], "pc");
         assert_eq!(state["version"], 1);
-        assert_eq!(
-            state["note"],
-            "PC state is preserved in disk images, not save states"
-        );
 
         let mut sys2 = PcSystem::new();
-        assert!(sys2.load_state(&state).is_ok()); // Should be a no-op
+        assert!(sys2.load_state(&state).is_ok());
     }
 
     #[test]
@@ -1922,8 +1908,7 @@ mod tests {
     #[test]
     fn test_supports_save_states() {
         let sys = PcSystem::new();
-        // PC systems don't support save states - state is in disk images
-        assert!(!sys.supports_save_states());
+        assert!(sys.supports_save_states());
     }
 
     #[test]

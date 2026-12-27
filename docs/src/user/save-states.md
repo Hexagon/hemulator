@@ -11,7 +11,7 @@ nav_order: 4
 ### Save States
 
 Save states are stored in `saves/<rom_hash>/state1.json` to `state5.json` in the [data folder](configuration.md#settings-file-config-json) (**Help → Open Data Folder**):
-- Each game gets its own directory based on ROM hash
+- Each game gets its own directory based on ROM hash. A PC gets one for its project, `pc-<hash>`
 - 5 slots available per game. The menu shows when each of them was saved, or that it is empty
 - **Save**: **Emulation → Save State**, or **Ctrl+1** to **Ctrl+5**
 - **Load**: **Emulation → Load State**, or **Ctrl+Shift+1** to **Ctrl+Shift+5**
@@ -23,14 +23,21 @@ Save states are stored in `saves/<rom_hash>/state1.json` to `state5.json` in the
 - **All consoles, handhelds, the C64, the SC-3000, the MSX and the Atari 800**: Supported, except on the Nintendo DS. A state holds the whole machine, so the game goes on exactly where it was saved
 - States saved with version 0.0.40-2 or older cannot be loaded for NES, SNES and CHIP-8. They lacked most of the machine, so loading them broke the running game
 - States saved with version 0.0.40-1 or older cannot be loaded for Game Boy and Game Boy Color, whose emulation was rewritten in 0.0.40-2
-- **PC/DOS**: Not supported - PC systems use **Project files** (.hemu) instead
-  - **File → Save Project** saves the current VM configuration to a `.hemu` project file
-  - **File → Open Project** loads a `.hemu` project file to restore all settings
-  - VM files include all mounted disk images, BIOS, and boot priority settings
-  - Disk state is preserved in the disk image files themselves (as in a real PC)
-  - This approach matches how real PCs work - state persists on disks, not in memory snapshots
+- **PC**: Supported, see [Save states on the PC](#save-states-on-the-pc)
 
 Versions up to 0.0.40-3 kept all slots in `states.json`. It is split when the game is opened, and kept as `states.json.old`, or as `states.json.broken` if it cannot be read.
+
+### Save States on the PC
+
+A state of the PC holds its memory, processor and cards, but not what is on its disks. It belongs to the project, or without a project to the first disk that is mounted, and is stored in `saves/pc-<hash of that path>/`.
+
+- **The hard disks must be as they were when the state was saved.** If the PC has written to a hard disk since then, the state is not loaded and the status bar says so. Loading it would let the PC write over the newer files with what it remembers of the older ones. So a state can be loaded right after it was saved, or after you have put back a copy of the disk from that moment. The same goes for a [folder of the host](systems/pc.md#use-a-folder-as-drive-d) used as a drive: its files must be unchanged
+- The state is only for the same machine: machine type, processor, memory, cards and BIOS must be the same
+- Another floppy disk or CD than at the time of the state stays in its drive. The PC sees it as a disk that was changed
+- A call of the modem is ended, as when the line is lost. The network card is connected again, but programs lose their open connections
+- The clock of the PC goes on from the time of the state. A system that reads the clock at start only, such as DOS, shows the old time until it is set
+- A PC with a hard disk of 2 GB or more cannot save states
+- States are not saved in the project file and do not follow a [package](configuration.md#packages-hemupack)
 
 ### Game Saves and Disks
 

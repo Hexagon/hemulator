@@ -58,7 +58,7 @@ pub const MEMORY_WINDOW: u32 = 16 << 20;
 /// Entries of the memory FIFO
 const FIFO_ENTRIES: usize = 0x1_0000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Model {
     /// Voodoo Graphics with 4 MB: 2 MB for the picture and 2 MB for textures
     Graphics,
@@ -93,6 +93,36 @@ impl Model {
 pub struct Voodoo {
     model: Model,
     chip: RefCell<Chip>,
+}
+
+impl serde::Serialize for Voodoo {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut chip = self.chip.borrow_mut();
+        chip.pool.sync();
+        (*chip).serialize(s)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Voodoo {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let chip = Chip::deserialize(d)?;
+        let model = chip.model;
+        let shared = &chip.pool.shared;
+        if chip.tmus.len() != model.tmus()
+            || shared.frame.len() != model.frame_memory() / 2
+            || shared.texture.len() != model.tmus()
+            || (shared.texture.iter()).any(|t| t.read().unwrap().len() != model.texture_memory())
+            || chip.front.max(chip.back) > 2
+            || chip.ready.is_some_and(|(buffer, _)| buffer > 2)
+        {
+            return Err(D::Error::custom("not the memory of this 3D card"));
+        }
+        Ok(Self {
+            model,
+            chip: RefCell::new(chip),
+        })
+    }
 }
 
 impl Voodoo {
@@ -197,19 +227,31 @@ impl Voodoo {
 }
 
 /// A write that waits for the retrace
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum Command {
     Register { address: u32, value: u32 },
     Frame { offset: u32, value: u32, lanes: u32 },
     Texture { offset: u32, value: u32 },
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Tmu {
     registers: texture::Registers,
+    #[serde(with = "crate::serde_state::big_array")]
     palette: [u32; 256],
+    /// Made from the palette and the registers
+    #[serde(skip, default = "no_colors")]
     colors: Arc<[Argb; 256]>,
+    #[serde(skip, default = "yes")]
     colors_changed: bool,
+}
+
+fn no_colors() -> Arc<[Argb; 256]> {
+    Arc::new([[0; 4]; 256])
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Tmu {
@@ -224,7 +266,7 @@ impl Tmu {
 }
 
 /// What holds up the commands
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Block {
     /// A swap with the value of its command
     Swap(u32),
@@ -232,11 +274,14 @@ enum Block {
     Interrupt,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Chip {
     model: Model,
     init_enable: u32,
+    #[serde(with = "crate::serde_state::big_array")]
     registers: [u32; 256],
     tmus: Vec<Tmu>,
+    #[serde(with = "crate::serde_state::big_array")]
     fog_table: [[u8; 2]; 64],
     triangle: Triangle,
     setup: setup::Setup,
@@ -246,10 +291,14 @@ struct Chip {
     dac: dac::Dac,
     dac_data: u8,
 
+    /// The memory of the card. Saved when everything is drawn.
+    #[serde(with = "pool::memory")]
     pool: Pool,
     /// The registers in the form that the jobs use, until one changes
+    #[serde(skip)]
     state: Option<Arc<State>>,
     /// The last such state, and what `state_for` made of it
+    #[serde(skip)]
     other_state: Option<(Arc<State>, Arc<State>)>,
     triangles_out: u32,
 

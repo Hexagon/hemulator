@@ -10,7 +10,7 @@ const SECTOR: usize = 2048;
 const BOOT_RECORD: u32 = 17;
 
 /// The default entry in the boot catalog of a CD
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CdBoot {
     /// 0: no emulation, 1 to 3: a floppy of 1.2, 1.44 or 2.88 MB
     pub media: u8,

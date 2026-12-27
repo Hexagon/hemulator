@@ -30,7 +30,7 @@ const GAIN: f32 = 0.4;
 /// Blocks that the reverb needs to fade away
 const TAIL: usize = 5 * SAMPLE_RATE as usize / BLOCK;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Channel {
     drums: bool,
     bank: u8,
@@ -122,8 +122,10 @@ impl Channel {
 
 /// The synthesizer. Give it bytes with [`write`](Self::write) and get sound with
 /// [`sample`](Self::sample).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Synth {
+    /// Not saved: [`Synth::restore`] gives a loaded state its bank
+    #[serde(skip)]
     font: Arc<SoundFont>,
     parser: Parser,
     channels: [Channel; 16],
@@ -131,6 +133,7 @@ pub struct Synth {
     voices: Vec<Voice>,
     reverb: Reverb,
     chorus: Chorus,
+    #[serde(with = "crate::serde_state::f32_bits2")]
     block: [[f32; 2]; BLOCK],
     at: usize,
     /// Blocks until the reverb has faded away
@@ -243,6 +246,18 @@ impl Synth {
             .into_iter()
             .find(|&(bank, program)| self.font.has_preset(bank, program))
             .unwrap_or_default()
+    }
+
+    /// Give a synthesizer from a save state the bank that it played from. A
+    /// note whose samples are not in this bank ends.
+    pub fn restore(&mut self, font: Arc<SoundFont>) {
+        self.voices.retain_mut(|voice| voice.find_samples(&font));
+        self.font = font;
+    }
+
+    /// The bank that is played from
+    pub fn font(&self) -> &Arc<SoundFont> {
+        &self.font
     }
 
     fn note_on(&mut self, number: u8, key: u8, velocity: u8) {
@@ -444,6 +459,32 @@ mod tests {
 
     fn assert_near(v: f32, expected: f32, part: f32) {
         assert!((v / expected - 1.0).abs() < part, "{v}, not {expected}");
+    }
+
+    /// The bank is not in a save state: the notes find their samples again
+    #[test]
+    fn a_saved_synthesizer_plays_on() {
+        let mut synth = synth_with(&[], &[(0, 0), (128, 0)]);
+        send(
+            &mut synth,
+            &[0xC1, 0, 0x91, 69, 100, 0x91, 60, 90, 0xB1, 1, 60],
+        );
+        play(&mut synth, 0.1);
+        let state = serde_json::to_string(&synth).unwrap();
+        let mut loaded: Synth = serde_json::from_str(&state).unwrap();
+        loaded.restore(synth.font().clone());
+        assert_eq!(serde_json::to_string(&loaded).unwrap(), state);
+        for synth in [&mut synth, &mut loaded] {
+            send(synth, &[0x81, 60, 0, 0x91, 72, 80]);
+        }
+        let (sound, same) = (play(&mut synth, 0.5), play(&mut loaded, 0.5));
+        assert!(peak(&sound, 0) > 0.01);
+        assert!(sound == same);
+
+        // With another bank, the notes that it has no samples for end
+        let mut loaded: Synth = serde_json::from_str(&state).unwrap();
+        loaded.restore(Arc::new(SoundFont::default()));
+        assert!(loaded.voices.is_empty());
     }
 
     #[test]

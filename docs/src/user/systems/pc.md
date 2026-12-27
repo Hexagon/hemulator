@@ -250,7 +250,7 @@ The start floppy of Windows 98 calls the CD drive E:, and the installed Windows 
 
 ## Project Files
 
-The PC has no save states. A `.hemu` project file keeps the mounted disks and the hardware settings, and what is on the disks stays in their image files. Save one with **File → Save Project** and open it with **File → Open Project**. It is a text file that can also be written by hand:
+A `.hemu` project file keeps the mounted disks and the hardware settings, and what is on the disks stays in their image files. Save one with **File → Save Project** and open it with **File → Open Project**. It is a text file that can also be written by hand:
 
 ```json
 {

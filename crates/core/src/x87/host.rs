@@ -31,7 +31,7 @@ pub const SUBR: u8 = 5;
 pub const DIV: u8 = 6;
 pub const DIVR: u8 = 7;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Operation {
     None,
     Add,
@@ -42,11 +42,13 @@ enum Operation {
 }
 
 /// An operation that may have rounded its result
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct Rounded {
     operation: Operation,
     control: u16,
+    #[serde(with = "crate::serde_state::f64_bit")]
     a: f64,
+    #[serde(with = "crate::serde_state::f64_bit")]
     b: f64,
 }
 

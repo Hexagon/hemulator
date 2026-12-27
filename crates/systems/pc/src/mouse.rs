@@ -6,7 +6,7 @@
 #![allow(dead_code)] // Many methods used only by host integration, not tests
 
 /// Mouse button state
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct MouseButtons {
     /// Left button pressed
     pub left: bool,
@@ -44,6 +44,7 @@ impl MouseButtons {
 }
 
 /// Microsoft Mouse Driver state
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Mouse {
     /// Driver installed flag
     installed: bool,

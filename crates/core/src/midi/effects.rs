@@ -7,8 +7,9 @@ type Mono = [f32; BLOCK];
 type Stereo = [[f32; 2]; BLOCK];
 
 /// A delay whose length is the one of its buffer
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Delay {
+    #[serde(with = "crate::serde_state::f32_blob")]
     buffer: Vec<f32>,
     at: usize,
     /// The low-pass filter in the loop of a comb
@@ -51,7 +52,7 @@ impl Delay {
 /// The reverb of Schroeder and Moorer with the lengths of Jezar's Freeverb,
 /// which is in the public domain: eight combs side by side, then four all-pass
 /// filters after each other, for each side
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Reverb {
     combs: [Vec<Delay>; 2],
     all_passes: [Vec<Delay>; 2],
@@ -86,8 +87,9 @@ impl Reverb {
 }
 
 /// Delays that slowly get longer and shorter
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Chorus {
+    #[serde(with = "crate::serde_state::f32_blob")]
     buffer: Vec<f32>,
     at: usize,
     /// 0 to 1

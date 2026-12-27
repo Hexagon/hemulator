@@ -17,7 +17,7 @@ const BASE_NS: f32 = 24_200.0;
 const RANGE_NS: f32 = 1_100_000.0;
 
 /// The game port with what is connected to it
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct GamePort {
     /// Time that each one-shot takes, for the axes that are connected
     axes: [Option<u64>; 4],

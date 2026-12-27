@@ -13,7 +13,7 @@ use crate::CpuModel;
 ///
 /// Implements DPMI 0.9 specification for protected mode memory management,
 /// interrupt handling, and descriptor table operations.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DpmiDriver {
     /// Whether DPMI is installed
     installed: bool,
@@ -36,7 +36,7 @@ pub struct DpmiDriver {
 }
 
 /// DPMI descriptor entry
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct DpmiDescriptor {
     selector: u16,
     base: u32,

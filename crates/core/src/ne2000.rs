@@ -41,8 +41,10 @@ const BYTE_NS: u64 = 800;
 /// Preamble, checksum and the gap between two frames, in bytes
 const FRAME_OVERHEAD: u64 = 24;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Memory {
     rom: [u8; 32],
+    #[serde(with = "crate::serde_state::blob_array")]
     ram: Box<[u8; RAM_SIZE]>,
 }
 
@@ -82,13 +84,20 @@ impl PacketMemory for Memory {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Ne2000 {
     chip: Dp8390,
     memory: Memory,
+    /// Not saved: connect the card again after loading a state
+    #[serde(skip, default = "unplugged")]
     link: Box<dyn NetworkLink>,
     address: MacAddress,
     /// Time until the wire is free for the next frame to the card
     busy_ns: u64,
+}
+
+fn unplugged() -> Box<dyn NetworkLink> {
+    Box::new(Unplugged)
 }
 
 impl Ne2000 {

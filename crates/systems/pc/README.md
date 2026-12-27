@@ -289,7 +289,6 @@ pc.set_boot_priority(BootPriority::FloppyFirst);
 // Run the system - disk writes happen in memory
 let frame = pc.step_frame()?;
 
-// PC systems don't use save states like ROM-based consoles.
 // Drives the guest wrote to are reported by `modified_media()`; the GUI
 // writes them back to their image files and calls `mark_media_saved()`.
 ```
@@ -412,10 +411,8 @@ screenshot. Without it every key goes to the guest.
 See [User Manual](https://hemulator.56k.guru/user/systems/pc/) for user-facing limitations.
 
 **Technical Limitations**:
-- **No save states**: PC systems don't use save states like ROM-based consoles
-  - System state is preserved in the disk images themselves
+- **Save states do not hold the disks**: a state has a print of each hard disk (size and a hash per 64 KB), and is refused when a disk differs, see `src/state.rs`. Hard disks of 2 GB or more, which are used from their file, have no save states
   - Disk writes happen in memory; the GUI writes modified images back to their files on eject, remount, system/project switch and exit
-  - This is fundamentally different from NES/GB where ROM is read-only and state is separate
 - INT 10h (Video BIOS) extensively implemented (teletype, cursor control, scrolling, character I/O and all standard mode sets)
 - INT 21h (DOS API) is partially implemented (character I/O works; file operations are stubs)
 - Frame-based timing (not cycle-accurate)

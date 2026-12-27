@@ -92,6 +92,7 @@ fn get_interrupt_priority(int_num: u8) -> InterruptPriority {
 }
 
 /// PC CPU wrapper
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct PcCpu {
     pub(crate) cpu: Cpu8086<PcBus>,
     /// True while a BIOS service runs from its ROM stub (interrupts may be

@@ -32,7 +32,7 @@
 //! datasheet (1993); OSDev wiki "ISA DMA".
 
 /// Direction of a channel's transfers (mode bits 3-2)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DmaTransfer {
     /// No memory access (address and count still step)
     Verify,
@@ -45,7 +45,7 @@ pub enum DmaTransfer {
 }
 
 /// One cycle that the program asked for, without a device
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SoftwareCycle {
     /// Copy a byte from `from` on channel 0 to `to` on channel 1, and pass it
     /// to [`Dma8237::set_temporary`]
@@ -58,7 +58,7 @@ pub enum SoftwareCycle {
     },
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Channel {
     base_address: u16,
     base_count: u16,
@@ -71,7 +71,7 @@ struct Channel {
 }
 
 /// One 8237A controller
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Dma8237 {
     channels: [Channel; 4],
     flip_flop: bool,

@@ -32,7 +32,7 @@ const COMPLETED: u8 = 0x13;
 const NO_AUDIO: u8 = 0x15;
 
 /// What the interface does after a packet
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Execution {
     Done,
     /// With this sense key
@@ -49,7 +49,7 @@ pub(super) enum Execution {
 type Sense = (u8, u8);
 
 /// Which parts of the sectors READ CD returns
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Part {
     /// 2048 bytes
     Data,
@@ -66,8 +66,10 @@ impl Part {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Cdrom {
+    /// Not saved: the disc is put back after loading a state
+    #[serde(skip)]
     disc: Option<Disc>,
     sense: Sense,
     /// Media changed or reset, not reported yet
@@ -125,6 +127,18 @@ impl Cdrom {
         self.data.clear();
         self.left = 0;
         self.lba = 0;
+    }
+
+    /// Put the disc back into a drive from a save state, which was saved
+    /// with this disc in it. The program in the machine notices nothing.
+    pub fn put_back(&mut self, disc: Option<Disc>) {
+        self.disc = disc;
+    }
+
+    /// Take the disc out without telling the machine, to put it into the
+    /// drive of a save state
+    pub fn remove_disc(&mut self) -> Option<Disc> {
+        self.disc.take()
     }
 
     pub fn disc(&self) -> Option<&Disc> {

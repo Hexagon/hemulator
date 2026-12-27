@@ -31,7 +31,7 @@ const COMMAND: usize = 0x04;
 const BARS: usize = 0x10;
 
 /// What a base address register asks for
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Region {
     /// Bytes of memory, a power of two; whether reading has no side effects
     Memory { size: u32, prefetchable: bool },
@@ -40,7 +40,7 @@ pub enum Region {
 }
 
 /// Identity of a function
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Identity {
     pub vendor: u16,
     pub device: u16,

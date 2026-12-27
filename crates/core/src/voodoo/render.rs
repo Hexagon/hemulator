@@ -177,7 +177,7 @@ pub(super) struct State {
 }
 
 /// Value at vertex A with the changes per pixel and per line
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Gradient {
     pub start: i64,
     pub dx: i64,
@@ -201,7 +201,7 @@ impl Gradient {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Triangle {
     /// Corners from top to bottom with four fraction bits
     pub x: [i32; 3],
