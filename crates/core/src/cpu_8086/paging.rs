@@ -82,6 +82,15 @@ pub(crate) enum Access {
     Write,
 }
 
+/// The segment registers at the start of an emulated firmware routine
+/// ([`Cpu8086::begin_firmware_call`])
+#[derive(Debug, Clone, Copy)]
+pub struct FirmwareCall {
+    segments: [u16; 6],
+    caches: [super::SegmentCache; 6],
+    cache_dirty: bool,
+}
+
 impl<M: Memory8086> Cpu8086<M> {
     /// Drop every cached translation
     pub(crate) fn flush_tlb(&mut self) {
@@ -234,20 +243,30 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     /// An emulated firmware routine is about to run in place of the
-    /// instruction at CS:IP, so [`Self::firmware_page_fault`] can undo it
-    pub fn begin_firmware_call(&mut self) {
+    /// instruction at CS:IP. Returns the state [`Self::firmware_page_fault`]
+    /// needs to undo it.
+    pub fn begin_firmware_call(&mut self) -> FirmwareCall {
         self.instruction_start_ip = self.ip;
         self.instruction_start_sp = self.sp;
         self.fault_snapshot = [
             self.ax, self.bx, self.cx, self.dx, self.si, self.di, self.bp, self.flags,
         ];
+        FirmwareCall {
+            segments: std::array::from_fn(|i| self.seg_value(i)),
+            caches: self.seg_cache,
+            cache_dirty: self.cache_dirty,
+        }
     }
 
     /// The firmware routine started with [`Self::begin_firmware_call`]
     /// touched a page at `lin` that is not present: page fault at its first
-    /// instruction, with the general registers it was called with. The
-    /// operating system maps the page and the routine runs again.
-    pub fn firmware_page_fault(&mut self, lin: u32, write: bool) {
+    /// instruction, with the general and segment registers it was called
+    /// with. The operating system maps the page and the routine runs again.
+    pub fn firmware_page_fault(&mut self, call: FirmwareCall, lin: u32, write: bool) {
+        for (idx, v) in call.segments.into_iter().enumerate() {
+            self.set_seg_value(idx, v);
+        }
+        (self.seg_cache, self.cache_dirty) = (call.caches, call.cache_dirty);
         self.page_fault(lin, false, write, true);
         self.deliver_pending_fault();
     }
