@@ -427,7 +427,7 @@ impl C64System {
         if self.instruction_tracer.is_enabled() {
             self.trace_instruction();
         }
-        self.cpu.step_with_interrupts();
+        emu_core::watched_call!(self.breakpoint_manager, self.cpu.step_with_interrupts());
         let ended = self.cpu.memory.hardware().vic.frames() != frame;
         if ended {
             self.cpu.memory.hardware_mut().synchronize();

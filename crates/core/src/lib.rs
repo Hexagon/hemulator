@@ -27,6 +27,7 @@ pub mod cpu_sh2;
 pub mod cpu_spc700;
 pub mod cpu_vr4300;
 pub mod cpu_z80;
+pub mod data_watch;
 pub mod debug;
 pub mod disasm_6502;
 pub mod disasm_65c816;

@@ -19,10 +19,6 @@ impl SnesCpu {
         self.cpu.reset();
     }
 
-    pub fn step(&mut self) -> u32 {
-        self.cpu.step()
-    }
-
     pub fn bus(&self) -> &SnesBus {
         &self.cpu.memory
     }

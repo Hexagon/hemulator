@@ -233,11 +233,11 @@ impl MegaDriveSystem {
 
     fn step(&mut self) {
         if !self.instruction_tracer.is_enabled() {
-            self.cpu.step();
+            emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
             return;
         }
         let instruction = self.disassemble_instruction(self.cpu.regs.instruction_address());
-        self.cpu.step();
+        emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
         if let Some(instruction) = instruction {
             let state = self.get_cpu_state();
             self.instruction_tracer.trace(instruction, state);

@@ -272,11 +272,11 @@ impl GbSystem {
 
     fn step(&mut self) {
         if !self.instruction_tracer.is_enabled() {
-            self.cpu.step();
+            emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
             return;
         }
         let instruction = self.disassemble_instruction(self.cpu.regs.pc as u32);
-        self.cpu.step();
+        emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
         if let Some(instruction) = instruction {
             let state = self.get_cpu_state();
             self.instruction_tracer.trace(instruction, state);

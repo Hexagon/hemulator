@@ -1645,60 +1645,57 @@ impl EmulatorSystem {
         matches!(self, EmulatorSystem::PC(sys) if sys.is_off())
     }
 
-    /// The breakpoint that stopped the last frame before its end
-    fn check_breakpoint(&self) -> Option<u32> {
-        match self {
-            EmulatorSystem::NES(sys) => sys.check_breakpoint(),
-            EmulatorSystem::GameBoy(sys) => sys.check_breakpoint(),
-            EmulatorSystem::GBA(sys) => sys.check_breakpoint(),
-            EmulatorSystem::Atari2600(sys) => sys.check_breakpoint(),
-            EmulatorSystem::PC(sys) => sys.check_breakpoint(),
-            EmulatorSystem::SNES(sys) => sys.check_breakpoint(),
-            EmulatorSystem::N64(sys) => sys.check_breakpoint(),
-            EmulatorSystem::SMS(sys) => sys.check_breakpoint(),
-            EmulatorSystem::Chip8(sys) => sys.check_breakpoint(),
-            EmulatorSystem::ColecoVision(sys) => sys.check_breakpoint(),
-            EmulatorSystem::SG1000(sys) => sys.check_breakpoint(),
-            EmulatorSystem::MSX(sys) => sys.check_breakpoint(),
-            EmulatorSystem::PS1(sys) => sys.check_breakpoint(),
-            EmulatorSystem::Saturn(sys) => sys.check_breakpoint(),
-            EmulatorSystem::GameAndWatch(sys) => sys.check_breakpoint(),
-            EmulatorSystem::NDS(_) => None,
-            EmulatorSystem::Atari5200(sys) => sys.check_breakpoint(),
-            EmulatorSystem::Atari800(sys) => sys.check_breakpoint(),
-            EmulatorSystem::Atari7800(sys) => sys.check_breakpoint(),
-            EmulatorSystem::MegaDrive(sys) => sys.check_breakpoint(),
-            EmulatorSystem::PcEngine(sys) => sys.check_breakpoint(),
-            EmulatorSystem::C64(sys) => sys.check_breakpoint(),
-        }
+    /// The breakpoints. None on systems without.
+    fn breakpoint_manager(&self) -> Option<&emu_core::breakpoints::BreakpointManager> {
+        Some(match self {
+            EmulatorSystem::NES(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::GameBoy(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::GBA(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::Atari2600(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::PC(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::SNES(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::N64(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::SMS(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::Chip8(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::ColecoVision(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::SG1000(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::MSX(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::PS1(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::Saturn(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::GameAndWatch(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::Atari5200(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::Atari800(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::Atari7800(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::MegaDrive(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::PcEngine(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::C64(sys) => sys.get_breakpoint_manager(),
+            EmulatorSystem::NDS(_) => return None,
+        })
+    }
+
+    /// The breakpoint that stopped the last frame before its end, as text: "the
+    /// breakpoint at $8000", or "$8000, after a write to $0200".
+    fn check_breakpoint(&self) -> Option<String> {
+        use emu_core::breakpoints::BreakpointType;
+
+        let manager = self.breakpoint_manager()?;
+        let pc = manager.stopped_at()?;
+        Some(match manager.stopped_by() {
+            None => format!("the breakpoint at ${pc:04X}"),
+            Some(data) => {
+                let access = match data.breakpoint_type {
+                    BreakpointType::Write => "write to",
+                    _ => "read from",
+                };
+                format!("${pc:04X}, after a {access} ${:04X}", data.address)
+            }
+        })
     }
 
     /// Get all active breakpoints
     fn get_breakpoints(&self) -> Vec<emu_core::breakpoints::Breakpoint> {
-        match self {
-            EmulatorSystem::NES(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::GameBoy(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::GBA(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::Atari2600(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::PC(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::SNES(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::N64(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::SMS(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::Chip8(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::ColecoVision(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::SG1000(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::MSX(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::PS1(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::Saturn(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::GameAndWatch(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::NDS(_) => Vec::new(),
-            EmulatorSystem::Atari5200(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::Atari800(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::Atari7800(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::MegaDrive(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::PcEngine(sys) => sys.get_breakpoint_manager().get_all(),
-            EmulatorSystem::C64(sys) => sys.get_breakpoint_manager().get_all(),
-        }
+        let manager = self.breakpoint_manager();
+        manager.map(|m| m.get_all()).unwrap_or_default()
     }
 
     /// The breakpoints, to change them. None on systems without.
@@ -2115,6 +2112,15 @@ fn address(name: &str, value: &str) -> Result<u32, String> {
 }
 
 impl CliArgs {
+    fn has_breakpoints(&self) -> bool {
+        let lists = [
+            &self.breakpoints,
+            &self.read_breakpoints,
+            &self.write_breakpoints,
+        ];
+        lists.iter().any(|list| !list.is_empty())
+    }
+
     /// Parse the arguments after the name of the program.
     fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut args = CliArgs::default();
@@ -3502,7 +3508,7 @@ fn main() {
     // If debug dump is requested or breakpoints are set, run without GUI for faster execution
     if cli_args.debug_dump_pc.is_some()
         || cli_args.debug_dump_cycles.is_some()
-        || !cli_args.breakpoints.is_empty()
+        || cli_args.has_breakpoints()
     {
         eprintln!("Running in headless mode for debug dump...");
 
@@ -3530,10 +3536,16 @@ fn main() {
         if let Some(cycles) = trigger_cycles {
             eprintln!("  - After {} cycles", cycles);
         }
-        if !cli_args.breakpoints.is_empty() {
+        if cli_args.has_breakpoints() {
             eprintln!("  - When any breakpoint is hit:");
-            for &bp in &cli_args.breakpoints {
-                eprintln!("    - ${:06X}", bp);
+            for (kind, addresses) in [
+                ("", &cli_args.breakpoints),
+                ("read from ", &cli_args.read_breakpoints),
+                ("write to ", &cli_args.write_breakpoints),
+            ] {
+                for address in addresses {
+                    eprintln!("    - {kind}${address:06X}");
+                }
             }
         }
         eprintln!("  - Output file: {}", dump_file);
@@ -3571,11 +3583,8 @@ fn main() {
                         } || breakpoint_hit.is_some();
 
                     if should_dump {
-                        if let Some(bp_pc) = breakpoint_hit {
-                            eprintln!(
-                                "Breakpoint hit at PC=${:06X} after {} cycles",
-                                bp_pc, total_cycles
-                            );
+                        if let Some(stop) = breakpoint_hit {
+                            eprintln!("Stopped at {stop} after {total_cycles} cycles");
                         } else {
                             eprintln!("Trigger condition met at {} cycles", total_cycles);
                         }
@@ -4940,7 +4949,7 @@ fn main() {
                                 let pixel_aspect = sys.pixel_aspect(&frame);
                                 egui_app.screen.show(frame, pixel_aspect);
                                 let message = match sys.check_breakpoint() {
-                                    Some(pc) => format!("Stopped at the breakpoint at ${pc:04X}"),
+                                    Some(stop) => format!("Stopped at {stop}"),
                                     None => "Stepped one frame".to_string(),
                                 };
                                 egui_app.status_bar.set_message(message);
@@ -5692,7 +5701,7 @@ fn main() {
                                 let pixel_aspect = sys.pixel_aspect(&frame);
                                 egui_app.screen.show(frame, pixel_aspect);
                                 let message = match sys.check_breakpoint() {
-                                    Some(pc) => format!("Stopped at the breakpoint at ${pc:04X}"),
+                                    Some(stop) => format!("Stopped at {stop}"),
                                     None => "Stepped one frame".to_string(),
                                 };
                                 egui_app.status_bar.set_message(message);
@@ -5933,12 +5942,10 @@ fn main() {
                         let gain = audio_out::system_gain(sys.system_type());
                         audio.push_frame_samples(&audio_samples, samples_per_frame, gain);
 
-                        if let Some(pc) = sys.check_breakpoint() {
+                        if let Some(stop) = sys.check_breakpoint() {
                             settings.emulation_speed = 0.0;
                             egui_app.property_pane.emulation_speed_percent = 0;
-                            egui_app
-                                .status_bar
-                                .set_message(format!("Paused at the breakpoint at ${pc:04X}"));
+                            egui_app.status_bar.set_message(format!("Paused at {stop}"));
                             break;
                         }
                         if sys.is_off() {

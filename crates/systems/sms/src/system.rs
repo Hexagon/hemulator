@@ -303,7 +303,7 @@ impl System for SmsSystem {
             }
 
             if std::mem::take(&mut self.nmi_pending) {
-                let nmi_cycles = self.cpu.nmi();
+                let nmi_cycles = emu_core::watched_call!(self.breakpoint_manager, self.cpu.nmi());
                 self.cycles += nmi_cycles as u64;
                 self.total_cycles += nmi_cycles as u64;
                 self.psg.borrow_mut().run(nmi_cycles);
@@ -316,7 +316,8 @@ impl System for SmsSystem {
 
             // Execute one CPU instruction
             let pc_before = self.cpu.pc as u32;
-            let cpu_cycles = self.cpu.step() as u64;
+            let cpu_cycles =
+                emu_core::watched_call!(self.breakpoint_manager, self.cpu.step()) as u64;
             self.cycles += cpu_cycles;
             self.total_cycles += cpu_cycles;
             self.psg.borrow_mut().run(cpu_cycles as u32);
@@ -342,7 +343,8 @@ impl System for SmsSystem {
             // The ISR reads the status register to identify the interrupt type,
             // which clears ALL pending flags and de-asserts /INT.
             if self.vdp.borrow().irq_line_active() {
-                let irq_cycles = self.cpu.interrupt(0xFF);
+                let irq_cycles =
+                    emu_core::watched_call!(self.breakpoint_manager, self.cpu.interrupt(0xFF));
                 self.cycles += irq_cycles as u64;
                 self.total_cycles += irq_cycles as u64;
                 self.psg.borrow_mut().run(irq_cycles);

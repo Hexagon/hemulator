@@ -474,7 +474,7 @@ impl System for MsxSystem {
             if !self.autostart.is_done() {
                 self.autostart.update(self.cpu.pc, &mut self.cpu.memory);
             }
-            let cycles = self.cpu.step();
+            let cycles = emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
             self.cpu.memory.advance(cycles);
 
             if self.instruction_tracer.is_enabled() {
@@ -486,7 +486,8 @@ impl System for MsxSystem {
 
             // The line stays low until the program reads the status
             if self.cpu.memory.video.interrupt_line() {
-                let cycles = self.cpu.interrupt(0xFF);
+                let cycles =
+                    emu_core::watched_call!(self.breakpoint_manager, self.cpu.interrupt(0xFF));
                 self.cpu.memory.advance(cycles);
             }
         }
@@ -1214,12 +1215,16 @@ mod tests {
 
     #[test]
     fn stops_at_breakpoints() {
+        use emu_core::breakpoint_check::check_data_breakpoint;
+        use emu_core::breakpoints::Breakpoint;
+
         #[rustfmt::skip]
         let program = [
             b'A', b'B', 0x10, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             0xF3,             // DI
-            0x04, 0x0C,       // loop: INC B : INC C
-            0x18, 0xFC,       // JR loop
+            0x32, 0x00, 0xC0, // loop: LD ($C000),A
+            0x04,             // INC B
+            0x18, 0xFA,       // JR loop
         ];
         let mut rom = vec![0; 0x4000];
         rom[..program.len()].copy_from_slice(&program);
@@ -1233,6 +1238,7 @@ mod tests {
             system
         };
         let stop = MsxSystem::breakpoint_manager_mut;
-        emu_core::breakpoint_check::check_breakpoint(new, stop, 0x4012, 5).unwrap();
+        emu_core::breakpoint_check::check_breakpoint(new, stop, 0x4014, 5).unwrap();
+        check_data_breakpoint(new, stop, Breakpoint::new_write(0xC000), 5).unwrap();
     }
 }

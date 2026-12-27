@@ -14,6 +14,8 @@
 
 use super::pmode::{IntSource, SEG_CS};
 use super::{Cpu8086, Memory8086, FLAG_TF};
+use crate::breakpoints::{Breakpoint, BreakpointManager};
+use crate::data_watch::DataAccess;
 
 /// DR6: #DB because of TF
 pub(crate) const DR6_SINGLE_STEP: u32 = 1 << 14;
@@ -24,7 +26,38 @@ const ON_EXECUTION: u32 = 0;
 const ON_WRITE: u32 = 1;
 const ON_ACCESS: u32 = 3;
 
+/// Breakpoints on data that the user of the emulator has set. The program does
+/// not know of them.
+#[derive(Debug)]
+pub(super) struct Watch {
+    breakpoints: BreakpointManager,
+    hit: Option<Breakpoint>,
+}
+
 impl<M: Memory8086> Cpu8086<M> {
+    /// Compare the operands of the instructions in [`Cpu8086::step`] with the
+    /// breakpoints on data, if there are any. Their addresses are linear.
+    /// [`Cpu8086::run`] does not look at them.
+    pub fn watch(&mut self, breakpoints: &BreakpointManager) {
+        self.watch = breakpoints.watches_data().then(|| {
+            Box::new(Watch {
+                breakpoints: breakpoints.clone(),
+                hit: None,
+            })
+        });
+    }
+
+    /// The first breakpoint on data that was hit since the last call
+    pub fn take_watch_hit(&mut self) -> Option<Breakpoint> {
+        self.watch.as_mut()?.hit.take()
+    }
+
+    /// Whether [`Self::check_data_breakpoints`] wants to know of accesses
+    #[inline]
+    pub(super) fn is_data_watched(&self) -> bool {
+        self.debug_regs[7] & 0xFF != 0 || self.watch.is_some()
+    }
+
     /// Whether each instruction has to be looked at for debug exceptions
     #[inline]
     pub(crate) fn is_debugging(&self) -> bool {
@@ -86,6 +119,15 @@ impl<M: Memory8086> Cpu8086<M> {
         self.debug_trap |= self.matching_breakpoints(at, |kind| {
             kind == ON_ACCESS || (is_write && kind == ON_WRITE)
         });
+        if let Some(watch) = self.watch.as_mut().filter(|watch| watch.hit.is_none()) {
+            let access = DataAccess {
+                address: at,
+                size: 1,
+                mask: u32::MAX,
+                is_write,
+            };
+            watch.hit = access.find(&watch.breakpoints);
+        }
     }
 
     /// The bits of DR6 for the enabled breakpoints that cover the address `at`

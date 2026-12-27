@@ -512,6 +512,9 @@ pub struct Cpu8086<M: Memory8086> {
     /// current instruction
     debug_trap: u32,
 
+    /// Breakpoints of the emulator on data, see [`Cpu8086::watch`]
+    watch: Option<Box<debug::Watch>>,
+
     /// Interrupt shadow: external interrupts are held off for one
     /// instruction after STI or a load of SS
     irq_inhibit: bool,
@@ -603,6 +606,7 @@ impl<M: Memory8086> Cpu8086<M> {
             has_ignored_rep: false,
             debug_regs: [0; 8],
             debug_trap: 0,
+            watch: None,
             irq_inhibit: false,
         }
     }

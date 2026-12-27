@@ -2,7 +2,8 @@
 
 use crate::pad::{buttons, PadInput};
 use crate::Ps1System;
-use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::breakpoint_check::{check_breakpoint, check_data_breakpoint};
+use emu_core::breakpoints::Breakpoint;
 use emu_core::debug::Debugger;
 use emu_core::sound_check::assert_tone;
 use emu_core::state_check::check_save_state;
@@ -155,4 +156,8 @@ fn stops_at_breakpoints() {
     // The loop that waits for a byte
     let stop = Ps1System::breakpoint_manager_mut;
     check_breakpoint(system, stop, START + 4 * 21, 5).unwrap();
+    // The status and data registers of the controller port, the first by its
+    // address without the cache
+    check_data_breakpoint(system, stop, Breakpoint::new_read(0xBF80_1044), 5).unwrap();
+    check_data_breakpoint(system, stop, Breakpoint::new_write(0x1F80_1040), 5).unwrap();
 }

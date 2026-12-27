@@ -13,6 +13,7 @@
 //! - the first instruction of a handler always runs
 
 use crate::cpu_6502::{Cpu6502, Memory6502};
+use crate::data_watch::Watched;
 use serde::{Deserialize, Serialize};
 
 /// State of the NMI and IRQ inputs
@@ -95,6 +96,12 @@ impl InterruptInputs {
 /// A cycle exact bus with interrupt inputs
 pub trait InterruptBus: Memory6502 {
     fn interrupt_inputs(&mut self) -> &mut InterruptInputs;
+}
+
+impl<M: InterruptBus> InterruptBus for Watched<'_, M> {
+    fn interrupt_inputs(&mut self) -> &mut InterruptInputs {
+        self.memory.interrupt_inputs()
+    }
 }
 
 impl<M: InterruptBus> Cpu6502<M> {

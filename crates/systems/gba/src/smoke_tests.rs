@@ -1,7 +1,8 @@
 //! Picture, sound and controls of the whole console
 
 use crate::GbaSystem;
-use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::breakpoint_check::{check_breakpoint, check_data_breakpoint};
+use emu_core::breakpoints::Breakpoint;
 use emu_core::sound_check::assert_tone;
 use emu_core::types::Frame;
 use emu_core::System;
@@ -94,4 +95,8 @@ fn stops_at_breakpoints() {
     // subs in the loop over the dots
     let stop = GbaSystem::breakpoint_manager_mut;
     check_breakpoint(system, stop, 0x0800_0040, 10).unwrap();
+    // The upper half of KEYINPUT, and the first dot. The loop over the dots
+    // takes more than four frames
+    check_data_breakpoint(system, stop, Breakpoint::new_read(0x0400_0131), 5).unwrap();
+    check_data_breakpoint(system, stop, Breakpoint::new_write(0x0600_0000), 5).unwrap();
 }

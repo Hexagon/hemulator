@@ -12,6 +12,7 @@
 //! The core agrees with the SingleStepTests suite for the 68000 (registers,
 //! memory, order and times of all bus cycles); see `examples/m68000_tests.rs`.
 
+use crate::data_watch::{impl_watched, Watched};
 use serde::{Deserialize, Serialize};
 
 /// Function codes: what an access is for
@@ -57,6 +58,54 @@ pub trait Bus68000 {
 
     /// The RESET instruction drives the reset line.
     fn reset_devices(&mut self) {}
+
+    /// An instruction reads or writes `size` bytes of data at `addr`, the address that the
+    /// program uses. The access itself is a call of its own. Only for
+    /// breakpoints: see [`crate::data_watch`].
+    #[inline(always)]
+    fn on_access(&self, _addr: u32, _size: u32, _is_write: bool) {}
+}
+
+impl<B: Bus68000 + ?Sized> Bus68000 for Watched<'_, B> {
+    fn read_word(&mut self, addr: u32, function: u8) -> u16 {
+        self.memory.read_word(addr, function)
+    }
+
+    fn read_byte(&mut self, addr: u32, function: u8) -> u8 {
+        self.memory.read_byte(addr, function)
+    }
+
+    fn write_word(&mut self, addr: u32, val: u16, function: u8) {
+        self.memory.write_word(addr, val, function);
+    }
+
+    fn write_byte(&mut self, addr: u32, val: u8, function: u8) {
+        self.memory.write_byte(addr, val, function);
+    }
+
+    fn idle(&mut self, clocks: u32) {
+        self.memory.idle(clocks);
+    }
+
+    fn test_and_set(&mut self, addr: u32, function: u8) -> u8 {
+        self.memory.test_and_set(addr, function)
+    }
+
+    fn interrupt_level(&mut self) -> u8 {
+        self.memory.interrupt_level()
+    }
+
+    fn acknowledge_interrupt(&mut self, level: u8) -> u8 {
+        self.memory.acknowledge_interrupt(level)
+    }
+
+    fn reset_devices(&mut self) {
+        self.memory.reset_devices();
+    }
+
+    fn on_access(&self, addr: u32, size: u32, is_write: bool) {
+        self.compare(addr, size, 0xFF_FFFF, is_write);
+    }
 }
 
 pub const CARRY: u16 = 0x01;
@@ -255,6 +304,8 @@ pub struct Cpu68000<B: Bus68000> {
     pub bus: B,
 }
 
+impl_watched!(Cpu68000<Bus68000>, dyn Bus68000 + '_, bus, [regs]);
+
 impl<B: Bus68000> Cpu68000<B> {
     pub fn new(bus: B) -> Self {
         Self {
@@ -368,6 +419,7 @@ impl<B: Bus68000> Cpu68000<B> {
 
     #[inline]
     fn write_word(&mut self, addr: u32, val: u16, function: u8) -> Access<()> {
+        self.bus.on_access(addr, 2, true);
         if addr & 1 != 0 {
             return Err(Fault {
                 addr,
@@ -380,7 +432,9 @@ impl<B: Bus68000> Cpu68000<B> {
         Ok(())
     }
 
+    /// Read data.
     fn read(&mut self, addr: u32, size: Size, function: u8) -> Access<u32> {
+        self.bus.on_access(addr, size.bytes(), false);
         Ok(match size {
             Byte => self.bus.read_byte(addr & 0xFF_FFFF, function) as u32,
             Word => self.read_word(addr, function)? as u32,
@@ -394,6 +448,7 @@ impl<B: Bus68000> Cpu68000<B> {
     fn write(&mut self, addr: u32, val: u32, size: Size, function: u8) -> Access<()> {
         match size {
             Byte => {
+                self.bus.on_access(addr, 1, true);
                 self.bus.write_byte(addr & 0xFF_FFFF, val as u8, function);
                 Ok(())
             }
@@ -1206,6 +1261,8 @@ impl<B: Bus68000> Cpu68000<B> {
         let place = self.locate(mode, reg, Byte)?;
         let val = match place {
             Place::Memory { addr, function } => {
+                self.bus.on_access(addr, 1, false);
+                self.bus.on_access(addr, 1, true);
                 self.bus.test_and_set(addr & 0xFF_FFFF, function) as u32
             }
             _ => {
@@ -1670,6 +1727,7 @@ impl<B: Bus68000> Cpu68000<B> {
         }
         // The register is only written after both words.
         let addr = self.regs.a[reg].wrapping_sub(4);
+        self.bus.on_access(addr, 4, false);
         let low = self.read_word(addr.wrapping_add(2), function)? as u32;
         let high = self.read_word(addr, function)? as u32;
         self.regs.a[reg] = addr;

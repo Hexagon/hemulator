@@ -262,7 +262,7 @@ impl System for Atari2600System {
             if self.instruction_tracer.is_enabled() {
                 self.trace_instruction();
             }
-            self.cpu.step();
+            emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
         }
         let hardware = self.cpu.memory.hardware();
         let clocks = (hardware.cycles - start) * u64::from(bus::CLOCKS_PER_CYCLE);

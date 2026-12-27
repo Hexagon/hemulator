@@ -618,7 +618,7 @@ impl System for Atari800System {
             if self.instruction_tracer.is_enabled() {
                 self.trace_instruction();
             }
-            machine::step_cpu(&mut self.cpu);
+            machine::step_cpu(&mut self.cpu, &mut self.breakpoint_manager);
         }
         let hardware = self.cpu.memory.hardware();
         let pixels = hardware.chips.gtia.frame().iter();

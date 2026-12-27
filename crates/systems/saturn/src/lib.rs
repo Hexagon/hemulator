@@ -22,6 +22,7 @@ use bus::Hardware;
 use emu_core::apu::TimingMode;
 use emu_core::breakpoints::BreakpointManager;
 use emu_core::cpu_sh2::Sh2;
+use emu_core::data_watch::Watched;
 use emu_core::debug::Debugger;
 use emu_core::emulation::EmulationInfo;
 use emu_core::instruction_tracer::InstructionTracer;
@@ -211,7 +212,15 @@ impl SaturnSystem {
         } else {
             self.master.cycles + 1
         };
-        self.master.run(&mut self.hw, target);
+        if self.breakpoint_manager.watches_data() {
+            let mut bus = Watched::new(&mut self.hw, &self.breakpoint_manager);
+            self.master.run(&mut bus, target);
+            if let Some(hit) = bus.into_hit() {
+                self.breakpoint_manager.hit_data(hit);
+            }
+        } else {
+            self.master.run(&mut self.hw, target);
+        }
     }
 
     /// The master CPU has reached the end of a slice: the others follow.
@@ -679,14 +688,20 @@ mod tests {
 
     #[test]
     fn stops_at_breakpoints() {
+        use emu_core::breakpoint_check::check_data_breakpoint;
+        use emu_core::breakpoints::Breakpoint;
+
         let new = || {
             let mut sys = with_test_disc();
             sys.set_clock(0); // not the time of the test
             run(&mut sys, 100);
             sys
         };
-        // In the loop that waits for the vertical blanking
         let stop = SaturnSystem::breakpoint_manager_mut;
+        // In the loop that waits for the vertical blanking
         emu_core::breakpoint_check::check_breakpoint(new, stop, 0x0600_45DA, 3).unwrap();
+        // The counter it waits for, also by its address without the cache
+        check_data_breakpoint(new, stop, Breakpoint::new_read(0x0603_0000), 3).unwrap();
+        check_data_breakpoint(new, stop, Breakpoint::new_write(0x2603_0003), 3).unwrap();
     }
 }

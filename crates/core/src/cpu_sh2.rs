@@ -19,6 +19,7 @@
 //! - SH-1/SH-2 Software Manual (Renesas, REJ09B0171)
 //! - SH7604 Hardware Manual (Renesas, REJ09B0098)
 
+use crate::data_watch::Watched;
 use crate::serde_state::big_array;
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +73,77 @@ pub trait Sh2Bus {
     /// or `None` for the one that belongs to the level.
     fn acknowledge_interrupt(&mut self, _is_slave: bool, _level: u8) -> Option<u8> {
         None
+    }
+
+    /// An instruction reads or writes `size` bytes of data at `addr`, the address that the
+    /// program uses. The access itself is a call of its own. Only for
+    /// breakpoints: see [`crate::data_watch`].
+    #[inline(always)]
+    fn on_access(&self, _addr: u32, _size: u32, _is_write: bool) {}
+}
+
+/// Run a CPU with this in place of the bus to look at the breakpoints on data.
+impl<B: Sh2Bus + ?Sized> Sh2Bus for Watched<'_, B> {
+    fn read8(&mut self, addr: u32) -> u8 {
+        self.memory.read8(addr)
+    }
+
+    fn read16(&mut self, addr: u32) -> u16 {
+        self.memory.read16(addr)
+    }
+
+    fn read32(&mut self, addr: u32) -> u32 {
+        self.memory.read32(addr)
+    }
+
+    fn write8(&mut self, addr: u32, val: u8) {
+        self.memory.write8(addr, val);
+    }
+
+    fn write16(&mut self, addr: u32, val: u16) {
+        self.memory.write16(addr, val);
+    }
+
+    fn write32(&mut self, addr: u32, val: u32) {
+        self.memory.write32(addr, val);
+    }
+
+    fn fetch(&mut self, addr: u32) -> u16 {
+        self.memory.fetch(addr)
+    }
+
+    fn read_time(&self, addr: u32, bytes: u32) -> u32 {
+        self.memory.read_time(addr, bytes)
+    }
+
+    fn write_time(&self, addr: u32, bytes: u32) -> u32 {
+        self.memory.write_time(addr, bytes)
+    }
+
+    fn dma_time(&self, source: u32, destination: u32, bytes: u32) -> u32 {
+        self.memory.dma_time(source, destination, bytes)
+    }
+
+    fn undefined_instruction(&mut self, cpu: &mut Sh2, opcode: u16) -> bool {
+        self.memory.undefined_instruction(cpu, opcode)
+    }
+
+    fn interrupt_level(&mut self, is_slave: bool) -> u8 {
+        self.memory.interrupt_level(is_slave)
+    }
+
+    fn acknowledge_interrupt(&mut self, is_slave: bool, level: u8) -> Option<u8> {
+        self.memory.acknowledge_interrupt(is_slave, level)
+    }
+
+    fn on_access(&self, addr: u32, size: u32, is_write: bool) {
+        // The same memory, with and without the cache
+        let mask = if addr >> 29 <= 1 {
+            0x07FF_FFFF
+        } else {
+            u32::MAX
+        };
+        self.compare(addr & !(size - 1), size, mask, is_write);
     }
 }
 
@@ -626,6 +698,7 @@ impl Sh2 {
     /// Read like an instruction of the program
     #[inline(always)]
     pub fn load32<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32) -> u32 {
+        bus.on_access(addr, 4, false);
         if addr >> 29 <= 1 {
             self.read_external(bus, addr, 4);
             return bus.read32(addr & 0x07FF_FFFC);
@@ -643,6 +716,7 @@ impl Sh2 {
 
     #[inline(always)]
     pub fn load16<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32) -> u16 {
+        bus.on_access(addr, 2, false);
         if addr >> 29 <= 1 {
             self.read_external(bus, addr, 2);
             return bus.read16(addr & 0x07FF_FFFE);
@@ -659,6 +733,7 @@ impl Sh2 {
 
     #[inline(always)]
     pub fn load8<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32) -> u8 {
+        bus.on_access(addr, 1, false);
         if addr >> 29 <= 1 {
             self.read_external(bus, addr, 1);
             return bus.read8(addr & 0x07FF_FFFF);
@@ -672,6 +747,7 @@ impl Sh2 {
 
     #[inline(always)]
     pub fn store32<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32, val: u32) {
+        bus.on_access(addr, 4, true);
         if addr >> 29 <= 1 {
             self.write_external(bus, addr, 4);
             return bus.write32(addr & 0x07FF_FFFC, val);
@@ -690,6 +766,7 @@ impl Sh2 {
 
     #[inline(always)]
     pub fn store16<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32, val: u16) {
+        bus.on_access(addr, 2, true);
         if addr >> 29 <= 1 {
             self.write_external(bus, addr, 2);
             return bus.write16(addr & 0x07FF_FFFE, val);
@@ -707,6 +784,7 @@ impl Sh2 {
 
     #[inline(always)]
     pub fn store8<B: Sh2Bus>(&mut self, bus: &mut B, addr: u32, val: u8) {
+        bus.on_access(addr, 1, true);
         if addr >> 29 <= 1 {
             self.write_external(bus, addr, 1);
             return bus.write8(addr & 0x07FF_FFFF, val);

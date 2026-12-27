@@ -875,6 +875,13 @@ impl PcSystem {
 
     emu_core::impl_breakpoint_methods!();
 
+    /// Stop before the next instruction if the last one hit a breakpoint on data
+    fn note_data_breakpoint(&mut self) {
+        if let Some(hit) = self.cpu.cpu.take_watch_hit() {
+            self.breakpoint_manager.hit_data(hit);
+        }
+    }
+
     /// Enable or disable breakpoints
     pub fn set_breakpoints_enabled(&mut self, enabled: bool) {
         self.breakpoint_manager.set_enabled(enabled);
@@ -1135,6 +1142,7 @@ impl System for PcSystem {
             self.cpu.bus_mut().pit.start_frame();
         }
         let has_breakpoints = self.breakpoint_manager.is_armed();
+        self.cpu.cpu.watch(&self.breakpoint_manager);
         // Devices and interrupts wait this long at most
         const BATCHES_PER_SECOND: u64 = 100_000;
         let batch = (cpu_hz / BATCHES_PER_SECOND).max(16) as u32;
@@ -1155,6 +1163,7 @@ impl System for PcSystem {
                 self.cpu.idle(batch);
                 self.cpu.bus_mut().tick(batch, cpu_hz);
                 self.cpu.service_interrupts();
+                self.note_data_breakpoint();
                 continue;
             }
 
@@ -1211,6 +1220,9 @@ impl System for PcSystem {
                 self.cpu.cpu_reset();
             }
             self.cpu.service_interrupts();
+            if has_breakpoints {
+                self.note_data_breakpoint();
+            }
         }
 
         Ok(self.frame())

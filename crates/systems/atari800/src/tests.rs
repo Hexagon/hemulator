@@ -1,7 +1,8 @@
 //! Tests of the whole computer with the test program in `test_roms/atari800`
 
 use crate::{Atari800System, Model};
-use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::breakpoint_check::{check_breakpoint, check_data_breakpoint};
+use emu_core::breakpoints::Breakpoint;
 use emu_core::debug::Debugger;
 use emu_core::sound_check::assert_tone;
 use emu_core::state_check::check_save_state;
@@ -314,6 +315,9 @@ fn stops_at_breakpoints() {
     let stop = Atari800System::breakpoint_manager_mut;
     // cmp RTCLOK+2 in the main loop
     check_breakpoint(new, stop, 0x3058, 50).unwrap();
+    // RTCLOK+2, which the interrupt of the OS counts up
+    check_data_breakpoint(new, stop, Breakpoint::new_read(0x14), 50).unwrap();
+    check_data_breakpoint(new, stop, Breakpoint::new_write(0x14), 50).unwrap();
 
     // The program loader jumps to the first instruction
     let mut system = new();
