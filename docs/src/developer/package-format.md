@@ -106,6 +106,6 @@ Save states are the exception: they belong to a version of the emulated machine 
 
 | Format | Since | Changes |
 | --- | --- | --- |
-| 1 | The version after 0.0.45 | First format |
+| 1 | 0.0.46 | First format |
 
 The files in [`tests/packages`](https://github.com/Hexagon/hemulator/tree/main/crates/frontend/gui/tests/packages) are tested with every change: packages from earlier versions with what is in them, and all names that a project can contain. The packages only have generated files.
