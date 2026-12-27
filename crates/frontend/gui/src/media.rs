@@ -461,6 +461,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_printout_gets_a_file_of_its_own() {
+        let name = format!("hemulator-printouts-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&folder);
+        let print = |bytes: &[u8]| {
+            let bytes = bytes.to_vec();
+            write_printout(&folder, &Document { bytes }).unwrap()
+        };
+        let files = [print(b"one\r\n"), print(b"two\r\n"), print(b"%!PS three")];
+        let contents = files.each_ref().map(|file| fs::read(file).unwrap());
+        assert_eq!(contents, [&b"one\n"[..], b"two\n", b"%!PS three"]);
+        let types = files.each_ref().map(|file| file.extension().unwrap());
+        assert_eq!(types, ["txt", "txt", "ps"]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn each_n64_controller_keeps_a_pak_for_each_game() {
         let games = ["test-paks-a", "test-paks-b"];
         let dirs = games.map(|game| GameSaves::saves_dir().join(game));
