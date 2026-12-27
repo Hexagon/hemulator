@@ -218,7 +218,7 @@ impl SnesSystem {
     /// is set is taken as soon as the flag is cleared.
     fn poll_irq_line(&mut self) {
         if self.cpu.bus().irq_line() {
-            self.cpu.cpu.trigger_irq();
+            emu_core::watched_call!(self.breakpoint_manager, self.cpu.cpu.trigger_irq());
         }
     }
 
@@ -251,7 +251,7 @@ impl SnesSystem {
             log(LogCategory::Interrupts, LogLevel::Debug, || {
                 "SNES: NMI triggered".to_string()
             });
-            self.cpu.cpu.trigger_nmi();
+            emu_core::watched_call!(self.breakpoint_manager, self.cpu.cpu.trigger_nmi());
         }
     }
 
@@ -274,7 +274,8 @@ impl SnesSystem {
                     return false;
                 }
                 self.cpu.bus_mut().set_last_cpu_pc(pc);
-                let cpu_cycles = self.cpu.step();
+                let cpu_cycles =
+                    emu_core::watched_call!(self.breakpoint_manager, self.cpu.cpu.step());
                 let master_cycles = self.cpu.bus().take_master_cycles(cpu_cycles);
                 self.elapse(master_cycles);
                 self.poll_irq_line();
@@ -303,7 +304,7 @@ impl SnesSystem {
                         self.cpu.bus().get_hv_irq_mode()
                     )
                 });
-                self.cpu.cpu.trigger_irq();
+                emu_core::watched_call!(self.breakpoint_manager, self.cpu.cpu.trigger_irq());
             }
 
             // Record the instruction if tracing is enabled (skip WAI idle cycles)

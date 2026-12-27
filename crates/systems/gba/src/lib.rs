@@ -1265,7 +1265,11 @@ impl System for GbaSystem {
                     break;
                 }
             }
-            let mut cycles = self.cpu.step() as u64;
+            let mut cycles = if self.breakpoint_manager.watches_data() {
+                self.cpu.step_watched(&mut self.breakpoint_manager)
+            } else {
+                self.cpu.step()
+            } as u64;
 
             // Fast-forward halted CPU: batch multiple idle cycles together
             // When halted (step returns 1), advance to the nearest event boundary

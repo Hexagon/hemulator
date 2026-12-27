@@ -1,7 +1,8 @@
 //! Sound and controls of the whole console. The picture is `smoke_graphics` in `lib.rs`.
 
 use crate::{controller, SnesSystem};
-use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::breakpoint_check::{check_breakpoint, check_data_breakpoint};
+use emu_core::breakpoints::Breakpoint;
 use emu_core::debug::Debugger;
 use emu_core::sound_check::assert_tone;
 use emu_core::System;
@@ -111,4 +112,6 @@ fn stops_at_breakpoints() {
     // and #1 in the last loop
     let stop = SnesSystem::breakpoint_manager_mut;
     check_breakpoint(system, stop, 0x8000 + PROGRAM.len() as u32 - 16, 14).unwrap();
+    check_data_breakpoint(system, stop, Breakpoint::new_read(0x4212), 14).unwrap();
+    check_data_breakpoint(system, stop, Breakpoint::new_write(0x0101), 14).unwrap();
 }

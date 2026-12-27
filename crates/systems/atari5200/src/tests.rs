@@ -1,5 +1,6 @@
 use super::*;
-use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::breakpoint_check::{check_breakpoint, check_data_breakpoint};
+use emu_core::breakpoints::Breakpoint;
 use emu_core::debug::Debugger;
 use emu_core::state_check::check_save_state;
 
@@ -227,6 +228,8 @@ fn stops_at_breakpoints() {
     let new = || boot(&[0xE6, 0x80, 0x4C, 0x00, 0x80]);
     let stop = Atari5200System::breakpoint_manager_mut;
     check_breakpoint(new, stop, 0x8002, 20).unwrap();
+    check_data_breakpoint(new, stop, Breakpoint::new_read(0x80), 20).unwrap();
+    check_data_breakpoint(new, stop, Breakpoint::new_write(0x80), 20).unwrap();
 }
 
 #[test]

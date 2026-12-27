@@ -151,12 +151,12 @@ impl Atari7800System {
     /// any.
     fn step_cpu(&mut self) {
         let op = emu_core::cpu_6502::Memory6502::peek(&self.cpu.memory, self.cpu.pc);
-        let cycles = self.cpu.step();
+        let cycles = emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
         // The interrupt line is sampled in the next to last cycle, but a taken
         // branch within a page has already done it one cycle earlier.
         let taken_branch = op & 0x1F == 0x10 && cycles == 3;
         if self.hardware_mut().take_nmi(1 + taken_branch as u8) {
-            self.cpu.trigger_nmi();
+            emu_core::watched_call!(self.breakpoint_manager, self.cpu.trigger_nmi());
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Check that a system stops at breakpoints, and goes on as if nothing had
 //! happened. Used by the tests of the system crates, like [`crate::state_check`].
 
-use crate::breakpoints::BreakpointManager;
+use crate::breakpoints::{Breakpoint, BreakpointManager, BreakpointType};
 use crate::state_check::compare;
 use crate::System;
 use serde_json::Value;
@@ -23,11 +23,34 @@ pub fn check_breakpoint<S: System>(
     address: u32,
     frames: usize,
 ) -> Result<(), String> {
+    check(new, breakpoints, Breakpoint::new_execute(address), frames)
+}
+
+/// The same with a read or write breakpoint. The machine must stop after an
+/// instruction that used the address, and not for fetches of instructions.
+pub fn check_data_breakpoint<S: System>(
+    new: impl Fn() -> S,
+    breakpoints: fn(&mut S) -> &mut BreakpointManager,
+    breakpoint: Breakpoint,
+    frames: usize,
+) -> Result<(), String> {
+    check(new, breakpoints, breakpoint, frames)
+}
+
+fn check<S: System>(
+    new: impl Fn() -> S,
+    breakpoints: fn(&mut S) -> &mut BreakpointManager,
+    breakpoint: Breakpoint,
+    frames: usize,
+) -> Result<(), String> {
+    let on_data = breakpoint.breakpoint_type != BreakpointType::Execute;
+    let address = breakpoint.address;
     let mut plain = new();
     let mut stopping = new();
-    breakpoints(&mut stopping).add_execute(address);
+    breakpoints(&mut stopping).add(breakpoint.clone());
     let mut state_at_stop = None;
     let mut stops = 0;
+    let mut code = None;
 
     for frame in 0..frames {
         let error = |text: String| format!("frame {frame}: {text}");
@@ -40,8 +63,13 @@ pub fn check_breakpoint<S: System>(
                 break picture;
             };
             stops += 1;
+            code.get_or_insert(stopped_at);
+            let reason = breakpoints(&mut stopping).stopped_by().cloned();
+            if reason != on_data.then(|| breakpoint.clone()) {
+                return Err(error(format!("stopped at {stopped_at:X} for {reason:X?}")));
+            }
             let pc = stopping.debugger().map(|d| d.get_cpu_state().pc);
-            if stopped_at != address || pc.is_some_and(|pc| pc != address) {
+            if !on_data && stopped_at != address || pc.is_some_and(|pc| pc != stopped_at) {
                 return Err(error(format!("stopped at {stopped_at:X}, PC is {pc:X?}")));
             }
             // Some systems do not count
@@ -77,6 +105,16 @@ pub fn check_breakpoint<S: System>(
         loaded.load_state(&state).map_err(|e| e.to_string())?;
         loaded.step_frame().map_err(|e| e.to_string())?;
         compare("with the state of a stop", &expected, &loaded.save_state())?;
+    }
+    if let Some(code) = code.filter(|_| on_data) {
+        let mut fetching = new();
+        breakpoints(&mut fetching).add_read(code);
+        for _ in 0..frames {
+            fetching.step_frame().map_err(|e| e.to_string())?;
+            if breakpoints(&mut fetching).stopped_at().is_some() {
+                return Err(format!("the instruction at {code:X} counts as data"));
+            }
+        }
     }
     Ok(())
 }

@@ -1,6 +1,7 @@
 use super::*;
 use crate::buttons;
-use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::breakpoint_check::{check_breakpoint, check_data_breakpoint};
+use emu_core::breakpoints::Breakpoint;
 use emu_core::state_check::check_save_state;
 
 const RED: u32 = 0xFFFF_0000;
@@ -364,6 +365,8 @@ fn stops_at_breakpoints() {
     let rom = program.finish();
     let stop = GbSystem::breakpoint_manager_mut;
     check_breakpoint(|| run(&rom, 2).0, stop, start as u32 + 2, 5).unwrap();
+    check_data_breakpoint(|| run(&rom, 2).0, stop, Breakpoint::new_read(0xFF00), 5).unwrap();
+    check_data_breakpoint(|| run(&rom, 2).0, stop, Breakpoint::new_write(0xC000), 5).unwrap();
 }
 
 /// HALT with interrupts off goes on with the next instruction when there is one.

@@ -2,6 +2,10 @@
 //!
 //! This module provides a simple breakpoint system for pausing emulation
 //! at specific program counter (PC) addresses or conditions.
+//!
+//! Execution breakpoints stop before the instruction, read and write breakpoints
+//! after the one that used the address. How the CPUs report their accesses is in
+//! [`crate::data_watch`].
 
 use std::collections::HashSet;
 
@@ -58,11 +62,17 @@ pub struct BreakpointManager {
     breakpoints: HashSet<Breakpoint>,
     /// Whether breakpoints are enabled
     enabled: bool,
-    /// Whether there is an execution breakpoint to stop at. Machines ask this
-    /// before every instruction, so it is not worked out each time.
+    /// Whether there is a breakpoint to stop at. Machines ask this before every
+    /// instruction, so it is not worked out each time.
     armed: bool,
+    /// The same for breakpoints on data
+    watches_data: bool,
+    /// Breakpoint on data that the last instruction hit
+    hit: Option<Breakpoint>,
     /// Where [`Self::stops_at`] has stopped the machine
     stopped_at: Option<u32>,
+    /// The breakpoint on data that is the reason for it
+    stopped_by: Option<Breakpoint>,
 }
 
 impl BreakpointManager {
@@ -72,7 +82,10 @@ impl BreakpointManager {
             breakpoints: HashSet::new(),
             enabled: true,
             armed: false,
+            watches_data: false,
+            hit: None,
             stopped_at: None,
+            stopped_by: None,
         }
     }
 
@@ -116,13 +129,17 @@ impl BreakpointManager {
     }
 
     fn update_armed(&mut self) {
-        self.armed = self.enabled
+        self.armed = self.enabled && !self.breakpoints.is_empty();
+        self.watches_data = self.enabled
             && self
                 .breakpoints
                 .iter()
-                .any(|bp| bp.breakpoint_type == BreakpointType::Execute);
+                .any(|bp| bp.breakpoint_type != BreakpointType::Execute);
+        if !self.watches_data {
+            self.hit = None;
+        }
         if !self.armed {
-            self.stopped_at = None;
+            self.forget_stop();
         }
     }
 
@@ -133,14 +150,56 @@ impl BreakpointManager {
         self.armed
     }
 
+    /// Whether the machine can stop at an access to data. If so, it has to report
+    /// them: see [`crate::data_watch`].
+    #[inline]
+    pub fn watches_data(&self) -> bool {
+        self.watches_data
+    }
+
+    /// The breakpoint on data that an access hits: `size` bytes from `address`,
+    /// where only the bits in `mask` count. The others are not connected, or
+    /// lead to the same memory.
+    pub fn find_data(
+        &self,
+        kind: BreakpointType,
+        address: u32,
+        size: u32,
+        mask: u32,
+    ) -> Option<Breakpoint> {
+        if !self.watches_data {
+            return None;
+        }
+        let is_hit = |bp: &&Breakpoint| {
+            bp.breakpoint_type == kind && bp.address.wrapping_sub(address) & mask < size
+        };
+        // The same one each time, and not as they happen to lie in the set
+        let hits = self.breakpoints.iter().filter(is_hit);
+        hits.min_by_key(|bp| bp.address).cloned()
+    }
+
+    /// An instruction has hit a breakpoint on data. The next [`Self::stops_at`]
+    /// stops the machine. The first one of an instruction counts.
+    pub fn hit_data(&mut self, breakpoint: Breakpoint) {
+        self.hit.get_or_insert(breakpoint);
+    }
+
     /// Where the machine stands still since the last [`Self::stops_at`]
     pub fn stopped_at(&self) -> Option<u32> {
         self.stopped_at
     }
 
+    /// The breakpoint on data that the machine has stopped for. None if it is one
+    /// on the instruction at [`Self::stopped_at`].
+    pub fn stopped_by(&self) -> Option<&Breakpoint> {
+        self.stopped_by.as_ref()
+    }
+
     /// Forget the stop, because the machine was reset.
     pub fn forget_stop(&mut self) {
+        self.hit = None;
         self.stopped_at = None;
+        self.stopped_by = None;
     }
 
     /// Check if a breakpoint should trigger for execution
@@ -151,9 +210,10 @@ impl BreakpointManager {
         self.breakpoints.contains(&Breakpoint::new_execute(address))
     }
 
-    /// Whether to stop before the instruction at `address`. Machines ask this
-    /// before every instruction. When they go on after a stop, the same
-    /// instruction is executed.
+    /// Whether to stop before the instruction at `address`, because of itself or
+    /// the data that the one before it used. Machines ask this before every
+    /// instruction. When they go on after a stop, the same instruction is
+    /// executed.
     #[inline]
     pub fn stops_at(&mut self, address: u32) -> bool {
         self.armed && self.look_at(address)
@@ -162,7 +222,8 @@ impl BreakpointManager {
     #[cold]
     fn look_at(&mut self, address: u32) -> bool {
         let goes_on = self.stopped_at.take() == Some(address);
-        let stops = !goes_on && self.should_break_execute(address);
+        self.stopped_by = self.hit.take();
+        let stops = self.stopped_by.is_some() || !goes_on && self.should_break_execute(address);
         if stops {
             self.stopped_at = Some(address);
         }
@@ -395,5 +456,45 @@ mod tests {
         assert!(manager.stops_at(2) && !manager.stops_at(2) && manager.stops_at(2));
         manager.set_enabled(false);
         assert!(!manager.stops_at(2) && !manager.stops_at(2));
+    }
+
+    #[test]
+    fn stops_after_an_access() {
+        let mut manager = BreakpointManager::new();
+        manager.add_write(0x2001);
+        assert!(manager.is_armed() && manager.watches_data());
+        let find = |manager: &BreakpointManager, address, size, mask| {
+            manager.find_data(BreakpointType::Write, address, size, mask)
+        };
+        assert_eq!(find(&manager, 0x2000, 1, 0xFFFF), None);
+        assert_eq!(find(&manager, 0x2002, 1, 0xFFFF), None);
+        // The bits outside of the mask do not count
+        assert_eq!(find(&manager, 0x1_2001, 1, u32::MAX), None);
+        assert!(find(&manager, 0x1_2001, 1, 0xFFFF).is_some());
+        let read = manager.find_data(BreakpointType::Read, 0x2001, 1, 0xFFFF);
+        assert_eq!(read, None);
+        // One of the bytes of a word
+        let hit = find(&manager, 0x2000, 2, 0xFFFF).unwrap();
+
+        assert!(!manager.stops_at(5));
+        manager.hit_data(hit.clone());
+        assert!(manager.stops_at(6));
+        assert_eq!(manager.stopped_by(), Some(&hit));
+        assert!(!manager.stops_at(6));
+        assert_eq!(manager.stopped_by(), None);
+        // An instruction that repeats itself
+        manager.hit_data(hit.clone());
+        assert!(manager.stops_at(6));
+        // One stop for two reasons
+        manager.add_execute(7);
+        assert!(!manager.stops_at(6));
+        manager.hit_data(hit.clone());
+        assert!(manager.stops_at(7) && !manager.stops_at(7));
+
+        manager.hit_data(hit);
+        manager.clear();
+        assert!(!manager.is_armed() && !manager.watches_data());
+        manager.add_execute(9);
+        assert!(!manager.stops_at(8));
     }
 }

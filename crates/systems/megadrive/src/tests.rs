@@ -1,5 +1,6 @@
 use crate::{buttons, MegaDriveSystem, Region, SAVE_RAM};
-use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::breakpoint_check::{check_breakpoint, check_data_breakpoint};
+use emu_core::breakpoints::Breakpoint;
 use emu_core::debug::Debugger;
 use emu_core::state_check::check_save_state;
 use emu_core::types::Frame;
@@ -141,6 +142,9 @@ fn stops_at_breakpoints() {
     let stop = MegaDriveSystem::breakpoint_manager_mut;
     // The instruction after STOP, which waits for the picture
     check_breakpoint(with_test_rom, stop, 0x4D2, 3).unwrap();
+    // The lower half of the counter for frames
+    check_data_breakpoint(with_test_rom, stop, Breakpoint::new_write(0xFF0003), 3).unwrap();
+    check_data_breakpoint(with_test_rom, stop, Breakpoint::new_read(0xFFFF_0003), 3).unwrap();
 }
 
 #[test]

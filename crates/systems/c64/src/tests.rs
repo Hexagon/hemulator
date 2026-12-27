@@ -1,6 +1,7 @@
 use super::*;
 use crate::vic::{FRAME_WIDTH, PALETTE};
-use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::breakpoint_check::{check_breakpoint, check_data_breakpoint};
+use emu_core::breakpoints::Breakpoint;
 use emu_core::state_check::check_save_state;
 
 const TEST_CRT: &[u8] = include_bytes!("../../../../test_roms/c64/test.crt");
@@ -254,9 +255,9 @@ fn games_save_on_the_cartridge() {
 
 #[test]
 fn stops_at_breakpoints() {
-    // Without ROMs, an Ultimax cartridge with INX, NOP, JMP $E000 at $E000
+    // Without ROMs, an Ultimax cartridge with INX, INC $02, JMP $E000 at $E000
     let mut rom = vec![0; 0x2000];
-    rom[..5].copy_from_slice(&[0xE8, 0xEA, 0x4C, 0x00, 0xE0]);
+    rom[..6].copy_from_slice(&[0xE8, 0xE6, 0x02, 0x4C, 0x00, 0xE0]);
     rom[0x1FFC..0x1FFE].copy_from_slice(&[0x00, 0xE0]);
     let mut file = b"C64 CARTRIDGE   \0\0\0\x40\x01\x00\x00\x00\x01\x00".to_vec();
     file.resize(0x40, 0);
@@ -269,6 +270,8 @@ fn stops_at_breakpoints() {
     };
     let stop = C64System::breakpoint_manager_mut;
     check_breakpoint(new, stop, 0xE001, 5).unwrap();
+    check_data_breakpoint(new, stop, Breakpoint::new_read(2), 5).unwrap();
+    check_data_breakpoint(new, stop, Breakpoint::new_write(2), 5).unwrap();
 }
 
 #[test]

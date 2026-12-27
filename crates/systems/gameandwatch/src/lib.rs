@@ -21,6 +21,7 @@ pub mod lcd;
 pub mod mame;
 
 use emu_core::apu::TimingMode;
+use emu_core::breakpoints::{BreakpointManager, BreakpointType};
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::types::Frame;
 use emu_core::{MountKind, MountPointInfo, System};
@@ -65,11 +66,26 @@ pub struct GameAndWatchSystem {
     clocks_due: f64,
     /// Clocks since the LCD was updated.
     lcd_clocks: u32,
-    breakpoint_manager: emu_core::breakpoints::BreakpointManager,
+    breakpoint_manager: BreakpointManager,
 }
 
 fn clocks_per_frame() -> f64 {
     f64::from(cpu::CLOCK_HZ) / FRAME_RATE.frame_rate_hz()
+}
+
+/// Look at the breakpoints for the data that an instruction has used. Their
+/// addresses are those of the memory tab.
+fn look_at_breakpoints(cpu: &mut Sm5xx, manager: &mut BreakpointManager) {
+    let accesses = [
+        (BreakpointType::Read, cpu.cell_read.take()),
+        (BreakpointType::Write, cpu.cell_written.take()),
+    ];
+    for (kind, cell) in accesses {
+        let address = cell.map(|cell| debugger::RAM_BASE + cell as u32);
+        if let Some(hit) = address.and_then(|a| manager.find_data(kind, a, 1, u32::MAX)) {
+            manager.hit_data(hit);
+        }
+    }
 }
 
 impl Default for GameAndWatchSystem {
@@ -88,14 +104,14 @@ impl GameAndWatchSystem {
             held: 0,
             clocks_due: 0.0,
             lcd_clocks: 0,
-            breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
+            breakpoint_manager: BreakpointManager::new(),
         }
     }
 
     emu_core::impl_breakpoint_methods!();
 
     /// Get the breakpoint manager
-    pub fn get_breakpoint_manager(&self) -> &emu_core::breakpoints::BreakpointManager {
+    pub fn get_breakpoint_manager(&self) -> &BreakpointManager {
         &self.breakpoint_manager
     }
 
@@ -179,7 +195,11 @@ impl GameAndWatchSystem {
                 if is_stopped {
                     break;
                 }
-                self.cpu.step(&pins)
+                let clocks = self.cpu.step(&pins);
+                if self.breakpoint_manager.watches_data() {
+                    look_at_breakpoints(&mut self.cpu, &mut self.breakpoint_manager);
+                }
+                clocks
             };
             for _ in 0..clocks {
                 self.cpu.tick();
@@ -505,8 +525,14 @@ mod tests {
 
     #[test]
     fn stops_at_breakpoints() {
+        use emu_core::breakpoint_check::check_data_breakpoint;
+        use emu_core::breakpoints::Breakpoint;
+
         // The last loop
         let stop = GameAndWatchSystem::breakpoint_manager_mut;
         emu_core::breakpoint_check::check_breakpoint(system, stop, 0xDFF, 5).unwrap();
+        // EXC to the display RAM
+        check_data_breakpoint(system, stop, Breakpoint::new_read(0x1060), 1).unwrap();
+        check_data_breakpoint(system, stop, Breakpoint::new_write(0x1060), 1).unwrap();
     }
 }

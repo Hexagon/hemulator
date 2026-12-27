@@ -312,6 +312,12 @@ impl Ps1System {
         };
 
         let mut c = self.cpu.step();
+        if self.cpu.watching {
+            let access = self.cpu.accessed.take();
+            if let Some(hit) = access.and_then(|a| a.find(&self.breakpoint_manager)) {
+                self.breakpoint_manager.hit_data(hit);
+            }
+        }
         // Only count the call if the instruction at the vector ran; an
         // interrupt taken there re-executes it after the handler returns.
         if let Some(ch) = hooked_call {
@@ -449,6 +455,7 @@ impl System for Ps1System {
         // frame bounded if the display timing is programmed oddly.
         let max_cycles = MAX_CYCLES_PER_FRAME;
         let mut frame_cycles: u32 = 0;
+        self.cpu.watching = self.breakpoint_manager.watches_data();
         let mut cpu_steps: u32 = 0;
 
         while frame_cycles < max_cycles {

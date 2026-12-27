@@ -323,7 +323,7 @@ Every system is tested about equally much in CI. `cargo test --workspace` runs a
 - Load files with `include_bytes!`, so that a missing file is an error. A test must never skip itself.
 - A part that is not emulated yet is listed with its reason in `MISSING` in `crates/core/tests/smoke_tests.rs`. Remove it there when the part works.
 
-**Expected** where the system has the feature: save states and reset with `emu_core::state_check` (`check_save_state`, `check_reset`), save files with `check_save_file`, breakpoints with `emu_core::breakpoint_check::check_breakpoint`, each kind of media, and a unit test for each bug fix.
+**Expected** where the system has the feature: save states and reset with `emu_core::state_check` (`check_save_state`, `check_reset`), save files with `check_save_file`, breakpoints with `emu_core::breakpoint_check` (`check_breakpoint`, `check_data_breakpoint`), each kind of media, and a unit test for each bug fix.
 
 **Free accuracy suites** (such as Acid800) run in CI when the license allows it and they are fast enough. Suites that need files from outside the repository are `#[ignore]` with the reason.
 
@@ -714,7 +714,7 @@ hemu --trace-instructions --debug-dump-cycles 100000 --log-cpu trace game.sfc
 
 - **Circular Buffer**: Keeps last N executed instructions in memory (oldest discarded when full)
 - **Full CPU State**: Each trace entry includes all registers, flags, and the disassembled instruction
-- **Breakpoints**: Set execution breakpoints at specific addresses
+- **Breakpoints**: Stop before the instruction at an address (`--breakpoint`), or after one that reads or writes it (`--read-breakpoint`, `--write-breakpoint`; not on the N64, PC and PC Engine). A CPU core reports accesses to data with `on_access`, and the system runs it with `emu_core::watched_call!`: see `crates/core/src/data_watch.rs`
 - **Automatic Dump**: Dumps trace when breakpoint is hit
 - **Minimal Overhead**: Tracing is disabled by default for performance
 - **Cross-System**: Fully functional for NES, Game Boy, Atari 2600, SMS, SNES, CHIP-8, and N64

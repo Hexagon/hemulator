@@ -11,6 +11,8 @@
 //!
 //! For detailed CPU reference documentation, see: `docs/src/references/z80.md`
 
+use crate::data_watch::{impl_watched, Watched};
+
 // Z80 Flag bits
 const FLAG_S: u8 = 0b10000000; // Sign
 const FLAG_Z: u8 = 0b01000000; // Zero
@@ -48,6 +50,38 @@ pub trait MemoryZ80 {
     /// The CPU asks after each instruction.
     fn take_wait_states(&mut self) -> u32 {
         0
+    }
+
+    /// An instruction reads or writes data at `addr`, the address that the
+    /// program uses. The access itself is a call of its own. Only for
+    /// breakpoints: see [`crate::data_watch`].
+    #[inline(always)]
+    fn on_access(&self, _addr: u16, _is_write: bool) {}
+}
+
+impl<M: MemoryZ80 + ?Sized> MemoryZ80 for Watched<'_, M> {
+    fn read(&mut self, addr: u16) -> u8 {
+        self.memory.read(addr)
+    }
+
+    fn write(&mut self, addr: u16, val: u8) {
+        self.memory.write(addr, val);
+    }
+
+    fn io_read(&mut self, port: u16) -> u8 {
+        self.memory.io_read(port)
+    }
+
+    fn io_write(&mut self, port: u16, val: u8) {
+        self.memory.io_write(port, val);
+    }
+
+    fn take_wait_states(&mut self) -> u32 {
+        self.memory.take_wait_states()
+    }
+
+    fn on_access(&self, addr: u16, is_write: bool) {
+        self.compare(addr.into(), 1, 0xFFFF, is_write);
     }
 }
 
@@ -118,6 +152,47 @@ pub struct CpuZ80<M: MemoryZ80> {
     /// Memory interface
     pub memory: M,
 }
+
+impl_watched!(
+    CpuZ80<MemoryZ80>,
+    dyn MemoryZ80 + '_,
+    memory,
+    [
+        a,
+        f,
+        b,
+        c,
+        d,
+        e,
+        h,
+        l,
+        a_prime,
+        f_prime,
+        b_prime,
+        c_prime,
+        d_prime,
+        e_prime,
+        h_prime,
+        l_prime,
+        ix,
+        iy,
+        i,
+        r,
+        sp,
+        pc,
+        iff1,
+        iff2,
+        im,
+        halted,
+        cycles,
+        interrupts_deferred,
+        wz,
+        q,
+        m1_wait,
+        supplied,
+        m1_cycles,
+    ]
+);
 
 /// Register pair that takes the place of HL (selected by a DD/FD prefix)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -412,6 +487,16 @@ impl<M: MemoryZ80> CpuZ80<M> {
         val
     }
 
+    fn read(&mut self, addr: u16) -> u8 {
+        self.memory.on_access(addr, false);
+        self.memory.read(addr)
+    }
+
+    fn write(&mut self, addr: u16, val: u8) {
+        self.memory.on_access(addr, true);
+        self.memory.write(addr, val);
+    }
+
     fn fetch_u16(&mut self) -> u16 {
         let low = self.fetch();
         let high = self.fetch();
@@ -419,23 +504,23 @@ impl<M: MemoryZ80> CpuZ80<M> {
     }
 
     fn read_u16(&mut self, addr: u16) -> u16 {
-        let low = self.memory.read(addr);
-        let high = self.memory.read(addr.wrapping_add(1));
+        let low = self.read(addr);
+        let high = self.read(addr.wrapping_add(1));
         u16::from_le_bytes([low, high])
     }
 
     fn write_u16(&mut self, addr: u16, val: u16) {
         let [low, high] = val.to_le_bytes();
-        self.memory.write(addr, low);
-        self.memory.write(addr.wrapping_add(1), high);
+        self.write(addr, low);
+        self.write(addr.wrapping_add(1), high);
     }
 
     fn push_u16(&mut self, val: u16) {
         let [low, high] = val.to_le_bytes();
         self.sp = self.sp.wrapping_sub(1);
-        self.memory.write(self.sp, high);
+        self.write(self.sp, high);
         self.sp = self.sp.wrapping_sub(1);
-        self.memory.write(self.sp, low);
+        self.write(self.sp, low);
     }
 
     fn pop_u16(&mut self) -> u16 {
@@ -820,13 +905,13 @@ impl<M: MemoryZ80> CpuZ80<M> {
             // LD r,r'. H and L are the real ones when the other operand is memory.
             1 if z == 6 => {
                 let (addr, extra) = self.operand_addr(index);
-                let val = self.memory.read(addr);
+                let val = self.read(addr);
                 self.set_reg8(y, Index::Hl, val);
                 7 + extra
             }
             1 if y == 6 => {
                 let (addr, extra) = self.operand_addr(index);
-                self.memory.write(addr, self.reg8(z, Index::Hl));
+                self.write(addr, self.reg8(z, Index::Hl));
                 7 + extra
             }
             1 => {
@@ -837,7 +922,7 @@ impl<M: MemoryZ80> CpuZ80<M> {
             // ALU A,r
             2 if z == 6 => {
                 let (addr, extra) = self.operand_addr(index);
-                let val = self.memory.read(addr);
+                let val = self.read(addr);
                 self.alu(y, val);
                 7 + extra
             }
@@ -1033,14 +1118,14 @@ impl<M: MemoryZ80> CpuZ80<M> {
                 // LD (BC),A / LD (DE),A
                 0 | 2 => {
                     let addr = self.reg16(p, index);
-                    self.memory.write(addr, self.a);
+                    self.write(addr, self.a);
                     self.wz = u16::from_be_bytes([self.a, (addr as u8).wrapping_add(1)]);
                     7
                 }
                 // LD A,(BC) / LD A,(DE)
                 1 | 3 => {
                     let addr = self.reg16(p, index);
-                    self.a = self.memory.read(addr);
+                    self.a = self.read(addr);
                     self.wz = addr.wrapping_add(1);
                     7
                 }
@@ -1062,14 +1147,14 @@ impl<M: MemoryZ80> CpuZ80<M> {
                 // LD (nn),A
                 6 => {
                     let addr = self.fetch_u16();
-                    self.memory.write(addr, self.a);
+                    self.write(addr, self.a);
                     self.wz = u16::from_be_bytes([self.a, (addr as u8).wrapping_add(1)]);
                     13
                 }
                 // LD A,(nn)
                 _ => {
                     let addr = self.fetch_u16();
-                    self.a = self.memory.read(addr);
+                    self.a = self.read(addr);
                     self.wz = addr.wrapping_add(1);
                     13
                 }
@@ -1090,7 +1175,7 @@ impl<M: MemoryZ80> CpuZ80<M> {
                     (None, 4)
                 };
                 let val = match addr {
-                    Some(addr) => self.memory.read(addr),
+                    Some(addr) => self.read(addr),
                     None => self.reg8(y, index),
                 };
                 let result = if z == 4 {
@@ -1099,7 +1184,7 @@ impl<M: MemoryZ80> CpuZ80<M> {
                     self.dec8(val)
                 };
                 match addr {
-                    Some(addr) => self.memory.write(addr, result),
+                    Some(addr) => self.write(addr, result),
                     None => self.set_reg8(y, index, result),
                 }
                 cycles
@@ -1108,7 +1193,7 @@ impl<M: MemoryZ80> CpuZ80<M> {
             6 if y == 6 => {
                 let (addr, extra) = self.operand_addr(index);
                 let val = self.fetch();
-                self.memory.write(addr, val);
+                self.write(addr, val);
                 10 + if extra != 0 { 5 } else { 0 }
             }
             // LD r,n
@@ -1159,13 +1244,13 @@ impl<M: MemoryZ80> CpuZ80<M> {
 
         if reg == 6 {
             let addr = self.hl();
-            let val = self.memory.read(addr);
+            let val = self.read(addr);
             if is_bit {
                 self.bit_test(bit, val, (self.wz >> 8) as u8);
                 12
             } else {
                 let result = self.cb_modify(opcode, val);
-                self.memory.write(addr, result);
+                self.write(addr, result);
                 15
             }
         } else {
@@ -1185,13 +1270,13 @@ impl<M: MemoryZ80> CpuZ80<M> {
     fn execute_indexed_cb(&mut self, index: Index) -> u32 {
         let (addr, _) = self.operand_addr(index);
         let opcode = self.fetch();
-        let val = self.memory.read(addr);
+        let val = self.read(addr);
         if opcode >> 6 == 1 {
             self.bit_test((opcode >> 3) & 7, val, (addr >> 8) as u8);
             return 16;
         }
         let result = self.cb_modify(opcode, val);
-        self.memory.write(addr, result);
+        self.write(addr, result);
         if opcode & 7 != 6 {
             self.set_reg8(opcode & 7, Index::Hl, result);
         }
@@ -1277,13 +1362,13 @@ impl<M: MemoryZ80> CpuZ80<M> {
                 // RRD / RLD
                 4 | 5 => {
                     let addr = self.hl();
-                    let val = self.memory.read(addr);
+                    let val = self.read(addr);
                     let (nibble, stored) = if y == 4 {
                         (val & 0x0F, (self.a << 4) | (val >> 4))
                     } else {
                         (val >> 4, (val << 4) | (self.a & 0x0F))
                     };
-                    self.memory.write(addr, stored);
+                    self.write(addr, stored);
                     self.a = (self.a & 0xF0) | nibble;
                     self.wz = addr.wrapping_add(1);
                     self.set_flags((self.f & FLAG_C) | szxyp(self.a));
@@ -1306,9 +1391,9 @@ impl<M: MemoryZ80> CpuZ80<M> {
         let again = match operation {
             // LDI, LDD
             0 => {
-                let val = self.memory.read(hl);
+                let val = self.read(hl);
                 let de = self.de();
-                self.memory.write(de, val);
+                self.write(de, val);
                 self.set_de(de.wrapping_add(step));
                 let count = self.bc().wrapping_sub(1);
                 self.set_bc(count);
@@ -1323,7 +1408,7 @@ impl<M: MemoryZ80> CpuZ80<M> {
             }
             // CPI, CPD
             1 => {
-                let val = self.memory.read(hl);
+                let val = self.read(hl);
                 let result = self.a.wrapping_sub(val);
                 let half = (self.a ^ val ^ result) & FLAG_H;
                 let n = result.wrapping_sub(half >> 4);
@@ -1346,11 +1431,11 @@ impl<M: MemoryZ80> CpuZ80<M> {
                 let (val, sum) = if operation == 2 {
                     self.wz = self.bc().wrapping_add(step);
                     let val = self.memory.io_read(self.bc());
-                    self.memory.write(hl, val);
+                    self.write(hl, val);
                     self.b = self.b.wrapping_sub(1);
                     (val, val as u16 + (self.wz & 0xFF))
                 } else {
-                    let val = self.memory.read(hl);
+                    let val = self.read(hl);
                     self.b = self.b.wrapping_sub(1);
                     self.wz = self.bc().wrapping_add(step);
                     self.memory.io_write(self.bc(), val);

@@ -4,6 +4,7 @@ use crate::variant::{Chip8Mode, IndexStep};
 use crate::{
     Chip8System, BIG_DIGIT_HEIGHT, BIG_FONT_START, DIGIT_HEIGHT, PROGRAM_START, STACK_SIZE,
 };
+use emu_core::breakpoints::BreakpointType::{self, Read, Write};
 use emu_core::logging::{log, LogCategory, LogLevel};
 
 /// Where the machine code of the two-page interpreter ends and the program starts
@@ -45,6 +46,17 @@ impl Chip8System {
     fn write(&mut self, address: u16, offset: usize, value: u8) {
         let mask = self.memory.len() - 1;
         self.memory[(address as usize + offset) & mask] = value;
+    }
+
+    /// Look at the breakpoints for `size` bytes of data from `address`.
+    fn watch(&mut self, kind: BreakpointType, address: u16, size: usize) {
+        if self.breakpoint_manager.watches_data() {
+            let mask = self.address_mask().into();
+            let manager = &mut self.breakpoint_manager;
+            if let Some(hit) = manager.find_data(kind, address.into(), size as u32, mask) {
+                manager.hit_data(hit);
+            }
+        }
     }
 
     fn opcode_at(&self, address: u16) -> u16 {
@@ -169,6 +181,7 @@ impl Chip8System {
                 0x2 | 0x3 => {
                     // A range of registers, in either direction. I stays.
                     let count = x.abs_diff(y);
+                    self.watch(if n == 0x2 { Write } else { Read }, self.i, count + 1);
                     for offset in 0..=count {
                         let register = if x <= y { x + offset } else { x - offset };
                         if n == 0x2 {
@@ -268,6 +281,7 @@ impl Chip8System {
             }
             0x01 => self.planes = x as u8 & 3,
             0x02 if x == 0 => {
+                self.watch(Read, self.i, 16);
                 let pattern = std::array::from_fn(|offset| self.read(self.i, offset));
                 self.sound.set_pattern(pattern);
             }
@@ -285,12 +299,14 @@ impl Chip8System {
                 self.i = BIG_FONT_START as u16 + (vx as u16 & 0xF) * BIG_DIGIT_HEIGHT as u16;
             }
             0x33 => {
+                self.watch(Write, self.i, 3);
                 for (offset, digit) in [vx / 100, vx / 10 % 10, vx % 10].into_iter().enumerate() {
                     self.write(self.i, offset, digit);
                 }
             }
             0x3A => self.sound.set_pitch(vx),
             0x55 | 0x65 => {
+                self.watch(if nn == 0x55 { Write } else { Read }, self.i, x + 1);
                 for register in 0..=x {
                     if nn == 0x55 {
                         self.write(self.i, register, self.v[register]);
@@ -327,7 +343,9 @@ impl Chip8System {
         let row_bytes = width / 8;
         let mut address = self.i;
         let mut rows_hit = 0;
-        for plane in (0..2).filter(|plane| self.planes & (1 << plane) != 0) {
+        let planes = self.planes;
+        for plane in (0..2).filter(|plane| planes & (1 << plane) != 0) {
+            self.watch(Read, address, height * row_bytes);
             let rows: [u16; 16] = std::array::from_fn(|row| {
                 let first = self.read(address, row * row_bytes);
                 let second = self.read(address, row * row_bytes + 1);

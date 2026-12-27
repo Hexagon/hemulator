@@ -686,7 +686,7 @@ impl System for NesSystem {
             if let Some(b) = self.cpu.bus() {
                 b.begin_instruction();
             }
-            let used = self.cpu.step();
+            let used = emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
             cpu_steps = cpu_steps.wrapping_add(1);
 
             let Some(b) = self.cpu.bus_mut() else {
@@ -769,9 +769,12 @@ impl System for NesSystem {
             if nmi_to_fire || irq_to_fire {
                 let cycles_before = self.cpu.cycles();
                 if nmi_to_fire {
-                    self.cpu.trigger_nmi();
+                    emu_core::watched_call!(self.breakpoint_manager, self.cpu.trigger_nmi());
                 } else {
-                    self.cpu.trigger_irq_unmasked();
+                    emu_core::watched_call!(
+                        self.breakpoint_manager,
+                        self.cpu.trigger_irq_unmasked()
+                    );
                 }
                 let int_cycles = (self.cpu.cycles().wrapping_sub(cycles_before)) as u32;
                 if int_cycles > 0 {

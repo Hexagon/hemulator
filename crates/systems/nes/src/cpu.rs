@@ -1,7 +1,9 @@
 //! NES CPU wrapper around the reusable 6502 core
 
 use crate::bus::Bus;
+use emu_core::breakpoints::BreakpointManager;
 use emu_core::cpu_6502::{Cpu6502, Memory6502, Registers6502};
+use emu_core::data_watch::Watched;
 
 /// NES-specific memory implementation that uses NES bus or fallback array
 #[derive(Debug)]
@@ -102,6 +104,16 @@ impl NesCpu {
     /// Execute one instruction
     pub fn step(&mut self) -> u32 {
         self.cpu.step()
+    }
+
+    /// Let the CPU `run` with a look at the breakpoints on data, see
+    /// [`emu_core::data_watch`].
+    pub fn watched<R>(
+        &mut self,
+        breakpoints: &mut BreakpointManager,
+        run: impl FnOnce(&mut Cpu6502<Watched<'_, NesMemory>>) -> R,
+    ) -> R {
+        self.cpu.watched(breakpoints, run)
     }
 
     /// Trigger NMI

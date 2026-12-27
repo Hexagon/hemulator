@@ -11,8 +11,10 @@ use std::cell::{Ref, RefCell};
 use super::antic::{Antic, Dma, WSYNC_CLEAR_CYCLE};
 use super::gtia::{CycleInput, Gtia};
 use crate::apu::Pokey;
+use crate::breakpoints::BreakpointManager;
 use crate::cpu_6502::{Cpu6502, Memory6502};
 use crate::debug::{CpuRegister, CpuState};
+use crate::watched_call;
 
 const WSYNC: u16 = 0x0A;
 
@@ -323,7 +325,8 @@ impl<B: Board> Memory6502 for Bus<B> {
 }
 
 /// Execute one instruction and the interrupt sequence that follows it, if any.
-pub fn step_cpu<B: Board>(cpu: &mut Cpu6502<Bus<B>>) {
+/// Breakpoints on data are noted for the next [`BreakpointManager::stops_at`].
+pub fn step_cpu<B: Board>(cpu: &mut Cpu6502<Bus<B>>, breakpoints: &mut BreakpointManager) {
     const BRK: u8 = 0x00;
     const CLI: u8 = 0x58;
     const SEI: u8 = 0x78;
@@ -334,11 +337,11 @@ pub fn step_cpu<B: Board>(cpu: &mut Cpu6502<Bus<B>>) {
     let status_before = cpu.status;
     if op == BRK {
         cpu.memory.hardware_mut().begin_sequence();
-        cpu.step();
+        watched_call!(*breakpoints, cpu.step());
         cpu.memory.hardware_mut().end_sequence();
         return;
     }
-    let cycles = cpu.step();
+    let cycles = watched_call!(*breakpoints, cpu.step());
 
     // The interrupt lines are sampled in the next to last cycle, but a taken
     // branch within a page has already done it one cycle earlier.
@@ -354,11 +357,11 @@ pub fn step_cpu<B: Board>(cpu: &mut Cpu6502<Bus<B>>) {
     if nmi {
         hardware.nmi_pending = false;
         hardware.begin_sequence();
-        cpu.trigger_nmi();
+        watched_call!(*breakpoints, cpu.trigger_nmi());
         cpu.memory.hardware_mut().end_sequence();
     } else if irq && status & IRQ_DISABLE == 0 {
         hardware.begin_sequence();
-        cpu.trigger_irq_unmasked();
+        watched_call!(*breakpoints, cpu.trigger_irq_unmasked());
         cpu.memory.hardware_mut().end_sequence();
     }
 }

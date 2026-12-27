@@ -252,7 +252,7 @@ impl System for ColecoVisionSystem {
                 break;
             }
             let pc_before = self.cpu.pc as u32;
-            let cpu_cycles = self.cpu.step();
+            let cpu_cycles = emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
             self.cycles += cpu_cycles as u64;
             self.psg.borrow_mut().run(cpu_cycles);
 
@@ -273,7 +273,7 @@ impl System for ColecoVisionSystem {
 
             // The VDP /INT output is wired to the Z80 /NMI pin, which is edge-triggered
             if int_line && !self.vdp_int_prev {
-                let nmi_cycles = self.cpu.nmi();
+                let nmi_cycles = emu_core::watched_call!(self.breakpoint_manager, self.cpu.nmi());
                 self.cycles += nmi_cycles as u64;
                 self.psg.borrow_mut().run(nmi_cycles);
             }

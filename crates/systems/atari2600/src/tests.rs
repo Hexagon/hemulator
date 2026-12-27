@@ -1,6 +1,7 @@
 use super::*;
 use controller::KEY_LAYOUT;
-use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::breakpoint_check::{check_breakpoint, check_data_breakpoint};
+use emu_core::breakpoints::Breakpoint;
 use emu_core::state_check::check_save_state;
 
 /// Assembled from `test_roms/atari2600`
@@ -456,6 +457,8 @@ fn stops_at_breakpoints() {
     let rom = program(&[0xE6, 0x80, 0x4C, 0x00, 0xF0]);
     let stop = Atari2600System::breakpoint_manager_mut;
     check_breakpoint(|| system(&rom), stop, 0xF002, 3).unwrap();
+    check_data_breakpoint(|| system(&rom), stop, Breakpoint::new_read(0x80), 3).unwrap();
+    check_data_breakpoint(|| system(&rom), stop, Breakpoint::new_write(0x80), 3).unwrap();
 }
 
 #[test]

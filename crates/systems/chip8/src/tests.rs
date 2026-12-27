@@ -1,5 +1,6 @@
 use super::*;
-use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::breakpoint_check::{check_breakpoint, check_data_breakpoint};
+use emu_core::breakpoints::Breakpoint;
 
 /// Start a program with a certain interpreter
 fn machine(mode: Chip8Mode, program: &[u16]) -> Chip8System {
@@ -455,6 +456,11 @@ fn stops_at_breakpoints() {
     let new = || machine(Chip8Mode::Chip8, &[0x7001, 0x7101, 0x1200]);
     let stop = Chip8System::breakpoint_manager_mut;
     check_breakpoint(new, stop, 0x202, 5).unwrap();
+    let program = [0xA300, 0xF155, 0xA300, 0xF165, 0x1200];
+    let new = || machine(Chip8Mode::Chip8, &program);
+    // ld i, $300: ld [i], v1: ld i, $300: ld v1, [i]: jp $200
+    check_data_breakpoint(new, stop, Breakpoint::new_write(0x301), 5).unwrap();
+    check_data_breakpoint(new, stop, Breakpoint::new_read(0x301), 5).unwrap();
 }
 
 /// The wait for a key does not reach the next instruction before it ends.

@@ -47,6 +47,8 @@
 //! - ARM Architecture Reference Manual (ARM DDI 0100E)
 //! - GBATEK (https://problemkaputt.de/gbatek.htm)
 
+use crate::breakpoints::BreakpointManager;
+use crate::data_watch::{impl_watched, Watched};
 use crate::logging::{log, LogCategory, LogLevel};
 
 // =============================================================================
@@ -291,6 +293,108 @@ pub trait MemoryArm7 {
     fn wait_states(&mut self, _addr: u32, _size: u32, _access: Access, _now: u64) -> u32 {
         0
     }
+
+    /// An instruction reads or writes `size` bytes of data at `addr`, the address that the
+    /// program uses. The access itself is a call of its own. Only for
+    /// breakpoints: see [`crate::data_watch`].
+    #[inline(always)]
+    fn on_access(&self, _addr: u32, _size: u32, _is_write: bool) {}
+}
+
+impl<M: MemoryArm7> MemoryArm7 for Watched<'_, M> {
+    const ARMV5: bool = M::ARMV5;
+    const ABORTS: bool = M::ABORTS;
+
+    fn coprocessor_read(&mut self, cp: u32, op1: u32, crn: u32, crm: u32, op2: u32) -> Option<u32> {
+        self.memory.coprocessor_read(cp, op1, crn, crm, op2)
+    }
+
+    fn coprocessor_write(
+        &mut self,
+        cp: u32,
+        op1: u32,
+        crn: u32,
+        crm: u32,
+        op2: u32,
+        val: u32,
+    ) -> bool {
+        self.memory.coprocessor_write(cp, op1, crn, crm, op2, val)
+    }
+
+    fn vector_base(&self) -> u32 {
+        self.memory.vector_base()
+    }
+
+    fn read_byte(&self, addr: u32) -> u8 {
+        self.memory.read_byte(addr)
+    }
+
+    fn read_halfword(&self, addr: u32) -> u16 {
+        self.memory.read_halfword(addr)
+    }
+
+    fn read_word(&self, addr: u32) -> u32 {
+        self.memory.read_word(addr)
+    }
+
+    fn fetch_halfword(&mut self, addr: u32) -> u16 {
+        self.memory.fetch_halfword(addr)
+    }
+
+    fn fetch_word(&mut self, addr: u32) -> u32 {
+        self.memory.fetch_word(addr)
+    }
+
+    fn write_byte(&mut self, addr: u32, val: u8) {
+        self.memory.write_byte(addr, val);
+    }
+
+    fn write_halfword(&mut self, addr: u32, val: u16) {
+        self.memory.write_halfword(addr, val);
+    }
+
+    fn write_word(&mut self, addr: u32, val: u32) {
+        self.memory.write_word(addr, val);
+    }
+
+    fn take_abort(&mut self) -> bool {
+        self.memory.take_abort()
+    }
+
+    fn fiq_pending(&self) -> bool {
+        self.memory.fiq_pending()
+    }
+
+    fn irq_pending(&self) -> bool {
+        self.memory.irq_pending()
+    }
+
+    fn halt_irq_pending(&self) -> bool {
+        self.memory.halt_irq_pending()
+    }
+
+    fn pre_irq_acknowledge(&mut self) {
+        self.memory.pre_irq_acknowledge();
+    }
+
+    // `software_interrupt` needs the CPU with its own memory, so
+    // [`Arm7Tdmi::step_watched`] does not come here with one.
+
+    fn take_awaited_interrupts(&mut self, flags: u16) -> bool {
+        self.memory.take_awaited_interrupts(flags)
+    }
+
+    fn take_halt_request(&mut self) -> bool {
+        self.memory.take_halt_request()
+    }
+
+    fn wait_states(&mut self, addr: u32, size: u32, access: Access, now: u64) -> u32 {
+        self.memory.wait_states(addr, size, access, now)
+    }
+
+    fn on_access(&self, addr: u32, size: u32, is_write: bool) {
+        self.compare(addr, size, u32::MAX, is_write);
+    }
 }
 
 // =============================================================================
@@ -428,6 +532,37 @@ pub struct Arm7Tdmi<M: MemoryArm7> {
     /// Memory bus (owned, like other CPU cores in this project)
     pub memory: M,
 }
+
+impl_watched!(
+    Arm7Tdmi<MemoryArm7>,
+    M,
+    memory,
+    [
+        gpr,
+        fiq_r8_r12,
+        usr_r8_r12,
+        fiq_r13_r14,
+        irq_r13_r14,
+        svc_r13_r14,
+        abt_r13_r14,
+        und_r13_r14,
+        usr_r13_r14,
+        cpsr,
+        spsr_fiq,
+        spsr_irq,
+        spsr_svc,
+        spsr_abt,
+        spsr_und,
+        pipeline_flushed,
+        pipeline,
+        pipeline_aborts,
+        after_store,
+        halted,
+        intr_wait_flags,
+        intr_wait_pc,
+        cycles,
+    ]
+);
 
 impl<M: MemoryArm7> Arm7Tdmi<M> {
     /// Create a new ARM7TDMI CPU in Supervisor mode (post-reset state).
@@ -1264,12 +1399,14 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     #[inline]
     fn load_byte(&mut self, addr: u32) -> u8 {
         self.bus_cycle(addr, 1, Access::Data);
+        self.memory.on_access(addr, 1, false);
         self.memory.read_byte(addr)
     }
 
     #[inline]
     fn load_halfword(&mut self, addr: u32) -> u16 {
         self.bus_cycle(addr, 2, Access::Data);
+        self.memory.on_access(addr & !1, 2, false);
         self.memory.read_halfword(addr)
     }
 
@@ -1282,12 +1419,14 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     #[inline]
     fn load_words(&mut self, addr: u32, access: Access) -> u32 {
         self.bus_cycle(addr, 4, access);
+        self.memory.on_access(addr & !3, 4, false);
         self.memory.read_word(addr)
     }
 
     #[inline]
     fn store_byte(&mut self, addr: u32, val: u8) {
         self.bus_cycle(addr, 1, Access::Data);
+        self.memory.on_access(addr, 1, true);
         self.memory.write_byte(addr, val);
         self.after_store = true;
     }
@@ -1295,6 +1434,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     #[inline]
     fn store_halfword(&mut self, addr: u32, val: u16) {
         self.bus_cycle(addr, 2, Access::Data);
+        self.memory.on_access(addr & !1, 2, true);
         self.memory.write_halfword(addr, val);
         self.after_store = true;
     }
@@ -1308,6 +1448,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     #[inline]
     fn store_words(&mut self, addr: u32, val: u32, access: Access) {
         self.bus_cycle(addr, 4, access);
+        self.memory.on_access(addr & !3, 4, true);
         self.memory.write_word(addr, val);
         self.after_store = true;
     }
@@ -1377,6 +1518,28 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         }
 
         (self.cycles - start_cycles) as u32
+    }
+
+    /// [`Self::step`] with a look at the breakpoints on data, see
+    /// [`crate::data_watch`]. Use it in place of [`Self::watched`].
+    pub fn step_watched(&mut self, breakpoints: &mut BreakpointManager) -> u32 {
+        if self.is_software_interrupt_next() {
+            // It uses no data itself, and the memory may carry it out
+            self.step()
+        } else {
+            self.watched(breakpoints, |cpu| cpu.step())
+        }
+    }
+
+    fn is_software_interrupt_next(&self) -> bool {
+        let pc = self.gpr[15];
+        let next = (!self.pipeline_flushed).then_some(self.pipeline[0]);
+        if self.is_thumb() {
+            let read = || self.memory.read_halfword(pc & !1).into();
+            next.unwrap_or_else(read) >> 8 & 0xFF == 0xDF
+        } else {
+            next.unwrap_or_else(|| self.memory.read_word(pc & !3)) >> 24 & 0xF == 0xF
+        }
     }
 
     #[inline]

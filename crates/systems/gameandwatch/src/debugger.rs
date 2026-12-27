@@ -5,7 +5,7 @@ use emu_core::debug::{CpuRegister, CpuState, Debugger, DisassembledInstruction, 
 use crate::GameAndWatchSystem;
 
 /// Address of the RAM in the debugger's memory view.
-const RAM_BASE: u32 = 0x1000;
+pub(crate) const RAM_BASE: u32 = 0x1000;
 /// Address of the melody ROM in the debugger's memory view.
 const MELODY_BASE: u32 = 0x2000;
 

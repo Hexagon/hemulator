@@ -2,7 +2,8 @@
 
 use crate::bus::buttons;
 use crate::ColecoVisionSystem;
-use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::breakpoint_check::{check_breakpoint, check_data_breakpoint};
+use emu_core::breakpoints::Breakpoint;
 use emu_core::cpu_z80::MemoryZ80;
 use emu_core::sound_check::assert_tone;
 use emu_core::System;
@@ -65,4 +66,5 @@ fn stops_at_breakpoints() {
     // LD ($6000),A in the loop
     let stop = ColecoVisionSystem::breakpoint_manager_mut;
     check_breakpoint(system, stop, 0x8011, 5).unwrap();
+    check_data_breakpoint(system, stop, Breakpoint::new_write(0x6000), 5).unwrap();
 }

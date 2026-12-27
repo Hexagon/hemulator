@@ -6,6 +6,7 @@
 //!
 //! For detailed CPU reference documentation, see `docs/src/references/lr35902.md`.
 
+use crate::data_watch::{impl_watched, Watched};
 use serde::{Deserialize, Serialize};
 
 /// What the CPU is connected to. Each access takes one machine cycle.
@@ -57,6 +58,66 @@ pub trait MemoryLr35902 {
     /// instruction all the time.
     fn read_halted(&mut self, addr: u16) -> u8 {
         self.read(addr)
+    }
+
+    /// An instruction reads or writes data at `addr`, the address that the
+    /// program uses. The access itself is a call of its own. Only for
+    /// breakpoints: see [`crate::data_watch`].
+    #[inline(always)]
+    fn on_access(&self, _addr: u16, _is_write: bool) {}
+}
+
+impl<M: MemoryLr35902 + ?Sized> MemoryLr35902 for Watched<'_, M> {
+    fn read(&mut self, addr: u16) -> u8 {
+        self.memory.read(addr)
+    }
+
+    fn write(&mut self, addr: u16, val: u8) {
+        self.memory.write(addr, val);
+    }
+
+    fn idle(&mut self) {
+        self.memory.idle();
+    }
+
+    fn count(&mut self, addr: u16) {
+        self.memory.count(addr);
+    }
+
+    fn read_counting(&mut self, addr: u16) -> u8 {
+        self.memory.read_counting(addr)
+    }
+
+    fn enabled_interrupts(&self) -> u8 {
+        self.memory.enabled_interrupts()
+    }
+
+    fn requested_interrupts(&self) -> u8 {
+        self.memory.requested_interrupts()
+    }
+
+    fn pending_interrupts(&self) -> u8 {
+        self.memory.pending_interrupts()
+    }
+
+    fn acknowledge_interrupt(&mut self, number: u8) {
+        self.memory.acknowledge_interrupt(number);
+    }
+
+    fn stop(&mut self) -> bool {
+        self.memory.stop()
+    }
+
+    fn wait_stopped(&mut self) -> bool {
+        self.memory.wait_stopped()
+    }
+
+    fn read_halted(&mut self, addr: u16) -> u8 {
+        self.memory.read_halted(addr)
+    }
+
+    fn on_access(&self, addr: u16, is_write: bool) {
+        self.compare(addr.into(), 1, 0xFFFF, is_write);
     }
 }
 
@@ -158,6 +219,13 @@ pub struct CpuLr35902<M: MemoryLr35902> {
     pub memory: M,
 }
 
+impl_watched!(
+    CpuLr35902<MemoryLr35902>,
+    dyn MemoryLr35902 + '_,
+    memory,
+    [regs]
+);
+
 impl<M: MemoryLr35902> CpuLr35902<M> {
     /// All registers are zero, as when the power comes on.
     pub fn new(memory: M) -> Self {
@@ -248,9 +316,24 @@ impl<M: MemoryLr35902> CpuLr35902<M> {
         u16::from_le_bytes([lower, self.fetch()])
     }
 
+    fn read(&mut self, addr: u16) -> u8 {
+        self.memory.on_access(addr, false);
+        self.memory.read(addr)
+    }
+
+    fn read_counting(&mut self, addr: u16) -> u8 {
+        self.memory.on_access(addr, false);
+        self.memory.read_counting(addr)
+    }
+
+    fn write(&mut self, addr: u16, val: u8) {
+        self.memory.on_access(addr, true);
+        self.memory.write(addr, val);
+    }
+
     fn push(&mut self, val: u8) {
         self.regs.sp = self.regs.sp.wrapping_sub(1);
-        self.memory.write(self.regs.sp, val);
+        self.write(self.regs.sp, val);
     }
 
     /// The stack pointer counts down in an idle cycle first.
@@ -264,8 +347,8 @@ impl<M: MemoryLr35902> CpuLr35902<M> {
     fn pop_16(&mut self) -> u16 {
         let sp = self.regs.sp;
         self.regs.sp = sp.wrapping_add(2);
-        let lower = self.memory.read_counting(sp);
-        u16::from_le_bytes([lower, self.memory.read(sp.wrapping_add(1))])
+        let lower = self.read_counting(sp);
+        u16::from_le_bytes([lower, self.read(sp.wrapping_add(1))])
     }
 
     /// Operand by its number in the opcode: B, C, D, E, H, L, (HL), A
@@ -277,7 +360,7 @@ impl<M: MemoryLr35902> CpuLr35902<M> {
             3 => self.regs.e,
             4 => self.regs.h,
             5 => self.regs.l,
-            6 => self.memory.read(self.regs.hl()),
+            6 => self.read(self.regs.hl()),
             _ => self.regs.a,
         }
     }
@@ -290,7 +373,7 @@ impl<M: MemoryLr35902> CpuLr35902<M> {
             3 => self.regs.e = val,
             4 => self.regs.h = val,
             5 => self.regs.l = val,
-            6 => self.memory.write(self.regs.hl(), val),
+            6 => self.write(self.regs.hl(), val),
             _ => self.regs.a = val,
         }
     }
@@ -369,8 +452,8 @@ impl<M: MemoryLr35902> CpuLr35902<M> {
                 1 => {
                     let addr = self.fetch_16();
                     let [upper, lower] = self.regs.sp.to_be_bytes();
-                    self.memory.write(addr, lower);
-                    self.memory.write(addr.wrapping_add(1), upper);
+                    self.write(addr, lower);
+                    self.write(addr.wrapping_add(1), upper);
                 }
                 2 => self.stop(),
                 _ => {
@@ -395,14 +478,14 @@ impl<M: MemoryLr35902> CpuLr35902<M> {
             }
             (2, 0) => {
                 let addr = self.indirect(pair);
-                self.memory.write(addr, self.regs.a);
+                self.write(addr, self.regs.a);
             }
             (2, _) => {
                 let addr = self.indirect(pair);
                 self.regs.a = if pair < 2 {
-                    self.memory.read(addr)
+                    self.read(addr)
                 } else {
-                    self.memory.read_counting(addr)
+                    self.read_counting(addr)
                 };
             }
             (3, is_down) => {
@@ -452,7 +535,7 @@ impl<M: MemoryLr35902> CpuLr35902<M> {
             }
             (0, 4) => {
                 let addr = 0xFF00 | self.fetch() as u16;
-                self.memory.write(addr, self.regs.a);
+                self.write(addr, self.regs.a);
             }
             (0, 5) => {
                 let sum = self.add_to_sp();
@@ -462,7 +545,7 @@ impl<M: MemoryLr35902> CpuLr35902<M> {
             }
             (0, 6) => {
                 let addr = 0xFF00 | self.fetch() as u16;
-                self.regs.a = self.memory.read(addr);
+                self.regs.a = self.read(addr);
             }
             (0, _) => {
                 let sum = self.add_to_sp();
@@ -500,9 +583,9 @@ impl<M: MemoryLr35902> CpuLr35902<M> {
                     self.fetch_16()
                 };
                 if y < 6 {
-                    self.memory.write(addr, self.regs.a);
+                    self.write(addr, self.regs.a);
                 } else {
-                    self.regs.a = self.memory.read(addr);
+                    self.regs.a = self.read(addr);
                 }
             }
             (3, 0) => {

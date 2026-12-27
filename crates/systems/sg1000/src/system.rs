@@ -276,7 +276,7 @@ impl System for Sg1000System {
                 return Ok(self.vdp.borrow().get_frame().clone());
             }
             let pc_before = self.cpu.pc as u32;
-            let cycles = self.cpu.step();
+            let cycles = emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
             self.advance(cycles);
 
             // Record instruction if tracing is enabled
@@ -292,12 +292,13 @@ impl System for Sg1000System {
             self.vdp.borrow_mut().set_scanline(line);
 
             if std::mem::take(&mut self.nmi_pending) {
-                let cycles = self.cpu.nmi();
+                let cycles = emu_core::watched_call!(self.breakpoint_manager, self.cpu.nmi());
                 self.advance(cycles);
             }
             // The VDP holds /INT low until the program reads its status
             if self.vdp.borrow().interrupt_line() {
-                let cycles = self.cpu.interrupt(0xFF);
+                let cycles =
+                    emu_core::watched_call!(self.breakpoint_manager, self.cpu.interrupt(0xFF));
                 self.advance(cycles);
             }
         }

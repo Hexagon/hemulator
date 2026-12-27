@@ -29,6 +29,7 @@ mod sm510;
 mod sm511;
 
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 
 /// Frequency of the watch crystal that clocks every chip of the family.
 pub const CLOCK_HZ: u32 = 32_768;
@@ -219,6 +220,12 @@ pub struct Sm5xx {
     /// See [`Sm5xx::take_undefined`].
     #[serde(skip)]
     undefined: Option<(u16, u16)>,
+    /// Cells of the RAM that the last instruction has read and written, for
+    /// breakpoints
+    #[serde(skip)]
+    pub(crate) cell_read: Cell<Option<usize>>,
+    #[serde(skip)]
+    pub(crate) cell_written: Option<usize>,
 }
 
 impl Sm5xx {
@@ -267,6 +274,8 @@ impl Sm5xx {
             cb: 0,
             rsub: false,
             undefined: None,
+            cell_read: Cell::new(None),
+            cell_written: None,
         };
         cpu.acl();
         cpu
@@ -343,6 +352,8 @@ impl Sm5xx {
             return self.finish(1);
         }
 
+        self.cell_read.set(None);
+        self.cell_written = None;
         self.prev_op = self.op;
         self.prev_pc = self.pc;
         self.op = u16::from(self.fetch());
@@ -574,11 +585,14 @@ impl Sm5xx {
     }
 
     fn read_ram(&self) -> u8 {
-        self.read_ram_at(self.ram_address())
+        let address = self.ram_address();
+        self.cell_read.set(self.ram_cell(address));
+        self.read_ram_at(address)
     }
 
     fn write_ram(&mut self, value: u8) {
         if let Some(cell) = self.ram_cell(self.ram_address()) {
+            self.cell_written = Some(cell);
             self.ram[cell] = value & 0xF;
         }
     }

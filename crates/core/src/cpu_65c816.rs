@@ -11,6 +11,7 @@
 //!
 //! For detailed CPU reference documentation, see: `docs/src/references/65c816.md`
 
+use crate::data_watch::{impl_watched, Watched};
 use crate::logging::{log, LogCategory, LogLevel};
 
 /// Memory interface trait for the 65C816 CPU
@@ -22,6 +23,26 @@ pub trait Memory65c816 {
 
     /// Write a byte to memory at the given 24-bit address
     fn write(&mut self, addr: u32, val: u8);
+
+    /// An instruction reads or writes data at `addr`, the address that the
+    /// program uses. The access itself is a call of its own. Only for
+    /// breakpoints: see [`crate::data_watch`].
+    #[inline(always)]
+    fn on_access(&self, _addr: u32, _is_write: bool) {}
+}
+
+impl<M: Memory65c816 + ?Sized> Memory65c816 for Watched<'_, M> {
+    fn read(&self, addr: u32) -> u8 {
+        self.memory.read(addr)
+    }
+
+    fn write(&mut self, addr: u32, val: u8) {
+        self.memory.write(addr, val);
+    }
+
+    fn on_access(&self, addr: u32, is_write: bool) {
+        self.compare(addr, 1, 0xFF_FFFF, is_write);
+    }
 }
 
 /// State of a 65C816, for save states
@@ -80,6 +101,28 @@ pub struct Cpu65c816<M: Memory65c816> {
     /// STP (Stop Processor) state - CPU is halted until reset
     stopped: bool,
 }
+
+impl_watched!(
+    Cpu65c816<Memory65c816>,
+    dyn Memory65c816 + '_,
+    memory,
+    [
+        c,
+        x,
+        y,
+        s,
+        d,
+        dbr,
+        pbr,
+        pc,
+        status,
+        emulation,
+        cycles,
+        in_nmi,
+        waiting_for_interrupt,
+        stopped,
+    ]
+);
 
 // Status register flags
 #[allow(dead_code)]
@@ -4663,12 +4706,14 @@ impl<M: Memory65c816> Cpu65c816<M> {
     /// Read a byte from memory
     #[inline]
     fn read(&self, addr: u32) -> u8 {
+        self.memory.on_access(addr, false);
         self.memory.read(addr & 0xFF_FFFF)
     }
 
     /// Write a byte to memory
     #[inline]
     fn write(&mut self, addr: u32, val: u8) {
+        self.memory.on_access(addr, true);
         self.memory.write(addr & 0xFF_FFFF, val);
     }
 

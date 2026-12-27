@@ -5,6 +5,7 @@
 //!
 //! For detailed CPU reference documentation, see: `docs/src/references/6502.md`
 
+use crate::data_watch::{impl_watched, Watched};
 use crate::logging::{log, LogCategory, LogLevel};
 
 /// Memory interface trait for the 6502 CPU
@@ -70,6 +71,46 @@ pub trait Memory6502 {
     fn peek(&self, addr: u16) -> u8 {
         self.read(addr)
     }
+
+    /// An instruction reads or writes data at `addr`, the address that the
+    /// program uses. The access itself is a call of its own. Only for
+    /// breakpoints: see [`crate::data_watch`].
+    #[inline(always)]
+    fn on_access(&self, _addr: u16, _is_write: bool) {}
+}
+
+impl<M: Memory6502> Memory6502 for Watched<'_, M> {
+    const DUMMY_READS: bool = M::DUMMY_READS;
+    const DUMMY_WRITES: bool = M::DUMMY_WRITES;
+    const CYCLE_EXACT: bool = M::CYCLE_EXACT;
+    const DECIMAL_MODE: bool = M::DECIMAL_MODE;
+    const JAM: bool = M::JAM;
+    const ANE_MAGIC: u8 = M::ANE_MAGIC;
+    const LXA_MAGIC: u8 = M::LXA_MAGIC;
+
+    fn read(&self, addr: u16) -> u8 {
+        self.memory.read(addr)
+    }
+
+    fn write(&mut self, addr: u16, val: u8) {
+        self.memory.write(addr, val);
+    }
+
+    fn read_was_delayed(&self) -> bool {
+        self.memory.read_was_delayed()
+    }
+
+    fn take_overflow_edge(&self) -> bool {
+        self.memory.take_overflow_edge()
+    }
+
+    fn peek(&self, addr: u16) -> u8 {
+        self.memory.peek(addr)
+    }
+
+    fn on_access(&self, addr: u16, is_write: bool) {
+        self.compare(addr.into(), 1, 0xFFFF, is_write);
+    }
 }
 
 /// Registers of a 6502, for save states
@@ -117,6 +158,26 @@ pub struct Cpu6502<M: Memory6502> {
     /// A KIL/JAM opcode has stopped the CPU (see [`Memory6502::JAM`])
     pub jammed: bool,
 }
+
+impl_watched!(
+    Cpu6502<Memory6502>,
+    M,
+    memory,
+    [
+        a,
+        x,
+        y,
+        sp,
+        status,
+        pc,
+        cycles,
+        in_nmi,
+        last_read,
+        rmw_dummy_write,
+        accesses,
+        jammed,
+    ]
+);
 
 impl<M: Memory6502> Cpu6502<M> {
     /// Create a new 6502 CPU with the given memory interface
@@ -212,9 +273,16 @@ impl<M: Memory6502> Cpu6502<M> {
         self.in_nmi
     }
 
-    /// Read a byte from memory
+    /// Read a byte of data from memory
     #[inline(always)]
     fn read(&self, addr: u16) -> u8 {
+        self.memory.on_access(addr, false);
+        self.read_bus(addr)
+    }
+
+    /// Read cycle for data, an instruction or nothing
+    #[inline(always)]
+    fn read_bus(&self, addr: u16) -> u8 {
         if M::CYCLE_EXACT {
             self.accesses.set(self.accesses.get().wrapping_add(1));
         }
@@ -228,6 +296,7 @@ impl<M: Memory6502> Cpu6502<M> {
     /// Write a byte to memory
     #[inline(always)]
     fn write(&mut self, addr: u16, val: u8) {
+        self.memory.on_access(addr, true);
         if M::DUMMY_WRITES && self.rmw_dummy_write {
             // Read-modify-write instructions write the unmodified value back
             // one cycle before the result.
@@ -254,7 +323,7 @@ impl<M: Memory6502> Cpu6502<M> {
     #[inline(always)]
     fn idle_read(&self, addr: u16) {
         if M::CYCLE_EXACT {
-            let _ = self.read(addr);
+            let _ = self.read_bus(addr);
         }
     }
 
@@ -266,7 +335,7 @@ impl<M: Memory6502> Cpu6502<M> {
 
     #[inline(always)]
     fn fetch_u8(&mut self) -> u8 {
-        let v = self.read(self.pc);
+        let v = self.read_bus(self.pc);
         self.pc = self.pc.wrapping_add(1);
         v
     }
@@ -298,7 +367,7 @@ impl<M: Memory6502> Cpu6502<M> {
     #[inline(always)]
     fn dummy_read_indexed(&self, base: u16, addr: u16, always: bool) {
         if M::DUMMY_READS && (always || (base & 0xFF00) != (addr & 0xFF00)) {
-            let _ = self.read((base & 0xFF00) | (addr & 0x00FF));
+            let _ = self.read_bus((base & 0xFF00) | (addr & 0x00FF));
         }
     }
 
@@ -344,7 +413,7 @@ impl<M: Memory6502> Cpu6502<M> {
     fn addr_indirect_x(&mut self) -> u16 {
         let zp0 = self.fetch_u8();
         if M::DUMMY_READS {
-            let _ = self.read(zp0 as u16);
+            let _ = self.read_bus(zp0 as u16);
         }
         let zp = zp0.wrapping_add(self.x);
         let lo = self.read(zp as u16) as u16;
@@ -694,7 +763,7 @@ impl<M: Memory6502> Cpu6502<M> {
         if M::CYCLE_EXACT && is_single_byte_opcode(op) {
             // The byte after a one-byte instruction (and BRK's padding byte)
             // is always fetched and discarded.
-            let _ = self.read(self.pc);
+            let _ = self.read_bus(self.pc);
         }
         match op {
             0x08 => {

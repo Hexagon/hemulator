@@ -24,6 +24,7 @@
 //! - IDT R30xx Family Software Reference Manual
 //! - nocash PSX specifications (https://problemkaputt.de/psx-spx.htm)
 
+use crate::data_watch::DataAccess;
 use crate::gte::Gte;
 
 /// Memory interface for the R3000A CPU.
@@ -396,6 +397,12 @@ pub struct CpuR3000A<M: MemoryR3000A> {
     is_delay_slot_of_taken: bool,
     /// Write queue (bus timing of buffered stores)
     write_queue: WriteQueue,
+    /// Note the address of loads and stores in [`Self::accessed`], for the
+    /// breakpoints of the emulator. The cache takes too long to copy for
+    /// [`crate::data_watch::Watched`].
+    pub watching: bool,
+    /// What the last load or store used, while [`Self::watching`]
+    pub accessed: Option<DataAccess>,
 }
 
 /// Depth of the R3000A write queue (psx-spx "Write queue").
@@ -563,6 +570,8 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             previous_sr: 0,
             is_delay_slot_of_taken: false,
             write_queue: WriteQueue::default(),
+            watching: false,
+            accessed: None,
         };
 
         // PRId: R3000A processor identification
@@ -826,6 +835,35 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
         self.cop0[COP0_SR] & SR_CU0 << coprocessor != 0 || coprocessor == 0 && !self.is_user_mode()
     }
 
+    /// For breakpoints of the emulator, not those of the program.
+    #[cold]
+    fn note_access(&mut self, opcode: u32, addr: u32) {
+        let is_write = opcode & 8 != 0;
+        if is_write && self.cop0[COP0_SR] & SR_ISC != 0 {
+            // To the cache only
+            return;
+        }
+        let (address, size) = match opcode {
+            OP_LB | OP_LBU | OP_SB => (addr, 1),
+            OP_LH | OP_LHU | OP_SH => (addr, 2),
+            OP_LWL | OP_SWL => (addr & !3, (addr & 3) + 1),
+            OP_LWR | OP_SWR => (addr, 4 - (addr & 3)),
+            _ => (addr, 4),
+        };
+        // KUSEG, KSEG0 and KSEG1 have the same memory
+        let mask = if matches!(addr >> 29, 0 | 4 | 5) {
+            0x1FFF_FFFF
+        } else {
+            u32::MAX
+        };
+        self.accessed = Some(DataAccess {
+            address,
+            size,
+            mask,
+            is_write,
+        });
+    }
+
     /// Run a load or store instruction. Returns the exception that it ends in.
     fn load_store(&mut self, opcode: u32, rt: u32, addr: u32) -> Result<(), u32> {
         if opcode >= OP_LWC0 && !self.is_usable(opcode & 3) {
@@ -842,6 +880,9 @@ impl<M: MemoryR3000A> CpuR3000A<M> {
             _ => addr,
         };
         self.check_data(addr, at, align, opcode & 8 != 0)?;
+        if self.watching {
+            self.note_access(opcode, addr);
+        }
 
         let shift = (addr & 3) * 8;
         match opcode {
