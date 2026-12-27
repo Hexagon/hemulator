@@ -223,6 +223,11 @@ impl PcCpu {
         self.cpu.model()
     }
 
+    /// Whether code that runs often is recompiled to native code
+    pub fn recompiles(&self) -> bool {
+        self.cpu.recompiles()
+    }
+
     /// Set the CPU model
     pub fn set_model(&mut self, model: CpuModel) {
         self.cpu.set_model(model);

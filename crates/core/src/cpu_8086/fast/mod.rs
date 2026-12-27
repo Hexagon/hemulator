@@ -15,6 +15,7 @@
 //! - `ops.rs`: the operations
 //! - `float.rs`: floating point and MMX
 //! - `segments.rs`: segment registers and far transfers
+//! - `jit.rs`: native code for blocks that run often (feature `x86-jit`)
 //!
 //! References: Intel 80386 Programmer's Reference Manual; Intel486
 //! Microprocessor Family Programmer's Reference Manual, chapter 10 (clock
@@ -43,6 +44,8 @@ macro_rules! put {
 
 mod decode;
 mod float;
+#[cfg(x86_jit)]
+mod jit;
 mod ops;
 mod segments;
 
@@ -106,6 +109,16 @@ struct Block<M: Memory8086> {
     /// Following blocks in the same page (index, generation): fallthrough
     /// and taken
     links: [Cell<(u32, u32)>; 2],
+    /// Its native code, a [`jit::Native`], or 0
+    #[cfg(x86_jit)]
+    native: Cell<usize>,
+    /// Its native code goes around by itself when the block jumps to its
+    /// own start
+    #[cfg(x86_jit)]
+    loops: Cell<bool>,
+    /// Runs without native code
+    #[cfg(x86_jit)]
+    heat: Cell<u16>,
 }
 
 const LOOKUP_SIZE: usize = 1 << 15;
@@ -399,6 +412,10 @@ pub(super) struct Fast<M: Memory8086> {
     /// run. How long a run takes depends on where its blocks begin and end, so
     /// a machine that loads a state needs the same ones to go on the same.
     restore: Vec<u64>,
+    /// The compiler of native code, once it was needed. `Some(None)`: there
+    /// is none on this host.
+    #[cfg(x86_jit)]
+    jit: Option<Option<Box<jit::Jit>>>,
 }
 
 /// The decoded code in a save state: the keys of the blocks
@@ -469,6 +486,8 @@ impl<M: Memory8086> Default for Fast<M> {
             map_version: 0,
             blocks: None,
             restore: Vec::new(),
+            #[cfg(x86_jit)]
+            jit: None,
         }
     }
 }
@@ -507,6 +526,8 @@ impl<M: Memory8086> Cpu8086<M> {
                 blocks.insert(block);
             }
         }
+        #[cfg(x86_jit)]
+        self.collect_native(&blocks);
         self.fast_enter();
         let cycles = self.run_blocks(&mut blocks, budget);
         self.fast.blocks = Some(blocks);
@@ -550,12 +571,47 @@ impl<M: Memory8086> Cpu8086<M> {
                 self.fast.run_cycles = cycles;
                 let mut flow = EXIT;
                 let mut last = &block.ops[0].1;
-                for (handler, op) in &block.ops {
-                    flow = handler(self, op);
-                    if flow != NEXT {
-                        last = op;
-                        break;
+                // The tests run native code from the first time
+                #[cfg(all(x86_jit, test))]
+                self.heat(blocks, n);
+                #[cfg(x86_jit)]
+                let native = block.native.get();
+                #[cfg(not(x86_jit))]
+                let native = 0usize;
+                if native != 0 {
+                    #[cfg(x86_jit)]
+                    {
+                        // SAFETY: the code was compiled from this block for
+                        // this type of CPU, and lives until the next reset
+                        // of the compiler, which takes it from the blocks
+                        // first.
+                        // As many rounds as the loop here would give it
+                        // before the budget ends
+                        let round = block.ops[block.ops.len() - 1].1.cycles as u32;
+                        let rounds = if block.loops.get() && round != 0 {
+                            budget.saturating_sub(cycles).div_ceil(round).max(1)
+                        } else {
+                            1
+                        };
+                        let result = unsafe {
+                            let code = std::mem::transmute::<usize, jit::Native>(native);
+                            code(std::ptr::from_mut(self).cast(), rounds as u64)
+                        };
+                        flow = result as u8 as Flow;
+                        last = &block.ops[(result >> 8) as u16 as usize].1;
+                        cycles += (rounds - (result >> 32) as u32) * round;
+                        self.fast.run_cycles = cycles;
                     }
+                } else {
+                    for (handler, op) in &block.ops {
+                        flow = handler(self, op);
+                        if flow != NEXT {
+                            last = op;
+                            break;
+                        }
+                    }
+                    #[cfg(all(x86_jit, not(test)))]
+                    self.heat(blocks, n);
                 }
                 cycles += last.cycles as u32 + std::mem::take(&mut self.fast.extra_cycles);
                 match flow {
@@ -635,6 +691,11 @@ impl<M: Memory8086> Cpu8086<M> {
     fn new_block(&mut self, blocks: &mut Blocks<M>, key: u64) -> Option<u32> {
         if blocks.blocks.len() - blocks.free.len() >= MAX_BLOCKS {
             *blocks = Blocks::default();
+            // Their code goes with them, and what is being compiled for them
+            #[cfg(x86_jit)]
+            if let Some(Some(jit)) = &mut self.fast.jit {
+                jit.reset();
+            }
         }
         let offset = key as u32 as usize;
         let page = offset / PAGE_SIZE;
@@ -649,6 +710,68 @@ impl<M: Memory8086> Cpu8086<M> {
             self.fast.pages.forbid_writes();
         }
         Some(n)
+    }
+
+    /// Whether blocks that run often get native code. False on hosts
+    /// without the recompiler, for the models before the 80386, and when the
+    /// environment variable `HEMU_X86_JIT` is 0.
+    pub fn recompiles(&self) -> bool {
+        #[cfg(x86_jit)]
+        {
+            self.model.supports_80386_instructions()
+                && jit::enabled()
+                && !matches!(self.fast.jit, Some(None))
+        }
+        #[cfg(not(x86_jit))]
+        false
+    }
+
+    /// Count a run of block `n` without native code, and ask for its code
+    /// when it has run often
+    #[cfg(x86_jit)]
+    #[inline(always)]
+    fn heat(&mut self, blocks: &Blocks<M>, n: u32) {
+        let block = &blocks.blocks[n as usize];
+        let heat = block.heat.get();
+        if heat < jit::HOT {
+            block.heat.set(heat + 1);
+            if heat + 1 == jit::HOT {
+                self.request_native(blocks, n);
+            }
+        }
+    }
+
+    #[cfg(x86_jit)]
+    #[cold]
+    fn request_native(&mut self, blocks: &Blocks<M>, n: u32) {
+        let jit = self
+            .fast
+            .jit
+            .get_or_insert_with(|| jit::Jit::start::<M>(Self::native_kinds()));
+        if let Some(jit) = jit {
+            jit.request(n, &blocks.blocks[n as usize]);
+            if cfg!(test) {
+                jit.collect(blocks, true);
+            }
+        }
+    }
+
+    /// Take over the code that the compiler has finished
+    #[cfg(x86_jit)]
+    #[inline(always)]
+    fn collect_native(&mut self, blocks: &Blocks<M>) {
+        let Some(Some(jit)) = &mut self.fast.jit else {
+            return;
+        };
+        if jit.is_full() {
+            for block in &blocks.blocks {
+                block.native.set(0);
+                block.loops.set(false);
+                block.heat.set(0);
+            }
+            jit.reset();
+        }
+        jit.collect(blocks, false);
     }
 
     fn drop_changed_blocks(&mut self, blocks: &mut Blocks<M>) {

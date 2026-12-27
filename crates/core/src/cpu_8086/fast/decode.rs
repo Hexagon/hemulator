@@ -392,7 +392,61 @@ impl<M: Memory8086> Cpu8086<M> {
             pieces: CodeWatch::mask(offset, at),
             generation: 0,
             links: [Cell::new((NO_BLOCK, 0)), Cell::new((NO_BLOCK, 0))],
+            #[cfg(x86_jit)]
+            native: Cell::new(0),
+            #[cfg(x86_jit)]
+            loops: Cell::new(false),
+            #[cfg(x86_jit)]
+            heat: Cell::new(0),
         })
+    }
+
+    /// The handlers that native code replaces (`jit.rs`), by their address
+    #[cfg(x86_jit)]
+    pub(super) fn native_kinds() -> HashMap<usize, jit::Kind> {
+        use jit::Kind;
+        let mut kinds = HashMap::new();
+        let mut add = |handler: Handler<M>, kind: Kind| {
+            kinds.insert(handler as usize, kind);
+        };
+        add(Self::go_on, Kind::GoOn);
+        add(Self::jmp, Kind::Jmp);
+        for w in [1, 2, 4] {
+            add(by_size!(w, mov_reg_reg), Kind::MovRegReg(w));
+            add(by_size!(w, mov_reg_imm), Kind::MovRegImm(w));
+            for op in [ADD, OR, ADC, SBB, AND, SUB, XOR, CMP, TEST] {
+                add(alu!(op, w, alu_reg_reg), Kind::AluRegReg(op, w));
+                add(alu!(op, w, alu_reg_imm), Kind::AluRegImm(op, w));
+            }
+            add(by_size!(w, unary_reg, INC), Kind::UnaryReg(INC, w));
+            add(by_size!(w, unary_reg, DEC), Kind::UnaryReg(DEC, w));
+            add(by_size!(w, unary_reg, NOT), Kind::UnaryReg(NOT, w));
+            add(by_size!(w, unary_reg, NEG), Kind::UnaryReg(NEG, w));
+        }
+        for w in [2, 4] {
+            add(by_word!(w, lea), Kind::Lea(w));
+        }
+        // The parity conditions (10 and 11) stay with their handlers
+        for cc in (0..16).filter(|cc| cc >> 1 != 5) {
+            add(conditions!(cc, jcc), Kind::Jcc(cc));
+            add(
+                conditions!(cc, cmp_reg_reg_jcc, CMP),
+                Kind::CmpRegRegJcc(CMP, cc),
+            );
+            add(
+                conditions!(cc, cmp_reg_reg_jcc, TEST),
+                Kind::CmpRegRegJcc(TEST, cc),
+            );
+            add(
+                conditions!(cc, cmp_reg_imm_jcc, CMP),
+                Kind::CmpRegImmJcc(CMP, cc),
+            );
+            add(
+                conditions!(cc, cmp_reg_imm_jcc, TEST),
+                Kind::CmpRegImmJcc(TEST, cc),
+            );
+        }
+        kinds
     }
 
     /// Join CMP or TEST on 32-bit registers with the conditional jump after it

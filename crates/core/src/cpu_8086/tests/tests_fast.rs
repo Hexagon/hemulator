@@ -935,3 +935,51 @@ fn data_next_to_code_is_written() {
     assert_eq!((dword(0x10800), dword(0x10804)), (500_500, 0x1234_5678));
     assert_eq!(cpu.memory.data[0x10FFF], 1000u32 as u8);
 }
+
+/// Loops that stay in one block, which native code goes around by itself:
+/// the result and the time are the same whatever the budget of a run is
+#[test]
+fn a_loop_in_one_block_is_step() {
+    // nop, then eight times: mov ecx, n / next: add eax, ecx / dec ecx /
+    // jnz next, the last one as cmp ecx, 0 / jne; then hlt
+    let mut code = vec![0x90];
+    for i in 0..8u32 {
+        code.push(0xB9);
+        code.extend((300 + 37 * i).to_le_bytes());
+        code.extend([0x01, 0xC8, 0x49]);
+        if i % 2 == 0 {
+            code.extend([0x75, 0xFB]);
+        } else {
+            code.extend([0x83, 0xF9, 0x00, 0x75, 0xF8]);
+        }
+    }
+    code.push(0xF4);
+    let mut results = Vec::new();
+    for budget in [0, 1, 7, 50, 333, 100_000] {
+        let mut cpu = cpu(true, CpuModel::IntelPentium);
+        protect(&mut cpu, true);
+        for (i, byte) in code.iter().enumerate() {
+            cpu.memory.write(0x10000 + i as u32, *byte);
+        }
+        cpu.ip = 0x10000;
+        let (mut cycles, mut runs) = (0u64, 0u32);
+        while !cpu.halted {
+            let mut spent = if budget == 0 { 0 } else { cpu.run(budget) };
+            assert!(spent < budget + 20, "{spent} of {budget}");
+            if spent == 0 {
+                spent = cpu.step();
+            }
+            cycles += spent as u64;
+            runs += 1;
+            assert!(runs < 100_000, "does not end");
+        }
+        results.push((cpu.ax, cpu.cx, cpu.ip, cpu.flags, cycles));
+    }
+    let sum: u32 = (0..8).map(|i| (300 + 37 * i) * (301 + 37 * i) / 2).sum();
+    assert_eq!(results[0].0, sum);
+    // `step` counts the time in its own way
+    results[0].4 = results[1].4;
+    for result in &results {
+        assert_eq!(*result, results[0]);
+    }
+}

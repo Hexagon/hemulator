@@ -13,8 +13,9 @@ chrono = "0.4"
 base64 = "0.23"
 flate2 = "1"
 
-# VR4300 recompiler (cpu_vr4300/jit.rs), enabled by the N64 crate. Other
-# hosts, or builds without the feature, use the block interpreter.
+# The recompilers: VR4300 (cpu_vr4300/jit.rs), enabled by the N64 crate, and
+# x86 (cpu_8086/fast/jit.rs), enabled by the PC crate. Other hosts, or builds
+# without the feature, use the block interpreters.
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
 cranelift-codegen = { version = "0.139", optional = true }
 cranelift-frontend = { version = "0.139", optional = true }
@@ -24,13 +25,15 @@ cranelift-native = { version = "0.139", optional = true }
 
 [features]
 default = []
-vr4300-jit = [
+cranelift = [
     "dep:cranelift-codegen",
     "dep:cranelift-frontend",
     "dep:cranelift-jit",
     "dep:cranelift-module",
     "dep:cranelift-native",
 ]
+vr4300-jit = ["cranelift"]
+x86-jit = ["cranelift"]
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
