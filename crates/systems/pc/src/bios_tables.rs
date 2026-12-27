@@ -22,7 +22,7 @@
 
 use crate::cpu::PcCpu;
 use crate::machine::Hardware;
-use crate::pci::{IRQ_SLOTS, ISA_BRIDGE, PCI_IRQS};
+use crate::pci::{IRQ_SLOTS, ISA_BRIDGE};
 use emu_core::cpu_8086::CpuModel;
 
 const ROM: u32 = 0xF_0000;
@@ -67,7 +67,8 @@ pub fn set_checksum(table: &mut [u8], at: usize) {
 }
 
 /// Add the tables of the machine to its ROM of 64 KB.
-pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32) {
+/// `pci_irqs` are the interrupts that the PCI slots can have, as a set of bits.
+pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32, pci_irqs: u16) {
     if !hardware.modern_bios {
         return;
     }
@@ -80,7 +81,7 @@ pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32
         debug_assert!(place.iter().all(|byte| *byte == 0));
         place.copy_from_slice(table);
     };
-    put(ROUTING_TABLE, &routing_table());
+    put(ROUTING_TABLE, &routing_table(pci_irqs));
 
     let mut directory = b"_32_".to_vec();
     directory.extend((ROM + DIRECTORY_ENTRY as u32).to_le_bytes());
@@ -108,15 +109,15 @@ pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32
     put(SMBIOS_ENTRY, &entry);
 }
 
-/// The slots and the interrupts that the PIIX can give them
-pub fn routing_entries() -> Vec<u8> {
+/// The slots and the interrupts that the PIIX can give them, a set of bits
+pub fn routing_entries(pci_irqs: u16) -> Vec<u8> {
     let entries = IRQ_SLOTS.iter().enumerate().flat_map(|(slot, device)| {
         let mut entry = vec![0, device << 3];
         for pin in 0..4 {
             // The pins are shifted by one from slot to slot, so that cards
             // which all use pin A get different interrupts.
             entry.push(0x60 + (pin + slot as u8) % 4);
-            entry.extend(PCI_IRQS.to_le_bytes());
+            entry.extend(pci_irqs.to_le_bytes());
         }
         // The first is on the motherboard
         entry.extend([slot as u8, 0]);
@@ -125,8 +126,8 @@ pub fn routing_entries() -> Vec<u8> {
     entries.collect()
 }
 
-fn routing_table() -> Vec<u8> {
-    let entries = routing_entries();
+fn routing_table(pci_irqs: u16) -> Vec<u8> {
+    let entries = routing_entries(pci_irqs);
     let mut table = b"$PIR\x00\x01".to_vec();
     table.extend((32 + entries.len() as u16).to_le_bytes());
     // Bus and function of the interrupt router, no interrupts for PCI alone, and

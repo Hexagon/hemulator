@@ -8,7 +8,7 @@
 use crate::names::NameServer;
 use crate::settings::SharedSettings;
 use crate::web::{Web, WebServer};
-use emu_nat::{Connect, Flow, Nat, Params, Peer, Rules};
+use emu_nat::{Connect, Datagram, Flow, Nat, Params, Peer, Rules};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -20,6 +20,8 @@ const PARAMS: Params = Params {
     // The line is slow. What waits would look like a lost packet.
     queue: 1,
     buffers: (16_384, 8192),
+    // As it was before the router could do them
+    fragments: false,
 };
 
 impl Peer for Web {
@@ -81,15 +83,24 @@ impl Rules for Provider {
         }
     }
 
-    fn allows_udp(&mut self, flow: Flow) -> bool {
-        self.may_pass(flow)
+    fn datagram(&mut self, flow: Flow, data: &[u8]) -> Datagram {
+        if flow.to == self.address {
+            let answer = (flow.to_port == 53).then(|| self.names.ask(data, flow.port));
+            return match answer.flatten() {
+                Some(answer) => Datagram::Answer(answer),
+                None => Datagram::Drop,
+            };
+        }
+        if self.may_pass(flow) {
+            Datagram::Pass
+        } else {
+            Datagram::Drop
+        }
     }
 
-    fn datagram(&mut self, flow: Flow, data: &[u8]) -> Option<Vec<u8>> {
-        if flow.to_port != 53 {
-            return None;
-        }
-        self.names.ask(data, flow.port)
+    fn poll(&mut self) -> Option<(u16, u16, Vec<u8>)> {
+        let (answer, port) = self.names.poll()?;
+        Some((53, port, answer))
     }
 }
 
@@ -112,10 +123,6 @@ impl Gateway {
     }
 
     pub fn advance(&mut self, ns: u64) {
-        while let Some((answer, port)) = self.0.rules.names.poll() {
-            let from = (self.0.rules.address, 53);
-            self.0.send_udp(from, port, &answer);
-        }
         self.0.advance(ns);
     }
 

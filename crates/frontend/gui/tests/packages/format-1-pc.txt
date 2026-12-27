@@ -17,6 +17,7 @@ option cpu_model Intel80486
 option machine_type Unrestricted
 option memory_kb 8192
 option modem None
+option network_card None
 option mouse Serial
 option sound_card None
 option video_mode VGA

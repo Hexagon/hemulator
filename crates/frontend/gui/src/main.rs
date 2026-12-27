@@ -5155,6 +5155,11 @@ fn main() {
                     match save_project(&sys, &runtime_state, &settings, window) {
                         Some(Ok(path)) => {
                             settings.add_recent_file(path.to_string_lossy().into_owned());
+                            // It is on in the running machine because the user
+                            // turned it on.
+                            if machine::reaches_local_network(&sys) {
+                                settings.allow_local_network(&path);
+                            }
                             if let Err(e) = settings.save() {
                                 eprintln!("Warning: Failed to save settings: {}", e);
                             }
@@ -5411,6 +5416,12 @@ fn main() {
                             continue;
                         };
                         restarted |= option.restarts;
+                        // The user opens the local network to this project.
+                        if machine::opens_local_network(id, &option.value) {
+                            if let Some(project) = &runtime_state.current_project_path {
+                                settings.allow_local_network(project);
+                            }
+                        }
                         let value = option.label_of(&option.value);
                         egui_app
                             .tab_manager

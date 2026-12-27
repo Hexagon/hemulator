@@ -26,6 +26,7 @@ mod machine; // Types of machines: what is on the motherboard and in the BIOS
 #[cfg(test)]
 mod machine_tests;
 mod mouse; // Microsoft Mouse Driver (INT 33h)
+mod network; // The network card and its router
 mod pci; // PCI devices and the PCI BIOS
 mod pit; // Programmable Interval Timer (8253/8254)
 mod serial; // COM ports (16550A UARTs) and the serial mouse
@@ -42,6 +43,7 @@ mod xms; // XMS (Extended Memory Specification) driver
 use bios::generate_minimal_bios;
 use bus::PcBus;
 use cpu::{PcCpu, BDA_HARD_DRIVE_COUNT};
+use emu_core::net::MacAddress;
 use emu_core::optical::Disc;
 use emu_core::options::{parse, MachineOption, OptionError, OptionValue};
 use emu_core::{
@@ -67,6 +69,10 @@ pub use emu_core::floppy::{
 };
 pub use keyboard::*;
 pub use machine::MachineType;
+pub use network::{NetworkCardType, NetworkType};
+
+/// The value of the option `network_address` that makes a new address
+pub const NEW_ADDRESS: &str = "New";
 pub use shared_folder::SyncReport; // Export keyboard scancodes for GUI integration
 
 #[derive(Debug, Error)]
@@ -186,9 +192,16 @@ impl PcSystem {
         Self::with_machine(machine, cpu_model, memory_kb, video_adapter)
     }
 
-    fn built_in_bios(hardware: &machine::Hardware, cpu: CpuModel, memory_kb: u32) -> Vec<u8> {
+    /// The BIOS of a motherboard. `pci_irqs` are the interrupts that its PCI
+    /// slots can have, as a set of bits.
+    fn built_in_bios(
+        hardware: &machine::Hardware,
+        cpu: CpuModel,
+        memory_kb: u32,
+        pci_irqs: u16,
+    ) -> Vec<u8> {
         let mut bios = generate_minimal_bios(hardware);
-        bios_tables::write(&mut bios, hardware, cpu, memory_kb);
+        bios_tables::write(&mut bios, hardware, cpu, memory_kb, pci_irqs);
         if hardware.modern_bios {
             bios_mouse::write(&mut bios);
             // From C0000h: the video ROM, nothing, and the BIOS in the last 64 KB
@@ -217,7 +230,8 @@ impl PcSystem {
         bus.set_video_adapter_type(video_adapter);
 
         // The BIOS of this motherboard
-        let bios = Self::built_in_bios(&machine.hardware(cpu_model), cpu_model, memory_kb);
+        let hardware = machine.hardware(cpu_model);
+        let bios = Self::built_in_bios(&hardware, cpu_model, memory_kb, pci::PCI_IRQS);
         bus.load_bios(&bios);
 
         // Write BIOS POST screen to video RAM with actual CPU model and memory
@@ -306,6 +320,7 @@ impl PcSystem {
         next.set_internet(self.internet());
         next.set_modem(self.modem());
         next.set_mouse_type(self.mouse_type());
+        next.set_network(self.cpu.bus().network().clone());
         self.cpu.bus_mut().move_media_to(next.cpu.bus_mut());
         if let Some(bios) = self.custom_bios.take() {
             next.cpu.bus_mut().load_bios(&bios);
@@ -506,6 +521,40 @@ impl PcSystem {
     /// Connect another modem, or none
     pub fn set_modem(&mut self, modem: ModemType) {
         self.cpu.bus_mut().set_modem(modem);
+    }
+
+    /// The network card
+    pub fn network_card(&self) -> NetworkCardType {
+        self.cpu.bus().network().card
+    }
+
+    /// What the cable of the network card is plugged into
+    pub fn network(&self) -> NetworkType {
+        self.cpu.bus().network().connection
+    }
+
+    /// Whether the network card reaches this computer and its local network
+    pub fn network_local_network(&self) -> bool {
+        self.cpu.bus().network().access.local_network()
+    }
+
+    /// The address of the network card, once there has been one
+    pub fn network_address(&self) -> Option<MacAddress> {
+        self.cpu.bus().network().address
+    }
+
+    /// Put in another network card with its settings, or none, as when the
+    /// machine is off. The BIOS tells the PCI slots which interrupt the card
+    /// has taken.
+    fn set_network(&mut self, settings: network::NetworkSettings) {
+        self.cpu.bus_mut().set_network(settings);
+        // Without a card the BIOS is the one that is there
+        if self.custom_bios.is_none() && self.cpu.bus().pci_irqs() != pci::PCI_IRQS {
+            let bus = self.cpu.bus();
+            let (hardware, irqs) = (*bus.hardware(), bus.pci_irqs());
+            let bios = Self::built_in_bios(&hardware, self.cpu_model(), self.memory_kb(), irqs);
+            self.cpu.bus_mut().load_bios(&bios);
+        }
     }
 
     /// Settings of the internet provider that answers the modem
@@ -909,6 +958,13 @@ impl System for PcSystem {
                     .with_note("its commands and sounds, with a built-in internet provider"),
             );
         }
+        if self.cpu.bus().network_card.is_some() {
+            let note = match self.network() {
+                NetworkType::None => "its cable is not plugged in",
+                NetworkType::Nat => "behind a built-in router with address translation",
+            };
+            components.push(C::lle("Network card", "NE2000 compatible (DP8390)").with_note(note));
+        }
         let card = self.accelerator();
         if card != AcceleratorType::None && self.cpu.bus().pci.is_some() {
             components.insert(2, C::lle("3D card", card.name()));
@@ -1175,6 +1231,10 @@ impl System for PcSystem {
             MachineOption::new("modem", "Modem", self.modem())
                 .restarts()
                 .per_game(),
+            MachineOption::new("network_card", "Network card", self.network_card())
+                .limited(MachineType::fits_network_card)
+                .restarts()
+                .per_game(),
             MachineOption::new("mouse", "Mouse", self.mouse_type())
                 .limited(MachineType::fits_mouse)
                 .restarts()
@@ -1215,6 +1275,35 @@ impl System for PcSystem {
                 options.push(MachineOption::new(id, label, is_on).per_game());
             }
         }
+        if let (Some(address), true) = (
+            self.network_address(),
+            self.network_card() != NetworkCardType::None,
+        ) {
+            options.push(MachineOption::new("network", "Network", self.network()).per_game());
+            let local = self.network_local_network();
+            let label = "Network: reach local network";
+            options.push(MachineOption::new("network_local_network", label, local).per_game());
+            // The address is a free value. The other choice is not one that is
+            // stored: it makes a new address.
+            let choice = |value: String, label: String| emu_core::options::Choice {
+                value,
+                label,
+                machines: None,
+            };
+            let address = address.to_string();
+            options.push(MachineOption {
+                id: "network_address",
+                label: "Network card address",
+                choices: vec![
+                    choice(address.clone(), address.clone()),
+                    choice(NEW_ADDRESS.into(), "Make a new address".into()),
+                ],
+                value: address,
+                restarts: true,
+                per_game: true,
+                defines_machine: false,
+            });
+        }
         options
     }
 
@@ -1226,6 +1315,7 @@ impl System for PcSystem {
         let mut accelerator = self.accelerator();
         let mut sound = self.sound_card();
         let mut modem = self.modem();
+        let mut network = self.cpu.bus().network().clone();
         let mut mouse = self.mouse_type();
         let mut internet = self.internet();
         let mut priority = self.boot_priority();
@@ -1243,6 +1333,7 @@ impl System for PcSystem {
                 video = parse(id, fitting("video_mode"))?;
                 accelerator = parse(id, fitting("accelerator"))?;
                 sound = parse(id, fitting("sound_card"))?;
+                network.card = parse(id, fitting("network_card"))?;
                 mouse = parse(id, fitting("mouse"))?;
             }
             "cpu_model" => cpu_model = parse(id, value)?,
@@ -1251,6 +1342,36 @@ impl System for PcSystem {
             "accelerator" => accelerator = parse(id, value)?,
             "sound_card" => sound = parse(id, value)?,
             "modem" => modem = parse(id, value)?,
+            "network_card" => network.card = parse(id, value)?,
+            "network" => {
+                // A way to connect that this version does not know, such as one
+                // of a later version, is a cable that is not plugged in. Another
+                // way than the one that was chosen could open the network of
+                // the user to the machine.
+                let known = parse(id, value);
+                self.cpu
+                    .bus_mut()
+                    .connect_network(known.clone().unwrap_or(NetworkType::None));
+                return known.map(|_| ());
+            }
+            "network_local_network" => {
+                // Without a restart: it is the router that follows it
+                network.access.set_local_network(parse(id, value)?);
+                return Ok(());
+            }
+            "network_address" => {
+                network.address = if value.eq_ignore_ascii_case(NEW_ADDRESS) {
+                    Some(network::new_address())
+                } else {
+                    let address: Option<MacAddress> = value.parse().ok();
+                    // Not one of a group of cards, and not none
+                    let address = address.filter(|address| address.is_unicast());
+                    Some(address.ok_or_else(|| OptionError::UnknownValue {
+                        id: id.into(),
+                        value: value.into(),
+                    })?)
+                };
+            }
             "mouse" => mouse = parse(id, value)?,
             "internet_safe_mode" => internet.safe_mode = parse(id, value)?,
             "internet_https_helper" => internet.https_helper = parse(id, value)?,
@@ -1265,6 +1386,7 @@ impl System for PcSystem {
             && machine.fits_video(video)
             && machine.fits_accelerator(accelerator)
             && machine.fits_sound_card(sound)
+            && machine.fits_network_card(network.card)
             && machine.fits_mouse(mouse))
         {
             return Err(OptionError::DoesNotFit {
@@ -1279,6 +1401,8 @@ impl System for PcSystem {
             || accelerator != self.accelerator()
             || sound != self.sound_card()
             || modem != self.modem()
+            || network.card != self.network_card()
+            || network.address != self.network_address()
             || mouse != self.mouse_type()
             || priority != self.boot_priority()
         {
@@ -1287,6 +1411,7 @@ impl System for PcSystem {
             self.set_sound_card(sound);
             self.set_modem(modem);
             self.set_mouse_type(mouse);
+            self.cpu.bus_mut().network = network;
             self.rebuild(machine, cpu_model, memory.0, video);
         }
         Ok(())
@@ -1420,7 +1545,8 @@ impl System for PcSystem {
         match mount_point_id {
             "BIOS" => {
                 let hardware = self.cpu.bus().hardware();
-                let bios = Self::built_in_bios(hardware, self.cpu_model(), self.memory_kb());
+                let irqs = self.cpu.bus().pci_irqs();
+                let bios = Self::built_in_bios(hardware, self.cpu_model(), self.memory_kb(), irqs);
                 self.cpu.bus_mut().load_bios(&bios);
                 self.custom_bios = None;
                 Ok(())
@@ -3800,6 +3926,7 @@ mod freedos_regression {
                 "Voodoo2",
                 "SoundBlaster16",
                 "Sportster56K",
+                "None",
                 "Serial",
                 "HardDriveFirst",
                 "off",

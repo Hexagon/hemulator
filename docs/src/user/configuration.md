@@ -198,7 +198,7 @@ The files can be anywhere when you export. They are together in the new folder a
 - A file marked **Missing** has to be found or unticked before you can export
 - Shut down Windows or DOS programs in the machine first. A PC in a package is turned off, and a disk that was in use is like one after a power cut
 - Most systems, games and BIOS files are protected by copyright, so do not share them. A disk can also hold product keys, passwords and your own files
-- A package cannot reach files outside its own folder. Still, only import packages from people you trust: a program in a PC with a modem can use the internet
+- A package cannot reach files outside its own folder. Still, only import packages from people you trust: a program in a PC with a modem or a network card can use the internet. It cannot reach your computer or local network until you allow that for the project under **View → Machine**
 
 A package is a zip archive, so other programs can open it too. The [format](../developer/package-format.md) is in the developer manual.
 

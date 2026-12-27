@@ -7,7 +7,7 @@
 use crate::hemu_project::HemuProject;
 use crate::settings::Settings;
 use crate::{c64, EmulatorSystem};
-use emu_core::options::{machine_model, parse, Choice, MachineOption, OptionError, AUTOMATIC};
+use emu_core::options::{machine_model, parse, Choice, MachineOption, OptionError, AUTOMATIC, OFF};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -41,6 +41,49 @@ pub fn set(
         _ => return sys.set_machine_option(id, value),
     }
     Ok(())
+}
+
+/// The options that let a machine reach this computer and the local network,
+/// and what they are called
+const LOCAL_NETWORK: [(&str, &str); 2] = [
+    ("network_local_network", "Network: reach local network"),
+    ("internet_local_network", "Internet: reach local network"),
+];
+
+/// Whether setting the option to the value opens the local network
+pub fn opens_local_network(id: &str, value: &str) -> bool {
+    LOCAL_NETWORK.iter().any(|(option, _)| *option == id) && !value.eq_ignore_ascii_case(OFF)
+}
+
+/// Whether the machine reaches the local network
+pub fn reaches_local_network(sys: &EmulatorSystem) -> bool {
+    let options = sys.machine_options();
+    options
+        .iter()
+        .any(|option| opens_local_network(option.id, &option.value))
+}
+
+/// Turn off what would let the machine of a project reach the local network.
+/// The project may come from someone else, and an old system that is online
+/// with known holes must not be a way into the network of the user. Returns
+/// what to tell the user, if anything was on.
+pub fn close_local_network(values: &mut Values) -> Option<String> {
+    let mut closed = Vec::new();
+    for (id, label) in LOCAL_NETWORK {
+        if let Some(value) = values.get_mut(id) {
+            if opens_local_network(id, value) {
+                *value = OFF.into();
+                closed.push(format!("\"{label}\""));
+            }
+        }
+    }
+    (!closed.is_empty()).then(|| {
+        format!(
+            "This project wants to reach your local network. That is off until you \
+             turn on {} under View → Machine",
+            closed.join(" and ")
+        )
+    })
 }
 
 /// Set several options, the model of the machine first: it decides what the

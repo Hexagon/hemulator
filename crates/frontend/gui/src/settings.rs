@@ -4,8 +4,8 @@ use crate::storage;
 use crate::window_backend::{key_to_string, Key};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -365,6 +365,11 @@ pub struct Settings {
     /// Settings of the machines by system, for the games to come
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub machine: BTreeMap<String, BTreeMap<String, String>>,
+    /// Projects whose machines may reach this computer and its local network:
+    /// those where the user turned that on here. A project cannot give itself
+    /// the permission, since it may come from someone else.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub local_network_projects: BTreeSet<String>,
     #[serde(default, flatten, skip_serializing_if = "HashMap::is_empty")]
     pub extra: HashMap<String, Value>,
 }
@@ -407,12 +412,31 @@ impl Default for Settings {
             fullscreen_with_gui: false,
             log_rate_limit: 60, // Default: 60 logs per second
             machine: BTreeMap::new(),
+            local_network_projects: BTreeSet::new(),
             extra: HashMap::new(),
         }
     }
 }
 
+/// A project file as it is named in the list of permissions: the file itself,
+/// whichever way leads to it
+fn project_key(project: &Path) -> String {
+    let path = fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+    path.to_string_lossy().into_owned()
+}
+
 impl Settings {
+    /// Whether the user has let the machine of the project reach the local
+    /// network
+    pub fn allows_local_network(&self, project: &Path) -> bool {
+        self.local_network_projects.contains(&project_key(project))
+    }
+
+    /// The user turned the local network on for the machine of the project.
+    pub fn allow_local_network(&mut self, project: &Path) {
+        self.local_network_projects.insert(project_key(project));
+    }
+
     /// config.json next to the saves
     pub fn config_path() -> PathBuf {
         storage::data_dir().join("config.json")

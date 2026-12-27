@@ -79,7 +79,7 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 
 ## Hardware Settings
 
-**View → Machine** has the machine type, processor, memory, video adapter, 3D card, sound card, modem, mouse and boot order. Choose one of the [presets](#set-up-a-pc) or each part by itself. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
+**View → Machine** has the machine type, processor, memory, video adapter, 3D card, sound card, modem, network card, mouse and boot order. Choose one of the [presets](#set-up-a-pc) or each part by itself. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
 
 ### Machine Type
 
@@ -166,6 +166,50 @@ Each of these can be turned on and off under **View → Machine**, also during a
 
 The guide shows [how to set it up in Windows](../../guides/windows-95-3.1-emulator.md#dial-up-to-the-internet).
 
+### Network Card
+
+Choose **NE2000 compatible** under **View → Machine → Network card**. It is an Ethernet card for the ISA bus, which DOS, Windows 3.11, Windows 95 and later, OS/2 and Linux have drivers for. The XT has no slot for it.
+
+| | |
+|---|---|
+| Ports | 300h to 31Fh |
+| Interrupt | IRQ 10 |
+| Speed | 10 Mbit/s |
+| Address of the PC | `10.56.1.2`, assigned by DHCP |
+| Router and DNS server | `10.56.1.1`, assigned by DHCP |
+| Subnet mask | `255.255.255.0` |
+
+The cable goes to a router inside Hemulator, which shares the internet connection of your computer (NAT). It needs no extra software and no administrator rights. Unlike the modem, it has no dialing, no speed limit of a telephone line, and no web proxy: what programs send and receive passes unchanged, on every port.
+
+- **Network** chooses what the cable is plugged into: **Internet through this computer (NAT)**, or **Not connected**. It changes at once, without a restart
+- **Network: reach local network** lets the PC reach your computer and the other devices on your network. It is off from the start, and changes at once. Turning it off also ends the connections that it allowed
+- **Network card address** is the hardware (MAC) address of the card. It is made when the card is added, and saved in the project. Two copies of a project have the same address, which does not matter behind this router. **Make a new address** gives the card another one
+- **A project cannot open your network by itself.** When you open a project that someone else made, or that you moved or unpacked from a package, and it wants to reach the local network, that is turned off and the status bar says so. Turn it on under **View → Machine** to allow it. Hemulator remembers that for this project file. The same holds for **Internet: reach local network** of the modem
+- The settings of the modem (**Internet …**) do not apply to the card, also in a PC that has both
+- An old browser gets web pages as they are, so sites that demand modern encryption do not open in it. The modem's provider helps with that; the card is a plain network connection
+
+In the PC, the driver needs the ports and the interrupt above. The rest comes from DHCP.
+
+| System | Driver | Tested |
+|---|---|---|
+| DOS | A packet driver, such as the one of Crynwr: `NE2000 0x60 10 0x300`. Programs for it, such as mTCP, do the rest: `DHCP`, `PING`, `FTP`, `TELNET`, `HTGET` | FreeDOS with mTCP |
+| Linux | `modprobe ne io=0x300 irq=10`, then a DHCP client such as `udhcpc -i eth0` | Tiny Core 15 |
+| Windows 95 and later | **Control Panel → Add New Hardware**, choose the hardware yourself: **Network adapters → Novell/Anthem → NE2000 Compatible**, with interrupt 10 and I/O range 300 to 31F. Add the protocol **TCP/IP** under **Control Panel → Network** if it is not there | Not yet |
+| Windows for Workgroups 3.11 | **Network Setup → Drivers → Add Adapter → NE2000 Compatible**, interrupt 10 and base I/O port 300h. TCP/IP is a separate download from Microsoft (TCP/IP-32) | Not yet |
+
+What a router with NAT cannot carry:
+
+| | Instead |
+|---|---|
+| Connections to the PC from outside: servers, active FTP, and games that expect them | Passive FTP |
+| IPX, NetBEUI and other protocols than IP: file sharing between old Windows machines, IPX games | Nothing yet |
+| Broadcasts and multicast, such as finding other computers on the network | Type the address |
+| Other IP protocols than TCP, UDP and ping, such as those of some VPNs, and IPv6 | Nothing yet |
+| `traceroute` | Nothing yet |
+
+- **Ping** of other computers works where your operating system lets ordinary programs send it: Linux (most distributions) and macOS. On Windows only the router answers
+- **Names** are looked up by the DNS server that your computer uses, whatever a program asks for
+
 ### PCI Bus
 
 The machine types with PCI, and unrestricted machines from the 486, have a PCI bus with a host bridge, a PIIX3 (with ACPI a PIIX4), the SVGA adapter and the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
@@ -220,12 +264,16 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
 | `sound_card` | `None` | `None`, `SoundBlaster16` |
 | `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |
+| `network_card` | `None` | `None`, `Ne2000` |
+| `network` | `Nat` | `None`, `Nat`. An unknown value, such as one of a later version, is `None`: the cable is not plugged in |
+| `network_local_network` | `off` | `on`, `off`. Only used after you have allowed it for the project, see [Network Card](#network-card) |
+| `network_address` | Made for each card | The address of the card, such as `02:48:4D:12:34:56` |
 | `mouse` | `Serial` | `Serial`, `Ps2` |
 | `internet_safe_mode` | `on` | `on`, `off` |
 | `internet_https_helper` | `on` | `on`, `off` |
 | `internet_small_pictures` | `on` | `on`, `off` |
 | `internet_simple_pages` | `on` | `on`, `off` |
-| `internet_local_network` | `off` | `on`, `off` |
+| `internet_local_network` | `off` | `on`, `off`. Only used after you have allowed it for the project |
 | `boot_priority` | `FloppyFirst` | `FloppyFirst`, `HardDriveFirst`, `FloppyOnly`, `HardDriveOnly`, `CdFirst`, `CdOnly` |
 
 Files of version 1 have the settings beside `mounts`, which also works. Other systems have project files too, see [Configuration](../configuration.md#mount-points-and-project-files).
@@ -234,7 +282,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 
 - **Sound**: recording is silent. Music for the Roland MT-32 plays with the wrong instruments, and the Gravis Ultrasound is not emulated
 - **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs need a fast computer with the Pentium models, because they use all the time the processor has
-- **Network**: no network adapter, only the modem. Its provider has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
+- **Network**: the card has no bridge to your own network yet, so nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The card is for the ISA bus; there is none for PCI yet. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
 - **Disks**: new hard disks can have up to 2 GB
 - **Ports**: no parallel port or light pen
 - **Video**: no monochrome adapter. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them

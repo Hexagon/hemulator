@@ -15,6 +15,7 @@ use crate::dpmi::DpmiDriver;
 use crate::keyboard::Keyboard;
 use crate::machine::{Hardware, MachineType};
 use crate::mouse::Mouse;
+use crate::network::NetworkSettings;
 use crate::pit::Pit;
 use crate::serial::SerialPort;
 use crate::shared_folder::{SharedFolder, SyncReport};
@@ -33,6 +34,7 @@ use emu_core::kbc_8042::Kbc8042;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::media::MediaChanges;
 use emu_core::modem::{Modem, ModemModel};
+use emu_core::ne2000::Ne2000;
 use emu_core::optical::Disc;
 use emu_core::pci::{self, PciBus};
 use emu_core::pic_8259::DualPic8259;
@@ -315,7 +317,7 @@ pub struct PcBus {
     /// Video RAM (128KB)
     vram: Vec<u8>,
     /// ROM area (256KB) - includes BIOS
-    rom: Vec<u8>,
+    pub(crate) rom: Vec<u8>,
     /// Loaded executable data (deprecated, kept for backward compatibility)
     executable: Option<Vec<u8>>,
     /// Keyboard controller
@@ -386,6 +388,10 @@ pub struct PcBus {
     modem: ModemType,
     /// Settings of the internet provider that answers the modem
     internet: SharedSettings,
+    /// What the user has chosen about the network
+    pub(crate) network: NetworkSettings,
+    /// The network card, if there is one
+    pub(crate) network_card: Option<Box<Ne2000>>,
     /// DMA controllers: 8-bit channels 0-3 (ports 00-0F) and 16-bit
     /// channels 4-7 (ports C0-DF, word addresses)
     pub dma: [Dma8237; 2],
@@ -550,6 +556,8 @@ impl PcBus {
             serial: [SerialPort::new(0x3F8, 4), SerialPort::new(0x2F8, 3)],
             modem: ModemType::None,
             internet: SharedSettings::default(),
+            network: NetworkSettings::default(),
+            network_card: None,
             dma: [Dma8237::new(), Dma8237::new()],
             deleted_sectors: Default::default(),
             dma_page: [0; 16],
@@ -854,6 +862,10 @@ impl PcBus {
                 self.pic.set_irq(line, sound == Some(line));
             }
         }
+        if let Some(card) = &self.network_card {
+            let line = crate::network::IRQ;
+            self.pic.set_irq(line, card.irq() || sound == Some(line));
+        }
     }
 
     fn sync_a20_from_kbc(&mut self) {
@@ -962,6 +974,9 @@ impl PcBus {
             self.power.set_time(self.elapsed_ns);
         }
         if let Some(card) = &mut self.voodoo {
+            card.advance(ns);
+        }
+        if let Some(card) = &mut self.network_card {
             card.advance(ns);
         }
         if let Some(mut sound) = self.sound.take() {
@@ -1159,6 +1174,7 @@ impl PcBus {
             port.reset();
         }
         self.set_modem(self.modem);
+        self.build_network_card();
         self.port92 = 0;
         self.fpu_error = false;
         self.fpu_ignore_error = false;
@@ -1919,6 +1935,10 @@ impl PcBus {
         if let Some(v) = self.read_power(port) {
             return v;
         }
+        if let Some(v) = self.read_network(port) {
+            self.update_irq_lines();
+            return v;
+        }
         if let Some((channel, register)) = self.ide_dma_port(port) {
             return self.ide_dma[channel].read(register);
         }
@@ -2037,6 +2057,10 @@ impl PcBus {
             return;
         }
         if self.write_power(port, val) {
+            return;
+        }
+        if self.write_network(port, val) {
+            self.update_irq_lines();
             return;
         }
         if let Some((channel, register)) = self.ide_dma_port(port) {
@@ -2197,6 +2221,11 @@ impl Memory8086 for PcBus {
             self.update_irq_lines();
             return v;
         }
+        if let Some(card) = self.network_data_port(port) {
+            let v = card.read_word(0x10);
+            self.update_irq_lines();
+            return v;
+        }
         let low = self.io_read(port);
         u16::from_le_bytes([low, self.io_read(port.wrapping_add(1))])
     }
@@ -2204,6 +2233,11 @@ impl Memory8086 for PcBus {
     fn io_write_word(&mut self, port: u16, val: u16) {
         if let Some(channel) = self.ata_data_port(port) {
             channel.write_data(val);
+            self.update_irq_lines();
+            return;
+        }
+        if let Some(card) = self.network_data_port(port) {
+            card.write_word(0x10, val);
             self.update_irq_lines();
             return;
         }

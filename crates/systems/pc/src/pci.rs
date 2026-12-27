@@ -158,6 +158,7 @@ impl PcCpu {
         let bus: &mut PcBus = &mut self.cpu.memory;
         bus.refresh_pci();
         let modern = bus.hardware().modern_bios;
+        let irqs = bus.pci_irqs();
         let pci = bus.pci.as_mut().ok_or(UNSUPPORTED)?;
         match function {
             0x01 => {
@@ -202,7 +203,7 @@ impl PcCpu {
             0x0E if modern && !is_protected => {
                 // ES:DI = size of the buffer and a far pointer to it. The answer is
                 // the slots of the routing table.
-                let table = crate::bios_tables::routing_entries();
+                let table = crate::bios_tables::routing_entries(irqs);
                 let at = ((self.cpu.es as u32) << 4) + (self.cpu.di & 0xFFFF);
                 let word = |at| u16::from_le_bytes([self.mem_read(at), self.mem_read(at + 1)]);
                 let space = word(at) as usize;
@@ -227,7 +228,7 @@ impl PcCpu {
                 let (Some(slot), 0x0A..=0x0D) = (slot, pin) else {
                     return Err(SET_FAILED);
                 };
-                if irq > 15 || PCI_IRQS & 1 << irq == 0 {
+                if irq > 15 || irqs & 1 << irq == 0 {
                     return Err(SET_FAILED);
                 }
                 let register = 0x60 + (pin - 0x0A + slot as u8) % 4;

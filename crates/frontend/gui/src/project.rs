@@ -54,7 +54,10 @@ pub fn open(path: &Path, settings: &Settings) -> Result<Opened, String> {
     };
     let mut sys = create_system(system, &settings);
     machine::model_of_project(&project, &sys)?;
-    let values = machine::of_project(&project);
+    let mut values = machine::of_project(&project);
+    if !settings.allows_local_network(&path) {
+        problems.extend(machine::close_local_network(&mut values));
+    }
     let errors = machine::set_all(&mut sys, &mut runtime_state.c64_input, values);
     let errors = errors.into_iter();
     problems.extend(errors.map(|e| format!("Machine setting not used: {e}")));
@@ -189,6 +192,89 @@ mod tests {
         let project = capture(sys, state, &Settings::default(), (800, 600), dir);
         project.save(&file).unwrap();
         open(&file, &Settings::default()).unwrap()
+    }
+
+    fn value(sys: &EmulatorSystem, id: &str) -> Option<String> {
+        let options = sys.machine_options();
+        options.into_iter().find(|o| o.id == id).map(|o| o.value)
+    }
+
+    #[test]
+    fn a_project_cannot_open_the_local_network_by_itself() {
+        let dir = test_dir("project-local-network");
+        let mut sys = create_system(SystemType::PC, &Settings::default());
+        for (id, value) in [
+            ("network_card", "Ne2000"),
+            ("network_local_network", "on"),
+            ("modem", "Sportster28800"),
+            ("internet_local_network", "on"),
+        ] {
+            sys.set_machine_option(id, value).unwrap();
+        }
+        let address = value(&sys, "network_address").unwrap();
+        let file = dir.join("p.hemu");
+        let state = RuntimeState::new();
+        let project = capture(&sys, &state, &Settings::default(), (800, 600), &dir);
+        assert_eq!(project.machine["network_local_network"], "on");
+        project.save(&file).unwrap();
+        let saved = fs::read(&file).unwrap();
+
+        // As when it comes from someone else, or was unpacked from a package
+        let opened = open(&file, &Settings::default()).unwrap();
+        for id in ["network_local_network", "internet_local_network"] {
+            assert_eq!(value(&opened.sys, id).as_deref(), Some("off"), "{id}");
+        }
+        assert_eq!(opened.problems.len(), 1, "{:?}", opened.problems);
+        assert!(opened.problems[0].contains("View → Machine"));
+        // The rest of the machine is there, and the file is as it was
+        assert_eq!(value(&opened.sys, "network").as_deref(), Some("Nat"));
+        assert_eq!(value(&opened.sys, "network_address"), Some(address));
+        assert_eq!(fs::read(&file).unwrap(), saved);
+
+        // The user turned it on for this project
+        let mut settings = Settings::default();
+        settings.allow_local_network(&dir.join("other.hemu"));
+        assert!(!settings.allows_local_network(&file));
+        settings.allow_local_network(&dir.join(".").join("p.hemu"));
+        let opened = open(&file, &settings).unwrap();
+        assert!(opened.problems.is_empty(), "{:?}", opened.problems);
+        for id in ["network_local_network", "internet_local_network"] {
+            assert_eq!(value(&opened.sys, id).as_deref(), Some("on"), "{id}");
+        }
+        assert!(machine::reaches_local_network(&opened.sys));
+        // A copy elsewhere is another project
+        let copy = dir.join("copy.hemu");
+        fs::copy(&file, &copy).unwrap();
+        let opened = open(&copy, &settings).unwrap();
+        assert!(!machine::reaches_local_network(&opened.sys));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_connection_of_a_later_version_is_a_cable_that_is_not_plugged_in() {
+        let dir = test_dir("project-network");
+        let mut sys = create_system(SystemType::PC, &Settings::default());
+        // Without the settings there is no card
+        let opened = reopen(&sys, &RuntimeState::new(), &dir);
+        assert_eq!(value(&opened.sys, "network_card").as_deref(), Some("None"));
+        assert_eq!(value(&opened.sys, "network"), None);
+
+        sys.set_machine_option("network_card", "Ne2000").unwrap();
+        let state = RuntimeState::new();
+        let mut project = capture(&sys, &state, &Settings::default(), (800, 600), &dir);
+        assert_eq!(project.machine["network"], "Nat");
+        project.machine.insert("network".into(), "Bridge".into());
+        let file = dir.join("p.hemu");
+        project.save(&file).unwrap();
+        let opened = open(&file, &Settings::default()).unwrap();
+        assert_eq!(
+            value(&opened.sys, "network_card").as_deref(),
+            Some("Ne2000")
+        );
+        assert_eq!(value(&opened.sys, "network").as_deref(), Some("None"));
+        assert_eq!(opened.problems.len(), 1, "{:?}", opened.problems);
+        assert!(opened.problems[0].contains("network cannot be Bridge"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

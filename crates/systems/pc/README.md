@@ -70,6 +70,7 @@ All fonts include complete CP437 (Code Page 437) character set with:
 - ⏳ **Parallel**: No LPT port support
 - ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1, or a PS/2 mouse with a wheel
 - ✅ **Modem**: the `modem` option puts a U.S. Robotics Sportster (`emu_core::modem`) on COM2, and an internet provider (`emu_dialup`) at the other end of the line. Verified with Dial-Up Networking in Windows 95 OSR2, and with Internet Explorer 5's dialer and Trumpet Winsock 3.0 in Windows for Workgroups 3.11
+- ✅ **Network card**: the `network_card` option puts an NE2000 compatible card (`emu_core::ne2000`, DP8390) at ports 300h-31Fh with IRQ 10, behind a router with address translation (`emu_nat::Router`). Verified with the Crynwr packet driver and mTCP in FreeDOS, and with the `ne` driver of Linux. Not yet tried in Windows
 - ✅ **Game port**: two joysticks at ports 200h-207h (`emu_core::game_port`), and INT 15h AH=84h. The second one uses the lines of buttons 3 and 4 of the first
 - ⏳ **INT 21h**: DOS API functions are mostly stubs
 
@@ -172,6 +173,17 @@ encrypted pages for old browsers. The machine options `internet_*` are
 `emu_dialup::Settings`, which the proxy and the gateway read for every new
 connection: safe mode, HTTPS helper, smaller pictures, simpler pages, and access
 to private addresses.
+
+A network card (`emu_core::ne2000::Ne2000`) can be put in with the machine option
+`network_card`. `network.rs` maps it to ports 300h-31Fh and IRQ 10, and plugs
+its cable into `emu_nat::Router` (option `network`), which gives the PC an
+address with DHCP and passes TCP, UDP, name lookups and ping on through ordinary
+sockets of the host. A machine without the card has nothing at these ports. With
+the card in a machine with PCI, the BIOS takes IRQ 10 out of what the PCI slots
+can have: in the routing table, in INT 1Ah function B10Fh and in the DSDT. The
+address of the card is the option `network_address`, made when the first card is
+put in. `network_local_network` is shared with the router and takes effect
+without a restart; the modem's `internet_*` options do not apply to the card.
 
 INT 14h is implemented on top of the UART (init with divisor and line
 format, transmit/receive with the DSR/CTS handshake and the BDA timeout at
