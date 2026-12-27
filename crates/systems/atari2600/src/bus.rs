@@ -226,7 +226,8 @@ impl Hardware {
         for port in 0..2 {
             let shift = 4 * (1 - port);
             // The bit that discharges the paddles switches a QuadTari.
-            let is_second = self.kinds[port] == ControllerKind::QuadTari && self.tia.input.dumped();
+            let is_second =
+                self.kinds[port] == ControllerKind::QuadTari && self.tia.dumps_paddles();
             let controllers = if is_second {
                 &self.second_controllers
             } else {
