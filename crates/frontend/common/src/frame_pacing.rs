@@ -41,11 +41,11 @@ pub fn step_another(stepped: usize, frames_behind: usize, spent: Duration) -> bo
 
 /// Time to emulate between two pictures when the speed is measured. Long, so that
 /// drawing them hardly counts.
-const BENCHMARK_BUDGET: Duration = Duration::from_millis(100);
+pub const BENCHMARK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// [`step_another`] when the speed is measured: there is always a frame to run.
 pub fn step_another_in_benchmark(spent: Duration) -> bool {
-    spent < BENCHMARK_BUDGET
+    spent < BENCHMARK_INTERVAL
 }
 
 /// Emulated time to continue from after an iteration: `emulated`, or the
@@ -65,13 +65,13 @@ const MIN_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 120);
 /// smooth when it runs slowly
 const MAX_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
-/// How long to sleep before the next iteration while a system runs: until the
-/// next emulated frame is `due_in`. `spent` is the time since the last iteration
-/// began.
-pub fn sleep_while_running(spent: Duration, due_in: Duration) -> Duration {
-    due_in
-        .min(MAX_INTERVAL.saturating_sub(spent))
-        .max(MIN_INTERVAL.saturating_sub(spent))
+/// How long to wait before the window is drawn again while a system runs: first always
+/// the one, and then at most the other for a picture. `spent` is the time since it was
+/// drawn last.
+pub fn wait_while_running(spent: Duration) -> (Duration, Duration) {
+    let soonest = MIN_INTERVAL.saturating_sub(spent);
+    let latest = MAX_INTERVAL.saturating_sub(spent);
+    (soonest, latest - soonest)
 }
 
 /// When nothing runs, the window is drawn only when something happens
@@ -152,13 +152,14 @@ mod tests {
     }
 
     #[test]
-    fn sleeps_until_the_next_frame() {
-        assert_eq!(sleep_while_running(MS * 3, MS * 10), MS * 10);
-        // The window is still drawn 60 times a second when the system is slow
-        assert_eq!(sleep_while_running(MS, MS * 60), MAX_INTERVAL - MS);
-        // and at most 120 times when it is fast
-        assert_eq!(sleep_while_running(MS, MS * 2), MIN_INTERVAL - MS);
-        assert_eq!(sleep_while_running(MS * 30, Duration::ZERO), Duration::ZERO);
+    fn the_window_is_drawn_60_to_120_times_a_second() {
+        let (soonest, latest) = wait_while_running(MS);
+        assert_eq!(soonest, MIN_INTERVAL - MS);
+        assert_eq!(soonest + latest, MAX_INTERVAL - MS);
+        assert_eq!(
+            wait_while_running(MS * 30),
+            (Duration::ZERO, Duration::ZERO)
+        );
     }
 
     #[test]

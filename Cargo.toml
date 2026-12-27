@@ -41,8 +41,8 @@ lto = "fat"
 codegen-units = 1
 # Strip debug symbols to reduce binary size
 strip = true
-# Panic behavior: abort instead of unwind for smaller binary and faster panics
-panic = "abort"
+# A fault in one machine must not end the others, see emu_frontend::runner
+panic = "unwind"
 
 # Improved debug performance - debug builds run at ~30fps without this
 [profile.dev]
@@ -63,8 +63,6 @@ lto = false
 codegen-units = 16
 # Keep stripping symbols for smaller binary
 strip = true
-# Keep abort for consistency with release
-panic = "abort"
 
 [workspace.lints.clippy]
 # Indexed loops mirror hardware register/RAM layouts and are often clearer in

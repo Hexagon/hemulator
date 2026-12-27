@@ -28,6 +28,10 @@ pub struct Session {
     pub rom_hash: Option<String>,
     /// Its project, media and settings
     pub runtime: RuntimeState,
+    /// How many times as fast as the real machine it runs. It is paused at 0.
+    pub speed: f64,
+    /// Run as many frames as there is time for
+    pub benchmark: bool,
     files: MediaFiles,
     /// What saving its media had to tell since [`Self::update_files`]
     log: Vec<String>,
@@ -62,7 +66,7 @@ pub struct Ran {
 /// Why the machine does not go on by itself
 #[derive(Debug, PartialEq)]
 pub enum Stop {
-    /// The breakpoint, for the user. The frontend decides if it pauses.
+    /// The breakpoint, for the user. The machine is paused.
     Breakpoint(String),
     /// The emulation goes no further. [`Session::run`] does nothing until the
     /// frontend clears [`RuntimeState::stopped`], after the next thing the user does,
@@ -160,6 +164,8 @@ impl Session {
             loaded: false,
             rom_hash: None,
             runtime: RuntimeState::new(),
+            speed: 1.0,
+            benchmark: false,
             files: MediaFiles::new(),
             log: Vec::new(),
             clock: Clock::new(),
@@ -254,7 +260,7 @@ impl Session {
     /// itself before the machine or a medium is replaced. [`Self::update_files`] tells
     /// how it went.
     pub fn save_media(&mut self) {
-        let log = flush_disk_images(&mut self.sys, &self.runtime, None);
+        let log = flush_disk_images(&mut self.sys, &mut self.runtime, None);
         self.log.extend(log);
     }
 
@@ -366,22 +372,22 @@ impl Session {
         self.clock.active = false;
     }
 
-    /// Run the frames that are due when the machine goes `speed` times as fast as the
-    /// real one, or as many as there is time for with `benchmark`. Each is given to
-    /// `play`. Returns nothing if the machine stands still, as at speed 0.
+    /// Whether [`Self::run`] runs anything
+    pub fn is_running(&self) -> bool {
+        self.speed > 0.0 && self.can_run()
+    }
+
+    /// Run the frames that are due and give each to `play`. Returns nothing if the
+    /// machine stands still.
     ///
     /// It takes about one picture on the screen at most, so a machine that is too heavy
     /// for the computer runs slower and does not stop the frontend.
-    pub fn run(
-        &mut self,
-        speed: f64,
-        benchmark: bool,
-        mut play: impl FnMut(Played),
-    ) -> Option<Ran> {
-        if speed <= 0.0 || !self.can_run() {
+    pub fn run(&mut self, mut play: impl FnMut(Played)) -> Option<Ran> {
+        if !self.is_running() {
             self.rest();
             return None;
         }
+        let speed = self.speed;
         self.clock.go(speed);
         let frame_time = Duration::from_secs_f64(1.0 / self.sys.frame_rate_hz());
         let target = self.clock.target();
@@ -393,7 +399,7 @@ impl Session {
         let mut stop = None;
         while stop.is_none() {
             let spent = start.elapsed();
-            let another = if benchmark {
+            let another = if self.benchmark {
                 frame_pacing::step_another_in_benchmark(spent)
             } else {
                 frame_pacing::step_another(frames, due, spent)
@@ -417,6 +423,9 @@ impl Session {
             };
         }
 
+        if matches!(stop, Some(Stop::Breakpoint(_))) {
+            self.speed = 0.0;
+        }
         self.clock.emulated = frame_pacing::drop_backlog(self.clock.emulated, target);
         let next = (self.clock.emulated + frame_time).div_f64(speed);
         Some(Ran {
@@ -459,13 +468,14 @@ mod tests {
     fn the_machine_keeps_time_with_the_wall_clock() {
         let mut session = nes();
         for speed in [1.0, 2.0] {
-            session.run(speed, false, |_| {});
+            session.speed = speed;
+            session.run(|_| {});
             // Half a second has passed
             session.clock.start -= Duration::from_millis(500);
             session.clock.emulated = Duration::from_millis(300);
             let (mut frames, mut sound) = (0, 0);
             loop {
-                let ran = session.run(speed, false, |played| {
+                let ran = session.run(|played| {
                     frames += 1;
                     sound += played.sound_frames;
                 });
@@ -486,10 +496,12 @@ mod tests {
     #[test]
     fn a_pause_is_not_caught_up_with() {
         let mut session = nes();
-        assert!(session.run(1.0, false, |_| {}).is_some());
+        assert!(session.run(|_| {}).is_some());
         session.clock.start -= Duration::from_secs(10);
-        assert!(session.run(0.0, false, |_| panic!()).is_none());
-        let ran = session.run(1.0, false, |_| panic!()).unwrap();
+        session.speed = 0.0;
+        assert!(session.run(|_| panic!()).is_none());
+        session.speed = 1.0;
+        let ran = session.run(|_| panic!()).unwrap();
         assert_eq!(ran.frames, 0);
         assert!(ran.next > Instant::now());
     }
@@ -505,10 +517,11 @@ mod tests {
     #[test]
     fn nothing_runs_without_a_machine_or_after_an_error() {
         let mut session = Session::new();
-        assert!(session.run(1.0, false, |_| panic!()).is_none());
+        assert!(session.run(|_| panic!()).is_none());
         let mut session = nes();
         session.runtime.stopped = true;
-        assert!(session.run(1.0, true, |_| panic!()).is_none());
+        session.benchmark = true;
+        assert!(session.run(|_| panic!()).is_none());
     }
 
     #[test]
@@ -518,7 +531,8 @@ mod tests {
         let breakpoint = emu_core::breakpoints::Breakpoint::new_execute(pc);
         session.sys.breakpoint_manager_mut(0).add(breakpoint);
         session.sys.reset();
-        let ran = session.run(1.0, true, |_| {}).unwrap();
+        session.benchmark = true;
+        let ran = session.run(|_| {}).unwrap();
         assert!(
             matches!(ran.stop, Some(Stop::Breakpoint(_))),
             "{:?}",

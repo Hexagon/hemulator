@@ -185,6 +185,8 @@ pub struct MountPoint {
     pub id: String,
     pub name: String,
     pub mounted_file: Option<String>,
+    /// Name of what the machine has without a file
+    pub built_in: Option<&'static str>,
 }
 
 fn mount_icon(mount_id: &str) -> &'static str {
@@ -764,11 +766,14 @@ impl PropertyPane {
                         self.pending_action = action.or(self.pending_action.take());
 
                         let file = mount.mounted_file.as_deref();
-                        let text = egui::RichText::new(file.unwrap_or("empty")).weak();
+                        let text = file.or(mount.built_in).unwrap_or("empty");
+                        let text = egui::RichText::new(text).weak();
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             let label = ui.add(egui::Label::new(text).truncate());
                             if let Some(file) = file {
                                 label.on_hover_text(file);
+                            } else if let Some(name) = mount.built_in {
+                                label.on_hover_text(format!("{name} is built in"));
                             }
                         });
                     });
