@@ -7,11 +7,16 @@ use crate::x87::{Layout, MAX_OPERAND, X87};
 
 const SIZE: usize = 1 << 20;
 
+/// Where a device is instead of RAM: `run` has to use `read` and `write`
+const DEVICE: std::ops::Range<u32> = 0xA0000..0xC0000;
+
 /// 1 MB of RAM; `fast` decides whether `run` may use it
 struct Ram {
     data: Vec<u8>,
     watch: CodeWatch,
     fast: bool,
+    /// The writes to [`DEVICE`]
+    device: Vec<(u32, u8)>,
     /// Ports read through `io_read_in_run`, with the time
     read_in_run: Vec<(u16, u32)>,
 }
@@ -23,6 +28,9 @@ impl Memory8086 for Ram {
     fn write(&mut self, addr: u32, val: u8) {
         self.data[addr as usize % SIZE] = val;
         self.watch.written(addr as usize % SIZE);
+        if DEVICE.contains(&addr) {
+            self.device.push((addr, val));
+        }
     }
     fn ram(&self) -> &[u8] {
         if self.fast {
@@ -35,7 +43,7 @@ impl Memory8086 for Ram {
         &mut self.data
     }
     fn ram_page(&self, addr: u32) -> Option<u32> {
-        Some(addr % SIZE as u32)
+        (!DEVICE.contains(&addr)).then_some(addr % SIZE as u32)
     }
     fn code_watch(&mut self) -> Option<&mut CodeWatch> {
         Some(&mut self.watch)
@@ -85,6 +93,7 @@ fn cpu(fast: bool, model: CpuModel) -> Cpu {
             data: vec![0; SIZE],
             watch: CodeWatch::new(SIZE),
             fast,
+            device: Vec::new(),
             read_in_run: Vec::new(),
         },
         model,
@@ -690,4 +699,195 @@ fn a_full_store_of_blocks_starts_over() {
             cpu.step();
         }
     }
+}
+
+/// Execute `code` at `at` until HLT or a shutdown, with `step` alone and with
+/// `run`, from the state that `prepare` makes. Both must end in the same
+/// state. Returns the one of `run`.
+fn both(code: &[u8], at: u32, prepare: impl Fn(&mut Cpu)) -> Cpu {
+    both_but(code, at, 0, prepare)
+}
+
+/// The same, but the flags `ignored` may differ
+fn both_but(code: &[u8], at: u32, ignored: u32, prepare: impl Fn(&mut Cpu)) -> Cpu {
+    let [slow, fast] = [false, true].map(|is_fast| {
+        let mut cpu = cpu(is_fast, CpuModel::IntelPentium);
+        protect(&mut cpu, true);
+        for (i, byte) in code.iter().enumerate() {
+            cpu.memory.write(at + i as u32, *byte);
+        }
+        cpu.ip = at;
+        cpu.sp = 0x9000;
+        prepare(&mut cpu);
+        for _ in 0..10_000 {
+            if cpu.halted || cpu.shutdown {
+                return cpu;
+            }
+            if cpu.run(50) == 0 {
+                cpu.step();
+            }
+        }
+        panic!("{code:02X?} does not end");
+    });
+    let (mut a, mut b) = (registers(&slow), registers(&fast));
+    a[9] &= !ignored;
+    b[9] &= !ignored;
+    assert_eq!(a, b, "{code:02X?}");
+    assert_eq!(
+        (slow.halted, slow.shutdown),
+        (fast.halted, fast.shutdown),
+        "{code:02X?}"
+    );
+    assert!(slow.memory.data == fast.memory.data, "{code:02X?}");
+    assert_eq!(slow.memory.device, fast.memory.device, "{code:02X?}");
+    fast
+}
+
+/// A comparison of 32-bit registers and the conditional jump after it are
+/// one operation in `run`. Other arithmetic is not joined: measured on a
+/// loop of DEC and JNZ it gave nothing.
+#[test]
+fn arithmetic_followed_by_a_jump_is_step() {
+    let mut random = Random(0x1132);
+    // INC EAX, DEC EBX in both encodings; TEST EAX, EBX
+    let mut firsts: Vec<(Vec<u8>, usize)> = [
+        vec![0x40],
+        vec![0x4B],
+        vec![0xFF, 0xC0],
+        vec![0xFF, 0xCB],
+        vec![0x85, 0xD8],
+    ]
+    .map(|code| (code, 0))
+    .to_vec();
+    // TEST with an immediate
+    firsts.push((vec![0xA9], 4));
+    firsts.push((vec![0xF7, 0xC3], 4));
+    for kind in 0..8 {
+        // ADD to CMP: EAX with EBX both ways, and with immediates
+        firsts.push((vec![kind * 8 + 1, 0xD8], 0));
+        firsts.push((vec![kind * 8 + 3, 0xD8], 0));
+        firsts.push((vec![kind * 8 + 5], 4));
+        firsts.push((vec![0x81, 0xC3 | kind << 3], 4));
+        firsts.push((vec![0x83, 0xC0 | kind << 3], 1));
+    }
+    for (first, immediate) in &firsts {
+        let ignored = undefined(first);
+        for condition in 0..16 {
+            for round in 0..4 {
+                let (a, b) = (random.value(), random.value());
+                let flags = random.next() & 0xCD5 | 2;
+                let operand = if round == 0 { a } else { random.value() };
+                // `run` leaves the first instruction after a load of SS to
+                // `step`, so a NOP comes first
+                let mut code = vec![0x90];
+                code.extend(first);
+                code.extend(&operand.to_le_bytes()[..*immediate]);
+                // Jcc over MOV DL, 1, short or near, then HLT
+                if round % 2 == 0 {
+                    code.extend([0x70 + condition, 2]);
+                } else {
+                    code.extend([0x0F, 0x80 + condition, 2, 0, 0, 0]);
+                }
+                code.extend([0xB2, 1, 0xF4]);
+                let set = |cpu: &mut Cpu| {
+                    cpu.ax = a;
+                    cpu.bx = if round == 3 { a } else { b };
+                    cpu.dx = 0;
+                    cpu.flags = flags;
+                };
+                let mut expected = cpu(false, CpuModel::IntelPentium);
+                protect(&mut expected, true);
+                set(&mut expected);
+                // The same flags as after the first instruction alone
+                for (i, byte) in first
+                    .iter()
+                    .chain(&operand.to_le_bytes()[..*immediate])
+                    .enumerate()
+                {
+                    expected.memory.write(0x10000 + i as u32, *byte);
+                }
+                expected.ip = 0x10000;
+                expected.step();
+                let cpu = both_but(&code, 0x10000, ignored, set);
+                assert_eq!(
+                    cpu.flags & !ignored,
+                    expected.flags & !ignored,
+                    "{code:02X?}"
+                );
+                assert_eq!((cpu.ax, cpu.bx), (expected.ax, expected.bx), "{code:02X?}");
+            }
+        }
+    }
+}
+
+/// Memory that is not RAM is reached through `read` and `write`, in the
+/// same order as by `step`
+#[test]
+fn a_device_gets_its_reads_and_writes() {
+    // mov edi, 0xA0FFC / mov byte [edi], 0x11 / mov word [edi+1], 0x3322 /
+    // mov dword [edi+2], 0x77665544 (into the next page) /
+    // add dword [edi+2], 0x01010101 / inc byte [edi] / mov eax, [edi+2] /
+    // movzx ebx, byte [edi] / mov ecx, [0xA0FFC] / hlt
+    let code = [
+        0xBF, 0xFC, 0x0F, 0x0A, 0, 0xC6, 7, 0x11, 0x66, 0xC7, 0x47, 1, 0x22, 0x33, 0xC7, 0x47, 2,
+        0x44, 0x55, 0x66, 0x77, 0x81, 0x47, 2, 1, 1, 1, 1, 0xFE, 7, 0x8B, 0x47, 2, 0x0F, 0xB6,
+        0x1F, 0x8B, 0x0D, 0xFC, 0x0F, 0x0A, 0, 0xF4,
+    ];
+    let cpu = both(&code, 0x10000, |_| {});
+    assert_eq!((cpu.ax, cpu.bx, cpu.cx), (0x78675645, 0x12, 0x56452212));
+    assert_eq!(cpu.memory.device.len(), 1 + 2 + 4 + 4 + 1);
+    assert_eq!(cpu.memory.device[3], (0xA0FFE, 0x44));
+}
+
+/// What is remembered of a device page is forgotten with the page tables
+#[test]
+fn a_device_page_follows_the_page_tables() {
+    // mov eax, 0x50000 / mov cr3, eax / mov eax, cr0 / or eax, 0x80000000 /
+    // mov cr0, eax / mov byte [0x400000], 0x11 /
+    // mov dword [0x400004], 0x55443322 / mov ebx, [0x400004] /
+    // add byte [0x400000], 1 / and dword [0x52000], ~1 (page not present) /
+    // mov eax, cr3 / mov cr3, eax / mov edx, 1 / mov byte [0x400000], 0x22 /
+    // mov edx, 2 / hlt
+    let code = [
+        0xB8, 0, 0, 5, 0, 0x0F, 0x22, 0xD8, 0x0F, 0x20, 0xC0, 0x0D, 0, 0, 0, 0x80, 0x0F, 0x22,
+        0xC0, 0xC6, 5, 0, 0, 0x40, 0, 0x11, 0xC7, 5, 4, 0, 0x40, 0, 0x22, 0x33, 0x44, 0x55, 0x8B,
+        0x1D, 4, 0, 0x40, 0, 0x80, 5, 0, 0, 0x40, 0, 1, 0x83, 0x25, 0, 0x20, 5, 0, 0xFE, 0x0F,
+        0x20, 0xD8, 0x0F, 0x22, 0xD8, 0xBA, 1, 0, 0, 0, 0xC6, 5, 0, 0, 0x40, 0, 0x22, 0xBA, 2, 0,
+        0, 0, 0xF4,
+    ];
+    let cpu = both(&code, 0x10000, |cpu| {
+        let mut entry = |at: u32, v: u32| {
+            for (i, byte) in v.to_le_bytes().iter().enumerate() {
+                cpu.memory.write(at + i as u32, *byte);
+            }
+        };
+        // The first 4 MB as they are, and 400000h is the device at A0000h
+        entry(0x50000, 0x51003);
+        entry(0x50004, 0x52003);
+        for page in 0..256 {
+            entry(0x51000 + page * 4, page << 12 | 3);
+        }
+        entry(0x52000, 0xA0003);
+    });
+    // The last write met a page fault that nothing handles
+    assert!(cpu.shutdown);
+    assert_eq!((cpu.bx, cpu.dx), (0x55443322, 1));
+    assert_eq!(cpu.memory.device.len(), 1 + 4 + 1);
+    assert_eq!(cpu.memory.device[5], (0xA0000, 0x12));
+}
+
+/// Data in the same page as instructions is written without leaving `run`,
+/// and the instructions next to it stay as they are
+#[test]
+fn data_next_to_code_is_written() {
+    // mov ecx, 1000 / next: add [0x10800], ecx / inc byte [0x10FFF] /
+    // mov [0x10804], eax / loop next / hlt
+    let code = [
+        0xB9, 0xE8, 3, 0, 0, 1, 0x0D, 0, 8, 1, 0, 0xFE, 5, 0xFF, 0x0F, 1, 0, 0xA3, 4, 8, 1, 0,
+        0xE2, 0xED, 0xF4,
+    ];
+    let cpu = both(&code, 0x10000, |cpu| cpu.ax = 0x1234_5678);
+    let dword = |at: usize| u32::from_le_bytes(cpu.memory.data[at..at + 4].try_into().unwrap());
+    assert_eq!((dword(0x10800), dword(0x10804)), (500_500, 0x1234_5678));
+    assert_eq!(cpu.memory.data[0x10FFF], 1000u32 as u8);
 }

@@ -938,6 +938,15 @@ impl Vga {
             Addressing::Planar => (off as usize, map_mask),
         };
         let plane_off = plane_off & self.plane_mask();
+        if self.writes_bytes_unchanged() {
+            let at = self.position(0, plane_off);
+            for p in 0..4 {
+                if planes & (1 << p) != 0 {
+                    self.memory[at + p] = value;
+                }
+            }
+            return true;
+        }
         let data = self.write_pipeline(value);
         for (p, &byte) in data.iter().enumerate() {
             if planes & (1 << p) != 0 {
@@ -945,6 +954,17 @@ impl Vga {
             }
         }
         true
+    }
+
+    /// Whether the graphics controller passes a CPU byte on to the planes
+    /// as it is: write mode 0 without rotation, logical function, set/reset
+    /// or bit mask. That is how the 256 color modes are normally used.
+    #[inline]
+    fn writes_bytes_unchanged(&self) -> bool {
+        self.gc[5] & 3 == 0
+            && self.gc[3] & 0x1F == 0
+            && self.gc[1] & 0x0F == 0
+            && self.gc[8] == 0xFF
     }
 
     /// Graphics controller write logic: per-plane result for a CPU byte
