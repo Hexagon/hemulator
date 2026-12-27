@@ -356,10 +356,17 @@ fn the_local_network_opens_and_closes_while_the_machine_runs() {
 
 #[test]
 fn questions_about_names_reach_the_name_server_unchanged() {
-    // A name server that answers with the question and something of its own
-    let over_udp = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let address = over_udp.local_addr().unwrap();
-    let over_tcp = TcpListener::bind(address).unwrap();
+    // A name server that answers with the question and something of its own,
+    // with the same port number for UDP and TCP. The system chooses one
+    // that is free for UDP, and now and then TCP may not have it.
+    let (over_udp, address, over_tcp) = (0..100)
+        .find_map(|_| {
+            let over_udp = UdpSocket::bind("127.0.0.1:0").ok()?;
+            let address = over_udp.local_addr().ok()?;
+            let over_tcp = TcpListener::bind(address).ok()?;
+            Some((over_udp, address, over_tcp))
+        })
+        .expect("a port that is free for UDP and TCP");
     // The local network is closed: the name server is reached all the same
     let mut guest = Guest::new(false, vec![address]);
 

@@ -82,15 +82,23 @@ pub(super) enum Kind {
     MovMemImm(u32),
     ExtendMem(bool, u32, u32),
     AluRegMem(u32, u32),
-    /// CMP and TEST only
     AluMemReg(u32, u32),
     AluMemImm(u32, u32),
+    UnaryMem(u32, u32),
+    /// SHL (4), SHR (5) and SAR (7) by an immediate
+    ShiftRegImm(u32, u32),
+    ShiftMemImm(u32, u32),
     PushReg(u32),
     PushImm(u32),
     PopReg(u32),
     /// CALL and RET within the segment
     CallNear(u32),
     RetNear(u32),
+    /// JMP and CALL to the address in a register or in memory
+    JmpReg(u32),
+    JmpMem(u32),
+    CallReg(u32),
+    CallMem(u32),
 }
 
 /// An operation of a block, for the compiler
@@ -544,16 +552,45 @@ impl Translator<'_> {
                 }
                 Kind::AluMemReg(operation, w) => {
                     let offset = self.offset(op);
-                    self.with_memory(item, i, op.seg, offset, w, false, |t, at| {
+                    let write = operation < CMP;
+                    self.with_memory(item, i, op.seg, offset, w, write, |t, at| {
                         let (a, b) = (t.get(w, at), t.reg(w, op.reg));
-                        t.alu(operation, w, a, b);
+                        let r = t.alu(operation, w, a, b);
+                        if write {
+                            t.put(w, at, r);
+                        }
                     });
                 }
                 Kind::AluMemImm(operation, w) => {
                     let offset = self.offset(op);
-                    self.with_memory(item, i, op.seg, offset, w, false, |t, at| {
+                    let write = operation < CMP;
+                    self.with_memory(item, i, op.seg, offset, w, write, |t, at| {
                         let (a, b) = (t.get(w, at), t.constant(op.imm));
-                        t.alu(operation, w, a, b);
+                        let r = t.alu(operation, w, a, b);
+                        if write {
+                            t.put(w, at, r);
+                        }
+                    });
+                }
+                Kind::ShiftRegImm(operation, w) => {
+                    let a = self.reg(w, op.rm);
+                    let r = self.shift(operation, w, a, op.imm);
+                    self.set_reg(w, op.rm, r);
+                }
+                Kind::ShiftMemImm(operation, w) => {
+                    let offset = self.offset(op);
+                    self.with_memory(item, i, op.seg, offset, w, true, |t, at| {
+                        let a = t.get(w, at);
+                        let r = t.shift(operation, w, a, op.imm);
+                        t.put(w, at, r);
+                    });
+                }
+                Kind::UnaryMem(operation, w) => {
+                    let offset = self.offset(op);
+                    self.with_memory(item, i, op.seg, offset, w, true, |t, at| {
+                        let a = t.get(w, at);
+                        let r = t.unary(operation, w, a);
+                        t.put(w, at, r);
                     });
                 }
                 Kind::PushReg(w) | Kind::PushImm(w) => {
@@ -590,22 +627,45 @@ impl Translator<'_> {
                     let offset = self.stack_top(0);
                     self.with_memory(item, i, SEG_SS as u8, offset, w, false, |t, at| {
                         let to = t.get(w, at);
-                        let wide = t.fb.ins().uextend(I64, to);
-                        let end = t.fb.ins().load(I64, flags(), t.cpu, t.layout.code_end);
-                        let inside = t.fb.ins().icmp(IntCC::UnsignedLessThan, wide, end);
-                        let (go, bail) = (t.fb.create_block(), t.fb.create_block());
-                        t.fb.set_cold_block(bail);
-                        t.fb.ins().brif(inside, go, &[], bail, &[]);
-                        t.fb.switch_to_block(bail);
-                        t.leave(BAIL, i);
-                        t.fb.switch_to_block(go);
+                        t.may_go(i, to);
                         t.move_sp(w.wrapping_add(op.imm));
-                        t.store(to, t.layout.ip);
-                        let none = t.fb.ins().iconst(I64, 2);
-                        t.fb.ins().store(flags(), none, t.cpu, t.layout.link);
-                        t.look_up(i, to);
-                        let dead = t.fb.create_block();
-                        t.fb.switch_to_block(dead);
+                        t.go(i, to);
+                    });
+                    self.leave(NEXT, 0);
+                    return;
+                }
+                Kind::JmpReg(w) => {
+                    let to = self.reg(w, op.rm);
+                    self.may_go(i, to);
+                    self.go(i, to);
+                    self.leave(NEXT, 0);
+                    return;
+                }
+                Kind::JmpMem(w) => {
+                    let offset = self.offset(op);
+                    self.with_memory(item, i, op.seg, offset, w, false, |t, at| {
+                        let to = t.get(w, at);
+                        t.may_go(i, to);
+                        t.go(i, to);
+                    });
+                    self.leave(NEXT, 0);
+                    return;
+                }
+                Kind::CallReg(w) => {
+                    let to = self.reg(w, op.rm);
+                    self.may_go(i, to);
+                    self.push_back(item, i, w, to);
+                    self.leave(NEXT, 0);
+                    return;
+                }
+                Kind::CallMem(w) => {
+                    // The handler does all of it, if either place is no
+                    // plain RAM: nothing has changed before
+                    let offset = self.offset(op);
+                    self.with_memory(item, i, op.seg, offset, w, false, |t, at| {
+                        let to = t.get(w, at);
+                        t.may_go(i, to);
+                        t.push_back(item, i, w, to);
                     });
                     self.leave(NEXT, 0);
                     return;
@@ -967,6 +1027,62 @@ impl Translator<'_> {
         self.and(r, width_mask(w))
     }
 
+    /// `Cpu8086::shift` for SHL, SHR and SAR by `count`, which is 1 to 31
+    fn shift(&mut self, operation: u32, w: u32, v: Value, count: u32) -> Value {
+        let (bits, mask) = (w * 8, width_mask(w));
+        let top = bits - 1;
+        // What `carry_count` says
+        let carry_count = if w == 1 && count > 8 && count.is_multiple_of(8) {
+            8
+        } else {
+            count
+        };
+        let (r, cf, of) = match operation {
+            5 => {
+                let cf = self.shift_right(v, carry_count - 1);
+                let r = self.shift_right(v, count);
+                let high = self.shift_right(r, top);
+                let next = self.shift_right(r, top - 1);
+                let of = self.fb.ins().bxor(high, next);
+                self.set_result(w, r);
+                (r, cf, of)
+            }
+            7 => {
+                let s = self.sign_extend(w, v);
+                let r = self.fb.ins().sshr_imm_u(s, i64::from(count));
+                let cf = self.fb.ins().sshr_imm_u(s, i64::from(count - 1));
+                self.set_result(w, r);
+                (self.and(r, mask), cf, self.constant(0))
+            }
+            _ => {
+                let wide = self.fb.ins().uextend(I64, v);
+                let r = self.fb.ins().ishl_imm_u(wide, i64::from(count));
+                let r = self.fb.ins().ireduce(I32, r);
+                let r = self.and(r, mask);
+                let cf = self.fb.ins().ishl_imm_u(wide, i64::from(carry_count));
+                let cf = self.fb.ins().ushr_imm_u(cf, i64::from(bits));
+                let cf = self.fb.ins().ireduce(I32, cf);
+                let cf = self.and(cf, 1);
+                let high = self.shift_right(r, top);
+                let of = self.fb.ins().bxor(cf, high);
+                self.set_result(w, r);
+                (r, cf, of)
+            }
+        };
+        // `Cpu8086::set_cf_of`: AF is kept
+        let cf = self.and(cf, 1);
+        let of = self.and(of, 1);
+        let both = self.fb.ins().bxor(cf, of);
+        let high = self.shift_left(cf, 31);
+        let middle = self.shift_left(both, 30);
+        let before = self.load(self.layout.carry);
+        let af = self.and(before, 8);
+        let carry = self.fb.ins().bor(high, middle);
+        let carry = self.fb.ins().bor(carry, af);
+        self.store(carry, self.layout.carry);
+        r
+    }
+
     /// `Cpu8086::unary`
     fn unary(&mut self, operation: u32, w: u32, a: Value) -> Value {
         match operation {
@@ -1141,6 +1257,51 @@ impl Translator<'_> {
         } else {
             self.leave(JUMP, i);
         }
+    }
+
+    /// `Cpu8086::may_jump`: leave with BAIL unless `to` is in the code
+    /// segment
+    fn may_go(&mut self, i: usize, to: Value) {
+        let wide = self.fb.ins().uextend(I64, to);
+        let end = self
+            .fb
+            .ins()
+            .load(I64, flags(), self.cpu, self.layout.code_end);
+        let inside = self.fb.ins().icmp(IntCC::UnsignedLessThan, wide, end);
+        let (go, bail) = (self.fb.create_block(), self.fb.create_block());
+        self.fb.set_cold_block(bail);
+        self.fb.ins().brif(inside, go, &[], bail, &[]);
+        self.fb.switch_to_block(bail);
+        self.leave(BAIL, i);
+        self.fb.switch_to_block(go);
+    }
+
+    /// `Cpu8086::jump_to`, and on to the code of the block there if that
+    /// is at hand. Ends the block; what is built after it is never run.
+    fn go(&mut self, i: usize, to: Value) {
+        self.store(to, self.layout.ip);
+        let none = self.fb.ins().iconst(I64, 2);
+        self.fb
+            .ins()
+            .store(flags(), none, self.cpu, self.layout.link);
+        self.look_up(i, to);
+        let dead = self.fb.create_block();
+        self.fb.switch_to_block(dead);
+    }
+
+    /// Push the address after the operation of `item`, a CALL, and go to
+    /// `to`
+    fn push_back(&mut self, item: &Item, i: usize, w: u32, to: Value) {
+        let next = item.op.next as u32;
+        let offset = self.stack_top(0u32.wrapping_sub(w));
+        self.with_memory(item, i, SEG_SS as u8, offset, w, true, |t, at| {
+            let ip = t.load(t.layout.ip);
+            let next = t.constant(next);
+            let back = t.fb.ins().iadd(ip, next);
+            t.put(w, at, back);
+            t.move_sp(0u32.wrapping_sub(w));
+            t.go(i, to);
+        });
     }
 
     /// The time of the run after this block, and whether that is inside the
