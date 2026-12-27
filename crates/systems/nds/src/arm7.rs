@@ -23,7 +23,7 @@ pub struct Arm7Bus {
     pub(crate) io: Io,
     bios: Vec<u8>,
     wram: Vec<u8>,
-    halt_request: bool,
+    pub(crate) halt_request: bool,
 }
 
 impl Arm7Bus {
@@ -157,6 +157,20 @@ impl Arm7Bus {
 }
 
 impl Arm7Bus {
+    /// A byte for the debugger, without side effects. The ARM9 has the `shared`
+    /// memory between the turns of the ARM7.
+    pub(crate) fn peek(&self, addr: u32, shared: &Shared) -> u8 {
+        let byte = match addr >> 24 {
+            0x02 => shared.main_ram.get(addr as usize & 0x3F_FFFF),
+            0x03 if addr < 0x0380_0000 && shared.wram_offset(ARM7, addr).is_some() => shared
+                .wram_offset(ARM7, addr)
+                .and_then(|at| shared.wram.get(at)),
+            0x04 => return self.io.peek(addr & 0xFF_FFFF, shared),
+            _ => self.memory(addr).and_then(|(ram, at)| ram.get(at)),
+        };
+        byte.copied().unwrap_or(0)
+    }
+
     /// Where the BIOS's IntrWait looks for the interrupts that the game's
     /// handler has seen
     fn bios_irq_flags(&self) -> u32 {

@@ -31,7 +31,7 @@ const SLEEP: u16 = 0x2000;
 /// Bits of the control register that go back to 0 by themselves
 const COMMANDS: u16 = SLEEP | 0x0004;
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PowerManagement {
     status: u16,
     enable: u16,

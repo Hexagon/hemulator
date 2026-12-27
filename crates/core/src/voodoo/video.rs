@@ -6,6 +6,7 @@ use super::Chip;
 /// Refresh rates that a monitor of the time could show, in Hz
 const REFRESH: std::ops::RangeInclusive<u64> = 45..=125;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Video {
     /// Length of a picture in nanoseconds
     period: u64,
@@ -15,8 +16,10 @@ pub(super) struct Video {
     line_clocks: u64,
     lines: u64,
     sync_lines: u64,
+    #[serde(with = "crate::serde_state::big_array")]
     gamma: [[u8; 3]; 33],
     /// Gamma for all values of a channel: red, green, blue
+    #[serde(with = "crate::serde_state::big_array2")]
     curves: [[u8; 256]; 3],
     /// Retraces since the last swap
     pub retraces: u32,

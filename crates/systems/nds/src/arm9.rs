@@ -4,8 +4,8 @@ use crate::gpu::Vram;
 use crate::io::{self, Io, Shared, ARM9, DMA_ARM9};
 use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7};
 
-const ITCM_SIZE: usize = 32 * 1024;
-const DTCM_SIZE: usize = 16 * 1024;
+pub(crate) const ITCM_SIZE: usize = 32 * 1024;
+pub(crate) const DTCM_SIZE: usize = 16 * 1024;
 /// Size of the ARM9's I/O area that is kept, up to engine B's registers
 const IO_SIZE: usize = 0x2000;
 const PALETTE_SIZE: usize = 2 * 1024;
@@ -39,7 +39,7 @@ pub struct Arm9Bus {
     dtcm_region: u32,
     /// CP15 register 9,1,1: ITCM size (its base is always 0)
     itcm_region: u32,
-    halt_request: bool,
+    pub(crate) halt_request: bool,
 }
 
 /// Size of a TCM region register's area: 512 bytes shifted by bits 1-5
@@ -264,6 +264,14 @@ impl Arm9Bus {
 }
 
 impl Arm9Bus {
+    /// A byte for the debugger, without side effects
+    pub(crate) fn peek(&self, addr: u32) -> u8 {
+        if addr >> 24 == 0x04 && !self.in_itcm(addr) && !self.in_dtcm(addr) {
+            return self.io.peek(addr & 0xFF_FFFF, &self.shared);
+        }
+        self.read::<1>(addr)[0]
+    }
+
     /// Where the BIOS's IntrWait looks for the interrupts that the game's
     /// handler has seen
     fn bios_irq_flags(&self) -> u32 {

@@ -5,7 +5,7 @@ use super::registers::*;
 use super::{Chip, Command};
 
 /// Registers of the FIFO. Addresses are in bytes.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct CommandFifo {
     base: u32,
     /// First address after the FIFO

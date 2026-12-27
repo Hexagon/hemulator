@@ -103,7 +103,7 @@ impl NetworkLink for MemoryLink {
 }
 
 /// The address of a network card (MAC address)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct MacAddress(pub [u8; 6]);
 
 impl MacAddress {

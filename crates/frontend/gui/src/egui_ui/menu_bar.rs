@@ -161,7 +161,7 @@ impl MenuBar {
         saves: bool,
     ) {
         let slots = self.save_slots.clone().unwrap_or_default();
-        ui.add_enabled_ui(self.rom_loaded && self.save_slots.is_some(), |ui| {
+        ui.add_enabled_ui(self.save_slots.is_some(), |ui| {
             ui.menu_button(title, |ui| {
                 for (slot, time) in (1..).zip(&slots) {
                     let time_text = time.as_deref().unwrap_or("empty");
@@ -178,7 +178,7 @@ impl MenuBar {
     /// Do what the menu entry of `command` does, if it is enabled
     pub fn run(&mut self, command: Command) {
         let enabled = match command {
-            Command::SaveState(_) | Command::LoadState(_) => self.rom_loaded,
+            Command::SaveState(_) | Command::LoadState(_) => self.save_slots.is_some(),
             Command::SaveProject | Command::Reset | Command::PauseResume | Command::Screenshot => {
                 self.system_loaded
             }

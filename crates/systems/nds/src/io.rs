@@ -151,6 +151,13 @@ impl Ipc {
         last[cpu]
     }
 
+    /// The word that a CPU's next [`Ipc::receive`] gives
+    fn peek(&self, cpu: usize) -> u32 {
+        let next = self.fifo.borrow()[cpu ^ 1].front().copied();
+        next.filter(|_| self.enabled(cpu))
+            .unwrap_or(self.last_received.get()[cpu])
+    }
+
     /// Interrupt requests for a CPU since the last call
     pub fn take_irqs(&mut self, cpu: usize) -> u32 {
         let mut irqs = 0;
@@ -419,6 +426,17 @@ impl Io {
                 None => self.regs.get(at as usize).copied().unwrap_or(0),
             }
         })
+    }
+
+    /// A byte of I/O for the debugger: without taking data, as [`Io::read`] does
+    /// at the receive register and the cartridge's data port
+    pub fn peek(&self, offset: u32, shared: &Shared) -> u8 {
+        let word = match offset & !3 {
+            reg::IPCFIFORECV => shared.ipc.peek(self.cpu),
+            reg::CARD_DATA => shared.card.peek_data(),
+            _ => return self.read::<1>(offset, shared)[0],
+        };
+        word.to_le_bytes()[offset as usize & 3]
     }
 
     /// Write bytes of I/O at `offset`

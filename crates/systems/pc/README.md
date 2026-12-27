@@ -289,7 +289,6 @@ pc.set_boot_priority(BootPriority::FloppyFirst);
 // Run the system - disk writes happen in memory
 let frame = pc.step_frame()?;
 
-// PC systems don't use save states like ROM-based consoles.
 // Drives the guest wrote to are reported by `modified_media()`; the GUI
 // writes them back to their image files and calls `mark_media_saved()`.
 ```
@@ -374,7 +373,7 @@ PC systems can boot from different devices. Set boot priority in:
 - **Property Panel**: **View → Machine** → "Start from"
 - **.hemu file**, in `machine`: `"boot_priority": "FloppyFirst"` (or `"HardDriveFirst"`, `"FloppyOnly"`, `"HardDriveOnly"`, `"CdFirst"`, `"CdOnly"`)
 
-Bootable CDs (El Torito) start without emulation or with a floppy image, which is a read-only A: for INT 13h.
+Bootable CDs (El Torito) start without emulation, or with the image of a floppy or a hard disk. For INT 13h the image is a read-only drive 00h or 80h, and the real drives have the next numbers until the program ends the emulation (AH=4Bh, AL=0). The size of a hard disk image comes from its partition table, so it needs one. The image is read from the disc when the PC reads it, and a save state holds only that it is in use.
 
 ### Workflow Examples
 
@@ -412,10 +411,8 @@ screenshot. Without it every key goes to the guest.
 See [User Manual](https://hemulator.56k.guru/user/systems/pc/) for user-facing limitations.
 
 **Technical Limitations**:
-- **No save states**: PC systems don't use save states like ROM-based consoles
-  - System state is preserved in the disk images themselves
+- **Save states do not hold the disks**: a state has a print of each hard disk (size and a hash per 64 KB), and is refused when a disk differs, see `src/state.rs`. Hard disks of 2 GB or more, which are used from their file, have no save states
   - Disk writes happen in memory; the GUI writes modified images back to their files on eject, remount, system/project switch and exit
-  - This is fundamentally different from NES/GB where ROM is read-only and state is separate
 - INT 10h (Video BIOS) extensively implemented (teletype, cursor control, scrolling, character I/O and all standard mode sets)
 - INT 21h (DOS API) is partially implemented (character I/O works; file operations are stubs)
 - Frame-based timing (not cycle-accurate)
@@ -462,6 +459,7 @@ When adding PC features:
 - **Advanced Power Management BIOS Interface Specification**, revision 1.2 (Intel and Microsoft): `apm.rs`
 - **PCI IRQ Routing Table Specification** 1.0 (Microsoft), **Standard BIOS 32-bit Service Directory Proposal** 0.4 (Phoenix) and **System Management BIOS Reference Specification** 2.1 (DMTF): `bios_tables.rs`
 - **BIOS Enhanced Disk Drive Specification** 1.1 and 3.0 (Phoenix): INT 13h from 41h
+- **"El Torito" Bootable CD-ROM Format Specification**, version 1.0 (Phoenix and IBM): `cd_boot.rs`; QEMU with SeaBIOS as reference for a CD with a hard disk image
 - **Microsoft Knowledge Base [Q151911](https://ftp.zx.net.nz/pub/Patches/ftp.microsoft.com/MISC/KB/en-us/151/911.HTM)**, MS-DOS Compatibility Mode Problems with PCI IDE Controllers: why Windows 95 loses its disk driver when an installation moves to the type Pentium with ACPI. `MSHDC.INF` of OSR2 has no PIIX4 (8086h:7111h), so `PCI.VXD` gives the secondary channel no ports unless the user turns it on. The identity and class code of the function are those of the data sheet, so there is nothing to change here (#1173)
 - **Architecture**: [ARCHITECTURE.md](../../../ARCHITECTURE.md)
 - **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems/pc/)

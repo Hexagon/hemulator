@@ -16,6 +16,7 @@ use emu_core::pit_8254::{Pit8254, CONTROL};
 pub const PIT_FREQUENCY: f64 = 1_193_182.0;
 
 /// The PC's 8254 with its clock and IRQ 0 wiring
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Pit {
     chip: Pit8254,
     /// Fractional PIT clocks not yet applied

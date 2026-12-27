@@ -9,7 +9,7 @@
 //! not here.
 
 /// How many bits a sample has
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Format {
     /// Two samples in a byte
     Bits4,
@@ -30,7 +30,7 @@ impl Format {
 }
 
 /// Goes from block to block
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Decoder {
     sample: u8,
     step: u8,

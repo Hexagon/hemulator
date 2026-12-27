@@ -148,7 +148,7 @@ pub const RUNNER: &[u8] = &[
 ];
 
 /// One port or display memory access performed by a BIOS service
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum IoOp {
     /// OUT port, byte
     Out8(u16, u8),

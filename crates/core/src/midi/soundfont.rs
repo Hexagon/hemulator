@@ -175,10 +175,16 @@ struct Sample {
 }
 
 /// What a voice needs to play a note
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Region {
+    #[serde(with = "crate::serde_state::big_array")]
     pub generators: [i32; generator::COUNT],
+    /// Not saved: found again in the bank through `source`
+    #[serde(skip, default = "no_samples")]
     pub pcm: Arc<[i16]>,
+    /// Bank, program, key and velocity that [`SoundFont::regions`] was asked
+    /// for, and the place in its answer
+    pub source: (u16, u16, u8, u8, usize),
     /// Samples from the start, before the generators move it
     pub loop_start: usize,
     pub loop_end: usize,
@@ -221,6 +227,26 @@ pub struct SoundFont {
     presets: Vec<Preset>,
     instruments: Vec<Vec<Generators>>,
     samples: Vec<Sample>,
+}
+
+fn no_samples() -> Arc<[i16]> {
+    Arc::new([])
+}
+
+impl Default for SoundFont {
+    /// A bank without instruments
+    fn default() -> Self {
+        Self {
+            file: Cow::Borrowed(&[]),
+            samples_at: 0,
+            identification: 0..0,
+            setup: 0..0,
+            decode: None,
+            presets: Vec::new(),
+            instruments: Vec::new(),
+            samples: Vec::new(),
+        }
+    }
 }
 
 impl std::fmt::Debug for SoundFont {
@@ -439,6 +465,7 @@ impl SoundFont {
                 }
                 let sample = &self.samples[inner.values[generator::SAMPLE] as u16 as usize];
                 regions.push(Region {
+                    source: (bank, program, key, velocity, regions.len()),
                     generators,
                     pcm: self.pcm(sample),
                     loop_start: sample.loop_start,

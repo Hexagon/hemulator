@@ -34,6 +34,9 @@ mod shared_folder; // A folder of the host as a hard disk
 #[cfg(test)]
 mod smoke_tests;
 mod sound_bank; // Instruments for General MIDI
+mod state; // Save states
+#[cfg(test)]
+mod state_tests;
 mod svga_bios; // Extended modes of the SVGA adapter
 mod vbe; // INT 10h: VESA and the functions of the SVGA adapter
 mod vga_bios; // VGA BIOS mode tables and mode set
@@ -1229,28 +1232,16 @@ impl System for PcSystem {
     }
 
     fn save_state(&self) -> Value {
-        // PC systems don't use save states like consoles
-        // State is preserved in the disk images themselves
-        // This is kept for API compatibility but returns minimal data
-        serde_json::json!({
-            "version": 1,
-            "system": "pc",
-            "note": "PC state is preserved in disk images, not save states"
-        })
+        self.saved_state()
     }
 
-    fn load_state(&mut self, _state: &Value) -> Result<(), serde_json::Error> {
-        // PC systems don't use save states
-        // This is a no-op for API compatibility
-        Ok(())
+    fn load_state(&mut self, state: &Value) -> Result<(), serde_json::Error> {
+        self.load_saved_state(state)
     }
 
+    /// Not with a hard disk that is used straight from its file
     fn supports_save_states(&self) -> bool {
-        // PC systems don't use save states like consoles
-        // State is preserved in disk images (which can be modified and saved)
-        // System configuration (CPU model, boot priority) should be set via
-        // the GUI or command-line arguments, not save states
-        false
+        self.can_save_state()
     }
 
     fn machine_options(&self) -> Vec<MachineOption> {
@@ -1689,17 +1680,12 @@ mod tests {
     fn test_save_load_state() {
         let sys = PcSystem::new();
 
-        // PC systems don't use save states (returns minimal placeholder)
         let state = sys.save_state();
         assert_eq!(state["system"], "pc");
         assert_eq!(state["version"], 1);
-        assert_eq!(
-            state["note"],
-            "PC state is preserved in disk images, not save states"
-        );
 
         let mut sys2 = PcSystem::new();
-        assert!(sys2.load_state(&state).is_ok()); // Should be a no-op
+        assert!(sys2.load_state(&state).is_ok());
     }
 
     #[test]
@@ -1922,8 +1908,7 @@ mod tests {
     #[test]
     fn test_supports_save_states() {
         let sys = PcSystem::new();
-        // PC systems don't support save states - state is in disk images
-        assert!(!sys.supports_save_states());
+        assert!(sys.supports_save_states());
     }
 
     #[test]
@@ -2134,12 +2119,66 @@ mod tests {
             assert_eq!(bus.disk_write(&request, &[0; 512]), 0x03);
             assert_eq!(bus.disk_write_lba(0, 0, 1, &[0; 512]), 0x03);
             assert_eq!(bus.floppy_count(), 2);
-            bus.end_cd_floppy();
+            bus.end_cd_emulation();
             assert!(bus.floppy_a() == Some(&floppy[..]));
             assert_eq!(bus.disk_image(0).unwrap().size(), floppy.len() as u64);
             assert!(bus.disk_image(1).is_none());
             // A write to B: is one to the real floppy
             assert!(sys.modified_media("FloppyA").is_none());
+        }
+    }
+
+    /// The hard disk on the CD is the first one, and the real ones come after it
+    /// until the program ends the emulation
+    #[test]
+    fn starts_from_a_cd_with_a_hard_disk_image() {
+        for (drive, value) in [(0x80, 0xCD), (0x81, 0xC1), (0x82, 0xD2)] {
+            let mut sys = PcSystem::new();
+            for (mount_point, id) in [("HardDrive", 0xC1), (crate::FOLDER_MOUNT, 0xD2)] {
+                let mut disk = vec![0; 8 << 20];
+                disk[0x100] = id;
+                match mount_point {
+                    "HardDrive" => sys.mount(mount_point, &disk).unwrap(),
+                    _ => sys.cpu.bus_mut().mount_hard_drive(1, disk),
+                }
+            }
+            let disk = crate::cd_boot::test_hard_disk(&read_program(drive));
+            let cd = crate::cd_boot::test_cd(4, 1, &disk);
+            sys.mount("CDROM", &cd).unwrap();
+            sys.set_boot_priority(crate::BootPriority::CdFirst);
+            assert!(runs_until(&mut sys, value), "{drive:02X}h");
+            assert_eq!(sys.cpu.bus().read_ram(0x601), 0x80);
+            assert_eq!(sys.cpu.bus().read_ram(0x475), 3);
+
+            let bus = sys.cpu.bus_mut();
+            let mut request = crate::disk::DiskRequest {
+                drive: 0x80,
+                cylinder: 0,
+                head: 0,
+                sector: 1,
+                count: 1,
+            };
+            assert_eq!(bus.disk_write(&request, &[0; 512]), 0x03);
+            assert_eq!(bus.disk_write_lba(0x80, 0, 1, &[0; 512]), 0x03);
+            assert!(sys.modified_media("HardDrive").is_none());
+            // Writes go to the disk that has the number now
+            let bus = sys.cpu.bus_mut();
+            request.drive = 0x81;
+            assert_eq!(bus.disk_write(&request, &[7; 512]), 0);
+            assert_eq!(bus.hard_drive(0).unwrap().first_sector(), Some([7; 512]));
+            assert_eq!(bus.hard_drive(1).unwrap().first_sector().unwrap()[0], 0);
+            assert!(sys.modified_media("HardDrive").is_some());
+
+            // Without its disc the drive is not ready, and is still not C:
+            let bus = sys.cpu.bus_mut();
+            bus.eject_disc();
+            assert_eq!(bus.disk_read_lba(0x80, 0, 1, &mut [0; 512]), 0x80);
+            assert_eq!(bus.disk_write_lba(0x80, 0, 1, &[0; 512]), 0x03);
+
+            bus.end_cd_emulation();
+            assert_eq!(bus.read_ram(0x475), 2);
+            assert_eq!(bus.hard_drive_index(0x80), Some(0));
+            assert!(bus.disk_image(0x82).is_none());
         }
     }
 

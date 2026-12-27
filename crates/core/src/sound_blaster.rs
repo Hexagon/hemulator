@@ -61,7 +61,7 @@ pub trait SoundHost {
 }
 
 /// A transfer of the DSP
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Transfer {
     kind: Kind,
     stereo: bool,
@@ -73,7 +73,7 @@ struct Transfer {
     paused: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Kind {
     Output {
         wide: bool,
@@ -99,7 +99,7 @@ impl Kind {
 }
 
 /// The digital sound processor
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Dsp {
     resetting: bool,
     command: Option<u8>,
@@ -481,7 +481,7 @@ const DMA: usize = 0x81;
 const INTERRUPT_STATUS: usize = 0x82;
 
 /// The CT1745 mixer
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Mixer {
     index: u8,
     registers: Vec<u8>,
@@ -595,7 +595,7 @@ impl Mixer {
 }
 
 /// The MPU-401 without its intelligent mode
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Mpu401 {
     uart: bool,
     input: VecDeque<u8>,
@@ -635,7 +635,7 @@ impl Mpu401 {
 }
 
 /// The card
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SoundBlaster {
     dsp: Dsp,
     mixer: Mixer,
@@ -677,6 +677,14 @@ impl SoundBlaster {
     pub fn connect_synth(&mut self, synth: Synth) {
         const { assert!(midi::SAMPLE_RATE == OUTPUT_RATE) };
         self.synth = Some(Box::new(synth));
+    }
+
+    /// Give the synthesizer of a card from a save state its bank, which is not
+    /// saved
+    pub fn restore_synth(&mut self, font: std::sync::Arc<midi::SoundFont>) {
+        if let Some(synth) = &mut self.synth {
+            synth.restore(font);
+        }
     }
 
     fn write_midi(&mut self, v: u8) {

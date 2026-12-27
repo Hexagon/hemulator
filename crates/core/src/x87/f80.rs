@@ -77,7 +77,7 @@ impl Ctx {
 
 /// An 80-bit extended real: sign, 15-bit exponent and a 64-bit significand
 /// with an explicit integer bit
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct F80 {
     /// Sign (bit 15) and biased exponent
     pub se: u16,

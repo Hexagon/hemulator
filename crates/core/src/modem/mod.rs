@@ -37,7 +37,7 @@ const XOFF: u8 = 0x13;
 const SECOND: u64 = 1_000_000_000;
 
 /// What happens to a call
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Answer {
     /// A modem answers
     Modem,
@@ -64,8 +64,31 @@ pub trait PhoneLine: Send {
     fn hang_up(&mut self);
 }
 
+/// A wall socket without a line behind it
+struct NoLine;
+
+impl PhoneLine for NoLine {
+    fn dial(&mut self, _number: &str) -> Answer {
+        Answer::Nobody
+    }
+    fn connect(&mut self) {}
+    fn advance(&mut self, _ns: u64) {}
+    fn receive(&mut self, _byte: u8) {}
+    fn poll(&mut self) -> Option<u8> {
+        None
+    }
+    fn connected(&self) -> bool {
+        false
+    }
+    fn hang_up(&mut self) {}
+}
+
+fn no_line() -> Box<dyn PhoneLine> {
+    Box::new(NoLine)
+}
+
 /// Which modem it is
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ModemModel {
     /// Sportster 28,800 with V.34 (1994)
     Sportster28800,
@@ -115,8 +138,27 @@ const ERROR: ResultCode = (4, "ERROR");
 const BUSY: ResultCode = (7, "BUSY");
 const NO_ANSWER: ResultCode = (8, "NO ANSWER");
 
+/// A result code in a save state: its number
+mod result_number {
+    use super::*;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(code: &Option<ResultCode>, s: S) -> Result<S::Ok, S::Error> {
+        code.map(|(number, _)| number).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ResultCode>, D::Error> {
+        let number = Option::<u8>::deserialize(d)?;
+        let codes = [OK, NO_CARRIER, ERROR, BUSY, NO_ANSWER];
+        Ok(number.map(|number| {
+            let known = codes.into_iter().find(|code| code.0 == number);
+            known.unwrap_or(NO_CARRIER)
+        }))
+    }
+}
+
 /// The settings that commands change
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Settings {
     echo: bool,
     quiet: bool,
@@ -146,6 +188,7 @@ struct Settings {
     compression: u8,
     /// `&M`
     error_control: u8,
+    #[serde(with = "crate::serde_state::big_array")]
     registers: [u8; 64],
 }
 
@@ -190,7 +233,7 @@ impl Settings {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 enum State {
     Command,
     /// A call that is not through yet
@@ -199,14 +242,18 @@ enum State {
         left: u64,
         /// Nanoseconds until the other end answers
         dialing: u64,
+        #[serde(with = "result_number")]
         result: Option<ResultCode>,
     },
     Online,
 }
 
 /// The modem
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Modem {
     model: ModemModel,
+    /// Not saved: [`Modem::plug_in`] gives a loaded state its line
+    #[serde(skip, default = "no_line")]
     line: Box<dyn PhoneLine>,
     settings: Settings,
     state: State,
@@ -668,6 +715,21 @@ impl Modem {
         Next::Silent
     }
 
+    /// Give a modem from a save state its telephone line. The call that the
+    /// state was saved in is gone, and so is any call on `line`.
+    pub fn plug_in(&mut self, mut line: Box<dyn PhoneLine>) {
+        line.hang_up();
+        self.line = line;
+        if self.carrier || matches!(self.state, State::Calling { .. }) {
+            self.lose_carrier();
+        }
+    }
+
+    /// Take the telephone line out, to plug it into another modem
+    pub fn unplug(&mut self) -> Box<dyn PhoneLine> {
+        std::mem::replace(&mut self.line, no_line())
+    }
+
     fn hang_up(&mut self) {
         let calling = matches!(self.state, State::Calling { .. });
         if self.carrier || calling {
@@ -1008,6 +1070,45 @@ mod tests {
             assert!(bench.wait(35_000).contains("CONNECT"));
             bench
         }
+    }
+
+    /// A call cannot be saved: the other end is not there any more
+    #[test]
+    fn a_modem_from_a_save_state_has_lost_its_call() {
+        let mut bench = Bench::new(ModemModel::Sportster56K);
+        bench.send("ATE0S0=3\r");
+        bench.send("ATDT5550156\r");
+        assert!(bench.wait(35_000).contains("CONNECT"));
+        let state = serde_json::to_string(&bench.modem).unwrap();
+        let mut modem: Modem = serde_json::from_str(&state).unwrap();
+        assert!(modem.has_carrier());
+
+        // The line of the machine that the state is loaded into, in a call
+        let far = Arc::new(Mutex::new(Far::default()));
+        far.lock().unwrap().connected = true;
+        modem.plug_in(Box::new(Line(far.clone())));
+        assert!(!far.lock().unwrap().connected);
+        assert!(!modem.has_carrier());
+        let mut loaded = Bench { modem, far };
+        assert!(loaded.read().contains("NO CARRIER"));
+        // It is the same modem, and it can call again
+        assert_eq!(loaded.send("ATS0?\r").trim(), "003\r\n\r\nOK");
+        loaded.send("ATDT5550156\r");
+        assert!(loaded.wait(35_000).contains("CONNECT"));
+        assert!(loaded.far.lock().unwrap().connected);
+
+        // One that was not in a call is as it was
+        let mut bench = Bench::new(ModemModel::Sportster28800);
+        bench.send("ATE0\r");
+        let state = serde_json::to_string(&bench.modem).unwrap();
+        let mut modem: Modem = serde_json::from_str(&state).unwrap();
+        modem.plug_in(bench.modem.unplug());
+        assert_eq!(serde_json::to_string(&modem).unwrap(), state);
+        let mut loaded = Bench {
+            modem,
+            far: bench.far,
+        };
+        assert_eq!(loaded.send("AT\r"), "\r\nOK\r\n");
     }
 
     #[test]

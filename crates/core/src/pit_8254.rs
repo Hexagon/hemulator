@@ -17,7 +17,7 @@
 pub const CONTROL: u8 = 3;
 
 /// One counter of the 8254
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Counter {
     /// Mode 0-5 (control word values 6 and 7 alias 2 and 3)
     mode: u8,
@@ -397,7 +397,7 @@ fn bin_to_bcd(v: u16) -> u16 {
 }
 
 /// Intel 8254 with three counters
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Pit8254 {
     counters: [Counter; 3],
 }

@@ -18,7 +18,7 @@
 use std::collections::VecDeque;
 
 /// A physical PC key as the keyboard reports it
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PcKey {
     /// Key with a one-byte set 1 make code
     Set1(u8),
@@ -42,7 +42,7 @@ impl PcKey {
 
 /// The keyboard's view of which host keys are down. Turns key presses and
 /// releases into set 1 byte sequences.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct HostKeyboard {
     /// Keys down: (key as pressed by the host, key as sent to the PC)
     held: Vec<(PcKey, PcKey)>,
@@ -108,6 +108,19 @@ impl HostKeyboard {
         }
     }
 
+    /// Release the keys that are down here and not in `other`
+    pub fn release_but(&mut self, other: &HostKeyboard) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        self.held.retain(|&(key, sent)| {
+            let stays = other.held.iter().any(|&(k, _)| k == key);
+            if !stays {
+                bytes.extend(Self::break_bytes(sent));
+            }
+            stays
+        });
+        bytes
+    }
+
     /// Release every key that is down (for example when the window loses
     /// focus and the host will not report the releases)
     pub fn release_all(&mut self) -> Vec<u8> {
@@ -121,6 +134,7 @@ impl HostKeyboard {
 
 /// Scan code bytes waiting for the BIOS while no keyboard interrupt can be
 /// delivered (before boot, or when the program runs without a BIOS)
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Keyboard {
     bytes: VecDeque<u8>,
 }

@@ -395,6 +395,38 @@ pub(super) struct Fast<M: Memory8086> {
     map_version: u32,
     /// `None` while `run` works with them
     blocks: Option<Box<Blocks<M>>>,
+    /// Keys of the blocks of a save state, which are decoded again in the next
+    /// run. How long a run takes depends on where its blocks begin and end, so
+    /// a machine that loads a state needs the same ones to go on the same.
+    restore: Vec<u64>,
+}
+
+/// The decoded code in a save state: the keys of the blocks
+pub(super) mod saved {
+    use super::*;
+    use crate::serde_state::Blob;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer, M: Memory8086>(
+        fast: &Fast<M>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut keys = fast.restore.clone();
+        if let Some(blocks) = &fast.blocks {
+            keys.extend(blocks.by_key.keys());
+        }
+        keys.sort_unstable();
+        Blob(keys).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>, M: Memory8086>(
+        d: D,
+    ) -> Result<Fast<M>, D::Error> {
+        Ok(Fast {
+            restore: Blob::deserialize(d)?.0,
+            ..Fast::default()
+        })
+    }
 }
 
 impl<M: Memory8086> Fast<M> {
@@ -436,6 +468,7 @@ impl<M: Memory8086> Default for Fast<M> {
             pages: Pages::default(),
             map_version: 0,
             blocks: None,
+            restore: Vec::new(),
         }
     }
 }
@@ -468,8 +501,13 @@ impl<M: Memory8086> Cpu8086<M> {
             self.fast.map_version = version;
             self.fast.pages.flush();
         }
-        self.fast_enter();
         let mut blocks = self.fast.blocks.take().unwrap_or_default();
+        for key in std::mem::take(&mut self.fast.restore) {
+            if let Some(block) = self.decode_block(key) {
+                blocks.insert(block);
+            }
+        }
+        self.fast_enter();
         let cycles = self.run_blocks(&mut blocks, budget);
         self.fast.blocks = Some(blocks);
         self.fast_leave();

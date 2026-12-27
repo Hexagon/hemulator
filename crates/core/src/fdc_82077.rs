@@ -58,7 +58,7 @@ pub trait FdcHost {
     fn dma_transfer(&mut self, buf: &mut [u8], to_memory: bool) -> Option<(usize, bool)>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Phase {
     Command,
     /// Waiting for the drive/data (timer running)
@@ -69,7 +69,7 @@ enum Phase {
     Result,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Op {
     Read,
     Write,
@@ -81,7 +81,7 @@ enum Op {
 }
 
 /// What a sector must be, compared with the data of the system
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Scan {
     Equal,
     LowOrEqual,
@@ -89,7 +89,7 @@ enum Scan {
 }
 
 /// A command that moves sectors, while it runs
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Transfer {
     op: Op,
     /// READ, WRITE: the command is for deleted data
@@ -126,14 +126,14 @@ const ST2_WRONG_CYLINDER: u8 = 0x10;
 const ST2_CONTROL_MARK: u8 = 0x40;
 
 /// How a sector left the command
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Next {
     Continue,
     Finish,
 }
 
 /// The 82077AA controller
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Fdc82077 {
     dor: u8,
     data_rate: u8,

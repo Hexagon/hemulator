@@ -732,3 +732,58 @@ fn threads_draw_the_same_picture() {
     assert!(one.1 > 10_000);
     assert!(picture(3) == one);
 }
+
+/// A card that is saved in the middle of its work, with a swap that waits,
+/// goes on as the one that was not
+#[test]
+fn a_saved_card_goes_on_the_same() {
+    for model in [Model::Graphics, Model::Voodoo2] {
+        let mut card = Card::new(model);
+        // A palette texture, and a picture in the back buffer that waits
+        card.set(NCC_TABLE + 5, 1 << 31 | 3 << 24 | 0x00_FF00);
+        card.set(TEXTURE_MODE, LOCAL | 5 << 8);
+        card.set(TEXTURE_LOD, 0);
+        for t in 0..64 {
+            for s in (0..64).step_by(4) {
+                card.write(TEXTURE_WINDOW | t << 9 | s << 1, 0x0707_0707);
+            }
+        }
+        card.set(FBZ_MODE, COLOR_ON | 1 << 14);
+        card.flat([(0, 0), (64, 0), (0, 64)], [255, 0, 0]);
+        card.set(SWAP_BUFFER_CMD, 1);
+        card.set(CLUT_DATA, 5 << 24 | 0x40_3020);
+
+        let text = serde_json::to_string(&card.0).unwrap();
+        let mut loaded = Card(serde_json::from_str(&text).unwrap());
+        assert_eq!(loaded.0.model(), model);
+        assert_eq!(serde_json::to_string(&loaded.0).unwrap(), text);
+        for card in [&mut card, &mut loaded] {
+            card.straight_texture();
+            card.square();
+            card.set(SWAP_BUFFER_CMD, 1);
+            card.0.advance(17_000_000);
+        }
+        let picture = |card: &Card| {
+            let mut pixels = Vec::new();
+            card.0.render(&mut pixels);
+            pixels
+        };
+        assert!(picture(&card).contains(&0xFFFF_0000));
+        assert!(picture(&card) == picture(&loaded));
+        for card in [&mut card, &mut loaded] {
+            card.0.advance(17_000_000);
+        }
+        assert!(card.memory() == loaded.memory());
+        assert_eq!(card.get(STATUS), loaded.get(STATUS));
+        let texts = [&card, &loaded].map(|card| serde_json::to_string(&card.0).unwrap());
+        assert!(texts[0] == texts[1]);
+    }
+}
+
+#[test]
+fn a_state_of_another_card_is_refused() {
+    let card = Voodoo::new(Model::Graphics);
+    let mut state = serde_json::to_value(&card).unwrap();
+    state["model"] = "Voodoo2".into();
+    assert!(serde_json::from_value::<Voodoo>(state).is_err());
+}

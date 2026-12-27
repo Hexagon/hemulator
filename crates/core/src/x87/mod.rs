@@ -73,11 +73,12 @@ pub enum Outcome {
 pub const MAX_OPERAND: usize = 108;
 
 /// The floating point unit
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct X87 {
     /// Registers by their physical number, those that are not in `doubles`
     regs: [F80; 8],
     /// Registers with a zero or a normal number of double precision
+    #[serde(with = "crate::serde_state::f64_bits")]
     doubles: [f64; 8],
     /// Bit n: physical register n is in `doubles`
     is_double: u8,

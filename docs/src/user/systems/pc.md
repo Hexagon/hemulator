@@ -237,7 +237,7 @@ All machines from the 80286 have an IDE controller with the hard disk and an ATA
 
 An XT uses its hard disks through the BIOS and has no CD-ROM drive.
 
-To start the PC from a bootable CD, which takes a machine type with PCI or an unrestricted machine, choose **CD, then floppy, then hard disk** in **View → Machine → Start from**. The start screen shows whether the disc is bootable. If the disc has the image of a boot floppy, that is drive A: and a mounted Floppy A: becomes B:. CDs that start as a hard disk are not supported.
+To start the PC from a bootable CD, which takes a machine type with PCI or an unrestricted machine, choose **CD, then floppy, then hard disk** in **View → Machine → Start from**. The start screen shows whether the disc is bootable. If the disc has the image of a boot floppy, that is drive A: and a mounted Floppy A: becomes B:. If it has the image of a hard disk, that is drive C: and your own hard disks come after it, so your C: is D: while you run from the CD. Nothing can be written to the disk on the CD.
 
 The start floppy of Windows 98 calls the CD drive E:, and the installed Windows calls it D:. If Windows 98 asks for its CD although it is in the drive, press **OK** and type `D:\WIN98` under **Copy files from**.
 
@@ -250,7 +250,7 @@ The start floppy of Windows 98 calls the CD drive E:, and the installed Windows 
 
 ## Project Files
 
-The PC has no save states. A `.hemu` project file keeps the mounted disks and the hardware settings, and what is on the disks stays in their image files. Save one with **File → Save Project** and open it with **File → Open Project**. It is a text file that can also be written by hand:
+A `.hemu` project file keeps the mounted disks and the hardware settings, and what is on the disks stays in their image files. Save one with **File → Save Project** and open it with **File → Open Project**. It is a text file that can also be written by hand:
 
 ```json
 {

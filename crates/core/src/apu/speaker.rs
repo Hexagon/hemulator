@@ -11,7 +11,7 @@ const DC_DECAY: f32 = 0.997;
 /// The pin can change much faster than the samples, for tones and for pulses whose
 /// width makes a voice, so picking single values would alias badly. Each sample is
 /// the average of the pin over its time span instead.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Speaker {
     /// Levels and how many clocks they lasted since the last call to
     /// [`samples`](Self::samples).

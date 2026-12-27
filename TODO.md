@@ -59,7 +59,7 @@
 - [ ] **Sound capture**: the mixer's output written to memory, for echo and surround. — `crates/systems/nds/src/sound.rs`
 - [ ] **Windows, blending, mosaic** in the 2D engines. — `crates/systems/nds/src/gpu.rs`
 - [ ] **RTC**: the clock on the ARM7 (Pokémon). — `crates/systems/nds/src/arm7.rs`
-- [ ] **Save states and debugger**. — `crates/systems/nds/src/lib.rs`
+- [ ] **Save states**. — `crates/systems/nds/src/lib.rs`
 
 ### Low
 - [ ] **Save chip kind**: without a save file it is guessed from the game's first write. — `crates/systems/nds/src/backup.rs`
@@ -237,7 +237,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [x] **Windows 95 first boot**: ~~Looped on INT 5 (BOUND ignored segment overrides) and jumped to 0000:0000 on INT 68h (unused vectors were zero).~~ Fixed: BOUND decoding, all unused vectors point at the BIOS IRET. — `crates/systems/pc/src/cpu.rs`
 - [ ] **IDE: more drives**: There are two hard disks and one CD-ROM drive. Packet commands for changers and multisession discs are missing. — `crates/core/src/ata/`, `crates/systems/pc/src/bus.rs`
 - [ ] **ACPI**: only the machine type Pentium with ACPI has it, with the sleep state off. There is no standby (S1 to S4), and nothing presses its power button. — `crates/systems/pc/src/acpi.rs`
-- [ ] **CDs that start as a hard disk**: The BIOS starts El Torito CDs without emulation or with a floppy image, but not with a hard disk image. — `crates/systems/pc/src/cd_boot.rs`
+- [x] **CDs that start as a hard disk**: ~~The BIOS starts El Torito CDs without emulation or with a floppy image, but not with a hard disk image.~~ The image is drive 80h, and the real hard disks come after it. — `crates/systems/pc/src/cd_boot.rs`
 - [x] **PIT counter latch**: ~~A latched count was only released in latch access mode, so later latches/read-backs returned a stale value (hung Windows 95 hardware detection).~~ Replaced by the complete `emu_core::pit_8254`. — `crates/core/src/pit_8254.rs`
 - [x] **Paging and 32-bit segments**: ~~CR0.PG/CR3 unused; D/B bit ignored.~~ Two-level paging with TLB, #PF/CR2, accessed/dirty bits, CR0.WP and INVLPG; CS.D and SS.B select 32-bit defaults. Linux 2.0 boots. — `crates/core/src/cpu_8086/paging.rs`
 - [x] **Floppy disk controller and DMA**: ~~No FDC or 8237 DMA.~~ `emu_core::fdc_82077` (3F0h-3F7h, IRQ 6) and two `emu_core::dma_8237` controllers with page registers; Linux's floppy driver loads Small Linux's root disk. — `crates/systems/pc/src/bus.rs`
@@ -283,6 +283,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## Projects and packages
 
 ### Medium
+- [ ] **PC save states after the disk has changed**: a state is refused when a hard disk differs from the time it was saved. Keeping what the PC overwrites since a state, beside the state, would let the disk go back with it. Hard disks of 2 GB or more have no states at all. — `crates/systems/pc/src/state.rs`
 - [ ] **Save states in packages**: they stay in the data folder, by the hash of the game. `saves/` is reserved in the format for them; see "Project and Package Format" in `AGENTS.md`. — `crates/frontend/gui/src/package.rs`
 
 ### Low
@@ -293,7 +294,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 
 ### Low
 - [ ] **Read and write breakpoints on the N64**: they can be set, but nothing looks at them. The other systems use `watched_call!`. — `crates/core/src/data_watch.rs`, `crates/core/src/cpu_vr4300/`
-- [ ] **Nintendo DS**: no breakpoints and no Debug tab. — `crates/systems/nds/`
 - [ ] **Recompiler and breakpoints**: the N64 and the PC run one instruction at a time while any breakpoint is set. Blocks without a breakpoint could still run at full speed. — `crates/systems/n64/src/lib.rs`, `crates/systems/pc/src/lib.rs`
 
 ## Reusable crates

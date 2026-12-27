@@ -334,7 +334,7 @@ pub use pmode::SegmentCache;
 use pmode::{Fault, IntSource, SEG_CS, SEG_DS, SEG_ES, SEG_FS, SEG_GS, SEG_SS};
 
 /// Segment override specification for next instruction
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum SegmentOverride {
     /// Use ES segment
     ES,
@@ -354,7 +354,8 @@ enum SegmentOverride {
 ///
 /// This is a generic, reusable 8086 CPU implementation that works with any
 /// system through the `Memory8086` trait.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(bound(serialize = "", deserialize = "M: Default"))]
 pub struct Cpu8086<M: Memory8086> {
     // General purpose registers (32-bit, 80386+)
     // For 8086/80186/80286: only low 16 bits are used, high 16 bits remain zero
@@ -401,6 +402,9 @@ pub struct Cpu8086<M: Memory8086> {
     pub cycles: u64,
 
     /// Memory interface
+    /// Not in a save state: the system saves its machine itself, and puts it
+    /// here after loading
+    #[serde(skip)]
     pub memory: M,
 
     /// Halt flag
@@ -492,6 +496,7 @@ pub struct Cpu8086<M: Memory8086> {
     tlb: paging::Tlb,
 
     /// State of [`Cpu8086::run`]
+    #[serde(with = "fast::saved")]
     fast: fast::Fast<M>,
 
     /// General registers and flags at the start of the current instruction
@@ -513,6 +518,7 @@ pub struct Cpu8086<M: Memory8086> {
     debug_trap: u32,
 
     /// Breakpoints of the emulator on data, see [`Cpu8086::watch`]
+    #[serde(skip)]
     watch: Option<Box<debug::Watch>>,
 
     /// Interrupt shadow: external interrupts are held off for one

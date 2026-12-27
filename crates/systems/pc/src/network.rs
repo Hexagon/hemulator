@@ -23,7 +23,7 @@ pub const PORTS: std::ops::Range<u16> = 0x300..0x320;
 pub const IRQ: u8 = 10;
 
 /// The network card. The names of the variants are stored in projects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum NetworkCardType {
     #[default]
     None,
@@ -50,7 +50,7 @@ impl OptionValue for NetworkCardType {
 
 /// What the cable of the network card is plugged into. The names of the
 /// variants are stored in projects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum NetworkType {
     /// No cable
     None,

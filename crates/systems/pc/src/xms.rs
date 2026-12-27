@@ -54,7 +54,7 @@ pub enum XmsError {
 }
 
 /// Extended Memory Block (EMB) descriptor
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct ExtendedMemoryBlock {
     /// Handle ID
     handle: u16,
@@ -67,7 +67,7 @@ struct ExtendedMemoryBlock {
 }
 
 /// Upper Memory Block (UMB) descriptor
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct UpperMemoryBlock {
     /// Segment address
     segment: u16,
@@ -78,6 +78,7 @@ struct UpperMemoryBlock {
 }
 
 /// XMS Driver state
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct XmsDriver {
     /// Driver installed flag
     installed: bool,

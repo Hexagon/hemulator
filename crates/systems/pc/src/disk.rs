@@ -144,6 +144,7 @@ pub struct DiskRequest {
 }
 
 /// Disk controller state
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct DiskController {
     /// Last operation status
     status: u8,
@@ -479,7 +480,8 @@ impl DiskController {
     /// Returns: (cylinders, sectors_per_track, heads) or None if invalid drive
     #[allow(dead_code)]
     pub fn get_drive_params(drive: u8, image: Option<&dyn DiskStorage>) -> Option<(u16, u8, u8)> {
-        if drive > 0x81 {
+        // The third is there while the PC runs from a hard disk on a CD
+        if drive > 0x82 {
             return None;
         }
         Some(match image {

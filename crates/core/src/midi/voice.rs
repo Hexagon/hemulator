@@ -26,7 +26,7 @@ fn frequency(cents: f32) -> f32 {
     8.175_8 * 2f32.powf(cents / 1200.0)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Stage {
     Delay,
     Attack,
@@ -36,7 +36,7 @@ enum Stage {
     Release,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Envelope {
     stage: Stage,
     level: f32,
@@ -143,7 +143,7 @@ impl Envelope {
 }
 
 /// A slow triangle wave
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Lfo {
     delay: f32,
     step: f32,
@@ -173,11 +173,13 @@ impl Lfo {
 
 /// A resonant low-pass filter of the second order (from Robert
 /// Bristow-Johnson's cookbook)
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Filter {
     b: f32,
     a: [f32; 2],
     state: [f32; 2],
+    /// Not a number before the first setting
+    #[serde(with = "crate::serde_state::f32_bit")]
     cents: f32,
     on: bool,
 }
@@ -229,7 +231,7 @@ pub struct Buses<'a> {
     pub chorus: &'a mut [f32; BLOCK],
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Voice {
     pub channel: u8,
     pub key: u8,
@@ -264,6 +266,18 @@ impl std::fmt::Debug for Voice {
 }
 
 impl Voice {
+    /// Find the samples again after loading a save state. False if `font` has
+    /// no such sound.
+    pub fn find_samples(&mut self, font: &super::soundfont::SoundFont) -> bool {
+        let (bank, program, key, velocity, index) = self.region.source;
+        let mut regions = font.regions(bank, program, key, velocity);
+        if index >= regions.len() {
+            return false;
+        }
+        self.region.pcm = regions.swap_remove(index).pcm;
+        self.region.loop_end <= self.region.pcm.len()
+    }
+
     pub fn new(channel: u8, key: u8, velocity: u8, mut region: Region) -> Self {
         use generator::*;
         let g = region.generators;

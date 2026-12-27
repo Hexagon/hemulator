@@ -472,7 +472,7 @@ System (state management) → Renderer trait → implementations
 1. User presses Ctrl+1-5 (save) or Ctrl+Shift+1-5 (load)
 2. Frontend calculates ROM hash
 3. System serializes/deserializes state
-4. State saved to saves/<rom_hash>/states.json
+4. State saved to saves/<rom_hash>/state<slot>.json (PC: saves/pc-<hash of the project path>/)
 5. 5 slots available per game
 ```
 
@@ -490,6 +490,26 @@ exactly as if nothing had happened:
   sound and state of a machine with those of another one that loaded its state.
   NES, SNES and GBA have an ignored test, `states_of_roms`, that does this for
   any list of ROMs.
+- Floating point numbers that can be infinite or NaN are saved as their bits
+  (`serde_state::f32_bits` and its relatives), since JSON has no such numbers.
+- A cache that decides timing belongs to the state too. The fast x86 path
+  counts cycles per decoded block, so the state lists the blocks and they are
+  decoded again when it is loaded.
+
+The PC (`crates/systems/pc/src/state.rs`) differs, because its disks change
+and are not in the state:
+
+- The state names the settings that make the machine and a hash of the BIOS,
+  and is refused on another machine.
+- It holds a `DiskPrint` of each hard disk in memory: its size and a hash of
+  every 64 KB. A state is refused when a disk differs, since the guest would
+  write over newer files with its older view of the file system. Floppy disks
+  and CDs that differ stay in their drives and are reported as changed media.
+- Host connections are not saved: the modem loses its call, the network card
+  gets a new router.
+- The frontend keeps the states by project path, not by a ROM hash.
+- The ignored test `states_of_a_disk` runs any disk image with given settings
+  and compares at several moments (`PC_STATE_DISK`, `PC_STATE_SETTINGS`).
 
 ## Memory Management
 

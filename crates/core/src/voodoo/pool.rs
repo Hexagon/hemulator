@@ -1,6 +1,6 @@
 //! Threads that draw
 
-use super::render::{draw, Argb, Job, Pixel, Shape, Share, Shared, State, Store};
+use super::render::{draw, Argb, Counters, Job, Pixel, Shape, Share, Shared, State, Store};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -40,6 +40,62 @@ pub(super) struct Pool {
     drawn: Vec<(usize, u64)>,
     /// Everything is drawn
     idle: bool,
+}
+
+/// The memory and the counters of the threads in a save state
+pub(super) mod memory {
+    use super::*;
+    use crate::serde_state::Blob;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::sync::atomic::{AtomicU16, Ordering};
+    use std::sync::RwLock;
+
+    #[derive(Serialize, Deserialize)]
+    struct Memory {
+        frame: Blob<u16>,
+        texture: Vec<Blob<u8>>,
+        counters: [u32; 5],
+    }
+
+    /// Of a pool that is idle
+    pub fn serialize<S: Serializer>(pool: &Pool, s: S) -> Result<S::Ok, S::Error> {
+        let shared = &pool.shared;
+        let frame = shared.frame.iter().map(|v| v.load(Ordering::Relaxed));
+        let texture = shared.texture.iter();
+        let c = &shared.counters;
+        let counters = [
+            &c.pixels_in,
+            &c.chroma_fail,
+            &c.depth_fail,
+            &c.alpha_fail,
+            &c.pixels_out,
+        ];
+        Memory {
+            frame: Blob(frame.collect()),
+            texture: texture.map(|t| Blob(t.read().unwrap().clone())).collect(),
+            counters: counters.map(|counter| counter.load(Ordering::Relaxed)),
+        }
+        .serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Pool, D::Error> {
+        let memory = Memory::deserialize(d)?;
+        let mut shared = Shared::new(0, 0, 0);
+        shared.frame = memory.frame.0.into_iter().map(AtomicU16::new).collect();
+        shared.texture = (memory.texture.into_iter())
+            .map(|t| RwLock::new(t.0))
+            .collect();
+        let [pixels_in, chroma_fail, depth_fail, alpha_fail, pixels_out] =
+            memory.counters.map(Into::into);
+        shared.counters = Counters {
+            pixels_in,
+            chroma_fail,
+            depth_fail,
+            alpha_fail,
+            pixels_out,
+        };
+        Ok(Pool::new(shared))
+    }
 }
 
 impl Pool {
