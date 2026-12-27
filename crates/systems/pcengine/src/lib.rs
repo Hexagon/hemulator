@@ -7,8 +7,8 @@
 //! - **SuperGrafx**: a second HuC6270, and the HuC6202 ([`vpc`]) that mixes them
 //! - **[`card`]**: HuCards
 //! - **[`backup`]**: 2 KB of backup memory
-//!
-//! The CD-ROM² units are not emulated yet.
+//! - **[`cd`]**: the CD-ROM² units, with their drive, sampled sound and RAM, up to the
+//!   Arcade Card. They need a system card.
 //!
 //! # Example
 //!
@@ -25,6 +25,7 @@
 pub mod backup;
 mod bus;
 pub mod card;
+pub mod cd;
 mod debugger;
 mod pad;
 mod system;
@@ -35,6 +36,7 @@ pub mod vdc;
 pub mod vpc;
 
 pub use bus::{Model, Region};
+pub use cd::CdMemory;
 pub use debugger::DebugInfo;
 pub use pad::{buttons, PadKind, PADS};
 pub use system::{PcEngineError, PcEngineSystem};

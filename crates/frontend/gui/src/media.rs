@@ -3,6 +3,7 @@
 
 use crate::save_state::{self, GameSaves};
 use crate::{archive, storage, EmulatorSystem, RuntimeState};
+use emu_core::disk_storage::DiskFile;
 use emu_core::System;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -257,6 +258,16 @@ pub fn insert(sys: &mut EmulatorSystem, mount_id: &str, path: &Path) -> Result<I
         });
     }
     let path = choices(sys, mount_id, path)?.swap_remove(0);
+    if let (EmulatorSystem::PC(pc), true) = (&mut *sys, is_large_disk(mount_id, &path)) {
+        let file = DiskFile::open(&path).map_err(|e| e.to_string())?;
+        pc.mount_disk_file(mount_id, file)
+            .map_err(|e| e.to_string())?;
+        return Ok(Inserted {
+            path,
+            data: Vec::new(),
+            messages: Vec::new(),
+        });
+    }
     let data = archive::read(&path).map_err(|e| e.to_string())?;
     sys.mount_file(mount_id, &data, &path)
         .map_err(|e| e.to_string())?;
@@ -265,6 +276,22 @@ pub fn insert(sys: &mut EmulatorSystem, mount_id: &str, path: &Path) -> Result<I
         data,
         messages: Vec::new(),
     })
+}
+
+/// Hard disks from this size are used straight from their file. Smaller ones are
+/// read into memory.
+const LARGE_DISK: u64 = 2 << 30;
+
+/// Whether a file is a hard disk of a PC that is too large for the memory. In an
+/// archive it cannot be read in any order.
+pub fn is_large_disk(mount_id: &str, path: &Path) -> bool {
+    let is_hard_disk = ["HardDrive", emu_pc::FOLDER_MOUNT].contains(&mount_id);
+    is_hard_disk && fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() >= LARGE_DISK)
+}
+
+/// Whether a disk that is used from its file has changes that are not in it
+pub fn has_unsaved_file(sys: &EmulatorSystem, mount_id: &str) -> bool {
+    matches!(sys, EmulatorSystem::PC(pc) if pc.is_disk_file_changed(mount_id))
 }
 
 /// Save what the PC has written to its folder. Without `now`, wait until it has
@@ -314,14 +341,21 @@ fn save_medium(
     mount: &emu_core::MountPointInfo,
     path: &Path,
 ) -> Option<Result<String, String>> {
-    let image = sys.modified_media(&mount.id)?;
-    let written = archive::save_path(path).and_then(|path| {
-        match sys.modified_ranges(&mount.id) {
-            Some(ranges) => storage::write_ranges(&path, &image, &ranges)?,
-            None => storage::write_atomic(&path, &image)?,
+    let written = match sys {
+        EmulatorSystem::PC(pc) if pc.is_disk_file_changed(&mount.id) => {
+            pc.save_disk_file(&mount.id).map(|()| path.to_path_buf())
         }
-        Ok(path)
-    });
+        _ => {
+            let image = sys.modified_media(&mount.id)?;
+            archive::save_path(path).and_then(|path| {
+                match sys.modified_ranges(&mount.id) {
+                    Some(ranges) => storage::write_ranges(&path, &image, &ranges)?,
+                    None => storage::write_atomic(&path, &image)?,
+                }
+                Ok(path)
+            })
+        }
+    };
     Some(match written {
         Ok(path) => {
             sys.mark_media_saved(&mount.id);
@@ -568,6 +602,54 @@ mod tests {
         let copy = archive::save_path(&again.path).unwrap();
         assert!(copy.starts_with(GameSaves::saves_dir()));
         fs::remove_file(copy).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Boots a disk of 5 GB whose boot sector writes "SAVED" to its last sector.
+    #[test]
+    fn a_large_disk_is_saved_to_its_file() {
+        let dir = storage::test_dir("large-disk");
+        let path = dir.join("c.img");
+        let size = 5 << 30;
+        #[rustfmt::skip]
+        let mut boot = vec![
+            0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xC0, // DS = ES = 0
+            0xBE, 0x40, 0x7C,                   // SI = packet
+            0xB8, 0x00, 0x43, 0xCD, 0x13,       // write a sector
+            0xEB, 0xFE,
+        ];
+        boot.resize(0x20, 0);
+        boot.extend(b"SAVED");
+        boot.resize(0x40, 0);
+        boot.extend([16, 0, 1, 0, 0x20, 0x7C, 0, 0]);
+        boot.extend(u64::to_le_bytes(size / 512 - 1));
+        boot.resize(512, 0);
+        boot[510..].copy_from_slice(&[0x55, 0xAA]);
+        let mut file = fs::File::create(&path).unwrap();
+        storage::write_start(&mut file, &boot, size).unwrap();
+        drop(file);
+
+        let mut sys = EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new()));
+        let mut state = RuntimeState::new();
+        let id = "HardDrive";
+        assert!(insert(&mut sys, id, &path).unwrap().data.is_empty());
+        assert!(sys.is_mounted(id));
+        state.set_mount(id.into(), path.to_string_lossy().into_owned());
+        assert!((0..600).any(|_| {
+            sys.step_frame().unwrap();
+            has_unsaved_file(&sys, id)
+        }));
+        assert!(autosave_media(&mut sys, &mut state).is_empty());
+        assert!(!has_unsaved_file(&sys, id));
+        assert!(flush_disk_images(&mut sys, &state, None).is_empty());
+        let mut end = [0; 5];
+        let saved = DiskFile::open(&path).unwrap();
+        assert!(emu_core::disk_storage::DiskStorage::read_at(
+            &saved,
+            size - 512,
+            &mut end
+        ));
+        assert_eq!(&end, b"SAVED");
         fs::remove_dir_all(&dir).unwrap();
     }
 

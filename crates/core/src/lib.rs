@@ -40,6 +40,7 @@ pub mod disasm_mips_r3000a;
 pub mod disasm_mips_r4300i;
 pub mod disasm_sh2;
 pub mod disasm_z80;
+pub mod disk_storage;
 pub mod dma_8237;
 pub mod dp8390;
 pub mod eeprom_93c;

@@ -57,6 +57,7 @@ default pc network_local_network off
 default pc sound_card None
 default pc video_mode CGA
 default pcengine backup on
+default pcengine cd_memory ArcadeCard
 default pcengine model Automatic
 default pcengine multitap on
 default pcengine pads TwoButtons
@@ -146,6 +147,8 @@ mount pc HardDrive
 mount pc HardDrive2
 mount pcengine Cartridge
 mount pcengine SaveRam
+mount pcengine bios
+mount pcengine disc
 mount ps1 bios
 mount ps1 disc
 mount ps1 memcard1
@@ -459,6 +462,9 @@ option pc video_mode SVGA
 option pc video_mode VGA
 option pcengine backup off
 option pcengine backup on
+option pcengine cd_memory ArcadeCard
+option pcengine cd_memory CdRom
+option pcengine cd_memory SuperCdRom
 option pcengine model Automatic
 option pcengine model PcEngine
 option pcengine model SuperGrafx

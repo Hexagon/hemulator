@@ -9,12 +9,12 @@
 use crate::archive;
 use crate::hemu_project::absolute;
 use crate::rom_detect::{
-    detect_rom_type_with_extension, is_ps1_bios_file, is_saturn_disc, pc_disk_mount_target,
-    SystemType,
+    detect_rom_type_with_extension, is_pc_engine_disc, is_pc_engine_sector, is_ps1_bios_file,
+    is_saturn_disc, pc_disk_mount_target, SystemType,
 };
 use crate::save_state::GameSaves;
 use crate::settings::Settings;
-use crate::{c64, create_system, project, EmulatorSystem, RuntimeState};
+use crate::{c64, create_system, media, project, EmulatorSystem, RuntimeState};
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -91,16 +91,17 @@ pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
     let path = choices(&path, request.system)
         .map_err(|e| failed(&e))?
         .swap_remove(0);
+    if matches!(request.system, None | Some(SystemType::PC)) && is_large_pc_disk(&path) {
+        return load_large_pc_disk(&path, settings).map_err(|e| failed(&e));
+    }
     let data = archive::read(&path).map_err(|e| failed(&e))?;
     let system = match request.system {
         Some(system) => system,
         None => {
             let extension = path.extension().and_then(|e| e.to_str());
-            if extension.is_some_and(|e| e.eq_ignore_ascii_case("cue"))
-                && is_saturn_cue(&data, &path)
-            {
-                return load_game(SystemType::Saturn, &data, &path, request, settings)
-                    .map_err(|e| failed(&e));
+            let is_cue = extension.is_some_and(|e| e.eq_ignore_ascii_case("cue"));
+            if let Some(system) = system_of_cue(&data, &path).filter(|_| is_cue) {
+                return load_game(system, &data, &path, request, settings).map_err(|e| failed(&e));
             }
             let current = request.current.as_ref().map(|(sys, _)| sys.system_type());
             detect_rom_type_with_extension(&data, extension, current).map_err(|e| failed(&e))?
@@ -114,10 +115,21 @@ pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
     .map_err(|e| failed(&e))
 }
 
-/// Whether a CUE sheet describes a Saturn disc: the first sector tells
-fn is_saturn_cue(data: &[u8], path: &Path) -> bool {
-    let disc = archive::peek_disc(path, data);
-    disc.is_ok_and(|disc| disc.read_data(0).is_ok_and(|data| is_saturn_disc(&data)))
+/// The system that the disc of a CUE sheet is for, if its sectors tell
+fn system_of_cue(data: &[u8], path: &Path) -> Option<SystemType> {
+    let disc = archive::peek_disc(path, data).ok()?;
+    if disc.read_data(0).is_ok_and(|data| is_saturn_disc(&data)) {
+        return Some(SystemType::Saturn);
+    }
+    // Only the PC Engine has its data after a track with sound. In an archive that is
+    // all there is to see when the tracks share a file.
+    let is_data: Vec<bool> = disc.tracks().iter().map(|t| t.kind.is_data()).collect();
+    let mut data_tracks = disc.tracks().iter().filter(|t| t.kind.is_data());
+    let has_signature = data_tracks.any(|track| {
+        let sector = disc.read_data(track.start + 1);
+        sector.is_ok_and(|data| is_pc_engine_sector(&data))
+    });
+    (has_signature || is_data.starts_with(&[false, true])).then_some(SystemType::PcEngine)
 }
 
 fn load_game(
@@ -138,7 +150,11 @@ fn load_game(
     } else {
         // A cartridge slot, unless the file is for another one, such as a tape
         let extension = path.extension().unwrap_or_default().to_string_lossy();
+        let is_disc = system == SystemType::PcEngine && is_pc_engine_disc(data);
         let takes_file = |p: &emu_core::MountPointInfo| {
+            if is_disc {
+                return p.kind == emu_core::MountKind::Disc;
+            }
             let mut extensions = p.extensions.iter();
             extensions.any(|e| e.eq_ignore_ascii_case(&extension))
         };
@@ -149,7 +165,10 @@ fn load_game(
     };
     let game_point = game_point.ok_or("this system takes no games")?;
 
-    if let (Some(point), Some(files), false) = (bios_point, bios_files(system), is_bios) {
+    // The system card brings the CD-ROM unit, which a game on a card does not expect.
+    let is_card = system == SystemType::PcEngine && game_point.kind != emu_core::MountKind::Disc;
+    let takes_bios = !is_bios && (!is_card || request.bios.is_some());
+    if let (Some(point), Some(files), true) = (bios_point, bios_files(system), takes_bios) {
         if let Some((bios, file)) = files.find(request.bios, path) {
             match sys.mount(&point.id, &bios) {
                 Ok(()) => mounts.push((point.id.clone(), text(&file))),
@@ -163,7 +182,8 @@ fn load_game(
 
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut message = format!("{}: {name} loaded", system.name());
-    for point in points.iter().filter(|p| p.required) {
+    // What is needed can depend on the game.
+    for point in sys.mount_points().iter().filter(|p| p.required) {
         if !sys.is_mounted(&point.id) {
             message += &format!(
                 ". {} is missing: put it next to the game or mount it",
@@ -205,6 +225,28 @@ fn load_pc(
         sys,
         path: path.to_path_buf(),
         mounts,
+        rom_hash: None,
+        message: message.to_string(),
+    })
+}
+
+/// Whether a file is a hard disk that is not read into memory. No other system has
+/// media of this size with these names.
+fn is_large_pc_disk(path: &Path) -> bool {
+    let extension = path.extension().unwrap_or_default().to_string_lossy();
+    let (point, _) = pc_disk_mount_target(&extension.to_lowercase(), usize::MAX);
+    media::is_large_disk(point, path)
+}
+
+fn load_large_pc_disk(path: &Path, settings: &Settings) -> Result<Loaded, String> {
+    let (point, message) = pc_disk_mount_target("img", usize::MAX);
+    let mut sys = create_system(SystemType::PC, settings);
+    media::insert(&mut sys, point, path)?;
+    sys.update_post_screen();
+    Ok(Loaded {
+        sys,
+        path: path.to_path_buf(),
+        mounts: vec![(point.to_string(), text(path))],
         rom_hash: None,
         message: message.to_string(),
     })
@@ -350,6 +392,24 @@ fn bios_files(system: SystemType) -> Option<BiosFiles> {
             ],
             0x8_0000..=0x8_0000,
         ),
+        // System cards, the newest first. They are cards like the games.
+        SystemType::PcEngine => (
+            &[
+                "syscard3.pce",
+                "syscard3u.pce",
+                "[BIOS] Super CD-ROM System (Japan) (v3.0).pce",
+                "[BIOS] TurboGrafx CD Super System Card (USA) (v3.0).pce",
+                "Super CD-ROM System (Japan) (v3.0).pce",
+                "TurboGrafx CD Super System Card (USA) (v3.0).pce",
+                "syscard2.pce",
+                "syscard2u.pce",
+                "syscard1.pce",
+                "syscard.pce",
+                "bios.pce",
+                "bios.bin",
+            ],
+            0x2000..=0x4_0200,
+        ),
         _ => return None,
     };
     Some(BiosFiles { names, sizes })
@@ -384,6 +444,27 @@ impl BiosFiles {
 mod tests {
     use super::*;
     use crate::storage::test_dir;
+
+    #[test]
+    fn a_large_disk_starts_a_pc() {
+        let dir = test_dir("large-pc-disk");
+        let path = dir.join("Windows.IMG");
+        let mut file = fs::File::create(&path).unwrap();
+        crate::storage::write_start(&mut file, b"start", 9 << 30).unwrap();
+        for system in [None, Some(SystemType::PC)] {
+            let request = Request {
+                path: &path,
+                system,
+                current: None,
+                bios: None,
+            };
+            let loaded = load(request, &Settings::default()).unwrap();
+            assert_eq!(loaded.sys.system_type(), SystemType::PC);
+            assert!(loaded.sys.is_mounted("HardDrive"));
+            assert_eq!(loaded.mounts[0].0, "HardDrive");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     /// What the clocks of each system give, by documentation of its video chip
     #[test]
@@ -686,6 +767,65 @@ mod tests {
             };
             assert_eq!(sys.model(), expected);
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn discs_of_the_pc_engine() {
+        let dir = test_dir("loader-pc-engine-disc");
+        // Three sectors of sound, and data with the name of the console in its second
+        // sector
+        let sound = vec![0; 2352 * 3];
+        let mut data = vec![0; 2048 * 20];
+        data[0x820..0x837].copy_from_slice(b"PC Engine CD-ROM SYSTEM");
+        let mut raw = sound.clone();
+        raw.resize(sound.len() + 2352 * 20, 0);
+        let sheet = "FILE \"a.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n\
+            FILE \"b.iso\" BINARY\nTRACK 02 MODE1/2048\nINDEX 01 00:00:00\n";
+        let one_file = "FILE \"c.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n\
+            TRACK 02 MODE1/2352\nINDEX 01 00:00:03\n";
+        fs::write(dir.join("a.bin"), &sound).unwrap();
+        fs::write(dir.join("b.iso"), &data).unwrap();
+        fs::write(dir.join("a.cue"), sheet).unwrap();
+        archive::write_zip(
+            &dir.join("c.zip"),
+            &[("c.cue", one_file.as_bytes()), ("c.bin", &raw)],
+        );
+        for name in ["a.cue", "b.iso", "c.zip"] {
+            let path = dir.join(name);
+            let loaded = open(request(&path)).unwrap();
+            assert_eq!(loaded.sys.system_type(), SystemType::PcEngine, "{name}");
+            assert!(file_of(&loaded, "disc").is_some(), "{name}");
+            assert!(!loaded.sys.has_required_mounts());
+            let message = &loaded.message;
+            assert!(message.contains("System Card is missing"), "{message}");
+        }
+        // With a system card next to it, or one that the user chose
+        let card = include_bytes!("../../../../test_roms/pcengine/cd/card.pce");
+        fs::create_dir(dir.join("other")).unwrap();
+        let chosen = dir.join("other/mine.pce");
+        fs::write(&chosen, card).unwrap();
+        fs::write(dir.join("syscard3.pce"), card).unwrap();
+        let path = dir.join("a.cue");
+        for bios in [None, Some(&*chosen)] {
+            let loaded = open(Request {
+                bios,
+                ..request(&path)
+            });
+            let loaded = loaded.unwrap();
+            let expected = bios.unwrap_or(&dir.join("syscard3.pce")).to_path_buf();
+            assert_eq!(file_of(&loaded, "bios"), Some(&*absolute(&expected)));
+            assert!(loaded.sys.has_required_mounts());
+            assert!(!loaded.message.contains("missing"), "{}", loaded.message);
+        }
+        // A game on a card does without it.
+        let path = dir.join("game.pce");
+        fs::write(
+            &path,
+            include_bytes!("../../../../test_roms/pcengine/test.pce"),
+        )
+        .unwrap();
+        assert_eq!(file_of(&open(request(&path)).unwrap(), "bios"), None);
         fs::remove_dir_all(dir).unwrap();
     }
 

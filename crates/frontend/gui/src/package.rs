@@ -36,16 +36,18 @@ const FORMAT: u32 = 1;
 /// [`Manifest::requires`]. A name is added for something that an older version
 /// would misread or lose, and it is never removed. Only packages that use it
 /// name it, so that older versions can open all the others.
-const FEATURES: [&str; 1] = [MACHINE_TYPE];
+const FEATURES: [&str; 2] = [MACHINE_TYPE, PC_ENGINE_DISC];
 /// The machine is of a type that older versions would replace by another one.
 const MACHINE_TYPE: &str = "machine-type";
+/// A PC Engine with a disc or a system card. Older versions have no place for them.
+const PC_ENGINE_DISC: &str = "pc-engine-disc";
 const MANIFEST: &str = "hemupack.json";
 /// Reserved for save states
 const SAVES: &str = "saves";
 
-/// All files of a package. The largest PC has two hard disks of 2 GB and a disc.
+/// All files of a package. The largest PC has two hard disks of 127 GB and a disc.
 /// These limits are not part of the format. They can be raised, never lowered.
-const MAX_SIZE: u64 = 16 << 30;
+const MAX_SIZE: u64 = 512 << 30;
 const MAX_FILES: usize = 100_000;
 /// The manifest, the project or a CUE sheet
 const MAX_TEXT_SIZE: u64 = 1 << 20;
@@ -257,6 +259,9 @@ fn add_file(
         files.append(&mut found);
         return Ok(name);
     }
+    if media::has_unsaved_file(sys, &item.mount_id) {
+        return Err("what the PC has written could not be saved".into());
+    }
     let source = if let Some(data) = sys.modified_media(&item.mount_id) {
         // It could not be saved to its file.
         Source::Data(data.into_owned())
@@ -325,10 +330,16 @@ fn requirements(project: &HemuProject) -> Vec<String> {
     let system = SystemType::from_name(&project.system);
     let sys = system.map(|system| create_system(system, &Settings::default()));
     let model = sys.map(|sys| machine::model_of_project(project, &sys));
-    match model {
-        Some(Ok(Some(_))) => vec![MACHINE_TYPE.into()],
-        _ => Vec::new(),
-    }
+    let has_disc = system == Some(SystemType::PcEngine)
+        && ["disc", "bios"]
+            .iter()
+            .any(|id| project.mounts.contains_key(*id));
+    let needs = [
+        (matches!(model, Some(Ok(Some(_)))), MACHINE_TYPE),
+        (has_disc, PC_ENGINE_DISC),
+    ];
+    let needed = needs.into_iter().filter(|(is_needed, _)| *is_needed);
+    needed.map(|(_, name)| name.to_string()).collect()
 }
 
 impl Package {
@@ -540,7 +551,8 @@ impl PackageFile {
             let mut file = file.map_err(failed)?;
             // One byte more, to reach the end, where the checksum is checked
             let size = entry.size();
-            let copied = io::copy(&mut (&mut entry).take(size + 1), &mut file);
+            let mut source = (&mut entry).take(size + 1);
+            let copied = storage::copy_with_holes(&mut source, &mut file);
             if copied.map_err(failed)? != size {
                 return Err(format!("{name}: the package is damaged"));
             }
@@ -984,6 +996,47 @@ mod tests {
                 emu_core::options::machine_model(&options).unwrap().value,
                 value
             );
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_pc_engine_brings_its_disc() {
+        let dir = test_dir("package-pc-engine");
+        let card = include_bytes!("../../../../test_roms/pcengine/cd/card.pce");
+        fs::write(dir.join("syscard3.pce"), card).unwrap();
+        fs::write(dir.join("a.iso"), vec![0; 2048 * 20]).unwrap();
+        for (mounts, requires) in [
+            (vec![("Cartridge", "syscard3.pce")], vec![]),
+            (
+                vec![("bios", "syscard3.pce"), ("disc", "a.iso")],
+                vec![PC_ENGINE_DISC],
+            ),
+        ] {
+            let mut sys = create_system(SystemType::PcEngine, &Settings::default());
+            sys.set_machine_option("cd_memory", "SuperCdRom").unwrap();
+            let mut state = RuntimeState::new();
+            for (id, file) in &mounts {
+                mount(&mut state, id, &dir.join(file));
+            }
+            let mut items = contents(&sys, &state);
+            // A system card is left out unless the user wants it.
+            assert!(items.iter().any(|item| item.included));
+            assert_eq!(items[0].mount_id == "Cartridge", requires.is_empty());
+            items.iter_mut().for_each(|item| item.included = true);
+            let package = export(&sys, &state, &items, &dir, "pce").unwrap();
+            let mut zip = ZipArchive::new(File::open(&package).unwrap()).unwrap();
+            let manifest: Manifest =
+                serde_json::from_reader(zip.by_name(MANIFEST).unwrap()).unwrap();
+            assert_eq!(manifest.requires, requires);
+            let project = unpack(&package, &dir).unwrap();
+            let opened = project::open(&project, &Settings::default()).unwrap();
+            assert!(opened.problems.is_empty(), "{:?}", opened.problems);
+            assert!(mounts.iter().all(|(id, _)| opened.sys.is_mounted(id)));
+            assert!(opened.sys.has_required_mounts() && opened.rom_hash.is_some());
+            let options = opened.sys.machine_options();
+            let memory = options.iter().find(|option| option.id == "cd_memory");
+            assert_eq!(memory.unwrap().value, "SuperCdRom");
         }
         fs::remove_dir_all(dir).unwrap();
     }

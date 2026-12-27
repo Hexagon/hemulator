@@ -72,10 +72,12 @@ Press **Folder...** next to **Hard Drive D:** under **View → Mount Points** an
 
 Press **New...** next to a drive under **View → Mount Points**, pick a size and save the file. It is then mounted.
 
-- New hard disks are ready to use as C:, with one active FAT16 partition. Boot DOS from a floppy, and run `SYS C:` or the setup of the operating system to make C: bootable. Untick **Partition and format** for a blank disk
-- 504 MB is a good size for Windows 95. FAT16 allows up to 2 GB
-- FAT32 works with a DOS that supports it, such as FreeDOS or that of Windows 95 OSR2
-- From the command line: `./hemu --create-blank-disk hdd.img 504m`, or `360k`, `720k`, `1.2m` and `1.44m` for floppies. Add `-raw` for an unformatted image
+- New hard disks are ready to use as C:, with one active partition: FAT16 up to 2 GB, and FAT32 above. Boot DOS from a floppy, and run `SYS C:` or the setup of the operating system to make C: bootable. Untick **Partition and format** for a blank disk
+- 504 MB is a good size for Windows 95. The largest size is 127 GB
+- FAT32 needs a system that supports it, such as FreeDOS, Windows 95 OSR2 or Windows 98. MS-DOS 6.22, Windows 3.1 and the first Windows 95 do not see such a disk
+- For NTFS, let the setup of Windows format the disk. Hemulator does not make NTFS disks
+- A disk of 2 GB or more is used straight from its file, and only its changes are kept in memory until they are saved. The file takes only the room of what is on the disk, where the file system of your computer allows it
+- From the command line: `./hemu --create-blank-disk hdd.img 504m` or `8g`, and `360k`, `720k`, `1.2m` and `1.44m` for floppies. Add `-raw` for an unformatted image
 
 ## Hardware Settings
 
@@ -283,13 +285,13 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **Sound**: recording is silent. Music for the Roland MT-32 plays with the wrong instruments, and the Gravis Ultrasound is not emulated
 - **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs need a fast computer with the Pentium models, because they use all the time the processor has
 - **Network**: the card has no bridge to your own network yet, so nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The card is for the ISA bus; there is none for PCI yet. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
-- **Disks**: new hard disks can have up to 2 GB
+- **Disks**: hard disks can have up to 127 GB
 - **Ports**: no parallel port or light pen
 - **Video**: no monochrome adapter. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
 - **Keyboard**: the Pause key does not pause
 - **Power management**: no standby or hibernation. ACPI needs the machine type **Pentium with ACPI**
-- **Windows 95 on Pentium with ACPI**: drive C: runs in MS-DOS compatibility mode, which is slower. Use **Pentium with PCI** for Windows 95 ([#1173](https://github.com/Hexagon/hemulator/issues/1173))
+- **Windows 95 moved to Pentium with ACPI**: Windows 95 is older than the chipset of this type. If it was installed with another type, drive C: changes to the slower MS-DOS compatibility mode. Install Windows 95 with the type you want to use, or [repair the installation](../../guides/windows-95-3.1-emulator.md#drive-c-became-slow-in-windows-95)
 - **Windows 98, 2000 and XP** have not been tested
 - **Timing** is not cycle-accurate
 

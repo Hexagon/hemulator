@@ -43,8 +43,13 @@ pub fn is_floppy_size(size: usize) -> bool {
 /// that fits the disk, else the standard format of that size. Disks for DOS 1.x and
 /// programs that start without DOS have no parameter block.
 pub fn floppy_geometry(image: &[u8]) -> FloppyGeometry {
-    boot_sector_geometry(image).unwrap_or_else(|| {
-        let format = FLOPPY_FORMATS.iter().find(|f| f.0 == image.len());
+    floppy_geometry_from(image, image.len())
+}
+
+/// [`floppy_geometry`] from the first sector of an image of `size` bytes
+pub fn floppy_geometry_from(first: &[u8], size: usize) -> FloppyGeometry {
+    parameter_block_geometry(first, size).unwrap_or_else(|| {
+        let format = FLOPPY_FORMATS.iter().find(|f| f.0 == size);
         let &(_, cylinders, heads, sectors) = format.unwrap_or(&FLOPPY_FORMATS[6]);
         FloppyGeometry {
             cylinders,
@@ -56,7 +61,11 @@ pub fn floppy_geometry(image: &[u8]) -> FloppyGeometry {
 
 /// Geometry from a parameter block that makes sense for a floppy
 pub fn boot_sector_geometry(image: &[u8]) -> Option<FloppyGeometry> {
-    let boot = image.get(..512)?;
+    parameter_block_geometry(image, image.len())
+}
+
+fn parameter_block_geometry(first: &[u8], size: usize) -> Option<FloppyGeometry> {
+    let boot = first.get(..512)?;
     let word = |at: usize| u16::from_le_bytes([boot[at], boot[at + 1]]) as usize;
     let (total, sectors, heads) = (word(0x13), word(0x18), word(0x1A));
     let sound = matches!(boot[0], 0xEB | 0xE9)
@@ -64,7 +73,7 @@ pub fn boot_sector_geometry(image: &[u8]) -> Option<FloppyGeometry> {
         && boot[0x15] >= 0xF0
         && (1..=36).contains(&sectors)
         && (1..=2).contains(&heads)
-        && total * 512 <= image.len();
+        && total * 512 <= size;
     if !sound || total % (sectors * heads) != 0 {
         return None;
     }
