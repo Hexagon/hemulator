@@ -388,6 +388,10 @@ pub struct PcBus {
     pub(crate) network: NetworkSettings,
     /// The network card, if there is one
     pub(crate) network_card: Option<Box<Ne2000>>,
+    /// The first of its 32 ports, if it answers at any
+    pub(crate) network_port: Option<u16>,
+    /// The interrupt line that a PCI device holds up, to let it go again
+    pci_irq_raised: Option<u8>,
     /// DMA controllers: 8-bit channels 0-3 (ports 00-0F) and 16-bit
     /// channels 4-7 (ports C0-DF, word addresses)
     pub dma: [Dma8237; 2],
@@ -554,6 +558,8 @@ impl PcBus {
             internet: SharedSettings::default(),
             network: NetworkSettings::default(),
             network_card: None,
+            network_port: None,
+            pci_irq_raised: None,
             dma: [Dma8237::new(), Dma8237::new()],
             deleted_sectors: Default::default(),
             dma_page: [0; 16],
@@ -685,7 +691,10 @@ impl PcBus {
     /// Give the machine a PCI bus with its devices, or none
     pub fn set_pci(&mut self, present: bool) {
         let card = self.voodoo.as_ref().map(|card| card.pci_function());
-        let devices = || crate::pci::devices(self.video_adapter_type, card, &self.hardware);
+        let network = self.network_function();
+        let has_network = network.is_some();
+        let devices =
+            || crate::pci::devices(self.video_adapter_type, card, network, &self.hardware);
         self.pci = present.then(devices);
         for (channel, dma) in self.ata.iter_mut().zip(&mut self.ide_dma) {
             channel.set_dma(self.hardware.ide_dma);
@@ -693,6 +702,12 @@ impl PcBus {
         }
         self.pci_configured();
         self.level_triggered = [0; 2];
+        if present && has_network {
+            // The BIOS marks the interrupt that it gave the card as one that
+            // PCI devices share.
+            let [low, high] = (1u16 << crate::pci::NETWORK_IRQ).to_le_bytes();
+            self.level_triggered = [low, high];
+        }
     }
 
     /// Tell the devices about a change in their configuration space
@@ -705,6 +720,7 @@ impl PcBus {
         if let (Some(card), Some(function)) = (&mut self.voodoo, function) {
             card.configured(function.read_dword(voodoo::INIT_ENABLE as u8));
         }
+        self.place_network_card();
     }
 
     /// Bring registers of the configuration space that devices change up to
@@ -832,6 +848,40 @@ impl PcBus {
 
     /// Propagate device interrupt outputs to the PIC inputs
     pub fn update_irq_lines(&mut self) {
+        // The interrupt of a PCI device goes where the ISA bridge sends it,
+        // and the system can change that. The line it held before is let go
+        // here; what else is on that line sets it again below.
+        let pci_irq = self.pci_irq();
+        if let Some(line) = self.pci_irq_raised.take_if(|line| Some(*line) != pci_irq) {
+            self.pic.set_irq(line, false);
+        }
+        self.update_isa_irq_lines();
+        if let Some(line) = pci_irq {
+            // Only this line follows the register for level triggered lines:
+            // the others worked without it before a device used the register.
+            let level = u16::from_le_bytes(self.level_triggered) & 1 << line;
+            self.pic.set_level_lines(level);
+            self.pic.set_irq(line, true);
+            self.pci_irq_raised = Some(line);
+        } else if self.pci_irq_raised.is_none() {
+            self.pic.set_level_lines(0);
+        }
+    }
+
+    /// The line that a PCI device holds up now
+    fn pci_irq(&self) -> Option<u8> {
+        if self.network.card != crate::network::NetworkCardType::Rtl8029 {
+            return None;
+        }
+        let card = self.network_card.as_ref()?;
+        // IRQ 0, 1, 2, 8 and 13 belong to the motherboard
+        let line = self
+            .network_irq()
+            .filter(|line| !matches!(line, 0..=2 | 8 | 13));
+        line.filter(|_| card.irq())
+    }
+
+    fn update_isa_irq_lines(&mut self) {
         self.pic.set_irq(1, self.kbc.irq1());
         self.pic.set_irq(6, self.fdc.irq());
         for port in &self.serial {
@@ -858,7 +908,9 @@ impl PcBus {
                 self.pic.set_irq(line, sound == Some(line));
             }
         }
-        if let Some(card) = &self.network_card {
+        if let (Some(card), crate::network::NetworkCardType::Ne2000) =
+            (&self.network_card, self.network.card)
+        {
             let line = crate::network::IRQ;
             self.pic.set_irq(line, card.irq() || sound == Some(line));
         }

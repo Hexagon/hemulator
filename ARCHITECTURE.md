@@ -351,11 +351,11 @@ A network chip never knows its bus, its system or what its cable leads to:
 | Layer | Where | |
 | --- | --- | --- |
 | System | the system crate | maps the card to ports or memory and to an interrupt line, and lets time pass |
-| Card | `emu_core::ne2000` | a chip with what its bus needs: packet memory, address ROM, data and reset ports |
+| Card | `emu_core::ne2000`, `emu_core::rtl8029` | a chip with what its bus needs: packet memory, address ROM, data and reset ports, and for PCI a function with its configuration space |
 | Chip | `emu_core::dp8390` | registers and the receive ring. It reaches packet memory through the `PacketMemory` trait and returns the frames it sends |
 | Link | `emu_core::net::NetworkLink` | whole Ethernet frames in both directions: `emu_nat::Router`, `MemoryLink` (a cable in memory, for tests and between two machines), `Unplugged` |
 
-A link never makes the machine wait: one that needs the host for longer does that on its own thread, and a full queue loses frames. A card for PCI reuses the chip and adds its PCI function; a bridge to a network of the host is another `NetworkLink`.
+A link never makes the machine wait: one that needs the host for longer does that on its own thread, and a full queue loses frames. The card for PCI reuses the chip and the card for ISA, and adds its PCI function: the system maps its ports where the base address register says, and sends its interrupt where the chipset routes the line of its slot. A bridge to a network of the host is another `NetworkLink`.
 
 ## System Implementations (`crates/systems/`)
 

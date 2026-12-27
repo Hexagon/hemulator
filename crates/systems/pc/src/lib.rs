@@ -999,7 +999,11 @@ impl System for PcSystem {
                 NetworkType::None => "its cable is not plugged in",
                 NetworkType::Nat => "behind a built-in router with address translation",
             };
-            components.push(C::lle("Network card", "NE2000 compatible (DP8390)").with_note(note));
+            let chip = match self.network_card() {
+                NetworkCardType::Rtl8029 => "Realtek RTL8029AS (PCI)",
+                _ => "NE2000 compatible (DP8390)",
+            };
+            components.push(C::lle("Network card", chip).with_note(note));
         }
         let card = self.accelerator();
         if card != AcceleratorType::None && self.cpu.bus().pci.is_some() {

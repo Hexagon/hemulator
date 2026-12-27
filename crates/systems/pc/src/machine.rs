@@ -211,9 +211,13 @@ impl MachineType {
     }
 
     pub fn fits_network_card(self, card: NetworkCardType) -> bool {
-        // The card needs a slot with 16 bits and an interrupt of the second
-        // controller.
-        card == NetworkCardType::None || self != Self::Xt
+        match card {
+            NetworkCardType::None => true,
+            // The card needs a slot with 16 bits and an interrupt of the
+            // second controller.
+            NetworkCardType::Ne2000 => self != Self::Xt,
+            NetworkCardType::Rtl8029 => !matches!(self, Self::Xt | Self::At),
+        }
     }
 
     pub fn fits_sound_card(self, card: SoundCardType) -> bool {

@@ -100,6 +100,19 @@ pub struct Dp8390 {
     address: [u8; 6],
     /// Which groups are listened to (MAR0-7)
     multicast: [u8; 8],
+    /// A later chip that is built on this one, with registers of its own
+    variant: Option<Variant>,
+}
+
+/// What a chip that contains a DP8390 adds to the registers
+#[derive(Debug, Clone)]
+struct Variant {
+    /// Read in place of the remote byte count, page 0, registers 0Ah and 0Bh
+    id: [u8; 2],
+    /// Read at the end of page 3, registers 0Eh and 0Fh
+    chip: [u8; 2],
+    /// Page 3, which keeps what is written to it
+    config: [u8; 16],
 }
 
 impl Default for Dp8390 {
@@ -145,9 +158,20 @@ impl Dp8390 {
             data_config: 0,
             address: [0; 6],
             multicast: [0; 8],
+            variant: None,
         };
         chip.reset();
         chip
+    }
+
+    /// The chip inside a later one that names itself: `id` is read in page 0
+    /// at registers 0Ah and 0Bh, and `chip` at the end of a fourth page of
+    /// registers for its configuration. That page keeps what is written to it,
+    /// without effect.
+    pub fn with_identity(mut self, id: [u8; 2], chip: [u8; 2]) -> Self {
+        let config = [0; 16];
+        self.variant = Some(Variant { id, chip, config });
+        self
     }
 
     /// The reset pin. The buffer pointers and the addresses keep their values.
@@ -208,7 +232,12 @@ impl Dp8390 {
             (2, 0x0D) => self.transmit_config | 0xE0,
             (2, 0x0E) => self.data_config | 0x80,
             (2, 0x0F) => self.interrupt_mask | 0x80,
-            _ => 0xFF,
+            _ => match (&self.variant, self.page(), register) {
+                (Some(variant), 0, 0x0A | 0x0B) => variant.id[usize::from(register) - 0x0A],
+                (Some(variant), 3, 0x0E | 0x0F) => variant.chip[usize::from(register) - 0x0E],
+                (Some(variant), 3, _) => variant.config[usize::from(register)],
+                _ => 0xFF,
+            },
         }
     }
 
@@ -249,6 +278,11 @@ impl Dp8390 {
             (1, 0x01..=0x06) => self.address[usize::from(register) - 1] = value,
             (1, 0x07) => self.current = value,
             (1, 0x08..=0x0F) => self.multicast[usize::from(register) - 8] = value,
+            (3, _) => {
+                if let Some(variant) = &mut self.variant {
+                    variant.config[usize::from(register)] = value;
+                }
+            }
             _ => {}
         }
         None

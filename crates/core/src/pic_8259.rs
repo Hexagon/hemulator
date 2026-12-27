@@ -58,6 +58,10 @@ pub struct Pic8259 {
     vector_base: u8,
     /// ICW1 bit 3: level triggered mode
     level_triggered: bool,
+    /// Lines that are level triggered whatever the mode says, as a chipset
+    /// with a register for that makes them (the ELCR of EISA and PCI boards)
+    #[serde(default)]
+    level_lines: u8,
     /// ICW1 bit 1: single (no cascade)
     single: bool,
     /// ICW1 bit 0: ICW4 needed
@@ -100,6 +104,7 @@ impl Pic8259 {
             lines: 0,
             vector_base: 0,
             level_triggered: false,
+            level_lines: 0,
             single: true,
             icw4_needed: false,
             icw3: 0,
@@ -118,6 +123,17 @@ impl Pic8259 {
     /// Reset to power-on state
     pub fn reset(&mut self) {
         *self = Self::new();
+    }
+
+    /// Choose the lines that are level triggered in every mode, as a set of
+    /// bits. The chip itself has one mode for all; a chipset around it can
+    /// have a register with a bit for each line.
+    pub fn set_level_lines(&mut self, lines: u8) {
+        self.level_lines = lines;
+    }
+
+    fn is_level(&self, bit: u8) -> bool {
+        self.level_triggered || self.level_lines & bit != 0
     }
 
     /// Write to the command port (A0 = 0, e.g. 0x20 / 0xA0)
@@ -263,7 +279,7 @@ impl Pic8259 {
         let was = self.lines & bit != 0;
         if level {
             self.lines |= bit;
-            if self.level_triggered || !was {
+            if self.is_level(bit) || !was {
                 self.irr |= bit;
             }
         } else {
@@ -344,7 +360,7 @@ impl Pic8259 {
             return 7; // Spurious: IR7 vector, ISR not set
         };
         let bit = 1u8 << irq;
-        if self.level_triggered {
+        if self.is_level(bit) {
             // Level-triggered requests stay in IRR while the line is high
             if self.lines & bit == 0 {
                 self.irr &= !bit;
@@ -455,6 +471,14 @@ impl DualPic8259 {
         }
         let level = self.slave.interrupt_pending();
         self.master.set_irq(CASCADE_IRQ, level);
+    }
+
+    /// Choose the lines, 0 to 15 as a set of bits, that are level triggered
+    /// in every mode, see [`Pic8259::set_level_lines`]
+    pub fn set_level_lines(&mut self, lines: u16) {
+        let [low, high] = lines.to_le_bytes();
+        self.master.set_level_lines(low);
+        self.slave.set_level_lines(high);
     }
 
     /// Drive IRQ line 0-15
