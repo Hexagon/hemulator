@@ -804,6 +804,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui-phosphor"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "966e90c503befb165ac15d297a7b1ae6efdd57af6bed43aae1063d00eb15dd2c"
+dependencies = [
+ "egui",
+]
+
+[[package]]
 name = "egui_dock"
 version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1034,6 +1043,7 @@ dependencies = [
  "bytemuck",
  "chrono",
  "egui",
+ "egui-phosphor",
  "egui_dock",
  "egui_extras",
  "egui_glow",
@@ -3973,7 +3983,7 @@ dependencies = [
  "memchr",
  "nix",
  "typed-path",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zeroize",
  "zopfli",
 ]

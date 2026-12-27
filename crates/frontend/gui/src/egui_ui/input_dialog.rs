@@ -99,7 +99,7 @@ impl InputDialog {
         }
         let mut changed = false;
         let mut open = self.open;
-        egui::Window::new("🎮 Input Configuration")
+        egui::Window::new("Input Configuration")
             .open(&mut open)
             .resizable(true)
             .default_width(460.0)

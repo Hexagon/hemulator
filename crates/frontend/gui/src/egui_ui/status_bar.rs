@@ -1,5 +1,6 @@
 //! Bottom status bar
 
+use super::theme::{self, icons};
 use egui::Ui;
 use emu_core::emulation::EmulationInfo;
 
@@ -16,6 +17,7 @@ pub struct StatusBarWidget {
     pub message_type: MessageType,
     pub fps: f32,
     pub show_fps: bool,
+    pub show_emulation: bool,
     /// How the running system is emulated (shown on the right).
     pub emulation: EmulationInfo,
 }
@@ -27,6 +29,7 @@ impl StatusBarWidget {
             message_type: MessageType::Info,
             fps: 0.0,
             show_fps: true,
+            show_emulation: false,
             emulation: EmulationInfo::default(),
         }
     }
@@ -61,6 +64,7 @@ impl StatusBarWidget {
     }
 
     pub fn ui(&self, ui: &mut Ui) {
+        ui.visuals_mut().override_text_color = Some(theme::STRONG);
         // Right side first, so the status message gets the remaining width
         // and is truncated instead of overlapping it.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -68,8 +72,8 @@ impl StatusBarWidget {
                 ui.label(format!("FPS: {:.1}", self.fps));
             }
             let summary = self.emulation.summary();
-            if !summary.is_empty() {
-                ui.label(format!("⚙ {}", summary)).on_hover_ui(|ui| {
+            if self.show_emulation && !summary.is_empty() {
+                ui.label(summary).on_hover_ui(|ui| {
                     emulation_details_ui(ui, "status_emulation_grid", &self.emulation)
                 });
                 ui.separator();
@@ -79,17 +83,25 @@ impl StatusBarWidget {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if !self.message.is_empty() {
                     let (icon, color) = match self.message_type {
-                        MessageType::Info => ("ℹ️", egui::Color32::from_rgb(180, 180, 180)),
-                        MessageType::Success => ("✅", egui::Color32::from_rgb(0, 200, 0)),
-                        MessageType::Warning => ("⚠️", egui::Color32::from_rgb(255, 180, 0)),
-                        MessageType::Error => ("❌", egui::Color32::from_rgb(255, 80, 80)),
+                        MessageType::Info => (icons::INFO, theme::STRONG),
+                        MessageType::Success => (icons::CHECK_CIRCLE, theme::STRONG),
+                        MessageType::Warning => (icons::WARNING, theme::AMBER),
+                        MessageType::Error => (icons::X_CIRCLE, theme::RED),
                     };
-                    ui.label(icon);
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(&self.message).color(color))
-                            .truncate(),
-                    )
-                    .on_hover_text(&self.message);
+                    // Colors cannot be read on the blue of the bar
+                    let background = if color == theme::STRONG {
+                        theme::STATUS
+                    } else {
+                        theme::PANEL
+                    };
+                    let text = egui::RichText::new(format!("{icon}  {}", self.message));
+                    egui::Frame::new()
+                        .fill(background)
+                        .inner_margin(egui::Margin::symmetric(4, 0))
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(text.color(color)).truncate())
+                                .on_hover_text(&self.message);
+                        });
                 } else {
                     ui.label("Ready");
                 }
@@ -113,9 +125,9 @@ pub fn emulation_details_ui(ui: &mut Ui, id_salt: &str, info: &EmulationInfo) {
                     None => c.level.label().to_string(),
                 };
                 let color = match c.level {
-                    Level::Lle => egui::Color32::from_rgb(120, 200, 120),
-                    Level::Hle => egui::Color32::from_rgb(230, 190, 90),
-                    Level::Stub => egui::Color32::from_rgb(230, 110, 110),
+                    Level::Lle => theme::GREEN,
+                    Level::Hle => theme::AMBER,
+                    Level::Stub => theme::RED,
                 };
                 let text = if c.note.is_empty() {
                     method

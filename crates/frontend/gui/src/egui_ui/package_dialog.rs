@@ -1,6 +1,6 @@
 //! Exporting a package: what goes in it.
 
-use egui::{Button, Color32, RichText, Ui};
+use egui::{Button, RichText, Ui};
 use emu_frontend::package::PackageItem;
 
 /// Dialog state (lives in `EguiApp`)
@@ -89,7 +89,7 @@ fn item_ui(ui: &mut Ui, item: &mut PackageItem) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             match item.size {
                 Some(size) => ui.label(RichText::new(size_text(size)).weak()),
-                None => ui.label(RichText::new("Missing").color(Color32::LIGHT_RED)),
+                None => ui.label(RichText::new("Missing").color(super::theme::RED)),
             };
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.checkbox(&mut item.included, "");

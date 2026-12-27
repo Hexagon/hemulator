@@ -1,31 +1,24 @@
-//! Docking layout for Inspector panel and Property pane
+//! Tabs in the middle of the window and in the panel at the bottom
 
 use super::inspector_tabs::{get_tabs_for_system, render_inspector_tab, InspectorTab};
+use super::menu_bar::MenuBar;
 use super::property_pane::PropertyPane;
-use super::tabs::TabManager;
+use super::settings_tab::SettingsTab;
+use super::tabs::{Tab, TabManager};
+use super::theme::icons;
 use crate::rom_detect::SystemType;
+use crate::screen::Screen;
+use crate::settings::ScalingMode;
 use egui::Ui;
 use egui_dock::{DockState, TabViewer};
-
-/// Tabs available in the Property dock
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum PropertyTab {
-    Properties,
-}
-
-impl PropertyTab {
-    pub fn title(&self) -> &'static str {
-        "⚙️ Properties"
-    }
-}
 
 /// State for the docking system
 pub struct DockLayout {
     /// Inspector dock state (contains system-specific tabs)
     pub inspector_state: DockState<InspectorTab>,
 
-    /// Property pane dock state
-    pub property_state: DockState<PropertyTab>,
+    /// The tabs in the middle
+    pub main_state: DockState<Tab>,
 
     /// Whether the inspector dock is visible
     pub inspector_visible: bool,
@@ -39,12 +32,9 @@ impl DockLayout {
         // Start with just generic tabs (Log, Debug, Memory)
         let inspector_state = DockState::new(get_tabs_for_system(None));
 
-        // Create property pane dock with a single Properties tab
-        let property_state = DockState::new(vec![PropertyTab::Properties]);
-
         Self {
             inspector_state,
-            property_state,
+            main_state: DockState::new(vec![Tab::Emulator]),
             inspector_visible: false, // Hidden by default
             current_system: None,
         }
@@ -76,6 +66,16 @@ impl DockLayout {
             // Rebuild with only generic tabs. This also resets any existing
             // inspector dock layout customizations.
             self.inspector_state = DockState::new(get_tabs_for_system(None));
+        }
+    }
+
+    /// Go to a tab in the middle, and open it first if it is not there.
+    pub fn show_tab(&mut self, tab: Tab) {
+        match self.main_state.find_tab(&tab) {
+            Some(place) => {
+                let _ = self.main_state.set_active_tab(place);
+            }
+            None => self.main_state.push_to_focused_leaf(tab),
         }
     }
 
@@ -124,28 +124,63 @@ impl<'a> TabViewer for InspectorTabViewer<'a> {
     }
 }
 
-/// TabViewer implementation for Property pane
-pub struct PropertyTabViewer<'a> {
+/// Tabs in the middle of the window: the picture, and what is opened beside it
+pub struct MainTabViewer<'a> {
+    pub tab_manager: &'a mut TabManager,
+    pub settings_tab: &'a mut SettingsTab,
+    pub menu_bar: &'a MenuBar,
     pub property_pane: &'a mut PropertyPane,
+    pub screen: &'a Screen,
+    pub scaling_mode: ScalingMode,
 }
 
-impl<'a> TabViewer for PropertyTabViewer<'a> {
-    type Tab = PropertyTab;
+impl TabViewer for MainTabViewer<'_> {
+    type Tab = Tab;
 
     fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
-        egui::Id::unique(tab.title())
+        egui::Id::unique(match tab {
+            Tab::Emulator => "emulator",
+            Tab::Settings => "settings",
+            Tab::About => "about",
+        })
     }
 
     fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
-        tab.title().into()
+        match tab {
+            Tab::Emulator => self.tab_manager.picture_title().into(),
+            Tab::Settings => format!("{}  Settings", icons::GEAR).into(),
+            Tab::About => format!("{}  About", icons::INFO).into(),
+        }
     }
 
-    fn ui(&mut self, ui: &mut Ui, _tab: &mut Self::Tab) {
-        self.property_pane.ui(ui);
+    fn ui(&mut self, ui: &mut Ui, tab: &mut Self::Tab) {
+        match tab {
+            Tab::Emulator => self.tab_manager.picture(ui, self.screen, self.scaling_mode),
+            Tab::Settings => {
+                let pane = &mut *self.property_pane;
+                let menu = self.menu_bar;
+                let command = self.settings_tab.ui(ui, menu, self.scaling_mode, pane);
+                if command.is_some() {
+                    self.tab_manager.pending_menu_action = command;
+                }
+            }
+            Tab::About => {
+                egui::Frame::new()
+                    .inner_margin(16)
+                    .show(ui, |ui| self.tab_manager.render_about_tab(ui));
+            }
+        }
     }
 
-    // Prevent closing the property pane tab
-    fn closeable(&mut self, _tab: &mut Self::Tab) -> bool {
+    fn is_closeable(&self, tab: &Self::Tab) -> bool {
+        *tab != Tab::Emulator
+    }
+
+    fn allowed_in_windows(&self, _tab: &mut Self::Tab) -> bool {
         false
+    }
+
+    fn scroll_bars(&self, _tab: &Self::Tab) -> [bool; 2] {
+        [false, false]
     }
 }

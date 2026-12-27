@@ -1,5 +1,7 @@
-//! Right-side property pane with modular sections
+//! The panel for the machine: its media, hardware, controllers and speed
 
+use super::side_bar;
+use super::theme::{self, icons};
 use crate::display_filter::DisplayFilter;
 use crate::pc_presets::PcPreset;
 use crate::settings::Panels;
@@ -185,6 +187,58 @@ pub struct MountPoint {
     pub mounted_file: Option<String>,
 }
 
+fn mount_icon(mount_id: &str) -> &'static str {
+    match mount_id {
+        id if id == emu_pc::FOLDER_MOUNT => icons::FOLDER,
+        id if id.starts_with("HardDrive") => icons::HARD_DRIVE,
+        id if id.starts_with("Floppy") || id.starts_with("Disk") => icons::FLOPPY_DISK,
+        id if id.starts_with("CD") || id.starts_with("Cd") => icons::DISC,
+        "Tape" => icons::CASSETTE_TAPE,
+        "BIOS" => icons::CPU,
+        _ => icons::GAME_CONTROLLER,
+    }
+}
+
+/// Buttons that put something in an empty drive, from right to left
+fn render_empty_mount(
+    ui: &mut Ui,
+    mount: &MountPoint,
+    new_disk: &mut Option<NewDiskDialog>,
+) -> Option<PropertyAction> {
+    let name = &mount.name;
+    let mut action = None;
+    if let Some(kind) = creatable_disk(&mount.id) {
+        let hover = format!("Create a new, ready-to-use image in {name}");
+        if ui.button("New...").on_hover_text(hover).clicked() {
+            let request = NewDiskRequest {
+                mount_id: mount.id.clone(),
+                kind,
+                formatted: true,
+            };
+            if kind.has_choices() {
+                *new_disk = Some(NewDiskDialog {
+                    mount_name: name.clone(),
+                    request,
+                });
+            } else {
+                action = Some(PropertyAction::CreateDisk(request));
+            }
+        }
+    }
+    if mount.id == emu_pc::FOLDER_MOUNT {
+        let hover =
+            format!("Use a folder on this computer as {name}. What the PC changes is saved in it");
+        if ui.button("Folder...").on_hover_text(hover).clicked() {
+            action = Some(PropertyAction::MountFolder(mount.id.clone()));
+        }
+    }
+    let hover = format!("Load a file to mount in {name}");
+    if ui.button("Mount...").on_hover_text(hover).clicked() {
+        action = Some(PropertyAction::MountFile(mount.id.clone()));
+    }
+    action
+}
+
 /// A check box for a switch, and a list for everything else
 /// `machine` is the model of the machine, which limits the choices.
 fn render_option(ui: &mut Ui, option: &MachineOption, value: &mut String, machine: Option<&str>) {
@@ -195,8 +249,10 @@ fn render_option(ui: &mut Ui, option: &MachineOption, value: &mut String, machin
         }
         return;
     }
-    ui.label(format!("{}:", option.label));
+    ui.label(egui::RichText::new(option.label).weak());
     egui::ComboBox::from_id_salt(("machine_option", option.id))
+        .width(ui.available_width())
+        .truncate()
         .selected_text(option.label_of(value))
         .show_ui(ui, |ui| {
             for choice in option.choices.iter().filter(|c| c.fits(machine)) {
@@ -237,11 +293,6 @@ impl PropertyPane {
         }
     }
 
-    /// Check if any section is visible
-    pub fn any_section_visible(&self) -> bool {
-        self.panels != Panels::default()
-    }
-
     /// Take the pending action if any
     pub fn take_action(&mut self) -> Option<PropertyAction> {
         self.pending_action.take()
@@ -256,64 +307,42 @@ impl PropertyPane {
         }
     }
 
+    /// The panel for the machine. The user opens and closes its parts in `panels`.
     pub fn ui(&mut self, ui: &mut Ui) {
+        let running = !self.mount_points.is_empty() || !self.machine_options.is_empty();
+        side_bar::title(
+            ui,
+            if running {
+                &self.system_name
+            } else {
+                "Machine"
+            },
+        );
         ScrollArea::vertical()
             .auto_shrink([false; 2])
             .show(ui, |ui| {
-                // Machine Metrics section
-                if self.panels.metrics {
-                    egui::CollapsingHeader::new(egui::RichText::new("📊 Metrics").strong())
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            self.render_metrics(ui);
-                        });
-                    ui.add_space(5.0);
-                }
-
-                // Machine (hardware configuration) section
-                if self.panels.machine {
-                    egui::CollapsingHeader::new(egui::RichText::new("🖥 Machine").strong())
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            self.render_machine(ui);
-                        });
-                    ui.add_space(5.0);
-                }
-
-                // Controller Settings section
-                if self.panels.controller {
-                    egui::CollapsingHeader::new(
-                        egui::RichText::new("🎮 Controller Settings").strong(),
-                    )
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        self.render_controller_settings(ui);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let mut panels = self.panels;
+                if running {
+                    side_bar::section(ui, &mut panels.mounts, "Mount Points", |ui| {
+                        self.render_mount_points(ui);
                     });
-                    ui.add_space(5.0);
-                }
-
-                // Mount Points section
-                if self.panels.mounts {
-                    egui::CollapsingHeader::new(egui::RichText::new("💿 Mount Points").strong())
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            self.render_mount_points(ui);
-                        });
-                }
-
-                // Show message if no sections visible
-                if !self.any_section_visible() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(20.0);
-                        ui.label(egui::RichText::new("No panels visible").weak().italics());
-                        ui.add_space(5.0);
-                        ui.label(
-                            egui::RichText::new("Use View menu to show panels")
-                                .weak()
-                                .small(),
-                        );
+                    side_bar::section(ui, &mut panels.machine, "Machine", |ui| {
+                        self.render_machine(ui);
+                    });
+                } else {
+                    egui::Frame::new().inner_margin(14).show(ui, |ui| {
+                        let text = "Open a game or start a system to see its media and hardware.";
+                        ui.label(egui::RichText::new(text).weak());
                     });
                 }
+                side_bar::section(ui, &mut panels.controller, "Controller Settings", |ui| {
+                    self.render_controller_settings(ui);
+                });
+                side_bar::section(ui, &mut panels.metrics, "Metrics", |ui| {
+                    self.render_metrics(ui);
+                });
+                self.panels = panels;
             });
     }
 
@@ -324,11 +353,11 @@ impl PropertyPane {
         ui.horizontal(|ui| {
             ui.label("FPS:");
             let fps_color = if self.fps >= self.target_fps * 0.95 {
-                egui::Color32::from_rgb(0, 200, 0)
+                theme::GREEN
             } else if self.fps >= self.target_fps * 0.8 {
-                egui::Color32::from_rgb(255, 200, 0)
+                theme::AMBER
             } else {
-                egui::Color32::from_rgb(200, 0, 0)
+                theme::RED
             };
             ui.colored_label(fps_color, format!("{:.1}", self.fps));
         });
@@ -349,7 +378,7 @@ impl PropertyPane {
 
             if ui.is_rect_visible(rect) {
                 let painter = ui.painter();
-                painter.rect_filled(rect, 2.0, Color32::from_rgb(20, 20, 20));
+                painter.rect_filled(rect, 2.0, theme::RAISED);
 
                 let mut points = Vec::new();
                 for (i, &fps_val) in self.fps_history.iter().enumerate() {
@@ -362,7 +391,7 @@ impl PropertyPane {
                 if points.len() >= 2 {
                     painter.add(epaint::PathShape::line(
                         points,
-                        Stroke::new(2.0_f32, Color32::from_rgb(0, 220, 0)),
+                        Stroke::new(2.0_f32, theme::GREEN),
                     ));
                 }
 
@@ -371,7 +400,7 @@ impl PropertyPane {
                     let y_target = rect.bottom() - normalized_target * rect.height();
                     painter.line_segment(
                         [pos2(rect.left(), y_target), pos2(rect.right(), y_target)],
-                        Stroke::new(1.0_f32, Color32::from_rgb(120, 120, 120)),
+                        Stroke::new(1.0_f32, theme::DIM),
                     );
                 }
             }
@@ -406,13 +435,10 @@ impl PropertyPane {
 
         if self.paused {
             ui.add_space(3.0);
-            ui.colored_label(egui::Color32::YELLOW, "⏸ PAUSED");
+            ui.colored_label(theme::AMBER, "PAUSED");
         } else if self.speed != 1.0 {
             ui.add_space(3.0);
-            ui.colored_label(
-                egui::Color32::YELLOW,
-                format!("⏩ {}%", (self.speed * 100.0) as u32),
-            );
+            ui.colored_label(theme::AMBER, format!("{}%", (self.speed * 100.0) as u32));
         }
 
         if let Some(target_freq) = self.cpu_freq_target {
@@ -434,7 +460,7 @@ impl PropertyPane {
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(5.0);
-            ui.label(egui::RichText::new("💾 BIOS Data Area").strong());
+            ui.label(egui::RichText::new("BIOS Data Area").strong());
             ui.add_space(3.0);
 
             egui::Grid::new("bda_grid")
@@ -537,8 +563,10 @@ impl PropertyPane {
         }
         let chosen = self.chosen_preset();
         let mut picked = None;
-        ui.label("Preset:");
+        ui.label(egui::RichText::new("Preset").weak());
         egui::ComboBox::from_id_salt("machine_preset")
+            .width(ui.available_width())
+            .truncate()
             .selected_text(chosen.map_or("Custom", |preset| preset.name))
             .show_ui(ui, |ui| {
                 for preset in self.presets {
@@ -709,70 +737,43 @@ impl PropertyPane {
             );
         } else {
             for mount in &self.mount_points {
-                ui.horizontal_wrapped(|ui| {
-                    let name = mount.name.trim_end_matches(':');
-                    ui.label(egui::RichText::new(format!("{name}:")).strong());
-                    if let Some(ref file) = mount.mounted_file {
-                        let filename = std::path::Path::new(file)
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or(file);
-                        ui.label(filename).on_hover_text(file);
-                        if ui
-                            .button("Eject")
-                            .on_hover_text(format!("Unmount {} from {}", filename, mount.name))
-                            .clicked()
-                        {
-                            self.pending_action = Some(PropertyAction::EjectFile(mount.id.clone()));
-                        }
+                let name = mount.name.trim_end_matches(':');
+                ui.horizontal(|ui| {
+                    let color = if mount.mounted_file.is_some() {
+                        theme::GREEN
                     } else {
-                        if ui
-                            .button("Mount...")
-                            .on_hover_text(format!("Load a file to mount in {}", mount.name))
-                            .clicked()
-                        {
-                            self.pending_action = Some(PropertyAction::MountFile(mount.id.clone()));
-                        }
-                        if mount.id == emu_pc::FOLDER_MOUNT
-                            && ui
-                                .button("Folder...")
-                                .on_hover_text(format!(
-                                    "Use a folder on this computer as {}. \
-                                     What the PC changes is saved in it",
-                                    mount.name
-                                ))
-                                .clicked()
-                        {
-                            let action = PropertyAction::MountFolder(mount.id.clone());
-                            self.pending_action = Some(action);
-                        }
-                        if let Some(kind) = creatable_disk(&mount.id) {
-                            if ui
-                                .button("New...")
-                                .on_hover_text(format!(
-                                    "Create a new, ready-to-use image in {}",
-                                    mount.name
-                                ))
-                                .clicked()
-                            {
-                                let request = NewDiskRequest {
-                                    mount_id: mount.id.clone(),
-                                    kind,
-                                    formatted: true,
-                                };
-                                if !kind.has_choices() {
-                                    self.pending_action = Some(PropertyAction::CreateDisk(request));
-                                } else {
-                                    self.new_disk = Some(NewDiskDialog {
-                                        mount_name: mount.name.clone(),
-                                        request,
-                                    });
-                                }
-                            }
-                        }
-                    }
+                        theme::DIM
+                    };
+                    ui.label(egui::RichText::new(mount_icon(&mount.id)).color(color));
+                    ui.add(egui::Label::new(name).truncate())
+                        .on_hover_text(name);
                 });
-                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    let buttons = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.with_layout(buttons, |ui| {
+                        let action = if mount.mounted_file.is_some() {
+                            let hover = format!("Take it out of {name}");
+                            let eject = ui.button("Eject").on_hover_text(hover);
+                            eject
+                                .clicked()
+                                .then(|| PropertyAction::EjectFile(mount.id.clone()))
+                        } else {
+                            render_empty_mount(ui, mount, &mut self.new_disk)
+                        };
+                        self.pending_action = action.or(self.pending_action.take());
+
+                        let file = mount.mounted_file.as_deref();
+                        let text = egui::RichText::new(file.unwrap_or("empty")).weak();
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let label = ui.add(egui::Label::new(text).truncate());
+                            if let Some(file) = file {
+                                label.on_hover_text(file);
+                            }
+                        });
+                    });
+                });
+                ui.add_space(4.0);
             }
         }
         self.render_new_disk_dialog(ui.ctx());

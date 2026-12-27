@@ -411,13 +411,21 @@ The GUI frontend includes a comprehensive settings system stored in `config.json
   - Settings automatically persist to disk on any change
 - **Window size**: Actual window dimensions (width and height in pixels)
   - Automatically saved when window is resized, unless a project is open (it has its own size)
-  - Default: 512x480 (2x scale of native 256x240 resolution)
+  - Default: 1100x700
 - **Recent files**: Shown on the start page and in the File menu
 - **Location**: `config.json` in the data folder (`storage::data_dir`): next to the executable for a portable copy, the user's own folder for an installed one
 
 ### Keyboard Shortcuts
 
-All that the user can ask for is a `Command` in `crates/frontend/gui/src/commands.rs`, with its name, description and condition in the table there. Menus, shortcuts and buttons give commands, and only the main loop carries them out. All shortcuts are in one table, `crates/frontend/gui/src/shortcuts.rs`. The main loop and the menu labels both use it. Never write a key into a menu text. Systems whose keyboard gets every key (`Machine::has_keyboard`) need the host modifier. Update docs/src/user/controls.md when the table changes.
+All that the user can ask for is a `Command` in `crates/frontend/gui/src/commands.rs`, with its name, description and condition in the table there. Menus, shortcuts and buttons give commands, and only the main loop carries them out. All shortcuts are in one table, `crates/frontend/gui/src/shortcuts.rs`. The main loop and the menu labels both use it. Never write a key into a menu text. Systems whose keyboard gets every key (`Machine::has_keyboard`) need the host modifier. Update docs/src/user/controls.md when the table changes. The command palette offers all of `COMMANDS`, and `MenuBar::palette_items` adds those with a choice.
+
+### Look of the Window
+
+- Colors and icons come from `crates/frontend/gui/src/egui_ui/theme.rs`. Never write a color for a text or a control elsewhere (pixels of the emulated machine are something else). The tests there check the contrast of each color against each background (WCAG AA): add new ones to them
+- Icons are from Phosphor (`theme::icons`), not emoji
+- A color never says something alone: there is a text or an icon too
+- A new setting of the program also gets a row in `settings_tab.rs`, with words that find it
+- `tests/window.rs` draws every view without a GPU
 
 ### Machine and Window
 

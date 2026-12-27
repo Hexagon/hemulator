@@ -8,6 +8,7 @@
 //! - Status bar at the bottom
 
 pub mod archive_dialog;
+mod command_palette;
 mod dock_layout;
 pub mod input_dialog;
 mod inspector_tabs;
@@ -18,9 +19,12 @@ pub mod package_dialog;
 mod pcengine_tabs;
 mod pixel_canvas;
 pub mod property_pane;
+mod settings_tab;
+mod side_bar;
 mod start_page;
 mod status_bar;
 mod tabs;
+pub mod theme;
 
 pub use layout::EguiApp;
 pub use pcengine_tabs::PcEngineTileData;

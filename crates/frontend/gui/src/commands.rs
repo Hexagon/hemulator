@@ -6,7 +6,7 @@
 //! that offers it says the same.
 
 use crate::display_filter::DisplayFilter;
-use crate::settings::{Panels, ScalingMode};
+use crate::settings::{Panels, ScalingMode, SidePanel};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -49,10 +49,16 @@ pub enum Command {
     ToggleInspector,
     SetDisplayFilter(DisplayFilter),
     NextFilter,
-    /// The panels to the right that are to be open
+    /// Another panel to the left of the picture, or none
+    ShowSidePanel(SidePanel),
+    ToggleSidePanel,
+    /// Search for a command, a system or a recent file
+    CommandPalette,
+    /// The parts of the machine's panel that are to be open
     ShowPanels(Panels),
     ConfigureInput,
 
+    Settings,
     ShowHelp,
     OpenDataFolder,
     About,
@@ -92,7 +98,7 @@ const fn entry(
 }
 
 /// The commands that need no choice, in the order of the menus
-pub static COMMANDS: [Entry; 25] = [
+pub static COMMANDS: [Entry; 28] = [
     entry(
         Command::OpenGame,
         Needs::Nothing,
@@ -134,6 +140,12 @@ pub static COMMANDS: [Entry; 25] = [
         Needs::Machine,
         "Export as Package...",
         "Save the machine with its disks and other files as one file",
+    ),
+    entry(
+        Command::Settings,
+        Needs::Nothing,
+        "Settings",
+        "Display, sound, input and window",
     ),
     entry(Command::Exit, Needs::Nothing, "Exit", "Quit the emulator"),
     entry(
@@ -196,6 +208,18 @@ pub static COMMANDS: [Entry; 25] = [
         Needs::Nothing,
         "Fullscreen with GUI",
         "Fullscreen with menus and panels",
+    ),
+    entry(
+        Command::CommandPalette,
+        Needs::Nothing,
+        "Command Palette...",
+        "Search commands, systems and recent games",
+    ),
+    entry(
+        Command::ToggleSidePanel,
+        Needs::Nothing,
+        "Side Panel",
+        "Show or hide the panel to the left of the picture",
     ),
     entry(
         Command::ToggleInspector,

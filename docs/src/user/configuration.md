@@ -8,6 +8,16 @@ nav_order: 3
 
 # Configuration
 
+## The Window
+
+- **Icons at the left edge**: open the side panel with the machine or its save states, the Inspector, the input configuration and the settings. Click the icon of an open panel to close it
+- **Side panel**: the media and the hardware of the machine, its controllers, and measurements such as the frame rate. Click a heading to open or close that part. Drag the edge to change the width
+- **Tabs**: the picture, and the settings when they are open. Drag a tab to put it beside another one
+- **Search** in the menu bar (Ctrl+Shift+P): finds commands, systems, filters and recent games
+- **Settings** (Ctrl+,): display, sound, input and window, with a search
+
+In fullscreen without menus only the picture is shown.
+
 ## Inspector Panel
 
 The Inspector is a dockable panel at the bottom of the window that provides debugging tools and system information. Toggle it with **View → Inspector** from the menu.
@@ -91,8 +101,8 @@ This file stores your preferences. It is in the data folder, together with `save
     "mouse_enabled": false,
     "mouse_sensitivity": 1.0
   },
-  "window_width": 512,
-  "window_height": 480,
+  "window_width": 1100,
+  "window_height": 700,
   "display_filter": "None"
 }
 ```
