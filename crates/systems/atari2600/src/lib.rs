@@ -33,13 +33,14 @@ pub mod television;
 pub mod tia;
 
 use bus::{Atari2600Bus, Hardware};
-use cartridge::{Cartridge, CartridgeError};
+use cartridge::{Cartridge, CartridgeError, ScoreFlash};
 use controller::{Controller, ControllerKind};
 use emu_core::cpu_6502::Cpu6502;
 use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::{types::Frame, MountKind, MountPointInfo, System};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use television::Standard;
 use thiserror::Error;
 
@@ -50,6 +51,11 @@ pub use debugger::{DebugInfo, InspectorData};
 /// high.
 pub const DISPLAY_WIDTH: usize = 2 * tia::LINE_WIDTH;
 
+/// Mount points
+const CARTRIDGE: &str = "Cartridge";
+/// Save file of a cartridge with flash memory for scores
+const SAVE_RAM: &str = "SaveRam";
+
 const SAVE_STATE_VERSION: u64 = 2;
 
 #[derive(Debug, Error)]
@@ -58,6 +64,8 @@ pub enum Atari2600Error {
     Cartridge(#[from] CartridgeError),
     #[error("Invalid mount point: {0}")]
     InvalidMountPoint(String),
+    #[error("The cartridge has no memory for saves")]
+    NoSaveMemory,
 }
 
 /// CPU registers in save states
@@ -103,6 +111,16 @@ impl Atari2600System {
 
     fn hardware_mut(&mut self) -> &mut Hardware {
         self.cpu.memory.hardware_mut()
+    }
+
+    /// Look at the flash memory for scores, if the cartridge has one.
+    fn score_flash<T>(&self, look: impl FnOnce(&ScoreFlash) -> T) -> Option<T> {
+        let hardware = self.cpu.memory.hardware();
+        hardware.cartridge.as_ref()?.score_flash().map(look)
+    }
+
+    fn score_flash_mut(&mut self) -> Option<&mut ScoreFlash> {
+        self.hardware_mut().cartridge.as_mut()?.score_flash_mut()
     }
 
     /// Get mono audio samples (44.1 kHz)
@@ -352,17 +370,31 @@ impl System for Atari2600System {
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
-        vec![MountPointInfo {
-            id: "Cartridge".to_string(),
-            name: "Cartridge Slot".to_string(),
-            extensions: ["a26", "bin", "rom"].map(String::from).to_vec(),
-            required: true,
-            kind: MountKind::Game,
-        }]
+        vec![
+            MountPointInfo {
+                id: CARTRIDGE.to_string(),
+                name: "Cartridge Slot".to_string(),
+                extensions: ["a26", "bin", "rom"].map(String::from).to_vec(),
+                required: true,
+                kind: MountKind::Game,
+            },
+            MountPointInfo {
+                id: SAVE_RAM.to_string(),
+                name: "Save RAM".to_string(),
+                extensions: ["sav", "srm"].map(String::from).to_vec(),
+                required: false,
+                kind: MountKind::Save,
+            },
+        ]
     }
 
     fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Self::Error> {
-        if mount_point_id != "Cartridge" {
+        if mount_point_id == SAVE_RAM {
+            let flash = self.score_flash_mut();
+            flash.ok_or(Atari2600Error::NoSaveMemory)?.attach_file(data);
+            return Ok(());
+        }
+        if mount_point_id != CARTRIDGE {
             return Err(Atari2600Error::InvalidMountPoint(
                 mount_point_id.to_string(),
             ));
@@ -377,7 +409,13 @@ impl System for Atari2600System {
     }
 
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
-        if mount_point_id != "Cartridge" {
+        if mount_point_id == SAVE_RAM {
+            if let Some(flash) = self.score_flash_mut() {
+                flash.detach_file();
+            }
+            return Ok(());
+        }
+        if mount_point_id != CARTRIDGE {
             return Err(Atari2600Error::InvalidMountPoint(
                 mount_point_id.to_string(),
             ));
@@ -388,7 +426,30 @@ impl System for Atari2600System {
     }
 
     fn is_mounted(&self, mount_point_id: &str) -> bool {
-        mount_point_id == "Cartridge" && self.cpu.memory.hardware().cartridge.is_some()
+        match mount_point_id {
+            CARTRIDGE => self.cpu.memory.hardware().cartridge.is_some(),
+            SAVE_RAM => self.score_flash(ScoreFlash::has_file) == Some(true),
+            _ => false,
+        }
+    }
+
+    fn save_ram_mount(&self) -> Option<&'static str> {
+        self.score_flash(|_| SAVE_RAM)
+    }
+
+    fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
+        if mount_point_id != SAVE_RAM {
+            return None;
+        }
+        self.score_flash(|flash| flash.unsaved().map(|data| Cow::Owned(data.to_vec())))?
+    }
+
+    fn mark_media_saved(&mut self, mount_point_id: &str) {
+        if mount_point_id == SAVE_RAM {
+            if let Some(flash) = self.score_flash_mut() {
+                flash.mark_saved();
+            }
+        }
     }
 
     fn debugger(&self) -> Option<&dyn emu_core::debug::Debugger> {
